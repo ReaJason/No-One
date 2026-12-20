@@ -196,9 +196,14 @@ function labelKeyForComponent(component: JavaComponent): string {
   return keys[component] || component;
 }
 
-function componentsForServer(server: JavaGenServer): { id: JavaComponent; labelKey: string }[] {
+function componentsForServer(
+  server: JavaGenServer,
+  shellTool: 'noone' | 'suo5' = 'noone'
+): { id: JavaComponent; labelKey: string }[] {
   const container = serverContainerId(server.name);
-  return server.shell_types.map((shellType) => {
+  const shellTypes =
+    shellTool === 'suo5' ? server.suo5_shell_types || [] : server.shell_types || [];
+  return shellTypes.map((shellType) => {
     const id = componentIdForShellType(container, shellType);
     return { id, labelKey: labelKeyForComponent(id) };
   });
@@ -311,6 +316,7 @@ export function defaultJavaOptions(): JavaGenOptions {
     obfuscation: { enabled: false },
     obfuscation_scope: 'ALL',
     packer: 'DefaultBase64',
+    shell_tool: 'noone',
     url_pattern: '/*',
     traffic_match: {
       mode: 'header',
@@ -831,6 +837,62 @@ const JavaGenBuildOptionsSection: React.FC<{
   );
 };
 
+const JavaGenSuo5Fields: React.FC<{
+  javaOpts: JavaGenOptions;
+  onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
+}> = ({ javaOpts, onChangeOpts }) => {
+  const { t } = useI18n();
+  return (
+    <div className="flex flex-col gap-3" data-testid="javagen-suo5-gate-fields">
+      <p className="text-[11px] leading-relaxed text-muted-foreground">
+        {t('modal.javagen_suo5_note')}
+      </p>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field>
+          <FieldLabel htmlFor="javagen-suo5-header-name-input">
+            {t('modal.javagen_suo5_header_name')}
+          </FieldLabel>
+          <Input
+            id="javagen-suo5-header-name-input"
+            size="sm"
+            data-testid="javagen-suo5-header-name"
+            className="font-mono text-xs"
+            value={javaOpts.suo5_header_name || ''}
+            onChange={(e) =>
+              onChangeOpts((prev) => ({
+                ...prev,
+                suo5_header_name: e.target.value || undefined,
+              }))
+            }
+            placeholder="User-Agent"
+          />
+          <FieldDescription>{t('modal.javagen_suo5_header_name_hint')}</FieldDescription>
+        </Field>
+        <Field>
+          <FieldLabel htmlFor="javagen-suo5-header-value-input">
+            {t('modal.javagen_suo5_header_value')}
+          </FieldLabel>
+          <Input
+            id="javagen-suo5-header-value-input"
+            size="sm"
+            data-testid="javagen-suo5-header-value"
+            className="font-mono text-xs"
+            value={javaOpts.suo5_header_value || ''}
+            onChange={(e) =>
+              onChangeOpts((prev) => ({
+                ...prev,
+                suo5_header_value: e.target.value || undefined,
+              }))
+            }
+            placeholder={t('modal.javagen_suo5_header_value_placeholder')}
+          />
+          <FieldDescription>{t('modal.javagen_suo5_header_value_hint')}</FieldDescription>
+        </Field>
+      </div>
+    </div>
+  );
+};
+
 export const JavaGenAdvancedForm: React.FC<Props> = ({
   javaGenAvailable,
   javaGenStatusLoading = false,
@@ -849,6 +911,8 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
   onGenerate,
 }) => {
   const { t } = useI18n();
+  const shellTool: 'noone' | 'suo5' = javaOpts.shell_tool === 'suo5' ? 'suo5' : 'noone';
+  const isSuo5 = shellTool === 'suo5';
 
   const hasUrlPattern = supportsUrlPattern(javaOpts.component);
   const isStandalone = isStandaloneComponent(javaOpts.component);
@@ -867,22 +931,53 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
     return [...filtered, { name: 'class', children: [] }];
   }, [javaGenPackers, javaOpts.component]);
 
-  const serverOptions = useMemo(() => {
-    if (javaGenServers.length === 0) return JAVA_CONTAINER_OPTIONS;
-    return javaGenServers.map((server) => {
-      const value = serverContainerId(server.name);
-      return { value, label: JAVA_CONTAINER_LABELS[value] || server.name };
-    });
-  }, [javaGenServers]);
-
   const componentsByContainer = useMemo(() => {
     if (javaGenServers.length === 0) return JAVA_COMPONENTS_BY_CONTAINER;
     return Object.fromEntries(
-      javaGenServers.map((server) => [serverContainerId(server.name), componentsForServer(server)])
+      javaGenServers.map((server) => [
+        serverContainerId(server.name),
+        componentsForServer(server, shellTool),
+      ])
     ) as Record<string, { id: JavaComponent; labelKey: string }[]>;
-  }, [javaGenServers]);
+  }, [javaGenServers, shellTool]);
+
+  const serverOptions = useMemo(() => {
+    if (javaGenServers.length === 0) return JAVA_CONTAINER_OPTIONS;
+    return javaGenServers
+      .filter((server) => componentsForServer(server, shellTool).length > 0)
+      .map((server) => {
+        const value = serverContainerId(server.name);
+        return { value, label: JAVA_CONTAINER_LABELS[value] || server.name };
+      });
+  }, [javaGenServers, shellTool]);
 
   const availableComponents = componentsByContainer[javaOpts.container] || [];
+
+  useEffect(() => {
+    if (!javaGenAvailable || javaGenMode !== 'advanced') return;
+    const availableEntries = Object.entries(componentsByContainer).filter(
+      ([, comps]) => comps.length > 0
+    );
+    if (availableEntries.length === 0) return;
+    if (availableComponents.length === 0) {
+      const [nextContainer, nextComps] = availableEntries[0];
+      onChangeOpts((prev) => ({
+        ...applyComponentSelection(prev, nextComps[0].id),
+        container: nextContainer as JavaContainer,
+      }));
+      return;
+    }
+    if (!availableComponents.some((c) => c.id === javaOpts.component)) {
+      onChangeOpts((prev) => applyComponentSelection(prev, availableComponents[0].id));
+    }
+  }, [
+    availableComponents,
+    componentsByContainer,
+    javaGenAvailable,
+    javaGenMode,
+    javaOpts.component,
+    onChangeOpts,
+  ]);
 
   const urlPatternHint = isWebFlux
     ? t('modal.javagen_url_pattern_webflux')
@@ -890,6 +985,32 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
 
   const formBody = javaGenAvailable && javaGenMode === 'advanced' && (
     <div className="flex flex-col gap-3" data-testid="javagen-advanced-form">
+      <Field>
+        <FieldLabel htmlFor="javagen-shell-tool-select">{t('modal.javagen_shell_tool')}</FieldLabel>
+        <NativeSelect
+          id="javagen-shell-tool-select"
+          size="sm"
+          data-testid="javagen-shell-tool"
+          className="w-full"
+          value={shellTool}
+          onChange={(e) =>
+            onChangeOpts((prev) => ({
+              ...prev,
+              shell_tool: e.target.value === 'suo5' ? 'suo5' : 'noone',
+            }))
+          }
+        >
+          <NativeSelectOption value="noone">
+            {t('modal.javagen_shell_tool_noone')}
+          </NativeSelectOption>
+          <NativeSelectOption value="suo5">Suo5</NativeSelectOption>
+        </NativeSelect>
+        <FieldDescription>
+          {isSuo5
+            ? t('modal.javagen_shell_tool_suo5_hint')
+            : t('modal.javagen_shell_tool_noone_hint')}
+        </FieldDescription>
+      </Field>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field>
           <FieldLabel htmlFor="javagen-container-select">
@@ -1025,11 +1146,15 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
       <Separator />
 
       <div className="flex flex-col gap-2">
-        <JavaGenTrafficGateSection
-          javaOpts={javaOpts}
-          isStandalone={isStandalone}
-          onChangeOpts={onChangeOpts}
-        />
+        {isSuo5 ? (
+          <JavaGenSuo5Fields javaOpts={javaOpts} onChangeOpts={onChangeOpts} />
+        ) : (
+          <JavaGenTrafficGateSection
+            javaOpts={javaOpts}
+            isStandalone={isStandalone}
+            onChangeOpts={onChangeOpts}
+          />
+        )}
 
         {afterTrafficGate}
 

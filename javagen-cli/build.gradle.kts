@@ -74,6 +74,7 @@ dependencies {
     implementation("io.github.reajason:memshell-party-server-spring-webmvc")
     implementation("io.github.reajason:memshell-party-server-spring-webflux")
     implementation("io.github.reajason:memshell-party-server-xxljob")
+    implementation("io.github.reajason:memshell-party-shelltool-suo5")
     implementation("io.github.reajason:memshell-party-packer")
     implementation("com.google.code.gson:gson:2.11.0")
 

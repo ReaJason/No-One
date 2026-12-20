@@ -77,6 +77,12 @@ WebFlux 与 Netty 扁平化产物在不可达方法裁剪后移除私有方法�
 - **密钥轮换回滚**：`POST /api/sites/{id}/rotate-key` 先生成并校验新脚本，成功后写入 SQLite `sites.psk_hex` 与绑定状态；任一步失败时通过独立回滚上下文恢复旧密钥、旧绑定状态、旧运行时和旧 `pending_hash`。
 - **落盘与清理**：脚本下载写临时文件（权限 `0600`）校验通过后原子重命名，失败时删除临时文件。已部署 JSP/JSPX 在加载成功后应从磁盘移除；内存型组件通过容器注销或重启清理。
 
+### 7. Suo5 内存马工具
+
+`JavaOptions.ShellTool` / CLI `shell_tool` 选择内存马工具：空或 `noone` 走默认 NoOne 连接器适配器，`suo5` 走 `memshell-party-shelltool-suo5`（3.0.0，Suo5 2.x 客户端协议）。`javagen.NormalizeShellTool` 在 Go 侧规范并拒绝未知值；`Runner.Generate` 对 Suo5 清除 `TrafficProfile` 与 `TrafficMatch`（Suo5 有独立的 HTTP 隧道协议与 Header 入口门控，不使用 NNEP 流量契约/PSK），`ValidateOptions` 仍校验容器/组件/目标 JDK/Packer 与 URL Pattern，并校验 `suo5_header_name`（HTTP token，最长 128）与 `suo5_header_value`（禁止 CR/LF，最长 512）。Java CLI 的 `generateSuo5` 以 `ShellConfig.shellTool("Suo5")`、`Suo5Config` 的 `headerName`/`headerValue` 生成 `MemShellResult`，复用同一套 `buildArtifact`（class / JSP / Base64 / Agent / FilelessAgent 等 Packer）与回滚指南；`suo5_header_name` 默认 `User-Agent`，`suo5_header_value` 留空时由 memshell-party 随机采样并在部署指南中回报实际值。部署指南固定包含 `Shell Tool: Suo5`、门控 Header 与原值、`./suo5 -t http://<target-url> --ua <value>`（User-Agent）或 `-H '<Header>: <value>'`（其他 Header）连接命令。
+
+`--list-servers` 的每个 `ServerCatalogEntry` 增加可选 `suo5_shell_types`（Go `ServerCatalogEntry.Suo5ShellTypes`），仍只输出拥有 NoOne 类型的服务器（例如 Struts2 仅被 Suo5 支持但不在目录中），前端 `JavaGenAdvancedForm` 的内存马工具选择器在选择 Suo5 时按 `suo5_shell_types` 过滤可选组件并自动回退到该工具支持的首个容器/组件；选择器下方显示 `Suo5 门控 Header` 与 `门控值` 字段（`data-testid="javagen-shell-tool"`、`javagen-suo5-header-name`、`javagen-suo5-header-value`）。JavaGen 运行时分发新增 `lib/memshell-party-shelltool-suo5-3.0.0.jar`、对应 SBOM 条目与 `gradle/verification-metadata.xml` 哈希；`just build-javagen build/javagen` 重新生成并校验 manifest/dependency_lock。
+
 ## 约束与失败行为
 
 1. **单一协议源**：`internal/assets/dist/NoOneConnector.class`（由 `./scripts/build-assets.sh` 编译 `connectors/java/NoOneConnector.java` 产出，Java 1.5 / major 49.0 单类）是唯一内置来源。CLI 构建期将其打入 `META-INF/noone/NoOneConnector.class` 与 `connector.sha256`，用于分发完整性校验；生成适配器不接收或嵌入核心字节码，运行时由 Go 控制面读取同一事实源、重写随机类名并下发，端点校验原始 SHA-256 后装载。

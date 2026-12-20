@@ -194,6 +194,9 @@ export interface JavaGenOptions {
   obfuscation?: { enabled: boolean };
   obfuscation_scope?: 'ALL' | 'MEMSHELL_INJECTOR' | 'INJECTOR' | 'MEMSHELL';
   packer: JavaPacker;
+  shell_tool?: 'noone' | 'suo5';
+  suo5_header_name?: string;
+  suo5_header_value?: string;
   url_pattern?: string;
   class_name?: string;
   traffic_match?: JavaTrafficMatch;
@@ -209,6 +212,7 @@ export interface JavaGenServer {
   name: string;
   minimum_target_jre_version: number;
   shell_types: string[];
+  suo5_shell_types?: string[];
 }
 
 export interface JavaGenStatus {

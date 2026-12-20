@@ -21,6 +21,7 @@ io.github.reajason:memshell-party-server-spring-webflux:3.4.0-SNAPSHOT=compileCl
 io.github.reajason:memshell-party-server-spring-webmvc:3.4.0-SNAPSHOT=compileClasspath,nettyLatestTestImplementation,nettyLatestTestRuntimeClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
 io.github.reajason:memshell-party-server-struts2:3.0.0=compileClasspath,nettyLatestTestImplementation,nettyLatestTestRuntimeClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
 io.github.reajason:memshell-party-server-xxljob:3.2.0=compileClasspath,nettyLatestTestImplementation,nettyLatestTestRuntimeClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+io.github.reajason:memshell-party-shelltool-suo5:3.0.0=compileClasspath,nettyLatestTestImplementation,nettyLatestTestRuntimeClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
 io.github.reajason:memshell-party-stub-jetty:3.0.0=nettyLatestTestImplementation,nettyLatestTestRuntimeClasspath,runtimeClasspath
 io.github.reajason:memshell-party-stub-tomcat:3.0.0=nettyLatestTestImplementation,nettyLatestTestRuntimeClasspath,runtimeClasspath
 io.netty:netty-buffer:4.1.101.Final=testCompileClasspath

@@ -104,6 +104,11 @@ func validateServerCatalog(response serverCatalogResponse) error {
 				return fmt.Errorf("%w: server %q shell_types[%d] is empty", ErrIntegrity, name, typeIndex)
 			}
 		}
+		for typeIndex, shellType := range server.Suo5ShellTypes {
+			if strings.TrimSpace(shellType) == "" {
+				return fmt.Errorf("%w: server %q suo5_shell_types[%d] is empty", ErrIntegrity, name, typeIndex)
+			}
+		}
 	}
 	return nil
 }
@@ -113,10 +118,13 @@ func cloneServerCatalog(servers []ServerCatalogEntry) []ServerCatalogEntry {
 	for index, server := range servers {
 		types := make([]string, len(server.ShellTypes))
 		copy(types, server.ShellTypes)
+		suo5Types := make([]string, len(server.Suo5ShellTypes))
+		copy(suo5Types, server.Suo5ShellTypes)
 		cloned[index] = ServerCatalogEntry{
 			Name:                    server.Name,
 			MinimumTargetJREVersion: server.MinimumTargetJREVersion,
 			ShellTypes:              types,
+			Suo5ShellTypes:          suo5Types,
 		}
 	}
 	return cloned

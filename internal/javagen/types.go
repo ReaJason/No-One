@@ -48,7 +48,10 @@ type JavaOptions struct {
 	InjectorHelperClassName string                  `json:"injector_helper_class_name,omitempty"`
 	Obfuscation             *ObfuscationOptions     `json:"obfuscation,omitempty"`
 	ObfuscationScope        string                  `json:"obfuscation_scope,omitempty"`
-	Packer                  string                  `json:"packer"`                  // registry name, or "class" for raw injector bytes
+	Packer                  string                  `json:"packer"`               // registry name, or "class" for raw injector bytes
+	ShellTool               string                  `json:"shell_tool,omitempty"` // ""/"noone" (default) or "suo5"
+	Suo5HeaderName          string                  `json:"suo5_header_name,omitempty"`
+	Suo5HeaderValue         string                  `json:"suo5_header_value,omitempty"`
 	URLPattern              string                  `json:"url_pattern,omitempty"`   // e.g. "/*" or "/api/noone"
 	ClassName               string                  `json:"class_name,omitempty"`    // optional custom adapter FQCN override
 	TrafficMatch            *TrafficMatch           `json:"traffic_match,omitempty"` // traffic gate configuration
@@ -71,6 +74,9 @@ type Request struct {
 	Obfuscation             *ObfuscationOptions     `json:"obfuscation,omitempty"`
 	ObfuscationScope        string                  `json:"obfuscation_scope,omitempty"`
 	Packer                  string                  `json:"packer"`
+	ShellTool               string                  `json:"shell_tool,omitempty"`
+	Suo5HeaderName          string                  `json:"suo5_header_name,omitempty"`
+	Suo5HeaderValue         string                  `json:"suo5_header_value,omitempty"`
 	URLPattern              string                  `json:"url_pattern,omitempty"`
 	ClassName               string                  `json:"class_name,omitempty"`
 	TrafficMatch            *TrafficMatch           `json:"traffic_match,omitempty"`
@@ -114,6 +120,7 @@ type ServerCatalogEntry struct {
 	Name                    string   `json:"name"`
 	MinimumTargetJREVersion int      `json:"minimum_target_jre_version"`
 	ShellTypes              []string `json:"shell_types"`
+	Suo5ShellTypes          []string `json:"suo5_shell_types,omitempty"`
 }
 
 // Status describes whether the javagen CLI runtime is available.
