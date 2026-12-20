@@ -265,6 +265,16 @@ export interface TrafficCarrier {
   extra_fields?: Record<string, string>;
 }
 
+export interface TrafficRandomSpec {
+  enabled: boolean;
+  query_params?: number;
+  headers?: number;
+  cookies?: number;
+  name_length?: number;
+  value_length?: number;
+  alphabet?: string;
+}
+
 export interface TrafficRequestSpec {
   method: 'POST' | 'PUT' | 'PATCH' | 'GET';
   content_type?: string;
@@ -274,6 +284,7 @@ export interface TrafficRequestSpec {
   headers?: Record<string, string>;
   query_params?: Record<string, string>;
   cookies?: Record<string, string>;
+  random?: TrafficRandomSpec;
 }
 
 export interface TrafficResponseSpec {

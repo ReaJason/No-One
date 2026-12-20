@@ -174,14 +174,15 @@ type MatchRule struct {
 }
 
 type RequestSpec struct {
-	Method      string            `json:"method"`
-	ContentType string            `json:"content_type,omitempty"`
-	Match       []MatchRule       `json:"match,omitempty"`
-	Carrier     CarrierSpec       `json:"carrier"`
-	Encoding    string            `json:"encoding"`
-	Headers     map[string]string `json:"headers,omitempty"`
-	QueryParams map[string]string `json:"query_params,omitempty"`
-	Cookies     map[string]string `json:"cookies,omitempty"`
+	Method      string             `json:"method"`
+	ContentType string             `json:"content_type,omitempty"`
+	Match       []MatchRule        `json:"match,omitempty"`
+	Carrier     CarrierSpec        `json:"carrier"`
+	Encoding    string             `json:"encoding"`
+	Headers     map[string]string  `json:"headers,omitempty"`
+	QueryParams map[string]string  `json:"query_params,omitempty"`
+	Cookies     map[string]string  `json:"cookies,omitempty"`
+	Random      *RandomTrafficSpec `json:"random,omitempty"`
 }
 
 type ResponseSpec struct {
@@ -297,6 +298,9 @@ func (p TrafficProfile) Normalized() TrafficProfile {
 	p.Request.QueryParams = normalizeStringMap(p.Request.QueryParams)
 	p.Request.Cookies = normalizeStringMap(p.Request.Cookies)
 	p.Request.Carrier.ExtraFields = normalizeStringMap(p.Request.Carrier.ExtraFields)
+	if p.Request.Random != nil {
+		p.Request.Random.Normalized()
+	}
 	if len(p.Request.Match) == 0 {
 		p.Request.Match = nil
 	}
@@ -386,6 +390,9 @@ func (p TrafficProfile) Validate() error {
 		if err := validateMatchRule(rule); err != nil {
 			return fmt.Errorf("traffic profile request match: %w", err)
 		}
+	}
+	if err := p.Request.Random.Validate(); err != nil {
+		return fmt.Errorf("traffic profile request random: %w", err)
 	}
 	if err := validateRequestPlaceholders(p.Request); err != nil {
 		return fmt.Errorf("traffic profile request: %w", err)
