@@ -340,7 +340,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
           {scanning && !result ? (
             <div
               data-testid="db-inspector-loading"
-              className="flex min-h-48 flex-col items-center justify-center gap-3 py-10 text-xs text-muted-foreground"
+              className="flex min-h-48 flex-col items-center justify-center gap-3 py-8 text-xs text-muted-foreground"
             >
               <Spinner className="size-5" />
               <span>{t('db.inspector_scanning')}</span>
@@ -371,7 +371,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                     {t('db.inspector_warnings_title', { count: warnings.length })}
                   </AlertTitle>
                   <AlertDescription>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4 font-mono text-[11px]">
+                    <ul className="mt-1 list-disc space-y-1 pl-4 font-mono text-[11px]">
                       {warnings.map((w, idx) => (
                         <li key={`${idx}-${w}`}>{w}</li>
                       ))}
@@ -418,7 +418,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                         <h3 className="text-xs font-semibold tracking-tight text-foreground">
                           {t(GROUP_LABEL_KEY[group.key])}
                         </h3>
-                        <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
+                        <Badge variant="secondary" className="h-4 px-2 font-mono text-[10px]">
                           <span>{group.candidates.length}</span>
                         </Badge>
                       </div>
@@ -469,10 +469,10 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                             >
                               <div className="flex flex-wrap items-start justify-between gap-2">
                                 <div className="flex min-w-0 flex-1 flex-col gap-1">
-                                  <div className="flex flex-wrap items-center gap-1.5">
+                                  <div className="flex flex-wrap items-center gap-2">
                                     <Badge
                                       variant="secondary"
-                                      className="h-5 px-1.5 font-mono text-[10px]"
+                                      className="h-5 px-2 font-mono text-[10px]"
                                     >
                                       <span>{engineMeta.shortLabel}</span>
                                     </Badge>
@@ -484,7 +484,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                     <Badge
                                       variant="outline"
                                       className={cn(
-                                        'h-5 px-1.5 text-[10px]',
+                                        'h-5 px-2 text-[10px]',
                                         confidenceBadge.className
                                       )}
                                     >
@@ -493,7 +493,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                     {candidate.pool_type && (
                                       <Badge
                                         variant="outline"
-                                        className="h-5 px-1.5 font-mono text-[10px]"
+                                        className="h-5 px-2 font-mono text-[10px]"
                                       >
                                         <span>{candidate.pool_type}</span>
                                       </Badge>
@@ -502,7 +502,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                       <Badge
                                         variant="outline"
                                         data-testid={`db-inspector-saved-badge-${candidate.id}`}
-                                        className="h-5 border-status-ok/40 bg-status-ok/10 px-1.5 text-[10px] text-status-ok"
+                                        className="h-5 border-status-ok/40 bg-status-ok/10 px-2 text-[10px] text-status-ok"
                                       >
                                         <HugeiconsIcon
                                           icon={CheckmarkCircle02Icon}
@@ -513,15 +513,15 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                       </Badge>
                                     )}
                                   </div>
-                                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
-                                    <span className="rounded bg-muted px-1 py-0.5 text-[10px]">
+                                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
+                                    <span className="rounded bg-muted px-1 py-1 text-[10px]">
                                       {candidate.source_type}
                                     </span>
                                     <span className="break-all">{candidate.source_detail}</span>
                                   </div>
                                 </div>
 
-                                <div className="flex shrink-0 items-center gap-1.5">
+                                <div className="flex shrink-0 items-center gap-2">
                                   {saved ? (
                                     matchedId && (
                                       <Button
@@ -587,9 +587,9 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                               </div>
 
                               {/* Full plaintext connection details per Full-Visibility / No-Redaction Policy */}
-                              <dl className="grid grid-cols-1 gap-x-4 gap-y-1 rounded-md border border-border/70 bg-muted/20 px-2.5 py-2 text-[11px] sm:grid-cols-2">
+                              <dl className="grid grid-cols-1 gap-x-4 gap-y-1 rounded-md border border-border/70 bg-muted/20 px-3 py-2 text-[11px] sm:grid-cols-2">
                                 {targetStr && (
-                                  <div className="flex min-w-0 flex-col gap-0.5">
+                                  <div className="flex min-w-0 flex-col gap-1">
                                     <dt className="text-[10px] font-medium text-muted-foreground">
                                       {t('db.inspector_field_target')}
                                     </dt>
@@ -599,7 +599,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                   </div>
                                 )}
                                 {usernameValue && (
-                                  <div className="flex min-w-0 flex-col gap-0.5">
+                                  <div className="flex min-w-0 flex-col gap-1">
                                     <dt className="text-[10px] font-medium text-muted-foreground">
                                       {t('db.inspector_field_username')}
                                     </dt>
@@ -609,7 +609,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                   </div>
                                 )}
                                 {passwordValue !== '' && (
-                                  <div className="flex min-w-0 flex-col gap-0.5">
+                                  <div className="flex min-w-0 flex-col gap-1">
                                     <dt className="text-[10px] font-medium text-muted-foreground">
                                       {t('db.inspector_field_password')}
                                     </dt>
@@ -622,7 +622,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                   </div>
                                 )}
                                 {urlValue && (
-                                  <div className="flex min-w-0 flex-col gap-0.5 sm:col-span-2">
+                                  <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
                                     <dt className="text-[10px] font-medium text-muted-foreground">
                                       {t('db.inspector_field_url')}
                                     </dt>
@@ -632,7 +632,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                   </div>
                                 )}
                                 {connStrValue && connStrValue !== urlValue && (
-                                  <div className="flex min-w-0 flex-col gap-0.5 sm:col-span-2">
+                                  <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
                                     <dt className="text-[10px] font-medium text-muted-foreground">
                                       {t('db.inspector_field_conn_string')}
                                     </dt>
@@ -642,7 +642,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                   </div>
                                 )}
                                 {driverClassValue && (
-                                  <div className="flex min-w-0 flex-col gap-0.5">
+                                  <div className="flex min-w-0 flex-col gap-1">
                                     <dt className="text-[10px] font-medium text-muted-foreground">
                                       {t('db.inspector_field_driver')}
                                     </dt>
@@ -652,7 +652,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                   </div>
                                 )}
                                 {driverLibs.length > 0 && (
-                                  <div className="flex min-w-0 flex-col gap-0.5 sm:col-span-2">
+                                  <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
                                     <dt className="text-[10px] font-medium text-muted-foreground">
                                       {t('db.inspector_field_driver_libs')}
                                     </dt>
@@ -662,7 +662,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                                   </div>
                                 )}
                                 {propertiesEntries.length > 0 && (
-                                  <div className="flex min-w-0 flex-col gap-0.5 sm:col-span-2">
+                                  <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
                                     <dt className="text-[10px] font-medium text-muted-foreground">
                                       {t('db.inspector_field_properties')}
                                     </dt>
@@ -709,14 +709,14 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                   {driversOpen && (
                     <div
                       data-testid="db-inspector-drivers-list"
-                      className="flex flex-col gap-1.5 pt-1"
+                      className="flex flex-col gap-2 pt-1"
                     >
                       {availableDrivers.map((drv, idx) => (
                         <div
                           key={`${idx}-${drv.driver_class || drv.provider || drv.backend || drv.jar_path || idx}`}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-2.5 py-1.5 font-mono text-[11px]"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-3 py-2 font-mono text-[11px]"
                         >
-                          <div className="flex min-w-0 flex-col gap-0.5">
+                          <div className="flex min-w-0 flex-col gap-1">
                             {drv.driver_class && (
                               <span className="break-all font-medium text-foreground">
                                 {drv.driver_class}
@@ -739,7 +739,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                             )}
                           </div>
                           {drv.engine_hint && (
-                            <Badge variant="outline" className="h-4 px-1.5 font-mono text-[10px]">
+                            <Badge variant="outline" className="h-4 px-2 font-mono text-[10px]">
                               <span>{drv.engine_hint}</span>
                             </Badge>
                           )}
