@@ -57,6 +57,8 @@ NoOne 采用同一套 React 19 + TypeScript 前端与 Go 控制面，通过条�
 - [`vite.config.ts`](../../frontend/vite.config.ts) 将 React 运行时、双语文案、BudouX 中文分词与进程软件指纹库分别归入 `react-vendor`、`i18n`、`zh-segmenter` 与 `process-signatures` 具名 chunk。[`zhHeadingBreak.ts`](../../frontend/src/lib/zhHeadingBreak.ts) 直接使用 `Parser` 和 `zhHansModel` 处理纯文本，避免引入 BudouX 默认 HTML 处理入口的 Node.js DOM 依赖链。
 - 标准前端构建在 TypeScript 类型检查与 Vite 构建后执行 [`check-chunk-size.mjs`](../../frontend/scripts/check-chunk-size.mjs)，逐一检查 `dist/assets/*.js` 的最终文件大小；任一分包超过 500,000 字节时构建失败，也可通过 `pnpm --dir frontend run check:chunks` 单独检查已生成产物。
 
+- Java 生成页（`generator-file-to-memory-btn`）打开 `FileToMemoryDialog`：粘贴或选择文件马内容后解析并明文展示 PSK/站点身份，复用当前流量模板与高级 JavaGen 配置调用 `POST /api/scripts/file-to-memory`，成功后将产物写入生成区并展示注入/删除文件的部署指南。
+
 ## 约束与失败行为
 
 1. **桌面依赖隔离**：`nogui` 及 Linux 构建严禁链接 `github.com/egoist/mygo` 与 `github.com/ebitengine/purego`；macOS 与 Windows 原生桌面壳在 `!nogui` 构建中链接 `mygo`，由 [`arch_test.go`](../../internal/guardrails/arch_test.go) 的 `TestNoGUIBinaryDecoupledFromMyGo` 验证 `nogui` 与非原生目标解耦；链接器死代码消除由 `TestNothingKeepsEveryMethod` 守护。
@@ -82,3 +84,4 @@ just headless
 just e2e-smoke
 just e2e
 ```
+

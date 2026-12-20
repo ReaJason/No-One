@@ -309,6 +309,13 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 		return nil, fmt.Errorf("%w: invalid site identity: %w", ErrInvalidInput, err)
 	}
 	siteBaseIDHex := hex.EncodeToString(siteBaseID[:])
+	if explicit := strings.ToLower(strings.TrimSpace(opts.SiteBaseIDHex)); explicit != "" {
+		decoded, decodeErr := hex.DecodeString(explicit)
+		if decodeErr != nil || len(decoded) != envelope.SiteBaseIDSize {
+			return nil, fmt.Errorf("%w: site_base_id_hex must be %d hex characters", ErrInvalidInput, envelope.SiteBaseIDSize*2)
+		}
+		siteBaseIDHex = explicit
+	}
 	shellTool, toolErr := NormalizeShellTool(opts.ShellTool)
 	if toolErr != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, toolErr)
@@ -417,6 +424,12 @@ func ValidateOptions(opts JavaOptions) error {
 	shellTool, toolErr := NormalizeShellTool(opts.ShellTool)
 	if toolErr != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidInput, toolErr)
+	}
+	if explicit := strings.ToLower(strings.TrimSpace(opts.SiteBaseIDHex)); explicit != "" {
+		decoded, decodeErr := hex.DecodeString(explicit)
+		if decodeErr != nil || len(decoded) != envelope.SiteBaseIDSize {
+			return fmt.Errorf("%w: site_base_id_hex must be %d hex characters", ErrInvalidInput, envelope.SiteBaseIDSize*2)
+		}
 	}
 	if shellTool == "suo5" {
 		headerName := strings.TrimSpace(opts.Suo5HeaderName)

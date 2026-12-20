@@ -81,6 +81,7 @@ func (s *Server) Routes() []RouteSpec {
 
 		{Method: http.MethodGet, Path: "/api/javagen/status", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleJavaGenStatus},
 		{Method: http.MethodPost, Path: "/api/scripts/preview", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handlePreviewScript},
+		{Method: http.MethodPost, Path: "/api/scripts/file-to-memory", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleConvertFileToMemory},
 		{Method: http.MethodGet, Path: "/api/generator/history", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListGeneratorHistory},
 		{Method: http.MethodPost, Path: "/api/generator/history", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleAppendGeneratorHistory},
 		{Method: http.MethodDelete, Path: "/api/generator/history/{entryId}", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleDeleteGeneratorHistory},

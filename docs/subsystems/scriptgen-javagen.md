@@ -83,6 +83,12 @@ WebFlux 与 Netty 扁平化产物在不可达方法裁剪后移除私有方法�
 
 `--list-servers` 的每个 `ServerCatalogEntry` 增加可选 `suo5_shell_types`（Go `ServerCatalogEntry.Suo5ShellTypes`），仍只输出拥有 NoOne 类型的服务器（例如 Struts2 仅被 Suo5 支持但不在目录中），前端 `JavaGenAdvancedForm` 的内存马工具选择器在选择 Suo5 时按 `suo5_shell_types` 过滤可选组件并自动回退到该工具支持的首个容器/组件；选择器下方显示 `Suo5 门控 Header` 与 `门控值` 字段（`data-testid="javagen-shell-tool"`、`javagen-suo5-header-name`、`javagen-suo5-header-value`）。JavaGen 运行时分发新增 `lib/memshell-party-shelltool-suo5-3.0.0.jar`、对应 SBOM 条目与 `gradle/verification-metadata.xml` 哈希；`just build-javagen build/javagen` 重新生成并校验 manifest/dependency_lock。
 
+### 8. 文件马转无文件内存注入
+
+`POST /api/scripts/file-to-memory`（`handleConvertFileToMemory` → `app.Service.ConvertFileToMemory`）把由 NoOne 生成的 Java JSP 文件马转换为同等连接身份的内存马注入载荷：`ExtractFileShellIdentity` 以正则从 `source_script` 中解析 `NN_PSK_HEX`（64 hex）与 `NN_SITE_BASE_ID_HEX`（24 hex），`JavaOptions.SiteBaseIDHex`（`Runner.Generate` / `ValidateOptions` 校验 24 hex）把显式站点身份传给 JavaGen；转换强制 `shell_tool=noone`，保留解析出的 PSK 与站点身份，复用当前选择/请求中的 `TrafficProfile` 与当前高级 JavaGen 选项（容器、组件、Packer、URL Pattern、流量门控）重新调用 `scriptgen.GenerateWithOptions`，输出 `PreviewScriptResult{script, psk_hex}`。请求体为 `{runtime:"java", profile, traffic_profile_id | traffic_profile, source_script, java_options}`；`source_script` 上限 `MaxFileShellSourceBytes = 4 MiB`，仅支持 Java JSP 文件马身份格式（其他运行时、缺失常量或空 `java_options` 返回 `invalid_input`）。生成的成功结果包含常规 `artifacts`/`deploy_guide`/`rollback_guide`（注入内存组件并删除原文件是操作员显式动作）。
+
+前端 `GeneratorView` 的 Java 运行时标题操作区提供「文件马转无文件」按钮（`generator-file-to-memory-btn`），打开 `FileToMemoryDialog`（`fs-file-to-memory-dialog`）：可粘贴或选择 `.jsp/.jspx/.txt/.java` 文件，实时解析并明文展示 PSK 与站点身份，显示当前高级 JavaGen 目标（容器/组件/Packer），提交后调用接口、写入生成载荷并切换到高级模式展示产物与指南。`JavaGenAdvancedForm` 的 Suo5 选项不影响本转换（转换始终产出 NoOne 内存马）；`api.convertFileToMemory` 收口前端请求。
+
 ## 约束与失败行为
 
 1. **单一协议源**：`internal/assets/dist/NoOneConnector.class`（由 `./scripts/build-assets.sh` 编译 `connectors/java/NoOneConnector.java` 产出，Java 1.5 / major 49.0 单类）是唯一内置来源。CLI 构建期将其打入 `META-INF/noone/NoOneConnector.class` 与 `connector.sha256`，用于分发完整性校验；生成适配器不接收或嵌入核心字节码，运行时由 Go 控制面读取同一事实源、重写随机类名并下发，端点校验原始 SHA-256 后装载。
