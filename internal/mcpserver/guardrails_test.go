@@ -27,6 +27,7 @@ import (
 	"noone/internal/assets"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/sessiontest"
+	"noone/internal/dbmanager"
 	"noone/internal/diag"
 	"noone/internal/httprepeater"
 	"noone/internal/mcpserver"
@@ -172,6 +173,10 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"load_plugin":               {"site_id": siteID, "builtin_id": "diag.sys_info"},
 		"exec_plugin":               {"site_id": siteID, "plugin_id": "custom.probe"},
 		"unload_plugin":             {"site_id": siteID, "plugin_id": "custom.probe"},
+		"db_list_connections":       {"site_id": siteID},
+		"db_inspect":                {"site_id": siteID, "connection_id": "conn-1", "action": "objects"},
+		"db_query":                  {"site_id": siteID, "connection_id": "conn-1", "sql": "SELECT 1"},
+		"db_execute":                {"site_id": siteID, "connection_id": "conn-1", "sql": "DELETE FROM t WHERE id = 1"},
 	}
 }
 
@@ -936,6 +941,7 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		assets.PluginIDBytecodeLoader: {"run_target_toolkit"},
 		assets.PluginIDShiroKey:       {"run_target_toolkit"},
 		assets.PluginIDPrivCore:       {"get_site_privilege_status", "elevate_site", "unelevate_site"},
+		assets.PluginIDDBManager:      {"db_list_connections", "db_inspect", "db_query", "db_execute"},
 	}
 
 	sess := connectMCP(t, st.URL, issued.Token)
@@ -1218,4 +1224,104 @@ func TestArchivedSiteReadOnlyMetadataVsRemoteToolBoundary(t *testing.T) {
 	if hits := outboundHits.Load(); hits != 0 {
 		t.Fatalf("archived site boundary sent %d outbound HTTP requests, want 0", hits)
 	}
+}
+
+func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+
+	mcpSrv := mcpserver.New(svc)
+	dbTools := 0
+	for _, sp := range mcpSrv.Tools() {
+		if sp.Category == "database" {
+			dbTools++
+		}
+	}
+	if dbTools != 4 {
+		t.Fatalf("database MCP tools = %d, want 4", dbTools)
+	}
+	if got := len(mcpSrv.Tools()); got != 41 {
+		t.Fatalf("total MCP tools = %d, want 41", got)
+	}
+	if got := len(app.AllMCPPluginScopes()); got != 14 {
+		t.Fatalf("total MCP scopes = %d, want 14", got)
+	}
+	if !app.IsHighRiskMCPScope(app.ScopeDBWrite) || app.IsHighRiskMCPScope(app.ScopeDBRead) {
+		t.Fatalf("unexpected high-risk scope flags: db:write=%v db:read=%v", app.IsHighRiskMCPScope(app.ScopeDBWrite), app.IsHighRiskMCPScope(app.ScopeDBRead))
+	}
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:    "MCP-DB-Site",
+		Runtime: "java",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	conn, err := svc.CreateDatabaseConnection(ctx, app.AdminActor(), site.ID, dbmanager.ConnectionConfig{
+		Name:     "restricted-sqlite",
+		Engine:   dbmanager.EngineSQLite,
+		Path:     "/etc/secret.sqlite",
+		Password: "db-plaintext-secret",
+		Java: &dbmanager.JavaConnectionOptions{
+			DriverLibs: []string{"/opt/drivers/sqlite.jar"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabaseConnection: %v", err)
+	}
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes:       []string{app.ScopeDBRead, app.ScopeDBWrite},
+		AllowedRoots: []string{"/var/data"},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission: %v", err)
+	}
+
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("start mcp server: %v", err)
+	}
+	defer func() { _ = mcpSrv.Stop(ctx) }()
+	sess := connectMCP(t, st.URL, issued.Token)
+
+	// 1. db_list_connections returns full plaintext connection config including password.
+	listText := callToolOK(t, ctx, sess, "db_list_connections", map[string]any{"site_id": site.ID})
+	if !strings.Contains(listText, "db-plaintext-secret") || !strings.Contains(listText, conn.ID) {
+		t.Fatalf("db_list_connections output missing plaintext password or id: %s", listText)
+	}
+
+	// 2. db_inspect, db_query, db_execute reject paths outside allowed_roots with path_outside_allowed_roots.
+	assertToolErrorContains(t, ctx, sess, "db_inspect", map[string]any{
+		"site_id":       site.ID,
+		"connection_id": conn.ID,
+		"action":        "objects",
+	}, "path_outside_allowed_roots")
+	assertToolErrorContains(t, ctx, sess, "db_query", map[string]any{
+		"site_id":       site.ID,
+		"connection_id": conn.ID,
+		"sql":           "SELECT 1",
+	}, "path_outside_allowed_roots")
+	assertToolErrorContains(t, ctx, sess, "db_execute", map[string]any{
+		"site_id":       site.ID,
+		"connection_id": conn.ID,
+		"sql":           "CREATE TABLE t (id INT)",
+	}, "path_outside_allowed_roots")
+
+	// 3. Inside allowed_roots, db_query still rejects write SQL with read_only_violation.
+	allowedConn, err := svc.CreateDatabaseConnection(ctx, app.AdminActor(), site.ID, dbmanager.ConnectionConfig{
+		Name:   "allowed-sqlite",
+		Engine: dbmanager.EngineSQLite,
+		Path:   "/var/data/app.sqlite",
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabaseConnection(allowed): %v", err)
+	}
+	assertToolErrorContains(t, ctx, sess, "db_query", map[string]any{
+		"site_id":       site.ID,
+		"connection_id": allowedConn.ID,
+		"sql":           "DELETE FROM users",
+	}, "read_only_violation")
 }

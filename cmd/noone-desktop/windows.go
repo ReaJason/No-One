@@ -36,6 +36,22 @@ type desktopWindowManager struct {
 	cascadeIdx    int
 	lastSaveDir   string
 	zoomFactor    float64
+	onSiteClosed  func(siteID string)
+}
+
+func (m *desktopWindowManager) SetSiteWindowCloseListener(fn func(siteID string)) {
+	m.mu.Lock()
+	m.onSiteClosed = fn
+	m.mu.Unlock()
+}
+
+func (m *desktopWindowManager) notifySiteWindowClosed(siteID string) {
+	m.mu.Lock()
+	fn := m.onSiteClosed
+	m.mu.Unlock()
+	if fn != nil && strings.TrimSpace(siteID) != "" {
+		go fn(siteID)
+	}
 }
 
 func newDesktopWindowManager(baseURL, preloadScript string) *desktopWindowManager {
@@ -276,6 +292,7 @@ func (m *desktopWindowManager) OpenSiteWindow(siteID, title, tab, mode string) (
 			delete(m.siteWins, siteID)
 		}
 		m.mu.Unlock()
+		m.notifySiteWindowClosed(siteID)
 		m.notifyMainWindowsChanged()
 	})
 
@@ -300,6 +317,7 @@ func (m *desktopWindowManager) CloseSiteWindow(siteID string) {
 	if win != nil && !win.IsDestroyed() {
 		win.Close()
 	}
+	m.notifySiteWindowClosed(siteID)
 	m.notifyMainWindowsChanged()
 }
 

@@ -23,6 +23,7 @@ const (
 	PluginIDBytecodeLoader = "java.bytecode"
 	PluginIDShiroKey       = "java.shiro_key"
 	PluginIDPrivCore       = "priv.core"
+	PluginIDDBManager      = "db.manager"
 )
 
 const (
@@ -294,6 +295,14 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "java5-universal", PluginID: PluginIDMemoryDump, Runtime: "java", DistPath: "dist/plugins/MemoryDumpPlugin.class", SourcePath: "plugins/memory_dump/java/MemoryDumpPlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "java5-universal", PluginID: PluginIDBytecodeLoader, Runtime: "java", DistPath: "dist/plugins/BytecodeLoaderPlugin.class", SourcePath: "plugins/bytecode_loader/java/BytecodeLoaderPlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "java5-universal", PluginID: PluginIDShiroKey, Runtime: "java", DistPath: "dist/plugins/ShiroKeyPlugin.class", SourcePath: "plugins/shiro_key/java/ShiroKeyPlugin.java", BytecodeMajor: 49, Baseline: true},
+
+	// ==================== db.manager ====================
+	{VariantID: "java5-universal", PluginID: PluginIDDBManager, Runtime: "java", DistPath: "dist/plugins/DbManagerPlugin.class", SourcePath: "plugins/db_manager/java/DbManagerPlugin.java", BytecodeMajor: 49, Baseline: true},
+	{VariantID: "net35-universal", PluginID: PluginIDDBManager, Runtime: "dotnet", DistPath: "dist/plugins/DbManagerPlugin.dll", SourcePath: "plugins/db_manager/dotnet/DbManagerPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: PluginIDDBManager, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DbManagerPlugin_net8.dll", SourcePath: "plugins/db_manager/dotnet/DbManagerPluginModern.cs", Entry: "NoOnePlugin"},
+	{VariantID: "php53-universal", PluginID: PluginIDDBManager, Runtime: "php", DistPath: "dist/plugins/db_manager.php", SourcePath: "plugins/db_manager/php/db_manager.php", Baseline: true},
+	{VariantID: "node16-universal", PluginID: PluginIDDBManager, Runtime: "nodejs", DistPath: "dist/plugins/db_manager.js", SourcePath: "plugins/db_manager/node/db_manager.js", Baseline: true},
+	{VariantID: "asp-universal", PluginID: PluginIDDBManager, Runtime: "asp", DistPath: "dist/plugins/db_manager.asp.js", SourcePath: "plugins/db_manager/asp/db_manager.asp.js", Baseline: true},
 }
 
 func AllPluginVariants() []PluginVariantSpec {

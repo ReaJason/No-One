@@ -28,6 +28,7 @@ import (
 	"noone/internal/comm/session"
 	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
+	"noone/internal/dbmanager"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
@@ -127,6 +128,13 @@ func (s *Server) SetThemeController(tc ThemeController) { s.themeCtrl = tc }
 func (s *Server) SetZoomController(zc ZoomController) { s.zoomCtrl = zc }
 
 func (s *Server) SetFileSaver(saver FileSaver) { s.fileSaver = saver }
+
+func (s *Server) NotifySiteWindowClosed(siteID string) {
+	if s.app == nil || strings.TrimSpace(siteID) == "" {
+		return
+	}
+	s.app.CloseSiteDatabaseSessions(context.Background(), siteID)
+}
 
 func (s *Server) SetAPIURL(raw string) { s.apiURL = strings.TrimRight(strings.TrimSpace(raw), "/") }
 
@@ -470,9 +478,9 @@ func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
 	_ = decodeOptionalJSON(r, &body)
 	tab := strings.TrimSpace(body.Tab)
 	switch tab {
-	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "procnet", "http_repeater", "container", "plugins":
+	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "procnet", "http_repeater", "container", "plugins", "database":
 	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, procnet, http_repeater, container, or plugins")
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, procnet, http_repeater, container, plugins, or database")
 		return
 	}
 	mode := strings.TrimSpace(body.Mode)
@@ -2458,6 +2466,49 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusBadGateway
 		}
 		writeErrCode(w, status, jce.Code, jce.Message)
+		return
+	}
+	if dbe, ok := errors.AsType[*dbmanager.Error](err); ok {
+		status := http.StatusBadGateway
+		switch dbe.Code {
+		case dbmanager.CodeInvalidArgument, dbmanager.CodeSQLSyntaxError, dbmanager.CodeEngineUnsupported, dbmanager.CodeCapabilityUnsupported:
+			status = http.StatusBadRequest
+		case dbmanager.CodeConnectionNotFound, dbmanager.CodeObjectNotFound, dbmanager.CodeCursorNotFound, dbmanager.CodeSessionNotFound:
+			status = http.StatusNotFound
+		case dbmanager.CodePermissionDenied, dbmanager.CodeReadOnlyViolation, dbmanager.CodePathOutsideAllowedRoots, dbmanager.CodeAuthFailed:
+			status = http.StatusForbidden
+		case dbmanager.CodeConstraintViolation, dbmanager.CodeTransactionConflict, dbmanager.CodeTransactionStateError,
+			dbmanager.CodeWorkerAffinityLost, dbmanager.CodeCursorExpired, dbmanager.CodeSessionExpired:
+			status = http.StatusConflict
+		case dbmanager.CodePayloadExceedsCarrier, dbmanager.CodeResultTooLarge:
+			status = http.StatusRequestEntityTooLarge
+		case dbmanager.CodeTimeout:
+			status = http.StatusGatewayTimeout
+		case dbmanager.CodeCancelled, dbmanager.CodeExportCancelled:
+			status = http.StatusConflict
+		case dbmanager.CodeDriverMissing, dbmanager.CodeDriverLoadFailed, dbmanager.CodeDriverJVMIncompatible,
+			dbmanager.CodeDriverNativeLoadFailed, dbmanager.CodeDriverNativeAlreadyLoaded,
+			dbmanager.CodeProviderMissing, dbmanager.CodeCLIMissing, dbmanager.CodeConnectFailed,
+			dbmanager.CodeTLSFailed, dbmanager.CodeConnectionLost, dbmanager.CodeExportFailed, dbmanager.CodeExecFailed:
+			status = http.StatusBadGateway
+		}
+		body := map[string]any{
+			"error_code":    dbe.Code,
+			"error_message": dbe.Message,
+		}
+		if dbe.SQLState != "" {
+			body["sql_state"] = dbe.SQLState
+		}
+		if dbe.VendorCode != "" {
+			body["vendor_code"] = dbe.VendorCode
+		}
+		if dbe.FailedIndex != nil {
+			body["failed_index"] = *dbe.FailedIndex
+		}
+		if len(dbe.Details) > 0 {
+			body["details"] = dbe.Details
+		}
+		writeJSON(w, status, body)
 		return
 	}
 	if se, ok := errors.AsType[*session.SessionError](err); ok {

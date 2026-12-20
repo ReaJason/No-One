@@ -47,6 +47,7 @@ func TestToolRegistryIntegrity(t *testing.T) {
 		"cmd_exec":        true,
 		"privilege":       true,
 		"plugin_manage":   true,
+		"database":        true,
 	}
 	validScopes := map[string]bool{
 		"":                          true,
@@ -62,6 +63,8 @@ func TestToolRegistryIntegrity(t *testing.T) {
 		app.ScopePrivRead:           true,
 		app.ScopePrivManage:         true,
 		app.ScopePluginManage:       true,
+		app.ScopeDBRead:             true,
+		app.ScopeDBWrite:            true,
 	}
 
 	seen := make(map[string]bool, len(specs))
@@ -377,6 +380,10 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"load_plugin":               {"site_id": siteID, "builtin_id": "diag.sys_info"},
 		"exec_plugin":               {"site_id": siteID, "plugin_id": "custom.probe"},
 		"unload_plugin":             {"site_id": siteID, "plugin_id": "custom.probe"},
+		"db_list_connections":       {"site_id": siteID},
+		"db_inspect":                {"site_id": siteID, "connection_id": "conn-1", "action": "objects"},
+		"db_query":                  {"site_id": siteID, "connection_id": "conn-1", "sql": "SELECT 1"},
+		"db_execute":                {"site_id": siteID, "connection_id": "conn-1", "sql": "DELETE FROM t WHERE id = 1"},
 	}
 
 	for _, spec := range specs {

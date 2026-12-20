@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 11
+	SchemaVersion    = 12
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
 
@@ -741,6 +741,9 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if err := s.migrateNNEP2Tables(); err != nil {
+		return err
+	}
+	if err := s.migrateDatabaseTables(); err != nil {
 		return err
 	}
 	if _, err := s.db.Exec(

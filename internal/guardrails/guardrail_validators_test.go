@@ -249,6 +249,8 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
 		routes := []webapi.RouteSpec{
 			{Method: http.MethodDelete, Path: "/api/sites/{id}/files/cache"},
 			{Method: http.MethodDelete, Path: "/api/sites/{id}/procnet/history/{entryId}"},
+			{Method: http.MethodDelete, Path: "/api/sites/{id}/database/history/{entryId}"},
+			{Method: http.MethodDelete, Path: "/api/sites/{id}/database/history"},
 		}
 		lazy := map[string]string{"App.tsx": "const X = lazy(() => import('./X')); return <RouteErrorBoundary />;"}
 		rep := map[string]string{"HttpRepeaterView.tsx": "localStorage.getItem(REPEATER_SPLIT_STORAGE_KEY);"}

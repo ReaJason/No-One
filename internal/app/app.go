@@ -32,6 +32,7 @@ import (
 	"noone/internal/comm/session"
 	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
+	"noone/internal/dbmanager"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
@@ -60,6 +61,8 @@ const (
 	ScopePluginManage       = "plugin:manage"
 	ScopePrivRead           = "priv:read"
 	ScopePrivManage         = "priv:manage"
+	ScopeDBRead             = "db:read"
+	ScopeDBWrite            = "db:write"
 )
 
 func AllMCPPluginScopes() []string {
@@ -76,12 +79,14 @@ func AllMCPPluginScopes() []string {
 		ScopePluginManage,
 		ScopePrivRead,
 		ScopePrivManage,
+		ScopeDBRead,
+		ScopeDBWrite,
 	}
 }
 
 func IsHighRiskMCPScope(scope string) bool {
 	switch scope {
-	case ScopeFileWrite, ScopeCmdExec, ScopeHTTPRepeater, ScopeJavaContainerWrite, ScopePluginManage, ScopePrivManage:
+	case ScopeFileWrite, ScopeCmdExec, ScopeHTTPRepeater, ScopeJavaContainerWrite, ScopePluginManage, ScopePrivManage, ScopeDBWrite:
 		return true
 	default:
 		return false
@@ -164,6 +169,7 @@ type Service struct {
 	transfers     *transferManager
 	onSiteChange  func(siteID string)
 	privileges    *privilege.Manager
+	dbMgr         *dbmanager.Manager
 }
 
 func (s *Service) SetSiteChangeListener(fn func(siteID string)) {
@@ -312,6 +318,8 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return "1.0.0", nil
 	case privilege.PluginID:
 		return privilege.PluginVer, nil
+	case dbmanager.PluginID:
+		return dbmanager.PluginVer, nil
 	default:
 		return "", fmt.Errorf("%w: unknown builtin plugin %q", ErrInvalidInput, pluginID)
 	}
@@ -765,6 +773,13 @@ func Open(opts Options) (*Service, error) {
 		}
 		return nil, fmt.Errorf("recover interrupted runs: %w", err)
 	}
+	if _, err := st.RecoverInterruptedDatabaseExportJobs(context.Background()); err != nil {
+		_ = st.Close()
+		if lf != nil {
+			releaseFileLock(lf)
+		}
+		return nil, fmt.Errorf("recover interrupted database export jobs: %w", err)
+	}
 
 	pingT := opts.PingTimeout
 	if pingT <= 0 {
@@ -793,6 +808,7 @@ func Open(opts Options) (*Service, error) {
 	}
 	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)
 	svc.transfers = newTransferManager(svc, opts.WorkspaceDir)
+	svc.dbMgr = dbmanager.NewManager(st, opts.WorkspaceDir)
 	if err := svc.syncBuiltinTrafficProfiles(context.Background()); err != nil {
 		_ = svc.Close()
 		return nil, fmt.Errorf("sync builtin traffic profiles: %w", err)
@@ -862,6 +878,9 @@ func (s *Service) resolveTrafficProfile(ctx context.Context, id string) (*traffi
 func (s *Service) Close() error {
 	if s.privileges != nil {
 		s.privileges.CleanupAll(context.Background())
+	}
+	if s.dbMgr != nil {
+		s.dbMgr.Close()
 	}
 	if s.transfers != nil {
 		s.transfers.close()
@@ -1379,6 +1398,7 @@ func (s *Service) ArchiveSite(ctx context.Context, siteID string) (*store.Site, 
 		return nil, err
 	}
 	s.cleanupSitePrivilege(ctx, site.ID, "site_archived")
+	s.cleanupSiteDatabase(ctx, site.ID, false)
 	now := nowRFC3339()
 	if err := s.store.SetSiteArchivedAt(ctx, site.ID, &now); err != nil {
 		return nil, err
@@ -1413,6 +1433,7 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 		return err
 	}
 	s.cleanupSitePrivilege(ctx, site.ID, "site_deleted")
+	s.cleanupSiteDatabase(ctx, site.ID, true)
 	if err := s.store.DeleteSite(ctx, site.ID); err != nil {
 		return err
 	}
@@ -2218,6 +2239,7 @@ func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeO
 		return nil, wrapScriptGenError(err)
 	}
 	s.cleanupSitePrivilege(ctx, site.ID, "site_key_rotated")
+	s.cleanupSiteDatabase(ctx, site.ID, false)
 	if err := s.store.UpdateSitePSKHex(ctx, site.ID, newPSKHex); err != nil {
 		return nil, err
 	}
@@ -4455,6 +4477,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{assets.PluginIDMemoryDump, "1.0.0", "Dump the Java heap to an hprof file on the target host using HotSpotDiagnosticMXBean"},
 		{assets.PluginIDBytecodeLoader, "1.0.0", "Load supplied class bytecode and invoke a method, returning the result or exception"},
 		{assets.PluginIDShiroKey, "1.0.0", "Read the live Apache Shiro rememberMe cipher key from memory and optionally replace it"},
+		{dbmanager.PluginID, dbmanager.PluginVer, "Cross-language database management, query console, catalog inspection, row mutations, and exports across all 5 runtimes"},
 	}
 	for _, sp := range specs {
 		resolvedArt, aerr := assets.ResolvePluginArtifact(sp.id, target)
@@ -4644,6 +4667,9 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 	resp, err := pc.PluginUnload(reqCtx, pid)
 	unloadDurMS := time.Since(unloadStarted).Milliseconds()
 	if err == nil {
+		if pid == dbmanager.PluginID || pid == "*" {
+			s.cleanupSiteDatabase(ctx, site.ID, false)
+		}
 		if pid == javacontainer.PluginID {
 			for _, auxID := range javacontainer.AllInternalPluginIDs {
 				_, _ = pc.PluginUnload(reqCtx, auxID)
@@ -5357,6 +5383,12 @@ func errorCodeOf(err error) string {
 	}
 	if pe, ok := errors.AsType[*privilege.Error](err); ok {
 		if code := strings.TrimSpace(pe.Code); code != "" {
+			return code
+		}
+		return "error"
+	}
+	if dbe, ok := errors.AsType[*dbmanager.Error](err); ok {
+		if code := strings.TrimSpace(dbe.Code); code != "" {
 			return code
 		}
 		return "error"

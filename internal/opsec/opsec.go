@@ -32,6 +32,8 @@ const (
 	OperationPluginLoad       = "plugin.load"
 	OperationPluginUnload     = "plugin.unload"
 	OperationPluginExec       = "plugin.exec"
+	OperationDatabaseQuery    = "db.query"
+	OperationDatabaseExec     = "db.exec"
 )
 
 type Operation struct {
@@ -61,6 +63,8 @@ var catalog = []Operation{
 	{ID: OperationPluginLoad, Title: "Plugin load", Warning: "Stages plugin bytecode, assembly, or script payload into target process memory and runtime classloader/cache slots.", NoOpsec: true},
 	{ID: OperationPluginUnload, Title: "Plugin unload", Warning: "Evicts loaded plugin instances from target runtime memory slots via control-plane NNEP traffic.", NoOpsec: true},
 	{ID: OperationPluginExec, Title: "Plugin execution", Warning: "Invokes a target-side plugin action (such as ZIP archiving, egress probing, heap dump, custom bytecode loading, or Shiro key mutation).", NoOpsec: true},
+	{ID: OperationDatabaseQuery, Title: "Database query", Warning: "Opens outbound database connections or reads target database files from the target runtime; leaves database session, authentication, and query audit logs.", NoOpsec: true},
+	{ID: OperationDatabaseExec, Title: "Database mutation", Warning: "Executes write SQL, DDL, transactions, or row mutations against a target-reachable database; alters remote database state and records transaction/query logs.", NoOpsec: true},
 }
 
 var byID = func() map[string]Operation {
@@ -72,26 +76,36 @@ var byID = func() map[string]Operation {
 }()
 
 var routeOperations = map[string]string{
-	"POST /api/sites/{id}/cmd/exec":                       OperationCommandExec,
-	"POST /api/sites/{id}/files/write":                    OperationFileWrite,
-	"POST /api/sites/{id}/files/upload":                   OperationFileUpload,
-	"POST /api/sites/{id}/files/delete":                   OperationFileDelete,
-	"POST /api/sites/{id}/files/mkdir":                    OperationFileMkdir,
-	"POST /api/sites/{id}/files/rename":                   OperationFileRename,
-	"POST /api/sites/{id}/files/attributes":               OperationFileSetAttr,
-	"POST /api/sites/{id}/files/transfers/upload":         OperationFileUpload,
-	"POST /api/sites/{id}/files/transfers/{taskId}/retry": OperationFileTransfer,
-	"POST /api/sites/{id}/portscan":                       OperationPortScan,
-	"POST /api/sites/{id}/procnet":                        OperationProcNet,
-	"POST /api/sites/{id}/http-repeater":                  OperationHTTPRepeater,
-	"POST /api/sites/{id}/transport/upgrade":              OperationTransportUpgrade,
-	"POST /api/sites/{id}/java-container":                 OperationContainerList,
-	"POST /api/sites/{id}/java-container/remove":          OperationContainerRemove,
-	"POST /api/sites/{id}/privilege/elevate":              OperationPrivilegeElev,
-	"POST /api/sites/{id}/privilege/unelevate":            OperationPrivilegeUnelev,
-	"POST /api/sites/{id}/plugins/load":                   OperationPluginLoad,
-	"POST /api/sites/{id}/plugins/unload":                 OperationPluginUnload,
-	"POST /api/sites/{id}/plugins/exec":                   OperationPluginExec,
+	"POST /api/sites/{id}/cmd/exec":                                  OperationCommandExec,
+	"POST /api/sites/{id}/files/write":                               OperationFileWrite,
+	"POST /api/sites/{id}/files/upload":                              OperationFileUpload,
+	"POST /api/sites/{id}/files/delete":                              OperationFileDelete,
+	"POST /api/sites/{id}/files/mkdir":                               OperationFileMkdir,
+	"POST /api/sites/{id}/files/rename":                              OperationFileRename,
+	"POST /api/sites/{id}/files/attributes":                          OperationFileSetAttr,
+	"POST /api/sites/{id}/files/transfers/upload":                    OperationFileUpload,
+	"POST /api/sites/{id}/files/transfers/{taskId}/retry":            OperationFileTransfer,
+	"POST /api/sites/{id}/portscan":                                  OperationPortScan,
+	"POST /api/sites/{id}/procnet":                                   OperationProcNet,
+	"POST /api/sites/{id}/http-repeater":                             OperationHTTPRepeater,
+	"POST /api/sites/{id}/transport/upgrade":                         OperationTransportUpgrade,
+	"POST /api/sites/{id}/java-container":                            OperationContainerList,
+	"POST /api/sites/{id}/java-container/remove":                     OperationContainerRemove,
+	"POST /api/sites/{id}/privilege/elevate":                         OperationPrivilegeElev,
+	"POST /api/sites/{id}/privilege/unelevate":                       OperationPrivilegeUnelev,
+	"POST /api/sites/{id}/plugins/load":                              OperationPluginLoad,
+	"POST /api/sites/{id}/plugins/unload":                            OperationPluginUnload,
+	"POST /api/sites/{id}/plugins/exec":                              OperationPluginExec,
+	"POST /api/sites/{id}/database/connections/{connId}/test":        OperationDatabaseQuery,
+	"POST /api/sites/{id}/database/connections/{connId}/open":        OperationDatabaseQuery,
+	"POST /api/sites/{id}/database/connections/{connId}/catalog":     OperationDatabaseQuery,
+	"POST /api/sites/{id}/database/connections/{connId}/query":       OperationDatabaseQuery,
+	"POST /api/sites/{id}/database/connections/{connId}/fetch":       OperationDatabaseQuery,
+	"POST /api/sites/{id}/database/drivers/inspect":                  OperationDatabaseQuery,
+	"POST /api/sites/{id}/database/exports":                          OperationDatabaseQuery,
+	"POST /api/sites/{id}/database/connections/{connId}/execute":     OperationDatabaseExec,
+	"POST /api/sites/{id}/database/connections/{connId}/mutate":      OperationDatabaseExec,
+	"POST /api/sites/{id}/database/connections/{connId}/transaction": OperationDatabaseExec,
 }
 
 var toolOperations = map[string]string{
@@ -111,6 +125,9 @@ var toolOperations = map[string]string{
 	"exec_plugin":            OperationPluginExec,
 	"elevate_site":           OperationPrivilegeElev,
 	"unelevate_site":         OperationPrivilegeUnelev,
+	"db_inspect":             OperationDatabaseQuery,
+	"db_query":               OperationDatabaseQuery,
+	"db_execute":             OperationDatabaseExec,
 }
 
 // Catalog returns a copy of the OPSEC operation catalogue.

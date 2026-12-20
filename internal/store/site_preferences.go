@@ -86,6 +86,20 @@ type SiteHTTPRepeaterPreferences struct {
 	RespTab         *string `json:"resp_tab,omitempty"`
 }
 
+type SiteDatabasePreferences struct {
+	ActiveConnectionID *string `json:"active_connection_id,omitempty"`
+	SelectedDatabase   *string `json:"selected_database,omitempty"`
+	SelectedSchema     *string `json:"selected_schema,omitempty"`
+	SidebarOpen        *bool   `json:"sidebar_open,omitempty"`
+	SidebarWidth       *int    `json:"sidebar_width,omitempty"`
+	InspectorOpen      *bool   `json:"inspector_open,omitempty"`
+	InspectorWidth     *int    `json:"inspector_width,omitempty"`
+	QuerySplitRatio    *int    `json:"query_split_ratio,omitempty"`
+	EditorFontSize     *int    `json:"editor_font_size,omitempty"`
+	DefaultPageSize    *int    `json:"default_page_size,omitempty"`
+	ExportFormat       *string `json:"export_format,omitempty"`
+}
+
 type SiteWorkspacePreferences struct {
 	SiteID       string                       `json:"site_id,omitempty"`
 	Diagnostics  *SiteDiagnosticsPreferences  `json:"diagnostics,omitempty"`
@@ -94,6 +108,7 @@ type SiteWorkspacePreferences struct {
 	PortScan     *SitePortScanPreferences     `json:"portscan,omitempty"`
 	ProcNet      *SiteProcNetPreferences      `json:"procnet,omitempty"`
 	HTTPRepeater *SiteHTTPRepeaterPreferences `json:"http_repeater,omitempty"`
+	Database     *SiteDatabasePreferences     `json:"database,omitempty"`
 	Connection   *SiteConnectionPreferences   `json:"connection,omitempty"`
 	UpdatedAt    string                       `json:"updated_at,omitempty"`
 }
@@ -105,6 +120,7 @@ type siteWorkspacePreferencesPayload struct {
 	PortScan     *SitePortScanPreferences     `json:"portscan,omitempty"`
 	ProcNet      *SiteProcNetPreferences      `json:"procnet,omitempty"`
 	HTTPRepeater *SiteHTTPRepeaterPreferences `json:"http_repeater,omitempty"`
+	Database     *SiteDatabasePreferences     `json:"database,omitempty"`
 	Connection   *SiteConnectionPreferences   `json:"connection,omitempty"`
 }
 
@@ -157,6 +173,11 @@ func ValidateSiteWorkspacePreferencesPatch(patch SiteWorkspacePreferences) error
 	}
 	if patch.HTTPRepeater != nil {
 		if err := validateHTTPRepeaterPreferences(patch.HTTPRepeater); err != nil {
+			return err
+		}
+	}
+	if patch.Database != nil {
+		if err := validateDatabasePreferences(patch.Database); err != nil {
 			return err
 		}
 	}
@@ -314,6 +335,49 @@ func validateHTTPRepeaterPreferences(p *SiteHTTPRepeaterPreferences) error {
 	}
 	if p.RespTab != nil {
 		if err := validateEnum("http_repeater.resp_tab", *p.RespTab, "body", "headers", "raw"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateDatabasePreferences(p *SiteDatabasePreferences) error {
+	if p.ActiveConnectionID != nil && len(*p.ActiveConnectionID) > 128 {
+		return fmt.Errorf("database.active_connection_id exceeds maximum length")
+	}
+	if p.SelectedDatabase != nil && len(*p.SelectedDatabase) > 256 {
+		return fmt.Errorf("database.selected_database exceeds maximum length")
+	}
+	if p.SelectedSchema != nil && len(*p.SelectedSchema) > 256 {
+		return fmt.Errorf("database.selected_schema exceeds maximum length")
+	}
+	if p.SidebarWidth != nil {
+		if err := validateIntRange("database.sidebar_width", *p.SidebarWidth, 160, 600); err != nil {
+			return err
+		}
+	}
+	if p.InspectorWidth != nil {
+		if err := validateIntRange("database.inspector_width", *p.InspectorWidth, 200, 720); err != nil {
+			return err
+		}
+	}
+	if p.QuerySplitRatio != nil {
+		if err := validateIntRange("database.query_split_ratio", *p.QuerySplitRatio, 20, 80); err != nil {
+			return err
+		}
+	}
+	if p.EditorFontSize != nil {
+		if err := validateIntRange("database.editor_font_size", *p.EditorFontSize, 11, 24); err != nil {
+			return err
+		}
+	}
+	if p.DefaultPageSize != nil {
+		if err := validateIntEnum("database.default_page_size", *p.DefaultPageSize, 50, 100, 200, 500, 1000); err != nil {
+			return err
+		}
+	}
+	if p.ExportFormat != nil {
+		if err := validateEnum("database.export_format", *p.ExportFormat, "csv", "json", "jsonl", "sql", "ddl"); err != nil {
 			return err
 		}
 	}
@@ -492,6 +556,44 @@ func mergeSiteWorkspacePreferencesPayload(dst *siteWorkspacePreferencesPayload, 
 			dst.HTTPRepeater.RespTab = cloneStringPtr(patch.HTTPRepeater.RespTab)
 		}
 	}
+	if patch.Database != nil {
+		if dst.Database == nil {
+			dst.Database = &SiteDatabasePreferences{}
+		}
+		if patch.Database.ActiveConnectionID != nil {
+			dst.Database.ActiveConnectionID = cloneStringPtr(patch.Database.ActiveConnectionID)
+		}
+		if patch.Database.SelectedDatabase != nil {
+			dst.Database.SelectedDatabase = cloneStringPtr(patch.Database.SelectedDatabase)
+		}
+		if patch.Database.SelectedSchema != nil {
+			dst.Database.SelectedSchema = cloneStringPtr(patch.Database.SelectedSchema)
+		}
+		if patch.Database.SidebarOpen != nil {
+			dst.Database.SidebarOpen = cloneBoolPtr(patch.Database.SidebarOpen)
+		}
+		if patch.Database.SidebarWidth != nil {
+			dst.Database.SidebarWidth = cloneIntPtr(patch.Database.SidebarWidth)
+		}
+		if patch.Database.InspectorOpen != nil {
+			dst.Database.InspectorOpen = cloneBoolPtr(patch.Database.InspectorOpen)
+		}
+		if patch.Database.InspectorWidth != nil {
+			dst.Database.InspectorWidth = cloneIntPtr(patch.Database.InspectorWidth)
+		}
+		if patch.Database.QuerySplitRatio != nil {
+			dst.Database.QuerySplitRatio = cloneIntPtr(patch.Database.QuerySplitRatio)
+		}
+		if patch.Database.EditorFontSize != nil {
+			dst.Database.EditorFontSize = cloneIntPtr(patch.Database.EditorFontSize)
+		}
+		if patch.Database.DefaultPageSize != nil {
+			dst.Database.DefaultPageSize = cloneIntPtr(patch.Database.DefaultPageSize)
+		}
+		if patch.Database.ExportFormat != nil {
+			dst.Database.ExportFormat = cloneStringPtr(patch.Database.ExportFormat)
+		}
+	}
 }
 
 func (s *Store) GetSiteWorkspacePreferences(ctx context.Context, siteID string) (*SiteWorkspacePreferences, error) {
@@ -524,6 +626,7 @@ func (s *Store) GetSiteWorkspacePreferences(ctx context.Context, siteID string) 
 		PortScan:     payload.PortScan,
 		ProcNet:      payload.ProcNet,
 		HTTPRepeater: payload.HTTPRepeater,
+		Database:     payload.Database,
 		Connection:   payload.Connection,
 		UpdatedAt:    updatedAt,
 	}, nil
@@ -598,6 +701,7 @@ func (s *Store) PatchSiteWorkspacePreferences(
 		PortScan:     payload.PortScan,
 		ProcNet:      payload.ProcNet,
 		HTTPRepeater: payload.HTTPRepeater,
+		Database:     payload.Database,
 		Connection:   payload.Connection,
 		UpdatedAt:    updatedAt,
 	}, nil

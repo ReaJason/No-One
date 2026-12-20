@@ -683,6 +683,10 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 		"load_plugin",
 		"exec_plugin",
 		"unload_plugin",
+		"db_list_connections",
+		"db_inspect",
+		"db_query",
+		"db_execute",
 	}
 	if st.Runtime != "asp" {
 		tools = append(tools, "file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete", "exec_command")

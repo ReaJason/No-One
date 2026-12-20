@@ -1,0 +1,274 @@
+package dbmanager
+
+import (
+	"fmt"
+	"maps"
+	"strconv"
+	"strings"
+)
+
+func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error) {
+	spec, _ := LookupEngine(cfg.Engine)
+	props := make(map[string]string)
+	maps.Copy(props, cfg.Properties)
+
+	if cfg.Username != "" {
+		props["user"] = cfg.Username
+	}
+	if cfg.Password != "" {
+		props["password"] = cfg.Password
+	}
+
+	driver := ""
+	var libs []string
+	var oracleLoginMode, oracleAddrMode string
+	if cfg.Java != nil {
+		driver = strings.TrimSpace(cfg.Java.DriverClass)
+		libs = append([]string(nil), cfg.Java.DriverLibs...)
+		oracleLoginMode = strings.ToLower(strings.TrimSpace(cfg.Java.OracleLoginMode))
+		oracleAddrMode = strings.ToLower(strings.TrimSpace(cfg.Java.OracleAddressMode))
+	}
+	if driver == "" && len(spec.JavaDrivers) > 0 {
+		driver = spec.JavaDrivers[0]
+	}
+
+	out := &PluginConnectionSpec{
+		Engine:           cfg.Engine,
+		Family:           spec.Family,
+		Backend:          driver,
+		Driver:           driver,
+		Libs:             libs,
+		Host:             cfg.Host,
+		Port:             cfg.Port,
+		Database:         cfg.Database,
+		Schema:           cfg.Schema,
+		User:             cfg.Username,
+		Pass:             cfg.Password,
+		Props:            props,
+		ConnectTimeoutMS: cfg.ConnectTimeoutMS,
+		QueryTimeoutMS:   cfg.QueryTimeoutMS,
+		ReadOnly:         cfg.ReadOnly,
+		PreviewBytes:     DefaultPreviewBytes,
+	}
+
+	connectSec := max(1, (cfg.ConnectTimeoutMS+999)/1000)
+	querySec := max(1, (cfg.QueryTimeoutMS+999)/1000)
+
+	switch cfg.Engine {
+	case EngineMySQL, EngineMariaDB, EngineGaussDBMySQL:
+		scheme := "jdbc:mysql://"
+		if cfg.Engine == EngineMariaDB && strings.Contains(strings.ToLower(driver), "mariadb") {
+			scheme = "jdbc:mariadb://"
+		}
+		if cfg.URLOverride != "" {
+			out.URL = cfg.URLOverride
+		} else {
+			out.URL = fmt.Sprintf("%s%s:%d/%s", scheme, cfg.Host, cfg.Port, cfg.Database)
+		}
+		setDefaultProp(props, "connectTimeout", strconv.Itoa(cfg.ConnectTimeoutMS))
+		setDefaultProp(props, "socketTimeout", strconv.Itoa(cfg.QueryTimeoutMS))
+		if cfg.Charset != "" {
+			setDefaultProp(props, "characterEncoding", cfg.Charset)
+		}
+		sslMode := normalizeMySQLSSLMode(cfg.SSLMode, cfg.SSLVerify)
+		if strings.EqualFold(driver, "com.mysql.jdbc.Driver") {
+			if sslMode == "DISABLED" {
+				setDefaultProp(props, "useSSL", "false")
+			} else {
+				setDefaultProp(props, "useSSL", "true")
+				setDefaultProp(props, "requireSSL", strconv.FormatBool(sslMode != "PREFERRED"))
+				setDefaultProp(props, "verifyServerCertificate", strconv.FormatBool(sslMode == "VERIFY_CA" || sslMode == "VERIFY_IDENTITY"))
+			}
+		} else {
+			setDefaultProp(props, "sslMode", sslMode)
+		}
+		if cfg.CACertPath != "" {
+			setDefaultProp(props, "trustCertificateKeyStoreUrl", cfg.CACertPath)
+		}
+
+	case EnginePostgreSQL, EngineOpenGauss, EngineGaussDB, EngineKingbase:
+		scheme := javaPGScheme(cfg.Engine, driver)
+		if cfg.URLOverride != "" {
+			out.URL = cfg.URLOverride
+		} else {
+			out.URL = fmt.Sprintf("%s%s:%d/%s", scheme, cfg.Host, cfg.Port, cfg.Database)
+		}
+		setDefaultProp(props, "connectTimeout", strconv.Itoa(connectSec))
+		setDefaultProp(props, "socketTimeout", strconv.Itoa(querySec))
+		setDefaultProp(props, "loginTimeout", strconv.Itoa(connectSec))
+		setDefaultProp(props, "ApplicationName", "NoOne")
+		if cfg.Schema != "" {
+			setDefaultProp(props, "currentSchema", cfg.Schema)
+		}
+		if cfg.Charset != "" && cfg.Engine == EngineKingbase {
+			setDefaultProp(props, "clientEncoding", cfg.Charset)
+		}
+		if sslMode := normalizePGSSLMode(cfg.SSLMode, cfg.SSLVerify); sslMode != "" {
+			setDefaultProp(props, "sslmode", sslMode)
+		}
+		if cfg.CACertPath != "" {
+			setDefaultProp(props, "sslrootcert", cfg.CACertPath)
+		}
+		if cfg.ReadOnly {
+			setDefaultProp(props, "readOnly", "true")
+		}
+		if cfg.QueryTimeoutMS > 0 {
+			out.After = append(out.After, fmt.Sprintf("SET statement_timeout = %d", cfg.QueryTimeoutMS))
+		}
+
+	case EngineOracle:
+		switch {
+		case cfg.URLOverride != "":
+			out.URL = cfg.URLOverride
+		case oracleAddrMode == "sid":
+			out.URL = fmt.Sprintf("jdbc:oracle:thin:@%s:%d:%s", cfg.Host, cfg.Port, cfg.Database)
+		default:
+			out.URL = fmt.Sprintf("jdbc:oracle:thin:@//%s:%d/%s", cfg.Host, cfg.Port, cfg.Database)
+		}
+		if oracleLoginMode == "sysdba" || oracleLoginMode == "sysoper" {
+			setDefaultProp(props, "internal_logon", oracleLoginMode)
+		}
+		setDefaultProp(props, "oracle.net.CONNECT_TIMEOUT", strconv.Itoa(cfg.ConnectTimeoutMS))
+		setDefaultProp(props, "oracle.jdbc.ReadTimeout", strconv.Itoa(cfg.QueryTimeoutMS))
+		if cfg.Schema != "" {
+			out.After = append(out.After, "ALTER SESSION SET CURRENT_SCHEMA = "+QuoteIdent(FamilyOracle, cfg.Schema))
+		}
+
+	case EngineDM:
+		// DM JDBC URL prohibits appending "/database" after host:port; map database/schema to schema property.
+		if cfg.URLOverride != "" {
+			out.URL = cfg.URLOverride
+		} else {
+			out.URL = fmt.Sprintf("jdbc:dm://%s:%d", cfg.Host, cfg.Port)
+		}
+		targetSchema := cfg.Schema
+		if targetSchema == "" {
+			targetSchema = cfg.Database
+		}
+		if targetSchema != "" {
+			setDefaultProp(props, "schema", targetSchema)
+			out.After = append(out.After, "SET SCHEMA "+QuoteIdent(FamilyOracle, targetSchema))
+		}
+		setDefaultProp(props, "connectTimeout", strconv.Itoa(cfg.ConnectTimeoutMS))
+		setDefaultProp(props, "socketTimeout", strconv.Itoa(cfg.QueryTimeoutMS))
+
+	case EngineSQLite:
+		targetPath := cfg.Path
+		if targetPath == "" {
+			targetPath = cfg.Database
+		}
+		if cfg.URLOverride != "" {
+			out.URL = cfg.URLOverride
+		} else {
+			out.URL = "jdbc:sqlite:" + targetPath
+		}
+		if cfg.ReadOnly {
+			setDefaultProp(props, "open_mode", "1")
+		}
+		setDefaultProp(props, "busy_timeout", strconv.Itoa(cfg.ConnectTimeoutMS))
+		out.After = append(out.After, fmt.Sprintf("PRAGMA busy_timeout = %d", cfg.ConnectTimeoutMS))
+
+	case EngineSQLServer:
+		if cfg.URLOverride != "" {
+			out.URL = cfg.URLOverride
+		} else {
+			encrypt := "false"
+			trustCert := "true"
+			if strings.EqualFold(cfg.SSLMode, "require") || strings.EqualFold(cfg.SSLMode, "required") || strings.EqualFold(cfg.SSLMode, "verify-ca") || strings.EqualFold(cfg.SSLMode, "verify-full") || cfg.SSLVerify {
+				encrypt = "true"
+				trustCert = strconv.FormatBool(!cfg.SSLVerify)
+			}
+			out.URL = fmt.Sprintf("jdbc:sqlserver://%s:%d;databaseName=%s;encrypt=%s;trustServerCertificate=%s",
+				cfg.Host, cfg.Port, cfg.Database, encrypt, trustCert)
+		}
+		setDefaultProp(props, "loginTimeout", strconv.Itoa(connectSec))
+		setDefaultProp(props, "socketTimeout", strconv.Itoa(cfg.QueryTimeoutMS))
+		setDefaultProp(props, "queryTimeout", strconv.Itoa(querySec))
+		setDefaultProp(props, "applicationName", "NoOne")
+
+	default:
+		if cfg.URLOverride != "" {
+			out.URL = cfg.URLOverride
+		} else if cfg.ConnectionStringOverride != "" {
+			out.URL = cfg.ConnectionStringOverride
+		}
+	}
+
+	return out, nil
+}
+
+func javaPGScheme(engine, driver string) string {
+	lower := strings.ToLower(strings.TrimSpace(driver))
+	switch engine {
+	case EngineOpenGauss:
+		if strings.Contains(lower, "postgresql") {
+			return "jdbc:postgresql://"
+		}
+		return "jdbc:opengauss://"
+	case EngineGaussDB:
+		if strings.Contains(lower, "postgresql") {
+			return "jdbc:postgresql://"
+		}
+		if strings.Contains(lower, "opengauss") {
+			return "jdbc:opengauss://"
+		}
+		return "jdbc:gaussdb://"
+	case EngineKingbase:
+		if lower == "com.kingbase.driver" {
+			return "jdbc:kingbase://"
+		}
+		return "jdbc:kingbase8://"
+	default:
+		return "jdbc:postgresql://"
+	}
+}
+
+func setDefaultProp(props map[string]string, key, val string) {
+	if _, exists := props[key]; !exists && val != "" {
+		props[key] = val
+	}
+}
+
+func normalizeMySQLSSLMode(mode string, verify bool) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "disable", "disabled", "off", "false", "none":
+		return "DISABLED"
+	case "require", "required":
+		return "REQUIRED"
+	case "verify-ca", "verify_ca":
+		return "VERIFY_CA"
+	case "verify-full", "verify_identity", "verify-identity":
+		return "VERIFY_IDENTITY"
+	case "prefer", "preferred", "":
+		if verify {
+			return "VERIFY_IDENTITY"
+		}
+		return "PREFERRED"
+	default:
+		return strings.ToUpper(strings.TrimSpace(mode))
+	}
+}
+
+func normalizePGSSLMode(mode string, verify bool) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "disable", "disabled", "off", "false", "none":
+		return "disable"
+	case "allow":
+		return "allow"
+	case "prefer", "preferred":
+		return "prefer"
+	case "require", "required":
+		return "require"
+	case "verify-ca", "verify_ca":
+		return "verify-ca"
+	case "verify-full", "verify_full", "verify-identity", "verify_identity":
+		return "verify-full"
+	case "":
+		if verify {
+			return "verify-full"
+		}
+		return "prefer"
+	default:
+		return strings.ToLower(strings.TrimSpace(mode))
+	}
+}

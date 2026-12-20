@@ -23,6 +23,7 @@ import (
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
+	"noone/internal/dbmanager"
 	"noone/internal/fsmanager"
 	"noone/internal/javagen"
 	"noone/internal/store"
@@ -241,107 +242,138 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 	}
 
 	probes := map[string]errProbe{
-		"POST /api/dev/session":                                      {http.MethodPost, "/api/dev/session", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/workspace/export":                                 {http.MethodPost, "/api/workspace/export", `{"dest_path":"/tmp/escape.db"}`, "application/json", http.StatusForbidden, "permission_denied"},
-		"GET /api/activity":                                          {http.MethodGet, "/api/activity?from=invalid-ts", "", "", http.StatusBadRequest, "invalid_input"},
-		"GET /api/activity/export":                                   {http.MethodGet, "/api/activity/export?format=xml", "", "", http.StatusBadRequest, "invalid_input"},
-		"POST /api/windows/site/{id}":                                {http.MethodPost, "/api/windows/site/missing-site", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/theme":                                            {http.MethodPost, "/api/theme", `{"mode":"neon"}`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"PUT /api/opsec":                                             {http.MethodPut, "/api/opsec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/text-size":                                        {http.MethodPost, "/api/text-size", `{"size":999}`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/desktop/save-file":                                {http.MethodPost, "/api/desktop/save-file", `{"filename":"../escape.jsp","content":"x"}`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/groups":                                           {http.MethodPost, "/api/groups", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"PATCH /api/groups/{id}":                                     {http.MethodPatch, "/api/groups/missing-group", `{"name":"x"}`, "application/json", http.StatusNotFound, "not_found"},
-		"DELETE /api/groups/{id}":                                    {http.MethodDelete, "/api/groups/missing-group", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/traffic-profiles":                                 {http.MethodPost, "/api/traffic-profiles", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"PATCH /api/traffic-profiles/{id}":                           {http.MethodPatch, "/api/traffic-profiles/missing-tp", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"PATCH /api/traffic-profiles/{id}/password":                  {http.MethodPatch, "/api/traffic-profiles/missing-tp/password", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"DELETE /api/traffic-profiles/{id}":                          {http.MethodDelete, "/api/traffic-profiles/missing-tp", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/traffic-profiles/preview":                         {http.MethodPost, "/api/traffic-profiles/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/scripts/preview":                                  {http.MethodPost, "/api/scripts/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/scripts/file-to-memory":                           {http.MethodPost, "/api/scripts/file-to-memory", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"GET /api/generator/history":                                 {http.MethodGet, "/api/generator/history?limit=invalid", "", "", http.StatusBadRequest, "invalid_input"},
-		"POST /api/generator/history":                                {http.MethodPost, "/api/generator/history", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"DELETE /api/generator/history/{entryId}":                    {http.MethodDelete, "/api/generator/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/test-draft":                                 {http.MethodPost, "/api/sites/test-draft", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites":                                            {http.MethodPost, "/api/sites", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/share-links":                                {http.MethodPost, "/api/sites/share-links", `{"site_ids":["missing-site"]}`, "application/json", http.StatusNotFound, "not_found"},
-		"POST /api/sites/share-links/parse":                          {http.MethodPost, "/api/sites/share-links/parse", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/share-links/import":                         {http.MethodPost, "/api/sites/share-links/import", `{"raw_text":"no-links"}`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"GET /api/sites/{id}":                                        {http.MethodGet, "/api/sites/missing-site", "", "", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/preferences":                            {http.MethodGet, "/api/sites/missing-site/preferences", "", "", http.StatusNotFound, "not_found"},
-		"PUT /api/sites/{id}/preferences":                            {http.MethodPut, "/api/sites/missing-site/preferences", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"PATCH /api/sites/{id}":                                      {http.MethodPatch, "/api/sites/missing-site", `{"name":"x"}`, "application/json", http.StatusNotFound, "not_found"},
-		"DELETE /api/sites/{id}":                                     {http.MethodDelete, "/api/sites/missing-site", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/archive":                               {http.MethodPost, "/api/sites/missing-site/archive", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/unarchive":                             {http.MethodPost, "/api/sites/missing-site/unarchive", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/confirm-credential":                    {http.MethodPost, "/api/sites/missing-site/confirm-credential", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/script":                                {http.MethodPost, "/api/sites/missing-site/script", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/deployment/confirm":                    {http.MethodPost, "/api/sites/missing-site/deployment/confirm", `{"traffic_profile_hash":"x"}`, "application/json", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/rotate-key":                            {http.MethodPost, "/api/sites/missing-site/rotate-key", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/connect":                               {http.MethodPost, "/api/sites/missing-site/connect", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/check":                                 {http.MethodPost, "/api/sites/missing-site/check", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/transport/upgrade":                     {http.MethodPost, "/api/sites/missing-site/transport/upgrade", `{}`, "application/json", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/transport/downgrade":                   {http.MethodPost, "/api/sites/missing-site/transport/downgrade", `{}`, "application/json", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/collect":                               {http.MethodPost, "/api/sites/missing-site/collect", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/portscan":                              {http.MethodPost, "/api/sites/missing-site/portscan", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"GET /api/sites/{id}/portscan/history":                       {http.MethodGet, "/api/sites/missing-site/portscan/history", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/portscan/presets":                                 {http.MethodPost, "/api/portscan/presets", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"PATCH /api/portscan/presets/{id}":                           {http.MethodPatch, "/api/portscan/presets/missing-preset", `{"name":"x","risk_level":"high","ports":[80]}`, "application/json", http.StatusNotFound, "not_found"},
-		"DELETE /api/portscan/presets/{id}":                          {http.MethodDelete, "/api/portscan/presets/missing-preset", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/procnet":                               {http.MethodPost, "/api/sites/missing-site/procnet", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"GET /api/sites/{id}/procnet/history":                        {http.MethodGet, "/api/sites/missing-site/procnet/history", "", "", http.StatusNotFound, "not_found"},
-		"DELETE /api/sites/{id}/procnet/history/{entryId}":           {http.MethodDelete, "/api/sites/missing-site/procnet/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/java-container":                        {http.MethodPost, "/api/sites/missing-site/java-container", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/{id}/java-container/remove":                 {http.MethodPost, "/api/sites/missing-site/java-container/remove", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"GET /api/sites/{id}/java-container/history":                 {http.MethodGet, "/api/sites/missing-site/java-container/history", "", "", http.StatusNotFound, "not_found"},
-		"DELETE /api/sites/{id}/java-container/history/{entryId}":    {http.MethodDelete, "/api/sites/missing-site/java-container/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/cache/summary":                          {http.MethodGet, "/api/sites/missing-site/cache/summary", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/http-repeater":                         {http.MethodPost, "/api/sites/missing-site/http-repeater", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/{id}/http-repeater/preview":                 {http.MethodPost, "/api/sites/missing-site/http-repeater/preview", `{}`, "application/json", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/http-repeater/history":                  {http.MethodGet, "/api/sites/missing-site/http-repeater/history", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/http-repeater/history":                 {http.MethodPost, "/api/sites/missing-site/http-repeater/history", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"GET /api/sites/{id}/snapshots/{runId}":                      {http.MethodGet, "/api/sites/missing-site/snapshots/missing-run", "", "", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/files/list":                             {http.MethodGet, "/api/sites/missing-site/files/list", "", "", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/files/read":                             {http.MethodGet, "/api/sites/missing-site/files/read?path=/etc/hosts", "", "", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/files/cache/dirs":                       {http.MethodGet, "/api/sites/missing-site/files/cache/dirs", "", "", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/files/cache/files":                      {http.MethodGet, "/api/sites/missing-site/files/cache/files", "", "", http.StatusNotFound, "not_found"},
-		"DELETE /api/sites/{id}/files/cache":                         {http.MethodDelete, "/api/sites/missing-site/files/cache", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/files/write":                           {http.MethodPost, "/api/sites/missing-site/files/write", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/{id}/files/upload":                          {http.MethodPost, "/api/sites/missing-site/files/upload", "", "", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/files/download":                         {http.MethodGet, "/api/sites/missing-site/files/download", "", "", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/{id}/files/download-to-workspace":           {http.MethodPost, "/api/sites/missing-site/files/download-to-workspace", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/{id}/files/delete":                          {http.MethodPost, "/api/sites/missing-site/files/delete", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/{id}/files/mkdir":                           {http.MethodPost, "/api/sites/missing-site/files/mkdir", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/{id}/files/rename":                          {http.MethodPost, "/api/sites/missing-site/files/rename", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/{id}/files/attributes":                      {http.MethodPost, "/api/sites/missing-site/files/attributes", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"GET /api/sites/{id}/files/transfers":                        {http.MethodGet, "/api/sites/missing-site/files/transfers", "", "", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/files/transfers/{taskId}":               {http.MethodGet, "/api/sites/missing-site/files/transfers/missing-task", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/files/transfers/upload":                {http.MethodPost, "/api/sites/missing-site/files/transfers/upload", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/files/transfers/download":              {http.MethodPost, "/api/sites/missing-site/files/transfers/download", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/{id}/files/transfers/{taskId}/cancel":       {http.MethodPost, "/api/sites/missing-site/files/transfers/missing-task/cancel", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/files/transfers/{taskId}/retry":        {http.MethodPost, "/api/sites/missing-site/files/transfers/missing-task/retry", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"DELETE /api/sites/{id}/files/transfers/{taskId}":            {http.MethodDelete, "/api/sites/missing-site/files/transfers/missing-task", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/files/transfers/clear":                 {http.MethodPost, "/api/sites/missing-site/files/transfers/clear", "", "", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/files/transfers/{taskId}/artifact":      {http.MethodGet, "/api/sites/missing-site/files/transfers/missing-task/artifact", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/files/transfers/{taskId}/save-desktop": {http.MethodPost, "/api/sites/missing-site/files/transfers/missing-task/save-desktop", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/cmd/exec":                              {http.MethodPost, "/api/sites/missing-site/cmd/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"GET /api/sites/{id}/cmd/history":                            {http.MethodGet, "/api/sites/missing-site/cmd/history", "", "", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/privilege":                              {http.MethodGet, "/api/sites/missing-site/privilege", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/privilege/elevate":                     {http.MethodPost, "/api/sites/missing-site/privilege/elevate", `{}`, "application/json", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/privilege/unelevate":                   {http.MethodPost, "/api/sites/missing-site/privilege/unelevate", "", "", http.StatusNotFound, "not_found"},
-		"PUT /api/sites/{id}/privilege/preferences":                  {http.MethodPut, "/api/sites/missing-site/privilege/preferences", `{}`, "application/json", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/plugins":                                {http.MethodGet, "/api/sites/missing-site/plugins", "", "", http.StatusNotFound, "not_found"},
-		"GET /api/sites/{id}/plugins/cache":                          {http.MethodGet, "/api/sites/missing-site/plugins/cache", "", "", http.StatusNotFound, "not_found"},
-		"DELETE /api/sites/{id}/plugins/cache":                       {http.MethodDelete, "/api/sites/missing-site/plugins/cache", "", "", http.StatusNotFound, "not_found"},
-		"POST /api/sites/{id}/plugins/load":                          {http.MethodPost, "/api/sites/missing-site/plugins/load", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"GET /api/sites/{id}/logs/tail":                              {http.MethodGet, "/api/sites/missing-site/logs/tail", "", "", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/{id}/plugins/unload":                        {http.MethodPost, "/api/sites/missing-site/plugins/unload", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/sites/{id}/plugins/exec":                          {http.MethodPost, "/api/sites/missing-site/plugins/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
-		"POST /api/mcp/start":                                        {http.MethodPost, "/api/mcp/start", `{"address":"0.0.0.0:18765"}`, "application/json", http.StatusBadRequest, "mcp_start_failed"},
-		"PATCH /api/mcp/key":                                         {http.MethodPatch, "/api/mcp/key", `{"status":"disabled"}`, "application/json", http.StatusPreconditionFailed, "mcp_key_not_configured"},
-		"PUT /api/mcp/permissions/{siteId}":                          {http.MethodPut, "/api/mcp/permissions/missing-site", `{"scopes":["file:read"]}`, "application/json", http.StatusNotFound, "not_found"},
-		"DELETE /api/mcp/permissions/{siteId}":                       {http.MethodDelete, "/api/mcp/permissions/missing-site", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/dev/session":                                           {http.MethodPost, "/api/dev/session", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/workspace/export":                                      {http.MethodPost, "/api/workspace/export", `{"dest_path":"/tmp/escape.db"}`, "application/json", http.StatusForbidden, "permission_denied"},
+		"GET /api/activity":                                               {http.MethodGet, "/api/activity?from=invalid-ts", "", "", http.StatusBadRequest, "invalid_input"},
+		"GET /api/activity/export":                                        {http.MethodGet, "/api/activity/export?format=xml", "", "", http.StatusBadRequest, "invalid_input"},
+		"POST /api/windows/site/{id}":                                     {http.MethodPost, "/api/windows/site/missing-site", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/theme":                                                 {http.MethodPost, "/api/theme", `{"mode":"neon"}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PUT /api/opsec":                                                  {http.MethodPut, "/api/opsec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/text-size":                                             {http.MethodPost, "/api/text-size", `{"size":999}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/desktop/save-file":                                     {http.MethodPost, "/api/desktop/save-file", `{"filename":"../escape.jsp","content":"x"}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/groups":                                                {http.MethodPost, "/api/groups", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PATCH /api/groups/{id}":                                          {http.MethodPatch, "/api/groups/missing-group", `{"name":"x"}`, "application/json", http.StatusNotFound, "not_found"},
+		"DELETE /api/groups/{id}":                                         {http.MethodDelete, "/api/groups/missing-group", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/traffic-profiles":                                      {http.MethodPost, "/api/traffic-profiles", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PATCH /api/traffic-profiles/{id}":                                {http.MethodPatch, "/api/traffic-profiles/missing-tp", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PATCH /api/traffic-profiles/{id}/password":                       {http.MethodPatch, "/api/traffic-profiles/missing-tp/password", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/traffic-profiles/{id}":                               {http.MethodDelete, "/api/traffic-profiles/missing-tp", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/traffic-profiles/preview":                              {http.MethodPost, "/api/traffic-profiles/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/scripts/preview":                                       {http.MethodPost, "/api/scripts/preview", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/scripts/file-to-memory":                                {http.MethodPost, "/api/scripts/file-to-memory", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/generator/history":                                      {http.MethodGet, "/api/generator/history?limit=invalid", "", "", http.StatusBadRequest, "invalid_input"},
+		"POST /api/generator/history":                                     {http.MethodPost, "/api/generator/history", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/generator/history/{entryId}":                         {http.MethodDelete, "/api/generator/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/test-draft":                                      {http.MethodPost, "/api/sites/test-draft", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites":                                                 {http.MethodPost, "/api/sites", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/share-links":                                     {http.MethodPost, "/api/sites/share-links", `{"site_ids":["missing-site"]}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/sites/share-links/parse":                               {http.MethodPost, "/api/sites/share-links/parse", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/share-links/import":                              {http.MethodPost, "/api/sites/share-links/import", `{"raw_text":"no-links"}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}":                                             {http.MethodGet, "/api/sites/missing-site", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/preferences":                                 {http.MethodGet, "/api/sites/missing-site/preferences", "", "", http.StatusNotFound, "not_found"},
+		"PUT /api/sites/{id}/preferences":                                 {http.MethodPut, "/api/sites/missing-site/preferences", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PATCH /api/sites/{id}":                                           {http.MethodPatch, "/api/sites/missing-site", `{"name":"x"}`, "application/json", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}":                                          {http.MethodDelete, "/api/sites/missing-site", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/archive":                                    {http.MethodPost, "/api/sites/missing-site/archive", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/unarchive":                                  {http.MethodPost, "/api/sites/missing-site/unarchive", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/confirm-credential":                         {http.MethodPost, "/api/sites/missing-site/confirm-credential", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/script":                                     {http.MethodPost, "/api/sites/missing-site/script", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/deployment/confirm":                         {http.MethodPost, "/api/sites/missing-site/deployment/confirm", `{"traffic_profile_hash":"x"}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/rotate-key":                                 {http.MethodPost, "/api/sites/missing-site/rotate-key", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/connect":                                    {http.MethodPost, "/api/sites/missing-site/connect", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/check":                                      {http.MethodPost, "/api/sites/missing-site/check", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/transport/upgrade":                          {http.MethodPost, "/api/sites/missing-site/transport/upgrade", `{}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/transport/downgrade":                        {http.MethodPost, "/api/sites/missing-site/transport/downgrade", `{}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/collect":                                    {http.MethodPost, "/api/sites/missing-site/collect", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/portscan":                                   {http.MethodPost, "/api/sites/missing-site/portscan", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/portscan/history":                            {http.MethodGet, "/api/sites/missing-site/portscan/history", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/portscan/presets":                                      {http.MethodPost, "/api/portscan/presets", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PATCH /api/portscan/presets/{id}":                                {http.MethodPatch, "/api/portscan/presets/missing-preset", `{"name":"x","risk_level":"high","ports":[80]}`, "application/json", http.StatusNotFound, "not_found"},
+		"DELETE /api/portscan/presets/{id}":                               {http.MethodDelete, "/api/portscan/presets/missing-preset", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/procnet":                                    {http.MethodPost, "/api/sites/missing-site/procnet", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/procnet/history":                             {http.MethodGet, "/api/sites/missing-site/procnet/history", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}/procnet/history/{entryId}":                {http.MethodDelete, "/api/sites/missing-site/procnet/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/java-container":                             {http.MethodPost, "/api/sites/missing-site/java-container", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-container/remove":                      {http.MethodPost, "/api/sites/missing-site/java-container/remove", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/java-container/history":                      {http.MethodGet, "/api/sites/missing-site/java-container/history", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}/java-container/history/{entryId}":         {http.MethodDelete, "/api/sites/missing-site/java-container/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/cache/summary":                               {http.MethodGet, "/api/sites/missing-site/cache/summary", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/http-repeater":                              {http.MethodPost, "/api/sites/missing-site/http-repeater", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/http-repeater/preview":                      {http.MethodPost, "/api/sites/missing-site/http-repeater/preview", `{}`, "application/json", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/http-repeater/history":                       {http.MethodGet, "/api/sites/missing-site/http-repeater/history", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/http-repeater/history":                      {http.MethodPost, "/api/sites/missing-site/http-repeater/history", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/snapshots/{runId}":                           {http.MethodGet, "/api/sites/missing-site/snapshots/missing-run", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/files/list":                                  {http.MethodGet, "/api/sites/missing-site/files/list", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/files/read":                                  {http.MethodGet, "/api/sites/missing-site/files/read?path=/etc/hosts", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/files/cache/dirs":                            {http.MethodGet, "/api/sites/missing-site/files/cache/dirs", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/files/cache/files":                           {http.MethodGet, "/api/sites/missing-site/files/cache/files", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}/files/cache":                              {http.MethodDelete, "/api/sites/missing-site/files/cache", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/files/write":                                {http.MethodPost, "/api/sites/missing-site/files/write", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/upload":                               {http.MethodPost, "/api/sites/missing-site/files/upload", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/files/download":                              {http.MethodGet, "/api/sites/missing-site/files/download", "", "", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/download-to-workspace":                {http.MethodPost, "/api/sites/missing-site/files/download-to-workspace", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/delete":                               {http.MethodPost, "/api/sites/missing-site/files/delete", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/mkdir":                                {http.MethodPost, "/api/sites/missing-site/files/mkdir", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/rename":                               {http.MethodPost, "/api/sites/missing-site/files/rename", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/attributes":                           {http.MethodPost, "/api/sites/missing-site/files/attributes", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/files/transfers":                             {http.MethodGet, "/api/sites/missing-site/files/transfers", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/files/transfers/{taskId}":                    {http.MethodGet, "/api/sites/missing-site/files/transfers/missing-task", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/files/transfers/upload":                     {http.MethodPost, "/api/sites/missing-site/files/transfers/upload", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/files/transfers/download":                   {http.MethodPost, "/api/sites/missing-site/files/transfers/download", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/transfers/{taskId}/cancel":            {http.MethodPost, "/api/sites/missing-site/files/transfers/missing-task/cancel", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/files/transfers/{taskId}/retry":             {http.MethodPost, "/api/sites/missing-site/files/transfers/missing-task/retry", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/sites/{id}/files/transfers/{taskId}":                 {http.MethodDelete, "/api/sites/missing-site/files/transfers/missing-task", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/files/transfers/clear":                      {http.MethodPost, "/api/sites/missing-site/files/transfers/clear", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/files/transfers/{taskId}/artifact":           {http.MethodGet, "/api/sites/missing-site/files/transfers/missing-task/artifact", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/files/transfers/{taskId}/save-desktop":      {http.MethodPost, "/api/sites/missing-site/files/transfers/missing-task/save-desktop", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/cmd/exec":                                   {http.MethodPost, "/api/sites/missing-site/cmd/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/cmd/history":                                 {http.MethodGet, "/api/sites/missing-site/cmd/history", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/privilege":                                   {http.MethodGet, "/api/sites/missing-site/privilege", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/privilege/elevate":                          {http.MethodPost, "/api/sites/missing-site/privilege/elevate", `{}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/privilege/unelevate":                        {http.MethodPost, "/api/sites/missing-site/privilege/unelevate", "", "", http.StatusNotFound, "not_found"},
+		"PUT /api/sites/{id}/privilege/preferences":                       {http.MethodPut, "/api/sites/missing-site/privilege/preferences", `{}`, "application/json", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/plugins":                                     {http.MethodGet, "/api/sites/missing-site/plugins", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/plugins/cache":                               {http.MethodGet, "/api/sites/missing-site/plugins/cache", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}/plugins/cache":                            {http.MethodDelete, "/api/sites/missing-site/plugins/cache", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/plugins/load":                               {http.MethodPost, "/api/sites/missing-site/plugins/load", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/logs/tail":                                   {http.MethodGet, "/api/sites/missing-site/logs/tail", "", "", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/plugins/unload":                             {http.MethodPost, "/api/sites/missing-site/plugins/unload", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/plugins/exec":                               {http.MethodPost, "/api/sites/missing-site/plugins/exec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/database/connections":                        {http.MethodGet, "/api/sites/missing-site/database/connections", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/database/connections":                       {http.MethodPost, "/api/sites/missing-site/database/connections", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/database/connections/{connId}":               {http.MethodGet, "/api/sites/missing-site/database/connections/missing-conn", "", "", http.StatusNotFound, "not_found"},
+		"PUT /api/sites/{id}/database/connections/{connId}":               {http.MethodPut, "/api/sites/missing-site/database/connections/missing-conn", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/sites/{id}/database/connections/{connId}":            {http.MethodDelete, "/api/sites/missing-site/database/connections/missing-conn", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/database/connections/{connId}/test":         {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/test", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/database/connections/{connId}/open":         {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/open", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/database/connections/{connId}/close":        {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/close", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/database/connections/{connId}/catalog":      {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/catalog", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/database/connections/{connId}/query":        {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/query", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/database/connections/{connId}/execute":      {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/execute", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/database/connections/{connId}/fetch":        {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/fetch", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/database/connections/{connId}/cursor/close": {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/cursor/close", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/database/connections/{connId}/cancel":       {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/cancel", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/database/connections/{connId}/mutate":       {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/mutate", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/database/connections/{connId}/transaction":  {http.MethodPost, "/api/sites/missing-site/database/connections/missing-conn/transaction", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/database/drivers/inspect":                   {http.MethodPost, "/api/sites/missing-site/database/drivers/inspect", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/database/history":                            {http.MethodGet, "/api/sites/missing-site/database/history", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}/database/history/{entryId}":               {http.MethodDelete, "/api/sites/missing-site/database/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}/database/history":                         {http.MethodDelete, "/api/sites/missing-site/database/history", `{"confirm":true}`, "application/json", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/database/saved-queries":                      {http.MethodGet, "/api/sites/missing-site/database/saved-queries", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/database/saved-queries":                     {http.MethodPost, "/api/sites/missing-site/database/saved-queries", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PUT /api/sites/{id}/database/saved-queries/{queryId}":            {http.MethodPut, "/api/sites/missing-site/database/saved-queries/missing-q", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/sites/{id}/database/saved-queries/{queryId}":         {http.MethodDelete, "/api/sites/missing-site/database/saved-queries/missing-q", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/database/exports":                           {http.MethodPost, "/api/sites/missing-site/database/exports", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/database/exports":                            {http.MethodGet, "/api/sites/missing-site/database/exports", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/database/exports/{jobId}":                    {http.MethodGet, "/api/sites/missing-site/database/exports/missing-job", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/database/exports/{jobId}/cancel":            {http.MethodPost, "/api/sites/missing-site/database/exports/missing-job/cancel", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/database/exports/{jobId}/artifact":           {http.MethodGet, "/api/sites/missing-site/database/exports/missing-job/artifact", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/database/exports/{jobId}/save-desktop":      {http.MethodPost, "/api/sites/missing-site/database/exports/missing-job/save-desktop", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}/database/exports/{jobId}":                 {http.MethodDelete, "/api/sites/missing-site/database/exports/missing-job", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/mcp/start":                                             {http.MethodPost, "/api/mcp/start", `{"address":"0.0.0.0:18765"}`, "application/json", http.StatusBadRequest, "mcp_start_failed"},
+		"PATCH /api/mcp/key":                                              {http.MethodPatch, "/api/mcp/key", `{"status":"disabled"}`, "application/json", http.StatusPreconditionFailed, "mcp_key_not_configured"},
+		"PUT /api/mcp/permissions/{siteId}":                               {http.MethodPut, "/api/mcp/permissions/missing-site", `{"scopes":["file:read"]}`, "application/json", http.StatusNotFound, "not_found"},
+		"DELETE /api/mcp/permissions/{siteId}":                            {http.MethodDelete, "/api/mcp/permissions/missing-site", "", "", http.StatusNotFound, "not_found"},
 	}
 
 	// Parameterless read-only/idempotent endpoints without error-triggering input parameters.
@@ -433,10 +465,13 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 	}
 
 	var (
-		groupID   string
-		profileID string
-		siteID    string
-		shareLink string
+		groupID    string
+		profileID  string
+		siteID     string
+		shareLink  string
+		dbConnID   string
+		dbSavedQID string
+		dbExportID = "missing-export-job"
 	)
 	shareFixture, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:     "AuditShareFixture",
@@ -751,6 +786,121 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/plugins/exec": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/plugins/exec", []byte(`{"plugin_id":"fs.manager","payload":{}}`), "application/json")
 		},
+		"POST /api/sites/{id}/database/connections": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/database/connections", []byte(`{"name":"AuditDB","engine":"sqlite","path":"/tmp/audit.sqlite"}`), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/sites/{id}/database/connections status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Connection struct {
+					ID string `json:"id"`
+				} `json:"connection"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			dbConnID = resp.Connection.ID
+		},
+		"PUT /api/sites/{id}/database/connections/{connId}": func() {
+			rec := send(http.MethodPut, "/api/sites/"+siteID+"/database/connections/"+dbConnID, []byte(`{"name":"AuditDBUpdated","engine":"sqlite","path":"/tmp/audit2.sqlite"}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/sites/{id}/database/connections/{connId} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/database/connections/{connId}/test": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/connections/"+dbConnID+"/test", nil, "")
+		},
+		"POST /api/sites/{id}/database/connections/{connId}/open": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/connections/"+dbConnID+"/open", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/database/connections/{connId}/close": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/database/connections/"+dbConnID+"/close", []byte(`{}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST database close status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/database/connections/{connId}/catalog": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/connections/"+dbConnID+"/catalog", []byte(`{"action":"objects"}`), "application/json")
+		},
+		"POST /api/sites/{id}/database/connections/{connId}/query": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/connections/"+dbConnID+"/query", []byte(`{"sql":"SELECT 1"}`), "application/json")
+		},
+		"POST /api/sites/{id}/database/connections/{connId}/execute": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/connections/"+dbConnID+"/execute", []byte(`{"sql":"SELECT 1"}`), "application/json")
+		},
+		"POST /api/sites/{id}/database/connections/{connId}/fetch": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/connections/"+dbConnID+"/fetch", []byte(`{"cursor_id":"c1"}`), "application/json")
+		},
+		"POST /api/sites/{id}/database/connections/{connId}/cancel": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/connections/"+dbConnID+"/cancel", []byte(`{"session_id":"s1"}`), "application/json")
+		},
+		"POST /api/sites/{id}/database/connections/{connId}/mutate": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/connections/"+dbConnID+"/mutate", []byte(`{"table":"users","operations":[{"op":"insert","values":{"id":1}}],"preview_sql":true}`), "application/json")
+		},
+		"POST /api/sites/{id}/database/connections/{connId}/transaction": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/connections/"+dbConnID+"/transaction", []byte(`{"session_id":"s1","op":"begin"}`), "application/json")
+		},
+		"POST /api/sites/{id}/database/drivers/inspect": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/drivers/inspect", []byte(`{"engine":"sqlite"}`), "application/json")
+		},
+		"DELETE /api/sites/{id}/database/history": func() {
+			rec := send(http.MethodDelete, "/api/sites/"+siteID+"/database/history", []byte(`{"confirm":true}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE database history status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/database/saved-queries": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/database/saved-queries", []byte(`{"connection_id":"`+dbConnID+`","name":"AuditSavedQ","sql_text":"SELECT 1"}`), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST saved-queries status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Query struct {
+					ID string `json:"id"`
+				} `json:"query"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			dbSavedQID = resp.Query.ID
+		},
+		"PUT /api/sites/{id}/database/saved-queries/{queryId}": func() {
+			rec := send(http.MethodPut, "/api/sites/"+siteID+"/database/saved-queries/"+dbSavedQID, []byte(`{"connection_id":"`+dbConnID+`","name":"AuditSavedQ2","sql_text":"SELECT 2"}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT saved-queries status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"DELETE /api/sites/{id}/database/saved-queries/{queryId}": func() {
+			rec := send(http.MethodDelete, "/api/sites/"+siteID+"/database/saved-queries/"+dbSavedQID, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE saved-queries status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/database/exports": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/database/exports", []byte(`{"connection_id":"`+dbConnID+`","format":"csv","source_sql":"SELECT 1"}`), "application/json")
+			if rec.Code == http.StatusAccepted {
+				var resp struct {
+					Job struct {
+						ID string `json:"id"`
+					} `json:"job"`
+				}
+				_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+				if resp.Job.ID != "" {
+					dbExportID = resp.Job.ID
+				}
+			}
+		},
+		"POST /api/sites/{id}/database/exports/{jobId}/cancel": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/database/exports/"+dbExportID+"/cancel", nil, "")
+		},
+		"GET /api/sites/{id}/database/exports/{jobId}/artifact": func() {
+			_ = send(http.MethodGet, "/api/sites/"+siteID+"/database/exports/"+dbExportID+"/artifact", nil, "")
+		},
+		"DELETE /api/sites/{id}/database/exports/{jobId}": func() {
+			_ = send(http.MethodDelete, "/api/sites/"+siteID+"/database/exports/"+dbExportID, nil, "")
+		},
+		"DELETE /api/sites/{id}/database/connections/{connId}": func() {
+			rec := send(http.MethodDelete, "/api/sites/"+siteID+"/database/connections/"+dbConnID, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE database connection status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
 		"PUT /api/opsec": func() {
 			rec := send(http.MethodPut, "/api/opsec", []byte(`{"enabled":false}`), "application/json")
 			if rec.Code != http.StatusOK {
@@ -870,6 +1020,28 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/plugins/load",
 		"POST /api/sites/{id}/plugins/unload",
 		"POST /api/sites/{id}/plugins/exec",
+		"POST /api/sites/{id}/database/connections",
+		"PUT /api/sites/{id}/database/connections/{connId}",
+		"POST /api/sites/{id}/database/connections/{connId}/test",
+		"POST /api/sites/{id}/database/connections/{connId}/open",
+		"POST /api/sites/{id}/database/connections/{connId}/close",
+		"POST /api/sites/{id}/database/connections/{connId}/catalog",
+		"POST /api/sites/{id}/database/connections/{connId}/query",
+		"POST /api/sites/{id}/database/connections/{connId}/execute",
+		"POST /api/sites/{id}/database/connections/{connId}/fetch",
+		"POST /api/sites/{id}/database/connections/{connId}/cancel",
+		"POST /api/sites/{id}/database/connections/{connId}/mutate",
+		"POST /api/sites/{id}/database/connections/{connId}/transaction",
+		"POST /api/sites/{id}/database/drivers/inspect",
+		"DELETE /api/sites/{id}/database/history",
+		"POST /api/sites/{id}/database/saved-queries",
+		"PUT /api/sites/{id}/database/saved-queries/{queryId}",
+		"DELETE /api/sites/{id}/database/saved-queries/{queryId}",
+		"POST /api/sites/{id}/database/exports",
+		"POST /api/sites/{id}/database/exports/{jobId}/cancel",
+		"GET /api/sites/{id}/database/exports/{jobId}/artifact",
+		"DELETE /api/sites/{id}/database/exports/{jobId}",
+		"DELETE /api/sites/{id}/database/connections/{connId}",
 		"POST /api/mcp/start",
 		"POST /api/mcp/stop",
 		"POST /api/mcp/key/rotate",
@@ -936,6 +1108,14 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 		{"cmd timeout", &cmdexec.Error{Code: "exec_timeout", Message: "timeout"}, http.StatusGatewayTimeout, "exec_timeout"},
 		{"cmd failed", &cmdexec.Error{Code: "exec_failed", Message: "failed"}, http.StatusBadGateway, "exec_failed"},
 		{"plugin error", &session.PluginError{Code: "exec_failed", Detail: "boom"}, http.StatusBadGateway, "exec_failed"},
+		{"db invalid argument", dbmanager.NewError(dbmanager.CodeInvalidArgument, "bad arg"), http.StatusBadRequest, "invalid_argument"},
+		{"db connection not found", dbmanager.NewError(dbmanager.CodeConnectionNotFound, "missing"), http.StatusNotFound, "connection_not_found"},
+		{"db read only violation", dbmanager.NewError(dbmanager.CodeReadOnlyViolation, "write blocked"), http.StatusForbidden, "read_only_violation"},
+		{"db path outside allowed roots", dbmanager.NewError(dbmanager.CodePathOutsideAllowedRoots, "outside"), http.StatusForbidden, "path_outside_allowed_roots"},
+		{"db worker affinity lost", dbmanager.NewError(dbmanager.CodeWorkerAffinityLost, "drift"), http.StatusConflict, "worker_affinity_lost"},
+		{"db payload exceeds carrier limit", dbmanager.NewError(dbmanager.CodePayloadExceedsCarrier, "too big"), http.StatusRequestEntityTooLarge, "payload_exceeds_carrier_limit"},
+		{"db timeout", dbmanager.NewError(dbmanager.CodeTimeout, "timed out"), http.StatusGatewayTimeout, "timeout"},
+		{"db driver jvm incompatible", dbmanager.NewError(dbmanager.CodeDriverJVMIncompatible, "v55 > v52"), http.StatusBadGateway, "driver_jvm_incompatible"},
 		{"invalid input", app.ErrInvalidInput, http.StatusBadRequest, "invalid_input"},
 		{"javagen unavailable", javagen.ErrUnavailable, http.StatusServiceUnavailable, "javagen_unavailable"},
 		{"javagen timeout", javagen.ErrTimeout, http.StatusGatewayTimeout, "javagen_timeout"},

@@ -513,6 +513,8 @@ func validateHistoryAndFrontendBoundaries(storeMethods []string, routes []webapi
 		"DELETE /api/generator/history/{entryId}":                 true,
 		"DELETE /api/sites/{id}/procnet/history/{entryId}":        true,
 		"DELETE /api/sites/{id}/java-container/history/{entryId}": true,
+		"DELETE /api/sites/{id}/database/history/{entryId}":       true,
+		"DELETE /api/sites/{id}/database/history":                 true,
 	}
 	for _, rt := range routes {
 		if rt.Method != http.MethodDelete {

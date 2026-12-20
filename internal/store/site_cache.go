@@ -128,20 +128,23 @@ type JavaContainerHistoryEntry struct {
 }
 
 type SiteCacheSummary struct {
-	SiteID          string `json:"site_id"`
-	Snapshots       int    `json:"snapshots"`
-	FSDirs          int    `json:"fs_dirs"`
-	FSFiles         int    `json:"fs_files"`
-	FSTransfers     int    `json:"fs_transfers"`
-	CmdHistory      int    `json:"cmd_history"`
-	PortScans       int    `json:"port_scans"`
-	ProcNet         int    `json:"proc_net"`
-	HTTPRepeater    int    `json:"http_repeater"`
-	JavaContainer   int    `json:"java_container"`
-	PluginsSnapshot bool   `json:"plugins_snapshot"`
-	PluginActions   int    `json:"plugin_actions"`
-	TotalRecords    int    `json:"total_records"`
-	LatestAt        string `json:"latest_at,omitempty"`
+	SiteID               string `json:"site_id"`
+	Snapshots            int    `json:"snapshots"`
+	FSDirs               int    `json:"fs_dirs"`
+	FSFiles              int    `json:"fs_files"`
+	FSTransfers          int    `json:"fs_transfers"`
+	CmdHistory           int    `json:"cmd_history"`
+	PortScans            int    `json:"port_scans"`
+	ProcNet              int    `json:"proc_net"`
+	HTTPRepeater         int    `json:"http_repeater"`
+	JavaContainer        int    `json:"java_container"`
+	PluginsSnapshot      bool   `json:"plugins_snapshot"`
+	PluginActions        int    `json:"plugin_actions"`
+	DatabaseHistory      int    `json:"database_history"`
+	DatabaseSavedQueries int    `json:"database_saved_queries"`
+	DatabaseExports      int    `json:"database_exports"`
+	TotalRecords         int    `json:"total_records"`
+	LatestAt             string `json:"latest_at,omitempty"`
 }
 
 func NormalizeRemotePathKey(raw string) string {
@@ -1211,6 +1214,7 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 	}
 	var (
 		snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, procTS, httpTS, javaContTS, plugSnapTS, plugActTS string
+		dbHistTS, dbSavedTS, dbExpTS                                                                    string
 		plugSnapCount                                                                                   int
 	)
 	queries := []countQuery{
@@ -1225,6 +1229,9 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_java_container_history WHERE site_id = ?`, &summary.JavaContainer, &javaContTS},
 		{`SELECT COUNT(*), COALESCE(MAX(cached_at), '') FROM site_plugin_snapshots WHERE site_id = ?`, &plugSnapCount, &plugSnapTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_plugin_history WHERE site_id = ?`, &summary.PluginActions, &plugActTS},
+		{`SELECT COUNT(*), COALESCE(MAX(executed_at), '') FROM database_query_history WHERE site_id = ?`, &summary.DatabaseHistory, &dbHistTS},
+		{`SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM database_saved_queries WHERE site_id = ?`, &summary.DatabaseSavedQueries, &dbSavedTS},
+		{`SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM database_export_jobs WHERE site_id = ?`, &summary.DatabaseExports, &dbExpTS},
 	}
 
 	for _, q := range queries {
@@ -1235,9 +1242,10 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 	summary.PluginsSnapshot = plugSnapCount > 0
 	summary.TotalRecords = summary.Snapshots + summary.FSDirs + summary.FSFiles + summary.FSTransfers +
 		summary.CmdHistory + summary.PortScans + summary.ProcNet + summary.HTTPRepeater +
-		summary.JavaContainer + plugSnapCount + summary.PluginActions
+		summary.JavaContainer + plugSnapCount + summary.PluginActions +
+		summary.DatabaseHistory + summary.DatabaseSavedQueries + summary.DatabaseExports
 
-	for _, ts := range []string{snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, procTS, httpTS, javaContTS, plugSnapTS, plugActTS} {
+	for _, ts := range []string{snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, procTS, httpTS, javaContTS, plugSnapTS, plugActTS, dbHistTS, dbSavedTS, dbExpTS} {
 		if ts != "" && ts > summary.LatestAt {
 			summary.LatestAt = ts
 		}

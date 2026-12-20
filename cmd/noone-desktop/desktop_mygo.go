@@ -20,6 +20,7 @@ func runDesktopApp(cfg desktopRunConfig) error {
 		return fmt.Errorf("initialize desktop session: %w", err)
 	}
 	winMgr := newDesktopWindowManager(cfg.uiURL, preloadScript)
+	winMgr.SetSiteWindowCloseListener(cfg.apiSrv.NotifySiteWindowClosed)
 	cfg.apiSrv.SetWindowManager(winMgr)
 	cfg.apiSrv.SetThemeController(winMgr)
 	cfg.apiSrv.SetZoomController(winMgr)

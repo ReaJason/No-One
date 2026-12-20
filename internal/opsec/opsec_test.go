@@ -44,6 +44,24 @@ func TestCatalogAndRouteToolMappings(t *testing.T) {
 	if _, ok := ToolOperation("file_list"); ok {
 		t.Fatal("file_list tools must not be classified NO OPSEC")
 	}
+	if op, ok := ToolOperation("db_query"); !ok || op.ID != OperationDatabaseQuery || !op.NoOpsec {
+		t.Fatalf("db_query tool mapping = %+v, %v", op, ok)
+	}
+	if op, ok := ToolOperation("db_inspect"); !ok || op.ID != OperationDatabaseQuery || !op.NoOpsec {
+		t.Fatalf("db_inspect tool mapping = %+v, %v", op, ok)
+	}
+	if op, ok := ToolOperation("db_execute"); !ok || op.ID != OperationDatabaseExec || !op.NoOpsec {
+		t.Fatalf("db_execute tool mapping = %+v, %v", op, ok)
+	}
+	if _, ok := ToolOperation("db_list_connections"); ok {
+		t.Fatal("db_list_connections must not be classified NO OPSEC")
+	}
+	if op, ok := RoutePatternOperation("POST /api/sites/{id}/database/connections/{connId}/query"); !ok || op.ID != OperationDatabaseQuery {
+		t.Fatalf("database query route mapping = %+v, %v", op, ok)
+	}
+	if op, ok := RoutePatternOperation("POST /api/sites/{id}/database/connections/{connId}/mutate"); !ok || op.ID != OperationDatabaseExec {
+		t.Fatalf("database mutate route mapping = %+v, %v", op, ok)
+	}
 	routesCopy := RouteMappings()
 	routesCopy["GET /api/mutated"] = OperationCommandExec
 	if _, ok := RoutePatternOperation("GET /api/mutated"); ok {

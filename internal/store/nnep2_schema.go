@@ -277,6 +277,12 @@ func (s *Store) seedBuiltinCapabilities() error {
 			SupportedRuntimes: []string{"java"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["show","set"]},"key":{"type":"string","description":"New AES key as hex or base64 (16/24/32 bytes)"},"new_key":{"type":"string"}}}`,
 		},
+		{
+			PluginID: "db.manager", Version: "1.0.0",
+			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"a":{"type":"string","enum":["hello","open","test","close","ping","query","exec","meta_fallback","tx","fetch","close_cursor","cancel","drivers"]},"sid":{"type":"string"},"q":{"type":"string"},"mx":{"type":"integer"},"bb":{"type":"integer"},"to":{"type":"integer"},"ro":{"type":"boolean"}}}`,
+		},
 	}
 	for _, entry := range builtins {
 		if _, err := s.db.Exec(
