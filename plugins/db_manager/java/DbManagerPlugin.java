@@ -51,6 +51,7 @@ import java.util.zip.ZipFile;
 public final class DbManagerPlugin {
 
     private static final int MAX_SESSIONS = 16;
+    private static final int MAX_LOADER_CACHE = 16;
     private static final long SESSION_IDLE_MS = 600000L;
     private static final int MAX_CURSORS_PER_SESSION = 4;
     private static final long CURSOR_IDLE_MS = 180000L;
@@ -112,7 +113,7 @@ public final class DbManagerPlugin {
 
     private static final Object STATE_LOCK = new Object();
     private static final Map SESSIONS = new LinkedHashMap();
-    private static final Map LOADER_CACHE = new HashMap();
+    private static final Map LOADER_CACHE = new LinkedHashMap();
     private static final Map DRIVER_CACHE = new HashMap();
     private static long sessionSeq = 0L;
     private static long cursorSeq = 0L;
@@ -565,11 +566,26 @@ public final class DbManagerPlugin {
                     return;
                 }
                 closeAllSessionCursors(sess);
+                boolean committed = false;
                 try {
                     conn.commit();
+                    committed = true;
                 } finally {
                     sess[SESS_IN_TX] = Boolean.FALSE;
-                    try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                    if (committed) {
+                        try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                    } else {
+                        boolean cleaned = false;
+                        try {
+                            conn.rollback();
+                            cleaned = true;
+                        } catch (Throwable ignored) {}
+                        if (cleaned) {
+                            try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                        } else {
+                            removeAndCloseSession(sid);
+                        }
+                    }
                 }
             } else if ("rollback".equals(op)) {
                 if (!inTx) {
@@ -577,11 +593,17 @@ public final class DbManagerPlugin {
                     return;
                 }
                 closeAllSessionCursors(sess);
+                boolean rbOk = false;
                 try {
                     conn.rollback();
+                    rbOk = true;
                 } finally {
                     sess[SESS_IN_TX] = Boolean.FALSE;
-                    try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                    if (rbOk) {
+                        try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                    } else {
+                        removeAndCloseSession(sid);
+                    }
                 }
             } else {
                 emitError(out, nativeTypes, "invalid_argument", "unsupported tx op: " + op, null, null);
@@ -619,9 +641,11 @@ public final class DbManagerPlugin {
                 sess[SESS_CANCELLED] = Boolean.TRUE;
             }
         }
+        boolean cancelled = false;
         if (active != null) {
             try {
                 active.cancel();
+                cancelled = true;
             } catch (Throwable t) {
                 String cname = t.getClass().getName();
                 if (cname.indexOf("NotSupported") >= 0 || cname.indexOf("UnsupportedOperation") >= 0) {
@@ -633,7 +657,7 @@ public final class DbManagerPlugin {
             }
         }
         StringBuilder sb = new StringBuilder(128);
-        sb.append("{\"kind\":\"ok\",\"session\":");
+        sb.append("{\"kind\":\"ok\",\"cancelled\":").append(cancelled ? "true" : "false").append(",\"session\":");
         appendSessionJson(sb, sess);
         sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
         emitSuccess(out, nativeTypes, sid, sb.toString());
@@ -698,8 +722,8 @@ public final class DbManagerPlugin {
         try {
             if (params != null && !params.isEmpty()) {
                 PreparedStatement ps = conn.prepareStatement(sql);
-                bindParams(ps, params);
                 stmt = ps;
+                bindParams(ps, params);
             } else {
                 stmt = conn.createStatement();
             }
@@ -837,7 +861,8 @@ public final class DbManagerPlugin {
 
         try {
             if (!batchStmts.isEmpty()) {
-                executeBatch(conn, sess, sid, batchStmts, atomic, maxRows, byteBudget, previewBytes, timeoutMs, t0, out, nativeTypes);
+                List stBounds = argList(args, "st_bounds");
+                executeBatch(conn, sess, sid, batchStmts, stBounds, atomic, maxRows, byteBudget, previewBytes, timeoutMs, t0, out, nativeTypes);
             } else {
                 executeSingleExec(conn, sess, sid, server, caps, singleSql, params, hasMinAff, minAff, hasMaxAff, maxAff,
                     maxRows, byteBudget, previewBytes, timeoutMs, t0, out, nativeTypes);
@@ -874,16 +899,25 @@ public final class DbManagerPlugin {
                 } else {
                     try {
                         sp = conn.setSavepoint();
-                    } catch (Throwable ignored) {
-                        sp = null;
+                    } catch (Throwable spErr) {
+                        emitError(out, nativeTypes, "capability_unsupported",
+                            "cannot enforce affected-row guard inside active transaction: savepoint creation failed (" + formatThrowable(spErr) + ")",
+                            extractSqlState(spErr), extractVendorCode(spErr));
+                        return;
+                    }
+                    if (sp == null) {
+                        emitError(out, nativeTypes, "capability_unsupported",
+                            "cannot enforce affected-row guard inside active transaction: driver returned null savepoint",
+                            null, null);
+                        return;
                     }
                 }
             }
 
             if (params != null && !params.isEmpty()) {
                 PreparedStatement ps = conn.prepareStatement(sql);
-                bindParams(ps, params);
                 stmt = ps;
+                bindParams(ps, params);
             } else {
                 stmt = conn.createStatement();
             }
@@ -908,15 +942,19 @@ public final class DbManagerPlugin {
 
                 long affCheck = rows.size();
                 if (needGuard && ((hasMinAff && affCheck < minAff) || (hasMaxAff && affCheck > maxAff))) {
-                    rollbackGuard(conn, startedTempTx, sp);
+                    boolean rbOk = rollbackGuard(conn, sess, sid, startedTempTx, sp);
                     startedTempTx = false;
-                    emitError(out, nativeTypes, "constraint_violation",
-                        "affected rows " + affCheck + " outside expected bounds [" + (hasMinAff ? String.valueOf(minAff) : "*") + ", " + (hasMaxAff ? String.valueOf(maxAff) : "*") + "]",
-                        null, null);
+                    sp = null;
+                    String msg = "affected rows " + affCheck + " outside expected bounds [" + (hasMinAff ? String.valueOf(minAff) : "*") + ", " + (hasMaxAff ? String.valueOf(maxAff) : "*") + "]";
+                    if (!rbOk) {
+                        msg = msg + "; rollback failed and connection was closed";
+                    }
+                    emitError(out, nativeTypes, "constraint_violation", msg, null, null);
                     return;
                 }
                 commitGuard(conn, startedTempTx, sp);
                 startedTempTx = false;
+                sp = null;
 
                 String json = buildRowsJson("rows", server, sess, caps, cols, rows, hasMore, "",
                     truncated, budgetExhausted, warnings, System.currentTimeMillis() - t0);
@@ -930,15 +968,19 @@ public final class DbManagerPlugin {
                     aff = 0L;
                 }
                 if (needGuard && ((hasMinAff && aff < minAff) || (hasMaxAff && aff > maxAff))) {
-                    rollbackGuard(conn, startedTempTx, sp);
+                    boolean rbOk = rollbackGuard(conn, sess, sid, startedTempTx, sp);
                     startedTempTx = false;
-                    emitError(out, nativeTypes, "constraint_violation",
-                        "affected rows " + aff + " outside expected bounds [" + (hasMinAff ? String.valueOf(minAff) : "*") + ", " + (hasMaxAff ? String.valueOf(maxAff) : "*") + "]",
-                        null, null);
+                    sp = null;
+                    String msg = "affected rows " + aff + " outside expected bounds [" + (hasMinAff ? String.valueOf(minAff) : "*") + ", " + (hasMaxAff ? String.valueOf(maxAff) : "*") + "]";
+                    if (!rbOk) {
+                        msg = msg + "; rollback failed and connection was closed";
+                    }
+                    emitError(out, nativeTypes, "constraint_violation", msg, null, null);
                     return;
                 }
                 commitGuard(conn, startedTempTx, sp);
                 startedTempTx = false;
+                sp = null;
 
                 StringBuilder sb = new StringBuilder(256);
                 sb.append("{\"kind\":\"update\",\"affected_rows\":").append(aff);
@@ -958,7 +1000,7 @@ public final class DbManagerPlugin {
             }
         } catch (Throwable t) {
             if (startedTempTx || sp != null) {
-                rollbackGuard(conn, startedTempTx, sp);
+                rollbackGuard(conn, sess, sid, startedTempTx, sp);
             }
             boolean wasCancelled = sess != null && isSessionCancelled(sess);
             String code = wasCancelled ? "cancelled" : mapThrowableCode(t, false);
@@ -970,24 +1012,61 @@ public final class DbManagerPlugin {
     }
 
     private void executeBatch(
-        Connection conn, Object[] sess, String sid, List stmts, boolean atomic,
+        Connection conn, Object[] sess, String sid, List stmts, List stBounds, boolean atomic,
         int maxRows, int byteBudget, int previewBytes, int timeoutMs, long t0,
         Map out, boolean nativeTypes
     ) {
         boolean inExplicitTx = sess != null && Boolean.TRUE.equals(sess[SESS_IN_TX]);
+        boolean hasAnyBounds = false;
+        if (stBounds != null) {
+            for (int bi = 0; bi < stBounds.size(); bi++) {
+                Object bObj = stBounds.get(bi);
+                if (bObj instanceof Map) {
+                    Map bm = (Map) bObj;
+                    if (bm.get("min_aff") != null || bm.get("max_aff") != null) {
+                        hasAnyBounds = true;
+                        break;
+                    }
+                }
+            }
+        }
+        boolean needAtomic = atomic || hasAnyBounds;
         boolean startedTempTx = false;
+        Savepoint batchSp = null;
         StringBuilder resultsJson = new StringBuilder(512);
         resultsJson.append('[');
         long totalAffected = 0L;
         int usedBytes = 128;
 
         try {
-            if (atomic && !inExplicitTx) {
-                conn.setAutoCommit(false);
-                startedTempTx = true;
+            if (needAtomic) {
+                if (!inExplicitTx) {
+                    conn.setAutoCommit(false);
+                    startedTempTx = true;
+                } else {
+                    try {
+                        batchSp = conn.setSavepoint();
+                    } catch (Throwable spErr) {
+                        emitError(out, nativeTypes, "capability_unsupported",
+                            "cannot execute atomic batch inside active transaction: savepoint creation failed (" + formatThrowable(spErr) + ")",
+                            extractSqlState(spErr), extractVendorCode(spErr));
+                        return;
+                    }
+                    if (batchSp == null) {
+                        emitError(out, nativeTypes, "capability_unsupported",
+                            "cannot execute atomic batch inside active transaction: driver returned null savepoint",
+                            null, null);
+                        return;
+                    }
+                }
             }
             for (int i = 0; i < stmts.size(); i++) {
                 String sql = (String) stmts.get(i);
+                Map boundMap = (stBounds != null && i < stBounds.size() && stBounds.get(i) instanceof Map) ? (Map) stBounds.get(i) : null;
+                boolean stHasMin = boundMap != null && boundMap.get("min_aff") != null;
+                boolean stHasMax = boundMap != null && boundMap.get("max_aff") != null;
+                long stMin = stHasMin ? argLong(boundMap, "min_aff", 0L) : 0L;
+                long stMax = stHasMax ? argLong(boundMap, "max_aff", Long.MAX_VALUE) : Long.MAX_VALUE;
                 long stStart = System.currentTimeMillis();
                 Statement stmt = null;
                 ResultSet rs = null;
@@ -1015,6 +1094,16 @@ public final class DbManagerPlugin {
                         boolean hasMore = ((Boolean) page[3]).booleanValue();
                         boolean truncated = ((Boolean) page[4]).booleanValue();
                         boolean budgetExhausted = ((Boolean) page[5]).booleanValue();
+                        long affCheck = rows.size();
+                        if ((stHasMin && affCheck < stMin) || (stHasMax && affCheck > stMax)) {
+                            rollbackGuard(conn, sess, sid, startedTempTx, batchSp);
+                            startedTempTx = false;
+                            batchSp = null;
+                            emitErrorWithIndex(out, nativeTypes, "constraint_violation",
+                                "statement #" + i + " affected rows " + affCheck + " outside expected bounds [" + (stHasMin ? String.valueOf(stMin) : "*") + ", " + (stHasMax ? String.valueOf(stMax) : "*") + "]",
+                                null, null, i);
+                            return;
+                        }
                         item.append("{\"index\":").append(i).append(",\"ok\":true,\"kind\":\"rows\",\"columns\":");
                         appendColumnsJson(item, cols);
                         item.append(",\"rows\":");
@@ -1033,6 +1122,15 @@ public final class DbManagerPlugin {
                         if (aff < 0L) {
                             aff = 0L;
                         }
+                        if ((stHasMin && aff < stMin) || (stHasMax && aff > stMax)) {
+                            rollbackGuard(conn, sess, sid, startedTempTx, batchSp);
+                            startedTempTx = false;
+                            batchSp = null;
+                            emitErrorWithIndex(out, nativeTypes, "constraint_violation",
+                                "statement #" + i + " affected rows " + aff + " outside expected bounds [" + (stHasMin ? String.valueOf(stMin) : "*") + ", " + (stHasMax ? String.valueOf(stMax) : "*") + "]",
+                                null, null, i);
+                            return;
+                        }
                         totalAffected += aff;
                         item.append("{\"index\":").append(i).append(",\"ok\":true,\"kind\":\"update\",\"affected_rows\":")
                             .append(aff);
@@ -1046,16 +1144,14 @@ public final class DbManagerPlugin {
                     resultsJson.append(itemStr);
                     usedBytes += utf8ByteLength(itemStr);
                 } catch (Throwable stErr) {
-                    if (atomic) {
-                        if (startedTempTx) {
-                            try { conn.rollback(); } catch (Throwable ignored) {}
-                            try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
-                            startedTempTx = false;
-                        }
+                    if (needAtomic) {
+                        rollbackGuard(conn, sess, sid, startedTempTx, batchSp);
+                        startedTempTx = false;
+                        batchSp = null;
                         boolean wasCancelled = sess != null && isSessionCancelled(sess);
                         String code = wasCancelled ? "cancelled" : mapThrowableCode(stErr, false);
-                        emitError(out, nativeTypes, code, "statement #" + i + ": " + formatThrowable(stErr),
-                            extractSqlState(stErr), extractVendorCode(stErr));
+                        emitErrorWithIndex(out, nativeTypes, code, "statement #" + i + ": " + formatThrowable(stErr),
+                            extractSqlState(stErr), extractVendorCode(stErr), i);
                         return;
                     }
                     if (i > 0) {
@@ -1081,11 +1177,9 @@ public final class DbManagerPlugin {
                     quietCloseStmt(stmt);
                 }
             }
-            if (startedTempTx) {
-                conn.commit();
-                conn.setAutoCommit(true);
-                startedTempTx = false;
-            }
+            commitGuard(conn, startedTempTx, batchSp);
+            startedTempTx = false;
+            batchSp = null;
             resultsJson.append(']');
 
             StringBuilder sb = new StringBuilder(resultsJson.length() + 192);
@@ -1099,9 +1193,8 @@ public final class DbManagerPlugin {
             sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
             emitSuccess(out, nativeTypes, sid, sb.toString());
         } catch (Throwable t) {
-            if (startedTempTx) {
-                try { conn.rollback(); } catch (Throwable ignored) {}
-                try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+            if (startedTempTx || batchSp != null) {
+                rollbackGuard(conn, sess, sid, startedTempTx, batchSp);
             }
             emitError(out, nativeTypes, mapThrowableCode(t, false), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
         }
@@ -1146,6 +1239,10 @@ public final class DbManagerPlugin {
                 }
             }
 
+            Statement curStmt = (Statement) cur[CUR_STMT];
+            if (curStmt != null) {
+                setSessionActiveStmt(sess, curStmt);
+            }
             ResultSet rs = (ResultSet) cur[CUR_RS];
             List cols = (List) cur[CUR_COLS];
             Object[] lookahead = (Object[]) cur[CUR_LOOKAHEAD];
@@ -1174,8 +1271,11 @@ public final class DbManagerPlugin {
             emitSuccess(out, nativeTypes, sid, json);
         } catch (Throwable t) {
             removeAndCloseCursor(sess, qid);
-            emitError(out, nativeTypes, mapThrowableCode(t, false), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
+            boolean wasCancelled = isSessionCancelled(sess);
+            String code = wasCancelled ? "cancelled" : mapThrowableCode(t, false);
+            emitError(out, nativeTypes, code, formatThrowable(t), extractSqlState(t), extractVendorCode(t));
         } finally {
+            clearSessionActiveStmt(sess);
             releaseSessionBusy(sess);
         }
     }
@@ -1717,19 +1817,55 @@ public final class DbManagerPlugin {
             urls[i] = f.toURI().toURL();
         }
         String key = fp.toString();
+        URLClassLoader ucl;
+        List evictedLoaders = null;
         synchronized (STATE_LOCK) {
             Object[] entry = (Object[]) LOADER_CACHE.get(key);
             if (entry != null) {
                 return (URLClassLoader) entry[0];
             }
+            while (LOADER_CACHE.size() >= MAX_LOADER_CACHE) {
+                Iterator it = LOADER_CACHE.entrySet().iterator();
+                if (!it.hasNext()) {
+                    break;
+                }
+                Map.Entry oldest = (Map.Entry) it.next();
+                Object[] oldEntry = (Object[]) oldest.getValue();
+                it.remove();
+                if (oldEntry != null && oldEntry[0] instanceof URLClassLoader) {
+                    URLClassLoader oldLoader = (URLClassLoader) oldEntry[0];
+                    if (evictedLoaders == null) {
+                        evictedLoaders = new ArrayList();
+                    }
+                    evictedLoaders.add(oldLoader);
+                    for (Iterator dit = DRIVER_CACHE.entrySet().iterator(); dit.hasNext();) {
+                        Map.Entry de = (Map.Entry) dit.next();
+                        Object dv = de.getValue();
+                        if (dv != null && dv.getClass().getClassLoader() == oldLoader) {
+                            dit.remove();
+                        }
+                    }
+                }
+            }
             ClassLoader parent = Thread.currentThread().getContextClassLoader();
             if (parent == null) {
                 parent = DbManagerPlugin.class.getClassLoader();
             }
-            URLClassLoader ucl = new URLClassLoader(urls, parent);
+            ucl = new URLClassLoader(urls, parent);
             LOADER_CACHE.put(key, new Object[]{ucl, paths});
-            return ucl;
         }
+        if (evictedLoaders != null) {
+            for (int i = 0; i < evictedLoaders.size(); i++) {
+                URLClassLoader oldLoader = (URLClassLoader) evictedLoaders.get(i);
+                shutdownOwnedDriverThreads(oldLoader);
+                try {
+                    Method closeMethod = URLClassLoader.class.getMethod("close", new Class[0]);
+                    closeMethod.invoke(oldLoader, new Object[0]);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return ucl;
     }
 
     private static Map inspectJar(File jarFile, List extraClasses, int jvmMajor) {
@@ -2224,11 +2360,7 @@ public final class DbManagerPlugin {
             int rowBytes = measureRowJsonUtf8Bytes(row) + (rows.isEmpty() ? 0 : 1);
             if (usedBytes + rowBytes + TAIL_RESERVE_BYTES > byteBudget) {
                 if (rows.isEmpty()) {
-                    rows.add(row);
-                    usedBytes += rowBytes;
-                    truncated = true;
-                    budgetExhausted = true;
-                    break;
+                    throw new SQLException("single row exceeds response byte budget (" + byteBudget + " bytes)", "NNRTL");
                 }
                 lookahead = row;
                 truncated = true;
@@ -2732,13 +2864,42 @@ public final class DbManagerPlugin {
         }
     }
 
-    private static void rollbackGuard(Connection conn, boolean startedTempTx, Savepoint sp) {
+    private static boolean rollbackGuard(Connection conn, Object[] sess, String sid, boolean startedTempTx, Savepoint sp) {
         if (sp != null) {
-            try { conn.rollback(sp); } catch (Throwable ignored) {}
-            try { conn.releaseSavepoint(sp); } catch (Throwable ignored) {}
+            try {
+                conn.rollback(sp);
+                try { conn.releaseSavepoint(sp); } catch (Throwable ignored) {}
+                return true;
+            } catch (Throwable ignored) {
+                poisonAndCloseConnection(conn, sess, sid);
+                return false;
+            }
         } else if (startedTempTx) {
-            try { conn.rollback(); } catch (Throwable ignored) {}
-            try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+            try {
+                conn.rollback();
+            } catch (Throwable ignored) {
+                poisonAndCloseConnection(conn, sess, sid);
+                return false;
+            }
+            try {
+                conn.setAutoCommit(true);
+            } catch (Throwable ignored) {
+                poisonAndCloseConnection(conn, sess, sid);
+                return false;
+            }
+            return true;
+        }
+        return true;
+    }
+
+    private static void poisonAndCloseConnection(Connection conn, Object[] sess, String sid) {
+        if (sess != null) {
+            sess[SESS_IN_TX] = Boolean.FALSE;
+        }
+        if (sid != null && sid.length() > 0) {
+            removeAndCloseSession(sid);
+        } else {
+            quietCloseConn(conn);
         }
     }
 
@@ -3237,6 +3398,11 @@ public final class DbManagerPlugin {
                 return "tls_failed";
             }
         }
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            if (cur instanceof SQLException && "NNRTL".equals(((SQLException) cur).getSQLState())) {
+                return "result_too_large";
+            }
+        }
         String ss = extractSqlState(t);
         String vc = extractVendorCode(t);
         String msg = formatThrowable(t).toLowerCase(Locale.ENGLISH);
@@ -3279,7 +3445,7 @@ public final class DbManagerPlugin {
         for (Throwable cur = t; cur != null; cur = cur.getCause()) {
             if (cur instanceof SQLException) {
                 String ss = ((SQLException) cur).getSQLState();
-                if (ss != null && ss.length() > 0) {
+                if (ss != null && ss.length() > 0 && !"NNRTL".equals(ss)) {
                     return ss;
                 }
             }
@@ -3347,6 +3513,13 @@ public final class DbManagerPlugin {
         }
         if (vendorCode != null && vendorCode.length() > 0) {
             putStr(out, nativeTypes, "vendor_code", vendorCode);
+        }
+    }
+
+    private static void emitErrorWithIndex(Map out, boolean nativeTypes, String code, String message, String sqlState, String vendorCode, int failedIndex) {
+        emitError(out, nativeTypes, code, message, sqlState, vendorCode);
+        if (failedIndex >= 0) {
+            putStr(out, nativeTypes, "failed_index", String.valueOf(failedIndex));
         }
     }
 

@@ -589,11 +589,13 @@ public sealed class NoOnePlugin
             active = sess.ActiveCommand;
             if (active != null) sess.Cancelled = true;
         }
+        bool cancelled = false;
         if (active != null)
         {
             try
             {
                 active.Cancel();
+                cancelled = true;
             }
             catch (NotSupportedException nse)
             {
@@ -607,7 +609,7 @@ public sealed class NoOnePlugin
             }
         }
         StringBuilder sb = new StringBuilder(128);
-        sb.Append("{\"kind\":\"ok\",\"session\":");
+        sb.Append("{\"kind\":\"ok\",\"cancelled\":").Append(cancelled ? "true" : "false").Append(",\"session\":");
         AppendSessionJson(sb, sess);
         sb.Append(",\"elapsed_ms\":").Append(sw.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture)).Append('}');
         EmitSuccess(outMap, bin, sid, sb.ToString());
@@ -811,7 +813,8 @@ public sealed class NoOnePlugin
         {
             if (batchStmts.Count > 0)
             {
-                ExecuteBatch(conn, sess, sid, batchStmts, atomic, maxRows, byteBudget, previewBytes, timeoutMs, sw, outMap, bin);
+                IList stBounds = ArgList(args, "st_bounds");
+                ExecuteBatch(conn, sess, sid, batchStmts, stBounds, atomic, maxRows, byteBudget, previewBytes, timeoutMs, sw, outMap, bin);
             }
             else
             {
@@ -855,7 +858,13 @@ public sealed class NoOnePlugin
                 }
                 else
                 {
-                    if (TryTxSavepoint(activeTx, "noone_sp")) savepointName = "noone_sp";
+                    if (!TryTxSavepoint(activeTx, "noone_sp"))
+                    {
+                        EmitError(outMap, bin, "capability_unsupported",
+                            "cannot enforce affected-row guard inside active transaction: provider does not support savepoints", null, null);
+                        return;
+                    }
+                    savepointName = "noone_sp";
                 }
             }
 
@@ -879,13 +888,17 @@ public sealed class NoOnePlugin
                 long affCheck = page.Rows.Count;
                 if (needGuard && ((hasMinAff && affCheck < minAff) || (hasMaxAff && affCheck > maxAff)))
                 {
-                    RollbackGuard(tempTx, activeTx, savepointName);
+                    bool rbOk = RollbackGuard(tempTx, activeTx, savepointName, sess, sid);
                     tempTx = null;
-                    EmitError(outMap, bin, "constraint_violation", FormatAffBoundsErr(affCheck, hasMinAff, minAff, hasMaxAff, maxAff), null, null);
+                    savepointName = null;
+                    string bmsg = FormatAffBoundsErr(affCheck, hasMinAff, minAff, hasMaxAff, maxAff);
+                    if (!rbOk) bmsg += "; rollback failed and session was closed";
+                    EmitError(outMap, bin, "constraint_violation", bmsg, null, null);
                     return;
                 }
                 CommitGuard(tempTx, activeTx, savepointName);
                 tempTx = null;
+                savepointName = null;
                 string json = BuildRowsJson("rows", server, sess, caps, cols, page.Rows, page.HasMore, "",
                     page.Truncated, page.BudgetExhausted, null, sw.ElapsedMilliseconds);
                 if (sess != null) TouchSession(sess);
@@ -898,13 +911,17 @@ public sealed class NoOnePlugin
                 reader = null;
                 if (needGuard && ((hasMinAff && aff < minAff) || (hasMaxAff && aff > maxAff)))
                 {
-                    RollbackGuard(tempTx, activeTx, savepointName);
+                    bool rbOk = RollbackGuard(tempTx, activeTx, savepointName, sess, sid);
                     tempTx = null;
-                    EmitError(outMap, bin, "constraint_violation", FormatAffBoundsErr(aff, hasMinAff, minAff, hasMaxAff, maxAff), null, null);
+                    savepointName = null;
+                    string bmsg = FormatAffBoundsErr(aff, hasMinAff, minAff, hasMaxAff, maxAff);
+                    if (!rbOk) bmsg += "; rollback failed and session was closed";
+                    EmitError(outMap, bin, "constraint_violation", bmsg, null, null);
                     return;
                 }
                 CommitGuard(tempTx, activeTx, savepointName);
                 tempTx = null;
+                savepointName = null;
 
                 StringBuilder sb = new StringBuilder(256);
                 sb.Append("{\"kind\":\"update\",\"affected_rows\":").Append(aff.ToString(CultureInfo.InvariantCulture));
@@ -920,7 +937,7 @@ public sealed class NoOnePlugin
         }
         catch (Exception ex)
         {
-            if (tempTx != null || savepointName != null) RollbackGuard(tempTx, activeTx, savepointName);
+            if (tempTx != null || savepointName != null) RollbackGuard(tempTx, activeTx, savepointName, sess, sid);
             bool wasCancelled = sess != null && IsSessionCancelled(sess);
             string code = wasCancelled ? "cancelled" : MapExceptionCode(ex, false);
             EmitError(outMap, bin, code, FormatException(ex), ExtractSqlState(ex), ExtractVendorCode(ex));
@@ -934,12 +951,27 @@ public sealed class NoOnePlugin
     }
 
     private static void ExecuteBatch(
-        DbConnection conn, DbSession sess, string sid, List<string> stmts, bool atomic,
+        DbConnection conn, DbSession sess, string sid, List<string> stmts, IList stBounds, bool atomic,
         int maxRows, int byteBudget, int previewBytes, int timeoutMs, Stopwatch sw,
         IDictionary outMap, bool bin)
     {
+        bool hasAnyBounds = false;
+        if (stBounds != null)
+        {
+            for (int bi = 0; bi < stBounds.Count; bi++)
+            {
+                IDictionary bm = stBounds[bi] as IDictionary;
+                if (bm != null && ((bm.Contains("min_aff") && bm["min_aff"] != null) || (bm.Contains("max_aff") && bm["max_aff"] != null)))
+                {
+                    hasAnyBounds = true;
+                    break;
+                }
+            }
+        }
+        bool needAtomic = atomic || hasAnyBounds;
         DbTransaction activeTx = sess != null ? sess.Transaction : null;
         DbTransaction tempTx = null;
+        string batchSp = null;
         StringBuilder resultsJson = new StringBuilder(512);
         resultsJson.Append('[');
         long totalAffected = 0L;
@@ -947,14 +979,32 @@ public sealed class NoOnePlugin
 
         try
         {
-            if (atomic && activeTx == null)
+            if (needAtomic)
             {
-                tempTx = conn.BeginTransaction();
-                activeTx = tempTx;
+                if (activeTx == null)
+                {
+                    tempTx = conn.BeginTransaction();
+                    activeTx = tempTx;
+                }
+                else
+                {
+                    if (!TryTxSavepoint(activeTx, "noone_batch_sp"))
+                    {
+                        EmitError(outMap, bin, "capability_unsupported",
+                            "cannot execute atomic batch inside active transaction: provider does not support savepoints", null, null);
+                        return;
+                    }
+                    batchSp = "noone_batch_sp";
+                }
             }
             for (int i = 0; i < stmts.Count; i++)
             {
                 string sql = stmts[i];
+                IDictionary bm = (stBounds != null && i < stBounds.Count) ? (stBounds[i] as IDictionary) : null;
+                bool stHasMin = bm != null && bm.Contains("min_aff") && bm["min_aff"] != null;
+                bool stHasMax = bm != null && bm.Contains("max_aff") && bm["max_aff"] != null;
+                long stMin = stHasMin ? ArgLong(bm, "min_aff", 0L) : 0L;
+                long stMax = stHasMax ? ArgLong(bm, "max_aff", long.MaxValue) : long.MaxValue;
                 Stopwatch stSw = Stopwatch.StartNew();
                 DbCommand cmd = null;
                 DbDataReader reader = null;
@@ -977,6 +1027,19 @@ public sealed class NoOnePlugin
                         int remBudget = byteBudget - usedBytes - TailReserveBytes;
                         if (remBudget < MinByteBudget) remBudget = MinByteBudget;
                         PageResult page = ReadReaderPage(reader, cols, null, false, maxRows, remBudget, previewBytes);
+                        QuietCloseReader(reader);
+                        reader = null;
+                        long affCheck = page.Rows.Count;
+                        if ((stHasMin && affCheck < stMin) || (stHasMax && affCheck > stMax))
+                        {
+                            RollbackGuard(tempTx, activeTx, batchSp, sess, sid);
+                            tempTx = null;
+                            batchSp = null;
+                            EmitErrorWithIndex(outMap, bin, "constraint_violation",
+                                "statement #" + i.ToString(CultureInfo.InvariantCulture) + " " + FormatAffBoundsErr(affCheck, stHasMin, stMin, stHasMax, stMax),
+                                null, null, i);
+                            return;
+                        }
                         item.Append("{\"index\":").Append(i.ToString(CultureInfo.InvariantCulture))
                             .Append(",\"ok\":true,\"kind\":\"rows\",\"columns\":");
                         AppendColumnsJson(item, cols);
@@ -991,6 +1054,18 @@ public sealed class NoOnePlugin
                     else
                     {
                         long aff = reader.RecordsAffected < 0 ? 0L : reader.RecordsAffected;
+                        QuietCloseReader(reader);
+                        reader = null;
+                        if ((stHasMin && aff < stMin) || (stHasMax && aff > stMax))
+                        {
+                            RollbackGuard(tempTx, activeTx, batchSp, sess, sid);
+                            tempTx = null;
+                            batchSp = null;
+                            EmitErrorWithIndex(outMap, bin, "constraint_violation",
+                                "statement #" + i.ToString(CultureInfo.InvariantCulture) + " " + FormatAffBoundsErr(aff, stHasMin, stMin, stHasMax, stMax),
+                                null, null, i);
+                            return;
+                        }
                         totalAffected += aff;
                         item.Append("{\"index\":").Append(i.ToString(CultureInfo.InvariantCulture))
                             .Append(",\"ok\":true,\"kind\":\"update\",\"affected_rows\":")
@@ -1003,18 +1078,17 @@ public sealed class NoOnePlugin
                 }
                 catch (Exception stErr)
                 {
-                    if (atomic)
+                    if (needAtomic)
                     {
-                        if (tempTx != null)
-                        {
-                            try { tempTx.Rollback(); } catch { }
-                            try { tempTx.Dispose(); } catch { }
-                            tempTx = null;
-                        }
+                        QuietCloseReader(reader);
+                        reader = null;
+                        RollbackGuard(tempTx, activeTx, batchSp, sess, sid);
+                        tempTx = null;
+                        batchSp = null;
                         bool wasCancelled = sess != null && IsSessionCancelled(sess);
                         string code = wasCancelled ? "cancelled" : MapExceptionCode(stErr, false);
-                        EmitError(outMap, bin, code, "statement #" + i.ToString(CultureInfo.InvariantCulture) + ": " + FormatException(stErr),
-                            ExtractSqlState(stErr), ExtractVendorCode(stErr));
+                        EmitErrorWithIndex(outMap, bin, code, "statement #" + i.ToString(CultureInfo.InvariantCulture) + ": " + FormatException(stErr),
+                            ExtractSqlState(stErr), ExtractVendorCode(stErr), i);
                         return;
                     }
                     if (i > 0) resultsJson.Append(',');
@@ -1043,12 +1117,9 @@ public sealed class NoOnePlugin
                     QuietDisposeCmd(cmd);
                 }
             }
-            if (tempTx != null)
-            {
-                tempTx.Commit();
-                tempTx.Dispose();
-                tempTx = null;
-            }
+            CommitGuard(tempTx, activeTx, batchSp);
+            tempTx = null;
+            batchSp = null;
             resultsJson.Append(']');
 
             StringBuilder sb = new StringBuilder(resultsJson.Length + 192);
@@ -1065,10 +1136,9 @@ public sealed class NoOnePlugin
         }
         catch (Exception ex)
         {
-            if (tempTx != null)
+            if (tempTx != null || batchSp != null)
             {
-                try { tempTx.Rollback(); } catch { }
-                try { tempTx.Dispose(); } catch { }
+                RollbackGuard(tempTx, activeTx, batchSp, sess, sid);
             }
             EmitError(outMap, bin, MapExceptionCode(ex, false), FormatException(ex), ExtractSqlState(ex), ExtractVendorCode(ex));
         }
@@ -1118,6 +1188,7 @@ public sealed class NoOnePlugin
                 }
             }
 
+            if (cur.Command != null) SetSessionActiveCommand(sess, cur.Command);
             PageResult page = ReadReaderPage(cur.Reader, cur.Columns, cur.Lookahead, cur.Eof, maxRows, byteBudget, previewBytes);
             string outQid = "";
             if (page.HasMore)
@@ -1139,10 +1210,13 @@ public sealed class NoOnePlugin
         catch (Exception ex)
         {
             RemoveAndCloseCursor(sess, qid);
-            EmitError(outMap, bin, MapExceptionCode(ex, false), FormatException(ex), ExtractSqlState(ex), ExtractVendorCode(ex));
+            bool wasCancelled = IsSessionCancelled(sess);
+            string code = wasCancelled ? "cancelled" : MapExceptionCode(ex, false);
+            EmitError(outMap, bin, code, FormatException(ex), ExtractSqlState(ex), ExtractVendorCode(ex));
         }
         finally
         {
+            ClearSessionActiveCommand(sess);
             ReleaseSessionBusy(sess);
         }
     }
@@ -1476,6 +1550,13 @@ public sealed class NoOnePlugin
             }
         }
 
+        string family = ArgStr(c, "family", "").Trim().ToLowerInvariant();
+        bool effectiveReadOnly = false;
+        if (reqRo)
+        {
+            effectiveReadOnly = EnforceReadOnlySession(conn, engine, family, connStr, warnings);
+        }
+
         string serverVer = "";
         try { serverVer = conn.ServerVersion ?? ""; } catch { }
         string driverVer = "";
@@ -1493,14 +1574,77 @@ public sealed class NoOnePlugin
         server["driver_version"] = driverVer;
         server["backend"] = "adonet";
 
+        Dictionary<string, bool> caps = DefaultCapabilities();
+        caps["read_only_session"] = effectiveReadOnly;
+
         OpenResult res = new OpenResult();
         res.Connection = conn;
         res.Server = server;
-        res.Capabilities = DefaultCapabilities();
+        res.Capabilities = caps;
         res.Warnings = warnings;
-        res.ReadOnly = reqRo;
+        res.ReadOnly = effectiveReadOnly;
         res.ProviderName = server["driver"];
         return res;
+    }
+
+    private static bool ConnStrHasSqliteReadOnly(string connStr)
+    {
+        if (string.IsNullOrEmpty(connStr)) return false;
+        string[] parts = connStr.Split(';');
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string p = parts[i].Trim();
+            int eq = p.IndexOf('=');
+            if (eq <= 0) continue;
+            string k = p.Substring(0, eq).Trim().ToLowerInvariant();
+            string v = p.Substring(eq + 1).Trim().Trim('"', '\'').ToLowerInvariant();
+            if (k == "mode" && v == "readonly") return true;
+            if ((k == "read only" || k == "readonly") && (v == "true" || v == "1" || v == "yes")) return true;
+        }
+        return false;
+    }
+
+    private static bool TryExecReadOnlySql(DbConnection conn, string sql, List<string> warnings)
+    {
+        try
+        {
+            using (DbCommand cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = sql;
+                cmd.CommandTimeout = 10;
+                cmd.ExecuteNonQuery();
+            }
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (warnings != null) warnings.Add("read-only enforcement failed (" + sql + "): " + FormatException(ex));
+            return false;
+        }
+    }
+
+    private static bool EnforceReadOnlySession(DbConnection conn, string engine, string family, string connStr, List<string> warnings)
+    {
+        string eng = (engine ?? "").Trim().ToLowerInvariant();
+        string fam = (family ?? "").Trim().ToLowerInvariant();
+        if (eng == "sqlite" || fam == "sqlite")
+        {
+            if (ConnStrHasSqliteReadOnly(connStr)) return true;
+            return TryExecReadOnlySql(conn, "PRAGMA query_only = ON", warnings);
+        }
+        if (eng == "postgresql" || eng == "opengauss" || eng == "gaussdb" || eng == "kingbase" || fam == "postgresql")
+        {
+            return TryExecReadOnlySql(conn, "SET default_transaction_read_only = on", warnings);
+        }
+        if (eng == "mysql" || eng == "mariadb" || eng == "gaussdb_mysql" || fam == "mysql")
+        {
+            return TryExecReadOnlySql(conn, "SET SESSION TRANSACTION READ ONLY", warnings);
+        }
+        if (eng == "oracle")
+        {
+            return TryExecReadOnlySql(conn, "SET TRANSACTION READ ONLY", warnings);
+        }
+        return false;
     }
 
     private static DbProviderFactory TryResolveSingleProvider(string name, List<string> dllFiles, out string source, out Exception loadErr)
@@ -2063,11 +2207,7 @@ public sealed class NoOnePlugin
             {
                 if (res.Rows.Count == 0)
                 {
-                    res.Rows.Add(row);
-                    usedBytes += rowBytes;
-                    res.Truncated = true;
-                    res.BudgetExhausted = true;
-                    break;
+                    throw new ResultTooLargeException("single row exceeds response byte budget (" + byteBudget.ToString(CultureInfo.InvariantCulture) + " bytes)");
                 }
                 res.Lookahead = row;
                 res.Truncated = true;
@@ -2380,22 +2520,42 @@ public sealed class NoOnePlugin
         return false;
     }
 
-    private static void RollbackGuard(DbTransaction tempTx, DbTransaction activeTx, string savepointName)
+    private sealed class ResultTooLargeException : Exception
+    {
+        public ResultTooLargeException(string message) : base(message) { }
+    }
+
+    private static bool RollbackGuard(DbTransaction tempTx, DbTransaction activeTx, string savepointName, DbSession sess, string sid)
     {
         if (savepointName != null && activeTx != null)
         {
             try
             {
                 MethodInfo m = activeTx.GetType().GetMethod("Rollback", new Type[] { typeof(string) });
-                if (m != null) m.Invoke(activeTx, new object[] { savepointName });
+                if (m != null)
+                {
+                    m.Invoke(activeTx, new object[] { savepointName });
+                    return true;
+                }
             }
             catch { }
+            if (!string.IsNullOrEmpty(sid)) RemoveAndCloseSession(sid);
+            return false;
         }
         else if (tempTx != null)
         {
-            try { tempTx.Rollback(); } catch { }
+            bool ok = false;
+            try
+            {
+                tempTx.Rollback();
+                ok = true;
+            }
+            catch { }
             try { tempTx.Dispose(); } catch { }
+            if (!ok && !string.IsNullOrEmpty(sid)) RemoveAndCloseSession(sid);
+            return ok;
         }
+        return true;
     }
 
     private static void CommitGuard(DbTransaction tempTx, DbTransaction activeTx, string savepointName)
@@ -2680,7 +2840,7 @@ public sealed class NoOnePlugin
         caps["cancel"] = true;
         caps["ddl_extract"] = true;
         caps["binary_cells"] = true;
-        caps["read_only_session"] = true;
+        caps["read_only_session"] = false;
         caps["structured_mutate"] = true;
         caps["meta_fallback"] = true;
         return caps;
@@ -2766,6 +2926,7 @@ public sealed class NoOnePlugin
 
     private static string MapExceptionCode(Exception ex, bool connecting)
     {
+        if (ex is ResultTooLargeException) return "result_too_large";
         string ss = ExtractSqlState(ex);
         string vc = ExtractVendorCode(ex);
         string msg = FormatException(ex).ToLowerInvariant();
@@ -2864,6 +3025,12 @@ public sealed class NoOnePlugin
         PutStr(outMap, bin, "error_message", string.IsNullOrEmpty(msg) ? code : msg);
         if (!string.IsNullOrEmpty(sqlState)) PutStr(outMap, bin, "sql_state", sqlState);
         if (!string.IsNullOrEmpty(vendorCode)) PutStr(outMap, bin, "vendor_code", vendorCode);
+    }
+
+    private static void EmitErrorWithIndex(IDictionary outMap, bool bin, string code, string msg, string sqlState, string vendorCode, int failedIndex)
+    {
+        EmitError(outMap, bin, code, msg, sqlState, vendorCode);
+        if (failedIndex >= 0) PutStr(outMap, bin, "failed_index", failedIndex.ToString(CultureInfo.InvariantCulture));
     }
 
     private static byte[] GzipBytes(byte[] src)
