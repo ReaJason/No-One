@@ -291,6 +291,7 @@ var builtinPluginVariants = []PluginVariantSpec{
 	// ==================== advanced target toolkit (Java) ====================
 	{VariantID: "java5-universal", PluginID: PluginIDArchivePack, Runtime: "java", DistPath: "dist/plugins/ArchivePackPlugin.class", SourcePath: "plugins/archive_pack/java/ArchivePackPlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "java5-universal", PluginID: PluginIDEgressProbe, Runtime: "java", DistPath: "dist/plugins/EgressProbePlugin.class", SourcePath: "plugins/egress_probe/java/EgressProbePlugin.java", BytecodeMajor: 49, Baseline: true},
+	{VariantID: "java5-universal", PluginID: PluginIDMemoryDump, Runtime: "java", DistPath: "dist/plugins/MemoryDumpPlugin.class", SourcePath: "plugins/memory_dump/java/MemoryDumpPlugin.java", BytecodeMajor: 49, Baseline: true},
 }
 
 func AllPluginVariants() []PluginVariantSpec {
