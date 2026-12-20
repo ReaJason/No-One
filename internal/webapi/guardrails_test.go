@@ -942,6 +942,7 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 		{"javagen integrity", javagen.ErrIntegrity, http.StatusInternalServerError, "javagen_integrity_error"},
 		{"context deadline exceeded", context.DeadlineExceeded, http.StatusGatewayTimeout, "timeout"},
 		{"store not found", store.ErrNotFound, http.StatusNotFound, "not_found"},
+		{"store traffic profile in use", store.ErrTrafficProfileInUse, http.StatusConflict, "traffic_profile_in_use"},
 		{"store conflict", store.ErrConflict, http.StatusConflict, "conflict"},
 		{"store already running", store.ErrAlreadyRunning, http.StatusConflict, "already_running"},
 		{"store idempotency clash", store.ErrIdempotencyClash, http.StatusConflict, "idempotency_conflict"},

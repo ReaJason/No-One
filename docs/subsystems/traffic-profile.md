@@ -11,14 +11,14 @@
 | NNEP/2.0 HTTPDuplex 载体 | 带内认证控制帧、TrafficProfile 双向请求、SSE 下行解析与上行 ACK 校验 | [`http_duplex.go`](../../internal/comm/carrier/http_duplex.go) |
 | 多语言适配器生成 | 为 PHP、Node.js、Java JSP、.NET、Classic ASP 生成与 Go 一致的门控、编解码、载体与 Fallback 逻辑；Java 高级组件通过 CLI 注入 | [`hooks`](../../internal/builder/hooks)、[`NoOneConnector.asp`](../../connectors/asp/NoOneConnector.asp)、[`Main.java`](../../javagen-cli/src/main/java/com/noone/javagen/Main.java) |
 | 部署 profile 校验 | 校验 hooks 部署 profile 的门控要求与 .NET ASMX 的 SOAP 兼容约束（`ValidateProfileForDeployment`） | [`common.go`](../../internal/builder/hooks/common.go) |
-| 控制面服务与持久化 | 模板库 CRUD、Profile 密码与派生 PSK 管理（同步已绑定站点）、Schema 11 站点三态 Hash 列与统一 SQLite 存储迁移 | [`traffic_profile_service.go`](../../internal/app/traffic_profile_service.go)、[`app.go`](../../internal/app/app.go)、[`store.go`](../../internal/store/store.go) |
+| 控制面服务与持久化 | 模板库 CRUD、Profile 密码与派生 PSK 管理、已引用模板只读锁定（`CountSitesByTrafficProfile` / `ErrTrafficProfileInUse`）、Schema 11 站点三态 Hash 列与统一 SQLite 存储迁移 | [`traffic_profile_service.go`](../../internal/app/traffic_profile_service.go)、[`app.go`](../../internal/app/app.go)、[`store.go`](../../internal/store/store.go) |
 | 外部接口 | WebAPI 模板库/预览/脚本生成/部署确认路由与 MCP 工具定义 | [`routes.go`](../../internal/webapi/routes.go)、[`tools.go`](../../internal/mcpserver/tools.go) |
 
 ## 主运行路径与状态流转
 
 ### 1. 数据模型与内置预设
 
-`TrafficProfile` 包含 `Protocol`（`http` / `ws`，省略默认 `http`）、`Password` / `PSKHex`（连接密码与确定性派生 32 字节 PSK）、可选的客户端出站 TLS/JA3 覆盖字段（`TLSFingerprint` / `TLSJA3`）、`Request`（`RequestSpec`）与 `Response`（`ResponseSpec`）。`DerivePSKFromPassword` 将 64 位十六进制密钥原样解码为 32 字节，将任意明文口令通过 `SHA-256("noone/profile-psk/v1:" + trimmedPassword)` 确定性派生为 32 字节密钥；`ContractHash` 仅对规范化后的 `{Request, Response}` 线级契约计算摘要，忽略 `Name`、`Description`、`Password` / `PSKHex` 与客户端 `TLSFingerprint` / `TLSJA3`，保证密码轮换与客户端 TLS/JA3 指纹调整均不影响线级契约哈希或触发服务端脚本重部署。工作区初始化时为 7 个内置预设各自生成唯一随机密码并跨重启保留（线级规格仍不可变），自定义 Profile 创建/克隆时支持指定或自动生成密码。 `RequestSpec.Random`（`RandomTrafficSpec`）可选配置每次请求追加的随机参数：`query_params`/`headers`/`cookies` 各 0–8 且合计 1–12、`name_length` 4–32、`value_length` 1–512、`alphabet`（仅 ASCII 字母、数字、`-`、`_`，2–64 个不重复字符）；启用但未填计数时默认 query=1、名称 8、值 12、字母表 `a-z0-9`。`RandomTrafficSpec.Generate` 每次使用 crypto/rand 重新采样名称和值，`carrier.newProfileHTTPRequest` 在请求构造末尾追加不与已有自定义/载体参数冲突的 Query 参数、Header 与 Cookie（`mergeCookieHeader` 合并），使每次实际流量都不同；噪声属于外层 HTTP 流量，不改变 NNEP 帧，服务端适配器无需处理并忽略未知参数。Random 字段随 `RequestSpec` 纳入 `ContractHash`，静态预览（`PreviewHTTPExchange`）不展示随机噪声。修改密码（`PATCH /api/traffic-profiles/{id}/password`）或更新自定义 Profile 时，控制面自动同步所有绑定该 `traffic_profile_id` 的站点 `psk_hex` 与模板快照并失效对应传输会话。控制面内置 7 个预设（`BuiltinTrafficProfiles`）：
+`TrafficProfile` 包含 `Protocol`（`http` / `ws`，省略默认 `http`）、`Password` / `PSKHex`（连接密码与确定性派生 32 字节 PSK）、可选的客户端出站 TLS/JA3 覆盖字段（`TLSFingerprint` / `TLSJA3`）、`Request`（`RequestSpec`）与 `Response`（`ResponseSpec`）。`DerivePSKFromPassword` 将 64 位十六进制密钥原样解码为 32 字节，将任意明文口令通过 `SHA-256("noone/profile-psk/v1:" + trimmedPassword)` 确定性派生为 32 字节密钥；`ContractHash` 仅对规范化后的 `{Request, Response}` 线级契约计算摘要，忽略 `Name`、`Description`、`Password` / `PSKHex`、`TLSFingerprint` / `TLSJA3` 与 `Request.Random`。工作区初始化时为 7 个内置预设各自生成唯一随机密码并跨重启保留（线级规格仍不可变），自定义 Profile 创建/克隆时支持指定或自动生成密码。 `RequestSpec.Random`（`RandomTrafficSpec`）可选配置每次请求追加的随机参数：`query_params`/`headers`/`cookies` 各 0–8 且合计 1–12、`name_length` 4–32、`value_length` 1–512、`alphabet`（仅 ASCII 字母、数字、`-`、`_`，2–64 个不重复字符）；启用但未填计数时默认 query=1、名称 8、值 12、字母表 `a-z0-9`。`RandomTrafficSpec.Generate` 每次使用 crypto/rand 重新采样名称和值，`carrier.newProfileHTTPRequest` 在请求构造末尾追加不与已有自定义/载体参数冲突的 Query 参数、Header 与 Cookie（`mergeCookieHeader` 合并），使每次实际流量都不同；噪声属于外层 HTTP 流量，不改变 NNEP 帧，服务端适配器无需处理并忽略未知参数。静态预览（`PreviewHTTPExchange`）不展示随机噪声。模板仅在尚无任何站点引用前允许修改密码（`PATCH /api/traffic-profiles/{id}/password`）、更新自定义配置或删除；一旦存在引用站点（含已归档站点），模板整体进入只读锁定，变更须通过克隆新模板并切换或重部署站点完成。控制面内置 7 个预设（`BuiltinTrafficProfiles`）：
 
 | 预设 ID | 方法 | 请求载体 / 编码 | 响应载体 / 编码 |
 | --- | --- | --- | --- |
@@ -63,8 +63,8 @@ SQLite Schema 11 在 `sites` 表维护三个独立哈希字段（迁移前自动
 
 | 入口 | 语义与审计动作 |
 | --- | --- |
-| `GET/POST/PATCH/DELETE /api/traffic-profiles*` | 模板库 CRUD 与校验（`traffic_profile.create/update/delete`） |
-| `PATCH /api/traffic-profiles/{id}/password` | 修改或随机轮换内置/自定义 Profile 连接密码并同步绑定站点 `psk_hex`（`traffic_profile.update_password`） |
+| `GET/POST/PATCH/DELETE /api/traffic-profiles*` | 模板库 CRUD 与校验；对已被站点引用的模板执行 `PATCH/DELETE` 返回 `409 traffic_profile_in_use`（`traffic_profile.create/update/delete`） |
+| `PATCH /api/traffic-profiles/{id}/password` | 在尚无站点引用前修改或随机轮换内置/自定义 Profile 连接密码；已被站点引用时返回 `409 traffic_profile_in_use`（`traffic_profile.update_password`） |
 | `POST /api/traffic-profiles/preview` / MCP `preview_traffic_profile` | 无副作用预览请求/响应报文、`ContractHash` 与载体容量上限 |
 | `POST /api/sites/{id}/script` / MCP `download_script` | 按指定或站点 Profile 编译产物并更新 `pending_hash`，不修改在线生效快照（`site.generate_script` / `site.download_script`） |
 | `POST /api/sites/{id}/deployment/confirm` / MCP `confirm_deployment` | 幂等确认目标站点已部署，写入 `deployed_traffic_hash` 并清空 `pending_hash`（`site.deployment.confirm`） |
@@ -81,6 +81,7 @@ SQLite Schema 11 在 `sites` 表维护三个独立哈希字段（迁移前自动
 3. **压缩与预消费兼容**：`UnaryHTTPCarrier` 显式发送 `Accept-Encoding: identity`，并对远端强制返回的 gzip 响应执行透明解压与解压后体积上限保护。服务端生成代码处理各运行时请求体预消费路径（如 PHP-FPM `enable_post_data_reading=On` 下的 form/multipart 回退、Spring 拦截器/控制器的 `getParameter` 与反射读取已解析 Part/MultipartFile，且 Query 门控/载体始终解析 `getQueryString` 以避免误消费 Body）。
 4. **Java 能力校验同步**：Java CLI 与 Go Runner 共享同一套 `TrafficProfile` 校验边界，详细生成流程与进程隔离见 [脚本生成与 JavaGen CLI](scriptgen-javagen.md)。
 5. **.NET ASMX 的 SOAP 强制约束**：.NET `iis-asmx` 部署 profile 要求流量模板通过 `IsSOAPCompatible`。`builder.Engine.Build` 与 `hooks.ValidateProfileForDeployment` 在预览、脚本生成和密钥轮换前拒绝非 SOAP 兼容模板并返回 `invalid_input`（WebAPI 状态码 400），不回退到默认模板。`iis-aspx` 不要求 SOAP 模板。
+6. **已引用模板只读锁定（`ErrTrafficProfileInUse`）**：只要 `sites.traffic_profile_id` 存在引用记录（含已归档站点），存储层（[`store.go`](../../internal/store/store.go) 的 `CountSitesByTrafficProfile` 与 `UpdateTrafficProfile` / `UpdateTrafficProfileCredentials` / `DeleteTrafficProfile` 事务检查）与服务层（[`traffic_profile_service.go`](../../internal/app/traffic_profile_service.go)）均拒绝修改配置、修改/轮换连接密码与删除操作，记录拒绝审计并返回 `409 traffic_profile_in_use`；前端在模板库、站点编辑弹窗与剪贴板导入弹窗同步锁定为只读（导入遇到同名已引用自定义模板时自动降级为重命名副本，或选择跳过）。既有错误优先级维持不变：模板不存在返回 `404 not_found`，内置模板修改配置/删除返回 `403 access_denied`，密码为空或含控制字符返回 `400 invalid_input`。
 
 ## 验证命令
 

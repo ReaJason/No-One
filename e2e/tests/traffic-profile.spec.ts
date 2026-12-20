@@ -486,8 +486,84 @@ srv.listen(${connPort}, '127.0.0.1');
   expect(primarySite?.traffic_profile?.id).toBe('nnep-json-api-v1');
   expect(sitesRes.sites.length).toBe(2);
 
-  // 3. Edit Site Modal: Two-step zero-downtime regeneration + drift warning + apply
+  // 3. Referenced Traffic Profile lock (builtin & custom) + clone workflow + Edit Site Modal two-step guide
+  await page.getByTestId('nav-traffic-profiles').click();
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+  await jsonBuiltinCard.click();
+  await expect(page.getByTestId('tp-in-use-badge')).toBeVisible();
+  await expect(page.getByTestId('tp-in-use-alert')).toBeVisible();
+  await expect(page.getByTestId('tp-password-input')).toBeDisabled();
+  await expect(page.getByTestId('tp-save-password-btn')).toBeDisabled();
+  await expect(page.getByTestId('tp-rotate-password-btn')).toBeDisabled();
+  await expect(page.getByTestId('tp-copy-password-btn')).toBeEnabled();
+  await expect(page.getByTestId('tp-copy-psk-btn')).toBeEnabled();
+
+  // Clone from the locked alert shortcut to create an editable custom profile
+  await page.getByTestId('tp-in-use-clone-btn').click();
+  await expect(page.getByTestId('tp-library-name-dialog')).toBeVisible();
+  await page.getByTestId('tp-library-dialog-name').fill('Locked Custom Profile E2E');
+  await page.getByTestId('tp-library-dialog-submit').click();
+  await expect(page.getByTestId('tp-library-name-dialog')).toHaveCount(0);
+  await expect(page.getByTestId('tp-library-save-btn')).toBeEnabled();
+  await expect(page.getByTestId('tp-library-delete-btn')).toBeEnabled();
+  await page.getByTestId('tp-library-export-btn').click();
+  const lockedCustomExportedJSON = await readCopiedText(page);
+  const createdProfilesRes = await page.evaluate(async () => {
+    const token = (window as unknown as { __NOONE__?: { token?: string } }).__NOONE__?.token || '';
+    const r = await fetch('/api/traffic-profiles', { headers: { 'X-NoOne-Token': token } });
+    return r.json();
+  });
+  const lockedCustomProfileId = (
+    createdProfilesRes.traffic_profiles as Array<{ id: string; name: string }>
+  ).find((p) => p.name === 'Locked Custom Profile E2E')!.id;
+
+  // Bind primarySite to the custom profile through Edit Site Modal, then verify full read-only lock & safe rename on import
+  await page.getByTestId('nav-home').click();
   const siteId = primarySite.id as string;
+  await page.getByTestId(`site-actions-menu-${siteId}`).click();
+  await page.getByTestId(`edit-site-${siteId}`).click();
+  await expect(page.getByTestId('edit-site-modal')).toBeVisible();
+  await switchEditSiteTab(page, 'transport');
+  if (!(await page.getByTestId('traffic-profile-select').isVisible())) {
+    await page.getByTestId('toggle-traffic-profile-btn').click();
+  }
+  await page.getByTestId('traffic-profile-select').selectOption(lockedCustomProfileId);
+  const bindCustomResp = page.waitForResponse(
+    (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'PATCH'
+  );
+  await page.getByTestId('tp-apply-to-site-btn').click();
+  expect((await bindCustomResp).ok()).toBeTruthy();
+  await expect(page.getByTestId('tp-save-custom-btn')).toBeDisabled();
+  await expect(page.getByTestId('tp-delete-custom-btn')).toBeDisabled();
+  await expect(page.getByTestId('tp-save-copy-btn')).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('edit-site-modal')).toHaveCount(0);
+
+  await page.getByTestId('nav-traffic-profiles').click();
+  await expect(page.getByTestId('traffic-profiles-view')).toBeVisible();
+  await page.getByTestId(`traffic-profile-card-${lockedCustomProfileId}`).click();
+  await expect(page.getByTestId('tp-in-use-badge')).toBeVisible();
+  await expect(page.getByTestId('tp-library-edit-name')).toBeDisabled();
+  await expect(page.getByTestId('tp-library-edit-desc')).toBeDisabled();
+  await expect(page.getByTestId('tp-library-save-btn')).toBeDisabled();
+  await expect(page.getByTestId('tp-library-delete-btn')).toBeDisabled();
+  await expect(page.getByTestId('tp-password-input')).toBeDisabled();
+  await expect(page.getByTestId('tp-rotate-password-btn')).toBeDisabled();
+  await expect(page.getByTestId('tp-burp-clone-btn')).toBeVisible();
+
+  await page.getByTestId('tp-library-import-btn').click();
+  await expect(page.getByTestId('tp-import-modal')).toBeVisible();
+  await page.getByTestId('tp-import-textarea').fill(lockedCustomExportedJSON);
+  await expect(page.getByTestId('tp-import-conflict-badge-0')).toBeVisible();
+  await expect(page.getByTestId('tp-import-conflict-policy')).toHaveValue('rename_copy');
+  await expect(
+    page.getByTestId('tp-import-conflict-policy').locator('option[value="update_existing"]')
+  ).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('tp-import-modal')).toHaveCount(0);
+
+  // Switch primarySite to nnep-form-submit-v1 via Edit Site Modal two-step guide
+  await page.getByTestId('nav-home').click();
   await page.getByTestId(`site-actions-menu-${siteId}`).click();
   await page.getByTestId(`edit-site-${siteId}`).click();
   await expect(page.getByTestId('edit-site-modal')).toBeVisible();

@@ -309,6 +309,7 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     setShowTrafficProfile: form.setShowTrafficProfile,
     parsedTrafficProfile: form.parsedTrafficProfile,
     referencedSiteCount: form.referencedSiteCount,
+    lockedTrafficProfileIds: form.lockedTrafficProfileIds,
     advancedConfiguredCount: form.advancedConfiguredCount,
     editedProfileDirtyForScript: preview.editedProfileDirtyForScript,
     handleSelectTrafficProfile,

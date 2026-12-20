@@ -27,7 +27,7 @@ import {
   type ImportTrafficProfileResultSummary,
 } from '@/lib/trafficProfileClipboard';
 import { TrafficProfileEditorFields } from '@/components/site-config/TrafficProfileEditorFields';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -54,7 +54,12 @@ import { ScrollArea, scrollElementIntoViewport } from '@/components/ui/scroll-ar
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
-import { TooltipGroup, TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
+import {
+  DisabledTooltipWrapper,
+  TooltipGroup,
+  TooltipLabel,
+  TruncatedTooltip,
+} from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { pushToast } from '@/components/ui/toast';
 import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
@@ -236,15 +241,32 @@ export const TrafficProfilesView: React.FC<Props> = ({
     [profiles, selectedId]
   );
 
+  const selectedRefCount = selectedProfile
+    ? siteRefCountByProfileId.get(selectedProfile.id) || 0
+    : 0;
+  const isSelectedInUse = selectedRefCount > 0;
+  const isSelectedReadOnly = Boolean(
+    selectedProfile && (selectedProfile.builtin || isSelectedInUse)
+  );
+  const lockedProfileIds = useMemo(
+    () =>
+      new Set(
+        Array.from(siteRefCountByProfileId.entries())
+          .filter(([, count]) => count > 0)
+          .map(([id]) => id)
+      ),
+    [siteRefCountByProfileId]
+  );
+
   const isCustomDirty = useMemo(() => {
-    if (!selectedProfile || selectedProfile.builtin) return false;
+    if (!selectedProfile || isSelectedReadOnly) return false;
     const origSerialized = serializeTrafficProfile(selectedProfile);
     return (
       editName !== selectedProfile.name ||
       editDesc !== (selectedProfile.description || '') ||
       rawJSON !== origSerialized
     );
-  }, [selectedProfile, editName, editDesc, rawJSON]);
+  }, [selectedProfile, isSelectedReadOnly, editName, editDesc, rawJSON]);
 
   const parsedEditingProfile = useMemo(() => {
     if (!rawJSON.trim()) return undefined;
@@ -538,6 +560,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
     if (
       !selectedProfile ||
       selectedProfile.builtin ||
+      isSelectedInUse ||
       !parsedEditingProfile ||
       hasEditorValidationError
     ) {
@@ -590,7 +613,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
   }
 
   async function handleSavePassword() {
-    if (!selectedProfile || !editPassword.trim()) return;
+    if (!selectedProfile || isSelectedInUse || !editPassword.trim()) return;
     setSavingAction('save-password');
     setError('');
     try {
@@ -610,7 +633,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
   }
 
   async function handleRotatePassword() {
-    if (!selectedProfile) return;
+    if (!selectedProfile || isSelectedInUse) return;
     setSavingAction('rotate-password');
     setError('');
     try {
@@ -678,7 +701,13 @@ export const TrafficProfilesView: React.FC<Props> = ({
   }
 
   async function handleConfirmDelete() {
-    if (!deleteTarget || deleteTarget.builtin) return;
+    if (
+      !deleteTarget ||
+      deleteTarget.builtin ||
+      (siteRefCountByProfileId.get(deleteTarget.id) || 0) > 0
+    ) {
+      return;
+    }
     const target = deleteTarget;
     setDeleting(true);
     setError('');
@@ -1058,6 +1087,14 @@ export const TrafficProfilesView: React.FC<Props> = ({
                       >
                         {selectedProfile.builtin ? t('tp.builtin_badge') : t('tp.custom_badge')}
                       </span>
+                      {isSelectedInUse && (
+                        <span
+                          data-testid="tp-in-use-badge"
+                          className="shrink-0 rounded-sm bg-status-warn/15 px-2 py-0 text-[11px] font-medium text-status-warn"
+                        >
+                          {t('tp.in_use_badge', { count: selectedRefCount })}
+                        </span>
+                      )}
                       {isCustomDirty && (
                         <span className="shrink-0 rounded-sm bg-status-warn/15 px-2 py-0 text-[11px] font-medium text-status-warn">
                           {t('tp.unsaved_badge')}
@@ -1091,25 +1128,34 @@ export const TrafficProfilesView: React.FC<Props> = ({
 
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
                       {!selectedProfile.builtin && (
-                        <Button
-                          size="xs"
-                          data-testid="tp-library-save-btn"
-                          disabled={
-                            savingAction === 'save-custom' ||
-                            hasEditorValidationError ||
-                            !editName.trim()
+                        <DisabledTooltipWrapper
+                          reason={
+                            isSelectedInUse
+                              ? t('tp.in_use_locked_tooltip', { count: selectedRefCount })
+                              : undefined
                           }
-                          onClick={handleSaveCustomChanges}
                         >
-                          {showSavingSpinner === 'save-custom' && (
-                            <Spinner data-icon="inline-start" />
-                          )}
-                          {t('tp.save_changes')}
-                        </Button>
+                          <Button
+                            size="xs"
+                            data-testid="tp-library-save-btn"
+                            disabled={
+                              isSelectedInUse ||
+                              savingAction === 'save-custom' ||
+                              hasEditorValidationError ||
+                              !editName.trim()
+                            }
+                            onClick={handleSaveCustomChanges}
+                          >
+                            {showSavingSpinner === 'save-custom' && (
+                              <Spinner data-icon="inline-start" />
+                            )}
+                            {t('tp.save_changes')}
+                          </Button>
+                        </DisabledTooltipWrapper>
                       )}
                       <Button
                         size="xs"
-                        variant={selectedProfile.builtin ? 'default' : 'outline'}
+                        variant={isSelectedReadOnly ? 'default' : 'outline'}
                         data-testid="tp-library-preview-btn"
                         disabled={previewLoading || hasEditorValidationError}
                         onClick={handlePreview}
@@ -1160,20 +1206,28 @@ export const TrafficProfilesView: React.FC<Props> = ({
                         {t('tp.export_json')}
                       </Button>
                       {!selectedProfile.builtin && (
-                        <Button
-                          size="xs"
-                          variant="destructive-ghost"
-                          data-testid="tp-library-delete-btn"
-                          disabled={deleting}
-                          onClick={() => setDeleteTarget(selectedProfile)}
+                        <DisabledTooltipWrapper
+                          reason={
+                            isSelectedInUse
+                              ? t('tp.in_use_locked_tooltip', { count: selectedRefCount })
+                              : undefined
+                          }
                         >
-                          <HugeiconsIcon
-                            icon={Delete02Icon}
-                            strokeWidth={2}
-                            data-icon="inline-start"
-                          />
-                          {t('common.delete')}
-                        </Button>
+                          <Button
+                            size="xs"
+                            variant="destructive-ghost"
+                            data-testid="tp-library-delete-btn"
+                            disabled={isSelectedInUse || deleting}
+                            onClick={() => setDeleteTarget(selectedProfile)}
+                          >
+                            <HugeiconsIcon
+                              icon={Delete02Icon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                            {t('common.delete')}
+                          </Button>
+                        </DisabledTooltipWrapper>
                       )}
                     </div>
                   </div>
@@ -1192,6 +1246,34 @@ export const TrafficProfilesView: React.FC<Props> = ({
                   viewportClassName="flex flex-col gap-4 pt-3 pr-4 pb-8"
                   viewportProps={{ 'data-testid': 'tp-detail-scroll' }}
                 >
+                  {isSelectedInUse && (
+                    <Alert
+                      className="border-status-warn/40 bg-status-warn/10 text-status-warn"
+                      data-testid="tp-in-use-alert"
+                    >
+                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                      <AlertDescription className="text-status-warn">
+                        {t('tp.in_use_locked_notice', { count: selectedRefCount })}
+                      </AlertDescription>
+                      <AlertAction>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          data-testid="tp-in-use-clone-btn"
+                          onClick={() => openCloneDialog(selectedProfile)}
+                        >
+                          <HugeiconsIcon
+                            icon={Copy01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {t('common.clone')}
+                        </Button>
+                      </AlertAction>
+                    </Alert>
+                  )}
+
                   {!selectedProfile.builtin && (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <Field>
@@ -1200,6 +1282,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           id="tp-lib-name"
                           size="sm"
                           data-testid="tp-library-edit-name"
+                          disabled={isSelectedInUse}
                           value={editName}
                           onChange={(e) => setEditName(e.target.value)}
                         />
@@ -1210,6 +1293,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           id="tp-lib-desc"
                           size="sm"
                           data-testid="tp-library-edit-desc"
+                          disabled={isSelectedInUse}
                           value={editDesc}
                           onChange={(e) => setEditDesc(e.target.value)}
                         />
@@ -1245,6 +1329,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           id="tp-password-input"
                           size="sm"
                           data-testid="tp-password-input"
+                          disabled={isSelectedInUse}
                           className="font-mono text-xs"
                           value={editPassword}
                           placeholder={t('tp.password_placeholder')}
@@ -1256,6 +1341,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                         size="sm"
                         data-testid="tp-save-password-btn"
                         disabled={
+                          isSelectedInUse ||
                           savingAction !== 'none' ||
                           !editPassword.trim() ||
                           editPassword.trim() === (selectedProfile.password || '')
@@ -1293,7 +1379,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                         size="sm"
                         variant="outline"
                         data-testid="tp-rotate-password-btn"
-                        disabled={savingAction !== 'none'}
+                        disabled={isSelectedInUse || savingAction !== 'none'}
                         onClick={() => void handleRotatePassword()}
                       >
                         {showSavingSpinner === 'rotate-password' ? (
@@ -1352,7 +1438,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                     rawJSON={rawJSON}
                     jsonError={jsonError}
                     mode={editMode}
-                    readOnly={selectedProfile.builtin}
+                    readOnly={isSelectedReadOnly}
                     preview={preview}
                     previewSample={previewSample}
                     onChangePreviewSample={(next) => {
@@ -1787,6 +1873,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
         open={importModalOpen}
         onOpenChange={setImportModalOpen}
         existingProfiles={profiles}
+        lockedProfileIds={lockedProfileIds}
         allowOpenGenerator={Boolean(onOpenGenerator)}
         onImported={(result, opts) => handleProfilesImported(result, opts)}
       />

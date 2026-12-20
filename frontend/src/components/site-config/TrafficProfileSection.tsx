@@ -39,6 +39,7 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
+import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { validateJA3Input } from '@/lib/tlsFingerprint';
@@ -80,6 +81,7 @@ interface Props {
   onApplyToSite?: () => void;
   onOpenTrafficProfilesLibrary?: () => void;
   referencedSiteCount?: number;
+  lockedProfileIds?: ReadonlySet<string>;
   wizardMode?: boolean;
   profilesError?: boolean;
   onRawHttpValidityChange?: (hasError: boolean) => void;
@@ -108,6 +110,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
   onApplyToSite,
   onOpenTrafficProfilesLibrary,
   referencedSiteCount = 0,
+  lockedProfileIds,
   wizardMode = false,
   profilesError = false,
   onRawHttpValidityChange,
@@ -145,6 +148,11 @@ export const TrafficProfileSection: React.FC<Props> = ({
   const activeProtocol: TrafficProfileProtocol =
     protocolFilter || effectiveTrafficProtocol(currentProfile);
   const canEditSelectedCustom = Boolean(selectedLibraryItem && !selectedLibraryItem.builtin);
+  const isLibraryItemLocked = Boolean(
+    selectedLibraryItem &&
+    (referencedSiteCount > 0 || lockedProfileIds?.has(selectedLibraryItem.id))
+  );
+  const lockedRefCount = Math.max(referencedSiteCount, 1);
   const drift = hasTrafficProfileDrift(localSite);
   const fieldEditorVisible = !wizardMode || showFieldEditor || Boolean(jsonError);
   const isBuiltinReadOnly = Boolean(selectedLibraryItem?.builtin || currentProfile?.builtin);
@@ -175,7 +183,14 @@ export const TrafficProfileSection: React.FC<Props> = ({
   }
 
   async function handleUpdateCustomProfile() {
-    if (!selectedLibraryItem || selectedLibraryItem.builtin || !currentProfile) return;
+    if (
+      !selectedLibraryItem ||
+      selectedLibraryItem.builtin ||
+      isLibraryItemLocked ||
+      !currentProfile
+    ) {
+      return;
+    }
     setSavingAction('save-custom');
     try {
       const payload: TrafficProfile = {
@@ -229,7 +244,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
   }
 
   async function handleDeleteCustomProfile() {
-    if (!selectedLibraryItem || selectedLibraryItem.builtin) return;
+    if (!selectedLibraryItem || selectedLibraryItem.builtin || isLibraryItemLocked) return;
     setDeleting(true);
     try {
       await api.deleteTrafficProfile(selectedLibraryItem.id);
@@ -381,17 +396,27 @@ export const TrafficProfileSection: React.FC<Props> = ({
               </NativeSelect>
 
               {!wizardMode && canEditSelectedCustom && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  data-testid="tp-save-custom-btn"
-                  disabled={savingAction === 'save-custom' || hasTrafficInputError}
-                  onClick={handleUpdateCustomProfile}
+                <DisabledTooltipWrapper
+                  reason={
+                    isLibraryItemLocked
+                      ? t('tp.in_use_locked_tooltip', { count: lockedRefCount })
+                      : undefined
+                  }
                 >
-                  {showSavingSpinner === 'save-custom' && <Spinner data-icon="inline-start" />}
-                  {t('tp.save_changes')}
-                </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="tp-save-custom-btn"
+                    disabled={
+                      isLibraryItemLocked || savingAction === 'save-custom' || hasTrafficInputError
+                    }
+                    onClick={handleUpdateCustomProfile}
+                  >
+                    {showSavingSpinner === 'save-custom' && <Spinner data-icon="inline-start" />}
+                    {t('tp.save_changes')}
+                  </Button>
+                </DisabledTooltipWrapper>
               )}
 
               <Button
@@ -407,18 +432,26 @@ export const TrafficProfileSection: React.FC<Props> = ({
               </Button>
 
               {!wizardMode && canEditSelectedCustom && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  data-testid="tp-delete-custom-btn"
-                  disabled={deleting}
-                  onClick={() => setDeleteConfirmOpen(true)}
+                <DisabledTooltipWrapper
+                  reason={
+                    isLibraryItemLocked
+                      ? t('tp.in_use_locked_tooltip', { count: lockedRefCount })
+                      : undefined
+                  }
                 >
-                  <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
-                  {t('tp.delete_profile')}
-                </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    data-testid="tp-delete-custom-btn"
+                    disabled={isLibraryItemLocked || deleting}
+                    onClick={() => setDeleteConfirmOpen(true)}
+                  >
+                    <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+                    {t('tp.delete_profile')}
+                  </Button>
+                </DisabledTooltipWrapper>
               )}
             </div>
 
@@ -702,6 +735,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
         open={importModalOpen}
         onOpenChange={setImportModalOpen}
         existingProfiles={profiles}
+        lockedProfileIds={lockedProfileIds}
         onImported={(result) => handleSectionImported(result)}
       />
     </div>

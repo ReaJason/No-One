@@ -2498,6 +2498,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		writeErrCode(w, http.StatusGatewayTimeout, "timeout", err.Error())
 	case errors.Is(err, store.ErrNotFound):
 		writeErrCode(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, store.ErrTrafficProfileInUse):
+		writeErrCode(w, http.StatusConflict, "traffic_profile_in_use", err.Error())
 	case errors.Is(err, store.ErrConflict):
 		writeErrCode(w, http.StatusConflict, "conflict", err.Error())
 	case errors.Is(err, app.ErrSiteArchived):

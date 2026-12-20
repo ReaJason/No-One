@@ -46,6 +46,7 @@ export interface ImportTrafficProfileModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   existingProfiles: TrafficProfile[];
+  lockedProfileIds?: ReadonlySet<string>;
   allowOpenGenerator?: boolean;
   onImported: (
     result: ImportTrafficProfileResultSummary,
@@ -62,6 +63,7 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
   open,
   onOpenChange,
   existingProfiles,
+  lockedProfileIds,
   allowOpenGenerator = false,
   onImported,
 }) => {
@@ -184,6 +186,7 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
       resolveTrafficProfileImportPlan({
         profiles: validProfiles,
         existingProfiles,
+        lockedProfileIds,
         conflictPolicy,
         passwordMode,
         singleNameOverride: isSingleValid ? effectiveSingleName : undefined,
@@ -192,6 +195,7 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
     [
       validProfiles,
       existingProfiles,
+      lockedProfileIds,
       conflictPolicy,
       passwordMode,
       isSingleValid,
@@ -212,6 +216,7 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
         : resolveTrafficProfileImportPlan({
             profiles: validProfiles,
             existingProfiles,
+            lockedProfileIds,
             conflictPolicy: effectiveConflictPolicy,
             passwordMode,
             singleNameOverride: isSingleValid ? effectiveSingleName : undefined,
@@ -223,6 +228,7 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
       probePlan,
       validProfiles,
       existingProfiles,
+      lockedProfileIds,
       passwordMode,
       isSingleValid,
       effectiveSingleName,

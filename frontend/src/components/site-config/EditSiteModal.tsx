@@ -464,6 +464,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       : undefined
                   }
                   referencedSiteCount={c.referencedSiteCount}
+                  lockedProfileIds={c.lockedTrafficProfileIds}
                   profilesError={c.profilesError}
                   onRawHttpValidityChange={c.setTrafficRawHttpError}
                   onError={c.setError}

@@ -27,6 +27,7 @@ const (
 var (
 	ErrNotFound                 = errors.New("record not found")
 	ErrConflict                 = errors.New("record already exists")
+	ErrTrafficProfileInUse      = errors.New("traffic profile is referenced by existing sites")
 	ErrAlreadyRunning           = errors.New("collection already running for site")
 	ErrIdempotencyClash         = errors.New("idempotency key conflict")
 	ErrUnsupportedSchemaVersion = errors.New("database schema version is newer than supported")
@@ -1798,8 +1799,37 @@ func (s *Store) UpsertBuiltinTrafficProfile(ctx context.Context, profile Traffic
 	return err
 }
 
+func (s *Store) CountSitesByTrafficProfile(ctx context.Context, profileID string) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM sites WHERE traffic_profile_id = ?`, profileID).Scan(&count)
+	return count, err
+}
+
 func (s *Store) UpdateTrafficProfile(ctx context.Context, profile TrafficProfileRecord) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE traffic_profiles SET name = ?, description = ?, password = ?, psk_hex = ?, spec_json = ?, contract_hash = ?, updated_at = ? WHERE id = ? AND builtin = 0`, profile.Name, profile.Description, profile.Password, strings.ToLower(strings.TrimSpace(profile.PSKHex)), profile.SpecJSON, profile.ContractHash, profile.UpdatedAt, profile.ID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var builtin int
+	if err := tx.QueryRowContext(ctx, `SELECT builtin FROM traffic_profiles WHERE id = ?`, profile.ID).Scan(&builtin); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if builtin != 0 {
+		return ErrNotFound
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM sites WHERE traffic_profile_id = ?`, profile.ID).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return fmt.Errorf("%w: %s is referenced by %d site(s)", ErrTrafficProfileInUse, profile.ID, count)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE traffic_profiles SET name = ?, description = ?, password = ?, psk_hex = ?, spec_json = ?, contract_hash = ?, updated_at = ? WHERE id = ? AND builtin = 0`, profile.Name, profile.Description, profile.Password, strings.ToLower(strings.TrimSpace(profile.PSKHex)), profile.SpecJSON, profile.ContractHash, profile.UpdatedAt, profile.ID)
 	if err != nil {
 		if sqlitedb.IsUniqueConstraint(err) {
 			return fmt.Errorf("%w: %w", ErrConflict, err)
@@ -1810,11 +1840,31 @@ func (s *Store) UpdateTrafficProfile(ctx context.Context, profile TrafficProfile
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) UpdateTrafficProfileCredentials(ctx context.Context, id, password, pskHex, specJSON, updatedAt string) error {
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM traffic_profiles WHERE id = ?`, id).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM sites WHERE traffic_profile_id = ?`, id).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return fmt.Errorf("%w: %s is referenced by %d site(s)", ErrTrafficProfileInUse, id, count)
+	}
+	res, err := tx.ExecContext(ctx,
 		`UPDATE traffic_profiles SET password = ?, psk_hex = ?, spec_json = ?, updated_at = ? WHERE id = ?`,
 		password, strings.ToLower(strings.TrimSpace(pskHex)), specJSON, updatedAt, id)
 	if err != nil {
@@ -1824,7 +1874,7 @@ func (s *Store) UpdateTrafficProfileCredentials(ctx context.Context, id, passwor
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) SyncSitesForTrafficProfile(ctx context.Context, profileID, prevPSKHex, pskHex, profileJSON, contractHash string, forcePSK bool) ([]string, error) {
@@ -1901,7 +1951,30 @@ func (s *Store) SyncSitesForTrafficProfile(ctx context.Context, profileID, prevP
 }
 
 func (s *Store) DeleteTrafficProfile(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM traffic_profiles WHERE id = ? AND builtin = 0`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var builtin int
+	if err := tx.QueryRowContext(ctx, `SELECT builtin FROM traffic_profiles WHERE id = ?`, id).Scan(&builtin); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if builtin != 0 {
+		return ErrNotFound
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM sites WHERE traffic_profile_id = ?`, id).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return fmt.Errorf("%w: %s is referenced by %d site(s)", ErrTrafficProfileInUse, id, count)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM traffic_profiles WHERE id = ? AND builtin = 0`, id)
 	if err != nil {
 		return err
 	}
@@ -1909,7 +1982,7 @@ func (s *Store) DeleteTrafficProfile(ctx context.Context, id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) UpdateSitePendingTrafficHash(ctx context.Context, siteID, hash string) error {

@@ -170,4 +170,29 @@ test('resolveTrafficProfileImportPlan handles builtin collisions, custom updates
 
   const used = new Set(['Alpha', 'Alpha 自定义', 'Alpha 自定义 2']);
   assert.equal(suggestUniqueTrafficProfileName('Alpha', used, 'zh'), 'Alpha 自定义 3');
+
+  const lockedPlan = resolveTrafficProfileImportPlan({
+    profiles: [importedCustomMatch],
+    existingProfiles: [builtinExisting, customExisting],
+    lockedProfileIds: new Set(['traffic_custom_1']),
+    conflictPolicy: 'update_existing',
+    passwordMode: 'keep',
+    locale: 'en',
+  });
+  assert.equal(lockedPlan.conflictCount, 1);
+  assert.equal(lockedPlan.customConflictCount, 0);
+  assert.equal(lockedPlan.items[0].action, 'rename');
+  assert.equal(lockedPlan.items[0].conflictKind, 'locked');
+  assert.equal(lockedPlan.items[0].targetName, 'Team Custom API Custom');
+
+  const lockedSkipPlan = resolveTrafficProfileImportPlan({
+    profiles: [importedCustomMatch],
+    existingProfiles: [builtinExisting, customExisting],
+    lockedProfileIds: new Set(['traffic_custom_1']),
+    conflictPolicy: 'skip_existing',
+    passwordMode: 'keep',
+    locale: 'en',
+  });
+  assert.equal(lockedSkipPlan.items[0].action, 'skip');
+  assert.equal(lockedSkipPlan.items[0].conflictKind, 'locked');
 });

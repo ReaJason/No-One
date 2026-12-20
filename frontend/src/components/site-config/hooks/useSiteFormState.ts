@@ -747,6 +747,15 @@ export function useSiteFormState({
     ).length;
   }, [allSites, selectedTrafficProfileID]);
 
+  const lockedTrafficProfileIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of allSites) {
+      const pid = item.traffic_profile_id || item.traffic_profile?.id;
+      if (pid) ids.add(pid);
+    }
+    return ids;
+  }, [allSites]);
+
   const advancedConfiguredCount = useMemo(() => {
     let count = 0;
     if (proxyUrl.trim()) count++;
@@ -851,6 +860,7 @@ export function useSiteFormState({
     setShowTrafficProfile,
     parsedTrafficProfile,
     referencedSiteCount,
+    lockedTrafficProfileIds,
     advancedConfiguredCount,
     setValidTrafficProfile,
     applyAutomaticTrafficSnapshot,

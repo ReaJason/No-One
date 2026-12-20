@@ -15,7 +15,7 @@ import {
   suggestCloneName,
 } from './trafficProfile.ts';
 
-export type TrafficProfileConflictKind = 'custom' | 'builtin';
+export type TrafficProfileConflictKind = 'custom' | 'builtin' | 'locked';
 
 export type TrafficProfileConflictPolicy = 'update_existing' | 'rename_copy' | 'skip_existing';
 
@@ -340,13 +340,21 @@ function applyPasswordMode(
 export function resolveTrafficProfileImportPlan(params: {
   profiles: TrafficProfile[];
   existingProfiles: TrafficProfile[];
+  lockedProfileIds?: ReadonlySet<string>;
   conflictPolicy: TrafficProfileConflictPolicy;
   passwordMode: TrafficProfilePasswordMode;
   singleNameOverride?: string;
   locale: 'en' | 'zh';
 }): TrafficProfileImportPlan {
-  const { profiles, existingProfiles, conflictPolicy, passwordMode, singleNameOverride, locale } =
-    params;
+  const {
+    profiles,
+    existingProfiles,
+    lockedProfileIds,
+    conflictPolicy,
+    passwordMode,
+    singleNameOverride,
+    locale,
+  } = params;
 
   const existingByName = new Map<string, TrafficProfile>();
   const usedNames = new Set<string>();
@@ -376,10 +384,15 @@ export function resolveTrafficProfileImportPlan(params: {
 
     if (existing) {
       conflictCount += 1;
-      const conflictKind: TrafficProfileConflictKind = existing.builtin ? 'builtin' : 'custom';
+      const isLockedCustom = !existing.builtin && Boolean(lockedProfileIds?.has(existing.id));
+      const conflictKind: TrafficProfileConflictKind = existing.builtin
+        ? 'builtin'
+        : isLockedCustom
+          ? 'locked'
+          : 'custom';
       if (existing.builtin) {
         builtinConflictCount += 1;
-      } else {
+      } else if (!isLockedCustom) {
         customConflictCount += 1;
       }
 
@@ -397,7 +410,7 @@ export function resolveTrafficProfileImportPlan(params: {
         continue;
       }
 
-      if (!existing.builtin && conflictPolicy === 'update_existing') {
+      if (!existing.builtin && !isLockedCustom && conflictPolicy === 'update_existing') {
         plannedItems.push({
           index: i,
           sourceName: desiredName,

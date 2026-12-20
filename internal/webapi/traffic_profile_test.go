@@ -567,18 +567,15 @@ func TestProfileOwnsPasswordAndPairsMultipleSites(t *testing.T) {
 		t.Fatalf("sites did not inherit profile PSK %s: got %v", wantPSKHex, sitePSKs)
 	}
 
-	// 5. Rotating the profile password syncs both bound sites' PSK.
+	// 5. Once bound to sites, rotating the profile password is rejected with 409 traffic_profile_in_use and preserves site PSKs.
 	rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/traffic-profiles/nnep-json-api-v1/password", map[string]any{
 		"rotate": true,
 	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("PATCH rotate password = %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("PATCH rotate password on referenced builtin = %d, want 409: %s", rec.Code, rec.Body.String())
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &pwRes); err != nil {
-		t.Fatalf("decode rotated profile: %v", err)
-	}
-	if pwRes.TrafficProfile.PSKHex == wantPSKHex {
-		t.Fatalf("expected rotate to generate a new PSK")
+	if errBody := decodeAPIError(t, rec); errBody.ErrorCode != "traffic_profile_in_use" {
+		t.Fatalf("error_code = %q, want traffic_profile_in_use", errBody.ErrorCode)
 	}
 	for _, sid := range siteIDs {
 		rec = doAuthedJSON(t, h, token, http.MethodGet, "/api/sites/"+sid, nil)
@@ -591,15 +588,15 @@ func TestProfileOwnsPasswordAndPairsMultipleSites(t *testing.T) {
 			} `json:"site"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &sRes); err != nil {
-			t.Fatalf("decode synced site: %v", err)
+			t.Fatalf("decode site: %v", err)
 		}
-		if sRes.Site.PSKHex != pwRes.TrafficProfile.PSKHex {
-			t.Fatalf("site %s PSKHex = %q, want synced %q", sid, sRes.Site.PSKHex, pwRes.TrafficProfile.PSKHex)
+		if sRes.Site.PSKHex != wantPSKHex {
+			t.Fatalf("site %s PSKHex = %q, want unchanged %q", sid, sRes.Site.PSKHex, wantPSKHex)
 		}
 	}
 
 	// 6. test-draft succeeds using only traffic_profile_id + endpoint (no draft_id).
-	pskRaw, _ := hex.DecodeString(pwRes.TrafficProfile.PSKHex)
+	pskRaw, _ := hex.DecodeString(wantPSKHex)
 	baseID, err := envelope.DefaultSiteBaseID(pskRaw)
 	if err != nil {
 		t.Fatal(err)
@@ -656,5 +653,138 @@ func TestProfileOwnsPasswordAndPairsMultipleSites(t *testing.T) {
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/sites/test-draft without draft_id = %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReferencedTrafficProfileLockedUntilSitesDetachedOrDeleted(t *testing.T) {
+	srv, _, token := newTestServer(t)
+	h := srv.Handler()
+
+	custom := traffic.TrafficProfile{
+		Name:        "Lock Guard Custom",
+		Description: "Before site reference",
+		Request: traffic.RequestSpec{
+			Method:      http.MethodPost,
+			ContentType: "application/json",
+			Match:       []traffic.MatchRule{{Location: "header", Name: "X-Lock-Test", Op: "exact", Value: "v1"}},
+			Headers:     map[string]string{"X-Lock-Test": "v1"},
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"payload":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
+		},
+		Response: traffic.ResponseSpec{
+			StatusCode:  http.StatusOK,
+			ContentType: "application/json",
+			Carrier:     traffic.CarrierSpec{Type: traffic.CarrierTemplate, Template: `{"payload":"{{payload}}"}`},
+			Encoding:    traffic.EncodingBase64URL,
+		},
+	}
+
+	rec := doAuthedJSON(t, h, token, http.MethodPost, "/api/traffic-profiles", custom)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/traffic-profiles = %d: %s", rec.Code, rec.Body.String())
+	}
+	var createdRes struct {
+		TrafficProfile traffic.TrafficProfile `json:"traffic_profile"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &createdRes); err != nil {
+		t.Fatalf("decode created profile: %v", err)
+	}
+	profileID := createdRes.TrafficProfile.ID
+
+	// Unreferenced profile remains editable and password-mutable.
+	custom.Description = "Updated while unreferenced"
+	rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/traffic-profiles/"+profileID, custom)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH unreferenced custom profile = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/traffic-profiles/"+profileID+"/password", map[string]any{
+		"password": "initial-lock-password",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH unreferenced custom password = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Bind a site to the custom profile.
+	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/sites", map[string]any{
+		"name":               "Lock Guard Site",
+		"runtime":            "nodejs",
+		"endpoint":           "http://127.0.0.1:18090/lock",
+		"traffic_profile_id": profileID,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/sites = %d: %s", rec.Code, rec.Body.String())
+	}
+	var siteRes struct {
+		Site struct {
+			ID string `json:"id"`
+		} `json:"site"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &siteRes); err != nil {
+		t.Fatalf("decode created site: %v", err)
+	}
+	siteID := siteRes.Site.ID
+
+	assertLocked := func(label string) {
+		t.Helper()
+		custom.Name = "Should Be Rejected"
+		rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/traffic-profiles/"+profileID, custom)
+		if rec.Code != http.StatusConflict || decodeAPIError(t, rec).ErrorCode != "traffic_profile_in_use" {
+			t.Fatalf("%s PATCH profile = %d body=%s, want 409 traffic_profile_in_use", label, rec.Code, rec.Body.String())
+		}
+		rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/traffic-profiles/"+profileID+"/password", map[string]any{
+			"password": "should-be-rejected",
+		})
+		if rec.Code != http.StatusConflict || decodeAPIError(t, rec).ErrorCode != "traffic_profile_in_use" {
+			t.Fatalf("%s PATCH password = %d body=%s, want 409 traffic_profile_in_use", label, rec.Code, rec.Body.String())
+		}
+		rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/traffic-profiles/"+profileID+"/password", map[string]any{
+			"rotate": true,
+		})
+		if rec.Code != http.StatusConflict || decodeAPIError(t, rec).ErrorCode != "traffic_profile_in_use" {
+			t.Fatalf("%s PATCH rotate password = %d body=%s, want 409 traffic_profile_in_use", label, rec.Code, rec.Body.String())
+		}
+		rec = doAuthedJSON(t, h, token, http.MethodDelete, "/api/traffic-profiles/"+profileID, nil)
+		if rec.Code != http.StatusConflict || decodeAPIError(t, rec).ErrorCode != "traffic_profile_in_use" {
+			t.Fatalf("%s DELETE profile = %d body=%s, want 409 traffic_profile_in_use", label, rec.Code, rec.Body.String())
+		}
+		// Input validation precedence still returns 400.
+		rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/traffic-profiles/"+profileID+"/password", map[string]any{
+			"password": "   ",
+		})
+		if rec.Code != http.StatusBadRequest || decodeAPIError(t, rec).ErrorCode != "invalid_input" {
+			t.Fatalf("%s PATCH empty password = %d body=%s, want 400 invalid_input", label, rec.Code, rec.Body.String())
+		}
+	}
+
+	assertLocked("active site")
+
+	// Archiving the referencing site still keeps the profile locked.
+	rec = doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/archive", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST archive site = %d: %s", rec.Code, rec.Body.String())
+	}
+	assertLocked("archived site")
+
+	// Detaching the site unlocks update, password change, and deletion.
+	rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/sites/"+siteID, map[string]any{
+		"traffic_profile_id": "nnep-http-raw-v1",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH site detach profile = %d: %s", rec.Code, rec.Body.String())
+	}
+	custom.Name = "Lock Guard Custom Unlocked"
+	rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/traffic-profiles/"+profileID, custom)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH unlocked profile = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doAuthedJSON(t, h, token, http.MethodPatch, "/api/traffic-profiles/"+profileID+"/password", map[string]any{
+		"password": "unlocked-password",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH unlocked password = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = doAuthedJSON(t, h, token, http.MethodDelete, "/api/traffic-profiles/"+profileID, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE unlocked profile = %d: %s", rec.Code, rec.Body.String())
 	}
 }

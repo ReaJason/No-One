@@ -279,12 +279,22 @@ func TestSiteShareConflictPoliciesAndSharedProfileMatching(t *testing.T) {
 		t.Fatalf("expected site %s skipped, got %+v", siteB.ID, impSkip)
 	}
 
-	// Team Member A updates custom headers and rotates profile password, then sends a new share link.
-	if _, err := wsA.UpdateTrafficProfilePassword(ctx, createdProfA.ID, "team-rotated-pass-v2", false); err != nil {
-		t.Fatalf("wsA UpdateTrafficProfilePassword: %v", err)
+	// Referenced profile cannot have its password mutated in place; rotate by cloning a new profile and switching the site.
+	if _, err := wsA.UpdateTrafficProfilePassword(ctx, createdProfA.ID, "team-rotated-pass-v2", false); !errors.Is(err, store.ErrTrafficProfileInUse) {
+		t.Fatalf("wsA UpdateTrafficProfilePassword on referenced profile err = %v, want ErrTrafficProfileInUse", err)
+	}
+	rotatedProfileSpec := teamProfile
+	rotatedProfileSpec.Name = "Team JSON Profile v2"
+	rotatedProfileSpec.Password = "team-rotated-pass-v2"
+	rotatedProfA, err := wsA.CreateTrafficProfile(ctx, rotatedProfileSpec)
+	if err != nil {
+		t.Fatalf("wsA CreateTrafficProfile rotated: %v", err)
 	}
 	newHeaders := map[string]string{"X-Rotated-Gate": "v2"}
-	if _, err := wsA.UpdateSite(ctx, siteA.ID, app.UpdateSiteInput{CustomHeaders: &newHeaders}); err != nil {
+	if _, err := wsA.UpdateSite(ctx, siteA.ID, app.UpdateSiteInput{
+		CustomHeaders:    &newHeaders,
+		TrafficProfileID: &rotatedProfA.ID,
+	}); err != nil {
 		t.Fatalf("wsA UpdateSite: %v", err)
 	}
 	links2, err := wsA.BuildSiteShareLinks(ctx, app.CreateSiteShareLinksInput{

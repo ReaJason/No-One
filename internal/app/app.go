@@ -5388,6 +5388,8 @@ func errorCodeOf(err error) string {
 		return "idempotency_conflict"
 	case errors.Is(err, store.ErrNotFound):
 		return "not_found"
+	case errors.Is(err, store.ErrTrafficProfileInUse):
+		return "traffic_profile_in_use"
 	case errors.Is(err, store.ErrConflict):
 		return "conflict"
 	default:

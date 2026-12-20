@@ -170,6 +170,7 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   invalid_ports: 'invalid_config',
   port_scan_failed: 'plugin_error',
   conflict: 'invalid_config',
+  traffic_profile_in_use: 'invalid_config',
   already_running: 'invalid_config',
   idempotency_conflict: 'invalid_config',
   mcp_key_not_configured: 'invalid_config',
@@ -1015,6 +1016,21 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
         '确认目标主机可从该站点网络连通，并尝试缩小端口范围或降低并发数后重试。',
         '检查目标防火墙策略或运行时单次执行上限是否中断了探测任务。',
       ],
+    },
+  },
+  traffic_profile_in_use: {
+    en: {
+      title: 'Traffic Profile In Use',
+      summary:
+        'This traffic profile is referenced by existing sites and cannot be modified, rotated, or deleted.',
+      nextSteps: [
+        'Clone this profile to create a modifiable copy, or switch referencing sites to another profile first.',
+      ],
+    },
+    zh: {
+      title: '流量模板已被站点引用',
+      summary: '该流量模板当前已被站点引用，配置、连接密码与删除操作均已锁定。',
+      nextSteps: ['请克隆为新的自定义模板后再修改，或先将关联站点切换至其他模板。'],
     },
   },
 };
