@@ -12,7 +12,6 @@ import {
   Link01Icon,
   RefreshIcon,
   TestTube01Icon,
-  VenetianMaskIcon,
 } from '@hugeicons/core-free-icons';
 
 import { cn } from 'cn';
@@ -81,7 +80,6 @@ interface Props {
   sessionSnapshot?: GeneratorSessionSnapshot | null;
   onSessionSnapshotChange?: (snapshot: GeneratorSessionSnapshot) => void;
   pairModalOpen?: boolean;
-  onOpenTrafficProfilesLibrary?: () => void;
   onPairSite?: (
     runtime: RuntimeType,
     profileId: string,
@@ -134,7 +132,6 @@ export const GeneratorView: React.FC<Props> = ({
   sessionSnapshot,
   onSessionSnapshotChange,
   pairModalOpen = false,
-  onOpenTrafficProfilesLibrary,
   onPairSite,
 }) => {
   const { t, locale } = useI18n();
@@ -954,21 +951,6 @@ export const GeneratorView: React.FC<Props> = ({
                     >
                       <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
                       {t('gen.fileless_open')}
-                    </Button>
-                  )}
-                  {onOpenTrafficProfilesLibrary && (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={onOpenTrafficProfilesLibrary}
-                    >
-                      <HugeiconsIcon
-                        icon={VenetianMaskIcon}
-                        strokeWidth={2}
-                        data-icon="inline-start"
-                      />
-                      {t('gen.manage_profiles')}
                     </Button>
                   )}
                   {onPairSite && selectedProfile && (

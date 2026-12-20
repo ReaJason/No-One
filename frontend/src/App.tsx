@@ -1274,7 +1274,6 @@ function MainControlWindow({
                       sessionSnapshot={generatorSession}
                       onSessionSnapshotChange={setGeneratorSession}
                       pairModalOpen={pairModalOpen}
-                      onOpenTrafficProfilesLibrary={() => switchHubTab('traffic-profiles')}
                       onPairSite={(rt, profileId, connectionPatch, trafficProfile) => {
                         setPairModalDefaults({
                           runtime: rt,
