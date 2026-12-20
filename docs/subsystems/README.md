@@ -7,3 +7,4 @@
 | 范围 | 参考文档 |
 | --- | --- |
 | 打包签名、共享靶场锁与 Windows IIS 提权实验台 | [打包分发与验证靶场](packaging-lab.md) |
+| 五语言 `db.manager` 协议、驱动兼容、存储/MCP 边界与工作台 | [数据库管理（`db.manager`）](database-manager.md) |

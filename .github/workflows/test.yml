@@ -414,6 +414,13 @@ jobs:
         timeout-minutes: 15
         run: pnpm --dir e2e exec playwright install --with-deps ${{ matrix.project }}
 
+      - name: Ensure sqlite3 CLI (Linux)
+        run: |
+          if ! command -v sqlite3 >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends sqlite3
+          fi
+
       - name: Run headless Playwright specs
         timeout-minutes: 20
         run: |
@@ -422,6 +429,7 @@ jobs:
             --project=${{ matrix.project }} \
             --retries=1 \
             tests/cached-replay.spec.ts \
+            tests/database.spec.ts \
             tests/dev-browser-entry.spec.ts \
             tests/dotnet-profiles.spec.ts \
             tests/feedback.spec.ts \

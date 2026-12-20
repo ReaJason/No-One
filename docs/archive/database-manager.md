@@ -1,6 +1,6 @@
 # NoOne 数据库管理功能实施方案
 
-状态：设计方案，尚未实现。本文用于指导实现与验收，当前生效行为以 [子系统设计参考](../subsystems/README.md) 为准。
+> 归档声明：本文档记录 NoOne 数据库管理（`db.manager`）实施前期的调研与设计方案，仅供历史溯源，不作为当前工程实现或规范的事实源；当前有效事实源为仓库代码、自动化护栏测试及 [数据库管理（`db.manager`）](../subsystems/database-manager.md)。
 
 适用范围：NoOne 站点工作台与 MCP 工具的数据库管理能力，覆盖五种目标运行时（Java、PHP、.NET、Node.js、Classic ASP）。Java 运行时重点适配 MySQL、PostgreSQL、Oracle、达梦 DM、GaussDB/openGauss、SQLite、人大金仓 KingbaseES，并兼容 SQL Server 与 MariaDB 等协议相近数据库。
 
@@ -170,7 +170,7 @@ flowchart LR
 - .NET 提供 `net8-universal`，在 Core 运行时使用 `AssemblyLoadContext`/依赖解析与更新的加密默认配置，并可在缺失时加载目标机依赖程序集；`net35-universal` 保持单文件反射实现。
 - Node.js 20 与更高版本继续选择 `node16-universal`，SQLite 不依赖 `node:sqlite`。
 
-插件加入后业务变体总数由 67 增至 73，总变体由 69 增至 75，Java 插件产物由 20 个增至 21 个；同步更新 [connectors-plugins.md](../subsystems/connectors-plugins.md)、`arch_test.go` 中的产物数量与字节码检查、`scripts/build-assets.sh` 与 `internal/assets/dist/sources.sha256`。
+插件加入后业务变体总数由 67 增至 73，总变体由 69 增至 75，Java 插件产物由 20 个增至 21 个；同步更新 `docs/subsystems/connectors-plugins.md`、`arch_test.go` 中的产物数量与字节码检查、`scripts/build-assets.sh` 与 `internal/assets/dist/sources.sha256`。
 
 ## 4. 统一插件协议
 
@@ -666,7 +666,7 @@ Node.js 细节：
 - `GetSiteCacheSummary` 新增 `database_history`、`database_saved_queries`、`database_exports` 计数字段，`total_records` 汇总包含这些计数；`SiteCacheSummary` 前端类型与缓存徽标同步。
 - 连接删除时：取消该连接关联的活动导出任务，关闭控制面记录的会话；`database_query_history`、`database_saved_queries` 与 `database_export_jobs` 依赖已启用的 `PRAGMA foreign_keys = 1` 与 `ON DELETE SET NULL` 原子置空 `connection_id` 并保留 `connection_name` 快照与产物文件。
 - `site_workspace_preferences.preferences_json` 新增 `database` 子节，在 `internal/store/site_preferences.go` 执行严格枚举与数值区间校验，仅持久化低频轻量布局偏好：当前连接 ID、选中库/模式、左侧对象栏开关与宽度、右侧检视栏开关与宽度、查询标签页上下分栏比例、编辑器字号、默认页大小、导出格式偏好；多标签页瞬时打开列表与分组折叠态保留在前端会话内存中，避免高频触发 SQLite 单连接写入。
-- 查询历史与结果预览保存明文 SQL、结果与错误，导出数据库文件包含全部内容；`database_query_history` 支持单条删除与显式确认清空，同步在 [storage-secrets.md](../subsystems/storage-secrets.md) 的历史存储删除边界章节补充该表规则。
+- 查询历史与结果预览保存明文 SQL、结果与错误，导出数据库文件包含全部内容；`database_query_history` 支持单条删除与显式确认清空，同步在 `docs/subsystems/storage-secrets.md` 的历史存储删除边界章节补充该表规则。
 
 ### 7.4 WebAPI 路由
 
@@ -945,7 +945,7 @@ Java 驱动与 JDK 组合：Java 5 靶场验证插件加载与 ABI（使用兼�
 ### 13.1 本地调研对象
 
 - Godzilla V4.15 反编译类：`ShellDatabasePanel`、`DbInfo`、`ShellDatabaseSetting`、`ChooseDatabase`、`DatabaseSql`、`GDatabaseResult`、`ShellEntity`、`JavaAShell`、`PhpShell`、`CSharpShell`、`AspShell`、`EnumDatabaseConn`、`payload.execSql`、`payload.getConnection`、`ntunnel_mysql.php`、`ntunnel_pgsql.php`、`ntunnel_sqlite.php`。
-- NoOne 现有实现与规范：[`docs/subsystems/README.md`](../subsystems/README.md)、[`connectors-plugins.md`](../subsystems/connectors-plugins.md)、[`webapi-mcp.md`](../subsystems/webapi-mcp.md)、[`storage-secrets.md`](../subsystems/storage-secrets.md)、[`desktop-frontend.md`](../subsystems/desktop-frontend.md)、[`nnep-protocol.md`](../subsystems/nnep-protocol.md)、[`packaging-lab.md`](../subsystems/packaging-lab.md)、[`AGENTS.md`](../../AGENTS.md)、[`code-standards.md`](../code-standards.md)、[`variants.go`](../../internal/assets/variants.go)、[`app.go`](../../internal/app/app.go)、[`tools.go`](../../internal/mcpserver/tools.go)、[`mcpserver.go`](../../internal/mcpserver/mcpserver.go)、[`store.go`](../../internal/store/store.go)、[`nnep2_schema.go`](../../internal/store/nnep2_schema.go)、[`build-assets.sh`](../../scripts/build-assets.sh)、[`SiteWorkspaceWindow.tsx`](../../frontend/src/components/SiteWorkspaceWindow.tsx)。
+- NoOne 现有实现与规范：[`docs/subsystems/README.md`](../subsystems/README.md)、`docs/subsystems/connectors-plugins.md`、`docs/subsystems/webapi-mcp.md`、`docs/subsystems/storage-secrets.md`、`docs/subsystems/desktop-frontend.md`、`docs/subsystems/nnep-protocol.md`、[`packaging-lab.md`](../subsystems/packaging-lab.md)、[`AGENTS.md`](../../AGENTS.md)、`docs/code-standards.md`、[`variants.go`](../../internal/assets/variants.go)、[`app.go`](../../internal/app/app.go)、[`tools.go`](../../internal/mcpserver/tools.go)、[`mcpserver.go`](../../internal/mcpserver/mcpserver.go)、[`store.go`](../../internal/store/store.go)、[`nnep2_schema.go`](../../internal/store/nnep2_schema.go)、[`build-assets.sh`](../../scripts/build-assets.sh)、[`SiteWorkspaceWindow.tsx`](../../frontend/src/components/SiteWorkspaceWindow.tsx)。
 
 ### 13.2 业界工具与界面资料
 
