@@ -17,6 +17,7 @@ import {
   CommandLineIcon,
   CpuIcon,
   Database01Icon,
+  Database02Icon,
   Folder01Icon,
   Globe02Icon,
   Link01Icon,
@@ -124,6 +125,7 @@ import type {
   FileManagerSubView,
   Site,
   SiteCacheSummary,
+  SiteDatabasePreferences,
   SiteDiagnosticsPreferences,
   SiteFilesPreferences,
   SiteGroup,
@@ -159,6 +161,7 @@ const loadProcNetView = () => import('@/components/ProcNetView');
 const loadHttpRepeaterView = () => import('@/components/HttpRepeaterView');
 const loadJavaContainerView = () => import('@/components/JavaContainerView');
 const loadPluginsView = () => import('@/components/PluginsView');
+const loadDatabaseView = () => import('@/components/database/DatabaseView');
 
 const FileManagerView = lazy(() =>
   loadFileManagerView().then((module) => ({ default: module.FileManagerView }))
@@ -177,6 +180,9 @@ const JavaContainerView = lazy(() =>
 );
 const PluginsView = lazy(() =>
   loadPluginsView().then((module) => ({ default: module.PluginsView }))
+);
+const DatabaseView = lazy(() =>
+  loadDatabaseView().then((module) => ({ default: module.DatabaseView }))
 );
 
 const KeepAliveTabPanel = memo(
@@ -305,7 +311,8 @@ function parseInitialRoute(): InitialSiteRoute | null {
     raw === 'procnet' ||
     raw === 'http_repeater' ||
     raw === 'container' ||
-    raw === 'plugins'
+    raw === 'plugins' ||
+    raw === 'database'
   ) {
     return { tab: raw, filesView: 'browser', mode };
   }
@@ -339,6 +346,7 @@ const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
   'http_repeater',
   'container',
   'plugins',
+  'database',
 ];
 
 function getRenderedWorkspaceTabs(runtime: Site['runtime'] | undefined): readonly SiteTab[] {
@@ -488,6 +496,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   } | null>(null);
   const [httpRepeaterUrlTarget, setHttpRepeaterUrlTarget] = useState<{
     url: string;
+    nonce: number;
+  } | null>(null);
+  const [databaseSqliteTarget, setDatabaseSqliteTarget] = useState<{
+    path: string;
     nonce: number;
   } | null>(null);
   const [lastFileManagerPath, setLastFileManagerPath] = useState('');
@@ -928,7 +940,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         detail?.tab === 'procnet' ||
         detail?.tab === 'http_repeater' ||
         detail?.tab === 'container' ||
-        detail?.tab === 'plugins'
+        detail?.tab === 'plugins' ||
+        detail?.tab === 'database'
       ) {
         switchTab(detail.tab);
       }
@@ -1018,6 +1031,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         loadHttpRepeaterView(),
         ...(isJavaRuntime ? [loadJavaContainerView()] : []),
         loadPluginsView(),
+        loadDatabaseView(),
       ]);
     };
     const w = window as Window & {
@@ -1136,6 +1150,14 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     [switchTab]
   );
 
+  const handleOpenSqliteInDatabase = useCallback(
+    (remotePath: string) => {
+      setDatabaseSqliteTarget({ path: remotePath, nonce: Date.now() });
+      switchTab('database', true);
+    },
+    [switchTab]
+  );
+
   const handleBackToHub = useCallback(() => {
     void focusControlHubWindow(workspace?.desktop_mode);
   }, [workspace?.desktop_mode]);
@@ -1233,6 +1255,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     http_repeater: t('nav.http_repeater'),
     container: t('nav.container'),
     plugins: t('nav.plugins'),
+    database: t('nav.database'),
   };
 
   const siteHasDrift = hasTrafficProfileDrift(site);
@@ -1267,7 +1290,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       tab === 'portscan' ||
       tab === 'procnet' ||
       tab === 'http_repeater' ||
-      tab === 'container') &&
+      tab === 'container' ||
+      tab === 'database') &&
     !gateActive;
 
   const handleRefreshStatus = useCallback(async () => {
@@ -1514,7 +1538,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       }
 
       if (gateActive) return;
-      if (/^[1-8]$/.test(e.key)) {
+      if (/^[1-9]$/.test(e.key)) {
         const renderedTabs = getRenderedWorkspaceTabs(siteRef.current?.runtime);
         const targetTab = renderedTabs[Number(e.key) - 1];
         if (
@@ -1581,6 +1605,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     !shortcutPeekVisible &&
     cachedMode &&
     ((cacheSummary?.plugin_actions ?? 0) > 0 || Boolean(cacheSummary?.plugins_snapshot));
+  const databaseBadgeCount = cacheSummary?.database_history ?? 0;
+  const showDatabaseBadge = !shortcutPeekVisible && cachedMode && databaseBadgeCount > 0;
 
   let headerTitle = sectionTitles[tab];
   if (gateState === 'probing') {
@@ -1606,6 +1632,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const httpRepeaterMounted = mountedTabs.has('http_repeater');
   const containerMounted = mountedTabs.has('container');
   const pluginsMounted = mountedTabs.has('plugins');
+  const databaseMounted = mountedTabs.has('database');
 
   const handleUpdateDiagnosticsPreferences = useCallback(
     (patch: SiteDiagnosticsPreferences) => {
@@ -1640,6 +1667,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const handleUpdateHttpRepeaterPreferences = useCallback(
     (patch: SiteHTTPRepeaterPreferences) => {
       void updateSitePreferences({ http_repeater: patch });
+    },
+    [updateSitePreferences]
+  );
+  const handleUpdateDatabasePreferences = useCallback(
+    (patch: SiteDatabasePreferences) => {
+      void updateSitePreferences({ database: patch });
     },
     [updateSitePreferences]
   );
@@ -1706,6 +1739,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             transfers={transfers}
             subView={filesSubView}
             onSubViewChange={handleFilesSubViewChange}
+            onOpenSqliteInDatabase={handleOpenSqliteInDatabase}
           />
         </Suspense>
       </RouteErrorBoundary>
@@ -1724,6 +1758,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleFilesSubViewChange,
     handleGoHomeDiagnostics,
     handleOpenSettings,
+    handleOpenSqliteInDatabase,
     handleReconnect,
     handleUpdateFilesPreferences,
     lastFileManagerPath,
@@ -1948,6 +1983,46 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     pluginsMounted,
     reconnecting,
     site,
+  ]);
+
+  const databasePanelNode = useMemo(() => {
+    if (!site || !databaseMounted) return null;
+    return (
+      <RouteErrorBoundary resetKey={`${site.id}:database`} onGoHome={handleGoHomeDiagnostics}>
+        <Suspense fallback={<WorkspaceViewLoading />}>
+          <DatabaseView
+            key={site.id}
+            site={site}
+            offlineCachedMode={cachedMode}
+            preferences={sitePreferences.database}
+            onUpdatePreferences={handleUpdateDatabasePreferences}
+            latestSnapData={latestSnapData}
+            sqliteTarget={databaseSqliteTarget}
+            transfers={transfers}
+            onOpenSettings={handleOpenSettings}
+            onBackToDiagnostics={handleBackToDiagnostics}
+            onReconnect={handleReconnect}
+            reconnecting={reconnecting}
+            onCacheSummaryChange={handleRefreshCacheSummary}
+          />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    databaseMounted,
+    databaseSqliteTarget,
+    handleBackToDiagnostics,
+    handleGoHomeDiagnostics,
+    handleOpenSettings,
+    handleReconnect,
+    handleRefreshCacheSummary,
+    handleUpdateDatabasePreferences,
+    latestSnapData,
+    reconnecting,
+    site,
+    sitePreferences.database,
+    transfers,
   ]);
 
   return (
@@ -2304,6 +2379,46 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       data-testid="site-nav-plugins-cache-count"
                     >
                       {pluginsBadgeCount}
+                    </SidebarMenuBadge>
+                  )}
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  {(() => {
+                    const dbShortcutNum = site?.runtime === 'java' ? 9 : 8;
+                    const dbShortcutLabel = `${modKeyLabel}${dbShortcutNum}`;
+                    return (
+                      <SidebarMenuButton
+                        isActive={!gateActive && tab === 'database'}
+                        aria-current={!gateActive && tab === 'database' ? 'page' : undefined}
+                        aria-keyshortcuts={`${ariaModKey}+${dbShortcutNum}`}
+                        disabled={!liveToolsEnabled}
+                        tooltip={
+                          cachedMode
+                            ? t('ws.cached_tool_tooltip')
+                            : liveToolsEnabled
+                              ? {
+                                  children: renderShortcutTooltip(
+                                    t('nav.database'),
+                                    dbShortcutLabel
+                                  ),
+                                }
+                              : t('db.offline')
+                        }
+                        data-testid="site-nav-database"
+                        onClick={() => switchTab('database')}
+                      >
+                        <HugeiconsIcon icon={Database02Icon} strokeWidth={2} />
+                        <span>{t('nav.database')}</span>
+                        {renderSidebarKbd(dbShortcutLabel, liveToolsEnabled && !showDatabaseBadge)}
+                      </SidebarMenuButton>
+                    );
+                  })()}
+                  {showDatabaseBadge && (
+                    <SidebarMenuBadge
+                      aria-label={t('ws.badge_cached_count', { count: databaseBadgeCount })}
+                      data-testid="site-nav-database-cache-count"
+                    >
+                      {databaseBadgeCount}
                     </SidebarMenuBadge>
                   )}
                 </SidebarMenuItem>
@@ -2882,6 +2997,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     {pluginsPanelNode && (
                       <KeepAliveTabPanel active={tab === 'plugins'} viewportLocked={false}>
                         {pluginsPanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+
+                    {databasePanelNode && (
+                      <KeepAliveTabPanel active={tab === 'database'} viewportLocked={true}>
+                        {databasePanelNode}
                       </KeepAliveTabPanel>
                     )}
                   </div>

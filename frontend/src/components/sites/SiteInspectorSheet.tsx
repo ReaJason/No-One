@@ -8,6 +8,7 @@ import {
   Copy01Icon,
   CpuIcon,
   Database01Icon,
+  Database02Icon,
   Folder01Icon,
   Link01Icon,
   PencilEdit01Icon,
@@ -155,6 +156,17 @@ export const SiteInspectorSheet: React.FC<Props> = ({
       id: 'plugins',
       label: t('sites.inspector_tool_plugins'),
       icon: PuzzleIcon,
+      disabled: !readyForLiveTools,
+      disabledReason: site.archived_at
+        ? t('ws.fm_archived')
+        : !readyForLiveTools
+          ? t('ws.fm_need_connect')
+          : undefined,
+    },
+    {
+      id: 'database',
+      label: t('sites.inspector_tool_database'),
+      icon: Database02Icon,
       disabled: !readyForLiveTools,
       disabledReason: site.archived_at
         ? t('ws.fm_archived')

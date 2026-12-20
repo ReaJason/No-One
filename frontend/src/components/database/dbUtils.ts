@@ -1,0 +1,1226 @@
+import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
+import type {
+  DatabaseBinaryCell,
+  DatabaseCellValue,
+  DatabaseColumnMeta,
+  DatabaseConnectionConfig,
+  DatabaseDialectFamily,
+  DatabaseEngine,
+  DatabaseFilterCondition,
+  DatabaseStagedMutation,
+  ProcNetResponse,
+} from '@/types';
+
+export interface DatabaseEngineMeta {
+  engine: DatabaseEngine;
+  label: string;
+  shortLabel: string;
+  family: DatabaseDialectFamily;
+  defaultPort: number;
+  fileBased?: boolean;
+  defaultHost?: string;
+  defaultDatabase?: string;
+  sslModes: readonly string[];
+}
+
+export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
+  {
+    engine: 'mysql',
+    label: 'MySQL',
+    shortLabel: 'MySQL',
+    family: 'mysql',
+    defaultPort: 3306,
+    defaultHost: '127.0.0.1',
+    sslModes: ['PREFERRED', 'DISABLED', 'REQUIRED', 'VERIFY_CA', 'VERIFY_IDENTITY'],
+  },
+  {
+    engine: 'mariadb',
+    label: 'MariaDB',
+    shortLabel: 'MariaDB',
+    family: 'mysql',
+    defaultPort: 3306,
+    defaultHost: '127.0.0.1',
+    sslModes: ['PREFERRED', 'DISABLED', 'REQUIRED', 'VERIFY_CA', 'VERIFY_IDENTITY'],
+  },
+  {
+    engine: 'postgresql',
+    label: 'PostgreSQL',
+    shortLabel: 'PG',
+    family: 'postgresql',
+    defaultPort: 5432,
+    defaultHost: '127.0.0.1',
+    defaultDatabase: 'postgres',
+    sslModes: ['prefer', 'disable', 'allow', 'require', 'verify-ca', 'verify-full'],
+  },
+  {
+    engine: 'sqlite',
+    label: 'SQLite',
+    shortLabel: 'SQLite',
+    family: 'sqlite',
+    defaultPort: 0,
+    fileBased: true,
+    sslModes: [],
+  },
+  {
+    engine: 'oracle',
+    label: 'Oracle',
+    shortLabel: 'Oracle',
+    family: 'oracle',
+    defaultPort: 1521,
+    defaultHost: '127.0.0.1',
+    defaultDatabase: 'ORCL',
+    sslModes: ['disable', 'require'],
+  },
+  {
+    engine: 'dm',
+    label: 'Dameng (DM)',
+    shortLabel: 'DM',
+    family: 'oracle',
+    defaultPort: 5236,
+    defaultHost: '127.0.0.1',
+    sslModes: ['disable', 'require'],
+  },
+  {
+    engine: 'opengauss',
+    label: 'openGauss',
+    shortLabel: 'openGauss',
+    family: 'postgresql',
+    defaultPort: 5432,
+    defaultHost: '127.0.0.1',
+    defaultDatabase: 'postgres',
+    sslModes: ['prefer', 'disable', 'require', 'verify-ca', 'verify-full'],
+  },
+  {
+    engine: 'gaussdb',
+    label: 'Huawei GaussDB',
+    shortLabel: 'GaussDB',
+    family: 'postgresql',
+    defaultPort: 8000,
+    defaultHost: '127.0.0.1',
+    defaultDatabase: 'postgres',
+    sslModes: ['prefer', 'disable', 'require', 'verify-ca', 'verify-full'],
+  },
+  {
+    engine: 'gaussdb_mysql',
+    label: 'GaussDB (MySQL)',
+    shortLabel: 'Gauss-MySQL',
+    family: 'mysql',
+    defaultPort: 3306,
+    defaultHost: '127.0.0.1',
+    sslModes: ['PREFERRED', 'DISABLED', 'REQUIRED', 'VERIFY_CA', 'VERIFY_IDENTITY'],
+  },
+  {
+    engine: 'kingbase',
+    label: 'KingbaseES',
+    shortLabel: 'Kingbase',
+    family: 'postgresql',
+    defaultPort: 54321,
+    defaultHost: '127.0.0.1',
+    defaultDatabase: 'test',
+    sslModes: ['prefer', 'disable', 'require', 'verify-ca', 'verify-full'],
+  },
+  {
+    engine: 'sqlserver',
+    label: 'SQL Server',
+    shortLabel: 'MSSQL',
+    family: 'sqlserver',
+    defaultPort: 1433,
+    defaultHost: '127.0.0.1',
+    defaultDatabase: 'master',
+    sslModes: ['disable', 'require', 'trust'],
+  },
+  {
+    engine: 'generic',
+    label: 'Generic / Custom',
+    shortLabel: 'Custom',
+    family: 'postgresql',
+    defaultPort: 0,
+    defaultHost: '127.0.0.1',
+    sslModes: ['disable', 'prefer', 'require'],
+  },
+];
+
+const ENGINE_META_MAP = new Map<DatabaseEngine, DatabaseEngineMeta>(
+  DATABASE_ENGINES.map((item) => [item.engine, item])
+);
+
+export function getEngineMeta(engine?: string): DatabaseEngineMeta {
+  if (engine && ENGINE_META_MAP.has(engine as DatabaseEngine)) {
+    return ENGINE_META_MAP.get(engine as DatabaseEngine)!;
+  }
+  return DATABASE_ENGINES[0];
+}
+
+export function isBinaryCell(value: unknown): value is DatabaseBinaryCell {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    '$bin' in value &&
+    typeof (value as DatabaseBinaryCell).$bin === 'string'
+  );
+}
+
+export function formatConnectionSummary(conn: DatabaseConnectionConfig): string {
+  if (conn.engine === 'sqlite') {
+    return conn.path || conn.database || ':memory:';
+  }
+  const host = conn.host || '127.0.0.1';
+  const port = conn.port || getEngineMeta(conn.engine).defaultPort;
+  const target = port > 0 ? `${host}:${port}` : host;
+  if (conn.database) return `${target}/${conn.database}`;
+  return target;
+}
+
+export interface DiscoveredDbEndpoint {
+  id: string;
+  engine: DatabaseEngine;
+  host: string;
+  port: number;
+  processName?: string;
+  source: 'procnet' | 'sysinfo';
+}
+
+const KNOWN_DB_PORTS: ReadonlyArray<{
+  port: number;
+  engine: DatabaseEngine;
+  processHint?: RegExp;
+}> = [
+  { port: 3306, engine: 'mysql' },
+  { port: 3307, engine: 'mysql', processHint: /mysql|maria/i },
+  { port: 5432, engine: 'postgresql' },
+  { port: 5433, engine: 'postgresql', processHint: /postgres|gauss|kingbase/i },
+  { port: 1521, engine: 'oracle' },
+  { port: 5236, engine: 'dm' },
+  { port: 54321, engine: 'kingbase' },
+  { port: 1433, engine: 'sqlserver' },
+  { port: 8000, engine: 'gaussdb', processHint: /gauss|gs_|opengauss/i },
+  { port: 26000, engine: 'opengauss', processHint: /gauss/i },
+];
+
+function normalizeListenHost(addr?: string): string {
+  const clean = (addr || '').trim().replace(/^\[|\]$/g, '');
+  if (!clean || clean === '0.0.0.0' || clean === '::' || clean === '*') {
+    return '127.0.0.1';
+  }
+  return clean;
+}
+
+export function discoverTargetDbEndpoints(
+  sysInfo?: SysInfoSnapshotData | null,
+  procNet?: ProcNetResponse | null
+): DiscoveredDbEndpoint[] {
+  const results: DiscoveredDbEndpoint[] = [];
+  const seen = new Set<string>();
+
+  const pushEndpoint = (ep: DiscoveredDbEndpoint) => {
+    const key = `${ep.engine}:${ep.host}:${ep.port}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(ep);
+  };
+
+  if (procNet?.ports?.length) {
+    for (const p of procNet.ports) {
+      const isListen = (p.state || '').toUpperCase() === 'LISTEN';
+      if (!isListen || !p.local_port) continue;
+      const matched = KNOWN_DB_PORTS.find(
+        (spec) =>
+          spec.port === p.local_port &&
+          (!spec.processHint || spec.processHint.test(p.process || ''))
+      );
+      if (!matched) continue;
+      let engine = matched.engine;
+      const procLower = (p.process || '').toLowerCase();
+      if (procLower.includes('mariadb')) engine = 'mariadb';
+      else if (procLower.includes('opengauss')) engine = 'opengauss';
+      else if (procLower.includes('gauss')) engine = 'gaussdb';
+      else if (procLower.includes('kingbase')) engine = 'kingbase';
+      else if (procLower.includes('dmserver')) engine = 'dm';
+
+      const host = normalizeListenHost(p.local_addr);
+      pushEndpoint({
+        id: `procnet-${engine}-${host}-${p.local_port}`,
+        engine,
+        host,
+        port: p.local_port,
+        processName: p.process || undefined,
+        source: 'procnet',
+      });
+    }
+  }
+
+  // Extract database hints from sysinfo env vars (e.g. DATABASE_URL, JDBC_URL, MYSQL_HOST, PGHOST)
+  const envMap = sysInfo?.env;
+  if (envMap && typeof envMap === 'object') {
+    for (const [k, rawVal] of Object.entries(envMap)) {
+      if (typeof rawVal !== 'string' || !rawVal.trim()) continue;
+      const upper = k.toUpperCase();
+      if (
+        upper.includes('DATABASE_URL') ||
+        upper.includes('JDBC') ||
+        upper.includes('DB_URL') ||
+        upper.includes('DATASOURCE_URL')
+      ) {
+        const parsed = parseConnectionString(rawVal.trim());
+        if (parsed && parsed.engine && parsed.engine !== 'sqlite' && parsed.host) {
+          const port = parsed.port || getEngineMeta(parsed.engine).defaultPort;
+          pushEndpoint({
+            id: `sysinfo-${parsed.engine}-${parsed.host}-${port}`,
+            engine: parsed.engine,
+            host: parsed.host,
+            port,
+            processName: k,
+            source: 'sysinfo',
+          });
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
+export function parseConnectionString(rawInput: string): Partial<DatabaseConnectionConfig> | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  // 1. JDBC URLs
+  if (/^jdbc:/i.test(trimmed)) {
+    const rest = trimmed.slice(5);
+    if (/^sqlite:/i.test(rest)) {
+      const body = rest.slice(7);
+      const qIdx = body.indexOf('?');
+      const pathPart = qIdx >= 0 ? body.slice(0, qIdx) : body;
+      const props = qIdx >= 0 ? parseQueryProps(body.slice(qIdx + 1)) : undefined;
+      return {
+        engine: 'sqlite',
+        path: pathPart,
+        database: pathPart,
+        properties: props,
+      };
+    }
+
+    if (/^oracle:thin:@/i.test(rest)) {
+      const afterAt = rest.replace(/^oracle:thin:@/i, '');
+      const qIdx = afterAt.indexOf('?');
+      const main = qIdx >= 0 ? afterAt.slice(0, qIdx) : afterAt;
+      const props = qIdx >= 0 ? parseQueryProps(afterAt.slice(qIdx + 1)) : undefined;
+      if (main.startsWith('//')) {
+        const m = main.slice(2).match(/^([^:/]+)(?::(\d+))?(?:\/(.+))?$/);
+        if (m) {
+          return {
+            engine: 'oracle',
+            host: m[1],
+            port: m[2] ? Number(m[2]) : 1521,
+            database: m[3] || '',
+            java: { oracle_address_mode: 'service' },
+            properties: props,
+          };
+        }
+      } else {
+        const m = main.match(/^([^:]+):(\d+):(.+)$/);
+        if (m) {
+          return {
+            engine: 'oracle',
+            host: m[1],
+            port: Number(m[2]),
+            database: m[3],
+            java: { oracle_address_mode: 'sid' },
+            properties: props,
+          };
+        }
+      }
+    }
+
+    if (/^sqlserver:\/\//i.test(rest)) {
+      const body = rest.slice('sqlserver://'.length);
+      const parts = body.split(';');
+      const hostPort = parts[0] || '';
+      const [host, portStr] = hostPort.split(':');
+      const kv = parseSemicolonKV(parts.slice(1).join(';'));
+      return {
+        engine: 'sqlserver',
+        host: host || '127.0.0.1',
+        port: portStr ? Number(portStr) : 1433,
+        database: kv.databasename || kv.database || '',
+        username: kv.user || kv.username || '',
+        password: kv.password || '',
+        ssl_mode: kv.encrypt === 'true' ? 'require' : kv.encrypt === 'false' ? 'disable' : '',
+      };
+    }
+
+    if (/^dm:\/\//i.test(rest)) {
+      const body = rest.slice('dm://'.length);
+      const qIdx = body.indexOf('?');
+      const authority = qIdx >= 0 ? body.slice(0, qIdx) : body;
+      const props = qIdx >= 0 ? parseQueryProps(body.slice(qIdx + 1)) : {};
+      const [host, portStr] = authority.split(':');
+      return {
+        engine: 'dm',
+        host: host || props.host || '127.0.0.1',
+        port: portStr ? Number(portStr) : props.port ? Number(props.port) : 5236,
+        schema: props.schema || props.SCHEMA || '',
+        username: props.user || '',
+        password: props.password || '',
+        properties: Object.keys(props).length > 0 ? props : undefined,
+      };
+    }
+
+    const jdbcProtoMatch = rest.match(
+      /^(mysql|mariadb|postgresql|postgres|opengauss|gaussdb|kingbase8|kingbase):\/\/(.+)$/i
+    );
+    if (jdbcProtoMatch) {
+      const scheme = jdbcProtoMatch[1].toLowerCase();
+      const engineMap: Record<string, DatabaseEngine> = {
+        mysql: 'mysql',
+        mariadb: 'mariadb',
+        postgresql: 'postgresql',
+        postgres: 'postgresql',
+        opengauss: 'opengauss',
+        gaussdb: 'gaussdb',
+        kingbase8: 'kingbase',
+        kingbase: 'kingbase',
+      };
+      const engine = engineMap[scheme] || 'generic';
+      return parseStandardUrl(`http://${jdbcProtoMatch[2]}`, engine);
+    }
+  }
+
+  // 2. Standard URI (mysql://, postgres://, postgresql://, mariadb://, sqlite://)
+  const uriMatch = trimmed.match(
+    /^(mysql|mariadb|postgresql|postgres|opengauss|gaussdb|kingbase8?|sqlserver|mssql|oracle|dm|sqlite):\/\/(.*)$/i
+  );
+  if (uriMatch) {
+    const scheme = uriMatch[1].toLowerCase();
+    if (scheme === 'sqlite') {
+      const pathVal = uriMatch[2].replace(/^\/(?=[A-Za-z]:)/, '');
+      return {
+        engine: 'sqlite',
+        path: pathVal.startsWith('/') ? pathVal : `/${pathVal}`,
+        database: pathVal.startsWith('/') ? pathVal : `/${pathVal}`,
+      };
+    }
+    const engineMap: Record<string, DatabaseEngine> = {
+      mysql: 'mysql',
+      mariadb: 'mariadb',
+      postgresql: 'postgresql',
+      postgres: 'postgresql',
+      opengauss: 'opengauss',
+      gaussdb: 'gaussdb',
+      kingbase: 'kingbase',
+      kingbase8: 'kingbase',
+      sqlserver: 'sqlserver',
+      mssql: 'sqlserver',
+      oracle: 'oracle',
+      dm: 'dm',
+    };
+    return parseStandardUrl(`http://${uriMatch[2]}`, engineMap[scheme] || 'generic');
+  }
+
+  // 3. ADO.NET / ODBC key=value; connection string
+  if (trimmed.includes('=') && trimmed.includes(';')) {
+    const kv = parseSemicolonKV(trimmed);
+    const provider = (kv.provider || kv.driver || '').toLowerCase();
+    let engine: DatabaseEngine = 'sqlserver';
+    if (provider.includes('sqlite')) engine = 'sqlite';
+    else if (provider.includes('mysql')) engine = 'mysql';
+    else if (provider.includes('postgres') || provider.includes('npgsql')) engine = 'postgresql';
+    else if (provider.includes('ora')) engine = 'oracle';
+    else if (provider.includes('dm')) engine = 'dm';
+    else if (kv.host && kv.port === '5432') engine = 'postgresql';
+    else if (kv.port === '3306') engine = 'mysql';
+
+    if (engine === 'sqlite') {
+      const dbPath = kv['data source'] || kv.database || '';
+      return {
+        engine: 'sqlite',
+        path: dbPath,
+        database: dbPath,
+      };
+    }
+
+    const rawServer = kv.server || kv.host || kv['data source'] || '';
+    let host = rawServer;
+    let port = kv.port ? Number(kv.port) : getEngineMeta(engine).defaultPort;
+    if (rawServer.includes(',')) {
+      const [h, p] = rawServer.split(',');
+      host = h;
+      if (p && !Number.isNaN(Number(p))) port = Number(p);
+    } else if (rawServer.includes(':')) {
+      const [h, p] = rawServer.split(':');
+      host = h;
+      if (p && !Number.isNaN(Number(p))) port = Number(p);
+    }
+
+    return {
+      engine,
+      host: host || '127.0.0.1',
+      port,
+      database: kv.database || kv['initial catalog'] || '',
+      username: kv['user id'] || kv.uid || kv.user || kv.username || '',
+      password: kv.password || kv.pwd || '',
+      ssl_mode: kv['ssl mode'] || kv.sslmode || '',
+    };
+  }
+
+  return null;
+}
+
+function parseStandardUrl(
+  syntheticHttpUrl: string,
+  engine: DatabaseEngine
+): Partial<DatabaseConnectionConfig> | null {
+  try {
+    const url = new URL(syntheticHttpUrl);
+    const props: Record<string, string> = {};
+    url.searchParams.forEach((v, k) => {
+      props[k] = v;
+    });
+    const username = url.username ? decodeURIComponent(url.username) : props.user || '';
+    const password = url.password ? decodeURIComponent(url.password) : props.password || '';
+    const database = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
+    const defaultPort = getEngineMeta(engine).defaultPort;
+    const port = url.port ? Number(url.port) : defaultPort;
+    const sslMode = props.sslMode || props.sslmode || '';
+    const schema = props.currentSchema || props.schema || '';
+
+    delete props.user;
+    delete props.password;
+
+    return {
+      engine,
+      host: url.hostname || '127.0.0.1',
+      port: Number.isNaN(port) ? defaultPort : port,
+      database,
+      schema: schema || undefined,
+      username: username || undefined,
+      password: password || undefined,
+      ssl_mode: sslMode || undefined,
+      properties: Object.keys(props).length > 0 ? props : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function parseQueryProps(query: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const sp = new URLSearchParams(query);
+  sp.forEach((v, k) => {
+    out[k] = v;
+  });
+  return out;
+}
+
+function parseSemicolonKV(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim().toLowerCase();
+    const val = part
+      .slice(idx + 1)
+      .trim()
+      .replace(/^\{|\}$/g, '');
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
+export function quoteIdentifier(name: string, engine?: string): string {
+  const family = getEngineMeta(engine).family;
+  if (family === 'mysql') {
+    return `\`${name.replace(/`/g, '``')}\``;
+  }
+  if (family === 'sqlserver') {
+    return `[${name.replace(/]/g, ']]')}]`;
+  }
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+export function qualifyTableName(
+  engine: string | undefined,
+  database: string | undefined,
+  schema: string | undefined,
+  table: string
+): string {
+  const family = getEngineMeta(engine).family;
+  if (family === 'mysql') {
+    const db = schema || database;
+    return db
+      ? `${quoteIdentifier(db, engine)}.${quoteIdentifier(table, engine)}`
+      : quoteIdentifier(table, engine);
+  }
+  if (family === 'sqlite') {
+    if (database && database !== 'main') {
+      return `${quoteIdentifier(database, engine)}.${quoteIdentifier(table, engine)}`;
+    }
+    return quoteIdentifier(table, engine);
+  }
+  if (schema) {
+    return `${quoteIdentifier(schema, engine)}.${quoteIdentifier(table, engine)}`;
+  }
+  return quoteIdentifier(table, engine);
+}
+
+export function sqlLiteral(value: DatabaseCellValue, engine?: string): string {
+  if (value === null || value === undefined) return 'NULL';
+  if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
+  if (typeof value === 'number') return String(value);
+  if (isBinaryCell(value)) {
+    const hex = base64ToHex(value.$bin);
+    const family = getEngineMeta(engine).family;
+    if (family === 'sqlserver') return `0x${hex}`;
+    if (family === 'postgresql') return `'\\x${hex}'`;
+    return `X'${hex}'`;
+  }
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+export function buildTableBrowseSql(params: {
+  engine?: string;
+  database?: string;
+  schema?: string;
+  table: string;
+  filters?: DatabaseFilterCondition[];
+  rawWhere?: string;
+  sortColumn?: string;
+  sortDirection?: 'asc' | 'desc';
+  limit?: number;
+  offset?: number;
+}): string {
+  const {
+    engine,
+    database,
+    schema,
+    table,
+    filters = [],
+    rawWhere = '',
+    sortColumn,
+    sortDirection = 'asc',
+    limit = 200,
+    offset = 0,
+  } = params;
+  const family = getEngineMeta(engine).family;
+  const target = qualifyTableName(engine, database, schema, table);
+
+  const clauses: string[] = [];
+  if (rawWhere.trim()) {
+    clauses.push(`(${rawWhere.trim()})`);
+  } else {
+    for (const f of filters) {
+      if (!f.enabled || !f.column) continue;
+      const col = quoteIdentifier(f.column, engine);
+      if (f.operator === 'IS NULL' || f.operator === 'IS NOT NULL') {
+        clauses.push(`${col} ${f.operator}`);
+      } else if (f.operator === 'IN') {
+        const items = f.value
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .map((s) => sqlLiteral(s, engine));
+        if (items.length > 0) {
+          clauses.push(`${col} IN (${items.join(', ')})`);
+        }
+      } else {
+        clauses.push(`${col} ${f.operator} ${sqlLiteral(f.value, engine)}`);
+      }
+    }
+  }
+
+  const whereSql = clauses.length > 0 ? ` WHERE ${clauses.join(' AND ')}` : '';
+  const orderSql = sortColumn
+    ? ` ORDER BY ${quoteIdentifier(sortColumn, engine)} ${sortDirection.toUpperCase()}`
+    : '';
+
+  if (family === 'sqlserver') {
+    if (orderSql) {
+      return `SELECT * FROM ${target}${whereSql}${orderSql} OFFSET ${offset} ROWS FETCH NEXT ${limit} ROWS ONLY`;
+    }
+    return `SELECT TOP ${limit} * FROM ${target}${whereSql}`;
+  }
+  if (family === 'oracle') {
+    if (offset > 0) {
+      return `SELECT * FROM ${target}${whereSql}${orderSql} OFFSET ${offset} ROWS FETCH NEXT ${limit} ROWS ONLY`;
+    }
+    return `SELECT * FROM (SELECT * FROM ${target}${whereSql}${orderSql}) WHERE ROWNUM <= ${limit}`;
+  }
+  const offsetSql = offset > 0 ? ` OFFSET ${offset}` : '';
+  return `SELECT * FROM ${target}${whereSql}${orderSql} LIMIT ${limit}${offsetSql}`;
+}
+
+export function buildMutationPreviewSql(
+  engine: string | undefined,
+  database: string | undefined,
+  schema: string | undefined,
+  table: string,
+  mutations: DatabaseStagedMutation[]
+): string {
+  const target = qualifyTableName(engine, database, schema, table);
+  const lines: string[] = ['BEGIN;'];
+  for (const m of mutations) {
+    if (m.op === 'insert') {
+      const entries = Object.entries(m.values);
+      const cols = entries.map(([k]) => quoteIdentifier(k, engine)).join(', ');
+      const vals = entries.map(([, v]) => sqlLiteral(v, engine)).join(', ');
+      lines.push(`INSERT INTO ${target} (${cols}) VALUES (${vals});`);
+    } else if (m.op === 'update') {
+      const sets = Object.entries(m.values)
+        .map(([k, v]) => `${quoteIdentifier(k, engine)} = ${sqlLiteral(v, engine)}`)
+        .join(', ');
+      const where = Object.entries(m.keys || {})
+        .map(([k, v]) =>
+          v === null
+            ? `${quoteIdentifier(k, engine)} IS NULL`
+            : `${quoteIdentifier(k, engine)} = ${sqlLiteral(v, engine)}`
+        )
+        .join(' AND ');
+      lines.push(`UPDATE ${target} SET ${sets} WHERE ${where};`);
+    } else if (m.op === 'delete') {
+      const where = Object.entries(m.keys || {})
+        .map(([k, v]) =>
+          v === null
+            ? `${quoteIdentifier(k, engine)} IS NULL`
+            : `${quoteIdentifier(k, engine)} = ${sqlLiteral(v, engine)}`
+        )
+        .join(' AND ');
+      lines.push(`DELETE FROM ${target} WHERE ${where};`);
+    }
+  }
+  lines.push('COMMIT;');
+  return lines.join('\n');
+}
+
+export interface SqlStatementSpan {
+  text: string;
+  start: number;
+  end: number;
+  startLine: number;
+  endLine: number;
+}
+
+export function splitSqlStatements(sql: string): SqlStatementSpan[] {
+  const spans: SqlStatementSpan[] = [];
+  const len = sql.length;
+  let stmtStart = 0;
+  let i = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inBacktick = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let dollarTag: string | null = null;
+
+  const lineAt = (offset: number): number => {
+    let line = 1;
+    for (let k = 0; k < offset && k < len; k++) {
+      if (sql.charCodeAt(k) === 10) line++;
+    }
+    return line;
+  };
+
+  const pushSpan = (rawStart: number, rawEnd: number) => {
+    let s = rawStart;
+    let e = rawEnd;
+    while (s < e && /\s/.test(sql[s])) s++;
+    while (e > s && /\s/.test(sql[e - 1])) e--;
+    if (e <= s) return;
+    spans.push({
+      text: sql.slice(s, e),
+      start: s,
+      end: e,
+      startLine: lineAt(s),
+      endLine: lineAt(Math.max(s, e - 1)),
+    });
+  };
+
+  while (i < len) {
+    const ch = sql[i];
+    const next = i + 1 < len ? sql[i + 1] : '';
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      i++;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 2;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (dollarTag) {
+      if (sql.startsWith(dollarTag, i)) {
+        i += dollarTag.length;
+        dollarTag = null;
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === '\\' && next) {
+        i += 2;
+        continue;
+      }
+      if (ch === "'") {
+        if (next === "'") {
+          i += 2;
+          continue;
+        }
+        inSingle = false;
+      }
+      i++;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '"') {
+        if (next === '"') {
+          i += 2;
+          continue;
+        }
+        inDouble = false;
+      }
+      i++;
+      continue;
+    }
+    if (inBacktick) {
+      if (ch === '`') {
+        if (next === '`') {
+          i += 2;
+          continue;
+        }
+        inBacktick = false;
+      }
+      i++;
+      continue;
+    }
+
+    if (ch === '-' && next === '-') {
+      inLineComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inDouble = true;
+      i++;
+      continue;
+    }
+    if (ch === '`') {
+      inBacktick = true;
+      i++;
+      continue;
+    }
+    if (ch === '$') {
+      const m = sql.slice(i).match(/^\$[A-Za-z0-9_]*\$/);
+      if (m) {
+        dollarTag = m[0];
+        i += dollarTag.length;
+        continue;
+      }
+    }
+    if (ch === ';') {
+      pushSpan(stmtStart, i);
+      stmtStart = i + 1;
+    }
+    i++;
+  }
+
+  pushSpan(stmtStart, len);
+  return spans;
+}
+
+export function findStatementAtCursor(sql: string, cursorOffset: number): SqlStatementSpan | null {
+  const spans = splitSqlStatements(sql);
+  if (spans.length === 0) return null;
+  for (const span of spans) {
+    if (cursorOffset >= span.start && cursorOffset <= span.end + 1) {
+      return span;
+    }
+  }
+  for (let i = spans.length - 1; i >= 0; i--) {
+    if (spans[i].start <= cursorOffset) {
+      return spans[i];
+    }
+  }
+  return spans[0];
+}
+
+export type SqlTokenKind = 'keyword' | 'string' | 'number' | 'comment' | 'ident' | 'plain';
+
+export interface SqlToken {
+  kind: SqlTokenKind;
+  value: string;
+}
+
+const SQL_KEYWORDS = new Set([
+  'SELECT',
+  'FROM',
+  'WHERE',
+  'INSERT',
+  'INTO',
+  'VALUES',
+  'UPDATE',
+  'SET',
+  'DELETE',
+  'CREATE',
+  'ALTER',
+  'DROP',
+  'TABLE',
+  'VIEW',
+  'INDEX',
+  'TRIGGER',
+  'DATABASE',
+  'SCHEMA',
+  'JOIN',
+  'LEFT',
+  'RIGHT',
+  'INNER',
+  'OUTER',
+  'FULL',
+  'CROSS',
+  'ON',
+  'AS',
+  'AND',
+  'OR',
+  'NOT',
+  'IN',
+  'IS',
+  'NULL',
+  'TRUE',
+  'FALSE',
+  'LIKE',
+  'ILIKE',
+  'BETWEEN',
+  'EXISTS',
+  'ORDER',
+  'BY',
+  'GROUP',
+  'HAVING',
+  'LIMIT',
+  'OFFSET',
+  'FETCH',
+  'NEXT',
+  'ROWS',
+  'ONLY',
+  'DISTINCT',
+  'UNION',
+  'ALL',
+  'WITH',
+  'RECURSIVE',
+  'CASE',
+  'WHEN',
+  'THEN',
+  'ELSE',
+  'END',
+  'BEGIN',
+  'COMMIT',
+  'ROLLBACK',
+  'TRANSACTION',
+  'PRAGMA',
+  'SHOW',
+  'DESCRIBE',
+  'DESC',
+  'ASC',
+  'EXPLAIN',
+  'PRIMARY',
+  'KEY',
+  'FOREIGN',
+  'REFERENCES',
+  'UNIQUE',
+  'DEFAULT',
+  'CHECK',
+  'CONSTRAINT',
+  'RETURNING',
+  'TOP',
+  'COUNT',
+  'SUM',
+  'AVG',
+  'MIN',
+  'MAX',
+]);
+
+export function tokenizeSql(source: string): SqlToken[] {
+  if (source.length > 160_000) {
+    return [{ kind: 'plain', value: source }];
+  }
+  const tokens: SqlToken[] = [];
+  const len = source.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = source[i];
+    const next = i + 1 < len ? source[i + 1] : '';
+
+    if (ch === '-' && next === '-') {
+      let j = i + 2;
+      while (j < len && source[j] !== '\n') j++;
+      tokens.push({ kind: 'comment', value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      let j = i + 2;
+      while (j + 1 < len && !(source[j] === '*' && source[j + 1] === '/')) j++;
+      j = Math.min(len, j + 2);
+      tokens.push({ kind: 'comment', value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+
+    if (ch === "'") {
+      let j = i + 1;
+      while (j < len) {
+        if (source[j] === '\\' && j + 1 < len) {
+          j += 2;
+          continue;
+        }
+        if (source[j] === "'") {
+          if (source[j + 1] === "'") {
+            j += 2;
+            continue;
+          }
+          j++;
+          break;
+        }
+        j++;
+      }
+      tokens.push({ kind: 'string', value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+
+    if (ch === '"' || ch === '`') {
+      const quote = ch;
+      let j = i + 1;
+      while (j < len) {
+        if (source[j] === quote) {
+          if (source[j + 1] === quote) {
+            j += 2;
+            continue;
+          }
+          j++;
+          break;
+        }
+        j++;
+      }
+      tokens.push({ kind: 'ident', value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+
+    if (/[0-9]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /[0-9._eE+-]/.test(source[j])) j++;
+      tokens.push({ kind: 'number', value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /[A-Za-z0-9_$]/.test(source[j])) j++;
+      const word = source.slice(i, j);
+      tokens.push({
+        kind: SQL_KEYWORDS.has(word.toUpperCase()) ? 'keyword' : 'plain',
+        value: word,
+      });
+      i = j;
+      continue;
+    }
+
+    let j = i + 1;
+    while (j < len && !/[-/'`"[0-9A-Za-z_]/.test(source[j])) {
+      j++;
+    }
+    tokens.push({ kind: 'plain', value: source.slice(i, j) });
+    i = j;
+  }
+
+  return tokens;
+}
+
+export function base64ToBytes(b64: string): Uint8Array {
+  try {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  } catch {
+    return new Uint8Array(0);
+  }
+}
+
+export function base64ToHex(b64: string): string {
+  const bytes = base64ToBytes(b64);
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+export function detectImageMimeFromBase64(b64: string): string | null {
+  const bytes = base64ToBytes(b64.slice(0, 64));
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
+    return 'image/gif';
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp';
+  }
+  const headText = new TextDecoder().decode(bytes).trimStart();
+  if (headText.startsWith('<svg') || (headText.startsWith('<?xml') && headText.includes('<svg'))) {
+    return 'image/svg+xml';
+  }
+  return null;
+}
+
+export function formatBase64HexDump(b64: string, maxBytes = 4096): string {
+  const bytes = base64ToBytes(b64);
+  const limit = Math.min(bytes.length, maxBytes);
+  const lines: string[] = [];
+  for (let offset = 0; offset < limit; offset += 16) {
+    const slice = bytes.subarray(offset, Math.min(offset + 16, limit));
+    const hexParts: string[] = [];
+    let ascii = '';
+    for (let i = 0; i < 16; i++) {
+      if (i < slice.length) {
+        hexParts.push(slice[i].toString(16).padStart(2, '0'));
+        ascii += slice[i] >= 32 && slice[i] <= 126 ? String.fromCharCode(slice[i]) : '.';
+      } else {
+        hexParts.push('  ');
+        ascii += ' ';
+      }
+    }
+    lines.push(`${offset.toString(16).padStart(8, '0')}  ${hexParts.join(' ')}  |${ascii}|`);
+  }
+  if (bytes.length > maxBytes) {
+    lines.push(`... (${bytes.length - maxBytes} more bytes)`);
+  }
+  return lines.join('\n');
+}
+
+export function tryParseJsonString(raw: string): { ok: true; value: unknown } | { ok: false } {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length < 2 ||
+    !(
+      (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+      (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    )
+  ) {
+    return { ok: false };
+  }
+  try {
+    return { ok: true, value: JSON.parse(trimmed) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function detectMarkupMode(raw: string): 'xml' | 'html' | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('<') || !trimmed.endsWith('>')) return null;
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html\b/i.test(trimmed)) return 'html';
+  if (/^<\?xml\b/i.test(trimmed) || /^<[A-Za-z_][\w:.-]*[\s>]/.test(trimmed)) return 'xml';
+  return null;
+}
+
+export function cellToPlainText(value: DatabaseCellValue): string {
+  if (value === null || value === undefined) return 'NULL';
+  if (isBinaryCell(value)) return `base64:${value.$bin}`;
+  return String(value);
+}
+
+export function formatRowsAsTSV(
+  columns: DatabaseColumnMeta[],
+  rows: DatabaseCellValue[][]
+): string {
+  const header = columns.map((c) => c.label || c.name).join('\t');
+  const body = rows.map((row) =>
+    row
+      .map((cell) => {
+        if (cell === null || cell === undefined) return '';
+        if (isBinaryCell(cell)) return cell.$bin;
+        return String(cell).replace(/[\t\r\n]+/g, ' ');
+      })
+      .join('\t')
+  );
+  return [header, ...body].join('\n');
+}
+
+export function formatRowsAsJSON(
+  columns: DatabaseColumnMeta[],
+  rows: DatabaseCellValue[][]
+): string {
+  const objects = rows.map((row) => {
+    const obj: Record<string, DatabaseCellValue> = {};
+    columns.forEach((col, idx) => {
+      obj[col.label || col.name] = row[idx] ?? null;
+    });
+    return obj;
+  });
+  return JSON.stringify(objects, null, 2);
+}
+
+export function formatRowsAsInsertSQL(
+  engine: string | undefined,
+  database: string | undefined,
+  schema: string | undefined,
+  table: string,
+  columns: DatabaseColumnMeta[],
+  rows: DatabaseCellValue[][]
+): string {
+  const target = qualifyTableName(engine, database, schema, table || 'table_name');
+  const colNames = columns.map((c) => quoteIdentifier(c.name, engine)).join(', ');
+  return rows
+    .map((row) => {
+      const vals = columns.map((_, idx) => sqlLiteral(row[idx] ?? null, engine)).join(', ');
+      return `INSERT INTO ${target} (${colNames}) VALUES (${vals});`;
+    })
+    .join('\n');
+}

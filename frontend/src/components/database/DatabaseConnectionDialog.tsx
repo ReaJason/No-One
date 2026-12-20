@@ -1,0 +1,1018 @@
+import React, { useEffect, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import {
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  CheckmarkCircle02Icon,
+  Delete02Icon,
+  FlashIcon,
+  Link01Icon,
+  Plug01Icon,
+  Wrench01Icon,
+} from '@hugeicons/core-free-icons';
+
+import { api, classifyError, formatErrorHint, type AppError } from '@/api';
+import {
+  DATABASE_ENGINES,
+  getEngineMeta,
+  parseConnectionString,
+  type DiscoveredDbEndpoint,
+} from '@/components/database/dbUtils';
+import { ErrorDetailsDisclosure } from '@/components/ErrorDetailsDisclosure';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
+import { Textarea } from '@/components/ui/textarea';
+import { pushToast } from '@/components/ui/toast';
+import { useI18n } from '@/lib/i18n';
+import type {
+  DatabaseConnection,
+  DatabaseConnectionInput,
+  DatabaseEngine,
+  DatabaseSessionResult,
+  Site,
+} from '@/types';
+
+interface Props {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  site: Site;
+  editing: DatabaseConnection | null;
+  initialDraft?: Partial<DatabaseConnectionInput> | null;
+  discoveredEndpoints: DiscoveredDbEndpoint[];
+  offlineCachedMode: boolean;
+  onSaved: (conn: DatabaseConnection) => void;
+  onDeleted?: (connId: string) => void;
+  onJumpDriverDiagnostics?: () => void;
+}
+
+export const DatabaseConnectionDialog: React.FC<Props> = ({
+  open,
+  onOpenChange,
+  site,
+  editing,
+  initialDraft,
+  discoveredEndpoints,
+  offlineCachedMode,
+  onSaved,
+  onDeleted,
+  onJumpDriverDiagnostics,
+}) => {
+  const { t, locale } = useI18n();
+
+  const [pasteRaw, setPasteRaw] = useState('');
+  const [name, setName] = useState('');
+  const [engine, setEngine] = useState<DatabaseEngine>('mysql');
+  const [host, setHost] = useState('127.0.0.1');
+  const [port, setPort] = useState('3306');
+  const [dbPath, setDbPath] = useState('');
+  const [database, setDatabase] = useState('');
+  const [schema, setSchema] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [charset, setCharset] = useState('utf8mb4');
+  const [sslMode, setSslMode] = useState('');
+  const [readOnly, setReadOnly] = useState(false);
+  const [connectTimeoutMs, setConnectTimeoutMs] = useState('10000');
+  const [queryTimeoutMs, setQueryTimeoutMs] = useState('30000');
+  const [urlOverride, setUrlOverride] = useState('');
+  const [notes, setNotes] = useState('');
+
+  // Runtime advanced fields
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [javaDriverClass, setJavaDriverClass] = useState('');
+  const [javaDriverLibs, setJavaDriverLibs] = useState('');
+  const [oracleAddressMode, setOracleAddressMode] = useState<'service' | 'sid'>('service');
+  const [oracleLoginMode, setOracleLoginMode] = useState<'normal' | 'sysdba' | 'sysoper'>('normal');
+  const [phpOdbcDsn, setPhpOdbcDsn] = useState('');
+  const [dotnetProvider, setDotnetProvider] = useState('');
+  const [dotnetPaths, setDotnetPaths] = useState('');
+  const [nodeCliPath, setNodeCliPath] = useState('');
+  const [nodeAllowPubKey, setNodeAllowPubKey] = useState(false);
+  const [aspProvider, setAspProvider] = useState('');
+  const [aspConnStr, setAspConnStr] = useState('');
+
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<DatabaseSessionResult | null>(null);
+  const [testError, setTestError] = useState<AppError | null>(null);
+  const [formError, setFormError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setPasteRaw('');
+    setTestResult(null);
+    setTestError(null);
+    setFormError('');
+    setAdvancedOpen(false);
+
+    const src = editing ?? initialDraft ?? null;
+    const eng: DatabaseEngine = src?.engine ?? 'mysql';
+    const meta = getEngineMeta(eng);
+
+    setName(src?.name ?? '');
+    setEngine(eng);
+    setHost(src?.host ?? meta.defaultHost ?? '127.0.0.1');
+    setPort(
+      src?.port !== undefined
+        ? String(src.port)
+        : meta.defaultPort > 0
+          ? String(meta.defaultPort)
+          : ''
+    );
+    setDbPath(src?.path ?? '');
+    setDatabase(src?.database ?? meta.defaultDatabase ?? '');
+    setSchema(src?.schema ?? '');
+    setUsername(src?.username ?? '');
+    setPassword(src?.password ?? '');
+    setCharset(src?.charset ?? (eng === 'mysql' || eng === 'mariadb' ? 'utf8mb4' : 'UTF-8'));
+    setSslMode(src?.ssl_mode ?? meta.sslModes[0] ?? '');
+    setReadOnly(Boolean(src?.read_only));
+    setConnectTimeoutMs(String(src?.connect_timeout_ms ?? 10000));
+    setQueryTimeoutMs(String(src?.query_timeout_ms ?? 30000));
+    setUrlOverride(src?.url_override ?? src?.connection_string_override ?? '');
+    setNotes(src?.notes ?? '');
+
+    setJavaDriverClass(src?.java?.driver_class ?? '');
+    setJavaDriverLibs((src?.java?.driver_libs ?? []).join('\n'));
+    setOracleAddressMode(src?.java?.oracle_address_mode ?? 'service');
+    setOracleLoginMode(src?.java?.oracle_login_mode ?? 'normal');
+    setPhpOdbcDsn(src?.php?.odbc_dsn ?? '');
+    setDotnetProvider(src?.dotnet?.provider ?? '');
+    setDotnetPaths((src?.dotnet?.provider_paths ?? []).join('\n'));
+    setNodeCliPath(src?.nodejs?.cli_path ?? '');
+    setNodeAllowPubKey(Boolean(src?.nodejs?.allow_public_key_retrieval));
+    setAspProvider(src?.asp?.provider ?? '');
+    setAspConnStr(src?.asp?.connection_string_override ?? '');
+  }, [editing, initialDraft, open]);
+
+  const engineMeta = getEngineMeta(engine);
+  const isSqlite = engine === 'sqlite';
+
+  const handleEngineChange = (nextEngine: DatabaseEngine) => {
+    setEngine(nextEngine);
+    const meta = getEngineMeta(nextEngine);
+    if (!editing) {
+      setPort(meta.defaultPort > 0 ? String(meta.defaultPort) : '');
+      setSslMode(meta.sslModes[0] ?? '');
+      if (meta.defaultDatabase && !database) {
+        setDatabase(meta.defaultDatabase);
+      }
+    }
+  };
+
+  const handleParseConnectionString = () => {
+    const parsed = parseConnectionString(pasteRaw);
+    if (!parsed) {
+      setFormError(t('db.conn_parse_failed'));
+      return;
+    }
+    setFormError('');
+    if (parsed.engine) {
+      setEngine(parsed.engine);
+    }
+    if (parsed.host !== undefined) setHost(parsed.host);
+    if (parsed.port !== undefined) setPort(String(parsed.port));
+    if (parsed.path !== undefined) setDbPath(parsed.path);
+    if (parsed.database !== undefined) setDatabase(parsed.database);
+    if (parsed.schema !== undefined) setSchema(parsed.schema);
+    if (parsed.username !== undefined) setUsername(parsed.username);
+    if (parsed.password !== undefined) setPassword(parsed.password);
+    if (parsed.ssl_mode !== undefined) setSslMode(parsed.ssl_mode);
+    if (parsed.java?.oracle_address_mode) {
+      setOracleAddressMode(parsed.java.oracle_address_mode);
+    }
+    if (!name.trim()) {
+      const labelHost = parsed.path || parsed.host || parsed.engine || 'db';
+      setName(`${parsed.engine || engine}-${labelHost}`);
+    }
+    pushToast(t('db.conn_parse_ok'), 'success');
+  };
+
+  const handleApplyDiscovered = (ep: DiscoveredDbEndpoint) => {
+    setEngine(ep.engine);
+    setHost(ep.host);
+    setPort(String(ep.port));
+    if (!name.trim()) {
+      setName(`${ep.engine}-${ep.port}`);
+    }
+    const meta = getEngineMeta(ep.engine);
+    setSslMode(meta.sslModes[0] ?? '');
+  };
+
+  const buildInputPayload = (): DatabaseConnectionInput => {
+    const libs = javaDriverLibs
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const dnPaths = dotnetPaths
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    return {
+      name: name.trim(),
+      engine,
+      host: isSqlite ? undefined : host.trim(),
+      port: isSqlite ? undefined : port.trim() ? Number(port.trim()) : undefined,
+      path: isSqlite ? dbPath.trim() : undefined,
+      database: isSqlite ? dbPath.trim() : database.trim() || undefined,
+      schema: schema.trim() || undefined,
+      username: username.trim() || undefined,
+      password: password || undefined,
+      charset: charset.trim() || undefined,
+      ssl_mode: sslMode || undefined,
+      read_only: readOnly,
+      connect_timeout_ms: Number(connectTimeoutMs) || 10000,
+      query_timeout_ms: Number(queryTimeoutMs) || 30000,
+      url_override: urlOverride.trim() || undefined,
+      notes: notes.trim() || undefined,
+      java:
+        site.runtime === 'java' || engine === 'oracle'
+          ? {
+              driver_class: javaDriverClass.trim() || undefined,
+              driver_libs: libs.length > 0 ? libs : undefined,
+              oracle_address_mode: engine === 'oracle' ? oracleAddressMode : undefined,
+              oracle_login_mode: engine === 'oracle' ? oracleLoginMode : undefined,
+            }
+          : undefined,
+      php:
+        site.runtime === 'php' && phpOdbcDsn.trim() ? { odbc_dsn: phpOdbcDsn.trim() } : undefined,
+      dotnet:
+        site.runtime === 'dotnet' && (dotnetProvider.trim() || dnPaths.length > 0)
+          ? {
+              provider: dotnetProvider.trim() || undefined,
+              provider_paths: dnPaths.length > 0 ? dnPaths : undefined,
+            }
+          : undefined,
+      nodejs:
+        site.runtime === 'nodejs'
+          ? {
+              cli_path: nodeCliPath.trim() || undefined,
+              allow_public_key_retrieval: nodeAllowPubKey || undefined,
+            }
+          : undefined,
+      asp:
+        site.runtime === 'asp' && (aspProvider.trim() || aspConnStr.trim())
+          ? {
+              provider: aspProvider.trim() || undefined,
+              connection_string_override: aspConnStr.trim() || undefined,
+            }
+          : undefined,
+    };
+  };
+
+  const persistConnection = async (): Promise<DatabaseConnection> => {
+    const payload = buildInputPayload();
+    if (!payload.name) {
+      throw new Error(t('db.conn_name_required'));
+    }
+    if (isSqlite && !payload.path && !payload.url_override) {
+      throw new Error(t('db.conn_sqlite_path_required'));
+    }
+    if (editing) {
+      const res = await api.updateDatabaseConnection(site.id, editing.id, payload);
+      return res.connection;
+    }
+    const res = await api.createDatabaseConnection(site.id, payload);
+    return res.connection;
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+    setSaving(true);
+    try {
+      const saved = await persistConnection();
+      pushToast(
+        editing
+          ? t('db.toast_conn_updated', { name: saved.name })
+          : t('db.toast_conn_created', { name: saved.name }),
+        'success'
+      );
+      onSaved(saved);
+      onOpenChange(false);
+    } catch (err) {
+      setFormError(formatErrorHint(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTest = async () => {
+    if (offlineCachedMode) return;
+    setFormError('');
+    setTestResult(null);
+    setTestError(null);
+    setTesting(true);
+    try {
+      const saved = await persistConnection();
+      onSaved(saved);
+      const res = await api.testDatabaseConnection(site.id, saved.id);
+      setTestResult(res.result);
+    } catch (err) {
+      setTestError(classifyError(err, locale));
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!editing) return;
+    setDeleting(true);
+    try {
+      await api.deleteDatabaseConnection(site.id, editing.id);
+      pushToast(t('db.toast_conn_deleted', { name: editing.name }), 'info');
+      onDeleted?.(editing.id);
+      onOpenChange(false);
+    } catch (err) {
+      setFormError(formatErrorHint(err));
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="flex max-h-[88vh] flex-col sm:max-w-2xl"
+        data-testid="db-connection-dialog"
+      >
+        <DialogHeader>
+          <DialogTitle>
+            {editing ? t('db.conn_dialog_edit_title') : t('db.conn_dialog_new_title')}
+          </DialogTitle>
+        </DialogHeader>
+
+        <form
+          onSubmit={handleSubmit}
+          className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden"
+        >
+          <ScrollArea className="min-h-0 flex-1" viewportClassName="flex flex-col gap-4 pr-4">
+            {/* One-click connection string paste parser */}
+            <div
+              className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3"
+              data-testid="db-conn-paste-box"
+            >
+              <div className="flex items-center gap-2 text-xs font-medium text-foreground">
+                <HugeiconsIcon
+                  icon={Link01Icon}
+                  strokeWidth={2}
+                  className="size-3.5 text-primary"
+                />
+                <span>{t('db.conn_paste_title')}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  size="sm"
+                  type="text"
+                  autoComplete="off"
+                  value={pasteRaw}
+                  onChange={(e) => setPasteRaw(e.target.value)}
+                  placeholder={t('db.conn_paste_placeholder')}
+                  className="min-w-0 flex-1 font-mono text-xs"
+                  data-testid="db-conn-paste-input"
+                />
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={!pasteRaw.trim()}
+                  data-testid="db-conn-parse-btn"
+                  onClick={handleParseConnectionString}
+                >
+                  {t('db.conn_parse_btn')}
+                </Button>
+              </div>
+
+              {discoveredEndpoints.length > 0 && (
+                <div
+                  className="flex flex-wrap items-center gap-1 pt-1"
+                  data-testid="db-discovered-endpoints"
+                >
+                  <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                    <HugeiconsIcon
+                      icon={FlashIcon}
+                      strokeWidth={2}
+                      className="size-3 text-status-warn"
+                    />
+                    {t('db.discovered_endpoints_label')}
+                  </span>
+                  {discoveredEndpoints.map((ep) => (
+                    <button
+                      key={ep.id}
+                      type="button"
+                      data-testid={`db-discovered-pill-${ep.port}`}
+                      onClick={() => handleApplyDiscovered(ep)}
+                      className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-[10px] text-foreground transition-colors hover:border-primary hover:text-primary"
+                    >
+                      <span>{getEngineMeta(ep.engine).shortLabel}</span>
+                      <span>
+                        {ep.host}:{ep.port}
+                      </span>
+                      {ep.processName && (
+                        <span className="text-muted-foreground">({ep.processName})</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {formError && (
+              <div
+                className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                data-testid="db-conn-form-error"
+              >
+                {formError}
+              </div>
+            )}
+
+            <FieldGroup>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="db-conn-name">{t('db.conn_name')}</FieldLabel>
+                  <Input
+                    id="db-conn-name"
+                    size="sm"
+                    type="text"
+                    autoComplete="off"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder={t('db.conn_name_placeholder')}
+                    data-testid="db-conn-name-input"
+                    required
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="db-conn-engine">{t('db.conn_engine')}</FieldLabel>
+                  <NativeSelect
+                    id="db-conn-engine"
+                    size="sm"
+                    value={engine}
+                    onChange={(e) => handleEngineChange(e.target.value as DatabaseEngine)}
+                    data-testid="db-conn-engine-select"
+                  >
+                    {DATABASE_ENGINES.map((item) => (
+                      <NativeSelectOption key={item.engine} value={item.engine}>
+                        {item.label}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                </Field>
+              </div>
+
+              {isSqlite ? (
+                <Field>
+                  <FieldLabel htmlFor="db-conn-sqlite-path">{t('db.conn_sqlite_path')}</FieldLabel>
+                  <Input
+                    id="db-conn-sqlite-path"
+                    size="sm"
+                    type="text"
+                    autoComplete="off"
+                    value={dbPath}
+                    onChange={(e) => setDbPath(e.target.value)}
+                    placeholder="/var/data/app.sqlite3"
+                    className="font-mono"
+                    data-testid="db-conn-sqlite-path-input"
+                    required
+                  />
+                  <FieldDescription>{t('db.conn_sqlite_path_desc')}</FieldDescription>
+                </Field>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <Field className="sm:col-span-2">
+                      <FieldLabel htmlFor="db-conn-host">{t('db.conn_host')}</FieldLabel>
+                      <Input
+                        id="db-conn-host"
+                        size="sm"
+                        type="text"
+                        autoComplete="off"
+                        value={host}
+                        onChange={(e) => setHost(e.target.value)}
+                        placeholder="127.0.0.1"
+                        className="font-mono"
+                        data-testid="db-conn-host-input"
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="db-conn-port">{t('db.conn_port')}</FieldLabel>
+                      <Input
+                        id="db-conn-port"
+                        size="sm"
+                        type="text"
+                        autoComplete="off"
+                        value={port}
+                        onChange={(e) => setPort(e.target.value)}
+                        placeholder={String(engineMeta.defaultPort || 3306)}
+                        className="font-mono"
+                        data-testid="db-conn-port-input"
+                      />
+                    </Field>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Field>
+                      <FieldLabel htmlFor="db-conn-database">
+                        {engine === 'oracle'
+                          ? t('db.conn_oracle_service_sid')
+                          : t('db.conn_database')}
+                      </FieldLabel>
+                      <Input
+                        id="db-conn-database"
+                        size="sm"
+                        type="text"
+                        autoComplete="off"
+                        value={database}
+                        onChange={(e) => setDatabase(e.target.value)}
+                        className="font-mono"
+                        data-testid="db-conn-database-input"
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="db-conn-schema">{t('db.conn_schema')}</FieldLabel>
+                      <Input
+                        id="db-conn-schema"
+                        size="sm"
+                        type="text"
+                        autoComplete="off"
+                        value={schema}
+                        onChange={(e) => setSchema(e.target.value)}
+                        className="font-mono"
+                        data-testid="db-conn-schema-input"
+                      />
+                    </Field>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Field>
+                      <FieldLabel htmlFor="db-conn-username">{t('db.conn_username')}</FieldLabel>
+                      <Input
+                        id="db-conn-username"
+                        size="sm"
+                        type="text"
+                        autoComplete="off"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        className="font-mono"
+                        data-testid="db-conn-username-input"
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="db-conn-password">{t('db.conn_password')}</FieldLabel>
+                      <Input
+                        id="db-conn-password"
+                        size="sm"
+                        type="text"
+                        autoComplete="off"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        className="font-mono"
+                        data-testid="db-conn-password-input"
+                      />
+                    </Field>
+                  </div>
+                </>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {engineMeta.sslModes.length > 0 && (
+                  <Field>
+                    <FieldLabel htmlFor="db-conn-ssl">{t('db.conn_ssl_mode')}</FieldLabel>
+                    <NativeSelect
+                      id="db-conn-ssl"
+                      size="sm"
+                      value={sslMode}
+                      onChange={(e) => setSslMode(e.target.value)}
+                      data-testid="db-conn-ssl-select"
+                    >
+                      {engineMeta.sslModes.map((m) => (
+                        <NativeSelectOption key={m} value={m}>
+                          {m}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </Field>
+                )}
+                <Field>
+                  <FieldLabel htmlFor="db-conn-charset">{t('db.conn_charset')}</FieldLabel>
+                  <Input
+                    id="db-conn-charset"
+                    size="sm"
+                    type="text"
+                    autoComplete="off"
+                    value={charset}
+                    onChange={(e) => setCharset(e.target.value)}
+                    className="font-mono"
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="db-conn-readonly">{t('db.conn_read_only')}</FieldLabel>
+                  <div className="flex h-8 items-center gap-2">
+                    <Switch
+                      id="db-conn-readonly"
+                      checked={readOnly}
+                      onCheckedChange={setReadOnly}
+                      data-testid="db-conn-readonly-switch"
+                    />
+                    <span className="text-xs text-muted-foreground">
+                      {readOnly ? t('db.conn_read_only_on') : t('db.conn_read_only_off')}
+                    </span>
+                  </div>
+                </Field>
+              </div>
+            </FieldGroup>
+
+            {/* Collapsible Runtime / Driver Advanced Section */}
+            <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/15 p-3">
+              <button
+                type="button"
+                className="flex items-center justify-between text-left text-xs font-medium text-foreground"
+                data-testid="db-conn-advanced-toggle"
+                onClick={() => setAdvancedOpen((v) => !v)}
+              >
+                <span className="flex items-center gap-2">
+                  <HugeiconsIcon
+                    icon={advancedOpen ? ArrowDown01Icon : ArrowRight01Icon}
+                    strokeWidth={2}
+                    className="size-3.5"
+                  />
+                  <span>{t('db.conn_advanced_section')}</span>
+                </span>
+                <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
+                  <span>{site.runtime}</span>
+                </Badge>
+              </button>
+
+              {advancedOpen && (
+                <FieldGroup className="pt-2">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Field>
+                      <FieldLabel htmlFor="db-conn-connect-timeout">
+                        {t('db.conn_connect_timeout')}
+                      </FieldLabel>
+                      <Input
+                        id="db-conn-connect-timeout"
+                        size="sm"
+                        type="text"
+                        autoComplete="off"
+                        value={connectTimeoutMs}
+                        onChange={(e) => setConnectTimeoutMs(e.target.value)}
+                        className="font-mono"
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor="db-conn-query-timeout">
+                        {t('db.conn_query_timeout')}
+                      </FieldLabel>
+                      <Input
+                        id="db-conn-query-timeout"
+                        size="sm"
+                        type="text"
+                        autoComplete="off"
+                        value={queryTimeoutMs}
+                        onChange={(e) => setQueryTimeoutMs(e.target.value)}
+                        className="font-mono"
+                      />
+                    </Field>
+                  </div>
+
+                  <Field>
+                    <FieldLabel htmlFor="db-conn-url-override">
+                      {t('db.conn_url_override')}
+                    </FieldLabel>
+                    <Input
+                      id="db-conn-url-override"
+                      size="sm"
+                      type="text"
+                      autoComplete="off"
+                      value={urlOverride}
+                      onChange={(e) => setUrlOverride(e.target.value)}
+                      className="font-mono"
+                    />
+                  </Field>
+
+                  {site.runtime === 'java' && (
+                    <>
+                      <Field>
+                        <FieldLabel htmlFor="db-conn-java-driver">
+                          {t('db.conn_java_driver_class')}
+                        </FieldLabel>
+                        <Input
+                          id="db-conn-java-driver"
+                          size="sm"
+                          type="text"
+                          autoComplete="off"
+                          value={javaDriverClass}
+                          onChange={(e) => setJavaDriverClass(e.target.value)}
+                          placeholder="com.mysql.cj.jdbc.Driver"
+                          className="font-mono"
+                        />
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="db-conn-java-libs">
+                          {t('db.conn_java_driver_libs')}
+                        </FieldLabel>
+                        <Textarea
+                          id="db-conn-java-libs"
+                          rows={2}
+                          value={javaDriverLibs}
+                          onChange={(e) => setJavaDriverLibs(e.target.value)}
+                          placeholder="/opt/drivers/mysql-connector-j.jar"
+                          className="font-mono text-xs"
+                        />
+                      </Field>
+                      {engine === 'oracle' && (
+                        <div className="grid grid-cols-2 gap-3">
+                          <Field>
+                            <FieldLabel htmlFor="db-conn-ora-addr">
+                              {t('db.conn_oracle_address_mode')}
+                            </FieldLabel>
+                            <NativeSelect
+                              id="db-conn-ora-addr"
+                              size="sm"
+                              value={oracleAddressMode}
+                              onChange={(e) =>
+                                setOracleAddressMode(e.target.value as 'service' | 'sid')
+                              }
+                            >
+                              <NativeSelectOption value="service">
+                                {t('db.oracle_addr_service')}
+                              </NativeSelectOption>
+                              <NativeSelectOption value="sid">SID</NativeSelectOption>
+                            </NativeSelect>
+                          </Field>
+                          <Field>
+                            <FieldLabel htmlFor="db-conn-ora-role">
+                              {t('db.conn_oracle_login_mode')}
+                            </FieldLabel>
+                            <NativeSelect
+                              id="db-conn-ora-role"
+                              size="sm"
+                              value={oracleLoginMode}
+                              onChange={(e) =>
+                                setOracleLoginMode(
+                                  e.target.value as 'normal' | 'sysdba' | 'sysoper'
+                                )
+                              }
+                            >
+                              <NativeSelectOption value="normal">
+                                {t('db.oracle_role_normal')}
+                              </NativeSelectOption>
+                              <NativeSelectOption value="sysdba">SYSDBA</NativeSelectOption>
+                              <NativeSelectOption value="sysoper">SYSOPER</NativeSelectOption>
+                            </NativeSelect>
+                          </Field>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {site.runtime === 'php' && (
+                    <Field>
+                      <FieldLabel htmlFor="db-conn-php-dsn">{t('db.conn_php_odbc_dsn')}</FieldLabel>
+                      <Input
+                        id="db-conn-php-dsn"
+                        size="sm"
+                        type="text"
+                        autoComplete="off"
+                        value={phpOdbcDsn}
+                        onChange={(e) => setPhpOdbcDsn(e.target.value)}
+                        className="font-mono"
+                      />
+                    </Field>
+                  )}
+
+                  {site.runtime === 'dotnet' && (
+                    <>
+                      <Field>
+                        <FieldLabel htmlFor="db-conn-dotnet-provider">
+                          {t('db.conn_dotnet_provider')}
+                        </FieldLabel>
+                        <Input
+                          id="db-conn-dotnet-provider"
+                          size="sm"
+                          type="text"
+                          autoComplete="off"
+                          value={dotnetProvider}
+                          onChange={(e) => setDotnetProvider(e.target.value)}
+                          className="font-mono"
+                        />
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="db-conn-dotnet-paths">
+                          {t('db.conn_dotnet_paths')}
+                        </FieldLabel>
+                        <Textarea
+                          id="db-conn-dotnet-paths"
+                          rows={2}
+                          value={dotnetPaths}
+                          onChange={(e) => setDotnetPaths(e.target.value)}
+                          className="font-mono text-xs"
+                        />
+                      </Field>
+                    </>
+                  )}
+
+                  {site.runtime === 'nodejs' && (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Field>
+                        <FieldLabel htmlFor="db-conn-node-cli">
+                          {t('db.conn_node_cli_path')}
+                        </FieldLabel>
+                        <Input
+                          id="db-conn-node-cli"
+                          size="sm"
+                          type="text"
+                          autoComplete="off"
+                          value={nodeCliPath}
+                          onChange={(e) => setNodeCliPath(e.target.value)}
+                          className="font-mono"
+                        />
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="db-conn-node-pk">
+                          {t('db.conn_allow_public_key')}
+                        </FieldLabel>
+                        <div className="flex h-8 items-center gap-2">
+                          <Switch
+                            id="db-conn-node-pk"
+                            checked={nodeAllowPubKey}
+                            onCheckedChange={setNodeAllowPubKey}
+                          />
+                        </div>
+                      </Field>
+                    </div>
+                  )}
+
+                  {site.runtime === 'asp' && (
+                    <>
+                      <Field>
+                        <FieldLabel htmlFor="db-conn-asp-provider">
+                          {t('db.conn_asp_provider')}
+                        </FieldLabel>
+                        <Input
+                          id="db-conn-asp-provider"
+                          size="sm"
+                          type="text"
+                          autoComplete="off"
+                          value={aspProvider}
+                          onChange={(e) => setAspProvider(e.target.value)}
+                          className="font-mono"
+                        />
+                      </Field>
+                      <Field>
+                        <FieldLabel htmlFor="db-conn-asp-connstr">
+                          {t('db.conn_asp_connstr')}
+                        </FieldLabel>
+                        <Input
+                          id="db-conn-asp-connstr"
+                          size="sm"
+                          type="text"
+                          autoComplete="off"
+                          value={aspConnStr}
+                          onChange={(e) => setAspConnStr(e.target.value)}
+                          className="font-mono"
+                        />
+                      </Field>
+                    </>
+                  )}
+
+                  <Field>
+                    <FieldLabel htmlFor="db-conn-notes">{t('db.conn_notes')}</FieldLabel>
+                    <Textarea
+                      id="db-conn-notes"
+                      rows={2}
+                      value={notes}
+                      onChange={(e) => setNotes(e.target.value)}
+                      className="text-xs"
+                    />
+                  </Field>
+                </FieldGroup>
+              )}
+            </div>
+
+            {/* Inline Test Connection Status Bar */}
+            {testResult && (
+              <div
+                data-testid="db-conn-test-success"
+                className="flex items-center justify-between gap-2 rounded-md border border-status-ok/40 bg-status-ok/10 px-3 py-2 text-xs text-status-ok"
+              >
+                <span className="flex items-center gap-2">
+                  <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={2} className="size-4" />
+                  <span>
+                    {t('db.conn_test_ok', {
+                      server:
+                        [testResult.server?.product, testResult.server?.version]
+                          .filter(Boolean)
+                          .join(' ') || engineMeta.label,
+                      ms: testResult.elapsed_ms ?? 0,
+                    })}
+                  </span>
+                </span>
+                {testResult.mode && (
+                  <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
+                    <span>{testResult.mode}</span>
+                  </Badge>
+                )}
+              </div>
+            )}
+
+            {testError && (
+              <div
+                data-testid="db-conn-test-error"
+                className="flex flex-col gap-2 rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs"
+              >
+                <div className="font-medium text-destructive">{testError.title}</div>
+                <div className="text-foreground/90">{testError.summary}</div>
+                <ErrorDetailsDisclosure error={testError} />
+                {onJumpDriverDiagnostics && (
+                  <div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => {
+                        onOpenChange(false);
+                        onJumpDriverDiagnostics();
+                      }}
+                    >
+                      <HugeiconsIcon icon={Wrench01Icon} strokeWidth={2} data-icon="inline-start" />
+                      {t('db.jump_driver_diagnostics')}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </ScrollArea>
+
+          <DialogFooter className="flex-wrap justify-between gap-2 border-t border-border pt-3">
+            <div className="flex items-center gap-2">
+              {editing && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive-ghost"
+                  disabled={deleting || saving || testing}
+                  data-testid="db-conn-delete-btn"
+                  onClick={() => void handleDelete()}
+                >
+                  {deleting ? (
+                    <Spinner data-icon="inline-start" />
+                  ) : (
+                    <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+                  )}
+                  {t('common.delete')}
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={offlineCachedMode || testing || saving || !name.trim()}
+                data-testid="db-conn-test-btn"
+                onClick={() => void handleTest()}
+              >
+                {testing ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon icon={Plug01Icon} strokeWidth={2} data-icon="inline-start" />
+                )}
+                {t('db.conn_test_btn')}
+              </Button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button type="button" size="sm" variant="ghost" onClick={() => onOpenChange(false)}>
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={saving || testing || !name.trim()}
+                data-testid="db-conn-save-btn"
+              >
+                {saving && <Spinner data-icon="inline-start" />}
+                {t('common.save')}
+              </Button>
+            </div>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+};

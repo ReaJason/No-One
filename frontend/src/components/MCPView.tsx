@@ -106,6 +106,7 @@ const HIGH_RISK_SCOPES = new Set([
   'container:manage',
   'plugin:manage',
   'priv:manage',
+  'db:write',
 ]);
 
 const PLUGIN_SCOPES: Array<{
@@ -184,6 +185,18 @@ const PLUGIN_SCOPES: Array<{
     id: 'priv:manage',
     label: 'priv:manage',
     descKey: 'mcp.scope_priv_manage_desc',
+    highRisk: true,
+  },
+  {
+    id: 'db:read',
+    label: 'db:read',
+    descKey: 'mcp.scope_db_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'db:write',
+    label: 'db:write',
+    descKey: 'mcp.scope_db_write_desc',
     highRisk: true,
   },
 ];
@@ -441,6 +454,30 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     category: 'plugin_manage',
     required_scope: 'plugin:manage',
   },
+  {
+    name: 'db_list_connections',
+    description: 'List saved database connection profiles for a site',
+    category: 'database',
+    required_scope: 'db:read',
+  },
+  {
+    name: 'db_inspect',
+    description: 'Inspect database catalogs, tables, columns, DDL, capabilities, or drivers',
+    category: 'database',
+    required_scope: 'db:read',
+  },
+  {
+    name: 'db_query',
+    description: 'Execute a read-only SQL query or fetch cursor rows on a saved connection',
+    category: 'database',
+    required_scope: 'db:read',
+  },
+  {
+    name: 'db_execute',
+    description: 'Execute write SQL, DDL, or atomic statement batches on a saved connection',
+    category: 'database',
+    required_scope: 'db:write',
+  },
 ];
 
 const FALLBACK_SCOPE_BY_TOOL = new Map<string, string>(
@@ -487,6 +524,18 @@ const TOOL_GROUP_ORDER: Array<{
     scope: 'plugin:manage',
     labelKey: 'mcp.group_plugin_manage',
     badge: 'plugin:manage',
+    tone: 'danger',
+  },
+  {
+    scope: 'db:read',
+    labelKey: 'mcp.group_db_read',
+    badge: 'db:read',
+    tone: 'ok',
+  },
+  {
+    scope: 'db:write',
+    labelKey: 'mcp.group_db_write',
+    badge: 'db:write',
     tone: 'danger',
   },
 ];

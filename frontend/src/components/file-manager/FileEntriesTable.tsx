@@ -6,6 +6,7 @@ import {
   ArrowRight01Icon,
   CloudDownloadIcon,
   Copy01Icon,
+  Database02Icon,
   Delete02Icon,
   Download01Icon,
   EyeIcon,
@@ -81,7 +82,12 @@ interface Props {
   onRename: (entry: FsEntry) => void;
   onEditAttributes: (entry: FsEntry) => void;
   onDelete: (entry: FsEntry) => void;
+  onOpenSqliteInDatabase?: (remotePath: string) => void;
   onPageChange: (page: number) => void;
+}
+
+function isSqliteFilename(name: string): boolean {
+  return /\.(?:db|sqlite|sqlite3)$/i.test(name);
 }
 
 const SKELETON_NAME_WIDTHS = ['w-36', 'w-44', 'w-32', 'w-48', 'w-28', 'w-40'] as const;
@@ -120,6 +126,7 @@ export const FileEntriesTable: React.FC<Props> = ({
   onRename,
   onEditAttributes,
   onDelete,
+  onOpenSqliteInDatabase,
   onPageChange,
 }) => {
   const { t } = useI18n();
@@ -438,6 +445,23 @@ export const FileEntriesTable: React.FC<Props> = ({
                                       : t('fm.view'))}
                                 </Button>
                               </TooltipLabel>
+                              {onOpenSqliteInDatabase && isSqliteFilename(entry.name) && (
+                                <TooltipLabel content={t('fm.open_in_database')}>
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    aria-label={t('fm.open_in_database_aria', { name: entry.name })}
+                                    data-testid={`fs-open-db-${entry.name}`}
+                                    onClick={() => onOpenSqliteInDatabase(entry.path)}
+                                  >
+                                    <HugeiconsIcon
+                                      icon={Database02Icon}
+                                      strokeWidth={2}
+                                      className="text-primary"
+                                    />
+                                  </Button>
+                                </TooltipLabel>
+                              )}
                               <TooltipLabel content={t('fm.save_workspace_title')}>
                                 <Button
                                   size="icon-xs"
@@ -713,6 +737,24 @@ export const FileEntriesTable: React.FC<Props> = ({
                 {t('fm.view')}
               </button>
             )}
+            {contextMenu.entry.type !== 'dir' &&
+              onOpenSqliteInDatabase &&
+              isSqliteFilename(contextMenu.entry.name) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="fs-context-open-db"
+                  className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-primary hover:bg-accent"
+                  onClick={() => {
+                    const entry = contextMenu.entry;
+                    setContextMenu(null);
+                    onOpenSqliteInDatabase(entry.path);
+                  }}
+                >
+                  <HugeiconsIcon icon={Database02Icon} strokeWidth={2} className="size-4" />
+                  {t('fm.open_in_database')}
+                </button>
+              )}
             <button
               type="button"
               role="menuitem"

@@ -1,0 +1,638 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import { Bookmark01Icon, Download01Icon, PlayIcon, StopIcon } from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
+
+import { api, classifyError, formatErrorHint, type AppError } from '@/api';
+import { DatabaseDataGrid, type SelectedGridCell } from '@/components/database/DatabaseDataGrid';
+import { DatabaseSqlEditor } from '@/components/database/DatabaseSqlEditor';
+import { findStatementAtCursor, splitSqlStatements } from '@/components/database/dbUtils';
+import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { EmptyState } from '@/components/empty/EmptyState';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Field, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { ScrollArea } from '@/components/ui/scroll-area';
+import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
+import { pushToast } from '@/components/ui/toast';
+import { useI18n } from '@/lib/i18n';
+import type {
+  DatabaseCapabilities,
+  DatabaseConnection,
+  DatabaseHistoryEntry,
+  DatabaseResult,
+  DatabaseSession,
+} from '@/types';
+
+type QueryRunState = 'idle' | 'running' | 'cancelling';
+
+interface Props {
+  siteId: string;
+  connection: DatabaseConnection | null;
+  session: DatabaseSession | null;
+  capabilities: DatabaseCapabilities | null;
+  database?: string;
+  schema?: string;
+  sql: string;
+  splitRatio: number;
+  fontSize: number;
+  defaultPageSize: number;
+  offlineCachedMode: boolean;
+  initialHistoryEntry?: DatabaseHistoryEntry;
+  onChangeSql: (sql: string) => void;
+  onChangeSplitRatio: (ratio: number) => void;
+  onSaveQuery: (name: string, sql: string) => Promise<void>;
+  onRequestExport: (sql: string) => void;
+  onSelectCell: (cell: SelectedGridCell | null) => void;
+  onQueryExecuted: () => void;
+  onAuthOrDriverError?: (err: unknown) => void;
+}
+
+export const DatabaseQueryTab: React.FC<Props> = ({
+  siteId,
+  connection,
+  session,
+  capabilities,
+  database,
+  schema,
+  sql,
+  splitRatio,
+  fontSize,
+  defaultPageSize,
+  offlineCachedMode,
+  initialHistoryEntry,
+  onChangeSql,
+  onChangeSplitRatio,
+  onSaveQuery,
+  onRequestExport,
+  onSelectCell,
+  onQueryExecuted,
+  onAuthOrDriverError,
+}) => {
+  const { t, locale } = useI18n();
+  const [cursorOffset, setCursorOffset] = useState(0);
+  const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>({
+    start: 0,
+    end: 0,
+  });
+  const [maxRows, setMaxRows] = useState(defaultPageSize || 200);
+  const [atomicBatch, setAtomicBatch] = useState(true);
+  const [runState, setRunState] = useState<QueryRunState>('idle');
+  const [results, setResults] = useState<DatabaseResult[]>([]);
+  const [activeResultIdx, setActiveResultIdx] = useState(0);
+  const [runError, setRunError] = useState<AppError | null>(null);
+  const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
+  const [selectedColIdx, setSelectedColIdx] = useState<number | null>(null);
+
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [saveName, setSaveName] = useState('');
+  const [savingQuery, setSavingQuery] = useState(false);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const runSeqRef = useRef(0);
+  const activeCursorIdRef = useRef<string | undefined>(undefined);
+
+  // Hydrate offline preview from history entry when opened from history
+  useEffect(() => {
+    if (!initialHistoryEntry?.result_preview_json) return;
+    try {
+      const parsed = JSON.parse(initialHistoryEntry.result_preview_json) as DatabaseResult;
+      setResults([parsed]);
+      setActiveResultIdx(0);
+    } catch {
+      // ignore invalid preview json
+    }
+  }, [initialHistoryEntry]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  const activeResult = results[activeResultIdx] ?? null;
+
+  const isStateless = session?.mode === 'stateless';
+  const canCancel = Boolean(capabilities?.cancel && !isStateless);
+
+  const executeStatements = useCallback(
+    async (mode: 'current' | 'all') => {
+      if (!connection || offlineCachedMode || runState !== 'idle') return;
+      const trimmed = sql.trim();
+      if (!trimmed) return;
+
+      let targetSql = trimmed;
+      let statements: string[] | undefined;
+
+      if (mode === 'current') {
+        if (selectionRange.end > selectionRange.start) {
+          targetSql = sql.slice(selectionRange.start, selectionRange.end).trim();
+        } else {
+          const hit = findStatementAtCursor(sql, cursorOffset);
+          if (hit) targetSql = hit.text;
+        }
+      } else {
+        const spans = splitSqlStatements(sql);
+        if (spans.length > 1) {
+          statements = spans.map((s) => s.text);
+        } else if (spans.length === 1) {
+          targetSql = spans[0].text;
+        }
+      }
+
+      if (!targetSql && (!statements || statements.length === 0)) return;
+
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const seq = ++runSeqRef.current;
+      activeCursorIdRef.current = undefined;
+      setRunState('running');
+      setRunError(null);
+
+      try {
+        const useExecuteEndpoint = mode === 'all' && Boolean(statements && statements.length > 1);
+        const res = useExecuteEndpoint
+          ? await api.executeDatabase(
+              siteId,
+              connection.id,
+              {
+                statements,
+                atomic: atomicBatch,
+                session_id: session?.session_id,
+                database,
+                schema,
+                max_rows: maxRows,
+              },
+              ctrl.signal
+            )
+          : await api.queryDatabase(
+              siteId,
+              connection.id,
+              {
+                sql: targetSql,
+                session_id: session?.session_id,
+                database,
+                schema,
+                max_rows: maxRows,
+              },
+              ctrl.signal
+            );
+
+        if (ctrl.signal.aborted || seq !== runSeqRef.current) return;
+        const normalized =
+          res.result.results && res.result.results.length > 0 ? res.result.results : [res.result];
+        setResults(normalized);
+        setActiveResultIdx(0);
+        activeCursorIdRef.current = normalized[0]?.cursor_id;
+        onQueryExecuted();
+      } catch (err) {
+        if (ctrl.signal.aborted || seq !== runSeqRef.current) return;
+        setRunError(classifyError(err, locale));
+        onAuthOrDriverError?.(err);
+        onQueryExecuted();
+      } finally {
+        if (seq === runSeqRef.current) {
+          setRunState('idle');
+        }
+      }
+    },
+    [
+      atomicBatch,
+      connection,
+      cursorOffset,
+      database,
+      locale,
+      maxRows,
+      offlineCachedMode,
+      onAuthOrDriverError,
+      onQueryExecuted,
+      runState,
+      schema,
+      selectionRange.end,
+      selectionRange.start,
+      session?.session_id,
+      siteId,
+      sql,
+    ]
+  );
+
+  // Cancel state machine: 'idle' -> 'running' -> 'cancelling' -> 'idle', invalidating stale cursor_id
+  const handleCancel = useCallback(async () => {
+    if (!connection || runState !== 'running') return;
+    setRunState('cancelling');
+    runSeqRef.current++;
+    abortRef.current?.abort();
+
+    // Invalidate any stale cursor_id from previous result sets
+    const staleCursor = activeCursorIdRef.current;
+    activeCursorIdRef.current = undefined;
+    setResults((prev) => prev.map((r) => ({ ...r, cursor_id: undefined, has_more: false })));
+
+    try {
+      if (canCancel) {
+        await api.cancelDatabaseQuery(siteId, connection.id, {
+          session_id: session?.session_id,
+        });
+      }
+      if (staleCursor) {
+        await api
+          .closeDatabaseCursor(siteId, connection.id, {
+            session_id: session?.session_id,
+            cursor_id: staleCursor,
+          })
+          .catch(() => {});
+      }
+      pushToast(t('db.toast_query_cancelled'), 'info');
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    } finally {
+      setRunState('idle');
+    }
+  }, [canCancel, connection, runState, session?.session_id, siteId, t]);
+
+  const handleFetchMore = useCallback(async () => {
+    if (
+      !connection ||
+      !activeResult?.cursor_id ||
+      !activeResult.has_more ||
+      offlineCachedMode ||
+      runState !== 'idle'
+    ) {
+      return;
+    }
+    const targetIdx = activeResultIdx;
+    const cursorId = activeResult.cursor_id;
+    try {
+      const res = await api.fetchDatabaseCursor(siteId, connection.id, {
+        session_id: session?.session_id,
+        cursor_id: cursorId,
+        max_rows: maxRows,
+      });
+      // Guard against cancelled/invalidated cursor
+      if (activeCursorIdRef.current && activeCursorIdRef.current !== cursorId && targetIdx === 0) {
+        return;
+      }
+      setResults((prev) =>
+        prev.map((item, idx) => {
+          if (idx !== targetIdx) return item;
+          return {
+            ...item,
+            rows: [...(item.rows || []), ...(res.result.rows || [])],
+            row_count: (item.rows?.length || 0) + (res.result.rows?.length || 0),
+            has_more: res.result.has_more,
+            cursor_id: res.result.cursor_id,
+            truncated: item.truncated || res.result.truncated,
+            budget_exhausted: res.result.budget_exhausted,
+          };
+        })
+      );
+      if (targetIdx === 0) {
+        activeCursorIdRef.current = res.result.cursor_id;
+      }
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error');
+    }
+  }, [
+    activeResult,
+    activeResultIdx,
+    connection,
+    maxRows,
+    offlineCachedMode,
+    runState,
+    session?.session_id,
+    siteId,
+  ]);
+
+  const handleSplitPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const container = containerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const onMove = (moveEv: PointerEvent) => {
+        const rel = (moveEv.clientY - rect.top) / Math.max(1, rect.height);
+        const clamped = Math.max(0.2, Math.min(0.8, Math.round(rel * 100) / 100));
+        onChangeSplitRatio(clamped);
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [onChangeSplitRatio]
+  );
+
+  const handleSaveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!saveName.trim() || !sql.trim()) return;
+    setSavingQuery(true);
+    try {
+      await onSaveQuery(saveName.trim(), sql);
+      setSaveDialogOpen(false);
+      setSaveName('');
+    } finally {
+      setSavingQuery(false);
+    }
+  };
+
+  const editorPercent = Math.round(Math.max(0.2, Math.min(0.8, splitRatio)) * 100);
+
+  const hasSelection = selectionRange.end > selectionRange.start;
+  const statementCount = useMemo(() => splitSqlStatements(sql).length, [sql]);
+
+  return (
+    <div
+      ref={containerRef}
+      data-testid="db-query-tab"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      {/* Query Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="xs"
+            variant="default"
+            disabled={!connection || offlineCachedMode || runState !== 'idle' || !sql.trim()}
+            data-testid="db-query-run-btn"
+            onClick={() => void executeStatements('current')}
+          >
+            {runState === 'running' ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
+            )}
+            {hasSelection ? t('db.run_selected') : t('db.run_current')}
+          </Button>
+
+          {statementCount > 1 && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={!connection || offlineCachedMode || runState !== 'idle'}
+              data-testid="db-query-run-all-btn"
+              onClick={() => void executeStatements('all')}
+            >
+              {t('db.run_all', { count: statementCount })}
+            </Button>
+          )}
+
+          {runState !== 'idle' && (
+            <Button
+              type="button"
+              size="xs"
+              variant="destructive"
+              disabled={runState === 'cancelling'}
+              data-testid="db-query-cancel-btn"
+              onClick={() => void handleCancel()}
+            >
+              {runState === 'cancelling' ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <HugeiconsIcon icon={StopIcon} strokeWidth={2} data-icon="inline-start" />
+              )}
+              {runState === 'cancelling' ? t('db.cancelling') : t('common.cancel')}
+            </Button>
+          )}
+
+          {(isStateless || capabilities?.transactions_batch) && (
+            <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+              <Switch
+                checked={atomicBatch}
+                onCheckedChange={setAtomicBatch}
+                data-testid="db-query-atomic-switch"
+              />
+              <span>{t('db.atomic_batch')}</span>
+            </label>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <NativeSelect
+            size="sm"
+            aria-label={t('db.max_rows_label')}
+            data-testid="db-query-max-rows"
+            value={String(maxRows)}
+            onChange={(e) => setMaxRows(Number(e.target.value))}
+            className="w-24 [&_select]:h-7 [&_select]:py-0 [&_select]:font-mono [&_select]:text-xs"
+          >
+            <NativeSelectOption value="50">50</NativeSelectOption>
+            <NativeSelectOption value="200">200</NativeSelectOption>
+            <NativeSelectOption value="500">500</NativeSelectOption>
+            <NativeSelectOption value="1000">1000</NativeSelectOption>
+          </NativeSelect>
+
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={!sql.trim()}
+            data-testid="db-query-save-btn"
+            onClick={() => setSaveDialogOpen(true)}
+          >
+            <HugeiconsIcon icon={Bookmark01Icon} strokeWidth={2} data-icon="inline-start" />
+            {t('db.save_query')}
+          </Button>
+
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={!connection || offlineCachedMode || !sql.trim()}
+            data-testid="db-query-export-btn"
+            onClick={() => onRequestExport(sql)}
+          >
+            <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
+            {t('db.export')}
+          </Button>
+        </div>
+      </div>
+
+      {/* Top Pane: SQL Editor */}
+      <div
+        className="flex min-h-0 flex-col overflow-hidden"
+        style={{ height: `${editorPercent}%` }}
+      >
+        <DatabaseSqlEditor
+          value={sql}
+          cursorOffset={cursorOffset}
+          fontSize={fontSize}
+          onChange={onChangeSql}
+          onCursorChange={(offset, start, end) => {
+            setCursorOffset(offset);
+            setSelectionRange({ start, end });
+          }}
+          onRunCurrent={() => void executeStatements('current')}
+          onRunAll={() => void executeStatements('all')}
+        />
+      </div>
+
+      {/* Horizontal Split Handle */}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label={t('db.resize_query_split')}
+        onPointerDown={handleSplitPointerDown}
+        className="h-1 shrink-0 cursor-row-resize border-y border-border/80 bg-muted/40 transition-colors hover:bg-primary/40"
+      />
+
+      {/* Bottom Pane: Multi-statement Results */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+        {results.length > 1 && (
+          <div
+            className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-muted/20 px-2 py-1"
+            data-testid="db-query-result-tabs"
+          >
+            {results.map((r, idx) => (
+              <button
+                key={idx}
+                type="button"
+                data-testid={`db-query-result-tab-${idx}`}
+                onClick={() => setActiveResultIdx(idx)}
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-sm px-2 py-1 font-mono text-[11px] transition-colors',
+                  idx === activeResultIdx
+                    ? 'bg-background font-medium text-foreground shadow-xs ring-1 ring-border'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <span>{t('db.result_tab_label', { index: idx + 1 })}</span>
+                {r.error_code ? (
+                  <Badge variant="destructive" className="h-4 px-1 text-[9px]">
+                    <span>ERR</span>
+                  </Badge>
+                ) : r.kind === 'update' ? (
+                  <span className="text-[10px] text-status-ok">({r.affected_rows ?? 0})</span>
+                ) : (
+                  <span className="text-[10px] text-muted-foreground">({r.rows?.length ?? 0})</span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {runError ? (
+          <div className="p-4">
+            <ErrorFeedbackPanel error={runError} showTechnicalDetails />
+          </div>
+        ) : !activeResult ? (
+          <div className="flex flex-1 items-center justify-center p-4">
+            <EmptyState
+              size="card"
+              data-testid="db-query-results-empty"
+              icon={{ name: 'terminal', tone: 'neutral' }}
+              title={t('db.query_empty_title')}
+              description={t('db.query_empty_desc')}
+            />
+          </div>
+        ) : activeResult.kind === 'raw_text' ? (
+          <ScrollArea
+            as="pre"
+            orientation="both"
+            className="min-h-0 flex-1"
+            viewportClassName="p-3 pr-4 pb-4 font-mono text-xs leading-relaxed text-foreground select-text"
+            padContent={false}
+          >
+            {activeResult.raw_text || ''}
+          </ScrollArea>
+        ) : activeResult.kind === 'update' &&
+          (!activeResult.columns || activeResult.columns.length === 0) ? (
+          <div
+            data-testid="db-query-update-result"
+            className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center"
+          >
+            <Badge variant="outline" className="border-status-ok/50 text-status-ok">
+              <span>{t('db.update_succeeded')}</span>
+            </Badge>
+            <p className="font-mono text-xs text-foreground">
+              {t('db.affected_rows_summary', {
+                count: activeResult.affected_rows ?? 0,
+                ms: activeResult.elapsed_ms ?? 0,
+              })}
+            </p>
+          </div>
+        ) : (
+          <DatabaseDataGrid
+            columns={activeResult.columns ?? []}
+            rows={activeResult.rows ?? []}
+            loading={runState === 'running'}
+            elapsedMs={activeResult.elapsed_ms}
+            hasMore={activeResult.has_more}
+            cursorId={activeResult.cursor_id}
+            truncated={activeResult.truncated}
+            budgetExhausted={activeResult.budget_exhausted}
+            engine={connection?.engine}
+            database={database}
+            schema={schema}
+            selectedRowIndex={selectedRowIdx}
+            selectedColumnIndex={selectedColIdx}
+            onSelectCell={(cell) => {
+              setSelectedRowIdx(cell.rowIndex);
+              setSelectedColIdx(cell.columnIndex);
+              onSelectCell(cell);
+            }}
+            onFetchMore={handleFetchMore}
+          />
+        )}
+      </div>
+
+      {/* Save Query Dialog */}
+      <Dialog open={saveDialogOpen} onOpenChange={setSaveDialogOpen}>
+        <DialogContent className="sm:max-w-md" data-testid="db-save-query-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('db.save_query_title')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleSaveSubmit} className="flex flex-col gap-4">
+            <Field>
+              <FieldLabel htmlFor="db-saved-query-name">{t('db.save_query_name')}</FieldLabel>
+              <Input
+                id="db-saved-query-name"
+                size="sm"
+                autoFocus
+                value={saveName}
+                onChange={(e) => setSaveName(e.target.value)}
+                placeholder={t('db.save_query_placeholder')}
+                data-testid="db-save-query-name-input"
+                required
+              />
+            </Field>
+            <DialogFooter>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setSaveDialogOpen(false)}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                disabled={savingQuery || !saveName.trim()}
+                data-testid="db-save-query-submit-btn"
+              >
+                {savingQuery && <Spinner data-icon="inline-start" />}
+                {t('common.save')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+};

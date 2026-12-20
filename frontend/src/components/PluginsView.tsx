@@ -555,6 +555,8 @@ export const PluginsView: React.FC<Props> = ({
         { id: 1, key: 'action', value: 'show' },
         { id: 2, key: 'key', value: '' },
       ]);
+    } else if (id === 'db.manager') {
+      setInvokeArgs([{ id: 1, key: 'a', value: 'hello' }]);
     } else {
       setInvokeArgs([{ id: 1, key: '', value: '' }]);
     }
@@ -577,6 +579,7 @@ export const PluginsView: React.FC<Props> = ({
         'java.memory_dump': 180000,
         'java.bytecode': 30000,
         'java.shiro_key': 15000,
+        'db.manager': 30000,
       };
       const res = await api.execSitePlugin(site.id, {
         plugin_id: invokeTarget.id,
@@ -704,9 +707,16 @@ export const PluginsView: React.FC<Props> = ({
                 >
                   <div className="flex flex-col gap-1">
                     <div className="grid min-h-6 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-                      <code className="min-w-0 truncate font-mono text-xs font-semibold text-foreground">
-                        {b.plugin_id}
-                      </code>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <code className="min-w-0 truncate font-mono text-xs font-semibold text-foreground">
+                          {b.plugin_id}
+                        </code>
+                        {b.plugin_id === 'db.manager' && (
+                          <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                            {t('plugins.builtin_db_manager_name')}
+                          </span>
+                        )}
+                      </div>
                       <span
                         className={cn(
                           'shrink-0 rounded-sm px-2 py-1 font-mono text-[10px]',
@@ -725,7 +735,9 @@ export const PluginsView: React.FC<Props> = ({
                       </span>
                     </div>
                     <p className="text-[11px] leading-relaxed text-muted-foreground">
-                      {b.description}
+                      {b.plugin_id === 'db.manager'
+                        ? t('plugins.builtin_db_manager_desc')
+                        : b.description}
                     </p>
                   </div>
                   <div className="grid min-h-6 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 pt-1">

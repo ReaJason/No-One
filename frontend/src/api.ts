@@ -32,6 +32,21 @@ import type {
   CollectionRun,
   ConnectResult,
   CreateSiteShareLinksResponse,
+  DatabaseCatalogResult,
+  DatabaseConnection,
+  DatabaseConnectionInput,
+  DatabaseEngine,
+  DatabaseExportFormat,
+  DatabaseExportJob,
+  DatabaseExportOptions,
+  DatabaseHistoryEntry,
+  DatabaseInspectionResult,
+  DatabaseMutateResult,
+  DatabaseMutationOp,
+  DatabaseResult,
+  DatabaseSavedQuery,
+  DatabaseSession,
+  DatabaseSessionResult,
   DevBrowserSessionResult,
   DraftConnectionResult,
   DraftScriptPreview,
@@ -1136,6 +1151,351 @@ export const api = {
     req<{ ok: boolean }>(`/api/mcp/permissions/${encodeURIComponent(siteId)}`, {
       method: 'DELETE',
     }),
+
+  listDatabaseConnections: (siteId: string, signal?: AbortSignal) =>
+    req<{ connections: DatabaseConnection[] }>(sitePath(siteId, '/database/connections'), {
+      signal,
+    }),
+  createDatabaseConnection: (siteId: string, body: DatabaseConnectionInput) =>
+    req<{ connection: DatabaseConnection }>(sitePath(siteId, '/database/connections'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getDatabaseConnection: (siteId: string, connId: string, signal?: AbortSignal) =>
+    req<{ connection: DatabaseConnection }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}`),
+      { signal }
+    ),
+  updateDatabaseConnection: (siteId: string, connId: string, body: DatabaseConnectionInput) =>
+    req<{ connection: DatabaseConnection }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}`),
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }
+    ),
+  deleteDatabaseConnection: (siteId: string, connId: string) =>
+    req<{ ok: boolean }>(sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}`), {
+      method: 'DELETE',
+    }),
+  testDatabaseConnection: (siteId: string, connId: string, signal?: AbortSignal) =>
+    req<{ result: DatabaseSessionResult }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/test`),
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+        signal,
+      }
+    ),
+  openDatabaseSession: (
+    siteId: string,
+    connId: string,
+    body?: { database?: string; schema?: string; read_only?: boolean },
+    signal?: AbortSignal
+  ) =>
+    req<{ result: DatabaseSessionResult }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/open`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+        signal,
+      }
+    ),
+  closeDatabaseSession: (siteId: string, connId: string, body?: { session_id?: string }) =>
+    req<{ ok: boolean }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/close`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      }
+    ),
+  loadDatabaseCatalog: (
+    siteId: string,
+    connId: string,
+    body: {
+      action:
+        | 'databases'
+        | 'schemas'
+        | 'objects'
+        | 'columns'
+        | 'indexes'
+        | 'constraints'
+        | 'triggers'
+        | 'routines'
+        | 'ddl';
+      session_id?: string;
+      database?: string;
+      schema?: string;
+      table?: string;
+      name_pattern?: string;
+      limit?: number;
+      params?: Record<string, unknown>;
+    },
+    signal?: AbortSignal
+  ) =>
+    req<{ catalog: DatabaseCatalogResult }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/catalog`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  queryDatabase: (
+    siteId: string,
+    connId: string,
+    body: {
+      sql: string;
+      session_id?: string;
+      database?: string;
+      schema?: string;
+      max_rows?: number;
+      max_bytes?: number;
+      preview_bytes?: number;
+      timeout_ms?: number;
+      read_only?: boolean;
+    },
+    signal?: AbortSignal
+  ) =>
+    req<{ result: DatabaseResult }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/query`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  executeDatabase: (
+    siteId: string,
+    connId: string,
+    body: {
+      sql?: string;
+      statements?: string[];
+      atomic?: boolean;
+      session_id?: string;
+      database?: string;
+      schema?: string;
+      max_rows?: number;
+      max_bytes?: number;
+      preview_bytes?: number;
+      timeout_ms?: number;
+    },
+    signal?: AbortSignal
+  ) =>
+    req<{ result: DatabaseResult }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/execute`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  fetchDatabaseCursor: (
+    siteId: string,
+    connId: string,
+    body: {
+      session_id?: string;
+      cursor_id: string;
+      max_rows?: number;
+      max_bytes?: number;
+      preview_bytes?: number;
+    },
+    signal?: AbortSignal
+  ) =>
+    req<{ result: DatabaseResult }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/fetch`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  closeDatabaseCursor: (
+    siteId: string,
+    connId: string,
+    body: { session_id?: string; cursor_id: string }
+  ) =>
+    req<{ ok: boolean }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/cursor/close`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  cancelDatabaseQuery: (siteId: string, connId: string, body?: { session_id?: string }) =>
+    req<{ ok?: boolean; cancelled?: boolean; message?: string }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/cancel`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+      }
+    ),
+  mutateDatabaseRows: (
+    siteId: string,
+    connId: string,
+    body: {
+      session_id?: string;
+      database?: string;
+      schema?: string;
+      table?: string;
+      operations: DatabaseMutationOp[];
+    },
+    signal?: AbortSignal
+  ) =>
+    req<{ result: DatabaseMutateResult }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/mutate`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  databaseTransaction: (
+    siteId: string,
+    connId: string,
+    body: {
+      op: 'begin' | 'commit' | 'rollback';
+      session_id?: string;
+      read_only?: boolean;
+    }
+  ) =>
+    req<{ session: DatabaseSession }>(
+      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/transaction`),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }
+    ),
+  inspectDatabaseDrivers: (
+    siteId: string,
+    body: {
+      engine?: DatabaseEngine;
+      connection_id?: string;
+      libs?: string[];
+    },
+    signal?: AbortSignal
+  ) =>
+    req<{ inspection: DatabaseInspectionResult }>(sitePath(siteId, '/database/drivers/inspect'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  listDatabaseHistory: (
+    siteId: string,
+    params?: { connection_id?: string; status?: string; limit?: number; offset?: number },
+    signal?: AbortSignal
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.connection_id) q.set('connection_id', params.connection_id);
+    if (params?.status) q.set('status', params.status);
+    if (params?.limit !== undefined) q.set('limit', String(params.limit));
+    if (params?.offset !== undefined) q.set('offset', String(params.offset));
+    const suffix = q.toString() ? `/database/history?${q.toString()}` : '/database/history';
+    return req<{ entries: DatabaseHistoryEntry[] }>(sitePath(siteId, suffix), { signal });
+  },
+  deleteDatabaseHistoryEntry: (siteId: string, entryId: string) =>
+    req<{ ok: boolean }>(sitePath(siteId, `/database/history/${encodeURIComponent(entryId)}`), {
+      method: 'DELETE',
+    }),
+  clearDatabaseHistory: (siteId: string, confirm = true) =>
+    req<{ ok: boolean; removed_count?: number }>(sitePath(siteId, '/database/history'), {
+      method: 'DELETE',
+      body: JSON.stringify({ confirm }),
+    }),
+  listDatabaseSavedQueries: (
+    siteId: string,
+    params?: { connection_id?: string },
+    signal?: AbortSignal
+  ) => {
+    const q = new URLSearchParams();
+    if (params?.connection_id) q.set('connection_id', params.connection_id);
+    const suffix = q.toString()
+      ? `/database/saved-queries?${q.toString()}`
+      : '/database/saved-queries';
+    return req<{ queries: DatabaseSavedQuery[] }>(sitePath(siteId, suffix), { signal });
+  },
+  createDatabaseSavedQuery: (
+    siteId: string,
+    body: { connection_id?: string | null; name: string; sql_text: string }
+  ) =>
+    req<{ query: DatabaseSavedQuery }>(sitePath(siteId, '/database/saved-queries'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateDatabaseSavedQuery: (
+    siteId: string,
+    queryId: string,
+    body: { connection_id?: string | null; name: string; sql_text: string }
+  ) =>
+    req<{ query: DatabaseSavedQuery }>(
+      sitePath(siteId, `/database/saved-queries/${encodeURIComponent(queryId)}`),
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }
+    ),
+  deleteDatabaseSavedQuery: (siteId: string, queryId: string) =>
+    req<{ ok: boolean }>(
+      sitePath(siteId, `/database/saved-queries/${encodeURIComponent(queryId)}`),
+      {
+        method: 'DELETE',
+      }
+    ),
+  listDatabaseExports: (siteId: string, signal?: AbortSignal) =>
+    req<{ jobs: DatabaseExportJob[] }>(sitePath(siteId, '/database/exports'), { signal }),
+  getDatabaseExport: (siteId: string, jobId: string, signal?: AbortSignal) =>
+    req<{ job: DatabaseExportJob }>(
+      sitePath(siteId, `/database/exports/${encodeURIComponent(jobId)}`),
+      { signal }
+    ),
+  startDatabaseExport: (
+    siteId: string,
+    body: {
+      connection_id: string;
+      format: DatabaseExportFormat;
+      source_sql?: string;
+      database?: string;
+      schema?: string;
+      table?: string;
+      options?: DatabaseExportOptions;
+    }
+  ) =>
+    req<{ job: DatabaseExportJob }>(sitePath(siteId, '/database/exports'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelDatabaseExport: (siteId: string, jobId: string) =>
+    req<{ job: DatabaseExportJob }>(
+      sitePath(siteId, `/database/exports/${encodeURIComponent(jobId)}/cancel`),
+      { method: 'POST' }
+    ),
+  deleteDatabaseExport: (siteId: string, jobId: string) =>
+    req<{ ok: boolean }>(sitePath(siteId, `/database/exports/${encodeURIComponent(jobId)}`), {
+      method: 'DELETE',
+    }),
+  downloadDatabaseExportArtifact: async (
+    siteId: string,
+    jobId: string,
+    fallbackFilename: string
+  ): Promise<{ status: 'saved' | 'canceled'; path?: string }> => {
+    if (isDesktopRuntime()) {
+      const res = await req<{ saved: boolean; canceled: boolean; path?: string }>(
+        sitePath(siteId, `/database/exports/${encodeURIComponent(jobId)}/save-desktop`),
+        { method: 'POST' }
+      );
+      if (res.canceled || !res.saved) {
+        return { status: 'canceled' };
+      }
+      return { status: 'saved', path: res.path };
+    }
+    const { blob, headers } = await reqBlobResponse(
+      sitePath(siteId, `/database/exports/${encodeURIComponent(jobId)}/artifact`)
+    );
+    const disposition = headers.get('content-disposition') || '';
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    const filename = match?.[1] || fallbackFilename;
+    return saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
+  },
   logTailUrl: (
     siteId: string,
     params: { path: string; offset?: number; limit?: number; follow?: boolean }

@@ -66,6 +66,8 @@ export const OPSEC_OPERATION_LABEL_KEYS: Record<string, I18nKey> = {
   'plugin.load': 'opsec.op_plugin_load',
   'plugin.unload': 'opsec.op_plugin_unload',
   'plugin.exec': 'opsec.op_plugin_exec',
+  'db.query': 'opsec.op_db_query',
+  'db.exec': 'opsec.op_db_exec',
 };
 
 export const OPSEC_OPERATION_WARNING_KEYS: Record<string, I18nKey> = {
@@ -88,6 +90,8 @@ export const OPSEC_OPERATION_WARNING_KEYS: Record<string, I18nKey> = {
   'plugin.load': 'opsec.op_plugin_load_desc',
   'plugin.unload': 'opsec.op_plugin_unload_desc',
   'plugin.exec': 'opsec.op_plugin_exec_desc',
+  'db.query': 'opsec.op_db_query_desc',
+  'db.exec': 'opsec.op_db_exec_desc',
 };
 
 export interface OpsecWarningDetail {

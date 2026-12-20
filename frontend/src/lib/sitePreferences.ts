@@ -1,4 +1,5 @@
 import type {
+  SiteDatabasePreferences,
   SiteDiagnosticsPreferences,
   SiteFilesPreferences,
   SiteHTTPRepeaterPreferences,
@@ -26,6 +27,7 @@ export function mergeSiteWorkspacePreferences(
   current: SiteWorkspacePreferences,
   patch: SiteWorkspacePreferences
 ): SiteWorkspacePreferences {
+  const mergedDatabase = mergeSection<SiteDatabasePreferences>(current.database, patch.database);
   return {
     site_id: patch.site_id ?? current.site_id,
     diagnostics: mergeSection<SiteDiagnosticsPreferences>(current.diagnostics, patch.diagnostics),
@@ -37,6 +39,7 @@ export function mergeSiteWorkspacePreferences(
       current.http_repeater,
       patch.http_repeater
     ),
+    ...(mergedDatabase !== undefined ? { database: mergedDatabase } : {}),
     updated_at: patch.updated_at ?? current.updated_at,
   };
 }
@@ -65,6 +68,11 @@ export function revertSiteWorkspacePreferences(
   previous: SiteWorkspacePreferences,
   patch: SiteWorkspacePreferences
 ): SiteWorkspacePreferences {
+  const revertedDatabase = revertSection<SiteDatabasePreferences>(
+    current.database,
+    previous.database,
+    patch.database
+  );
   return {
     site_id: current.site_id ?? previous.site_id,
     diagnostics: revertSection<SiteDiagnosticsPreferences>(
@@ -93,6 +101,7 @@ export function revertSiteWorkspacePreferences(
       previous.http_repeater,
       patch.http_repeater
     ),
+    ...(revertedDatabase !== undefined ? { database: revertedDatabase } : {}),
     updated_at: current.updated_at ?? previous.updated_at,
   };
 }
@@ -105,6 +114,7 @@ export function hasAnySitePreferencesPatch(patch: SiteWorkspacePreferences): boo
     patch.portscan,
     patch.procnet,
     patch.http_repeater,
+    patch.database,
   ];
   return sections.some(
     (section) =>

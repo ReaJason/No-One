@@ -46,6 +46,7 @@ interface Props {
   transfers?: SiteTransfersController;
   subView?: FileManagerSubView;
   onSubViewChange?: (view: FileManagerSubView) => void;
+  onOpenSqliteInDatabase?: (remotePath: string) => void;
 }
 
 function packActions(
@@ -79,6 +80,7 @@ export const FileManagerView: React.FC<Props> = ({
   transfers,
   subView = 'browser',
   onSubViewChange,
+  onOpenSqliteInDatabase,
 }) => {
   const { t } = useI18n();
   const c = useFileManagerController(site, offlineCachedMode, initialPathTarget, {
@@ -490,6 +492,7 @@ export const FileManagerView: React.FC<Props> = ({
                     c.setDeleteTarget(entry);
                     c.setDeleteRecursive(false);
                   }}
+                  onOpenSqliteInDatabase={onOpenSqliteInDatabase}
                   onPageChange={(nextPage) =>
                     c.listing && c.navigateDirGuarded(c.listing.resolved_path, nextPage)
                   }

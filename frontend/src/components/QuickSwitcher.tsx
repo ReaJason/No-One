@@ -5,6 +5,7 @@ import {
   ArrowUpRight01Icon,
   Audit02Icon,
   CommandLineIcon,
+  Database02Icon,
   Folder01Icon,
   Home01Icon,
   McpServerIcon,
@@ -298,20 +299,37 @@ export const QuickSwitcher: React.FC<Props> = ({
                           </>
                         )}
                         {canFiles && (
-                          <TooltipLabel content={t('quick.open_plugins')}>
-                            <button
-                              type="button"
-                              aria-label={t('quick.open_plugins')}
-                              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                              onClick={() => selectSite(st, 'plugins')}
-                            >
-                              <HugeiconsIcon
-                                icon={PuzzleIcon}
-                                strokeWidth={2}
-                                className="size-3.5"
-                              />
-                            </button>
-                          </TooltipLabel>
+                          <>
+                            <TooltipLabel content={t('quick.open_plugins')}>
+                              <button
+                                type="button"
+                                aria-label={t('quick.open_plugins')}
+                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                                onClick={() => selectSite(st, 'plugins')}
+                              >
+                                <HugeiconsIcon
+                                  icon={PuzzleIcon}
+                                  strokeWidth={2}
+                                  className="size-3.5"
+                                />
+                              </button>
+                            </TooltipLabel>
+                            <TooltipLabel content={t('quick.open_database')}>
+                              <button
+                                type="button"
+                                aria-label={t('quick.open_database')}
+                                data-testid={`quick-open-db-${st.id}`}
+                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                                onClick={() => selectSite(st, 'database')}
+                              >
+                                <HugeiconsIcon
+                                  icon={Database02Icon}
+                                  strokeWidth={2}
+                                  className="size-3.5"
+                                />
+                              </button>
+                            </TooltipLabel>
+                          </>
                         )}
                       </TooltipGroupStrip>
                     </div>
