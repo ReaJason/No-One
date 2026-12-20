@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   buildMutationPreviewSql,
   buildTableBrowseSql,
+  buildTableExportSql,
   detectImageMimeFromBase64,
   discoverTargetDbEndpoints,
   findStatementAtCursor,
@@ -11,6 +12,8 @@ import {
   formatRowsAsJSON,
   formatRowsAsTSV,
   parseConnectionString,
+  pickDefaultDatabase,
+  serializeRowKey,
   splitSqlStatements,
   tokenizeSql,
 } from './dbUtils.ts';
@@ -185,4 +188,166 @@ test('tokenizeSql, image magic detection, and row formatters work accurately', (
     formatRowsAsInsertSQL('sqlite', 'main', undefined, 'items', cols, rows),
     /INSERT INTO "items" \("id", "name"\) VALUES \('2', NULL\);/
   );
+});
+
+test('serializeRowKey produces stable, type-safe keys independent of property insertion order', () => {
+  assert.equal(serializeRowKey(undefined), '');
+  assert.equal(serializeRowKey({}), '');
+
+  const k1 = serializeRowKey({ id: '42', tenant: 'acme' });
+  const k2 = serializeRowKey({ tenant: 'acme', id: '42' });
+  assert.equal(k1, k2);
+  assert.ok(k1.length > 0);
+
+  // Must distinguish SQL NULL from literal string "NULL", numbers from strings, and binary cells
+  assert.notEqual(serializeRowKey({ note: null }), serializeRowKey({ note: 'NULL' }));
+  assert.notEqual(serializeRowKey({ id: 1 }), serializeRowKey({ id: '1' }));
+  assert.notEqual(
+    serializeRowKey({ raw: { $bin: 'AQID', size: 3 } }),
+    serializeRowKey({ raw: 'AQID' })
+  );
+});
+
+test('buildTableExportSql preserves filters and sorting without LIMIT, TOP, or ROWNUM across dialects', () => {
+  const filters = [
+    { id: 'f1', column: 'category', operator: '=' as const, value: 'alpha', enabled: true },
+  ];
+
+  const pgExport = buildTableExportSql({
+    engine: 'postgresql',
+    database: 'noonelab',
+    schema: 'public',
+    table: 'bulk_records',
+    filters,
+    sortColumn: 'id',
+    sortDirection: 'asc',
+  });
+  assert.equal(
+    pgExport,
+    `SELECT * FROM "public"."bulk_records" WHERE "category" = 'alpha' ORDER BY "id" ASC`
+  );
+  assert.doesNotMatch(pgExport, /\bLIMIT\b|\bOFFSET\b/i);
+
+  const mssqlExport = buildTableExportSql({
+    engine: 'sqlserver',
+    schema: 'dbo',
+    table: 'orders',
+    rawWhere: 'total > 100',
+    sortColumn: 'created_at',
+    sortDirection: 'desc',
+  });
+  assert.equal(
+    mssqlExport,
+    'SELECT * FROM [dbo].[orders] WHERE (total > 100) ORDER BY [created_at] DESC'
+  );
+  assert.doesNotMatch(mssqlExport, /\bTOP\b|\bFETCH\b|\bOFFSET\b/i);
+
+  const oracleExport = buildTableExportSql({
+    engine: 'oracle',
+    schema: 'HR',
+    table: 'EMPLOYEES',
+    sortColumn: 'EMPLOYEE_ID',
+    sortDirection: 'asc',
+  });
+  assert.equal(oracleExport, 'SELECT * FROM "HR"."EMPLOYEES" ORDER BY "EMPLOYEE_ID" ASC');
+  assert.doesNotMatch(oracleExport, /\bROWNUM\b|\bFETCH\b/i);
+
+  // Cursor-based browse omits inner LIMIT when unlimited: true
+  const cursorBrowse = buildTableBrowseSql({
+    engine: 'postgresql',
+    schema: 'public',
+    table: 'bulk_records',
+    sortColumn: 'id',
+    sortDirection: 'asc',
+    limit: 200,
+    unlimited: true,
+  });
+  assert.equal(cursorBrowse, 'SELECT * FROM "public"."bulk_records" ORDER BY "id" ASC');
+});
+
+test('pickDefaultDatabase skips MySQL system schemas when no database is configured', () => {
+  assert.equal(
+    pickDefaultDatabase('mysql', '', [
+      'information_schema',
+      'mysql',
+      'performance_schema',
+      'sys',
+      'noonelab',
+    ]),
+    'noonelab'
+  );
+  assert.equal(
+    pickDefaultDatabase('mariadb', undefined, ['information_schema', 'mysql', 'app_db']),
+    'app_db'
+  );
+  assert.equal(
+    pickDefaultDatabase('mysql', 'custom_db', ['information_schema', 'custom_db', 'other']),
+    'custom_db'
+  );
+  assert.equal(pickDefaultDatabase('sqlite', '', []), 'main');
+});
+
+test('splitSqlStatements and findStatementAtCursor handle cursor boundaries, brackets, comments, and dialects', () => {
+  // Exact boundary: offset 9 is the 'S' of SELECT 2 in "SELECT 1;SELECT 2"
+  const hitSecond = findStatementAtCursor('SELECT 1;SELECT 2', 9);
+  assert.equal(hitSecond?.text, 'SELECT 2');
+  const hitFirst = findStatementAtCursor('SELECT 1;SELECT 2', 8);
+  assert.equal(hitFirst?.text, 'SELECT 1');
+
+  // SQL Server bracket identifiers containing semicolons
+  const bracketSpans = splitSqlStatements('SELECT [a;b] FROM t; SELECT 2', 'sqlserver');
+  assert.equal(bracketSpans.length, 2);
+  assert.equal(bracketSpans[0]?.text, 'SELECT [a;b] FROM t');
+  assert.equal(bracketSpans[1]?.text, 'SELECT 2');
+
+  // Trailing comment after semicolon must not become an empty second statement
+  const trailingCommentSpans = splitSqlStatements('SELECT 1; -- end of script');
+  assert.equal(trailingCommentSpans.length, 1);
+  assert.equal(trailingCommentSpans[0]?.text, 'SELECT 1');
+
+  // SQLite trailing backslash in string literal vs MySQL backslash escape
+  const sqliteSpans = splitSqlStatements("SELECT 'a\\'; SELECT 2", 'sqlite');
+  assert.equal(sqliteSpans.length, 2);
+  assert.equal(sqliteSpans[0]?.text, "SELECT 'a\\'");
+  assert.equal(sqliteSpans[1]?.text, 'SELECT 2');
+
+  const mysqlSpans = splitSqlStatements("SELECT 'a\\'b;c'; SELECT 2", 'mysql');
+  assert.equal(mysqlSpans.length, 2);
+  assert.equal(mysqlSpans[0]?.text, "SELECT 'a\\'b;c'");
+  assert.equal(mysqlSpans[1]?.text, 'SELECT 2');
+});
+
+test('buildMutationPreviewSql handles empty insert draft using DEFAULT VALUES', () => {
+  const sql = buildMutationPreviewSql('postgresql', 'noonelab', 'public', 'users', [
+    { id: 'ins-1', op: 'insert', values: {} },
+  ]);
+  assert.match(sql, /INSERT INTO "public"\."users" DEFAULT VALUES;/);
+});
+
+test('parseConnectionString preserves URI query properties and handles sqlite/dm/ADO edge cases', () => {
+  const sqliteUri = parseConnectionString('sqlite:///tmp/qa_app.sqlite');
+  assert.equal(sqliteUri?.engine, 'sqlite');
+  assert.equal(sqliteUri?.path, '/tmp/qa_app.sqlite');
+
+  const dmJdbc = parseConnectionString('jdbc:dm://10.0.0.8:5236?schema=SYSDBA&user=dm&password=pw');
+  assert.equal(dmJdbc?.engine, 'dm');
+  assert.equal(dmJdbc?.host, '10.0.0.8');
+  assert.equal(dmJdbc?.port, 5236);
+  assert.equal(dmJdbc?.schema, 'SYSDBA');
+  assert.equal(dmJdbc?.username, 'dm');
+  assert.equal(dmJdbc?.password, 'pw');
+
+  const pgProps = parseConnectionString(
+    'postgresql://u:p@127.0.0.1:5432/lab?application_name=noone&connect_timeout=5'
+  );
+  assert.equal(pgProps?.properties?.application_name, 'noone');
+  assert.equal(pgProps?.properties?.connect_timeout, '5');
+
+  const adoPg = parseConnectionString(
+    'Provider=Npgsql;Host=10.1.2.3;Port=5432;Database=metrics;Username=ops;Password=secret;'
+  );
+  assert.equal(adoPg?.engine, 'postgresql');
+  assert.equal(adoPg?.host, '10.1.2.3');
+  assert.equal(adoPg?.port, 5432);
+  assert.equal(adoPg?.database, 'metrics');
 });

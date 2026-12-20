@@ -213,3 +213,44 @@ test('runtimesMatch normalizes runtime families consistently with Go backend', (
   assert.equal(runtimesMatch('java', 'php 8.3.6'), false);
   assert.equal(runtimesMatch('nodejs', 'php-8.3'), false);
 });
+
+test('classifies database-specific error codes with bilingual titles, next steps, and SQLSTATE technical details', () => {
+  const cases: Array<{ code: string; status: number; wantCategory: ErrorCategory }> = [
+    { code: 'connection_lost', status: 502, wantCategory: 'network_error' },
+    { code: 'driver_missing', status: 502, wantCategory: 'plugin_error' },
+    { code: 'driver_load_failed', status: 502, wantCategory: 'plugin_error' },
+    { code: 'driver_jvm_incompatible', status: 502, wantCategory: 'plugin_error' },
+    { code: 'provider_missing', status: 502, wantCategory: 'plugin_error' },
+    { code: 'cli_missing', status: 502, wantCategory: 'plugin_error' },
+    { code: 'constraint_violation', status: 409, wantCategory: 'invalid_config' },
+    { code: 'transaction_state_error', status: 409, wantCategory: 'invalid_config' },
+    { code: 'worker_affinity_lost', status: 409, wantCategory: 'network_error' },
+    { code: 'session_not_found', status: 404, wantCategory: 'network_error' },
+    { code: 'session_expired', status: 410, wantCategory: 'network_error' },
+    { code: 'read_only_violation', status: 403, wantCategory: 'permission_denied' },
+    { code: 'cancelled', status: 499, wantCategory: 'canceled' },
+    { code: 'export_cancelled', status: 499, wantCategory: 'canceled' },
+    { code: 'result_too_large', status: 413, wantCategory: 'plugin_error' },
+    { code: 'auth_failed', status: 403, wantCategory: 'auth_failed' },
+  ];
+
+  for (const tc of cases) {
+    const err = new ApiError(tc.code, 'raw database error detail', tc.status, {
+      sqlState: '23505',
+      vendorCode: '1062',
+    });
+    for (const locale of ['en', 'zh'] as const) {
+      const info = classifyError(err, locale);
+      assert.equal(info.category, tc.wantCategory, `${tc.code} (${locale})`);
+      assert.notEqual(info.title, 'Request Failed', `${tc.code} (${locale}) fell back to generic`);
+      assert.notEqual(info.title, '操作失败', `${tc.code} (${locale}) fell back to generic zh`);
+      assert.ok(info.summary.length > 0, `${tc.code} (${locale}) missing summary`);
+      assert.ok(info.nextSteps.length > 0, `${tc.code} (${locale}) missing nextSteps`);
+      assert.match(info.technicalDetail, new RegExp(`\\[${tc.code}\\]`));
+      assert.match(info.technicalDetail, /SQLSTATE=23505/);
+      assert.match(info.technicalDetail, /vendor=1062/);
+      const formatted = formatErrorMessage(info, locale);
+      assert.ok(!formatted.includes(`[${tc.code}]`), `${tc.code} (${locale}) leaked raw code`);
+    }
+  }
+});

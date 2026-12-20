@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   ArrowDown01Icon,
@@ -111,19 +111,41 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const [testResult, setTestResult] = useState<DatabaseSessionResult | null>(null);
   const [testError, setTestError] = useState<AppError | null>(null);
   const [formError, setFormError] = useState('');
+  const [parsedProperties, setParsedProperties] = useState<Record<string, string> | undefined>(
+    undefined
+  );
+
+  // Monotonic dialog-session counter invalidating stale async responses across open/close cycles
+  const dialogSeqRef = useRef(0);
+  const overrideFieldRef = useRef<'url_override' | 'connection_string_override'>('url_override');
 
   useEffect(() => {
-    if (!open) return;
+    dialogSeqRef.current++;
+    if (!open) {
+      setSaving(false);
+      setDeleting(false);
+      setTesting(false);
+      return;
+    }
     setPersistedConn(editing ?? null);
+    setSaving(false);
+    setDeleting(false);
+    setTesting(false);
     setPasteRaw('');
     setTestResult(null);
     setTestError(null);
     setFormError('');
     setAdvancedOpen(false);
+    setParsedProperties(undefined);
 
     const src = editing ?? initialDraft ?? null;
     const eng: DatabaseEngine = src?.engine ?? 'mysql';
     const meta = getEngineMeta(eng);
+
+    overrideFieldRef.current =
+      src?.connection_string_override && !src?.url_override
+        ? 'connection_string_override'
+        : 'url_override';
 
     setName(src?.name ?? '');
     setEngine(eng);
@@ -159,6 +181,11 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     setNodeAllowPubKey(Boolean(src?.nodejs?.allow_public_key_retrieval));
     setAspProvider(src?.asp?.provider ?? '');
     setAspConnStr(src?.asp?.connection_string_override ?? '');
+
+    const seqRef = dialogSeqRef;
+    return () => {
+      seqRef.current += 1;
+    };
   }, [editing, initialDraft, open]);
 
   const engineMeta = getEngineMeta(engine);
@@ -197,6 +224,9 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     if (parsed.java?.oracle_address_mode) {
       setOracleAddressMode(parsed.java.oracle_address_mode);
     }
+    if (parsed.properties) {
+      setParsedProperties(parsed.properties);
+    }
     if (!name.trim()) {
       const labelHost = parsed.path || parsed.host || parsed.engine || 'db';
       setName(`${parsed.engine || engine}-${labelHost}`);
@@ -216,6 +246,8 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   };
 
   const buildInputPayload = (): DatabaseConnectionInput => {
+    const base = editing ?? initialDraft ?? null;
+    const engineChanged = Boolean(base?.engine && base.engine !== engine);
     const libs = javaDriverLibs
       .split(/\r?\n/)
       .map((s) => s.trim())
@@ -224,6 +256,71 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
+
+    const trimmedOverride = urlOverride.trim();
+    const overrideField = overrideFieldRef.current;
+    const nextUrlOverride =
+      overrideField === 'url_override' ? trimmedOverride || undefined : base?.url_override;
+    const nextConnStrOverride =
+      overrideField === 'connection_string_override'
+        ? trimmedOverride || undefined
+        : base?.connection_string_override;
+
+    const mergedProperties =
+      base?.properties || parsedProperties
+        ? { ...(engineChanged ? {} : base?.properties), ...parsedProperties }
+        : undefined;
+
+    const nextJava =
+      site.runtime === 'java' || engine === 'oracle' || base?.java
+        ? {
+            ...base?.java,
+            driver_class: javaDriverClass.trim() || undefined,
+            driver_libs: libs.length > 0 ? libs : undefined,
+            oracle_address_mode: engine === 'oracle' ? oracleAddressMode : undefined,
+            oracle_login_mode: engine === 'oracle' ? oracleLoginMode : undefined,
+          }
+        : undefined;
+
+    const nextPhp =
+      site.runtime === 'php' || base?.php
+        ? {
+            ...base?.php,
+            odbc_dsn: phpOdbcDsn.trim() || undefined,
+          }
+        : undefined;
+
+    const nextDotnet =
+      site.runtime === 'dotnet' || base?.dotnet
+        ? {
+            ...base?.dotnet,
+            provider: dotnetProvider.trim() || undefined,
+            provider_paths: dnPaths.length > 0 ? dnPaths : undefined,
+          }
+        : undefined;
+
+    const nextNodejs =
+      site.runtime === 'nodejs' || base?.nodejs
+        ? {
+            ...base?.nodejs,
+            cli_path: nodeCliPath.trim() || undefined,
+            allow_public_key_retrieval: nodeAllowPubKey || undefined,
+          }
+        : undefined;
+
+    const nextAsp =
+      site.runtime === 'asp' || base?.asp
+        ? {
+            ...base?.asp,
+            provider: aspProvider.trim() || undefined,
+            connection_string_override: aspConnStr.trim() || undefined,
+          }
+        : undefined;
+
+    const cleanObj = <T extends Record<string, unknown>>(obj: T | undefined): T | undefined => {
+      if (!obj) return undefined;
+      return Object.values(obj).some((v) => v !== undefined) ? obj : undefined;
+    };
 
     return {
       name: name.trim(),
@@ -237,73 +334,59 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
       password: password || undefined,
       charset: charset.trim() || undefined,
       ssl_mode: sslMode || undefined,
+      ssl_verify: base?.ssl_verify,
+      ca_cert_path: base?.ca_cert_path,
       read_only: readOnly,
       connect_timeout_ms: Number(connectTimeoutMs) || 10000,
       query_timeout_ms: Number(queryTimeoutMs) || 30000,
-      url_override: urlOverride.trim() || undefined,
+      url_override: nextUrlOverride,
+      connection_string_override: nextConnStrOverride,
+      properties:
+        mergedProperties && Object.keys(mergedProperties).length > 0 ? mergedProperties : undefined,
       notes: notes.trim() || undefined,
-      java:
-        site.runtime === 'java' || engine === 'oracle'
-          ? {
-              driver_class: javaDriverClass.trim() || undefined,
-              driver_libs: libs.length > 0 ? libs : undefined,
-              oracle_address_mode: engine === 'oracle' ? oracleAddressMode : undefined,
-              oracle_login_mode: engine === 'oracle' ? oracleLoginMode : undefined,
-            }
-          : undefined,
-      php:
-        site.runtime === 'php' && phpOdbcDsn.trim() ? { odbc_dsn: phpOdbcDsn.trim() } : undefined,
-      dotnet:
-        site.runtime === 'dotnet' && (dotnetProvider.trim() || dnPaths.length > 0)
-          ? {
-              provider: dotnetProvider.trim() || undefined,
-              provider_paths: dnPaths.length > 0 ? dnPaths : undefined,
-            }
-          : undefined,
-      nodejs:
-        site.runtime === 'nodejs'
-          ? {
-              cli_path: nodeCliPath.trim() || undefined,
-              allow_public_key_retrieval: nodeAllowPubKey || undefined,
-            }
-          : undefined,
-      asp:
-        site.runtime === 'asp' && (aspProvider.trim() || aspConnStr.trim())
-          ? {
-              provider: aspProvider.trim() || undefined,
-              connection_string_override: aspConnStr.trim() || undefined,
-            }
-          : undefined,
+      java: cleanObj(nextJava),
+      php: cleanObj(nextPhp),
+      dotnet: cleanObj(nextDotnet),
+      nodejs: cleanObj(nextNodejs),
+      asp: cleanObj(nextAsp),
     };
   };
 
   const activeTargetConn = editing ?? persistedConn;
+  const busy = saving || testing || deleting;
 
-  const persistConnection = async (): Promise<DatabaseConnection> => {
+  const persistConnection = async (seq: number): Promise<DatabaseConnection> => {
     const payload = buildInputPayload();
     if (!payload.name) {
       throw new Error(t('db.conn_name_required'));
     }
-    if (isSqlite && !payload.path && !payload.url_override) {
+    if (isSqlite && !payload.path && !payload.url_override && !payload.connection_string_override) {
       throw new Error(t('db.conn_sqlite_path_required'));
     }
     if (activeTargetConn) {
       const res = await api.updateDatabaseConnection(site.id, activeTargetConn.id, payload);
-      setPersistedConn(res.connection);
+      if (seq === dialogSeqRef.current) {
+        setPersistedConn(res.connection);
+      }
       return res.connection;
     }
     const res = await api.createDatabaseConnection(site.id, payload);
-    setPersistedConn(res.connection);
+    if (seq === dialogSeqRef.current) {
+      setPersistedConn(res.connection);
+    }
     return res.connection;
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (busy) return;
+    const seq = dialogSeqRef.current;
     setFormError('');
     setSaving(true);
     try {
       const wasExisting = Boolean(activeTargetConn);
-      const saved = await persistConnection();
+      const saved = await persistConnection(seq);
+      if (seq !== dialogSeqRef.current) return;
       pushToast(
         wasExisting
           ? t('db.toast_conn_updated', { name: saved.name })
@@ -313,43 +396,57 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
       onSaved(saved);
       onOpenChange(false);
     } catch (err) {
+      if (seq !== dialogSeqRef.current) return;
       setFormError(formatErrorHint(err));
     } finally {
-      setSaving(false);
+      if (seq === dialogSeqRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const handleTest = async () => {
-    if (offlineCachedMode) return;
+    if (offlineCachedMode || busy) return;
+    const seq = dialogSeqRef.current;
     setFormError('');
     setTestResult(null);
     setTestError(null);
     setTesting(true);
     try {
-      const saved = await persistConnection();
+      const saved = await persistConnection(seq);
+      if (seq !== dialogSeqRef.current) return;
       onSaved(saved);
       const res = await api.testDatabaseConnection(site.id, saved.id);
+      if (seq !== dialogSeqRef.current) return;
       setTestResult(res.result);
     } catch (err) {
+      if (seq !== dialogSeqRef.current) return;
       setTestError(classifyError(err, locale));
     } finally {
-      setTesting(false);
+      if (seq === dialogSeqRef.current) {
+        setTesting(false);
+      }
     }
   };
 
   const handleDelete = async () => {
     const target = editing ?? persistedConn;
-    if (!target) return;
+    if (!target || busy) return;
+    const seq = dialogSeqRef.current;
     setDeleting(true);
     try {
       await api.deleteDatabaseConnection(site.id, target.id);
+      if (seq !== dialogSeqRef.current) return;
       pushToast(t('db.toast_conn_deleted', { name: target.name }), 'info');
       onDeleted?.(target.id);
       onOpenChange(false);
     } catch (err) {
+      if (seq !== dialogSeqRef.current) return;
       setFormError(formatErrorHint(err));
     } finally {
-      setDeleting(false);
+      if (seq === dialogSeqRef.current) {
+        setDeleting(false);
+      }
     }
   };
 
@@ -991,7 +1088,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={offlineCachedMode || testing || saving || !name.trim()}
+                disabled={offlineCachedMode || busy || !name.trim()}
                 data-testid="db-conn-test-btn"
                 onClick={() => void handleTest()}
               >
@@ -1011,7 +1108,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
               <Button
                 type="submit"
                 size="sm"
-                disabled={saving || testing || !name.trim()}
+                disabled={busy || !name.trim()}
                 data-testid="db-conn-save-btn"
               >
                 {saving && <Spinner data-icon="inline-start" />}

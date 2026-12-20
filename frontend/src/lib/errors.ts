@@ -100,6 +100,8 @@ interface ExtractedError {
   code: string;
   message: string;
   status: number;
+  sqlState?: string;
+  vendorCode?: string;
 }
 
 const BARE_CODE_RE = /^[a-z][a-z0-9_]*$/;
@@ -107,7 +109,13 @@ const BRACKET_CODE_RE = /^\[([a-z][a-z0-9_]*)\]\s*(.*)$/s;
 
 function extractError(input: ErrorInput): ExtractedError {
   if (input instanceof ApiError) {
-    return { code: input.code.trim(), message: input.message.trim(), status: input.status };
+    return {
+      code: input.code.trim(),
+      message: input.message.trim(),
+      status: input.status,
+      sqlState: input.sqlState,
+      vendorCode: input.vendorCode,
+    };
   }
   if (input instanceof Error) {
     if (input.name === 'AbortError') {
@@ -157,6 +165,8 @@ function extractError(input: ErrorInput): ExtractedError {
 
 const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   canceled: 'canceled',
+  cancelled: 'canceled',
+  export_cancelled: 'canceled',
   aborted: 'canceled',
   runtime_mismatch: 'runtime_mismatch',
   credential_unbound: 'credential_rebind',
@@ -170,17 +180,20 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   timeout: 'timeout',
   javagen_timeout: 'timeout',
   tls_verify_failed: 'tls_failed',
+  tls_failed: 'tls_failed',
   invalid_tls_fingerprint: 'invalid_config',
   invalid_ca_cert: 'tls_failed',
   script_not_deployed: 'script_not_deployed',
   unauthenticated_response: 'auth_failed',
   credential_missing: 'auth_failed',
   unauthorized: 'auth_failed',
+  auth_failed: 'auth_failed',
   permission_denied: 'permission_denied',
   access_denied: 'permission_denied',
   scope_denied: 'permission_denied',
   authorization_required: 'permission_denied',
   authorization_expired: 'permission_denied',
+  read_only_violation: 'permission_denied',
   invalid_endpoint: 'invalid_config',
   invalid_headers: 'invalid_config',
   invalid_input: 'invalid_config',
@@ -188,6 +201,9 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   invalid_ports: 'invalid_config',
   port_scan_failed: 'plugin_error',
   conflict: 'invalid_config',
+  constraint_violation: 'invalid_config',
+  transaction_state_error: 'invalid_config',
+  transaction_conflict: 'invalid_config',
   traffic_profile_in_use: 'invalid_config',
   already_running: 'invalid_config',
   idempotency_conflict: 'invalid_config',
@@ -212,6 +228,13 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   abi_mismatch: 'plugin_error',
   operation_denied: 'plugin_error',
   result_too_large: 'plugin_error',
+  driver_missing: 'plugin_error',
+  driver_load_failed: 'plugin_error',
+  driver_jvm_incompatible: 'plugin_error',
+  provider_missing: 'plugin_error',
+  cli_missing: 'plugin_error',
+  engine_unsupported: 'plugin_error',
+  capability_unsupported: 'plugin_error',
   container_not_detected: 'plugin_error',
   component_not_found: 'invalid_config',
   cannot_remove_basic_valve: 'invalid_config',
@@ -220,6 +243,11 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   remove_failed: 'plugin_error',
   network_error: 'network_error',
   connection_failed: 'network_error',
+  connect_failed: 'network_error',
+  connection_lost: 'network_error',
+  session_not_found: 'network_error',
+  session_expired: 'network_error',
+  worker_affinity_lost: 'network_error',
 };
 
 const MESSAGE_CATEGORY_RULES: ReadonlyArray<{
@@ -258,7 +286,7 @@ const MESSAGE_CATEGORY_RULES: ReadonlyArray<{
   {
     category: 'network_error',
     test: (lower) =>
-      /connection reset by peer|broken pipe|unexpected eof|network is unreachable|host is unreachable|no route to host|failed to fetch/i.test(
+      /connection reset by peer|broken pipe|unexpected eof|network is unreachable|host is unreachable|no route to host|failed to fetch|socket is closed|connection lost|server closed the connection/i.test(
         lower
       ),
   },
@@ -1051,15 +1079,280 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
       nextSteps: ['请克隆为新的自定义模板后再修改，或先将关联站点切换至其他模板。'],
     },
   },
+  connection_lost: {
+    en: {
+      title: 'Database Connection Lost',
+      summary: 'The active database connection was closed or interrupted by the remote server.',
+      nextSteps: [
+        'Click Reconnect Database to open a fresh session and reload the catalog.',
+        'Verify the database server is running and reachable from the target host.',
+      ],
+    },
+    zh: {
+      title: '数据库连接已断开',
+      summary: '当前数据库连接已被远端关闭或网络中断。',
+      nextSteps: [
+        '点击「重新连接数据库」以重建会话并刷新目录。',
+        '确认数据库服务运行正常且受管主机可正常连通。',
+      ],
+    },
+  },
+  driver_missing: {
+    en: {
+      title: 'Database Driver Missing',
+      summary: 'No matching database driver was found on the target runtime.',
+      nextSteps: [
+        'Open Driver Diagnostics to inspect detected runtimes and upload a compatible driver JAR.',
+        'Or specify explicit driver paths in the connection advanced settings.',
+      ],
+    },
+    zh: {
+      title: '缺少数据库驱动',
+      summary: '目标运行时环境中未找到匹配的数据库驱动。',
+      nextSteps: [
+        '打开「驱动诊断」查看环境检测结果并上传兼容的驱动 JAR。',
+        '或在连接高级配置中显式指定驱动路径。',
+      ],
+    },
+  },
+  driver_load_failed: {
+    en: {
+      title: 'Database Driver Load Failed',
+      summary: 'The configured database driver JAR or class could not be loaded.',
+      nextSteps: [
+        'Verify the JAR path exists on the target host and matches the configured driver class name.',
+        'Open Driver Diagnostics to inspect JAR compatibility and upload a valid driver.',
+      ],
+    },
+    zh: {
+      title: '数据库驱动加载失败',
+      summary: '无法加载已配置的数据库驱动 JAR 或驱动类。',
+      nextSteps: [
+        '确认目标主机上存在对应 JAR 文件且驱动类名拼写正确。',
+        '打开「驱动诊断」检查 JAR 兼容性并重新上传有效驱动。',
+      ],
+    },
+  },
+  driver_jvm_incompatible: {
+    en: {
+      title: 'Driver Incompatible with Target JVM',
+      summary:
+        'The JDBC driver bytecode version is newer than the JVM running on the target server.',
+      nextSteps: [
+        'Upload an older JDBC driver build whose class major version matches the target JVM.',
+        'Check the target JVM class major version in Driver Diagnostics.',
+      ],
+    },
+    zh: {
+      title: '驱动与目标 JVM 不兼容',
+      summary: '所选 JDBC 驱动的字节码版本高于目标服务器的 JVM 版本。',
+      nextSteps: [
+        '上传与目标 JVM 主版本号兼容的 JDBC 驱动版本。',
+        '在「驱动诊断」中核对目标 JVM 支持的最高字节码主版本。',
+      ],
+    },
+  },
+  provider_missing: {
+    en: {
+      title: 'Database Provider Missing',
+      summary:
+        'The required database provider assembly or extension is not installed on the target.',
+      nextSteps: [
+        'Inspect available providers in Driver Diagnostics.',
+        'Configure an alternate provider or specify provider assembly paths in advanced settings.',
+      ],
+    },
+    zh: {
+      title: '缺少数据库提供程序',
+      summary: '目标环境中未安装所需的数据库 Provider 程序集或扩展。',
+      nextSteps: [
+        '在「驱动诊断」中查看目标环境已检测到的可用 Provider。',
+        '更换可用 Provider 或在连接高级设置中指定程序集路径。',
+      ],
+    },
+  },
+  cli_missing: {
+    en: {
+      title: 'Database CLI Tool Missing',
+      summary: 'The required local database CLI binary was not found on the target host.',
+      nextSteps: [
+        'Specify the absolute CLI binary path in connection advanced settings.',
+        'Or switch to a driver/wire backend supported by the target runtime.',
+      ],
+    },
+    zh: {
+      title: '缺少数据库 CLI 工具',
+      summary: '目标主机上未找到所需的数据库命令行工具。',
+      nextSteps: [
+        '在连接高级设置中指定 CLI 可执行文件的绝对路径。',
+        '或改用目标运行时支持的原生协议/驱动后端。',
+      ],
+    },
+  },
+  constraint_violation: {
+    en: {
+      title: 'Database Constraint Violation',
+      summary:
+        'The change violated a primary key, unique, foreign key, or not-null database constraint.',
+      nextSteps: [
+        'Review the highlighted row, fix conflicting or missing values, and commit again.',
+        'Inspect Technical Details for the exact SQLSTATE and vendor error code.',
+      ],
+    },
+    zh: {
+      title: '违反数据库约束',
+      summary: '本次变更违反了主键、唯一键、外键或非空等数据库约束。',
+      nextSteps: [
+        '检查高亮标记的变更行，修正冲突或缺失字段后重新提交。',
+        '在技术详情中查看具体的 SQLSTATE 与数据库错误码。',
+      ],
+    },
+  },
+  transaction_state_error: {
+    en: {
+      title: 'Session Busy or Invalid Transaction State',
+      summary:
+        'Another statement is currently running on this session, or the transaction state does not allow this operation.',
+      nextSteps: [
+        'Wait for the active statement to finish, or roll back a failed transaction before retrying.',
+        'If the session remains stuck, click Reconnect Database to open a fresh session.',
+      ],
+    },
+    zh: {
+      title: '会话忙或事务状态异常',
+      summary: '当前有状态会话正在执行其他语句，或事务状态不允许执行此操作。',
+      nextSteps: [
+        '等待当前语句完成，或先回滚失败事务后再重试。',
+        '若会话持续异常，请点击「重新连接数据库」建立新会话。',
+      ],
+    },
+  },
+  worker_affinity_lost: {
+    en: {
+      title: 'Remote Worker Affinity Lost',
+      summary:
+        'The request was routed to a different remote worker that does not hold this session.',
+      nextSteps: [
+        'Click Reconnect Database to open a new session.',
+        'Any uncommitted interactive transaction on the previous worker has been discarded.',
+      ],
+    },
+    zh: {
+      title: '远端工作进程亲和性失效',
+      summary: '请求被路由至其他远端工作进程，原数据库会话已不可达。',
+      nextSteps: [
+        '点击「重新连接数据库」以重建新的数据库会话。',
+        '原工作进程上未提交的交互事务已失效，请确认数据状态后继续操作。',
+      ],
+    },
+  },
+  session_not_found: {
+    en: {
+      title: 'Database Session Not Found',
+      summary: 'The database session no longer exists or belongs to a different connection.',
+      nextSteps: [
+        'Click Reconnect Database to establish a fresh session.',
+        'Retry the query or reload the table after reconnecting.',
+      ],
+    },
+    zh: {
+      title: '数据库会话不存在',
+      summary: '目标数据库会话已关闭、被回收或不属于当前连接。',
+      nextSteps: ['点击「重新连接数据库」以建立新的会话。', '重连后重新执行查询或刷新数据表。'],
+    },
+  },
+  session_expired: {
+    en: {
+      title: 'Database Session Expired',
+      summary: 'The database session timed out due to inactivity and was closed.',
+      nextSteps: ['Click Reconnect Database to open a new session and continue working.'],
+    },
+    zh: {
+      title: '数据库会话已过期',
+      summary: '数据库会话因长时间空闲已自动过期关闭。',
+      nextSteps: ['点击「重新连接数据库」建立新会话后继续操作。'],
+    },
+  },
+  read_only_violation: {
+    en: {
+      title: 'Read-Only Mode Active',
+      summary: 'Write statements and row mutations are blocked on a read-only database connection.',
+      nextSteps: [
+        'Edit the connection settings and disable Read-Only mode if writes are intended.',
+      ],
+    },
+    zh: {
+      title: '只读模式已阻止写入',
+      summary: '当前数据库连接处于只读模式，禁止执行写语句或行变更。',
+      nextSteps: ['如确需写入数据，请在连接设置中关闭「只读模式」。'],
+    },
+  },
+  cancelled: {
+    en: {
+      title: 'Operation Cancelled',
+      summary: 'The database operation was cancelled before completion.',
+      nextSteps: ['Run the statement again when ready.'],
+    },
+    zh: {
+      title: '操作已取消',
+      summary: '数据库操作在完成前已被取消。',
+      nextSteps: ['需要时可重新执行该语句。'],
+    },
+  },
+  export_cancelled: {
+    en: {
+      title: 'Export Cancelled',
+      summary: 'The background database export task was cancelled.',
+      nextSteps: ['Start a new export task if you still need the exported file.'],
+    },
+    zh: {
+      title: '导出任务已取消',
+      summary: '后台数据库导出任务已取消。',
+      nextSteps: ['如仍需导出数据，请重新发起导出任务。'],
+    },
+  },
+  result_too_large: {
+    en: {
+      title: 'Result Exceeds Size Budget',
+      summary:
+        'A single row or result payload exceeded the configured byte budget for safe transport.',
+      nextSteps: [
+        'Narrow the SELECT column list or filter rows with WHERE / LIMIT.',
+        'Avoid fetching oversized BLOB or TEXT columns in a single page.',
+      ],
+    },
+    zh: {
+      title: '结果体积超出传输预算',
+      summary: '单行数据或结果集大小超过了安全传输字节上限。',
+      nextSteps: [
+        '减少 SELECT 查询列或增加 WHERE / LIMIT 条件缩小结果集。',
+        '避免在单次分页中直接读取超大 BLOB 或长文本字段。',
+      ],
+    },
+  },
 };
 
-function buildTechnicalDetail(code: string, message: string): string {
+function buildTechnicalDetail(
+  code: string,
+  message: string,
+  sqlState?: string,
+  vendorCode?: string
+): string {
+  const parts: string[] = [];
   if (code && code !== 'unknown' && message) {
-    return `[${code}] ${message}`;
+    parts.push(`[${code}] ${message}`);
+  } else if (message) {
+    parts.push(message);
+  } else if (code && code !== 'unknown') {
+    parts.push(code);
   }
-  if (message) return message;
-  if (code && code !== 'unknown') return code;
-  return '';
+  const dbMeta: string[] = [];
+  if (sqlState) dbMeta.push(`SQLSTATE=${sqlState}`);
+  if (vendorCode) dbMeta.push(`vendor=${vendorCode}`);
+  if (dbMeta.length > 0) {
+    parts.push(`(${dbMeta.join(', ')})`);
+  }
+  return parts.join(' ');
 }
 
 export function classifyError(input: ErrorInput, locale: LocaleMode): AppError {
@@ -1077,7 +1370,12 @@ export function classifyError(input: ErrorInput, locale: LocaleMode): AppError {
     nextStep: localized.nextSteps[0] ?? '',
     nextSteps: localized.nextSteps,
     recommendedActions: descriptor.recommendedActions,
-    technicalDetail: buildTechnicalDetail(extracted.code, extracted.message),
+    technicalDetail: buildTechnicalDetail(
+      extracted.code,
+      extracted.message,
+      extracted.sqlState,
+      extracted.vendorCode
+    ),
     retryable: descriptor.retryable,
   };
 }

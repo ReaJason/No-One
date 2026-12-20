@@ -9,6 +9,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
+import { api } from '@/api';
 import type { SelectedGridCell } from '@/components/database/DatabaseDataGrid';
 import {
   base64ToBytes,
@@ -63,7 +64,7 @@ interface Props {
   onChangeTab: (tab: DatabaseInspectorTab) => void;
   onEditField?: (colName: string, nextValue: DatabaseCellValue) => void;
   onInspectDrivers: () => void;
-  onDriverJarUploaded?: (remotePath: string) => void;
+  onDriverJarUploaded?: (remotePath: string) => Promise<void> | void;
 }
 
 export const DatabaseInspectorPane: React.FC<Props> = ({
@@ -90,6 +91,14 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
   const [driverUploadDir, setDriverUploadDir] = useState('/tmp/noone-drivers');
   const [uploadingJar, setUploadingJar] = useState(false);
   const jarInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [binaryMode, setBinaryMode] = useState<'image' | 'hex'>('image');
@@ -154,6 +163,24 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
     void saveBlobWithPicker(`${selectedCell.column.name}.${ext}`, blob);
   };
 
+  const waitForUploadCompletion = async (
+    taskId: string
+  ): Promise<'completed' | 'failed' | 'canceled' | 'unmounted'> => {
+    const deadline = Date.now() + 120_000;
+    while (mountedRef.current && Date.now() < deadline) {
+      const { transfer } = await api.getFileTransfer(site.id, taskId);
+      if (!mountedRef.current) return 'unmounted';
+      if (transfer.status === 'completed') return 'completed';
+      if (transfer.status === 'failed') {
+        throw new Error(transfer.error_message || transfer.error_code || 'upload_failed');
+      }
+      if (transfer.status === 'canceled') return 'canceled';
+      await new Promise((resolve) => window.setTimeout(resolve, 300));
+    }
+    if (!mountedRef.current) return 'unmounted';
+    throw new Error('upload_timeout');
+  };
+
   const handleJarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -162,13 +189,34 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
     const remotePath = `${baseDir}/${file.name}`;
     setUploadingJar(true);
     try {
-      await transfers.enqueueUploads([{ remotePath, file, overwrite: true }]);
+      const created = await transfers.enqueueUploads([{ remotePath, file, overwrite: true }]);
+      if (!created.length) return;
+      const task = created[0];
+      const status =
+        task.status === 'completed'
+          ? 'completed'
+          : task.status === 'canceled'
+            ? 'canceled'
+            : task.status === 'failed'
+              ? (() => {
+                  throw new Error(task.error_message || task.error_code || 'upload_failed');
+                })()
+              : await waitForUploadCompletion(task.id);
+      if (status === 'unmounted') return;
+      if (status === 'canceled') {
+        pushToast(t('db.driver_jar_upload_cancelled'), 'info');
+        return;
+      }
       pushToast(t('db.driver_jar_uploaded', { path: remotePath }), 'success');
-      onDriverJarUploaded?.(remotePath);
+      await onDriverJarUploaded?.(remotePath);
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : String(err), 'error');
+      if (!mountedRef.current) return;
+      const reason = err instanceof Error ? err.message : String(err);
+      pushToast(t('db.driver_jar_upload_failed', { reason }), 'error', 4800);
     } finally {
-      setUploadingJar(false);
+      if (mountedRef.current) {
+        setUploadingJar(false);
+      }
     }
   };
 
@@ -537,12 +585,51 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                 <div className="flex flex-col gap-1 rounded-lg border border-border bg-muted/20 p-3 font-mono text-[11px]">
                   <div>
                     {inspection.runtime.language} {inspection.runtime.version}
+                    {inspection.runtime.bits !== undefined
+                      ? ` (${t('db.diag_process_bits', { bits: inspection.runtime.bits })})`
+                      : inspection.runtime.arch
+                        ? ` (${inspection.runtime.arch})`
+                        : ''}
                   </div>
                   {inspection.runtime.class_major !== undefined && (
                     <div className="text-muted-foreground">
                       {t('db.diag_jvm_major', { major: inspection.runtime.class_major })}
                     </div>
                   )}
+                </div>
+              )}
+
+              {inspection.backends && inspection.backends.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <span className="font-medium text-foreground">{t('db.diag_backends')}</span>
+                  {inspection.backends.map((be) => (
+                    <div
+                      key={be.name}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-[11px]"
+                    >
+                      <span className="truncate">
+                        {be.name}
+                        {be.version ? ` ${be.version}` : ''}
+                      </span>
+                      <Badge
+                        variant={be.available !== false ? 'secondary' : 'outline'}
+                        className="h-4 px-1 text-[10px]"
+                      >
+                        <span>{be.available !== false ? t('db.loaded') : t('db.missing')}</span>
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {inspection.warnings && inspection.warnings.length > 0 && (
+                <div className="flex flex-col gap-1 rounded-md border border-status-warn/40 bg-status-warn/10 p-2 text-[11px] text-status-warn">
+                  <span className="font-medium">{t('db.diag_warnings')}</span>
+                  {inspection.warnings.map((warn, idx) => (
+                    <div key={idx} className="break-words">
+                      {warn}
+                    </div>
+                  ))}
                 </div>
               )}
 

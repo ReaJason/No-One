@@ -160,6 +160,54 @@ export function isBinaryCell(value: unknown): value is DatabaseBinaryCell {
   );
 }
 
+function serializeCellKeyValue(value: DatabaseCellValue): unknown {
+  if (value === null || value === undefined) return { t: 'null' };
+  if (typeof value === 'boolean') return { t: 'bool', v: value };
+  if (typeof value === 'number')
+    return { t: 'num', v: Object.is(value, -0) ? '-0' : String(value) };
+  if (isBinaryCell(value)) return { t: 'bin', v: value.$bin };
+  return { t: 'str', v: value };
+}
+
+export function serializeRowKey(keys?: Record<string, DatabaseCellValue>): string {
+  if (!keys) return '';
+  const names = Object.keys(keys).sort();
+  if (names.length === 0) return '';
+  return JSON.stringify(names.map((name) => [name, serializeCellKeyValue(keys[name] ?? null)]));
+}
+
+const MYSQL_SYSTEM_DATABASES = new Set([
+  'information_schema',
+  'performance_schema',
+  'mysql',
+  'sys',
+]);
+
+export function pickDefaultDatabase(
+  engine: string | undefined,
+  configuredDatabase: string | undefined,
+  dbList: string[],
+  preferredDatabase?: string
+): string {
+  if (engine === 'sqlite') {
+    return dbList[0] || 'main';
+  }
+  const configured = configuredDatabase?.trim();
+  if (configured && (dbList.length === 0 || dbList.includes(configured))) {
+    return configured;
+  }
+  const preferred = preferredDatabase?.trim();
+  if (preferred && dbList.includes(preferred)) {
+    return preferred;
+  }
+  const family = getEngineMeta(engine).family;
+  if (family === 'mysql') {
+    const userDb = dbList.find((db) => !MYSQL_SYSTEM_DATABASES.has(db.toLowerCase()));
+    if (userDb) return userDb;
+  }
+  return configured || dbList[0] || '';
+}
+
 export function formatConnectionSummary(conn: DatabaseConnectionConfig): string {
   if (conn.engine === 'sqlite') {
     return conn.path || conn.database || ':memory:';
@@ -582,33 +630,14 @@ export function sqlLiteral(value: DatabaseCellValue, engine?: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
-export function buildTableBrowseSql(params: {
+function buildTableFilterAndOrderClauses(params: {
   engine?: string;
-  database?: string;
-  schema?: string;
-  table: string;
   filters?: DatabaseFilterCondition[];
   rawWhere?: string;
   sortColumn?: string;
   sortDirection?: 'asc' | 'desc';
-  limit?: number;
-  offset?: number;
-}): string {
-  const {
-    engine,
-    database,
-    schema,
-    table,
-    filters = [],
-    rawWhere = '',
-    sortColumn,
-    sortDirection = 'asc',
-    limit = 200,
-    offset = 0,
-  } = params;
-  const family = getEngineMeta(engine).family;
-  const target = qualifyTableName(engine, database, schema, table);
-
+}): { whereSql: string; orderSql: string } {
+  const { engine, filters = [], rawWhere = '', sortColumn, sortDirection = 'asc' } = params;
   const clauses: string[] = [];
   if (rawWhere.trim()) {
     clauses.push(`(${rawWhere.trim()})`);
@@ -637,6 +666,46 @@ export function buildTableBrowseSql(params: {
   const orderSql = sortColumn
     ? ` ORDER BY ${quoteIdentifier(sortColumn, engine)} ${sortDirection.toUpperCase()}`
     : '';
+  return { whereSql, orderSql };
+}
+
+export function buildTableExportSql(params: {
+  engine?: string;
+  database?: string;
+  schema?: string;
+  table: string;
+  filters?: DatabaseFilterCondition[];
+  rawWhere?: string;
+  sortColumn?: string;
+  sortDirection?: 'asc' | 'desc';
+}): string {
+  const { engine, database, schema, table } = params;
+  const target = qualifyTableName(engine, database, schema, table);
+  const { whereSql, orderSql } = buildTableFilterAndOrderClauses(params);
+  return `SELECT * FROM ${target}${whereSql}${orderSql}`;
+}
+
+export function buildTableBrowseSql(params: {
+  engine?: string;
+  database?: string;
+  schema?: string;
+  table: string;
+  filters?: DatabaseFilterCondition[];
+  rawWhere?: string;
+  sortColumn?: string;
+  sortDirection?: 'asc' | 'desc';
+  limit?: number;
+  offset?: number;
+  unlimited?: boolean;
+}): string {
+  const { engine, database, schema, table, limit = 200, offset = 0, unlimited = false } = params;
+  const family = getEngineMeta(engine).family;
+  const target = qualifyTableName(engine, database, schema, table);
+  const { whereSql, orderSql } = buildTableFilterAndOrderClauses(params);
+
+  if (unlimited) {
+    return `SELECT * FROM ${target}${whereSql}${orderSql}`;
+  }
 
   if (family === 'sqlserver') {
     if (orderSql) {
@@ -666,9 +735,13 @@ export function buildMutationPreviewSql(
   for (const m of mutations) {
     if (m.op === 'insert') {
       const entries = Object.entries(m.values);
-      const cols = entries.map(([k]) => quoteIdentifier(k, engine)).join(', ');
-      const vals = entries.map(([, v]) => sqlLiteral(v, engine)).join(', ');
-      lines.push(`INSERT INTO ${target} (${cols}) VALUES (${vals});`);
+      if (entries.length === 0) {
+        lines.push(`INSERT INTO ${target} DEFAULT VALUES;`);
+      } else {
+        const cols = entries.map(([k]) => quoteIdentifier(k, engine)).join(', ');
+        const vals = entries.map(([, v]) => sqlLiteral(v, engine)).join(', ');
+        lines.push(`INSERT INTO ${target} (${cols}) VALUES (${vals});`);
+      }
     } else if (m.op === 'update') {
       const sets = Object.entries(m.values)
         .map(([k, v]) => `${quoteIdentifier(k, engine)} = ${sqlLiteral(v, engine)}`)
@@ -704,14 +777,17 @@ export interface SqlStatementSpan {
   endLine: number;
 }
 
-export function splitSqlStatements(sql: string): SqlStatementSpan[] {
+export function splitSqlStatements(sql: string, engine?: string): SqlStatementSpan[] {
   const spans: SqlStatementSpan[] = [];
   const len = sql.length;
+  const allowBackslashEscape = engine ? getEngineMeta(engine).family === 'mysql' : false;
   let stmtStart = 0;
+  let hasExecutableContent = false;
   let i = 0;
   let inSingle = false;
   let inDouble = false;
   let inBacktick = false;
+  let inBracket = false;
   let inLineComment = false;
   let inBlockComment = false;
   let dollarTag: string | null = null;
@@ -725,6 +801,7 @@ export function splitSqlStatements(sql: string): SqlStatementSpan[] {
   };
 
   const pushSpan = (rawStart: number, rawEnd: number) => {
+    if (!hasExecutableContent) return;
     let s = rawStart;
     let e = rawEnd;
     while (s < e && /\s/.test(sql[s])) s++;
@@ -767,7 +844,7 @@ export function splitSqlStatements(sql: string): SqlStatementSpan[] {
       continue;
     }
     if (inSingle) {
-      if (ch === '\\' && next) {
+      if (allowBackslashEscape && ch === '\\' && next) {
         i += 2;
         continue;
       }
@@ -803,6 +880,17 @@ export function splitSqlStatements(sql: string): SqlStatementSpan[] {
       i++;
       continue;
     }
+    if (inBracket) {
+      if (ch === ']') {
+        if (next === ']') {
+          i += 2;
+          continue;
+        }
+        inBracket = false;
+      }
+      i++;
+      continue;
+    }
 
     if (ch === '-' && next === '-') {
       inLineComment = true;
@@ -816,16 +904,25 @@ export function splitSqlStatements(sql: string): SqlStatementSpan[] {
     }
     if (ch === "'") {
       inSingle = true;
+      hasExecutableContent = true;
       i++;
       continue;
     }
     if (ch === '"') {
       inDouble = true;
+      hasExecutableContent = true;
       i++;
       continue;
     }
     if (ch === '`') {
       inBacktick = true;
+      hasExecutableContent = true;
+      i++;
+      continue;
+    }
+    if (ch === '[') {
+      inBracket = true;
+      hasExecutableContent = true;
       i++;
       continue;
     }
@@ -833,6 +930,7 @@ export function splitSqlStatements(sql: string): SqlStatementSpan[] {
       const m = sql.slice(i).match(/^\$[A-Za-z0-9_]*\$/);
       if (m) {
         dollarTag = m[0];
+        hasExecutableContent = true;
         i += dollarTag.length;
         continue;
       }
@@ -840,6 +938,12 @@ export function splitSqlStatements(sql: string): SqlStatementSpan[] {
     if (ch === ';') {
       pushSpan(stmtStart, i);
       stmtStart = i + 1;
+      hasExecutableContent = false;
+      i++;
+      continue;
+    }
+    if (!/\s/.test(ch)) {
+      hasExecutableContent = true;
     }
     i++;
   }
@@ -848,11 +952,15 @@ export function splitSqlStatements(sql: string): SqlStatementSpan[] {
   return spans;
 }
 
-export function findStatementAtCursor(sql: string, cursorOffset: number): SqlStatementSpan | null {
-  const spans = splitSqlStatements(sql);
+export function findStatementAtCursor(
+  sql: string,
+  cursorOffset: number,
+  engine?: string
+): SqlStatementSpan | null {
+  const spans = splitSqlStatements(sql, engine);
   if (spans.length === 0) return null;
   for (const span of spans) {
-    if (cursorOffset >= span.start && cursorOffset <= span.end + 1) {
+    if (cursorOffset >= span.start && cursorOffset <= span.end) {
       return span;
     }
   }

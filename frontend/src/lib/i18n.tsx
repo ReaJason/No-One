@@ -3274,6 +3274,17 @@ export const EN_MESSAGES = {
   'db.format_jsonl': 'JSON Lines (NDJSON)',
   'db.format_sql_insert': 'SQL INSERT',
   'db.export_csv_bom': 'UTF-8 BOM',
+  'db.reconnect_database': 'Reconnect Database',
+  'db.toast_query_aborted_local':
+    'Stopped waiting locally. The remote query may still be running.',
+  'db.stop_waiting': 'Stop Waiting',
+  'db.driver_jar_upload_failed': 'Failed to upload driver JAR: {reason}',
+  'db.driver_jar_upload_cancelled': 'Driver JAR upload was cancelled.',
+  'db.diag_backends': 'Detected Backends',
+  'db.diag_warnings': 'Warnings',
+  'db.diag_process_bits': '{bits}-bit',
+  'db.cell_default_placeholder': 'DEFAULT',
+  'db.cell_auto_placeholder': 'AUTO',
 } as const;
 
 export type I18nKey = keyof typeof EN_MESSAGES;
@@ -6512,6 +6523,16 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'db.format_jsonl': 'JSON Lines (NDJSON)',
   'db.format_sql_insert': 'SQL INSERT 语句',
   'db.export_csv_bom': '包含 UTF-8 BOM',
+  'db.reconnect_database': '重新连接数据库',
+  'db.toast_query_aborted_local': '已停止本地等待，远端查询可能仍在执行。',
+  'db.stop_waiting': '停止等待',
+  'db.driver_jar_upload_failed': '驱动 JAR 上传失败：{reason}',
+  'db.driver_jar_upload_cancelled': '驱动 JAR 上传已取消。',
+  'db.diag_backends': '检测到的后端',
+  'db.diag_warnings': '诊断告警',
+  'db.diag_process_bits': '{bits} 位',
+  'db.cell_default_placeholder': '默认值',
+  'db.cell_auto_placeholder': '自增',
 };
 
 const MESSAGES: Record<LocaleMode, Record<I18nKey, string>> = {

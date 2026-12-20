@@ -8,7 +8,11 @@ import { DatabaseDataGrid, type SelectedGridCell } from '@/components/database/D
 import { DatabaseFilterBar } from '@/components/database/DatabaseFilterBar';
 import { DatabaseStagedChangesBar } from '@/components/database/DatabaseStagedChangesBar';
 import { DatabaseStructureView } from '@/components/database/DatabaseStructureView';
-import { buildTableBrowseSql } from '@/components/database/dbUtils';
+import {
+  buildTableBrowseSql,
+  buildTableExportSql,
+  serializeRowKey,
+} from '@/components/database/dbUtils';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
@@ -28,10 +32,21 @@ import type {
   DatabaseTriggerMeta,
 } from '@/types';
 
+const RECONNECTABLE_DB_ERROR_CODES = new Set([
+  'connection_lost',
+  'connect_failed',
+  'session_not_found',
+  'session_expired',
+  'worker_affinity_lost',
+]);
+
 interface Props {
+  tabId: string;
+  tabConnectionId: string;
   siteId: string;
   connection: DatabaseConnection;
   sessionId?: string;
+  connecting?: boolean;
   capabilities: DatabaseCapabilities | null;
   database?: string;
   schema?: string;
@@ -40,15 +55,23 @@ interface Props {
   subView: 'data' | 'structure' | 'ddl';
   pageSize: number;
   offlineCachedMode: boolean;
+  stagedMutations: DatabaseStagedMutation[];
+  failedMutationId: string | null;
+  onChangeStagedMutations: React.Dispatch<React.SetStateAction<DatabaseStagedMutation[]>>;
+  onChangeFailedMutationId: (id: string | null) => void;
+  onEditabilityChange?: (canEdit: boolean) => void;
   onChangeSubView: (view: 'data' | 'structure' | 'ddl') => void;
   onPinTab: () => void;
   onOpenSqlInQueryTab: (sql: string) => void;
   onRequestExport: (sql: string, table: string) => void;
   onSelectCell: (cell: SelectedGridCell | null) => void;
-  onDirtyStateChange: (dirty: boolean) => void;
   onAuthOrDriverError?: (err: unknown) => void;
+  onConnectionError?: (err: unknown) => void;
+  onReconnectDatabase?: () => void;
   pendingInspectorEdit?: {
     nonce: number;
+    tabId: string;
+    rowKey?: string;
     rowIndex: number;
     mutationId?: string;
     colName: string;
@@ -57,9 +80,12 @@ interface Props {
 }
 
 export const DatabaseTableTab: React.FC<Props> = ({
+  tabId,
+  tabConnectionId,
   siteId,
   connection,
   sessionId,
+  connecting = false,
   capabilities,
   database,
   schema,
@@ -68,13 +94,19 @@ export const DatabaseTableTab: React.FC<Props> = ({
   subView,
   pageSize,
   offlineCachedMode,
+  stagedMutations,
+  failedMutationId,
+  onChangeStagedMutations,
+  onChangeFailedMutationId,
+  onEditabilityChange,
   onChangeSubView,
   onPinTab,
   onOpenSqlInQueryTab,
   onRequestExport,
   onSelectCell,
-  onDirtyStateChange,
   onAuthOrDriverError,
+  onConnectionError,
+  onReconnectDatabase,
   pendingInspectorEdit,
 }) => {
   const { t, locale } = useI18n();
@@ -87,6 +119,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
   const [dataLoading, setDataLoading] = useState(false);
   const [result, setResult] = useState<DatabaseResult | null>(null);
   const [dataError, setDataError] = useState<AppError | null>(null);
+  const [statelessHasMore, setStatelessHasMore] = useState(false);
 
   const [structLoading, setStructLoading] = useState(false);
   const [structColumns, setStructColumns] = useState<DatabaseColumnMeta[]>([]);
@@ -95,17 +128,20 @@ export const DatabaseTableTab: React.FC<Props> = ({
   const [structTriggers, setStructTriggers] = useState<DatabaseTriggerMeta[]>([]);
   const [ddlText, setDdlText] = useState('');
 
-  const [stagedMutations, setStagedMutations] = useState<DatabaseStagedMutation[]>([]);
   const [submitting, setSubmitting] = useState(false);
-  const [failedMutationIndex, setFailedMutationIndex] = useState<number | null>(null);
+  const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
   const [selectedColIdx, setSelectedColIdx] = useState<number | null>(null);
 
   const dataAbortRef = useRef<AbortController | null>(null);
+  const fetchAbortRef = useRef<AbortController | null>(null);
   const dataSeqRef = useRef(0);
   const structAbortRef = useRef<AbortController | null>(null);
   const structSeqRef = useRef(0);
   const submittingRef = useRef(false);
+
+  const isConnectionBound = tabConnectionId === connection.id;
+  const useCursorPagination = Boolean(capabilities?.cursors && sessionId);
 
   const browseSql = useMemo(
     () =>
@@ -119,12 +155,39 @@ export const DatabaseTableTab: React.FC<Props> = ({
         sortColumn,
         sortDirection,
         limit: pageSize,
+        unlimited: useCursorPagination,
       }),
     [
       connection.engine,
       database,
       filters,
       pageSize,
+      rawWhere,
+      rawWhereMode,
+      schema,
+      sortColumn,
+      sortDirection,
+      table,
+      useCursorPagination,
+    ]
+  );
+
+  const exportSql = useMemo(
+    () =>
+      buildTableExportSql({
+        engine: connection.engine,
+        database,
+        schema,
+        table,
+        filters,
+        rawWhere: rawWhereMode ? rawWhere : '',
+        sortColumn,
+        sortDirection,
+      }),
+    [
+      connection.engine,
+      database,
+      filters,
       rawWhere,
       rawWhereMode,
       schema,
@@ -161,7 +224,31 @@ export const DatabaseTableTab: React.FC<Props> = ({
     return [];
   }, [enrichedColumns, structIndexes]);
 
+  const pkColumnIndices = useMemo(() => {
+    const map: Array<{ name: string; index: number }> = [];
+    for (const pk of primaryKeyColumns) {
+      const idx = enrichedColumns.findIndex((c) => c.name === pk);
+      if (idx >= 0) {
+        map.push({ name: pk, index: idx });
+      }
+    }
+    return map;
+  }, [enrichedColumns, primaryKeyColumns]);
+
+  const rowKeys = useMemo(() => {
+    const rows = result?.rows ?? [];
+    if (pkColumnIndices.length === 0) return rows.map(() => '');
+    return rows.map((row) => {
+      const keys: Record<string, DatabaseCellValue> = {};
+      for (const { name, index } of pkColumnIndices) {
+        keys[name] = row[index] ?? null;
+      }
+      return serializeRowKey(keys);
+    });
+  }, [pkColumnIndices, result?.rows]);
+
   const canEditRows =
+    isConnectionBound &&
     !offlineCachedMode &&
     !connection.read_only &&
     objectType === 'table' &&
@@ -169,13 +256,14 @@ export const DatabaseTableTab: React.FC<Props> = ({
     primaryKeyColumns.length > 0;
 
   useEffect(() => {
-    onDirtyStateChange(stagedMutations.length > 0);
-  }, [onDirtyStateChange, stagedMutations.length]);
+    onEditabilityChange?.(canEditRows && !submitting);
+  }, [canEditRows, onEditabilityChange, submitting]);
 
   const loadData = useCallback(
-    async (sqlToRun: string) => {
-      if (offlineCachedMode) return;
+    async (sqlToRun: string, opts?: { onError?: () => void }): Promise<boolean> => {
+      if (offlineCachedMode || !isConnectionBound) return false;
       dataAbortRef.current?.abort();
+      fetchAbortRef.current?.abort();
       const ctrl = new AbortController();
       dataAbortRef.current = ctrl;
       const seq = ++dataSeqRef.current;
@@ -194,13 +282,20 @@ export const DatabaseTableTab: React.FC<Props> = ({
           },
           ctrl.signal
         );
-        if (ctrl.signal.aborted || seq !== dataSeqRef.current) return;
+        if (ctrl.signal.aborted || seq !== dataSeqRef.current) return false;
         setResult(res.result);
-        setFailedMutationIndex(null);
+        setStatelessHasMore(
+          !useCursorPagination &&
+            (Boolean(res.result.has_more) || (res.result.rows?.length ?? 0) >= pageSize)
+        );
+        return true;
       } catch (err) {
-        if (ctrl.signal.aborted || seq !== dataSeqRef.current) return;
+        if (ctrl.signal.aborted || seq !== dataSeqRef.current) return false;
+        opts?.onError?.();
         setDataError(classifyError(err, locale));
         onAuthOrDriverError?.(err);
+        onConnectionError?.(err);
+        return false;
       } finally {
         if (seq === dataSeqRef.current) {
           setDataLoading(false);
@@ -210,94 +305,114 @@ export const DatabaseTableTab: React.FC<Props> = ({
     [
       connection.id,
       database,
+      isConnectionBound,
       locale,
       offlineCachedMode,
       onAuthOrDriverError,
+      onConnectionError,
       pageSize,
       schema,
       sessionId,
       siteId,
+      useCursorPagination,
     ]
   );
 
-  const loadStructureAndDdl = useCallback(async () => {
-    if (offlineCachedMode) return;
-    structAbortRef.current?.abort();
-    const ctrl = new AbortController();
-    structAbortRef.current = ctrl;
-    const seq = ++structSeqRef.current;
-    setStructLoading(true);
-    try {
-      const [colRes, idxRes, conRes, ddlRes] = await Promise.all([
-        api
-          .loadDatabaseCatalog(
-            siteId,
-            connection.id,
-            { action: 'columns', session_id: sessionId, database, schema, table },
-            ctrl.signal
-          )
-          .catch(() => null),
-        api
-          .loadDatabaseCatalog(
-            siteId,
-            connection.id,
-            { action: 'indexes', session_id: sessionId, database, schema, table },
-            ctrl.signal
-          )
-          .catch(() => null),
-        api
-          .loadDatabaseCatalog(
-            siteId,
-            connection.id,
-            { action: 'constraints', session_id: sessionId, database, schema, table },
-            ctrl.signal
-          )
-          .catch(() => null),
-        capabilities?.ddl_extract !== false
-          ? api
-              .loadDatabaseCatalog(
-                siteId,
-                connection.id,
-                { action: 'ddl', session_id: sessionId, database, schema, table },
-                ctrl.signal
-              )
-              .catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
-      if (colRes?.catalog.columns) setStructColumns(colRes.catalog.columns);
-      if (idxRes?.catalog.indexes) setStructIndexes(idxRes.catalog.indexes);
-      if (conRes?.catalog.constraints) setStructConstraints(conRes.catalog.constraints);
-      if (conRes?.catalog.triggers) setStructTriggers(conRes.catalog.triggers);
-      if (ddlRes?.catalog.ddl) setDdlText(ddlRes.catalog.ddl);
-    } finally {
-      if (seq === structSeqRef.current) {
-        setStructLoading(false);
+  const loadStructureAndDdl = useCallback(
+    async (refresh = false) => {
+      if (offlineCachedMode || !isConnectionBound) return;
+      structAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      structAbortRef.current = ctrl;
+      const seq = ++structSeqRef.current;
+      setStructLoading(true);
+      try {
+        const fetchCatalog = async (
+          action: 'columns' | 'indexes' | 'constraints' | 'triggers' | 'ddl'
+        ) => {
+          try {
+            return await api.loadDatabaseCatalog(
+              siteId,
+              connection.id,
+              {
+                action,
+                session_id: sessionId,
+                database,
+                schema,
+                table,
+                refresh: refresh || undefined,
+              },
+              ctrl.signal
+            );
+          } catch (err) {
+            if (!ctrl.signal.aborted && seq === structSeqRef.current) {
+              onAuthOrDriverError?.(err);
+              onConnectionError?.(err);
+            }
+            return null;
+          }
+        };
+
+        // Serialize catalog metadata requests on the shared session to avoid 409 busy conflicts
+        const colRes = await fetchCatalog('columns');
+        if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
+        const idxRes = await fetchCatalog('indexes');
+        if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
+        const conRes = await fetchCatalog('constraints');
+        if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
+        const trigRes = await fetchCatalog('triggers');
+        if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
+        const ddlRes = capabilities?.ddl_extract !== false ? await fetchCatalog('ddl') : null;
+        if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
+
+        setStructColumns(colRes?.catalog.columns ?? []);
+        setStructIndexes(idxRes?.catalog.indexes ?? []);
+        setStructConstraints(conRes?.catalog.constraints ?? []);
+        setStructTriggers(trigRes?.catalog.triggers ?? conRes?.catalog.triggers ?? []);
+        setDdlText(ddlRes?.catalog.ddl ?? '');
+      } finally {
+        if (seq === structSeqRef.current) {
+          setStructLoading(false);
+        }
       }
-    }
-  }, [
-    capabilities?.ddl_extract,
-    connection.id,
-    database,
-    offlineCachedMode,
-    schema,
-    sessionId,
-    siteId,
-    table,
-  ]);
+    },
+    [
+      capabilities?.ddl_extract,
+      connection.id,
+      database,
+      isConnectionBound,
+      offlineCachedMode,
+      onAuthOrDriverError,
+      onConnectionError,
+      schema,
+      sessionId,
+      siteId,
+      table,
+    ]
+  );
 
   useEffect(() => {
-    void loadData(browseSql);
-    void loadStructureAndDdl();
+    if (connecting || offlineCachedMode || !isConnectionBound) return;
+    let cancelled = false;
+    const runInitialLoad = async () => {
+      await loadData(browseSql);
+      if (cancelled) return;
+      await loadStructureAndDdl();
+    };
+    void runInitialLoad();
     return () => {
+      cancelled = true;
       dataAbortRef.current?.abort();
+      fetchAbortRef.current?.abort();
       structAbortRef.current?.abort();
     };
-  }, [connection.id, database, schema, table]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [connection.id, database, schema, table, sessionId, connecting]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSortColumn = useCallback(
     (colName: string) => {
       onPinTab();
+      const prevCol = sortColumn;
+      const prevDir = sortDirection;
       let nextCol: string | undefined = colName;
       let nextDir: 'asc' | 'desc' = 'asc';
       if (sortColumn === colName) {
@@ -319,8 +434,14 @@ export const DatabaseTableTab: React.FC<Props> = ({
         sortColumn: nextCol,
         sortDirection: nextDir,
         limit: pageSize,
+        unlimited: useCursorPagination,
       });
-      void loadData(nextSql);
+      void loadData(nextSql, {
+        onError: () => {
+          setSortColumn(prevCol);
+          setSortDirection(prevDir);
+        },
+      });
     },
     [
       connection.engine,
@@ -335,6 +456,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
       sortColumn,
       sortDirection,
       table,
+      useCursorPagination,
     ]
   );
 
@@ -342,28 +464,26 @@ export const DatabaseTableTab: React.FC<Props> = ({
     (rowIdx: number): Record<string, DatabaseCellValue> => {
       const row = result?.rows?.[rowIdx] || [];
       const keys: Record<string, DatabaseCellValue> = {};
-      for (const pk of primaryKeyColumns) {
-        const idx = enrichedColumns.findIndex((c) => c.name === pk);
-        if (idx >= 0) {
-          keys[pk] = row[idx] ?? null;
-        }
+      for (const { name, index } of pkColumnIndices) {
+        keys[name] = row[index] ?? null;
       }
       return keys;
     },
-    [enrichedColumns, primaryKeyColumns, result?.rows]
+    [pkColumnIndices, result?.rows]
   );
 
   const handleStageCellEdit = useCallback(
-    (rowIndex: number, colName: string, nextValue: DatabaseCellValue) => {
-      if (!canEditRows) return;
+    (rowKey: string, rowIndex: number, colName: string, nextValue: DatabaseCellValue) => {
+      if (!canEditRows || submittingRef.current || !rowKey) return;
       onPinTab();
-      setFailedMutationIndex(null);
-      setStagedMutations((prev) => {
-        const existingIdx = prev.findIndex((m) => m.op === 'update' && m.rowIndex === rowIndex);
+      onChangeFailedMutationId(null);
+      onChangeStagedMutations((prev) => {
+        const existingIdx = prev.findIndex((m) => m.op === 'update' && m.rowKey === rowKey);
         if (existingIdx >= 0) {
           const updated = [...prev];
           updated[existingIdx] = {
             ...updated[existingIdx],
+            rowIndex,
             values: { ...updated[existingIdx].values, [colName]: nextValue },
           };
           return updated;
@@ -371,8 +491,9 @@ export const DatabaseTableTab: React.FC<Props> = ({
         return [
           ...prev,
           {
-            id: `mut-upd-${rowIndex}-${Date.now()}`,
+            id: `mut-upd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             op: 'update',
+            rowKey,
             rowIndex,
             keys: extractRowKeys(rowIndex),
             values: { [colName]: nextValue },
@@ -380,73 +501,86 @@ export const DatabaseTableTab: React.FC<Props> = ({
         ];
       });
     },
-    [canEditRows, extractRowKeys, onPinTab]
+    [canEditRows, extractRowKeys, onChangeFailedMutationId, onChangeStagedMutations, onPinTab]
   );
 
   const handleAddDraftRow = useCallback(() => {
-    if (!canEditRows) return;
+    if (!canEditRows || submittingRef.current) return;
     onPinTab();
-    const values: Record<string, DatabaseCellValue> = {};
-    for (const col of enrichedColumns) {
-      values[col.name] = col.default_value ?? null;
-    }
-    setStagedMutations((prev) => [
+    onChangeFailedMutationId(null);
+    onChangeStagedMutations((prev) => [
       {
         id: `mut-ins-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         op: 'insert',
-        values,
+        values: {},
       },
       ...prev,
     ]);
-  }, [canEditRows, enrichedColumns, onPinTab]);
+  }, [canEditRows, onChangeFailedMutationId, onChangeStagedMutations, onPinTab]);
 
   const handleStageInsertEdit = useCallback(
     (mutationId: string, colName: string, nextValue: DatabaseCellValue) => {
-      setFailedMutationIndex(null);
-      setStagedMutations((prev) =>
+      if (!canEditRows || submittingRef.current) return;
+      onChangeFailedMutationId(null);
+      onChangeStagedMutations((prev) =>
         prev.map((m) =>
           m.id === mutationId ? { ...m, values: { ...m.values, [colName]: nextValue } } : m
         )
       );
     },
-    []
+    [canEditRows, onChangeFailedMutationId, onChangeStagedMutations]
   );
 
-  // Sync edits from right-side Inspector pane
+  // Sync edits from right-side Inspector pane (strictly scoped to this tabId and stable rowKey)
   const lastEditNonceRef = useRef(0);
   useEffect(() => {
     if (!pendingInspectorEdit || pendingInspectorEdit.nonce === lastEditNonceRef.current) return;
+    if (pendingInspectorEdit.tabId !== tabId) return;
     lastEditNonceRef.current = pendingInspectorEdit.nonce;
+    if (!canEditRows || submittingRef.current) return;
     if (pendingInspectorEdit.mutationId) {
       handleStageInsertEdit(
         pendingInspectorEdit.mutationId,
         pendingInspectorEdit.colName,
         pendingInspectorEdit.value
       );
-    } else {
-      handleStageCellEdit(
-        pendingInspectorEdit.rowIndex,
-        pendingInspectorEdit.colName,
-        pendingInspectorEdit.value
-      );
+    } else if (pendingInspectorEdit.rowKey) {
+      const resolvedRowIdx = rowKeys.indexOf(pendingInspectorEdit.rowKey);
+      const targetRowIdx = resolvedRowIdx >= 0 ? resolvedRowIdx : pendingInspectorEdit.rowIndex;
+      if (targetRowIdx >= 0) {
+        handleStageCellEdit(
+          pendingInspectorEdit.rowKey,
+          targetRowIdx,
+          pendingInspectorEdit.colName,
+          pendingInspectorEdit.value
+        );
+      }
     }
-  }, [handleStageCellEdit, handleStageInsertEdit, pendingInspectorEdit]);
+  }, [
+    canEditRows,
+    handleStageCellEdit,
+    handleStageInsertEdit,
+    pendingInspectorEdit,
+    rowKeys,
+    tabId,
+  ]);
 
   const handleToggleDeleteRow = useCallback(
-    (rowIndex: number) => {
-      if (!canEditRows) return;
+    (rowKey: string, rowIndex: number) => {
+      if (!canEditRows || submittingRef.current || !rowKey) return;
       onPinTab();
-      setFailedMutationIndex(null);
-      setStagedMutations((prev) => {
-        const exists = prev.some((m) => m.op === 'delete' && m.rowIndex === rowIndex);
+      onChangeFailedMutationId(null);
+      onChangeStagedMutations((prev) => {
+        const exists = prev.some((m) => m.op === 'delete' && m.rowKey === rowKey);
         if (exists) {
-          return prev.filter((m) => !(m.op === 'delete' && m.rowIndex === rowIndex));
+          return prev.filter((m) => !(m.op === 'delete' && m.rowKey === rowKey));
         }
         return [
-          ...prev.filter((m) => !(m.op === 'update' && m.rowIndex === rowIndex)),
+          ...prev.filter((m) => !(m.op === 'update' && m.rowKey === rowKey)),
           {
-            id: `mut-del-${rowIndex}-${Date.now()}`,
+            id: `mut-del-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             op: 'delete',
+            rowKey,
             rowIndex,
             keys: extractRowKeys(rowIndex),
             values: {},
@@ -454,16 +588,19 @@ export const DatabaseTableTab: React.FC<Props> = ({
         ];
       });
     },
-    [canEditRows, extractRowKeys, onPinTab]
+    [canEditRows, extractRowKeys, onChangeFailedMutationId, onChangeStagedMutations, onPinTab]
   );
 
   const handleCommitStaged = useCallback(async () => {
-    if (submittingRef.current || stagedMutations.length === 0) return;
+    if (!isConnectionBound || submittingRef.current || stagedMutations.length === 0) return;
+    const snapshot = stagedMutations.slice();
+    const snapshotIds = new Set(snapshot.map((m) => m.id));
+
     submittingRef.current = true;
     setSubmitting(true);
-    setFailedMutationIndex(null);
+    onChangeFailedMutationId(null);
     try {
-      const operations: DatabaseMutationOp[] = stagedMutations.map((m) => ({
+      const operations: DatabaseMutationOp[] = snapshot.map((m) => ({
         op: m.op,
         schema,
         table,
@@ -478,18 +615,32 @@ export const DatabaseTableTab: React.FC<Props> = ({
         operations,
       });
       if (res.result.error_code || res.result.failed_index !== undefined) {
-        setFailedMutationIndex(res.result.failed_index ?? 0);
+        const failedIdx =
+          typeof res.result.failed_index === 'number' ? res.result.failed_index : undefined;
+        const failedId =
+          failedIdx !== undefined && failedIdx >= 0 && failedIdx < snapshot.length
+            ? snapshot[failedIdx].id
+            : null;
+        onChangeFailedMutationId(failedId);
         pushToast(res.result.error_message || t('db.toast_mutate_failed'), 'error', 4800);
         return;
       }
-      setStagedMutations([]);
+      onChangeStagedMutations((prev) => prev.filter((m) => !snapshotIds.has(m.id)));
+      onChangeFailedMutationId(null);
       pushToast(t('db.toast_mutate_committed', { count: res.result.affected_rows }), 'success');
       await loadData(browseSql);
     } catch (err) {
-      setFailedMutationIndex(
-        err instanceof ApiError && typeof err.failedIndex === 'number' ? err.failedIndex : 0
-      );
+      const failedIdx =
+        err instanceof ApiError && typeof err.failedIndex === 'number'
+          ? err.failedIndex
+          : undefined;
+      const failedId =
+        failedIdx !== undefined && failedIdx >= 0 && failedIdx < snapshot.length
+          ? snapshot[failedIdx].id
+          : null;
+      onChangeFailedMutationId(failedId);
       pushToast(formatErrorHint(err), 'error', 4800);
+      onConnectionError?.(err);
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -498,7 +649,11 @@ export const DatabaseTableTab: React.FC<Props> = ({
     browseSql,
     connection.id,
     database,
+    isConnectionBound,
     loadData,
+    onChangeFailedMutationId,
+    onChangeStagedMutations,
+    onConnectionError,
     schema,
     sessionId,
     siteId,
@@ -508,37 +663,129 @@ export const DatabaseTableTab: React.FC<Props> = ({
   ]);
 
   const handleFetchMore = useCallback(async () => {
-    if (!result?.cursor_id || !result.has_more || offlineCachedMode) return;
+    if (offlineCachedMode || !isConnectionBound || dataLoading) return;
+    const seq = dataSeqRef.current;
+
+    if (useCursorPagination) {
+      const cursorId = result?.cursor_id;
+      if (!cursorId || !result?.has_more) return;
+      fetchAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      fetchAbortRef.current = ctrl;
+      try {
+        const res = await api.fetchDatabaseCursor(
+          siteId,
+          connection.id,
+          {
+            session_id: sessionId,
+            cursor_id: cursorId,
+            max_rows: pageSize,
+          },
+          ctrl.signal
+        );
+        if (ctrl.signal.aborted || seq !== dataSeqRef.current) return;
+        setResult((prev) => {
+          if (!prev || prev.cursor_id !== cursorId) return prev;
+          return {
+            ...prev,
+            rows: [...(prev.rows || []), ...(res.result.rows || [])],
+            row_count: (prev.rows?.length || 0) + (res.result.rows?.length || 0),
+            has_more: res.result.has_more,
+            cursor_id: res.result.cursor_id,
+            truncated: prev.truncated || res.result.truncated,
+            budget_exhausted: res.result.budget_exhausted,
+          };
+        });
+      } catch (err) {
+        if (ctrl.signal.aborted || seq !== dataSeqRef.current) return;
+        pushToast(formatErrorHint(err), 'error');
+        onConnectionError?.(err);
+      }
+      return;
+    }
+
+    if (!result?.has_more && !statelessHasMore) return;
+    const nextOffset = result?.rows?.length ?? 0;
+    const nextPageSql = buildTableBrowseSql({
+      engine: connection.engine,
+      database,
+      schema,
+      table,
+      filters,
+      rawWhere: rawWhereMode ? rawWhere : '',
+      sortColumn,
+      sortDirection,
+      limit: pageSize,
+      offset: nextOffset,
+      unlimited: false,
+    });
+    fetchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    fetchAbortRef.current = ctrl;
     try {
-      const res = await api.fetchDatabaseCursor(siteId, connection.id, {
-        session_id: sessionId,
-        cursor_id: result.cursor_id,
-        max_rows: pageSize,
-      });
+      const res = await api.queryDatabase(
+        siteId,
+        connection.id,
+        {
+          sql: nextPageSql,
+          session_id: sessionId,
+          database,
+          schema,
+          max_rows: pageSize,
+        },
+        ctrl.signal
+      );
+      if (ctrl.signal.aborted || seq !== dataSeqRef.current) return;
+      const incoming = res.result.rows ?? [];
+      setStatelessHasMore(Boolean(res.result.has_more) || incoming.length >= pageSize);
       setResult((prev) => {
         if (!prev) return res.result;
         return {
           ...prev,
-          rows: [...(prev.rows || []), ...(res.result.rows || [])],
-          row_count: (prev.rows?.length || 0) + (res.result.rows?.length || 0),
+          rows: [...(prev.rows || []), ...incoming],
+          row_count: (prev.rows?.length || 0) + incoming.length,
           has_more: res.result.has_more,
-          cursor_id: res.result.cursor_id,
           truncated: prev.truncated || res.result.truncated,
           budget_exhausted: res.result.budget_exhausted,
         };
       });
     } catch (err) {
+      if (ctrl.signal.aborted || seq !== dataSeqRef.current) return;
       pushToast(formatErrorHint(err), 'error');
+      onConnectionError?.(err);
     }
   }, [
+    connection.engine,
     connection.id,
+    dataLoading,
+    database,
+    filters,
+    isConnectionBound,
     offlineCachedMode,
+    onConnectionError,
     pageSize,
+    rawWhere,
+    rawWhereMode,
     result?.cursor_id,
     result?.has_more,
+    result?.rows?.length,
+    schema,
     sessionId,
     siteId,
+    sortColumn,
+    sortDirection,
+    statelessHasMore,
+    table,
+    useCursorPagination,
   ]);
+
+  const canFetchMoreRows = useCursorPagination
+    ? Boolean(result?.has_more && result?.cursor_id)
+    : Boolean(result?.has_more) || statelessHasMore;
+
+  const showReconnectAction = Boolean(
+    dataError && RECONNECTABLE_DB_ERROR_CODES.has(dataError.code) && onReconnectDatabase
+  );
 
   return (
     <div
@@ -578,6 +825,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
               type="button"
               size="xs"
               variant="outline"
+              disabled={submitting}
               data-testid="db-table-add-row-btn"
               onClick={handleAddDraftRow}
             >
@@ -599,9 +847,9 @@ export const DatabaseTableTab: React.FC<Props> = ({
             type="button"
             size="xs"
             variant="ghost"
-            disabled={offlineCachedMode}
+            disabled={offlineCachedMode || !isConnectionBound}
             data-testid="db-table-export-btn"
-            onClick={() => onRequestExport(browseSql, table)}
+            onClick={() => onRequestExport(exportSql, table)}
           >
             <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
             {t('db.export')}
@@ -612,16 +860,16 @@ export const DatabaseTableTab: React.FC<Props> = ({
             variant="ghost"
             aria-label={t('common.refresh')}
             data-testid="db-table-refresh-btn"
-            disabled={offlineCachedMode || dataLoading}
+            disabled={offlineCachedMode || dataLoading || structLoading}
             onClick={() => {
               if (subView === 'data') void loadData(browseSql);
-              else void loadStructureAndDdl();
+              else void loadStructureAndDdl(true);
             }}
           >
             <HugeiconsIcon
               icon={RefreshIcon}
               strokeWidth={2}
-              className={cn(dataLoading && 'animate-spin')}
+              className={cn((dataLoading || structLoading) && 'animate-spin')}
             />
           </Button>
         </div>
@@ -648,17 +896,34 @@ export const DatabaseTableTab: React.FC<Props> = ({
           />
 
           {dataError && (
-            <div className="shrink-0 p-3">
+            <div className="flex shrink-0 flex-col gap-2 p-3">
               <ErrorFeedbackPanel error={dataError} compact />
+              {showReconnectAction && (
+                <div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-testid="db-table-reconnect-btn"
+                    onClick={onReconnectDatabase}
+                  >
+                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                    {t('db.reconnect_database')}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 
           <DatabaseDataGrid
+            tabId={tabId}
             columns={enrichedColumns}
             rows={result?.rows ?? []}
+            rowKeys={rowKeys}
             loading={dataLoading}
             elapsedMs={result?.elapsed_ms}
-            hasMore={result?.has_more}
+            hasMore={result?.has_more || statelessHasMore}
+            canFetchMore={canFetchMoreRows}
             cursorId={result?.cursor_id}
             truncated={result?.truncated}
             budgetExhausted={result?.budget_exhausted}
@@ -667,23 +932,28 @@ export const DatabaseTableTab: React.FC<Props> = ({
             schema={schema}
             tableName={table}
             editable={canEditRows}
+            editingDisabled={submitting}
             sortColumn={sortColumn}
             sortDirection={sortDirection}
             stagedMutations={stagedMutations}
-            failedMutationIndex={failedMutationIndex}
+            failedMutationId={failedMutationId}
+            selectedRowKey={selectedRowKey}
             selectedRowIndex={selectedRowIdx}
             selectedColumnIndex={selectedColIdx}
             onSortColumn={handleSortColumn}
             onSelectCell={(cell) => {
+              setSelectedRowKey(cell.rowKey ?? null);
               setSelectedRowIdx(cell.rowIndex);
               setSelectedColIdx(cell.columnIndex);
-              onSelectCell(cell);
+              onSelectCell({ ...cell, tabId });
             }}
             onStageCellEdit={handleStageCellEdit}
             onStageInsertEdit={handleStageInsertEdit}
-            onRemoveInsertDraft={(id) =>
-              setStagedMutations((prev) => prev.filter((m) => m.id !== id))
-            }
+            onRemoveInsertDraft={(id) => {
+              if (submittingRef.current) return;
+              onChangeStagedMutations((prev) => prev.filter((m) => m.id !== id));
+              if (failedMutationId === id) onChangeFailedMutationId(null);
+            }}
             onToggleDeleteRow={handleToggleDeleteRow}
             onFetchMore={handleFetchMore}
           />
@@ -695,10 +965,11 @@ export const DatabaseTableTab: React.FC<Props> = ({
             table={table}
             mutations={stagedMutations}
             submitting={submitting}
-            disabled={offlineCachedMode}
+            disabled={offlineCachedMode || !isConnectionBound}
             onDiscardAll={() => {
-              setStagedMutations([]);
-              setFailedMutationIndex(null);
+              if (submittingRef.current) return;
+              onChangeStagedMutations([]);
+              onChangeFailedMutationId(null);
             }}
             onCommitAll={handleCommitStaged}
           />

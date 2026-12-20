@@ -29,6 +29,7 @@ import { DatabaseTableTab } from '@/components/database/DatabaseTableTab';
 import {
   discoverTargetDbEndpoints,
   getEngineMeta,
+  pickDefaultDatabase,
   type DiscoveredDbEndpoint,
 } from '@/components/database/dbUtils';
 import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
@@ -63,6 +64,7 @@ import type {
   DatabaseSavedQuery,
   DatabaseServerInfo,
   DatabaseSession,
+  DatabaseStagedMutation,
   DatabaseWorkspaceTab,
   ProcNetResponse,
   Site,
@@ -88,6 +90,14 @@ const DEFAULT_SIDEBAR_WIDTH = 248;
 const DEFAULT_INSPECTOR_WIDTH = 320;
 const EXPORT_POLL_INITIAL_MS = 1000;
 const EXPORT_POLL_MAX_MS = 5000;
+const EMPTY_STAGED_MUTATIONS: DatabaseStagedMutation[] = [];
+const RECONNECTABLE_DB_ERROR_CODES = new Set([
+  'connection_lost',
+  'connect_failed',
+  'session_not_found',
+  'session_expired',
+  'worker_affinity_lost',
+]);
 
 export const DatabaseView: React.FC<Props> = ({
   site,
@@ -113,9 +123,19 @@ export const DatabaseView: React.FC<Props> = ({
     preferences?.active_connection_id ?? null
   );
   const [connecting, setConnecting] = useState(false);
-  const [session, setSession] = useState<DatabaseSession | null>(null);
-  const [server, setServer] = useState<DatabaseServerInfo | null>(null);
-  const [capabilities, setCapabilities] = useState<DatabaseCapabilities | null>(null);
+  const [connectionError, setConnectionError] = useState<AppError | null>(null);
+  const [sessionEntry, setSessionEntry] = useState<{
+    connId: string;
+    session: DatabaseSession;
+  } | null>(null);
+  const [serverEntry, setServerEntry] = useState<{
+    connId: string;
+    server: DatabaseServerInfo | null;
+  } | null>(null);
+  const [capabilitiesEntry, setCapabilitiesEntry] = useState<{
+    connId: string;
+    capabilities: DatabaseCapabilities | null;
+  } | null>(null);
 
   const [databases, setDatabases] = useState<string[]>([]);
   const [schemas, setSchemas] = useState<string[]>([]);
@@ -151,11 +171,19 @@ export const DatabaseView: React.FC<Props> = ({
 
   const [tabs, setTabs] = useState<DatabaseWorkspaceTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
-  const [dirtyTabIds, setDirtyTabIds] = useState<Set<string>>(() => new Set());
+  const [stagedByTab, setStagedByTab] = useState<Record<string, DatabaseStagedMutation[]>>({});
+  const [failedMutationIdByTab, setFailedMutationIdByTab] = useState<Record<string, string | null>>(
+    {}
+  );
+  const [tableEditableByTab, setTableEditableByTab] = useState<Record<string, boolean | undefined>>(
+    {}
+  );
   const [pendingCloseTabId, setPendingCloseTabId] = useState<string | null>(null);
   const [selectedCell, setSelectedCell] = useState<SelectedGridCell | null>(null);
   const [pendingInspectorEdit, setPendingInspectorEdit] = useState<{
     nonce: number;
+    tabId: string;
+    rowKey?: string;
     rowIndex: number;
     mutationId?: string;
     colName: string;
@@ -176,26 +204,66 @@ export const DatabaseView: React.FC<Props> = ({
   const [inspection, setInspection] = useState<DatabaseInspectionResult | null>(null);
   const [inspectingDrivers, setInspectingDrivers] = useState(false);
 
-  // Race-condition protection refs for connection / catalog switches
+  // Race-condition protection refs for connection / catalog switches & cleanup
   const connSwitchAbortRef = useRef<AbortController | null>(null);
   const connSwitchSeqRef = useRef(0);
   const catalogAbortRef = useRef<AbortController | null>(null);
   const catalogSeqRef = useRef(0);
+  const inspectSeqRef = useRef(0);
   const queryCounterRef = useRef(1);
+  const activeSessionRef = useRef<{ connId: string; sessionId: string; mode?: string } | null>(
+    null
+  );
+  const mountedRef = useRef(true);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
 
   // Export backoff polling refs
   const exportPollTimerRef = useRef<number | null>(null);
   const exportPollDelayRef = useRef(EXPORT_POLL_INITIAL_MS);
+  const activeExportCountRef = useRef(0);
+  const exportPopoverOpenRef = useRef(false);
+  exportPopoverOpenRef.current = exportPopoverOpen;
 
   const activeConnection = useMemo(
     () => connections.find((c) => c.id === activeConnId) ?? null,
     [activeConnId, connections]
   );
 
+  const session =
+    sessionEntry && activeConnId && sessionEntry.connId === activeConnId
+      ? sessionEntry.session
+      : null;
+  const server =
+    serverEntry && activeConnId && serverEntry.connId === activeConnId ? serverEntry.server : null;
+  const capabilities =
+    capabilitiesEntry && activeConnId && capabilitiesEntry.connId === activeConnId
+      ? capabilitiesEntry.capabilities
+      : null;
+
+  const activeConnIdRef = useRef(activeConnId);
+  activeConnIdRef.current = activeConnId;
+
+  const isSessionPending = Boolean(
+    !offlineCachedMode && activeConnection && (connecting || (!session && !connectionError))
+  );
+
   const activeTab = useMemo(
     () => tabs.find((tb) => tb.id === activeTabId) ?? null,
     [activeTabId, tabs]
   );
+
+  const activeTabConnection = useMemo(
+    () => (activeTab ? (connections.find((c) => c.id === activeTab.connectionId) ?? null) : null),
+    [activeTab, connections]
+  );
+
+  const dirtyTabIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const [tid, list] of Object.entries(stagedByTab)) {
+      if (list.length > 0) set.add(tid);
+    }
+    return set;
+  }, [stagedByTab]);
 
   const discoveredEndpoints = useMemo<DiscoveredDbEndpoint[]>(
     () => discoverTargetDbEndpoints(latestSnapData, latestProcNet),
@@ -206,11 +274,30 @@ export const DatabaseView: React.FC<Props> = ({
     () => exportJobs.filter((j) => j.status === 'queued' || j.status === 'running').length,
     [exportJobs]
   );
+  activeExportCountRef.current = activeExportCount;
 
   const localeRef = useRef(locale);
   localeRef.current = locale;
   const preferredConnIdRef = useRef(preferences?.active_connection_id);
   preferredConnIdRef.current = preferences?.active_connection_id;
+  const preferredDbRef = useRef(preferences?.selected_database);
+  preferredDbRef.current = preferences?.selected_database;
+  const preferredSchemaRef = useRef(preferences?.selected_schema);
+  preferredSchemaRef.current = preferences?.selected_schema;
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const activeTabIdRef = useRef(activeTabId);
+  activeTabIdRef.current = activeTabId;
+
+  const closeActiveSessionIfStateful = useCallback(() => {
+    const prev = activeSessionRef.current;
+    activeSessionRef.current = null;
+    if (prev && prev.sessionId && prev.mode === 'stateful') {
+      void api
+        .closeDatabaseSession(site.id, prev.connId, { session_id: prev.sessionId })
+        .catch(() => {});
+    }
+  }, [site.id]);
 
   // Initial workspace data load (connections, saved queries, history, exports, procnet discovery)
   const loadInitialData = useCallback(async () => {
@@ -247,17 +334,22 @@ export const DatabaseView: React.FC<Props> = ({
   }, [site.id]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadInitialData();
     return () => {
+      mountedRef.current = false;
       connSwitchAbortRef.current?.abort();
       catalogAbortRef.current?.abort();
+      dragCleanupRef.current?.();
+      closeActiveSessionIfStateful();
     };
-  }, [loadInitialData]);
+  }, [closeActiveSessionIfStateful, loadInitialData]);
 
   // Cross-tool integration: FileManagerView -> open .sqlite / .db in Database Workbench
   const lastSqliteNonceRef = useRef(0);
   useEffect(() => {
-    if (!sqliteTarget || sqliteTarget.nonce === lastSqliteNonceRef.current) return;
+    if (initialLoading || !sqliteTarget || sqliteTarget.nonce === lastSqliteNonceRef.current)
+      return;
     lastSqliteNonceRef.current = sqliteTarget.nonce;
     const baseName = sqliteTarget.path.split(/[\\/]/).pop() || 'sqlite.db';
     const existing = connections.find(
@@ -265,7 +357,17 @@ export const DatabaseView: React.FC<Props> = ({
         c.engine === 'sqlite' && (c.path === sqliteTarget.path || c.database === sqliteTarget.path)
     );
     if (existing) {
+      setSelectedCell(null);
+      setPendingInspectorEdit(null);
+      setExportContext(null);
+      setInspection(null);
+      const curTab = tabsRef.current.find((tb) => tb.id === activeTabIdRef.current);
+      if (curTab && curTab.connectionId !== existing.id) {
+        const nextTab = tabsRef.current.find((tb) => tb.connectionId === existing.id) ?? null;
+        setActiveTabId(nextTab?.id ?? null);
+      }
       setActiveConnId(existing.id);
+      onUpdatePreferences?.({ active_connection_id: existing.id });
       return;
     }
     setEditingConn(null);
@@ -276,11 +378,12 @@ export const DatabaseView: React.FC<Props> = ({
       database: sqliteTarget.path,
     });
     setConnDialogOpen(true);
-  }, [connections, sqliteTarget]);
+  }, [connections, initialLoading, onUpdatePreferences, sqliteTarget]);
 
   const refreshHistoryAndCache = useCallback(async () => {
     try {
       const histRes = await api.listDatabaseHistory(site.id, { limit: 100 });
+      if (!mountedRef.current) return;
       setHistory(histRes.entries ?? []);
       onCacheSummaryChange?.();
     } catch {
@@ -288,17 +391,24 @@ export const DatabaseView: React.FC<Props> = ({
     }
   }, [onCacheSummaryChange, site.id]);
 
-  const refreshExportJobs = useCallback(async () => {
+  const refreshExportJobs = useCallback(async (): Promise<boolean> => {
     try {
       const expRes = await api.listDatabaseExports(site.id);
-      setExportJobs(expRes.jobs ?? []);
+      if (!mountedRef.current) return false;
+      const nextJobs = expRes.jobs ?? [];
+      activeExportCountRef.current = nextJobs.filter(
+        (j) => j.status === 'queued' || j.status === 'running'
+      ).length;
+      setExportJobs(nextJobs);
       onCacheSummaryChange?.();
+      return true;
     } catch {
       // non-blocking export refresh
+      return false;
     }
   }, [onCacheSummaryChange, site.id]);
 
-  // Exponential backoff polling for active exports, auto-paused on tab inactive / unmount
+  // Exponential backoff polling for active exports, resilient to single transient network errors
   const clearExportPollTimer = useCallback(() => {
     if (exportPollTimerRef.current !== null) {
       window.clearTimeout(exportPollTimerRef.current);
@@ -307,40 +417,50 @@ export const DatabaseView: React.FC<Props> = ({
   }, []);
 
   const scheduleExportPoll = useCallback(() => {
-    clearExportPollTimer();
-    if (!isTabActiveRef.current || activeExportCount === 0 || offlineCachedMode) return;
-    exportPollTimerRef.current = window.setTimeout(() => {
-      exportPollTimerRef.current = null;
-      if (!isTabActiveRef.current) return;
-      void refreshExportJobs().then(() => {
-        exportPollDelayRef.current = Math.min(
-          EXPORT_POLL_MAX_MS,
-          Math.round(exportPollDelayRef.current * 1.5)
-        );
-      });
-    }, exportPollDelayRef.current);
-  }, [
-    activeExportCount,
-    clearExportPollTimer,
-    isTabActiveRef,
-    offlineCachedMode,
-    refreshExportJobs,
-  ]);
+    const scheduleNext = () => {
+      clearExportPollTimer();
+      if (!mountedRef.current || !isTabActiveRef.current || offlineCachedMode) return;
+      if (activeExportCountRef.current === 0) return;
+      exportPollTimerRef.current = window.setTimeout(() => {
+        exportPollTimerRef.current = null;
+        if (!mountedRef.current || !isTabActiveRef.current || offlineCachedMode) return;
+        void refreshExportJobs()
+          .then((ok) => {
+            exportPollDelayRef.current = ok
+              ? Math.min(EXPORT_POLL_MAX_MS, Math.round(exportPollDelayRef.current * 1.5))
+              : Math.min(EXPORT_POLL_MAX_MS, Math.round(exportPollDelayRef.current * 2));
+          })
+          .finally(() => {
+            if (
+              mountedRef.current &&
+              isTabActiveRef.current &&
+              !offlineCachedMode &&
+              activeExportCountRef.current > 0
+            ) {
+              scheduleNext();
+            }
+          });
+      }, exportPollDelayRef.current);
+    };
+    scheduleNext();
+  }, [clearExportPollTimer, isTabActiveRef, offlineCachedMode, refreshExportJobs]);
 
   useEffect(() => {
     if (activeExportCount > 0 && !offlineCachedMode) {
-      scheduleExportPoll();
+      if (exportPollTimerRef.current === null) {
+        scheduleExportPoll();
+      }
     } else {
       exportPollDelayRef.current = EXPORT_POLL_INITIAL_MS;
       clearExportPollTimer();
     }
     return clearExportPollTimer;
-  }, [activeExportCount, clearExportPollTimer, exportJobs, offlineCachedMode, scheduleExportPoll]);
+  }, [activeExportCount, clearExportPollTimer, offlineCachedMode, scheduleExportPoll]);
 
   useOnTabActiveChange('database', (active) => {
     if (!active) {
       clearExportPollTimer();
-    } else if (activeExportCount > 0 && !offlineCachedMode) {
+    } else if (activeExportCountRef.current > 0 && !offlineCachedMode) {
       exportPollDelayRef.current = EXPORT_POLL_INITIAL_MS;
       scheduleExportPoll();
     }
@@ -353,48 +473,116 @@ export const DatabaseView: React.FC<Props> = ({
     }
   }, []);
 
+  const handleChildConnectionError = useCallback((err: unknown) => {
+    if (err instanceof ApiError && RECONNECTABLE_DB_ERROR_CODES.has(err.code)) {
+      setConnectionError(classifyError(err, localeRef.current));
+    }
+  }, []);
+
   // Load objects for selected (connection, database, schema) with AbortController + reqSeq
   const loadObjectsForContext = useCallback(
     async (
       conn: DatabaseConnection,
       sessId: string | undefined,
       dbName: string,
-      schemaName: string
+      schemaName: string,
+      opts?: { refresh?: boolean; isStateful?: boolean }
     ) => {
       if (offlineCachedMode) return;
       catalogAbortRef.current?.abort();
       const ctrl = new AbortController();
       catalogAbortRef.current = ctrl;
       const seq = ++catalogSeqRef.current;
+      const refresh = opts?.refresh || undefined;
       setLoadingCatalog(true);
       try {
-        const [schemaRes, objRes] = await Promise.all([
-          api
+        let schemaRes: { catalog: { schemas?: string[] } } | null = null;
+        let resolvedSchema = schemaName;
+        let objRes: {
+          catalog: {
+            objects?: DatabaseCatalogItem[];
+            tables?: DatabaseCatalogItem[];
+            views?: DatabaseCatalogItem[];
+            routines?: DatabaseCatalogItem[];
+          };
+        };
+
+        if (opts?.isStateful) {
+          // Stateful sessions reject concurrent queries on the same connection: run schemas then objects serially
+          schemaRes = await api
             .loadDatabaseCatalog(
               site.id,
               conn.id,
-              { action: 'schemas', session_id: sessId, database: dbName || undefined },
+              { action: 'schemas', session_id: sessId, database: dbName || undefined, refresh },
               ctrl.signal
             )
-            .catch(() => null),
-          api.loadDatabaseCatalog(
+            .catch(() => null);
+          if (ctrl.signal.aborted || seq !== catalogSeqRef.current) return;
+          const nextSchemas = schemaRes?.catalog.schemas ?? [];
+          setSchemas(nextSchemas);
+          resolvedSchema =
+            schemaName ||
+            (nextSchemas.includes('public')
+              ? 'public'
+              : nextSchemas.length > 0
+                ? nextSchemas[0]
+                : '');
+          if (!schemaName && resolvedSchema) {
+            setActiveSchema(resolvedSchema);
+          }
+          objRes = await api.loadDatabaseCatalog(
             site.id,
             conn.id,
             {
               action: 'objects',
               session_id: sessId,
               database: dbName || undefined,
-              schema: schemaName || undefined,
+              schema: resolvedSchema || undefined,
+              refresh,
             },
             ctrl.signal
-          ),
-        ]);
+          );
+        } else {
+          const [sRes, oRes] = await Promise.all([
+            api
+              .loadDatabaseCatalog(
+                site.id,
+                conn.id,
+                { action: 'schemas', session_id: sessId, database: dbName || undefined, refresh },
+                ctrl.signal
+              )
+              .catch(() => null),
+            api.loadDatabaseCatalog(
+              site.id,
+              conn.id,
+              {
+                action: 'objects',
+                session_id: sessId,
+                database: dbName || undefined,
+                schema: schemaName || undefined,
+                refresh,
+              },
+              ctrl.signal
+            ),
+          ]);
+          schemaRes = sRes;
+          objRes = oRes;
+        }
+
         if (ctrl.signal.aborted || seq !== catalogSeqRef.current) return;
-        const nextSchemas = schemaRes?.catalog.schemas ?? [];
-        setSchemas(nextSchemas);
-        const resolvedSchema = schemaName || (nextSchemas.length > 0 ? nextSchemas[0] : '');
-        if (!schemaName && resolvedSchema) {
-          setActiveSchema(resolvedSchema);
+        if (!opts?.isStateful) {
+          const nextSchemas = schemaRes?.catalog.schemas ?? [];
+          setSchemas(nextSchemas);
+          resolvedSchema =
+            schemaName ||
+            (nextSchemas.includes('public')
+              ? 'public'
+              : nextSchemas.length > 0
+                ? nextSchemas[0]
+                : '');
+          if (!schemaName && resolvedSchema) {
+            setActiveSchema(resolvedSchema);
+          }
         }
         const mergedObjects: DatabaseCatalogItem[] = [
           ...(objRes.catalog.objects ?? []),
@@ -410,32 +598,44 @@ export const DatabaseView: React.FC<Props> = ({
       } catch (err) {
         if (ctrl.signal.aborted || seq !== catalogSeqRef.current) return;
         handleAuthOrDriverError(err);
+        handleChildConnectionError(err);
       } finally {
         if (seq === catalogSeqRef.current) {
           setLoadingCatalog(false);
         }
       }
     },
-    [handleAuthOrDriverError, offlineCachedMode, site.id]
+    [handleAuthOrDriverError, handleChildConnectionError, offlineCachedMode, site.id]
   );
 
-  // Open session + fetch databases/objects whenever active connection changes (with AbortController + reqSeq)
+  // Open session + fetch databases/objects whenever active connection or stateful DB changes
   const openConnectionSession = useCallback(
-    async (conn: DatabaseConnection) => {
+    async (
+      conn: DatabaseConnection,
+      overrideDb?: string,
+      opts?: { refreshCatalog?: boolean; preserveDatabases?: boolean }
+    ) => {
       connSwitchAbortRef.current?.abort();
       catalogAbortRef.current?.abort();
+      closeActiveSessionIfStateful();
       const ctrl = new AbortController();
       connSwitchAbortRef.current = ctrl;
       const seq = ++connSwitchSeqRef.current;
 
-      setSession(null);
-      setServer(null);
-      setCapabilities(null);
-      setDatabases([]);
+      setSessionEntry(null);
+      setServerEntry(null);
+      setCapabilitiesEntry(null);
+      setConnectionError(null);
+      if (!opts?.preserveDatabases) {
+        setDatabases([]);
+      }
       setSchemas([]);
       setObjects([]);
 
       if (offlineCachedMode) return;
+
+      const requestedDb = overrideDb !== undefined ? overrideDb : conn.database || undefined;
+      const requestedSchema = overrideDb !== undefined ? undefined : conn.schema || undefined;
 
       setConnecting(true);
       try {
@@ -443,49 +643,87 @@ export const DatabaseView: React.FC<Props> = ({
           site.id,
           conn.id,
           {
-            database: conn.database || undefined,
-            schema: conn.schema || undefined,
+            database: requestedDb || undefined,
+            schema: requestedSchema || undefined,
             read_only: conn.read_only,
           },
           ctrl.signal
         );
-        if (ctrl.signal.aborted || seq !== connSwitchSeqRef.current) return;
 
         const sess: DatabaseSession = res.result.session ?? {
           session_id: res.result.session_id,
           mode: res.result.mode ?? 'stateless',
           transaction: 'none',
           read_only: conn.read_only,
-          database: conn.database,
-          schema: conn.schema,
+          database: requestedDb || conn.database,
+          schema: requestedSchema,
         };
-        setSession(sess);
-        setServer(res.result.server ?? null);
-        setCapabilities(res.result.capabilities ?? null);
+
+        if (ctrl.signal.aborted || seq !== connSwitchSeqRef.current) {
+          if (sess.session_id && sess.mode === 'stateful') {
+            void api
+              .closeDatabaseSession(site.id, conn.id, { session_id: sess.session_id })
+              .catch(() => {});
+          }
+          return;
+        }
+
+        activeSessionRef.current = sess.session_id
+          ? { connId: conn.id, sessionId: sess.session_id, mode: sess.mode }
+          : null;
+        setSessionEntry({ connId: conn.id, session: sess });
+        setServerEntry({ connId: conn.id, server: res.result.server ?? null });
+        setCapabilitiesEntry({ connId: conn.id, capabilities: res.result.capabilities ?? null });
 
         const dbRes = await api
           .loadDatabaseCatalog(
             site.id,
             conn.id,
-            { action: 'databases', session_id: sess.session_id },
+            {
+              action: 'databases',
+              session_id: sess.session_id,
+              refresh: opts?.refreshCatalog || undefined,
+            },
             ctrl.signal
           )
           .catch(() => null);
         if (ctrl.signal.aborted || seq !== connSwitchSeqRef.current) return;
 
         const dbList = dbRes?.catalog.databases ?? [];
-        setDatabases(dbList);
+        if (dbList.length > 0 || !opts?.preserveDatabases) {
+          setDatabases(dbList);
+        }
+        const preferredDbForConn =
+          conn.id === preferredConnIdRef.current ? preferredDbRef.current : undefined;
         const targetDb =
+          overrideDb !== undefined
+            ? overrideDb
+            : pickDefaultDatabase(
+                conn.engine,
+                sess.database || conn.database,
+                dbList,
+                preferredDbForConn
+              );
+        const preferredSchemaForConn =
+          overrideDb === undefined && conn.id === preferredConnIdRef.current
+            ? preferredSchemaRef.current
+            : undefined;
+        const targetSchema =
           conn.engine === 'sqlite'
-            ? dbList[0] || 'main'
-            : conn.database || (dbList.length > 0 ? dbList[0] : '');
-        const targetSchema = conn.engine === 'sqlite' ? '' : conn.schema || '';
+            ? ''
+            : overrideDb !== undefined
+              ? ''
+              : conn.schema || preferredSchemaForConn || '';
         setActiveDatabase(targetDb);
         setActiveSchema(targetSchema);
 
-        await loadObjectsForContext(conn, sess.session_id, targetDb, targetSchema);
+        await loadObjectsForContext(conn, sess.session_id, targetDb, targetSchema, {
+          refresh: opts?.refreshCatalog,
+          isStateful: sess.mode === 'stateful',
+        });
       } catch (err) {
         if (ctrl.signal.aborted || seq !== connSwitchSeqRef.current) return;
+        setConnectionError(classifyError(err, localeRef.current));
         pushToast(formatErrorHint(err), 'error', 4800);
         handleAuthOrDriverError(err);
       } finally {
@@ -494,34 +732,94 @@ export const DatabaseView: React.FC<Props> = ({
         }
       }
     },
-    [handleAuthOrDriverError, loadObjectsForContext, offlineCachedMode, site.id]
+    [
+      closeActiveSessionIfStateful,
+      handleAuthOrDriverError,
+      loadObjectsForContext,
+      offlineCachedMode,
+      site.id,
+    ]
   );
 
   useEffect(() => {
-    if (!activeConnection) return;
+    if (!activeConnection) {
+      closeActiveSessionIfStateful();
+      setSessionEntry(null);
+      setServerEntry(null);
+      setCapabilitiesEntry(null);
+      setConnectionError(null);
+      setDatabases([]);
+      setSchemas([]);
+      setObjects([]);
+      return;
+    }
     void openConnectionSession(activeConnection);
-  }, [activeConnection, openConnectionSession]);
+  }, [activeConnection, closeActiveSessionIfStateful, openConnectionSession]);
 
   const handleSelectConnection = useCallback(
     (connId: string) => {
       if (connId === activeConnId) return;
-      setActiveConnId(connId);
       setSelectedCell(null);
+      setPendingInspectorEdit(null);
+      setExportContext(null);
+      setInspection(null);
+      const curTab = tabsRef.current.find((tb) => tb.id === activeTabIdRef.current);
+      if (curTab && curTab.connectionId !== connId) {
+        const nextTab = tabsRef.current.find((tb) => tb.connectionId === connId) ?? null;
+        setActiveTabId(nextTab?.id ?? null);
+      }
+      setActiveConnId(connId);
       onUpdatePreferences?.({ active_connection_id: connId });
     },
     [activeConnId, onUpdatePreferences]
+  );
+
+  const handleActivateTab = useCallback(
+    (tb: DatabaseWorkspaceTab) => {
+      if (tb.id !== activeTabIdRef.current) {
+        setSelectedCell(null);
+        setPendingInspectorEdit(null);
+        setExportContext(null);
+      }
+      setActiveTabId(tb.id);
+      if (
+        tb.connectionId &&
+        tb.connectionId !== activeConnId &&
+        connections.some((c) => c.id === tb.connectionId)
+      ) {
+        setInspection(null);
+        setActiveConnId(tb.connectionId);
+        onUpdatePreferences?.({ active_connection_id: tb.connectionId });
+      }
+    },
+    [activeConnId, connections, onUpdatePreferences]
   );
 
   const handleSelectDatabase = useCallback(
     (db: string) => {
       setActiveDatabase(db);
       setActiveSchema('');
+      setSelectedCell(null);
+      setPendingInspectorEdit(null);
+      setExportContext(null);
       onUpdatePreferences?.({ selected_database: db, selected_schema: '' });
-      if (activeConnection) {
-        void loadObjectsForContext(activeConnection, session?.session_id, db, '');
+      if (!activeConnection) return;
+      if (session?.mode === 'stateful') {
+        void openConnectionSession(activeConnection, db, { preserveDatabases: true });
+      } else {
+        void loadObjectsForContext(activeConnection, session?.session_id, db, '', {
+          isStateful: false,
+        });
       }
     },
-    [activeConnection, loadObjectsForContext, onUpdatePreferences, session?.session_id]
+    [
+      activeConnection,
+      loadObjectsForContext,
+      onUpdatePreferences,
+      openConnectionSession,
+      session?.mode,
+      session?.session_id,
+    ]
   );
 
   const handleSelectSchema = useCallback(
@@ -529,7 +827,9 @@ export const DatabaseView: React.FC<Props> = ({
       setActiveSchema(sc);
       onUpdatePreferences?.({ selected_schema: sc });
       if (activeConnection) {
-        void loadObjectsForContext(activeConnection, session?.session_id, activeDatabase, sc);
+        void loadObjectsForContext(activeConnection, session?.session_id, activeDatabase, sc, {
+          isStateful: session?.mode === 'stateful',
+        });
       }
     },
     [
@@ -537,21 +837,52 @@ export const DatabaseView: React.FC<Props> = ({
       activeDatabase,
       loadObjectsForContext,
       onUpdatePreferences,
+      session?.mode,
       session?.session_id,
     ]
+  );
+
+  const handleReconnectDatabase = useCallback(() => {
+    if (!activeConnection || offlineCachedMode) return;
+    void openConnectionSession(activeConnection, activeDatabase || undefined, {
+      refreshCatalog: true,
+    });
+  }, [activeConnection, activeDatabase, offlineCachedMode, openConnectionSession]);
+
+  const handleExportPopoverOpenChange = useCallback(
+    (open: boolean) => {
+      setExportPopoverOpen(open);
+      if (open) {
+        exportPollDelayRef.current = EXPORT_POLL_INITIAL_MS;
+        void refreshExportJobs();
+      } else {
+        setExportContext(null);
+      }
+    },
+    [refreshExportJobs]
   );
 
   const handleOpenObjectTab = useCallback(
     (obj: DatabaseCatalogItem, pinned: boolean) => {
       if (!activeConnection) return;
+      const targetDb = obj.database || activeDatabase || '';
+      const targetSchema = obj.schema || activeSchema || '';
+      const targetType = obj.type || 'table';
       const existing = tabs.find(
         (tb) =>
           tb.kind === 'table' &&
           tb.connectionId === activeConnection.id &&
-          tb.table === obj.name &&
-          (tb.schema || '') === (obj.schema || activeSchema || '')
+          (tb.database || '') === targetDb &&
+          (tb.schema || '') === targetSchema &&
+          tb.objectType === targetType &&
+          tb.table === obj.name
       );
       if (existing) {
+        if (existing.id !== activeTabIdRef.current) {
+          setSelectedCell(null);
+          setPendingInspectorEdit(null);
+          setExportContext(null);
+        }
         setActiveTabId(existing.id);
         if (pinned && !existing.pinned) {
           setTabs((prev) =>
@@ -567,16 +898,21 @@ export const DatabaseView: React.FC<Props> = ({
         title: obj.name,
         pinned,
         connectionId: activeConnection.id,
-        database: obj.database || activeDatabase || undefined,
-        schema: obj.schema || activeSchema || undefined,
+        database: targetDb || undefined,
+        schema: targetSchema || undefined,
         table: obj.name,
-        objectType: obj.type || 'table',
+        objectType: targetType,
         subView: 'data',
       };
 
+      setSelectedCell(null);
+      setPendingInspectorEdit(null);
+      setExportContext(null);
       setTabs((prev) => {
         if (!pinned) {
-          const previewIdx = prev.findIndex((tb) => tb.kind === 'table' && !tb.pinned);
+          const previewIdx = prev.findIndex(
+            (tb) => tb.kind === 'table' && !tb.pinned && tb.connectionId === activeConnection.id
+          );
           if (previewIdx >= 0 && !dirtyTabIds.has(prev[previewIdx].id)) {
             const next = [...prev];
             next[previewIdx] = newTab;
@@ -597,7 +933,8 @@ export const DatabaseView: React.FC<Props> = ({
       savedQueryId?: string,
       historyEntry?: DatabaseHistoryEntry
     ) => {
-      const connId = activeConnection?.id || connections[0]?.id || '';
+      const connId =
+        historyEntry?.connection_id || activeConnection?.id || connections[0]?.id || '';
       const num = queryCounterRef.current++;
       const tab: DatabaseWorkspaceTab = {
         id: `qry-${Date.now()}-${num}`,
@@ -611,10 +948,26 @@ export const DatabaseView: React.FC<Props> = ({
         savedQueryId,
         initialHistoryEntry: historyEntry,
       };
+      setSelectedCell(null);
+      setPendingInspectorEdit(null);
+      setExportContext(null);
       setTabs((prev) => [...prev, tab]);
       setActiveTabId(tab.id);
+      if (connId && connId !== activeConnId && connections.some((c) => c.id === connId)) {
+        setInspection(null);
+        setActiveConnId(connId);
+        onUpdatePreferences?.({ active_connection_id: connId });
+      }
     },
-    [activeConnection?.id, activeDatabase, activeSchema, connections, t]
+    [
+      activeConnId,
+      activeConnection?.id,
+      activeDatabase,
+      activeSchema,
+      connections,
+      onUpdatePreferences,
+      t,
+    ]
   );
 
   const commitCloseTab = useCallback(
@@ -623,19 +976,41 @@ export const DatabaseView: React.FC<Props> = ({
         const idx = prev.findIndex((tb) => tb.id === tabId);
         const next = prev.filter((tb) => tb.id !== tabId);
         if (activeTabId === tabId) {
-          const fallback = next[Math.max(0, idx - 1)] ?? next[0] ?? null;
+          const sameConnTabs = activeConnId
+            ? next.filter((tb) => tb.connectionId === activeConnId)
+            : next;
+          const fallback =
+            (sameConnTabs.length > 0
+              ? (sameConnTabs[Math.min(Math.max(0, idx - 1), sameConnTabs.length - 1)] ??
+                sameConnTabs[0])
+              : null) ?? null;
           setActiveTabId(fallback?.id ?? null);
+          setSelectedCell(null);
+          setPendingInspectorEdit(null);
+          setExportContext(null);
         }
         return next;
       });
-      setDirtyTabIds((prev) => {
-        if (!prev.has(tabId)) return prev;
-        const next = new Set(prev);
-        next.delete(tabId);
-        return next;
+      setStagedByTab((prev) => {
+        if (!(tabId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[tabId];
+        return copy;
+      });
+      setFailedMutationIdByTab((prev) => {
+        if (!(tabId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[tabId];
+        return copy;
+      });
+      setTableEditableByTab((prev) => {
+        if (!(tabId in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[tabId];
+        return copy;
       });
     },
-    [activeTabId]
+    [activeConnId, activeTabId]
   );
 
   const handleRequestCloseTab = useCallback(
@@ -652,14 +1027,31 @@ export const DatabaseView: React.FC<Props> = ({
   const handleTransactionOp = useCallback(
     async (op: 'begin' | 'commit' | 'rollback') => {
       if (!activeConnection || !session || txBusy || offlineCachedMode) return;
+      const seq = connSwitchSeqRef.current;
+      const targetConnId = activeConnection.id;
+      const targetSessionId = session.session_id;
       setTxBusy(true);
       try {
-        const res = await api.databaseTransaction(site.id, activeConnection.id, {
+        const res = await api.databaseTransaction(site.id, targetConnId, {
           op,
-          session_id: session.session_id,
+          session_id: targetSessionId,
           read_only: activeConnection.read_only,
         });
-        setSession(res.session);
+        if (
+          seq !== connSwitchSeqRef.current ||
+          activeSessionRef.current?.connId !== targetConnId ||
+          (targetSessionId && activeSessionRef.current?.sessionId !== targetSessionId)
+        ) {
+          return;
+        }
+        setSessionEntry({ connId: targetConnId, session: res.session });
+        if (res.session.session_id) {
+          activeSessionRef.current = {
+            connId: targetConnId,
+            sessionId: res.session.session_id,
+            mode: res.session.mode,
+          };
+        }
         pushToast(
           op === 'begin'
             ? t('db.toast_tx_started')
@@ -669,37 +1061,48 @@ export const DatabaseView: React.FC<Props> = ({
           'success'
         );
       } catch (err) {
+        if (seq !== connSwitchSeqRef.current) return;
         pushToast(formatErrorHint(err), 'error', 4500);
+        handleChildConnectionError(err);
       } finally {
         setTxBusy(false);
       }
     },
-    [activeConnection, offlineCachedMode, session, site.id, t, txBusy]
+    [activeConnection, handleChildConnectionError, offlineCachedMode, session, site.id, t, txBusy]
   );
 
-  const handleInspectDrivers = useCallback(async () => {
-    if (offlineCachedMode || inspectingDrivers) return;
-    setInspectingDrivers(true);
-    try {
-      const res = await api.inspectDatabaseDrivers(site.id, {
-        engine: activeConnection?.engine,
-        connection_id: activeConnection?.id,
-        libs: activeConnection?.java?.driver_libs,
-      });
-      setInspection(res.inspection);
-    } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
-    } finally {
-      setInspectingDrivers(false);
-    }
-  }, [
-    activeConnection?.engine,
-    activeConnection?.id,
-    activeConnection?.java?.driver_libs,
-    inspectingDrivers,
-    offlineCachedMode,
-    site.id,
-  ]);
+  const handleInspectDrivers = useCallback(
+    async (overrideConn?: DatabaseConnection) => {
+      if (offlineCachedMode) return;
+      const targetConn = overrideConn ?? activeConnection;
+      const targetConnId = targetConn?.id ?? null;
+      const inspectSeq = ++inspectSeqRef.current;
+      setInspectingDrivers(true);
+      try {
+        const res = await api.inspectDatabaseDrivers(site.id, {
+          engine: targetConn?.engine,
+          connection_id: targetConn?.id,
+          libs: targetConn?.java?.driver_libs,
+        });
+        if (
+          !mountedRef.current ||
+          inspectSeq !== inspectSeqRef.current ||
+          (targetConnId && targetConnId !== activeConnIdRef.current)
+        ) {
+          return;
+        }
+        setInspection(res.inspection);
+      } catch (err) {
+        if (inspectSeq !== inspectSeqRef.current) return;
+        pushToast(formatErrorHint(err), 'error');
+      } finally {
+        if (mountedRef.current && inspectSeq === inspectSeqRef.current) {
+          setInspectingDrivers(false);
+        }
+      }
+    },
+    [activeConnection, offlineCachedMode, site.id]
+  );
 
   // Workbench keyboard shortcuts: Cmd+P (Quick Jump), Cmd+B (Sidebar), Cmd+. (Inspector)
   useEffect(() => {
@@ -731,24 +1134,36 @@ export const DatabaseView: React.FC<Props> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isTabActiveRef, onUpdatePreferences]);
 
-  // Pointer drag resizing for left sidebar & right inspector
+  // Pointer drag resizing for left sidebar & right inspector with full pointercancel/blur/unmount cleanup
   const startSidebarResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
+      dragCleanupRef.current?.();
       const startX = e.clientX;
       const startW = sidebarWidth;
       let latest = startW;
+      let finished = false;
       const onMove = (ev: PointerEvent) => {
         latest = Math.max(180, Math.min(420, startW + (ev.clientX - startX)));
         setSidebarWidth(latest);
       };
-      const onUp = () => {
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
         window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        window.removeEventListener('blur', cleanup);
+        if (dragCleanupRef.current === cleanup) {
+          dragCleanupRef.current = null;
+        }
         onUpdatePreferences?.({ sidebar_width: latest });
       };
+      dragCleanupRef.current = cleanup;
       window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
+      window.addEventListener('blur', cleanup);
     },
     [onUpdatePreferences, sidebarWidth]
   );
@@ -756,20 +1171,32 @@ export const DatabaseView: React.FC<Props> = ({
   const startInspectorResize = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
+      dragCleanupRef.current?.();
       const startX = e.clientX;
       const startW = inspectorWidth;
       let latest = startW;
+      let finished = false;
       const onMove = (ev: PointerEvent) => {
         latest = Math.max(240, Math.min(520, startW - (ev.clientX - startX)));
         setInspectorWidth(latest);
       };
-      const onUp = () => {
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
         window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        window.removeEventListener('blur', cleanup);
+        if (dragCleanupRef.current === cleanup) {
+          dragCleanupRef.current = null;
+        }
         onUpdatePreferences?.({ inspector_width: latest });
       };
+      dragCleanupRef.current = cleanup;
       window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
+      window.addEventListener('blur', cleanup);
     },
     [inspectorWidth, onUpdatePreferences]
   );
@@ -839,6 +1266,9 @@ export const DatabaseView: React.FC<Props> = ({
         session={session}
         capabilities={capabilities}
         connecting={connecting}
+        disconnected={Boolean(
+          !offlineCachedMode && activeConnection && !connecting && (!session || connectionError)
+        )}
         offlineCachedMode={offlineCachedMode}
         databases={databases}
         schemas={schemas}
@@ -849,7 +1279,7 @@ export const DatabaseView: React.FC<Props> = ({
         activeExportCount={activeExportCount}
         txBusy={txBusy}
         exportPopoverOpen={exportPopoverOpen}
-        onExportPopoverOpenChange={setExportPopoverOpen}
+        onExportPopoverOpenChange={handleExportPopoverOpenChange}
         exportPopoverContent={
           <DatabaseExportPopover
             siteId={site.id}
@@ -860,10 +1290,22 @@ export const DatabaseView: React.FC<Props> = ({
               (activeConnection
                 ? {
                     connectionId: activeConnection.id,
-                    database: activeDatabase || undefined,
-                    schema: activeSchema || undefined,
-                    table: activeTab?.kind === 'table' ? activeTab.table : undefined,
-                    sourceSql: activeTab?.kind === 'query' ? activeTab.sql : undefined,
+                    database:
+                      activeTab && activeTab.connectionId === activeConnection.id
+                        ? activeTab.database || activeDatabase || undefined
+                        : activeDatabase || undefined,
+                    schema:
+                      activeTab && activeTab.connectionId === activeConnection.id
+                        ? activeTab.schema || activeSchema || undefined
+                        : activeSchema || undefined,
+                    table:
+                      activeTab?.kind === 'table' && activeTab.connectionId === activeConnection.id
+                        ? activeTab.table
+                        : undefined,
+                    sourceSql:
+                      activeTab?.kind === 'query' && activeTab.connectionId === activeConnection.id
+                        ? activeTab.sql
+                        : undefined,
                   }
                 : null)
             }
@@ -897,10 +1339,12 @@ export const DatabaseView: React.FC<Props> = ({
               activeConnection,
               session?.session_id,
               activeDatabase,
-              activeSchema
+              activeSchema,
+              { refresh: true, isStateful: session?.mode === 'stateful' }
             );
           }
         }}
+        onReconnectDatabase={handleReconnectDatabase}
         onToggleSidebar={() => {
           setSidebarOpen((v) => {
             const next = !v;
@@ -924,7 +1368,10 @@ export const DatabaseView: React.FC<Props> = ({
         onTransactionOp={(op) => void handleTransactionOp(op)}
       />
 
-      {connections.length === 0 ? (
+      {connections.length === 0 &&
+      history.length === 0 &&
+      savedQueries.length === 0 &&
+      tabs.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center p-6">
           <EmptyState
             size="page"
@@ -1084,7 +1531,7 @@ export const DatabaseView: React.FC<Props> = ({
                     <button
                       type="button"
                       className="flex min-w-0 flex-1 items-center gap-1 text-left"
-                      onClick={() => setActiveTabId(tb.id)}
+                      onClick={() => handleActivateTab(tb)}
                       onDoubleClick={() => {
                         if (!tb.pinned) {
                           setTabs((prev) =>
@@ -1154,13 +1601,18 @@ export const DatabaseView: React.FC<Props> = ({
                     ]}
                   />
                 </div>
-              ) : activeTab.kind === 'table' && activeConnection ? (
+              ) : activeTab.kind === 'table' && activeTabConnection ? (
                 <DatabaseTableTab
-                  key={activeTab.id}
+                  key={`${activeTab.id}:${activeTabConnection.id}`}
+                  tabId={activeTab.id}
+                  tabConnectionId={activeTab.connectionId}
                   siteId={site.id}
-                  connection={activeConnection}
-                  sessionId={session?.session_id}
-                  capabilities={capabilities}
+                  connection={activeTabConnection}
+                  sessionId={
+                    activeTabConnection.id === activeConnId ? session?.session_id : undefined
+                  }
+                  connecting={activeTabConnection.id === activeConnId ? isSessionPending : true}
+                  capabilities={activeTabConnection.id === activeConnId ? capabilities : null}
                   database={activeTab.database}
                   schema={activeTab.schema}
                   table={activeTab.table}
@@ -1168,6 +1620,40 @@ export const DatabaseView: React.FC<Props> = ({
                   subView={activeTab.subView}
                   pageSize={pageSize}
                   offlineCachedMode={offlineCachedMode}
+                  stagedMutations={stagedByTab[activeTab.id] ?? EMPTY_STAGED_MUTATIONS}
+                  failedMutationId={failedMutationIdByTab[activeTab.id] ?? null}
+                  onChangeStagedMutations={(updater) => {
+                    const targetTabId = activeTab.id;
+                    setStagedByTab((prev) => {
+                      const cur = prev[targetTabId] ?? EMPTY_STAGED_MUTATIONS;
+                      const next = typeof updater === 'function' ? updater(cur) : updater;
+                      if (next.length === 0) {
+                        if (!(targetTabId in prev)) return prev;
+                        const copy = { ...prev };
+                        delete copy[targetTabId];
+                        return copy;
+                      }
+                      return { ...prev, [targetTabId]: next };
+                    });
+                  }}
+                  onChangeFailedMutationId={(id) => {
+                    const targetTabId = activeTab.id;
+                    setFailedMutationIdByTab((prev) => {
+                      if (id === null) {
+                        if (!(targetTabId in prev)) return prev;
+                        const copy = { ...prev };
+                        delete copy[targetTabId];
+                        return copy;
+                      }
+                      return { ...prev, [targetTabId]: id };
+                    });
+                  }}
+                  onEditabilityChange={(canEdit) => {
+                    const targetTabId = activeTab.id;
+                    setTableEditableByTab((prev) =>
+                      prev[targetTabId] === canEdit ? prev : { ...prev, [targetTabId]: canEdit }
+                    );
+                  }}
                   onChangeSubView={(subView) =>
                     setTabs((prev) =>
                       prev.map((tb) =>
@@ -1183,13 +1669,13 @@ export const DatabaseView: React.FC<Props> = ({
                   onOpenSqlInQueryTab={(sqlText) => handleOpenNewQueryTab(sqlText)}
                   onRequestExport={(sourceSql, table) => {
                     setExportContext({
-                      connectionId: activeConnection.id,
+                      connectionId: activeTabConnection.id,
                       database: activeTab.database,
                       schema: activeTab.schema,
                       table,
                       sourceSql,
                     });
-                    setExportPopoverOpen(true);
+                    handleExportPopoverOpenChange(true);
                   }}
                   onSelectCell={(cell) => {
                     setSelectedCell(cell);
@@ -1197,26 +1683,26 @@ export const DatabaseView: React.FC<Props> = ({
                       setInspectorOpen(true);
                     }
                   }}
-                  onDirtyStateChange={(dirty) => {
-                    setDirtyTabIds((prev) => {
-                      const has = prev.has(activeTab.id);
-                      if (has === dirty) return prev;
-                      const next = new Set(prev);
-                      if (dirty) next.add(activeTab.id);
-                      else next.delete(activeTab.id);
-                      return next;
-                    });
-                  }}
                   onAuthOrDriverError={handleAuthOrDriverError}
+                  onConnectionError={handleChildConnectionError}
+                  onReconnectDatabase={handleReconnectDatabase}
                   pendingInspectorEdit={pendingInspectorEdit}
                 />
               ) : activeTab.kind === 'query' ? (
                 <DatabaseQueryTab
-                  key={activeTab.id}
+                  key={`${activeTab.id}:${activeTabConnection?.id ?? 'none'}`}
+                  tabId={activeTab.id}
+                  tabConnectionId={activeTab.connectionId}
                   siteId={site.id}
-                  connection={activeConnection}
-                  session={session}
-                  capabilities={capabilities}
+                  connection={activeTabConnection}
+                  session={
+                    activeTabConnection && activeTabConnection.id === activeConnId ? session : null
+                  }
+                  capabilities={
+                    activeTabConnection && activeTabConnection.id === activeConnId
+                      ? capabilities
+                      : null
+                  }
                   database={activeTab.database || activeDatabase || undefined}
                   schema={activeTab.schema || activeSchema || undefined}
                   sql={activeTab.sql}
@@ -1239,7 +1725,7 @@ export const DatabaseView: React.FC<Props> = ({
                   }}
                   onSaveQuery={async (qName, qSql) => {
                     const res = await api.createDatabaseSavedQuery(site.id, {
-                      connection_id: activeConnection?.id ?? null,
+                      connection_id: activeTabConnection?.id ?? activeConnection?.id ?? null,
                       name: qName,
                       sql_text: qSql,
                     });
@@ -1248,14 +1734,14 @@ export const DatabaseView: React.FC<Props> = ({
                     onCacheSummaryChange?.();
                   }}
                   onRequestExport={(sourceSql) => {
-                    if (!activeConnection) return;
+                    if (!activeTabConnection) return;
                     setExportContext({
-                      connectionId: activeConnection.id,
-                      database: activeDatabase || undefined,
-                      schema: activeSchema || undefined,
+                      connectionId: activeTabConnection.id,
+                      database: activeTab.database || activeDatabase || undefined,
+                      schema: activeTab.schema || activeSchema || undefined,
                       sourceSql,
                     });
-                    setExportPopoverOpen(true);
+                    handleExportPopoverOpenChange(true);
                   }}
                   onSelectCell={(cell) => {
                     setSelectedCell(cell);
@@ -1265,6 +1751,8 @@ export const DatabaseView: React.FC<Props> = ({
                   }}
                   onQueryExecuted={() => void refreshHistoryAndCache()}
                   onAuthOrDriverError={handleAuthOrDriverError}
+                  onConnectionError={handleChildConnectionError}
+                  onReconnectDatabase={handleReconnectDatabase}
                 />
               ) : null}
             </div>
@@ -1291,31 +1779,35 @@ export const DatabaseView: React.FC<Props> = ({
                 selectedCell={selectedCell}
                 editable={
                   activeTab?.kind === 'table' &&
-                  !offlineCachedMode &&
-                  !activeConnection?.read_only &&
-                  capabilities?.structured_mutate !== false
+                  selectedCell?.tabId === activeTab.id &&
+                  tableEditableByTab[activeTab.id] === true
                 }
                 offlineCachedMode={offlineCachedMode}
                 transfers={transfers}
                 onChangeTab={setInspectorTab}
                 onEditField={
-                  selectedCell
+                  selectedCell &&
+                  activeTab?.kind === 'table' &&
+                  selectedCell.tabId === activeTab.id &&
+                  tableEditableByTab[activeTab.id]
                     ? (colName, nextValue) => {
                         setPendingInspectorEdit({
                           nonce: Date.now(),
+                          tabId: activeTab.id,
+                          rowKey: selectedCell.rowKey,
                           rowIndex: selectedCell.rowIndex,
                           mutationId: selectedCell.mutationId,
                           colName,
                           value: nextValue,
                         });
                         setSelectedCell((prev) =>
-                          prev
+                          prev && prev.tabId === activeTab.id
                             ? {
                                 ...prev,
                                 value: prev.column.name === colName ? nextValue : prev.value,
                                 row: { ...prev.row, [colName]: nextValue },
                               }
-                            : null
+                            : prev
                         );
                       }
                     : undefined
@@ -1342,7 +1834,7 @@ export const DatabaseView: React.FC<Props> = ({
                     setConnections((prev) =>
                       prev.map((c) => (c.id === updated.connection.id ? updated.connection : c))
                     );
-                    await handleInspectDrivers();
+                    await handleInspectDrivers(updated.connection);
                   } catch (err) {
                     pushToast(formatErrorHint(err), 'error');
                   }
@@ -1366,10 +1858,27 @@ export const DatabaseView: React.FC<Props> = ({
             const exists = prev.some((c) => c.id === saved.id);
             return exists ? prev.map((c) => (c.id === saved.id ? saved : c)) : [saved, ...prev];
           });
+          if (saved.id !== activeConnId) {
+            setSelectedCell(null);
+            setPendingInspectorEdit(null);
+            setExportContext(null);
+            setInspection(null);
+            const curTab = tabsRef.current.find((tb) => tb.id === activeTabIdRef.current);
+            if (curTab && curTab.connectionId !== saved.id) {
+              const nextTab = tabsRef.current.find((tb) => tb.connectionId === saved.id) ?? null;
+              setActiveTabId(nextTab?.id ?? null);
+            }
+          }
           setActiveConnId(saved.id);
           onUpdatePreferences?.({ active_connection_id: saved.id });
         }}
         onDeleted={(deletedId) => {
+          if (activeSessionRef.current?.connId === deletedId) {
+            closeActiveSessionIfStateful();
+          }
+          const removedTabIds = new Set(
+            tabsRef.current.filter((tb) => tb.connectionId === deletedId).map((tb) => tb.id)
+          );
           setConnections((prev) => {
             const next = prev.filter((c) => c.id !== deletedId);
             if (activeConnId === deletedId) {
@@ -1377,7 +1886,33 @@ export const DatabaseView: React.FC<Props> = ({
             }
             return next;
           });
-          setTabs((prev) => prev.filter((tb) => tb.connectionId !== deletedId));
+          setTabs((prev) => {
+            const next = prev.filter((tb) => tb.connectionId !== deletedId);
+            if (activeTabIdRef.current && removedTabIds.has(activeTabIdRef.current)) {
+              setActiveTabId(next[0]?.id ?? null);
+              setSelectedCell(null);
+              setPendingInspectorEdit(null);
+              setExportContext(null);
+            }
+            return next;
+          });
+          if (removedTabIds.size > 0) {
+            setStagedByTab((prev) => {
+              const copy = { ...prev };
+              for (const id of removedTabIds) delete copy[id];
+              return copy;
+            });
+            setFailedMutationIdByTab((prev) => {
+              const copy = { ...prev };
+              for (const id of removedTabIds) delete copy[id];
+              return copy;
+            });
+            setTableEditableByTab((prev) => {
+              const copy = { ...prev };
+              for (const id of removedTabIds) delete copy[id];
+              return copy;
+            });
+          }
         }}
         onJumpDriverDiagnostics={() => {
           setInspectorOpen(true);

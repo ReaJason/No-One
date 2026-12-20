@@ -38,6 +38,8 @@ import { useI18n } from '@/lib/i18n';
 import type { DatabaseCellValue, DatabaseColumnMeta, DatabaseStagedMutation } from '@/types';
 
 export interface SelectedGridCell {
+  tabId?: string;
+  rowKey?: string;
   rowIndex: number;
   columnIndex: number;
   column: DatabaseColumnMeta;
@@ -48,11 +50,14 @@ export interface SelectedGridCell {
 }
 
 interface Props {
+  tabId?: string;
   columns: DatabaseColumnMeta[];
   rows: DatabaseCellValue[][];
+  rowKeys?: string[];
   loading?: boolean;
   elapsedMs?: number;
   hasMore?: boolean;
+  canFetchMore?: boolean;
   cursorId?: string;
   truncated?: boolean;
   budgetExhausted?: boolean;
@@ -61,18 +66,25 @@ interface Props {
   schema?: string;
   tableName?: string;
   editable?: boolean;
+  editingDisabled?: boolean;
   sortColumn?: string;
   sortDirection?: 'asc' | 'desc';
   stagedMutations?: DatabaseStagedMutation[];
-  failedMutationIndex?: number | null;
+  failedMutationId?: string | null;
+  selectedRowKey?: string | null;
   selectedRowIndex?: number | null;
   selectedColumnIndex?: number | null;
   onSortColumn?: (colName: string) => void;
   onSelectCell?: (cell: SelectedGridCell) => void;
-  onStageCellEdit?: (rowIndex: number, colName: string, nextValue: DatabaseCellValue) => void;
+  onStageCellEdit?: (
+    rowKey: string,
+    rowIndex: number,
+    colName: string,
+    nextValue: DatabaseCellValue
+  ) => void;
   onStageInsertEdit?: (mutationId: string, colName: string, nextValue: DatabaseCellValue) => void;
   onRemoveInsertDraft?: (mutationId: string) => void;
-  onToggleDeleteRow?: (rowIndex: number) => void;
+  onToggleDeleteRow?: (rowKey: string, rowIndex: number) => void;
   onFetchMore?: () => Promise<void> | void;
 }
 
@@ -81,11 +93,14 @@ const MIN_COL_WIDTH = 72;
 const MAX_COL_WIDTH = 560;
 
 export const DatabaseDataGrid: React.FC<Props> = ({
+  tabId,
   columns,
   rows,
+  rowKeys,
   loading = false,
   elapsedMs,
   hasMore = false,
+  canFetchMore,
   cursorId,
   truncated = false,
   budgetExhausted = false,
@@ -94,10 +109,12 @@ export const DatabaseDataGrid: React.FC<Props> = ({
   schema,
   tableName = '',
   editable = false,
+  editingDisabled = false,
   sortColumn,
   sortDirection = 'asc',
   stagedMutations = [],
-  failedMutationIndex = null,
+  failedMutationId = null,
+  selectedRowKey = null,
   selectedRowIndex = null,
   selectedColumnIndex = null,
   onSortColumn,
@@ -113,14 +130,19 @@ export const DatabaseDataGrid: React.FC<Props> = ({
   const [selectedRows, setSelectedRows] = useState<Set<number>>(() => new Set());
   const [editingCell, setEditingCell] = useState<{
     key: string;
+    rowKey?: string;
     rowIndex?: number;
     mutationId?: string;
     colName: string;
     draft: string;
+    dirty: boolean;
   } | null>(null);
   const [fetchingMore, setFetchingMore] = useState(false);
   const fetchingMoreRef = useRef(false);
   const failedRowRef = useRef<HTMLTableRowElement | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+
+  const canInteractEdit = editable && !editingDisabled;
 
   // Reset row selection when dataset shape changes
   useEffect(() => {
@@ -128,72 +150,98 @@ export const DatabaseDataGrid: React.FC<Props> = ({
     setEditingCell(null);
   }, [columns, tableName]);
 
+  // Close inline editor when editing is frozen (e.g. during batch commit)
+  useEffect(() => {
+    if (editingDisabled) {
+      setEditingCell(null);
+    }
+  }, [editingDisabled]);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
+  }, []);
+
   // Scroll failed staged mutation row into view on constraint conflict
   useEffect(() => {
-    if (failedMutationIndex !== null && failedMutationIndex >= 0 && failedRowRef.current) {
+    if (failedMutationId && failedRowRef.current) {
       failedRowRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
-  }, [failedMutationIndex]);
+  }, [failedMutationId]);
 
   const insertDrafts = useMemo(
     () => stagedMutations.filter((m) => m.op === 'insert'),
     [stagedMutations]
   );
 
-  const updatesByRow = useMemo(() => {
-    const map = new Map<number, DatabaseStagedMutation>();
+  const updatesByRowKey = useMemo(() => {
+    const map = new Map<string, DatabaseStagedMutation>();
     for (const m of stagedMutations) {
-      if (m.op === 'update' && m.rowIndex !== undefined) {
-        map.set(m.rowIndex, m);
+      if (m.op === 'update' && m.rowKey) {
+        map.set(m.rowKey, m);
       }
     }
     return map;
   }, [stagedMutations]);
 
-  const deletesByRow = useMemo(() => {
-    const set = new Set<number>();
+  const deletesByRowKey = useMemo(() => {
+    const map = new Map<string, DatabaseStagedMutation>();
     for (const m of stagedMutations) {
-      if (m.op === 'delete' && m.rowIndex !== undefined) {
-        set.add(m.rowIndex);
+      if (m.op === 'delete' && m.rowKey) {
+        map.set(m.rowKey, m);
       }
     }
-    return set;
+    return map;
   }, [stagedMutations]);
 
-  const failedMutationId = useMemo(() => {
-    if (
-      failedMutationIndex === null ||
-      failedMutationIndex < 0 ||
-      failedMutationIndex >= stagedMutations.length
-    ) {
-      return null;
+  const rowKeyCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!rowKeys) return counts;
+    for (const rk of rowKeys) {
+      if (!rk) continue;
+      counts.set(rk, (counts.get(rk) ?? 0) + 1);
     }
-    return stagedMutations[failedMutationIndex]?.id ?? null;
-  }, [failedMutationIndex, stagedMutations]);
+    return counts;
+  }, [rowKeys]);
 
   const handleResizePointerDown = useCallback(
     (colName: string, e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
       e.stopPropagation();
+      resizeCleanupRef.current?.();
       const startX = e.clientX;
       const startW = colWidths[colName] ?? DEFAULT_COL_WIDTH;
+      let finished = false;
       const onMove = (moveEv: PointerEvent) => {
         const delta = moveEv.clientX - startX;
         const nextW = Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, startW + delta));
         setColWidths((prev) => ({ ...prev, [colName]: nextW }));
       };
-      const onUp = () => {
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
         window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        window.removeEventListener('blur', cleanup);
+        if (resizeCleanupRef.current === cleanup) {
+          resizeCleanupRef.current = null;
+        }
       };
+      resizeCleanupRef.current = cleanup;
       window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
+      window.addEventListener('blur', cleanup);
     },
     [colWidths]
   );
 
+  const showLoadMore = Boolean(onFetchMore && (canFetchMore ?? Boolean(hasMore && cursorId)));
+
   const handleLoadMore = useCallback(async () => {
-    if (!onFetchMore || !hasMore || fetchingMoreRef.current) return;
+    if (!onFetchMore || !showLoadMore || fetchingMoreRef.current) return;
     fetchingMoreRef.current = true;
     setFetchingMore(true);
     try {
@@ -202,32 +250,40 @@ export const DatabaseDataGrid: React.FC<Props> = ({
       fetchingMoreRef.current = false;
       setFetchingMore(false);
     }
-  }, [hasMore, onFetchMore]);
+  }, [onFetchMore, showLoadMore]);
 
   const buildRowRecord = useCallback(
-    (row: DatabaseCellValue[], rowIdx: number): Record<string, DatabaseCellValue> => {
+    (row: DatabaseCellValue[], rowKey: string): Record<string, DatabaseCellValue> => {
       const rec: Record<string, DatabaseCellValue> = {};
-      const staged = updatesByRow.get(rowIdx);
+      const staged = rowKey ? updatesByRowKey.get(rowKey) : undefined;
       columns.forEach((col, cIdx) => {
         const base = row[cIdx] ?? null;
         rec[col.name] = staged && col.name in staged.values ? staged.values[col.name] : base;
       });
       return rec;
     },
-    [columns, updatesByRow]
+    [columns, updatesByRowKey]
   );
 
   const commitInlineEdit = useCallback(
-    (nextVal: DatabaseCellValue) => {
+    (nextVal: DatabaseCellValue, force = false) => {
       if (!editingCell) return;
+      if (!canInteractEdit) {
+        setEditingCell(null);
+        return;
+      }
+      if (!force && !editingCell.dirty) {
+        setEditingCell(null);
+        return;
+      }
       if (editingCell.mutationId) {
         onStageInsertEdit?.(editingCell.mutationId, editingCell.colName, nextVal);
-      } else if (editingCell.rowIndex !== undefined) {
-        onStageCellEdit?.(editingCell.rowIndex, editingCell.colName, nextVal);
+      } else if (editingCell.rowKey && editingCell.rowIndex !== undefined) {
+        onStageCellEdit?.(editingCell.rowKey, editingCell.rowIndex, editingCell.colName, nextVal);
       }
       setEditingCell(null);
     },
-    [editingCell, onStageCellEdit, onStageInsertEdit]
+    [canInteractEdit, editingCell, onStageCellEdit, onStageInsertEdit]
   );
 
   const handleCopySelected = useCallback(
@@ -451,6 +507,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                         type="button"
                         size="icon-xs"
                         variant="ghost"
+                        disabled={editingDisabled}
                         aria-label={t('db.remove_draft_row')}
                         onClick={() => onRemoveInsertDraft?.(draft.id)}
                       >
@@ -460,9 +517,18 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                   )}
                   {columns.map((col, cIdx) => {
                     const width = colWidths[col.name] ?? DEFAULT_COL_WIDTH;
-                    const cellVal = draft.values[col.name] ?? null;
+                    const hasExplicitValue = col.name in draft.values;
+                    const cellVal = hasExplicitValue ? (draft.values[col.name] ?? null) : null;
                     const editKey = `ins:${draft.id}:${col.name}`;
                     const isEditing = editingCell?.key === editKey;
+                    const draftRowRecord = columns.reduce<Record<string, DatabaseCellValue>>(
+                      (acc, c) => {
+                        acc[c.name] =
+                          c.name in draft.values ? (draft.values[c.name] ?? null) : null;
+                        return acc;
+                      },
+                      {}
+                    );
                     return (
                       <td
                         key={col.name}
@@ -470,22 +536,27 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                         className="border-r border-border/60 px-2 py-1 align-middle"
                         onClick={() =>
                           onSelectCell?.({
+                            tabId,
                             rowIndex: -1 - dIdx,
                             columnIndex: cIdx,
                             column: col,
                             value: cellVal,
-                            row: draft.values,
+                            row: draftRowRecord,
                             isNewRow: true,
                             mutationId: draft.id,
                           })
                         }
                         onDoubleClick={() => {
-                          if (!editable) return;
+                          if (!canInteractEdit) return;
                           setEditingCell({
                             key: editKey,
                             mutationId: draft.id,
                             colName: col.name,
-                            draft: cellVal === null || isBinaryCell(cellVal) ? '' : String(cellVal),
+                            draft:
+                              !hasExplicitValue || cellVal === null || isBinaryCell(cellVal)
+                                ? ''
+                                : String(cellVal),
+                            dirty: false,
                           });
                         }}
                       >
@@ -495,9 +566,16 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                               size="sm"
                               autoFocus
                               value={editingCell.draft}
+                              placeholder={
+                                col.auto_increment
+                                  ? t('db.cell_auto_placeholder')
+                                  : col.default_value
+                                    ? col.default_value
+                                    : ''
+                              }
                               onChange={(e) =>
                                 setEditingCell((prev) =>
-                                  prev ? { ...prev, draft: e.target.value } : null
+                                  prev ? { ...prev, draft: e.target.value, dirty: true } : null
                                 )
                               }
                               onKeyDown={(e) => {
@@ -517,15 +595,28 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                               type="button"
                               onMouseDown={(e) => {
                                 e.preventDefault();
-                                commitInlineEdit(null);
+                                commitInlineEdit(null, true);
                               }}
                               className="shrink-0 rounded border border-border px-1 font-mono text-[10px] text-muted-foreground hover:text-foreground"
                             >
                               NULL
                             </button>
                           </div>
-                        ) : (
+                        ) : hasExplicitValue ? (
                           renderCellContent(cellVal, col)
+                        ) : (
+                          <span
+                            data-cell-kind="default"
+                            className="inline-flex max-w-full items-center truncate rounded-sm border border-dashed border-border/80 bg-muted/40 px-1 font-mono text-[10px] italic text-muted-foreground"
+                          >
+                            {col.auto_increment
+                              ? t('db.cell_auto_placeholder')
+                              : col.default_value !== null &&
+                                  col.default_value !== undefined &&
+                                  col.default_value !== ''
+                                ? `${t('db.cell_default_placeholder')}: ${col.default_value}`
+                                : t('db.cell_default_placeholder')}
+                          </span>
                         )}
                       </td>
                     );
@@ -535,20 +626,24 @@ export const DatabaseDataGrid: React.FC<Props> = ({
             })}
 
             {rows.map((row, rIdx) => {
-              const stagedUpdate = updatesByRow.get(rIdx);
-              const isDeleted = deletesByRow.has(rIdx);
+              const rowKey = rowKeys?.[rIdx] ?? '';
+              const trKey =
+                rowKey && (rowKeyCounts.get(rowKey) ?? 0) === 1 ? rowKey : `${rowKey}:${rIdx}`;
+              const stagedUpdate = rowKey ? updatesByRowKey.get(rowKey) : undefined;
+              const stagedDelete = rowKey ? deletesByRowKey.get(rowKey) : undefined;
+              const isDeleted = Boolean(stagedDelete);
               const isRowSelected = selectedRows.has(rIdx);
-              const isRowFocused = selectedRowIndex === rIdx;
-              const isFailedRow =
-                (stagedUpdate && stagedUpdate.id === failedMutationId) ||
-                (isDeleted &&
-                  stagedMutations.some(
-                    (m) => m.op === 'delete' && m.rowIndex === rIdx && m.id === failedMutationId
-                  ));
+              const isRowFocused =
+                selectedRowKey && rowKey ? selectedRowKey === rowKey : selectedRowIndex === rIdx;
+              const isFailedRow = Boolean(
+                failedMutationId &&
+                ((stagedUpdate && stagedUpdate.id === failedMutationId) ||
+                  (stagedDelete && stagedDelete.id === failedMutationId))
+              );
 
               return (
                 <tr
-                  key={rIdx}
+                  key={trKey}
                   ref={isFailedRow ? failedRowRef : undefined}
                   data-testid={`db-grid-row-${rIdx}`}
                   className={cn(
@@ -583,9 +678,12 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                         type="button"
                         size="icon-xs"
                         variant={isDeleted ? 'secondary' : 'ghost'}
+                        disabled={editingDisabled || !rowKey}
                         aria-label={isDeleted ? t('db.undo_delete_row') : t('db.mark_delete_row')}
                         data-testid={`db-grid-delete-row-${rIdx}`}
-                        onClick={() => onToggleDeleteRow?.(rIdx)}
+                        onClick={() => {
+                          if (rowKey) onToggleDeleteRow?.(rowKey, rIdx);
+                        }}
                       >
                         <HugeiconsIcon
                           icon={isDeleted ? UndoIcon : Delete02Icon}
@@ -600,7 +698,9 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                     const baseVal = row[cIdx] ?? null;
                     const isCellModified = Boolean(stagedUpdate && col.name in stagedUpdate.values);
                     const effectiveVal = isCellModified ? stagedUpdate!.values[col.name] : baseVal;
-                    const editKey = `row:${rIdx}:${col.name}`;
+                    const editKey = rowKey
+                      ? `row:${rowKey}:${col.name}`
+                      : `row:${rIdx}:${col.name}`;
                     const isEditing = editingCell?.key === editKey;
                     const isCellFocused = isRowFocused && selectedColumnIndex === cIdx;
 
@@ -616,20 +716,31 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                         )}
                         onClick={() =>
                           onSelectCell?.({
+                            tabId,
+                            rowKey: rowKey || undefined,
                             rowIndex: rIdx,
                             columnIndex: cIdx,
                             column: col,
                             value: effectiveVal,
-                            row: buildRowRecord(row, rIdx),
+                            row: buildRowRecord(row, rowKey),
                           })
                         }
                         onDoubleClick={() => {
-                          if (!editable || isDeleted || isBinaryCell(effectiveVal)) return;
+                          if (
+                            !canInteractEdit ||
+                            !rowKey ||
+                            isDeleted ||
+                            isBinaryCell(effectiveVal)
+                          ) {
+                            return;
+                          }
                           setEditingCell({
                             key: editKey,
+                            rowKey,
                             rowIndex: rIdx,
                             colName: col.name,
                             draft: effectiveVal === null ? '' : String(effectiveVal),
+                            dirty: false,
                           });
                         }}
                       >
@@ -641,7 +752,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                               value={editingCell.draft}
                               onChange={(e) =>
                                 setEditingCell((prev) =>
-                                  prev ? { ...prev, draft: e.target.value } : null
+                                  prev ? { ...prev, draft: e.target.value, dirty: true } : null
                                 )
                               }
                               onKeyDown={(e) => {
@@ -661,7 +772,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                               type="button"
                               onMouseDown={(e) => {
                                 e.preventDefault();
-                                commitInlineEdit(null);
+                                commitInlineEdit(null, effectiveVal !== null);
                               }}
                               className="shrink-0 rounded border border-border px-1 font-mono text-[10px] text-muted-foreground hover:text-foreground"
                             >
@@ -734,7 +845,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
             </DropdownMenu>
           )}
 
-          {hasMore && cursorId && onFetchMore && (
+          {showLoadMore && (
             <Button
               type="button"
               size="xs"

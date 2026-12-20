@@ -42,6 +42,7 @@ interface Props {
   session: DatabaseSession | null;
   capabilities: DatabaseCapabilities | null;
   connecting: boolean;
+  disconnected?: boolean;
   offlineCachedMode: boolean;
   databases: string[];
   schemas: string[];
@@ -60,6 +61,7 @@ interface Props {
   onSelectDatabase: (db: string) => void;
   onSelectSchema: (schema: string) => void;
   onRefreshCatalog: () => void;
+  onReconnectDatabase?: () => void;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
   onOpenQuickJump: () => void;
@@ -73,6 +75,7 @@ export const DatabaseContextBar: React.FC<Props> = ({
   session,
   capabilities,
   connecting,
+  disconnected = false,
   offlineCachedMode,
   databases,
   schemas,
@@ -91,6 +94,7 @@ export const DatabaseContextBar: React.FC<Props> = ({
   onSelectDatabase,
   onSelectSchema,
   onRefreshCatalog,
+  onReconnectDatabase,
   onToggleSidebar,
   onToggleInspector,
   onOpenQuickJump,
@@ -335,6 +339,24 @@ export const DatabaseContextBar: React.FC<Props> = ({
                 />
               </Button>
             </TooltipLabel>
+
+            {disconnected && !offlineCachedMode && onReconnectDatabase && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={connecting}
+                data-testid="db-reconnect-btn"
+                onClick={onReconnectDatabase}
+              >
+                {connecting ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                )}
+                {t('db.reconnect_database')}
+              </Button>
+            )}
           </>
         )}
       </div>

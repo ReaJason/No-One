@@ -1,6 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { Bookmark01Icon, Download01Icon, PlayIcon, StopIcon } from '@hugeicons/core-free-icons';
+import {
+  Bookmark01Icon,
+  Download01Icon,
+  PlayIcon,
+  RefreshIcon,
+  StopIcon,
+} from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
 import { api, classifyError, formatErrorHint, type AppError } from '@/api';
@@ -36,7 +42,21 @@ import type {
 
 type QueryRunState = 'idle' | 'running' | 'cancelling';
 
+const RECONNECTABLE_DB_ERROR_CODES = new Set([
+  'connection_lost',
+  'connect_failed',
+  'session_not_found',
+  'session_expired',
+  'worker_affinity_lost',
+]);
+
+function normalizeDatabaseResults(res: DatabaseResult): DatabaseResult[] {
+  return res.results && res.results.length > 0 ? res.results : [res];
+}
+
 interface Props {
+  tabId: string;
+  tabConnectionId: string;
   siteId: string;
   connection: DatabaseConnection | null;
   session: DatabaseSession | null;
@@ -56,9 +76,13 @@ interface Props {
   onSelectCell: (cell: SelectedGridCell | null) => void;
   onQueryExecuted: () => void;
   onAuthOrDriverError?: (err: unknown) => void;
+  onConnectionError?: (err: unknown) => void;
+  onReconnectDatabase?: () => void;
 }
 
 export const DatabaseQueryTab: React.FC<Props> = ({
+  tabId,
+  tabConnectionId,
   siteId,
   connection,
   session,
@@ -78,6 +102,8 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   onSelectCell,
   onQueryExecuted,
   onAuthOrDriverError,
+  onConnectionError,
+  onReconnectDatabase,
 }) => {
   const { t, locale } = useI18n();
   const [cursorOffset, setCursorOffset] = useState(0);
@@ -89,6 +115,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   const [atomicBatch, setAtomicBatch] = useState(true);
   const [runState, setRunState] = useState<QueryRunState>('idle');
   const [results, setResults] = useState<DatabaseResult[]>([]);
+  const [executedSqlByResult, setExecutedSqlByResult] = useState<string[]>([]);
   const [activeResultIdx, setActiveResultIdx] = useState(0);
   const [runError, setRunError] = useState<AppError | null>(null);
   const [selectedRowIdx, setSelectedRowIdx] = useState<number | null>(null);
@@ -100,8 +127,14 @@ export const DatabaseQueryTab: React.FC<Props> = ({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+  const splitDragCleanupRef = useRef<(() => void) | null>(null);
   const runSeqRef = useRef(0);
   const activeCursorIdRef = useRef<string | undefined>(undefined);
+
+  const isConnectionBound = Boolean(
+    connection && (!tabConnectionId || tabConnectionId === connection.id)
+  );
 
   // Hydrate offline preview from history entry when opened from history
   useEffect(() => {
@@ -110,7 +143,11 @@ export const DatabaseQueryTab: React.FC<Props> = ({
     try {
       const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as DatabaseResult;
       if (parsed && typeof parsed === 'object') {
-        setResults([parsed]);
+        const normalized = normalizeDatabaseResults(parsed);
+        setResults(normalized);
+        setExecutedSqlByResult(
+          normalized.map((item) => item.sql || initialHistoryEntry?.sql_text || '')
+        );
         setActiveResultIdx(0);
       }
     } catch {
@@ -121,6 +158,8 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      fetchAbortRef.current?.abort();
+      splitDragCleanupRef.current?.();
     };
   }, []);
 
@@ -131,32 +170,37 @@ export const DatabaseQueryTab: React.FC<Props> = ({
 
   const executeStatements = useCallback(
     async (mode: 'current' | 'all') => {
-      if (!connection || offlineCachedMode || runState !== 'idle') return;
+      if (!connection || !isConnectionBound || offlineCachedMode || runState !== 'idle') return;
       const trimmed = sql.trim();
       if (!trimmed) return;
 
       let targetSql = trimmed;
-      let statements: string[] | undefined;
+      let isMultiStatement = false;
+      let plannedSpans: string[] = [trimmed];
 
       if (mode === 'current') {
         if (selectionRange.end > selectionRange.start) {
           targetSql = sql.slice(selectionRange.start, selectionRange.end).trim();
         } else {
-          const hit = findStatementAtCursor(sql, cursorOffset);
+          const hit = findStatementAtCursor(sql, cursorOffset, connection.engine);
           if (hit) targetSql = hit.text;
         }
+        plannedSpans = targetSql ? [targetSql] : [];
       } else {
-        const spans = splitSqlStatements(sql);
+        const spans = splitSqlStatements(sql, connection.engine);
         if (spans.length > 1) {
-          statements = spans.map((s) => s.text);
+          isMultiStatement = true;
+          plannedSpans = spans.map((s) => s.text);
         } else if (spans.length === 1) {
           targetSql = spans[0].text;
+          plannedSpans = [targetSql];
         }
       }
 
-      if (!targetSql && (!statements || statements.length === 0)) return;
+      if (!targetSql && !isMultiStatement) return;
 
       abortRef.current?.abort();
+      fetchAbortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       const seq = ++runSeqRef.current;
@@ -165,13 +209,12 @@ export const DatabaseQueryTab: React.FC<Props> = ({
       setRunError(null);
 
       try {
-        const useExecuteEndpoint = mode === 'all' && Boolean(statements && statements.length > 1);
-        const res = useExecuteEndpoint
+        const res = isMultiStatement
           ? await api.executeDatabase(
               siteId,
               connection.id,
               {
-                statements,
+                sql: trimmed,
                 atomic: atomicBatch,
                 session_id: session?.session_id,
                 database,
@@ -194,9 +237,11 @@ export const DatabaseQueryTab: React.FC<Props> = ({
             );
 
         if (ctrl.signal.aborted || seq !== runSeqRef.current) return;
-        const normalized =
-          res.result.results && res.result.results.length > 0 ? res.result.results : [res.result];
+        const normalized = normalizeDatabaseResults(res.result);
         setResults(normalized);
+        setExecutedSqlByResult(
+          normalized.map((item, idx) => item.sql || plannedSpans[idx] || targetSql)
+        );
         setActiveResultIdx(0);
         activeCursorIdRef.current = normalized[0]?.cursor_id;
         onQueryExecuted();
@@ -204,6 +249,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
         if (ctrl.signal.aborted || seq !== runSeqRef.current) return;
         setRunError(classifyError(err, locale));
         onAuthOrDriverError?.(err);
+        onConnectionError?.(err);
         onQueryExecuted();
       } finally {
         if (seq === runSeqRef.current) {
@@ -216,10 +262,12 @@ export const DatabaseQueryTab: React.FC<Props> = ({
       connection,
       cursorOffset,
       database,
+      isConnectionBound,
       locale,
       maxRows,
       offlineCachedMode,
       onAuthOrDriverError,
+      onConnectionError,
       onQueryExecuted,
       runState,
       schema,
@@ -237,6 +285,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
     setRunState('cancelling');
     runSeqRef.current++;
     abortRef.current?.abort();
+    fetchAbortRef.current?.abort();
 
     // Invalidate any stale cursor_id from previous result sets
     const staleCursor = activeCursorIdRef.current;
@@ -257,7 +306,10 @@ export const DatabaseQueryTab: React.FC<Props> = ({
           })
           .catch(() => {});
       }
-      pushToast(t('db.toast_query_cancelled'), 'info');
+      pushToast(
+        canCancel ? t('db.toast_query_cancelled') : t('db.toast_query_aborted_local'),
+        'info'
+      );
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
     } finally {
@@ -268,6 +320,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   const handleFetchMore = useCallback(async () => {
     if (
       !connection ||
+      !isConnectionBound ||
       !activeResult?.cursor_id ||
       !activeResult.has_more ||
       offlineCachedMode ||
@@ -275,21 +328,27 @@ export const DatabaseQueryTab: React.FC<Props> = ({
     ) {
       return;
     }
+    const seq = runSeqRef.current;
     const targetIdx = activeResultIdx;
     const cursorId = activeResult.cursor_id;
+    fetchAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    fetchAbortRef.current = ctrl;
     try {
-      const res = await api.fetchDatabaseCursor(siteId, connection.id, {
-        session_id: session?.session_id,
-        cursor_id: cursorId,
-        max_rows: maxRows,
-      });
-      // Guard against cancelled/invalidated cursor
-      if (activeCursorIdRef.current && activeCursorIdRef.current !== cursorId && targetIdx === 0) {
-        return;
-      }
+      const res = await api.fetchDatabaseCursor(
+        siteId,
+        connection.id,
+        {
+          session_id: session?.session_id,
+          cursor_id: cursorId,
+          max_rows: maxRows,
+        },
+        ctrl.signal
+      );
+      if (ctrl.signal.aborted || seq !== runSeqRef.current) return;
       setResults((prev) =>
         prev.map((item, idx) => {
-          if (idx !== targetIdx) return item;
+          if (idx !== targetIdx || item.cursor_id !== cursorId) return item;
           return {
             ...item,
             rows: [...(item.rows || []), ...(res.result.rows || [])],
@@ -301,18 +360,22 @@ export const DatabaseQueryTab: React.FC<Props> = ({
           };
         })
       );
-      if (targetIdx === 0) {
+      if (targetIdx === 0 && activeCursorIdRef.current === cursorId) {
         activeCursorIdRef.current = res.result.cursor_id;
       }
     } catch (err) {
+      if (ctrl.signal.aborted || seq !== runSeqRef.current) return;
       pushToast(formatErrorHint(err), 'error');
+      onConnectionError?.(err);
     }
   }, [
     activeResult,
     activeResultIdx,
     connection,
+    isConnectionBound,
     maxRows,
     offlineCachedMode,
+    onConnectionError,
     runState,
     session?.session_id,
     siteId,
@@ -321,20 +384,32 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   const handleSplitPointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
+      splitDragCleanupRef.current?.();
       const container = containerRef.current;
       if (!container) return;
       const rect = container.getBoundingClientRect();
+      let finished = false;
       const onMove = (moveEv: PointerEvent) => {
         const rel = (moveEv.clientY - rect.top) / Math.max(1, rect.height);
         const clamped = Math.max(0.2, Math.min(0.8, Math.round(rel * 100) / 100));
         onChangeSplitRatio(clamped);
       };
-      const onUp = () => {
+      const cleanup = () => {
+        if (finished) return;
+        finished = true;
         window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        window.removeEventListener('blur', cleanup);
+        if (splitDragCleanupRef.current === cleanup) {
+          splitDragCleanupRef.current = null;
+        }
       };
+      splitDragCleanupRef.current = cleanup;
       window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
+      window.addEventListener('blur', cleanup);
     },
     [onChangeSplitRatio]
   );
@@ -355,7 +430,21 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   const editorPercent = Math.round(Math.max(0.2, Math.min(0.8, splitRatio)) * 100);
 
   const hasSelection = selectionRange.end > selectionRange.start;
-  const statementCount = useMemo(() => splitSqlStatements(sql).length, [sql]);
+  const statementCount = useMemo(
+    () => splitSqlStatements(sql, connection?.engine).length,
+    [connection?.engine, sql]
+  );
+
+  const exportTargetSql = useMemo(() => {
+    const activeExecuted = executedSqlByResult[activeResultIdx]?.trim();
+    if (activeExecuted) return activeExecuted;
+    const hit = findStatementAtCursor(sql, cursorOffset, connection?.engine);
+    return hit?.text || sql.trim();
+  }, [activeResultIdx, connection?.engine, cursorOffset, executedSqlByResult, sql]);
+
+  const showReconnectAction = Boolean(
+    runError && RECONNECTABLE_DB_ERROR_CODES.has(runError.code) && onReconnectDatabase
+  );
 
   return (
     <div
@@ -370,7 +459,13 @@ export const DatabaseQueryTab: React.FC<Props> = ({
             type="button"
             size="xs"
             variant="default"
-            disabled={!connection || offlineCachedMode || runState !== 'idle' || !sql.trim()}
+            disabled={
+              !connection ||
+              !isConnectionBound ||
+              offlineCachedMode ||
+              runState !== 'idle' ||
+              !sql.trim()
+            }
             data-testid="db-query-run-btn"
             onClick={() => void executeStatements('current')}
           >
@@ -387,7 +482,9 @@ export const DatabaseQueryTab: React.FC<Props> = ({
               type="button"
               size="xs"
               variant="outline"
-              disabled={!connection || offlineCachedMode || runState !== 'idle'}
+              disabled={
+                !connection || !isConnectionBound || offlineCachedMode || runState !== 'idle'
+              }
               data-testid="db-query-run-all-btn"
               onClick={() => void executeStatements('all')}
             >
@@ -409,7 +506,11 @@ export const DatabaseQueryTab: React.FC<Props> = ({
               ) : (
                 <HugeiconsIcon icon={StopIcon} strokeWidth={2} data-icon="inline-start" />
               )}
-              {runState === 'cancelling' ? t('db.cancelling') : t('common.cancel')}
+              {runState === 'cancelling'
+                ? t('db.cancelling')
+                : canCancel
+                  ? t('common.cancel')
+                  : t('db.stop_waiting')}
             </Button>
           )}
 
@@ -456,9 +557,9 @@ export const DatabaseQueryTab: React.FC<Props> = ({
             type="button"
             size="xs"
             variant="ghost"
-            disabled={!connection || offlineCachedMode || !sql.trim()}
+            disabled={!connection || !isConnectionBound || offlineCachedMode || !exportTargetSql}
             data-testid="db-query-export-btn"
-            onClick={() => onRequestExport(sql)}
+            onClick={() => onRequestExport(exportTargetSql)}
           >
             <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
             {t('db.export')}
@@ -530,8 +631,22 @@ export const DatabaseQueryTab: React.FC<Props> = ({
         )}
 
         {runError ? (
-          <div className="p-4">
+          <div className="flex flex-col gap-2 p-4">
             <ErrorFeedbackPanel error={runError} showTechnicalDetails />
+            {showReconnectAction && (
+              <div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="db-query-reconnect-btn"
+                  onClick={onReconnectDatabase}
+                >
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                  {t('db.reconnect_database')}
+                </Button>
+              </div>
+            )}
           </div>
         ) : !activeResult ? (
           <div className="flex flex-1 items-center justify-center p-4">
@@ -571,6 +686,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
           </div>
         ) : (
           <DatabaseDataGrid
+            tabId={tabId}
             columns={activeResult.columns ?? []}
             rows={activeResult.rows ?? []}
             loading={runState === 'running'}
@@ -587,7 +703,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
             onSelectCell={(cell) => {
               setSelectedRowIdx(cell.rowIndex);
               setSelectedColIdx(cell.columnIndex);
-              onSelectCell(cell);
+              onSelectCell({ ...cell, tabId });
             }}
             onFetchMore={handleFetchMore}
           />

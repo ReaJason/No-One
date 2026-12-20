@@ -1241,6 +1241,7 @@ export const api = {
       table?: string;
       name_pattern?: string;
       limit?: number;
+      refresh?: boolean;
       params?: Record<string, unknown>;
     },
     signal?: AbortSignal

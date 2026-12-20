@@ -1898,6 +1898,7 @@ export interface DatabaseInspectionResult {
     language?: string;
     version?: string;
     class_major?: number;
+    bits?: number;
     arch?: string;
   };
   jars?: DatabaseDriverJarInfo[];
@@ -1960,7 +1961,14 @@ export interface DatabaseExportJob {
   engine?: string;
   format: DatabaseExportFormat;
   source_sql?: string;
+  table_ref?: {
+    database?: string;
+    schema?: string;
+    table?: string;
+    order_cols?: string[];
+  };
   table_ref_json?: string;
+  options?: DatabaseExportOptions;
   options_json?: string;
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   rows_written: number;
@@ -1999,6 +2007,7 @@ export interface DatabaseFilterCondition {
 export interface DatabaseStagedMutation {
   id: string;
   op: 'insert' | 'update' | 'delete';
+  rowKey?: string;
   rowIndex?: number;
   keys?: Record<string, DatabaseCellValue>;
   values: Record<string, DatabaseCellValue>;

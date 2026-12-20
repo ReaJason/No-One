@@ -16,8 +16,12 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
+import { useTabActiveRef } from '@/hooks/useTabActive';
 import { useI18n } from '@/lib/i18n';
 import type { DatabaseStagedMutation } from '@/types';
+
+const OPEN_MODAL_SELECTOR =
+  '[role="dialog"][data-state="open"], [role="dialog"][data-open], [role="alertdialog"][data-state="open"], [role="alertdialog"][data-open]';
 
 interface Props {
   engine?: string;
@@ -43,6 +47,7 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
   onCommitAll,
 }) => {
   const { t } = useI18n();
+  const isTabActiveRef = useTabActiveRef('database');
   const [previewOpen, setPreviewOpen] = useState(false);
 
   const counts = useMemo(() => {
@@ -62,10 +67,12 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
     [database, engine, mutations, schema, table]
   );
 
-  // Cmd+S / Ctrl+S commits staged changes with submitting re-entry guard
+  // Cmd+S / Ctrl+S commits staged changes only when Database tab is active and no modal dialog is open
   useEffect(() => {
     if (mutations.length === 0 || disabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!isTabActiveRef.current || e.defaultPrevented || previewOpen) return;
+      if (document.querySelector(OPEN_MODAL_SELECTOR)) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         if (!submitting) {
@@ -75,7 +82,7 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [disabled, mutations.length, onCommitAll, submitting]);
+  }, [disabled, isTabActiveRef, mutations.length, onCommitAll, previewOpen, submitting]);
 
   if (mutations.length === 0) return null;
 
