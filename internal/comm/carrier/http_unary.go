@@ -17,6 +17,7 @@ import (
 
 type UnaryHTTPCarrier struct {
 	cfg           EndpointConfig
+	routes        *EndpointRouteSelector
 	client        *http.Client
 	timeout       time.Duration
 	profile       traffic.TrafficProfile
@@ -43,6 +44,10 @@ func NewUnaryHTTPCarrier(cfg EndpointConfig) (*UnaryHTTPCarrier, error) {
 			return nil, &TransportError{Code: ErrCodeProtocolError, Message: err.Error(), Err: err}
 		}
 	}
+	routes, err := NewEndpointRouteSelector(cfg.Endpoint, cfg.OperationURLs, cfg.UploadURLs, cfg.RouteStrategy)
+	if err != nil {
+		return nil, err
+	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
@@ -54,6 +59,7 @@ func NewUnaryHTTPCarrier(cfg EndpointConfig) (*UnaryHTTPCarrier, error) {
 	}
 	return &UnaryHTTPCarrier{
 		cfg:           cfg,
+		routes:        routes,
 		client:        client,
 		timeout:       timeout,
 		profile:       profile,
@@ -150,7 +156,7 @@ func notifyBootstrap(onBootstrap func([envelope.EndpointIDSize]byte, [8]byte), t
 
 func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byte, error) {
 	codec := traffic.HTTPFrameCodec{Profile: c.profile}
-	req, err := newProfileHTTPRequest(ctx, c.cfg.Endpoint, c.profile, c.customHeaders, c.customQuery, wire, time.Now())
+	req, err := newProfileHTTPRequest(ctx, c.routes.Pick(ctx), c.profile, c.customHeaders, c.customQuery, wire, time.Now())
 	if err != nil {
 		return nil, err
 	}

@@ -15,7 +15,8 @@ import (
 )
 
 type WebSocketCarrier struct {
-	cfg EndpointConfig
+	cfg    EndpointConfig
+	routes *EndpointRouteSelector
 }
 
 func NewWebSocketCarrier(cfg EndpointConfig) (*WebSocketCarrier, error) {
@@ -28,7 +29,11 @@ func NewWebSocketCarrier(cfg EndpointConfig) (*WebSocketCarrier, error) {
 	if _, err := ValidateCustomQueryParams(cfg.CustomQueryParams); err != nil {
 		return nil, err
 	}
-	return &WebSocketCarrier{cfg: cfg}, nil
+	routes, err := NewEndpointRouteSelector(cfg.Endpoint, cfg.OperationURLs, cfg.UploadURLs, cfg.RouteStrategy)
+	if err != nil {
+		return nil, err
+	}
+	return &WebSocketCarrier{cfg: cfg, routes: routes}, nil
 }
 
 func (c *WebSocketCarrier) Mode() handshake.TransportMode {
@@ -36,7 +41,7 @@ func (c *WebSocketCarrier) Mode() handshake.TransportMode {
 }
 
 func (c *WebSocketCarrier) Dial(ctx context.Context) (mux.FrameTransport, error) {
-	u, err := parseWebSocketEndpointURL(c.cfg.Endpoint)
+	u, err := parseWebSocketEndpointURL(c.routes.Pick(ctx))
 	if err != nil {
 		return nil, err
 	}

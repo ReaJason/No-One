@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"noone/internal/comm/carrier"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
@@ -360,6 +361,7 @@ func (s *endpointSession) PluginLoad(ctx context.Context, req PluginLoadRequest)
 }
 
 func (s *endpointSession) pluginLoadWithCarrier(ctx context.Context, req PluginLoadRequest, forceUnary bool) (*PluginLoadResponse, error) {
+	ctx = carrier.WithRequestClass(ctx, carrier.RequestClassUpload)
 	if s.isRevoked() {
 		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
 	}

@@ -409,6 +409,9 @@ func (c *Client) execContextWithOptions(ctx context.Context, args map[string]any
 		callCtx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
+	if action, ok := args["action"].([]byte); ok && string(action) == "upload" {
+		callCtx = carrier.WithRequestClass(callCtx, carrier.RequestClassUpload)
+	}
 	if len(allowedRoots) > 0 {
 		roots := make([]any, len(allowedRoots))
 		for i, root := range allowedRoots {
@@ -2652,6 +2655,7 @@ func (c *Client) ensurePluginLoadedForStream(ctx context.Context) {
 }
 
 func (c *Client) uploadReaderStream(ctx context.Context, remotePath string, r io.Reader, totalSize int64, opts TransferOptions, allowedRoots []string, onProgress func(TransferProgress)) (*UploadResponse, bool, error) {
+	ctx = carrier.WithRequestClass(ctx, carrier.RequestClassUpload)
 	if c.pc.ActiveTransport() == handshake.TransportUnaryHTTP {
 		return nil, false, nil
 	}

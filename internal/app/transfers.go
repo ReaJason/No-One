@@ -1106,6 +1106,9 @@ func (s *Service) TransferStagingDir() (string, error) {
 
 func (s *Service) StartFileUploadTransfer(ctx context.Context, actor Actor, siteID string, in StartUploadTransferInput) (*FileTransferTask, error) {
 	reqPath := sanitizePath(in.RemotePath)
+	if split := s.uploadPayloadSplitBytes(ctx, siteID); split > 0 {
+		in.ChunkSize = split
+	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, in.AllowedRoots)
 	chunkMaxRetries := fsmanager.DefaultChunkMaxRetries
 	if in.ChunkMaxRetries != nil {

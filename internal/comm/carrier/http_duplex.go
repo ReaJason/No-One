@@ -36,6 +36,7 @@ const (
 // HTTPDuplexCarrier uses authenticated in-band control frames and profile-shaped HTTP requests.
 type HTTPDuplexCarrier struct {
 	cfg           EndpointConfig
+	routes        *EndpointRouteSelector
 	profile       traffic.TrafficProfile
 	customHeaders map[string]string
 	customQuery   map[string]string
@@ -60,7 +61,11 @@ func NewHTTPDuplexCarrier(cfg EndpointConfig) (*HTTPDuplexCarrier, error) {
 			return nil, &TransportError{Code: ErrCodeProtocolError, Message: err.Error(), Err: err}
 		}
 	}
-	return &HTTPDuplexCarrier{cfg: cfg, profile: profile, customHeaders: headers, customQuery: query}, nil
+	routes, err := NewEndpointRouteSelector(cfg.Endpoint, cfg.OperationURLs, cfg.UploadURLs, cfg.RouteStrategy)
+	if err != nil {
+		return nil, err
+	}
+	return &HTTPDuplexCarrier{cfg: cfg, routes: routes, profile: profile, customHeaders: headers, customQuery: query}, nil
 }
 
 func (c *HTTPDuplexCarrier) Mode() handshake.TransportMode {
@@ -101,7 +106,7 @@ func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 		return nil, err
 	}
 	downCtx, downCancel := context.WithCancel(context.Background())
-	req, err := newProfileHTTPRequest(downCtx, c.cfg.Endpoint, c.profile, c.customHeaders, c.customQuery, wire, time.Now())
+	req, err := newProfileHTTPRequest(downCtx, c.routes.Pick(downCtx), c.profile, c.customHeaders, c.customQuery, wire, time.Now())
 	if err != nil {
 		downCancel()
 		return nil, err
@@ -171,7 +176,7 @@ func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 	}
 	upCtx, upCancel := context.WithCancel(context.Background())
 	transport := &httpDuplexTransport{
-		cfg: c.cfg, profile: c.profile, customHeaders: c.customHeaders, customQuery: c.customQuery,
+		cfg: c.cfg, routes: c.routes, profile: c.profile, customHeaders: c.customHeaders, customQuery: c.customQuery,
 		channelID: channelID, resp: resp, reader: bufio.NewReaderSize(resp.Body, duplexReadBufferBytes),
 		downClient: downClient, upClient: upClient,
 		downCancel: downCancel, upCtx: upCtx, upCancel: upCancel,
@@ -190,6 +195,7 @@ type uplinkItem struct {
 
 type httpDuplexTransport struct {
 	cfg           EndpointConfig
+	routes        *EndpointRouteSelector
 	profile       traffic.TrafficProfile
 	customHeaders map[string]string
 	customQuery   map[string]string
@@ -426,6 +432,13 @@ func (t *httpDuplexTransport) failQueued(err error) {
 	}
 }
 
+func (t *httpDuplexTransport) pickEndpoint(ctx context.Context) string {
+	if t.routes != nil {
+		return t.routes.Pick(ctx)
+	}
+	return t.cfg.Endpoint
+}
+
 func (t *httpDuplexTransport) uplinkContext() context.Context {
 	if t.upCtx != nil {
 		return t.upCtx
@@ -471,7 +484,7 @@ func (t *httpDuplexTransport) postBatch(batch []uplinkItem) error {
 	}
 	reqCtx, cancelReq := t.batchRequestContext(batch)
 	defer cancelReq()
-	req, err := newProfileHTTPRequest(reqCtx, t.cfg.Endpoint, t.profile, t.customHeaders, t.customQuery, wire, time.Now())
+	req, err := newProfileHTTPRequest(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, wire, time.Now())
 	if err != nil {
 		return err
 	}

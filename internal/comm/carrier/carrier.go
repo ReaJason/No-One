@@ -68,6 +68,9 @@ func (e *TransportError) Unwrap() error {
 
 type EndpointConfig struct {
 	Endpoint          string
+	OperationURLs     []string
+	UploadURLs        []string
+	RouteStrategy     string
 	ProxyURL          string
 	TLSVerify         bool
 	CACertPEM         string
