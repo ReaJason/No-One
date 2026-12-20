@@ -277,6 +277,20 @@ func (r *Runner) runCLI(ctx context.Context, javaBin, jarPath, label string, max
 	return bytes.TrimSpace(stdoutBuf.Bytes()), nil
 }
 
+// NormalizeShellTool validates the requested memory-shell tool, mapping the
+// empty value to the default NoOne connector generator.
+func NormalizeShellTool(raw string) (string, error) {
+	tool := strings.ToLower(strings.TrimSpace(raw))
+	switch tool {
+	case "", "noone":
+		return "noone", nil
+	case "suo5":
+		return "suo5", nil
+	default:
+		return "", fmt.Errorf("unsupported shell_tool %q (expected noone or suo5)", raw)
+	}
+}
+
 // Generate runs javagen-cli.jar via stdin/stdout JSON and validates the response.
 func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) (*Response, error) {
 	if ctx == nil {
@@ -295,6 +309,17 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 		return nil, fmt.Errorf("%w: invalid site identity: %w", ErrInvalidInput, err)
 	}
 	siteBaseIDHex := hex.EncodeToString(siteBaseID[:])
+	shellTool, toolErr := NormalizeShellTool(opts.ShellTool)
+	if toolErr != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidInput, toolErr)
+	}
+	opts.ShellTool = shellTool
+	if shellTool == "suo5" {
+		// Suo5 has its own HTTP tunnel protocol and traffic gate; the NNEP
+		// traffic contract and traffic_match do not apply.
+		opts.TrafficProfile = nil
+		opts.TrafficMatch = nil
+	}
 	if opts.TrafficProfile != nil {
 		withHash, hashErr := opts.TrafficProfile.WithHash()
 		if hashErr != nil {
@@ -341,6 +366,9 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 		Obfuscation:             opts.Obfuscation,
 		ObfuscationScope:        strings.TrimSpace(opts.ObfuscationScope),
 		Packer:                  normalizePacker(opts.Packer),
+		ShellTool:               shellTool,
+		Suo5HeaderName:          strings.TrimSpace(opts.Suo5HeaderName),
+		Suo5HeaderValue:         opts.Suo5HeaderValue,
 		URLPattern:              strings.TrimSpace(opts.URLPattern),
 		ClassName:               strings.TrimSpace(opts.ClassName),
 		TrafficMatch:            opts.TrafficMatch,
@@ -386,6 +414,30 @@ func ValidateOptions(opts JavaOptions) error {
 	if err := validateCapabilityCombination(c, comp, opts.TargetJDK, packer); err != nil {
 		return err
 	}
+	shellTool, toolErr := NormalizeShellTool(opts.ShellTool)
+	if toolErr != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidInput, toolErr)
+	}
+	if shellTool == "suo5" {
+		headerName := strings.TrimSpace(opts.Suo5HeaderName)
+		if headerName != "" {
+			if len(headerName) > 128 {
+				return fmt.Errorf("%w: suo5_header_name is too long", ErrInvalidInput)
+			}
+			for i := 0; i < len(headerName); i++ {
+				if !traffic.IsHeaderTokenChar(headerName[i]) {
+					return fmt.Errorf("%w: invalid character in suo5_header_name", ErrInvalidInput)
+				}
+			}
+		}
+		if strings.ContainsAny(opts.Suo5HeaderValue, "\r\n") {
+			return fmt.Errorf("%w: suo5_header_value must not contain CR/LF", ErrInvalidInput)
+		}
+		if len(opts.Suo5HeaderValue) > 512 {
+			return fmt.Errorf("%w: suo5_header_value exceeds 512 bytes", ErrInvalidInput)
+		}
+	}
+	validateTraffic := shellTool != "suo5"
 
 	if className := strings.TrimSpace(opts.ClassName); className != "" {
 		if !reClassName.MatchString(className) {
@@ -402,7 +454,7 @@ func ValidateOptions(opts JavaOptions) error {
 			return fmt.Errorf("%w: unsupported obfuscation_scope=%s", ErrInvalidInput, opts.ObfuscationScope)
 		}
 	}
-	if opts.TrafficProfile != nil {
+	if validateTraffic && opts.TrafficProfile != nil {
 		if err := opts.TrafficProfile.Validate(); err != nil {
 			return fmt.Errorf("%w: traffic_profile: %w", ErrInvalidInput, err)
 		}
@@ -416,6 +468,9 @@ func ValidateOptions(opts JavaOptions) error {
 		return fmt.Errorf("%w: url_pattern is required for %s", ErrInvalidInput, comp)
 	}
 
+	if !validateTraffic {
+		return nil
+	}
 	if opts.TrafficMatch != nil {
 		mode := strings.ToLower(strings.TrimSpace(opts.TrafficMatch.Mode))
 		switch mode {

@@ -1638,3 +1638,64 @@ func TestValidateOptionsSharedJSONContract(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateOptionsSuo5ShellTool(t *testing.T) {
+	for raw, want := range map[string]string{"": "noone", "noone": "noone", "NoOne": "noone", "suo5": "suo5", " SUO5 ": "suo5"} {
+		got, err := NormalizeShellTool(raw)
+		if err != nil || got != want {
+			t.Fatalf("NormalizeShellTool(%q) = %q, %v; want %q", raw, got, err, want)
+		}
+	}
+	if _, err := NormalizeShellTool("other"); err == nil {
+		t.Fatal("expected unsupported shell tool to be rejected")
+	}
+	base := JavaOptions{
+		Container: "tomcat", Component: "filter", TargetJDK: 8, Packer: "jsp",
+		ShellTool: "suo5", Suo5HeaderName: "X-Suo5-Gate", Suo5HeaderValue: "gate-token",
+	}
+	if err := ValidateOptions(base); err != nil {
+		t.Fatalf("valid Suo5 options rejected: %v", err)
+	}
+	withAutoHeader := base
+	withAutoHeader.Suo5HeaderName = ""
+	withAutoHeader.Suo5HeaderValue = ""
+	if err := ValidateOptions(withAutoHeader); err != nil {
+		t.Fatalf("Suo5 options with default/random gate rejected: %v", err)
+	}
+	badName := base
+	badName.Suo5HeaderName = "Bad Header"
+	if err := ValidateOptions(badName); err == nil {
+		t.Fatal("invalid Suo5 header name accepted")
+	}
+	badValue := base
+	badValue.Suo5HeaderValue = "line1\r\nline2"
+	if err := ValidateOptions(badValue); err == nil {
+		t.Fatal("Suo5 header value with CR/LF accepted")
+	}
+	// The default NoOne tool still requires a traffic gate for non-standalone components.
+	noGate := JavaOptions{Container: "tomcat", Component: "filter", TargetJDK: 8, Packer: "jsp"}
+	if err := ValidateOptions(noGate); err == nil {
+		t.Fatal("default NoOne tool without traffic_match should still be rejected")
+	}
+}
+
+func TestServerCatalogAcceptsSuo5ShellTypes(t *testing.T) {
+	response := serverCatalogResponse{
+		SchemaVersion: SchemaVersion,
+		Servers: []ServerCatalogEntry{{
+			Name: "tomcat", MinimumTargetJREVersion: 6,
+			ShellTypes: []string{"Filter"}, Suo5ShellTypes: []string{"Filter", "Servlet"},
+		}},
+	}
+	if err := validateServerCatalog(response); err != nil {
+		t.Fatalf("Suo5 catalog rejected: %v", err)
+	}
+	cloned := cloneServerCatalog(response.Servers)
+	if len(cloned) != 1 || len(cloned[0].Suo5ShellTypes) != 2 || cloned[0].Suo5ShellTypes[1] != "Servlet" {
+		t.Fatalf("Suo5 catalog clone lost types: %+v", cloned)
+	}
+	response.Servers[0].Suo5ShellTypes = []string{" "}
+	if err := validateServerCatalog(response); err == nil {
+		t.Fatal("empty Suo5 shell type should be rejected")
+	}
+}

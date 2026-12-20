@@ -48,6 +48,18 @@ public class CliRequest {
     @SerializedName("packer")
     public String packer;
 
+    /** "noone" (default) or "suo5" memory-shell tool. */
+    @SerializedName("shell_tool")
+    public String shellTool;
+
+    /** Suo5 traffic gate header name (default User-Agent). */
+    @SerializedName("suo5_header_name")
+    public String suo5HeaderName;
+
+    /** Suo5 traffic gate header value (empty lets memshell-party sample a random value). */
+    @SerializedName("suo5_header_value")
+    public String suo5HeaderValue;
+
     @SerializedName("url_pattern")
     public String urlPattern;
 

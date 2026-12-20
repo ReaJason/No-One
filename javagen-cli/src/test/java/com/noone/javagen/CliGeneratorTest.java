@@ -877,4 +877,55 @@ class CliGeneratorTest {
             }
         }
     }
+    @Test
+    void suo5MemoryShellUsesDedicatedToolAndHeaderGate() throws Exception {
+        CliRequest req = baseRequest("tomcat", "filter", "jsp");
+        req.shellTool = "suo5";
+        req.trafficMatch = null;
+        req.trafficProfile = null;
+        req.suo5HeaderName = "X-Suo5-Gate";
+        req.suo5HeaderValue = "suo5-gate-token";
+        CliResponse response = Main.generate(req);
+        assertEquals("noone.javagen.v1", response.schemaVersion);
+        assertNotNull(response.connectorSha256);
+        assertEquals(1, response.artifacts.size());
+        assertEquals("utf8", response.artifacts.get(0).encoding);
+        assertTrue(response.artifacts.get(0).content.length() > 1000);
+        assertTrue(response.deployGuide.contains("Shell Tool: Suo5"), response.deployGuide);
+        assertTrue(response.deployGuide.contains("X-Suo5-Gate: suo5-gate-token"), response.deployGuide);
+        assertTrue(response.deployGuide.contains("suo5 -t"), response.deployGuide);
+        assertTrue(response.deployGuide.contains("-H \"X-Suo5-Gate: suo5-gate-token\""), response.deployGuide);
+
+        // Empty header value lets memshell-party sample a random gate, reported in the guide.
+        CliRequest auto = baseRequest("tomcat", "filter", "class");
+        auto.shellTool = "suo5";
+        auto.trafficMatch = null;
+        auto.trafficProfile = null;
+        auto.suo5HeaderName = "User-Agent";
+        auto.suo5HeaderValue = "";
+        CliResponse generated = Main.generate(auto);
+        assertEquals("base64", generated.artifacts.get(0).encoding);
+        assertTrue(generated.artifacts.get(0).filename.endsWith(".class"));
+        assertTrue(generated.deployGuide.contains("Traffic Gate: HTTP Header User-Agent: "), generated.deployGuide);
+        assertTrue(generated.deployGuide.contains(" --ua \""), generated.deployGuide);
+
+        boolean hasSuo5Types = Main.serverCatalog().servers.stream()
+                .anyMatch(server -> server.suo5ShellTypes != null && !server.suo5ShellTypes.isEmpty());
+        assertTrue(hasSuo5Types, "server catalog must expose suo5_shell_types");
+
+        assertThrows(IllegalArgumentException.class, () -> {
+            CliRequest bad = baseRequest("tomcat", "filter", "jsp");
+            bad.shellTool = "unsupported";
+            Main.generate(bad);
+        });
+        assertThrows(IllegalArgumentException.class, () -> {
+            CliRequest bad = baseRequest("tomcat", "filter", "jsp");
+            bad.shellTool = "suo5";
+            bad.trafficMatch = null;
+            bad.trafficProfile = null;
+            bad.suo5HeaderName = "Bad Header";
+            Main.generate(bad);
+        });
+    }
+
 }
