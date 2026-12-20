@@ -212,6 +212,11 @@ func (s *Server) Handler() http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := fmt.Sprintf("mcp_%d", time.Now().UnixNano())
+		opsecEnabled, opsecErr := s.app.OpsecEnabled(r.Context())
+		if opsecErr != nil {
+			opsecEnabled = true
+		}
+		r = r.WithContext(context.WithValue(r.Context(), opsecEnabledContextKey{}, opsecEnabled))
 
 		if !isAllowedLoopbackHost(r.Host) {
 			s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.host", "", "", "host_denied")

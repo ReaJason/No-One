@@ -251,6 +251,7 @@ func (s *Server) Handler() http.Handler {
 				writeErrCode(w, http.StatusUnauthorized, "unauthorized", "missing or invalid desktop session token")
 				return
 			}
+			s.applyOpsecHeaders(w, r, pattern)
 		}
 		mux.ServeHTTP(w, r)
 	})

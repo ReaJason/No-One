@@ -22,6 +22,7 @@ import (
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
 	"noone/internal/javagen"
+	"noone/internal/opsec"
 	"noone/internal/portscan"
 	"noone/internal/privilege"
 	"noone/internal/procnet"
@@ -59,10 +60,18 @@ func newToolSpec[In any](
 		AuditActions:  auditActions,
 		InputType:     reflect.TypeOf(zero),
 		Register: func(srv *mcp.Server) {
+			wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, map[string]any, error) {
+				res, out, err := handler(ctx, req, in)
+				return res, annotateToolOpsec(ctx, name, res, out), err
+			}
+			registeredDescription := description
+			if op, ok := opsec.ToolOperation(name); ok && op.NoOpsec && !strings.HasPrefix(registeredDescription, "[NO OPSEC] ") {
+				registeredDescription = "[NO OPSEC] " + registeredDescription
+			}
 			mcp.AddTool(srv, &mcp.Tool{
 				Name:        name,
-				Description: description,
-			}, handler)
+				Description: registeredDescription,
+			}, wrapped)
 		},
 	}
 }
@@ -83,6 +92,11 @@ func (s *Server) Tools() []ToolSpec {
 	specs = append(specs, s.cmdExecTools()...)
 	specs = append(specs, s.privilegeTools()...)
 	specs = append(specs, s.pluginManageTools()...)
+	for i := range specs {
+		if op, ok := opsec.ToolOperation(specs[i].Name); ok && op.NoOpsec && !strings.HasPrefix(specs[i].Description, "[NO OPSEC] ") {
+			specs[i].Description = "[NO OPSEC] " + specs[i].Description
+		}
+	}
 	return specs
 }
 

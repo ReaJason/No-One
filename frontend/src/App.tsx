@@ -31,6 +31,7 @@ import {
 import { FailedState } from '@/components/empty/FailedState';
 import { DeferredSiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { GroupModal } from '@/components/GroupModal';
+import { OpsecAlertHost } from '@/components/OpsecAlertHost';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { LocaleSwitcher } from '@/components/LocaleSwitcher';
 import { QuickSwitcher } from '@/components/QuickSwitcher';
@@ -1441,6 +1442,7 @@ function MainControlWindow({
         onSelectGroup={handleSelectGroup}
         onSwitchHubTab={switchHubTab}
       />
+      <OpsecAlertHost />
       <Toaster />
       <NotificationHost />
     </SidebarProvider>
