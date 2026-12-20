@@ -681,5 +681,6 @@ func runPHPEdgeAPCuSharedCache(t *testing.T, ctx context.Context, target phpMatr
 	assertPHPMatrixPortScanAllActions(t, ctx, env, actor, site.ID, target.portScanTargetPort)
 	assertPHPMatrixProcNetAllModes(t, ctx, env, actor, site.ID, target)
 	assertPHPMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, target)
+	assertPHPMatrixDBManagerAllActions(t, ctx, env, actor, site.ID)
 	assertPHPMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target)
 }

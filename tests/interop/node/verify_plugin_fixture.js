@@ -7,6 +7,8 @@ const path = require('path');
 const crypto = require('crypto');
 const http = require('http');
 const net = require('net');
+const zlib = require('zlib');
+const childProcess = require('child_process');
 const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, deriveKeys } = require(path.join(__dirname, '..', '..', '..', 'connectors', 'node', 'NoOneConnector.js'));
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-node-interop-'));
@@ -234,6 +236,127 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
       assert.strictEqual(pn20Res.data.ok.toString(), '1');
       request({ op: 'plugin_unload', plugin_id: '*' });
     }
+
+    const dbPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'db_manager', 'node', 'db_manager.js'));
+    async function callDb(dbArgs, withPayload) {
+      const n = Buffer.alloc(12);
+      n.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+      n.writeBigUInt64BE(BigInt(nonceCounter++), 4);
+      const req = { op: 'plugin_exec', plugin_id: 'db.manager', plugin_ver: '1.0.0', cache: true, args: dbArgs };
+      if (withPayload) req.payload = dbPayload;
+      const w = packFrame(keys, endpointID, 0, 0, n, crypto.randomBytes(16), 0, encodeNTLV(req));
+      const rw = await connector.handleInboundFrameAsync(w, Math.floor(Date.now() / 1000));
+      assert(rw, 'db.manager async response missing');
+      const iv = Buffer.alloc(16); iv.writeUInt32LE(1, 0); rw.copy(iv, 4, 20, 32);
+      const dec = crypto.createDecipheriv('chacha20', keys.e2cEnc, iv);
+      const parsed = decodeNTLV(Buffer.concat([dec.update(rw.subarray(56, rw.length - 16)), dec.final()]), true);
+      assert.strictEqual(parsed.status, 'ok');
+      return parsed.data;
+    }
+    function decodeDbJson(data) {
+      let raw = Buffer.isBuffer(data.rj) ? data.rj : Buffer.from(String(data.rj || ''), 'utf8');
+      if (data.z === 'g') raw = zlib.gunzipSync(raw);
+      if (data.sz) assert.strictEqual(raw.length, parseInt(String(data.sz), 10), 'db.manager sz mismatch');
+      return JSON.parse(raw.toString('utf8'));
+    }
+
+    const dbHello = await callDb({ a: 'hello' }, true);
+    assert.strictEqual(dbHello.ok, '1');
+    const helloObj = decodeDbJson(dbHello);
+    assert.strictEqual(helloObj.kind, 'hello');
+    assert.strictEqual(helloObj.runtime.language, 'nodejs');
+
+    const dbDrivers = await callDb({ a: 'drivers' }, false);
+    assert.strictEqual(dbDrivers.ok, '1');
+    assert.strictEqual(dbDrivers.z, 'g', 'db.manager drivers should use gzip compression');
+    const driversObj = decodeDbJson(dbDrivers);
+    assert.strictEqual(driversObj.kind, 'drivers');
+
+    const dbEmptyAction = await callDb({ a: '' }, false);
+    assert.strictEqual(dbEmptyAction.ok, '0');
+    assert.strictEqual(dbEmptyAction.error_code, 'invalid_argument');
+
+    const dbBadAction = await callDb({ a: 'unknown_action' }, false);
+    assert.strictEqual(dbBadAction.ok, '0');
+    assert.strictEqual(dbBadAction.error_code, 'engine_unsupported');
+
+    const sqlitePath = path.join(temp, 'interop.sqlite');
+    const dbMissingCli = await callDb({
+      a: 'test',
+      c: { engine: 'sqlite', database: sqlitePath, props: { cli_path: '/nonexistent/noone-sqlite3' } },
+    }, false);
+    assert.strictEqual(dbMissingCli.ok, '0');
+    assert.strictEqual(dbMissingCli.error_code, 'cli_missing');
+
+    const sqliteCheck = childProcess.spawnSync('sqlite3', ['--version'], { encoding: 'utf8' });
+    if (!sqliteCheck.error && sqliteCheck.status === 0) {
+      const sqliteSpec = { engine: 'sqlite', database: sqlitePath };
+      const initRes = await callDb({
+        a: 'exec',
+        c: sqliteSpec,
+        atomic: true,
+        st: [
+          'CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT, big_val INTEGER, bin_val BLOB, note TEXT)',
+          "INSERT INTO items (id, label, big_val, bin_val, note) VALUES (1, NULL, 9007199254740993, X'000102FEFF', '中文🚀')",
+        ],
+      }, false);
+      assert.strictEqual(initRes.ok, '1', initRes.error_message);
+
+      const paramInsert = await callDb({
+        a: 'exec',
+        c: sqliteSpec,
+        q: 'INSERT INTO items (id, label, big_val, bin_val, note) VALUES (?, ?, ?, ?, ?)',
+        p: [
+          { k: 'int', v: '2' },
+          { k: 'string', v: 'NULL' },
+          { k: 'int', v: '9007199254740993' },
+          { k: 'binary', v: Buffer.from([0x00, 0x01, 0x02, 0xfe, 0xff]).toString('base64') },
+          { k: 'string', v: 'padding-' + 'x'.repeat(600) + '-中文🚀' },
+        ],
+      }, false);
+      assert.strictEqual(paramInsert.ok, '1', paramInsert.error_message);
+
+      const qRes = await callDb({
+        a: 'query',
+        c: sqliteSpec,
+        q: 'SELECT id, label, big_val, bin_val, note FROM items ORDER BY id',
+      }, false);
+      assert.strictEqual(qRes.ok, '1', qRes.error_message);
+      assert.strictEqual(qRes.z, 'g', 'large SQLite query response should be gzip compressed');
+      const qObj = decodeDbJson(qRes);
+      assert.strictEqual(qObj.kind, 'rows');
+      assert.strictEqual(qObj.rows.length, 2);
+      assert.strictEqual(qObj.rows[0][1], null, 'SQL NULL must decode to null');
+      assert.strictEqual(qObj.rows[1][1], 'NULL', 'literal string NULL must stay string "NULL"');
+      assert.strictEqual(String(qObj.rows[0][2]), '9007199254740993', 'BigInt precision lost');
+      assert(qObj.rows[0][3] && typeof qObj.rows[0][3].$bin === 'string', 'binary cell $bin missing');
+      assert.deepStrictEqual(Buffer.from(qObj.rows[0][3].$bin, 'base64'), Buffer.from([0x00, 0x01, 0x02, 0xfe, 0xff]));
+      assert(qObj.rows[1][3] && typeof qObj.rows[1][3].$bin === 'string', 'param binary cell $bin missing');
+      assert.deepStrictEqual(Buffer.from(qObj.rows[1][3].$bin, 'base64'), Buffer.from([0x00, 0x01, 0x02, 0xfe, 0xff]));
+      assert.strictEqual(qObj.rows[0][4], '中文🚀');
+
+      const rollbackRes = await callDb({
+        a: 'exec',
+        c: sqliteSpec,
+        q: 'UPDATE items SET note = ?',
+        p: [{ k: 'string', v: 'should-rollback' }],
+        min_aff: 1,
+        max_aff: 1,
+      }, false);
+      assert.strictEqual(rollbackRes.ok, '0', 'min_aff/max_aff violation must fail');
+
+      const verifyRes = await callDb({
+        a: 'query',
+        c: sqliteSpec,
+        q: 'SELECT note FROM items WHERE id = 1',
+      }, false);
+      assert.strictEqual(verifyRes.ok, '1');
+      assert.strictEqual(decodeDbJson(verifyRes).rows[0][0], '中文🚀', 'out-of-bounds update was not rolled back');
+    }
+
+    const dbClose = await callDb({ a: 'close' }, false);
+    assert.strictEqual(dbClose.ok, '1');
+    assert.strictEqual(request({ op: 'plugin_unload', plugin_id: 'db.manager' }).unloaded, 1);
   } finally {
     await new Promise((resolve) => openSrv.close(resolve));
     fs.rmSync(temp, { recursive: true, force: true });

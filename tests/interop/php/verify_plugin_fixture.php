@@ -39,6 +39,7 @@ $fs = file_get_contents($plugins . 'fs_manager/php/fs_manager.php');
 $cmd = file_get_contents($plugins . 'cmd_exec/php/cmd_exec.php');
 $diag = file_get_contents($plugins . 'diag_sys_info/php/diag_sys_info.php');
 $portScan = file_get_contents($plugins . 'port_scan/php/port_scan.php');
+$dbManager = file_get_contents($plugins . 'db_manager/php/db_manager.php');
 $nested = array('options' => array('path' => $dir, 'page_size' => 10, 'sort' => 'name'), 'metadata' => array('tags' => array('nested', 'binary')));
 $list = callPlugin($node, array('_name' => 'fs_list', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'payload' => new NoOneBytes($fs), 'sha256' => new NoOneBytes(hash('sha256', $fs, true)), 'cache' => true, 'args' => array('action' => 'list', 'path' => $dir, 'page_size' => 10, 'options' => array('sort' => 'name'))), $now, $counter);
 $listedEntries = json_decode($list['data']['entries'], true);
@@ -128,6 +129,75 @@ if (defined('PHP_VERSION_ID') && PHP_VERSION_ID >= 80000 && DIRECTORY_SEPARATOR 
         @unlink($routerPath);
     }
 }
+$decodeDbResp = function ($data) {
+    $raw = is_object($data['rj']) && isset($data['rj']->data) ? $data['rj']->data : (string) $data['rj'];
+    if (isset($data['z']) && $data['z'] === 'g') {
+        $raw = gzdecode($raw);
+        assertPlugin($raw !== false, 'db.manager gzip decode failed');
+    }
+    if (isset($data['sz'])) {
+        assertPlugin(strlen($raw) === (int) $data['sz'], 'db.manager sz mismatch');
+    }
+    $decoded = json_decode($raw, true);
+    assertPlugin(is_array($decoded), 'db.manager JSON decode failed');
+    return $decoded;
+};
+$dbHello = callPlugin($node, array('_name' => 'db_hello', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($dbManager), 'sha256' => new NoOneBytes(hash('sha256', $dbManager, true)), 'cache' => true, 'args' => array('a' => 'hello')), $now, $counter);
+assertPlugin($dbHello['data']['ok'] === '1' && $dbHello['data']['mode'] === 'stateless', 'php db.manager hello status mismatch');
+$dbHelloObj = $decodeDbResp($dbHello['data']);
+assertPlugin($dbHelloObj['kind'] === 'hello' && $dbHelloObj['runtime']['language'] === 'php', 'php db.manager hello payload mismatch');
+
+$dbDrivers = callPlugin($node, array('_name' => 'db_drivers', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'drivers')), $now, $counter);
+assertPlugin($dbDrivers['data']['ok'] === '1', 'php db.manager drivers failed');
+if (function_exists('gzencode') && (int) $dbDrivers['data']['sz'] > 512) {
+    assertPlugin($dbDrivers['data']['z'] === 'g', 'php db.manager drivers expected gzip');
+}
+$dbDriversObj = $decodeDbResp($dbDrivers['data']);
+assertPlugin($dbDriversObj['kind'] === 'drivers', 'php db.manager drivers kind mismatch');
+
+$dbUnknown = callPlugin($node, array('_name' => 'db_unknown_action', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'unknown_action')), $now, $counter);
+assertPlugin($dbUnknown['data']['ok'] === '0' && $dbUnknown['data']['error_code'] === 'invalid_argument', 'php db.manager unknown action mismatch');
+
+$dbMissing = callPlugin($node, array('_name' => 'db_driver_missing', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'test', 'c' => array('engine' => 'oracle', 'driver' => 'nonexistent_driver', 'host' => '127.0.0.1'))), $now, $counter);
+assertPlugin($dbMissing['data']['ok'] === '0' && $dbMissing['data']['error_code'] === 'driver_missing', 'php db.manager missing driver mismatch: ' . json_encode($dbMissing['data']));
+
+$sqliteFile = $dir . '/interop.sqlite';
+if (extension_loaded('pdo_sqlite') || extension_loaded('sqlite3')) {
+    $sqliteSpec = array('engine' => 'sqlite', 'database' => $sqliteFile);
+    $dbInit = callPlugin($node, array('_name' => 'db_sqlite_init', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'exec', 'c' => $sqliteSpec, 'atomic' => true, 'st' => array('CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT, big_val TEXT, bin_val BLOB, note TEXT)'))), $now, $counter);
+    assertPlugin($dbInit['data']['ok'] === '1', 'php sqlite init failed: ' . json_encode($dbInit['data']));
+
+    $binBytes = "\x00\x01\x02\xfe\xff";
+    $dbIns1 = callPlugin($node, array('_name' => 'db_sqlite_ins1', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'exec', 'c' => $sqliteSpec, 'q' => 'INSERT INTO items (id, label, big_val, bin_val, note) VALUES (?, ?, ?, ?, ?)', 'p' => array(array('k' => 'int', 'v' => 1), array('k' => 'null'), array('k' => 'string', 'v' => '9007199254740993'), array('k' => 'binary', 'v' => base64_encode($binBytes)), array('k' => 'string', 'v' => '中文🚀')))), $now, $counter);
+    assertPlugin($dbIns1['data']['ok'] === '1', 'php sqlite param insert 1 failed');
+
+    $dbIns2 = callPlugin($node, array('_name' => 'db_sqlite_ins2', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'exec', 'c' => $sqliteSpec, 'q' => 'INSERT INTO items (id, label, big_val, bin_val, note) VALUES (?, ?, ?, ?, ?)', 'p' => array(array('k' => 'int', 'v' => 2), array('k' => 'string', 'v' => 'NULL'), array('k' => 'string', 'v' => '9007199254740993'), array('k' => 'binary', 'v' => base64_encode($binBytes)), array('k' => 'string', 'v' => 'pad-' . str_repeat('z', 600) . '-中文🚀')))), $now, $counter);
+    assertPlugin($dbIns2['data']['ok'] === '1', 'php sqlite param insert 2 failed');
+
+    $dbQuery = callPlugin($node, array('_name' => 'db_sqlite_query', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'query', 'c' => $sqliteSpec, 'q' => 'SELECT id, label, big_val, bin_val, note FROM items ORDER BY id')), $now, $counter);
+    assertPlugin($dbQuery['data']['ok'] === '1', 'php sqlite query failed');
+    if (function_exists('gzencode')) {
+        assertPlugin($dbQuery['data']['z'] === 'g', 'php sqlite large query expected gzip');
+    }
+    $qObj = $decodeDbResp($dbQuery['data']);
+    assertPlugin(count($qObj['rows']) === 2, 'php sqlite row count mismatch');
+    assertPlugin($qObj['rows'][0][1] === null, 'php sqlite SQL NULL must be null');
+    assertPlugin($qObj['rows'][1][1] === 'NULL', 'php sqlite literal NULL must be string NULL');
+    assertPlugin((string) $qObj['rows'][0][2] === '9007199254740993', 'php sqlite BigInt mismatch');
+    assertPlugin(is_array($qObj['rows'][0][3]) && base64_decode($qObj['rows'][0][3]['$bin']) === $binBytes, 'php sqlite $bin mismatch');
+    assertPlugin($qObj['rows'][0][4] === '中文🚀', 'php sqlite Unicode mismatch');
+
+    $dbRollback = callPlugin($node, array('_name' => 'db_sqlite_rollback', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'exec', 'c' => $sqliteSpec, 'q' => 'UPDATE items SET note = ?', 'p' => array(array('k' => 'string', 'v' => 'should-rollback')), 'min_aff' => 1, 'max_aff' => 1)), $now, $counter);
+    assertPlugin($dbRollback['data']['ok'] === '0' && $dbRollback['data']['error_code'] === 'constraint_violation', 'php sqlite min_aff/max_aff expected constraint_violation');
+
+    $dbVerify = callPlugin($node, array('_name' => 'db_sqlite_verify_rb', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'query', 'c' => $sqliteSpec, 'q' => 'SELECT note FROM items WHERE id = 1')), $now, $counter);
+    $vObj = $decodeDbResp($dbVerify['data']);
+    assertPlugin($vObj['rows'][0][0] === '中文🚀', 'php sqlite rollback did not preserve row');
+    @unlink($sqliteFile);
+}
+$dbClose = callPlugin($node, array('_name' => 'db_close', 'op' => 'plugin_exec', 'plugin_id' => 'db.manager', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'close')), $now, $counter);
+assertPlugin($dbClose['data']['ok'] === '1', 'php db.manager close failed');
+callPlugin($node, array('_name' => 'db_unload', 'op' => 'plugin_unload', 'plugin_id' => 'db.manager'), $now, $counter);
 unlink($path); rmdir($dir);
 file_put_contents($outPath, json_encode(array('runtime_name' => 'PHP ' . PHP_VERSION . ' (NNEP/2.0)', 'responses' => $responses)));
 echo 'Verified PHP nested plugin args, built-in APIs, cache lifecycle and inline execution (' . count($responses) . " calls)\n";

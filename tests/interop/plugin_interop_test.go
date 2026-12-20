@@ -24,6 +24,7 @@ import (
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
+	"noone/internal/dbmanager"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
 )
@@ -462,8 +463,34 @@ func TestLivePluginClientDeltaHandshake(t *testing.T) {
 	if snapshot, _ := ntlv.GetString(diagResult.Data, "data"); !strings.Contains(snapshot, `"language":"nodejs"`) {
 		t.Fatalf("diagnostic runtime mismatch: %v", diagResult.Data)
 	}
+	dbPayload, err := os.ReadFile(filepath.Join(repoRoot(), "internal", "assets", "dist", "plugins", "db_manager.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbHello, err := endpoint.InvokePlugin(ctx, session.PluginExecRequest{
+		PluginID: dbmanager.PluginID, PluginVer: dbmanager.PluginVer, Payload: dbPayload,
+		Args: map[string]any{"a": "hello"},
+	})
+	if err != nil || !dbHello.OK {
+		t.Fatalf("db.manager hello invocation: %+v err=%v", dbHello, err)
+	}
+	decodedHello, err := dbmanager.DecodePluginResponse(dbHello.Data)
+	if err != nil || decodedHello.Result == nil || decodedHello.Result.Kind != "hello" {
+		t.Fatalf("db.manager hello decode failed: %+v err=%v", decodedHello, err)
+	}
+	dbDrivers, err := endpoint.InvokePlugin(ctx, session.PluginExecRequest{
+		PluginID: dbmanager.PluginID, PluginVer: dbmanager.PluginVer,
+		Args: map[string]any{"a": "drivers"},
+	})
+	if err != nil || !dbDrivers.OK {
+		t.Fatalf("db.manager drivers invocation: %+v err=%v", dbDrivers, err)
+	}
+	decodedDrivers, err := dbmanager.DecodePluginResponse(dbDrivers.Data)
+	if err != nil || decodedDrivers.Inspection == nil {
+		t.Fatalf("db.manager drivers decode failed: %+v err=%v", decodedDrivers, err)
+	}
 	unloaded, err := endpoint.PluginUnload(ctx, "*")
-	if err != nil || unloaded.Unloaded != 2 {
+	if err != nil || unloaded.Unloaded != 3 {
 		t.Fatalf("PluginUnload: %+v err=%v", unloaded, err)
 	}
 	restaged, err := endpoint.InvokePlugin(ctx, fsRequest)

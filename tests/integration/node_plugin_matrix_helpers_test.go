@@ -103,6 +103,9 @@ func runNodeFullPluginsSuite(
 	t.Run("net_http_repeater", func(t *testing.T) {
 		assertNodeMatrixHTTPRepeaterAllActions(t, ctx, env, actor, siteID, openPort, businessPath)
 	})
+	t.Run("db_manager", func(t *testing.T) {
+		assertNodeMatrixDBManager(t, ctx, env, actor, siteID)
+	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertNodeMatrixPluginLifecycle(t, ctx, env, actor, siteID, target.expectedPluginVariants, openPort)
 	})
@@ -1114,6 +1117,28 @@ func assertNodeMatrixHTTPRepeaterAllActions(
 	}
 }
 
+func assertNodeMatrixDBManager(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+) {
+	t.Helper()
+	helloResp, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDDBManager, map[string]string{"a": "hello"}, 15000)
+	if err != nil || helloResp == nil || helloResp.Result["ok"] != "1" {
+		t.Fatalf("db.manager hello failed: resp=%+v err=%v", helloResp, err)
+	}
+	insp, err := env.svc.InspectDatabaseDrivers(ctx, actor, siteID, "postgresql", nil)
+	if err != nil || insp == nil || insp.Runtime.Language != "nodejs" {
+		t.Fatalf("InspectDatabaseDrivers(nodejs) failed: insp=%+v err=%v", insp, err)
+	}
+	badResp, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDDBManager, map[string]string{"a": ""}, 15000)
+	if err != nil || badResp == nil || badResp.Result["ok"] != "0" || badResp.Result["error_code"] != "invalid_argument" {
+		t.Fatalf("db.manager empty action expected invalid_argument, got resp=%+v err=%v", badResp, err)
+	}
+}
+
 func assertNodeMatrixPluginLifecycle(
 	t *testing.T,
 	ctx context.Context,
@@ -1140,6 +1165,7 @@ func assertNodeMatrixPluginLifecycle(
 		assets.PluginIDPortScan,
 		assets.PluginIDProcNet,
 		assets.PluginIDHttpRepeater,
+		assets.PluginIDDBManager,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)

@@ -192,11 +192,39 @@ public final class PluginHarness extends ClassLoader {
             String[] toolkitPaths = args.length >= 15
                 ? new String[]{args[10], args[11], args[12], args[13], args[14]}
                 : null;
-            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths);
+            String dbManagerPath = args.length >= 16 ? args[15] : null;
+            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths, dbManagerPath);
         }
     }
 
-    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath, String[] toolkitPaths) throws Exception {
+    private static byte[] gunzip(byte[] data) throws Exception {
+        java.util.zip.GZIPInputStream gis = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(data));
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = gis.read(buf)) != -1) out.write(buf, 0, n);
+        gis.close();
+        return out.toByteArray();
+    }
+
+    private static String decodeDbResultJson(Map out) throws Exception {
+        Object rjObj = out.get("rj");
+        byte[] raw = rjObj instanceof byte[] ? (byte[]) rjObj : String.valueOf(rjObj).getBytes("UTF-8");
+        String z = out.get("z") instanceof byte[] ? new String((byte[]) out.get("z"), "UTF-8") : String.valueOf(out.get("z") != null ? out.get("z") : "");
+        if ("g".equals(z)) {
+            raw = gunzip(raw);
+        }
+        Object szObj = out.get("sz");
+        if (szObj != null) {
+            int expected = Integer.parseInt(szObj instanceof byte[] ? new String((byte[]) szObj, "UTF-8") : String.valueOf(szObj));
+            if (raw.length != expected) {
+                throw new RuntimeException("db.manager sz mismatch: decoded=" + raw.length + " sz=" + expected);
+            }
+        }
+        return new String(raw, "UTF-8");
+    }
+
+    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath, String[] toolkitPaths, String dbManagerPath) throws Exception {
         PluginHarness loader = new PluginHarness();
         String source = "二维 Map 参数";
         java.io.FileOutputStream file = new java.io.FileOutputStream(tempPath);
@@ -490,6 +518,69 @@ public final class PluginHarness extends ClassLoader {
                 throw new RuntimeException("java.shiro_key standalone JVM expected shiro_not_detected: " + out);
             }
         }
-        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container and 5 toolkit plugins Map ABI");
+        if (dbManagerPath != null) {
+            Object db = loader.loadAnonymousPlugin(dbManagerPath);
+            args = new java.util.LinkedHashMap();
+            args.put("a", "hello");
+            out = new java.util.LinkedHashMap();
+            if (!db.equals(new Object[]{"exec", args, out})) throw new RuntimeException("db.manager hello Map ABI rejected");
+            if (!"1".equals(String.valueOf(out.get("ok"))) || !"stateful".equals(String.valueOf(out.get("mode")))) {
+                throw new RuntimeException("db.manager hello failed: " + out);
+            }
+            String helloJson = decodeDbResultJson(out);
+            if (helloJson.indexOf("\"kind\":\"hello\"") < 0 || helloJson.indexOf("\"language\":\"java\"") < 0) {
+                throw new RuntimeException("db.manager hello payload mismatch: " + helloJson);
+            }
+
+            args = new java.util.LinkedHashMap();
+            args.put("a", "drivers");
+            java.util.List fakeLibs = new java.util.ArrayList();
+            for (int li = 0; li < 6; li++) {
+                fakeLibs.add("/nonexistent/noone-interop-jdbc-driver-padding-" + li + ".jar");
+            }
+            args.put("libs", fakeLibs);
+            out = new java.util.LinkedHashMap();
+            if (!db.equals(new Object[]{"exec", args, out})) throw new RuntimeException("db.manager drivers Map ABI rejected");
+            if (!"1".equals(String.valueOf(out.get("ok")))) {
+                throw new RuntimeException("db.manager drivers failed: " + out);
+            }
+            if (!"g".equals(String.valueOf(out.get("z")))) {
+                throw new RuntimeException("db.manager drivers expected gzip compression for >512B payload: " + out);
+            }
+            String driversJson = decodeDbResultJson(out);
+            if (driversJson.indexOf("\"kind\":\"drivers\"") < 0 || driversJson.indexOf("noone-interop-jdbc-driver-padding-0.jar") < 0) {
+                throw new RuntimeException("db.manager drivers payload mismatch: " + driversJson);
+            }
+
+            args = new java.util.LinkedHashMap();
+            args.put("a", "unknown_action");
+            out = new java.util.LinkedHashMap();
+            if (!db.equals(new Object[]{"exec", args, out})) throw new RuntimeException("db.manager unknown action Map ABI rejected");
+            if (!"0".equals(String.valueOf(out.get("ok"))) || !"invalid_argument".equals(String.valueOf(out.get("error_code")))) {
+                throw new RuntimeException("db.manager unknown action expected invalid_argument: " + out);
+            }
+
+            Map connSpec = new java.util.LinkedHashMap();
+            connSpec.put("engine", "oracle");
+            connSpec.put("url", "jdbc:oracle:thin:@127.0.0.1:1521:orcl");
+            args = new java.util.LinkedHashMap();
+            args.put("a", "test");
+            args.put("c", connSpec);
+            out = new java.util.LinkedHashMap();
+            if (!db.equals(new Object[]{"exec", args, out})) throw new RuntimeException("db.manager missing driver Map ABI rejected");
+            if (!"0".equals(String.valueOf(out.get("ok"))) || !"driver_missing".equals(String.valueOf(out.get("error_code")))) {
+                throw new RuntimeException("db.manager missing driver expected driver_missing: " + out);
+            }
+
+            args = new java.util.LinkedHashMap();
+            args.put("a", "close");
+            out = new java.util.LinkedHashMap();
+            if (!db.equals(new Object[]{"exec", args, out})) throw new RuntimeException("db.manager close action Map ABI rejected");
+            if (!"1".equals(String.valueOf(out.get("ok")))) {
+                throw new RuntimeException("db.manager close action failed: " + out);
+            }
+            if (!db.equals(new Object[]{"close"})) throw new RuntimeException("db.manager lifecycle close rejected");
+        }
+        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container, db.manager and 5 toolkit plugins Map ABI");
     }
 }

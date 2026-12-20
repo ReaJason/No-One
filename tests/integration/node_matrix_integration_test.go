@@ -15,6 +15,7 @@ var (
 		assets.PluginIDPortScan:     "node16-universal",
 		assets.PluginIDProcNet:      "node16-universal",
 		assets.PluginIDHttpRepeater: "node16-universal",
+		assets.PluginIDDBManager:    "node16-universal",
 	}
 	node20LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:  "node16-universal",
@@ -23,6 +24,7 @@ var (
 		assets.PluginIDPortScan:     "node16-universal",
 		assets.PluginIDProcNet:      "node20-linux",
 		assets.PluginIDHttpRepeater: "node16-universal",
+		assets.PluginIDDBManager:    "node16-universal",
 	}
 )
 

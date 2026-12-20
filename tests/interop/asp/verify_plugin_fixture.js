@@ -11,6 +11,7 @@ const portScan58Path = path.join(__dirname, '..', '..', '..', 'plugins', 'port_s
 const procNetPath = path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net', 'asp', 'proc_net.asp.js');
 const procNet58Path = path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net', 'asp', 'proc_net_js58_win.asp.js');
 const httpRepPath = path.join(__dirname, '..', '..', '..', 'plugins', 'http_repeater', 'asp', 'http_repeater.asp.js');
+const dbManagerPath = path.join(__dirname, '..', '..', '..', 'plugins', 'db_manager', 'asp', 'db_manager.asp.js');
 const source = fs.readFileSync(aspPath, 'utf8').match(/^<%@\s*Language="JScript"\s*%><%([\s\S]*)%>\s*$/)[1];
 const diagSource = fs.readFileSync(diagPath, 'utf8');
 const portScanSource = fs.readFileSync(portScanPath, 'utf8');
@@ -18,9 +19,10 @@ const portScan58Source = fs.readFileSync(portScan58Path, 'utf8');
 const procNetSource = fs.readFileSync(procNetPath, 'utf8');
 const procNet58Source = fs.readFileSync(procNet58Path, 'utf8');
 const httpRepSource = fs.readFileSync(httpRepPath, 'utf8');
+const dbManagerSource = fs.readFileSync(dbManagerPath, 'utf8');
 for (const re of [/\blet\s+/, /\bconst\s+/, /=>/, /\bclass\s+/, /\bBuffer\b/, /\bUint8Array\b/, /\bObject\.keys\b/, /\bArray\.isArray\b/, /\brequire\s*\(/, /\bJSON\b/]) {
   if (re.test(source)) throw new Error('non-ES3 connector construct: ' + re);
-  for (const [label, code] of [['diag', diagSource], ['port_scan', portScanSource], ['port_scan_js58', portScan58Source], ['proc_net', procNetSource], ['proc_net_js58', procNet58Source], ['http_repeater', httpRepSource]]) {
+  for (const [label, code] of [['diag', diagSource], ['port_scan', portScanSource], ['port_scan_js58', portScan58Source], ['proc_net', procNetSource], ['proc_net_js58', procNet58Source], ['http_repeater', httpRepSource], ['db_manager', dbManagerSource]]) {
     if (re.test(code)) throw new Error('non-ES3 ' + label + ' plugin construct: ' + re);
   }
 }
@@ -34,7 +36,7 @@ function makeHost() {
     'Scripting.FileSystemObject': { GetSpecialFolder: () => 'C:\\Windows\\Temp', Drives: [] },
     'WScript.Network': { ComputerName: 'ASP-LAB-01', UserName: 'IIS_IUSRS' },
     'WScript.Shell': { Environment: () => ({ Item: key => (env.find(x => x.indexOf(key + '=') === 0) || '').substr(key.length + 1), _items: env }) },
-    'ADODB.Stream': {}, 'ADODB.Connection': {}, 'MSXML2.ServerXMLHTTP': {},
+    'ADODB.Stream': {}, 'ADODB.Connection': { Version: '6.1', Open() { const err = new Error('Provider cannot be found. It may not be properly installed.'); err.number = -2146824582; throw err; } }, 'MSXML2.ServerXMLHTTP': {},
   };
   function makeWinHttp() {
     let targetPort = 0;
@@ -134,6 +136,26 @@ const hrData = host.nnepGet(hrRes, 'data');
 assert(host.nnepGetStr(hrData, 'ok') === '1' && host.nnepGetStr(hrData, 'sc') === '200' && host.nnepGetStr(hrData, 'rh').indexOf('X-Echo-Method: PATCH') >= 0, 'asp http_repeater mismatch');
 const hrRb = Buffer.from(host.nnepGet(hrData, 'rb')).toString('utf8');
 assert(hrRb.indexOf('asp') >= 0, 'asp http_repeater body mismatch: ' + hrRb);
+const dbHelloRes = call({ op: 'plugin_exec', plugin_id: 'db.manager', plugin_ver: '1.0.0', payload: host.nnepStringBytes(dbManagerSource), sha256: host.nnepBin(host.nnepSha256(host.nnepStrToBytes(dbManagerSource))), cache: true, args: { a: 'hello' } }, 'db_hello');
+const dbHelloData = host.nnepGet(dbHelloRes, 'data');
+assert(host.nnepGetStr(dbHelloData, 'ok') === '1' && host.nnepGetStr(dbHelloData, 'mode') === 'stateless', 'asp db.manager hello status mismatch');
+const dbHelloObj = JSON.parse(Buffer.from(host.nnepGet(dbHelloData, 'rj')).toString('utf8'));
+assert(dbHelloObj.kind === 'hello' && dbHelloObj.runtime.language === 'asp', 'asp db.manager hello payload mismatch');
+const dbDriversRes = call({ op: 'plugin_exec', plugin_id: 'db.manager', plugin_ver: '1.0.0', args: { a: 'drivers' } }, 'db_drivers');
+const dbDriversData = host.nnepGet(dbDriversRes, 'data');
+assert(host.nnepGetStr(dbDriversData, 'ok') === '1', 'asp db.manager drivers failed');
+const dbDriversObj = JSON.parse(Buffer.from(host.nnepGet(dbDriversData, 'rj')).toString('utf8'));
+assert(dbDriversObj.kind === 'drivers' && Array.isArray(dbDriversObj.candidates), 'asp db.manager drivers payload mismatch');
+const dbBadRes = call({ op: 'plugin_exec', plugin_id: 'db.manager', plugin_ver: '1.0.0', args: { a: 'unknown_action' } }, 'db_unknown_action');
+const dbBadData = host.nnepGet(dbBadRes, 'data');
+assert(host.nnepGetStr(dbBadData, 'ok') === '0' && host.nnepGetStr(dbBadData, 'error_code') === 'invalid_argument', 'asp db.manager unknown action mismatch');
+const dbMissingRes = call({ op: 'plugin_exec', plugin_id: 'db.manager', plugin_ver: '1.0.0', args: { a: 'test', c: { engine: 'sqlserver', connstr: 'Provider=NonExistentProvider;Data Source=127.0.0.1;' } } }, 'db_provider_missing');
+const dbMissingData = host.nnepGet(dbMissingRes, 'data');
+assert(host.nnepGetStr(dbMissingData, 'ok') === '0' && host.nnepGetStr(dbMissingData, 'error_code') === 'provider_missing', 'asp db.manager missing provider mismatch: ' + host.nnepGetStr(dbMissingData, 'error_code'));
+const dbCloseRes = call({ op: 'plugin_exec', plugin_id: 'db.manager', plugin_ver: '1.0.0', args: { a: 'close' } }, 'db_close');
+assert(host.nnepGetStr(host.nnepGet(dbCloseRes, 'data'), 'ok') === '1', 'asp db.manager close failed');
+const dbUnloadRes = call({ op: 'plugin_unload', plugin_id: 'db.manager' }, 'db_unload');
+assert(host.nnepGet(dbUnloadRes, 'unloaded') === 1, 'asp db.manager unload failed');
 const ephHost = makeHost(); vm.createContext(ephHost); vm.runInContext(source, ephHost);
 const eph = new ephHost.NoOneConnector(hex(v.keys.psk_hex), hex(v.keys.site_base_id_hex), 'ephemeral');
 assert(eph.cacheMode === 'ephemeral', 'ephemeral cache mode missing');

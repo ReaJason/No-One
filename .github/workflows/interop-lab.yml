@@ -229,6 +229,30 @@ jobs:
           ./scripts/rollback-lab.sh || true
           docker compose -f lab/compose.yaml down -v || true
 
+  database-integration:
+    name: database manager docker integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Cache JDBC drivers for database integration
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/noone/db-lab-jars
+          key: db-lab-jars-v1
+
+      - name: Run database manager Docker integration suite
+        timeout-minutes: 32
+        env:
+          NOONE_CONTAINER_MATRIX: '1'
+          NOONE_SPRING_MATRIX_MAVEN_REPO: 'https://maven-central.storage-download.googleapis.com/maven2'
+        run: go test -v -count=1 -timeout 30m ./tests/integration -run '^TestDatabaseManagerDockerIntegration$'
+
   lab-e2e:
     name: 4-runtime lab E2E (${{ matrix.project }})
     needs: javagen-stage

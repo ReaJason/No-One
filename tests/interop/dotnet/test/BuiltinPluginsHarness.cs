@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -153,6 +154,63 @@ public static class BuiltinPluginsHarness
                         srvTask.Wait(2000);
                     }
                 }
+                else if (path.IndexOf("DbManager", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    argsMap = new Dictionary<string, object> { { "a", "hello" } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 22;
+                    if (!Equals(output["ok"], "1")) { Console.Error.WriteLine("db.manager hello failed"); return 23; }
+                    string helloJson = DecodeDbPayload(output);
+                    if (helloJson.IndexOf("\"kind\":\"hello\"", StringComparison.Ordinal) < 0 || helloJson.IndexOf("\"language\":\"dotnet\"", StringComparison.Ordinal) < 0)
+                    {
+                        Console.Error.WriteLine("db.manager hello mismatch: " + helloJson);
+                        return 24;
+                    }
+
+                    var fakeLibs = new List<object>();
+                    for (int li = 0; li < 6; li++) fakeLibs.Add("/nonexistent/noone-interop-dotnet-provider-padding-" + li + ".dll");
+                    argsMap = new Dictionary<string, object> { { "a", "drivers" }, { "libs", fakeLibs } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 25;
+                    if (!Equals(output["ok"], "1") || !Equals(output["z"], "g"))
+                    {
+                        Console.Error.WriteLine("db.manager drivers expected ok=1 and z=g");
+                        return 26;
+                    }
+                    string driversJson = DecodeDbPayload(output);
+                    if (driversJson.IndexOf("\"kind\":\"drivers\"", StringComparison.Ordinal) < 0 || driversJson.IndexOf("noone-interop-dotnet-provider-padding-0.dll", StringComparison.Ordinal) < 0)
+                    {
+                        Console.Error.WriteLine("db.manager drivers mismatch: " + driversJson);
+                        return 27;
+                    }
+
+                    argsMap = new Dictionary<string, object> { { "a", "unknown_action" } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 28;
+                    if (!Equals(output["ok"], "0") || !Equals(output["error_code"], "invalid_argument"))
+                    {
+                        Console.Error.WriteLine("db.manager unknown action mismatch");
+                        return 29;
+                    }
+
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "a", "test" },
+                        { "c", new Dictionary<string, object> { { "engine", "postgresql" }, { "connstr", "Host=127.0.0.1;Database=test" } } }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 30;
+                    if (!Equals(output["ok"], "0") || !Equals(output["error_code"], "provider_missing"))
+                    {
+                        Console.Error.WriteLine("db.manager missing provider expected provider_missing, got " + (output.ContainsKey("error_code") ? output["error_code"] : "null"));
+                        return 31;
+                    }
+
+                    argsMap = new Dictionary<string, object> { { "a", "close" } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(output["ok"], "1")) return 32;
+                    if (!plugin.Equals(new object[] { "close" })) return 33;
+                }
                 else
                 {
                     argsMap = new Dictionary<string, object> { { "cmd", "printf nested-dotnet" }, { "cwd", root }, { "timeout_ms", 5000 } };
@@ -170,10 +228,32 @@ public static class BuiltinPluginsHarness
                     }
                 }
             }
-            Console.WriteLine("Verified fs.manager, cmd.exec and net.port_scan nested NTLV ABI and stream entry");
+            Console.WriteLine("Verified fs.manager, cmd.exec, net.port_scan, diag.sys_info, sys.proc_net, net.http_repeater and db.manager nested NTLV ABI and stream entry");
             return 0;
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private static string DecodeDbPayload(Dictionary<string, object> output)
+    {
+        byte[] raw = output["rj"] as byte[] ?? Encoding.UTF8.GetBytes(output["rj"] as string ?? "");
+        string z = output.ContainsKey("z") ? (output["z"] as string ?? "") : "";
+        if (z == "g")
+        {
+            using (var ms = new MemoryStream(raw))
+            using (var gz = new GZipStream(ms, CompressionMode.Decompress))
+            using (var dst = new MemoryStream())
+            {
+                gz.CopyTo(dst);
+                raw = dst.ToArray();
+            }
+        }
+        if (output.ContainsKey("sz"))
+        {
+            int expected = int.Parse(Convert.ToString(output["sz"]));
+            if (raw.Length != expected) throw new InvalidOperationException("db.manager sz mismatch: " + raw.Length + " != " + expected);
+        }
+        return Encoding.UTF8.GetString(raw);
     }
 
     private sealed class Sink
