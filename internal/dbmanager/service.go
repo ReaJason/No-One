@@ -1610,6 +1610,10 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 		if !ok {
 			dbErr = NewError(CodeExecFailed, err.Error())
 		}
+		if dbErr.FailedIndex == nil && len(plan) == 1 {
+			zero := 0
+			dbErr.FailedIndex = &zero
+		}
 		m.recordQueryHistory(siteCtx.SiteID, conn, strings.Join(previewSQLs, ";\n"), "update", nil, dbErr, elapsed)
 		return &MutateResult{
 			OK:           false,
