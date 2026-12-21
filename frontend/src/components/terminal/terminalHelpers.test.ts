@@ -6,12 +6,15 @@ import {
   formatEncodingLabel,
   formatTerminalPromptContext,
   formatTranscriptExport,
+  hasCommandTemplatePlaceholder,
   isCursorOnFirstLine,
   isCursorOnLastLine,
   resolveCommandIdentity,
   resolveHistoryPromptUsername,
   stepHistoryDown,
   stepHistoryUp,
+  validateCommandTemplateInput,
+  validateShellPathInput,
 } from './terminalHelpers.ts';
 
 test('formatEncodingLabel and formatBackendLabel normalize known values', () => {
@@ -55,6 +58,26 @@ test('formatTerminalPromptContext joins the remote user and working directory', 
   assert.equal(formatTerminalPromptContext('', '/var/www/html'), '/var/www/html');
   assert.equal(formatTerminalPromptContext('www-data', ''), 'www-data@~');
   assert.equal(formatTerminalPromptContext(' ', ' '), '~');
+});
+
+test('command template validation accepts empty and placeholder templates only', () => {
+  assert.equal(validateCommandTemplateInput(''), 'ok');
+  assert.equal(validateCommandTemplateInput('   '), 'ok');
+  assert.equal(validateCommandTemplateInput('{{command}} 2>&1'), 'ok');
+  assert.equal(validateCommandTemplateInput('{{cmd}} | tee /tmp/out'), 'ok');
+  assert.equal(validateCommandTemplateInput('echo without placeholder'), 'missing_placeholder');
+  assert.equal(hasCommandTemplatePlaceholder('{{command}}'), true);
+  assert.equal(hasCommandTemplatePlaceholder('{{cmd}}'), true);
+  assert.equal(hasCommandTemplatePlaceholder('plain'), false);
+});
+
+test('shell path validation requires an absolute POSIX executable path', () => {
+  assert.equal(validateShellPathInput(''), 'ok');
+  assert.equal(validateShellPathInput('/bin/sh'), 'ok');
+  assert.equal(validateShellPathInput(' /bin/bash '), 'ok');
+  assert.equal(validateShellPathInput('bin/bash'), 'not_absolute');
+  assert.equal(validateShellPathInput('/'), 'not_absolute');
+  assert.equal(validateShellPathInput('/bin/bash\nid'), 'control_character');
 });
 
 test('resolveCommandIdentity restores elevated identity only while the capability is active', () => {
