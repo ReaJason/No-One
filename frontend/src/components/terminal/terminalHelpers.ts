@@ -6,6 +6,47 @@ import type {
   PrivilegeView,
 } from '@/types';
 
+export const COMMAND_TEMPLATE_PLACEHOLDER = '{{command}}';
+export const COMMAND_TEMPLATE_ALIAS_PLACEHOLDER = '{{cmd}}';
+export const MAX_COMMAND_TEMPLATE_BYTES = 8192;
+export const MAX_SHELL_PATH_BYTES = 1024;
+
+export type CommandTemplateValidation = 'ok' | 'missing_placeholder' | 'too_long';
+export type ShellPathValidation = 'ok' | 'not_absolute' | 'control_character' | 'too_long';
+
+export function validateCommandTemplateInput(template: string): CommandTemplateValidation {
+  if (new TextEncoder().encode(template).length > MAX_COMMAND_TEMPLATE_BYTES) {
+    return 'too_long';
+  }
+  if (template.trim() === '') return 'ok';
+  if (
+    !template.includes(COMMAND_TEMPLATE_PLACEHOLDER) &&
+    !template.includes(COMMAND_TEMPLATE_ALIAS_PLACEHOLDER)
+  ) {
+    return 'missing_placeholder';
+  }
+  return 'ok';
+}
+
+export function validateShellPathInput(path: string): ShellPathValidation {
+  const trimmed = path.trim();
+  if (trimmed === '') return 'ok';
+  if (new TextEncoder().encode(trimmed).length > MAX_SHELL_PATH_BYTES) return 'too_long';
+  for (let i = 0; i < path.length; i++) {
+    const code = path.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return 'control_character';
+  }
+  if (!trimmed.startsWith('/') || trimmed === '/') return 'not_absolute';
+  return 'ok';
+}
+
+export function hasCommandTemplatePlaceholder(template: string): boolean {
+  return (
+    template.includes(COMMAND_TEMPLATE_PLACEHOLDER) ||
+    template.includes(COMMAND_TEMPLATE_ALIAS_PLACEHOLDER)
+  );
+}
+
 export interface ExportableTerminalEntry {
   cmd: string;
   cwdBefore: string;

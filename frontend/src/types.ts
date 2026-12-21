@@ -882,6 +882,8 @@ export interface SiteFilesPreferences {
 
 export interface SiteTerminalPreferences {
   shell?: 'auto' | 'sh' | 'bash' | 'cmd' | 'powershell';
+  shell_path?: string;
+  command_template?: string;
   encoding?: CmdExecEncoding;
   timeout_ms?: number;
   wrap_lines?: boolean;
@@ -998,6 +1000,8 @@ export interface CmdExecRequest {
   cmd: string;
   cwd?: string;
   shell?: 'auto' | 'sh' | 'bash' | 'cmd' | 'powershell';
+  shell_path?: string;
+  command_template?: string;
   encoding?: CmdExecEncoding;
   timeout_ms?: number;
   identity?: CommandIdentity;

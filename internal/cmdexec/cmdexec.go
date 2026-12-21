@@ -30,13 +30,19 @@ func (e *Error) Error() string {
 }
 
 type ExecRequest struct {
-	Cmd         string `json:"cmd"`
-	Cwd         string `json:"cwd,omitempty"`
-	Shell       string `json:"shell,omitempty"`    // auto | sh | bash | cmd | powershell
-	Encoding    string `json:"encoding,omitempty"` // auto | utf-8 | gbk | gb18030 | big5 | shift_jis | euc-kr | utf-16le | utf-16be | windows-1252 | ...
-	Identity    string `json:"identity,omitempty"` // original | elevated
-	TimeoutMS   int    `json:"timeout_ms,omitempty"`
-	HintCharset string `json:"-"` // Optional host/runtime charset hint supplied by control plane (never serialized over WebAPI/MCP).
+	Cmd             string `json:"cmd"`
+	Cwd             string `json:"cwd,omitempty"`
+	Shell           string `json:"shell,omitempty"`            // auto | sh | bash | cmd | powershell (or an absolute POSIX shell path)
+	ShellPath       string `json:"shell_path,omitempty"`       // Optional absolute POSIX shell executable, e.g. /bin/sh or /bin/bash
+	CommandTemplate string `json:"command_template,omitempty"` // Optional wrapper using {{command}} / {{cmd}} as the command placeholder
+	Encoding        string `json:"encoding,omitempty"`         // auto | utf-8 | gbk | gb18030 | big5 | shift_jis | euc-kr | utf-16le | utf-16be | windows-1252 | ...
+	Identity        string `json:"identity,omitempty"`         // original | elevated
+	TimeoutMS       int    `json:"timeout_ms,omitempty"`
+	HintCharset     string `json:"-"` // Optional host/runtime charset hint supplied by control plane (never serialized over WebAPI/MCP).
+	// EnforceOpsec is set by the WebAPI and MCP transports. It is never
+	// accepted from request JSON; direct Service callers (tests, internal
+	// jobs) can leave it false.
+	EnforceOpsec bool `json:"-"`
 }
 
 type PrivilegeInfo struct {
@@ -91,6 +97,15 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 	if cmd == "" {
 		return nil, &Error{Code: "invalid_command", Message: "command is required"}
 	}
+	preparedCmd, preparedShell, err := PrepareExecCommand(
+		cmd,
+		req.Shell,
+		req.ShellPath,
+		req.CommandTemplate,
+	)
+	if err != nil {
+		return nil, err
+	}
 	requestedEncoding, err := NormalizeEncoding(req.Encoding)
 	if err != nil {
 		return nil, err
@@ -106,14 +121,14 @@ func (c *Client) ExecContext(ctx context.Context, req ExecRequest) (*ExecRespons
 		timeoutMS = MaxTimeoutMS
 	}
 	args := map[string]any{
-		"cmd":        []byte(cmd),
+		"cmd":        []byte(preparedCmd),
 		"timeout_ms": []byte(strconv.Itoa(timeoutMS)),
 	}
 	if cwd := strings.TrimSpace(req.Cwd); cwd != "" {
 		args["cwd"] = []byte(cwd)
 	}
-	if sh := strings.TrimSpace(req.Shell); sh != "" {
-		args["shell"] = []byte(sh)
+	if preparedShell != "" {
+		args["shell"] = []byte(preparedShell)
 	}
 
 	pluginTimeout := min(uint32(timeoutMS+4000), session.MaxTimeoutMS)

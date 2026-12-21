@@ -1789,6 +1789,9 @@ func (s *Server) handleCmdExec(w http.ResponseWriter, r *http.Request) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
+	// The OPSEC gate is enforced at the control-plane entry point; the JSON
+	// body cannot opt out of it because EnforceOpsec is json:"-".
+	in.EnforceOpsec = true
 	resp, err := s.app.ExecCommand(r.Context(), app.AdminActor(), r.PathValue("id"), in)
 	if err != nil {
 		writeErr(w, err)
@@ -2562,7 +2565,7 @@ func writeErr(w http.ResponseWriter, err error) {
 	if ce, ok := errors.AsType[*cmdexec.Error](err); ok {
 		status := http.StatusBadRequest
 		switch ce.Code {
-		case "exec_disabled", "unsupported_runtime":
+		case "exec_disabled", "unsupported_runtime", cmdexec.CodeOpsecBlocked:
 			status = http.StatusForbidden
 		case "exec_timeout":
 			status = http.StatusGatewayTimeout

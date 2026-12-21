@@ -12,6 +12,7 @@ import { useI18n } from '@/lib/i18n';
 import {
   OPSEC_OPERATION_LABEL_KEYS,
   OPSEC_OPERATION_WARNING_KEYS,
+  OPSEC_STATUS_CHANGED_EVENT,
   notifyOpsecStatusChanged,
 } from '@/lib/opsec';
 import type { OpsecStatus } from '@/types';
@@ -44,6 +45,16 @@ export function OpsecSettingsPane(): React.JSX.Element {
   useEffect(() => {
     void loadStatus(true);
   }, [loadStatus]);
+
+  useEffect(() => {
+    const onStatusChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ enabled?: boolean }>).detail;
+      if (typeof detail?.enabled !== 'boolean') return;
+      setStatus((prev) => (prev ? { ...prev, enabled: detail.enabled! } : prev));
+    };
+    window.addEventListener(OPSEC_STATUS_CHANGED_EVENT, onStatusChanged);
+    return () => window.removeEventListener(OPSEC_STATUS_CHANGED_EVENT, onStatusChanged);
+  }, []);
 
   async function toggle(next: boolean) {
     if (busy) return;

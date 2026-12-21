@@ -4873,11 +4873,51 @@ func (s *Service) ExecCommand(ctx context.Context, actor Actor, siteID string, r
 		"identity":    req.Identity,
 		"timeout_ms":  req.TimeoutMS,
 	}
+	if shellPath := strings.TrimSpace(req.ShellPath); shellPath != "" {
+		params["shell_path"] = shellPath
+	}
+	if template := strings.TrimSpace(req.CommandTemplate); template != "" {
+		params["command_template"] = summarizeText(template, 200)
+	}
 	if enc := strings.TrimSpace(req.Encoding); enc != "" {
 		params["encoding"] = enc
 	}
 	if reqCwd != "" {
 		params["cwd"] = reqCwd
+	}
+
+	if err := cmdexec.ValidateCommandCustomization(req); err != nil {
+		s.logActivityWithDetails(ctx, actor, "cmd.exec", siteID, reqCwd, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Command execution rejected due to invalid shell or command template",
+			Params:     params,
+			TargetPath: reqCwd,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	if req.EnforceOpsec {
+		enabled, opsecErr := s.store.GetOpsecEnabled(ctx)
+		if opsecErr != nil {
+			// Match the HTTP middleware fail-safe: unknown state counts as on.
+			enabled = true
+		}
+		if enabled {
+			blockedErr := &cmdexec.Error{
+				Code:    cmdexec.CodeOpsecBlocked,
+				Message: "OPSEC mode blocked command execution; disable OPSEC in the warning or while creating the shell connection to continue",
+			}
+			s.logActivityWithDetails(ctx, actor, "cmd.exec", siteID, reqCwd, "deny", blockedErr.Code, &store.ActivityDetails{
+				Summary:    "Command execution blocked by OPSEC mode",
+				Params:     params,
+				TargetPath: reqCwd,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(blockedErr),
+				HighRisk:   true,
+			})
+			return nil, blockedErr
+		}
 	}
 
 	timeout := s.fileTimeout
