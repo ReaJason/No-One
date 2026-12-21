@@ -9,7 +9,6 @@ import type {
 export const BUILTIN_SIDEBAR_PLUGIN_IDS = new Set<string>([
   'diag.sys_info',
   'fs.manager',
-  'archive.pack',
   'cmd.exec',
   'db.manager',
   'db.inspector',
@@ -24,6 +23,7 @@ export const EXTENSION_PLUGIN_IDS = [
   'java.memory_dump',
   'java.shiro_key',
   'java.bytecode',
+  'archive.pack',
 ] as const;
 
 export type ExtensionPluginId = (typeof EXTENSION_PLUGIN_IDS)[number];
@@ -53,6 +53,12 @@ export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMet
     titleKey: 'plugins.ext_bytecode_name',
     descKey: 'plugins.ext_bytecode_desc',
     defaultTimeoutMS: 30000,
+  },
+  'archive.pack': {
+    id: 'archive.pack',
+    titleKey: 'plugins.ext_archive_name',
+    descKey: 'plugins.ext_archive_desc',
+    defaultTimeoutMS: 60000,
   },
 };
 

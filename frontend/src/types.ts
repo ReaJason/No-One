@@ -678,7 +678,7 @@ export interface FsArchiveResponse {
   skipped: number;
   size: number;
   sha256: string;
-  duration_ms: number
+  duration_ms: number;
   encrypted?: boolean;
   warnings?: string[];
 }
@@ -1612,6 +1612,36 @@ export interface BuiltinPluginDescriptor {
   supported: boolean;
   size_bytes: number;
   loaded: boolean;
+  args_schema?: PluginArgDefinition[];
+}
+
+export type PluginArgType = 'string' | 'textarea' | 'select' | 'number' | 'boolean';
+
+export interface PluginArgOption {
+  value: string;
+  label?: string;
+}
+
+export interface PluginArgVisibility {
+  key: string;
+  equals?: string[];
+  not_equals?: string[];
+}
+
+export interface PluginArgDefinition {
+  key: string;
+  type: PluginArgType;
+  label: string;
+  description?: string;
+  placeholder?: string;
+  required?: boolean;
+  default?: string;
+  options?: PluginArgOption[];
+  minimum?: number;
+  maximum?: number;
+  step?: number;
+  integer?: boolean;
+  visible_when?: PluginArgVisibility[];
 }
 
 export interface SitePluginsResponse {
