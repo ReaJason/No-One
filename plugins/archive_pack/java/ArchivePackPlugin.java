@@ -113,6 +113,7 @@ public final class ArchivePackPlugin {
     private static final int E_REL_PATH = 12;
     private static final int E_SEGMENTS = 13;
     private static final int E_UNSAFE_REASON = 14;
+    private static final int E_ENCRYPTED = 15;
 
     private static final boolean HAS_NIO;
     private static final Method M_FILE_TO_PATH;
@@ -210,6 +211,207 @@ public final class ArchivePackPlugin {
         }
     }
 
+    private static final long[] ZIP_CRC32_TABLE = buildZipCrc32Table();
+
+    private static long[] buildZipCrc32Table() {
+        long[] table = new long[256];
+        for (int i = 0; i < 256; i++) {
+            long c = (long) i;
+            for (int k = 0; k < 8; k++) {
+                c = ((c & 1L) != 0L) ? (0xEDB88320L ^ (c >>> 1)) : (c >>> 1);
+            }
+            table[i] = c & 0xFFFFFFFFL;
+        }
+        return table;
+    }
+
+    private static byte[] encodeUtf8(String value) {
+        try { return value.getBytes("UTF-8"); } catch (Throwable t) { return value.getBytes(); }
+    }
+
+    private static long[] zipCryptoInit(byte[] password) {
+        long[] state = new long[]{0x12345678L, 0x23456789L, 0x34567890L};
+        for (int i = 0; i < password.length; i++) zipCryptoUpdate(state, password[i] & 0xFF);
+        return state;
+    }
+
+    private static void zipCryptoUpdate(long[] state, int byteValue) {
+        state[0] = (((state[0] >>> 8) ^ ZIP_CRC32_TABLE[(int) ((state[0] ^ byteValue) & 0xFFL)]) & 0xFFFFFFFFL);
+        state[1] = (((state[1] + (state[0] & 0xFFL)) * 134775813L + 1L) & 0xFFFFFFFFL);
+        state[2] = (((state[2] >>> 8) ^ ZIP_CRC32_TABLE[(int) ((state[2] ^ ((state[1] >>> 24) & 0xFFL)) & 0xFFL)]) & 0xFFFFFFFFL);
+    }
+
+    private static int zipCryptoKeyByte(long[] state) {
+        long temp = (state[2] | 2L) & 0xFFFFL;
+        return (int) ((temp * (temp ^ 1L) >>> 8) & 0xFFL);
+    }
+
+    private static byte[] zipCryptoEncryptEntry(byte[] data, long crc, byte[] passwordBytes) {
+        byte[] out = new byte[12 + data.length];
+        byte[] header = new byte[12];
+        try {
+            java.security.SecureRandom rng = new java.security.SecureRandom();
+            rng.nextBytes(header);
+        } catch (Throwable t) {
+            java.util.Random rng = new java.util.Random(System.currentTimeMillis());
+            for (int i = 0; i < 12; i++) header[i] = (byte) rng.nextInt(256);
+        }
+        header[11] = (byte) (((crc & 0xFFFFFFFFL) >>> 24) & 0xFFL);
+        long[] state = zipCryptoInit(passwordBytes);
+        for (int i = 0; i < 12; i++) {
+            int plain = header[i] & 0xFF;
+            out[i] = (byte) (plain ^ zipCryptoKeyByte(state));
+            zipCryptoUpdate(state, plain);
+        }
+        for (int i = 0; i < data.length; i++) {
+            int plain = data[i] & 0xFF;
+            out[12 + i] = (byte) (plain ^ zipCryptoKeyByte(state));
+            zipCryptoUpdate(state, plain);
+        }
+        return out;
+    }
+
+    private static void writeU16LE(ByteArrayOutputStream out, int value) {
+        out.write(value & 0xFF);
+        out.write((value >>> 8) & 0xFF);
+    }
+
+    private static void writeU32LE(ByteArrayOutputStream out, long value) {
+        out.write((int) (value & 0xFFL));
+        out.write((int) ((value >>> 8) & 0xFFL));
+        out.write((int) ((value >>> 16) & 0xFFL));
+        out.write((int) ((value >>> 24) & 0xFFL));
+    }
+
+    // Rewrites a freshly ZipOutputStream-produced archive with ZipCrypto
+    // encrypted file entries. Directory entries stay unencrypted. The
+    // ZipOutputStream data descriptors are replaced with explicit sizes.
+    private static void encryptExistingZip(File zipFile, byte[] passwordBytes) throws IOException {
+        long totalSizeL = zipFile.length();
+        if (totalSizeL > Integer.MAX_VALUE) throw new IOException("archive too large for encrypted ZIP writer");
+        int totalSize = (int) totalSizeL;
+        byte[] all = new byte[totalSize];
+        FileInputStream fis = new FileInputStream(zipFile);
+        try {
+            int off = 0;
+            while (off < totalSize) {
+                int n = fis.read(all, off, totalSize - off);
+                if (n <= 0) throw new IOException("truncated archive while encrypting");
+                off += n;
+            }
+        } finally {
+            try { fis.close(); } catch (Throwable ignored) {}
+        }
+        int eocd = -1;
+        for (int i = totalSize - 22; i >= 0; i--) {
+            if (readU32LE(all, i) == 0x06054B50L) {
+                int commentLen = readU16LE(all, i + 20);
+                if (i + 22 + commentLen == totalSize) { eocd = i; break; }
+            }
+        }
+        if (eocd < 0) throw new IOException("ZIP end of central directory signature not found");
+        int totalEntries = readU16LE(all, eocd + 10);
+        long cdSize = readU32LE(all, eocd + 12);
+        long cdOffset = readU32LE(all, eocd + 16);
+        if (totalEntries == 0xFFFF || cdSize == 0xFFFFFFFFL || cdOffset == 0xFFFFFFFFL) {
+            throw new IOException("ZIP64 archives are not supported for password encryption");
+        }
+        if (cdOffset < 0L || cdSize < 0L || cdOffset + cdSize > (long) totalSize) {
+            throw new IOException("invalid central directory while encrypting");
+        }
+        int pos = (int) cdOffset;
+        int cdEnd = pos + (int) cdSize;
+        ArrayList records = new ArrayList(totalEntries);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(totalSize + totalEntries * 16);
+        for (int idx = 0; idx < totalEntries; idx++) {
+            if (pos + 46 > cdEnd || readU32LE(all, pos) != 0x02014B50L) throw new IOException("invalid central directory while encrypting");
+            int flags = readU16LE(all, pos + 8);
+            int method = readU16LE(all, pos + 10);
+            int dosTime = readU16LE(all, pos + 12);
+            int dosDate = readU16LE(all, pos + 14);
+            long crc = readU32LE(all, pos + 16);
+            long compSize = readU32LE(all, pos + 20);
+            long uncompSize = readU32LE(all, pos + 24);
+            int nameLen = readU16LE(all, pos + 28);
+            int extraLen = readU16LE(all, pos + 30);
+            int commentLen = readU16LE(all, pos + 32);
+            long extAttr = readU32LE(all, pos + 38);
+            long localOffset = readU32LE(all, pos + 42);
+            if (pos + 46 + nameLen + extraLen + commentLen > cdEnd) throw new IOException("truncated central directory entry while encrypting");
+            byte[] name = new byte[nameLen];
+            System.arraycopy(all, pos + 46, name, 0, nameLen);
+            boolean isDir = nameLen > 0 && (name[nameLen - 1] == '/' || name[nameLen - 1] == '\\');
+            int localPos = (int) localOffset;
+            if (localPos < 0 || localPos + 30 > totalSize || readU32LE(all, localPos) != 0x04034B50L) throw new IOException("invalid local header while encrypting");
+            int lhNameLen = readU16LE(all, localPos + 26);
+            int lhExtraLen = readU16LE(all, localPos + 28);
+            int dataStart = localPos + 30 + lhNameLen + lhExtraLen;
+            if ((long) dataStart + compSize > (long) totalSize) throw new IOException("entry payload out of bounds while encrypting");
+            byte[] compData = new byte[(int) compSize];
+            System.arraycopy(all, dataStart, compData, 0, (int) compSize);
+            byte[] payload = compData;
+            int newFlags = flags & (~0x0008);
+            if (!isDir) {
+                newFlags |= 0x0001;
+                payload = zipCryptoEncryptEntry(compData, crc, passwordBytes);
+            }
+            int newLocalOffset = out.size();
+            writeU32LE(out, 0x04034B50L);
+            writeU16LE(out, 20);
+            writeU16LE(out, newFlags);
+            writeU16LE(out, method);
+            writeU16LE(out, dosTime);
+            writeU16LE(out, dosDate);
+            writeU32LE(out, crc);
+            writeU32LE(out, payload.length);
+            writeU32LE(out, uncompSize);
+            writeU16LE(out, nameLen);
+            writeU16LE(out, 0);
+            out.write(name);
+            out.write(payload);
+            records.add(new Object[]{
+                Integer.valueOf(newFlags), Integer.valueOf(method), Integer.valueOf(dosTime), Integer.valueOf(dosDate),
+                Long.valueOf(crc), Long.valueOf(payload.length), Long.valueOf(uncompSize), Long.valueOf(extAttr),
+                Integer.valueOf(newLocalOffset), name
+            });
+            pos += 46 + nameLen + extraLen + commentLen;
+        }
+        int newCdOffset = out.size();
+        for (int i = 0; i < records.size(); i++) {
+            Object[] rec = (Object[]) records.get(i);
+            byte[] name = (byte[]) rec[9];
+            writeU32LE(out, 0x02014B50L);
+            writeU16LE(out, 20);
+            writeU16LE(out, 20);
+            writeU16LE(out, ((Integer) rec[0]).intValue());
+            writeU16LE(out, ((Integer) rec[1]).intValue());
+            writeU16LE(out, ((Integer) rec[2]).intValue());
+            writeU16LE(out, ((Integer) rec[3]).intValue());
+            writeU32LE(out, ((Long) rec[4]).longValue());
+            writeU32LE(out, ((Long) rec[5]).longValue());
+            writeU32LE(out, ((Long) rec[6]).longValue());
+            writeU16LE(out, name.length);
+            writeU16LE(out, 0);
+            writeU16LE(out, 0);
+            writeU16LE(out, 0);
+            writeU16LE(out, 0);
+            writeU32LE(out, ((Long) rec[7]).longValue());
+            writeU32LE(out, ((Integer) rec[8]).intValue());
+            out.write(name);
+        }
+        int newCdSize = out.size() - newCdOffset;
+        writeU32LE(out, 0x06054B50L);
+        writeU16LE(out, 0);
+        writeU16LE(out, 0);
+        writeU16LE(out, totalEntries);
+        writeU16LE(out, totalEntries);
+        writeU32LE(out, newCdSize);
+        writeU32LE(out, newCdOffset);
+        writeU16LE(out, 0);
+        FileOutputStream fos = new FileOutputStream(zipFile, false);
+        try { out.writeTo(fos); } finally { try { fos.close(); } catch (Throwable ignored) {} }
+    }
+
     private static void handleCompress(Map args, Map out) {
         long startMs = System.currentTimeMillis();
 
@@ -256,6 +458,13 @@ public final class ArchivePackPlugin {
             return;
         }
         boolean includeRoot = includeRootFlag != 0;
+
+        String password = argStr(args, "password", "");
+        if (password.length() > 1024) {
+            setErr(out, "invalid_argument", "password must not exceed 1024 characters");
+            return;
+        }
+        byte[] passwordBytes = password.length() == 0 ? null : encodeUtf8(password);
 
         long maxFiles = DEFAULT_MAX_FILES;
         String maxFilesRaw = argStr(args, "max_files", "").trim();
@@ -573,6 +782,7 @@ public final class ArchivePackPlugin {
             if (ok) {
                 zos.close();
                 zos = null;
+                if (passwordBytes != null) encryptExistingZip(tempFile, passwordBytes);
                 long[] counts = (long[]) st[CTX_COUNTS];
                 files = counts[0];
                 directories = counts[1];
@@ -626,6 +836,7 @@ public final class ArchivePackPlugin {
         out.put("size", String.valueOf(size));
         out.put("sha256", digest != null ? digest : "");
         out.put("duration_ms", String.valueOf(duration));
+        out.put("encrypted", passwordBytes != null ? "1" : "0");
     }
 
     // ==================== list & extract actions ====================
@@ -663,6 +874,11 @@ public final class ArchivePackPlugin {
             if (pageSize > 1000) pageSize = 1000;
         }
         String filter = argStr(args, "filter", "").trim().toLowerCase(Locale.ENGLISH);
+        String password = argStr(args, "password", "");
+        if (password.length() > 1024) {
+            setErr(out, "invalid_argument", "password must not exceed 1024 characters");
+            return;
+        }
 
         List allowedNorm = parseAllowedRootsNorm(args, out);
         if (allowedNorm == null) return;
@@ -681,7 +897,7 @@ public final class ArchivePackPlugin {
             return;
         }
 
-        Object[] parsed = parseZipArchive(new File(archiveCanon), out);
+        Object[] parsed = parseZipArchive(new File(archiveCanon), out, password);
         if (parsed == null) return;
         List entries = (List) parsed[0];
         long fileSize = ((Long) parsed[1]).longValue();
@@ -724,6 +940,7 @@ public final class ArchivePackPlugin {
                   .append(",\"mode\":").append(((Integer) e[E_MODE]).intValue())
                   .append(",\"symlink_target\":").append(jsonStr((String) e[E_SYMLINK_TARGET]))
                   .append(",\"unsafe_reason\":").append(jsonStr((String) e[E_UNSAFE_REASON]))
+                  .append(",\"encrypted\":").append(((Boolean) e[E_ENCRYPTED]).booleanValue())
                   .append('}');
             }
         }
@@ -778,6 +995,11 @@ public final class ArchivePackPlugin {
         }
         // Default overwrite for extract is false (parseBoolFlag returns 2 when empty).
         boolean overwrite = (overwriteFlag == 1);
+        String password = argStr(args, "password", "");
+        if (password.length() > 1024) {
+            setErr(out, "invalid_argument", "password must not exceed 1024 characters");
+            return;
+        }
 
         long maxFiles = DEFAULT_MAX_FILES;
         String maxFilesRaw = argStr(args, "max_files", "").trim();
@@ -840,7 +1062,7 @@ public final class ArchivePackPlugin {
             return;
         }
 
-        Object[] parsed = parseZipArchive(new File(archiveCanon), out);
+        Object[] parsed = parseZipArchive(new File(archiveCanon), out, password);
         if (parsed == null) return;
         List entries = (List) parsed[0];
         Object[] summary = validateZipEntries(entries);
@@ -975,7 +1197,7 @@ public final class ArchivePackPlugin {
                     deleteExact(target);
                 }
                 long remaining = maxTotalBytes - bytesExtracted;
-                long written = extractFileEntry(raf, ent, target, remaining, out);
+                long written = extractFileEntry(raf, ent, target, remaining, out, password);
                 if (written < 0L) return;
                 int mode = ((Integer) ent[E_MODE]).intValue();
                 if (mode >= 0 && File.separatorChar == '/') {
@@ -1041,7 +1263,7 @@ public final class ArchivePackPlugin {
         return allowedNorm;
     }
 
-    private static Object[] parseZipArchive(File archiveFile, Map out) {
+    private static Object[] parseZipArchive(File archiveFile, Map out, String password) {
         if (!archiveFile.exists()) {
             setErr(out, "path_not_found", "archive not found: " + archiveFile.getPath());
             return null;
@@ -1134,10 +1356,6 @@ public final class ArchivePackPlugin {
                     setErr(out, "corrupt_archive", "central directory entry extends past directory end");
                     return null;
                 }
-                if ((flags & 0x01) != 0) {
-                    setErr(out, "unsupported_format", "encrypted ZIP entries are not supported");
-                    return null;
-                }
                 if (method != 0 && method != 8) {
                     setErr(out, "unsupported_format", "unsupported compression method: " + method);
                     return null;
@@ -1175,7 +1393,7 @@ public final class ArchivePackPlugin {
                 String type = isSym ? "symlink" : (isDir ? "dir" : "file");
                 int mode = unixMode != 0 ? (unixMode & 0x0FFF) : -1;
 
-                Object[] ent = new Object[15];
+                Object[] ent = new Object[16];
                 ent[E_NAME] = name;
                 ent[E_NAME_BYTES] = nameBytes;
                 ent[E_VALID_UTF8] = Boolean.valueOf(validUtf8);
@@ -1191,13 +1409,14 @@ public final class ArchivePackPlugin {
                 ent[E_REL_PATH] = "";
                 ent[E_SEGMENTS] = new String[0];
                 ent[E_UNSAFE_REASON] = "";
+                ent[E_ENCRYPTED] = Boolean.valueOf((flags & 0x01) != 0);
 
                 if (isSym) {
                     if (uncompSize > (long) MAX_SYMLINK_TARGET_BYTES) {
                         ent[E_UNSAFE_REASON] = "symlink_escape: symlink target exceeds maximum length";
                     } else {
                         ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                        long r = streamDecompressEntry(raf, ent, baos, MAX_SYMLINK_TARGET_BYTES, out);
+                        long r = streamDecompressEntry(raf, ent, baos, MAX_SYMLINK_TARGET_BYTES, out, password);
                         if (r < 0L) return null;
                         byte[] tgtBytes = baos.toByteArray();
                         if (!isValidUtf8(tgtBytes)) {
@@ -1420,12 +1639,12 @@ public final class ArchivePackPlugin {
         return new Object[]{counts, firstViolation};
     }
 
-    private static long extractFileEntry(RandomAccessFile raf, Object[] ent, File target, long maxBytes, Map out) throws IOException {
+    private static long extractFileEntry(RandomAccessFile raf, Object[] ent, File target, long maxBytes, Map out, String password) throws IOException {
         FileOutputStream fos = null;
         boolean ok = false;
         try {
             fos = new FileOutputStream(target, false);
-            long written = streamDecompressEntry(raf, ent, fos, maxBytes, out);
+            long written = streamDecompressEntry(raf, ent, fos, maxBytes, out, password);
             if (written < 0L) return -1L;
             fos.flush();
             fos.close();
@@ -1438,13 +1657,17 @@ public final class ArchivePackPlugin {
         }
     }
 
-    private static long streamDecompressEntry(RandomAccessFile raf, Object[] ent, OutputStream dst, long maxBytes, Map out) throws IOException {
+    private static long streamDecompressEntry(RandomAccessFile raf, Object[] ent, OutputStream dst, long maxBytes, Map out, String password) throws IOException {
         long compSize = ((Long) ent[E_COMP]).longValue();
         long uncompSize = ((Long) ent[E_UNCOMP]).longValue();
         long expectedCrc = ((Long) ent[E_CRC32]).longValue();
         int method = ((Integer) ent[E_METHOD]).intValue();
         long dataOffset = ((Long) ent[E_DATA_OFFSET]).longValue();
         String name = (String) ent[E_NAME];
+        boolean encrypted = ((Boolean) ent[E_ENCRYPTED]).booleanValue();
+        if (encrypted) {
+            return streamDecryptEntry(raf, ent, dst, maxBytes, out, password);
+        }
 
         if (uncompSize > maxBytes) {
             setErr(out, "payload_too_large", "entry exceeds max_total_bytes limit: " + name);
@@ -1514,6 +1737,124 @@ public final class ArchivePackPlugin {
                         setErr(out, "corrupt_archive", "deflate entry requires preset dictionary: " + name);
                         return -1L;
                     } else if (inflater.needsInput() && rem <= 0L) {
+                        break;
+                    }
+                }
+                if (totalOut != uncompSize) {
+                    setErr(out, "corrupt_archive", "inflated size mismatch for " + name);
+                    return -1L;
+                }
+            } finally {
+                inflater.end();
+            }
+        } else {
+            setErr(out, "unsupported_format", "unsupported compression method: " + method);
+            return -1L;
+        }
+
+        if ((crc.getValue() & 0xFFFFFFFFL) != (expectedCrc & 0xFFFFFFFFL)) {
+            setErr(out, "corrupt_archive", "CRC-32 mismatch for " + name);
+            return -1L;
+        }
+        return totalOut;
+    }
+
+    private static long streamDecryptEntry(RandomAccessFile raf, Object[] ent, OutputStream dst, long maxBytes, Map out, String password) throws IOException {
+        long compSize = ((Long) ent[E_COMP]).longValue();
+        long uncompSize = ((Long) ent[E_UNCOMP]).longValue();
+        long expectedCrc = ((Long) ent[E_CRC32]).longValue();
+        int method = ((Integer) ent[E_METHOD]).intValue();
+        long dataOffset = ((Long) ent[E_DATA_OFFSET]).longValue();
+        String name = (String) ent[E_NAME];
+
+        if (password == null || password.length() == 0) {
+            setErr(out, "password_required", "archive entry is encrypted; provide password: " + name);
+            return -1L;
+        }
+        if (compSize < 12L) {
+            setErr(out, "corrupt_archive", "truncated ZipCrypto header: " + name);
+            return -1L;
+        }
+        if (compSize > Integer.MAX_VALUE) {
+            setErr(out, "payload_too_large", "encrypted entry is too large: " + name);
+            return -1L;
+        }
+        byte[] encrypted = new byte[(int) compSize];
+        raf.seek(dataOffset);
+        raf.readFully(encrypted);
+        long[] crypto = zipCryptoInit(encodeUtf8(password));
+        byte[] plain = new byte[encrypted.length];
+        for (int i = 0; i < encrypted.length; i++) {
+            int cipherByte = encrypted[i] & 0xFF;
+            int plainByte = cipherByte ^ zipCryptoKeyByte(crypto);
+            plain[i] = (byte) plainByte;
+            zipCryptoUpdate(crypto, plainByte);
+        }
+        int checkByte = plain[11] & 0xFF;
+        int expectedCheck = (int) (((expectedCrc & 0xFFFFFFFFL) >>> 24) & 0xFFL);
+        if (checkByte != expectedCheck) {
+            setErr(out, "invalid_password", "incorrect archive password for " + name);
+            return -1L;
+        }
+        if (uncompSize > maxBytes) {
+            setErr(out, "payload_too_large", "entry exceeds max_total_bytes limit: " + name);
+            return -1L;
+        }
+
+        CRC32 crc = new CRC32();
+        long totalOut = 0L;
+        int payloadLen = plain.length - 12;
+        byte[] buf = new byte[COPY_BUFFER];
+
+        if (method == 0) {
+            if ((long) payloadLen != uncompSize) {
+                setErr(out, "corrupt_archive", "stored entry size mismatch: " + name);
+                return -1L;
+            }
+            int off = 12;
+            while (off < plain.length) {
+                int chunk = Math.min(buf.length, plain.length - off);
+                System.arraycopy(plain, off, buf, 0, chunk);
+                off += chunk;
+                totalOut += chunk;
+                if (totalOut > maxBytes) {
+                    setErr(out, "payload_too_large", "decompressed data exceeds max_total_bytes limit");
+                    return -1L;
+                }
+                crc.update(buf, 0, chunk);
+                dst.write(buf, 0, chunk);
+            }
+        } else if (method == 8) {
+            Inflater inflater = new Inflater(true);
+            try {
+                byte[] outBuf = new byte[COPY_BUFFER];
+                int inputPos = 12;
+                while (!inflater.finished()) {
+                    if (inflater.needsInput()) {
+                        if (inputPos >= plain.length) break;
+                        int chunk = Math.min(buf.length, plain.length - inputPos);
+                        inflater.setInput(plain, inputPos, chunk);
+                        inputPos += chunk;
+                    }
+                    int inflated;
+                    try {
+                        inflated = inflater.inflate(outBuf);
+                    } catch (Throwable dt) {
+                        setErr(out, "corrupt_archive", "failed to inflate entry " + name + ": " + describeError(dt));
+                        return -1L;
+                    }
+                    if (inflated > 0) {
+                        totalOut += inflated;
+                        if (totalOut > maxBytes) {
+                            setErr(out, "payload_too_large", "decompressed data exceeds max_total_bytes limit");
+                            return -1L;
+                        }
+                        crc.update(outBuf, 0, inflated);
+                        dst.write(outBuf, 0, inflated);
+                    } else if (inflater.needsDictionary()) {
+                        setErr(out, "corrupt_archive", "deflate entry requires preset dictionary: " + name);
+                        return -1L;
+                    } else if (inflater.needsInput() && inputPos >= plain.length) {
                         break;
                     }
                 }

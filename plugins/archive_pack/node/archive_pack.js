@@ -38,6 +38,50 @@ function crc32Update(crc, buf, len) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
+// Traditional PKZIP (ZipCrypto) stream cipher. The password and encrypted
+// payload bytes use UTF-8, matching common unzip implementations.
+function createZipCrypto(passwordBuf) {
+  let key0 = 0x12345678;
+  let key1 = 0x23456789;
+  let key2 = 0x34567890;
+
+  function updateKeys(byte) {
+    key0 = (CRC32_TABLE[(key0 ^ byte) & 0xff] ^ (key0 >>> 8)) >>> 0;
+    key1 = (Math.imul((key1 + (key0 & 0xff)) >>> 0, 134775813) + 1) >>> 0;
+    key2 = (CRC32_TABLE[(key2 ^ ((key1 >>> 24) & 0xff)) & 0xff] ^ (key2 >>> 8)) >>> 0;
+  }
+
+  function decryptByte() {
+    const temp = (key2 | 2) & 0xffff;
+    return ((Math.imul(temp, temp ^ 1) >>> 8) & 0xff);
+  }
+
+  for (let i = 0; i < passwordBuf.length; i++) updateKeys(passwordBuf[i] & 0xff);
+
+  function encryptBuffer(plain) {
+    const out = Buffer.allocUnsafe(plain.length);
+    for (let i = 0; i < plain.length; i++) {
+      const byte = plain[i] & 0xff;
+      out[i] = byte ^ decryptByte();
+      updateKeys(byte);
+    }
+    return out;
+  }
+
+  function decryptBuffer(cipher) {
+    const out = Buffer.allocUnsafe(cipher.length);
+    for (let i = 0; i < cipher.length; i++) {
+      const byte = cipher[i] & 0xff;
+      const plain = byte ^ decryptByte();
+      updateKeys(plain);
+      out[i] = plain;
+    }
+    return out;
+  }
+
+  return { encryptBuffer, decryptBuffer };
+}
+
 function argStr(args, key, def) {
   if (!args || !Object.prototype.hasOwnProperty.call(args, key)) return def;
   const v = args[key];
@@ -239,6 +283,12 @@ function handleCompress(args) {
     return errOut('invalid_argument', 'include_root must be 1, 0, true or false');
   }
   const includeRoot = includeRootFlag !== 0;
+
+  const password = argStr(args, 'password', '');
+  if (password.length > 1024) {
+    return errOut('invalid_argument', 'password must not exceed 1024 characters');
+  }
+  const passwordBuf = password.length > 0 ? Buffer.from(password, 'utf8') : null;
 
   let maxFiles = DEFAULT_MAX_FILES;
   const maxFilesRaw = argStr(args, 'max_files', '').trim();
@@ -459,12 +509,107 @@ function handleCompress(args) {
       uncompSize: 0,
       extAttr: 0x10,
       offset: localOffset,
+      flags: 0x0800,
+      encrypted: false,
     });
     dirsCount++;
     return 1;
   }
 
+  function addEncryptedFileEntry(filePath, rawName) {
+    const entryName = sanitizeEntryPath(rawName.replace(/\/+$/, ''));
+    if (!entryName || seenNames.has(entryName)) {
+      skipped++;
+      return true;
+    }
+    if (filesCount + 1 > maxFiles) {
+      failCode = 'payload_too_large';
+      failMsg = `file count exceeds max_files limit (${maxFiles})`;
+      return false;
+    }
+    let inFd;
+    let st;
+    try {
+      inFd = fs.openSync(filePath, 'r');
+      st = fs.fstatSync(inFd);
+    } catch (_) {
+      if (inFd !== undefined) {
+        try { fs.closeSync(inFd); } catch (__) {}
+      }
+      skipped++;
+      return true;
+    }
+    try {
+      const rawBuf = Buffer.allocUnsafe(st.size);
+      let readPos = 0;
+      while (readPos < st.size) {
+        const n = fs.readSync(inFd, rawBuf, readPos, st.size - readPos, null);
+        if (n <= 0) break;
+        readPos += n;
+      }
+      const actualRaw = readPos === rawBuf.length ? rawBuf : rawBuf.subarray(0, readPos);
+      const crc = crc32Update(0, actualRaw, actualRaw.length);
+      let method = 0;
+      let compData = actualRaw;
+      if (actualRaw.length > 0 && level > 0) {
+        compData = zlib.deflateRawSync(actualRaw, { level });
+        method = 8;
+      }
+      const { dosTime, dosDate } = dosDateTime(st.mtimeMs);
+      const nameBuf = Buffer.from(entryName, 'utf8');
+      const encryptionHeader = crypto.randomBytes(12);
+      encryptionHeader[11] = (crc >>> 24) & 0xff;
+      const zipCrypto = createZipCrypto(passwordBuf);
+      const encryptedHeader = zipCrypto.encryptBuffer(encryptionHeader);
+      const encryptedData = zipCrypto.encryptBuffer(compData);
+      const compSize = encryptedHeader.length + encryptedData.length;
+      const localOffset = offset;
+      const flags = 0x0801; // encrypted + UTF-8 names
+      const header = Buffer.allocUnsafe(30);
+      header.writeUInt32LE(0x04034b50, 0);
+      header.writeUInt16LE(20, 4);
+      header.writeUInt16LE(flags, 6);
+      header.writeUInt16LE(method, 8);
+      header.writeUInt16LE(dosTime, 10);
+      header.writeUInt16LE(dosDate, 12);
+      header.writeUInt32LE(crc, 14);
+      header.writeUInt32LE(compSize, 18);
+      header.writeUInt32LE(actualRaw.length, 22);
+      header.writeUInt16LE(nameBuf.length, 26);
+      header.writeUInt16LE(0, 28);
+      writeAllSync(fd, header, offset);
+      offset += 30;
+      writeAllSync(fd, nameBuf, offset);
+      offset += nameBuf.length;
+      writeAllSync(fd, encryptedHeader, offset);
+      offset += encryptedHeader.length;
+      if (encryptedData.length > 0) {
+        writeAllSync(fd, encryptedData, offset);
+        offset += encryptedData.length;
+      }
+      seenNames.add(entryName);
+      entries.push({
+        nameBuf,
+        method,
+        dosTime,
+        dosDate,
+        crc,
+        compSize,
+        uncompSize: actualRaw.length,
+        extAttr: 0,
+        offset: localOffset,
+        flags,
+        encrypted: true,
+      });
+      filesCount++;
+      return true;
+    } finally {
+      fs.closeSync(inFd);
+    }
+  }
+
   function addFileEntry(filePath, rawName) {
+    if (passwordBuf) return addEncryptedFileEntry(filePath, rawName);
     const entryName = sanitizeEntryPath(rawName.replace(/\/+$/, ''));
     if (!entryName || seenNames.has(entryName)) {
       skipped++;
@@ -583,6 +728,8 @@ function handleCompress(args) {
       uncompSize,
       extAttr: 0,
       offset: localOffset,
+      flags: 0x0800,
+      encrypted: false,
     });
     filesCount++;
     return true;
@@ -673,7 +820,7 @@ function handleCompress(args) {
         cdh.writeUInt32LE(0x02014b50, 0);
         cdh.writeUInt16LE(20, 4);
         cdh.writeUInt16LE(20, 6);
-        cdh.writeUInt16LE(0x0800, 8);
+        cdh.writeUInt16LE(ent.flags || 0x0800, 8);
         cdh.writeUInt16LE(ent.method, 10);
         cdh.writeUInt16LE(ent.dosTime, 12);
         cdh.writeUInt16LE(ent.dosDate, 14);
@@ -752,6 +899,7 @@ function handleCompress(args) {
       size: String(size),
       sha256: digest,
       duration_ms: String(durationMs),
+      encrypted: passwordBuf ? '1' : '0',
     };
   } catch (e) {
     return errOut('io_error', 'archive creation failed: ' + (e && e.message ? e.message : String(e)));
@@ -847,7 +995,7 @@ function readExactSync(fd, buf, offset, length, position) {
   return total;
 }
 
-function readEntryPayload(fd, entry, maxBytes) {
+function readEntryPayload(fd, entry, maxBytes, passwordBuf) {
   if (entry.compSize === 0 && entry.uncompSize === 0) {
     if (entry.crc32 !== 0) return { err: errOut('corrupt_archive', 'CRC-32 mismatch for ' + entry.name) };
     return { data: Buffer.alloc(0) };
@@ -855,12 +1003,27 @@ function readEntryPayload(fd, entry, maxBytes) {
   if (entry.uncompSize > maxBytes) {
     return { err: errOut('payload_too_large', 'entry exceeds max_total_bytes limit: ' + entry.name) };
   }
-  const compBuf = Buffer.allocUnsafe(entry.compSize);
+  let compBuf = Buffer.allocUnsafe(entry.compSize);
   if (entry.compSize > 0) {
     const n = readExactSync(fd, compBuf, 0, entry.compSize, entry.dataOffset);
     if (n !== entry.compSize) {
       return { err: errOut('corrupt_archive', 'truncated entry payload: ' + entry.name) };
     }
+  }
+  if (entry.encrypted) {
+    if (!passwordBuf || passwordBuf.length === 0) {
+      return { err: errOut('password_required', 'archive entry is encrypted; provide password: ' + entry.name) };
+    }
+    if (compBuf.length < 12) {
+      return { err: errOut('corrupt_archive', 'truncated ZipCrypto header: ' + entry.name) };
+    }
+    const cryptoState = createZipCrypto(passwordBuf);
+    const encryptionHeader = cryptoState.decryptBuffer(compBuf.subarray(0, 12));
+    const checkByte = (entry.crc32 >>> 24) & 0xff;
+    if (encryptionHeader[11] !== checkByte) {
+      return { err: errOut('invalid_password', 'incorrect archive password for ' + entry.name) };
+    }
+    compBuf = cryptoState.decryptBuffer(compBuf.subarray(12));
   }
   let raw;
   if (entry.method === 0) {
@@ -890,7 +1053,7 @@ function readEntryPayload(fd, entry, maxBytes) {
   return { data: raw };
 }
 
-function parseZipArchive(archivePath) {
+function parseZipArchive(archivePath, passwordBuf) {
   let st;
   try {
     st = fs.statSync(archivePath);
@@ -969,6 +1132,7 @@ function parseZipArchive(archivePath) {
         return { err: errOut('corrupt_archive', 'invalid central directory signature at entry ' + idx) };
       }
       const flags = cdBuf.readUInt16LE(pos + 8);
+      const encrypted = (flags & 0x01) !== 0;
       const method = cdBuf.readUInt16LE(pos + 10);
       const dosTime = cdBuf.readUInt16LE(pos + 12);
       const dosDate = cdBuf.readUInt16LE(pos + 14);
@@ -983,9 +1147,6 @@ function parseZipArchive(archivePath) {
 
       if (pos + 46 + nameLen + extraLen + commentLen > cdSize) {
         return { err: errOut('corrupt_archive', 'central directory entry extends past directory end') };
-      }
-      if ((flags & 0x01) !== 0) {
-        return { err: errOut('unsupported_format', 'encrypted ZIP entries are not supported') };
       }
       if (method !== 0 && method !== 8) {
         return { err: errOut('unsupported_format', 'unsupported compression method: ' + method) };
@@ -1031,6 +1192,7 @@ function parseZipArchive(archivePath) {
         crc32Hex: (crc32 >>> 0).toString(16).padStart(8, '0'),
         method,
         methodName: method === 8 ? 'deflate' : 'store',
+        encrypted,
         mode,
         dataOffset,
         symlinkTarget: '',
@@ -1043,7 +1205,7 @@ function parseZipArchive(archivePath) {
         if (uncompSize > MAX_SYMLINK_TARGET_BYTES) {
           entry.unsafeReason = 'symlink_escape: symlink target exceeds maximum length';
         } else {
-          const payload = readEntryPayload(fd, entry, MAX_SYMLINK_TARGET_BYTES);
+          const payload = readEntryPayload(fd, entry, MAX_SYMLINK_TARGET_BYTES, passwordBuf);
           if (payload.err) return { err: payload.err };
           if (!isValidUtf8(payload.data)) {
             entry.unsafeReason = 'control_char: invalid UTF-8 in symlink target';
@@ -1311,6 +1473,9 @@ function handleList(args) {
     pageSize = Math.min(1000, parseInt(pageSizeRaw, 10));
   }
   const filter = argStr(args, 'filter', '').trim().toLowerCase();
+  const password = argStr(args, 'password', '');
+  if (password.length > 1024) return errOut('invalid_argument', 'password must not exceed 1024 characters');
+  const passwordBuf = password.length > 0 ? Buffer.from(password, 'utf8') : null;
 
   const allowedNorm = resolveAllowedRoots(args);
   const restricted = allowedNorm.length > 0;
@@ -1320,7 +1485,7 @@ function handleList(args) {
     return errOut('permission_denied', 'archive path outside allowed_roots: ' + archiveRaw);
   }
 
-  const parsed = parseZipArchive(archiveCanon);
+  const parsed = parseZipArchive(archiveCanon, passwordBuf);
   if (parsed.err) return parsed.err;
   const summary = validateZipEntries(parsed.entries);
 
@@ -1342,6 +1507,7 @@ function handleList(args) {
     mode: e.mode,
     symlink_target: e.symlinkTarget,
     unsafe_reason: e.unsafeReason,
+    encrypted: e.encrypted,
   }));
 
   return {
@@ -1378,6 +1544,9 @@ function handleExtract(args) {
   const overwriteFlag = parseBoolFlagWithDefault(argStr(args, 'overwrite', ''), false);
   if (overwriteFlag < 0) return errOut('invalid_argument', 'overwrite must be 1, 0, true or false');
   const overwrite = overwriteFlag === 1;
+  const password = argStr(args, 'password', '');
+  if (password.length > 1024) return errOut('invalid_argument', 'password must not exceed 1024 characters');
+  const passwordBuf = password.length > 0 ? Buffer.from(password, 'utf8') : null;
 
   let maxFiles = DEFAULT_MAX_FILES;
   const maxFilesRaw = argStr(args, 'max_files', '').trim();
@@ -1419,7 +1588,7 @@ function handleExtract(args) {
     if (e && e.code !== 'ENOENT') return errOut('io_error', 'cannot inspect output path: ' + e.message);
   }
 
-  const parsed = parseZipArchive(archiveCanon);
+  const parsed = parseZipArchive(archiveCanon, passwordBuf);
   if (parsed.err) return parsed.err;
   const summary = validateZipEntries(parsed.entries);
   if (summary.violationCount > 0) {
@@ -1543,7 +1712,7 @@ function handleExtract(args) {
       const parentDir = path.dirname(targetPath);
       fs.mkdirSync(parentDir, { recursive: true });
       const remaining = maxTotalBytes - bytesExtracted;
-      const payload = readEntryPayload(fd, ent, remaining);
+      const payload = readEntryPayload(fd, ent, remaining, passwordBuf);
       if (payload.err) return payload.err;
 
       try {

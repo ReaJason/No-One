@@ -665,6 +665,7 @@ export interface FsArchiveRequest {
   output: string;
   format?: 'zip';
   level?: number;
+  password?: string;
   overwrite?: boolean;
   include_root?: boolean;
 }
@@ -677,7 +678,9 @@ export interface FsArchiveResponse {
   skipped: number;
   size: number;
   sha256: string;
-  duration_ms: number;
+  duration_ms: number
+  encrypted?: boolean;
+  warnings?: string[];
 }
 
 export interface FsArchiveEntry {
@@ -691,6 +694,7 @@ export interface FsArchiveEntry {
   mode: number;
   symlink_target?: string;
   unsafe_reason?: string;
+  encrypted?: boolean;
 }
 
 export interface FsArchiveListRequest {
@@ -699,6 +703,7 @@ export interface FsArchiveListRequest {
   page?: number;
   page_size?: number;
   filter?: string;
+  password?: string;
 }
 
 export interface FsArchiveListResponse {
@@ -727,6 +732,7 @@ export interface FsArchiveExtractRequest {
   overwrite?: boolean;
   max_files?: number;
   max_total_bytes?: number;
+  password?: string;
 }
 
 export interface FsArchiveExtractResponse {

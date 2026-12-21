@@ -82,6 +82,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
 
   const [outputDir, setOutputDir] = useState('');
   const [overwrite, setOverwrite] = useState(false);
+  const [password, setPassword] = useState('');
   const [extracting, setExtracting] = useState(false);
   const [extractError, setExtractError] = useState('');
 
@@ -99,6 +100,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
       setAppliedFilter('');
       setPage(1);
       setOverwrite(false);
+      setPassword('');
       setLoading(false);
       setExtracting(false);
       return;
@@ -108,6 +110,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
     setAppliedFilter('');
     setPage(1);
     setOverwrite(false);
+    setPassword('');
     setExtractError('');
   }, [archivePath]);
 
@@ -169,6 +172,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
         archive: archivePath,
         output: resolvedOutput,
         format: 'zip',
+        ...(password.length > 0 ? { password } : {}),
         overwrite,
       });
       pushToast(
@@ -469,6 +473,25 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
               </Button>
             )}
           </div>
+          <Field>
+            <FieldLabel htmlFor="fs-archive-extract-password-input">
+              {t('fm.archive_password')}
+            </FieldLabel>
+            <Input
+              id="fs-archive-extract-password-input"
+              size="sm"
+              type="text"
+              autoComplete="off"
+              className="font-mono"
+              data-testid="fs-archive-extract-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              disabled={extracting}
+            />
+            <span className="text-[11px] leading-relaxed text-muted-foreground">
+              {t('fm.archive_password_hint')}
+            </span>
+          </Field>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Field orientation="horizontal" className="w-auto">
               <Checkbox
