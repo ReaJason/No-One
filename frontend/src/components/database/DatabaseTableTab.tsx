@@ -14,6 +14,15 @@ import {
   coerceRecordByColumnTypes,
   serializeRowKey,
 } from '@/components/database/dbUtils';
+import {
+  createEmptyCatalogLoadedState,
+  nextLoadedStateOnRefresh,
+  planTableCatalogActions,
+  shouldFetchIndexesFallbackForDataView,
+  type TableCatalogAction,
+  type TableCatalogLoadedState,
+  type TableSubView,
+} from '@/components/database/tableCatalogPlan';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { Button } from '@/components/ui/button';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
@@ -205,6 +214,11 @@ export const DatabaseTableTab: React.FC<Props> = ({
     sessionId,
   });
   const tableIdentityKeyRef = useRef(`${connection.id}|${database || ''}|${schema || ''}|${table}`);
+  const loadedCatalogRef = useRef<TableCatalogLoadedState>(createEmptyCatalogLoadedState());
+  const subViewRef = useRef<TableSubView>(subView);
+  subViewRef.current = subView;
+  const initialDataKeyRef = useRef<string | null>(null);
+  const dataLoadingRef = useRef(false);
 
   const closeTrackedCursors = useCallback(
     (overrideOwner?: { connId: string; sessionId?: string }) => {
@@ -245,6 +259,8 @@ export const DatabaseTableTab: React.FC<Props> = ({
     const nextKey = `${connection.id}|${database || ''}|${schema || ''}|${table}`;
     if (tableIdentityKeyRef.current !== nextKey) {
       tableIdentityKeyRef.current = nextKey;
+      loadedCatalogRef.current = createEmptyCatalogLoadedState();
+      initialDataKeyRef.current = null;
       setStructColumns([]);
       setStructIndexes([]);
       setStructConstraints([]);
@@ -413,6 +429,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
       const ctrl = new AbortController();
       dataAbortRef.current = ctrl;
       const seq = ++dataSeqRef.current;
+      dataLoadingRef.current = true;
       setDataLoading(true);
       setDataError(null);
 
@@ -529,6 +546,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
         return false;
       } finally {
         if (seq === dataSeqRef.current) {
+          dataLoadingRef.current = false;
           setDataLoading(false);
         }
       }
@@ -551,9 +569,20 @@ export const DatabaseTableTab: React.FC<Props> = ({
     ]
   );
 
-  const loadStructureAndDdl = useCallback(
-    async (refresh = false) => {
+  const loadCatalogForSubView = useCallback(
+    async (targetView: TableSubView, refresh = false) => {
       if (offlineCachedMode || !isConnectionBound) return;
+      if (refresh) {
+        loadedCatalogRef.current = nextLoadedStateOnRefresh(loadedCatalogRef.current, targetView);
+      }
+      const actions = planTableCatalogActions({
+        subView: targetView,
+        loaded: loadedCatalogRef.current,
+        refresh,
+        canExtractDdl: capabilities?.ddl_extract !== false,
+      });
+      if (actions.length === 0) return;
+
       structAbortRef.current?.abort();
       const ctrl = new AbortController();
       structAbortRef.current = ctrl;
@@ -561,7 +590,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
       setStructLoading(true);
       try {
         const fetchCatalog = async (
-          action: 'columns' | 'indexes' | 'constraints' | 'triggers' | 'ddl'
+          action: TableCatalogAction
         ): Promise<
           | { ok: true; data: Awaited<ReturnType<typeof api.loadDatabaseCatalog>> }
           | { ok: false; error: unknown }
@@ -594,51 +623,82 @@ export const DatabaseTableTab: React.FC<Props> = ({
           }
         };
 
-        // Serialize catalog metadata requests on the shared session to avoid 409 busy conflicts
-        const colRes = await fetchCatalog('columns');
-        if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
-        const idxRes = await fetchCatalog('indexes');
-        if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
-        const conRes = await fetchCatalog('constraints');
-        if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
-        const trigRes = await fetchCatalog('triggers');
-        if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
-        const ddlRes = capabilities?.ddl_extract !== false ? await fetchCatalog('ddl') : null;
-        if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
+        let firstStructFailure: unknown = null;
+        let fetchedColumns: DatabaseColumnMeta[] | null = null;
+        let constraintsTriggers: DatabaseTriggerMeta[] | undefined;
+        let triggersFetched = false;
 
-        // Preserve previously loaded metadata on transient errors instead of wiping to empty
-        if (colRes.ok) {
-          setStructColumns(colRes.data.catalog.columns ?? []);
-        }
-        if (idxRes.ok) {
-          setStructIndexes(idxRes.data.catalog.indexes ?? []);
-        }
-        if (conRes.ok) {
-          setStructConstraints(conRes.data.catalog.constraints ?? []);
-        }
-        if (trigRes.ok) {
-          setStructTriggers(
-            trigRes.data.catalog.triggers ?? (conRes.ok ? (conRes.data.catalog.triggers ?? []) : [])
-          );
-        } else if (conRes.ok && conRes.data.catalog.triggers) {
-          setStructTriggers(conRes.data.catalog.triggers);
-        }
-        if (ddlRes) {
-          if (ddlRes.ok) {
-            setDdlText(ddlRes.data.catalog.ddl ?? '');
-            setDdlError(null);
-          } else {
-            setDdlError(classifyError(ddlRes.error, locale));
+        // Serialize catalog metadata requests on the shared session to avoid 409 busy conflicts.
+        for (const action of actions) {
+          const res = await fetchCatalog(action);
+          if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
+
+          if (res.ok) {
+            loadedCatalogRef.current = { ...loadedCatalogRef.current, [action]: true };
+            switch (action) {
+              case 'columns': {
+                const cols = res.data.catalog.columns ?? [];
+                fetchedColumns = cols;
+                setStructColumns(cols);
+                break;
+              }
+              case 'indexes':
+                setStructIndexes(res.data.catalog.indexes ?? []);
+                break;
+              case 'constraints':
+                setStructConstraints(res.data.catalog.constraints ?? []);
+                constraintsTriggers = res.data.catalog.triggers;
+                break;
+              case 'triggers':
+                triggersFetched = true;
+                setStructTriggers(res.data.catalog.triggers ?? constraintsTriggers ?? []);
+                break;
+              case 'ddl':
+                setDdlText(res.data.catalog.ddl ?? '');
+                setDdlError(null);
+                break;
+            }
+          } else if (action === 'ddl') {
+            setDdlError(classifyError(res.error, locale));
+          } else if (firstStructFailure === null) {
+            firstStructFailure = res.error;
           }
-        } else {
-          setDdlError(null);
         }
 
-        const firstStructFailure = [colRes, idxRes, conRes, trigRes].find((r) => !r.ok);
-        if (firstStructFailure && !firstStructFailure.ok) {
-          setStructError(classifyError(firstStructFailure.error, locale));
-        } else {
-          setStructError(null);
+        if (!triggersFetched && constraintsTriggers) {
+          setStructTriggers(constraintsTriggers);
+        }
+
+        // In data view, only fall back to fetching indexes when columns lacked primary_key metadata
+        // and the table is eligible for inline row mutations.
+        if (
+          targetView === 'data' &&
+          fetchedColumns !== null &&
+          shouldFetchIndexesFallbackForDataView({
+            columns: fetchedColumns,
+            objectType,
+            readOnly: Boolean(connection.read_only),
+            structuredMutateSupported: capabilities?.structured_mutate !== false,
+            indexesAlreadyLoaded: loadedCatalogRef.current.indexes,
+            refresh,
+          })
+        ) {
+          const idxRes = await fetchCatalog('indexes');
+          if (ctrl.signal.aborted || seq !== structSeqRef.current) return;
+          if (idxRes.ok) {
+            loadedCatalogRef.current = { ...loadedCatalogRef.current, indexes: true };
+            setStructIndexes(idxRes.data.catalog.indexes ?? []);
+          } else if (firstStructFailure === null) {
+            firstStructFailure = idxRes.error;
+          }
+        }
+
+        if (targetView !== 'ddl') {
+          if (firstStructFailure !== null) {
+            setStructError(classifyError(firstStructFailure, locale));
+          } else {
+            setStructError(null);
+          }
         }
       } finally {
         if (seq === structSeqRef.current) {
@@ -648,10 +708,13 @@ export const DatabaseTableTab: React.FC<Props> = ({
     },
     [
       capabilities?.ddl_extract,
+      capabilities?.structured_mutate,
       connection.id,
+      connection.read_only,
       database,
       isConnectionBound,
       locale,
+      objectType,
       offlineCachedMode,
       onAuthOrDriverError,
       onConnectionError,
@@ -665,10 +728,12 @@ export const DatabaseTableTab: React.FC<Props> = ({
   useEffect(() => {
     if (connecting || offlineCachedMode || !isConnectionBound) return;
     let cancelled = false;
+    const loadKey = `${connection.id}|${sessionId || ''}|${database || ''}|${schema || ''}|${table}`;
     const runInitialLoad = async () => {
       await loadData(browseSql, { dedupeInitial: true });
       if (cancelled) return;
-      await loadStructureAndDdl();
+      initialDataKeyRef.current = loadKey;
+      await loadCatalogForSubView(subViewRef.current, false);
     };
     void runInitialLoad();
     return () => {
@@ -678,6 +743,25 @@ export const DatabaseTableTab: React.FC<Props> = ({
       structAbortRef.current?.abort();
     };
   }, [connection.id, database, schema, table, sessionId, connecting]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Lazily load structure or DDL metadata only when the user switches into those sub-views.
+  useEffect(() => {
+    if (connecting || offlineCachedMode || !isConnectionBound) return;
+    const loadKey = `${connection.id}|${sessionId || ''}|${database || ''}|${schema || ''}|${table}`;
+    if (initialDataKeyRef.current !== loadKey || dataLoadingRef.current) return;
+    void loadCatalogForSubView(subView, false);
+  }, [
+    connecting,
+    connection.id,
+    database,
+    isConnectionBound,
+    loadCatalogForSubView,
+    offlineCachedMode,
+    schema,
+    sessionId,
+    subView,
+    table,
+  ]);
 
   const handleSortColumn = useCallback(
     (colName: string) => {
@@ -1188,10 +1272,9 @@ export const DatabaseTableTab: React.FC<Props> = ({
               void (async () => {
                 if (subView === 'data') {
                   await loadData(browseSql);
-                  await loadStructureAndDdl(true);
+                  await loadCatalogForSubView('data', true);
                 } else {
-                  await loadStructureAndDdl(true);
-                  await loadData(browseSql);
+                  await loadCatalogForSubView(subView, true);
                 }
               })();
             }}
@@ -1316,7 +1399,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
           triggers={structTriggers}
           ddl={ddlText}
           error={subView === 'ddl' ? ddlError : structError}
-          onRetry={() => void loadStructureAndDdl(true)}
+          onRetry={() => void loadCatalogForSubView(subView, true)}
         />
       )}
     </div>
