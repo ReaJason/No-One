@@ -217,6 +217,10 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   not_a_file: 'filesystem_error',
   not_a_directory: 'filesystem_error',
   already_exists: 'filesystem_error',
+  output_exists: 'filesystem_error',
+  unsafe_archive_entry: 'filesystem_error',
+  corrupt_archive: 'filesystem_error',
+  unsupported_format: 'invalid_config',
   payload_too_large: 'filesystem_error',
   checksum_mismatch: 'filesystem_error',
   io_error: 'filesystem_error',
@@ -918,6 +922,63 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
       title: '目标已存在',
       summary: '目标路径已存在同名文件或目录，且当前未开启覆盖选项。',
       nextSteps: ['更换目标路径，或启用「覆盖已有目标」后重试。'],
+    },
+  },
+  output_exists: {
+    en: {
+      title: 'Archive Output Already Exists',
+      summary: 'The target archive path already exists and overwrite is disabled.',
+      nextSteps: ['Choose a different output path, or enable overwrite before retrying.'],
+    },
+    zh: {
+      title: '归档输出路径已存在',
+      summary: '目标归档文件已存在，且当前未开启覆盖选项。',
+      nextSteps: ['更换输出路径，或开启「覆盖已存在的输出文件」后重试。'],
+    },
+  },
+  unsafe_archive_entry: {
+    en: {
+      title: 'Unsafe Archive Entry Blocked',
+      summary:
+        'Pre-extraction validation detected unsafe archive entries (such as absolute paths, path traversal, symlink escape, control characters, or case conflicts) and aborted before writing to disk.',
+      nextSteps: [
+        'Inspect the archive entries to review each flagged violation.',
+        'Repackage the archive with clean relative paths before extracting.',
+      ],
+    },
+    zh: {
+      title: '归档安全预检拦截了不安全条目',
+      summary:
+        '解压前安全检查发现不安全归档条目（如绝对路径、目录穿越、符号链接逃逸、文件名控制字符或大小写冲突），已在写入磁盘前中止解压。',
+      nextSteps: ['在归档检查器中查看每条违规原因。', '重新打包为规范相对路径的归档后再执行解压。'],
+    },
+  },
+  corrupt_archive: {
+    en: {
+      title: 'Corrupt or Invalid Archive',
+      summary: 'The archive header, central directory, or compressed stream could not be verified.',
+      nextSteps: [
+        'Verify the file is a complete, standard ZIP archive.',
+        'Re-upload or re-create the archive and retry.',
+      ],
+    },
+    zh: {
+      title: '归档文件损坏或格式无效',
+      summary: '归档头、中央目录或压缩数据流校验失败，无法解析或解压。',
+      nextSteps: ['确认目标文件为完整标准的 ZIP 归档。', '重新上传或重新生成归档后重试。'],
+    },
+  },
+  unsupported_format: {
+    en: {
+      title: 'Unsupported Archive Format',
+      summary:
+        'The archive uses an unsupported format, compression method, encryption, or ZIP64 layout.',
+      nextSteps: ['Use a standard unencrypted ZIP archive with Store or Deflate compression.'],
+    },
+    zh: {
+      title: '不支持的归档格式',
+      summary: '该归档使用了不支持的格式、压缩算法、加密方式或 ZIP64 结构。',
+      nextSteps: ['请使用标准的非加密 Store/Deflate ZIP 归档。'],
     },
   },
   payload_too_large: {

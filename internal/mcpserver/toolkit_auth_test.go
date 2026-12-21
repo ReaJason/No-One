@@ -45,6 +45,29 @@ func TestEnforceBuiltinPluginAllowedRoots(t *testing.T) {
 		t.Fatalf("expected archive.pack output outside roots to be denied, path=%q err=%v", deniedPath, err)
 	}
 
+	if _, deniedPath, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDArchivePack, map[string]string{
+		"action":  "list",
+		"archive": "/tmp/outside.zip",
+	}, roots); err == nil || deniedPath != "/tmp/outside.zip" {
+		t.Fatalf("expected archive.pack list archive outside roots to be denied, path=%q err=%v", deniedPath, err)
+	}
+
+	if _, deniedPath, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDArchivePack, map[string]string{
+		"action":  "extract",
+		"archive": "/sandbox/uploads/ok.zip",
+		"output":  "/tmp/escape_dir",
+	}, roots); err == nil || deniedPath != "/tmp/escape_dir" {
+		t.Fatalf("expected archive.pack extract output outside roots to be denied, path=%q err=%v", deniedPath, err)
+	}
+
+	if _, deniedPath, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDArchivePack, map[string]string{
+		"action":  "extract",
+		"archive": "/sandbox/uploads/ok.zip",
+		"dest":    "/tmp/escape_dest",
+	}, roots); err == nil || deniedPath != "/tmp/escape_dest" {
+		t.Fatalf("expected archive.pack extract dest outside roots to be denied, path=%q err=%v", deniedPath, err)
+	}
+
 	if _, deniedPath, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDMemoryDump, map[string]string{
 		"action":        "dump",
 		"path":          "/tmp/heap.hprof",

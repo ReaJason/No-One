@@ -61,6 +61,19 @@ interface Props {
   onRenameOverwriteChange: (val: boolean) => void;
   onRenameSubmit: (e: React.FormEvent) => void;
 
+  copyTarget: FsEntry | null;
+  onCloseCopy: () => void;
+  copyError?: string;
+  copyNewPath: string;
+  onCopyNewPathChange: (val: string) => void;
+  copyOverwrite: boolean;
+  onCopyOverwriteChange: (val: boolean) => void;
+  copyCreateParents: boolean;
+  onCopyCreateParentsChange: (val: boolean) => void;
+  copyRecursive: boolean;
+  onCopyRecursiveChange: (val: boolean) => void;
+  onCopySubmit: (e: React.FormEvent) => void;
+
   newFileModal: boolean;
   onNewFileModalChange: (open: boolean) => void;
   newFileError?: string;
@@ -127,6 +140,18 @@ export const FileManagerDialogs: React.FC<Props> = ({
   renameOverwrite,
   onRenameOverwriteChange,
   onRenameSubmit,
+  copyTarget,
+  onCloseCopy,
+  copyError,
+  copyNewPath,
+  onCopyNewPathChange,
+  copyOverwrite,
+  onCopyOverwriteChange,
+  copyCreateParents,
+  onCopyCreateParentsChange,
+  copyRecursive,
+  onCopyRecursiveChange,
+  onCopySubmit,
   newFileModal,
   onNewFileModalChange,
   newFileError,
@@ -278,6 +303,96 @@ export const FileManagerDialogs: React.FC<Props> = ({
               <Button type="submit" size="sm" data-testid="fs-rename-submit" disabled={busy}>
                 {showBusySpinner && <Spinner data-icon="inline-start" />}
                 {t('fm.rename_move')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Copy File / Directory Dialog */}
+      <Dialog
+        open={Boolean(copyTarget)}
+        onOpenChange={(open) => {
+          if (!open && !busy) onCloseCopy();
+        }}
+      >
+        <DialogContent className="sm:max-w-md" data-testid="fs-copy-modal">
+          <DialogHeader>
+            <DialogTitle>{t('fm.copy_title')}</DialogTitle>
+          </DialogHeader>
+          {copyError && (
+            <Alert variant="destructive" data-testid="fs-copy-error">
+              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+              <AlertDescription>{copyError}</AlertDescription>
+            </Alert>
+          )}
+          <form onSubmit={onCopySubmit} className="flex flex-col gap-4">
+            <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+              <div className="font-medium text-foreground">{t('fm.copy_source')}</div>
+              <div className="mt-1 truncate font-mono text-[11px]">{copyTarget?.path || ''}</div>
+            </div>
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="fs-copy-input">{t('fm.copy_dest')}</FieldLabel>
+                <Input
+                  id="fs-copy-input"
+                  size="sm"
+                  className="font-mono"
+                  data-testid="fs-copy-input"
+                  value={copyNewPath}
+                  onChange={(e) => onCopyNewPathChange(e.target.value)}
+                  required
+                />
+              </Field>
+              {copyTarget?.type === 'dir' && (
+                <Field orientation="horizontal">
+                  <Checkbox
+                    id="fs-copy-recursive-check"
+                    data-testid="fs-copy-recursive"
+                    checked={copyRecursive}
+                    onCheckedChange={(checked) => onCopyRecursiveChange(checked)}
+                  />
+                  <FieldLabel htmlFor="fs-copy-recursive-check" className="font-normal">
+                    {t('fm.copy_recursive')}
+                  </FieldLabel>
+                </Field>
+              )}
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="fs-copy-parents-check"
+                  data-testid="fs-copy-create-parents"
+                  checked={copyCreateParents}
+                  onCheckedChange={(checked) => onCopyCreateParentsChange(checked)}
+                />
+                <FieldLabel htmlFor="fs-copy-parents-check" className="font-normal">
+                  {t('fm.create_parents')}
+                </FieldLabel>
+              </Field>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="fs-copy-overwrite-check"
+                  data-testid="fs-copy-overwrite"
+                  checked={copyOverwrite}
+                  onCheckedChange={(checked) => onCopyOverwriteChange(checked)}
+                />
+                <FieldLabel htmlFor="fs-copy-overwrite-check" className="font-normal">
+                  {t('fm.overwrite_dest')}
+                </FieldLabel>
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={onCloseCopy}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit" size="sm" data-testid="fs-copy-submit" disabled={busy}>
+                {showBusySpinner && <Spinner data-icon="inline-start" />}
+                {t('fm.copy_submit')}
               </Button>
             </DialogFooter>
           </form>

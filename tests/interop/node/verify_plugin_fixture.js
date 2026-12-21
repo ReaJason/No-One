@@ -104,6 +104,42 @@ assert.strictEqual(result.cache_hit, '1');
 result = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '2.0.0', cache: false, args });
 assert.strictEqual(result.status, 'ok');
 assert.strictEqual(result.cache_hit, '1');
+
+// Verify fs.manager copy action (file, overwrite guard, recursive dir, self-containment, symlink target safety, allowed_roots)
+const copyDst = path.join(temp, 'sample_copy.txt');
+const cpFileRes = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '2.0.0', args: { action: 'copy', path: file, new_path: copyDst, overwrite: '0', allowed_roots: temp } });
+assert.strictEqual(cpFileRes.data.ok, '1');
+assert.strictEqual(cpFileRes.data.copied_files, '1');
+assert.strictEqual(fs.readFileSync(copyDst, 'utf8'), 'first\nsecond\n');
+const cpDupRes = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '2.0.0', args: { action: 'copy', path: file, new_path: copyDst, overwrite: '0', allowed_roots: temp } });
+assert.strictEqual(cpDupRes.data.ok, '0');
+assert.strictEqual(cpDupRes.data.error_code, 'already_exists');
+const cpOverRes = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '2.0.0', args: { action: 'copy', path: file, new_path: copyDst, overwrite: '1', allowed_roots: temp } });
+assert.strictEqual(cpOverRes.data.ok, '1');
+const cpSrcDir = path.join(temp, 'cp_src');
+fs.mkdirSync(path.join(cpSrcDir, 'nested'), { recursive: true });
+fs.writeFileSync(path.join(cpSrcDir, 'nested', 'body.txt'), 'node-copy-tree', 'utf8');
+const cpDstDir = path.join(temp, 'cp_parent', 'dst');
+const cpDirRes = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '2.0.0', args: { action: 'copy', path: cpSrcDir, new_path: cpDstDir, recursive: '1', create_parents: '1', overwrite: '0', allowed_roots: temp } });
+assert.strictEqual(cpDirRes.data.ok, '1');
+assert.strictEqual(cpDirRes.data.copied_files, '1');
+assert.strictEqual(fs.readFileSync(path.join(cpDstDir, 'nested', 'body.txt'), 'utf8'), 'node-copy-tree');
+const cpSelfRes = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '2.0.0', args: { action: 'copy', path: cpSrcDir, new_path: path.join(cpSrcDir, 'inside'), recursive: '1', allowed_roots: temp } });
+assert.strictEqual(cpSelfRes.data.ok, '0');
+assert.strictEqual(cpSelfRes.data.error_code, 'invalid_argument');
+const cpDeniedRes = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '2.0.0', args: { action: 'copy', path: file, new_path: path.join(outsideRoot, 'denied.txt'), allowed_roots: temp } });
+assert.strictEqual(cpDeniedRes.data.ok, '0');
+assert.strictEqual(cpDeniedRes.data.error_code, 'permission_denied');
+if (process.platform !== 'win32') {
+  const victim = path.join(temp, 'sym_victim.txt');
+  const dstLink = path.join(temp, 'dst_sym.txt');
+  fs.writeFileSync(victim, 'node-untouched', 'utf8');
+  fs.symlinkSync(victim, dstLink);
+  const cpSymRes = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '2.0.0', args: { action: 'copy', path: file, new_path: dstLink, overwrite: '1', allowed_roots: temp } });
+  assert.strictEqual(cpSymRes.data.ok, '1');
+  assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'node-untouched');
+  assert.strictEqual(fs.lstatSync(dstLink).isSymbolicLink(), false);
+}
 assert.strictEqual(request({ op: 'plugin_list' }).plugins[0], 'fs.manager@2.0.0');
 const muxPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'connectors', 'node', 'mux', 'node_mux_ext.js'));
 const stage = request({ op: 'transport_stage', mux_payload: muxPayload, mux_sha256: crypto.createHash('sha256').update(muxPayload).digest() });
@@ -217,6 +253,10 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
       const fs20Res = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '1.1.0', payload: fs20, cache: true, args: { action: 'read', path: file, offset: 0, limit: 1024 } });
       assert.strictEqual(fs20Res.status, 'ok');
       assert.strictEqual(fs20Res.data.content.toString(), 'first\nsecond\n');
+      const fs20CopyDst = path.join(temp, 'node20_copy.txt');
+      const fs20CopyRes = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '1.1.0', args: { action: 'copy', path: file, new_path: fs20CopyDst, overwrite: '0', allowed_roots: temp } });
+      assert.strictEqual(fs20CopyRes.data.ok, '1');
+      assert.strictEqual(fs.readFileSync(fs20CopyDst, 'utf8'), 'first\nsecond\n');
 
       const cmd20 = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'cmd_exec', 'node', 'cmd_exec_node20_unix.js'));
       const cmd20Wire = packFrame(keys, endpointID, 0, 0, (() => { const n = Buffer.alloc(12); n.writeUInt32BE(Math.floor(Date.now() / 1000), 0); n.writeBigUInt64BE(BigInt(nonceCounter++), 4); return n; })(), crypto.randomBytes(16), 0, encodeNTLV({
@@ -438,6 +478,141 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     assert.strictEqual(packExistsRes.status, 'ok');
     assert.strictEqual(packExistsRes.data.ok, '0');
     assert.strictEqual(packExistsRes.data.error_code, 'output_exists');
+
+    const listZipRes = request({
+      op: 'plugin_exec',
+      plugin_id: 'archive.pack',
+      plugin_ver: '1.0.0',
+      args: { action: 'list', archive: zipOut, allowed_roots: temp },
+    });
+    assert.strictEqual(listZipRes.data.ok, '1');
+    assert.strictEqual(listZipRes.data.safe, '1');
+    assert.strictEqual(listZipRes.data.files, '1');
+    const extractDir = path.join(temp, 'extract_out');
+    const extractRes = request({
+      op: 'plugin_exec',
+      plugin_id: 'archive.pack',
+      plugin_ver: '1.0.0',
+      args: { action: 'extract', archive: zipOut, output: extractDir, overwrite: '0', allowed_roots: temp },
+    });
+    assert.strictEqual(extractRes.data.ok, '1');
+    assert.strictEqual(extractRes.data.files, '1');
+    assert.strictEqual(fs.readFileSync(path.join(extractDir, 'pack_src', 'nested', 'hello.txt'), 'utf8'), 'node-archive-pack-body');
+    const extractDup = request({
+      op: 'plugin_exec',
+      plugin_id: 'archive.pack',
+      plugin_ver: '1.0.0',
+      args: { action: 'extract', archive: zipOut, output: extractDir, overwrite: '0', allowed_roots: temp },
+    });
+    assert.strictEqual(extractDup.data.ok, '0');
+    assert.strictEqual(extractDup.data.error_code, 'already_exists');
+    const extractOver = request({
+      op: 'plugin_exec',
+      plugin_id: 'archive.pack',
+      plugin_ver: '1.0.0',
+      args: { action: 'extract', archive: zipOut, output: extractDir, overwrite: '1', allowed_roots: temp },
+    });
+    assert.strictEqual(extractOver.data.ok, '1');
+
+    const deniedList = request({
+      op: 'plugin_exec',
+      plugin_id: 'archive.pack',
+      plugin_ver: '1.0.0',
+      args: { action: 'list', archive: path.join(outsideRoot, 'denied.zip'), allowed_roots: temp },
+    });
+    assert.strictEqual(deniedList.data.ok, '0');
+    assert.strictEqual(deniedList.data.error_code, 'permission_denied');
+    const deniedExtract = request({
+      op: 'plugin_exec',
+      plugin_id: 'archive.pack',
+      plugin_ver: '1.0.0',
+      args: { action: 'extract', archive: zipOut, output: path.join(outsideRoot, 'out'), allowed_roots: temp },
+    });
+    assert.strictEqual(deniedExtract.data.ok, '0');
+    assert.strictEqual(deniedExtract.data.error_code, 'permission_denied');
+
+    function computeCrc32Node(buf) {
+      let crc = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) {
+        crc ^= buf[i];
+        for (let b = 0; b < 8; b++) crc = (crc & 1) ? ((crc >>> 1) ^ 0xedb88320) : (crc >>> 1);
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    }
+    function buildRawZipNode(entries) {
+      const bodyParts = [];
+      const cdParts = [];
+      let offset = 0;
+      for (const [nameStr, contentStr, mode] of entries) {
+        const name = Buffer.from(nameStr, 'utf8');
+        const data = Buffer.from(contentStr, 'utf8');
+        const crc = computeCrc32Node(data);
+        const lfh = Buffer.alloc(30);
+        lfh.writeUInt32LE(0x04034b50, 0);
+        lfh.writeUInt16LE(20, 4);
+        lfh.writeUInt16LE(0x0800, 6);
+        lfh.writeUInt16LE(0, 8);
+        lfh.writeUInt16LE(0, 10);
+        lfh.writeUInt16LE(0x0021, 12);
+        lfh.writeUInt32LE(crc, 14);
+        lfh.writeUInt32LE(data.length, 18);
+        lfh.writeUInt32LE(data.length, 22);
+        lfh.writeUInt16LE(name.length, 26);
+        lfh.writeUInt16LE(0, 28);
+        bodyParts.push(lfh, name, data);
+
+        const cd = Buffer.alloc(46);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE((3 << 8) | 20, 4);
+        cd.writeUInt16LE(20, 6);
+        cd.writeUInt16LE(0x0800, 8);
+        cd.writeUInt16LE(0, 10);
+        cd.writeUInt16LE(0, 12);
+        cd.writeUInt16LE(0x0021, 14);
+        cd.writeUInt32LE(crc, 16);
+        cd.writeUInt32LE(data.length, 20);
+        cd.writeUInt32LE(data.length, 24);
+        cd.writeUInt16LE(name.length, 28);
+        cd.writeUInt16LE(0, 30);
+        cd.writeUInt16LE(0, 32);
+        cd.writeUInt16LE(0, 34);
+        cd.writeUInt16LE(0, 36);
+        cd.writeUInt32LE((mode << 16) >>> 0, 38);
+        cd.writeUInt32LE(offset, 42);
+        cdParts.push(cd, name);
+        offset += lfh.length + name.length + data.length;
+      }
+      const cdBuf = Buffer.concat(cdParts);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(0, 4);
+      eocd.writeUInt16LE(0, 6);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(cdBuf.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      eocd.writeUInt16LE(0, 20);
+      return Buffer.concat([...bodyParts, cdBuf, eocd]);
+    }
+    const malCases = [
+      ['abs', [['/etc/pwn.txt', 'x', 0o100644]]],
+      ['trav', [['../escape.txt', 'x', 0o100644]]],
+      ['sym', [['evil_link', '../../etc/passwd', 0o120777]]],
+      ['ctrl', [['bad\x07name.txt', 'x', 0o100644]]],
+      ['case', [['ReadMe.txt', 'a', 0o100644], ['readme.txt', 'b', 0o100644]]],
+    ];
+    for (const [tag, entries] of malCases) {
+      const malZip = path.join(temp, `mal_${tag}.zip`);
+      const malOut = path.join(temp, `mal_out_${tag}`);
+      fs.writeFileSync(malZip, buildRawZipNode(entries));
+      const ml = request({ op: 'plugin_exec', plugin_id: 'archive.pack', plugin_ver: '1.0.0', args: { action: 'list', archive: malZip, allowed_roots: temp } });
+      assert.strictEqual(ml.data.ok, '1', `mal list ${tag}`);
+      assert.strictEqual(ml.data.safe, '0', `mal list safe=0 ${tag}`);
+      const me = request({ op: 'plugin_exec', plugin_id: 'archive.pack', plugin_ver: '1.0.0', args: { action: 'extract', archive: malZip, output: malOut, overwrite: '1', allowed_roots: temp } });
+      assert.strictEqual(me.data.ok, '0', `mal extract ok=0 ${tag}`);
+      assert.strictEqual(me.data.error_code, 'unsafe_archive_entry', `mal extract code ${tag}`);
+      assert(!fs.existsSync(malOut) || fs.readdirSync(malOut).length === 0, `mal extract wrote files ${tag}`);
+    }
     assert.strictEqual(request({ op: 'plugin_unload', plugin_id: 'archive.pack' }).unloaded, 1);
   } finally {
     await new Promise((resolve) => openSrv.close(resolve));

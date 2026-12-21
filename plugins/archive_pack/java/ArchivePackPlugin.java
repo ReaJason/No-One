@@ -1,25 +1,34 @@
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.lang.reflect.Array;
+import java.lang.reflect.Method;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.TimeZone;
+import java.util.zip.CRC32;
+import java.util.zip.Inflater;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * NoOne Archive Pack Plugin (archive.pack v1.0.0) for Java 5+ (bytecode 49.0).
- * Compress files/directories into a ZIP archive. Compiles to a SINGLE .class file
+ * NoOne Archive Pack Plugin (archive.pack v1.1.0) for Java 5+ (bytecode 49.0).
+ * Compress, inspect, and safely extract ZIP archives. Compiles to a SINGLE .class file
  * with ZERO inner/anonymous classes, ZERO lambdas and only Java 1.5 APIs.
  *
  * Entry point (same convention as the built-in Java plugins):
@@ -84,7 +93,89 @@ public final class ArchivePackPlugin {
     private static final int CTX_BUFFER = 8;       // byte[] copy buffer
 
     private static final long DEFAULT_MAX_FILES = 200000L;
+    private static final long DEFAULT_MAX_TOTAL_BYTES = 512L * 1024L * 1024L;
+    private static final int MAX_SYMLINK_TARGET_BYTES = 4096;
     private static final int COPY_BUFFER = 65536;
+
+    // Parsed ZIP entry Object[] slots (avoids inner classes for single-.class compilation)
+    private static final int E_NAME = 0;
+    private static final int E_NAME_BYTES = 1;
+    private static final int E_VALID_UTF8 = 2;
+    private static final int E_TYPE = 3;
+    private static final int E_UNCOMP = 4;
+    private static final int E_COMP = 5;
+    private static final int E_MTIME = 6;
+    private static final int E_CRC32 = 7;
+    private static final int E_METHOD = 8;
+    private static final int E_MODE = 9;
+    private static final int E_DATA_OFFSET = 10;
+    private static final int E_SYMLINK_TARGET = 11;
+    private static final int E_REL_PATH = 12;
+    private static final int E_SEGMENTS = 13;
+    private static final int E_UNSAFE_REASON = 14;
+
+    private static final boolean HAS_NIO;
+    private static final Method M_FILE_TO_PATH;
+    private static final Method M_PATHS_GET;
+    private static final Method M_FILES_IS_SYMLINK;
+    private static final Method M_FILES_EXISTS;
+    private static final Method M_FILES_DELETE;
+    private static final Method M_FILES_CREATE_SYMLINK;
+    private static final Method M_FILES_SET_ATTR;
+    private static final Object NOFOLLOW_OPTS;
+    private static final Object EMPTY_LINK_OPTS;
+    private static final Object EMPTY_FILE_ATTRS;
+
+    static {
+        boolean ok = false;
+        Method fileToPath = null;
+        Method pathsGet = null;
+        Method isSymlink = null;
+        Method exists = null;
+        Method del = null;
+        Method createSymlink = null;
+        Method setAttr = null;
+        Object nofollow = null;
+        Object emptyLinks = null;
+        Object emptyAttrs = null;
+        try {
+            Class pathCls = Class.forName("java.nio.file.Path");
+            Class pathsCls = Class.forName("java.nio.file.Paths");
+            Class filesCls = Class.forName("java.nio.file.Files");
+            Class linkOptCls = Class.forName("java.nio.file.LinkOption");
+            Class fileAttrCls = Class.forName("java.nio.file.attribute.FileAttribute");
+            Class linkOptArrCls = Array.newInstance(linkOptCls, 0).getClass();
+            Class fileAttrArrCls = Array.newInstance(fileAttrCls, 0).getClass();
+            Class strArrCls = Array.newInstance(String.class, 0).getClass();
+
+            fileToPath = File.class.getMethod("toPath", new Class[0]);
+            pathsGet = pathsCls.getMethod("get", new Class[]{String.class, strArrCls});
+            isSymlink = filesCls.getMethod("isSymbolicLink", new Class[]{pathCls});
+            exists = filesCls.getMethod("exists", new Class[]{pathCls, linkOptArrCls});
+            del = filesCls.getMethod("delete", new Class[]{pathCls});
+            createSymlink = filesCls.getMethod("createSymbolicLink", new Class[]{pathCls, pathCls, fileAttrArrCls});
+            setAttr = filesCls.getMethod("setAttribute", new Class[]{pathCls, String.class, Object.class, linkOptArrCls});
+
+            emptyLinks = Array.newInstance(linkOptCls, 0);
+            nofollow = Array.newInstance(linkOptCls, 1);
+            Array.set(nofollow, 0, Enum.valueOf(linkOptCls, "NOFOLLOW_LINKS"));
+            emptyAttrs = Array.newInstance(fileAttrCls, 0);
+            ok = true;
+        } catch (Throwable ignored) {
+            ok = false;
+        }
+        HAS_NIO = ok;
+        M_FILE_TO_PATH = fileToPath;
+        M_PATHS_GET = pathsGet;
+        M_FILES_IS_SYMLINK = isSymlink;
+        M_FILES_EXISTS = exists;
+        M_FILES_DELETE = del;
+        M_FILES_CREATE_SYMLINK = createSymlink;
+        M_FILES_SET_ATTR = setAttr;
+        NOFOLLOW_OPTS = nofollow;
+        EMPTY_LINK_OPTS = emptyLinks;
+        EMPTY_FILE_ATTRS = emptyAttrs;
+    }
 
     public boolean equals(Object obj) {
         if (obj == this) return true;
@@ -103,10 +194,18 @@ public final class ArchivePackPlugin {
 
     private static void runExec(Map args, Map out) {
         try {
-            handleCompress(args, out);
+            String action = argStr(args, "action", "").trim().toLowerCase(Locale.ENGLISH);
+            if (action.length() == 0) action = "compress";
+            if ("compress".equals(action)) {
+                handleCompress(args, out);
+            } else if ("list".equals(action)) {
+                handleList(args, out);
+            } else if ("extract".equals(action)) {
+                handleExtract(args, out);
+            } else {
+                setErr(out, "invalid_action", "unsupported action: " + action);
+            }
         } catch (Throwable t) {
-            // Last-resort protocol guard. handleCompress normally cleans its
-            // temporary file in its own finally block before reaching here.
             setErr(out, "io_error", "unexpected error: " + describeError(t));
         }
     }
@@ -527,6 +626,1158 @@ public final class ArchivePackPlugin {
         out.put("size", String.valueOf(size));
         out.put("sha256", digest != null ? digest : "");
         out.put("duration_ms", String.valueOf(duration));
+    }
+
+    // ==================== list & extract actions ====================
+
+    private static void handleList(Map args, Map out) {
+        String format = argStr(args, "format", "").trim().toLowerCase(Locale.ENGLISH);
+        if (format.length() == 0) format = "zip";
+        if (!"zip".equals(format)) {
+            setErr(out, "unsupported_format", "unsupported archive format: " + format);
+            return;
+        }
+        String archiveRaw = argStr(args, "archive", "").trim();
+        if (archiveRaw.length() == 0) archiveRaw = argStr(args, "path", "").trim();
+        if (archiveRaw.length() == 0) {
+            setErr(out, "invalid_argument", "archive path is required");
+            return;
+        }
+        int page = 1;
+        String pageRaw = argStr(args, "page", "").trim();
+        if (pageRaw.length() > 0) {
+            try { page = Integer.parseInt(pageRaw); } catch (Throwable t) { page = 0; }
+            if (page < 1) {
+                setErr(out, "invalid_argument", "page must be a positive integer");
+                return;
+            }
+        }
+        int pageSize = 200;
+        String pageSizeRaw = argStr(args, "page_size", "").trim();
+        if (pageSizeRaw.length() > 0) {
+            try { pageSize = Integer.parseInt(pageSizeRaw); } catch (Throwable t) { pageSize = 0; }
+            if (pageSize < 1) {
+                setErr(out, "invalid_argument", "page_size must be a positive integer");
+                return;
+            }
+            if (pageSize > 1000) pageSize = 1000;
+        }
+        String filter = argStr(args, "filter", "").trim().toLowerCase(Locale.ENGLISH);
+
+        List allowedNorm = parseAllowedRootsNorm(args, out);
+        if (allowedNorm == null) return;
+        boolean restricted = !allowedNorm.isEmpty();
+
+        File archiveFile = new File(archiveRaw).getAbsoluteFile();
+        String archiveCanon;
+        try {
+            archiveCanon = canonicalizeAllowMissing(archiveFile);
+        } catch (Throwable t) {
+            setErr(out, "io_error", "cannot resolve archive path: " + describeError(t));
+            return;
+        }
+        if (restricted && !withinAny(normalizeForCompare(archiveCanon), allowedNorm)) {
+            setErr(out, "permission_denied", "archive path outside allowed_roots: " + archiveRaw);
+            return;
+        }
+
+        Object[] parsed = parseZipArchive(new File(archiveCanon), out);
+        if (parsed == null) return;
+        List entries = (List) parsed[0];
+        long fileSize = ((Long) parsed[1]).longValue();
+        Object[] summary = validateZipEntries(entries);
+
+        List filtered = new ArrayList();
+        if (filter.length() == 0) {
+            filtered = entries;
+        } else {
+            for (int i = 0; i < entries.size(); i++) {
+                Object[] e = (Object[]) entries.get(i);
+                String name = (String) e[E_NAME];
+                if (name.toLowerCase(Locale.ENGLISH).indexOf(filter) >= 0) {
+                    filtered.add(e);
+                }
+            }
+        }
+
+        int filteredTotal = filtered.size();
+        int start = (page - 1) * pageSize;
+        int end = start + pageSize;
+        if (end > filteredTotal) end = filteredTotal;
+        boolean hasMore = end < filteredTotal;
+
+        StringBuffer sb = new StringBuffer(Math.max(64, (end > start ? (end - start) * 128 : 16)));
+        sb.append('[');
+        if (start < filteredTotal) {
+            for (int i = start; i < end; i++) {
+                if (i > start) sb.append(',');
+                Object[] e = (Object[]) filtered.get(i);
+                long crc = ((Long) e[E_CRC32]).longValue();
+                int method = ((Integer) e[E_METHOD]).intValue();
+                sb.append("{\"name\":").append(jsonStr((String) e[E_NAME]))
+                  .append(",\"type\":").append(jsonStr((String) e[E_TYPE]))
+                  .append(",\"size\":").append(((Long) e[E_UNCOMP]).longValue())
+                  .append(",\"compressed_size\":").append(((Long) e[E_COMP]).longValue())
+                  .append(",\"mtime\":").append(((Long) e[E_MTIME]).longValue())
+                  .append(",\"crc32\":").append(jsonStr(hex8(crc)))
+                  .append(",\"method\":").append(jsonStr(method == 8 ? "deflate" : "store"))
+                  .append(",\"mode\":").append(((Integer) e[E_MODE]).intValue())
+                  .append(",\"symlink_target\":").append(jsonStr((String) e[E_SYMLINK_TARGET]))
+                  .append(",\"unsafe_reason\":").append(jsonStr((String) e[E_UNSAFE_REASON]))
+                  .append('}');
+            }
+        }
+        sb.append(']');
+
+        long[] counts = (long[]) summary[0];
+        String firstViolation = (String) summary[1];
+        out.put("ok", "1");
+        out.put("archive", archiveCanon);
+        out.put("format", "zip");
+        out.put("size", String.valueOf(fileSize));
+        out.put("total_entries", String.valueOf(entries.size()));
+        out.put("filtered_entries", String.valueOf(filteredTotal));
+        out.put("files", String.valueOf(counts[0]));
+        out.put("directories", String.valueOf(counts[1]));
+        out.put("symlinks", String.valueOf(counts[2]));
+        out.put("total_uncompressed_bytes", String.valueOf(counts[3]));
+        out.put("safe", counts[4] == 0L ? "1" : "0");
+        out.put("violation_count", String.valueOf(counts[4]));
+        out.put("first_violation", firstViolation);
+        out.put("page", String.valueOf(page));
+        out.put("page_size", String.valueOf(pageSize));
+        out.put("has_more", hasMore ? "1" : "0");
+        out.put("entries_json", sb.toString());
+    }
+
+    private static void handleExtract(Map args, Map out) {
+        long startMs = System.currentTimeMillis();
+        String format = argStr(args, "format", "").trim().toLowerCase(Locale.ENGLISH);
+        if (format.length() == 0) format = "zip";
+        if (!"zip".equals(format)) {
+            setErr(out, "unsupported_format", "unsupported archive format: " + format);
+            return;
+        }
+        String archiveRaw = argStr(args, "archive", "").trim();
+        if (archiveRaw.length() == 0) archiveRaw = argStr(args, "path", "").trim();
+        if (archiveRaw.length() == 0) {
+            setErr(out, "invalid_argument", "archive path is required");
+            return;
+        }
+        String outputRaw = argStr(args, "output", "").trim();
+        if (outputRaw.length() == 0) outputRaw = argStr(args, "dest", "").trim();
+        if (outputRaw.length() == 0) {
+            setErr(out, "invalid_argument", "output directory is required");
+            return;
+        }
+
+        int overwriteFlag = parseBoolFlag(argStr(args, "overwrite", ""));
+        if (overwriteFlag < 0) {
+            setErr(out, "invalid_argument", "overwrite must be 1, 0, true or false");
+            return;
+        }
+        // Default overwrite for extract is false (parseBoolFlag returns 2 when empty).
+        boolean overwrite = (overwriteFlag == 1);
+
+        long maxFiles = DEFAULT_MAX_FILES;
+        String maxFilesRaw = argStr(args, "max_files", "").trim();
+        if (maxFilesRaw.length() > 0) {
+            try { maxFiles = Long.parseLong(maxFilesRaw); } catch (Throwable t) { maxFiles = -1L; }
+            if (maxFiles < 0L) {
+                setErr(out, "invalid_argument", "max_files must be a non-negative integer");
+                return;
+            }
+        }
+        long maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES;
+        String maxBytesRaw = argStr(args, "max_total_bytes", "").trim();
+        if (maxBytesRaw.length() > 0) {
+            try { maxTotalBytes = Long.parseLong(maxBytesRaw); } catch (Throwable t) { maxTotalBytes = -1L; }
+            if (maxTotalBytes < 0L) {
+                setErr(out, "invalid_argument", "max_total_bytes must be a non-negative integer");
+                return;
+            }
+        }
+
+        List allowedNorm = parseAllowedRootsNorm(args, out);
+        if (allowedNorm == null) return;
+        boolean restricted = !allowedNorm.isEmpty();
+
+        File archiveFile = new File(archiveRaw).getAbsoluteFile();
+        String archiveCanon;
+        try {
+            archiveCanon = canonicalizeAllowMissing(archiveFile);
+        } catch (Throwable t) {
+            setErr(out, "io_error", "cannot resolve archive path: " + describeError(t));
+            return;
+        }
+        if (restricted && !withinAny(normalizeForCompare(archiveCanon), allowedNorm)) {
+            setErr(out, "permission_denied", "archive path outside allowed_roots: " + archiveRaw);
+            return;
+        }
+
+        File outputFile = new File(outputRaw).getAbsoluteFile();
+        String outputCanonFull;
+        String outputEff;
+        try {
+            outputCanonFull = canonicalizeAllowMissing(outputFile);
+            outputEff = effectiveOutputPath(outputFile);
+        } catch (Throwable t) {
+            setErr(out, "io_error", "cannot resolve output path: " + describeError(t));
+            return;
+        }
+        if (restricted && (!withinAny(normalizeForCompare(outputCanonFull), allowedNorm)
+                || !withinAny(normalizeForCompare(outputEff), allowedNorm))) {
+            setErr(out, "permission_denied", "output path outside allowed_roots: " + outputRaw);
+            return;
+        }
+
+        if (isSymlinkExact(outputFile)) {
+            setErr(out, "unsafe_archive_entry", "refusing to extract into symlink output path: " + outputFile.getPath());
+            return;
+        }
+        if (existsNoFollow(outputFile) && !outputFile.isDirectory()) {
+            setErr(out, "not_a_directory", "output path exists and is not a directory: " + outputFile.getPath());
+            return;
+        }
+
+        Object[] parsed = parseZipArchive(new File(archiveCanon), out);
+        if (parsed == null) return;
+        List entries = (List) parsed[0];
+        Object[] summary = validateZipEntries(entries);
+        long[] counts = (long[]) summary[0];
+        String firstViolation = (String) summary[1];
+        if (counts[4] > 0L) {
+            setErr(out, "unsafe_archive_entry", firstViolation);
+            return;
+        }
+        if (counts[0] + counts[2] > maxFiles) {
+            setErr(out, "payload_too_large", "archive exceeds max_files limit (" + maxFiles + ")");
+            return;
+        }
+        if (counts[3] > maxTotalBytes) {
+            setErr(out, "payload_too_large", "archive exceeds max_total_bytes limit (" + maxTotalBytes + ")");
+            return;
+        }
+
+        // Pre-flight checks on existing destination directory (zero writes before all checks pass)
+        File outputBase = new File(outputCanonFull);
+        String outputBaseNorm = normalizeForCompare(outputCanonFull);
+        Map dirListingCache = new HashMap();
+        for (int i = 0; i < entries.size(); i++) {
+            Object[] ent = (Object[]) entries.get(i);
+            String[] segs = (String[]) ent[E_SEGMENTS];
+            String entType = (String) ent[E_TYPE];
+            String entName = (String) ent[E_NAME];
+            File target = buildChildFile(outputBase, segs);
+            String targetNorm = normalizeForCompare(target.getPath());
+            if (!withinOrEqual(targetNorm, outputBaseNorm) || (restricted && !withinAny(targetNorm, allowedNorm))) {
+                setErr(out, "permission_denied", "extracted path outside allowed boundary: " + entName);
+                return;
+            }
+            File cur = outputBase;
+            for (int s = 0; s < segs.length; s++) {
+                String seg = segs[s];
+                File next = new File(cur, seg);
+                if (cur.isDirectory()) {
+                    Map lmap = getLowerDirMap(cur, dirListingCache);
+                    String existing = (String) lmap.get(seg.toLowerCase(Locale.ENGLISH));
+                    if (existing != null && !existing.equals(seg)) {
+                        setErr(out, "unsafe_archive_entry", "case_conflict: destination already has " + existing + " conflicting with " + entName);
+                        return;
+                    }
+                }
+                boolean nextExists = existsNoFollow(next);
+                boolean nextIsLink = isSymlinkExact(next);
+                boolean isLast = (s == segs.length - 1);
+                if (!isLast) {
+                    if (nextExists || nextIsLink) {
+                        if (nextIsLink) {
+                            setErr(out, "unsafe_archive_entry", "symlink_escape: existing symlink ancestor at " + next.getPath());
+                            return;
+                        }
+                        if (!next.isDirectory()) {
+                            setErr(out, "not_a_directory", "existing non-directory ancestor at " + next.getPath());
+                            return;
+                        }
+                    }
+                } else if (nextExists || nextIsLink) {
+                    if ("dir".equals(entType)) {
+                        if (nextIsLink) {
+                            setErr(out, "unsafe_archive_entry", "symlink_escape: existing symlink at directory target " + next.getPath());
+                            return;
+                        }
+                        if (!next.isDirectory()) {
+                            setErr(out, "not_a_directory", "existing file blocks directory extraction: " + next.getPath());
+                            return;
+                        }
+                    } else {
+                        if (!overwrite) {
+                            setErr(out, "already_exists", "destination already exists: " + next.getPath());
+                            return;
+                        }
+                        if (next.isDirectory() && !nextIsLink) {
+                            setErr(out, "not_a_file", "cannot overwrite existing directory with file: " + next.getPath());
+                            return;
+                        }
+                    }
+                }
+                cur = next;
+            }
+        }
+
+        // Phase 2: perform extraction
+        if (!outputBase.isDirectory()) {
+            if (!outputBase.mkdirs() && !outputBase.isDirectory()) {
+                setErr(out, "io_error", "cannot create output directory: " + outputBase.getPath());
+                return;
+            }
+        }
+        String outputRealStr;
+        try {
+            outputRealStr = canonicalizeAllowMissing(outputBase);
+        } catch (Throwable t) {
+            setErr(out, "io_error", "cannot resolve output directory: " + describeError(t));
+            return;
+        }
+        if (restricted && !withinAny(normalizeForCompare(outputRealStr), allowedNorm)) {
+            setErr(out, "permission_denied", "resolved output directory outside allowed_roots");
+            return;
+        }
+        File outputReal = new File(outputRealStr);
+
+        RandomAccessFile raf = null;
+        long filesExtracted = 0L;
+        long dirsExtracted = 0L;
+        long symlinksExtracted = 0L;
+        long bytesExtracted = 0L;
+        try {
+            raf = new RandomAccessFile(new File(archiveCanon), "r");
+            for (int i = 0; i < entries.size(); i++) {
+                Object[] ent = (Object[]) entries.get(i);
+                String entType = (String) ent[E_TYPE];
+                if ("symlink".equals(entType)) continue;
+                String[] segs = (String[]) ent[E_SEGMENTS];
+                File target = buildChildFile(outputReal, segs);
+                if ("dir".equals(entType)) {
+                    if (!target.isDirectory() && !target.mkdirs() && !target.isDirectory()) {
+                        setErr(out, "io_error", "failed to create directory: " + target.getPath());
+                        return;
+                    }
+                    dirsExtracted++;
+                    continue;
+                }
+                File parent = target.getParentFile();
+                if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+                    setErr(out, "io_error", "failed to create parent directory: " + parent.getPath());
+                    return;
+                }
+                if (isSymlinkExact(target)) {
+                    deleteExact(target);
+                }
+                long remaining = maxTotalBytes - bytesExtracted;
+                long written = extractFileEntry(raf, ent, target, remaining, out);
+                if (written < 0L) return;
+                int mode = ((Integer) ent[E_MODE]).intValue();
+                if (mode >= 0 && File.separatorChar == '/') {
+                    applyUnixModeQuietly(target, mode & 0777);
+                }
+                filesExtracted++;
+                bytesExtracted += written;
+            }
+            raf.close();
+            raf = null;
+
+            for (int i = 0; i < entries.size(); i++) {
+                Object[] ent = (Object[]) entries.get(i);
+                if (!"symlink".equals(ent[E_TYPE])) continue;
+                String[] segs = (String[]) ent[E_SEGMENTS];
+                File target = buildChildFile(outputReal, segs);
+                File parent = target.getParentFile();
+                if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+                    setErr(out, "io_error", "failed to create parent directory for symlink: " + parent.getPath());
+                    return;
+                }
+                if (existsNoFollow(target) || isSymlinkExact(target)) {
+                    deleteExact(target);
+                }
+                if (!createSymlinkExact(target, (String) ent[E_SYMLINK_TARGET])) {
+                    setErr(out, "io_error", "failed to create symlink: " + target.getPath());
+                    return;
+                }
+                symlinksExtracted++;
+            }
+        } catch (Throwable t) {
+            setErr(out, "io_error", "extraction failed: " + describeError(t));
+            return;
+        } finally {
+            if (raf != null) { try { raf.close(); } catch (Throwable ignored) {} }
+        }
+
+        long duration = System.currentTimeMillis() - startMs;
+        if (duration < 0L) duration = 0L;
+        out.put("ok", "1");
+        out.put("archive", archiveCanon);
+        out.put("output", outputRealStr);
+        out.put("format", "zip");
+        out.put("files", String.valueOf(filesExtracted));
+        out.put("directories", String.valueOf(dirsExtracted));
+        out.put("symlinks", String.valueOf(symlinksExtracted));
+        out.put("bytes_extracted", String.valueOf(bytesExtracted));
+        out.put("duration_ms", String.valueOf(duration));
+    }
+
+    private static List parseAllowedRootsNorm(Map args, Map out) {
+        List allowedRaw = parseLines(argStr(args, "allowed_roots", ""));
+        List allowedNorm = new ArrayList();
+        for (int i = 0; i < allowedRaw.size(); i++) {
+            File rf = new File((String) allowedRaw.get(i)).getAbsoluteFile();
+            try {
+                allowedNorm.add(normalizeForCompare(canonicalizeAllowMissing(rf)));
+            } catch (Throwable t) {
+                setErr(out, "invalid_argument", "cannot resolve allowed_roots entry: " + describeError(t));
+                return null;
+            }
+        }
+        return allowedNorm;
+    }
+
+    private static Object[] parseZipArchive(File archiveFile, Map out) {
+        if (!archiveFile.exists()) {
+            setErr(out, "path_not_found", "archive not found: " + archiveFile.getPath());
+            return null;
+        }
+        if (!archiveFile.isFile()) {
+            setErr(out, "invalid_argument", "archive path is not a regular file: " + archiveFile.getPath());
+            return null;
+        }
+        long fileSize = archiveFile.length();
+        if (fileSize < 22L) {
+            setErr(out, "corrupt_archive", "archive is too small to be a valid ZIP file");
+            return null;
+        }
+        RandomAccessFile raf = null;
+        try {
+            raf = new RandomAccessFile(archiveFile, "r");
+            int tailLen = (int) Math.min(fileSize, 65557L);
+            long tailStart = fileSize - tailLen;
+            byte[] tailBuf = new byte[tailLen];
+            raf.seek(tailStart);
+            raf.readFully(tailBuf);
+
+            int eocdInTail = -1;
+            for (int i = tailLen - 22; i >= 0; i--) {
+                if (readU32LE(tailBuf, i) == 0x06054B50L) {
+                    int commentLen = readU16LE(tailBuf, i + 20);
+                    if (i + 22 + commentLen == tailLen) {
+                        eocdInTail = i;
+                        break;
+                    }
+                }
+            }
+            if (eocdInTail < 0) {
+                setErr(out, "corrupt_archive", "ZIP end of central directory signature not found");
+                return null;
+            }
+            long eocdPos = tailStart + eocdInTail;
+            int diskNum = readU16LE(tailBuf, eocdInTail + 4);
+            int cdDisk = readU16LE(tailBuf, eocdInTail + 6);
+            int diskEntries = readU16LE(tailBuf, eocdInTail + 8);
+            int totalEntries = readU16LE(tailBuf, eocdInTail + 10);
+            long cdSize = readU32LE(tailBuf, eocdInTail + 12);
+            long cdOffset = readU32LE(tailBuf, eocdInTail + 16);
+
+            if (diskNum != 0 || cdDisk != 0 || diskEntries != totalEntries) {
+                setErr(out, "unsupported_format", "multi-disk ZIP archives are not supported");
+                return null;
+            }
+            if (totalEntries == 0xFFFF || cdSize == 0xFFFFFFFFL || cdOffset == 0xFFFFFFFFL) {
+                setErr(out, "unsupported_format", "ZIP64 archives are not supported");
+                return null;
+            }
+            if (cdOffset + cdSize > eocdPos || cdSize > Integer.MAX_VALUE) {
+                setErr(out, "corrupt_archive", "central directory extends beyond archive bounds");
+                return null;
+            }
+
+            byte[] cdBuf = new byte[(int) cdSize];
+            if (cdSize > 0L) {
+                raf.seek(cdOffset);
+                raf.readFully(cdBuf);
+            }
+
+            List entries = new ArrayList(totalEntries);
+            int pos = 0;
+            byte[] lfhBuf = new byte[30];
+            for (int idx = 0; idx < totalEntries; idx++) {
+                if (pos + 46 > cdBuf.length) {
+                    setErr(out, "corrupt_archive", "truncated central directory header at entry " + idx);
+                    return null;
+                }
+                if (readU32LE(cdBuf, pos) != 0x02014B50L) {
+                    setErr(out, "corrupt_archive", "invalid central directory signature at entry " + idx);
+                    return null;
+                }
+                int flags = readU16LE(cdBuf, pos + 8);
+                int method = readU16LE(cdBuf, pos + 10);
+                int dosTime = readU16LE(cdBuf, pos + 12);
+                int dosDate = readU16LE(cdBuf, pos + 14);
+                long crc32 = readU32LE(cdBuf, pos + 16);
+                long compSize = readU32LE(cdBuf, pos + 20);
+                long uncompSize = readU32LE(cdBuf, pos + 24);
+                int nameLen = readU16LE(cdBuf, pos + 28);
+                int extraLen = readU16LE(cdBuf, pos + 30);
+                int commentLen = readU16LE(cdBuf, pos + 32);
+                long extAttr = readU32LE(cdBuf, pos + 38);
+                long localOffset = readU32LE(cdBuf, pos + 42);
+
+                if (pos + 46 + nameLen + extraLen + commentLen > cdBuf.length) {
+                    setErr(out, "corrupt_archive", "central directory entry extends past directory end");
+                    return null;
+                }
+                if ((flags & 0x01) != 0) {
+                    setErr(out, "unsupported_format", "encrypted ZIP entries are not supported");
+                    return null;
+                }
+                if (method != 0 && method != 8) {
+                    setErr(out, "unsupported_format", "unsupported compression method: " + method);
+                    return null;
+                }
+                if (localOffset + 30L > fileSize) {
+                    setErr(out, "corrupt_archive", "local file header out of archive bounds");
+                    return null;
+                }
+                raf.seek(localOffset);
+                raf.readFully(lfhBuf);
+                if (readU32LE(lfhBuf, 0) != 0x04034B50L) {
+                    setErr(out, "corrupt_archive", "invalid local file header signature");
+                    return null;
+                }
+                int lhNameLen = readU16LE(lfhBuf, 26);
+                int lhExtraLen = readU16LE(lfhBuf, 28);
+                long dataOffset = localOffset + 30L + lhNameLen + lhExtraLen;
+                if (dataOffset + compSize > fileSize) {
+                    setErr(out, "corrupt_archive", "entry payload extends past archive end");
+                    return null;
+                }
+
+                byte[] nameBytes = new byte[nameLen];
+                System.arraycopy(cdBuf, pos + 46, nameBytes, 0, nameLen);
+                boolean validUtf8 = isValidUtf8(nameBytes);
+                String name = decodeUtf8(nameBytes);
+                int unixMode = (int) ((extAttr >>> 16) & 0xFFFFL);
+                boolean isSym = ((unixMode & 0xF000) == 0xA000);
+                boolean isDir = !isSym && (
+                    name.endsWith("/") ||
+                    name.endsWith("\\") ||
+                    ((unixMode & 0xF000) == 0x4000) ||
+                    (unixMode == 0 && ((extAttr & 0x10L) != 0L) && uncompSize == 0L)
+                );
+                String type = isSym ? "symlink" : (isDir ? "dir" : "file");
+                int mode = unixMode != 0 ? (unixMode & 0x0FFF) : -1;
+
+                Object[] ent = new Object[15];
+                ent[E_NAME] = name;
+                ent[E_NAME_BYTES] = nameBytes;
+                ent[E_VALID_UTF8] = Boolean.valueOf(validUtf8);
+                ent[E_TYPE] = type;
+                ent[E_UNCOMP] = Long.valueOf(uncompSize);
+                ent[E_COMP] = Long.valueOf(compSize);
+                ent[E_MTIME] = Long.valueOf(dosToUnixSec(dosTime, dosDate));
+                ent[E_CRC32] = Long.valueOf(crc32);
+                ent[E_METHOD] = Integer.valueOf(method);
+                ent[E_MODE] = Integer.valueOf(mode);
+                ent[E_DATA_OFFSET] = Long.valueOf(dataOffset);
+                ent[E_SYMLINK_TARGET] = "";
+                ent[E_REL_PATH] = "";
+                ent[E_SEGMENTS] = new String[0];
+                ent[E_UNSAFE_REASON] = "";
+
+                if (isSym) {
+                    if (uncompSize > (long) MAX_SYMLINK_TARGET_BYTES) {
+                        ent[E_UNSAFE_REASON] = "symlink_escape: symlink target exceeds maximum length";
+                    } else {
+                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                        long r = streamDecompressEntry(raf, ent, baos, MAX_SYMLINK_TARGET_BYTES, out);
+                        if (r < 0L) return null;
+                        byte[] tgtBytes = baos.toByteArray();
+                        if (!isValidUtf8(tgtBytes)) {
+                            ent[E_UNSAFE_REASON] = "control_char: invalid UTF-8 in symlink target";
+                        } else {
+                            ent[E_SYMLINK_TARGET] = decodeUtf8(tgtBytes);
+                        }
+                    }
+                }
+
+                entries.add(ent);
+                pos += 46 + nameLen + extraLen + commentLen;
+            }
+            return new Object[]{entries, Long.valueOf(fileSize)};
+        } catch (SecurityException se) {
+            setErr(out, "permission_denied", "archive not readable: " + describeError(se));
+            return null;
+        } catch (Throwable t) {
+            String msg = t.getMessage() != null ? t.getMessage().toLowerCase(Locale.ENGLISH) : "";
+            if (msg.indexOf("permission") >= 0 || msg.indexOf("denied") >= 0) {
+                setErr(out, "permission_denied", "archive not readable: " + describeError(t));
+            } else {
+                setErr(out, "corrupt_archive", "failed reading ZIP archive: " + describeError(t));
+            }
+            return null;
+        } finally {
+            if (raf != null) { try { raf.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private static Object[] validateZipEntries(List entries) {
+        Map lowerExact = new HashMap();
+        Map lowerType = new HashMap();
+        Map symlinkRelByLower = new HashMap();
+        Map symlinkTargetByExact = new HashMap();
+        boolean isWin = (File.separatorChar == '\\');
+
+        for (int i = 0; i < entries.size(); i++) {
+            Object[] ent = (Object[]) entries.get(i);
+            if (((String) ent[E_UNSAFE_REASON]).length() > 0) continue;
+            String name = (String) ent[E_NAME];
+            if (!((Boolean) ent[E_VALID_UTF8]).booleanValue()) {
+                ent[E_UNSAFE_REASON] = "control_char: invalid UTF-8 in entry name";
+                continue;
+            }
+            if (hasControlChars(name)) {
+                ent[E_UNSAFE_REASON] = "control_char: entry name contains control character";
+                continue;
+            }
+            if (isAbsoluteZipPath(name)) {
+                ent[E_UNSAFE_REASON] = "absolute_path: entry path must be relative";
+                continue;
+            }
+            String unified = name.replace('\\', '/');
+            String trimmed = unified.endsWith("/") ? unified.substring(0, unified.length() - 1) : unified;
+            if (trimmed.length() == 0) {
+                ent[E_UNSAFE_REASON] = "path_traversal: empty entry path";
+                continue;
+            }
+            String[] segs = splitRawSlash(trimmed);
+            String segErr = "";
+            for (int s = 0; s < segs.length; s++) {
+                String seg = segs[s];
+                if (seg.length() == 0 || ".".equals(seg) || "..".equals(seg)) {
+                    segErr = "path_traversal: entry contains traversal or empty segment";
+                    break;
+                }
+                if (isWin && hasInvalidWinChars(seg)) {
+                    segErr = "control_char: entry contains invalid Windows filename character";
+                    break;
+                }
+            }
+            if (segErr.length() > 0) {
+                ent[E_UNSAFE_REASON] = segErr;
+                continue;
+            }
+            String relPath = joinSlash(segs, segs.length);
+            ent[E_REL_PATH] = relPath;
+            ent[E_SEGMENTS] = segs;
+
+            String prefix = "";
+            String parentErr = "";
+            for (int s = 0; s < segs.length - 1; s++) {
+                prefix = prefix.length() == 0 ? segs[s] : (prefix + "/" + segs[s]);
+                String lp = prefix.toLowerCase(Locale.ENGLISH);
+                if (lowerExact.containsKey(lp)) {
+                    String prevType = (String) lowerType.get(lp);
+                    String prevExact = (String) lowerExact.get(lp);
+                    if (!"dir".equals(prevType)) {
+                        parentErr = "case_conflict: parent directory collides with " + prevType + " " + prevExact;
+                        break;
+                    }
+                    if (!prevExact.equals(prefix)) {
+                        parentErr = "case_conflict: case-insensitive directory collision between " + prevExact + " and " + prefix;
+                        break;
+                    }
+                } else {
+                    lowerExact.put(lp, prefix);
+                    lowerType.put(lp, "dir");
+                }
+            }
+            if (parentErr.length() > 0) {
+                ent[E_UNSAFE_REASON] = parentErr;
+                continue;
+            }
+
+            String lowRel = relPath.toLowerCase(Locale.ENGLISH);
+            String curType = (String) ent[E_TYPE];
+            if (lowerExact.containsKey(lowRel)) {
+                String prevExact = (String) lowerExact.get(lowRel);
+                String prevType = (String) lowerType.get(lowRel);
+                if ("dir".equals(curType) && "dir".equals(prevType)) {
+                    if (!prevExact.equals(relPath)) {
+                        ent[E_UNSAFE_REASON] = "case_conflict: case-insensitive directory collision between " + prevExact + " and " + relPath;
+                        continue;
+                    }
+                } else if (!prevType.equals(curType)) {
+                    ent[E_UNSAFE_REASON] = "case_conflict: path type collision between " + prevExact + " (" + prevType + ") and " + relPath + " (" + curType + ")";
+                    continue;
+                } else if (!prevExact.equals(relPath)) {
+                    ent[E_UNSAFE_REASON] = "case_conflict: case-insensitive filename collision between " + prevExact + " and " + relPath;
+                    continue;
+                } else {
+                    ent[E_UNSAFE_REASON] = "case_conflict: duplicate archive entry " + relPath;
+                    continue;
+                }
+            } else {
+                lowerExact.put(lowRel, relPath);
+                lowerType.put(lowRel, curType);
+            }
+
+            if ("symlink".equals(curType)) {
+                String target = (String) ent[E_SYMLINK_TARGET];
+                if (target.length() == 0) {
+                    ent[E_UNSAFE_REASON] = "symlink_escape: empty symlink target";
+                    continue;
+                }
+                if (hasControlChars(target)) {
+                    ent[E_UNSAFE_REASON] = "control_char: symlink target contains control character";
+                    continue;
+                }
+                if (isAbsoluteZipPath(target)) {
+                    ent[E_UNSAFE_REASON] = "symlink_escape: absolute symlink target is forbidden";
+                    continue;
+                }
+                if (resolveRelativeTarget(segs, segs.length - 1, target) == null) {
+                    ent[E_UNSAFE_REASON] = "symlink_escape: symlink target escapes archive root";
+                    continue;
+                }
+                symlinkRelByLower.put(lowRel, relPath);
+                symlinkTargetByExact.put(relPath, target);
+            }
+        }
+
+        for (int i = 0; i < entries.size(); i++) {
+            Object[] ent = (Object[]) entries.get(i);
+            String relPath = (String) ent[E_REL_PATH];
+            if (((String) ent[E_UNSAFE_REASON]).length() > 0 || relPath.length() == 0) continue;
+            String[] segs = (String[]) ent[E_SEGMENTS];
+            String prefix = "";
+            for (int s = 0; s < segs.length - 1; s++) {
+                prefix = prefix.length() == 0 ? segs[s] : (prefix + "/" + segs[s]);
+                if (symlinkRelByLower.containsKey(prefix.toLowerCase(Locale.ENGLISH))) {
+                    ent[E_UNSAFE_REASON] = "symlink_escape: entry traverses archive symlink ancestor " + prefix;
+                    break;
+                }
+            }
+            if (((String) ent[E_UNSAFE_REASON]).length() > 0) continue;
+
+            if ("symlink".equals(ent[E_TYPE])) {
+                String curPath = relPath;
+                Set visited = new HashSet();
+                visited.add(curPath.toLowerCase(Locale.ENGLISH));
+                int hops = 0;
+                while (hops < 32) {
+                    String tgt = (String) symlinkTargetByExact.get(curPath);
+                    if (tgt == null) break;
+                    String[] curSegs = splitRawSlash(curPath);
+                    String resolvedRel = resolveRelativeTarget(curSegs, curSegs.length - 1, tgt);
+                    if (resolvedRel == null) {
+                        ent[E_UNSAFE_REASON] = "symlink_escape: symlink chain escapes archive root";
+                        break;
+                    }
+                    String resolvedLow = resolvedRel.toLowerCase(Locale.ENGLISH);
+                    if (symlinkRelByLower.containsKey(resolvedLow)) {
+                        if (visited.contains(resolvedLow)) {
+                            ent[E_UNSAFE_REASON] = "symlink_escape: symlink target loop detected";
+                            break;
+                        }
+                        visited.add(resolvedLow);
+                        curPath = (String) symlinkRelByLower.get(resolvedLow);
+                        hops++;
+                    } else {
+                        break;
+                    }
+                }
+                if (((String) ent[E_UNSAFE_REASON]).length() == 0 && hops >= 32) {
+                    ent[E_UNSAFE_REASON] = "symlink_escape: symlink chain exceeds maximum depth";
+                }
+            }
+        }
+
+        long[] counts = new long[5]; // files, dirs, symlinks, totalUncomp, violations
+        String firstViolation = "";
+        for (int i = 0; i < entries.size(); i++) {
+            Object[] ent = (Object[]) entries.get(i);
+            String t = (String) ent[E_TYPE];
+            if ("dir".equals(t)) counts[1]++;
+            else if ("symlink".equals(t)) counts[2]++;
+            else counts[0]++;
+            counts[3] += ((Long) ent[E_UNCOMP]).longValue();
+            String reason = (String) ent[E_UNSAFE_REASON];
+            if (reason.length() > 0) {
+                counts[4]++;
+                if (firstViolation.length() == 0) {
+                    firstViolation = ((String) ent[E_NAME]) + ": " + reason;
+                }
+            }
+        }
+        return new Object[]{counts, firstViolation};
+    }
+
+    private static long extractFileEntry(RandomAccessFile raf, Object[] ent, File target, long maxBytes, Map out) throws IOException {
+        FileOutputStream fos = null;
+        boolean ok = false;
+        try {
+            fos = new FileOutputStream(target, false);
+            long written = streamDecompressEntry(raf, ent, fos, maxBytes, out);
+            if (written < 0L) return -1L;
+            fos.flush();
+            fos.close();
+            fos = null;
+            ok = true;
+            return written;
+        } finally {
+            if (fos != null) closeQuietly(fos);
+            if (!ok) { try { target.delete(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    private static long streamDecompressEntry(RandomAccessFile raf, Object[] ent, OutputStream dst, long maxBytes, Map out) throws IOException {
+        long compSize = ((Long) ent[E_COMP]).longValue();
+        long uncompSize = ((Long) ent[E_UNCOMP]).longValue();
+        long expectedCrc = ((Long) ent[E_CRC32]).longValue();
+        int method = ((Integer) ent[E_METHOD]).intValue();
+        long dataOffset = ((Long) ent[E_DATA_OFFSET]).longValue();
+        String name = (String) ent[E_NAME];
+
+        if (uncompSize > maxBytes) {
+            setErr(out, "payload_too_large", "entry exceeds max_total_bytes limit: " + name);
+            return -1L;
+        }
+        CRC32 crc = new CRC32();
+        long totalOut = 0L;
+        raf.seek(dataOffset);
+
+        if (method == 0) {
+            if (compSize != uncompSize) {
+                setErr(out, "corrupt_archive", "stored entry size mismatch: " + name);
+                return -1L;
+            }
+            byte[] buf = new byte[COPY_BUFFER];
+            long rem = compSize;
+            while (rem > 0L) {
+                int toRead = (int) Math.min((long) buf.length, rem);
+                int n = raf.read(buf, 0, toRead);
+                if (n <= 0) {
+                    setErr(out, "corrupt_archive", "truncated stored entry: " + name);
+                    return -1L;
+                }
+                totalOut += n;
+                if (totalOut > maxBytes) {
+                    setErr(out, "payload_too_large", "decompressed data exceeds max_total_bytes limit");
+                    return -1L;
+                }
+                crc.update(buf, 0, n);
+                dst.write(buf, 0, n);
+                rem -= n;
+            }
+        } else if (method == 8) {
+            Inflater inflater = new Inflater(true);
+            try {
+                byte[] inBuf = new byte[COPY_BUFFER];
+                byte[] outBuf = new byte[COPY_BUFFER];
+                long rem = compSize;
+                while (!inflater.finished()) {
+                    if (inflater.needsInput()) {
+                        if (rem <= 0L) break;
+                        int toRead = (int) Math.min((long) inBuf.length, rem);
+                        int n = raf.read(inBuf, 0, toRead);
+                        if (n <= 0) {
+                            setErr(out, "corrupt_archive", "truncated deflated entry: " + name);
+                            return -1L;
+                        }
+                        rem -= n;
+                        inflater.setInput(inBuf, 0, n);
+                    }
+                    int inflated;
+                    try {
+                        inflated = inflater.inflate(outBuf);
+                    } catch (Throwable dt) {
+                        setErr(out, "corrupt_archive", "failed to inflate entry " + name + ": " + describeError(dt));
+                        return -1L;
+                    }
+                    if (inflated > 0) {
+                        totalOut += inflated;
+                        if (totalOut > maxBytes) {
+                            setErr(out, "payload_too_large", "decompressed data exceeds max_total_bytes limit");
+                            return -1L;
+                        }
+                        crc.update(outBuf, 0, inflated);
+                        dst.write(outBuf, 0, inflated);
+                    } else if (inflater.needsDictionary()) {
+                        setErr(out, "corrupt_archive", "deflate entry requires preset dictionary: " + name);
+                        return -1L;
+                    } else if (inflater.needsInput() && rem <= 0L) {
+                        break;
+                    }
+                }
+                if (totalOut != uncompSize) {
+                    setErr(out, "corrupt_archive", "inflated size mismatch for " + name);
+                    return -1L;
+                }
+            } finally {
+                inflater.end();
+            }
+        } else {
+            setErr(out, "unsupported_format", "unsupported compression method: " + method);
+            return -1L;
+        }
+
+        if ((crc.getValue() & 0xFFFFFFFFL) != (expectedCrc & 0xFFFFFFFFL)) {
+            setErr(out, "corrupt_archive", "CRC-32 mismatch for " + name);
+            return -1L;
+        }
+        return totalOut;
+    }
+
+    private static int readU16LE(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
+    }
+
+    private static long readU32LE(byte[] b, int off) {
+        return ((long) (b[off] & 0xFF))
+                | (((long) (b[off + 1] & 0xFF)) << 8)
+                | (((long) (b[off + 2] & 0xFF)) << 16)
+                | (((long) (b[off + 3] & 0xFF)) << 24);
+    }
+
+    private static long dosToUnixSec(int dosTime, int dosDate) {
+        int year = ((dosDate >>> 9) & 0x7F) + 1980;
+        int month = (dosDate >>> 5) & 0x0F;
+        int day = dosDate & 0x1F;
+        int hour = (dosTime >>> 11) & 0x1F;
+        int minute = (dosTime >>> 5) & 0x3F;
+        int second = (dosTime & 0x1F) * 2;
+        if (month < 1 || month > 12 || day < 1 || day > 31) return 0L;
+        Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        cal.set(Calendar.YEAR, year);
+        cal.set(Calendar.MONTH, month - 1);
+        cal.set(Calendar.DAY_OF_MONTH, day);
+        cal.set(Calendar.HOUR_OF_DAY, hour);
+        cal.set(Calendar.MINUTE, minute);
+        cal.set(Calendar.SECOND, second);
+        cal.set(Calendar.MILLISECOND, 0);
+        long s = cal.getTimeInMillis() / 1000L;
+        return s > 0L ? s : 0L;
+    }
+
+    private static boolean isValidUtf8(byte[] buf) {
+        int i = 0;
+        int len = buf.length;
+        while (i < len) {
+            int b0 = buf[i] & 0xFF;
+            if (b0 <= 0x7F) { i++; continue; }
+            if (b0 >= 0xC2 && b0 <= 0xDF) {
+                if (i + 1 >= len || (buf[i + 1] & 0xC0) != 0x80) return false;
+                i += 2;
+                continue;
+            }
+            if (b0 >= 0xE0 && b0 <= 0xEF) {
+                if (i + 2 >= len) return false;
+                int b1 = buf[i + 1] & 0xFF;
+                int b2 = buf[i + 2] & 0xFF;
+                if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) return false;
+                if (b0 == 0xE0 && b1 < 0xA0) return false;
+                if (b0 == 0xED && b1 >= 0xA0) return false;
+                i += 3;
+                continue;
+            }
+            if (b0 >= 0xF0 && b0 <= 0xF4) {
+                if (i + 3 >= len) return false;
+                int b1 = buf[i + 1] & 0xFF;
+                int b2 = buf[i + 2] & 0xFF;
+                int b3 = buf[i + 3] & 0xFF;
+                if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) return false;
+                if (b0 == 0xF0 && b1 < 0x90) return false;
+                if (b0 == 0xF4 && b1 > 0x8F) return false;
+                i += 4;
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private static String decodeUtf8(byte[] buf) {
+        try { return new String(buf, "UTF-8"); } catch (Throwable t) { return new String(buf); }
+    }
+
+    private static boolean hasControlChars(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasInvalidWinChars(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '<' || c == '>' || c == ':' || c == '"' || c == '|' || c == '?' || c == '*') return true;
+        }
+        return false;
+    }
+
+    private static boolean isAbsoluteZipPath(String p) {
+        if (p == null || p.length() == 0) return false;
+        char c0 = p.charAt(0);
+        if (c0 == '/' || c0 == '\\') return true;
+        if (p.length() >= 2 && ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) && p.charAt(1) == ':') return true;
+        return false;
+    }
+
+    private static String[] splitRawSlash(String s) {
+        List parts = new ArrayList();
+        int start = 0;
+        for (int i = 0; i <= s.length(); i++) {
+            if (i == s.length() || s.charAt(i) == '/') {
+                parts.add(s.substring(start, i));
+                start = i + 1;
+            }
+        }
+        String[] arr = new String[parts.size()];
+        for (int i = 0; i < parts.size(); i++) arr[i] = (String) parts.get(i);
+        return arr;
+    }
+
+    private static String joinSlash(String[] segs, int count) {
+        StringBuffer sb = new StringBuffer();
+        for (int i = 0; i < count; i++) {
+            if (i > 0) sb.append('/');
+            sb.append(segs[i]);
+        }
+        return sb.toString();
+    }
+
+    private static String resolveRelativeTarget(String[] parentSegs, int parentLen, String target) {
+        List stack = new ArrayList();
+        for (int i = 0; i < parentLen; i++) stack.add(parentSegs[i]);
+        String[] tSegs = splitRawSlash(target.replace('\\', '/'));
+        for (int i = 0; i < tSegs.length; i++) {
+            String part = tSegs[i];
+            if (part.length() == 0 || ".".equals(part)) continue;
+            if ("..".equals(part)) {
+                if (stack.isEmpty()) return null;
+                stack.remove(stack.size() - 1);
+            } else {
+                stack.add(part);
+            }
+        }
+        StringBuffer sb = new StringBuffer();
+        for (int i = 0; i < stack.size(); i++) {
+            if (i > 0) sb.append('/');
+            sb.append((String) stack.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static File buildChildFile(File base, String[] segs) {
+        File cur = base;
+        for (int i = 0; i < segs.length; i++) cur = new File(cur, segs[i]);
+        return cur;
+    }
+
+    private static Map getLowerDirMap(File dir, Map cache) {
+        String key = dir.getPath();
+        Map m = (Map) cache.get(key);
+        if (m != null) return m;
+        m = new HashMap();
+        String[] names = dir.list();
+        if (names != null) {
+            for (int i = 0; i < names.length; i++) {
+                m.put(names[i].toLowerCase(Locale.ENGLISH), names[i]);
+            }
+        }
+        cache.put(key, m);
+        return m;
+    }
+
+    private static boolean isSymlinkExact(File f) {
+        if (HAS_NIO) {
+            try {
+                Object p = M_FILE_TO_PATH.invoke(f, new Object[0]);
+                return Boolean.TRUE.equals(M_FILES_IS_SYMLINK.invoke(null, new Object[]{p}));
+            } catch (Throwable ignored) {}
+        }
+        return isSymlink(f);
+    }
+
+    private static boolean existsNoFollow(File f) {
+        if (HAS_NIO) {
+            try {
+                Object p = M_FILE_TO_PATH.invoke(f, new Object[0]);
+                return Boolean.TRUE.equals(M_FILES_EXISTS.invoke(null, new Object[]{p, NOFOLLOW_OPTS}));
+            } catch (Throwable ignored) {}
+        }
+        return f.exists() || isSymlink(f);
+    }
+
+    private static void deleteExact(File f) throws IOException {
+        if (HAS_NIO) {
+            try {
+                Object p = M_FILE_TO_PATH.invoke(f, new Object[0]);
+                M_FILES_DELETE.invoke(null, new Object[]{p});
+                return;
+            } catch (Throwable t) {
+                throw new IOException("failed to delete " + f.getPath() + ": " + describeError(t));
+            }
+        }
+        if (!f.delete()) throw new IOException("failed to delete " + f.getPath());
+    }
+
+    private static boolean createSymlinkExact(File linkFile, String targetStr) {
+        if (!HAS_NIO) return false;
+        try {
+            Object lp = M_FILE_TO_PATH.invoke(linkFile, new Object[0]);
+            Object tp = M_PATHS_GET.invoke(null, new Object[]{targetStr, new String[0]});
+            M_FILES_CREATE_SYMLINK.invoke(null, new Object[]{lp, tp, EMPTY_FILE_ATTRS});
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void applyUnixModeQuietly(File f, int mode) {
+        if (!HAS_NIO) return;
+        try {
+            Object p = M_FILE_TO_PATH.invoke(f, new Object[0]);
+            M_FILES_SET_ATTR.invoke(null, new Object[]{p, "unix:mode", Integer.valueOf(mode), EMPTY_LINK_OPTS});
+        } catch (Throwable ignored) {}
+    }
+
+    private static String hex8(long v) {
+        String s = Long.toHexString(v & 0xFFFFFFFFL);
+        StringBuffer sb = new StringBuffer(8);
+        for (int i = s.length(); i < 8; i++) sb.append('0');
+        sb.append(s);
+        return sb.toString();
+    }
+
+    private static String jsonStr(String s) {
+        if (s == null) return "\"\"";
+        StringBuffer sb = new StringBuffer(s.length() + 4);
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '"') sb.append("\\\"");
+            else if (c == '\\') sb.append("\\\\");
+            else if (c == '\n') sb.append("\\n");
+            else if (c == '\r') sb.append("\\r");
+            else if (c == '\t') sb.append("\\t");
+            else if (c < 0x20) {
+                String h = Integer.toHexString(c);
+                sb.append(h.length() < 2 ? "\\u000" : "\\u00").append(h);
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.append('"').toString();
     }
 
     // ==================== ZIP traversal / entry writing ====================

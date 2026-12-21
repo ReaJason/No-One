@@ -12,7 +12,9 @@ import {
 import type { OverwriteConfirmState } from '@/components/file-manager/FileManagerDialogs';
 import {
   fmtSize,
+  getParentRemotePath,
   isSameRemotePath,
+  isWindowsPath,
   joinRemotePath,
   normalizeRemotePath,
   orderEntriesDirectoriesFirst,
@@ -66,6 +68,37 @@ function loadInitialTreeWidth(): number {
     // ignore storage errors
   }
   return DEFAULT_TREE_WIDTH;
+}
+
+export interface FsClipboardState {
+  mode: 'copy' | 'move';
+  items: FsEntry[];
+}
+
+function buildNonCollidingCopyName(
+  entryName: string,
+  isDir: boolean,
+  usedNames: ReadonlySet<string>,
+  caseInsensitive: boolean
+): string {
+  const hasName = (candidate: string) =>
+    usedNames.has(caseInsensitive ? candidate.toLowerCase() : candidate);
+  let stem = entryName;
+  let ext = '';
+  if (!isDir) {
+    const dot = entryName.lastIndexOf('.');
+    if (dot > 0) {
+      stem = entryName.slice(0, dot);
+      ext = entryName.slice(dot);
+    }
+  }
+  const first = `${stem}_copy${ext}`;
+  if (!hasName(first)) return first;
+  for (let i = 2; i < 1000; i++) {
+    const next = `${stem}_copy_${i}${ext}`;
+    if (!hasName(next)) return next;
+  }
+  return `${stem}_copy_${Date.now()}${ext}`;
 }
 
 export function useFileManagerController(
@@ -191,6 +224,16 @@ export function useFileManagerController(
   const [renameTarget, setRenameTarget] = useState<FsEntry | null>(null);
   const [renameNewPath, setRenameNewPath] = useState('');
   const [renameOverwrite, setRenameOverwrite] = useState(false);
+
+  const [copyTarget, setCopyTarget] = useState<FsEntry | null>(null);
+  const [copyNewPath, setCopyNewPath] = useState('');
+  const [copyOverwrite, setCopyOverwrite] = useState(false);
+  const [copyCreateParents, setCopyCreateParents] = useState(true);
+  const [copyRecursive, setCopyRecursive] = useState(true);
+  const [copyError, setCopyError] = useState('');
+
+  const [clipboard, setClipboard] = useState<FsClipboardState | null>(null);
+  const [archiveInspectPath, setArchiveInspectPath] = useState<string | null>(null);
 
   const [attrTarget, setAttrTarget] = useState<FsEntry | null>(null);
   const [attrMode, setAttrMode] = useState('');
@@ -604,6 +647,8 @@ export function useFileManagerController(
     setPathInput('');
     setEntryFilter('');
     setSelectedPaths(new Set());
+    setClipboard(null);
+    setArchiveInspectPath(null);
     dirtyPathRef.current = false;
     setPage(1);
     if (!readyForFiles) {
@@ -1105,6 +1150,203 @@ export function useFileManagerController(
     setRenameNewPath(entry.path);
     setRenameOverwrite(false);
     setRenameError('');
+  }
+
+  function openCopyDialog(entry: FsEntry) {
+    const dirPath = getParentRemotePath(entry.path);
+    const caseInsensitive = isWindowsPath(dirPath);
+    const used = new Set(
+      (listing?.entries || []).map((e) => (caseInsensitive ? e.name.toLowerCase() : e.name))
+    );
+    const suggestedName = buildNonCollidingCopyName(
+      entry.name,
+      entry.type === 'dir',
+      used,
+      caseInsensitive
+    );
+    setCopyTarget(entry);
+    setCopyNewPath(joinRemotePath(dirPath, suggestedName));
+    setCopyOverwrite(false);
+    setCopyCreateParents(true);
+    setCopyRecursive(true);
+    setCopyError('');
+  }
+
+  function closeCopyDialog() {
+    setCopyTarget(null);
+    setCopyError('');
+  }
+
+  async function handleCopySubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!copyTarget || !copyNewPath.trim()) return;
+    const destPath = joinRemotePath(listing?.resolved_path || '', copyNewPath);
+    setBusy(true);
+    setCopyError('');
+    try {
+      const res = await api.fileCopy(site.id, {
+        path: copyTarget.path,
+        new_path: destPath,
+        overwrite: copyOverwrite,
+        recursive: copyTarget.type === 'dir' ? copyRecursive : true,
+        create_parents: copyCreateParents,
+      });
+      const srcPath = copyTarget.path;
+      setCopyTarget(null);
+      setCopyNewPath('');
+      setCopyOverwrite(false);
+      setCopyError('');
+      pushToast(
+        t('fm.toast_copied_item', {
+          src: srcPath,
+          dest: res.resolved_path,
+          files: res.copied_files,
+          size: fmtSize(res.bytes_copied, false),
+        }),
+        'success',
+        4000
+      );
+      await loadDir(listing?.resolved_path || pathInput, page);
+    } catch (err) {
+      setCopyError(formatErrorHint(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function stageClipboard(mode: 'copy' | 'move', items: FsEntry[], fromBatch = false) {
+    if (items.length === 0 || offlineCachedMode) return;
+    setClipboard({ mode, items: [...items] });
+    if (fromBatch) {
+      setSelectedPaths(new Set());
+    }
+    pushToast(
+      t(mode === 'copy' ? 'fm.clipboard_toast_staged_copy' : 'fm.clipboard_toast_staged_move', {
+        count: items.length,
+      }),
+      'info'
+    );
+  }
+
+  function clearClipboard() {
+    setClipboard(null);
+  }
+
+  async function pasteClipboardHere(itemsOverride?: FsEntry[], overwrite = false) {
+    if (!clipboard || offlineCachedMode) return;
+    const destDir = listing?.resolved_path || pathInput;
+    if (!destDir) return;
+    const activeItems = itemsOverride ?? clipboard.items;
+    if (activeItems.length === 0) return;
+
+    const caseInsensitive = isWindowsPath(destDir);
+    const usedNames = new Set(
+      (listing?.entries || []).map((e) => (caseInsensitive ? e.name.toLowerCase() : e.name))
+    );
+
+    setBusy(true);
+    let succeeded = 0;
+    const conflicts: FsEntry[] = [];
+    const failures: string[] = [];
+    const completedPaths = new Set<string>();
+
+    try {
+      for (const item of activeItems) {
+        let destName = item.name;
+        const sameDir = isSameRemotePath(getParentRemotePath(item.path), destDir);
+        if (clipboard.mode === 'copy' && sameDir) {
+          destName = buildNonCollidingCopyName(
+            item.name,
+            item.type === 'dir',
+            usedNames,
+            caseInsensitive
+          );
+          usedNames.add(caseInsensitive ? destName.toLowerCase() : destName);
+        }
+        const destPath = joinRemotePath(destDir, destName);
+        if (clipboard.mode === 'move' && isSameRemotePath(item.path, destPath)) {
+          completedPaths.add(item.path);
+          continue;
+        }
+        try {
+          if (clipboard.mode === 'copy') {
+            await api.fileCopy(site.id, {
+              path: item.path,
+              new_path: destPath,
+              overwrite,
+              recursive: true,
+              create_parents: false,
+            });
+          } else {
+            const res = await api.fileRename(site.id, item.path, destPath, overwrite);
+            if (activeFile?.resolved_path === item.path) {
+              setActiveFile((prev) =>
+                prev ? { ...prev, resolved_path: res.resolved_path } : null
+              );
+            }
+          }
+          succeeded++;
+          completedPaths.add(item.path);
+        } catch (err) {
+          if (!overwrite && err instanceof ApiError && err.code === 'already_exists') {
+            conflicts.push(item);
+          } else {
+            failures.push(`${item.name}: ${formatErrorHint(err)}`);
+          }
+        }
+      }
+
+      if (clipboard.mode === 'move') {
+        const remaining = clipboard.items.filter((it) => !completedPaths.has(it.path));
+        setClipboard(remaining.length > 0 ? { mode: 'move', items: remaining } : null);
+      }
+
+      if (succeeded > 0) {
+        pushToast(
+          t(
+            clipboard.mode === 'copy'
+              ? 'fm.clipboard_toast_pasted_copy'
+              : 'fm.clipboard_toast_pasted_move',
+            { count: succeeded, dir: destDir }
+          ),
+          'success',
+          4000
+        );
+        await loadDir(destDir, page);
+      }
+      if (failures.length > 0) {
+        setInlineNoticeError(failures.join('\n'));
+      }
+      if (conflicts.length > 0) {
+        const namesPreview = conflicts
+          .slice(0, 4)
+          .map((c) => c.name)
+          .join(', ');
+        const displayNames = `${namesPreview}${conflicts.length > 4 ? ' ...' : ''}`;
+        setOverwriteConfirm({
+          title: t('fm.clipboard_overwrite_title'),
+          description: t('fm.clipboard_overwrite_desc', {
+            names: displayNames,
+            dir: destDir,
+          }),
+          onConfirm: async () => {
+            setOverwriteConfirm(null);
+            await pasteClipboardHere(conflicts, true);
+          },
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openArchiveInspector(archivePath: string) {
+    if (!archivePath || offlineCachedMode) return;
+    setArchiveInspectPath(archivePath);
+  }
+
+  function closeArchiveInspector() {
+    setArchiveInspectPath(null);
   }
 
   function openAttrDialog(entry: FsEntry) {
@@ -1689,6 +1931,26 @@ export function useFileManagerController(
     setRenameOverwrite,
     openRenameDialog,
     handleRenameSubmit,
+    copyTarget,
+    copyNewPath,
+    setCopyNewPath,
+    copyOverwrite,
+    setCopyOverwrite,
+    copyCreateParents,
+    setCopyCreateParents,
+    copyRecursive,
+    setCopyRecursive,
+    copyError,
+    openCopyDialog,
+    closeCopyDialog,
+    handleCopySubmit,
+    clipboard,
+    stageClipboard,
+    clearClipboard,
+    pasteClipboardHere,
+    archiveInspectPath,
+    openArchiveInspector,
+    closeArchiveInspector,
     attrTarget,
     setAttrTarget,
     attrMode,

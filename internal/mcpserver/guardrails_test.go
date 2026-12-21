@@ -164,10 +164,13 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"file_list":                 {"site_id": siteID, "path": "/sandbox"},
 		"file_read":                 {"site_id": siteID, "path": "/sandbox/a.txt"},
 		"file_download":             {"site_id": siteID, "path": "/sandbox/a.txt"},
+		"file_archive_list":         {"site_id": siteID, "archive": "/sandbox/out.zip"},
 		"file_write":                {"site_id": siteID, "path": "/sandbox/a.txt", "content": "hello"},
 		"file_upload":               {"site_id": siteID, "path": "/sandbox/a.txt", "content_base64": "aGVsbG8="},
 		"file_delete":               {"site_id": siteID, "path": "/sandbox/a.txt"},
+		"file_copy":                 {"site_id": siteID, "path": "/sandbox/a.txt", "new_path": "/sandbox/b.txt"},
 		"file_archive":              {"site_id": siteID, "paths": []any{"/sandbox/a.txt"}, "output": "/sandbox/out.zip"},
+		"file_archive_extract":      {"site_id": siteID, "archive": "/sandbox/out.zip", "output": "/sandbox/extracted"},
 		"exec_command":              {"site_id": siteID, "cmd": "id"},
 		"get_site_privilege_status": {"site_id": siteID},
 		"elevate_site":              {"site_id": siteID},
@@ -743,8 +746,13 @@ func TestMCPAllowedRootsAndDownloadSaveAsBoundaries(t *testing.T) {
 			{"file_write", map[string]any{"site_id": site.ID, "path": badPath, "content": "x"}},
 			{"file_upload", map[string]any{"site_id": site.ID, "path": badPath, "content_base64": "aGVsbG8="}},
 			{"file_delete", map[string]any{"site_id": site.ID, "path": badPath}},
+			{"file_copy", map[string]any{"site_id": site.ID, "path": badPath, "new_path": "/sandbox/b.txt"}},
+			{"file_copy", map[string]any{"site_id": site.ID, "path": "/sandbox/a.txt", "new_path": badPath}},
 			{"file_archive", map[string]any{"site_id": site.ID, "paths": []any{badPath}, "output": "/sandbox/out.zip"}},
 			{"file_archive", map[string]any{"site_id": site.ID, "paths": []any{"/sandbox/allowed.txt"}, "output": badPath}},
+			{"file_archive_list", map[string]any{"site_id": site.ID, "archive": badPath}},
+			{"file_archive_extract", map[string]any{"site_id": site.ID, "archive": badPath, "output": "/sandbox/out"}},
+			{"file_archive_extract", map[string]any{"site_id": site.ID, "archive": "/sandbox/out.zip", "output": badPath}},
 			{"file_download", map[string]any{"site_id": site.ID, "path": badPath}},
 		}
 		for _, tc := range calls {
@@ -934,13 +942,13 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 
 	builtinPluginMCPTools := map[string][]string{
 		assets.PluginIDDiagSysInfo:    {"collect_snapshot"},
-		assets.PluginIDFsManager:      {"file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete"},
+		assets.PluginIDFsManager:      {"file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete", "file_copy"},
 		assets.PluginIDCmdExec:        {"exec_command"},
 		assets.PluginIDPortScan:       {"scan_risk_ports"},
 		assets.PluginIDProcNet:        {"inspect_process_ports"},
 		assets.PluginIDHttpRepeater:   {"send_http_request"},
 		assets.PluginIDJavaContainer:  {"list_java_components", "remove_java_component"},
-		assets.PluginIDArchivePack:    {"file_archive"},
+		assets.PluginIDArchivePack:    {"file_archive", "file_archive_list", "file_archive_extract"},
 		assets.PluginIDEgressProbe:    {"run_target_toolkit"},
 		assets.PluginIDMemoryDump:     {"run_target_toolkit"},
 		assets.PluginIDBytecodeLoader: {"run_target_toolkit"},
@@ -1250,8 +1258,8 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 42 {
-		t.Fatalf("total MCP tools = %d, want 42", got)
+	if got := len(mcpSrv.Tools()); got != 45 {
+		t.Fatalf("total MCP tools = %d, want 45", got)
 	}
 	if got := len(app.AllMCPPluginScopes()); got != 14 {
 		t.Fatalf("total MCP scopes = %d, want 14", got)

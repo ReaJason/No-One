@@ -618,6 +618,21 @@ export interface FsRenameResponse {
   resolved_path: string;
 }
 
+export interface FsCopyRequest {
+  path: string;
+  new_path: string;
+  overwrite?: boolean;
+  recursive?: boolean;
+  create_parents?: boolean;
+}
+
+export interface FsCopyResponse {
+  resolved_path: string;
+  copied_files: number;
+  copied_dirs: number;
+  bytes_copied: number;
+}
+
 export interface FsArchiveRequest {
   paths: string[];
   output: string;
@@ -635,6 +650,66 @@ export interface FsArchiveResponse {
   skipped: number;
   size: number;
   sha256: string;
+  duration_ms: number;
+}
+
+export interface FsArchiveEntry {
+  name: string;
+  type: string;
+  size: number;
+  compressed_size: number;
+  mtime: number;
+  crc32: string;
+  method: string;
+  mode: number;
+  symlink_target?: string;
+  unsafe_reason?: string;
+}
+
+export interface FsArchiveListRequest {
+  archive: string;
+  format?: 'zip';
+  page?: number;
+  page_size?: number;
+  filter?: string;
+}
+
+export interface FsArchiveListResponse {
+  archive: string;
+  format: string;
+  size: number;
+  total_entries: number;
+  filtered_entries: number;
+  files: number;
+  directories: number;
+  symlinks: number;
+  total_uncompressed_bytes: number;
+  safe: boolean;
+  violation_count: number;
+  first_violation?: string;
+  page: number;
+  page_size: number;
+  has_more: boolean;
+  entries: FsArchiveEntry[];
+}
+
+export interface FsArchiveExtractRequest {
+  archive: string;
+  output: string;
+  format?: 'zip';
+  overwrite?: boolean;
+  max_files?: number;
+  max_total_bytes?: number;
+}
+
+export interface FsArchiveExtractResponse {
+  archive: string;
+  output: string;
+  format: string;
+  files: number;
+  directories: number;
+  symlinks: number;
+  bytes_extracted: number;
   duration_ms: number;
 }
 

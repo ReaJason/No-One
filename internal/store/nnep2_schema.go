@@ -206,10 +206,10 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"scope":{"type":"string"}}}`,
 		},
 		{
-			PluginID: "fs.manager", Version: "1.2.0",
+			PluginID: "fs.manager", Version: "1.3.0",
 			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
-			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string"},"path":{"type":"string"}}}`,
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","read","write","upload","download","hash","delete","mkdir","rename","copy","setattr"]},"path":{"type":"string"},"new_path":{"type":"string"},"overwrite":{"type":"string"},"recursive":{"type":"string"},"create_parents":{"type":"string"}}}`,
 		},
 		{
 			PluginID: "cmd.exec", Version: "1.0.0",
@@ -248,10 +248,10 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"context_path":{"type":"string"},"type":{"type":"string","enum":["servlet","filter","listener","valve","customizer","websocket","interceptor","controller","webflux_filter","webflux_handler_method","webflux_handler_function","netty_handler","agent"]},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"force":{"type":"boolean"}}}`,
 		},
 		{
-			PluginID: "archive.pack", Version: "1.0.0",
+			PluginID: "archive.pack", Version: "1.1.0",
 			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
-			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["compress"]},"paths":{"type":"string","description":"Newline-separated input paths"},"output":{"type":"string"},"format":{"type":"string","enum":["zip"]},"level":{"type":"integer","minimum":0,"maximum":9},"overwrite":{"type":"string"},"include_root":{"type":"string"},"allowed_roots":{"type":"string"}}}`,
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["compress","list","extract"]},"archive":{"type":"string"},"paths":{"type":"string","description":"Newline-separated input paths"},"output":{"type":"string"},"format":{"type":"string","enum":["zip"]},"level":{"type":"integer","minimum":0,"maximum":9},"overwrite":{"type":"string"},"include_root":{"type":"string"},"page":{"type":"integer","minimum":1},"page_size":{"type":"integer","minimum":1,"maximum":1000},"filter":{"type":"string"},"max_files":{"type":"integer","minimum":0},"max_total_bytes":{"type":"integer","minimum":0},"allowed_roots":{"type":"string"}}}`,
 		},
 		{
 			PluginID: "net.egress_probe", Version: "1.0.0",

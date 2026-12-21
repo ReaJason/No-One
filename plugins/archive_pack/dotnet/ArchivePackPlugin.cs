@@ -8,15 +8,71 @@ using System.Security.Cryptography;
 using System.Text;
 
 /// <summary>
-/// NoOne Archive Pack Plugin (archive.pack v1.0.0) for .NET Framework 3.5+ / Mono / .NET 6-9.
-/// Zero external dependencies; streams PKZIP archives directly using BCL DeflateStream.
+/// NoOne Archive Pack Plugin (archive.pack v1.1.0) for .NET Framework 3.5+ / Mono / .NET 6-9.
+/// Zero external dependencies; streams, inspects, and safely extracts PKZIP archives using BCL DeflateStream.
 /// </summary>
 public sealed class NoOnePlugin
 {
     private const long DefaultMaxFiles = 200000L;
+    private const long DefaultMaxTotalBytes = 512L * 1024L * 1024L;
+    private const int MaxSymlinkTargetBytes = 4096;
     private const int CopyBufferSize = 65536;
     private static readonly bool IsWindows = (Path.DirectorySeparatorChar == '\\');
     private static readonly uint[] Crc32Table = BuildCrc32Table();
+
+    private sealed class ParsedZipEntry
+    {
+        public string Name;
+        public byte[] NameBytes;
+        public bool ValidUtf8;
+        public string Type;
+        public long UncompSize;
+        public long CompSize;
+        public long Mtime;
+        public uint Crc32;
+        public ushort Method;
+        public int Mode;
+        public long DataOffset;
+        public string SymlinkTarget;
+        public string RelPath;
+        public string[] Segments;
+        public string UnsafeReason;
+    }
+
+    private sealed class BoundedReadStream : Stream
+    {
+        private readonly Stream _inner;
+        private long _remaining;
+
+        public BoundedReadStream(Stream inner, long length)
+        {
+            _inner = inner;
+            _remaining = length;
+        }
+
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return false; } }
+        public override long Length { get { throw new NotSupportedException(); } }
+        public override long Position
+        {
+            get { throw new NotSupportedException(); }
+            set { throw new NotSupportedException(); }
+        }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_remaining <= 0L) return 0;
+            int toRead = (int)Math.Min((long)count, _remaining);
+            int n = _inner.Read(buffer, offset, toRead);
+            if (n > 0) _remaining -= n;
+            return n;
+        }
+    }
 
     private sealed class ZipEntryRecord
     {
@@ -115,7 +171,24 @@ public sealed class NoOnePlugin
     {
         try
         {
-            HandleCompress(args, objOut, binOut);
+            string action = ArgStr(args, "action", "").Trim().ToLowerInvariant();
+            if (action.Length == 0) action = "compress";
+            if (action == "compress")
+            {
+                HandleCompress(args, objOut, binOut);
+            }
+            else if (action == "list")
+            {
+                HandleList(args, objOut, binOut);
+            }
+            else if (action == "extract")
+            {
+                HandleExtract(args, objOut, binOut);
+            }
+            else
+            {
+                SetErr(objOut, binOut, "invalid_action", "unsupported action: " + action);
+            }
         }
         catch (Exception ex)
         {
@@ -540,6 +613,1201 @@ public sealed class NoOnePlugin
         PutStr(objOut, binOut, "size", size.ToString(CultureInfo.InvariantCulture));
         PutStr(objOut, binOut, "sha256", digest ?? "");
         PutStr(objOut, binOut, "duration_ms", sw.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static void HandleList(
+        Dictionary<string, byte[]> args,
+        Dictionary<string, object> objOut,
+        Dictionary<string, byte[]> binOut)
+    {
+        string format = ArgStr(args, "format", "").Trim().ToLowerInvariant();
+        if (format.Length == 0) format = "zip";
+        if (format != "zip")
+        {
+            SetErr(objOut, binOut, "unsupported_format", "unsupported archive format: " + format);
+            return;
+        }
+        string archiveRaw = ArgStr(args, "archive", "").Trim();
+        if (archiveRaw.Length == 0) archiveRaw = ArgStr(args, "path", "").Trim();
+        if (archiveRaw.Length == 0)
+        {
+            SetErr(objOut, binOut, "invalid_argument", "archive path is required");
+            return;
+        }
+        int page = 1;
+        string pageRaw = ArgStr(args, "page", "").Trim();
+        if (pageRaw.Length > 0)
+        {
+            if (!int.TryParse(pageRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out page) || page < 1)
+            {
+                SetErr(objOut, binOut, "invalid_argument", "page must be a positive integer");
+                return;
+            }
+        }
+        int pageSize = 200;
+        string pageSizeRaw = ArgStr(args, "page_size", "").Trim();
+        if (pageSizeRaw.Length > 0)
+        {
+            if (!int.TryParse(pageSizeRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out pageSize) || pageSize < 1)
+            {
+                SetErr(objOut, binOut, "invalid_argument", "page_size must be a positive integer");
+                return;
+            }
+            if (pageSize > 1000) pageSize = 1000;
+        }
+        string filter = ArgStr(args, "filter", "").Trim().ToLowerInvariant();
+
+        List<string> allowedNorm;
+        if (!TryParseAllowedRootsNorm(args, objOut, binOut, out allowedNorm)) return;
+        bool restricted = (allowedNorm.Count > 0);
+
+        string archiveFull;
+        try { archiveFull = Path.GetFullPath(archiveRaw); }
+        catch (Exception ex)
+        {
+            SetErr(objOut, binOut, "invalid_argument", "cannot resolve archive path: " + DescribeError(ex));
+            return;
+        }
+        if (restricted && !WithinAny(NormalizeForCompare(archiveFull), allowedNorm))
+        {
+            SetErr(objOut, binOut, "permission_denied", "archive path outside allowed_roots: " + archiveRaw);
+            return;
+        }
+
+        List<ParsedZipEntry> entries;
+        long fileSize;
+        if (!TryParseZipArchive(archiveFull, objOut, binOut, out entries, out fileSize)) return;
+
+        long filesCount, dirsCount, symlinksCount, totalUncomp, violations;
+        string firstViolation;
+        ValidateZipEntries(entries, out filesCount, out dirsCount, out symlinksCount, out totalUncomp, out violations, out firstViolation);
+
+        List<ParsedZipEntry> filtered = new List<ParsedZipEntry>();
+        if (filter.Length == 0)
+        {
+            filtered = entries;
+        }
+        else
+        {
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (entries[i].Name.ToLowerInvariant().IndexOf(filter, StringComparison.Ordinal) >= 0)
+                {
+                    filtered.Add(entries[i]);
+                }
+            }
+        }
+
+        int filteredTotal = filtered.Count;
+        int start = (page - 1) * pageSize;
+        int end = Math.Min(filteredTotal, start + pageSize);
+        bool hasMore = (end < filteredTotal);
+
+        StringBuilder sb = new StringBuilder(Math.Max(64, (end > start ? (end - start) * 128 : 16)));
+        sb.Append('[');
+        if (start < filteredTotal)
+        {
+            for (int i = start; i < end; i++)
+            {
+                if (i > start) sb.Append(',');
+                ParsedZipEntry e = filtered[i];
+                sb.Append("{\"name\":").Append(JsonStr(e.Name))
+                  .Append(",\"type\":").Append(JsonStr(e.Type))
+                  .Append(",\"size\":").Append(e.UncompSize.ToString(CultureInfo.InvariantCulture))
+                  .Append(",\"compressed_size\":").Append(e.CompSize.ToString(CultureInfo.InvariantCulture))
+                  .Append(",\"mtime\":").Append(e.Mtime.ToString(CultureInfo.InvariantCulture))
+                  .Append(",\"crc32\":").Append(JsonStr(e.Crc32.ToString("x8", CultureInfo.InvariantCulture)))
+                  .Append(",\"method\":").Append(JsonStr(e.Method == 8 ? "deflate" : "store"))
+                  .Append(",\"mode\":").Append(e.Mode.ToString(CultureInfo.InvariantCulture))
+                  .Append(",\"symlink_target\":").Append(JsonStr(e.SymlinkTarget))
+                  .Append(",\"unsafe_reason\":").Append(JsonStr(e.UnsafeReason))
+                  .Append('}');
+            }
+        }
+        sb.Append(']');
+
+        PutStr(objOut, binOut, "ok", "1");
+        PutStr(objOut, binOut, "archive", archiveFull);
+        PutStr(objOut, binOut, "format", "zip");
+        PutStr(objOut, binOut, "size", fileSize.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "total_entries", entries.Count.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "filtered_entries", filteredTotal.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "files", filesCount.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "directories", dirsCount.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "symlinks", symlinksCount.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "total_uncompressed_bytes", totalUncomp.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "safe", violations == 0L ? "1" : "0");
+        PutStr(objOut, binOut, "violation_count", violations.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "first_violation", firstViolation);
+        PutStr(objOut, binOut, "page", page.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "page_size", pageSize.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "has_more", hasMore ? "1" : "0");
+        PutStr(objOut, binOut, "entries_json", sb.ToString());
+    }
+
+    private static void HandleExtract(
+        Dictionary<string, byte[]> args,
+        Dictionary<string, object> objOut,
+        Dictionary<string, byte[]> binOut)
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        string format = ArgStr(args, "format", "").Trim().ToLowerInvariant();
+        if (format.Length == 0) format = "zip";
+        if (format != "zip")
+        {
+            SetErr(objOut, binOut, "unsupported_format", "unsupported archive format: " + format);
+            return;
+        }
+        string archiveRaw = ArgStr(args, "archive", "").Trim();
+        if (archiveRaw.Length == 0) archiveRaw = ArgStr(args, "path", "").Trim();
+        if (archiveRaw.Length == 0)
+        {
+            SetErr(objOut, binOut, "invalid_argument", "archive path is required");
+            return;
+        }
+        string outputRaw = ArgStr(args, "output", "").Trim();
+        if (outputRaw.Length == 0) outputRaw = ArgStr(args, "dest", "").Trim();
+        if (outputRaw.Length == 0)
+        {
+            SetErr(objOut, binOut, "invalid_argument", "output directory is required");
+            return;
+        }
+
+        string overwriteRaw = ArgStr(args, "overwrite", "").Trim().ToLowerInvariant();
+        bool overwrite = false;
+        if (overwriteRaw.Length == 0 || overwriteRaw == "0" || overwriteRaw == "false") overwrite = false;
+        else if (overwriteRaw == "1" || overwriteRaw == "true") overwrite = true;
+        else
+        {
+            SetErr(objOut, binOut, "invalid_argument", "overwrite must be 1, 0, true or false");
+            return;
+        }
+
+        long maxFiles = DefaultMaxFiles;
+        string maxFilesRaw = ArgStr(args, "max_files", "").Trim();
+        if (maxFilesRaw.Length > 0)
+        {
+            if (!long.TryParse(maxFilesRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out maxFiles) || maxFiles < 0L)
+            {
+                SetErr(objOut, binOut, "invalid_argument", "max_files must be a non-negative integer");
+                return;
+            }
+        }
+        long maxTotalBytes = DefaultMaxTotalBytes;
+        string maxBytesRaw = ArgStr(args, "max_total_bytes", "").Trim();
+        if (maxBytesRaw.Length > 0)
+        {
+            if (!long.TryParse(maxBytesRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out maxTotalBytes) || maxTotalBytes < 0L)
+            {
+                SetErr(objOut, binOut, "invalid_argument", "max_total_bytes must be a non-negative integer");
+                return;
+            }
+        }
+
+        List<string> allowedNorm;
+        if (!TryParseAllowedRootsNorm(args, objOut, binOut, out allowedNorm)) return;
+        bool restricted = (allowedNorm.Count > 0);
+
+        string archiveFull;
+        string outputAbs;
+        try
+        {
+            archiveFull = Path.GetFullPath(archiveRaw);
+            outputAbs = Path.GetFullPath(outputRaw);
+        }
+        catch (Exception ex)
+        {
+            SetErr(objOut, binOut, "invalid_argument", "invalid path: " + DescribeError(ex));
+            return;
+        }
+        if (restricted && !WithinAny(NormalizeForCompare(archiveFull), allowedNorm))
+        {
+            SetErr(objOut, binOut, "permission_denied", "archive path outside allowed_roots: " + archiveRaw);
+            return;
+        }
+        if (restricted && !WithinAny(NormalizeForCompare(outputAbs), allowedNorm))
+        {
+            SetErr(objOut, binOut, "permission_denied", "output path outside allowed_roots: " + outputRaw);
+            return;
+        }
+
+        if (IsSymlinkPath(outputAbs))
+        {
+            SetErr(objOut, binOut, "unsafe_archive_entry", "refusing to extract into symlink output path: " + outputAbs);
+            return;
+        }
+        if (File.Exists(outputAbs) && !Directory.Exists(outputAbs))
+        {
+            SetErr(objOut, binOut, "not_a_directory", "output path exists and is not a directory: " + outputAbs);
+            return;
+        }
+
+        List<ParsedZipEntry> entries;
+        long fileSize;
+        if (!TryParseZipArchive(archiveFull, objOut, binOut, out entries, out fileSize)) return;
+
+        long filesCount, dirsCount, symlinksCount, totalUncomp, violations;
+        string firstViolation;
+        ValidateZipEntries(entries, out filesCount, out dirsCount, out symlinksCount, out totalUncomp, out violations, out firstViolation);
+        if (violations > 0L)
+        {
+            SetErr(objOut, binOut, "unsafe_archive_entry", firstViolation);
+            return;
+        }
+        if (filesCount + symlinksCount > maxFiles)
+        {
+            SetErr(objOut, binOut, "payload_too_large", "archive exceeds max_files limit (" + maxFiles.ToString(CultureInfo.InvariantCulture) + ")");
+            return;
+        }
+        if (totalUncomp > maxTotalBytes)
+        {
+            SetErr(objOut, binOut, "payload_too_large", "archive exceeds max_total_bytes limit (" + maxTotalBytes.ToString(CultureInfo.InvariantCulture) + ")");
+            return;
+        }
+
+        string outputBaseNorm = NormalizeForCompare(outputAbs);
+        Dictionary<string, Dictionary<string, string>> dirCache = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            ParsedZipEntry ent = entries[i];
+            string targetPath = BuildChildPath(outputAbs, ent.Segments);
+            string targetNorm = NormalizeForCompare(targetPath);
+            if (!WithinOrEqual(targetNorm, outputBaseNorm) || (restricted && !WithinAny(targetNorm, allowedNorm)))
+            {
+                SetErr(objOut, binOut, "permission_denied", "extracted path outside allowed boundary: " + ent.Name);
+                return;
+            }
+            string cur = outputAbs;
+            for (int s = 0; s < ent.Segments.Length; s++)
+            {
+                string seg = ent.Segments[s];
+                string next = Path.Combine(cur, seg);
+                if (Directory.Exists(cur))
+                {
+                    Dictionary<string, string> lmap = GetLowerDirMap(cur, dirCache);
+                    string existingName;
+                    if (lmap.TryGetValue(seg.ToLowerInvariant(), out existingName) && existingName != seg)
+                    {
+                        SetErr(objOut, binOut, "unsafe_archive_entry", "case_conflict: destination already has " + existingName + " conflicting with " + ent.Name);
+                        return;
+                    }
+                }
+                bool nextLink = IsSymlinkPath(next);
+                bool nextExists = nextLink || File.Exists(next) || Directory.Exists(next);
+                bool isLast = (s == ent.Segments.Length - 1);
+                if (!isLast)
+                {
+                    if (nextExists)
+                    {
+                        if (nextLink)
+                        {
+                            SetErr(objOut, binOut, "unsafe_archive_entry", "symlink_escape: existing symlink ancestor at " + next);
+                            return;
+                        }
+                        if (!Directory.Exists(next))
+                        {
+                            SetErr(objOut, binOut, "not_a_directory", "existing non-directory ancestor at " + next);
+                            return;
+                        }
+                    }
+                }
+                else if (nextExists)
+                {
+                    if (ent.Type == "dir")
+                    {
+                        if (nextLink)
+                        {
+                            SetErr(objOut, binOut, "unsafe_archive_entry", "symlink_escape: existing symlink at directory target " + next);
+                            return;
+                        }
+                        if (!Directory.Exists(next))
+                        {
+                            SetErr(objOut, binOut, "not_a_directory", "existing file blocks directory extraction: " + next);
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        if (!overwrite)
+                        {
+                            SetErr(objOut, binOut, "already_exists", "destination already exists: " + next);
+                            return;
+                        }
+                        if (Directory.Exists(next) && !nextLink)
+                        {
+                            SetErr(objOut, binOut, "not_a_file", "cannot overwrite existing directory with file: " + next);
+                            return;
+                        }
+                    }
+                }
+                cur = next;
+            }
+        }
+
+        try
+        {
+            Directory.CreateDirectory(outputAbs);
+        }
+        catch (Exception ex)
+        {
+            SetErr(objOut, binOut, "io_error", "cannot create output directory: " + DescribeError(ex));
+            return;
+        }
+
+        long filesExtracted = 0L;
+        long dirsExtracted = 0L;
+        long symlinksExtracted = 0L;
+        long bytesExtracted = 0L;
+
+        try
+        {
+            using (FileStream fs = new FileStream(archiveFull, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                for (int i = 0; i < entries.Count; i++)
+                {
+                    ParsedZipEntry ent = entries[i];
+                    if (ent.Type == "symlink") continue;
+                    string targetPath = BuildChildPath(outputAbs, ent.Segments);
+                    if (ent.Type == "dir")
+                    {
+                        Directory.CreateDirectory(targetPath);
+                        dirsExtracted++;
+                        continue;
+                    }
+                    string parentDir = Path.GetDirectoryName(targetPath);
+                    if (!string.IsNullOrEmpty(parentDir)) Directory.CreateDirectory(parentDir);
+                    if (IsSymlinkPath(targetPath))
+                    {
+                        if (Directory.Exists(targetPath)) Directory.Delete(targetPath, false);
+                        else File.Delete(targetPath);
+                    }
+                    long remaining = maxTotalBytes - bytesExtracted;
+                    long written;
+                    using (FileStream outFs = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        if (!TryDecompressEntry(fs, ent, outFs, remaining, objOut, binOut, out written))
+                        {
+                            outFs.Close();
+                            try { File.Delete(targetPath); } catch { }
+                            return;
+                        }
+                    }
+#if NET8_0_OR_GREATER
+                    if (ent.Mode >= 0 && !IsWindows)
+                    {
+                        try { File.SetUnixFileMode(targetPath, (UnixFileMode)(ent.Mode & 0x1FF)); } catch { }
+                    }
+#endif
+                    filesExtracted++;
+                    bytesExtracted += written;
+                }
+            }
+
+            for (int i = 0; i < entries.Count; i++)
+            {
+                ParsedZipEntry ent = entries[i];
+                if (ent.Type != "symlink") continue;
+                string targetPath = BuildChildPath(outputAbs, ent.Segments);
+                string parentDir = Path.GetDirectoryName(targetPath);
+                if (!string.IsNullOrEmpty(parentDir)) Directory.CreateDirectory(parentDir);
+                if (IsSymlinkPath(targetPath) || File.Exists(targetPath) || Directory.Exists(targetPath))
+                {
+                    if (Directory.Exists(targetPath)) Directory.Delete(targetPath, false);
+                    else File.Delete(targetPath);
+                }
+#if NET8_0_OR_GREATER
+                File.CreateSymbolicLink(targetPath, ent.SymlinkTarget);
+                symlinksExtracted++;
+#else
+                SetErr(objOut, binOut, "io_error", "creating symlinks is not supported on .NET Framework 3.5");
+                return;
+#endif
+            }
+        }
+        catch (Exception ex)
+        {
+            SetErr(objOut, binOut, "io_error", "extraction failed: " + DescribeError(ex));
+            return;
+        }
+
+        sw.Stop();
+        PutStr(objOut, binOut, "ok", "1");
+        PutStr(objOut, binOut, "archive", archiveFull);
+        PutStr(objOut, binOut, "output", outputAbs);
+        PutStr(objOut, binOut, "format", "zip");
+        PutStr(objOut, binOut, "files", filesExtracted.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "directories", dirsExtracted.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "symlinks", symlinksExtracted.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "bytes_extracted", bytesExtracted.ToString(CultureInfo.InvariantCulture));
+        PutStr(objOut, binOut, "duration_ms", sw.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static bool TryParseAllowedRootsNorm(
+        Dictionary<string, byte[]> args,
+        Dictionary<string, object> objOut,
+        Dictionary<string, byte[]> binOut,
+        out List<string> allowedNorm)
+    {
+        List<string> allowedRaw = ParseLines(ArgStr(args, "allowed_roots", ""));
+        allowedNorm = new List<string>(allowedRaw.Count);
+        for (int i = 0; i < allowedRaw.Count; i++)
+        {
+            try
+            {
+                allowedNorm.Add(NormalizeForCompare(Path.GetFullPath(allowedRaw[i])));
+            }
+            catch (Exception ex)
+            {
+                SetErr(objOut, binOut, "invalid_argument", "cannot resolve allowed_roots entry: " + DescribeError(ex));
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool TryParseZipArchive(
+        string archiveFull,
+        Dictionary<string, object> objOut,
+        Dictionary<string, byte[]> binOut,
+        out List<ParsedZipEntry> entries,
+        out long fileSize)
+    {
+        entries = null;
+        fileSize = 0L;
+        if (!PathExistsAny(archiveFull))
+        {
+            SetErr(objOut, binOut, "path_not_found", "archive not found: " + archiveFull);
+            return false;
+        }
+        if (Directory.Exists(archiveFull) || !File.Exists(archiveFull))
+        {
+            SetErr(objOut, binOut, "invalid_argument", "archive path is not a regular file: " + archiveFull);
+            return false;
+        }
+
+        try
+        {
+            using (FileStream fs = new FileStream(archiveFull, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                fileSize = fs.Length;
+                if (fileSize < 22L)
+                {
+                    SetErr(objOut, binOut, "corrupt_archive", "archive is too small to be a valid ZIP file");
+                    return false;
+                }
+                int tailLen = (int)Math.Min(fileSize, 65557L);
+                long tailStart = fileSize - tailLen;
+                byte[] tailBuf = new byte[tailLen];
+                fs.Seek(tailStart, SeekOrigin.Begin);
+                if (ReadExact(fs, tailBuf, 0, tailLen) != tailLen)
+                {
+                    SetErr(objOut, binOut, "corrupt_archive", "failed reading archive EOCD");
+                    return false;
+                }
+                int eocdInTail = -1;
+                for (int i = tailLen - 22; i >= 0; i--)
+                {
+                    if (ReadU32LE(tailBuf, i) == 0x06054B50U)
+                    {
+                        ushort commentLen = ReadU16LE(tailBuf, i + 20);
+                        if (i + 22 + commentLen == tailLen)
+                        {
+                            eocdInTail = i;
+                            break;
+                        }
+                    }
+                }
+                if (eocdInTail < 0)
+                {
+                    SetErr(objOut, binOut, "corrupt_archive", "ZIP end of central directory signature not found");
+                    return false;
+                }
+                long eocdPos = tailStart + eocdInTail;
+                ushort diskNum = ReadU16LE(tailBuf, eocdInTail + 4);
+                ushort cdDisk = ReadU16LE(tailBuf, eocdInTail + 6);
+                ushort diskEntries = ReadU16LE(tailBuf, eocdInTail + 8);
+                ushort totalEntries = ReadU16LE(tailBuf, eocdInTail + 10);
+                uint cdSize = ReadU32LE(tailBuf, eocdInTail + 12);
+                uint cdOffset = ReadU32LE(tailBuf, eocdInTail + 16);
+
+                if (diskNum != 0 || cdDisk != 0 || diskEntries != totalEntries)
+                {
+                    SetErr(objOut, binOut, "unsupported_format", "multi-disk ZIP archives are not supported");
+                    return false;
+                }
+                if (totalEntries == 0xFFFF || cdSize == 0xFFFFFFFFU || cdOffset == 0xFFFFFFFFU)
+                {
+                    SetErr(objOut, binOut, "unsupported_format", "ZIP64 archives are not supported");
+                    return false;
+                }
+                if ((long)cdOffset + (long)cdSize > eocdPos)
+                {
+                    SetErr(objOut, binOut, "corrupt_archive", "central directory extends beyond archive bounds");
+                    return false;
+                }
+
+                byte[] cdBuf = new byte[cdSize];
+                if (cdSize > 0U)
+                {
+                    fs.Seek(cdOffset, SeekOrigin.Begin);
+                    if (ReadExact(fs, cdBuf, 0, (int)cdSize) != (int)cdSize)
+                    {
+                        SetErr(objOut, binOut, "corrupt_archive", "failed reading central directory");
+                        return false;
+                    }
+                }
+
+                entries = new List<ParsedZipEntry>(totalEntries);
+                int pos = 0;
+                byte[] lfhBuf = new byte[30];
+                for (int idx = 0; idx < totalEntries; idx++)
+                {
+                    if (pos + 46 > cdBuf.Length)
+                    {
+                        SetErr(objOut, binOut, "corrupt_archive", "truncated central directory header");
+                        return false;
+                    }
+                    if (ReadU32LE(cdBuf, pos) != 0x02014B50U)
+                    {
+                        SetErr(objOut, binOut, "corrupt_archive", "invalid central directory signature");
+                        return false;
+                    }
+                    ushort flags = ReadU16LE(cdBuf, pos + 8);
+                    ushort method = ReadU16LE(cdBuf, pos + 10);
+                    ushort dosTime = ReadU16LE(cdBuf, pos + 12);
+                    ushort dosDate = ReadU16LE(cdBuf, pos + 14);
+                    uint crc32 = ReadU32LE(cdBuf, pos + 16);
+                    uint compSize = ReadU32LE(cdBuf, pos + 20);
+                    uint uncompSize = ReadU32LE(cdBuf, pos + 24);
+                    ushort nameLen = ReadU16LE(cdBuf, pos + 28);
+                    ushort extraLen = ReadU16LE(cdBuf, pos + 30);
+                    ushort commentLen = ReadU16LE(cdBuf, pos + 32);
+                    uint extAttr = ReadU32LE(cdBuf, pos + 38);
+                    uint localOffset = ReadU32LE(cdBuf, pos + 42);
+
+                    if (pos + 46 + nameLen + extraLen + commentLen > cdBuf.Length)
+                    {
+                        SetErr(objOut, binOut, "corrupt_archive", "central directory entry extends past directory end");
+                        return false;
+                    }
+                    if ((flags & 0x01) != 0)
+                    {
+                        SetErr(objOut, binOut, "unsupported_format", "encrypted ZIP entries are not supported");
+                        return false;
+                    }
+                    if (method != 0 && method != 8)
+                    {
+                        SetErr(objOut, binOut, "unsupported_format", "unsupported compression method: " + method.ToString(CultureInfo.InvariantCulture));
+                        return false;
+                    }
+                    if ((long)localOffset + 30L > fileSize)
+                    {
+                        SetErr(objOut, binOut, "corrupt_archive", "local file header out of archive bounds");
+                        return false;
+                    }
+                    fs.Seek(localOffset, SeekOrigin.Begin);
+                    if (ReadExact(fs, lfhBuf, 0, 30) != 30 || ReadU32LE(lfhBuf, 0) != 0x04034B50U)
+                    {
+                        SetErr(objOut, binOut, "corrupt_archive", "invalid local file header signature");
+                        return false;
+                    }
+                    ushort lhNameLen = ReadU16LE(lfhBuf, 26);
+                    ushort lhExtraLen = ReadU16LE(lfhBuf, 28);
+                    long dataOffset = (long)localOffset + 30L + lhNameLen + lhExtraLen;
+                    if (dataOffset + (long)compSize > fileSize)
+                    {
+                        SetErr(objOut, binOut, "corrupt_archive", "entry payload extends past archive end");
+                        return false;
+                    }
+
+                    byte[] nameBytes = new byte[nameLen];
+                    Buffer.BlockCopy(cdBuf, pos + 46, nameBytes, 0, nameLen);
+                    bool validUtf8 = IsValidUtf8(nameBytes);
+                    string name = Encoding.UTF8.GetString(nameBytes);
+                    int unixMode = (int)((extAttr >> 16) & 0xFFFFU);
+                    bool isSym = ((unixMode & 0xF000) == 0xA000);
+                    bool isDir = !isSym && (
+                        name.EndsWith("/", StringComparison.Ordinal) ||
+                        name.EndsWith("\\", StringComparison.Ordinal) ||
+                        ((unixMode & 0xF000) == 0x4000) ||
+                        (unixMode == 0 && ((extAttr & 0x10U) != 0U) && uncompSize == 0U)
+                    );
+
+                    ParsedZipEntry ent = new ParsedZipEntry();
+                    ent.Name = name;
+                    ent.NameBytes = nameBytes;
+                    ent.ValidUtf8 = validUtf8;
+                    ent.Type = isSym ? "symlink" : (isDir ? "dir" : "file");
+                    ent.UncompSize = (long)uncompSize;
+                    ent.CompSize = (long)compSize;
+                    ent.Mtime = DosToUnixSec(dosTime, dosDate);
+                    ent.Crc32 = crc32;
+                    ent.Method = method;
+                    ent.Mode = unixMode != 0 ? (unixMode & 0x0FFF) : -1;
+                    ent.DataOffset = dataOffset;
+                    ent.SymlinkTarget = "";
+                    ent.RelPath = "";
+                    ent.Segments = new string[0];
+                    ent.UnsafeReason = "";
+
+                    if (isSym)
+                    {
+                        if (ent.UncompSize > MaxSymlinkTargetBytes)
+                        {
+                            ent.UnsafeReason = "symlink_escape: symlink target exceeds maximum length";
+                        }
+                        else
+                        {
+                            using (MemoryStream ms = new MemoryStream())
+                            {
+                                long written;
+                                if (!TryDecompressEntry(fs, ent, ms, MaxSymlinkTargetBytes, objOut, binOut, out written))
+                                {
+                                    return false;
+                                }
+                                byte[] tgtBytes = ms.ToArray();
+                                if (!IsValidUtf8(tgtBytes))
+                                {
+                                    ent.UnsafeReason = "control_char: invalid UTF-8 in symlink target";
+                                }
+                                else
+                                {
+                                    ent.SymlinkTarget = Encoding.UTF8.GetString(tgtBytes);
+                                }
+                            }
+                        }
+                    }
+
+                    entries.Add(ent);
+                    pos += 46 + nameLen + extraLen + commentLen;
+                }
+                return true;
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            SetErr(objOut, binOut, "permission_denied", "archive not readable: " + archiveFull);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            SetErr(objOut, binOut, "corrupt_archive", "failed reading ZIP archive: " + DescribeError(ex));
+            return false;
+        }
+    }
+
+    private static void ValidateZipEntries(
+        List<ParsedZipEntry> entries,
+        out long filesCount,
+        out long dirsCount,
+        out long symlinksCount,
+        out long totalUncomp,
+        out long violations,
+        out string firstViolation)
+    {
+        Dictionary<string, string> lowerExact = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> lowerType = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> symlinkRelByLower = new Dictionary<string, string>(StringComparer.Ordinal);
+        Dictionary<string, string> symlinkTargetByExact = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            ParsedZipEntry ent = entries[i];
+            if (ent.UnsafeReason.Length > 0) continue;
+            if (!ent.ValidUtf8)
+            {
+                ent.UnsafeReason = "control_char: invalid UTF-8 in entry name";
+                continue;
+            }
+            if (HasControlChars(ent.Name))
+            {
+                ent.UnsafeReason = "control_char: entry name contains control character";
+                continue;
+            }
+            if (IsAbsoluteZipPath(ent.Name))
+            {
+                ent.UnsafeReason = "absolute_path: entry path must be relative";
+                continue;
+            }
+            string unified = ent.Name.Replace('\\', '/');
+            string trimmed = unified.EndsWith("/", StringComparison.Ordinal) ? unified.Substring(0, unified.Length - 1) : unified;
+            if (trimmed.Length == 0)
+            {
+                ent.UnsafeReason = "path_traversal: empty entry path";
+                continue;
+            }
+            string[] segs = trimmed.Split('/');
+            string segErr = "";
+            for (int s = 0; s < segs.Length; s++)
+            {
+                string seg = segs[s];
+                if (seg.Length == 0 || seg == "." || seg == "..")
+                {
+                    segErr = "path_traversal: entry contains traversal or empty segment";
+                    break;
+                }
+                if (IsWindows && HasInvalidWinChars(seg))
+                {
+                    segErr = "control_char: entry contains invalid Windows filename character";
+                    break;
+                }
+            }
+            if (segErr.Length > 0)
+            {
+                ent.UnsafeReason = segErr;
+                continue;
+            }
+            ent.RelPath = string.Join("/", segs);
+            ent.Segments = segs;
+
+            string prefix = "";
+            string parentErr = "";
+            for (int s = 0; s < segs.Length - 1; s++)
+            {
+                prefix = prefix.Length == 0 ? segs[s] : (prefix + "/" + segs[s]);
+                string lp = prefix.ToLowerInvariant();
+                string prevExact;
+                if (lowerExact.TryGetValue(lp, out prevExact))
+                {
+                    string prevType = lowerType[lp];
+                    if (prevType != "dir")
+                    {
+                        parentErr = "case_conflict: parent directory collides with " + prevType + " " + prevExact;
+                        break;
+                    }
+                    if (prevExact != prefix)
+                    {
+                        parentErr = "case_conflict: case-insensitive directory collision between " + prevExact + " and " + prefix;
+                        break;
+                    }
+                }
+                else
+                {
+                    lowerExact[lp] = prefix;
+                    lowerType[lp] = "dir";
+                }
+            }
+            if (parentErr.Length > 0)
+            {
+                ent.UnsafeReason = parentErr;
+                continue;
+            }
+
+            string lowRel = ent.RelPath.ToLowerInvariant();
+            string existingExact;
+            if (lowerExact.TryGetValue(lowRel, out existingExact))
+            {
+                string existingType = lowerType[lowRel];
+                if (ent.Type == "dir" && existingType == "dir")
+                {
+                    if (existingExact != ent.RelPath)
+                    {
+                        ent.UnsafeReason = "case_conflict: case-insensitive directory collision between " + existingExact + " and " + ent.RelPath;
+                        continue;
+                    }
+                }
+                else if (existingType != ent.Type)
+                {
+                    ent.UnsafeReason = "case_conflict: path type collision between " + existingExact + " (" + existingType + ") and " + ent.RelPath + " (" + ent.Type + ")";
+                    continue;
+                }
+                else if (existingExact != ent.RelPath)
+                {
+                    ent.UnsafeReason = "case_conflict: case-insensitive filename collision between " + existingExact + " and " + ent.RelPath;
+                    continue;
+                }
+                else
+                {
+                    ent.UnsafeReason = "case_conflict: duplicate archive entry " + ent.RelPath;
+                    continue;
+                }
+            }
+            else
+            {
+                lowerExact[lowRel] = ent.RelPath;
+                lowerType[lowRel] = ent.Type;
+            }
+
+            if (ent.Type == "symlink")
+            {
+                string tgt = ent.SymlinkTarget;
+                if (tgt.Length == 0)
+                {
+                    ent.UnsafeReason = "symlink_escape: empty symlink target";
+                    continue;
+                }
+                if (HasControlChars(tgt))
+                {
+                    ent.UnsafeReason = "control_char: symlink target contains control character";
+                    continue;
+                }
+                if (IsAbsoluteZipPath(tgt))
+                {
+                    ent.UnsafeReason = "symlink_escape: absolute symlink target is forbidden";
+                    continue;
+                }
+                if (ResolveRelativeTarget(segs, segs.Length - 1, tgt) == null)
+                {
+                    ent.UnsafeReason = "symlink_escape: symlink target escapes archive root";
+                    continue;
+                }
+                symlinkRelByLower[lowRel] = ent.RelPath;
+                symlinkTargetByExact[ent.RelPath] = tgt;
+            }
+        }
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            ParsedZipEntry ent = entries[i];
+            if (ent.UnsafeReason.Length > 0 || ent.RelPath.Length == 0) continue;
+            string prefix = "";
+            for (int s = 0; s < ent.Segments.Length - 1; s++)
+            {
+                prefix = prefix.Length == 0 ? ent.Segments[s] : (prefix + "/" + ent.Segments[s]);
+                if (symlinkRelByLower.ContainsKey(prefix.ToLowerInvariant()))
+                {
+                    ent.UnsafeReason = "symlink_escape: entry traverses archive symlink ancestor " + prefix;
+                    break;
+                }
+            }
+            if (ent.UnsafeReason.Length > 0) continue;
+
+            if (ent.Type == "symlink")
+            {
+                string curPath = ent.RelPath;
+                Dictionary<string, bool> visited = new Dictionary<string, bool>(StringComparer.Ordinal);
+                visited[curPath.ToLowerInvariant()] = true;
+                int hops = 0;
+                while (hops < 32)
+                {
+                    string tgt;
+                    if (!symlinkTargetByExact.TryGetValue(curPath, out tgt)) break;
+                    string[] curSegs = curPath.Split('/');
+                    string resolvedRel = ResolveRelativeTarget(curSegs, curSegs.Length - 1, tgt);
+                    if (resolvedRel == null)
+                    {
+                        ent.UnsafeReason = "symlink_escape: symlink chain escapes archive root";
+                        break;
+                    }
+                    string resolvedLow = resolvedRel.ToLowerInvariant();
+                    string nextSym;
+                    if (symlinkRelByLower.TryGetValue(resolvedLow, out nextSym))
+                    {
+                        if (visited.ContainsKey(resolvedLow))
+                        {
+                            ent.UnsafeReason = "symlink_escape: symlink target loop detected";
+                            break;
+                        }
+                        visited[resolvedLow] = true;
+                        curPath = nextSym;
+                        hops++;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+                if (ent.UnsafeReason.Length == 0 && hops >= 32)
+                {
+                    ent.UnsafeReason = "symlink_escape: symlink chain exceeds maximum depth";
+                }
+            }
+        }
+
+        filesCount = 0L;
+        dirsCount = 0L;
+        symlinksCount = 0L;
+        totalUncomp = 0L;
+        violations = 0L;
+        firstViolation = "";
+        for (int i = 0; i < entries.Count; i++)
+        {
+            ParsedZipEntry ent = entries[i];
+            if (ent.Type == "dir") dirsCount++;
+            else if (ent.Type == "symlink") symlinksCount++;
+            else filesCount++;
+            totalUncomp += ent.UncompSize;
+            if (ent.UnsafeReason.Length > 0)
+            {
+                violations++;
+                if (firstViolation.Length == 0) firstViolation = ent.Name + ": " + ent.UnsafeReason;
+            }
+        }
+    }
+
+    private static bool TryDecompressEntry(
+        FileStream fs,
+        ParsedZipEntry ent,
+        Stream dst,
+        long maxBytes,
+        Dictionary<string, object> objOut,
+        Dictionary<string, byte[]> binOut,
+        out long totalWritten)
+    {
+        totalWritten = 0L;
+        if (ent.UncompSize > maxBytes)
+        {
+            SetErr(objOut, binOut, "payload_too_large", "entry exceeds max_total_bytes limit: " + ent.Name);
+            return false;
+        }
+        fs.Seek(ent.DataOffset, SeekOrigin.Begin);
+        byte[] buf = new byte[CopyBufferSize];
+        uint crc = 0U;
+
+        if (ent.Method == 0)
+        {
+            if (ent.CompSize != ent.UncompSize)
+            {
+                SetErr(objOut, binOut, "corrupt_archive", "stored entry size mismatch: " + ent.Name);
+                return false;
+            }
+            long rem = ent.CompSize;
+            while (rem > 0L)
+            {
+                int toRead = (int)Math.Min((long)buf.Length, rem);
+                int n = fs.Read(buf, 0, toRead);
+                if (n <= 0)
+                {
+                    SetErr(objOut, binOut, "corrupt_archive", "truncated stored entry: " + ent.Name);
+                    return false;
+                }
+                totalWritten += n;
+                if (totalWritten > maxBytes)
+                {
+                    SetErr(objOut, binOut, "payload_too_large", "decompressed data exceeds max_total_bytes limit");
+                    return false;
+                }
+                crc = UpdateCrc32(crc, buf, n);
+                dst.Write(buf, 0, n);
+                rem -= n;
+            }
+        }
+        else if (ent.Method == 8)
+        {
+            try
+            {
+                BoundedReadStream bounded = new BoundedReadStream(fs, ent.CompSize);
+                using (DeflateStream ds = new DeflateStream(bounded, CompressionMode.Decompress, true))
+                {
+                    int n;
+                    while ((n = ds.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        totalWritten += n;
+                        if (totalWritten > maxBytes)
+                        {
+                            SetErr(objOut, binOut, "payload_too_large", "decompressed data exceeds max_total_bytes limit");
+                            return false;
+                        }
+                        crc = UpdateCrc32(crc, buf, n);
+                        dst.Write(buf, 0, n);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                SetErr(objOut, binOut, "corrupt_archive", "failed to inflate entry " + ent.Name + ": " + DescribeError(ex));
+                return false;
+            }
+            if (totalWritten != ent.UncompSize)
+            {
+                SetErr(objOut, binOut, "corrupt_archive", "inflated size mismatch for " + ent.Name);
+                return false;
+            }
+        }
+        else
+        {
+            SetErr(objOut, binOut, "unsupported_format", "unsupported compression method: " + ent.Method.ToString(CultureInfo.InvariantCulture));
+            return false;
+        }
+
+        if (crc != ent.Crc32)
+        {
+            SetErr(objOut, binOut, "corrupt_archive", "CRC-32 mismatch for " + ent.Name);
+            return false;
+        }
+        return true;
+    }
+
+    private static int ReadExact(Stream s, byte[] buf, int offset, int count)
+    {
+        int total = 0;
+        while (total < count)
+        {
+            int n = s.Read(buf, offset + total, count - total);
+            if (n <= 0) break;
+            total += n;
+        }
+        return total;
+    }
+
+    private static ushort ReadU16LE(byte[] b, int off)
+    {
+        return (ushort)(b[off] | (b[off + 1] << 8));
+    }
+
+    private static uint ReadU32LE(byte[] b, int off)
+    {
+        return (uint)b[off] | ((uint)b[off + 1] << 8) | ((uint)b[off + 2] << 16) | ((uint)b[off + 3] << 24);
+    }
+
+    private static long DosToUnixSec(ushort dosTime, ushort dosDate)
+    {
+        int year = ((dosDate >> 9) & 0x7F) + 1980;
+        int month = (dosDate >> 5) & 0x0F;
+        int day = dosDate & 0x1F;
+        int hour = (dosTime >> 11) & 0x1F;
+        int minute = (dosTime >> 5) & 0x3F;
+        int second = (dosTime & 0x1F) * 2;
+        if (month < 1 || month > 12 || day < 1 || day > 31) return 0L;
+        try
+        {
+            DateTime dt = new DateTime(year, month, day, hour, minute, second, DateTimeKind.Utc);
+            long sec = (long)(dt - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+            return sec > 0L ? sec : 0L;
+        }
+        catch
+        {
+            return 0L;
+        }
+    }
+
+    private static bool IsValidUtf8(byte[] buf)
+    {
+        int i = 0;
+        int len = buf.Length;
+        while (i < len)
+        {
+            byte b0 = buf[i];
+            if (b0 <= 0x7F) { i++; continue; }
+            if (b0 >= 0xC2 && b0 <= 0xDF)
+            {
+                if (i + 1 >= len || (buf[i + 1] & 0xC0) != 0x80) return false;
+                i += 2;
+                continue;
+            }
+            if (b0 >= 0xE0 && b0 <= 0xEF)
+            {
+                if (i + 2 >= len) return false;
+                byte b1 = buf[i + 1];
+                byte b2 = buf[i + 2];
+                if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) return false;
+                if (b0 == 0xE0 && b1 < 0xA0) return false;
+                if (b0 == 0xED && b1 >= 0xA0) return false;
+                i += 3;
+                continue;
+            }
+            if (b0 >= 0xF0 && b0 <= 0xF4)
+            {
+                if (i + 3 >= len) return false;
+                byte b1 = buf[i + 1];
+                byte b2 = buf[i + 2];
+                byte b3 = buf[i + 3];
+                if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) return false;
+                if (b0 == 0xF0 && b1 < 0x90) return false;
+                if (b0 == 0xF4 && b1 > 0x8F) return false;
+                i += 4;
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private static bool HasControlChars(string s)
+    {
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)) return true;
+        }
+        return false;
+    }
+
+    private static bool HasInvalidWinChars(string s)
+    {
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c == '<' || c == '>' || c == ':' || c == '"' || c == '|' || c == '?' || c == '*') return true;
+        }
+        return false;
+    }
+
+    private static bool IsAbsoluteZipPath(string p)
+    {
+        if (string.IsNullOrEmpty(p)) return false;
+        char c0 = p[0];
+        if (c0 == '/' || c0 == '\\') return true;
+        if (p.Length >= 2 && ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')) && p[1] == ':') return true;
+        return false;
+    }
+
+    private static string ResolveRelativeTarget(string[] parentSegs, int parentLen, string target)
+    {
+        List<string> stack = new List<string>();
+        for (int i = 0; i < parentLen; i++) stack.Add(parentSegs[i]);
+        string[] tSegs = target.Replace('\\', '/').Split('/');
+        for (int i = 0; i < tSegs.Length; i++)
+        {
+            string part = tSegs[i];
+            if (part.Length == 0 || part == ".") continue;
+            if (part == "..")
+            {
+                if (stack.Count == 0) return null;
+                stack.RemoveAt(stack.Count - 1);
+            }
+            else
+            {
+                stack.Add(part);
+            }
+        }
+        return string.Join("/", stack.ToArray());
+    }
+
+    private static string BuildChildPath(string baseDir, string[] segs)
+    {
+        string cur = baseDir;
+        for (int i = 0; i < segs.Length; i++) cur = Path.Combine(cur, segs[i]);
+        return cur;
+    }
+
+    private static Dictionary<string, string> GetLowerDirMap(string dirPath, Dictionary<string, Dictionary<string, string>> cache)
+    {
+        Dictionary<string, string> map;
+        if (cache.TryGetValue(dirPath, out map)) return map;
+        map = new Dictionary<string, string>(StringComparer.Ordinal);
+        try
+        {
+            string[] items = Directory.GetFileSystemEntries(dirPath);
+            for (int i = 0; i < items.Length; i++)
+            {
+                string name = Path.GetFileName(items[i]);
+                if (!string.IsNullOrEmpty(name)) map[name.ToLowerInvariant()] = name;
+            }
+        }
+        catch { }
+        cache[dirPath] = map;
+        return map;
+    }
+
+    private static string JsonStr(string s)
+    {
+        if (s == null) return "\"\"";
+        StringBuilder sb = new StringBuilder(s.Length + 4);
+        sb.Append('"');
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c == '"') sb.Append("\\\"");
+            else if (c == '\\') sb.Append("\\\\");
+            else if (c == '\n') sb.Append("\\n");
+            else if (c == '\r') sb.Append("\\r");
+            else if (c == '\t') sb.Append("\\t");
+            else if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+            else sb.Append(c);
+        }
+        return sb.Append('"').ToString();
     }
 
     private static int AddDirEntry(string dirPath, string rawName, PackState st)

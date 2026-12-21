@@ -3,6 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
   AlertCircleIcon,
+  ArchiveRestoreIcon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
   Cancel01Icon,
@@ -84,6 +85,7 @@ interface Props {
   onLoadNext: () => void;
   onJumpChunk: (rawInput: string) => boolean;
   onChangeChunkLimit: (limit: number) => void;
+  onInspectArchive?: (path: string) => void;
 }
 
 export const FileViewerPanel: React.FC<Props> = ({
@@ -117,6 +119,7 @@ export const FileViewerPanel: React.FC<Props> = ({
   onLoadNext,
   onJumpChunk,
   onChangeChunkLimit,
+  onInspectArchive,
 }) => {
   const { t } = useI18n();
   const showSaveSpinner = useDelayedLoading(busy && editing);
@@ -576,6 +579,22 @@ export const FileViewerPanel: React.FC<Props> = ({
                 <span>
                   {imagePreviewUrl ? t('fm.binary_image_notice') : t('fm.binary_hex_notice')}
                 </span>
+                {!offlineCachedMode && onInspectArchive && /\.zip$/i.test(activeFileName) && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-testid="fs-viewer-inspect-archive-btn"
+                    onClick={() => onInspectArchive(activeFile.resolved_path)}
+                  >
+                    <HugeiconsIcon
+                      icon={ArchiveRestoreIcon}
+                      strokeWidth={2}
+                      data-icon="inline-start"
+                    />
+                    {t('fm.archive_inspect_action')}
+                  </Button>
+                )}
                 {imagePreviewUrl && (
                   <SegmentedControl
                     size="xs"

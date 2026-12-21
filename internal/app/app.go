@@ -295,6 +295,8 @@ type cachedPluginClient struct {
 	probedJavaLayers    []string
 }
 
+const ArchivePackPluginVer = "1.1.0"
+
 func BuiltinPluginVersion(pluginID string) (string, error) {
 	return builtinPluginVersion(pluginID)
 }
@@ -315,7 +317,9 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return httprepeater.PluginVer, nil
 	case javacontainer.PluginID:
 		return javacontainer.PluginVer, nil
-	case assets.PluginIDArchivePack, assets.PluginIDEgressProbe, assets.PluginIDMemoryDump, assets.PluginIDBytecodeLoader, assets.PluginIDShiroKey:
+	case assets.PluginIDArchivePack:
+		return ArchivePackPluginVer, nil
+	case assets.PluginIDEgressProbe, assets.PluginIDMemoryDump, assets.PluginIDBytecodeLoader, assets.PluginIDShiroKey:
 		return "1.0.0", nil
 	case privilege.PluginID:
 		return privilege.PluginVer, nil
@@ -2765,7 +2769,7 @@ func (s *Service) newFSClient(ctx context.Context, siteID string) (*store.Site, 
 
 func decisionForFileErr(err error) string {
 	var fe *fsmanager.Error
-	if errors.As(err, &fe) && fe.Code == "permission_denied" {
+	if errors.As(err, &fe) && (fe.Code == "permission_denied" || fe.Code == "unsafe_archive_entry") {
 		return "deny"
 	}
 	return "allow"
@@ -3443,6 +3447,78 @@ func (s *Service) FileRename(ctx context.Context, actor Actor, siteID string, re
 	return resp, nil
 }
 
+func (s *Service) FileCopy(ctx context.Context, actor Actor, siteID string, req fsmanager.CopyRequest) (*fsmanager.CopyResponse, error) {
+	reqPath := sanitizePath(req.Path)
+	newPath := sanitizePath(req.NewPath)
+	recursive := true
+	if req.Recursive != nil {
+		recursive = *req.Recursive
+	}
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, req.AllowedRoots)
+	params := map[string]any{
+		"requested_path": reqPath,
+		"new_path":       newPath,
+		"overwrite":      req.Overwrite,
+		"recursive":      recursive,
+		"create_parents": req.CreateParents,
+	}
+	if reqPath == "" || newPath == "" {
+		err := fmt.Errorf("%w: path and new_path are required", ErrInvalidInput)
+		s.logActivityWithDetails(ctx, actor, "file.copy", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File copy rejected due to missing source or destination path",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	site, cli, cancel, err := s.newFSClient(ctx, siteID)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.copy", siteID, reqPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File copy denied or failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer cancel()
+	req.Path = reqPath
+	req.NewPath = newPath
+	resp, err := cli.CopyContext(ctx, req)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.copy", site.ID, reqPath, decisionForFileErr(err), errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "File copy failed",
+			Params:     params,
+			TargetPath: reqPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	resolved := sanitizePath(resp.ResolvedPath)
+	s.logActivityWithDetails(ctx, actor, "file.copy", site.ID, resolved, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Copied remote path",
+		Params:     params,
+		TargetPath: resolved,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"resolved_path": resolved,
+			"new_path":      newPath,
+			"copied_files":  resp.CopiedFiles,
+			"copied_dirs":   resp.CopiedDirs,
+			"bytes_copied":  resp.BytesCopied,
+		},
+		HighRisk: true,
+	})
+	return resp, nil
+}
+
 func (s *Service) FileSetAttributes(ctx context.Context, actor Actor, siteID string, req fsmanager.SetAttributesRequest) (*fsmanager.SetAttributesResponse, error) {
 	reqPath := sanitizePath(req.Path)
 	req.Path = reqPath
@@ -3804,7 +3880,579 @@ func (s *Service) FilePackArchive(ctx context.Context, actor Actor, siteID strin
 	return out, nil
 }
 
-// ==================== Command Execution & Remote Plugin Manager ====================
+type ArchiveEntry struct {
+	Name           string `json:"name"`
+	Type           string `json:"type"`
+	Size           int64  `json:"size"`
+	CompressedSize int64  `json:"compressed_size"`
+	Mtime          int64  `json:"mtime"`
+	CRC32          string `json:"crc32"`
+	Method         string `json:"method"`
+	Mode           int    `json:"mode"`
+	SymlinkTarget  string `json:"symlink_target,omitempty"`
+	UnsafeReason   string `json:"unsafe_reason,omitempty"`
+}
+
+type FileListArchiveRequest struct {
+	Archive      string   `json:"archive"`
+	Format       string   `json:"format,omitempty"`
+	Page         int      `json:"page,omitempty"`
+	PageSize     int      `json:"page_size,omitempty"`
+	Filter       string   `json:"filter,omitempty"`
+	AllowedRoots []string `json:"-"`
+}
+
+type FileListArchiveResponse struct {
+	Archive                string         `json:"archive"`
+	Format                 string         `json:"format"`
+	Size                   int64          `json:"size"`
+	TotalEntries           int            `json:"total_entries"`
+	FilteredEntries        int            `json:"filtered_entries"`
+	Files                  int            `json:"files"`
+	Directories            int            `json:"directories"`
+	Symlinks               int            `json:"symlinks"`
+	TotalUncompressedBytes int64          `json:"total_uncompressed_bytes"`
+	Safe                   bool           `json:"safe"`
+	ViolationCount         int            `json:"violation_count"`
+	FirstViolation         string         `json:"first_violation,omitempty"`
+	Page                   int            `json:"page"`
+	PageSize               int            `json:"page_size"`
+	HasMore                bool           `json:"has_more"`
+	Entries                []ArchiveEntry `json:"entries"`
+}
+
+type FileExtractArchiveRequest struct {
+	Archive       string   `json:"archive"`
+	Output        string   `json:"output"`
+	Format        string   `json:"format,omitempty"`
+	Overwrite     bool     `json:"overwrite,omitempty"`
+	MaxFiles      *int     `json:"max_files,omitempty"`
+	MaxTotalBytes *int64   `json:"max_total_bytes,omitempty"`
+	AllowedRoots  []string `json:"-"`
+}
+
+type FileExtractArchiveResponse struct {
+	Archive        string `json:"archive"`
+	Output         string `json:"output"`
+	Format         string `json:"format"`
+	Files          int    `json:"files"`
+	Directories    int    `json:"directories"`
+	Symlinks       int    `json:"symlinks"`
+	BytesExtracted int64  `json:"bytes_extracted"`
+	DurationMS     int64  `json:"duration_ms"`
+}
+
+func (s *Service) FileListArchive(ctx context.Context, actor Actor, siteID string, req FileListArchiveRequest) (*FileListArchiveResponse, error) {
+	archive := sanitizePath(req.Archive)
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	if format == "" {
+		format = "zip"
+	}
+	page := req.Page
+	if page <= 0 {
+		page = 1
+	}
+	pageSize := req.PageSize
+	if pageSize <= 0 {
+		pageSize = 200
+	}
+	if pageSize > 1000 {
+		pageSize = 1000
+	}
+	filter := strings.TrimSpace(req.Filter)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileRead, req.AllowedRoots)
+	params := map[string]any{
+		"archive":   archive,
+		"format":    format,
+		"page":      page,
+		"page_size": pageSize,
+	}
+	if filter != "" {
+		params["filter"] = filter
+	}
+	if archive == "" {
+		err := fmt.Errorf("%w: archive is required", ErrInvalidInput)
+		s.logActivityWithDetails(ctx, actor, "file.archive.list", siteID, "", "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Archive listing rejected due to missing archive path",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+	if format != "zip" {
+		err := fmt.Errorf("%w: unsupported archive format %q (supported: zip)", ErrInvalidInput, format)
+		s.logActivityWithDetails(ctx, actor, "file.archive.list", siteID, archive, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive listing rejected due to unsupported format",
+			Params:     params,
+			TargetPath: archive,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	if len(req.AllowedRoots) > 0 {
+		if err := fsmanager.CheckAllowedRoots(archive, req.AllowedRoots); err != nil {
+			s.logActivityWithDetails(ctx, actor, "file.archive.list", siteID, archive, "deny", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Archive listing rejected by allowed_roots boundary",
+				Params:     params,
+				TargetPath: archive,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(err),
+			})
+			return nil, err
+		}
+	}
+
+	timeout := max(s.fileTimeout, 66*time.Second)
+	call, err := s.newRemotePluginClient(ctx, siteID, timeout)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.archive.list", siteID, archive, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive listing denied or failed",
+			Params:     params,
+			TargetPath: archive,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	defer call.cancel()
+	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+
+	payload, entry, pluginVer, _, err := s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, assets.PluginIDArchivePack)
+	if err != nil {
+		if errors.Is(err, assets.ErrUnsupportedRuntime) {
+			fErr := &fsmanager.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("archive.pack plugin is not available for runtime %q", site.Runtime)}
+			s.logActivityWithDetails(ctx, actor, "file.archive.list", site.ID, archive, "deny", fErr.Code, &store.ActivityDetails{
+				Summary:    "Archive listing unsupported on site runtime",
+				Params:     params,
+				TargetPath: archive,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(fErr),
+			})
+			return nil, fErr
+		}
+		s.logActivityWithDetails(ctx, actor, "file.archive.list", site.ID, archive, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive listing failed to resolve plugin artifact",
+			Params:     params,
+			TargetPath: archive,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+
+	args := map[string]any{
+		"action":    []byte("list"),
+		"archive":   []byte(archive),
+		"format":    []byte(format),
+		"page":      []byte(strconv.Itoa(page)),
+		"page_size": []byte(strconv.Itoa(pageSize)),
+	}
+	if filter != "" {
+		args["filter"] = []byte(filter)
+	}
+	if len(req.AllowedRoots) > 0 {
+		args["allowed_roots"] = []byte(strings.Join(req.AllowedRoots, "\n"))
+	}
+
+	resp, err := pc.InvokePlugin(reqCtx, session.PluginExecRequest{
+		PluginID:    assets.PluginIDArchivePack,
+		PluginVer:   pluginVer,
+		Payload:     payload,
+		ForceInline: false,
+		Entry:       entry,
+		Args:        args,
+		TimeoutMS:   builtinPluginExecDefaultTimeoutMS(assets.PluginIDArchivePack),
+	})
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.archive.list", site.ID, archive, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive listing failed",
+			Params:     params,
+			TargetPath: archive,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	if !resp.OK {
+		pErr := &session.PluginError{Code: resp.ErrorCode, Detail: resp.ErrorMessage, Runtime: resp.Runtime}
+		s.logActivityWithDetails(ctx, actor, "file.archive.list", site.ID, archive, "allow", errorCodeOf(pErr), &store.ActivityDetails{
+			Summary:    "Archive listing failed",
+			Params:     params,
+			TargetPath: archive,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(pErr),
+		})
+		return nil, pErr
+	}
+	if ntlv.ScalarString(resp.Data["ok"]) != "1" {
+		code := strings.TrimSpace(ntlv.ScalarString(resp.Data["error_code"]))
+		if code == "" {
+			code = "io_error"
+		}
+		msg := strings.TrimSpace(ntlv.ScalarString(resp.Data["error_message"]))
+		if msg == "" {
+			msg = code
+		}
+		fErr := &fsmanager.Error{Code: code, Message: msg}
+		s.logActivityWithDetails(ctx, actor, "file.archive.list", site.ID, archive, decisionForFileErr(fErr), fErr.Code, &store.ActivityDetails{
+			Summary:    "Archive listing failed",
+			Params:     params,
+			TargetPath: archive,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(fErr),
+		})
+		return nil, fErr
+	}
+
+	archivePath := sanitizePath(ntlv.ScalarString(resp.Data["archive"]))
+	if archivePath == "" {
+		archivePath = archive
+	}
+	if len(req.AllowedRoots) > 0 {
+		if err := fsmanager.CheckAllowedRoots(archivePath, req.AllowedRoots); err != nil {
+			s.logActivityWithDetails(ctx, actor, "file.archive.list", site.ID, archivePath, "deny", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Archive path rejected by allowed_roots boundary",
+				Params:     params,
+				TargetPath: archivePath,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(err),
+			})
+			return nil, err
+		}
+	}
+
+	entries := []ArchiveEntry{}
+	if rawJSON := strings.TrimSpace(ntlv.ScalarString(resp.Data["entries_json"])); rawJSON != "" {
+		if err := json.Unmarshal([]byte(rawJSON), &entries); err != nil {
+			return nil, fmt.Errorf("decode archive entries: %w", err)
+		}
+	}
+	sizeBytes, _ := strconv.ParseInt(strings.TrimSpace(ntlv.ScalarString(resp.Data["size"])), 10, 64)
+	totalEntries, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["total_entries"])))
+	filteredEntries, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["filtered_entries"])))
+	filesCount, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["files"])))
+	dirsCount, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["directories"])))
+	symlinksCount, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["symlinks"])))
+	totalUncomp, _ := strconv.ParseInt(strings.TrimSpace(ntlv.ScalarString(resp.Data["total_uncompressed_bytes"])), 10, 64)
+	violationCount, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["violation_count"])))
+	respPage, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["page"])))
+	if respPage <= 0 {
+		respPage = page
+	}
+	respPageSize, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["page_size"])))
+	if respPageSize <= 0 {
+		respPageSize = pageSize
+	}
+	archiveFormat := strings.TrimSpace(ntlv.ScalarString(resp.Data["format"]))
+	if archiveFormat == "" {
+		archiveFormat = format
+	}
+
+	out := &FileListArchiveResponse{
+		Archive:                archivePath,
+		Format:                 archiveFormat,
+		Size:                   sizeBytes,
+		TotalEntries:           totalEntries,
+		FilteredEntries:        filteredEntries,
+		Files:                  filesCount,
+		Directories:            dirsCount,
+		Symlinks:               symlinksCount,
+		TotalUncompressedBytes: totalUncomp,
+		Safe:                   strings.TrimSpace(ntlv.ScalarString(resp.Data["safe"])) == "1" && violationCount == 0,
+		ViolationCount:         violationCount,
+		FirstViolation:         strings.TrimSpace(ntlv.ScalarString(resp.Data["first_violation"])),
+		Page:                   respPage,
+		PageSize:               respPageSize,
+		HasMore:                strings.TrimSpace(ntlv.ScalarString(resp.Data["has_more"])) == "1",
+		Entries:                entries,
+	}
+	s.logActivityWithDetails(ctx, actor, "file.archive.list", site.ID, archivePath, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Listed remote archive entries",
+		Params:     params,
+		TargetPath: archivePath,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"archive":         out.Archive,
+			"total_entries":   out.TotalEntries,
+			"safe":            out.Safe,
+			"violation_count": out.ViolationCount,
+		},
+	})
+	return out, nil
+}
+
+func (s *Service) FileExtractArchive(ctx context.Context, actor Actor, siteID string, req FileExtractArchiveRequest) (*FileExtractArchiveResponse, error) {
+	archive := sanitizePath(req.Archive)
+	output := sanitizePath(req.Output)
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	if format == "" {
+		format = "zip"
+	}
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, req.AllowedRoots)
+	params := map[string]any{
+		"archive":   archive,
+		"output":    output,
+		"format":    format,
+		"overwrite": req.Overwrite,
+	}
+	if req.MaxFiles != nil {
+		params["max_files"] = *req.MaxFiles
+	}
+	if req.MaxTotalBytes != nil {
+		params["max_total_bytes"] = *req.MaxTotalBytes
+	}
+	if archive == "" || output == "" {
+		err := fmt.Errorf("%w: archive and output are required", ErrInvalidInput)
+		s.logActivityWithDetails(ctx, actor, "file.archive.extract", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive extraction rejected due to missing archive or output path",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	if format != "zip" {
+		err := fmt.Errorf("%w: unsupported archive format %q (supported: zip)", ErrInvalidInput, format)
+		s.logActivityWithDetails(ctx, actor, "file.archive.extract", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive extraction rejected due to unsupported format",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	if req.MaxFiles != nil && *req.MaxFiles < 0 {
+		err := fmt.Errorf("%w: max_files must be >= 0", ErrInvalidInput)
+		s.logActivityWithDetails(ctx, actor, "file.archive.extract", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive extraction rejected due to invalid max_files",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	if req.MaxTotalBytes != nil && *req.MaxTotalBytes < 0 {
+		err := fmt.Errorf("%w: max_total_bytes must be >= 0", ErrInvalidInput)
+		s.logActivityWithDetails(ctx, actor, "file.archive.extract", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive extraction rejected due to invalid max_total_bytes",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	if len(req.AllowedRoots) > 0 {
+		if err := fsmanager.CheckAllowedRoots(archive, req.AllowedRoots); err != nil {
+			s.logActivityWithDetails(ctx, actor, "file.archive.extract", siteID, archive, "deny", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Archive extraction rejected by allowed_roots boundary",
+				Params:     params,
+				TargetPath: archive,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(err),
+				HighRisk:   true,
+			})
+			return nil, err
+		}
+		if err := fsmanager.CheckAllowedRoots(output, req.AllowedRoots); err != nil {
+			s.logActivityWithDetails(ctx, actor, "file.archive.extract", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Archive extraction rejected by allowed_roots boundary",
+				Params:     params,
+				TargetPath: output,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(err),
+				HighRisk:   true,
+			})
+			return nil, err
+		}
+	}
+
+	timeout := max(s.fileTimeout, 66*time.Second)
+	call, err := s.newRemotePluginClient(ctx, siteID, timeout)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.archive.extract", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive extraction denied or failed",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer call.cancel()
+	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+
+	payload, entry, pluginVer, _, err := s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, assets.PluginIDArchivePack)
+	if err != nil {
+		if errors.Is(err, assets.ErrUnsupportedRuntime) {
+			fErr := &fsmanager.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("archive.pack plugin is not available for runtime %q", site.Runtime)}
+			s.logActivityWithDetails(ctx, actor, "file.archive.extract", site.ID, output, "deny", fErr.Code, &store.ActivityDetails{
+				Summary:    "Archive extraction unsupported on site runtime",
+				Params:     params,
+				TargetPath: output,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(fErr),
+				HighRisk:   true,
+			})
+			return nil, fErr
+		}
+		s.logActivityWithDetails(ctx, actor, "file.archive.extract", site.ID, output, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive extraction failed to resolve plugin artifact",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+
+	overwriteFlag := "0"
+	if req.Overwrite {
+		overwriteFlag = "1"
+	}
+	args := map[string]any{
+		"action":    []byte("extract"),
+		"archive":   []byte(archive),
+		"output":    []byte(output),
+		"format":    []byte(format),
+		"overwrite": []byte(overwriteFlag),
+	}
+	if req.MaxFiles != nil {
+		args["max_files"] = []byte(strconv.Itoa(*req.MaxFiles))
+	}
+	if req.MaxTotalBytes != nil {
+		args["max_total_bytes"] = []byte(strconv.FormatInt(*req.MaxTotalBytes, 10))
+	}
+	if len(req.AllowedRoots) > 0 {
+		args["allowed_roots"] = []byte(strings.Join(req.AllowedRoots, "\n"))
+	}
+
+	resp, err := pc.InvokePlugin(reqCtx, session.PluginExecRequest{
+		PluginID:    assets.PluginIDArchivePack,
+		PluginVer:   pluginVer,
+		Payload:     payload,
+		ForceInline: false,
+		Entry:       entry,
+		Args:        args,
+		TimeoutMS:   builtinPluginExecDefaultTimeoutMS(assets.PluginIDArchivePack),
+	})
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.archive.extract", site.ID, output, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive extraction failed",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	if !resp.OK {
+		pErr := &session.PluginError{Code: resp.ErrorCode, Detail: resp.ErrorMessage, Runtime: resp.Runtime}
+		s.logActivityWithDetails(ctx, actor, "file.archive.extract", site.ID, output, "allow", errorCodeOf(pErr), &store.ActivityDetails{
+			Summary:    "Archive extraction failed",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(pErr),
+			HighRisk:   true,
+		})
+		return nil, pErr
+	}
+	if ntlv.ScalarString(resp.Data["ok"]) != "1" {
+		code := strings.TrimSpace(ntlv.ScalarString(resp.Data["error_code"]))
+		if code == "" {
+			code = "io_error"
+		}
+		msg := strings.TrimSpace(ntlv.ScalarString(resp.Data["error_message"]))
+		if msg == "" {
+			msg = code
+		}
+		fErr := &fsmanager.Error{Code: code, Message: msg}
+		s.logActivityWithDetails(ctx, actor, "file.archive.extract", site.ID, output, decisionForFileErr(fErr), fErr.Code, &store.ActivityDetails{
+			Summary:    "Archive extraction blocked or failed",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(fErr),
+			HighRisk:   true,
+		})
+		return nil, fErr
+	}
+
+	archivePath := sanitizePath(ntlv.ScalarString(resp.Data["archive"]))
+	if archivePath == "" {
+		archivePath = archive
+	}
+	outputPath := sanitizePath(ntlv.ScalarString(resp.Data["output"]))
+	if outputPath == "" {
+		outputPath = output
+	}
+	if len(req.AllowedRoots) > 0 {
+		if err := fsmanager.CheckAllowedRoots(outputPath, req.AllowedRoots); err != nil {
+			s.logActivityWithDetails(ctx, actor, "file.archive.extract", site.ID, outputPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Archive extraction output rejected by allowed_roots boundary",
+				Params:     params,
+				TargetPath: outputPath,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(err),
+				HighRisk:   true,
+			})
+			return nil, err
+		}
+	}
+	archiveFormat := strings.TrimSpace(ntlv.ScalarString(resp.Data["format"]))
+	if archiveFormat == "" {
+		archiveFormat = format
+	}
+	filesCount, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["files"])))
+	dirsCount, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["directories"])))
+	symlinksCount, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["symlinks"])))
+	bytesExtracted, _ := strconv.ParseInt(strings.TrimSpace(ntlv.ScalarString(resp.Data["bytes_extracted"])), 10, 64)
+	durationMS, _ := strconv.ParseInt(strings.TrimSpace(ntlv.ScalarString(resp.Data["duration_ms"])), 10, 64)
+	if durationMS <= 0 {
+		durationMS = resp.DurationMS
+	}
+	out := &FileExtractArchiveResponse{
+		Archive:        archivePath,
+		Output:         outputPath,
+		Format:         archiveFormat,
+		Files:          filesCount,
+		Directories:    dirsCount,
+		Symlinks:       symlinksCount,
+		BytesExtracted: bytesExtracted,
+		DurationMS:     durationMS,
+	}
+	s.logActivityWithDetails(ctx, actor, "file.archive.extract", site.ID, outputPath, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Extracted remote archive",
+		Params:     params,
+		TargetPath: outputPath,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"archive":         out.Archive,
+			"output":          out.Output,
+			"format":          out.Format,
+			"files":           out.Files,
+			"directories":     out.Directories,
+			"symlinks":        out.Symlinks,
+			"bytes_extracted": out.BytesExtracted,
+			"duration_ms":     out.DurationMS,
+		},
+		HighRisk: true,
+	})
+	return out, nil
+}
 
 type remotePluginCall struct {
 	ctx    context.Context
@@ -4800,7 +5448,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{procnet.PluginID, procnet.PluginVer, "Process list and network port collection with PID correlation and gzip transport across all 5 runtimes"},
 		{httprepeater.PluginID, httprepeater.PluginVer, "HTTP/HTTPS request builder and repeater executing from target host across all 5 runtimes"},
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
-		{assets.PluginIDArchivePack, "1.0.0", "Compress one or more target files or directories into a ZIP archive across Java, PHP, .NET, and Node.js"},
+		{assets.PluginIDArchivePack, ArchivePackPluginVer, "Compress, list, and safely extract ZIP archives across Java, PHP, .NET, and Node.js"},
 		{assets.PluginIDEgressProbe, "1.0.0", "Custom TCP, UDP, ICMP and DNS egress probes from the Java target (TCP/UDP/DNS use in-process sockets; ICMP spawns the system ping subprocess)"},
 		{assets.PluginIDMemoryDump, "1.0.0", "Dump the Java heap to an hprof file on the target host using HotSpotDiagnosticMXBean"},
 		{assets.PluginIDBytecodeLoader, "1.0.0", "Load supplied class bytecode and invoke a method, returning the result or exception"},
