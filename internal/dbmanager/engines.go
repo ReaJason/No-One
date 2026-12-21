@@ -6,24 +6,92 @@ import (
 	"strings"
 )
 
+type SQLSnippet struct {
+	Label string `json:"label"`
+	SQL   string `json:"sql"`
+}
+
+type RuntimeEngineSupport struct {
+	Runtime            string   `json:"runtime"`
+	Supported          bool     `json:"supported"`
+	Backends           []string `json:"backends,omitempty"`
+	DefaultBackend     string   `json:"default_backend,omitempty"`
+	RequiresCLIPath    bool     `json:"requires_cli_path,omitempty"`
+	SupportsSSL        bool     `json:"supports_ssl"`
+	SupportsCACert     bool     `json:"supports_ca_cert"`
+	SupportsOracleMode bool     `json:"supports_oracle_mode,omitempty"`
+	Note               string   `json:"note,omitempty"`
+}
+
 type EngineSpec struct {
-	ID              string   `json:"id"`
-	DisplayName     string   `json:"display_name"`
-	Family          string   `json:"family"`
-	DefaultPort     int      `json:"default_port"`
-	JavaDrivers     []string `json:"java_drivers,omitempty"`
-	DotNetProviders []string `json:"dotnet_providers,omitempty"`
-	PHPBackends     []string `json:"php_backends,omitempty"`
-	NodeBackends    []string `json:"node_backends,omitempty"`
-	ASPProviders    []string `json:"asp_providers,omitempty"`
+	ID                      string                `json:"id"`
+	Aliases                 []string              `json:"aliases,omitempty"`
+	DisplayName             string                `json:"display_name"`
+	ShortName               string                `json:"short_name,omitempty"`
+	Family                  string                `json:"family"`
+	FileBased               bool                  `json:"file_based,omitempty"`
+	DefaultHost             string                `json:"default_host,omitempty"`
+	DefaultPort             int                   `json:"default_port"`
+	DefaultDatabase         string                `json:"default_database,omitempty"`
+	DefaultCharset          string                `json:"default_charset,omitempty"`
+	DefaultConnectTimeoutMS int                   `json:"default_connect_timeout_ms"`
+	DefaultQueryTimeoutMS   int                   `json:"default_query_timeout_ms"`
+	SSLModes                []string              `json:"ssl_modes,omitempty"`
+	DefaultSQL              string                `json:"default_sql,omitempty"`
+	CommonSQL               []SQLSnippet          `json:"common_sql,omitempty"`
+	JavaDrivers             []string              `json:"java_drivers,omitempty"`
+	DotNetProviders         []string              `json:"dotnet_providers,omitempty"`
+	PHPBackends             []string              `json:"php_backends,omitempty"`
+	NodeBackends            []string              `json:"node_backends,omitempty"`
+	ASPProviders            []string              `json:"asp_providers,omitempty"`
+	RuntimeSupport          *RuntimeEngineSupport `json:"runtime_support,omitempty"`
+}
+
+var engineAliases = map[string]string{
+	"mysql5":        EngineMySQL,
+	"mysql8":        EngineMySQL,
+	"maria":         EngineMariaDB,
+	"postgres":      EnginePostgreSQL,
+	"pgsql":         EnginePostgreSQL,
+	"pg":            EnginePostgreSQL,
+	"ora":           EngineOracle,
+	"oracle11":      EngineOracle,
+	"oracle12":      EngineOracle,
+	"dameng":        EngineDM,
+	"dm7":           EngineDM,
+	"dm8":           EngineDM,
+	"gauss":         EngineGaussDB,
+	"gaussdb-mysql": EngineGaussDBMySQL,
+	"gaussdb_my":    EngineGaussDBMySQL,
+	"sqlite3":       EngineSQLite,
+	"kingbase8":     EngineKingbase,
+	"kingbasees":    EngineKingbase,
+	"mssql":         EngineSQLServer,
+	"sqlsrv":        EngineSQLServer,
+	"tsql":          EngineSQLServer,
+	"custom":        EngineGeneric,
 }
 
 var engineRegistry = map[string]EngineSpec{
 	EngineMySQL: {
-		ID:              EngineMySQL,
-		DisplayName:     "MySQL",
-		Family:          FamilyMySQL,
-		DefaultPort:     3306,
+		ID:                      EngineMySQL,
+		Aliases:                 []string{"mysql5", "mysql8"},
+		DisplayName:             "MySQL",
+		ShortName:               "MySQL",
+		Family:                  FamilyMySQL,
+		DefaultHost:             "127.0.0.1",
+		DefaultPort:             3306,
+		DefaultCharset:          "utf8mb4",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{"PREFERRED", "DISABLED", "REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY"},
+		DefaultSQL:              "SELECT 1;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Version", SQL: "SELECT VERSION();"},
+			{Label: "Current User & DB", SQL: "SELECT USER(), DATABASE();"},
+			{Label: "Show Databases", SQL: "SHOW DATABASES;"},
+			{Label: "Show Processlist", SQL: "SHOW PROCESSLIST;"},
+		},
 		JavaDrivers:     []string{"com.mysql.cj.jdbc.Driver", "com.mysql.jdbc.Driver"},
 		DotNetProviders: []string{"MySqlConnector", "MySql.Data.MySqlClient", "System.Data.Odbc"},
 		PHPBackends:     []string{"mysqli", "pdo_mysql", "mysql", "pdo_odbc", "odbc"},
@@ -31,10 +99,23 @@ var engineRegistry = map[string]EngineSpec{
 		ASPProviders:    []string{"MySQL ODBC 8.0 Unicode Driver", "MySQL ODBC 5.3 Unicode Driver", "MySQL ODBC 8.0 ANSI Driver"},
 	},
 	EngineMariaDB: {
-		ID:              EngineMariaDB,
-		DisplayName:     "MariaDB",
-		Family:          FamilyMySQL,
-		DefaultPort:     3306,
+		ID:                      EngineMariaDB,
+		Aliases:                 []string{"maria"},
+		DisplayName:             "MariaDB",
+		ShortName:               "MariaDB",
+		Family:                  FamilyMySQL,
+		DefaultHost:             "127.0.0.1",
+		DefaultPort:             3306,
+		DefaultCharset:          "utf8mb4",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{"PREFERRED", "DISABLED", "REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY"},
+		DefaultSQL:              "SELECT 1;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Version", SQL: "SELECT VERSION();"},
+			{Label: "Current User & DB", SQL: "SELECT USER(), DATABASE();"},
+			{Label: "Show Databases", SQL: "SHOW DATABASES;"},
+		},
 		JavaDrivers:     []string{"org.mariadb.jdbc.Driver", "com.mysql.cj.jdbc.Driver", "com.mysql.jdbc.Driver"},
 		DotNetProviders: []string{"MySqlConnector", "MySql.Data.MySqlClient", "System.Data.Odbc"},
 		PHPBackends:     []string{"mysqli", "pdo_mysql", "mysql", "pdo_odbc", "odbc"},
@@ -42,10 +123,24 @@ var engineRegistry = map[string]EngineSpec{
 		ASPProviders:    []string{"MariaDB ODBC 3.1 Driver", "MySQL ODBC 8.0 Unicode Driver"},
 	},
 	EnginePostgreSQL: {
-		ID:              EnginePostgreSQL,
-		DisplayName:     "PostgreSQL",
-		Family:          FamilyPostgreSQL,
-		DefaultPort:     5432,
+		ID:                      EnginePostgreSQL,
+		Aliases:                 []string{"postgres", "pgsql", "pg"},
+		DisplayName:             "PostgreSQL",
+		ShortName:               "PG",
+		Family:                  FamilyPostgreSQL,
+		DefaultHost:             "127.0.0.1",
+		DefaultPort:             5432,
+		DefaultDatabase:         "postgres",
+		DefaultCharset:          "UTF8",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{"prefer", "disable", "allow", "require", "verify-ca", "verify-full"},
+		DefaultSQL:              "SELECT 1;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Version", SQL: "SELECT version();"},
+			{Label: "Current User & DB", SQL: "SELECT current_user, current_database(), current_schema();"},
+			{Label: "List Schemas", SQL: "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name;"},
+		},
 		JavaDrivers:     []string{"org.postgresql.Driver"},
 		DotNetProviders: []string{"Npgsql", "System.Data.Odbc"},
 		PHPBackends:     []string{"pgsql", "pdo_pgsql", "pdo_odbc", "odbc"},
@@ -53,10 +148,24 @@ var engineRegistry = map[string]EngineSpec{
 		ASPProviders:    []string{"PostgreSQL Unicode", "PostgreSQL ANSI", "PostgreSQL OLE DB Provider"},
 	},
 	EngineOracle: {
-		ID:              EngineOracle,
-		DisplayName:     "Oracle",
-		Family:          FamilyOracle,
-		DefaultPort:     1521,
+		ID:                      EngineOracle,
+		Aliases:                 []string{"ora", "oracle11", "oracle12"},
+		DisplayName:             "Oracle",
+		ShortName:               "Oracle",
+		Family:                  FamilyOracle,
+		DefaultHost:             "127.0.0.1",
+		DefaultPort:             1521,
+		DefaultDatabase:         "ORCL",
+		DefaultCharset:          "AL32UTF8",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{"disable"},
+		DefaultSQL:              "SELECT 1 FROM DUAL;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Version", SQL: "SELECT BANNER FROM V$VERSION;"},
+			{Label: "Current User", SQL: "SELECT USER, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AS CURRENT_SCHEMA FROM DUAL;"},
+			{Label: "User Tables", SQL: "SELECT TABLE_NAME FROM USER_TABLES ORDER BY TABLE_NAME;"},
+		},
 		JavaDrivers:     []string{"oracle.jdbc.OracleDriver", "oracle.jdbc.driver.OracleDriver"},
 		DotNetProviders: []string{"Oracle.ManagedDataAccess.Client", "Oracle.DataAccess.Client", "System.Data.Odbc"},
 		PHPBackends:     []string{"oci8", "pdo_oci", "pdo_odbc", "odbc"},
@@ -64,10 +173,22 @@ var engineRegistry = map[string]EngineSpec{
 		ASPProviders:    []string{"OraOLEDB.Oracle", "MSDAORA"},
 	},
 	EngineDM: {
-		ID:              EngineDM,
-		DisplayName:     "Dameng DM",
-		Family:          FamilyOracle,
-		DefaultPort:     5236,
+		ID:                      EngineDM,
+		Aliases:                 []string{"dameng", "dm7", "dm8"},
+		DisplayName:             "Dameng DM",
+		ShortName:               "DM",
+		Family:                  FamilyOracle,
+		DefaultHost:             "127.0.0.1",
+		DefaultPort:             5236,
+		DefaultCharset:          "UTF-8",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{"disable"},
+		DefaultSQL:              "SELECT 1 FROM DUAL;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Version", SQL: "SELECT * FROM V$VERSION;"},
+			{Label: "Current Schema", SQL: "SELECT USER, SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM DUAL;"},
+		},
 		JavaDrivers:     []string{"dm.jdbc.driver.DmDriver"},
 		DotNetProviders: []string{"Dm.DmClientFactory", "System.Data.Odbc"},
 		PHPBackends:     []string{"pdo_odbc", "odbc"},
@@ -75,10 +196,22 @@ var engineRegistry = map[string]EngineSpec{
 		ASPProviders:    []string{"DM8 ODBC DRIVER", "DM7 ODBC DRIVER"},
 	},
 	EngineOpenGauss: {
-		ID:              EngineOpenGauss,
-		DisplayName:     "openGauss",
-		Family:          FamilyPostgreSQL,
-		DefaultPort:     5432,
+		ID:                      EngineOpenGauss,
+		DisplayName:             "openGauss",
+		ShortName:               "openGauss",
+		Family:                  FamilyPostgreSQL,
+		DefaultHost:             "127.0.0.1",
+		DefaultPort:             5432,
+		DefaultDatabase:         "postgres",
+		DefaultCharset:          "UTF8",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{"prefer", "disable", "require", "verify-ca", "verify-full"},
+		DefaultSQL:              "SELECT 1;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Version", SQL: "SELECT version();"},
+			{Label: "Current User & DB", SQL: "SELECT current_user, current_database();"},
+		},
 		JavaDrivers:     []string{"org.opengauss.Driver", "org.postgresql.Driver"},
 		DotNetProviders: []string{"Npgsql", "System.Data.Odbc"},
 		PHPBackends:     []string{"pgsql", "pdo_pgsql", "pdo_odbc", "odbc"},
@@ -86,21 +219,46 @@ var engineRegistry = map[string]EngineSpec{
 		ASPProviders:    []string{"PostgreSQL Unicode"},
 	},
 	EngineGaussDB: {
-		ID:              EngineGaussDB,
-		DisplayName:     "Huawei GaussDB",
-		Family:          FamilyPostgreSQL,
-		DefaultPort:     8000,
+		ID:                      EngineGaussDB,
+		Aliases:                 []string{"gauss"},
+		DisplayName:             "Huawei GaussDB",
+		ShortName:               "GaussDB",
+		Family:                  FamilyPostgreSQL,
+		DefaultHost:             "127.0.0.1",
+		DefaultPort:             8000,
+		DefaultDatabase:         "postgres",
+		DefaultCharset:          "UTF8",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{"prefer", "disable", "require", "verify-ca", "verify-full"},
+		DefaultSQL:              "SELECT 1;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Version", SQL: "SELECT version();"},
+			{Label: "Current User & DB", SQL: "SELECT current_user, current_database();"},
+		},
 		JavaDrivers:     []string{"com.huawei.gaussdb.jdbc.Driver", "com.huawei.gauss200.jdbc.Driver", "org.opengauss.Driver", "org.postgresql.Driver"},
 		DotNetProviders: []string{"Npgsql", "System.Data.Odbc"},
 		PHPBackends:     []string{"pdo_odbc", "odbc", "pgsql", "pdo_pgsql"},
-		NodeBackends:    []string{"cli", "pg_wire"},
+		NodeBackends:    []string{"pg_wire", "cli"},
 		ASPProviders:    []string{"GaussDB ODBC Driver", "PostgreSQL Unicode"},
 	},
 	EngineGaussDBMySQL: {
-		ID:              EngineGaussDBMySQL,
-		DisplayName:     "GaussDB (for MySQL)",
-		Family:          FamilyMySQL,
-		DefaultPort:     3306,
+		ID:                      EngineGaussDBMySQL,
+		Aliases:                 []string{"gaussdb-mysql", "gaussdb_my"},
+		DisplayName:             "GaussDB (for MySQL)",
+		ShortName:               "Gauss-MySQL",
+		Family:                  FamilyMySQL,
+		DefaultHost:             "127.0.0.1",
+		DefaultPort:             3306,
+		DefaultCharset:          "utf8mb4",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{"PREFERRED", "DISABLED", "REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY"},
+		DefaultSQL:              "SELECT 1;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Version", SQL: "SELECT VERSION();"},
+			{Label: "Current User & DB", SQL: "SELECT USER(), DATABASE();"},
+		},
 		JavaDrivers:     []string{"com.mysql.cj.jdbc.Driver", "com.mysql.jdbc.Driver"},
 		DotNetProviders: []string{"MySqlConnector", "MySql.Data.MySqlClient", "System.Data.Odbc"},
 		PHPBackends:     []string{"mysqli", "pdo_mysql", "pdo_odbc", "odbc"},
@@ -108,10 +266,22 @@ var engineRegistry = map[string]EngineSpec{
 		ASPProviders:    []string{"MySQL ODBC 8.0 Unicode Driver"},
 	},
 	EngineSQLite: {
-		ID:              EngineSQLite,
-		DisplayName:     "SQLite",
-		Family:          FamilySQLite,
-		DefaultPort:     0,
+		ID:                      EngineSQLite,
+		Aliases:                 []string{"sqlite3"},
+		DisplayName:             "SQLite",
+		ShortName:               "SQLite",
+		Family:                  FamilySQLite,
+		FileBased:               true,
+		DefaultPort:             0,
+		DefaultCharset:          "UTF-8",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{},
+		DefaultSQL:              "SELECT 1;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Version", SQL: "SELECT sqlite_version();"},
+			{Label: "Tables", SQL: "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') ORDER BY name;"},
+		},
 		JavaDrivers:     []string{"org.sqlite.JDBC"},
 		DotNetProviders: []string{"Microsoft.Data.Sqlite", "System.Data.SQLite", "System.Data.Odbc"},
 		PHPBackends:     []string{"sqlite3", "pdo_sqlite", "pdo_odbc", "odbc"},
@@ -119,21 +289,48 @@ var engineRegistry = map[string]EngineSpec{
 		ASPProviders:    []string{"SQLite3 ODBC Driver"},
 	},
 	EngineKingbase: {
-		ID:              EngineKingbase,
-		DisplayName:     "KingbaseES",
-		Family:          FamilyPostgreSQL,
-		DefaultPort:     54321,
+		ID:                      EngineKingbase,
+		Aliases:                 []string{"kingbase8", "kingbasees"},
+		DisplayName:             "KingbaseES",
+		ShortName:               "Kingbase",
+		Family:                  FamilyPostgreSQL,
+		DefaultHost:             "127.0.0.1",
+		DefaultPort:             54321,
+		DefaultDatabase:         "test",
+		DefaultCharset:          "UTF8",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{"prefer", "disable", "require", "verify-ca", "verify-full"},
+		DefaultSQL:              "SELECT 1;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Version", SQL: "SELECT version();"},
+			{Label: "Current User & DB", SQL: "SELECT current_user, current_database();"},
+		},
 		JavaDrivers:     []string{"com.kingbase8.Driver", "com.kingbase.Driver"},
 		DotNetProviders: []string{"Kdbndp", "Npgsql", "System.Data.Odbc"},
 		PHPBackends:     []string{"pdo_odbc", "odbc", "pgsql", "pdo_pgsql"},
-		NodeBackends:    []string{"cli", "pg_wire"},
+		NodeBackends:    []string{"pg_wire", "cli"},
 		ASPProviders:    []string{"KingbaseES 8 ODBC Driver"},
 	},
 	EngineSQLServer: {
-		ID:              EngineSQLServer,
-		DisplayName:     "SQL Server",
-		Family:          FamilySQLServer,
-		DefaultPort:     1433,
+		ID:                      EngineSQLServer,
+		Aliases:                 []string{"mssql", "sqlsrv", "tsql"},
+		DisplayName:             "SQL Server",
+		ShortName:               "MSSQL",
+		Family:                  FamilySQLServer,
+		DefaultHost:             "127.0.0.1",
+		DefaultPort:             1433,
+		DefaultDatabase:         "master",
+		DefaultCharset:          "UTF-8",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{"disable", "trust", "require", "verify-full"},
+		DefaultSQL:              "SELECT 1;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Version", SQL: "SELECT @@VERSION;"},
+			{Label: "Current User & DB", SQL: "SELECT SUSER_SNAME() AS login_name, DB_NAME() AS db_name;"},
+			{Label: "List Databases", SQL: "SELECT name FROM sys.databases ORDER BY name;"},
+		},
 		JavaDrivers:     []string{"com.microsoft.sqlserver.jdbc.SQLServerDriver"},
 		DotNetProviders: []string{"System.Data.SqlClient", "Microsoft.Data.SqlClient", "System.Data.Odbc"},
 		PHPBackends:     []string{"sqlsrv", "pdo_sqlsrv", "pdo_odbc", "odbc"},
@@ -141,10 +338,21 @@ var engineRegistry = map[string]EngineSpec{
 		ASPProviders:    []string{"MSOLEDBSQL", "SQLOLEDB", "SQLNCLI11"},
 	},
 	EngineGeneric: {
-		ID:              EngineGeneric,
-		DisplayName:     "Generic / Custom",
-		Family:          FamilyPostgreSQL,
-		DefaultPort:     0,
+		ID:                      EngineGeneric,
+		Aliases:                 []string{"custom"},
+		DisplayName:             "Generic / Custom",
+		ShortName:               "Custom",
+		Family:                  FamilyPostgreSQL,
+		DefaultHost:             "127.0.0.1",
+		DefaultPort:             0,
+		DefaultCharset:          "UTF-8",
+		DefaultConnectTimeoutMS: DefaultConnectTimeoutMS,
+		DefaultQueryTimeoutMS:   DefaultQueryTimeoutMS,
+		SSLModes:                []string{"disable", "prefer", "require", "verify-ca", "verify-full"},
+		DefaultSQL:              "SELECT 1;",
+		CommonSQL: []SQLSnippet{
+			{Label: "Smoke Check", SQL: "SELECT 1;"},
+		},
 		JavaDrivers:     []string{},
 		DotNetProviders: []string{"System.Data.Odbc"},
 		PHPBackends:     []string{"pdo_odbc", "odbc"},
@@ -153,8 +361,16 @@ var engineRegistry = map[string]EngineSpec{
 	},
 }
 
+func NormalizeEngineID(id string) string {
+	key := strings.ToLower(strings.TrimSpace(id))
+	if canonical, ok := engineAliases[key]; ok {
+		return canonical
+	}
+	return key
+}
+
 func LookupEngine(id string) (EngineSpec, bool) {
-	spec, ok := engineRegistry[strings.ToLower(strings.TrimSpace(id))]
+	spec, ok := engineRegistry[NormalizeEngineID(id)]
 	return spec, ok
 }
 
@@ -169,6 +385,243 @@ func AllEngines() []EngineSpec {
 		out = append(out, engineRegistry[id])
 	}
 	return out
+}
+
+func AllEnginesForRuntime(runtime string) []EngineSpec {
+	rt := strings.ToLower(strings.TrimSpace(runtime))
+	engines := AllEngines()
+	if rt == "" {
+		return engines
+	}
+	for i := range engines {
+		engines[i].RuntimeSupport = runtimeSupportForEngine(rt, engines[i])
+	}
+	return engines
+}
+
+func runtimeSupportForEngine(rt string, spec EngineSpec) *RuntimeEngineSupport {
+	sup := &RuntimeEngineSupport{
+		Runtime:            rt,
+		Supported:          true,
+		SupportsOracleMode: spec.ID == EngineOracle && (rt == "java" || rt == "dotnet" || rt == "php" || rt == "asp"),
+	}
+	switch rt {
+	case "java":
+		sup.Backends = append([]string(nil), spec.JavaDrivers...)
+		if len(sup.Backends) > 0 {
+			sup.DefaultBackend = sup.Backends[0]
+		}
+		sup.SupportsSSL = spec.ID != EngineSQLite && spec.ID != EngineOracle && spec.ID != EngineDM
+		sup.SupportsCACert = spec.Family == FamilyPostgreSQL || spec.Family == FamilyMySQL
+	case "dotnet":
+		sup.Backends = append([]string(nil), spec.DotNetProviders...)
+		if len(sup.Backends) > 0 {
+			sup.DefaultBackend = sup.Backends[0]
+		}
+		sup.SupportsSSL = spec.ID != EngineSQLite && spec.ID != EngineOracle && spec.ID != EngineDM
+		sup.SupportsCACert = spec.Family == FamilyPostgreSQL || spec.Family == FamilyMySQL
+	case "php":
+		sup.Backends = append([]string(nil), spec.PHPBackends...)
+		if len(sup.Backends) > 0 {
+			sup.DefaultBackend = sup.Backends[0]
+		}
+		sup.SupportsSSL = spec.ID != EngineSQLite && spec.ID != EngineOracle && spec.ID != EngineDM
+		sup.SupportsCACert = spec.Family == FamilyPostgreSQL || spec.Family == FamilyMySQL
+	case "nodejs":
+		sup.Backends = append([]string(nil), spec.NodeBackends...)
+		if len(sup.Backends) > 0 {
+			sup.DefaultBackend = sup.Backends[0]
+		}
+		sup.RequiresCLIPath = sup.DefaultBackend == "cli"
+		sup.SupportsSSL = sup.DefaultBackend == "mysql_wire" || sup.DefaultBackend == "pg_wire"
+		sup.SupportsCACert = sup.SupportsSSL
+		if sup.RequiresCLIPath {
+			sup.Note = "Requires external CLI binary path (cli_path) and arguments (cli_args); returns raw text without transactions or structured metadata."
+		}
+	case "asp":
+		sup.Backends = append([]string(nil), spec.ASPProviders...)
+		if len(sup.Backends) > 0 {
+			sup.DefaultBackend = sup.Backends[0]
+		}
+		sup.SupportsSSL = spec.ID == EngineSQLServer
+		sup.SupportsCACert = false
+	default:
+		sup.Supported = false
+	}
+	return sup
+}
+
+func IsValidDialectFamily(family string) bool {
+	switch strings.ToLower(strings.TrimSpace(family)) {
+	case FamilyMySQL, FamilyPostgreSQL, FamilyOracle, FamilySQLite, FamilySQLServer:
+		return true
+	default:
+		return false
+	}
+}
+
+func FamilyForFlavor(flavor string) (string, bool) {
+	fl := strings.ToLower(strings.TrimSpace(flavor))
+	if fl == "" || fl == EngineGeneric {
+		return "", false
+	}
+	switch {
+	case strings.Contains(fl, "mysql") || strings.Contains(fl, "mariadb"):
+		return FamilyMySQL, true
+	case strings.Contains(fl, "sqlserver") || strings.Contains(fl, "mssql"):
+		return FamilySQLServer, true
+	case strings.Contains(fl, "oracle") || fl == EngineDM || strings.Contains(fl, "dameng"):
+		return FamilyOracle, true
+	case strings.Contains(fl, "sqlite"):
+		return FamilySQLite, true
+	case strings.Contains(fl, "postgres") || strings.Contains(fl, "opengauss") || strings.Contains(fl, "gaussdb") || strings.Contains(fl, "kingbase"):
+		return FamilyPostgreSQL, true
+	default:
+		return "", false
+	}
+}
+
+func InferDialectFamilyFromConfig(cfg ConnectionConfig) (string, bool) {
+	if df := strings.ToLower(strings.TrimSpace(cfg.DialectFamily)); IsValidDialectFamily(df) {
+		return df, true
+	}
+	var hints []string
+	if cfg.URLOverride != "" {
+		hints = append(hints, cfg.URLOverride)
+	}
+	if cfg.ConnectionStringOverride != "" {
+		hints = append(hints, cfg.ConnectionStringOverride)
+	}
+	if cfg.Java != nil && cfg.Java.DriverClass != "" {
+		hints = append(hints, cfg.Java.DriverClass)
+	}
+	if cfg.DotNet != nil && cfg.DotNet.Provider != "" {
+		hints = append(hints, cfg.DotNet.Provider)
+	}
+	if cfg.ASP != nil {
+		if cfg.ASP.Provider != "" {
+			hints = append(hints, cfg.ASP.Provider)
+		}
+		if cfg.ASP.ConnectionStringOverride != "" {
+			hints = append(hints, cfg.ASP.ConnectionStringOverride)
+		}
+	}
+	if cfg.PHP != nil && cfg.PHP.ODBCDriver != "" {
+		hints = append(hints, cfg.PHP.ODBCDriver)
+	}
+	combined := strings.ToLower(strings.Join(hints, " "))
+	if combined == "" {
+		return "", false
+	}
+	// Embedded JDBC engines (H2/HSQLDB/Derby) keep standard SQL quoting and meta_fallback handling.
+	if strings.Contains(combined, "jdbc:h2:") || strings.Contains(combined, "org.h2.driver") ||
+		strings.Contains(combined, "jdbc:hsqldb:") || strings.Contains(combined, "hsqldb") ||
+		strings.Contains(combined, "jdbc:derby:") || strings.Contains(combined, "apache.derby") {
+		return "", false
+	}
+	switch {
+	case strings.Contains(combined, "jdbc:mysql:") || strings.Contains(combined, "jdbc:mariadb:") ||
+		strings.Contains(combined, "mysql://") || strings.Contains(combined, "mariadb://") ||
+		strings.Contains(combined, "com.mysql.") || strings.Contains(combined, "org.mariadb.") ||
+		strings.Contains(combined, "mysqlconnector") || strings.Contains(combined, "mysql.data") ||
+		strings.Contains(combined, "mysql odbc"):
+		return FamilyMySQL, true
+	case strings.Contains(combined, "jdbc:sqlserver:") || strings.Contains(combined, "sqlserver://") ||
+		strings.Contains(combined, "mssql://") || strings.Contains(combined, "sqlserverdriver") ||
+		strings.Contains(combined, "sqlclient") || strings.Contains(combined, "msoledbsql") ||
+		strings.Contains(combined, "sqloledb") || strings.Contains(combined, "sqlncli"):
+		return FamilySQLServer, true
+	case strings.Contains(combined, "jdbc:oracle:") || strings.Contains(combined, "oracle://") ||
+		strings.Contains(combined, "oracle.jdbc") || strings.Contains(combined, "oraoledb") ||
+		strings.Contains(combined, "oracle.manageddataaccess") || strings.Contains(combined, "jdbc:dm:") ||
+		strings.Contains(combined, "dm.jdbc") || strings.Contains(combined, "dm8 odbc"):
+		return FamilyOracle, true
+	case strings.Contains(combined, "jdbc:sqlite:") || strings.Contains(combined, "sqlite://") ||
+		strings.Contains(combined, "org.sqlite.") || strings.Contains(combined, "data.sqlite") ||
+		strings.Contains(combined, "sqlite3 odbc"):
+		return FamilySQLite, true
+	case strings.Contains(combined, "jdbc:postgresql:") || strings.Contains(combined, "postgres://") ||
+		strings.Contains(combined, "postgresql://") || strings.Contains(combined, "org.postgresql.") ||
+		strings.Contains(combined, "npgsql") || strings.Contains(combined, "opengauss") ||
+		strings.Contains(combined, "gaussdb") || strings.Contains(combined, "kingbase"):
+		return FamilyPostgreSQL, true
+	default:
+		return "", false
+	}
+}
+
+func ResolveDialectFamily(cfg ConnectionConfig, flavor string, srv *ServerInfo) string {
+	engine := NormalizeEngineID(cfg.Engine)
+	if engine != EngineGeneric {
+		return FamilyForEngine(engine)
+	}
+	if df := strings.ToLower(strings.TrimSpace(cfg.DialectFamily)); IsValidDialectFamily(df) {
+		return df
+	}
+	if fam, ok := FamilyForFlavor(flavor); ok {
+		return fam
+	}
+	if srv != nil {
+		if fam, ok := FamilyForFlavor(NormalizeFlavor(engine, srv)); ok {
+			return fam
+		}
+	}
+	if fam, ok := InferDialectFamilyFromConfig(cfg); ok {
+		return fam
+	}
+	return FamilyPostgreSQL
+}
+
+func ValidateSSLModeForEngine(engine, mode string) error {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	if m == "" {
+		return nil
+	}
+	eng := NormalizeEngineID(engine)
+	switch eng {
+	case EngineSQLite:
+		switch m {
+		case "disable", "disabled", "off", "false", "none":
+			return nil
+		default:
+			return NewError(CodeInvalidArgument, fmt.Sprintf("ssl_mode %q is not supported for sqlite", mode))
+		}
+	case EngineOracle, EngineDM:
+		switch m {
+		case "disable", "disabled", "off", "false", "none":
+			return nil
+		default:
+			return NewError(CodeInvalidArgument, fmt.Sprintf("ssl_mode %q is not supported for %s connections; use disable or configure driver-specific TLS properties/URL override", mode, eng))
+		}
+	case EngineMySQL, EngineMariaDB, EngineGaussDBMySQL:
+		switch m {
+		case "disable", "disabled", "off", "false", "none", "prefer", "preferred", "require", "required", "verify-ca", "verify_ca", "verify-full", "verify_full", "verify_identity", "verify-identity":
+			return nil
+		default:
+			return NewError(CodeInvalidArgument, fmt.Sprintf("unsupported ssl_mode %q for %s", mode, eng))
+		}
+	case EnginePostgreSQL, EngineOpenGauss, EngineGaussDB, EngineKingbase:
+		switch m {
+		case "disable", "disabled", "off", "false", "none", "allow", "prefer", "preferred", "require", "required", "verify-ca", "verify_ca", "verify-full", "verify_full", "verify_identity", "verify-identity":
+			return nil
+		default:
+			return NewError(CodeInvalidArgument, fmt.Sprintf("unsupported ssl_mode %q for %s", mode, eng))
+		}
+	case EngineSQLServer:
+		switch m {
+		case "disable", "disabled", "off", "false", "none", "trust", "require", "required", "verify-ca", "verify_ca", "verify-full", "verify_full", "verify_identity", "verify-identity":
+			return nil
+		default:
+			return NewError(CodeInvalidArgument, fmt.Sprintf("unsupported ssl_mode %q for sqlserver", mode))
+		}
+	default:
+		switch m {
+		case "disable", "disabled", "off", "false", "none", "allow", "prefer", "preferred", "trust", "require", "required", "verify-ca", "verify_ca", "verify-full", "verify_full", "verify_identity", "verify-identity":
+			return nil
+		default:
+			return NewError(CodeInvalidArgument, fmt.Sprintf("unsupported ssl_mode %q", mode))
+		}
+	}
 }
 
 func FamilyForEngine(engine string) string {
@@ -248,8 +701,13 @@ func FormatBinaryLiteral(family string, data []byte) string {
 
 // Placeholder returns the parameter placeholder for a runtime + engine + 1-based index.
 func Placeholder(runtime, engine string, idx int) string {
+	return PlaceholderForFamily(runtime, FamilyForEngine(engine), idx)
+}
+
+// PlaceholderForFamily returns the parameter placeholder for a runtime + dialect family + 1-based index.
+func PlaceholderForFamily(runtime, family string, idx int) string {
 	rt := strings.ToLower(strings.TrimSpace(runtime))
-	fam := FamilyForEngine(engine)
+	fam := strings.ToLower(strings.TrimSpace(family))
 	switch rt {
 	case "nodejs":
 		if fam == FamilyPostgreSQL {

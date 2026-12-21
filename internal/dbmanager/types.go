@@ -55,11 +55,16 @@ const (
 	FamilySQLServer  = "sqlserver"
 )
 
+type OracleConnectionOptions struct {
+	AddressMode string `json:"address_mode,omitempty"` // service | sid
+	LoginMode   string `json:"login_mode,omitempty"`   // normal | sysdba | sysoper
+}
+
 type JavaConnectionOptions struct {
 	DriverClass       string   `json:"driver_class,omitempty"`
 	DriverLibs        []string `json:"driver_libs,omitempty"`
-	OracleLoginMode   string   `json:"oracle_login_mode,omitempty"`   // normal | sysdba | sysoper
-	OracleAddressMode string   `json:"oracle_address_mode,omitempty"` // service | sid
+	OracleLoginMode   string   `json:"oracle_login_mode,omitempty"`   // deprecated: use Oracle.LoginMode
+	OracleAddressMode string   `json:"oracle_address_mode,omitempty"` // deprecated: use Oracle.AddressMode
 }
 
 type PHPConnectionOptions struct {
@@ -74,10 +79,11 @@ type DotNetConnectionOptions struct {
 }
 
 type NodeJSConnectionOptions struct {
-	Backend                 string `json:"backend,omitempty"`
-	CLIPath                 string `json:"cli_path,omitempty"`
-	AllowPublicKeyRetrieval bool   `json:"allow_public_key_retrieval,omitempty"`
-	TLSVerify               *bool  `json:"tls_verify,omitempty"`
+	Backend                 string   `json:"backend,omitempty"`
+	CLIPath                 string   `json:"cli_path,omitempty"`
+	CLIArgs                 []string `json:"cli_args,omitempty"`
+	AllowPublicKeyRetrieval bool     `json:"allow_public_key_retrieval,omitempty"`
+	TLSVerify               *bool    `json:"tls_verify,omitempty"`
 }
 
 type ASPConnectionOptions struct {
@@ -89,6 +95,7 @@ type ASPConnectionOptions struct {
 type ConnectionConfig struct {
 	Name                     string                   `json:"name"`
 	Engine                   string                   `json:"engine"`
+	DialectFamily            string                   `json:"dialect_family,omitempty"`
 	Host                     string                   `json:"host,omitempty"`
 	Port                     int                      `json:"port,omitempty"`
 	Path                     string                   `json:"path,omitempty"`
@@ -106,6 +113,7 @@ type ConnectionConfig struct {
 	URLOverride              string                   `json:"url_override,omitempty"`
 	ConnectionStringOverride string                   `json:"connection_string_override,omitempty"`
 	Properties               map[string]string        `json:"properties,omitempty"`
+	Oracle                   *OracleConnectionOptions `json:"oracle,omitempty"`
 	Java                     *JavaConnectionOptions   `json:"java,omitempty"`
 	PHP                      *PHPConnectionOptions    `json:"php,omitempty"`
 	DotNet                   *DotNetConnectionOptions `json:"dotnet,omitempty"`
@@ -122,10 +130,31 @@ type Connection struct {
 	UpdatedAt string `json:"updated_at"`
 }
 
+func (c ConnectionConfig) EffectiveOracleOptions() (addressMode, loginMode string) {
+	if c.Oracle != nil {
+		addressMode = strings.ToLower(strings.TrimSpace(c.Oracle.AddressMode))
+		loginMode = strings.ToLower(strings.TrimSpace(c.Oracle.LoginMode))
+	}
+	if c.Java != nil {
+		if addressMode == "" {
+			addressMode = strings.ToLower(strings.TrimSpace(c.Java.OracleAddressMode))
+		}
+		if loginMode == "" {
+			loginMode = strings.ToLower(strings.TrimSpace(c.Java.OracleLoginMode))
+		}
+	}
+	return addressMode, loginMode
+}
+
+func (c ConnectionConfig) EffectiveDialectFamily() string {
+	return ResolveDialectFamily(c, "", nil)
+}
+
 func (c ConnectionConfig) Normalized() ConnectionConfig {
 	out := c
 	out.Name = strings.TrimSpace(out.Name)
-	out.Engine = strings.ToLower(strings.TrimSpace(out.Engine))
+	out.Engine = NormalizeEngineID(out.Engine)
+	out.DialectFamily = strings.ToLower(strings.TrimSpace(out.DialectFamily))
 	out.Host = strings.TrimSpace(out.Host)
 	out.Path = strings.TrimSpace(out.Path)
 	out.Database = strings.TrimSpace(out.Database)
@@ -159,6 +188,24 @@ func (c ConnectionConfig) Normalized() ConnectionConfig {
 	if out.Engine == EngineSQLite && out.Database == "" && out.Path != "" {
 		out.Database = out.Path
 	}
+	addrMode, loginMode := out.EffectiveOracleOptions()
+	if addrMode != "" || loginMode != "" {
+		out.Oracle = &OracleConnectionOptions{
+			AddressMode: addrMode,
+			LoginMode:   loginMode,
+		}
+	}
+	if out.NodeJS != nil && len(out.NodeJS.CLIArgs) > 0 {
+		cp := *out.NodeJS
+		cleaned := make([]string, 0, len(cp.CLIArgs))
+		for _, arg := range cp.CLIArgs {
+			if trimmed := strings.TrimSpace(arg); trimmed != "" {
+				cleaned = append(cleaned, trimmed)
+			}
+		}
+		cp.CLIArgs = cleaned
+		out.NodeJS = &cp
+	}
 	return out
 }
 
@@ -179,8 +226,14 @@ func (c ConnectionConfig) Validate() error {
 	if _, ok := LookupEngine(norm.Engine); !ok {
 		return NewError(CodeInvalidArgument, "unsupported database engine: "+norm.Engine)
 	}
+	if norm.DialectFamily != "" && !IsValidDialectFamily(norm.DialectFamily) {
+		return NewError(CodeInvalidArgument, "unsupported dialect_family: "+norm.DialectFamily)
+	}
 	if norm.Port < 0 || norm.Port > 65535 {
 		return NewError(CodeInvalidArgument, "port must be between 0 and 65535")
+	}
+	if err := ValidateSSLModeForEngine(norm.Engine, norm.SSLMode); err != nil {
+		return err
 	}
 	switch norm.Engine {
 	case EngineSQLite:
@@ -200,6 +253,18 @@ func (c ConnectionConfig) Validate() error {
 			return NewError(CodeInvalidArgument, "host or url_override/connection_string_override is required")
 		}
 	}
+	if norm.Oracle != nil {
+		switch norm.Oracle.LoginMode {
+		case "", "normal", "sysdba", "sysoper":
+		default:
+			return NewError(CodeInvalidArgument, "oracle.login_mode must be normal, sysdba, or sysoper")
+		}
+		switch norm.Oracle.AddressMode {
+		case "", "service", "sid":
+		default:
+			return NewError(CodeInvalidArgument, "oracle.address_mode must be service or sid")
+		}
+	}
 	if norm.Java != nil {
 		switch strings.ToLower(strings.TrimSpace(norm.Java.OracleLoginMode)) {
 		case "", "normal", "sysdba", "sysoper":
@@ -211,6 +276,16 @@ func (c ConnectionConfig) Validate() error {
 		default:
 			return NewError(CodeInvalidArgument, "java.oracle_address_mode must be service or sid")
 		}
+	}
+	if norm.NodeJS != nil {
+		switch strings.ToLower(strings.TrimSpace(norm.NodeJS.Backend)) {
+		case "", "mysql_wire", "pg_wire", "sqlite_cli", "cli":
+		default:
+			return NewError(CodeInvalidArgument, "nodejs.backend must be mysql_wire, pg_wire, sqlite_cli, or cli")
+		}
+	}
+	if norm.ASP != nil && norm.ASP.CommandTimeoutSec < 0 {
+		return NewError(CodeInvalidArgument, "asp.command_timeout_sec must be non-negative")
 	}
 	return nil
 }

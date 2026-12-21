@@ -29,7 +29,7 @@ func NormalizeFlavor(engine string, srv *ServerInfo) string {
 	case strings.Contains(prod, "mariadb"):
 		return "mariadb"
 	case strings.Contains(prod, "oracle"):
-		if strings.HasPrefix(ver, "11") {
+		if major := parseLeadingMajorVersion(ver); major > 0 && major <= 11 {
 			return "oracle11"
 		}
 		return "oracle12"
@@ -53,6 +53,25 @@ func NormalizeFlavor(engine string, srv *ServerInfo) string {
 	default:
 		return eng
 	}
+}
+
+func parseLeadingMajorVersion(ver string) int {
+	s := strings.TrimSpace(ver)
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			j := i
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			// Ignore standalone single digits inside product labels like "Oracle9i" only if followed by letters?
+			// Actually "Oracle9i" -> 9, "Oracle Database 10g ... 10.2.0.5" -> 10, "11.2.0.4" -> 11, "19.3.0.0" -> 19.
+			if n, err := strconv.Atoi(s[i:j]); err == nil && n > 0 {
+				return n
+			}
+			break
+		}
+	}
+	return 0
 }
 
 // CatalogQueries returns an ordered list of SQL queries to try for a catalog action

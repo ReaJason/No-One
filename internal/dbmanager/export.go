@@ -193,7 +193,11 @@ func (m *Manager) StartExport(
 			return nil, NewError(CodeInvalidArgument, "table_ref.table is required for ddl export")
 		}
 	} else {
-		fam := FamilyForEngine(conn.Engine)
+		exportSessID := ""
+		if req.Options != nil {
+			exportSessID = req.Options.SessionID
+		}
+		fam := m.ResolveConnectionFamily(conn, exportSessID)
 		if sourceSQL == "" {
 			if req.TableRef == nil || strings.TrimSpace(req.TableRef.Table) == "" {
 				return nil, NewError(CodeInvalidArgument, "source_sql or table_ref.table is required")
@@ -545,8 +549,7 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 		previewBytes = MaxExportPreviewBytes
 	}
 
-	family := FamilyForEngine(conn.Engine)
-	flavor := conn.Engine
+	family, flavor, _ := m.resolveConnectionFamily(conn, m.getSession(opts.SessionID))
 	writer, err := newExportFormatter(state.job.Format, family, state.job.TableRef, opts, cw)
 	if err != nil {
 		return err

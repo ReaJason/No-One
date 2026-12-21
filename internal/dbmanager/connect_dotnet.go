@@ -33,13 +33,14 @@ func buildDotNetConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, err
 	if connStr == "" {
 		switch cfg.Engine {
 		case EngineSQLServer:
+			encryptBool, trustBool := normalizeSQLServerTLS(cfg.SSLMode, cfg.SSLVerify)
 			encrypt := "False"
-			trustCert := "True"
-			if strings.EqualFold(cfg.SSLMode, "require") || strings.EqualFold(cfg.SSLMode, "required") || cfg.SSLVerify {
+			if encryptBool {
 				encrypt = "True"
-				if cfg.SSLVerify {
-					trustCert = "False"
-				}
+			}
+			trustCert := "False"
+			if trustBool {
+				trustCert = "True"
 			}
 			connStr = fmt.Sprintf("Server=%s,%d;Database=%s;User Id=%s;Password=%s;Encrypt=%s;TrustServerCertificate=%s;Connection Timeout=%d",
 				cfg.Host, cfg.Port, cfg.Database, escapeConnVal(cfg.Username), escapeConnVal(cfg.Password), encrypt, trustCert, connectSec)
@@ -51,11 +52,17 @@ func buildDotNetConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, err
 			if cfg.Charset != "" {
 				connStr += ";CharSet=" + cfg.Charset
 			}
+			if cfg.CACertPath != "" {
+				connStr += ";SslCa=" + escapeConnVal(cfg.CACertPath)
+			}
 
 		case EnginePostgreSQL, EngineOpenGauss, EngineGaussDB, EngineKingbase:
 			sslMode := dotnetPGSSLMode(cfg.SSLMode, cfg.SSLVerify)
 			connStr = fmt.Sprintf("Host=%s;Port=%d;Database=%s;Username=%s;Password=%s;Timeout=%d;Command Timeout=%d;SSL Mode=%s",
 				cfg.Host, cfg.Port, cfg.Database, escapeConnVal(cfg.Username), escapeConnVal(cfg.Password), connectSec, querySec, sslMode)
+			if cfg.CACertPath != "" {
+				connStr += ";Root Certificate=" + escapeConnVal(cfg.CACertPath)
+			}
 			if cfg.Schema != "" {
 				connStr += ";Search Path=" + escapeConnVal(cfg.Schema)
 			}
@@ -64,11 +71,16 @@ func buildDotNetConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, err
 			}
 
 		case EngineOracle:
+			oracleAddrMode, oracleLoginMode := cfg.EffectiveOracleOptions()
 			ds := fmt.Sprintf("%s:%d/%s", cfg.Host, cfg.Port, cfg.Database)
+			if oracleAddrMode == "sid" {
+				ds = fmt.Sprintf("(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=%s)(PORT=%d))(CONNECT_DATA=(SID=%s)))",
+					cfg.Host, cfg.Port, cfg.Database)
+			}
 			connStr = fmt.Sprintf("Data Source=%s;User Id=%s;Password=%s;Connection Timeout=%d",
-				ds, escapeConnVal(cfg.Username), escapeConnVal(cfg.Password), connectSec)
-			if cfg.Java != nil && (strings.EqualFold(cfg.Java.OracleLoginMode, "sysdba") || strings.EqualFold(cfg.Java.OracleLoginMode, "sysoper")) {
-				connStr += ";DBA Privilege=" + strings.ToUpper(cfg.Java.OracleLoginMode)
+				escapeConnVal(ds), escapeConnVal(cfg.Username), escapeConnVal(cfg.Password), connectSec)
+			if oracleLoginMode == "sysdba" || oracleLoginMode == "sysoper" {
+				connStr += ";DBA Privilege=" + strings.ToUpper(oracleLoginMode)
 			}
 			if cfg.Schema != "" {
 				after = append(after, "ALTER SESSION SET CURRENT_SCHEMA = "+QuoteIdent(FamilyOracle, cfg.Schema))
@@ -81,7 +93,11 @@ func buildDotNetConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, err
 			}
 			modePart := ""
 			if cfg.ReadOnly {
-				modePart = ";Mode=ReadOnly"
+				if strings.Contains(strings.ToLower(provider), "system.data.sqlite") {
+					modePart = ";Read Only=True"
+				} else {
+					modePart = ";Mode=ReadOnly"
+				}
 			}
 			busyTimeoutMS := max(cfg.ConnectTimeoutMS, cfg.QueryTimeoutMS)
 			connStr = fmt.Sprintf("Data Source=%s;Default Timeout=%d%s", targetPath, max(1, (busyTimeoutMS+999)/1000), modePart)
@@ -108,7 +124,7 @@ func buildDotNetConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, err
 
 	return &PluginConnectionSpec{
 		Engine:           cfg.Engine,
-		Family:           spec.Family,
+		Family:           cfg.EffectiveDialectFamily(),
 		Backend:          provider,
 		ConnStr:          connStr,
 		Driver:           provider,

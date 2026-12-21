@@ -36,13 +36,14 @@ func buildASPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 	if connStr == "" {
 		switch cfg.Engine {
 		case EngineSQLServer:
+			encryptBool, trustBool := normalizeSQLServerTLS(cfg.SSLMode, cfg.SSLVerify)
 			encrypt := "no"
-			trustCert := "yes"
-			if strings.EqualFold(cfg.SSLMode, "require") || strings.EqualFold(cfg.SSLMode, "required") || cfg.SSLVerify {
+			if encryptBool {
 				encrypt = "yes"
-				if cfg.SSLVerify {
-					trustCert = "no"
-				}
+			}
+			trustCert := "no"
+			if trustBool {
+				trustCert = "yes"
 			}
 			connStr = fmt.Sprintf("Provider=%s;Server=%s,%d;Database=%s;Uid=%s;Pwd=%s;Encrypt=%s;TrustServerCertificate=%s;",
 				provider, cfg.Host, cfg.Port, cfg.Database, escapeConnVal(cfg.Username), escapeConnVal(cfg.Password), encrypt, trustCert)
@@ -59,12 +60,16 @@ func buildASPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 			}
 
 		case EngineOracle:
+			oracleAddrMode, oracleLoginMode := cfg.EffectiveOracleOptions()
 			ds := fmt.Sprintf("//%s:%d/%s", cfg.Host, cfg.Port, cfg.Database)
-			if cfg.Java != nil && strings.EqualFold(cfg.Java.OracleAddressMode, "sid") {
+			if oracleAddrMode == "sid" {
 				ds = fmt.Sprintf("%s:%d:%s", cfg.Host, cfg.Port, cfg.Database)
 			}
 			connStr = fmt.Sprintf("Provider=%s;Data Source=%s;User ID=%s;Password=%s;",
 				provider, ds, escapeConnVal(cfg.Username), escapeConnVal(cfg.Password))
+			if oracleLoginMode == "sysdba" || oracleLoginMode == "sysoper" {
+				connStr += fmt.Sprintf("DBA Privilege=%s;", strings.ToUpper(oracleLoginMode))
+			}
 
 		case EngineSQLite:
 			targetPath := cfg.Path
@@ -79,11 +84,17 @@ func buildASPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 			connStr = fmt.Sprintf("Driver={%s};Server=%s;Port=%d;Uid=%s;Pwd=%s;",
 				provider, cfg.Host, cfg.Port, escapeConnVal(cfg.Username), escapeConnVal(cfg.Password))
 		}
+
+		for k, v := range cfg.Properties {
+			if strings.TrimSpace(k) != "" {
+				connStr += fmt.Sprintf("%s=%s;", k, escapeConnVal(v))
+			}
+		}
 	}
 
 	return &PluginConnectionSpec{
 		Engine:           cfg.Engine,
-		Family:           spec.Family,
+		Family:           cfg.EffectiveDialectFamily(),
 		Backend:          provider,
 		ConnStr:          connStr,
 		Driver:           provider,

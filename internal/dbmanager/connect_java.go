@@ -21,20 +21,18 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 
 	driver := ""
 	var libs []string
-	var oracleLoginMode, oracleAddrMode string
 	if cfg.Java != nil {
 		driver = strings.TrimSpace(cfg.Java.DriverClass)
 		libs = append([]string(nil), cfg.Java.DriverLibs...)
-		oracleLoginMode = strings.ToLower(strings.TrimSpace(cfg.Java.OracleLoginMode))
-		oracleAddrMode = strings.ToLower(strings.TrimSpace(cfg.Java.OracleAddressMode))
 	}
+	oracleAddrMode, oracleLoginMode := cfg.EffectiveOracleOptions()
 	if driver == "" && len(spec.JavaDrivers) > 0 {
 		driver = spec.JavaDrivers[0]
 	}
 
 	out := &PluginConnectionSpec{
 		Engine:           cfg.Engine,
-		Family:           spec.Family,
+		Family:           cfg.EffectiveDialectFamily(),
 		Backend:          driver,
 		Driver:           driver,
 		Libs:             libs,
@@ -70,7 +68,13 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 		if cfg.Charset != "" {
 			setDefaultProp(props, "characterEncoding", cfg.Charset)
 		}
-		sslMode := normalizeMySQLSSLMode(cfg.SSLMode, cfg.SSLVerify)
+		sslModeInput := cfg.SSLMode
+		if sslModeInput == "" {
+			if useSSL, ok := getPropFold(props, "useSSL"); ok && strings.EqualFold(strings.TrimSpace(useSSL), "false") {
+				sslModeInput = "DISABLED"
+			}
+		}
+		sslMode := normalizeMySQLSSLMode(sslModeInput, cfg.SSLVerify)
 		if strings.EqualFold(driver, "com.mysql.jdbc.Driver") {
 			if sslMode == "DISABLED" {
 				setDefaultProp(props, "useSSL", "false")
@@ -173,14 +177,9 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 		if cfg.URLOverride != "" {
 			out.URL = cfg.URLOverride
 		} else {
-			encrypt := "false"
-			trustCert := "true"
-			if strings.EqualFold(cfg.SSLMode, "require") || strings.EqualFold(cfg.SSLMode, "required") || strings.EqualFold(cfg.SSLMode, "verify-ca") || strings.EqualFold(cfg.SSLMode, "verify-full") || cfg.SSLVerify {
-				encrypt = "true"
-				trustCert = strconv.FormatBool(!cfg.SSLVerify)
-			}
-			out.URL = fmt.Sprintf("jdbc:sqlserver://%s:%d;databaseName=%s;encrypt=%s;trustServerCertificate=%s",
-				cfg.Host, cfg.Port, cfg.Database, encrypt, trustCert)
+			encryptBool, trustBool := normalizeSQLServerTLS(cfg.SSLMode, cfg.SSLVerify)
+			out.URL = fmt.Sprintf("jdbc:sqlserver://%s:%d;databaseName=%s;encrypt=%t;trustServerCertificate=%t",
+				cfg.Host, cfg.Port, cfg.Database, encryptBool, trustBool)
 		}
 		setDefaultProp(props, "loginTimeout", strconv.Itoa(connectSec))
 		setDefaultProp(props, "socketTimeout", strconv.Itoa(cfg.QueryTimeoutMS))
@@ -227,6 +226,33 @@ func javaPGScheme(engine, driver string) string {
 func setDefaultProp(props map[string]string, key, val string) {
 	if _, exists := props[key]; !exists && val != "" {
 		props[key] = val
+	}
+}
+
+func getPropFold(props map[string]string, key string) (string, bool) {
+	for k, v := range props {
+		if strings.EqualFold(k, key) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func normalizeSQLServerTLS(mode string, verify bool) (encrypt, trustServerCertificate bool) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "disable", "disabled", "off", "false", "none":
+		return false, true
+	case "trust":
+		return true, true
+	case "verify-ca", "verify_ca", "verify-full", "verify_full", "verify-identity", "verify_identity":
+		return true, false
+	case "require", "required":
+		return true, !verify
+	default:
+		if verify {
+			return true, false
+		}
+		return false, true
 	}
 }
 

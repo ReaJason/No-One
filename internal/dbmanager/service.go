@@ -967,9 +967,10 @@ func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connect
 		})
 	}
 
+	family := m.ResolveConnectionFamily(conn, req.SessionID)
 	readOnlyChecked := false
 	if (req.ReadOnly || conn.ReadOnly) && strings.TrimSpace(req.SQL) != "" {
-		roClass := ClassifyReadOnly(FamilyForEngine(conn.Engine), req.SQL)
+		roClass := ClassifyReadOnly(family, req.SQL)
 		if !roClass.Allowed {
 			return nil, NewError(CodeReadOnlyViolation, "read-only query rejected: "+roClass.Reason)
 		}
@@ -986,8 +987,9 @@ func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connect
 		return nil, err
 	}
 
+	family, _, _ = m.resolveConnectionFamily(conn, sess)
 	if !readOnlyChecked && sess != nil && (sess.ReadOnly || sess.TxReadOnly) && strings.TrimSpace(req.SQL) != "" {
-		roClass := ClassifyReadOnly(FamilyForEngine(conn.Engine), req.SQL)
+		roClass := ClassifyReadOnly(family, req.SQL)
 		if !roClass.Allowed {
 			return nil, NewError(CodeReadOnlyViolation, "read-only query rejected: "+roClass.Reason)
 		}
@@ -1056,12 +1058,77 @@ func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connect
 	return qr, nil
 }
 
+func (m *Manager) ResolveConnectionFamily(conn *Connection, sessionID string) string {
+	if conn == nil {
+		return FamilyPostgreSQL
+	}
+	fam, _, _ := m.resolveConnectionFamily(conn, m.getSession(sessionID))
+	return fam
+}
+
+func (m *Manager) resolveConnectionFamily(conn *Connection, sess *ActiveSession) (family, flavor string, resolved bool) {
+	if conn == nil {
+		return FamilyPostgreSQL, "", false
+	}
+	eng := NormalizeEngineID(conn.Engine)
+	if eng != EngineGeneric {
+		fl := eng
+		if sess != nil && sess.Flavor != "" {
+			fl = sess.Flavor
+		}
+		return FamilyForEngine(eng), fl, true
+	}
+	flavor = EngineGeneric
+	var srv *ServerInfo
+	if sess != nil {
+		if sess.Flavor != "" {
+			flavor = sess.Flavor
+		}
+		if sess.Server != nil {
+			srv = sess.Server
+		}
+	}
+	if flavor == EngineGeneric || srv == nil {
+		m.mu.Lock()
+		for _, p := range m.probeCache {
+			if p.ConnectionID == conn.ID && (conn.SiteID == "" || p.SiteID == conn.SiteID) {
+				if flavor == EngineGeneric && p.Flavor != "" {
+					flavor = p.Flavor
+				}
+				if srv == nil && p.Server != nil {
+					srv = p.Server
+				}
+				break
+			}
+		}
+		m.mu.Unlock()
+	}
+	if df := strings.ToLower(strings.TrimSpace(conn.DialectFamily)); IsValidDialectFamily(df) {
+		return df, flavor, true
+	}
+	if fam, ok := FamilyForFlavor(flavor); ok {
+		return fam, flavor, true
+	}
+	if srv != nil {
+		if fl := NormalizeFlavor(eng, srv); fl != "" && fl != EngineGeneric {
+			flavor = fl
+			if fam, ok := FamilyForFlavor(fl); ok {
+				return fam, flavor, true
+			}
+		}
+	}
+	if fam, ok := InferDialectFamilyFromConfig(conn.ConnectionConfig); ok {
+		return fam, flavor, true
+	}
+	return FamilyPostgreSQL, flavor, false
+}
+
 func (m *Manager) Execute(ctx context.Context, siteCtx *SiteContext, conn *Connection, req ExecuteRequest) (*QueryResult, error) {
 	if len(req.SQL) > MaxBatchSQLBytes {
 		return nil, NewError(CodeInvalidArgument, fmt.Sprintf("SQL script exceeds %d byte limit", MaxBatchSQLBytes))
 	}
 
-	family := FamilyForEngine(conn.Engine)
+	family := m.ResolveConnectionFamily(conn, req.SessionID)
 	stmts := req.Statements
 	if len(stmts) == 0 {
 		if strings.TrimSpace(req.SQL) == "" {
@@ -1088,6 +1155,15 @@ func (m *Manager) Execute(ctx context.Context, siteCtx *SiteContext, conn *Conne
 		}
 	}
 
+	if conn.ReadOnly {
+		for idx, st := range stmts {
+			roClass := ClassifyReadOnly(family, st)
+			if !roClass.Allowed {
+				return nil, NewError(CodeReadOnlyViolation, fmt.Sprintf("read-only connection rejected statement %d: %s", idx+1, roClass.Reason))
+			}
+		}
+	}
+
 	sess, err := m.acquireSessionExec(ctx, siteCtx.SiteID, conn, req.SessionID)
 	if err != nil {
 		return nil, err
@@ -1098,12 +1174,29 @@ func (m *Manager) Execute(ctx context.Context, siteCtx *SiteContext, conn *Conne
 		return nil, err
 	}
 
+	family, _, _ = m.resolveConnectionFamily(conn, sess)
+	effectiveReadOnly := conn.ReadOnly || (sess != nil && (sess.ReadOnly || sess.TxReadOnly))
+	if effectiveReadOnly {
+		for idx, st := range stmts {
+			roClass := ClassifyReadOnly(family, st)
+			if !roClass.Allowed {
+				return nil, NewError(CodeReadOnlyViolation, fmt.Sprintf("read-only execute rejected statement %d: %s", idx+1, roClass.Reason))
+			}
+			if sess != nil && !sess.Capabilities.ReadOnlySession && roClass.HasFunctionCalls {
+				return nil, NewError(CodeReadOnlyViolation, fmt.Sprintf("read-only execute rejected statement %d: target backend lacks read_only_session enforcement for function calls", idx+1))
+			}
+		}
+	}
+
 	cfg := conn.ConnectionConfig
 	if req.Database != "" && cfg.Engine != EngineSQLite {
 		cfg.Database = req.Database
 	}
 	if req.Schema != "" {
 		cfg.Schema = req.Schema
+	}
+	if effectiveReadOnly {
+		cfg.ReadOnly = true
 	}
 
 	params := ActionParams{
@@ -1113,6 +1206,7 @@ func (m *Manager) Execute(ctx context.Context, siteCtx *SiteContext, conn *Conne
 		MaxBytes:     req.MaxBytes,
 		PreviewBytes: req.PreviewBytes,
 		TimeoutMS:    req.TimeoutMS,
+		ReadOnly:     effectiveReadOnly,
 	}
 	if len(stmts) == 1 && !req.Atomic {
 		params.SQL = stmts[0]
@@ -1402,6 +1496,10 @@ type PlannedMutation struct {
 }
 
 func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperation) ([]PlannedMutation, error) {
+	return BuildMutationPlanForFamily(runtime, FamilyForEngine(engine), schema, table, ops)
+}
+
+func BuildMutationPlanForFamily(runtime, family, schema, table string, ops []MutateOperation) ([]PlannedMutation, error) {
 	topSchema := strings.TrimSpace(schema)
 	topTable := strings.TrimSpace(table)
 	if topTable == "" {
@@ -1418,7 +1516,9 @@ func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperat
 			return nil, NewError(CodeInvalidArgument, fmt.Sprintf("operations[%d]: target schema %q does not match batch schema %q", idx, opSchema, topSchema))
 		}
 	}
-	family := FamilyForEngine(engine)
+	if !IsValidDialectFamily(family) {
+		family = FamilyPostgreSQL
+	}
 	qualified := QualifyTable(family, topSchema, topTable)
 	plan := make([]PlannedMutation, 0, len(ops))
 
@@ -1441,7 +1541,7 @@ func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperat
 					return nil, valErr
 				}
 				params = append(params, bp)
-				placeholders[i] = Placeholder(runtime, engine, len(params))
+				placeholders[i] = PlaceholderForFamily(runtime, family, len(params))
 				previewVals[i] = previewLit
 			}
 			one := int64(1)
@@ -1471,7 +1571,7 @@ func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperat
 					return nil, valErr
 				}
 				params = append(params, bp)
-				setParts = append(setParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), Placeholder(runtime, engine, len(params))))
+				setParts = append(setParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), PlaceholderForFamily(runtime, family, len(params))))
 				previewSetParts = append(previewSetParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), previewLit))
 			}
 			for _, col := range keyCols {
@@ -1486,7 +1586,7 @@ func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperat
 					return nil, valErr
 				}
 				params = append(params, bp)
-				whereParts = append(whereParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), Placeholder(runtime, engine, len(params))))
+				whereParts = append(whereParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), PlaceholderForFamily(runtime, family, len(params))))
 				previewWhereParts = append(previewWhereParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), previewLit))
 			}
 			one := int64(1)
@@ -1516,7 +1616,7 @@ func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperat
 					return nil, valErr
 				}
 				params = append(params, bp)
-				whereParts = append(whereParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), Placeholder(runtime, engine, len(params))))
+				whereParts = append(whereParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), PlaceholderForFamily(runtime, family, len(params))))
 				previewWhereParts = append(previewWhereParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), previewLit))
 			}
 			one := int64(1)
@@ -1567,8 +1667,12 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 	if strings.TrimSpace(req.Schema) == "" && len(req.Operations) > 0 {
 		req.Schema = strings.TrimSpace(req.Operations[0].Schema)
 	}
+	if !req.PreviewSQL && conn.ReadOnly {
+		return nil, NewError(CodeReadOnlyViolation, "read-only connection does not permit row mutations")
+	}
+	family := m.ResolveConnectionFamily(conn, req.SessionID)
 	ops := m.enrichMutationColumnTypes(ctx, siteCtx, conn, req)
-	plan, err := BuildMutationPlan(siteCtx.Runtime, conn.Engine, req.Schema, req.Table, ops)
+	plan, err := BuildMutationPlanForFamily(siteCtx.Runtime, family, req.Schema, req.Table, ops)
 	if err != nil {
 		return nil, err
 	}
@@ -1603,12 +1707,16 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 		return nil, err
 	}
 
+	if conn.ReadOnly || (sess != nil && (sess.ReadOnly || sess.TxReadOnly)) {
+		return nil, NewError(CodeReadOnlyViolation, "read-only session does not permit row mutations")
+	}
+
 	// Stateful session: run parameterized statements inside a transaction (or savepoint when already in an active tx).
 	if sess != nil && sess.Mode == "stateful" {
 		if sess.Transaction == "failed" {
 			return nil, NewError(CodeTransactionStateError, "current transaction is aborted; roll back the transaction before applying mutations")
 		}
-		family := FamilyForEngine(conn.Engine)
+		family, _, _ = m.resolveConnectionFamily(conn, sess)
 		startedTx := false
 		usedSavepoint := false
 		const spName = "noone_mutate_batch"
@@ -1945,14 +2053,11 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 		}, nil
 	}
 
-	family := FamilyForEngine(conn.Engine)
-	flavor := conn.Engine
+	sess := m.getSession(req.SessionID)
+	family, flavor, resolvedFamily := m.resolveConnectionFamily(conn, sess)
 	var epID [envelope.EndpointIDSize]byte
 	var bootID string
-	if sess := m.getSession(req.SessionID); sess != nil {
-		if sess.Flavor != "" {
-			flavor = sess.Flavor
-		}
+	if sess != nil {
 		epID = sess.EndpointID
 		bootID = sess.BootInstanceID
 	}
@@ -1967,7 +2072,8 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 			flavor = "derby"
 		}
 	}
-	isGenericOrEmbedded := conn.Engine == EngineGeneric || flavor == "h2" || flavor == "hsqldb" || flavor == "derby"
+	isEmbeddedFlavor := flavor == "h2" || flavor == "hsqldb" || flavor == "derby"
+	isGenericOrEmbedded := isEmbeddedFlavor || (conn.Engine == EngineGeneric && !resolvedFamily)
 
 	effectiveLimit := req.Limit
 	if effectiveLimit <= 0 || effectiveLimit > MaxRowsLimit {
@@ -1986,6 +2092,12 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 	}
 
 	canMetaFallback := siteCtx.Runtime == "java" || siteCtx.Runtime == "dotnet"
+
+	// Generic connections whose dialect family cannot be resolved on runtimes without driver metadata fallback
+	// must not blindly execute PostgreSQL pg_catalog queries.
+	if conn.Engine == EngineGeneric && !resolvedFamily && !canMetaFallback && action != "ddl" {
+		return nil, NewError(CodeCapabilityUnsupported, "generic connection dialect_family is unknown on runtime "+siteCtx.Runtime+"; configure dialect_family (mysql, postgresql, oracle, sqlite, or sqlserver) to load catalog metadata")
+	}
 
 	// Generic / Embedded JDBC engines (H2, HSQLDB, Derby) must not run PostgreSQL pg_catalog
 	// or PostgreSQL information_schema SQL queries.

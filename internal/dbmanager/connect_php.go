@@ -24,14 +24,55 @@ func buildPHPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 	if len(backendOrder) > 0 {
 		backend = strings.Join(backendOrder, ",")
 	}
+	family := cfg.EffectiveDialectFamily()
 	if cfg.Charset != "" {
 		props["charset"] = cfg.Charset
 	}
-	if cfg.SSLMode != "" {
-		props["ssl_mode"] = cfg.SSLMode
+	if cfg.SSLVerify {
+		props["ssl_verify"] = "true"
 	}
 	if cfg.CACertPath != "" {
 		props["ca_cert_path"] = cfg.CACertPath
+	}
+
+	switch family {
+	case FamilyMySQL:
+		if cfg.SSLMode != "" || cfg.SSLVerify {
+			mode := normalizeMySQLSSLMode(cfg.SSLMode, cfg.SSLVerify)
+			props["ssl_mode"] = mode
+			props["sslMode"] = mode
+			props["sslmode"] = mode
+		}
+	case FamilyPostgreSQL:
+		if cfg.SSLMode != "" || cfg.SSLVerify {
+			mode := normalizePGSSLMode(cfg.SSLMode, cfg.SSLVerify)
+			props["ssl_mode"] = mode
+			props["sslmode"] = mode
+		}
+	case FamilySQLServer:
+		if cfg.SSLMode != "" || cfg.SSLVerify {
+			enc, tsc := normalizeSQLServerTLS(cfg.SSLMode, cfg.SSLVerify)
+			props["ssl_mode"] = cfg.SSLMode
+			if enc {
+				props["encrypt"] = "true"
+			} else {
+				props["encrypt"] = "false"
+			}
+			if tsc {
+				props["TrustServerCertificate"] = "true"
+			} else {
+				props["TrustServerCertificate"] = "false"
+			}
+		}
+	default:
+		if cfg.SSLMode != "" {
+			props["ssl_mode"] = cfg.SSLMode
+		}
+	}
+
+	oracleAddrMode, oracleLoginMode := cfg.EffectiveOracleOptions()
+	if cfg.Engine == EngineOracle && (oracleLoginMode == "sysdba" || oracleLoginMode == "sysoper") {
+		setDefaultProp(props, "internal_logon", oracleLoginMode)
 	}
 
 	dsn := cfg.ConnectionStringOverride
@@ -59,6 +100,9 @@ func buildPHPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 				if sslMode := normalizePGSSLMode(cfg.SSLMode, cfg.SSLVerify); sslMode != "" {
 					dsn += ";sslmode=" + sslMode
 				}
+				if cfg.CACertPath != "" {
+					dsn += ";sslrootcert=" + cfg.CACertPath
+				}
 				if cfg.Schema != "" {
 					after = append(after, "SET search_path TO "+QuoteIdent(FamilyPostgreSQL, cfg.Schema))
 				}
@@ -66,12 +110,29 @@ func buildPHPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 					after = append(after, fmt.Sprintf("SET statement_timeout = %d", cfg.QueryTimeoutMS))
 				}
 			case EngineOracle:
-				dsn = fmt.Sprintf("oci:dbname=//%s:%d/%s;charset=AL32UTF8", cfg.Host, cfg.Port, cfg.Database)
+				oraCharset := phpOracleCharset(cfg.Charset)
+				dbname := fmt.Sprintf("//%s:%d/%s", cfg.Host, cfg.Port, cfg.Database)
+				if oracleAddrMode == "sid" {
+					dbname = fmt.Sprintf("(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=%s)(PORT=%d))(CONNECT_DATA=(SID=%s)))",
+						cfg.Host, cfg.Port, cfg.Database)
+				}
+				dsn = fmt.Sprintf("oci:dbname=%s;charset=%s", dbname, oraCharset)
+				props["oracle_charset"] = oraCharset
 				if cfg.Schema != "" {
 					after = append(after, "ALTER SESSION SET CURRENT_SCHEMA = "+QuoteIdent(FamilyOracle, cfg.Schema))
 				}
 			case EngineSQLServer:
-				dsn = fmt.Sprintf("sqlsrv:Server=%s,%d;Database=%s", cfg.Host, cfg.Port, cfg.Database)
+				enc, tsc := normalizeSQLServerTLS(cfg.SSLMode, cfg.SSLVerify)
+				encVal := "0"
+				if enc {
+					encVal = "1"
+				}
+				tscVal := "0"
+				if tsc {
+					tscVal = "1"
+				}
+				dsn = fmt.Sprintf("sqlsrv:Server=%s,%d;Database=%s;Encrypt=%s;TrustServerCertificate=%s",
+					cfg.Host, cfg.Port, cfg.Database, encVal, tscVal)
 			case EngineSQLite:
 				targetPath := cfg.Path
 				if targetPath == "" {
@@ -83,13 +144,21 @@ func buildPHPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 			case EngineDM:
 				drv := "DM8 ODBC DRIVER"
 				dsn = fmt.Sprintf("odbc:Driver={%s};Server=%s;Port=%d;", drv, cfg.Host, cfg.Port)
+				targetSchema := cfg.Schema
+				if targetSchema == "" {
+					targetSchema = cfg.Database
+				}
+				if targetSchema != "" {
+					dsn += fmt.Sprintf("Schema=%s;", targetSchema)
+					after = append(after, "SET SCHEMA "+QuoteIdent(FamilyOracle, targetSchema))
+				}
 			}
 		}
 	}
 
 	return &PluginConnectionSpec{
 		Engine:           cfg.Engine,
-		Family:           spec.Family,
+		Family:           family,
 		Backend:          backend,
 		DSN:              dsn,
 		Driver:           odbcDriver,
@@ -106,4 +175,17 @@ func buildPHPConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error)
 		ReadOnly:         cfg.ReadOnly,
 		PreviewBytes:     DefaultPreviewBytes,
 	}, nil
+}
+
+func phpOracleCharset(charset string) string {
+	cs := strings.TrimSpace(charset)
+	if cs == "" {
+		return "AL32UTF8"
+	}
+	switch strings.ToUpper(strings.ReplaceAll(cs, "-", "")) {
+	case "UTF8", "UTF8MB4":
+		return "AL32UTF8"
+	default:
+		return cs
+	}
 }
