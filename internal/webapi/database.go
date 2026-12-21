@@ -252,8 +252,13 @@ func (s *Server) handleInspectDatabaseDrivers(w http.ResponseWriter, r *http.Req
 		return
 	}
 	siteID := r.PathValue("id")
-	if connID := strings.TrimSpace(body.ConnectionID); connID != "" && (strings.TrimSpace(body.Engine) == "" || len(body.Libs) == 0) {
-		if conn, err := s.app.GetDatabaseConnection(r.Context(), siteID, connID); err == nil && conn != nil {
+	if connID := strings.TrimSpace(body.ConnectionID); connID != "" {
+		conn, err := s.app.GetDatabaseConnection(r.Context(), siteID, connID)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		if conn != nil {
 			if strings.TrimSpace(body.Engine) == "" {
 				body.Engine = conn.Engine
 			}
@@ -355,6 +360,15 @@ func (s *Server) handleListDatabaseSavedQueries(w http.ResponseWriter, r *http.R
 	if err != nil {
 		writeErr(w, err)
 		return
+	}
+	if connID := strings.TrimSpace(r.URL.Query().Get("connection_id")); connID != "" {
+		filtered := make([]store.DatabaseSavedQuery, 0, len(queries))
+		for _, q := range queries {
+			if q.ConnectionID == connID {
+				filtered = append(filtered, q)
+			}
+		}
+		queries = filtered
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"queries": queries})
 }

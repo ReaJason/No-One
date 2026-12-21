@@ -123,6 +123,15 @@ func ClassifyError(pluginCode, msg, sqlState, vendorCode string) *Error {
 		VendorCode: vendorCode,
 	}
 
+	// Reclassify coarse sql_syntax_error/exec_failed when SQLSTATE/vendor indicates a data-type or argument mismatch.
+	if code == "" || code == CodeExecFailed || code == CodeSQLSyntaxError {
+		if upperState == "42804" || upperState == "42883" || upperState == "42846" ||
+			strings.HasPrefix(upperState, "22") || upperVendor == "1366" {
+			out.Code = CodeInvalidArgument
+			return out
+		}
+	}
+
 	// Preserve specific non-generic plugin error codes directly unless SQLSTATE/vendor gives a sharper classification.
 	if knownErrorCodes[code] && code != CodeExecFailed {
 		return out
@@ -149,8 +158,14 @@ func ClassifyError(pluginCode, msg, sqlState, vendorCode string) *Error {
 		return out
 	}
 
-	// 2. Vendor codes (Oracle, MySQL, SQLite)
+	// 2. Vendor codes & specific database driver errors (Oracle, MySQL, SQLite, SQL Server, H2)
 	switch {
+	case upperVendor == "26" || strings.Contains(lowerMsg, "sqlite_notadb") || strings.Contains(lowerMsg, "file is not a database"):
+		out.Code = CodeConnectFailed
+		return out
+	case upperVendor == "1366":
+		out.Code = CodeInvalidArgument
+		return out
 	case upperVendor == "1045" || strings.Contains(lowerMsg, "ora-01017") || strings.Contains(lowerMsg, "access denied for user"):
 		out.Code = CodeAuthFailed
 		return out
@@ -158,7 +173,10 @@ func ClassifyError(pluginCode, msg, sqlState, vendorCode string) *Error {
 		strings.Contains(lowerMsg, "no such table") || strings.Contains(lowerMsg, "no such column"):
 		out.Code = CodeObjectNotFound
 		return out
-	case upperVendor == "1064" || strings.Contains(lowerMsg, "ora-00900") || strings.Contains(lowerMsg, "syntax error"):
+	case upperVendor == "1064" || upperVendor == "102" || upperVendor == "90022" ||
+		upperState == "S0001" || upperState == "90022" ||
+		strings.Contains(lowerMsg, "ora-00900") || strings.Contains(lowerMsg, "syntax error") ||
+		strings.Contains(lowerMsg, "incorrect syntax near") || strings.Contains(lowerMsg, "incomplete input"):
 		out.Code = CodeSQLSyntaxError
 		return out
 	case upperVendor == "1317" || strings.Contains(lowerMsg, "ora-01013") || strings.Contains(lowerMsg, "query execution was interrupted"):
@@ -191,14 +209,20 @@ func ClassifyError(pluginCode, msg, sqlState, vendorCode string) *Error {
 	case "42P01", "42703", "42S02", "42S22":
 		out.Code = CodeObjectNotFound
 		return out
+	case "42804", "42883", "42846":
+		out.Code = CodeInvalidArgument
+		return out
+	case "42601", "42X01", "42581":
+		out.Code = CodeSQLSyntaxError
+		return out
 	case "40001", "40P01", "55P03":
 		out.Code = CodeTransactionConflict
 		return out
 	case "57014":
 		out.Code = CodeCancelled
 		return out
-	case "22001":
-		out.Code = CodeConstraintViolation
+	case "HYT00", "HYT01":
+		out.Code = CodeTimeout
 		return out
 	case "25006":
 		out.Code = CodeReadOnlyViolation
@@ -216,6 +240,9 @@ func ClassifyError(pluginCode, msg, sqlState, vendorCode string) *Error {
 			} else {
 				out.Code = CodeConnectFailed
 			}
+			return out
+		case "22":
+			out.Code = CodeInvalidArgument
 			return out
 		case "28":
 			out.Code = CodeAuthFailed

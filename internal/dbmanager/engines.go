@@ -279,9 +279,13 @@ func WrapPagination(family, flavor, rawSQL string, limit, offset int) string {
 	if offset < 0 {
 		offset = 0
 	}
+	lowerFlavor := strings.ToLower(strings.TrimSpace(flavor))
+	if strings.Contains(lowerFlavor, "derby") {
+		return fmt.Sprintf("SELECT * FROM (%s) AS noone_page OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", trimmed, offset, limit)
+	}
 	switch family {
 	case FamilyOracle:
-		if strings.Contains(strings.ToLower(flavor), "oracle12") || strings.Contains(strings.ToLower(flavor), "oracle19") || strings.Contains(strings.ToLower(flavor), "oracle21") || strings.Contains(strings.ToLower(flavor), "oracle23") {
+		if strings.Contains(lowerFlavor, "oracle12") || strings.Contains(lowerFlavor, "oracle19") || strings.Contains(lowerFlavor, "oracle21") || strings.Contains(lowerFlavor, "oracle23") {
 			return fmt.Sprintf("SELECT * FROM (%s) noone_page OFFSET %d ROWS FETCH NEXT %d ROWS ONLY", trimmed, offset, limit)
 		}
 		upper := offset + limit

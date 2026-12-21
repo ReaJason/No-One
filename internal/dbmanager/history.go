@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"time"
@@ -205,6 +206,40 @@ func (m *Manager) recordQueryHistory(
 		} else {
 			entry.ErrorCode = CodeExecFailed
 			entry.ErrorMessage = execErr.Error()
+		}
+	} else if res != nil && len(res.Results) > 0 {
+		var failedCount int
+		var firstFail *StatementResult
+		for i := range res.Results {
+			sr := &res.Results[i]
+			if sr.ErrorCode != "" || strings.EqualFold(sr.Kind, "error") {
+				failedCount++
+				if firstFail == nil {
+					firstFail = sr
+				}
+			}
+		}
+		if failedCount > 0 {
+			if failedCount == len(res.Results) {
+				entry.Status = "failed"
+			} else {
+				entry.Status = "partial_failure"
+			}
+			entry.ErrorCode = firstFail.ErrorCode
+			if entry.ErrorCode == "" {
+				entry.ErrorCode = CodeExecFailed
+			}
+			entry.SQLState = firstFail.SQLState
+			entry.VendorCode = firstFail.VendorCode
+			firstMsg := strings.TrimSpace(firstFail.ErrorMessage)
+			if firstMsg == "" {
+				firstMsg = entry.ErrorCode
+			}
+			if failedCount == 1 && len(res.Results) == 1 {
+				entry.ErrorMessage = firstMsg
+			} else {
+				entry.ErrorMessage = fmt.Sprintf("%d of %d statements failed (statement #%d: %s)", failedCount, len(res.Results), firstFail.Index+1, firstMsg)
+			}
 		}
 	}
 	histCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

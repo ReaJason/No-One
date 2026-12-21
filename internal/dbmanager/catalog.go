@@ -2,6 +2,7 @@ package dbmanager
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -314,7 +315,7 @@ func catalogColumnsSQL(family, database, schema, table string) []string {
 			ownerExpr = QuoteStringLiteral(family, schema)
 		}
 		return []string{
-			fmt.Sprintf(`SELECT c.COLUMN_NAME AS name, c.DATA_TYPE AS native_type, c.NULLABLE AS is_nullable, c.DATA_DEFAULT AS default_value, c.DATA_PRECISION AS precision, c.DATA_SCALE AS scale, COALESCE(cm.COMMENTS, '') AS comment FROM ALL_TAB_COLUMNS c LEFT JOIN ALL_COL_COMMENTS cm ON cm.OWNER = c.OWNER AND cm.TABLE_NAME = c.TABLE_NAME AND cm.COLUMN_NAME = c.COLUMN_NAME WHERE c.OWNER = %s AND c.TABLE_NAME = %s ORDER BY c.COLUMN_ID`,
+			fmt.Sprintf(`SELECT c.COLUMN_NAME AS name, c.DATA_TYPE AS native_type, c.NULLABLE AS is_nullable, c.DATA_DEFAULT AS default_value, CASE WHEN EXISTS (SELECT 1 FROM ALL_CONSTRAINTS ac JOIN ALL_CONS_COLUMNS acc ON ac.OWNER = acc.OWNER AND ac.CONSTRAINT_NAME = acc.CONSTRAINT_NAME WHERE ac.OWNER = c.OWNER AND ac.TABLE_NAME = c.TABLE_NAME AND ac.CONSTRAINT_TYPE = 'P' AND acc.COLUMN_NAME = c.COLUMN_NAME) THEN 'PRI' ELSE '' END AS column_key, CASE WHEN c.DATA_TYPE IN ('VARCHAR2','NVARCHAR2','CHAR','NCHAR','VARCHAR') THEN c.CHAR_LENGTH ELSE c.DATA_PRECISION END AS precision, c.DATA_SCALE AS scale, COALESCE(cm.COMMENTS, '') AS comment FROM ALL_TAB_COLUMNS c LEFT JOIN ALL_COL_COMMENTS cm ON cm.OWNER = c.OWNER AND cm.TABLE_NAME = c.TABLE_NAME AND cm.COLUMN_NAME = c.COLUMN_NAME WHERE c.OWNER = %s AND c.TABLE_NAME = %s ORDER BY c.COLUMN_ID`,
 				ownerExpr, tblLit),
 		}
 	case FamilySQLite:
@@ -327,9 +328,10 @@ func catalogColumnsSQL(family, database, schema, table string) []string {
 			fmt.Sprintf(`PRAGMA %stable_info(%s)`, prefix, QuoteStringLiteral(family, table)),
 		}
 	case FamilySQLServer:
+		schemaLit := QuoteStringLiteral(family, schema)
 		return []string{
-			fmt.Sprintf(`SELECT c.name AS name, ty.name AS native_type, c.is_nullable AS is_nullable, dc.definition AS default_value, c.is_identity AS is_identity, c.precision AS precision, c.scale AS scale FROM sys.columns c JOIN sys.objects o ON c.object_id = o.object_id JOIN sys.schemas s ON o.schema_id = s.schema_id JOIN sys.types ty ON c.user_type_id = ty.user_type_id LEFT JOIN sys.default_constraints dc ON c.default_object_id = dc.object_id WHERE s.name = %s AND o.name = %s ORDER BY c.column_id`,
-				QuoteStringLiteral(family, schema), tblLit),
+			fmt.Sprintf(`SELECT c.name AS name, CASE WHEN ty.name IN ('varchar','char','varbinary','binary') THEN ty.name + '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length AS VARCHAR(16)) END + ')' WHEN ty.name IN ('nvarchar','nchar') THEN ty.name + '(' + CASE WHEN c.max_length = -1 THEN 'max' ELSE CAST(c.max_length / 2 AS VARCHAR(16)) END + ')' WHEN ty.name IN ('decimal','numeric') THEN ty.name + '(' + CAST(c.precision AS VARCHAR(16)) + ',' + CAST(c.scale AS VARCHAR(16)) + ')' ELSE ty.name END AS native_type, c.is_nullable AS is_nullable, dc.definition AS default_value, CASE WHEN EXISTS (SELECT 1 FROM sys.index_columns ic JOIN sys.indexes ix ON ic.object_id = ix.object_id AND ic.index_id = ix.index_id WHERE ic.object_id = c.object_id AND ic.column_id = c.column_id AND ix.is_primary_key = 1) THEN 'PRI' ELSE '' END AS column_key, c.is_identity AS is_identity, CASE WHEN ty.name IN ('nvarchar','nchar') AND c.max_length > 0 THEN c.max_length / 2 WHEN ty.name IN ('varchar','char','varbinary','binary') AND c.max_length > 0 THEN c.max_length ELSE c.precision END AS precision, c.scale AS scale FROM sys.columns c JOIN sys.objects o ON c.object_id = o.object_id JOIN sys.schemas s ON o.schema_id = s.schema_id JOIN sys.types ty ON c.user_type_id = ty.user_type_id LEFT JOIN sys.default_constraints dc ON c.default_object_id = dc.object_id WHERE s.name = %s AND o.name = %s ORDER BY c.column_id`,
+				schemaLit, tblLit),
 		}
 	}
 	return nil
@@ -424,9 +426,18 @@ func catalogConstraintsSQL(family, act, database, schema, table string) []string
 			fmt.Sprintf(`PRAGMA %sforeign_key_list(%s)`, prefix, QuoteStringLiteral(family, table)),
 		}
 	case FamilySQLServer:
+		schemaLit := QuoteStringLiteral(family, schema)
+		fkSQL := fmt.Sprintf(`SELECT fk.name AS name, 'FOREIGN KEY' AS type, cp.name AS column_name, '' AS definition, rs.name AS ref_schema, rt.name AS ref_table, cr.name AS ref_column, fk.update_referential_action_desc AS on_update, fk.delete_referential_action_desc AS on_delete FROM sys.foreign_keys fk JOIN sys.foreign_key_columns fkc ON fk.object_id = fkc.constraint_object_id JOIN sys.tables pt ON fkc.parent_object_id = pt.object_id JOIN sys.schemas ps ON pt.schema_id = ps.schema_id JOIN sys.columns cp ON fkc.parent_object_id = cp.object_id AND fkc.parent_column_id = cp.column_id JOIN sys.tables rt ON fkc.referenced_object_id = rt.object_id JOIN sys.schemas rs ON rt.schema_id = rs.schema_id JOIN sys.columns cr ON fkc.referenced_object_id = cr.object_id AND fkc.referenced_column_id = cr.column_id WHERE ps.name = %s AND pt.name = %s`,
+			schemaLit, tblLit)
+		if act == "foreign_keys" {
+			return []string{fkSQL + ` ORDER BY fk.name, fkc.constraint_column_id`}
+		}
+		keySQL := fmt.Sprintf(`SELECT kc.name AS name, CASE kc.type WHEN 'PK' THEN 'PRIMARY KEY' WHEN 'UQ' THEN 'UNIQUE' ELSE kc.type END AS type, col.name AS column_name, '' AS definition, '' AS ref_schema, '' AS ref_table, '' AS ref_column, '' AS on_update, '' AS on_delete FROM sys.key_constraints kc JOIN sys.tables t ON kc.parent_object_id = t.object_id JOIN sys.schemas s ON t.schema_id = s.schema_id JOIN sys.index_columns ic ON kc.parent_object_id = ic.object_id AND kc.unique_index_id = ic.index_id JOIN sys.columns col ON ic.object_id = col.object_id AND ic.column_id = col.column_id WHERE s.name = %s AND t.name = %s`,
+			schemaLit, tblLit)
+		checkSQL := fmt.Sprintf(`SELECT cc.name AS name, 'CHECK' AS type, '' AS column_name, cc.definition AS definition, '' AS ref_schema, '' AS ref_table, '' AS ref_column, '' AS on_update, '' AS on_delete FROM sys.check_constraints cc JOIN sys.tables t ON cc.parent_object_id = t.object_id JOIN sys.schemas s ON t.schema_id = s.schema_id WHERE s.name = %s AND t.name = %s`,
+			schemaLit, tblLit)
 		return []string{
-			fmt.Sprintf(`SELECT fk.name AS name, 'FOREIGN KEY' AS type, cp.name AS column_name, rs.name AS ref_schema, rt.name AS ref_table, cr.name AS ref_column, fk.update_referential_action_desc AS on_update, fk.delete_referential_action_desc AS on_delete FROM sys.foreign_keys fk JOIN sys.foreign_key_columns fkc ON fk.object_id = fkc.constraint_object_id JOIN sys.tables pt ON fkc.parent_object_id = pt.object_id JOIN sys.schemas ps ON pt.schema_id = ps.schema_id JOIN sys.columns cp ON fkc.parent_object_id = cp.object_id AND fkc.parent_column_id = cp.column_id JOIN sys.tables rt ON fkc.referenced_object_id = rt.object_id JOIN sys.schemas rs ON rt.schema_id = rs.schema_id JOIN sys.columns cr ON fkc.referenced_object_id = cr.object_id AND fkc.referenced_column_id = cr.column_id WHERE ps.name = %s AND pt.name = %s ORDER BY fk.name, fkc.constraint_column_id`,
-				QuoteStringLiteral(family, schema), tblLit),
+			keySQL + ` UNION ALL ` + checkSQL + ` UNION ALL ` + fkSQL + ` ORDER BY name`,
 		}
 	}
 	return nil
@@ -475,7 +486,7 @@ func catalogTriggersSQL(family, database, schema, table string) []string {
 			cond += " AND tbl_name = " + QuoteStringLiteral(family, table)
 		}
 		return []string{
-			fmt.Sprintf(`SELECT name, '' AS timing, '' AS event, COALESCE(sql, '') AS definition FROM %s WHERE %s ORDER BY name`, master, cond),
+			fmt.Sprintf(`SELECT name, tbl_name AS table_name, '' AS timing, '' AS event, COALESCE(sql, '') AS definition FROM %s WHERE %s ORDER BY name`, master, cond),
 		}
 	case FamilySQLServer:
 		cond := "s.name = " + QuoteStringLiteral(family, schema)
@@ -574,8 +585,9 @@ func catalogDDLSQL(family, flavor, database, schema, table string) []string {
 // when native DDL extraction is unavailable or returns empty.
 func AssembleTableDDL(family, schema, table string, cols []ColumnMeta, indexes []IndexMeta, constraints []ConstraintMeta) string {
 	var b strings.Builder
+	qualifiedTable := QualifyTable(family, schema, table)
 	b.WriteString("CREATE TABLE ")
-	b.WriteString(QualifyTable(family, schema, table))
+	b.WriteString(qualifiedTable)
 	b.WriteString(" (\n")
 	var pkCols []string
 	for i, col := range cols {
@@ -585,15 +597,8 @@ func AssembleTableDDL(family, schema, table string, cols []ColumnMeta, indexes [
 		b.WriteString("  ")
 		b.WriteString(QuoteIdent(family, col.Name))
 		b.WriteByte(' ')
-		tName := col.NativeType
-		if tName == "" {
-			tName = col.Kind
-		}
-		if tName == "" {
-			tName = "TEXT"
-		}
-		b.WriteString(tName)
-		if !col.Nullable {
+		b.WriteString(formatColumnDDLType(col))
+		if !col.Nullable || col.PrimaryKey {
 			b.WriteString(" NOT NULL")
 		}
 		if col.DefaultValue != "" {
@@ -606,48 +611,159 @@ func AssembleTableDDL(family, schema, table string, cols []ColumnMeta, indexes [
 	}
 	hasPKConstraint := false
 	constraintIndexNames := make(map[string]bool, len(constraints))
+	uniqueColSigs := make(map[string]bool, len(constraints))
+	var formattedConstraints []struct {
+		name string
+		body string
+	}
 	for _, con := range constraints {
-		if con.Definition != "" {
-			if strings.EqualFold(strings.TrimSpace(con.Type), "PRIMARY KEY") || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(con.Definition)), "PRIMARY KEY") {
-				hasPKConstraint = true
-			}
-			if name := strings.ToLower(strings.TrimSpace(con.Name)); name != "" {
-				constraintIndexNames[name] = true
-			}
+		cType := strings.ToUpper(strings.TrimSpace(con.Type))
+		body := strings.TrimSpace(con.Definition)
+		if body == "" {
+			body = formatConstraintBody(family, cType, con)
+		} else if cType == "CHECK" && !strings.HasPrefix(strings.ToUpper(body), "CHECK") {
+			body = "CHECK " + body
 		}
+		if body == "" {
+			continue
+		}
+		if cType == "PRIMARY KEY" || strings.HasPrefix(strings.ToUpper(body), "PRIMARY KEY") {
+			hasPKConstraint = true
+		}
+		if name := strings.ToLower(strings.TrimSpace(con.Name)); name != "" {
+			constraintIndexNames[name] = true
+		}
+		if cType == "UNIQUE" && len(con.Columns) > 0 {
+			uniqueColSigs[normalizedColumnListKey(con.Columns)] = true
+		}
+		formattedConstraints = append(formattedConstraints, struct {
+			name string
+			body string
+		}{name: strings.TrimSpace(con.Name), body: body})
 	}
 	if len(pkCols) > 0 && !hasPKConstraint {
 		b.WriteString(",\n  PRIMARY KEY (")
 		b.WriteString(strings.Join(pkCols, ", "))
 		b.WriteByte(')')
 	}
-	for _, con := range constraints {
-		if con.Definition != "" {
-			b.WriteString(",\n  CONSTRAINT ")
-			b.WriteString(QuoteIdent(family, con.Name))
+	for _, con := range formattedConstraints {
+		b.WriteString(",\n  ")
+		if con.name != "" {
+			b.WriteString("CONSTRAINT ")
+			b.WriteString(QuoteIdent(family, con.name))
 			b.WriteByte(' ')
-			b.WriteString(con.Definition)
 		}
+		b.WriteString(con.body)
 	}
 	b.WriteString("\n);")
 	pkEmitted := hasPKConstraint || len(pkCols) > 0
 	for _, idx := range indexes {
-		if idx.DDL == "" {
-			continue
-		}
 		if pkEmitted && idx.Primary {
 			continue
 		}
 		if constraintIndexNames[strings.ToLower(strings.TrimSpace(idx.Name))] {
 			continue
 		}
+		if idx.Unique && len(idx.Columns) > 0 && uniqueColSigs[normalizedColumnListKey(idx.Columns)] {
+			continue
+		}
+		idxDDL := strings.TrimSpace(idx.DDL)
+		if idxDDL == "" && len(idx.Columns) > 0 && strings.TrimSpace(idx.Name) != "" {
+			qCols := make([]string, len(idx.Columns))
+			for i, c := range idx.Columns {
+				qCols[i] = QuoteIdent(family, c)
+			}
+			createKW := "CREATE INDEX "
+			if idx.Unique {
+				createKW = "CREATE UNIQUE INDEX "
+			}
+			idxDDL = fmt.Sprintf("%s%s ON %s (%s);", createKW, QuoteIdent(family, idx.Name), qualifiedTable, strings.Join(qCols, ", "))
+		}
+		if idxDDL == "" {
+			continue
+		}
 		b.WriteString("\n")
-		b.WriteString(idx.DDL)
-		if !strings.HasSuffix(strings.TrimSpace(idx.DDL), ";") {
+		b.WriteString(idxDDL)
+		if !strings.HasSuffix(idxDDL, ";") {
 			b.WriteByte(';')
 		}
 	}
 	return b.String()
+}
+
+func formatColumnDDLType(col ColumnMeta) string {
+	tName := strings.TrimSpace(col.NativeType)
+	if tName == "" {
+		tName = strings.TrimSpace(col.Kind)
+	}
+	if tName == "" {
+		return "TEXT"
+	}
+	if strings.Contains(tName, "(") || col.Precision <= 0 || col.Precision >= 100000 {
+		return tName
+	}
+	lower := strings.ToLower(tName)
+	switch {
+	case strings.Contains(lower, "decimal") || strings.Contains(lower, "numeric") || lower == "number":
+		if col.Scale > 0 {
+			return fmt.Sprintf("%s(%d,%d)", tName, col.Precision, col.Scale)
+		}
+		return fmt.Sprintf("%s(%d)", tName, col.Precision)
+	case strings.Contains(lower, "varchar") || strings.Contains(lower, "character varying") ||
+		lower == "char" || lower == "nchar" || lower == "character" ||
+		lower == "binary" || lower == "varbinary":
+		return fmt.Sprintf("%s(%d)", tName, col.Precision)
+	default:
+		return tName
+	}
+}
+
+func formatConstraintBody(family, cType string, con ConstraintMeta) string {
+	quoteList := func(cols []string) string {
+		q := make([]string, len(cols))
+		for i, c := range cols {
+			q[i] = QuoteIdent(family, c)
+		}
+		return strings.Join(q, ", ")
+	}
+	switch cType {
+	case "PRIMARY KEY":
+		if len(con.Columns) == 0 {
+			return ""
+		}
+		return "PRIMARY KEY (" + quoteList(con.Columns) + ")"
+	case "UNIQUE":
+		if len(con.Columns) == 0 {
+			return ""
+		}
+		return "UNIQUE (" + quoteList(con.Columns) + ")"
+	case "FOREIGN KEY":
+		if len(con.Columns) == 0 || strings.TrimSpace(con.RefTable) == "" {
+			return ""
+		}
+		ref := QualifyTable(family, con.RefSchema, con.RefTable)
+		out := "FOREIGN KEY (" + quoteList(con.Columns) + ") REFERENCES " + ref
+		if len(con.RefColumns) > 0 {
+			out += " (" + quoteList(con.RefColumns) + ")"
+		}
+		if up := strings.TrimSpace(con.OnUpdate); up != "" && !strings.EqualFold(up, "NO ACTION") && !strings.EqualFold(up, "NO_ACTION") {
+			out += " ON UPDATE " + strings.ReplaceAll(up, "_", " ")
+		}
+		if del := strings.TrimSpace(con.OnDelete); del != "" && !strings.EqualFold(del, "NO ACTION") && !strings.EqualFold(del, "NO_ACTION") {
+			out += " ON DELETE " + strings.ReplaceAll(del, "_", " ")
+		}
+		return out
+	default:
+		return ""
+	}
+}
+
+func normalizedColumnListKey(cols []string) string {
+	parts := make([]string, len(cols))
+	for i, c := range cols {
+		parts[i] = strings.ToLower(strings.TrimSpace(c))
+	}
+	return strings.Join(parts, ",")
 }
 
 func cellStr(v any) string {
@@ -785,23 +901,32 @@ func parseCatalogColumns(qr *QueryResult, family, schema, table string) []Column
 		} else {
 			col.Name = rowCellByKey(row, idx, "name", "column_name")
 			col.Label = col.Name
-			col.NativeType = rowCellByKey(row, idx, "native_type", "column_type", "type_name", "data_type")
-			nullStr := strings.ToUpper(rowCellByKey(row, idx, "is_nullable", "nullable"))
+			col.NativeType = resolveCatalogNativeType(row, idx)
+			nullStr := strings.ToUpper(strings.TrimSpace(rowCellByKey(row, idx, "is_nullable", "nullable")))
 			col.Nullable = nullStr == "YES" || nullStr == "Y" || nullStr == "1" || nullStr == "TRUE"
 			col.DefaultValue = rowCellByKey(row, idx, "default_value", "column_default", "column_def")
 			col.Comment = rowCellByKey(row, idx, "comment", "remarks")
-			keyStr := strings.ToUpper(rowCellByKey(row, idx, "column_key"))
-			col.PrimaryKey = keyStr == "PRI"
+			keyStr := strings.ToUpper(strings.TrimSpace(rowCellByKey(row, idx, "column_key")))
+			pkStr := strings.ToUpper(strings.TrimSpace(rowCellByKey(row, idx, "primary_key")))
+			col.PrimaryKey = keyStr == "PRI" || pkStr == "1" || pkStr == "TRUE" || pkStr == "T" || pkStr == "YES"
 			extra := strings.ToLower(rowCellByKey(row, idx, "extra", "is_identity", "is_autoincrement"))
 			col.AutoIncrement = strings.Contains(extra, "auto_increment") || extra == "1" || extra == "true" || extra == "yes"
-			if p, err := strconv.Atoi(rowCellByKey(row, idx, "precision", "column_size")); err == nil {
+			if p, err := strconv.Atoi(rowCellByKey(row, idx, "precision", "column_size", "character_maximum_length")); err == nil {
 				col.Precision = p
 			}
 			if s, err := strconv.Atoi(rowCellByKey(row, idx, "scale", "decimal_digits")); err == nil {
 				col.Scale = s
 			}
+			if explicitKind := strings.ToLower(strings.TrimSpace(rowCellByKey(row, idx, "kind"))); explicitKind != "" && explicitKind != "unknown" {
+				col.Kind = explicitKind
+			}
 		}
-		col.Kind = inferColumnKind(col.NativeType)
+		if col.PrimaryKey {
+			col.Nullable = false
+		}
+		if col.Kind == "" || col.Kind == "unknown" {
+			col.Kind = inferColumnKind(col.NativeType)
+		}
 		col.Schema = schema
 		col.Table = table
 		if col.Name != "" {
@@ -809,6 +934,96 @@ func parseCatalogColumns(qr *QueryResult, family, schema, table string) []Column
 		}
 	}
 	return cols
+}
+
+func resolveCatalogNativeType(row []any, idx map[string]int) string {
+	var numericFallback string
+	for _, key := range []string{"native_type", "column_type", "type_name", "data_type"} {
+		val := strings.TrimSpace(rowCellByKey(row, idx, key))
+		if val == "" {
+			continue
+		}
+		if _, err := strconv.Atoi(val); err == nil {
+			if numericFallback == "" {
+				numericFallback = val
+			}
+			continue
+		}
+		return val
+	}
+	if numericFallback != "" {
+		if code, err := strconv.Atoi(numericFallback); err == nil {
+			return jdbcTypeCodeToSQLName(code)
+		}
+	}
+	return ""
+}
+
+func jdbcTypeCodeToSQLName(code int) string {
+	switch code {
+	case -7:
+		return "BIT"
+	case -6:
+		return "TINYINT"
+	case 5:
+		return "SMALLINT"
+	case 4:
+		return "INTEGER"
+	case -5:
+		return "BIGINT"
+	case 6:
+		return "FLOAT"
+	case 7:
+		return "REAL"
+	case 8:
+		return "DOUBLE"
+	case 2:
+		return "NUMERIC"
+	case 3:
+		return "DECIMAL"
+	case 1:
+		return "CHAR"
+	case 12:
+		return "VARCHAR"
+	case -1:
+		return "LONGVARCHAR"
+	case -15:
+		return "NCHAR"
+	case -9:
+		return "NVARCHAR"
+	case -16:
+		return "LONGNVARCHAR"
+	case 91:
+		return "DATE"
+	case 92:
+		return "TIME"
+	case 93:
+		return "TIMESTAMP"
+	case 2013:
+		return "TIME WITH TIME ZONE"
+	case 2014:
+		return "TIMESTAMP WITH TIME ZONE"
+	case -2:
+		return "BINARY"
+	case -3:
+		return "VARBINARY"
+	case -4:
+		return "LONGVARBINARY"
+	case 2004:
+		return "BLOB"
+	case 2005:
+		return "CLOB"
+	case 2011:
+		return "NCLOB"
+	case 16:
+		return "BOOLEAN"
+	case 2003:
+		return "ARRAY"
+	case 2009:
+		return "XML"
+	default:
+		return "VARCHAR"
+	}
 }
 
 func inferColumnKind(nativeType string) string {
@@ -1032,15 +1247,51 @@ func parseCatalogConstraints(qr *QueryResult, family string) []ConstraintMeta {
 			order = append(order, name)
 		}
 		if c := rowCellByKey(row, idx, "column_name", "fkcolumn_name"); c != "" {
-			entry.Columns = append(entry.Columns, c)
+			entry.Columns = appendUniqueColumn(entry.Columns, c)
+		}
+		if colsRaw := rowCellByKey(row, idx, "columns"); colsRaw != "" {
+			for _, c := range splitConstraintColumnList(colsRaw) {
+				entry.Columns = appendUniqueColumn(entry.Columns, c)
+			}
 		}
 		if rc := rowCellByKey(row, idx, "ref_column", "pkcolumn_name"); rc != "" {
-			entry.RefColumns = append(entry.RefColumns, rc)
+			entry.RefColumns = appendUniqueColumn(entry.RefColumns, rc)
+		}
+		if refColsRaw := rowCellByKey(row, idx, "ref_columns"); refColsRaw != "" {
+			for _, rc := range splitConstraintColumnList(refColsRaw) {
+				entry.RefColumns = appendUniqueColumn(entry.RefColumns, rc)
+			}
 		}
 	}
 	out := make([]ConstraintMeta, 0, len(order))
 	for _, name := range order {
 		out = append(out, *byName[name])
+	}
+	return out
+}
+
+func appendUniqueColumn(cols []string, col string) []string {
+	c := strings.TrimSpace(col)
+	if c == "" || slices.Contains(cols, c) {
+		return cols
+	}
+	return append(cols, c)
+}
+
+func splitConstraintColumnList(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	trimmed = strings.TrimPrefix(trimmed, "[")
+	trimmed = strings.TrimSuffix(trimmed, "]")
+	var out []string
+	for part := range strings.SplitSeq(trimmed, ",") {
+		p := strings.TrimSpace(part)
+		p = strings.Trim(p, `"'`)
+		if p != "" {
+			out = append(out, p)
+		}
 	}
 	return out
 }

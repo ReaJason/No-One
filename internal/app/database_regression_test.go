@@ -251,3 +251,176 @@ func TestGetDatabaseExportArtifactRequiresSucceeded(t *testing.T) {
 		t.Fatalf("GetDatabaseExportArtifact(succeeded) = %+v err=%v", art, err)
 	}
 }
+
+func TestCheckDBConnectionAllowedRootsAllEnginesAndSQLGuard(t *testing.T) {
+	allowed := []string{"/var/data"}
+
+	deniedConns := []struct {
+		name    string
+		runtime string
+		conn    dbmanager.Connection
+	}{
+		{
+			name:    "generic_h2_file_outside",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "h2-file", Engine: dbmanager.EngineGeneric, URLOverride: "jdbc:h2:file:/etc/secret",
+			}},
+		},
+		{
+			name:    "generic_h2_direct_path_outside",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "h2-abs", Engine: dbmanager.EngineGeneric, URLOverride: "jdbc:h2:/etc/secret;IFEXISTS=TRUE",
+			}},
+		},
+		{
+			name:    "generic_h2_rel_path_outside",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "h2-rel", Engine: dbmanager.EngineGeneric, URLOverride: "jdbc:h2:./secret",
+			}},
+		},
+		{
+			name:    "generic_hsqldb_file_outside",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "hsql-file", Engine: dbmanager.EngineGeneric, URLOverride: "jdbc:hsqldb:file:/etc/secret",
+			}},
+		},
+		{
+			name:    "generic_derby_file_outside",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "derby-file", Engine: dbmanager.EngineGeneric, URLOverride: "jdbc:derby:/etc/secret;create=true",
+			}},
+		},
+		{
+			name:    "generic_unparseable_file_url",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "duckdb-file", Engine: dbmanager.EngineGeneric, URLOverride: "jdbc:duckdb:/etc/secret.duckdb",
+			}},
+		},
+		{
+			name:    "sqlserver_attachdbfilename_outside",
+			runtime: "dotnet",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name:                     "mssql-attach",
+				Engine:                   dbmanager.EngineSQLServer,
+				ConnectionStringOverride: `Server=(localdb)\MSSQLLocalDB;AttachDbFilename=/etc/secret.mdf;Integrated Security=True`,
+			}},
+		},
+		{
+			name:    "asp_sqlserver_attachdbfilename_outside",
+			runtime: "asp",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name:   "asp-attach",
+				Engine: dbmanager.EngineSQLServer,
+				ASP: &dbmanager.ASPConnectionOptions{
+					ConnectionStringOverride: "Provider=MSOLEDBSQL;Server=127.0.0.1;Initial File Name=/etc/secret.mdf;",
+				},
+			}},
+		},
+		{
+			name:    "mysql_ca_cert_path_outside",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "mysql-ca", Engine: dbmanager.EngineMySQL, Host: "127.0.0.1", CACertPath: "/etc/ssl/private/client.p12",
+			}},
+		},
+		{
+			name:    "pg_sslrootcert_property_outside",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "pg-tls-prop", Engine: dbmanager.EnginePostgreSQL, Host: "127.0.0.1",
+				Properties: map[string]string{"sslrootcert": "/etc/ssl/ca.pem"},
+			}},
+		},
+		{
+			name:    "mysql_keystore_url_property_outside",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "mysql-ks", Engine: dbmanager.EngineMySQL, Host: "127.0.0.1",
+				Properties: map[string]string{"trustCertificateKeyStoreUrl": "file:/etc/ssl/trust.jks"},
+			}},
+		},
+	}
+
+	for _, tc := range deniedConns {
+		t.Run("deny_"+tc.name, func(t *testing.T) {
+			err := checkDBConnectionAllowedRoots(tc.runtime, &tc.conn, allowed)
+			if dbErr, ok := errors.AsType[*dbmanager.Error](err); !ok || dbErr.Code != dbmanager.CodePathOutsideAllowedRoots {
+				t.Fatalf("checkDBConnectionAllowedRoots = %v, want path_outside_allowed_roots", err)
+			}
+		})
+	}
+
+	allowedConns := []struct {
+		name    string
+		runtime string
+		conn    dbmanager.Connection
+	}{
+		{
+			name:    "generic_h2_file_inside",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "h2-ok", Engine: dbmanager.EngineGeneric, URLOverride: "jdbc:h2:file:/var/data/app",
+			}},
+		},
+		{
+			name:    "generic_derby_memory",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "derby-mem", Engine: dbmanager.EngineGeneric, URLOverride: "jdbc:derby:memory:testdb;create=true",
+			}},
+		},
+		{
+			name:    "mysql_ca_inside",
+			runtime: "java",
+			conn: dbmanager.Connection{ConnectionConfig: dbmanager.ConnectionConfig{
+				Name: "mysql-ca-ok", Engine: dbmanager.EngineMySQL, Host: "127.0.0.1", CACertPath: "/var/data/ca.pem",
+			}},
+		},
+	}
+	for _, tc := range allowedConns {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			if err := checkDBConnectionAllowedRoots(tc.runtime, &tc.conn, allowed); err != nil {
+				t.Fatalf("checkDBConnectionAllowedRoots = %v, want nil", err)
+			}
+		})
+	}
+
+	// MCP execute/query rejects SQLite ATTACH DATABASE / VACUUM INTO outside allowed_roots before contacting remote site.
+	ctx := context.Background()
+	svc, err := Open(Options{WorkspaceDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	site, err := svc.CreateSite(ctx, CreateSiteInput{Name: "MCP-DB-Root-Site", Runtime: "java"})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	conn, err := svc.CreateDatabaseConnection(ctx, AdminActor(), site.ID, dbmanager.ConnectionConfig{
+		Name: "sandbox-sqlite", Engine: dbmanager.EngineSQLite, Path: "/var/data/app.db",
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabaseConnection: %v", err)
+	}
+	if _, err := svc.MCPExecuteDatabase(ctx, AdminActor(), site.ID, conn.ID, dbmanager.ExecuteRequest{
+		SQL: "ATTACH DATABASE '/etc/secret.db' AS ext",
+	}, allowed); err == nil {
+		t.Fatal("expected MCPExecuteDatabase to deny ATTACH outside allowed_roots")
+	} else if dbErr, ok := errors.AsType[*dbmanager.Error](err); !ok || dbErr.Code != dbmanager.CodePathOutsideAllowedRoots {
+		t.Fatalf("MCPExecuteDatabase ATTACH err = %v, want path_outside_allowed_roots", err)
+	}
+	if _, err := svc.MCPExecuteDatabase(ctx, AdminActor(), site.ID, conn.ID, dbmanager.ExecuteRequest{
+		SQL: "VACUUM INTO '/tmp/leak.db'",
+	}, allowed); err == nil {
+		t.Fatal("expected MCPExecuteDatabase to deny VACUUM INTO outside allowed_roots")
+	} else if dbErr, ok := errors.AsType[*dbmanager.Error](err); !ok || dbErr.Code != dbmanager.CodePathOutsideAllowedRoots {
+		t.Fatalf("MCPExecuteDatabase VACUUM INTO err = %v, want path_outside_allowed_roots", err)
+	}
+}

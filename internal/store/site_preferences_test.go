@@ -231,3 +231,91 @@ func TestSiteConnectionPreferencesValidationAndRoundTrip(t *testing.T) {
 		t.Fatal("expected invalid connection patch rejection")
 	}
 }
+
+func TestSiteDatabasePerConnectionContextPreferences(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(filepath.Join(t.TempDir(), "dbprefs.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	if err := s.CreateSite(ctx, Site{
+		ID: "site-db-ctx", Name: "DB Context Site", Runtime: "java",
+		PSKHex: strings.Repeat("33", 32), CredentialRef: "db-ctx-key", CreatedAt: "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	first, err := s.PatchSiteWorkspacePreferences(ctx, "site-db-ctx", SiteWorkspacePreferences{
+		Database: &SiteDatabasePreferences{
+			ActiveConnectionID: new("conn_pg"),
+			SelectedDatabase:   new("app"),
+			SelectedSchema:     new("public"),
+			ConnectionContexts: map[string]SiteDatabaseConnContext{
+				"conn_pg": {Database: "app", Schema: "public"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("patch first connection context: %v", err)
+	}
+	if first.Database == nil || first.Database.ConnectionContexts["conn_pg"].Schema != "public" {
+		t.Fatalf("first database prefs = %+v", first.Database)
+	}
+
+	// Patching a second connection merges into ConnectionContexts while preserving conn_pg.
+	second, err := s.PatchSiteWorkspacePreferences(ctx, "site-db-ctx", SiteWorkspacePreferences{
+		Database: &SiteDatabasePreferences{
+			ActiveConnectionID: new("conn_derby"),
+			ConnectionContexts: map[string]SiteDatabaseConnContext{
+				"conn_derby": {Database: "testdb", Schema: "APP"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("patch second connection context: %v", err)
+	}
+	if second.Database.ConnectionContexts["conn_pg"].Database != "app" ||
+		second.Database.ConnectionContexts["conn_derby"].Schema != "APP" {
+		t.Fatalf("merged connection contexts = %+v", second.Database.ConnectionContexts)
+	}
+
+	// Clearing a single connection's context removes only that key.
+	cleared, err := s.PatchSiteWorkspacePreferences(ctx, "site-db-ctx", SiteWorkspacePreferences{
+		Database: &SiteDatabasePreferences{
+			ConnectionContexts: map[string]SiteDatabaseConnContext{
+				"conn_derby": {Database: "", Schema: ""},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("clear derby context: %v", err)
+	}
+	if _, exists := cleared.Database.ConnectionContexts["conn_derby"]; exists {
+		t.Fatalf("expected conn_derby context cleared, got %+v", cleared.Database.ConnectionContexts)
+	}
+	if cleared.Database.ConnectionContexts["conn_pg"].Schema != "public" {
+		t.Fatalf("expected conn_pg preserved, got %+v", cleared.Database.ConnectionContexts)
+	}
+
+	// Validation rejects empty keys and oversized schema values.
+	if _, err := s.PatchSiteWorkspacePreferences(ctx, "site-db-ctx", SiteWorkspacePreferences{
+		Database: &SiteDatabasePreferences{
+			ConnectionContexts: map[string]SiteDatabaseConnContext{
+				"   ": {Database: "x"},
+			},
+		},
+	}); err == nil {
+		t.Fatal("expected blank connection_contexts key to fail validation")
+	}
+	if _, err := s.PatchSiteWorkspacePreferences(ctx, "site-db-ctx", SiteWorkspacePreferences{
+		Database: &SiteDatabasePreferences{
+			ConnectionContexts: map[string]SiteDatabaseConnContext{
+				"conn_pg": {Schema: strings.Repeat("a", 257)},
+			},
+		},
+	}); err == nil {
+		t.Fatal("expected oversized schema to fail validation")
+	}
+}

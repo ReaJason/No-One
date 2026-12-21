@@ -248,8 +248,9 @@ func (s *Service) buildPersistentDBSiteContext(ctx context.Context, siteID strin
 	}, nil
 }
 
-// checkDBConnectionAllowedRoots enforces MCP allowed_roots against SQLite database paths
-// (including URL/connection-string overrides and compiled PluginConnectionSpec) and driver/CLI paths.
+// checkDBConnectionAllowedRoots enforces MCP allowed_roots against all local file paths
+// across all database engines (SQLite, Generic/Embedded JDBC H2/HSQLDB/Derby, connection-string
+// file attributes like AttachDbFilename/DBQ, TLS certificate/keystore paths, and driver/CLI paths).
 func checkDBConnectionAllowedRoots(runtime string, conn *dbmanager.Connection, allowedRoots []string) error {
 	if len(allowedRoots) == 0 || conn == nil {
 		return nil
@@ -264,23 +265,86 @@ func checkDBConnectionAllowedRoots(runtime string, conn *dbmanager.Connection, a
 		}
 		return nil
 	}
-	checkSQLiteOverride := func(raw, label string, strict bool) error {
+	checkTLSFileProp := func(rawVal, label string) error {
+		trimmed := strings.TrimSpace(rawVal)
+		if trimmed == "" {
+			return nil
+		}
+		if strings.HasPrefix(strings.ToLower(trimmed), "file:") {
+			paths, ok := extractSQLiteTargetValue(trimmed)
+			if !ok {
+				return dbmanager.NewError(dbmanager.CodePathOutsideAllowedRoots, fmt.Sprintf("%s %q cannot be reliably resolved inside allowed_roots", label, trimmed))
+			}
+			for _, p := range paths {
+				if err := checkPath(p, label); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		return checkPath(trimmed, label)
+	}
+	checkProps := func(props map[string]string, prefix string) error {
+		for k, v := range props {
+			if isFilePathTLSProperty(k) {
+				if err := checkTLSFileProp(v, prefix+"."+k); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	checkOverride := func(raw, label string, strictSQLite, isGeneric bool) error {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" {
 			return nil
 		}
-		paths, ok := extractSQLitePathsFromOverride(trimmed)
-		if !ok {
-			if strict || looksLikeSQLiteOverride(trimmed) {
+		// 1. SQLite URLs / overrides.
+		if strictSQLite || looksLikeSQLiteOverride(trimmed) {
+			paths, ok := extractSQLitePathsFromOverride(trimmed)
+			if !ok {
 				return dbmanager.NewError(
 					dbmanager.CodePathOutsideAllowedRoots,
 					fmt.Sprintf("%s cannot be reliably resolved to a SQLite file path while allowed_roots is configured", label),
 				)
 			}
-			return nil
+			for _, p := range paths {
+				if err := checkPath(p, label); err != nil {
+					return err
+				}
+			}
 		}
-		for _, p := range paths {
-			if err := checkPath(p, label); err != nil {
+		// 2. Embedded / Generic JDBC file-backed URLs (H2, HSQLDB, Derby, file:, etc.).
+		if paths, handled, ok := extractEmbeddedOrFileURLPaths(trimmed, isGeneric); handled {
+			if !ok {
+				return dbmanager.NewError(
+					dbmanager.CodePathOutsideAllowedRoots,
+					fmt.Sprintf("%s cannot be reliably resolved to a local file path while allowed_roots is configured", label),
+				)
+			}
+			for _, p := range paths {
+				if err := checkPath(p, label); err != nil {
+					return err
+				}
+			}
+		}
+		// 3. Query-string TLS file properties in URLs (e.g. ?sslrootcert=/etc/ca.pem).
+		if _, rawQuery, hasQuery := strings.Cut(trimmed, "?"); hasQuery {
+			if q, err := url.ParseQuery(rawQuery); err == nil {
+				for k, vals := range q {
+					if isFilePathTLSProperty(k) {
+						for _, v := range vals {
+							if err := checkTLSFileProp(v, label+"?"+k); err != nil {
+								return err
+							}
+						}
+					}
+				}
+			}
+		}
+		// 4. Connection-string file attributes across ALL engines (AttachDbFilename, DBQ, Initial File Name, path-like Data Source/Database, TLS props).
+		if strings.Contains(trimmed, "=") {
+			if err := checkConnStringFileAttributes(trimmed, label, checkPath, checkTLSFileProp); err != nil {
 				return err
 			}
 		}
@@ -288,47 +352,63 @@ func checkDBConnectionAllowedRoots(runtime string, conn *dbmanager.Connection, a
 	}
 
 	isSQLite := conn.Engine == dbmanager.EngineSQLite
-	if isSQLite {
-		if err := checkPath(conn.Path, "sqlite path"); err != nil {
-			return err
-		}
-		if err := checkPath(conn.Database, "sqlite database"); err != nil {
+	isGeneric := conn.Engine == dbmanager.EngineGeneric
+
+	if conn.Path != "" {
+		if err := checkPath(conn.Path, "connection path"); err != nil {
 			return err
 		}
 	}
-	if isSQLite || conn.Engine == dbmanager.EngineGeneric {
-		if err := checkSQLiteOverride(conn.URLOverride, "sqlite url_override", isSQLite); err != nil {
+	if isSQLite {
+		if err := checkPath(conn.Database, "sqlite database"); err != nil {
 			return err
 		}
-		if err := checkSQLiteOverride(conn.ConnectionStringOverride, "sqlite connection_string_override", isSQLite); err != nil {
+	} else if looksLikeLocalFilePath(conn.Database) {
+		if err := checkPath(conn.Database, "connection database"); err != nil {
 			return err
 		}
-		if conn.ASP != nil {
-			if err := checkSQLiteOverride(conn.ASP.ConnectionStringOverride, "sqlite asp.connection_string_override", isSQLite); err != nil {
+	}
+	if err := checkTLSFileProp(conn.CACertPath, "ca_cert_path"); err != nil {
+		return err
+	}
+	if err := checkProps(conn.Properties, "properties"); err != nil {
+		return err
+	}
+
+	if err := checkOverride(conn.URLOverride, "url_override", isSQLite, isGeneric); err != nil {
+		return err
+	}
+	if err := checkOverride(conn.ConnectionStringOverride, "connection_string_override", isSQLite, isGeneric); err != nil {
+		return err
+	}
+	if conn.ASP != nil {
+		if err := checkOverride(conn.ASP.ConnectionStringOverride, "asp.connection_string_override", isSQLite, isGeneric); err != nil {
+			return err
+		}
+	}
+	if conn.PHP != nil {
+		if err := checkOverride(conn.PHP.ODBCDSN, "php.odbc_dsn", isSQLite, isGeneric); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(runtime) != "" {
+		if spec, err := dbmanager.BuildConnectionSpec(runtime, conn.ConnectionConfig); err == nil && spec != nil {
+			if isSQLite {
+				if err := checkPath(spec.Database, "sqlite spec.database"); err != nil {
+					return err
+				}
+			}
+			if err := checkProps(spec.Props, "spec.props"); err != nil {
 				return err
 			}
-		}
-		if conn.PHP != nil {
-			if err := checkSQLiteOverride(conn.PHP.ODBCDSN, "sqlite php.odbc_dsn", isSQLite); err != nil {
+			if err := checkOverride(spec.URL, "spec.url", isSQLite, isGeneric); err != nil {
 				return err
 			}
-		}
-		if strings.TrimSpace(runtime) != "" {
-			if spec, err := dbmanager.BuildConnectionSpec(runtime, conn.ConnectionConfig); err == nil && spec != nil {
-				if isSQLite {
-					if err := checkPath(spec.Database, "sqlite spec.database"); err != nil {
-						return err
-					}
-				}
-				if err := checkSQLiteOverride(spec.URL, "sqlite spec.url", isSQLite); err != nil {
-					return err
-				}
-				if err := checkSQLiteOverride(spec.DSN, "sqlite spec.dsn", isSQLite); err != nil {
-					return err
-				}
-				if err := checkSQLiteOverride(spec.ConnStr, "sqlite spec.connstr", isSQLite); err != nil {
-					return err
-				}
+			if err := checkOverride(spec.DSN, "spec.dsn", isSQLite, isGeneric); err != nil {
+				return err
+			}
+			if err := checkOverride(spec.ConnStr, "spec.connstr", isSQLite, isGeneric); err != nil {
+				return err
 			}
 		}
 	}
@@ -350,6 +430,220 @@ func checkDBConnectionAllowedRoots(runtime string, conn *dbmanager.Connection, a
 	if conn.NodeJS != nil && strings.TrimSpace(conn.NodeJS.CLIPath) != "" {
 		if err := checkPath(conn.NodeJS.CLIPath, "nodejs cli_path"); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+func isFilePathTLSProperty(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "sslrootcert", "sslcert", "sslkey", "sslca", "ssl_ca", "ssl_cert", "ssl_key",
+		"ca_cert_path", "trustcertificatekeystoreurl", "clientcertificatekeystoreurl",
+		"keystore", "truststore", "cli_path":
+		return true
+	default:
+		return false
+	}
+}
+
+func looksLikeLocalFilePath(val string) bool {
+	v := strings.TrimSpace(val)
+	if v == "" {
+		return false
+	}
+	lower := strings.ToLower(v)
+	if strings.HasPrefix(lower, "file:") || strings.HasPrefix(v, "/") || strings.HasPrefix(v, `\`) ||
+		strings.HasPrefix(v, "./") || strings.HasPrefix(v, "../") || strings.HasPrefix(v, `.\`) ||
+		strings.HasPrefix(v, `..\`) || strings.HasPrefix(v, "~") {
+		return true
+	}
+	if len(v) >= 3 && ((v[0] >= 'A' && v[0] <= 'Z') || (v[0] >= 'a' && v[0] <= 'z')) && v[1] == ':' && (v[2] == '\\' || v[2] == '/') {
+		return true
+	}
+	for _, ext := range []string{".sqlite", ".sqlite3", ".db", ".s3db", ".mdf", ".ldf", ".mdb", ".accdb", ".mv.db", ".h2.db", ".script", ".fdb", ".duckdb"} {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractEmbeddedOrFileURLPaths(raw string, isGeneric bool) (paths []string, handled, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+
+	// Direct file: URI (e.g. file:/etc/secret.db or file:./dev.db)
+	if strings.HasPrefix(lower, "file:") {
+		p, valid := extractSQLiteTargetValue(trimmed)
+		return p, true, valid
+	}
+
+	// H2: jdbc:h2:...
+	if strings.HasPrefix(lower, "jdbc:h2:") {
+		sub := strings.TrimSpace(trimmed[len("jdbc:h2:"):])
+		mainPart, _, _ := strings.Cut(sub, ";")
+		mainPart = strings.TrimSpace(mainPart)
+		lowerMain := strings.ToLower(mainPart)
+		switch {
+		case strings.HasPrefix(lowerMain, "mem:"):
+			return nil, true, true
+		case strings.HasPrefix(lowerMain, "tcp://") || strings.HasPrefix(lowerMain, "ssl://"):
+			return nil, true, true
+		case strings.HasPrefix(lowerMain, "file:"):
+			p := strings.TrimSpace(mainPart[len("file:"):])
+			if p == "" || strings.HasPrefix(p, "~") {
+				return nil, true, false
+			}
+			return []string{p}, true, true
+		case strings.HasPrefix(lowerMain, "nio:") || strings.HasPrefix(lowerMain, "zip:") ||
+			strings.HasPrefix(lowerMain, "split:") || strings.HasPrefix(lowerMain, "async:") ||
+			strings.HasPrefix(lowerMain, "retry:"):
+			_, rest, _ := strings.Cut(mainPart, ":")
+			rest = strings.TrimSpace(rest)
+			if rest == "" || strings.HasPrefix(rest, "~") {
+				return nil, true, false
+			}
+			// Strip optional nested file: prefix (e.g. nio:file:/path)
+			if strings.HasPrefix(strings.ToLower(rest), "file:") {
+				rest = strings.TrimSpace(rest[len("file:"):])
+			}
+			if rest == "" || strings.HasPrefix(rest, "~") {
+				return nil, true, false
+			}
+			return []string{rest}, true, true
+		default:
+			if mainPart == "" || strings.HasPrefix(mainPart, "~") {
+				return nil, true, false
+			}
+			return []string{mainPart}, true, true
+		}
+	}
+
+	// HSQLDB: jdbc:hsqldb:...
+	if strings.HasPrefix(lower, "jdbc:hsqldb:") {
+		sub := strings.TrimSpace(trimmed[len("jdbc:hsqldb:"):])
+		mainPart, _, _ := strings.Cut(sub, ";")
+		mainPart = strings.TrimSpace(mainPart)
+		lowerMain := strings.ToLower(mainPart)
+		switch {
+		case strings.HasPrefix(lowerMain, "mem:"):
+			return nil, true, true
+		case strings.HasPrefix(lowerMain, "hsql://") || strings.HasPrefix(lowerMain, "hsqls://") ||
+			strings.HasPrefix(lowerMain, "http://") || strings.HasPrefix(lowerMain, "https://"):
+			return nil, true, true
+		case strings.HasPrefix(lowerMain, "file:"):
+			p := strings.TrimSpace(mainPart[len("file:"):])
+			if p == "" || strings.HasPrefix(p, "~") {
+				return nil, true, false
+			}
+			return []string{p}, true, true
+		default:
+			// Unparseable or resource-based HSQLDB target (e.g. res:) -> reject when allowed_roots active.
+			return nil, true, false
+		}
+	}
+
+	// Apache Derby: jdbc:derby:...
+	if strings.HasPrefix(lower, "jdbc:derby:") {
+		sub := strings.TrimSpace(trimmed[len("jdbc:derby:"):])
+		mainPart, _, _ := strings.Cut(sub, ";")
+		mainPart = strings.TrimSpace(mainPart)
+		lowerMain := strings.ToLower(mainPart)
+		switch {
+		case strings.HasPrefix(lowerMain, "memory:") || strings.EqualFold(lowerMain, ":memory:"):
+			return nil, true, true
+		case strings.HasPrefix(lowerMain, "//"):
+			return nil, true, true
+		case strings.HasPrefix(lowerMain, "directory:"):
+			p := strings.TrimSpace(mainPart[len("directory:"):])
+			if p == "" || strings.HasPrefix(p, "~") {
+				return nil, true, false
+			}
+			return []string{p}, true, true
+		case strings.HasPrefix(lowerMain, "jar:") || strings.HasPrefix(lowerMain, "classpath:"):
+			return nil, true, false
+		default:
+			if mainPart == "" || strings.HasPrefix(mainPart, "~") {
+				return nil, true, false
+			}
+			return []string{mainPart}, true, true
+		}
+	}
+
+	// Any other file-like generic JDBC URL (e.g. jdbc:duckdb:/path, jdbc:ucanaccess://..., jdbc:*:file:...)
+	if isGeneric && strings.HasPrefix(lower, "jdbc:") {
+		rest := trimmed[len("jdbc:"):]
+		if _, afterSub, hasColon := strings.Cut(rest, ":"); hasColon {
+			lowerAfter := strings.ToLower(strings.TrimSpace(afterSub))
+			if strings.HasPrefix(lowerAfter, "file:") || strings.HasPrefix(lowerAfter, "directory:") ||
+				strings.HasPrefix(lowerAfter, "/") || strings.HasPrefix(lowerAfter, "./") ||
+				strings.HasPrefix(lowerAfter, "../") || strings.Contains(lowerAfter, "file:") {
+				return nil, true, false
+			}
+		}
+	}
+	return nil, false, true
+}
+
+func checkConnStringFileAttributes(
+	raw string,
+	label string,
+	checkPath func(string, string) error,
+	checkTLSFileProp func(string, string) error,
+) error {
+	// Skip URL prefix before first ';' for JDBC URLs like jdbc:sqlserver://host;attachDbFilename=...
+	scan := raw
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "jdbc:") {
+		_, afterSemi, ok := strings.Cut(raw, ";")
+		if !ok {
+			return nil
+		}
+		scan = afterSemi
+	}
+	pairs := parseConnStringPairs(scan)
+	for _, kv := range pairs {
+		key := strings.ToLower(strings.Join(strings.Fields(kv[0]), " "))
+		val := strings.TrimSpace(kv[1])
+		if val == "" {
+			continue
+		}
+		if isFilePathTLSProperty(key) {
+			if err := checkTLSFileProp(val, label+"."+key); err != nil {
+				return err
+			}
+			continue
+		}
+		switch key {
+		case "attachdbfilename", "initial file name", "dbq", "filename", "uri":
+			if strings.HasPrefix(strings.ToLower(val), "file:") {
+				extracted, ok := extractSQLiteTargetValue(val)
+				if !ok {
+					return dbmanager.NewError(dbmanager.CodePathOutsideAllowedRoots, fmt.Sprintf("%s.%s cannot be resolved inside allowed_roots", label, key))
+				}
+				for _, p := range extracted {
+					if err := checkPath(p, label+"."+key); err != nil {
+						return err
+					}
+				}
+			} else if err := checkPath(val, label+"."+key); err != nil {
+				return err
+			}
+		case "data source", "datasource", "database", "dbname":
+			if looksLikeLocalFilePath(val) {
+				if strings.HasPrefix(strings.ToLower(val), "file:") {
+					extracted, ok := extractSQLiteTargetValue(val)
+					if !ok {
+						return dbmanager.NewError(dbmanager.CodePathOutsideAllowedRoots, fmt.Sprintf("%s.%s cannot be resolved inside allowed_roots", label, key))
+					}
+					for _, p := range extracted {
+						if err := checkPath(p, label+"."+key); err != nil {
+							return err
+						}
+					}
+				} else if err := checkPath(val, label+"."+key); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil
@@ -850,6 +1144,16 @@ func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID
 		})
 		return nil, err
 	}
+	if len(allowedRoots) > 0 && strings.TrimSpace(req.SQL) != "" {
+		if err := dbmanager.CheckSQLFileAccessAllowedRoots(dbmanager.FamilyForEngine(conn.Engine), req.SQL, nil, allowedRoots); err != nil {
+			s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
+				Summary: "Database query file target outside allowed_roots",
+				Params:  map[string]any{"connection_id": connID, "sql": req.SQL},
+				Result:  dbErrorResultDetails(err),
+			})
+			return nil, err
+		}
+	}
 
 	var roClass dbmanager.ReadOnlyClassification
 	if (enforceReadOnly || req.ReadOnly) && strings.TrimSpace(req.SQL) != "" {
@@ -1010,6 +1314,17 @@ func (s *Service) executeDatabaseInternal(ctx context.Context, actor Actor, site
 			HighRisk: true,
 		})
 		return nil, err
+	}
+	if len(allowedRoots) > 0 && (strings.TrimSpace(req.SQL) != "" || len(req.Statements) > 0) {
+		if err := dbmanager.CheckSQLFileAccessAllowedRoots(dbmanager.FamilyForEngine(conn.Engine), req.SQL, req.Statements, allowedRoots); err != nil {
+			s.logActivityWithDetails(ctx, actor, "database.exec", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
+				Summary:  "Database execute file target outside allowed_roots",
+				Params:   map[string]any{"connection_id": connID, "sql": req.SQL, "atomic": req.Atomic},
+				Result:   dbErrorResultDetails(err),
+				HighRisk: true,
+			})
+			return nil, err
+		}
 	}
 	timeout := max(s.fileTimeout, time.Duration(req.TimeoutMS)*time.Millisecond+5*time.Second)
 	siteCtx, cleanup, err := s.buildDBSiteContext(ctx, siteID, timeout)

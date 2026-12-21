@@ -559,11 +559,12 @@ type CatalogResult struct {
 }
 
 type MutateOperation struct {
-	Op     string         `json:"op"` // insert | update | delete
-	Schema string         `json:"schema,omitempty"`
-	Table  string         `json:"table,omitempty"`
-	Keys   map[string]any `json:"keys,omitempty"`
-	Values map[string]any `json:"values,omitempty"`
+	Op          string            `json:"op"` // insert | update | delete
+	Schema      string            `json:"schema,omitempty"`
+	Table       string            `json:"table,omitempty"`
+	Keys        map[string]any    `json:"keys,omitempty"`
+	Values      map[string]any    `json:"values,omitempty"`
+	ColumnTypes map[string]string `json:"column_types,omitempty"`
 }
 
 type MutateRequest struct {

@@ -193,14 +193,22 @@ func (m *Manager) StartExport(
 			return nil, NewError(CodeInvalidArgument, "table_ref.table is required for ddl export")
 		}
 	} else {
+		fam := FamilyForEngine(conn.Engine)
 		if sourceSQL == "" {
 			if req.TableRef == nil || strings.TrimSpace(req.TableRef.Table) == "" {
 				return nil, NewError(CodeInvalidArgument, "source_sql or table_ref.table is required")
 			}
-			fam := FamilyForEngine(conn.Engine)
+			if w := strings.TrimSpace(req.TableRef.Where); w != "" {
+				if wErr := validateExportWhereClause(fam, w); wErr != nil {
+					return nil, wErr
+				}
+			}
 			sourceSQL = buildTableSelectSQL(fam, req.TableRef)
+			if ro := ClassifyReadOnly(fam, sourceSQL); !ro.Allowed {
+				return nil, NewError(CodeReadOnlyViolation, "export table filter must be read-only: "+ro.Reason)
+			}
 		} else {
-			stmts, sErr := SplitStatements(FamilyForEngine(conn.Engine), sourceSQL)
+			stmts, sErr := SplitStatements(fam, sourceSQL)
 			if sErr != nil {
 				return nil, sErr
 			}
@@ -208,6 +216,9 @@ func (m *Manager) StartExport(
 				return nil, NewError(CodeInvalidArgument, "export source_sql must be a single SELECT statement")
 			}
 			sourceSQL = stmts[0].Text
+			if ro := ClassifyReadOnly(fam, sourceSQL); !ro.Allowed {
+				return nil, NewError(CodeReadOnlyViolation, "export source_sql must be read-only: "+ro.Reason)
+			}
 		}
 	}
 
@@ -608,6 +619,7 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 				MaxBytes:     MaxBytesLimit,
 				PreviewBytes: previewBytes,
 				TimeoutMS:    conn.QueryTimeoutMS,
+				ReadOnly:     true,
 				SkipHistory:  true,
 			})
 			if err == nil && qr != nil && qr.CursorID != "" {
@@ -624,6 +636,7 @@ func (m *Manager) executeExportPipeline(ctx context.Context, state *activeExport
 				MaxBytes:     MaxBytesLimit,
 				PreviewBytes: previewBytes,
 				TimeoutMS:    conn.QueryTimeoutMS,
+				ReadOnly:     true,
 				SkipHistory:  true,
 			})
 		}
@@ -748,6 +761,32 @@ func stripPaginationHelperColumn(family string, cols []ColumnMeta, rows [][]any)
 		}
 	}
 	return trimmedCols, trimmedRows
+}
+
+func validateExportWhereClause(family, whereClause string) error {
+	stmts, err := SplitStatements(family, whereClause)
+	if err != nil {
+		return err
+	}
+	if len(stmts) != 1 {
+		return NewError(CodeReadOnlyViolation, "export where clause must not contain multiple statements")
+	}
+	tokens, err := tokenizeSQL(family, stmts[0].Text)
+	if err != nil {
+		return err
+	}
+	for idx, tok := range tokens {
+		if tok.kind == tokExecutableComment {
+			return NewError(CodeReadOnlyViolation, "export where clause must not contain executable comments")
+		}
+		if tok.kind == tokPunct && tok.text == ";" {
+			return NewError(CodeReadOnlyViolation, "export where clause must not contain statement terminators")
+		}
+		if isDMLKeywordAt(tokens, idx) {
+			return NewError(CodeReadOnlyViolation, fmt.Sprintf("export where clause contains forbidden write keyword %q", tok.upper))
+		}
+	}
+	return nil
 }
 
 func buildTableSelectSQL(family string, ref *ExportTableRef) string {

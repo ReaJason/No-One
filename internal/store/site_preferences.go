@@ -86,18 +86,26 @@ type SiteHTTPRepeaterPreferences struct {
 	RespTab         *string `json:"resp_tab,omitempty"`
 }
 
+type SiteDatabaseConnContext struct {
+	Database string `json:"database,omitempty"`
+	Schema   string `json:"schema,omitempty"`
+}
+
+const maxDatabaseConnectionContexts = 128
+
 type SiteDatabasePreferences struct {
-	ActiveConnectionID *string `json:"active_connection_id,omitempty"`
-	SelectedDatabase   *string `json:"selected_database,omitempty"`
-	SelectedSchema     *string `json:"selected_schema,omitempty"`
-	SidebarOpen        *bool   `json:"sidebar_open,omitempty"`
-	SidebarWidth       *int    `json:"sidebar_width,omitempty"`
-	InspectorOpen      *bool   `json:"inspector_open,omitempty"`
-	InspectorWidth     *int    `json:"inspector_width,omitempty"`
-	QuerySplitRatio    *int    `json:"query_split_ratio,omitempty"`
-	EditorFontSize     *int    `json:"editor_font_size,omitempty"`
-	DefaultPageSize    *int    `json:"default_page_size,omitempty"`
-	ExportFormat       *string `json:"export_format,omitempty"`
+	ActiveConnectionID *string                            `json:"active_connection_id,omitempty"`
+	SelectedDatabase   *string                            `json:"selected_database,omitempty"`
+	SelectedSchema     *string                            `json:"selected_schema,omitempty"`
+	ConnectionContexts map[string]SiteDatabaseConnContext `json:"connection_contexts,omitempty"`
+	SidebarOpen        *bool                              `json:"sidebar_open,omitempty"`
+	SidebarWidth       *int                               `json:"sidebar_width,omitempty"`
+	InspectorOpen      *bool                              `json:"inspector_open,omitempty"`
+	InspectorWidth     *int                               `json:"inspector_width,omitempty"`
+	QuerySplitRatio    *int                               `json:"query_split_ratio,omitempty"`
+	EditorFontSize     *int                               `json:"editor_font_size,omitempty"`
+	DefaultPageSize    *int                               `json:"default_page_size,omitempty"`
+	ExportFormat       *string                            `json:"export_format,omitempty"`
 }
 
 type SiteWorkspacePreferences struct {
@@ -351,6 +359,21 @@ func validateDatabasePreferences(p *SiteDatabasePreferences) error {
 	if p.SelectedSchema != nil && len(*p.SelectedSchema) > 256 {
 		return fmt.Errorf("database.selected_schema exceeds maximum length")
 	}
+	if len(p.ConnectionContexts) > maxDatabaseConnectionContexts {
+		return fmt.Errorf("database.connection_contexts exceeds maximum entries (%d)", maxDatabaseConnectionContexts)
+	}
+	for connID, connCtx := range p.ConnectionContexts {
+		trimmedID := strings.TrimSpace(connID)
+		if trimmedID == "" || len(trimmedID) > 128 {
+			return fmt.Errorf("database.connection_contexts key must be 1..128 characters")
+		}
+		if len(connCtx.Database) > 256 {
+			return fmt.Errorf("database.connection_contexts[%s].database exceeds maximum length", trimmedID)
+		}
+		if len(connCtx.Schema) > 256 {
+			return fmt.Errorf("database.connection_contexts[%s].schema exceeds maximum length", trimmedID)
+		}
+	}
 	if p.SidebarWidth != nil {
 		if err := validateIntRange("database.sidebar_width", *p.SidebarWidth, 160, 600); err != nil {
 			return err
@@ -569,6 +592,29 @@ func mergeSiteWorkspacePreferencesPayload(dst *siteWorkspacePreferencesPayload, 
 		if patch.Database.SelectedSchema != nil {
 			dst.Database.SelectedSchema = cloneStringPtr(patch.Database.SelectedSchema)
 		}
+		if patch.Database.ConnectionContexts != nil {
+			if dst.Database.ConnectionContexts == nil {
+				dst.Database.ConnectionContexts = make(map[string]SiteDatabaseConnContext, len(patch.Database.ConnectionContexts))
+			}
+			for rawID, rawCtx := range patch.Database.ConnectionContexts {
+				connID := strings.TrimSpace(rawID)
+				if connID == "" {
+					continue
+				}
+				norm := SiteDatabaseConnContext{
+					Database: strings.TrimSpace(rawCtx.Database),
+					Schema:   strings.TrimSpace(rawCtx.Schema),
+				}
+				if norm.Database == "" && norm.Schema == "" {
+					delete(dst.Database.ConnectionContexts, connID)
+					continue
+				}
+				dst.Database.ConnectionContexts[connID] = norm
+			}
+			if len(dst.Database.ConnectionContexts) == 0 {
+				dst.Database.ConnectionContexts = nil
+			}
+		}
 		if patch.Database.SidebarOpen != nil {
 			dst.Database.SidebarOpen = cloneBoolPtr(patch.Database.SidebarOpen)
 		}
@@ -670,6 +716,9 @@ func (s *Store) PatchSiteWorkspacePreferences(
 	}
 
 	mergeSiteWorkspacePreferencesPayload(&payload, patch)
+	if payload.Database != nil && len(payload.Database.ConnectionContexts) > maxDatabaseConnectionContexts {
+		return nil, fmt.Errorf("database.connection_contexts exceeds maximum entries (%d)", maxDatabaseConnectionContexts)
+	}
 
 	encoded, err := json.Marshal(payload)
 	if err != nil {

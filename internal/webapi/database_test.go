@@ -194,6 +194,29 @@ func TestDatabaseWebAPICRUDHistorySavedQueriesAndOpsec(t *testing.T) {
 	if sqList.Code != http.StatusOK || !strings.Contains(sqList.Body.String(), "list users v2") {
 		t.Fatalf("list saved queries = %d: %s", sqList.Code, sqList.Body.String())
 	}
+	// Saved queries connection_id filter returns matching queries and excludes others.
+	sqCreateOther := reqJSON(http.MethodPost, "/api/sites/"+site.ID+"/database/saved-queries", map[string]any{
+		"name":     "site-wide query",
+		"sql_text": "SELECT 1",
+	})
+	if sqCreateOther.Code != http.StatusCreated {
+		t.Fatalf("create second saved query = %d: %s", sqCreateOther.Code, sqCreateOther.Body.String())
+	}
+	sqFiltered := reqJSON(http.MethodGet, "/api/sites/"+site.ID+"/database/saved-queries?connection_id="+connID, nil)
+	if sqFiltered.Code != http.StatusOK || !strings.Contains(sqFiltered.Body.String(), "list users v2") || strings.Contains(sqFiltered.Body.String(), "site-wide query") {
+		t.Fatalf("filtered saved queries = %d: %s", sqFiltered.Code, sqFiltered.Body.String())
+	}
+	sqFilteredNone := reqJSON(http.MethodGet, "/api/sites/"+site.ID+"/database/saved-queries?connection_id=dbconn_nonexistent", nil)
+	if sqFilteredNone.Code != http.StatusOK || strings.Contains(sqFilteredNone.Body.String(), "list users v2") {
+		t.Fatalf("nonexistent connection_id filter = %d: %s", sqFilteredNone.Code, sqFilteredNone.Body.String())
+	}
+	// Inspect drivers with nonexistent connection_id returns 404 instead of silently ignoring lookup error.
+	badDrvRec := reqJSON(http.MethodPost, "/api/sites/"+site.ID+"/database/drivers/inspect", map[string]any{
+		"connection_id": "dbconn_does_not_exist",
+	})
+	if badDrvRec.Code != http.StatusNotFound {
+		t.Fatalf("drivers inspect nonexistent connection_id status = %d, want 404 (%s)", badDrvRec.Code, badDrvRec.Body.String())
+	}
 	sqDel := reqJSON(http.MethodDelete, "/api/sites/"+site.ID+"/database/saved-queries/"+sqResp.Query.ID, nil)
 	if sqDel.Code != http.StatusOK {
 		t.Fatalf("delete saved query = %d: %s", sqDel.Code, sqDel.Body.String())

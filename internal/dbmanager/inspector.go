@@ -197,6 +197,9 @@ func extractInspectorPayloadJSON(data map[string]any) ([]byte, error) {
 			}
 			raw = decompressed
 		}
+		if len(raw) > MaxUncompressedJSONBytes {
+			return nil, NewError(CodeResultTooLarge, fmt.Sprintf("db.inspector result size %d exceeds %d byte limit", len(raw), MaxUncompressedJSONBytes))
+		}
 		if hasSZ && szVal > 0 && len(raw) != szVal {
 			return nil, NewError(CodeExecFailed, fmt.Sprintf("db.inspector result size mismatch: got %d bytes, sz=%d", len(raw), szVal))
 		}
@@ -221,6 +224,9 @@ func extractInspectorPayloadJSON(data map[string]any) ([]byte, error) {
 			return nil, NewError(CodeExecFailed, "decode db.inspector gz64 payload: "+err.Error())
 		}
 		return gunzipLimited(decoded, MaxUncompressedJSONBytes)
+	}
+	if len(dBytes) > MaxUncompressedJSONBytes {
+		return nil, NewError(CodeResultTooLarge, fmt.Sprintf("db.inspector result size %d exceeds %d byte limit", len(dBytes), MaxUncompressedJSONBytes))
 	}
 	return dBytes, nil
 }
@@ -1394,20 +1400,139 @@ func confidencePriority(confidence string) int {
 	}
 }
 
-func candidateFingerprint(c DiscoveredDatabaseCandidate) string {
-	engine := strings.ToLower(strings.TrimSpace(c.Engine))
-	host := strings.ToLower(strings.TrimSpace(c.Host))
-	port := strconv.Itoa(c.Port)
-	database := strings.ToLower(strings.TrimSpace(c.Database))
-	schema := strings.ToLower(strings.TrimSpace(c.Schema))
-	dbPath := strings.TrimSpace(c.Path)
-	rawURL := strings.TrimSpace(c.URL)
-	connStr := strings.TrimSpace(c.ConnectionString)
-	username := strings.ToLower(strings.TrimSpace(c.Username))
-	if engine == EngineSQLite {
-		return strings.Join([]string{engine, "", "0", "", "", dbPath, rawURL, connStr, ""}, "|")
+func cleanCanonicalDBPath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return ""
 	}
-	return strings.Join([]string{engine, host, port, database, schema, dbPath, rawURL, connStr, username}, "|")
+	if strings.EqualFold(p, ":memory:") {
+		return ":memory:"
+	}
+	lower := strings.ToLower(p)
+	if strings.HasPrefix(lower, "file:") {
+		if u, err := url.Parse(p); err == nil {
+			target := strings.TrimSpace(u.Path)
+			if target == "" {
+				target = strings.TrimSpace(u.Opaque)
+			}
+			if target != "" {
+				p = target
+			}
+		}
+	}
+	p = stripQueryFragment(p)
+	p = strings.ReplaceAll(p, `\`, "/")
+	if len(p) >= 3 && p[0] == '/' && ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
+		p = p[1:]
+	}
+	if p == "" {
+		return ""
+	}
+	cleaned := path.Clean(p)
+	if len(cleaned) >= 2 && cleaned[1] == ':' {
+		cleaned = strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+
+type canonicalConnFields struct {
+	engine      string
+	host        string
+	port        int
+	database    string
+	schema      string
+	cleanedPath string
+	username    string
+}
+
+func canonicalFieldsFromConfig(cfg ConnectionConfig) canonicalConnFields {
+	norm := cfg.Normalized()
+	out := canonicalConnFields{
+		engine:      norm.Engine,
+		host:        strings.ToLower(strings.TrimSpace(norm.Host)),
+		port:        norm.Port,
+		database:    strings.ToLower(strings.TrimSpace(norm.Database)),
+		schema:      strings.ToLower(strings.TrimSpace(norm.Schema)),
+		cleanedPath: cleanCanonicalDBPath(norm.Path),
+		username:    strings.ToLower(strings.TrimSpace(norm.Username)),
+	}
+
+	// Fill missing structured fields from URLOverride or ConnectionStringOverride so
+	// equivalent connections using different syntax produce identical canonical fingerprints.
+	var parsed ParsedConnectionInfo
+	if norm.URLOverride != "" {
+		parsed = ParseConnectionURL(norm.URLOverride)
+	}
+	if norm.ConnectionStringOverride != "" {
+		parsed = mergeParsedConnectionInfo(parsed, ParseConnectionURL(norm.ConnectionStringOverride))
+	}
+	if norm.ASP != nil && strings.TrimSpace(norm.ASP.ConnectionStringOverride) != "" {
+		parsed = mergeParsedConnectionInfo(parsed, ParseConnectionURL(norm.ASP.ConnectionStringOverride))
+	}
+	if out.engine == "" || out.engine == EngineGeneric {
+		if parsed.Engine != "" {
+			out.engine = parsed.Engine
+		}
+	}
+	if out.host == "" {
+		out.host = strings.ToLower(strings.TrimSpace(parsed.Host))
+	}
+	if out.port == 0 && parsed.Port > 0 {
+		out.port = parsed.Port
+	}
+	if out.port == 0 {
+		if spec, ok := LookupEngine(out.engine); ok && spec.DefaultPort > 0 {
+			out.port = spec.DefaultPort
+		}
+	}
+	if out.database == "" {
+		out.database = strings.ToLower(strings.TrimSpace(parsed.Database))
+	}
+	if out.schema == "" {
+		out.schema = strings.ToLower(strings.TrimSpace(parsed.Schema))
+	}
+	if out.cleanedPath == "" {
+		out.cleanedPath = cleanCanonicalDBPath(parsed.Path)
+	}
+	if out.engine == EngineSQLite && out.cleanedPath == "" && out.database != "" {
+		out.cleanedPath = cleanCanonicalDBPath(norm.Database)
+		if out.cleanedPath == "" {
+			out.cleanedPath = cleanCanonicalDBPath(parsed.Database)
+		}
+	}
+	if out.username == "" {
+		out.username = strings.ToLower(strings.TrimSpace(parsed.Username))
+	}
+	return out
+}
+
+func candidateFingerprint(c DiscoveredDatabaseCandidate) string {
+	cfg := c.SuggestedConfig
+	if cfg.Engine == "" {
+		cfg = ConnectionConfig{
+			Engine:                   c.Engine,
+			Host:                     c.Host,
+			Port:                     c.Port,
+			Database:                 c.Database,
+			Schema:                   c.Schema,
+			Path:                     c.Path,
+			Username:                 c.Username,
+			URLOverride:              c.URL,
+			ConnectionStringOverride: c.ConnectionString,
+		}
+	}
+	f := canonicalFieldsFromConfig(cfg)
+	if f.engine == EngineSQLite {
+		if f.cleanedPath != "" {
+			return strings.Join([]string{f.engine, "", "0", "", "", f.cleanedPath, ""}, "|")
+		}
+		return strings.Join([]string{f.engine, "", "0", "", "", "", strings.TrimSpace(firstNonEmpty(c.URL, c.ConnectionString))}, "|")
+	}
+	if f.host == "" && f.cleanedPath == "" && f.database == "" {
+		fallback := strings.TrimSpace(firstNonEmpty(c.URL, c.ConnectionString, cfg.URLOverride, cfg.ConnectionStringOverride))
+		return strings.Join([]string{f.engine, "", strconv.Itoa(f.port), "", f.schema, "", f.username, fallback}, "|")
+	}
+	return strings.Join([]string{f.engine, f.host, strconv.Itoa(f.port), f.database, f.schema, f.cleanedPath, f.username}, "|")
 }
 
 func candidateStableID(fp string) string {
@@ -1468,42 +1593,59 @@ func mergeCandidateSecondaryFields(primary, secondary DiscoveredDatabaseCandidat
 }
 
 func matchExistingConnection(cand DiscoveredDatabaseCandidate, existingConns []Connection) string {
-	sug := cand.SuggestedConfig.Normalized()
+	cf := canonicalFieldsFromConfig(cand.SuggestedConfig)
+	candURL := strings.TrimSpace(cand.SuggestedConfig.URLOverride)
+	candCS := strings.TrimSpace(cand.SuggestedConfig.ConnectionStringOverride)
 	for _, conn := range existingConns {
-		norm := conn.Normalized()
-		if !strings.EqualFold(norm.Engine, sug.Engine) {
+		ef := canonicalFieldsFromConfig(conn.ConnectionConfig)
+		if !strings.EqualFold(ef.engine, cf.engine) {
 			continue
 		}
-		if sug.Engine == EngineSQLite {
-			candPath := strings.TrimSpace(firstNonEmpty(sug.Path, sug.Database))
-			connPath := strings.TrimSpace(firstNonEmpty(norm.Path, norm.Database))
-			if candPath != "" && candPath == connPath {
+		if cf.engine == EngineSQLite {
+			if cf.cleanedPath != "" && cf.cleanedPath == ef.cleanedPath {
 				return conn.ID
 			}
-			if sug.URLOverride != "" && sug.URLOverride == norm.URLOverride {
+			if candURL != "" && candURL == strings.TrimSpace(conn.URLOverride) {
 				return conn.ID
 			}
 			continue
 		}
-		if sug.URLOverride != "" && norm.URLOverride != "" && sug.URLOverride == norm.URLOverride {
+		if cf.engine == EngineGeneric {
+			if cf.cleanedPath != "" && ef.cleanedPath != "" && cf.cleanedPath == ef.cleanedPath {
+				return conn.ID
+			}
+			if cf.host != "" && cf.host == ef.host && cf.port == ef.port && cf.database == ef.database && (cf.username == "" || ef.username == "" || cf.username == ef.username) {
+				return conn.ID
+			}
+			if cf.host == "" && cf.cleanedPath == "" && cf.database != "" && cf.database == ef.database && cf.schema == ef.schema {
+				// Embedded in-memory generic databases (e.g. jdbc:h2:mem:testdb vs jdbc:derby:memory:testdb)
+				cDrv := ""
+				eDrv := ""
+				if cand.SuggestedConfig.Java != nil {
+					cDrv = strings.ToLower(strings.TrimSpace(cand.SuggestedConfig.Java.DriverClass))
+				}
+				if conn.Java != nil {
+					eDrv = strings.ToLower(strings.TrimSpace(conn.Java.DriverClass))
+				}
+				if cDrv == "" || eDrv == "" || cDrv == eDrv {
+					return conn.ID
+				}
+			}
+			if candURL != "" && candURL == strings.TrimSpace(conn.URLOverride) {
+				return conn.ID
+			}
+			if candCS != "" && candCS == strings.TrimSpace(conn.ConnectionStringOverride) {
+				return conn.ID
+			}
+			continue
+		}
+		if cf.host != "" && cf.host == ef.host && cf.port == ef.port && cf.database == ef.database && cf.username == ef.username && (cf.schema == "" || ef.schema == "" || cf.schema == ef.schema) {
 			return conn.ID
 		}
-		if sug.ConnectionStringOverride != "" && norm.ConnectionStringOverride != "" && sug.ConnectionStringOverride == norm.ConnectionStringOverride {
+		if candURL != "" && candURL == strings.TrimSpace(conn.URLOverride) {
 			return conn.ID
 		}
-		if sug.Engine == EngineGeneric {
-			if sug.Path != "" && norm.Path != "" && sug.Path == norm.Path {
-				return conn.ID
-			}
-			if sug.Host != "" && strings.EqualFold(sug.Host, norm.Host) && sug.Port == norm.Port && strings.EqualFold(sug.Database, norm.Database) {
-				return conn.ID
-			}
-			continue
-		}
-		if sug.Host != "" && strings.EqualFold(sug.Host, norm.Host) &&
-			sug.Port == norm.Port &&
-			strings.EqualFold(sug.Database, norm.Database) &&
-			strings.EqualFold(sug.Username, norm.Username) {
+		if candCS != "" && candCS == strings.TrimSpace(conn.ConnectionStringOverride) {
 			return conn.ID
 		}
 	}

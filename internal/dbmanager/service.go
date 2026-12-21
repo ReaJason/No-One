@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -823,6 +825,129 @@ func (m *Manager) CloseSessionForConnection(ctx context.Context, siteCtx *SiteCo
 	return nil
 }
 
+func isPostgreSQLFamilyEngine(engine string) bool {
+	switch strings.ToLower(strings.TrimSpace(engine)) {
+	case EnginePostgreSQL, EngineOpenGauss, EngineGaussDB, EngineKingbase:
+		return true
+	default:
+		return false
+	}
+}
+
+func isTransactionAbortSQLState(sqlState string) bool {
+	switch strings.ToUpper(strings.TrimSpace(sqlState)) {
+	case "25P02", "40001", "40P01":
+		return true
+	default:
+		return false
+	}
+}
+
+func isTransactionAbortError(engine string, err error) bool {
+	if err == nil {
+		return false
+	}
+	if dbErr, ok := errors.AsType[*Error](err); ok {
+		switch dbErr.Code {
+		case CodeConnectionLost, CodeSessionNotFound, CodeSessionExpired, CodeWorkerAffinityLost, CodePayloadExceedsCarrier:
+			return false
+		}
+		if isTransactionAbortSQLState(dbErr.SQLState) {
+			return true
+		}
+	}
+	return isPostgreSQLFamilyEngine(engine)
+}
+
+func (m *Manager) markSessionTxFailedIfActive(sess *ActiveSession, engine string, err error) {
+	if sess == nil || sess.Mode != "stateful" || sess.Transaction != "active" {
+		return
+	}
+	if !isTransactionAbortError(engine, err) {
+		return
+	}
+	m.mu.Lock()
+	if live := m.sessions[sess.SessionID]; live != nil && live.Transaction == "active" {
+		live.Transaction = "failed"
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) syncSessionFromResult(sess *ActiveSession, conn *Connection, qr *QueryResult) {
+	if sess == nil || sess.Mode != "stateful" || qr == nil {
+		return
+	}
+	reportedTx := ""
+	if qr.Session != nil {
+		tx := strings.ToLower(strings.TrimSpace(qr.Session.Transaction))
+		if tx == "none" || tx == "active" || tx == "failed" {
+			reportedTx = tx
+		}
+	}
+
+	batchAborted := false
+	if conn != nil && len(qr.Results) > 0 && reportedTx != "none" {
+		for _, sr := range qr.Results {
+			if sr.ErrorCode != "" || strings.EqualFold(sr.Kind, "error") {
+				if isTransactionAbortSQLState(sr.SQLState) || isPostgreSQLFamilyEngine(conn.Engine) {
+					batchAborted = true
+					break
+				}
+			}
+		}
+	}
+
+	var snapshot SessionState
+	m.mu.Lock()
+	if live := m.sessions[sess.SessionID]; live != nil {
+		if reportedTx != "" {
+			live.Transaction = reportedTx
+			if reportedTx == "none" {
+				live.TxReadOnly = false
+			}
+		}
+		if batchAborted && live.Transaction == "active" {
+			live.Transaction = "failed"
+		}
+		snapshot = SessionState{
+			SessionID:   live.SessionID,
+			Mode:        live.Mode,
+			Transaction: live.Transaction,
+			ReadOnly:    live.ReadOnly || live.TxReadOnly,
+			Database:    live.Database,
+			Schema:      live.Schema,
+		}
+	} else {
+		snapshot = SessionState{
+			SessionID:   sess.SessionID,
+			Mode:        sess.Mode,
+			Transaction: sess.Transaction,
+			ReadOnly:    sess.ReadOnly || sess.TxReadOnly,
+			Database:    sess.Database,
+			Schema:      sess.Schema,
+		}
+		if reportedTx != "" {
+			snapshot.Transaction = reportedTx
+		}
+	}
+	m.mu.Unlock()
+
+	if qr.Session == nil {
+		qr.Session = &snapshot
+	} else {
+		qr.Session.SessionID = snapshot.SessionID
+		qr.Session.Mode = snapshot.Mode
+		qr.Session.Transaction = snapshot.Transaction
+		qr.Session.ReadOnly = snapshot.ReadOnly
+		if qr.Session.Database == "" {
+			qr.Session.Database = snapshot.Database
+		}
+		if qr.Session.Schema == "" {
+			qr.Session.Schema = snapshot.Schema
+		}
+	}
+}
+
 func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connection, req QueryRequest) (*QueryResult, error) {
 	if len(req.SQL) > MaxSQLBytes {
 		return nil, NewError(CodeInvalidArgument, fmt.Sprintf("SQL exceeds %d byte limit", MaxSQLBytes))
@@ -842,6 +967,15 @@ func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connect
 		})
 	}
 
+	readOnlyChecked := false
+	if (req.ReadOnly || conn.ReadOnly) && strings.TrimSpace(req.SQL) != "" {
+		roClass := ClassifyReadOnly(FamilyForEngine(conn.Engine), req.SQL)
+		if !roClass.Allowed {
+			return nil, NewError(CodeReadOnlyViolation, "read-only query rejected: "+roClass.Reason)
+		}
+		readOnlyChecked = true
+	}
+
 	sess, err := m.acquireSessionExec(ctx, siteCtx.SiteID, conn, req.SessionID)
 	if err != nil {
 		return nil, err
@@ -850,6 +984,13 @@ func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connect
 
 	if err := validateSessionDatabaseContext(sess, conn.Engine, req.Database); err != nil {
 		return nil, err
+	}
+
+	if !readOnlyChecked && sess != nil && (sess.ReadOnly || sess.TxReadOnly) && strings.TrimSpace(req.SQL) != "" {
+		roClass := ClassifyReadOnly(FamilyForEngine(conn.Engine), req.SQL)
+		if !roClass.Allowed {
+			return nil, NewError(CodeReadOnlyViolation, "read-only query rejected: "+roClass.Reason)
+		}
 	}
 
 	cfg := conn.ConnectionConfig
@@ -887,6 +1028,7 @@ func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connect
 	decoded, _, err := m.invokePlugin(ctx, siteCtx, params, true, sess)
 	elapsed := time.Since(started).Milliseconds()
 	if err != nil {
+		m.markSessionTxFailedIfActive(sess, conn.Engine, err)
 		if !req.SkipHistory {
 			m.recordQueryHistory(siteCtx.SiteID, conn, req.SQL, "query", nil, err, elapsed)
 		}
@@ -899,6 +1041,7 @@ func (m *Manager) Query(ctx context.Context, siteCtx *SiteContext, conn *Connect
 	}
 	if sess != nil {
 		qr.SessionID = sess.SessionID
+		m.syncSessionFromResult(sess, conn, qr)
 		if qr.CursorID != "" {
 			m.mu.Lock()
 			if live := m.sessions[sess.SessionID]; live != nil {
@@ -995,6 +1138,7 @@ func (m *Manager) Execute(ctx context.Context, siteCtx *SiteContext, conn *Conne
 	decoded, _, err := m.invokePlugin(ctx, siteCtx, params, true, sess)
 	elapsed := time.Since(started).Milliseconds()
 	if err != nil {
+		m.markSessionTxFailedIfActive(sess, conn.Engine, err)
 		m.recordQueryHistory(siteCtx.SiteID, conn, rawSQLForHist, "exec", nil, err, elapsed)
 		return nil, err
 	}
@@ -1005,6 +1149,7 @@ func (m *Manager) Execute(ctx context.Context, siteCtx *SiteContext, conn *Conne
 	}
 	if sess != nil {
 		qr.SessionID = sess.SessionID
+		m.syncSessionFromResult(sess, conn, qr)
 	}
 	qr.HistoryID = m.recordQueryHistory(siteCtx.SiteID, conn, rawSQLForHist, qr.Kind, qr, nil, qr.ElapsedMS)
 	return qr, nil
@@ -1138,6 +1283,11 @@ func (m *Manager) CancelQuery(ctx context.Context, siteCtx *SiteContext, conn *C
 		TimeoutMS: 5000,
 	}, true, &sess)
 	if err != nil {
+		if dbErr, ok := errors.AsType[*Error](err); ok && dbErr.Code == CodeCapabilityUnsupported {
+			cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			m.evictAndBestEffortClose(cleanCtx, siteCtx, &sess)
+			cleanCancel()
+		}
 		return false, err
 	}
 	m.mu.Lock()
@@ -1162,8 +1312,29 @@ func (m *Manager) Transaction(ctx context.Context, siteCtx *SiteContext, conn *C
 	if sess == nil || sess.Mode != "stateful" {
 		return nil, NewError(CodeCapabilityUnsupported, "interactive transactions require an active stateful session")
 	}
-	if op == "begin" && sess.Transaction == "active" {
-		return nil, NewError(CodeTransactionStateError, "a transaction is already active on this session")
+	if op == "begin" && (sess.Transaction == "active" || sess.Transaction == "failed") {
+		return nil, NewError(CodeTransactionStateError, "a transaction is already open on this session")
+	}
+	if op == "commit" && sess.Transaction == "failed" {
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _, rbErr := m.invokePlugin(rbCtx, siteCtx, ActionParams{
+			Action:    "tx",
+			SID:       sess.RemoteSID,
+			Op:        "rollback",
+			TimeoutMS: 5000,
+		}, true, sess)
+		if rbErr == nil {
+			m.mu.Lock()
+			if live := m.sessions[sess.SessionID]; live != nil {
+				live.Transaction = "none"
+				live.TxReadOnly = false
+			}
+			m.mu.Unlock()
+		} else {
+			m.evictAndBestEffortClose(rbCtx, siteCtx, sess)
+		}
+		rbCancel()
+		return nil, NewError(CodeTransactionStateError, "transaction was aborted by an earlier error and was rolled back")
 	}
 	decoded, _, err := m.invokePlugin(ctx, siteCtx, ActionParams{
 		Action:    "tx",
@@ -1173,6 +1344,17 @@ func (m *Manager) Transaction(ctx context.Context, siteCtx *SiteContext, conn *C
 		TimeoutMS: 10000,
 	}, true, sess)
 	if err != nil {
+		if op == "commit" {
+			if dbErr, ok := errors.AsType[*Error](err); ok && dbErr.Code == CodeTransactionStateError &&
+				strings.Contains(strings.ToLower(dbErr.Message), "rolled back") {
+				m.mu.Lock()
+				if live := m.sessions[sess.SessionID]; live != nil {
+					live.Transaction = "none"
+					live.TxReadOnly = false
+				}
+				m.mu.Unlock()
+			}
+		}
 		return nil, err
 	}
 
@@ -1180,8 +1362,10 @@ func (m *Manager) Transaction(ctx context.Context, siteCtx *SiteContext, conn *C
 	if op == "begin" {
 		nextTx = "active"
 	}
-	if decoded.Result != nil && decoded.Result.Session != nil && decoded.Result.Session.Transaction != "" {
-		nextTx = decoded.Result.Session.Transaction
+	if decoded.Result != nil && decoded.Result.Session != nil {
+		if tx := strings.ToLower(strings.TrimSpace(decoded.Result.Session.Transaction)); tx == "none" || tx == "active" || tx == "failed" {
+			nextTx = tx
+		}
 	}
 
 	effectiveRO := sess.ReadOnly
@@ -1252,7 +1436,10 @@ func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperat
 			params := make([]BindParam, 0, len(cols))
 			for i, col := range cols {
 				quotedCols[i] = QuoteIdent(family, col)
-				bp, previewLit := valueToBindParam(family, op.Values[col])
+				bp, previewLit, valErr := valueToBindParam(family, col, op.Values[col], lookupColumnKind(op.ColumnTypes, col))
+				if valErr != nil {
+					return nil, valErr
+				}
 				params = append(params, bp)
 				placeholders[i] = Placeholder(runtime, engine, len(params))
 				previewVals[i] = previewLit
@@ -1279,7 +1466,10 @@ func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperat
 			var whereParts, previewWhereParts []string
 			var params []BindParam
 			for _, col := range valCols {
-				bp, previewLit := valueToBindParam(family, op.Values[col])
+				bp, previewLit, valErr := valueToBindParam(family, col, op.Values[col], lookupColumnKind(op.ColumnTypes, col))
+				if valErr != nil {
+					return nil, valErr
+				}
 				params = append(params, bp)
 				setParts = append(setParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), Placeholder(runtime, engine, len(params))))
 				previewSetParts = append(previewSetParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), previewLit))
@@ -1291,7 +1481,10 @@ func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperat
 					previewWhereParts = append(previewWhereParts, QuoteIdent(family, col)+" IS NULL")
 					continue
 				}
-				bp, previewLit := valueToBindParam(family, v)
+				bp, previewLit, valErr := valueToBindParam(family, col, v, lookupColumnKind(op.ColumnTypes, col))
+				if valErr != nil {
+					return nil, valErr
+				}
 				params = append(params, bp)
 				whereParts = append(whereParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), Placeholder(runtime, engine, len(params))))
 				previewWhereParts = append(previewWhereParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), previewLit))
@@ -1318,7 +1511,10 @@ func BuildMutationPlan(runtime, engine, schema, table string, ops []MutateOperat
 					previewWhereParts = append(previewWhereParts, QuoteIdent(family, col)+" IS NULL")
 					continue
 				}
-				bp, previewLit := valueToBindParam(family, v)
+				bp, previewLit, valErr := valueToBindParam(family, col, v, lookupColumnKind(op.ColumnTypes, col))
+				if valErr != nil {
+					return nil, valErr
+				}
 				params = append(params, bp)
 				whereParts = append(whereParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), Placeholder(runtime, engine, len(params))))
 				previewWhereParts = append(previewWhereParts, fmt.Sprintf("%s = %s", QuoteIdent(family, col), previewLit))
@@ -1371,7 +1567,8 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 	if strings.TrimSpace(req.Schema) == "" && len(req.Operations) > 0 {
 		req.Schema = strings.TrimSpace(req.Operations[0].Schema)
 	}
-	plan, err := BuildMutationPlan(siteCtx.Runtime, conn.Engine, req.Schema, req.Table, req.Operations)
+	ops := m.enrichMutationColumnTypes(ctx, siteCtx, conn, req)
+	plan, err := BuildMutationPlan(siteCtx.Runtime, conn.Engine, req.Schema, req.Table, ops)
 	if err != nil {
 		return nil, err
 	}
@@ -1408,6 +1605,9 @@ func (m *Manager) MutateRows(ctx context.Context, siteCtx *SiteContext, conn *Co
 
 	// Stateful session: run parameterized statements inside a transaction (or savepoint when already in an active tx).
 	if sess != nil && sess.Mode == "stateful" {
+		if sess.Transaction == "failed" {
+			return nil, NewError(CodeTransactionStateError, "current transaction is aborted; roll back the transaction before applying mutations")
+		}
 		family := FamilyForEngine(conn.Engine)
 		startedTx := false
 		usedSavepoint := false
@@ -1785,9 +1985,65 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 		}
 	}
 
-	queries, err := CatalogQueries(family, flavor, action, req.Database, req.Schema, req.Table, req.NamePattern, effectiveLimit)
-	if err != nil {
-		return nil, err
+	canMetaFallback := siteCtx.Runtime == "java" || siteCtx.Runtime == "dotnet"
+
+	// Generic / Embedded JDBC engines (H2, HSQLDB, Derby) must not run PostgreSQL pg_catalog
+	// or PostgreSQL information_schema SQL queries.
+	if isGenericOrEmbedded {
+		switch action {
+		case "databases":
+			catRes := &CatalogResult{
+				Action:    action,
+				Database:  req.Database,
+				Schema:    req.Schema,
+				Table:     req.Table,
+				Flavor:    flavor,
+				Source:    "meta_fallback",
+				Items:     []CatalogItem{},
+				Databases: []string{},
+			}
+			if dbName := strings.TrimSpace(conn.Database); dbName != "" {
+				catRes.Items = []CatalogItem{{Name: dbName, Type: "database"}}
+				catRes.Databases = []string{dbName}
+			}
+			m.storeCatalogCache(probeKey, siteCtx.SiteID, conn.ID, cacheSubKey, catRes)
+			return catRes, nil
+		case "triggers":
+			catRes := &CatalogResult{
+				Action:   action,
+				Database: req.Database,
+				Schema:   req.Schema,
+				Table:    req.Table,
+				Flavor:   flavor,
+				Source:   "meta_fallback",
+				Triggers: []TriggerMeta{},
+			}
+			m.storeCatalogCache(probeKey, siteCtx.SiteID, conn.ID, cacheSubKey, catRes)
+			return catRes, nil
+		case "routines":
+			catRes := &CatalogResult{
+				Action:   action,
+				Database: req.Database,
+				Schema:   req.Schema,
+				Table:    req.Table,
+				Flavor:   flavor,
+				Source:   "meta_fallback",
+				Routines: []RoutineMeta{},
+			}
+			m.storeCatalogCache(probeKey, siteCtx.SiteID, conn.ID, cacheSubKey, catRes)
+			return catRes, nil
+		}
+	}
+
+	var queries []string
+	if !isGenericOrEmbedded || (!canMetaFallback && action != "ddl") {
+		var qErr error
+		queries, qErr = CatalogQueries(family, flavor, action, req.Database, req.Schema, req.Table, req.NamePattern, effectiveLimit)
+		if qErr != nil {
+			return nil, qErr
+		}
+	} else if (action == "columns" || action == "indexes" || action == "constraints" || action == "foreign_keys" || action == "ddl") && strings.TrimSpace(req.Table) == "" {
+		return nil, NewError(CodeInvalidArgument, fmt.Sprintf("table is required for %s catalog", action))
 	}
 
 	closeCatalogCursor := func(res *QueryResult) {
@@ -1801,55 +2057,64 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 	var (
 		qr      *QueryResult
 		lastErr error
+		source  = "sql"
 	)
-	for _, sqlText := range queries {
-		qr, lastErr = m.Query(ctx, siteCtx, conn, QueryRequest{
-			SessionID:   req.SessionID,
-			Database:    req.Database,
-			Schema:      req.Schema,
-			SQL:         sqlText,
-			MaxRows:     effectiveLimit,
-			TimeoutMS:   conn.QueryTimeoutMS,
-			ReadOnly:    true,
-			SkipHistory: true,
-		})
-		if lastErr == nil && qr != nil {
-			closeCatalogCursor(qr)
-			break
-		}
-		if lastErr != nil && !isCatalogFallbackEligibleError(lastErr) {
-			return nil, lastErr
-		}
-	}
 
-	// Fallback to native driver metadata on Java & .NET for eligible catalog SQL errors,
-	// and for generic/embedded JDBC databases (H2, HSQLDB, Derby) when SQL queries fail or return empty.
-	// For action=="ddl", degrade smoothly to AssembleTableDDL instead of failing when viewdef errors on a table.
-	source := "sql"
-	canMetaFallback := siteCtx.Runtime == "java" || siteCtx.Runtime == "dotnet"
-	if lastErr != nil && len(queries) > 0 {
-		switch {
-		case action == "ddl" && isCatalogFallbackEligibleError(lastErr):
-			qr = nil
-		case isCatalogFallbackEligibleError(lastErr) && canMetaFallback:
-			fbRes, fbErr := m.tryMetaFallback(ctx, siteCtx, conn, req, action)
-			if fbErr != nil || fbRes == nil {
-				if !isGenericOrEmbedded || (action != "triggers" && action != "routines") {
-					return nil, lastErr
+	if isGenericOrEmbedded && canMetaFallback && action != "ddl" {
+		fbRes, fbErr := m.tryMetaFallback(ctx, siteCtx, conn, req, action)
+		if fbErr != nil {
+			return nil, fbErr
+		}
+		qr = fbRes
+		source = "meta_fallback"
+	} else if !isGenericOrEmbedded || action != "ddl" {
+		for _, sqlText := range queries {
+			isInternalDMTableDef := strings.HasPrefix(strings.ToUpper(strings.TrimSpace(sqlText)), "CALL SP_TABLEDEF(")
+			qr, lastErr = m.Query(ctx, siteCtx, conn, QueryRequest{
+				SessionID:   req.SessionID,
+				Database:    req.Database,
+				Schema:      req.Schema,
+				SQL:         sqlText,
+				MaxRows:     effectiveLimit,
+				TimeoutMS:   conn.QueryTimeoutMS,
+				ReadOnly:    !isInternalDMTableDef,
+				SkipHistory: true,
+			})
+			if lastErr == nil && qr != nil {
+				closeCatalogCursor(qr)
+				break
+			}
+			if lastErr != nil && !isCatalogFallbackEligibleError(lastErr) {
+				return nil, lastErr
+			}
+		}
+
+		// Fallback to native driver metadata on Java & .NET for eligible catalog SQL errors.
+		// For action=="ddl", degrade smoothly to AssembleTableDDL instead of failing when viewdef errors on a table.
+		if lastErr != nil && len(queries) > 0 {
+			switch {
+			case action == "ddl" && isCatalogFallbackEligibleError(lastErr):
+				qr = nil
+			case isCatalogFallbackEligibleError(lastErr) && canMetaFallback:
+				fbRes, fbErr := m.tryMetaFallback(ctx, siteCtx, conn, req, action)
+				if fbErr != nil || fbRes == nil {
+					if !isGenericOrEmbedded || (action != "triggers" && action != "routines") {
+						return nil, lastErr
+					}
+					qr = &QueryResult{Kind: "meta"}
+					source = "meta_fallback"
+				} else {
+					qr = fbRes
+					source = "meta_fallback"
 				}
-				qr = &QueryResult{Kind: "meta"}
-				source = "meta_fallback"
-			} else {
+			default:
+				return nil, lastErr
+			}
+		} else if isGenericOrEmbedded && canMetaFallback && action != "ddl" && (qr == nil || len(qr.Rows) == 0) {
+			if fbRes, fbErr := m.tryMetaFallback(ctx, siteCtx, conn, req, action); fbErr == nil && fbRes != nil && len(fbRes.Rows) > 0 {
 				qr = fbRes
 				source = "meta_fallback"
 			}
-		default:
-			return nil, lastErr
-		}
-	} else if isGenericOrEmbedded && canMetaFallback && action != "ddl" && (qr == nil || len(qr.Rows) == 0) {
-		if fbRes, fbErr := m.tryMetaFallback(ctx, siteCtx, conn, req, action); fbErr == nil && fbRes != nil && len(fbRes.Rows) > 0 {
-			qr = fbRes
-			source = "meta_fallback"
 		}
 	}
 
@@ -1962,7 +2227,11 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 		}
 		catRes.Indexes = idxs
 	case "constraints":
-		catRes.Constraints = parseCatalogConstraints(qr, family)
+		cons := parseCatalogConstraints(qr, family)
+		if family == FamilySQLite {
+			cons = m.enrichSQLiteConstraints(ctx, siteCtx, conn, req, effectiveLimit, closeCatalogCursor, cons)
+		}
+		catRes.Constraints = cons
 	case "foreign_keys":
 		catRes.ForeignKeys = parseCatalogConstraints(qr, family)
 	case "triggers":
@@ -1980,6 +2249,9 @@ func (m *Manager) LoadCatalog(ctx context.Context, siteCtx *SiteContext, conn *C
 					ddlText = cellStr(qr.Rows[0][lastCol])
 				}
 			}
+		}
+		if family == FamilySQLite && strings.TrimSpace(ddlText) != "" {
+			ddlText = m.appendSQLiteAssociatedDDL(ctx, siteCtx, conn, req, effectiveLimit, closeCatalogCursor, ddlText)
 		}
 		if strings.TrimSpace(ddlText) == "" {
 			colsRes, colsErr := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
@@ -2094,21 +2366,32 @@ func (m *Manager) tryMetaFallback(ctx context.Context, siteCtx *SiteContext, con
 	switch fbOp {
 	case "objects", "views":
 		fbOp = "tables"
-	case "constraints":
-		fbOp = "foreign_keys"
 	}
 	switch fbOp {
-	case "databases", "schemas", "tables", "columns", "indexes", "foreign_keys":
+	case "databases", "schemas", "tables", "columns", "indexes", "constraints", "foreign_keys":
 	default:
 		return nil, NewError(CodeCapabilityUnsupported, "meta_fallback unsupported for "+action)
 	}
+	res, err := m.invokeMetaFallbackOp(ctx, siteCtx, conn, req, action, fbOp)
+	if err != nil && fbOp == "constraints" {
+		if dbErr, ok := errors.AsType[*Error](err); ok &&
+			(dbErr.Code == CodeCapabilityUnsupported || dbErr.Code == CodeInvalidArgument) {
+			return m.invokeMetaFallbackOp(ctx, siteCtx, conn, req, action, "foreign_keys")
+		}
+	}
+	return res, err
+}
+
+func (m *Manager) invokeMetaFallbackOp(ctx context.Context, siteCtx *SiteContext, conn *Connection, req CatalogRequest, action, fbOp string) (*QueryResult, error) {
 	sess, err := m.acquireSessionExec(ctx, siteCtx.SiteID, conn, req.SessionID)
 	if err != nil {
 		return nil, err
 	}
 	defer m.releaseSessionExec(sess)
 
-	catFilter := map[string]any{}
+	catFilter := map[string]any{
+		"action": fbOp,
+	}
 	if db := strings.TrimSpace(req.Database); db != "" {
 		catFilter["catalog"] = db
 	}
@@ -2153,6 +2436,199 @@ func (m *Manager) tryMetaFallback(ctx context.Context, siteCtx *SiteContext, con
 		return nil, err
 	}
 	return decoded.Result, nil
+}
+
+func (m *Manager) enrichSQLiteConstraints(
+	ctx context.Context,
+	siteCtx *SiteContext,
+	conn *Connection,
+	req CatalogRequest,
+	effectiveLimit int,
+	closeCursor func(*QueryResult),
+	foreignKeys []ConstraintMeta,
+) []ConstraintMeta {
+	prefix := ""
+	if isSQLiteAttachedDB(req.Database) {
+		prefix = QuoteIdent(FamilySQLite, req.Database) + "."
+	}
+	var out []ConstraintMeta
+
+	// 1. PRIMARY KEY from PRAGMA table_info (columns where pk > 0, sorted by pk position).
+	tiSQL := fmt.Sprintf(`PRAGMA %stable_info(%s)`, prefix, QuoteStringLiteral(FamilySQLite, req.Table))
+	if tiQR, tiErr := m.Query(ctx, siteCtx, conn, QueryRequest{
+		SessionID:   req.SessionID,
+		Database:    req.Database,
+		Schema:      req.Schema,
+		SQL:         tiSQL,
+		MaxRows:     effectiveLimit,
+		TimeoutMS:   conn.QueryTimeoutMS,
+		ReadOnly:    true,
+		SkipHistory: true,
+	}); tiErr == nil && tiQR != nil {
+		closeCursor(tiQR)
+		idx := colIndexMap(tiQR.Columns)
+		type pkCol struct {
+			pos  int
+			name string
+		}
+		var pkCols []pkCol
+		for _, row := range tiQR.Rows {
+			pkStr := rowCellByKey(row, idx, "pk")
+			if pkStr == "" && len(row) > 5 {
+				pkStr = cellStr(row[5])
+			}
+			pos, err := strconv.Atoi(strings.TrimSpace(pkStr))
+			if err != nil || pos <= 0 {
+				continue
+			}
+			colName := rowCellByKey(row, idx, "name")
+			if colName == "" && len(row) > 1 {
+				colName = cellStr(row[1])
+			}
+			if colName != "" {
+				pkCols = append(pkCols, pkCol{pos: pos, name: colName})
+			}
+		}
+		if len(pkCols) > 0 {
+			sort.Slice(pkCols, func(i, j int) bool { return pkCols[i].pos < pkCols[j].pos })
+			names := make([]string, len(pkCols))
+			for i, p := range pkCols {
+				names[i] = p.name
+			}
+			out = append(out, ConstraintMeta{
+				Name:    "pk_" + req.Table,
+				Type:    "PRIMARY KEY",
+				Columns: names,
+			})
+		}
+	}
+
+	// 2. UNIQUE constraints from PRAGMA index_list where unique = 1 and origin != 'pk'.
+	ilSQL := fmt.Sprintf(`PRAGMA %sindex_list(%s)`, prefix, QuoteStringLiteral(FamilySQLite, req.Table))
+	if ilQR, ilErr := m.Query(ctx, siteCtx, conn, QueryRequest{
+		SessionID:   req.SessionID,
+		Database:    req.Database,
+		Schema:      req.Schema,
+		SQL:         ilSQL,
+		MaxRows:     effectiveLimit,
+		TimeoutMS:   conn.QueryTimeoutMS,
+		ReadOnly:    true,
+		SkipHistory: true,
+	}); ilErr == nil && ilQR != nil {
+		closeCursor(ilQR)
+		idx := colIndexMap(ilQR.Columns)
+		for _, row := range ilQR.Rows {
+			uStr := rowCellByKey(row, idx, "unique")
+			if uStr == "" && len(row) > 2 {
+				uStr = cellStr(row[2])
+			}
+			if uStr != "1" && !strings.EqualFold(uStr, "true") {
+				continue
+			}
+			origin := rowCellByKey(row, idx, "origin")
+			if origin == "" && len(row) > 3 {
+				origin = cellStr(row[3])
+			}
+			if strings.EqualFold(origin, "pk") {
+				continue
+			}
+			idxName := rowCellByKey(row, idx, "name")
+			if idxName == "" && len(row) > 1 {
+				idxName = cellStr(row[1])
+			}
+			if idxName == "" {
+				continue
+			}
+			var uCols []string
+			infoSQL := fmt.Sprintf(`PRAGMA %sindex_info(%s)`, prefix, QuoteStringLiteral(FamilySQLite, idxName))
+			if infoQR, infoErr := m.Query(ctx, siteCtx, conn, QueryRequest{
+				SessionID:   req.SessionID,
+				Database:    req.Database,
+				Schema:      req.Schema,
+				SQL:         infoSQL,
+				MaxRows:     effectiveLimit,
+				TimeoutMS:   conn.QueryTimeoutMS,
+				ReadOnly:    true,
+				SkipHistory: true,
+			}); infoErr == nil && infoQR != nil {
+				closeCursor(infoQR)
+				infoIdx := colIndexMap(infoQR.Columns)
+				for _, iRow := range infoQR.Rows {
+					colName := rowCellByKey(iRow, infoIdx, "name")
+					if colName == "" && len(iRow) > 2 {
+						colName = cellStr(iRow[2])
+					}
+					if colName != "" {
+						uCols = append(uCols, colName)
+					}
+				}
+			}
+			out = append(out, ConstraintMeta{
+				Name:    idxName,
+				Type:    "UNIQUE",
+				Columns: uCols,
+			})
+		}
+	}
+
+	// 3. FOREIGN KEY constraints from PRAGMA foreign_key_list.
+	out = append(out, foreignKeys...)
+	return out
+}
+
+func (m *Manager) appendSQLiteAssociatedDDL(
+	ctx context.Context,
+	siteCtx *SiteContext,
+	conn *Connection,
+	req CatalogRequest,
+	effectiveLimit int,
+	closeCursor func(*QueryResult),
+	baseDDL string,
+) string {
+	master := "sqlite_master"
+	if isSQLiteAttachedDB(req.Database) {
+		master = QuoteIdent(FamilySQLite, req.Database) + ".sqlite_master"
+	}
+	extraSQL := fmt.Sprintf(
+		`SELECT sql FROM %s WHERE tbl_name = %s AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY CASE type WHEN 'index' THEN 0 ELSE 1 END, name`,
+		master, QuoteStringLiteral(FamilySQLite, req.Table),
+	)
+	extraQR, extraErr := m.Query(ctx, siteCtx, conn, QueryRequest{
+		SessionID:   req.SessionID,
+		Database:    req.Database,
+		Schema:      req.Schema,
+		SQL:         extraSQL,
+		MaxRows:     effectiveLimit,
+		TimeoutMS:   conn.QueryTimeoutMS,
+		ReadOnly:    true,
+		SkipHistory: true,
+	})
+	if extraErr != nil || extraQR == nil || len(extraQR.Rows) == 0 {
+		return baseDDL
+	}
+	closeCursor(extraQR)
+	var b strings.Builder
+	trimmedBase := strings.TrimSpace(baseDDL)
+	b.WriteString(trimmedBase)
+	if !strings.HasSuffix(trimmedBase, ";") {
+		b.WriteByte(';')
+	}
+	idx := colIndexMap(extraQR.Columns)
+	for _, row := range extraQR.Rows {
+		stmt := strings.TrimSpace(rowCellByKey(row, idx, "sql"))
+		if stmt == "" && len(row) > 0 {
+			stmt = strings.TrimSpace(cellStr(row[0]))
+		}
+		if stmt == "" {
+			continue
+		}
+		b.WriteString("\n")
+		b.WriteString(stmt)
+		if !strings.HasSuffix(stmt, ";") {
+			b.WriteByte(';')
+		}
+	}
+	return b.String()
 }
 
 func (m *Manager) probeCacheKey(siteCtx *SiteContext, conn *Connection, epID [envelope.EndpointIDSize]byte, bootID string) string {
@@ -2241,42 +2717,389 @@ func sortedAnyMapKeys(m map[string]any) []string {
 	return keys
 }
 
-func valueToBindParam(family string, v any) (BindParam, string) {
+func (m *Manager) enrichMutationColumnTypes(ctx context.Context, siteCtx *SiteContext, conn *Connection, req MutateRequest) []MutateOperation {
+	if len(req.Operations) == 0 || strings.TrimSpace(req.Table) == "" {
+		return req.Operations
+	}
+	needsCatalog := false
+	for _, op := range req.Operations {
+		for col := range op.Keys {
+			if lookupColumnKind(op.ColumnTypes, col) == "" {
+				needsCatalog = true
+				break
+			}
+		}
+		if !needsCatalog {
+			for col := range op.Values {
+				if lookupColumnKind(op.ColumnTypes, col) == "" {
+					needsCatalog = true
+					break
+				}
+			}
+		}
+		if needsCatalog {
+			break
+		}
+	}
+	if !needsCatalog {
+		return req.Operations
+	}
+
+	var catalogCols []ColumnMeta
+	if siteCtx != nil && conn != nil {
+		catalogCols = m.lookupCachedTableColumns(siteCtx.SiteID, conn.ID, req.Database, req.Schema, req.Table)
+	}
+	if len(catalogCols) == 0 && siteCtx != nil && siteCtx.Invoke != nil {
+		catSessionID := req.SessionID
+		if catSessionID != "" {
+			if sess := m.getSession(catSessionID); sess != nil && sess.Mode == "stateful" && sess.Transaction != "none" {
+				// Avoid sending catalog probe SQL over a session with an open transaction so a fallback error cannot abort it.
+				catSessionID = ""
+			}
+		}
+		if colsRes, err := m.LoadCatalog(ctx, siteCtx, conn, CatalogRequest{
+			SessionID: catSessionID,
+			Action:    "columns",
+			Database:  req.Database,
+			Schema:    req.Schema,
+			Table:     req.Table,
+		}); err == nil && colsRes != nil {
+			catalogCols = colsRes.Columns
+		}
+	}
+	if len(catalogCols) == 0 {
+		return req.Operations
+	}
+
+	colKinds := make(map[string]string, len(catalogCols))
+	for _, c := range catalogCols {
+		kind := strings.ToLower(strings.TrimSpace(c.Kind))
+		if kind == "" || kind == "unknown" {
+			kind = inferColumnKind(c.NativeType)
+		}
+		if kind != "" && kind != "unknown" {
+			colKinds[strings.ToLower(strings.TrimSpace(c.Name))] = kind
+		}
+	}
+	if len(colKinds) == 0 {
+		return req.Operations
+	}
+
+	out := make([]MutateOperation, len(req.Operations))
+	for i, op := range req.Operations {
+		cloned := op
+		merged := make(map[string]string, len(op.ColumnTypes)+len(colKinds))
+		maps.Copy(merged, op.ColumnTypes)
+		for col := range op.Keys {
+			if lookupColumnKind(merged, col) == "" {
+				if k, ok := colKinds[strings.ToLower(strings.TrimSpace(col))]; ok {
+					merged[col] = k
+				}
+			}
+		}
+		for col := range op.Values {
+			if lookupColumnKind(merged, col) == "" {
+				if k, ok := colKinds[strings.ToLower(strings.TrimSpace(col))]; ok {
+					merged[col] = k
+				}
+			}
+		}
+		cloned.ColumnTypes = merged
+		out[i] = cloned
+	}
+	return out
+}
+
+func (m *Manager) lookupCachedTableColumns(siteID, connID, database, schema, table string) []ColumnMeta {
+	prefix := fmt.Sprintf("columns|%s|%s|%s|", database, schema, table)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, probe := range m.probeCache {
+		if probe.SiteID != siteID || probe.ConnectionID != connID {
+			continue
+		}
+		for subKey, res := range probe.Catalogs {
+			if strings.HasPrefix(subKey, prefix) && res != nil && len(res.Columns) > 0 {
+				return res.Columns
+			}
+		}
+	}
+	return nil
+}
+
+func lookupColumnKind(colTypes map[string]string, col string) string {
+	if len(colTypes) == 0 {
+		return ""
+	}
+	if k, ok := colTypes[col]; ok {
+		return normalizeColKind(k)
+	}
+	lowerCol := strings.ToLower(strings.TrimSpace(col))
+	for name, k := range colTypes {
+		if strings.ToLower(strings.TrimSpace(name)) == lowerCol {
+			return normalizeColKind(k)
+		}
+	}
+	return ""
+}
+
+func normalizeColKind(raw string) string {
+	k := strings.ToLower(strings.TrimSpace(raw))
+	if k == "" || k == "unknown" {
+		return ""
+	}
+	return k
+}
+
+func formatBoolPreviewLiteral(family string, b bool) string {
+	if family == FamilyOracle || family == FamilySQLServer {
+		if b {
+			return "1"
+		}
+		return "0"
+	}
+	if b {
+		return "TRUE"
+	}
+	return "FALSE"
+}
+
+func parseBoolValue(colName string, v any) (bool, error) {
 	switch x := v.(type) {
-	case nil:
-		return BindParam{Kind: "null", Value: nil}, "NULL"
 	case bool:
-		return BindParam{Kind: "bool", Value: x}, strings.ToUpper(strconv.FormatBool(x))
+		return x, nil
 	case int:
-		return BindParam{Kind: "int", Value: int64(x)}, strconv.Itoa(x)
+		if x == 0 {
+			return false, nil
+		}
+		if x == 1 {
+			return true, nil
+		}
 	case int64:
-		return BindParam{Kind: "int", Value: x}, strconv.FormatInt(x, 10)
+		if x == 0 {
+			return false, nil
+		}
+		if x == 1 {
+			return true, nil
+		}
+	case float64:
+		if x == 0 {
+			return false, nil
+		}
+		if x == 1 {
+			return true, nil
+		}
+	case json.Number:
+		switch strings.TrimSpace(x.String()) {
+		case "0":
+			return false, nil
+		case "1":
+			return true, nil
+		}
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "true", "1", "t", "yes":
+			return true, nil
+		case "false", "0", "f", "no":
+			return false, nil
+		}
+	}
+	return false, NewError(CodeInvalidArgument, fmt.Sprintf("invalid boolean value %v for column %q", v, colName))
+}
+
+func parseInt64Value(colName string, v any) (int64, error) {
+	switch x := v.(type) {
+	case int:
+		return int64(x), nil
+	case int64:
+		return x, nil
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) || math.Trunc(x) != x || x < math.MinInt64 || x > math.MaxInt64 {
+			return 0, NewError(CodeInvalidArgument, fmt.Sprintf("invalid integer value %v for column %q", v, colName))
+		}
+		return int64(x), nil
+	case json.Number:
+		s := strings.TrimSpace(x.String())
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return 0, NewError(CodeInvalidArgument, fmt.Sprintf("invalid integer value %q for column %q", s, colName))
+		}
+		return n, nil
+	case string:
+		s := strings.TrimSpace(x)
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return 0, NewError(CodeInvalidArgument, fmt.Sprintf("invalid integer value %q for column %q", x, colName))
+		}
+		return n, nil
+	default:
+		return 0, NewError(CodeInvalidArgument, fmt.Sprintf("invalid integer value %v for column %q", v, colName))
+	}
+}
+
+func isStrictDecimalLiteral(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[i] == '+' || s[i] == '-' {
+		i++
+		if i >= len(s) {
+			return false
+		}
+	}
+	intDigits := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		intDigits++
+		i++
+	}
+	fracDigits := 0
+	if i < len(s) && s[i] == '.' {
+		i++
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			fracDigits++
+			i++
+		}
+	}
+	if intDigits == 0 && fracDigits == 0 {
+		return false
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		expDigits := 0
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			expDigits++
+			i++
+		}
+		if expDigits == 0 {
+			return false
+		}
+	}
+	return i == len(s)
+}
+
+func parseDecimalStringValue(colName string, v any) (string, error) {
+	switch x := v.(type) {
+	case int:
+		return strconv.Itoa(x), nil
+	case int64:
+		return strconv.FormatInt(x, 10), nil
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return "", NewError(CodeInvalidArgument, fmt.Sprintf("invalid numeric value %v for column %q", v, colName))
+		}
+		return strconv.FormatFloat(x, 'f', -1, 64), nil
+	case json.Number:
+		s := strings.TrimSpace(x.String())
+		if !isStrictDecimalLiteral(s) {
+			return "", NewError(CodeInvalidArgument, fmt.Sprintf("invalid numeric value %q for column %q", s, colName))
+		}
+		return strings.TrimPrefix(s, "+"), nil
+	case string:
+		s := strings.TrimSpace(x)
+		if !isStrictDecimalLiteral(s) {
+			return "", NewError(CodeInvalidArgument, fmt.Sprintf("invalid numeric value %q for column %q", x, colName))
+		}
+		return strings.TrimPrefix(s, "+"), nil
+	default:
+		return "", NewError(CodeInvalidArgument, fmt.Sprintf("invalid numeric value %v for column %q", v, colName))
+	}
+}
+
+func valueToBindParam(family, colName string, v any, colKind string) (BindParam, string, error) {
+	if v == nil {
+		return BindParam{Kind: "null", Value: nil}, "NULL", nil
+	}
+
+	kind := normalizeColKind(colKind)
+	switch kind {
+	case "bool", "boolean":
+		b, err := parseBoolValue(colName, v)
+		if err != nil {
+			return BindParam{}, "", err
+		}
+		return BindParam{Kind: "bool", Value: b}, formatBoolPreviewLiteral(family, b), nil
+
+	case "int", "integer", "bigint", "smallint", "tinyint":
+		n, err := parseInt64Value(colName, v)
+		if err != nil {
+			return BindParam{}, "", err
+		}
+		return BindParam{Kind: "int", Value: n}, strconv.FormatInt(n, 10), nil
+
+	case "float", "decimal", "numeric", "double", "real":
+		s, err := parseDecimalStringValue(colName, v)
+		if err != nil {
+			return BindParam{}, "", err
+		}
+		return BindParam{Kind: "decimal", Value: s}, s, nil
+
+	case "date", "time", "timestamp", "timestamp_tz":
+		bindKind := kind
+		if bindKind == "timestamp_tz" {
+			bindKind = "timestamp"
+		}
+		s, ok := v.(string)
+		if !ok {
+			s = fmt.Sprint(v)
+		}
+		return BindParam{Kind: bindKind, Value: s}, QuoteStringLiteral(family, s), nil
+
+	case "binary":
+		if mVal, ok := v.(map[string]any); ok {
+			if b64, ok := mVal["$bin"].(string); ok {
+				raw, err := base64.StdEncoding.DecodeString(b64)
+				if err == nil {
+					return BindParam{Kind: "binary", Value: b64}, FormatBinaryLiteral(family, raw), nil
+				}
+				return BindParam{Kind: "binary", Value: b64}, QuoteStringLiteral(family, b64), nil
+			}
+		}
+		if s, ok := v.(string); ok {
+			if raw, err := base64.StdEncoding.DecodeString(s); err == nil {
+				return BindParam{Kind: "binary", Value: s}, FormatBinaryLiteral(family, raw), nil
+			}
+			return BindParam{Kind: "binary", Value: s}, QuoteStringLiteral(family, s), nil
+		}
+	}
+
+	// Untyped or text/json/uuid fallback preserves existing behavior.
+	switch x := v.(type) {
+	case bool:
+		return BindParam{Kind: "bool", Value: x}, formatBoolPreviewLiteral(family, x), nil
+	case int:
+		return BindParam{Kind: "int", Value: int64(x)}, strconv.Itoa(x), nil
+	case int64:
+		return BindParam{Kind: "int", Value: x}, strconv.FormatInt(x, 10), nil
 	case float64:
 		if float64(int64(x)) == x {
-			return BindParam{Kind: "int", Value: int64(x)}, strconv.FormatInt(int64(x), 10)
+			return BindParam{Kind: "int", Value: int64(x)}, strconv.FormatInt(int64(x), 10), nil
 		}
 		s := strconv.FormatFloat(x, 'f', -1, 64)
-		return BindParam{Kind: "float", Value: s}, s
+		return BindParam{Kind: "float", Value: s}, s, nil
 	case json.Number:
 		s := x.String()
 		if _, err := strconv.ParseInt(s, 10, 64); err == nil {
-			return BindParam{Kind: "int", Value: s}, s
+			return BindParam{Kind: "int", Value: s}, s, nil
 		}
-		return BindParam{Kind: "decimal", Value: s}, s
+		return BindParam{Kind: "decimal", Value: s}, s, nil
 	case map[string]any:
 		if b64, ok := x["$bin"].(string); ok {
 			raw, err := base64.StdEncoding.DecodeString(b64)
 			if err == nil {
-				return BindParam{Kind: "binary", Value: b64}, FormatBinaryLiteral(family, raw)
+				return BindParam{Kind: "binary", Value: b64}, FormatBinaryLiteral(family, raw), nil
 			}
-			return BindParam{Kind: "binary", Value: b64}, QuoteStringLiteral(family, b64)
+			return BindParam{Kind: "binary", Value: b64}, QuoteStringLiteral(family, b64), nil
 		}
 		raw, _ := json.Marshal(x)
-		return BindParam{Kind: "text", Value: string(raw)}, QuoteStringLiteral(family, string(raw))
+		return BindParam{Kind: "text", Value: string(raw)}, QuoteStringLiteral(family, string(raw)), nil
 	case string:
-		return BindParam{Kind: "text", Value: x}, QuoteStringLiteral(family, x)
+		return BindParam{Kind: "text", Value: x}, QuoteStringLiteral(family, x), nil
 	default:
 		s := fmt.Sprint(x)
-		return BindParam{Kind: "text", Value: s}, QuoteStringLiteral(family, s)
+		return BindParam{Kind: "text", Value: s}, QuoteStringLiteral(family, s), nil
 	}
 }

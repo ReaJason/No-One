@@ -2,7 +2,11 @@ package dbmanager
 
 import (
 	"fmt"
+	"net/url"
+	"slices"
 	"strings"
+
+	"noone/internal/fsmanager"
 )
 
 type SQLStatement struct {
@@ -111,6 +115,7 @@ func SplitStatements(family, src string) ([]SQLStatement, error) {
 	allowBracketIdent := family == FamilySQLServer
 	allowOracleSlash := family == FamilyOracle
 	allowSQLServerGO := family == FamilySQLServer
+	allowTriggerBeginEnd := family == FamilySQLite || family == "" || family == EngineGeneric
 
 	var out []SQLStatement
 	n := len(src)
@@ -118,9 +123,15 @@ func SplitStatements(family, src string) ([]SQLStatement, error) {
 	i := 0
 	atLineStart := true
 	inOraclePLSQL := false
+	triggerBlockDepth := 0
+	prevWasDot := false
+	var stmtHeadWords []string
 
 	flush := func(end int) {
 		inOraclePLSQL = false
+		triggerBlockDepth = 0
+		prevWasDot = false
+		stmtHeadWords = stmtHeadWords[:0]
 		seg := src[stmtStart:end]
 		trimmed := strings.TrimSpace(seg)
 		if trimmed == "" {
@@ -340,10 +351,53 @@ func SplitStatements(family, src string) ([]SQLStatement, error) {
 					continue
 				}
 			}
+			if allowTriggerBeginEnd && delimiter == ";" && triggerBlockDepth > 0 {
+				i += len(delimiter)
+				prevWasDot = false
+				continue
+			}
 			flush(i)
 			i += len(delimiter)
 			stmtStart = i
 			continue
+		}
+
+		if allowTriggerBeginEnd && delimiter == ";" {
+			if isIdentStart(c) {
+				start := i
+				i++
+				for i < n && (isIdentPart(src[i]) || src[i] == '$') {
+					i++
+				}
+				word := strings.ToUpper(src[start:i])
+				if len(stmtHeadWords) < 4 {
+					stmtHeadWords = append(stmtHeadWords, word)
+				}
+				if !prevWasDot && isTriggerStatementHead(stmtHeadWords) {
+					switch word {
+					case "BEGIN":
+						triggerBlockDepth++
+					case "CASE":
+						if triggerBlockDepth > 0 {
+							triggerBlockDepth++
+						}
+					case "END":
+						if triggerBlockDepth > 0 {
+							triggerBlockDepth--
+						}
+					}
+				}
+				prevWasDot = false
+				continue
+			}
+			if c == '.' {
+				prevWasDot = true
+				i++
+				continue
+			}
+			if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+				prevWasDot = false
+			}
 		}
 
 		i++
@@ -836,4 +890,381 @@ func tokenizeSQL(family, src string) ([]sqlToken, error) {
 		i++
 	}
 	return out, nil
+}
+
+func isTriggerStatementHead(words []string) bool {
+	if len(words) < 2 || words[0] != "CREATE" {
+		return false
+	}
+	if words[1] == "TRIGGER" {
+		return true
+	}
+	return len(words) >= 3 && (words[1] == "TEMP" || words[1] == "TEMPORARY") && words[2] == "TRIGGER"
+}
+
+// CheckSQLFileAccessAllowedRoots scans SQL statements for file-targeting commands
+// (SQLite ATTACH/VACUUM INTO/load_extension, MySQL INTO OUTFILE/DUMPFILE/LOAD DATA/LOAD_FILE,
+// PostgreSQL COPY TO/FROM and server file functions) and denies any path outside allowedRoots
+// or any target path expression that cannot be statically verified inside allowedRoots.
+func CheckSQLFileAccessAllowedRoots(family, rawSQL string, statements, allowedRoots []string) error {
+	if len(allowedRoots) == 0 {
+		return nil
+	}
+	var allStmts []string
+	if len(statements) > 0 {
+		for _, s := range statements {
+			if strings.TrimSpace(s) == "" {
+				continue
+			}
+			parsed, err := SplitStatements(family, s)
+			if err != nil {
+				allStmts = append(allStmts, s)
+				continue
+			}
+			for _, p := range parsed {
+				allStmts = append(allStmts, p.Text)
+			}
+		}
+	} else if strings.TrimSpace(rawSQL) != "" {
+		parsed, err := SplitStatements(family, rawSQL)
+		if err != nil {
+			allStmts = []string{rawSQL}
+		} else {
+			for _, p := range parsed {
+				allStmts = append(allStmts, p.Text)
+			}
+		}
+	}
+
+	for _, stmt := range allStmts {
+		tokens, err := tokenizeSQL(family, stmt)
+		if err != nil {
+			// If tokenization fails on unterminated input while allowedRoots is active,
+			// reject rather than silently bypassing file-targeting inspection.
+			return err
+		}
+		expanded := expandExecutableCommentTokens(family, tokens)
+		if err := checkSQLTokensFileAccess(family, expanded, allowedRoots); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func expandExecutableCommentTokens(family string, tokens []sqlToken) []sqlToken {
+	hasExec := false
+	for _, t := range tokens {
+		if t.kind == tokExecutableComment {
+			hasExec = true
+			break
+		}
+	}
+	if !hasExec {
+		return tokens
+	}
+	out := make([]sqlToken, 0, len(tokens))
+	for _, t := range tokens {
+		if t.kind != tokExecutableComment {
+			out = append(out, t)
+			continue
+		}
+		body := t.text
+		if strings.HasPrefix(body, "/*") && strings.HasSuffix(body, "*/") {
+			body = body[2 : len(body)-2]
+		}
+		body = strings.TrimPrefix(body, "M")
+		body = strings.TrimPrefix(body, "m")
+		body = strings.TrimPrefix(body, "!")
+		i := 0
+		for i < len(body) && body[i] >= '0' && body[i] <= '9' {
+			i++
+		}
+		inner, err := tokenizeSQL(family, body[i:])
+		if err != nil {
+			out = append(out, t)
+			continue
+		}
+		out = append(out, inner...)
+	}
+	return out
+}
+
+func checkSQLTokensFileAccess(family string, tokens []sqlToken, allowedRoots []string) error {
+	for idx, tok := range tokens {
+
+		// Function calls targeting local files.
+		if (tok.kind == tokWord || tok.kind == tokIdent) && idx+1 < len(tokens) && tokens[idx+1].kind == tokPunct && tokens[idx+1].text == "(" {
+			fn := strings.ToLower(unquoteIdent(tok.text))
+			argIdx := -1
+			switch fn {
+			case "load_extension", "load_file", "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file", "lo_import":
+				argIdx = 0
+			case "lo_export":
+				argIdx = 1
+			}
+			if argIdx >= 0 {
+				argTokens, ok := extractFuncArgTokens(tokens, idx+1, argIdx)
+				if !ok {
+					return NewError(CodePathOutsideAllowedRoots, fmt.Sprintf("%s() target path cannot be statically verified inside allowed_roots", fn))
+				}
+				if err := checkStaticFileTargetExpr(family, argTokens, allowedRoots, fn+"()", false); err != nil {
+					return err
+				}
+			}
+		}
+
+		if tok.kind != tokWord {
+			continue
+		}
+
+		switch tok.upper {
+		case "ATTACH":
+			exprStart := idx + 1
+			if exprStart < len(tokens) && tokens[exprStart].kind == tokWord && tokens[exprStart].upper == "DATABASE" {
+				exprStart++
+			}
+			asIdx := findKeywordAtZeroDepth(tokens, exprStart, "AS")
+			if asIdx < 0 {
+				asIdx = len(tokens)
+			}
+			if err := checkStaticFileTargetExpr(family, tokens[exprStart:asIdx], allowedRoots, "ATTACH DATABASE", true); err != nil {
+				return err
+			}
+
+		case "VACUUM":
+			intoIdx := findKeywordAtZeroDepth(tokens, idx+1, "INTO")
+			if intoIdx >= 0 {
+				if err := checkStaticFileTargetExpr(family, tokens[intoIdx+1:], allowedRoots, "VACUUM INTO", false); err != nil {
+					return err
+				}
+			}
+
+		case "INTO":
+			if idx+1 < len(tokens) && tokens[idx+1].kind == tokWord &&
+				(tokens[idx+1].upper == "OUTFILE" || tokens[idx+1].upper == "DUMPFILE") {
+				opLabel := "INTO " + tokens[idx+1].upper
+				expr := extractClauseLeadingExpr(tokens, idx+2, map[string]bool{
+					"CHARACTER": true, "FIELDS": true, "COLUMNS": true, "LINES": true,
+					"OPTIONALLY": true, "TERMINATED": true, "ENCLOSED": true, "ESCAPED": true,
+					"STARTING": true, "FROM": true, "WHERE": true, "ORDER": true, "LIMIT": true,
+				})
+				if err := checkStaticFileTargetExpr(family, expr, allowedRoots, opLabel, false); err != nil {
+					return err
+				}
+			}
+
+		case "LOAD":
+			if idx+1 < len(tokens) && tokens[idx+1].kind == tokWord &&
+				(tokens[idx+1].upper == "DATA" || tokens[idx+1].upper == "XML") {
+				infileIdx := findKeywordAtZeroDepth(tokens, idx+2, "INFILE")
+				if infileIdx < 0 {
+					return NewError(CodePathOutsideAllowedRoots, "LOAD DATA target path cannot be statically verified inside allowed_roots")
+				}
+				expr := extractClauseLeadingExpr(tokens, infileIdx+1, map[string]bool{
+					"REPLACE": true, "IGNORE": true, "INTO": true, "CHARACTER": true,
+					"FIELDS": true, "COLUMNS": true, "LINES": true, "ROWS": true,
+				})
+				if err := checkStaticFileTargetExpr(family, expr, allowedRoots, "LOAD DATA INFILE", false); err != nil {
+					return err
+				}
+			}
+
+		case "COPY":
+			// Only inspect top-level COPY statements (not column aliases/names inside SELECT).
+			if idx == 0 {
+				dirIdx := findAnyKeywordAtZeroDepth(tokens, idx+1, "TO", "FROM")
+				if dirIdx >= 0 && dirIdx+1 < len(tokens) {
+					next := tokens[dirIdx+1]
+					if next.kind == tokWord && (next.upper == "STDIN" || next.upper == "STDOUT") {
+						continue
+					}
+					if next.kind == tokWord && next.upper == "PROGRAM" {
+						return NewError(CodePathOutsideAllowedRoots, "COPY PROGRAM is not allowed while allowed_roots is configured")
+					}
+					expr := extractClauseLeadingExpr(tokens, dirIdx+1, map[string]bool{
+						"WITH": true, "BINARY": true, "DELIMITER": true, "NULL": true,
+						"HEADER": true, "QUOTE": true, "ESCAPE": true, "FORCE": true,
+						"ENCODING": true, "FORMAT": true, "CSV": true, "WHERE": true,
+					})
+					if err := checkStaticFileTargetExpr(family, expr, allowedRoots, "COPY "+tokens[dirIdx].upper, false); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func findKeywordAtZeroDepth(tokens []sqlToken, start int, kw string) int {
+	return findAnyKeywordAtZeroDepth(tokens, start, kw)
+}
+
+func findAnyKeywordAtZeroDepth(tokens []sqlToken, start int, kws ...string) int {
+	depth := 0
+	for i := start; i < len(tokens); i++ {
+		if tokens[i].kind == tokPunct {
+			if tokens[i].text == "(" {
+				depth++
+			} else if tokens[i].text == ")" && depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth == 0 && tokens[i].kind == tokWord {
+			if slices.Contains(kws, tokens[i].upper) {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func extractClauseLeadingExpr(tokens []sqlToken, start int, stopWords map[string]bool) []sqlToken {
+	if start >= len(tokens) {
+		return nil
+	}
+	depth := 0
+	end := len(tokens)
+	for i := start; i < len(tokens); i++ {
+		if tokens[i].kind == tokPunct {
+			switch tokens[i].text {
+			case "(":
+				if depth == 0 && i > start {
+					end = i
+				} else {
+					depth++
+				}
+			case ")":
+				if depth > 0 {
+					depth--
+				}
+			case ";":
+				if depth == 0 {
+					end = i
+				}
+			}
+			if end != len(tokens) {
+				break
+			}
+			continue
+		}
+		if depth == 0 && tokens[i].kind == tokWord && stopWords[tokens[i].upper] {
+			end = i
+			break
+		}
+	}
+	return tokens[start:end]
+}
+
+func extractFuncArgTokens(tokens []sqlToken, openParenIdx, targetArg int) ([]sqlToken, bool) {
+	if openParenIdx >= len(tokens) || tokens[openParenIdx].kind != tokPunct || tokens[openParenIdx].text != "(" {
+		return nil, false
+	}
+	depth := 0
+	argIdx := 0
+	argStart := openParenIdx + 1
+	for i := openParenIdx + 1; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok.kind == tokPunct {
+			switch tok.text {
+			case "(":
+				depth++
+			case ")":
+				if depth == 0 {
+					if argIdx == targetArg {
+						return tokens[argStart:i], true
+					}
+					return nil, false
+				}
+				depth--
+			case ",":
+				if depth == 0 {
+					if argIdx == targetArg {
+						return tokens[argStart:i], true
+					}
+					argIdx++
+					argStart = i + 1
+				}
+			}
+		}
+	}
+	return nil, false
+}
+
+func checkStaticFileTargetExpr(family string, expr []sqlToken, allowedRoots []string, opLabel string, allowMemory bool) error {
+	// Trim trailing semicolons if any.
+	for len(expr) > 0 && expr[len(expr)-1].kind == tokPunct && expr[len(expr)-1].text == ";" {
+		expr = expr[:len(expr)-1]
+	}
+	if len(expr) != 1 || expr[0].kind != tokString {
+		return NewError(CodePathOutsideAllowedRoots, fmt.Sprintf("%s target path cannot be statically verified inside allowed_roots", opLabel))
+	}
+	rawPath, ok := unquoteSQLStringLiteral(family, expr[0].text)
+	if !ok {
+		return NewError(CodePathOutsideAllowedRoots, fmt.Sprintf("%s target path cannot be statically verified inside allowed_roots", opLabel))
+	}
+	trimmed := strings.TrimSpace(rawPath)
+	if allowMemory && strings.EqualFold(trimmed, ":memory:") {
+		return nil
+	}
+	if trimmed == "" {
+		return NewError(CodePathOutsideAllowedRoots, fmt.Sprintf("%s empty path is not allowed while allowed_roots is configured", opLabel))
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "file:") {
+		u, err := url.Parse(trimmed)
+		if err != nil {
+			return NewError(CodePathOutsideAllowedRoots, fmt.Sprintf("%s file URI %q cannot be resolved inside allowed_roots", opLabel, trimmed))
+		}
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			return NewError(CodePathOutsideAllowedRoots, fmt.Sprintf("%s remote file URI %q is outside allowed_roots", opLabel, trimmed))
+		}
+		target := strings.TrimSpace(u.Path)
+		if target == "" {
+			target = strings.TrimSpace(u.Opaque)
+		}
+		if allowMemory && (strings.EqualFold(target, ":memory:") || (target == "" && strings.EqualFold(u.Query().Get("mode"), "memory"))) {
+			return nil
+		}
+		if target == "" {
+			return NewError(CodePathOutsideAllowedRoots, fmt.Sprintf("%s file URI %q has no verifiable path", opLabel, trimmed))
+		}
+		if len(target) >= 3 && target[0] == '/' && ((target[1] >= 'A' && target[1] <= 'Z') || (target[1] >= 'a' && target[1] <= 'z')) && target[2] == ':' {
+			target = target[1:]
+		}
+		trimmed = target
+	}
+	if err := fsmanager.CheckAllowedRoots(trimmed, allowedRoots); err != nil {
+		return NewError(CodePathOutsideAllowedRoots, fmt.Sprintf("%s path %q is outside site allowed_roots", opLabel, trimmed))
+	}
+	return nil
+}
+
+func unquoteSQLStringLiteral(family, raw string) (string, bool) {
+	if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' {
+		inner := raw[1 : len(raw)-1]
+		allowBackslash := family == FamilyMySQL
+		var b strings.Builder
+		b.Grow(len(inner))
+		for i := 0; i < len(inner); i++ {
+			if allowBackslash && inner[i] == '\\' && i+1 < len(inner) {
+				i++
+				b.WriteByte(inner[i])
+				continue
+			}
+			if inner[i] == '\'' && i+1 < len(inner) && inner[i+1] == '\'' {
+				b.WriteByte('\'')
+				i++
+				continue
+			}
+			b.WriteByte(inner[i])
+		}
+		return b.String(), true
+	}
+	if family == FamilyPostgreSQL && strings.HasPrefix(raw, "$") {
+		if tag, tagLen, ok := parseDollarTag(raw); ok && len(raw) >= 2*tagLen && strings.HasSuffix(raw, tag) {
+			return raw[tagLen : len(raw)-tagLen], true
+		}
+	}
+	return "", false
 }
