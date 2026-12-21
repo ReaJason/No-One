@@ -1,9 +1,9 @@
 'use strict';
 
 /**
- * NoOne Archive Pack Plugin (archive.pack v1.0.0) for Node.js 16+.
- * Compresses target files and directories into a standard PKZIP archive using
- * built-in fs, path, crypto, and zlib modules with zero external dependencies.
+ * NoOne Archive Pack Plugin (archive.pack v1.1.0) for Node.js 16+.
+ * Compresses, inspects, and safely extracts PKZIP archives using built-in
+ * fs, path, crypto, and zlib modules with zero external dependencies.
  */
 
 const fs = require('fs');
@@ -12,6 +12,8 @@ const crypto = require('crypto');
 const zlib = require('zlib');
 
 const DEFAULT_MAX_FILES = 200000;
+const DEFAULT_MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+const MAX_SYMLINK_TARGET_BYTES = 4096;
 const COPY_BUFFER_SIZE = 65536;
 const IS_WIN = process.platform === 'win32';
 
@@ -763,10 +765,843 @@ function handleCompress(args) {
   }
 }
 
+function parseBoolFlagWithDefault(raw, defaultVal) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === '') return defaultVal ? 1 : 0;
+  if (s === '1' || s === 'true') return 1;
+  if (s === '0' || s === 'false') return 0;
+  return -1;
+}
+
+function dosToUnixSec(dosTime, dosDate) {
+  const year = ((dosDate >>> 9) & 0x7f) + 1980;
+  const month = (dosDate >>> 5) & 0x0f;
+  const day = dosDate & 0x1f;
+  const hour = (dosTime >>> 11) & 0x1f;
+  const minute = (dosTime >>> 5) & 0x3f;
+  const second = (dosTime & 0x1f) * 2;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return 0;
+  const ms = Date.UTC(year, month - 1, day, hour, minute, second);
+  return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0;
+}
+
+function isValidUtf8(buf) {
+  let i = 0;
+  const len = buf.length;
+  while (i < len) {
+    const b0 = buf[i];
+    if (b0 <= 0x7f) {
+      i += 1;
+      continue;
+    }
+    if (b0 >= 0xc2 && b0 <= 0xdf) {
+      if (i + 1 >= len || (buf[i + 1] & 0xc0) !== 0x80) return false;
+      i += 2;
+      continue;
+    }
+    if (b0 >= 0xe0 && b0 <= 0xef) {
+      if (i + 2 >= len) return false;
+      const b1 = buf[i + 1];
+      const b2 = buf[i + 2];
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return false;
+      if (b0 === 0xe0 && b1 < 0xa0) return false;
+      if (b0 === 0xed && b1 >= 0xa0) return false;
+      i += 3;
+      continue;
+    }
+    if (b0 >= 0xf0 && b0 <= 0xf4) {
+      if (i + 3 >= len) return false;
+      const b1 = buf[i + 1];
+      const b2 = buf[i + 2];
+      const b3 = buf[i + 3];
+      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) return false;
+      if (b0 === 0xf0 && b1 < 0x90) return false;
+      if (b0 === 0xf4 && b1 > 0x8f) return false;
+      i += 4;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function hasControlChars(str) {
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f || (c >= 0x80 && c <= 0x9f)) return true;
+  }
+  return false;
+}
+
+function hasInvalidWinChars(seg) {
+  return /[<>:"|?*]/.test(seg);
+}
+
+function readExactSync(fd, buf, offset, length, position) {
+  let total = 0;
+  while (total < length) {
+    const n = fs.readSync(fd, buf, offset + total, length - total, position + total);
+    if (n <= 0) break;
+    total += n;
+  }
+  return total;
+}
+
+function readEntryPayload(fd, entry, maxBytes) {
+  if (entry.compSize === 0 && entry.uncompSize === 0) {
+    if (entry.crc32 !== 0) return { err: errOut('corrupt_archive', 'CRC-32 mismatch for ' + entry.name) };
+    return { data: Buffer.alloc(0) };
+  }
+  if (entry.uncompSize > maxBytes) {
+    return { err: errOut('payload_too_large', 'entry exceeds max_total_bytes limit: ' + entry.name) };
+  }
+  const compBuf = Buffer.allocUnsafe(entry.compSize);
+  if (entry.compSize > 0) {
+    const n = readExactSync(fd, compBuf, 0, entry.compSize, entry.dataOffset);
+    if (n !== entry.compSize) {
+      return { err: errOut('corrupt_archive', 'truncated entry payload: ' + entry.name) };
+    }
+  }
+  let raw;
+  if (entry.method === 0) {
+    if (compBuf.length !== entry.uncompSize) {
+      return { err: errOut('corrupt_archive', 'stored entry size mismatch: ' + entry.name) };
+    }
+    raw = compBuf;
+  } else if (entry.method === 8) {
+    try {
+      raw = zlib.inflateRawSync(compBuf, { maxOutputLength: maxBytes });
+    } catch (e) {
+      if (e && e.code === 'ERR_BUFFER_TOO_LARGE') {
+        return { err: errOut('payload_too_large', 'decompressed data exceeds max_total_bytes limit') };
+      }
+      return { err: errOut('corrupt_archive', 'failed to inflate entry ' + entry.name + ': ' + (e ? e.message : 'invalid deflate stream')) };
+    }
+    if (raw.length !== entry.uncompSize) {
+      return { err: errOut('corrupt_archive', 'inflated size mismatch for ' + entry.name) };
+    }
+  } else {
+    return { err: errOut('unsupported_format', 'unsupported compression method: ' + entry.method) };
+  }
+  const actualCrc = crc32Update(0, raw, raw.length);
+  if (actualCrc !== entry.crc32) {
+    return { err: errOut('corrupt_archive', 'CRC-32 mismatch for ' + entry.name) };
+  }
+  return { data: raw };
+}
+
+function parseZipArchive(archivePath) {
+  let st;
+  try {
+    st = fs.statSync(archivePath);
+  } catch (e) {
+    if (e && e.code === 'ENOENT') return { err: errOut('path_not_found', 'archive not found: ' + archivePath) };
+    if (e && (e.code === 'EACCES' || e.code === 'EPERM')) return { err: errOut('permission_denied', 'archive not readable: ' + archivePath) };
+    return { err: errOut('io_error', 'cannot stat archive: ' + e.message) };
+  }
+  if (!st.isFile()) {
+    return { err: errOut('invalid_argument', 'archive path is not a regular file: ' + archivePath) };
+  }
+  const fileSize = st.size;
+  if (fileSize < 22) {
+    return { err: errOut('corrupt_archive', 'archive is too small to be a valid ZIP file') };
+  }
+
+  let fd;
+  try {
+    fd = fs.openSync(archivePath, 'r');
+  } catch (e) {
+    if (e && (e.code === 'EACCES' || e.code === 'EPERM')) return { err: errOut('permission_denied', 'archive not readable: ' + archivePath) };
+    return { err: errOut('io_error', 'cannot open archive: ' + e.message) };
+  }
+
+  try {
+    const tailLen = Math.min(fileSize, 65557);
+    const tailStart = fileSize - tailLen;
+    const tailBuf = Buffer.allocUnsafe(tailLen);
+    if (readExactSync(fd, tailBuf, 0, tailLen, tailStart) !== tailLen) {
+      return { err: errOut('corrupt_archive', 'failed reading archive end of central directory') };
+    }
+    let eocdOffsetInTail = -1;
+    for (let i = tailLen - 22; i >= 0; i--) {
+      if (tailBuf.readUInt32LE(i) === 0x06054b50) {
+        const commentLen = tailBuf.readUInt16LE(i + 20);
+        if (i + 22 + commentLen === tailLen) {
+          eocdOffsetInTail = i;
+          break;
+        }
+      }
+    }
+    if (eocdOffsetInTail < 0) {
+      return { err: errOut('corrupt_archive', 'ZIP end of central directory signature not found') };
+    }
+    const eocdPos = tailStart + eocdOffsetInTail;
+    const diskNum = tailBuf.readUInt16LE(eocdOffsetInTail + 4);
+    const cdDisk = tailBuf.readUInt16LE(eocdOffsetInTail + 6);
+    const diskEntries = tailBuf.readUInt16LE(eocdOffsetInTail + 8);
+    const totalEntries = tailBuf.readUInt16LE(eocdOffsetInTail + 10);
+    const cdSize = tailBuf.readUInt32LE(eocdOffsetInTail + 12);
+    const cdOffset = tailBuf.readUInt32LE(eocdOffsetInTail + 16);
+
+    if (diskNum !== 0 || cdDisk !== 0 || diskEntries !== totalEntries) {
+      return { err: errOut('unsupported_format', 'multi-disk ZIP archives are not supported') };
+    }
+    if (totalEntries === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      return { err: errOut('unsupported_format', 'ZIP64 archives are not supported') };
+    }
+    if (cdOffset + cdSize > eocdPos) {
+      return { err: errOut('corrupt_archive', 'central directory extends beyond archive bounds') };
+    }
+
+    const cdBuf = Buffer.allocUnsafe(cdSize);
+    if (cdSize > 0 && readExactSync(fd, cdBuf, 0, cdSize, cdOffset) !== cdSize) {
+      return { err: errOut('corrupt_archive', 'failed reading central directory') };
+    }
+
+    const entries = [];
+    let pos = 0;
+    const lfhBuf = Buffer.allocUnsafe(30);
+    for (let idx = 0; idx < totalEntries; idx++) {
+      if (pos + 46 > cdSize) {
+        return { err: errOut('corrupt_archive', 'truncated central directory header at entry ' + idx) };
+      }
+      if (cdBuf.readUInt32LE(pos) !== 0x02014b50) {
+        return { err: errOut('corrupt_archive', 'invalid central directory signature at entry ' + idx) };
+      }
+      const flags = cdBuf.readUInt16LE(pos + 8);
+      const method = cdBuf.readUInt16LE(pos + 10);
+      const dosTime = cdBuf.readUInt16LE(pos + 12);
+      const dosDate = cdBuf.readUInt16LE(pos + 14);
+      const crc32 = cdBuf.readUInt32LE(pos + 16);
+      const compSize = cdBuf.readUInt32LE(pos + 20);
+      const uncompSize = cdBuf.readUInt32LE(pos + 24);
+      const nameLen = cdBuf.readUInt16LE(pos + 28);
+      const extraLen = cdBuf.readUInt16LE(pos + 30);
+      const commentLen = cdBuf.readUInt16LE(pos + 32);
+      const extAttr = cdBuf.readUInt32LE(pos + 38);
+      const localOffset = cdBuf.readUInt32LE(pos + 42);
+
+      if (pos + 46 + nameLen + extraLen + commentLen > cdSize) {
+        return { err: errOut('corrupt_archive', 'central directory entry extends past directory end') };
+      }
+      if ((flags & 0x01) !== 0) {
+        return { err: errOut('unsupported_format', 'encrypted ZIP entries are not supported') };
+      }
+      if (method !== 0 && method !== 8) {
+        return { err: errOut('unsupported_format', 'unsupported compression method: ' + method) };
+      }
+      if (localOffset + 30 > fileSize) {
+        return { err: errOut('corrupt_archive', 'local file header out of archive bounds') };
+      }
+      if (readExactSync(fd, lfhBuf, 0, 30, localOffset) !== 30 || lfhBuf.readUInt32LE(0) !== 0x04034b50) {
+        return { err: errOut('corrupt_archive', 'invalid local file header signature') };
+      }
+      const lhNameLen = lfhBuf.readUInt16LE(26);
+      const lhExtraLen = lfhBuf.readUInt16LE(28);
+      const dataOffset = localOffset + 30 + lhNameLen + lhExtraLen;
+      if (dataOffset + compSize > fileSize) {
+        return { err: errOut('corrupt_archive', 'entry payload extends past archive end') };
+      }
+
+      const nameBytes = Buffer.from(cdBuf.subarray(pos + 46, pos + 46 + nameLen));
+      const validUtf8 = isValidUtf8(nameBytes);
+      const name = nameBytes.toString('utf8');
+      const unixMode = (extAttr >>> 16) & 0xffff;
+      const isSymlink = (unixMode & 0xf000) === 0xa000;
+      const isDir = !isSymlink && (
+        name.endsWith('/') ||
+        name.endsWith('\\') ||
+        (unixMode & 0xf000) === 0x4000 ||
+        (unixMode === 0 && (extAttr & 0x10) !== 0 && uncompSize === 0)
+      );
+      const type = isSymlink ? 'symlink' : (isDir ? 'dir' : 'file');
+      const mode = unixMode !== 0 ? (unixMode & 0x0fff) : -1;
+
+      const entry = {
+        name,
+        nameBytes,
+        validUtf8,
+        type,
+        size: uncompSize,
+        compressedSize: compSize,
+        uncompSize,
+        compSize,
+        mtime: dosToUnixSec(dosTime, dosDate),
+        crc32,
+        crc32Hex: (crc32 >>> 0).toString(16).padStart(8, '0'),
+        method,
+        methodName: method === 8 ? 'deflate' : 'store',
+        mode,
+        dataOffset,
+        symlinkTarget: '',
+        relPath: '',
+        segments: [],
+        unsafeReason: '',
+      };
+
+      if (isSymlink) {
+        if (uncompSize > MAX_SYMLINK_TARGET_BYTES) {
+          entry.unsafeReason = 'symlink_escape: symlink target exceeds maximum length';
+        } else {
+          const payload = readEntryPayload(fd, entry, MAX_SYMLINK_TARGET_BYTES);
+          if (payload.err) return { err: payload.err };
+          if (!isValidUtf8(payload.data)) {
+            entry.unsafeReason = 'control_char: invalid UTF-8 in symlink target';
+          } else {
+            entry.symlinkTarget = payload.data.toString('utf8');
+          }
+        }
+      }
+
+      entries.push(entry);
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+
+    return { entries, fileSize };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function validateZipEntries(entries) {
+  const lowerExact = new Map();
+  const lowerType = new Map();
+  const symlinkRelByLower = new Map();
+  const symlinkTargetByExact = new Map();
+
+  for (let i = 0; i < entries.length; i++) {
+    const ent = entries[i];
+    if (ent.unsafeReason) continue;
+
+    if (!ent.validUtf8) {
+      ent.unsafeReason = 'control_char: invalid UTF-8 in entry name';
+      continue;
+    }
+    if (hasControlChars(ent.name)) {
+      ent.unsafeReason = 'control_char: entry name contains control character';
+      continue;
+    }
+    if (ent.name.startsWith('/') || ent.name.startsWith('\\') || /^[A-Za-z]:/.test(ent.name)) {
+      ent.unsafeReason = 'absolute_path: entry path must be relative';
+      continue;
+    }
+    const unified = ent.name.replace(/\\/g, '/');
+    const trimmed = unified.endsWith('/') ? unified.slice(0, -1) : unified;
+    if (!trimmed) {
+      ent.unsafeReason = 'path_traversal: empty entry path';
+      continue;
+    }
+    const segs = trimmed.split('/');
+    let segErr = '';
+    for (let s = 0; s < segs.length; s++) {
+      const seg = segs[s];
+      if (!seg || seg === '.' || seg === '..') {
+        segErr = 'path_traversal: entry contains traversal or empty segment';
+        break;
+      }
+      if (IS_WIN && hasInvalidWinChars(seg)) {
+        segErr = 'control_char: entry contains invalid Windows filename character';
+        break;
+      }
+    }
+    if (segErr) {
+      ent.unsafeReason = segErr;
+      continue;
+    }
+    ent.relPath = segs.join('/');
+    ent.segments = segs;
+
+    // Register implicit parent directories and check case/type collisions
+    let prefix = '';
+    let parentErr = '';
+    for (let s = 0; s < segs.length - 1; s++) {
+      prefix = prefix ? prefix + '/' + segs[s] : segs[s];
+      const lp = prefix.toLowerCase();
+      if (lowerExact.has(lp)) {
+        const prevType = lowerType.get(lp);
+        const prevExact = lowerExact.get(lp);
+        if (prevType !== 'dir') {
+          parentErr = 'case_conflict: parent directory collides with ' + prevType + ' ' + prevExact;
+          break;
+        }
+        if (prevExact !== prefix) {
+          parentErr = 'case_conflict: case-insensitive directory collision between ' + prevExact + ' and ' + prefix;
+          break;
+        }
+      } else {
+        lowerExact.set(lp, prefix);
+        lowerType.set(lp, 'dir');
+      }
+    }
+    if (parentErr) {
+      ent.unsafeReason = parentErr;
+      continue;
+    }
+
+    const lowRel = ent.relPath.toLowerCase();
+    if (lowerExact.has(lowRel)) {
+      const prevExact = lowerExact.get(lowRel);
+      const prevType = lowerType.get(lowRel);
+      if (ent.type === 'dir' && prevType === 'dir') {
+        if (prevExact !== ent.relPath) {
+          ent.unsafeReason = 'case_conflict: case-insensitive directory collision between ' + prevExact + ' and ' + ent.relPath;
+          continue;
+        }
+      } else if (prevType !== ent.type) {
+        ent.unsafeReason = 'case_conflict: path type collision between ' + prevExact + ' (' + prevType + ') and ' + ent.relPath + ' (' + ent.type + ')';
+        continue;
+      } else if (prevExact !== ent.relPath) {
+        ent.unsafeReason = 'case_conflict: case-insensitive filename collision between ' + prevExact + ' and ' + ent.relPath;
+        continue;
+      } else {
+        ent.unsafeReason = 'case_conflict: duplicate archive entry ' + ent.relPath;
+        continue;
+      }
+    } else {
+      lowerExact.set(lowRel, ent.relPath);
+      lowerType.set(lowRel, ent.type);
+    }
+
+    if (ent.type === 'symlink') {
+      const target = ent.symlinkTarget;
+      if (!target) {
+        ent.unsafeReason = 'symlink_escape: empty symlink target';
+        continue;
+      }
+      if (hasControlChars(target)) {
+        ent.unsafeReason = 'control_char: symlink target contains control character';
+        continue;
+      }
+      if (target.startsWith('/') || target.startsWith('\\') || /^[A-Za-z]:/.test(target)) {
+        ent.unsafeReason = 'symlink_escape: absolute symlink target is forbidden';
+        continue;
+      }
+      const stack = segs.slice(0, -1);
+      const tSegs = target.replace(/\\/g, '/').split('/');
+      let escaped = false;
+      for (let t = 0; t < tSegs.length; t++) {
+        const part = tSegs[t];
+        if (!part || part === '.') continue;
+        if (part === '..') {
+          if (stack.length === 0) {
+            escaped = true;
+            break;
+          }
+          stack.pop();
+        } else {
+          stack.push(part);
+        }
+      }
+      if (escaped) {
+        ent.unsafeReason = 'symlink_escape: symlink target escapes archive root';
+        continue;
+      }
+      symlinkRelByLower.set(lowRel, ent.relPath);
+      symlinkTargetByExact.set(ent.relPath, target);
+    }
+  }
+
+  // Second pass: block entries traversing archive symlink ancestors and verify symlink chains
+  for (let i = 0; i < entries.length; i++) {
+    const ent = entries[i];
+    if (ent.unsafeReason || !ent.relPath) continue;
+    let prefix = '';
+    for (let s = 0; s < ent.segments.length - 1; s++) {
+      prefix = prefix ? prefix + '/' + ent.segments[s] : ent.segments[s];
+      if (symlinkRelByLower.has(prefix.toLowerCase())) {
+        ent.unsafeReason = 'symlink_escape: entry traverses archive symlink ancestor ' + prefix;
+        break;
+      }
+    }
+    if (ent.unsafeReason) continue;
+
+    if (ent.type === 'symlink') {
+      let curPath = ent.relPath;
+      const visited = new Set([curPath.toLowerCase()]);
+      let hops = 0;
+      while (hops < 32) {
+        const tgt = symlinkTargetByExact.get(curPath);
+        if (!tgt) break;
+        const baseSegs = curPath.split('/').slice(0, -1);
+        const tSegs = tgt.replace(/\\/g, '/').split('/');
+        let escaped = false;
+        for (let t = 0; t < tSegs.length; t++) {
+          const part = tSegs[t];
+          if (!part || part === '.') continue;
+          if (part === '..') {
+            if (baseSegs.length === 0) {
+              escaped = true;
+              break;
+            }
+            baseSegs.pop();
+          } else {
+            baseSegs.push(part);
+          }
+        }
+        if (escaped) {
+          ent.unsafeReason = 'symlink_escape: symlink chain escapes archive root';
+          break;
+        }
+        const resolvedRel = baseSegs.join('/');
+        const resolvedLow = resolvedRel.toLowerCase();
+        if (symlinkRelByLower.has(resolvedLow)) {
+          if (visited.has(resolvedLow)) {
+            ent.unsafeReason = 'symlink_escape: symlink target loop detected';
+            break;
+          }
+          visited.add(resolvedLow);
+          curPath = symlinkRelByLower.get(resolvedLow);
+          hops += 1;
+        } else {
+          break;
+        }
+      }
+      if (!ent.unsafeReason && hops >= 32) {
+        ent.unsafeReason = 'symlink_escape: symlink chain exceeds maximum depth';
+      }
+    }
+  }
+
+  let files = 0;
+  let directories = 0;
+  let symlinks = 0;
+  let totalUncomp = 0;
+  let violationCount = 0;
+  let firstViolation = '';
+  for (let i = 0; i < entries.length; i++) {
+    const ent = entries[i];
+    if (ent.type === 'dir') directories++;
+    else if (ent.type === 'symlink') symlinks++;
+    else files++;
+    totalUncomp += ent.uncompSize;
+    if (ent.unsafeReason) {
+      violationCount++;
+      if (!firstViolation) firstViolation = `${ent.name}: ${ent.unsafeReason}`;
+    }
+  }
+  return { files, directories, symlinks, totalUncomp, violationCount, firstViolation };
+}
+
+function resolveAllowedRoots(args) {
+  const allowedRaw = parseLines(argStr(args, 'allowed_roots', ''));
+  return allowedRaw.map((r) => normalizeForCompare(canonicalizeAllowMissing(r)));
+}
+
+function handleList(args) {
+  const format = (argStr(args, 'format', '').trim().toLowerCase()) || 'zip';
+  if (format !== 'zip') return errOut('unsupported_format', 'unsupported archive format: ' + format);
+
+  const archiveRaw = (argStr(args, 'archive', '') || argStr(args, 'path', '')).trim();
+  if (!archiveRaw) return errOut('invalid_argument', 'archive path is required');
+
+  const pageRaw = argStr(args, 'page', '').trim();
+  let page = 1;
+  if (pageRaw !== '') {
+    if (!/^\d+$/.test(pageRaw) || parseInt(pageRaw, 10) < 1) {
+      return errOut('invalid_argument', 'page must be a positive integer');
+    }
+    page = parseInt(pageRaw, 10);
+  }
+  const pageSizeRaw = argStr(args, 'page_size', '').trim();
+  let pageSize = 200;
+  if (pageSizeRaw !== '') {
+    if (!/^\d+$/.test(pageSizeRaw) || parseInt(pageSizeRaw, 10) < 1) {
+      return errOut('invalid_argument', 'page_size must be a positive integer');
+    }
+    pageSize = Math.min(1000, parseInt(pageSizeRaw, 10));
+  }
+  const filter = argStr(args, 'filter', '').trim().toLowerCase();
+
+  const allowedNorm = resolveAllowedRoots(args);
+  const restricted = allowedNorm.length > 0;
+  const archiveAbs = path.resolve(archiveRaw);
+  const archiveCanon = canonicalizeAllowMissing(archiveAbs);
+  if (restricted && !withinAny(normalizeForCompare(archiveCanon), allowedNorm)) {
+    return errOut('permission_denied', 'archive path outside allowed_roots: ' + archiveRaw);
+  }
+
+  const parsed = parseZipArchive(archiveCanon);
+  if (parsed.err) return parsed.err;
+  const summary = validateZipEntries(parsed.entries);
+
+  const filtered = filter
+    ? parsed.entries.filter((e) => e.name.toLowerCase().includes(filter))
+    : parsed.entries;
+  const start = (page - 1) * pageSize;
+  const slice = start < filtered.length ? filtered.slice(start, start + pageSize) : [];
+  const hasMore = start + slice.length < filtered.length;
+
+  const jsonEntries = slice.map((e) => ({
+    name: e.name,
+    type: e.type,
+    size: e.size,
+    compressed_size: e.compressedSize,
+    mtime: e.mtime,
+    crc32: e.crc32Hex,
+    method: e.methodName,
+    mode: e.mode,
+    symlink_target: e.symlinkTarget,
+    unsafe_reason: e.unsafeReason,
+  }));
+
+  return {
+    ok: '1',
+    archive: archiveCanon,
+    format: 'zip',
+    size: String(parsed.fileSize),
+    total_entries: String(parsed.entries.length),
+    filtered_entries: String(filtered.length),
+    files: String(summary.files),
+    directories: String(summary.directories),
+    symlinks: String(summary.symlinks),
+    total_uncompressed_bytes: String(summary.totalUncomp),
+    safe: summary.violationCount === 0 ? '1' : '0',
+    violation_count: String(summary.violationCount),
+    first_violation: summary.firstViolation,
+    page: String(page),
+    page_size: String(pageSize),
+    has_more: hasMore ? '1' : '0',
+    entries_json: JSON.stringify(jsonEntries),
+  };
+}
+
+function handleExtract(args) {
+  const startMs = Date.now();
+  const format = (argStr(args, 'format', '').trim().toLowerCase()) || 'zip';
+  if (format !== 'zip') return errOut('unsupported_format', 'unsupported archive format: ' + format);
+
+  const archiveRaw = (argStr(args, 'archive', '') || argStr(args, 'path', '')).trim();
+  if (!archiveRaw) return errOut('invalid_argument', 'archive path is required');
+  const outputRaw = (argStr(args, 'output', '') || argStr(args, 'dest', '')).trim();
+  if (!outputRaw) return errOut('invalid_argument', 'output directory is required');
+
+  const overwriteFlag = parseBoolFlagWithDefault(argStr(args, 'overwrite', ''), false);
+  if (overwriteFlag < 0) return errOut('invalid_argument', 'overwrite must be 1, 0, true or false');
+  const overwrite = overwriteFlag === 1;
+
+  let maxFiles = DEFAULT_MAX_FILES;
+  const maxFilesRaw = argStr(args, 'max_files', '').trim();
+  if (maxFilesRaw !== '') {
+    if (!/^\d+$/.test(maxFilesRaw)) return errOut('invalid_argument', 'max_files must be a non-negative integer');
+    maxFiles = parseInt(maxFilesRaw, 10);
+  }
+  let maxTotalBytes = DEFAULT_MAX_TOTAL_BYTES;
+  const maxBytesRaw = argStr(args, 'max_total_bytes', '').trim();
+  if (maxBytesRaw !== '') {
+    if (!/^\d+$/.test(maxBytesRaw)) return errOut('invalid_argument', 'max_total_bytes must be a non-negative integer');
+    maxTotalBytes = parseInt(maxBytesRaw, 10);
+  }
+
+  const allowedNorm = resolveAllowedRoots(args);
+  const restricted = allowedNorm.length > 0;
+  const archiveAbs = path.resolve(archiveRaw);
+  const archiveCanon = canonicalizeAllowMissing(archiveAbs);
+  if (restricted && !withinAny(normalizeForCompare(archiveCanon), allowedNorm)) {
+    return errOut('permission_denied', 'archive path outside allowed_roots: ' + archiveRaw);
+  }
+
+  const outputAbs = path.resolve(outputRaw);
+  const outputCanonFull = canonicalizeAllowMissing(outputAbs);
+  const outputEff = effectiveOutputPath(outputAbs);
+  if (restricted && (!withinAny(normalizeForCompare(outputCanonFull), allowedNorm) || !withinAny(normalizeForCompare(outputEff), allowedNorm))) {
+    return errOut('permission_denied', 'output path outside allowed_roots: ' + outputRaw);
+  }
+
+  try {
+    const outLst = fs.lstatSync(outputAbs);
+    if (outLst.isSymbolicLink()) {
+      return errOut('unsafe_archive_entry', 'refusing to extract into symlink output path: ' + outputAbs);
+    }
+    if (!outLst.isDirectory()) {
+      return errOut('not_a_directory', 'output path exists and is not a directory: ' + outputAbs);
+    }
+  } catch (e) {
+    if (e && e.code !== 'ENOENT') return errOut('io_error', 'cannot inspect output path: ' + e.message);
+  }
+
+  const parsed = parseZipArchive(archiveCanon);
+  if (parsed.err) return parsed.err;
+  const summary = validateZipEntries(parsed.entries);
+  if (summary.violationCount > 0) {
+    return errOut('unsafe_archive_entry', summary.firstViolation);
+  }
+  if (summary.files + summary.symlinks > maxFiles) {
+    return errOut('payload_too_large', `archive exceeds max_files limit (${maxFiles})`);
+  }
+  if (summary.totalUncomp > maxTotalBytes) {
+    return errOut('payload_too_large', `archive exceeds max_total_bytes limit (${maxTotalBytes})`);
+  }
+
+  // Pre-flight checks against existing destination tree (zero writes before this passes)
+  const outputBase = outputCanonFull;
+  const outputBaseNorm = normalizeForCompare(outputBase);
+  const dirListingCache = new Map();
+  const getDirLowerMap = (dirPath) => {
+    if (dirListingCache.has(dirPath)) return dirListingCache.get(dirPath);
+    const map = new Map();
+    try {
+      const names = fs.readdirSync(dirPath);
+      for (let i = 0; i < names.length; i++) {
+        map.set(names[i].toLowerCase(), names[i]);
+      }
+    } catch (_) {}
+    dirListingCache.set(dirPath, map);
+    return map;
+  };
+
+  for (let i = 0; i < parsed.entries.length; i++) {
+    const ent = parsed.entries[i];
+    const targetPath = path.join(outputBase, ...ent.segments);
+    const targetNorm = normalizeForCompare(targetPath);
+    if (!withinOrEqual(targetNorm, outputBaseNorm) || (restricted && !withinAny(targetNorm, allowedNorm))) {
+      return errOut('permission_denied', 'extracted path outside allowed boundary: ' + ent.name);
+    }
+
+    // Check existing ancestors & disk case conflicts
+    let cur = outputBase;
+    for (let s = 0; s < ent.segments.length; s++) {
+      const seg = ent.segments[s];
+      const next = path.join(cur, seg);
+      if (fs.existsSync(cur)) {
+        const lowerMap = getDirLowerMap(cur);
+        const existingName = lowerMap.get(seg.toLowerCase());
+        if (existingName && existingName !== seg) {
+          return errOut('unsafe_archive_entry', `case_conflict: destination already has ${existingName} conflicting with ${ent.name}`);
+        }
+      }
+      let lst = null;
+      try {
+        lst = fs.lstatSync(next);
+      } catch (e) {
+        if (e && e.code !== 'ENOENT') return errOut('io_error', 'cannot inspect destination path: ' + e.message);
+      }
+      const isLast = s === ent.segments.length - 1;
+      if (!isLast) {
+        if (lst) {
+          if (lst.isSymbolicLink()) {
+            return errOut('unsafe_archive_entry', 'symlink_escape: existing symlink ancestor at ' + next);
+          }
+          if (!lst.isDirectory()) {
+            return errOut('not_a_directory', 'existing non-directory ancestor at ' + next);
+          }
+        }
+      } else if (lst) {
+        if (ent.type === 'dir') {
+          if (lst.isSymbolicLink()) {
+            return errOut('unsafe_archive_entry', 'symlink_escape: existing symlink at directory target ' + next);
+          }
+          if (!lst.isDirectory()) {
+            return errOut('not_a_directory', 'existing file blocks directory extraction: ' + next);
+          }
+        } else {
+          if (!overwrite) {
+            return errOut('already_exists', 'destination already exists: ' + next);
+          }
+          if (lst.isDirectory() && !lst.isSymbolicLink()) {
+            return errOut('not_a_file', 'cannot overwrite existing directory with file: ' + next);
+          }
+        }
+      }
+      cur = next;
+    }
+  }
+
+  // Phase 2: perform extraction
+  try {
+    fs.mkdirSync(outputBase, { recursive: true });
+  } catch (e) {
+    return errOut('io_error', 'cannot create output directory: ' + e.message);
+  }
+  const outputReal = canonicalizeAllowMissing(outputBase);
+  if (restricted && !withinAny(normalizeForCompare(outputReal), allowedNorm)) {
+    return errOut('permission_denied', 'resolved output directory outside allowed_roots');
+  }
+
+  let fd;
+  try {
+    fd = fs.openSync(archiveCanon, 'r');
+  } catch (e) {
+    return errOut('io_error', 'cannot open archive for extraction: ' + e.message);
+  }
+
+  let filesExtracted = 0;
+  let dirsExtracted = 0;
+  let symlinksExtracted = 0;
+  let bytesExtracted = 0;
+
+  try {
+    // Pass 1: directories and regular files
+    for (let i = 0; i < parsed.entries.length; i++) {
+      const ent = parsed.entries[i];
+      if (ent.type === 'symlink') continue;
+      const targetPath = path.join(outputReal, ...ent.segments);
+      if (ent.type === 'dir') {
+        fs.mkdirSync(targetPath, { recursive: true });
+        dirsExtracted++;
+        continue;
+      }
+      const parentDir = path.dirname(targetPath);
+      fs.mkdirSync(parentDir, { recursive: true });
+      const remaining = maxTotalBytes - bytesExtracted;
+      const payload = readEntryPayload(fd, ent, remaining);
+      if (payload.err) return payload.err;
+
+      try {
+        const dstLst = fs.lstatSync(targetPath);
+        if (dstLst.isSymbolicLink()) {
+          fs.unlinkSync(targetPath);
+        }
+      } catch (_) {}
+
+      fs.writeFileSync(targetPath, payload.data);
+      if (ent.mode >= 0 && !IS_WIN) {
+        try { fs.chmodSync(targetPath, ent.mode & 0o777); } catch (_) {}
+      }
+      filesExtracted++;
+      bytesExtracted += payload.data.length;
+    }
+
+    // Pass 2: validated relative symlinks
+    for (let i = 0; i < parsed.entries.length; i++) {
+      const ent = parsed.entries[i];
+      if (ent.type !== 'symlink') continue;
+      const targetPath = path.join(outputReal, ...ent.segments);
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      try {
+        fs.lstatSync(targetPath);
+        fs.unlinkSync(targetPath);
+      } catch (_) {}
+      fs.symlinkSync(ent.symlinkTarget, targetPath);
+      symlinksExtracted++;
+    }
+  } catch (e) {
+    return errOut('io_error', 'extraction failed: ' + (e && e.message ? e.message : String(e)));
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  const durationMs = Math.max(0, Date.now() - startMs);
+  return {
+    ok: '1',
+    archive: archiveCanon,
+    output: outputReal,
+    format: 'zip',
+    files: String(filesExtracted),
+    directories: String(dirsExtracted),
+    symlinks: String(symlinksExtracted),
+    bytes_extracted: String(bytesExtracted),
+    duration_ms: String(durationMs),
+  };
+}
+
 module.exports = {
   exec(args) {
     try {
-      return handleCompress(args);
+      const action = (argStr(args, 'action', '').trim().toLowerCase()) || 'compress';
+      if (action === 'compress') return handleCompress(args);
+      if (action === 'list') return handleList(args);
+      if (action === 'extract') return handleExtract(args);
+      return errOut('invalid_action', 'unsupported action: ' + action);
     } catch (e) {
       return errOut('io_error', 'unexpected error: ' + (e && e.message ? e.message : String(e)));
     }

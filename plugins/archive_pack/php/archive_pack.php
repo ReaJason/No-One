@@ -1,8 +1,8 @@
 <?php
 
 /**
- * NoOne Archive Pack Plugin (archive.pack v1.0.0) for PHP 5.3 - 8.x.
- * Compresses target files and directories into a standard PKZIP archive with
+ * NoOne Archive Pack Plugin (archive.pack v1.1.0) for PHP 5.3 - 8.x.
+ * Compresses, inspects, and safely extracts standard PKZIP archives with
  * zero external extensions required (uses ext-zlib when present, STORE fallback).
  */
 return function ($pluginAction, $args = array()) {
@@ -263,7 +263,7 @@ return function ($pluginAction, $args = array()) {
     if ($action === '') {
         $action = 'compress';
     }
-    if ($action !== 'compress') {
+    if ($action !== 'compress' && $action !== 'list' && $action !== 'extract') {
         return $errOut('invalid_action', 'unsupported action: ' . $action);
     }
 
@@ -273,6 +273,848 @@ return function ($pluginAction, $args = array()) {
     }
     if ($format !== 'zip') {
         return $errOut('unsupported_format', 'unsupported archive format: ' . $format);
+    }
+
+    if ($action === 'list' || $action === 'extract') {
+        $dosToUnix = function ($dosTime, $dosDate) {
+            $year = (($dosDate >> 9) & 0x7F) + 1980;
+            $month = ($dosDate >> 5) & 0x0F;
+            $day = $dosDate & 0x1F;
+            $hour = ($dosTime >> 11) & 0x1F;
+            $minute = ($dosTime >> 5) & 0x3F;
+            $second = ($dosTime & 0x1F) * 2;
+            if ($month < 1 || $month > 12 || $day < 1 || $day > 31) {
+                return 0;
+            }
+            $ts = @gmmktime($hour, $minute, $second, $month, $day, $year);
+            return ($ts !== false && $ts > 0) ? (int) $ts : 0;
+        };
+
+        $isValidUtf8 = function ($bytes) {
+            $len = strlen($bytes);
+            $i = 0;
+            while ($i < $len) {
+                $b0 = ord($bytes[$i]);
+                if ($b0 <= 0x7F) {
+                    $i++;
+                    continue;
+                }
+                if ($b0 >= 0xC2 && $b0 <= 0xDF) {
+                    if ($i + 1 >= $len || (ord($bytes[$i + 1]) & 0xC0) !== 0x80) return false;
+                    $i += 2;
+                    continue;
+                }
+                if ($b0 >= 0xE0 && $b0 <= 0xEF) {
+                    if ($i + 2 >= $len) return false;
+                    $b1 = ord($bytes[$i + 1]);
+                    $b2 = ord($bytes[$i + 2]);
+                    if (($b1 & 0xC0) !== 0x80 || ($b2 & 0xC0) !== 0x80) return false;
+                    if ($b0 === 0xE0 && $b1 < 0xA0) return false;
+                    if ($b0 === 0xED && $b1 >= 0xA0) return false;
+                    $i += 3;
+                    continue;
+                }
+                if ($b0 >= 0xF0 && $b0 <= 0xF4) {
+                    if ($i + 3 >= $len) return false;
+                    $b1 = ord($bytes[$i + 1]);
+                    $b2 = ord($bytes[$i + 2]);
+                    $b3 = ord($bytes[$i + 3]);
+                    if (($b1 & 0xC0) !== 0x80 || ($b2 & 0xC0) !== 0x80 || ($b3 & 0xC0) !== 0x80) return false;
+                    if ($b0 === 0xF0 && $b1 < 0x90) return false;
+                    if ($b0 === 0xF4 && $b1 > 0x8F) return false;
+                    $i += 4;
+                    continue;
+                }
+                return false;
+            }
+            return true;
+        };
+
+        $hasControlChars = function ($str) {
+            $len = strlen($str);
+            for ($i = 0; $i < $len; $i++) {
+                $b = ord($str[$i]);
+                if ($b < 0x20 || $b === 0x7F) return true;
+                if ($b === 0xC2 && $i + 1 < $len) {
+                    $b1 = ord($str[$i + 1]);
+                    if ($b1 >= 0x80 && $b1 <= 0x9F) return true;
+                }
+            }
+            return false;
+        };
+
+        $readExact = function ($fh, $pos, $len) {
+            if ($len === 0) return '';
+            if (@fseek($fh, $pos, SEEK_SET) !== 0) return false;
+            $out = '';
+            $rem = $len;
+            while ($rem > 0) {
+                $chunk = @fread($fh, min(65536, $rem));
+                if ($chunk === false || $chunk === '') return false;
+                $out .= $chunk;
+                $rem -= strlen($chunk);
+            }
+            return $out;
+        };
+
+        $readEntryPayload = function ($fh, $ent, $maxBytes) use ($readExact, $errOut) {
+            if ($ent['comp_size'] === 0 && $ent['uncomp_size'] === 0) {
+                if ($ent['crc32_hex'] !== '00000000') {
+                    return array('err' => $errOut('corrupt_archive', 'CRC-32 mismatch for ' . $ent['name']));
+                }
+                return array('data' => '');
+            }
+            if ($ent['uncomp_size'] > $maxBytes) {
+                return array('err' => $errOut('payload_too_large', 'entry exceeds max_total_bytes limit: ' . $ent['name']));
+            }
+            $compData = $readExact($fh, $ent['data_offset'], $ent['comp_size']);
+            if ($compData === false || strlen($compData) !== $ent['comp_size']) {
+                return array('err' => $errOut('corrupt_archive', 'truncated entry payload: ' . $ent['name']));
+            }
+            if ($ent['method'] === 0) {
+                if (strlen($compData) !== $ent['uncomp_size']) {
+                    return array('err' => $errOut('corrupt_archive', 'stored entry size mismatch: ' . $ent['name']));
+                }
+                $raw = $compData;
+            } elseif ($ent['method'] === 8) {
+                if (function_exists('inflate_init') && function_exists('inflate_add') && defined('ZLIB_ENCODING_RAW')) {
+                    $ctx = @inflate_init(ZLIB_ENCODING_RAW);
+                    if ($ctx === false) {
+                        return array('err' => $errOut('io_error', 'failed initializing inflate stream'));
+                    }
+                    $raw = '';
+                    $off = 0;
+                    $clen = strlen($compData);
+                    while ($off < $clen) {
+                        $slice = substr($compData, $off, 65536);
+                        $off += strlen($slice);
+                        $mode = ($off >= $clen) ? ZLIB_FINISH : ZLIB_NO_FLUSH;
+                        $part = @inflate_add($ctx, $slice, $mode);
+                        if ($part === false) {
+                            return array('err' => $errOut('corrupt_archive', 'failed to inflate entry: ' . $ent['name']));
+                        }
+                        $raw .= $part;
+                        if (strlen($raw) > $maxBytes) {
+                            return array('err' => $errOut('payload_too_large', 'decompressed data exceeds max_total_bytes limit'));
+                        }
+                    }
+                } elseif (function_exists('gzinflate')) {
+                    $raw = @gzinflate($compData, $maxBytes + 1);
+                    if ($raw === false) {
+                        return array('err' => $errOut('corrupt_archive', 'failed to inflate entry: ' . $ent['name']));
+                    }
+                    if (strlen($raw) > $maxBytes) {
+                        return array('err' => $errOut('payload_too_large', 'decompressed data exceeds max_total_bytes limit'));
+                    }
+                } else {
+                    return array('err' => $errOut('unsupported_format', 'zlib extension is required to extract deflated entries'));
+                }
+                if (strlen($raw) !== $ent['uncomp_size']) {
+                    return array('err' => $errOut('corrupt_archive', 'inflated size mismatch for ' . $ent['name']));
+                }
+            } else {
+                return array('err' => $errOut('unsupported_format', 'unsupported compression method: ' . $ent['method']));
+            }
+            $actualCrc = strtolower(hash('crc32b', $raw));
+            if ($actualCrc !== $ent['crc32_hex']) {
+                return array('err' => $errOut('corrupt_archive', 'CRC-32 mismatch for ' . $ent['name']));
+            }
+            return array('data' => $raw);
+        };
+
+        $parseZipArchive = function ($archiveCanon) use ($readExact, $dosToUnix, $isValidUtf8, $readEntryPayload, $errOut) {
+            if (!@file_exists($archiveCanon)) {
+                return array('err' => $errOut('path_not_found', 'archive not found: ' . $archiveCanon));
+            }
+            if (!@is_file($archiveCanon)) {
+                return array('err' => $errOut('invalid_argument', 'archive path is not a regular file: ' . $archiveCanon));
+            }
+            $fileSize = @filesize($archiveCanon);
+            if ($fileSize === false || $fileSize < 22) {
+                return array('err' => $errOut('corrupt_archive', 'archive is too small to be a valid ZIP file'));
+            }
+            $fh = @fopen($archiveCanon, 'rb');
+            if ($fh === false) {
+                return array('err' => $errOut('permission_denied', 'archive not readable: ' . $archiveCanon));
+            }
+            $tailLen = min($fileSize, 65557);
+            $tailStart = $fileSize - $tailLen;
+            $tailBuf = $readExact($fh, $tailStart, $tailLen);
+            if ($tailBuf === false || strlen($tailBuf) !== $tailLen) {
+                @fclose($fh);
+                return array('err' => $errOut('corrupt_archive', 'failed reading archive EOCD'));
+            }
+            $eocdInTail = -1;
+            for ($i = $tailLen - 22; $i >= 0; $i--) {
+                if (substr($tailBuf, $i, 4) === "\x50\x4b\x05\x06") {
+                    $u = unpack('vc', substr($tailBuf, $i + 20, 2));
+                    if ($i + 22 + $u['c'] === $tailLen) {
+                        $eocdInTail = $i;
+                        break;
+                    }
+                }
+            }
+            if ($eocdInTail < 0) {
+                @fclose($fh);
+                return array('err' => $errOut('corrupt_archive', 'ZIP end of central directory signature not found'));
+            }
+            $eocdPos = $tailStart + $eocdInTail;
+            $eocd = unpack('vdisk/vcd_disk/vdisk_cnt/vtot_cnt/Vcd_sz/Vcd_off', substr($tailBuf, $eocdInTail + 4, 16));
+            if ($eocd['disk'] !== 0 || $eocd['cd_disk'] !== 0 || $eocd['disk_cnt'] !== $eocd['tot_cnt']) {
+                @fclose($fh);
+                return array('err' => $errOut('unsupported_format', 'multi-disk ZIP archives are not supported'));
+            }
+            if ($eocd['tot_cnt'] === 0xFFFF || $eocd['cd_sz'] === 0xFFFFFFFF || $eocd['cd_off'] === 0xFFFFFFFF) {
+                @fclose($fh);
+                return array('err' => $errOut('unsupported_format', 'ZIP64 archives are not supported'));
+            }
+            if ($eocd['cd_off'] + $eocd['cd_sz'] > $eocdPos) {
+                @fclose($fh);
+                return array('err' => $errOut('corrupt_archive', 'central directory extends beyond archive bounds'));
+            }
+            $cdBuf = $readExact($fh, $eocd['cd_off'], $eocd['cd_sz']);
+            if ($cdBuf === false || strlen($cdBuf) !== $eocd['cd_sz']) {
+                @fclose($fh);
+                return array('err' => $errOut('corrupt_archive', 'failed reading central directory'));
+            }
+
+            $entries = array();
+            $pos = 0;
+            $cdSize = $eocd['cd_sz'];
+            for ($idx = 0; $idx < $eocd['tot_cnt']; $idx++) {
+                if ($pos + 46 > $cdSize) {
+                    @fclose($fh);
+                    return array('err' => $errOut('corrupt_archive', 'truncated central directory header'));
+                }
+                if (substr($cdBuf, $pos, 4) !== "\x50\x4b\x01\x02") {
+                    @fclose($fh);
+                    return array('err' => $errOut('corrupt_archive', 'invalid central directory signature'));
+                }
+                $hdr = unpack(
+                    'vvm/vvn/vflg/vmth/vtm/vdt/Vcrc/Vcsz/Vusz/vnln/vxln/vcln/vdsk/via/Vxa/Vlo',
+                    substr($cdBuf, $pos + 4, 42)
+                );
+                if ($pos + 46 + $hdr['nln'] + $hdr['xln'] + $hdr['cln'] > $cdSize) {
+                    @fclose($fh);
+                    return array('err' => $errOut('corrupt_archive', 'central directory entry extends past directory end'));
+                }
+                if (($hdr['flg'] & 0x01) !== 0) {
+                    @fclose($fh);
+                    return array('err' => $errOut('unsupported_format', 'encrypted ZIP entries are not supported'));
+                }
+                if ($hdr['mth'] !== 0 && $hdr['mth'] !== 8) {
+                    @fclose($fh);
+                    return array('err' => $errOut('unsupported_format', 'unsupported compression method: ' . $hdr['mth']));
+                }
+                if ($hdr['lo'] + 30 > $fileSize) {
+                    @fclose($fh);
+                    return array('err' => $errOut('corrupt_archive', 'local file header out of archive bounds'));
+                }
+                $lfhRaw = $readExact($fh, $hdr['lo'], 30);
+                if ($lfhRaw === false || strlen($lfhRaw) !== 30 || substr($lfhRaw, 0, 4) !== "\x50\x4b\x03\x04") {
+                    @fclose($fh);
+                    return array('err' => $errOut('corrupt_archive', 'invalid local file header signature'));
+                }
+                $lfh = unpack('vnln/vxln', substr($lfhRaw, 26, 4));
+                $dataOffset = $hdr['lo'] + 30 + $lfh['nln'] + $lfh['xln'];
+                if ($dataOffset + $hdr['csz'] > $fileSize) {
+                    @fclose($fh);
+                    return array('err' => $errOut('corrupt_archive', 'entry payload extends past archive end'));
+                }
+
+                $nameBytes = substr($cdBuf, $pos + 46, $hdr['nln']);
+                $validUtf8 = $isValidUtf8($nameBytes);
+                $unixMode = ($hdr['xa'] >> 16) & 0xFFFF;
+                $isSymlink = (($unixMode & 0xF000) === 0xA000);
+                $lastChar = ($hdr['nln'] > 0) ? substr($nameBytes, -1) : '';
+                $isDir = !$isSymlink && (
+                    $lastChar === '/' ||
+                    $lastChar === '\\' ||
+                    (($unixMode & 0xF000) === 0x4000) ||
+                    ($unixMode === 0 && (($hdr['xa'] & 0x10) !== 0) && $hdr['usz'] === 0)
+                );
+                $type = $isSymlink ? 'symlink' : ($isDir ? 'dir' : 'file');
+                $crcHex = sprintf('%08x', $hdr['crc'] & 0xFFFFFFFF);
+                $ent = array(
+                    'name' => $nameBytes,
+                    'valid_utf8' => $validUtf8,
+                    'type' => $type,
+                    'size' => (int) $hdr['usz'],
+                    'compressed_size' => (int) $hdr['csz'],
+                    'uncomp_size' => (int) $hdr['usz'],
+                    'comp_size' => (int) $hdr['csz'],
+                    'mtime' => $dosToUnix($hdr['tm'], $hdr['dt']),
+                    'crc32_hex' => $crcHex,
+                    'method' => (int) $hdr['mth'],
+                    'method_name' => ($hdr['mth'] === 8) ? 'deflate' : 'store',
+                    'mode' => ($unixMode !== 0) ? ($unixMode & 0x0FFF) : -1,
+                    'data_offset' => (int) $dataOffset,
+                    'symlink_target' => '',
+                    'rel_path' => '',
+                    'segments' => array(),
+                    'unsafe_reason' => '',
+                );
+
+                if ($isSymlink) {
+                    if ($ent['uncomp_size'] > 4096) {
+                        $ent['unsafe_reason'] = 'symlink_escape: symlink target exceeds maximum length';
+                    } else {
+                        $pl = $readEntryPayload($fh, $ent, 4096);
+                        if (isset($pl['err'])) {
+                            @fclose($fh);
+                            return array('err' => $pl['err']);
+                        }
+                        if (!$isValidUtf8($pl['data'])) {
+                            $ent['unsafe_reason'] = 'control_char: invalid UTF-8 in symlink target';
+                        } else {
+                            $ent['symlink_target'] = $pl['data'];
+                        }
+                    }
+                }
+
+                $entries[] = $ent;
+                $pos += 46 + $hdr['nln'] + $hdr['xln'] + $hdr['cln'];
+            }
+            @fclose($fh);
+            return array('entries' => $entries, 'file_size' => (int) $fileSize);
+        };
+
+        $validateEntries = function (&$entries) use ($hasControlChars, $isWindows) {
+            $lowerExact = array();
+            $lowerType = array();
+            $symlinkRelByLower = array();
+            $symlinkTargetByExact = array();
+
+            $count = count($entries);
+            for ($i = 0; $i < $count; $i++) {
+                if ($entries[$i]['unsafe_reason'] !== '') continue;
+                $name = $entries[$i]['name'];
+                if (!$entries[$i]['valid_utf8']) {
+                    $entries[$i]['unsafe_reason'] = 'control_char: invalid UTF-8 in entry name';
+                    continue;
+                }
+                if ($hasControlChars($name)) {
+                    $entries[$i]['unsafe_reason'] = 'control_char: entry name contains control character';
+                    continue;
+                }
+                if (substr($name, 0, 1) === '/' || substr($name, 0, 1) === '\\' || preg_match('/^[A-Za-z]:/', $name) === 1) {
+                    $entries[$i]['unsafe_reason'] = 'absolute_path: entry path must be relative';
+                    continue;
+                }
+                $unified = str_replace('\\', '/', $name);
+                $trimmed = (substr($unified, -1) === '/') ? substr($unified, 0, -1) : $unified;
+                if ($trimmed === '') {
+                    $entries[$i]['unsafe_reason'] = 'path_traversal: empty entry path';
+                    continue;
+                }
+                $segs = explode('/', $trimmed);
+                $segErr = '';
+                foreach ($segs as $seg) {
+                    if ($seg === '' || $seg === '.' || $seg === '..') {
+                        $segErr = 'path_traversal: entry contains traversal or empty segment';
+                        break;
+                    }
+                    if ($isWindows && preg_match('/[<>:"|?*]/', $seg) === 1) {
+                        $segErr = 'control_char: entry contains invalid Windows filename character';
+                        break;
+                    }
+                }
+                if ($segErr !== '') {
+                    $entries[$i]['unsafe_reason'] = $segErr;
+                    continue;
+                }
+                $relPath = implode('/', $segs);
+                $entries[$i]['rel_path'] = $relPath;
+                $entries[$i]['segments'] = $segs;
+
+                $prefix = '';
+                $parentErr = '';
+                $segCount = count($segs);
+                for ($s = 0; $s < $segCount - 1; $s++) {
+                    $prefix = ($prefix === '') ? $segs[$s] : ($prefix . '/' . $segs[$s]);
+                    $lp = strtolower($prefix);
+                    if (isset($lowerExact[$lp])) {
+                        if ($lowerType[$lp] !== 'dir') {
+                            $parentErr = 'case_conflict: parent directory collides with ' . $lowerType[$lp] . ' ' . $lowerExact[$lp];
+                            break;
+                        }
+                        if ($lowerExact[$lp] !== $prefix) {
+                            $parentErr = 'case_conflict: case-insensitive directory collision between ' . $lowerExact[$lp] . ' and ' . $prefix;
+                            break;
+                        }
+                    } else {
+                        $lowerExact[$lp] = $prefix;
+                        $lowerType[$lp] = 'dir';
+                    }
+                }
+                if ($parentErr !== '') {
+                    $entries[$i]['unsafe_reason'] = $parentErr;
+                    continue;
+                }
+
+                $lowRel = strtolower($relPath);
+                $curType = $entries[$i]['type'];
+                if (isset($lowerExact[$lowRel])) {
+                    $prevExact = $lowerExact[$lowRel];
+                    $prevType = $lowerType[$lowRel];
+                    if ($curType === 'dir' && $prevType === 'dir') {
+                        if ($prevExact !== $relPath) {
+                            $entries[$i]['unsafe_reason'] = 'case_conflict: case-insensitive directory collision between ' . $prevExact . ' and ' . $relPath;
+                            continue;
+                        }
+                    } elseif ($prevType !== $curType) {
+                        $entries[$i]['unsafe_reason'] = 'case_conflict: path type collision between ' . $prevExact . ' (' . $prevType . ') and ' . $relPath . ' (' . $curType . ')';
+                        continue;
+                    } elseif ($prevExact !== $relPath) {
+                        $entries[$i]['unsafe_reason'] = 'case_conflict: case-insensitive filename collision between ' . $prevExact . ' and ' . $relPath;
+                        continue;
+                    } else {
+                        $entries[$i]['unsafe_reason'] = 'case_conflict: duplicate archive entry ' . $relPath;
+                        continue;
+                    }
+                } else {
+                    $lowerExact[$lowRel] = $relPath;
+                    $lowerType[$lowRel] = $curType;
+                }
+
+                if ($curType === 'symlink') {
+                    $target = $entries[$i]['symlink_target'];
+                    if ($target === '') {
+                        $entries[$i]['unsafe_reason'] = 'symlink_escape: empty symlink target';
+                        continue;
+                    }
+                    if ($hasControlChars($target)) {
+                        $entries[$i]['unsafe_reason'] = 'control_char: symlink target contains control character';
+                        continue;
+                    }
+                    if (substr($target, 0, 1) === '/' || substr($target, 0, 1) === '\\' || preg_match('/^[A-Za-z]:/', $target) === 1) {
+                        $entries[$i]['unsafe_reason'] = 'symlink_escape: absolute symlink target is forbidden';
+                        continue;
+                    }
+                    $stack = array_slice($segs, 0, -1);
+                    $tSegs = explode('/', str_replace('\\', '/', $target));
+                    $escaped = false;
+                    foreach ($tSegs as $part) {
+                        if ($part === '' || $part === '.') continue;
+                        if ($part === '..') {
+                            if (count($stack) === 0) {
+                                $escaped = true;
+                                break;
+                            }
+                            array_pop($stack);
+                        } else {
+                            $stack[] = $part;
+                        }
+                    }
+                    if ($escaped) {
+                        $entries[$i]['unsafe_reason'] = 'symlink_escape: symlink target escapes archive root';
+                        continue;
+                    }
+                    $symlinkRelByLower[$lowRel] = $relPath;
+                    $symlinkTargetByExact[$relPath] = $target;
+                }
+            }
+
+            for ($i = 0; $i < $count; $i++) {
+                if ($entries[$i]['unsafe_reason'] !== '' || $entries[$i]['rel_path'] === '') continue;
+                $segs = $entries[$i]['segments'];
+                $segCount = count($segs);
+                $prefix = '';
+                for ($s = 0; $s < $segCount - 1; $s++) {
+                    $prefix = ($prefix === '') ? $segs[$s] : ($prefix . '/' . $segs[$s]);
+                    if (isset($symlinkRelByLower[strtolower($prefix)])) {
+                        $entries[$i]['unsafe_reason'] = 'symlink_escape: entry traverses archive symlink ancestor ' . $prefix;
+                        break;
+                    }
+                }
+                if ($entries[$i]['unsafe_reason'] !== '') continue;
+
+                if ($entries[$i]['type'] === 'symlink') {
+                    $curPath = $entries[$i]['rel_path'];
+                    $visited = array(strtolower($curPath) => true);
+                    $hops = 0;
+                    while ($hops < 32) {
+                        if (!isset($symlinkTargetByExact[$curPath])) break;
+                        $tgt = $symlinkTargetByExact[$curPath];
+                        $baseSegs = array_slice(explode('/', $curPath), 0, -1);
+                        $tSegs = explode('/', str_replace('\\', '/', $tgt));
+                        $escaped = false;
+                        foreach ($tSegs as $part) {
+                            if ($part === '' || $part === '.') continue;
+                            if ($part === '..') {
+                                if (count($baseSegs) === 0) {
+                                    $escaped = true;
+                                    break;
+                                }
+                                array_pop($baseSegs);
+                            } else {
+                                $baseSegs[] = $part;
+                            }
+                        }
+                        if ($escaped) {
+                            $entries[$i]['unsafe_reason'] = 'symlink_escape: symlink chain escapes archive root';
+                            break;
+                        }
+                        $resolvedRel = implode('/', $baseSegs);
+                        $resolvedLow = strtolower($resolvedRel);
+                        if (isset($symlinkRelByLower[$resolvedLow])) {
+                            if (isset($visited[$resolvedLow])) {
+                                $entries[$i]['unsafe_reason'] = 'symlink_escape: symlink target loop detected';
+                                break;
+                            }
+                            $visited[$resolvedLow] = true;
+                            $curPath = $symlinkRelByLower[$resolvedLow];
+                            $hops++;
+                        } else {
+                            break;
+                        }
+                    }
+                    if ($entries[$i]['unsafe_reason'] === '' && $hops >= 32) {
+                        $entries[$i]['unsafe_reason'] = 'symlink_escape: symlink chain exceeds maximum depth';
+                    }
+                }
+            }
+
+            $files = 0;
+            $dirs = 0;
+            $symlinks = 0;
+            $totalUncomp = 0;
+            $violations = 0;
+            $firstViolation = '';
+            for ($i = 0; $i < $count; $i++) {
+                $t = $entries[$i]['type'];
+                if ($t === 'dir') $dirs++;
+                elseif ($t === 'symlink') $symlinks++;
+                else $files++;
+                $totalUncomp += $entries[$i]['uncomp_size'];
+                if ($entries[$i]['unsafe_reason'] !== '') {
+                    $violations++;
+                    if ($firstViolation === '') {
+                        $firstViolation = $entries[$i]['name'] . ': ' . $entries[$i]['unsafe_reason'];
+                    }
+                }
+            }
+            return array(
+                'files' => $files,
+                'directories' => $dirs,
+                'symlinks' => $symlinks,
+                'total_uncomp' => $totalUncomp,
+                'violation_count' => $violations,
+                'first_violation' => $firstViolation,
+            );
+        };
+
+        $allowedRaw = $parseLines($argStr('allowed_roots', ''));
+        $allowedNorm = array();
+        foreach ($allowedRaw as $r) {
+            $allowedNorm[] = $normalizeForCompare($canonicalizeAllowMissing($r));
+        }
+        $restricted = (count($allowedNorm) > 0);
+
+        $archiveRaw = trim($argStr('archive', ''));
+        if ($archiveRaw === '') {
+            $archiveRaw = trim($argStr('path', ''));
+        }
+        if ($archiveRaw === '') {
+            return $errOut('invalid_argument', 'archive path is required');
+        }
+        $archiveAbs = $normalizeLexical($toAbsolutePath($archiveRaw));
+        $archiveCanon = $canonicalizeAllowMissing($archiveAbs);
+        if ($restricted && !$withinAny($normalizeForCompare($archiveCanon), $allowedNorm)) {
+            return $errOut('permission_denied', 'archive path outside allowed_roots: ' . $archiveRaw);
+        }
+
+        if ($action === 'list') {
+            $page = 1;
+            $pageRaw = trim($argStr('page', ''));
+            if ($pageRaw !== '') {
+                if (!preg_match('/^\d+$/', $pageRaw) || (int) $pageRaw < 1) {
+                    return $errOut('invalid_argument', 'page must be a positive integer');
+                }
+                $page = (int) $pageRaw;
+            }
+            $pageSize = 200;
+            $pageSizeRaw = trim($argStr('page_size', ''));
+            if ($pageSizeRaw !== '') {
+                if (!preg_match('/^\d+$/', $pageSizeRaw) || (int) $pageSizeRaw < 1) {
+                    return $errOut('invalid_argument', 'page_size must be a positive integer');
+                }
+                $pageSize = min(1000, (int) $pageSizeRaw);
+            }
+            $filter = strtolower(trim($argStr('filter', '')));
+
+            $parsed = $parseZipArchive($archiveCanon);
+            if (isset($parsed['err'])) return $parsed['err'];
+            $entries = $parsed['entries'];
+            $summary = $validateEntries($entries);
+
+            $filtered = array();
+            if ($filter === '') {
+                $filtered = $entries;
+            } else {
+                foreach ($entries as $e) {
+                    if (strpos(strtolower($e['name']), $filter) !== false) {
+                        $filtered[] = $e;
+                    }
+                }
+            }
+            $filteredCount = count($filtered);
+            $start = ($page - 1) * $pageSize;
+            $slice = ($start < $filteredCount) ? array_slice($filtered, $start, $pageSize) : array();
+            $hasMore = ($start + count($slice)) < $filteredCount;
+
+            $jsonItems = array();
+            foreach ($slice as $e) {
+                $safeName = $e['valid_utf8'] ? $e['name'] : preg_replace('/[\x80-\xFF]/', '?', $e['name']);
+                $jsonItems[] = array(
+                    'name' => $safeName,
+                    'type' => $e['type'],
+                    'size' => $e['size'],
+                    'compressed_size' => $e['compressed_size'],
+                    'mtime' => $e['mtime'],
+                    'crc32' => $e['crc32_hex'],
+                    'method' => $e['method_name'],
+                    'mode' => $e['mode'],
+                    'symlink_target' => $e['symlink_target'],
+                    'unsafe_reason' => $e['unsafe_reason'],
+                );
+            }
+            $encoded = json_encode($jsonItems);
+            if ($encoded === false) $encoded = '[]';
+
+            return array(
+                'ok' => '1',
+                'archive' => $archiveCanon,
+                'format' => 'zip',
+                'size' => (string) $parsed['file_size'],
+                'total_entries' => (string) count($entries),
+                'filtered_entries' => (string) $filteredCount,
+                'files' => (string) $summary['files'],
+                'directories' => (string) $summary['directories'],
+                'symlinks' => (string) $summary['symlinks'],
+                'total_uncompressed_bytes' => (string) $summary['total_uncomp'],
+                'safe' => ($summary['violation_count'] === 0) ? '1' : '0',
+                'violation_count' => (string) $summary['violation_count'],
+                'first_violation' => $summary['first_violation'],
+                'page' => (string) $page,
+                'page_size' => (string) $pageSize,
+                'has_more' => $hasMore ? '1' : '0',
+                'entries_json' => $encoded,
+            );
+        }
+
+        // action === 'extract'
+        $outputRaw = trim($argStr('output', ''));
+        if ($outputRaw === '') {
+            $outputRaw = trim($argStr('dest', ''));
+        }
+        if ($outputRaw === '') {
+            return $errOut('invalid_argument', 'output directory is required');
+        }
+        $overwriteRaw = strtolower(trim($argStr('overwrite', '')));
+        if ($overwriteRaw === '' || $overwriteRaw === '0' || $overwriteRaw === 'false') {
+            $overwrite = false;
+        } elseif ($overwriteRaw === '1' || $overwriteRaw === 'true') {
+            $overwrite = true;
+        } else {
+            return $errOut('invalid_argument', 'overwrite must be 1, 0, true or false');
+        }
+
+        $maxFiles = 200000;
+        $maxFilesRaw = trim($argStr('max_files', ''));
+        if ($maxFilesRaw !== '') {
+            if (!preg_match('/^\d+$/', $maxFilesRaw)) return $errOut('invalid_argument', 'max_files must be a non-negative integer');
+            $maxFiles = (int) $maxFilesRaw;
+        }
+        $maxTotalBytes = 536870912;
+        $maxBytesRaw = trim($argStr('max_total_bytes', ''));
+        if ($maxBytesRaw !== '') {
+            if (!preg_match('/^\d+$/', $maxBytesRaw)) return $errOut('invalid_argument', 'max_total_bytes must be a non-negative integer');
+            $maxTotalBytes = (int) $maxBytesRaw;
+        }
+
+        $outputAbs = $normalizeLexical($toAbsolutePath($outputRaw));
+        $outputCanonFull = $canonicalizeAllowMissing($outputAbs);
+        $outputEff = $effectiveOutputPath($outputAbs);
+        if ($restricted && (!$withinAny($normalizeForCompare($outputCanonFull), $allowedNorm) || !$withinAny($normalizeForCompare($outputEff), $allowedNorm))) {
+            return $errOut('permission_denied', 'output path outside allowed_roots: ' . $outputRaw);
+        }
+
+        clearstatcache();
+        if (@is_link($outputAbs)) {
+            return $errOut('unsafe_archive_entry', 'refusing to extract into symlink output path: ' . $outputAbs);
+        }
+        if (@file_exists($outputAbs) && !@is_dir($outputAbs)) {
+            return $errOut('not_a_directory', 'output path exists and is not a directory: ' . $outputAbs);
+        }
+
+        $parsed = $parseZipArchive($archiveCanon);
+        if (isset($parsed['err'])) return $parsed['err'];
+        $entries = $parsed['entries'];
+        $summary = $validateEntries($entries);
+        if ($summary['violation_count'] > 0) {
+            return $errOut('unsafe_archive_entry', $summary['first_violation']);
+        }
+        if (($summary['files'] + $summary['symlinks']) > $maxFiles) {
+            return $errOut('payload_too_large', 'archive exceeds max_files limit (' . $maxFiles . ')');
+        }
+        if ($summary['total_uncomp'] > $maxTotalBytes) {
+            return $errOut('payload_too_large', 'archive exceeds max_total_bytes limit (' . $maxTotalBytes . ')');
+        }
+
+        $outputBase = rtrim($outputCanonFull, '/');
+        if ($outputBase === '') $outputBase = '/';
+        $outputBaseNorm = $normalizeForCompare($outputBase);
+        $dirListingCache = array();
+
+        foreach ($entries as $ent) {
+            $targetPath = ($outputBase === '/' ? '' : $outputBase) . '/' . $ent['rel_path'];
+            $targetNorm = $normalizeForCompare($targetPath);
+            if (!$withinOrEqual($targetNorm, $outputBaseNorm) || ($restricted && !$withinAny($targetNorm, $allowedNorm))) {
+                return $errOut('permission_denied', 'extracted path outside allowed boundary: ' . $ent['name']);
+            }
+            $cur = $outputBase;
+            $segCount = count($ent['segments']);
+            for ($s = 0; $s < $segCount; $s++) {
+                $seg = $ent['segments'][$s];
+                $next = ($cur === '/' ? '' : $cur) . '/' . $seg;
+                if (@is_dir($cur)) {
+                    if (!isset($dirListingCache[$cur])) {
+                        $lmap = array();
+                        $scanned = @scandir($cur);
+                        if (is_array($scanned)) {
+                            foreach ($scanned as $sn) {
+                                if ($sn === '.' || $sn === '..') continue;
+                                $lmap[strtolower($sn)] = $sn;
+                            }
+                        }
+                        $dirListingCache[$cur] = $lmap;
+                    }
+                    $lowSeg = strtolower($seg);
+                    if (isset($dirListingCache[$cur][$lowSeg]) && $dirListingCache[$cur][$lowSeg] !== $seg) {
+                        return $errOut('unsafe_archive_entry', 'case_conflict: destination already has ' . $dirListingCache[$cur][$lowSeg] . ' conflicting with ' . $ent['name']);
+                    }
+                }
+                $exists = (@file_exists($next) || @is_link($next));
+                $isLast = ($s === $segCount - 1);
+                if (!$isLast) {
+                    if ($exists) {
+                        if (@is_link($next)) {
+                            return $errOut('unsafe_archive_entry', 'symlink_escape: existing symlink ancestor at ' . $next);
+                        }
+                        if (!@is_dir($next)) {
+                            return $errOut('not_a_directory', 'existing non-directory ancestor at ' . $next);
+                        }
+                    }
+                } elseif ($exists) {
+                    if ($ent['type'] === 'dir') {
+                        if (@is_link($next)) {
+                            return $errOut('unsafe_archive_entry', 'symlink_escape: existing symlink at directory target ' . $next);
+                        }
+                        if (!@is_dir($next)) {
+                            return $errOut('not_a_directory', 'existing file blocks directory extraction: ' . $next);
+                        }
+                    } else {
+                        if (!$overwrite) {
+                            return $errOut('already_exists', 'destination already exists: ' . $next);
+                        }
+                        if (@is_dir($next) && !@is_link($next)) {
+                            return $errOut('not_a_file', 'cannot overwrite existing directory with file: ' . $next);
+                        }
+                    }
+                }
+                $cur = $next;
+            }
+        }
+
+        if (!@is_dir($outputBase)) {
+            if (!@mkdir($outputBase, 0755, true) && !@is_dir($outputBase)) {
+                return $errOut('io_error', 'cannot create output directory: ' . $outputBase);
+            }
+        }
+        $outputReal = $canonicalizeAllowMissing($outputBase);
+        if ($restricted && !$withinAny($normalizeForCompare($outputReal), $allowedNorm)) {
+            return $errOut('permission_denied', 'resolved output directory outside allowed_roots');
+        }
+        $outPrefix = rtrim($outputReal, '/');
+
+        $fh = @fopen($archiveCanon, 'rb');
+        if ($fh === false) {
+            return $errOut('io_error', 'cannot open archive for extraction');
+        }
+
+        $filesExtracted = 0;
+        $dirsExtracted = 0;
+        $symlinksExtracted = 0;
+        $bytesExtracted = 0;
+
+        foreach ($entries as $ent) {
+            if ($ent['type'] === 'symlink') continue;
+            $targetPath = ($outPrefix === '' ? '' : $outPrefix) . '/' . $ent['rel_path'];
+            if ($ent['type'] === 'dir') {
+                if (!@is_dir($targetPath) && !@mkdir($targetPath, 0755, true) && !@is_dir($targetPath)) {
+                    @fclose($fh);
+                    return $errOut('io_error', 'failed to create directory: ' . $targetPath);
+                }
+                $dirsExtracted++;
+                continue;
+            }
+            $parentDir = dirname($targetPath);
+            if (!@is_dir($parentDir) && !@mkdir($parentDir, 0755, true) && !@is_dir($parentDir)) {
+                @fclose($fh);
+                return $errOut('io_error', 'failed to create parent directory: ' . $parentDir);
+            }
+            $rem = $maxTotalBytes - $bytesExtracted;
+            $pl = $readEntryPayload($fh, $ent, $rem);
+            if (isset($pl['err'])) {
+                @fclose($fh);
+                return $pl['err'];
+            }
+            if (@is_link($targetPath)) {
+                @unlink($targetPath);
+            }
+            if (@file_put_contents($targetPath, $pl['data'], LOCK_EX) === false) {
+                @fclose($fh);
+                return $errOut('io_error', 'failed to write extracted file: ' . $targetPath);
+            }
+            if ($ent['mode'] >= 0 && !$isWindows) {
+                @chmod($targetPath, $ent['mode'] & 0777);
+            }
+            $filesExtracted++;
+            $bytesExtracted += strlen($pl['data']);
+        }
+        @fclose($fh);
+
+        foreach ($entries as $ent) {
+            if ($ent['type'] !== 'symlink') continue;
+            $targetPath = ($outPrefix === '' ? '' : $outPrefix) . '/' . $ent['rel_path'];
+            $parentDir = dirname($targetPath);
+            if (!@is_dir($parentDir) && !@mkdir($parentDir, 0755, true) && !@is_dir($parentDir)) {
+                return $errOut('io_error', 'failed to create parent directory for symlink: ' . $parentDir);
+            }
+            if (@file_exists($targetPath) || @is_link($targetPath)) {
+                @unlink($targetPath);
+            }
+            if (!@symlink($ent['symlink_target'], $targetPath)) {
+                return $errOut('io_error', 'failed to create symlink: ' . $targetPath);
+            }
+            $symlinksExtracted++;
+        }
+
+        $durationMs = (int) round(microtime(true) * 1000) - $startMs;
+        if ($durationMs < 0) $durationMs = 0;
+
+        return array(
+            'ok' => '1',
+            'archive' => $archiveCanon,
+            'output' => $outputReal,
+            'format' => 'zip',
+            'files' => (string) $filesExtracted,
+            'directories' => (string) $dirsExtracted,
+            'symlinks' => (string) $symlinksExtracted,
+            'bytes_extracted' => (string) $bytesExtracted,
+            'duration_ms' => (string) $durationMs,
+        );
     }
 
     $level = 6;

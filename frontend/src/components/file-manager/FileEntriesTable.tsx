@@ -3,10 +3,12 @@ import { createPortal } from 'react-dom';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Archive01Icon,
+  ArchiveRestoreIcon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
   CloudDownloadIcon,
   Copy01Icon,
+  Copy02Icon,
   Database02Icon,
   Delete02Icon,
   Download01Icon,
@@ -14,6 +16,7 @@ import {
   Link01Icon,
   PencilEdit01Icon,
   RefreshIcon,
+  ScissorIcon,
   SlidersHorizontalIcon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
@@ -81,6 +84,9 @@ interface Props {
   onSaveToWorkspace: (entry: FsEntry) => void;
   onBrowserDownload: (entry: FsEntry) => void;
   onArchive?: (entry: FsEntry) => void;
+  onInspectArchive?: (entry: FsEntry) => void;
+  onCopy?: (entry: FsEntry) => void;
+  onStageClipboard?: (mode: 'copy' | 'move', entry: FsEntry) => void;
   onRename: (entry: FsEntry) => void;
   onEditAttributes: (entry: FsEntry) => void;
   onDelete: (entry: FsEntry) => void;
@@ -90,6 +96,10 @@ interface Props {
 
 function isSqliteFilename(name: string): boolean {
   return /\.(?:db|sqlite|sqlite3)$/i.test(name);
+}
+
+function isZipFilename(name: string): boolean {
+  return /\.zip$/i.test(name);
 }
 
 const SKELETON_NAME_WIDTHS = ['w-36', 'w-44', 'w-32', 'w-48', 'w-28', 'w-40'] as const;
@@ -126,6 +136,9 @@ export const FileEntriesTable: React.FC<Props> = ({
   onSaveToWorkspace,
   onBrowserDownload,
   onArchive,
+  onInspectArchive,
+  onCopy,
+  onStageClipboard,
   onRename,
   onEditAttributes,
   onDelete,
@@ -465,6 +478,24 @@ export const FileEntriesTable: React.FC<Props> = ({
                                   </Button>
                                 </TooltipLabel>
                               )}
+                              {onInspectArchive && isZipFilename(entry.name) && (
+                                <TooltipLabel content={t('fm.archive_inspect_action')}>
+                                  <Button
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    aria-label={t('fm.archive_inspect_aria', { name: entry.name })}
+                                    data-testid={`fs-inspect-archive-${entry.name}`}
+                                    onClick={() => onInspectArchive(entry)}
+                                    disabled={busy || offlineCachedMode}
+                                  >
+                                    <HugeiconsIcon
+                                      icon={ArchiveRestoreIcon}
+                                      strokeWidth={2}
+                                      className="text-primary"
+                                    />
+                                  </Button>
+                                </TooltipLabel>
+                              )}
                               <TooltipLabel content={t('fm.save_workspace_title')}>
                                 <Button
                                   size="icon-xs"
@@ -520,6 +551,20 @@ export const FileEntriesTable: React.FC<Props> = ({
                               <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
                             </Button>
                           </TooltipLabel>
+                          {onCopy && (
+                            <TooltipLabel content={t('fm.copy_action')}>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={t('fm.copy_item_aria', { name: entry.name })}
+                                data-testid={`fs-copy-${entry.name}`}
+                                onClick={() => onCopy(entry)}
+                                disabled={busy || offlineCachedMode}
+                              >
+                                <HugeiconsIcon icon={Copy02Icon} strokeWidth={2} />
+                              </Button>
+                            </TooltipLabel>
+                          )}
                           <TooltipLabel content={t('fm.rename_move')}>
                             <Button
                               size="icon-xs"
@@ -772,6 +817,25 @@ export const FileEntriesTable: React.FC<Props> = ({
                   {t('fm.open_in_database')}
                 </button>
               )}
+            {contextMenu.entry.type !== 'dir' &&
+              onInspectArchive &&
+              isZipFilename(contextMenu.entry.name) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="fs-context-inspect-archive"
+                  className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-primary hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                  disabled={busy || offlineCachedMode}
+                  onClick={() => {
+                    const entry = contextMenu.entry;
+                    setContextMenu(null);
+                    onInspectArchive(entry);
+                  }}
+                >
+                  <HugeiconsIcon icon={ArchiveRestoreIcon} strokeWidth={2} className="size-4" />
+                  {t('fm.archive_inspect_action')}
+                </button>
+              )}
             <button
               type="button"
               role="menuitem"
@@ -820,6 +884,57 @@ export const FileEntriesTable: React.FC<Props> = ({
               <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-4" />
               {t('fm.copy_path')}
             </button>
+            {onCopy && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="fs-context-copy-item"
+                className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                disabled={busy || offlineCachedMode}
+                onClick={() => {
+                  const entry = contextMenu.entry;
+                  setContextMenu(null);
+                  onCopy(entry);
+                }}
+              >
+                <HugeiconsIcon icon={Copy02Icon} strokeWidth={2} className="size-4" />
+                {t('fm.copy_action')}
+              </button>
+            )}
+            {onStageClipboard && (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="fs-context-clipboard-copy"
+                  className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                  disabled={busy || offlineCachedMode}
+                  onClick={() => {
+                    const entry = contextMenu.entry;
+                    setContextMenu(null);
+                    onStageClipboard('copy', entry);
+                  }}
+                >
+                  <HugeiconsIcon icon={Copy02Icon} strokeWidth={2} className="size-4" />
+                  {t('fm.clipboard_copy')}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="fs-context-clipboard-move"
+                  className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                  disabled={busy || offlineCachedMode}
+                  onClick={() => {
+                    const entry = contextMenu.entry;
+                    setContextMenu(null);
+                    onStageClipboard('move', entry);
+                  }}
+                >
+                  <HugeiconsIcon icon={ScissorIcon} strokeWidth={2} className="size-4" />
+                  {t('fm.clipboard_cut')}
+                </button>
+              </>
+            )}
             <button
               type="button"
               role="menuitem"

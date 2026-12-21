@@ -15,7 +15,7 @@ import java.util.Map;
 import java.util.Iterator;
 
 /**
- * NoOne Official File Manager Plugin (fs.manager v1.2.0) for Java 5+ (bytecode 49.0).
+ * NoOne Official File Manager Plugin (fs.manager v1.3.0) for Java 5+ (bytecode 49.0).
  * Compiles to a SINGLE .class file with ZERO inner/anonymous classes and ZERO external dependencies.
  * Uses java.nio.file.* dynamically via reflection on Java 7+ for exact symlink & atomic move semantics,
  * with clean java.io.File fallbacks on Java 5-6.
@@ -377,6 +377,8 @@ public final class FsManagerPlugin {
             handleMkdir(args, allowedRoots, out);
         } else if ("rename".equals(op)) {
             handleRename(args, allowedRoots, out);
+        } else if ("copy".equals(op)) {
+            handleCopy(args, allowedRoots, out);
         } else if ("setattr".equals(op)) {
             handleSetattr(args, allowedRoots, out);
         } else {
@@ -1326,6 +1328,222 @@ public final class FsManagerPlugin {
         } catch (Throwable t) {
             putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
         }
+    }
+
+    private static void handleCopy(Hashtable args, String allowedRoots, Hashtable out) {
+        String rawSrc = argStr(args, "path", "");
+        String rawDst = argStr(args, "new_path", argStr(args, "dest_path", ""));
+        if (rawSrc.length() == 0 || rawDst.length() == 0) {
+            putErr(out, "invalid_argument", "path and new_path are required");
+            return;
+        }
+        boolean overwrite = "1".equals(argStr(args, "overwrite", "0"));
+        boolean recursive = !"0".equals(argStr(args, "recursive", "1"));
+        boolean createParents = "1".equals(argStr(args, "create_parents", "0"));
+
+        String srcAbsStr = normalizeAbsPath(rawSrc);
+        String dstAbsStr = normalizeAbsPath(rawDst);
+        File srcAbs = new File(srcAbsStr);
+        File dstAbs = new File(dstAbsStr);
+        if (isRootPath(srcAbsStr) || srcAbs.getParentFile() == null || srcAbs.getName().length() == 0 ||
+            isRootPath(dstAbsStr) || dstAbs.getParentFile() == null || dstAbs.getName().length() == 0) {
+            putErr(out, "permission_denied", "refusing to copy root directory");
+            return;
+        }
+        String srcParentReal = resolveRealOrParent(srcAbs.getParentFile().getPath());
+        String srcTargetStr = normalizeAbsPath(new File(srcParentReal, srcAbs.getName()).getPath());
+        File srcTarget = new File(srcTargetStr);
+
+        String dstParentReal = resolveRealOrParent(dstAbs.getParentFile().getPath());
+        String dstTargetStr = normalizeAbsPath(new File(dstParentReal, dstAbs.getName()).getPath());
+        File dstTarget = new File(dstTargetStr);
+
+        if (isRootPath(srcTargetStr) || isRootPath(dstTargetStr)) {
+            putErr(out, "permission_denied", "refusing to copy root directory");
+            return;
+        }
+        if (!isWithinAllowedRoots(srcParentReal, allowedRoots) ||
+            !isWithinAllowedRoots(srcTargetStr, allowedRoots) ||
+            !isWithinAllowedRoots(dstParentReal, allowedRoots) ||
+            !isWithinAllowedRoots(dstTargetStr, allowedRoots)) {
+            putErr(out, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+        if (!nioExistsNoFollow(srcTarget)) {
+            putErr(out, "path_not_found", "source path not found");
+            return;
+        }
+        String srcReal = srcTargetStr;
+        if (nioIsSymbolicLink(srcTarget)) {
+            try {
+                srcReal = nioToRealPath(srcTarget);
+            } catch (Throwable t) {
+                putErr(out, "permission_denied", "refusing unresolved symlink");
+                return;
+            }
+            if (!isWithinAllowedRoots(srcReal, allowedRoots)) {
+                putErr(out, "permission_denied", "path outside allowed_roots");
+                return;
+            }
+        }
+        boolean isWin = File.separatorChar == '\\';
+        boolean samePath = isWin
+            ? (srcTargetStr.equalsIgnoreCase(dstTargetStr) || srcReal.equalsIgnoreCase(dstTargetStr))
+            : (srcTargetStr.equals(dstTargetStr) || srcReal.equals(dstTargetStr));
+        if (samePath) {
+            putErr(out, "invalid_argument", "source and destination are the same");
+            return;
+        }
+        File srcEffective = new File(srcReal);
+        boolean srcIsDir = srcEffective.isDirectory();
+        if (srcIsDir) {
+            if (!recursive) {
+                putErr(out, "not_a_file", "source is a directory; set recursive=1");
+                return;
+            }
+            if (isPathInside(dstTargetStr, srcTargetStr, isWin) || isPathInside(dstTargetStr, srcReal, isWin)) {
+                putErr(out, "invalid_argument", "cannot copy directory into itself");
+                return;
+            }
+        }
+        File dstParentFile = new File(dstParentReal);
+        if (!dstParentFile.exists()) {
+            if (!createParents) {
+                putErr(out, "path_not_found", "destination parent directory does not exist");
+                return;
+            }
+            try {
+                nioCreateDir(dstParentFile, true);
+            } catch (Throwable t) {
+                putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+                return;
+            }
+            dstParentReal = resolveRealOrParent(dstParentFile.getPath());
+            if (!isWithinAllowedRoots(dstParentReal, allowedRoots)) {
+                putErr(out, "permission_denied", "path outside allowed_roots");
+                return;
+            }
+            dstTargetStr = normalizeAbsPath(new File(dstParentReal, dstAbs.getName()).getPath());
+            dstTarget = new File(dstTargetStr);
+        } else if (!dstParentFile.isDirectory()) {
+            putErr(out, "not_a_directory", "destination parent is not a directory");
+            return;
+        }
+        boolean dstExists = nioExistsNoFollow(dstTarget);
+        if (dstExists && !overwrite) {
+            putErr(out, "already_exists", "destination already exists");
+            return;
+        }
+        try {
+            // stats: [0]=copied_files, [1]=copied_dirs, [2]=bytes_copied
+            long[] stats = new long[3];
+            String err = copyTree(srcEffective, dstTarget, overwrite, allowedRoots, stats);
+            if (err != null) {
+                int sep = err.indexOf(':');
+                putErr(out, sep > 0 ? err.substring(0, sep) : "io_error", sep > 0 ? err.substring(sep + 1) : err);
+                return;
+            }
+            String realDst = resolveRealOrParent(dstTarget.getPath());
+            putStr(out, "ok", "1");
+            putStr(out, "resolved_path", realDst);
+            putStr(out, "copied_files", Long.toString(stats[0]));
+            putStr(out, "copied_dirs", Long.toString(stats[1]));
+            putStr(out, "bytes_copied", Long.toString(stats[2]));
+        } catch (Throwable t) {
+            putErr(out, mapExceptionCode(t), String.valueOf(t.getMessage()));
+        }
+    }
+
+    private static boolean isPathInside(String candidate, String baseDir, boolean isWin) {
+        String sep = File.separator;
+        String b = baseDir.endsWith(sep) ? baseDir : baseDir + sep;
+        if (isWin) return candidate.toLowerCase().startsWith(b.toLowerCase());
+        return candidate.startsWith(b);
+    }
+
+    private static String copyTree(File src, File dst, boolean overwrite, String allowedRoots, long[] stats) throws Exception {
+        if (stats[0] + stats[1] >= 50000L) {
+            return "payload_too_large:copy exceeds 50000 entry cap";
+        }
+        if (nioIsSymbolicLink(src)) {
+            String real;
+            try {
+                real = nioToRealPath(src);
+            } catch (Throwable t) {
+                return "permission_denied:refusing unresolved symlink";
+            }
+            if (!isWithinAllowedRoots(real, allowedRoots)) {
+                return "permission_denied:path outside allowed_roots";
+            }
+            File realFile = new File(real);
+            if (realFile.isDirectory()) {
+                return "permission_denied:refusing symlink directory during recursive copy";
+            }
+            src = realFile;
+        }
+        if (src.isDirectory()) {
+            if (nioExistsNoFollow(dst)) {
+                if (nioIsSymbolicLink(dst)) {
+                    if (!overwrite) return "already_exists:destination already exists";
+                    nioDelete(dst);
+                    nioCreateDir(dst, false);
+                } else if (!nioIsDirectoryNoFollow(dst)) {
+                    return "not_a_directory:destination is a file";
+                }
+            } else {
+                nioCreateDir(dst, false);
+            }
+            stats[1]++;
+            File[] children = src.listFiles();
+            if (children == null) {
+                return "permission_denied:cannot read source directory";
+            }
+            for (int i = 0; i < children.length; i++) {
+                File child = children[i];
+                String err = copyTree(child, new File(dst, child.getName()), overwrite, allowedRoots, stats);
+                if (err != null) return err;
+            }
+            return null;
+        }
+        if (!src.isFile()) {
+            return "not_a_file:unsupported source entry type";
+        }
+        if (!nioIsReadable(src)) {
+            return "permission_denied:source file not readable";
+        }
+        if (nioExistsNoFollow(dst)) {
+            if (!overwrite) return "already_exists:destination already exists";
+            if (nioIsSymbolicLink(dst)) {
+                nioDelete(dst);
+            } else if (nioIsDirectoryNoFollow(dst)) {
+                return "not_a_file:destination is a directory";
+            }
+        }
+        long copied = copySingleFile(src, dst);
+        stats[0]++;
+        stats[2] += copied;
+        return null;
+    }
+
+    private static long copySingleFile(File src, File dst) throws Exception {
+        long total = 0L;
+        FileInputStream fis = null;
+        FileOutputStream fos = null;
+        try {
+            fis = new FileInputStream(src);
+            fos = new FileOutputStream(dst, false);
+            byte[] buf = new byte[65536];
+            int n;
+            while ((n = fis.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+                total += n;
+            }
+            fos.flush();
+        } finally {
+            if (fis != null) { try { fis.close(); } catch (Throwable ignored) {} }
+            if (fos != null) { try { fos.close(); } catch (Throwable ignored) {} }
+        }
+        return total;
     }
 
     private static void handleSetattr(Hashtable args, String allowedRoots, Hashtable out) {

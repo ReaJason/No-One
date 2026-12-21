@@ -190,6 +190,7 @@ public final class FsManagerPlugin_j8_unix {
             else if ("delete".equals(op)) handleDelete(args, roots, out);
             else if ("mkdir".equals(op)) handleMkdir(args, roots, out);
             else if ("rename".equals(op)) handleRename(args, roots, out);
+            else if ("copy".equals(op)) handleCopy(args, roots, out);
             else if ("setattr".equals(op)) handleSetattr(args, roots, out);
             else putErr(out, "invalid_argument", "unknown action: ".concat(op));
         } catch (AccessDeniedException e) {
@@ -711,6 +712,143 @@ public final class FsManagerPlugin_j8_unix {
         }
         moveFile(srcTarget, dstTarget, false, overwrite);
         putOk(out, dstTargetStr);
+    }
+
+    private static void handleCopy(Map args, String roots, Map out) throws IOException {
+        String rawSrc = argStr(args, "path", "");
+        String rawDst = argStr(args, "new_path", argStr(args, "dest_path", ""));
+        if (rawSrc.isEmpty() || rawDst.isEmpty()) {
+            putErr(out, "invalid_argument", "path and new_path are required");
+            return;
+        }
+        boolean overwrite = "1".equals(argStr(args, "overwrite", "0"));
+        boolean recursive = !"0".equals(argStr(args, "recursive", "1"));
+        boolean createParents = "1".equals(argStr(args, "create_parents", "0"));
+        Path srcTarget = resolveAuthorizedTarget(rawSrc, roots, "refusing to copy root directory", out);
+        if (srcTarget == null) return;
+        Path dstTarget = resolveAuthorizedTarget(rawDst, roots, "refusing to copy root directory", out);
+        if (dstTarget == null) return;
+        if (!Files.exists(srcTarget, LinkOption.NOFOLLOW_LINKS)) {
+            putErr(out, "path_not_found", "source path not found");
+            return;
+        }
+        Path srcEff = srcTarget;
+        if (Files.isSymbolicLink(srcTarget)) {
+            try { srcEff = srcTarget.toRealPath(); } catch (Throwable t) {
+                putErr(out, "permission_denied", "refusing unresolved symlink");
+                return;
+            }
+            if (!isWithinAllowedRoots(srcEff.toString(), roots)) {
+                putErr(out, "permission_denied", "path outside allowed_roots");
+                return;
+            }
+        }
+        String srcStr = srcTarget.toString(), srcReal = srcEff.toString(), dstStr = dstTarget.toString();
+        if (srcStr.equals(dstStr) || srcReal.equals(dstStr)) {
+            putErr(out, "invalid_argument", "source and destination are the same");
+            return;
+        }
+        if (Files.isDirectory(srcEff)) {
+            if (!recursive) {
+                putErr(out, "not_a_file", "source is a directory; set recursive=1");
+                return;
+            }
+            if (dstStr.startsWith(srcStr.concat("/")) || dstStr.startsWith(srcReal.concat("/"))) {
+                putErr(out, "invalid_argument", "cannot copy directory into itself");
+                return;
+            }
+        }
+        Path dstParent = dstTarget.getParent();
+        if (dstParent != null && !Files.exists(dstParent)) {
+            if (!createParents) {
+                putErr(out, "path_not_found", "destination parent directory does not exist");
+                return;
+            }
+            Files.createDirectories(dstParent);
+            String pReal = resolveRealOrParent(dstParent.toString());
+            if (!isWithinAllowedRoots(pReal, roots)) {
+                putErr(out, "permission_denied", "path outside allowed_roots");
+                return;
+            }
+            dstTarget = Paths.get(pReal).resolve(dstTarget.getFileName());
+        } else if (dstParent == null || !Files.isDirectory(dstParent)) {
+            putErr(out, "not_a_directory", "destination parent is not a directory");
+            return;
+        }
+        if (Files.exists(dstTarget, LinkOption.NOFOLLOW_LINKS) && !overwrite) {
+            putErr(out, "already_exists", "destination already exists");
+            return;
+        }
+        long[] stats = new long[3];
+        if (!copyTree(srcEff, dstTarget, overwrite, roots, stats, out)) return;
+        putOk(out, resolveRealOrParent(dstTarget.toString()));
+        putStr(out, "copied_files", String.valueOf(stats[0]));
+        putStr(out, "copied_dirs", String.valueOf(stats[1]));
+        putStr(out, "bytes_copied", String.valueOf(stats[2]));
+    }
+
+    private static boolean copyTree(Path src, Path dst, boolean overwrite, String roots, long[] stats, Map out) throws IOException {
+        if (stats[0] + stats[1] >= 50000L) {
+            putErr(out, "payload_too_large", "copy exceeds 50000 entry cap");
+            return false;
+        }
+        if (Files.isSymbolicLink(src)) {
+            Path real;
+            try { real = src.toRealPath(); } catch (Throwable t) {
+                putErr(out, "permission_denied", "refusing unresolved symlink");
+                return false;
+            }
+            if (!isWithinAllowedRoots(real.toString(), roots)) {
+                putErr(out, "permission_denied", "path outside allowed_roots");
+                return false;
+            }
+            if (Files.isDirectory(real)) {
+                putErr(out, "permission_denied", "refusing symlink directory during recursive copy");
+                return false;
+            }
+            src = real;
+        }
+        if (Files.isDirectory(src, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.exists(dst, LinkOption.NOFOLLOW_LINKS)) {
+                if (Files.isSymbolicLink(dst)) {
+                    if (!overwrite) { putErr(out, "already_exists", "destination already exists"); return false; }
+                    Files.delete(dst);
+                    Files.createDirectory(dst);
+                } else if (!Files.isDirectory(dst, LinkOption.NOFOLLOW_LINKS)) {
+                    putErr(out, "not_a_directory", "destination is a file");
+                    return false;
+                }
+            } else {
+                Files.createDirectory(dst);
+            }
+            stats[1]++;
+            List children = listDir(src, 50001);
+            for (int i = 0; i < children.size(); i++) {
+                Path child = (Path) children.get(i);
+                if (!copyTree(child, dst.resolve(child.getFileName()), overwrite, roots, stats, out)) return false;
+            }
+            return true;
+        }
+        if (!Files.isRegularFile(src)) {
+            putErr(out, "not_a_file", "unsupported source entry type");
+            return false;
+        }
+        if (!Files.isReadable(src)) {
+            putErr(out, "permission_denied", "source file not readable");
+            return false;
+        }
+        if (Files.exists(dst, LinkOption.NOFOLLOW_LINKS)) {
+            if (!overwrite) { putErr(out, "already_exists", "destination already exists"); return false; }
+            if (Files.isSymbolicLink(dst)) Files.delete(dst);
+            else if (Files.isDirectory(dst, LinkOption.NOFOLLOW_LINKS)) {
+                putErr(out, "not_a_file", "destination is a directory");
+                return false;
+            }
+        }
+        Files.copy(src, dst, StandardCopyOption.REPLACE_EXISTING);
+        stats[0]++;
+        stats[2] += Files.size(dst);
+        return true;
     }
 
     private static void handleSetattr(Map args, String roots, Map out) {

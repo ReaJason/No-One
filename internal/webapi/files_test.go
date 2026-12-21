@@ -447,3 +447,196 @@ func TestFileArchivePackEndpointIntegration(t *testing.T) {
 		t.Fatalf("POST /files/archive asp = %d body=%s", aspRec.Code, aspRec.Body.String())
 	}
 }
+
+func TestFileCopyAndArchiveListExtractEndpointsIntegration(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	h := srv.Handler()
+
+	psk := generateTestPSK(t)
+	ts, _ := sessiontest.NewServer(t, psk, func(_ context.Context, req map[string]any) map[string]any {
+		if ntlv.ScalarString(req["op"]) != session.OpPluginExec {
+			return map[string]any{"status": "error", "error": "unexpected_op"}
+		}
+		pluginID := ntlv.ScalarString(req["plugin_id"])
+		args, _ := req["args"].(map[string]any)
+		action := ntlv.ScalarString(args["action"])
+		switch pluginID {
+		case "fs.manager":
+			if action == "copy" {
+				dst := ntlv.ScalarString(args["new_path"])
+				if dst == "/sandbox/exists.txt" && ntlv.ScalarString(args["overwrite"]) != "1" {
+					return map[string]any{
+						"status":      "ok",
+						"runtime":     "java",
+						"plugin_id":   "fs.manager",
+						"plugin_ver":  "1.3.0",
+						"duration_ms": int64(2),
+						"data": map[string]any{
+							"ok":            "0",
+							"error_code":    "already_exists",
+							"error_message": "destination exists",
+						},
+					}
+				}
+				return map[string]any{
+					"status":      "ok",
+					"runtime":     "java",
+					"plugin_id":   "fs.manager",
+					"plugin_ver":  "1.3.0",
+					"duration_ms": int64(3),
+					"data": map[string]any{
+						"ok":            "1",
+						"resolved_path": dst,
+						"copied_files":  "2",
+						"copied_dirs":   "1",
+						"bytes_copied":  "128",
+					},
+				}
+			}
+		case "archive.pack":
+			archivePath := ntlv.ScalarString(args["archive"])
+			if action == "list" {
+				if strings.Contains(archivePath, "evil.zip") {
+					entriesJSON := `[{"name":"../escape.txt","type":"file","size":4,"compressed_size":4,"mtime":1700000000,"crc32":"deadbeef","method":"store","mode":420,"unsafe_reason":"path_traversal: entry escapes destination"}]`
+					return map[string]any{
+						"status":      "ok",
+						"runtime":     "java",
+						"plugin_id":   "archive.pack",
+						"plugin_ver":  "1.1.0",
+						"duration_ms": int64(4),
+						"data": map[string]any{
+							"ok":                       "1",
+							"archive":                  archivePath,
+							"format":                   "zip",
+							"size":                     "120",
+							"total_entries":            "1",
+							"filtered_entries":         "1",
+							"files":                    "1",
+							"directories":              "0",
+							"symlinks":                 "0",
+							"total_uncompressed_bytes": "4",
+							"safe":                     "0",
+							"violation_count":          "1",
+							"first_violation":          "path_traversal: entry escapes destination",
+							"page":                     "1",
+							"page_size":                "200",
+							"has_more":                 "0",
+							"entries":                  entriesJSON,
+						},
+					}
+				}
+				entriesJSON := `[{"name":"app/readme.txt","type":"file","size":12,"compressed_size":12,"mtime":1700000000,"crc32":"12345678","method":"store","mode":420}]`
+				return map[string]any{
+					"status":      "ok",
+					"runtime":     "java",
+					"plugin_id":   "archive.pack",
+					"plugin_ver":  "1.1.0",
+					"duration_ms": int64(4),
+					"data": map[string]any{
+						"ok":                       "1",
+						"archive":                  archivePath,
+						"format":                   "zip",
+						"size":                     "240",
+						"total_entries":            "1",
+						"filtered_entries":         "1",
+						"files":                    "1",
+						"directories":              "0",
+						"symlinks":                 "0",
+						"total_uncompressed_bytes": "12",
+						"safe":                     "1",
+						"violation_count":          "0",
+						"page":                     "1",
+						"page_size":                "200",
+						"has_more":                 "0",
+						"entries":                  entriesJSON,
+					},
+				}
+			}
+			if action == "extract" {
+				if strings.Contains(archivePath, "evil.zip") {
+					return map[string]any{
+						"status":      "ok",
+						"runtime":     "java",
+						"plugin_id":   "archive.pack",
+						"plugin_ver":  "1.1.0",
+						"duration_ms": int64(3),
+						"data": map[string]any{
+							"ok":            "0",
+							"error_code":    "unsafe_archive_entry",
+							"error_message": "path_traversal: ../escape.txt escapes destination",
+						},
+					}
+				}
+				return map[string]any{
+					"status":      "ok",
+					"runtime":     "java",
+					"plugin_id":   "archive.pack",
+					"plugin_ver":  "1.1.0",
+					"duration_ms": int64(6),
+					"data": map[string]any{
+						"ok":              "1",
+						"archive":         archivePath,
+						"output":          ntlv.ScalarString(args["output"]),
+						"format":          "zip",
+						"files":           "1",
+						"directories":     "1",
+						"symlinks":        "0",
+						"bytes_extracted": "12",
+						"duration_ms":     "6",
+					},
+				}
+			}
+		}
+		return map[string]any{"status": "error", "error": "unexpected_call"}
+	})
+
+	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+		Name:     "Copy-Archive-Site",
+		Runtime:  "java",
+		Endpoint: ts.URL,
+		PSKHex:   hex.EncodeToString(psk),
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	postJSON := func(path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/sites/"+site.ID+path, bytes.NewReader(raw))
+		req.Header.Set("X-NoOne-Token", token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Copy success & conflict
+	cpRec := postJSON("/files/copy", map[string]any{"path": "/sandbox/src", "new_path": "/sandbox/dst", "recursive": true})
+	if cpRec.Code != http.StatusOK || !strings.Contains(cpRec.Body.String(), `"copied_files":2`) {
+		t.Fatalf("POST /files/copy = %d body=%s", cpRec.Code, cpRec.Body.String())
+	}
+	cpConflict := postJSON("/files/copy", map[string]any{"path": "/sandbox/src", "new_path": "/sandbox/exists.txt", "overwrite": false})
+	if cpConflict.Code != http.StatusConflict || !strings.Contains(cpConflict.Body.String(), `"already_exists"`) {
+		t.Fatalf("POST /files/copy conflict = %d body=%s", cpConflict.Code, cpConflict.Body.String())
+	}
+
+	// 2. Archive list (safe & unsafe)
+	listOK := postJSON("/files/archive/list", map[string]any{"archive": "/sandbox/good.zip"})
+	if listOK.Code != http.StatusOK || !strings.Contains(listOK.Body.String(), `"safe":true`) {
+		t.Fatalf("POST /files/archive/list ok = %d body=%s", listOK.Code, listOK.Body.String())
+	}
+	listEvil := postJSON("/files/archive/list", map[string]any{"archive": "/sandbox/evil.zip"})
+	if listEvil.Code != http.StatusOK || !strings.Contains(listEvil.Body.String(), `"safe":false`) || !strings.Contains(listEvil.Body.String(), `"violation_count":1`) {
+		t.Fatalf("POST /files/archive/list evil = %d body=%s", listEvil.Code, listEvil.Body.String())
+	}
+
+	// 3. Archive extract (safe -> 200, unsafe -> 422 unsafe_archive_entry)
+	extOK := postJSON("/files/archive/extract", map[string]any{"archive": "/sandbox/good.zip", "output": "/sandbox/out"})
+	if extOK.Code != http.StatusOK || !strings.Contains(extOK.Body.String(), `"bytes_extracted":12`) {
+		t.Fatalf("POST /files/archive/extract ok = %d body=%s", extOK.Code, extOK.Body.String())
+	}
+	extEvil := postJSON("/files/archive/extract", map[string]any{"archive": "/sandbox/evil.zip", "output": "/sandbox/out"})
+	if extEvil.Code != http.StatusUnprocessableEntity || !strings.Contains(extEvil.Body.String(), `"unsafe_archive_entry"`) {
+		t.Fatalf("POST /files/archive/extract evil = %d body=%s", extEvil.Code, extEvil.Body.String())
+	}
+}

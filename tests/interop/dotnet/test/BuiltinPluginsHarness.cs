@@ -35,6 +35,41 @@ public static class BuiltinPluginsHarness
                     argsMap = new Dictionary<string, object> { { "path", file }, { "allowed_roots", root } };
                     output = new Dictionary<string, object>();
                     if (!plugin.Equals(new object[] { "stream", "fs.download", argsMap, new Sink() })) { Console.Error.WriteLine("stream fs failed"); return 5; }
+
+                    // Verify fs.manager copy action
+                    string copyTag = Path.GetFileNameWithoutExtension(path);
+                    string copyDst = Path.Combine(root, "copy_" + copyTag + ".bin");
+                    argsMap = new Dictionary<string, object> { { "action", "copy" }, { "path", file }, { "new_path", copyDst }, { "overwrite", "0" }, { "allowed_roots", root } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(output["ok"], "1") || !Equals(output["copied_files"], "1"))
+                    {
+                        Console.Error.WriteLine("fs.manager copy file failed: " + copyTag);
+                        return 44;
+                    }
+                    byte[] copiedRaw = File.ReadAllBytes(copyDst);
+                    if (copiedRaw.Length != expected.Length || copiedRaw[7] != 255) return 45;
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(output["ok"], "0") || !Equals(output["error_code"], "already_exists")) return 46;
+                    argsMap["overwrite"] = "1";
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(output["ok"], "1")) return 47;
+
+                    string srcDir = Path.Combine(root, "copy_src_" + copyTag);
+                    Directory.CreateDirectory(Path.Combine(srcDir, "sub"));
+                    File.WriteAllText(Path.Combine(srcDir, "sub", "item.txt"), "dotnet-copy-tree");
+                    string dstDir = Path.Combine(root, "copy_parent_" + copyTag, "dst");
+                    argsMap = new Dictionary<string, object> { { "action", "copy" }, { "path", srcDir }, { "new_path", dstDir }, { "recursive", "1" }, { "create_parents", "1" }, { "overwrite", "0" }, { "allowed_roots", root } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(output["ok"], "1") || !Equals(output["copied_files"], "1")) return 48;
+                    if (File.ReadAllText(Path.Combine(dstDir, "sub", "item.txt")) != "dotnet-copy-tree") return 49;
+
+                    argsMap = new Dictionary<string, object> { { "action", "copy" }, { "path", srcDir }, { "new_path", Path.Combine(srcDir, "nested_self") }, { "recursive", "1" }, { "allowed_roots", root } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(output["ok"], "0") || !Equals(output["error_code"], "invalid_argument")) return 50;
+
+                    argsMap = new Dictionary<string, object> { { "action", "copy" }, { "path", file }, { "new_path", "/noone-outside-dotnet/copy.bin" }, { "allowed_roots", root } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(output["ok"], "0") || !Equals(output["error_code"], "permission_denied")) return 51;
                 }
                 else if (path.IndexOf("PortScan", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
@@ -280,6 +315,71 @@ public static class BuiltinPluginsHarness
                         Console.Error.WriteLine("archive.pack overwrite=0 expected output_exists");
                         return 42;
                     }
+
+                    // Verify archive.pack list, extract, overwrite guard, allowed_roots, and 5 malicious ZIP rejections
+                    var listArgs = new Dictionary<string, object> { { "action", "list" }, { "archive", zipPath }, { "allowed_roots", root } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", listArgs, output }) || !Equals(output["ok"], "1") || !Equals(output["safe"], "1") || !Equals(output["files"], "1"))
+                    {
+                        Console.Error.WriteLine("archive.pack list failed");
+                        return 52;
+                    }
+                    string extractOut = Path.Combine(root, "extract_" + Path.GetFileNameWithoutExtension(path));
+                    var extractArgs = new Dictionary<string, object> { { "action", "extract" }, { "archive", zipPath }, { "output", extractOut }, { "overwrite", "0" }, { "allowed_roots", root } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", extractArgs, output }) || !Equals(output["ok"], "1") || !Equals(output["files"], "1"))
+                    {
+                        Console.Error.WriteLine("archive.pack extract failed: " + (output.ContainsKey("error_message") ? output["error_message"] : "no_err"));
+                        return 53;
+                    }
+                    if (File.ReadAllText(Path.Combine(extractOut, "pack_dir", "alpha.txt")) != "dotnet-archive-alpha") return 54;
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", extractArgs, output }) || !Equals(output["ok"], "0") || !Equals(output["error_code"], "already_exists")) return 55;
+                    extractArgs["overwrite"] = "1";
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", extractArgs, output }) || !Equals(output["ok"], "1")) return 56;
+
+                    var outsideList = new Dictionary<string, object> { { "action", "list" }, { "archive", "/noone-outside-dotnet/denied.zip" }, { "allowed_roots", root } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", outsideList, output }) || !Equals(output["ok"], "0") || !Equals(output["error_code"], "permission_denied")) return 57;
+
+                    var outsideExtract = new Dictionary<string, object> { { "action", "extract" }, { "archive", zipPath }, { "output", "/noone-outside-dotnet/out" }, { "allowed_roots", root } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", outsideExtract, output }) || !Equals(output["ok"], "0") || !Equals(output["error_code"], "permission_denied")) return 58;
+
+                    var malCases = new List<KeyValuePair<string, List<Tuple<string, string, int>>>>
+                    {
+                        new KeyValuePair<string, List<Tuple<string, string, int>>>("abs", new List<Tuple<string, string, int>> { Tuple.Create("/etc/pwn.txt", "x", 0x81A4) }),
+                        new KeyValuePair<string, List<Tuple<string, string, int>>>("trav", new List<Tuple<string, string, int>> { Tuple.Create("../escape.txt", "x", 0x81A4) }),
+                        new KeyValuePair<string, List<Tuple<string, string, int>>>("sym", new List<Tuple<string, string, int>> { Tuple.Create("evil_link", "../../etc/passwd", 0xA1FF) }),
+                        new KeyValuePair<string, List<Tuple<string, string, int>>>("ctrl", new List<Tuple<string, string, int>> { Tuple.Create("bad\x07name.txt", "x", 0x81A4) }),
+                        new KeyValuePair<string, List<Tuple<string, string, int>>>("case", new List<Tuple<string, string, int>> { Tuple.Create("ReadMe.txt", "a", 0x81A4), Tuple.Create("readme.txt", "b", 0x81A4) }),
+                    };
+                    foreach (var mc in malCases)
+                    {
+                        string malZip = Path.Combine(root, "mal_" + Path.GetFileNameWithoutExtension(path) + "_" + mc.Key + ".zip");
+                        File.WriteAllBytes(malZip, BuildRawZip(mc.Value));
+                        output = new Dictionary<string, object>();
+                        var ml = new Dictionary<string, object> { { "action", "list" }, { "archive", malZip }, { "allowed_roots", root } };
+                        if (!plugin.Equals(new object[] { "exec", ml, output }) || !Equals(output["ok"], "1") || !Equals(output["safe"], "0"))
+                        {
+                            Console.Error.WriteLine("archive.pack mal list expected safe=0 for " + mc.Key);
+                            return 59;
+                        }
+                        string malOut = Path.Combine(root, "mal_out_" + Path.GetFileNameWithoutExtension(path) + "_" + mc.Key);
+                        output = new Dictionary<string, object>();
+                        var me = new Dictionary<string, object> { { "action", "extract" }, { "archive", malZip }, { "output", malOut }, { "overwrite", "1" }, { "allowed_roots", root } };
+                        if (!plugin.Equals(new object[] { "exec", me, output }) || !Equals(output["ok"], "0") || !Equals(output["error_code"], "unsafe_archive_entry"))
+                        {
+                            Console.Error.WriteLine("archive.pack mal extract expected unsafe_archive_entry for " + mc.Key);
+                            return 60;
+                        }
+                        if (Directory.Exists(malOut) && Directory.GetFileSystemEntries(malOut).Length > 0)
+                        {
+                            Console.Error.WriteLine("archive.pack mal extract wrote files for " + mc.Key);
+                            return 61;
+                        }
+                    }
                     if (!plugin.Equals(new object[] { "close" })) return 43;
                 }
                 else
@@ -345,6 +445,91 @@ public static class BuiltinPluginsHarness
             return dStr;
         }
         return "";
+    }
+
+    private static byte[] BuildRawZip(List<Tuple<string, string, int>> entries)
+    {
+        var body = new MemoryStream();
+        var cd = new MemoryStream();
+        foreach (var e in entries)
+        {
+            byte[] name = Encoding.UTF8.GetBytes(e.Item1);
+            byte[] data = Encoding.UTF8.GetBytes(e.Item2);
+            uint crc = ComputeCrc32(data);
+            uint offset = (uint)body.Length;
+            WriteU32(body, 0x04034b50u);
+            WriteU16(body, 20);
+            WriteU16(body, 0x0800);
+            WriteU16(body, 0);
+            WriteU16(body, 0);
+            WriteU16(body, 0x0021);
+            WriteU32(body, crc);
+            WriteU32(body, (uint)data.Length);
+            WriteU32(body, (uint)data.Length);
+            WriteU16(body, (ushort)name.Length);
+            WriteU16(body, 0);
+            body.Write(name, 0, name.Length);
+            body.Write(data, 0, data.Length);
+
+            WriteU32(cd, 0x02014b50u);
+            WriteU16(cd, (3 << 8) | 20);
+            WriteU16(cd, 20);
+            WriteU16(cd, 0x0800);
+            WriteU16(cd, 0);
+            WriteU16(cd, 0);
+            WriteU16(cd, 0x0021);
+            WriteU32(cd, crc);
+            WriteU32(cd, (uint)data.Length);
+            WriteU32(cd, (uint)data.Length);
+            WriteU16(cd, (ushort)name.Length);
+            WriteU16(cd, 0);
+            WriteU16(cd, 0);
+            WriteU16(cd, 0);
+            WriteU16(cd, 0);
+            WriteU32(cd, ((uint)e.Item3) << 16);
+            WriteU32(cd, offset);
+            cd.Write(name, 0, name.Length);
+        }
+        uint cdOffset = (uint)body.Length;
+        byte[] cdBytes = cd.ToArray();
+        body.Write(cdBytes, 0, cdBytes.Length);
+        WriteU32(body, 0x06054b50u);
+        WriteU16(body, 0);
+        WriteU16(body, 0);
+        WriteU16(body, (ushort)entries.Count);
+        WriteU16(body, (ushort)entries.Count);
+        WriteU32(body, (uint)cdBytes.Length);
+        WriteU32(body, cdOffset);
+        WriteU16(body, 0);
+        return body.ToArray();
+    }
+
+    private static void WriteU16(Stream s, ushort v)
+    {
+        s.WriteByte((byte)(v & 0xFF));
+        s.WriteByte((byte)((v >> 8) & 0xFF));
+    }
+
+    private static void WriteU32(Stream s, uint v)
+    {
+        s.WriteByte((byte)(v & 0xFF));
+        s.WriteByte((byte)((v >> 8) & 0xFF));
+        s.WriteByte((byte)((v >> 16) & 0xFF));
+        s.WriteByte((byte)((v >> 24) & 0xFF));
+    }
+
+    private static uint ComputeCrc32(byte[] data)
+    {
+        uint crc = 0xFFFFFFFFu;
+        for (int i = 0; i < data.Length; i++)
+        {
+            crc ^= data[i];
+            for (int b = 0; b < 8; b++)
+            {
+                crc = (crc & 1u) != 0 ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
+            }
+        }
+        return ~crc;
     }
 
     private sealed class Sink

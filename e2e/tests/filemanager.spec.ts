@@ -857,6 +857,185 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId('fs-attributes-modal')).toBeHidden({ timeout: 10_000 });
   expect(fs.statSync(attrTargetPath).mode & 0o777).toBe(0o640);
 
+  // 16. Copy Dialog, Cross-Directory Clipboard (Copy & Cut/Move), ZIP Inspector + Extract, and Malicious ZIP Security Block
+  const copySourceName = 'copy_e2e_src.txt';
+  const copySourceBody = 'e2e-copy-and-archive-fixture-payload';
+  fs.writeFileSync(path.join(sandboxDir, copySourceName), copySourceBody, 'utf8');
+  const clipboardDestDir = path.join(sandboxDir, 'clipboard_dest');
+  fs.mkdirSync(clipboardDestDir, { recursive: true });
+  await page.getByTestId('fs-refresh-btn').click();
+  await expect(page.getByTestId(`fs-entry-${copySourceName}`)).toBeVisible({ timeout: 10_000 });
+
+  // 16a. Copy file via Copy Dialog
+  await page.getByTestId(`fs-copy-${copySourceName}`).click();
+  await expect(page.getByTestId('fs-copy-modal')).toBeVisible();
+  const copiedFileName = 'copy_e2e_cloned.txt';
+  await page.getByTestId('fs-copy-input').fill(path.join(sandboxDir, copiedFileName));
+  await page.getByTestId('fs-copy-submit').click();
+  await expect(page.getByTestId('fs-copy-modal')).toBeHidden({ timeout: 10_000 });
+  await expect(page.getByTestId(`fs-entry-${copiedFileName}`)).toBeVisible({ timeout: 10_000 });
+  expect(fs.readFileSync(path.join(sandboxDir, copiedFileName), 'utf8')).toBe(copySourceBody);
+
+  // 16b. Cross-directory clipboard Copy & Cut/Move paste
+  await page.getByTestId(`fs-entry-${copySourceName}`).click({ button: 'right' });
+  await expect(page.getByTestId('fs-context-menu')).toBeVisible();
+  await page.getByTestId('fs-context-clipboard-copy').click();
+  await expect(page.getByTestId('fs-clipboard-bar')).toBeVisible();
+  await expect(page.getByTestId('fs-clipboard-bar')).toHaveAttribute('data-mode', 'copy');
+
+  await page.getByTestId('fs-path-input').fill(clipboardDestDir);
+  await page.getByTestId('fs-go-btn').click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(clipboardDestDir, { timeout: 10_000 });
+  await page.getByTestId('fs-clipboard-paste-btn').click();
+  await expect(page.getByTestId(`fs-entry-${copySourceName}`)).toBeVisible({ timeout: 10_000 });
+  expect(fs.readFileSync(path.join(clipboardDestDir, copySourceName), 'utf8')).toBe(copySourceBody);
+  expect(fs.existsSync(path.join(sandboxDir, copySourceName))).toBe(true);
+  await page.getByTestId('fs-clipboard-clear-btn').click();
+  await expect(page.getByTestId('fs-clipboard-bar')).toHaveCount(0);
+
+  // Cut/Move the cloned file from sandboxDir into clipboardDestDir
+  await page.getByTestId('fs-path-input').fill(sandboxDir);
+  await page.getByTestId('fs-go-btn').click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(sandboxDir, { timeout: 10_000 });
+  await page.getByTestId(`fs-entry-${copiedFileName}`).click({ button: 'right' });
+  await page.getByTestId('fs-context-clipboard-move').click();
+  await expect(page.getByTestId('fs-clipboard-bar')).toHaveAttribute('data-mode', 'move');
+
+  await page.getByTestId('fs-path-input').fill(clipboardDestDir);
+  await page.getByTestId('fs-go-btn').click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(clipboardDestDir, { timeout: 10_000 });
+  await page.getByTestId('fs-clipboard-paste-btn').click();
+  await expect(page.getByTestId(`fs-entry-${copiedFileName}`)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('fs-clipboard-bar')).toHaveCount(0);
+  expect(fs.existsSync(path.join(sandboxDir, copiedFileName))).toBe(false);
+  expect(fs.readFileSync(path.join(clipboardDestDir, copiedFileName), 'utf8')).toBe(copySourceBody);
+
+  // 16c. Create a valid ZIP, inspect entries with preflight safe banner, and extract into a new subfolder
+  await page.getByTestId('fs-path-input').fill(sandboxDir);
+  await page.getByTestId('fs-go-btn').click();
+  await expect(page.getByTestId('fs-resolved-path')).toHaveText(sandboxDir, { timeout: 10_000 });
+  await page.getByTestId(`fs-archive-${copySourceName}`).click();
+  await expect(page.getByTestId('fs-archive-modal')).toBeVisible();
+  const validZipName = 'e2e_valid_bundle.zip';
+  await page.getByTestId('fs-archive-output').fill(path.join(sandboxDir, validZipName));
+  await page.getByTestId('fs-archive-submit').click();
+  await expect(page.getByTestId(`fs-entry-${validZipName}`)).toBeVisible({ timeout: 15_000 });
+
+  await page.getByTestId(`fs-inspect-archive-${validZipName}`).click();
+  await expect(page.getByTestId('fs-archive-inspector-modal')).toBeVisible();
+  await expect(page.getByTestId('fs-archive-safety-banner')).toHaveAttribute('data-safe', 'true', { timeout: 15_000 });
+  await expect(page.getByTestId('fs-archive-entries-table')).toContainText(copySourceName);
+  const extractedSubdir = path.join(sandboxDir, 'e2e_extracted_ok');
+  await page.getByTestId('fs-archive-extract-output').fill(extractedSubdir);
+  await page.getByTestId('fs-archive-extract-submit').click();
+  await expect(page.getByTestId('fs-archive-inspector-modal')).toBeHidden({ timeout: 15_000 });
+  expect(fs.readFileSync(path.join(extractedSubdir, copySourceName), 'utf8')).toBe(copySourceBody);
+
+  // 16d. Craft a malicious ZIP with traversal + symlink escape -> Inspector flags violations & disables extract; direct API returns 422 unsafe_archive_entry with zero writes
+  const computeCrc32 = (buf: Buffer): number => {
+    let crc = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      crc ^= buf[i];
+      for (let b = 0; b < 8; b++) crc = (crc & 1) ? ((crc >>> 1) ^ 0xedb88320) : (crc >>> 1);
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+  const buildMaliciousZip = (entries: Array<[string, string, number]>): Buffer => {
+    const bodyParts: Buffer[] = [];
+    const cdParts: Buffer[] = [];
+    let offset = 0;
+    for (const [nameStr, contentStr, mode] of entries) {
+      const name = Buffer.from(nameStr, 'utf8');
+      const data = Buffer.from(contentStr, 'utf8');
+      const crc = computeCrc32(data);
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0);
+      lfh.writeUInt16LE(20, 4);
+      lfh.writeUInt16LE(0x0800, 6);
+      lfh.writeUInt16LE(0, 8);
+      lfh.writeUInt16LE(0, 10);
+      lfh.writeUInt16LE(0x0021, 12);
+      lfh.writeUInt32LE(crc, 14);
+      lfh.writeUInt32LE(data.length, 18);
+      lfh.writeUInt32LE(data.length, 22);
+      lfh.writeUInt16LE(name.length, 26);
+      lfh.writeUInt16LE(0, 28);
+      bodyParts.push(lfh, name, data);
+
+      const cd = Buffer.alloc(46);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt16LE((3 << 8) | 20, 4);
+      cd.writeUInt16LE(20, 6);
+      cd.writeUInt16LE(0x0800, 8);
+      cd.writeUInt16LE(0, 10);
+      cd.writeUInt16LE(0, 12);
+      cd.writeUInt16LE(0x0021, 14);
+      cd.writeUInt32LE(crc, 16);
+      cd.writeUInt32LE(data.length, 20);
+      cd.writeUInt32LE(data.length, 24);
+      cd.writeUInt16LE(name.length, 28);
+      cd.writeUInt16LE(0, 30);
+      cd.writeUInt16LE(0, 32);
+      cd.writeUInt16LE(0, 34);
+      cd.writeUInt16LE(0, 36);
+      cd.writeUInt32LE((mode << 16) >>> 0, 38);
+      cd.writeUInt32LE(offset, 42);
+      cdParts.push(cd, name);
+      offset += lfh.length + name.length + data.length;
+    }
+    const cdBuf = Buffer.concat(cdParts);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    eocd.writeUInt16LE(0, 20);
+    return Buffer.concat([...bodyParts, cdBuf, eocd]);
+  };
+  const evilZipName = 'evil_traversal.zip';
+  const evilZipPath = path.join(sandboxDir, evilZipName);
+  fs.writeFileSync(
+    evilZipPath,
+    buildMaliciousZip([
+      ['../escaped_evil.txt', 'pwn', 0o100644],
+      ['evil_sym', '../../etc/passwd', 0o120777],
+    ])
+  );
+  await page.getByTestId('fs-refresh-btn').click();
+  await expect(page.getByTestId(`fs-entry-${evilZipName}`)).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId(`fs-inspect-archive-${evilZipName}`).click();
+  await expect(page.getByTestId('fs-archive-inspector-modal')).toBeVisible();
+  await expect(page.getByTestId('fs-archive-safety-banner')).toHaveAttribute('data-safe', 'false', { timeout: 15_000 });
+  await expect(page.getByTestId('fs-archive-unsafe-reason').first()).toBeVisible();
+  await expect(page.getByTestId('fs-archive-extract-submit')).toBeDisabled();
+  await page.getByTestId('fs-archive-inspector-modal').getByRole('button', { name: 'Close' }).first().click();
+  await expect(page.getByTestId('fs-archive-inspector-modal')).toBeHidden();
+
+  const sessionToken = await page.evaluate(
+    () => document.querySelector('meta[name="noone-token"]')?.getAttribute('content') || ''
+  );
+  const blockedExtractDir = path.join(sandboxDir, 'evil_extract_blocked');
+  const blockedResp = await fetch(`${baseURL}/api/sites/${createdSiteId}/files/archive/extract`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-NoOne-Token': sessionToken,
+    },
+    body: JSON.stringify({
+      archive: evilZipPath,
+      output: blockedExtractDir,
+      overwrite: true,
+    }),
+  });
+  expect(blockedResp.status).toBe(422);
+  const blockedJson = (await blockedResp.json()) as { error_code: string };
+  expect(blockedJson.error_code).toBe('unsafe_archive_entry');
+  expect(fs.existsSync(blockedExtractDir)).toBe(false);
+  expect(fs.existsSync(path.join(sandboxDir, 'escaped_evil.txt'))).toBe(false);
+
   const unexpectedErrors = consoleErrors.filter((msg) => !msg.includes('409 (Conflict)'));
   expect(unexpectedErrors).toEqual([]);
 });

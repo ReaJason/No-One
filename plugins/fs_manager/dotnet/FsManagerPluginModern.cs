@@ -103,6 +103,7 @@ public sealed class NoOnePlugin
         else if (op == "delete") HandleDelete(args, allowedRoots, output);
         else if (op == "mkdir") HandleMkdir(args, allowedRoots, output);
         else if (op == "rename") HandleRename(args, allowedRoots, output);
+        else if (op == "copy") HandleCopy(args, allowedRoots, output);
         else if (op == "setattr") HandleSetAttr(args, allowedRoots, output);
         else PutErr(output, "invalid_argument", "unknown action: " + op);
     }
@@ -978,6 +979,179 @@ public sealed class NoOnePlugin
         {
             PutErr(output, MapErrorCode(ex), ex.Message);
         }
+    }
+
+    private static void HandleCopy(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)
+    {
+        string rawSrc = ArgStr(args, "path", "");
+        string rawDst = ArgStr(args, "new_path", ArgStr(args, "dest_path", ""));
+        if (string.IsNullOrEmpty(rawSrc) || string.IsNullOrEmpty(rawDst))
+        {
+            PutErr(output, "invalid_argument", "path and new_path are required");
+            return;
+        }
+        bool overwrite = ArgStr(args, "overwrite", "0") == "1";
+        bool recursive = ArgStr(args, "recursive", "1") != "0";
+        bool createParents = ArgStr(args, "create_parents", "0") == "1";
+
+        if (!TryResolveNonRootTarget(rawSrc, "refusing to copy root directory", output, out string srcParentReal, out string srcTarget) ||
+            !TryResolveNonRootTarget(rawDst, "refusing to copy root directory", output, out string dstParentReal, out string dstTarget))
+        {
+            return;
+        }
+        if (!IsWithinAllowedRoots(srcParentReal, allowedRoots) ||
+            !IsWithinAllowedRoots(srcTarget, allowedRoots) ||
+            !IsWithinAllowedRoots(dstParentReal, allowedRoots) ||
+            !IsWithinAllowedRoots(dstTarget, allowedRoots))
+        {
+            PutErr(output, "permission_denied", "path outside allowed_roots");
+            return;
+        }
+
+        bool srcIsLink = IsSymlinkPath(srcTarget);
+        if (!srcIsLink && !Directory.Exists(srcTarget) && !File.Exists(srcTarget))
+        {
+            PutErr(output, "path_not_found", "source path not found");
+            return;
+        }
+        string srcReal = srcTarget;
+        if (srcIsLink)
+        {
+            if (IsDanglingSymlink(srcTarget) || (!File.Exists(srcTarget) && !Directory.Exists(srcTarget)))
+            {
+                PutErr(output, "permission_denied", "refusing unresolved symlink");
+                return;
+            }
+            srcReal = TryResolveLink(srcTarget) ?? srcTarget;
+            if (!IsWithinAllowedRoots(srcReal, allowedRoots))
+            {
+                PutErr(output, "permission_denied", "path outside allowed_roots");
+                return;
+            }
+        }
+        if (string.Equals(srcTarget, dstTarget, PathCmp) || string.Equals(srcReal, dstTarget, PathCmp))
+        {
+            PutErr(output, "invalid_argument", "source and destination are the same");
+            return;
+        }
+        if (Directory.Exists(srcReal))
+        {
+            if (!recursive)
+            {
+                PutErr(output, "not_a_file", "source is a directory; set recursive=1");
+                return;
+            }
+            string sep = Path.DirectorySeparatorChar.ToString();
+            string p1 = srcTarget.EndsWith(sep, StringComparison.Ordinal) ? srcTarget : (srcTarget + sep);
+            string p2 = srcReal.EndsWith(sep, StringComparison.Ordinal) ? srcReal : (srcReal + sep);
+            if (dstTarget.StartsWith(p1, PathCmp) || dstTarget.StartsWith(p2, PathCmp))
+            {
+                PutErr(output, "invalid_argument", "cannot copy directory into itself");
+                return;
+            }
+        }
+        if (!Directory.Exists(dstParentReal))
+        {
+            if (File.Exists(dstParentReal))
+            {
+                PutErr(output, "not_a_directory", "destination parent is not a directory");
+                return;
+            }
+            if (!createParents)
+            {
+                PutErr(output, "path_not_found", "destination parent directory does not exist");
+                return;
+            }
+            try
+            {
+                Directory.CreateDirectory(dstParentReal);
+                dstParentReal = ResolveRealOrParent(dstParentReal);
+                if (!IsWithinAllowedRoots(dstParentReal, allowedRoots))
+                {
+                    PutErr(output, "permission_denied", "path outside allowed_roots");
+                    return;
+                }
+                dstTarget = Path.Combine(dstParentReal, Path.GetFileName(dstTarget));
+            }
+            catch (Exception ex)
+            {
+                PutErr(output, MapErrorCode(ex), ex.Message);
+                return;
+            }
+        }
+        if (!overwrite && (Directory.Exists(dstTarget) || File.Exists(dstTarget) || IsSymlinkPath(dstTarget)))
+        {
+            PutErr(output, "already_exists", "destination already exists");
+            return;
+        }
+        try
+        {
+            long[] stats = new long[3];
+            string err = CopyTree(srcReal, dstTarget, overwrite, allowedRoots, stats);
+            if (err != null)
+            {
+                int idx = err.IndexOf(':');
+                PutErr(output, idx > 0 ? err.Substring(0, idx) : "io_error", idx > 0 ? err.Substring(idx + 1) : err);
+                return;
+            }
+            PutStr(output, "ok", "1");
+            PutStr(output, "resolved_path", ResolveRealOrParent(dstTarget));
+            PutNum(output, "copied_files", stats[0]);
+            PutNum(output, "copied_dirs", stats[1]);
+            PutNum(output, "bytes_copied", stats[2]);
+        }
+        catch (Exception ex)
+        {
+            PutErr(output, MapErrorCode(ex), ex.Message);
+        }
+    }
+
+    private static string CopyTree(string src, string dst, bool overwrite, string allowedRoots, long[] stats)
+    {
+        if (stats[0] + stats[1] >= 50000L) return "payload_too_large:copy exceeds 50000 entry cap";
+        if (IsSymlinkPath(src))
+        {
+            if (IsDanglingSymlink(src) || (!File.Exists(src) && !Directory.Exists(src))) return "permission_denied:refusing unresolved symlink";
+            string real = TryResolveLink(src) ?? src;
+            if (!IsWithinAllowedRoots(real, allowedRoots)) return "permission_denied:path outside allowed_roots";
+            if (Directory.Exists(real)) return "permission_denied:refusing symlink directory during recursive copy";
+            src = real;
+        }
+        if (Directory.Exists(src))
+        {
+            if (IsSymlinkPath(dst))
+            {
+                if (!overwrite) return "already_exists:destination already exists";
+                if (Directory.Exists(dst)) Directory.Delete(dst, false);
+                else File.Delete(dst);
+                Directory.CreateDirectory(dst);
+            }
+            else if (File.Exists(dst)) return "not_a_directory:destination is a file";
+            else if (!Directory.Exists(dst)) Directory.CreateDirectory(dst);
+            stats[1]++;
+            foreach (string child in Directory.GetFileSystemEntries(src))
+            {
+                string err = CopyTree(child, Path.Combine(dst, Path.GetFileName(child)), overwrite, allowedRoots, stats);
+                if (err != null) return err;
+            }
+            return null;
+        }
+        if (!File.Exists(src)) return "not_a_file:unsupported source entry type";
+        bool dstLink = IsSymlinkPath(dst);
+        if (dstLink || File.Exists(dst) || Directory.Exists(dst))
+        {
+            if (!overwrite) return "already_exists:destination already exists";
+            if (dstLink)
+            {
+                if (Directory.Exists(dst)) Directory.Delete(dst, false);
+                else File.Delete(dst);
+            }
+            else if (Directory.Exists(dst)) return "not_a_file:destination is a directory";
+        }
+        File.Copy(src, dst, true);
+        stats[0]++;
+        stats[2] += new FileInfo(dst).Length;
+        return null;
     }
 
     private static void HandleSetAttr(Dictionary<string, byte[]> args, string allowedRoots, Dictionary<string, byte[]> output)

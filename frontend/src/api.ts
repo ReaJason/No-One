@@ -54,8 +54,14 @@ import type {
   ExportResult,
   FileTransferListResponse,
   FileTransferTask,
+  FsArchiveExtractRequest,
+  FsArchiveExtractResponse,
+  FsArchiveListRequest,
+  FsArchiveListResponse,
   FsArchiveRequest,
   FsArchiveResponse,
+  FsCopyRequest,
+  FsCopyResponse,
   FsDeleteResponse,
   FsDownloadResponse,
   FsListResponse,
@@ -808,6 +814,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path, new_path: newPath, overwrite }),
     }),
+  fileCopy: (siteId: string, body: FsCopyRequest) =>
+    req<FsCopyResponse>(sitePath(siteId, '/files/copy'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   fileSetAttributes: (
     siteId: string,
     path: string,
@@ -819,6 +830,16 @@ export const api = {
     }),
   fileArchive: (siteId: string, body: FsArchiveRequest) =>
     req<FsArchiveResponse>(sitePath(siteId, '/files/archive'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  fileArchiveList: (siteId: string, body: FsArchiveListRequest) =>
+    req<FsArchiveListResponse>(sitePath(siteId, '/files/archive/list'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  fileArchiveExtract: (siteId: string, body: FsArchiveExtractRequest) =>
+    req<FsArchiveExtractResponse>(sitePath(siteId, '/files/archive/extract'), {
       method: 'POST',
       body: JSON.stringify(body),
     }),

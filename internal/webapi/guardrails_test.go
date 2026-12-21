@@ -314,8 +314,11 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/files/delete":                               {http.MethodPost, "/api/sites/missing-site/files/delete", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/files/mkdir":                                {http.MethodPost, "/api/sites/missing-site/files/mkdir", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/files/rename":                               {http.MethodPost, "/api/sites/missing-site/files/rename", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/copy":                                 {http.MethodPost, "/api/sites/missing-site/files/copy", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/files/attributes":                           {http.MethodPost, "/api/sites/missing-site/files/attributes", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/files/archive":                              {http.MethodPost, "/api/sites/missing-site/files/archive", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/archive/list":                         {http.MethodPost, "/api/sites/missing-site/files/archive/list", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/archive/extract":                      {http.MethodPost, "/api/sites/missing-site/files/archive/extract", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/files/transfers":                             {http.MethodGet, "/api/sites/missing-site/files/transfers", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/files/transfers/{taskId}":                    {http.MethodGet, "/api/sites/missing-site/files/transfers/missing-task", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/files/transfers/upload":                     {http.MethodPost, "/api/sites/missing-site/files/transfers/upload", "", "", http.StatusNotFound, "not_found"},
@@ -709,11 +712,20 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/files/rename": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/rename", []byte(`{"path":"/tmp/a.txt","new_path":"/tmp/b.txt"}`), "application/json")
 		},
+		"POST /api/sites/{id}/files/copy": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/copy", []byte(`{"path":"/tmp/a.txt","new_path":"/tmp/c.txt"}`), "application/json")
+		},
 		"POST /api/sites/{id}/files/attributes": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/attributes", []byte(`{"path":"/tmp/a.txt","mode":420}`), "application/json")
 		},
 		"POST /api/sites/{id}/files/archive": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/archive", []byte(`{"paths":["/tmp/a.txt"],"output":"/tmp/a.zip"}`), "application/json")
+		},
+		"POST /api/sites/{id}/files/archive/list": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/archive/list", []byte(`{"archive":"/tmp/a.zip"}`), "application/json")
+		},
+		"POST /api/sites/{id}/files/archive/extract": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/archive/extract", []byte(`{"archive":"/tmp/a.zip","output":"/tmp/out"}`), "application/json")
 		},
 		"POST /api/sites/{id}/files/transfers/upload": func() {
 			body, ct := makeUploadBody()
@@ -1004,8 +1016,11 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/files/delete",
 		"POST /api/sites/{id}/files/mkdir",
 		"POST /api/sites/{id}/files/rename",
+		"POST /api/sites/{id}/files/copy",
 		"POST /api/sites/{id}/files/attributes",
 		"POST /api/sites/{id}/files/archive",
+		"POST /api/sites/{id}/files/archive/list",
+		"POST /api/sites/{id}/files/archive/extract",
 		"POST /api/sites/{id}/files/transfers/upload",
 		"POST /api/sites/{id}/files/transfers/download",
 		"POST /api/sites/{id}/files/transfers/{taskId}/cancel",
@@ -1109,6 +1124,7 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 		{"fs not found", &fsmanager.Error{Code: "path_not_found", Message: "missing"}, http.StatusNotFound, "path_not_found"},
 		{"fs permission denied", &fsmanager.Error{Code: "permission_denied", Message: "denied"}, http.StatusForbidden, "permission_denied"},
 		{"fs already exists", &fsmanager.Error{Code: "already_exists", Message: "exists"}, http.StatusConflict, "already_exists"},
+		{"fs unsafe archive entry", &fsmanager.Error{Code: "unsafe_archive_entry", Message: "path traversal"}, http.StatusUnprocessableEntity, "unsafe_archive_entry"},
 		{"fs conflict", &fsmanager.Error{Code: "dir_not_empty", Message: "not empty"}, http.StatusConflict, "dir_not_empty"},
 		{"fs too large", &fsmanager.Error{Code: "payload_too_large", Message: "big"}, http.StatusRequestEntityTooLarge, "payload_too_large"},
 		{"fs io error", &fsmanager.Error{Code: "io_error", Message: "disk failed"}, http.StatusInternalServerError, "io_error"},

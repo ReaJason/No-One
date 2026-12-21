@@ -396,8 +396,8 @@ func TestSeedBuiltinCapabilitiesPrunesStaleVersionsAndPreservesCustomEntries(t *
 			foundCustom = true
 		}
 	}
-	if len(fsVersions) != 1 || fsVersions[0] != "1.2.0" {
-		t.Fatalf("fs.manager versions after reopen = %v, want [1.2.0]", fsVersions)
+	if len(fsVersions) != 1 || fsVersions[0] != "1.3.0" {
+		t.Fatalf("fs.manager versions after reopen = %v, want [1.3.0]", fsVersions)
 	}
 	if !foundCustom {
 		t.Fatal("custom capability custom.audit_probe@0.3.0 was removed during builtin capability seeding")

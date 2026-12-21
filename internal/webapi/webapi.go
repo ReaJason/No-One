@@ -1648,6 +1648,36 @@ func (s *Server) handleFileRename(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleFileCopy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path          string `json:"path"`
+		NewPath       string `json:"new_path"`
+		Overwrite     bool   `json:"overwrite"`
+		Recursive     *bool  `json:"recursive,omitempty"`
+		CreateParents bool   `json:"create_parents,omitempty"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Path) == "" || strings.TrimSpace(body.NewPath) == "" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "path and new_path are required")
+		return
+	}
+	resp, err := s.app.FileCopy(r.Context(), app.AdminActor(), r.PathValue("id"), fsmanager.CopyRequest{
+		Path:          body.Path,
+		NewPath:       body.NewPath,
+		Overwrite:     body.Overwrite,
+		Recursive:     body.Recursive,
+		CreateParents: body.CreateParents,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handleFileSetAttributes(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Path  string `json:"path"`
@@ -1683,6 +1713,42 @@ func (s *Server) handleFileArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.app.FilePackArchive(r.Context(), app.AdminActor(), r.PathValue("id"), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleFileArchiveList(w http.ResponseWriter, r *http.Request) {
+	var body app.FileListArchiveRequest
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Archive) == "" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "archive is required")
+		return
+	}
+	resp, err := s.app.FileListArchive(r.Context(), app.AdminActor(), r.PathValue("id"), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleFileArchiveExtract(w http.ResponseWriter, r *http.Request) {
+	var body app.FileExtractArchiveRequest
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Archive) == "" || strings.TrimSpace(body.Output) == "" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "archive and output are required")
+		return
+	}
+	resp, err := s.app.FileExtractArchive(r.Context(), app.AdminActor(), r.PathValue("id"), body)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -2411,6 +2477,8 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusForbidden
 		case "already_exists", "output_exists", "dir_not_empty":
 			status = http.StatusConflict
+		case "unsafe_archive_entry":
+			status = http.StatusUnprocessableEntity
 		case "payload_too_large":
 			status = http.StatusRequestEntityTooLarge
 		case "io_error":

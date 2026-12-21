@@ -376,6 +376,34 @@ type fileArchiveArgs struct {
 	IncludeRoot *bool    `json:"include_root,omitempty" jsonschema:"If true (default), preserve top-level directory names inside the archive"`
 }
 
+type fileCopyArgs struct {
+	SiteID        string `json:"site_id" jsonschema:"Target site ID (requires per-site file:write authorization)"`
+	Path          string `json:"path" jsonschema:"Source remote file or directory path"`
+	NewPath       string `json:"new_path" jsonschema:"Destination remote file or directory path"`
+	Overwrite     bool   `json:"overwrite,omitempty" jsonschema:"If true, overwrite existing destination files (default false)"`
+	Recursive     *bool  `json:"recursive,omitempty" jsonschema:"If true (default), recursively copy directories"`
+	CreateParents bool   `json:"create_parents,omitempty" jsonschema:"Create missing destination parent directories (default false)"`
+}
+
+type fileArchiveListArgs struct {
+	SiteID   string `json:"site_id" jsonschema:"Target site ID (requires per-site file:read authorization)"`
+	Archive  string `json:"archive" jsonschema:"Remote .zip archive file path"`
+	Format   string `json:"format,omitempty" jsonschema:"Archive format (default zip)"`
+	Page     int    `json:"page,omitempty" jsonschema:"Page number (default 1)"`
+	PageSize int    `json:"page_size,omitempty" jsonschema:"Entries per page (default 200, max 1000)"`
+	Filter   string `json:"filter,omitempty" jsonschema:"Optional case-insensitive entry name substring filter"`
+}
+
+type fileArchiveExtractArgs struct {
+	SiteID        string `json:"site_id" jsonschema:"Target site ID (requires per-site file:write authorization)"`
+	Archive       string `json:"archive" jsonschema:"Remote .zip archive file path"`
+	Output        string `json:"output" jsonschema:"Destination directory for safe extraction"`
+	Format        string `json:"format,omitempty" jsonschema:"Archive format (default zip)"`
+	Overwrite     bool   `json:"overwrite,omitempty" jsonschema:"If true, overwrite existing destination files (default false)"`
+	MaxFiles      *int   `json:"max_files,omitempty" jsonschema:"Optional cap on extracted file/symlink entries (default 200000)"`
+	MaxTotalBytes *int64 `json:"max_total_bytes,omitempty" jsonschema:"Optional cap on total extracted bytes (default 536870912)"`
+}
+
 type execCommandArgs struct {
 	SiteID    string `json:"site_id" jsonschema:"Target site ID (requires per-site cmd:exec authorization)"`
 	Cmd       string `json:"cmd" jsonschema:"Command string to execute on the remote host"`
@@ -1184,14 +1212,11 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 
 	switch pid {
 	case assets.PluginIDArchivePack:
-		if out := strings.TrimSpace(effective["output"]); out != "" {
-			if err := checkPath(out); err != nil {
-				return nil, out, err
-			}
-		}
-		if single := strings.TrimSpace(effective["path"]); single != "" {
-			if err := checkPath(single); err != nil {
-				return nil, single, err
+		for _, key := range []string{"archive", "output", "dest", "path"} {
+			if target := strings.TrimSpace(effective[key]); target != "" {
+				if err := checkPath(target); err != nil {
+					return nil, target, err
+				}
 			}
 		}
 		if multi := strings.TrimSpace(effective["paths"]); multi != "" {
@@ -1226,7 +1251,7 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 			}
 		}
 	case fsmanager.PluginID:
-		for _, key := range []string{"path", "new_path"} {
+		for _, key := range []string{"path", "new_path", "dest_path"} {
 			if target := strings.TrimSpace(effective[key]); target != "" {
 				if err := checkPath(target); err != nil {
 					return nil, target, err
@@ -1381,6 +1406,34 @@ func (s *Server) fileReadTools() []ToolSpec {
 				}
 				siteDownloadsDir := filepath.Join(s.app.DownloadsDir(), "mcp", filepath.Base(args.SiteID))
 				resp, err := s.app.FileDownloadToDir(ctx, actor, args.SiteID, args.Path, siteDownloadsDir, saveAs, fsmanager.DefaultChunkSize, roots)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"file_archive_list",
+			"Inspect entries inside a remote ZIP archive with pre-extraction security checks (absolute paths, traversal, symlink escapes, control characters, and case conflicts) within authorized roots (archive.pack plugin; denied by default unless file:read is authorized for this site in NoOne Desktop).",
+			"file_read",
+			app.ScopeFileRead,
+			[]string{"file.archive.list", "mcp.file_archive_list"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args fileArchiveListArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				roots, denied := s.authorizePluginTool(ctx, actor, "file_archive_list", args.SiteID, args.Archive, app.ScopeFileRead)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.FileListArchive(ctx, actor, args.SiteID, app.FileListArchiveRequest{
+					Archive:      args.Archive,
+					Format:       args.Format,
+					Page:         args.Page,
+					PageSize:     args.PageSize,
+					Filter:       args.Filter,
+					AllowedRoots: roots,
+				})
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
@@ -1575,6 +1628,63 @@ func (s *Server) fileWriteTools() []ToolSpec {
 					Overwrite:    args.Overwrite,
 					IncludeRoot:  args.IncludeRoot,
 					AllowedRoots: roots,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"file_copy",
+			"Copy a remote file or directory to another path within authorized roots (fs.manager plugin; denied by default unless file:write is authorized for this site in NoOne Desktop).",
+			"file_write",
+			app.ScopeFileWrite,
+			[]string{"file.copy", "mcp.file_copy"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args fileCopyArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				roots, denied := s.authorizePluginTool(ctx, actor, "file_copy", args.SiteID, args.NewPath, app.ScopeFileWrite)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.FileCopy(ctx, actor, args.SiteID, fsmanager.CopyRequest{
+					Path:          args.Path,
+					NewPath:       args.NewPath,
+					Overwrite:     args.Overwrite,
+					Recursive:     args.Recursive,
+					CreateParents: args.CreateParents,
+					AllowedRoots:  roots,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"file_archive_extract",
+			"Safely extract a remote ZIP archive into a target directory within authorized roots after validating against absolute paths, '..' traversal, symlink escapes, control characters, and case conflicts (archive.pack plugin; denied by default unless file:write is authorized for this site in NoOne Desktop).",
+			"file_write",
+			app.ScopeFileWrite,
+			[]string{"file.archive.extract", "mcp.file_archive_extract"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args fileArchiveExtractArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				roots, denied := s.authorizePluginTool(ctx, actor, "file_archive_extract", args.SiteID, args.Output, app.ScopeFileWrite)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.FileExtractArchive(ctx, actor, args.SiteID, app.FileExtractArchiveRequest{
+					Archive:       args.Archive,
+					Output:        args.Output,
+					Format:        args.Format,
+					Overwrite:     args.Overwrite,
+					MaxFiles:      args.MaxFiles,
+					MaxTotalBytes: args.MaxTotalBytes,
+					AllowedRoots:  roots,
 				})
 				if err != nil {
 					return errToolResult(err), nil, nil

@@ -302,7 +302,10 @@ func TestSinglePlatformKeyAndSitePluginAuthorization(t *testing.T) {
 		{"file_read", map[string]any{"site_id": siteID, "path": "/sandbox/a.txt"}},
 		{"file_write", map[string]any{"site_id": siteID, "path": "/sandbox/a.txt", "content": "hi"}},
 		{"file_delete", map[string]any{"site_id": siteID, "path": "/sandbox/a.txt"}},
+		{"file_copy", map[string]any{"site_id": siteID, "path": "/sandbox/a.txt", "new_path": "/sandbox/b.txt"}},
 		{"file_archive", map[string]any{"site_id": siteID, "paths": []any{"/sandbox/a.txt"}, "output": "/sandbox/out.zip"}},
+		{"file_archive_list", map[string]any{"site_id": siteID, "archive": "/sandbox/out.zip"}},
+		{"file_archive_extract", map[string]any{"site_id": siteID, "archive": "/sandbox/out.zip", "output": "/sandbox/out"}},
 	} {
 		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: tool.name, Arguments: tool.args})
 		if err != nil || !res.IsError {
@@ -1014,7 +1017,7 @@ func TestMCPDynamicToolPruningBySiteCapabilities(t *testing.T) {
 		t.Fatalf("CreateSite(asp): %v", err)
 	}
 	aspOnlyTools := listToolNames(st.URL, "")
-	if aspOnlyTools["file_list"] || aspOnlyTools["file_write"] || aspOnlyTools["file_archive"] || aspOnlyTools["exec_command"] || aspOnlyTools["upgrade_site_transport"] || aspOnlyTools["downgrade_site_transport"] {
+	if aspOnlyTools["file_list"] || aspOnlyTools["file_write"] || aspOnlyTools["file_copy"] || aspOnlyTools["file_archive"] || aspOnlyTools["file_archive_list"] || aspOnlyTools["file_archive_extract"] || aspOnlyTools["exec_command"] || aspOnlyTools["upgrade_site_transport"] || aspOnlyTools["downgrade_site_transport"] {
 		t.Fatalf("ASP-only workspace unexpectedly exposed unsupported tools: %+v", aspOnlyTools)
 	}
 	if !aspOnlyTools["list_sites"] || !aspOnlyTools["check_connection"] || !aspOnlyTools["collect_snapshot"] || !aspOnlyTools["list_plugins"] {
@@ -1031,7 +1034,7 @@ func TestMCPDynamicToolPruningBySiteCapabilities(t *testing.T) {
 		t.Fatalf("CreateSite(php): %v", err)
 	}
 	mixedTools := listToolNames(st.URL, "")
-	if !mixedTools["file_list"] || !mixedTools["file_upload"] || !mixedTools["file_archive"] || !mixedTools["exec_command"] {
+	if !mixedTools["file_list"] || !mixedTools["file_upload"] || !mixedTools["file_copy"] || !mixedTools["file_archive"] || !mixedTools["file_archive_list"] || !mixedTools["file_archive_extract"] || !mixedTools["exec_command"] {
 		t.Fatalf("workspace with PHP site should expose file and cmd_exec tools")
 	}
 	if mixedTools["upgrade_site_transport"] || mixedTools["downgrade_site_transport"] {

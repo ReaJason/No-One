@@ -1220,7 +1220,7 @@ func TestFSClientStreamDownloadOverHTTPDuplexAndFallback(t *testing.T) {
 					"host_track":        "java_servlet",
 				},
 				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins": []any{"fs.manager@1.2.0"},
+				"cached_plugins": []any{"fs.manager@1.3.0"},
 				"builtin_apis":   []any{"fs.stat_read", "log.tail"},
 			}
 		case "api.call":
@@ -1552,7 +1552,7 @@ func TestFSClientDeclarativeStatReadAndFallback(t *testing.T) {
 				"runtime":          map[string]any{"language": "java"},
 				"capabilities":     map[string]any{"memory_resident": true},
 				"limits":           map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins":   []any{"fs.manager@1.2.0"},
+				"cached_plugins":   []any{"fs.manager@1.3.0"},
 				"builtin_apis":     []any{"fs.stat_read"},
 			}
 		case "api.call":
@@ -1866,7 +1866,7 @@ func TestFSClientStreamUploadOverHTTPDuplexAndFallback(t *testing.T) {
 					"host_track":        "java_servlet",
 				},
 				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins": []any{"fs.manager@1.2.0"},
+				"cached_plugins": []any{"fs.manager@1.3.0"},
 				"builtin_apis":   []any{"fs.stat_read"},
 			}
 		case "api.call":
@@ -2216,7 +2216,7 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 					"host_track":        "java_servlet",
 				},
 				"limits":         map[string]any{"max_payload_bytes": int32(262144)},
-				"cached_plugins": []any{"fs.manager@1.2.0"},
+				"cached_plugins": []any{"fs.manager@1.3.0"},
 				"builtin_apis":   []any{"fs.stat_read"},
 			}
 		case "api.call":
@@ -2585,5 +2585,52 @@ func TestFSEntryParsesAttributeFields(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Mode == nil || *entries[0].Mode != 0o755 || entries[0].Atime == nil || *entries[0].Atime != 20 || entries[0].Executable == nil || !*entries[0].Executable {
 		t.Fatalf("attribute fields not parsed: %+v", entries)
+	}
+}
+
+func TestClientCopyContextAndAllowedRoots(t *testing.T) {
+	var gotAction, gotPath, gotNewPath, gotOverwrite, gotRecursive, gotCreateParents string
+	client := newLocalNNEPFSServer(t, func(args map[string][]byte) map[string][]byte {
+		gotAction = string(args["action"])
+		gotPath = string(args["path"])
+		gotNewPath = string(args["new_path"])
+		gotOverwrite = string(args["overwrite"])
+		gotRecursive = string(args["recursive"])
+		gotCreateParents = string(args["create_parents"])
+		return map[string][]byte{
+			"ok":            []byte("1"),
+			"resolved_path": []byte(gotNewPath),
+			"copied_files":  []byte("3"),
+			"copied_dirs":   []byte("1"),
+			"bytes_copied":  []byte("512"),
+		}
+	})
+	recTrue := true
+	resp, err := client.CopyContext(context.Background(), CopyRequest{
+		Path:          "/sandbox/src",
+		NewPath:       "/sandbox/dst",
+		Overwrite:     true,
+		Recursive:     &recTrue,
+		CreateParents: true,
+		AllowedRoots:  []string{"/sandbox"},
+	})
+	if err != nil {
+		t.Fatalf("CopyContext: %v", err)
+	}
+	if gotAction != "copy" || gotPath != "/sandbox/src" || gotNewPath != "/sandbox/dst" || gotOverwrite != "1" || gotRecursive != "1" || gotCreateParents != "1" {
+		t.Fatalf("unexpected copy args: action=%q path=%q new=%q ov=%q rec=%q cp=%q", gotAction, gotPath, gotNewPath, gotOverwrite, gotRecursive, gotCreateParents)
+	}
+	if resp.ResolvedPath != "/sandbox/dst" || resp.CopiedFiles != 3 || resp.CopiedDirs != 1 || resp.BytesCopied != 512 {
+		t.Fatalf("unexpected copy response: %+v", resp)
+	}
+	if _, err := client.CopyContext(context.Background(), CopyRequest{
+		Path: "/etc/passwd", NewPath: "/sandbox/out", AllowedRoots: []string{"/sandbox"},
+	}); err == nil {
+		t.Fatal("expected source path outside allowed_roots to be denied")
+	}
+	if _, err := client.CopyContext(context.Background(), CopyRequest{
+		Path: "/sandbox/src", NewPath: "/etc/out", AllowedRoots: []string{"/sandbox"},
+	}); err == nil {
+		t.Fatal("expected destination path outside allowed_roots to be denied")
 	}
 }

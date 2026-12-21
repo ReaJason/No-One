@@ -5,11 +5,14 @@ import {
   ArrowDataTransferVerticalIcon,
   ArrowRight01Icon,
   ArrowTurnBackwardIcon,
+  ClipboardIcon,
   Copy01Icon,
+  Copy02Icon,
   Delete02Icon,
   FileAddIcon,
   FolderAddIcon,
   RefreshIcon,
+  ScissorIcon,
   Search01Icon,
   SidebarLeftIcon,
   SlidersHorizontalIcon,
@@ -18,6 +21,7 @@ import {
 import { cn } from 'cn';
 
 import { FolderIcon } from '@/components/file-manager/FileIcons';
+import type { FsClipboardState } from '@/components/file-manager/useFileManagerController';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -71,9 +75,14 @@ interface Props {
   pageSize: number;
   onChangePageSize: (v: number) => void;
   selectedCount: number;
+  onBatchCopyToClipboard?: () => void;
+  onBatchCutToClipboard?: () => void;
   onOpenBatchArchive?: () => void;
   onOpenBatchDelete: () => void;
   onClearSelection: () => void;
+  clipboard?: FsClipboardState | null;
+  onPasteClipboard?: () => void;
+  onClearClipboard?: () => void;
   transferSettings?: FileTransferSettings;
   onOpenTransferSettings?: () => void;
   activeTransferCount?: number;
@@ -110,9 +119,14 @@ export const FileManagerToolbar: React.FC<Props> = ({
   pageSize,
   onChangePageSize,
   selectedCount,
+  onBatchCopyToClipboard,
+  onBatchCutToClipboard,
   onOpenBatchArchive,
   onOpenBatchDelete,
   onClearSelection,
+  clipboard,
+  onPasteClipboard,
+  onClearClipboard,
   transferSettings,
   onOpenTransferSettings,
   activeTransferCount = 0,
@@ -485,7 +499,31 @@ export const FileManagerToolbar: React.FC<Props> = ({
           <span className="font-medium text-foreground">
             {t('fm.selected_count', { count: selectedCount })}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onBatchCopyToClipboard && (
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="fs-batch-copy-btn"
+                disabled={busy}
+                onClick={onBatchCopyToClipboard}
+              >
+                <HugeiconsIcon icon={Copy02Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('fm.clipboard_copy_selected')}
+              </Button>
+            )}
+            {onBatchCutToClipboard && (
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="fs-batch-cut-btn"
+                disabled={busy}
+                onClick={onBatchCutToClipboard}
+              >
+                <HugeiconsIcon icon={ScissorIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('fm.clipboard_cut_selected')}
+              </Button>
+            )}
             {onOpenBatchArchive && (
               <Button
                 size="xs"
@@ -511,6 +549,61 @@ export const FileManagerToolbar: React.FC<Props> = ({
             <Button size="xs" variant="ghost" onClick={onClearSelection}>
               {t('common.clear')}
             </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Cross-Directory Clipboard Bar */}
+      {clipboard && clipboard.items.length > 0 && !offlineCachedMode && (
+        <div
+          className="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 p-2 text-xs"
+          data-testid="fs-clipboard-bar"
+          data-mode={clipboard.mode}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <HugeiconsIcon
+              icon={clipboard.mode === 'move' ? ScissorIcon : ClipboardIcon}
+              strokeWidth={2}
+              className="size-4 shrink-0 text-primary"
+            />
+            <span className="font-medium text-foreground">
+              {t(
+                clipboard.mode === 'move' ? 'fm.clipboard_staged_move' : 'fm.clipboard_staged_copy',
+                { count: clipboard.items.length }
+              )}
+            </span>
+            <span className="truncate font-mono text-[11px] text-muted-foreground">
+              {clipboard.items
+                .slice(0, 3)
+                .map((it) => it.name)
+                .join(', ')}
+              {clipboard.items.length > 3 ? ` (+${clipboard.items.length - 3})` : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            {onPasteClipboard && (
+              <Button
+                size="xs"
+                variant="default"
+                data-testid="fs-clipboard-paste-btn"
+                disabled={busy || !listing}
+                onClick={onPasteClipboard}
+              >
+                <HugeiconsIcon icon={ClipboardIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('fm.clipboard_paste_here')}
+              </Button>
+            )}
+            {onClearClipboard && (
+              <Button
+                size="xs"
+                variant="ghost"
+                data-testid="fs-clipboard-clear-btn"
+                disabled={busy}
+                onClick={onClearClipboard}
+              >
+                {t('common.clear')}
+              </Button>
+            )}
           </div>
         </div>
       )}

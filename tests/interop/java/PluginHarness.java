@@ -299,6 +299,110 @@ public final class PluginHarness extends ClassLoader {
             throw new RuntimeException("fs.manager setattr failed: " + out);
         }
 
+        // Verify fs.manager copy (file, overwrite guard, recursive dir, self-containment, symlink target safety, allowed_roots)
+        java.io.File copyRoot = new java.io.File(tempPath).getParentFile();
+        String copyRootPath = copyRoot.getCanonicalPath();
+        java.io.File copiedFile = new java.io.File(copyRoot, "copied-sample.txt");
+        args = new java.util.LinkedHashMap();
+        args.put("action", "copy");
+        args.put("path", tempPath);
+        args.put("new_path", copiedFile.getAbsolutePath());
+        args.put("overwrite", "0");
+        args.put("allowed_roots", copyRootPath);
+        out = new java.util.LinkedHashMap();
+        if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager copy ABI rejected");
+        if (!"1".equals(asStr(out.get("ok"))) || !"1".equals(asStr(out.get("copied_files")))) {
+            throw new RuntimeException("fs.manager copy file failed: " + out);
+        }
+        if (!source.equals(new String(readAllBytes(copiedFile.getAbsolutePath()), "UTF-8"))) {
+            throw new RuntimeException("fs.manager copy file content mismatch");
+        }
+        out = new java.util.LinkedHashMap();
+        if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager copy dup ABI rejected");
+        if (!"0".equals(asStr(out.get("ok"))) || !"already_exists".equals(asStr(out.get("error_code")))) {
+            throw new RuntimeException("fs.manager copy overwrite=0 expected already_exists: " + out);
+        }
+        args.put("overwrite", "1");
+        out = new java.util.LinkedHashMap();
+        if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager copy overwrite=1 ABI rejected");
+        if (!"1".equals(asStr(out.get("ok")))) {
+            throw new RuntimeException("fs.manager copy overwrite=1 failed: " + out);
+        }
+        java.io.File srcDir = new java.io.File(copyRoot, "copy-src-dir");
+        java.io.File srcNested = new java.io.File(srcDir, "nested");
+        srcNested.mkdirs();
+        java.io.File srcNestedFile = new java.io.File(srcNested, "hello.txt");
+        java.io.FileOutputStream sfos = new java.io.FileOutputStream(srcNestedFile);
+        sfos.write("nested-copy-payload".getBytes("UTF-8"));
+        sfos.close();
+        java.io.File dstDir = new java.io.File(new java.io.File(copyRoot, "copy-dst-parent"), "copied-dir");
+        args = new java.util.LinkedHashMap();
+        args.put("action", "copy");
+        args.put("path", srcDir.getAbsolutePath());
+        args.put("new_path", dstDir.getAbsolutePath());
+        args.put("recursive", "1");
+        args.put("create_parents", "1");
+        args.put("overwrite", "0");
+        args.put("allowed_roots", copyRootPath);
+        out = new java.util.LinkedHashMap();
+        if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager copy dir ABI rejected");
+        if (!"1".equals(asStr(out.get("ok"))) || !"1".equals(asStr(out.get("copied_files")))) {
+            throw new RuntimeException("fs.manager copy dir failed: " + out);
+        }
+        if (!"nested-copy-payload".equals(new String(readAllBytes(new java.io.File(new java.io.File(dstDir, "nested"), "hello.txt").getAbsolutePath()), "UTF-8"))) {
+            throw new RuntimeException("fs.manager copy dir nested content mismatch");
+        }
+        args = new java.util.LinkedHashMap();
+        args.put("action", "copy");
+        args.put("path", srcDir.getAbsolutePath());
+        args.put("new_path", new java.io.File(srcDir, "inside").getAbsolutePath());
+        args.put("recursive", "1");
+        args.put("allowed_roots", copyRootPath);
+        out = new java.util.LinkedHashMap();
+        if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager copy self-contain ABI rejected");
+        if (!"0".equals(asStr(out.get("ok"))) || !"invalid_argument".equals(asStr(out.get("error_code")))) {
+            throw new RuntimeException("fs.manager copy self-containment expected invalid_argument: " + out);
+        }
+        args = new java.util.LinkedHashMap();
+        args.put("action", "copy");
+        args.put("path", tempPath);
+        args.put("new_path", "/noone-outside-copy/denied.txt");
+        args.put("allowed_roots", copyRootPath);
+        out = new java.util.LinkedHashMap();
+        if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager copy allowed_roots ABI rejected");
+        if (!"0".equals(asStr(out.get("ok"))) || !"permission_denied".equals(asStr(out.get("error_code")))) {
+            throw new RuntimeException("fs.manager copy outside allowed_roots expected permission_denied: " + out);
+        }
+        if (java.io.File.separatorChar == '/') {
+            java.io.File victim = new java.io.File(copyRoot, "symlink-victim.txt");
+            java.io.FileOutputStream vfos = new java.io.FileOutputStream(victim);
+            vfos.write("untouched-victim".getBytes("UTF-8"));
+            vfos.close();
+            java.io.File dstLink = new java.io.File(copyRoot, "dest-symlink.txt");
+            Process lnProc = Runtime.getRuntime().exec(new String[]{"ln", "-s", victim.getAbsolutePath(), dstLink.getAbsolutePath()});
+            if (lnProc.waitFor() == 0) {
+                args = new java.util.LinkedHashMap();
+                args.put("action", "copy");
+                args.put("path", tempPath);
+                args.put("new_path", dstLink.getAbsolutePath());
+                args.put("overwrite", "1");
+                args.put("allowed_roots", copyRootPath);
+                out = new java.util.LinkedHashMap();
+                if (!fs.equals(new Object[]{"exec", args, out})) throw new RuntimeException("fs.manager copy symlink overwrite ABI rejected");
+                if (!"1".equals(asStr(out.get("ok")))) {
+                    throw new RuntimeException("fs.manager copy symlink overwrite failed: " + out);
+                }
+                if (!"untouched-victim".equals(new String(readAllBytes(victim.getAbsolutePath()), "UTF-8"))) {
+                    throw new RuntimeException("fs.manager copy wrote through target symlink");
+                }
+                dstLink.delete();
+            }
+            victim.delete();
+        }
+        deleteTree(dstDir.getParentFile());
+        deleteTree(srcDir);
+        copiedFile.delete();
+
         Object cmd = loader.loadAnonymousPlugin(cmdPath);
         args = new java.util.LinkedHashMap();
         args.put("cmd", "printf 二维");
@@ -497,6 +601,108 @@ public final class PluginHarness extends ClassLoader {
             if (!"1".equals(String.valueOf(out.get("ok"))) || !new java.io.File(zipOut).isFile()) {
                 throw new RuntimeException("archive.pack failed: " + out);
             }
+            // Verify archive.pack list + extract + overwrite guard + 5 malicious ZIP rejections + allowed_roots
+            args = new java.util.LinkedHashMap();
+            args.put("action", "list");
+            args.put("archive", zipOut);
+            args.put("allowed_roots", root);
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out})) throw new RuntimeException("archive.pack list ABI rejected");
+            if (!"1".equals(asStr(out.get("ok"))) || !"1".equals(asStr(out.get("safe"))) || !"1".equals(asStr(out.get("files")))) {
+                throw new RuntimeException("archive.pack list mismatch: " + out);
+            }
+            java.io.File extractDir = new java.io.File(parentDir, "interop-extract");
+            args = new java.util.LinkedHashMap();
+            args.put("action", "extract");
+            args.put("archive", zipOut);
+            args.put("output", extractDir.getAbsolutePath());
+            args.put("overwrite", "0");
+            args.put("allowed_roots", root);
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out})) throw new RuntimeException("archive.pack extract ABI rejected");
+            if (!"1".equals(asStr(out.get("ok"))) || !"1".equals(asStr(out.get("files")))) {
+                throw new RuntimeException("archive.pack extract failed: " + out);
+            }
+            java.io.File extractedFile = new java.io.File(extractDir, new java.io.File(tempPath).getName());
+            if (!source.equals(new String(readAllBytes(extractedFile.getAbsolutePath()), "UTF-8"))) {
+                throw new RuntimeException("archive.pack extracted content mismatch");
+            }
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out})) throw new RuntimeException("archive.pack extract dup ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"already_exists".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("archive.pack extract overwrite=0 expected already_exists: " + out);
+            }
+            args.put("overwrite", "1");
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out})) throw new RuntimeException("archive.pack extract overwrite=1 ABI rejected");
+            if (!"1".equals(asStr(out.get("ok")))) {
+                throw new RuntimeException("archive.pack extract overwrite=1 failed: " + out);
+            }
+            deleteTree(extractDir);
+
+            // Allowed roots denial on list & extract
+            args = new java.util.LinkedHashMap();
+            args.put("action", "list");
+            args.put("archive", "/noone-outside-archive/denied.zip");
+            args.put("allowed_roots", root);
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out})) throw new RuntimeException("archive.pack list outside ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"permission_denied".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("archive.pack list outside allowed_roots expected permission_denied: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "extract");
+            args.put("archive", zipOut);
+            args.put("output", "/noone-outside-archive/out");
+            args.put("allowed_roots", root);
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out})) throw new RuntimeException("archive.pack extract outside ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"permission_denied".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("archive.pack extract outside allowed_roots expected permission_denied: " + out);
+            }
+
+            // 5 malicious ZIP classes must be flagged by list (safe=0) and blocked by extract (unsafe_archive_entry, zero writes)
+            Object[][] malCases = new Object[][]{
+                new Object[]{"abs", new Object[][]{new Object[]{"/etc/pwn.txt", "x", new Integer(0100644)}}},
+                new Object[]{"trav", new Object[][]{new Object[]{"../escape.txt", "x", new Integer(0100644)}}},
+                new Object[]{"sym", new Object[][]{new Object[]{"evil_link", "../../etc/passwd", new Integer(0120777)}}},
+                new Object[]{"ctrl", new Object[][]{new Object[]{"bad\u0007name.txt", "x", new Integer(0100644)}}},
+                new Object[]{"case", new Object[][]{new Object[]{"ReadMe.txt", "a", new Integer(0100644)}, new Object[]{"readme.txt", "b", new Integer(0100644)}}}
+            };
+            for (int mi = 0; mi < malCases.length; mi++) {
+                String tag = (String) malCases[mi][0];
+                Object[][] entries = (Object[][]) malCases[mi][1];
+                java.io.File malZip = new java.io.File(parentDir, "mal-" + tag + ".zip");
+                java.io.FileOutputStream mfos = new java.io.FileOutputStream(malZip);
+                mfos.write(buildRawZip(entries));
+                mfos.close();
+                args = new java.util.LinkedHashMap();
+                args.put("action", "list");
+                args.put("archive", malZip.getAbsolutePath());
+                args.put("allowed_roots", root);
+                out = new java.util.LinkedHashMap();
+                if (!ap.equals(new Object[]{"exec", args, out})) throw new RuntimeException("archive.pack mal list ABI rejected: " + tag);
+                if (!"1".equals(asStr(out.get("ok"))) || !"0".equals(asStr(out.get("safe")))) {
+                    throw new RuntimeException("archive.pack mal list expected safe=0 for " + tag + ": " + out);
+                }
+                java.io.File malOut = new java.io.File(parentDir, "mal-out-" + tag);
+                args = new java.util.LinkedHashMap();
+                args.put("action", "extract");
+                args.put("archive", malZip.getAbsolutePath());
+                args.put("output", malOut.getAbsolutePath());
+                args.put("overwrite", "1");
+                args.put("allowed_roots", root);
+                out = new java.util.LinkedHashMap();
+                if (!ap.equals(new Object[]{"exec", args, out})) throw new RuntimeException("archive.pack mal extract ABI rejected: " + tag);
+                if (!"0".equals(asStr(out.get("ok"))) || !"unsafe_archive_entry".equals(asStr(out.get("error_code")))) {
+                    throw new RuntimeException("archive.pack mal extract expected unsafe_archive_entry for " + tag + ": " + out);
+                }
+                if (malOut.exists() && malOut.listFiles() != null && malOut.listFiles().length > 0) {
+                    throw new RuntimeException("archive.pack mal extract wrote files for " + tag);
+                }
+                deleteTree(malOut);
+                malZip.delete();
+            }
             new java.io.File(zipOut).delete();
 
             java.net.ServerSocket epSrv = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"));
@@ -645,5 +851,92 @@ public final class PluginHarness extends ClassLoader {
             }
         }
         System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container, db.manager, db.inspector and 5 toolkit plugins Map ABI");
+    }
+
+    private static String asStr(Object v) throws Exception {
+        if (v == null) return "";
+        if (v instanceof byte[]) return new String((byte[]) v, "UTF-8");
+        return String.valueOf(v);
+    }
+
+    private static void deleteTree(java.io.File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            java.io.File[] children = f.listFiles();
+            if (children != null) {
+                for (int i = 0; i < children.length; i++) deleteTree(children[i]);
+            }
+        }
+        f.delete();
+    }
+
+    private static void putU16(ByteArrayOutputStream out, int v) {
+        out.write(v & 0xFF);
+        out.write((v >>> 8) & 0xFF);
+    }
+
+    private static void putU32(ByteArrayOutputStream out, long v) {
+        out.write((int) (v & 0xFF));
+        out.write((int) ((v >>> 8) & 0xFF));
+        out.write((int) ((v >>> 16) & 0xFF));
+        out.write((int) ((v >>> 24) & 0xFF));
+    }
+
+    private static byte[] buildRawZip(Object[][] entries) throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        ByteArrayOutputStream cd = new ByteArrayOutputStream();
+        for (int i = 0; i < entries.length; i++) {
+            byte[] name = ((String) entries[i][0]).getBytes("UTF-8");
+            byte[] data = ((String) entries[i][1]).getBytes("UTF-8");
+            int mode = ((Integer) entries[i][2]).intValue();
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            crc.update(data);
+            long crcVal = crc.getValue();
+            int offset = body.size();
+            putU32(body, 0x04034b50L);
+            putU16(body, 20);
+            putU16(body, 0x0800);
+            putU16(body, 0);
+            putU16(body, 0);
+            putU16(body, 0x0021);
+            putU32(body, crcVal);
+            putU32(body, data.length);
+            putU32(body, data.length);
+            putU16(body, name.length);
+            putU16(body, 0);
+            body.write(name);
+            body.write(data);
+
+            putU32(cd, 0x02014b50L);
+            putU16(cd, (3 << 8) | 20);
+            putU16(cd, 20);
+            putU16(cd, 0x0800);
+            putU16(cd, 0);
+            putU16(cd, 0);
+            putU16(cd, 0x0021);
+            putU32(cd, crcVal);
+            putU32(cd, data.length);
+            putU32(cd, data.length);
+            putU16(cd, name.length);
+            putU16(cd, 0);
+            putU16(cd, 0);
+            putU16(cd, 0);
+            putU16(cd, 0);
+            putU32(cd, ((long) mode) << 16);
+            putU32(cd, offset);
+            cd.write(name);
+        }
+        int cdOffset = body.size();
+        byte[] cdBytes = cd.toByteArray();
+        body.write(cdBytes);
+        putU32(body, 0x06054b50L);
+        putU16(body, 0);
+        putU16(body, 0);
+        putU16(body, entries.length);
+        putU16(body, entries.length);
+        putU32(body, cdBytes.length);
+        putU32(body, cdOffset);
+        putU16(body, 0);
+        return body.toByteArray();
     }
 }

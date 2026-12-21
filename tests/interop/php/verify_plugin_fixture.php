@@ -50,6 +50,41 @@ assertPlugin(is_array(json_decode($list['data']['entries'], true)), 'legacy entr
 $read = callPlugin($node, array('_name' => 'fs_read_cached', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'read', 'path' => $path, 'offset' => 0, 'limit' => 64)), $now, $counter);
 assertPlugin($read['cache_hit'] === '1' && $read['data']['content']->data === $content, 'cached plugin or binary content mismatch');
 assertPlugin(!isset($read['data']['content_hex']), 'raw content must not be duplicated as hex');
+
+// Verify fs.manager copy action (file, overwrite guard, recursive dir, self-containment, symlink target safety, allowed_roots)
+$copyDst = $dir . '/binary_copy.dat';
+$cpFile = callPlugin($node, array('_name' => 'fs_copy_file', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'copy', 'path' => $path, 'new_path' => $copyDst, 'overwrite' => '0', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($cpFile['data']['ok'] === '1' && $cpFile['data']['copied_files'] === '1', 'php fs.manager copy file failed');
+assertPlugin(file_get_contents($copyDst) === $content, 'php fs.manager copy file content mismatch');
+$cpDup = callPlugin($node, array('_name' => 'fs_copy_dup', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'copy', 'path' => $path, 'new_path' => $copyDst, 'overwrite' => '0', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($cpDup['data']['ok'] === '0' && $cpDup['data']['error_code'] === 'already_exists', 'php fs.manager copy overwrite=0 expected already_exists');
+$cpOver = callPlugin($node, array('_name' => 'fs_copy_over', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'copy', 'path' => $path, 'new_path' => $copyDst, 'overwrite' => '1', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($cpOver['data']['ok'] === '1', 'php fs.manager copy overwrite=1 failed');
+$cpSrcDir = $dir . '/cp_src';
+mkdir($cpSrcDir . '/sub', 0700, true);
+file_put_contents($cpSrcDir . '/sub/f.txt', 'php-copy-tree');
+$cpDstDir = $dir . '/cp_parent/dst';
+$cpDir = callPlugin($node, array('_name' => 'fs_copy_dir', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'copy', 'path' => $cpSrcDir, 'new_path' => $cpDstDir, 'recursive' => '1', 'create_parents' => '1', 'overwrite' => '0', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($cpDir['data']['ok'] === '1' && $cpDir['data']['copied_files'] === '1', 'php fs.manager copy dir failed');
+assertPlugin(file_get_contents($cpDstDir . '/sub/f.txt') === 'php-copy-tree', 'php fs.manager copy dir content mismatch');
+$cpSelf = callPlugin($node, array('_name' => 'fs_copy_self', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'copy', 'path' => $cpSrcDir, 'new_path' => $cpSrcDir . '/inside', 'recursive' => '1', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($cpSelf['data']['ok'] === '0' && $cpSelf['data']['error_code'] === 'invalid_argument', 'php fs.manager copy self-contain expected invalid_argument');
+$cpDenied = callPlugin($node, array('_name' => 'fs_copy_denied', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'copy', 'path' => $path, 'new_path' => '/noone-outside-php/copy.dat', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($cpDenied['data']['ok'] === '0' && $cpDenied['data']['error_code'] === 'permission_denied', 'php fs.manager copy outside allowed_roots expected permission_denied');
+if (DIRECTORY_SEPARATOR === '/') {
+    $victim = $dir . '/sym_victim.txt';
+    $dstLink = $dir . '/dst_sym.txt';
+    file_put_contents($victim, 'php-untouched');
+    if (@symlink($victim, $dstLink)) {
+        $cpSym = callPlugin($node, array('_name' => 'fs_copy_sym', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'copy', 'path' => $path, 'new_path' => $dstLink, 'overwrite' => '1', 'allowed_roots' => $dir)), $now, $counter);
+        assertPlugin($cpSym['data']['ok'] === '1' && file_get_contents($victim) === 'php-untouched' && !is_link($dstLink), 'php fs.manager copy wrote through target symlink');
+        @unlink($dstLink);
+    }
+    @unlink($victim);
+}
+@unlink($cpDstDir . '/sub/f.txt'); @rmdir($cpDstDir . '/sub'); @rmdir($cpDstDir); @rmdir($dir . '/cp_parent');
+@unlink($cpSrcDir . '/sub/f.txt'); @rmdir($cpSrcDir . '/sub'); @rmdir($cpSrcDir);
+@unlink($copyDst);
 $api = callPlugin($node, array('_name' => 'fs_stat_api', 'op' => 'api.call', 'method' => 'fs.stat_read', 'args' => array('path' => $path, 'offset' => 1, 'limit' => 3, 'allowed_roots' => $dir)), $now, $counter);
 assertPlugin($api['data']['content']->data === substr($content, 1, 3) && $api['data']['next_offset'] == 4, 'fs.stat_read mismatch');
 $tail = callPlugin($node, array('_name' => 'log_tail', 'op' => 'api.call', 'method' => 'log.tail', 'args' => array('path' => $path, 'offset' => 4, 'limit' => 100, 'allowed_roots' => $dir)), $now, $counter);
@@ -101,6 +136,10 @@ if (defined('PHP_VERSION_ID') && PHP_VERSION_ID >= 80000 && DIRECTORY_SEPARATOR 
     $pn8 = file_get_contents($plugins . 'proc_net/php/proc_net_php8_' . $osTag . '.php');
     $rFs8 = callPlugin($php8Node, array('_name' => 'php8_fs_read', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'payload' => new NoOneBytes($fs8), 'cache' => true, 'args' => array('action' => 'read', 'path' => $path, 'offset' => 0, 'limit' => 64)), $now, $counter);
     assertPlugin($rFs8['data']['content']->data === $content, 'php8 fs_manager read mismatch');
+    $php8Copy = $dir . '/php8_copy.dat';
+    $rFs8Copy = callPlugin($php8Node, array('_name' => 'php8_fs_copy', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'args' => array('action' => 'copy', 'path' => $path, 'new_path' => $php8Copy, 'overwrite' => '0', 'allowed_roots' => $dir)), $now, $counter);
+    assertPlugin($rFs8Copy['data']['ok'] === '1' && file_get_contents($php8Copy) === $content, 'php8 fs_manager copy mismatch');
+    @unlink($php8Copy);
     $rCmd8 = callPlugin($php8Node, array('_name' => 'php8_cmd', 'op' => 'plugin_exec', 'plugin_id' => 'cmd.exec', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($cmd8), 'cache' => true, 'args' => array('cmd' => 'printf php8-ok', 'cwd' => $dir, 'timeout_ms' => 2000)), $now, $counter);
     assertPlugin($rCmd8['data']['ok'] === '1' && $rCmd8['data']['stdout'] === 'php8-ok', 'php8 cmd_exec mismatch');
     $rPn8 = callPlugin($php8Node, array('_name' => 'php8_proc_net', 'op' => 'plugin_exec', 'plugin_id' => 'sys.proc_net', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($pn8), 'cache' => false, 'args' => array('m' => 'proc')), $now, $counter);
@@ -231,6 +270,54 @@ assertPlugin(strpos($zipRaw, 'binary.dat') !== false, 'php archive.pack missing 
 assertPlugin($packRes['data']['sha256'] === hash('sha256', $zipRaw), 'php archive.pack sha256 mismatch');
 $packDup = callPlugin($node, array('_name' => 'archive_pack_exists', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'compress', 'paths' => $path, 'output' => $packZip, 'overwrite' => '0', 'allowed_roots' => $dir)), $now, $counter);
 assertPlugin($packDup['data']['ok'] === '0' && $packDup['data']['error_code'] === 'output_exists', 'php archive.pack overwrite=0 expected output_exists');
+
+$listZip = callPlugin($node, array('_name' => 'archive_pack_list', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'list', 'archive' => $packZip, 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($listZip['data']['ok'] === '1' && $listZip['data']['safe'] === '1' && $listZip['data']['files'] === '1', 'php archive.pack list mismatch: ' . json_encode($listZip['data']));
+$extractDir = $dir . '/php_extract';
+$extZip = callPlugin($node, array('_name' => 'archive_pack_extract', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'extract', 'archive' => $packZip, 'output' => $extractDir, 'overwrite' => '0', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($extZip['data']['ok'] === '1' && $extZip['data']['files'] === '1', 'php archive.pack extract failed: ' . json_encode($extZip['data']));
+assertPlugin(file_get_contents($extractDir . '/binary.dat') === $content, 'php archive.pack extracted content mismatch');
+$extDup = callPlugin($node, array('_name' => 'archive_pack_extract_dup', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'extract', 'archive' => $packZip, 'output' => $extractDir, 'overwrite' => '0', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($extDup['data']['ok'] === '0' && $extDup['data']['error_code'] === 'already_exists', 'php archive.pack extract overwrite=0 expected already_exists');
+$extOver = callPlugin($node, array('_name' => 'archive_pack_extract_over', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'extract', 'archive' => $packZip, 'output' => $extractDir, 'overwrite' => '1', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($extOver['data']['ok'] === '1', 'php archive.pack extract overwrite=1 failed');
+@unlink($extractDir . '/binary.dat'); @rmdir($extractDir);
+
+$outListDenied = callPlugin($node, array('_name' => 'archive_list_denied', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'list', 'archive' => '/noone-outside-php/denied.zip', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($outListDenied['data']['ok'] === '0' && $outListDenied['data']['error_code'] === 'permission_denied', 'php archive.pack list outside allowed_roots expected permission_denied');
+$outExtDenied = callPlugin($node, array('_name' => 'archive_extract_denied', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'extract', 'archive' => $packZip, 'output' => '/noone-outside-php/out', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($outExtDenied['data']['ok'] === '0' && $outExtDenied['data']['error_code'] === 'permission_denied', 'php archive.pack extract outside allowed_roots expected permission_denied');
+
+$buildRawZipPhp = function ($entries) {
+    $body = ''; $cd = '';
+    foreach ($entries as $e) {
+        $name = $e[0]; $data = $e[1]; $mode = $e[2];
+        $crc = crc32($data); if ($crc < 0) $crc += 4294967296;
+        $off = strlen($body);
+        $body .= pack('VvvvvvVVVvv', 0x04034b50, 20, 0x0800, 0, 0, 0x0021, $crc, strlen($data), strlen($data), strlen($name), 0) . $name . $data;
+        $cd .= pack('VvvvvvvVVVvvvvvVV', 0x02014b50, (3 << 8) | 20, 20, 0x0800, 0, 0, 0x0021, $crc, strlen($data), strlen($data), strlen($name), 0, 0, 0, 0, ($mode << 16), $off) . $name;
+    }
+    $cdOff = strlen($body);
+    return $body . $cd . pack('VvvvvVVv', 0x06054b50, 0, 0, count($entries), count($entries), strlen($cd), $cdOff, 0);
+};
+$malCases = array(
+    'abs' => array(array('/etc/pwn.txt', 'x', 0100644)),
+    'trav' => array(array('../escape.txt', 'x', 0100644)),
+    'sym' => array(array('evil_link', '../../etc/passwd', 0120777)),
+    'ctrl' => array(array("bad\x07name.txt", 'x', 0100644)),
+    'case' => array(array('ReadMe.txt', 'a', 0100644), array('readme.txt', 'b', 0100644)),
+);
+foreach ($malCases as $tag => $entries) {
+    $malZip = $dir . '/mal_' . $tag . '.zip';
+    $malOut = $dir . '/mal_out_' . $tag;
+    file_put_contents($malZip, $buildRawZipPhp($entries));
+    $ml = callPlugin($node, array('_name' => 'archive_mal_list_' . $tag, 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'list', 'archive' => $malZip, 'allowed_roots' => $dir)), $now, $counter);
+    assertPlugin($ml['data']['ok'] === '1' && $ml['data']['safe'] === '0', 'php archive.pack mal list expected safe=0 for ' . $tag);
+    $me = callPlugin($node, array('_name' => 'archive_mal_extract_' . $tag, 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'extract', 'archive' => $malZip, 'output' => $malOut, 'overwrite' => '1', 'allowed_roots' => $dir)), $now, $counter);
+    assertPlugin($me['data']['ok'] === '0' && $me['data']['error_code'] === 'unsafe_archive_entry', 'php archive.pack mal extract expected unsafe_archive_entry for ' . $tag);
+    assertPlugin(!is_dir($malOut) || count(scandir($malOut)) <= 2, 'php archive.pack mal extract wrote files for ' . $tag);
+    @rmdir($malOut); @unlink($malZip);
+}
 callPlugin($node, array('_name' => 'archive_pack_unload', 'op' => 'plugin_unload', 'plugin_id' => 'archive.pack'), $now, $counter);
 @unlink($packZip);
 @unlink($envFile);

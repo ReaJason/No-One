@@ -388,6 +388,13 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'file:read',
   },
   {
+    name: 'file_archive_list',
+    description:
+      'Inspect remote ZIP archive entries with pre-extraction security checks within allowed roots',
+    category: 'file_read',
+    required_scope: 'file:read',
+  },
+  {
     name: 'file_write',
     description: 'Write UTF-8 text files within allowed roots',
     category: 'file_write',
@@ -408,6 +415,19 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
   {
     name: 'file_archive',
     description: 'Compress remote files or directories into a ZIP archive within allowed roots',
+    category: 'file_write',
+    required_scope: 'file:write',
+  },
+  {
+    name: 'file_copy',
+    description: 'Copy a remote file or directory to another path within allowed roots',
+    category: 'file_write',
+    required_scope: 'file:write',
+  },
+  {
+    name: 'file_archive_extract',
+    description:
+      'Safely extract a remote ZIP archive after security preflight checks within allowed roots',
     category: 'file_write',
     required_scope: 'file:write',
   },

@@ -1,6 +1,6 @@
 <?php
 /**
- * NoOne Official File Manager Plugin (fs.manager v1.2.0) for PHP 5.3 - 8.x.
+ * NoOne Official File Manager Plugin (fs.manager v1.3.0) for PHP 5.3 - 8.x.
  * Zero external dependencies; fully stateless for PHP-FPM compatibility.
  */
 return function ($action, $args) {
@@ -796,6 +796,195 @@ return function ($action, $args) {
         return array(
             'ok' => '1',
             'resolved_path' => $dstTarget,
+        );
+    }
+
+    if ($op === 'copy') {
+        $rawSrc = $argStr('path', '');
+        $rawDst = $argStr('new_path', $argStr('dest_path', ''));
+        if ($rawSrc === '' || $rawDst === '') return $errOut('invalid_argument', 'path and new_path are required');
+        $overwrite = ($argStr('overwrite', '0') === '1');
+        $recursive = ($argStr('recursive', '1') !== '0');
+        $createParents = ($argStr('create_parents', '0') === '1');
+
+        $srcAbs = $normPath($rawSrc);
+        $dstAbs = $normPath($rawDst);
+        if ($isRoot($srcAbs) || $isRoot($dstAbs)) {
+            return $errOut('permission_denied', 'refusing to copy root directory');
+        }
+        $srcParentReal = $resolvePath(dirname($srcAbs));
+        $srcBase = ($srcParentReal === '/') ? '' : rtrim($srcParentReal, '/');
+        $srcTarget = $srcBase . '/' . basename($srcAbs);
+
+        $dstParentReal = $resolvePath(dirname($dstAbs));
+        $dstBase = ($dstParentReal === '/') ? '' : rtrim($dstParentReal, '/');
+        $dstTarget = $dstBase . '/' . basename($dstAbs);
+
+        if ($isRoot($srcTarget) || $isRoot($dstTarget)) {
+            return $errOut('permission_denied', 'refusing to copy root directory');
+        }
+        if (
+            !$isWithinRoots($srcParentReal, $allowedRoots) ||
+            !$isWithinRoots($srcTarget, $allowedRoots) ||
+            !$isWithinRoots($dstParentReal, $allowedRoots) ||
+            !$isWithinRoots($dstTarget, $allowedRoots)
+        ) {
+            return $errOut('permission_denied', 'path outside allowed_roots');
+        }
+
+        clearstatcache();
+        if (!@file_exists($srcTarget) && !@is_link($srcTarget)) {
+            return $errOut('path_not_found', 'source path not found');
+        }
+        $srcReal = $srcTarget;
+        if (@is_link($srcTarget)) {
+            $rp = @realpath($srcTarget);
+            if ($rp === false) return $errOut('permission_denied', 'refusing unresolved symlink');
+            $srcReal = str_replace('\\', '/', $rp);
+            if (!$isWithinRoots($srcReal, $allowedRoots)) {
+                return $errOut('permission_denied', 'path outside allowed_roots');
+            }
+        }
+        $isWin = (DIRECTORY_SEPARATOR === '\\');
+        $samePath = $isWin
+            ? (strcasecmp($srcTarget, $dstTarget) === 0 || strcasecmp($srcReal, $dstTarget) === 0)
+            : ($srcTarget === $dstTarget || $srcReal === $dstTarget);
+        if ($samePath) {
+            return $errOut('invalid_argument', 'source and destination are the same');
+        }
+        if (@is_dir($srcReal)) {
+            if (!$recursive) return $errOut('not_a_file', 'source is a directory; set recursive=1');
+            $p1 = rtrim($srcTarget, '/') . '/';
+            $p2 = rtrim($srcReal, '/') . '/';
+            $inside = $isWin
+                ? (stripos($dstTarget, $p1) === 0 || stripos($dstTarget, $p2) === 0)
+                : (strpos($dstTarget, $p1) === 0 || strpos($dstTarget, $p2) === 0);
+            if ($inside) return $errOut('invalid_argument', 'cannot copy directory into itself');
+        }
+        if (!@file_exists($dstParentReal)) {
+            if (!$createParents) return $errOut('path_not_found', 'destination parent directory does not exist');
+            if (!@mkdir($dstParentReal, 0755, true) && !@is_dir($dstParentReal)) {
+                return $errOut('permission_denied', 'failed to create parent directory');
+            }
+            $dstParentReal = $resolvePath($dstParentReal);
+            if (!$isWithinRoots($dstParentReal, $allowedRoots)) {
+                return $errOut('permission_denied', 'path outside allowed_roots');
+            }
+            $dstBase = ($dstParentReal === '/') ? '' : rtrim($dstParentReal, '/');
+            $dstTarget = $dstBase . '/' . basename($dstAbs);
+        } elseif (!@is_dir($dstParentReal)) {
+            return $errOut('not_a_directory', 'destination parent is not a directory');
+        }
+        if ((@file_exists($dstTarget) || @is_link($dstTarget)) && !$overwrite) {
+            return $errOut('already_exists', 'destination already exists');
+        }
+
+        $stats = array(0, 0, 0);
+        $copyErr = null;
+        $copyTree = null;
+        $copyTree = function ($src, $dst) use (&$copyTree, &$stats, &$copyErr, $overwrite, $allowedRoots, $isWithinRoots) {
+            if ($stats[0] + $stats[1] >= 50000) {
+                $copyErr = array('payload_too_large', 'copy exceeds 50000 entry cap');
+                return false;
+            }
+            if (@is_link($src)) {
+                $rp = @realpath($src);
+                if ($rp === false) {
+                    $copyErr = array('permission_denied', 'refusing unresolved symlink');
+                    return false;
+                }
+                $real = str_replace('\\', '/', $rp);
+                if (!$isWithinRoots($real, $allowedRoots)) {
+                    $copyErr = array('permission_denied', 'path outside allowed_roots');
+                    return false;
+                }
+                if (@is_dir($real)) {
+                    $copyErr = array('permission_denied', 'refusing symlink directory during recursive copy');
+                    return false;
+                }
+                $src = $real;
+            }
+            if (@is_dir($src)) {
+                if (@is_link($dst)) {
+                    if (!$overwrite) {
+                        $copyErr = array('already_exists', 'destination already exists');
+                        return false;
+                    }
+                    if (!@unlink($dst) && !@rmdir($dst)) {
+                        $copyErr = array('permission_denied', 'failed to unlink destination symlink');
+                        return false;
+                    }
+                    if (!@mkdir($dst, 0755)) {
+                        $copyErr = array('permission_denied', 'failed to create directory');
+                        return false;
+                    }
+                } elseif (@file_exists($dst)) {
+                    if (!@is_dir($dst)) {
+                        $copyErr = array('not_a_directory', 'destination is a file');
+                        return false;
+                    }
+                } else {
+                    if (!@mkdir($dst, 0755)) {
+                        $copyErr = array('permission_denied', 'failed to create directory');
+                        return false;
+                    }
+                }
+                $stats[1]++;
+                $items = @scandir($src);
+                if ($items === false) {
+                    $copyErr = array('permission_denied', 'cannot read source directory');
+                    return false;
+                }
+                foreach ($items as $name) {
+                    if ($name === '.' || $name === '..') continue;
+                    if (!$copyTree($src . '/' . $name, $dst . '/' . $name)) return false;
+                }
+                return true;
+            }
+            if (!@is_file($src)) {
+                $copyErr = array('not_a_file', 'unsupported source entry type');
+                return false;
+            }
+            if (!@is_readable($src)) {
+                $copyErr = array('permission_denied', 'source file not readable');
+                return false;
+            }
+            if (@file_exists($dst) || @is_link($dst)) {
+                if (!$overwrite) {
+                    $copyErr = array('already_exists', 'destination already exists');
+                    return false;
+                }
+                if (@is_link($dst)) {
+                    if (!@unlink($dst) && !@rmdir($dst)) {
+                        $copyErr = array('permission_denied', 'failed to unlink destination symlink');
+                        return false;
+                    }
+                } elseif (@is_dir($dst)) {
+                    $copyErr = array('not_a_file', 'destination is a directory');
+                    return false;
+                }
+            }
+            if (!@copy($src, $dst)) {
+                $copyErr = array('permission_denied', 'failed to copy file');
+                return false;
+            }
+            clearstatcache(true, $dst);
+            $sz = @filesize($dst);
+            $stats[0]++;
+            $stats[2] += ($sz !== false ? (int) $sz : 0);
+            return true;
+        };
+
+        if (!$copyTree($srcReal, $dstTarget)) {
+            return $errOut($copyErr ? $copyErr[0] : 'io_error', $copyErr ? $copyErr[1] : 'copy failed');
+        }
+        $realDst = @realpath($dstTarget);
+        return array(
+            'ok' => '1',
+            'resolved_path' => $realDst !== false ? str_replace('\\', '/', $realDst) : $dstTarget,
+            'copied_files' => (string) $stats[0],
+            'copied_dirs' => (string) $stats[1],
+            'bytes_copied' => (string) $stats[2],
         );
     }
 

@@ -754,6 +754,106 @@ function handleRename(args, allowedRoots) {
   }
 }
 
+function copyTree(src, dst, overwrite, allowedRoots, stats) {
+  if (stats.files + stats.dirs >= 50000) return errOut('payload_too_large', 'copy exceeds 50000 entry cap');
+  let lst;
+  try { lst = fs.lstatSync(src); } catch (e) { return mapFsErr(e); }
+  if (lst.isSymbolicLink()) {
+    let real;
+    try { real = fs.realpathSync(src); lst = fs.statSync(real); } catch (_) { return errOut('permission_denied', 'refusing unresolved symlink'); }
+    if (!isWithinAllowedRoots(real, allowedRoots)) return errOut('permission_denied', 'path outside allowed_roots');
+    if (lst.isDirectory()) return errOut('permission_denied', 'refusing symlink directory during recursive copy');
+    src = real;
+  }
+  if (lst.isDirectory()) {
+    let dstLst = null;
+    try { dstLst = fs.lstatSync(dst); } catch (e) { if (e && e.code !== 'ENOENT') return mapFsErr(e); }
+    if (dstLst) {
+      if (dstLst.isSymbolicLink()) {
+        if (!overwrite) return errOut('already_exists', 'destination already exists');
+        try { fs.unlinkSync(dst); fs.mkdirSync(dst); } catch (e) { return mapFsErr(e); }
+      } else if (!dstLst.isDirectory()) return errOut('not_a_directory', 'destination is a file');
+    } else {
+      try { fs.mkdirSync(dst); } catch (e) { return mapFsErr(e); }
+    }
+    stats.dirs += 1;
+    let names;
+    try { names = fs.readdirSync(src); } catch (e) { return mapFsErr(e); }
+    for (const name of names) {
+      const err = copyTree(path.join(src, name), path.join(dst, name), overwrite, allowedRoots, stats);
+      if (err) return err;
+    }
+    return null;
+  }
+  if (!lst.isFile()) return errOut('not_a_file', 'unsupported source entry type');
+  if (!checkAccess(src, fs.constants.R_OK)) return errOut('permission_denied', 'source file not readable');
+  let dstLst = null;
+  try { dstLst = fs.lstatSync(dst); } catch (e) { if (e && e.code !== 'ENOENT') return mapFsErr(e); }
+  if (dstLst) {
+    if (!overwrite) return errOut('already_exists', 'destination already exists');
+    if (dstLst.isSymbolicLink()) { try { fs.unlinkSync(dst); } catch (e) { return mapFsErr(e); } }
+    else if (dstLst.isDirectory()) return errOut('not_a_file', 'destination is a directory');
+  }
+  try {
+    fs.copyFileSync(src, dst);
+    stats.files += 1;
+    stats.bytes += fs.statSync(dst).size;
+  } catch (e) { return mapFsErr(e); }
+  return null;
+}
+
+function handleCopy(args, allowedRoots) {
+  const rawSrc = argStr(args, 'path', '');
+  const rawDst = argStr(args, 'new_path', argStr(args, 'dest_path', ''));
+  if (!rawSrc || !rawDst) return errOut('invalid_argument', 'path and new_path are required');
+  const overwrite = argStr(args, 'overwrite', '0') === '1';
+  const recursive = argStr(args, 'recursive', '1') !== '0';
+  const createParents = argStr(args, 'create_parents', '0') === '1';
+  const srcAbs = path.resolve(rawSrc), dstAbs = path.resolve(rawDst);
+  if (isRootPath(srcAbs) || isRootPath(dstAbs)) return errOut('permission_denied', 'refusing to copy root directory');
+  const srcParentReal = resolveRealOrParent(path.dirname(srcAbs));
+  const srcTarget = path.join(srcParentReal, path.basename(srcAbs));
+  let dstParentReal = resolveRealOrParent(path.dirname(dstAbs));
+  let dstTarget = path.join(dstParentReal, path.basename(dstAbs));
+  if (isRootPath(srcTarget) || isRootPath(dstTarget)) return errOut('permission_denied', 'refusing to copy root directory');
+  if (![srcParentReal, srcTarget, dstParentReal, dstTarget].every((p) => isWithinAllowedRoots(p, allowedRoots))) {
+    return errOut('permission_denied', 'path outside allowed_roots');
+  }
+  let srcStat;
+  try { srcStat = fs.lstatSync(srcTarget); } catch (e) { return mapFsErr(e); }
+  let srcReal = srcTarget, effStat = srcStat;
+  if (srcStat.isSymbolicLink()) {
+    try { srcReal = fs.realpathSync(srcTarget); effStat = fs.statSync(srcReal); } catch (_) { return errOut('permission_denied', 'refusing unresolved symlink'); }
+    if (!isWithinAllowedRoots(srcReal, allowedRoots)) return errOut('permission_denied', 'path outside allowed_roots');
+  }
+  const srcNorm = normWinPath(srcTarget), srcRealNorm = normWinPath(srcReal), dstNorm = normWinPath(dstTarget);
+  if (srcNorm === dstNorm || srcRealNorm === dstNorm) return errOut('invalid_argument', 'source and destination are the same');
+  if (effStat.isDirectory()) {
+    if (!recursive) return errOut('not_a_file', 'source is a directory; set recursive=1');
+    const p1 = srcNorm.endsWith('\\') ? srcNorm : srcNorm + '\\';
+    const p2 = srcRealNorm.endsWith('\\') ? srcRealNorm : srcRealNorm + '\\';
+    if (dstNorm.startsWith(p1) || dstNorm.startsWith(p2)) return errOut('invalid_argument', 'cannot copy directory into itself');
+  }
+  if (!fs.existsSync(dstParentReal)) {
+    if (!createParents) return errOut('path_not_found', 'destination parent directory does not exist');
+    try {
+      fs.mkdirSync(dstParentReal, { recursive: true });
+      dstParentReal = resolveRealOrParent(dstParentReal);
+      if (!isWithinAllowedRoots(dstParentReal, allowedRoots)) return errOut('permission_denied', 'path outside allowed_roots');
+      dstTarget = path.join(dstParentReal, path.basename(dstAbs));
+    } catch (e) { return mapFsErr(e); }
+  } else {
+    try { if (!fs.statSync(dstParentReal).isDirectory()) return errOut('not_a_directory', 'destination parent is not a directory'); }
+    catch (e) { return mapFsErr(e); }
+  }
+  try { fs.lstatSync(dstTarget); if (!overwrite) return errOut('already_exists', 'destination already exists'); }
+  catch (e) { if (e && e.code !== 'ENOENT') return mapFsErr(e); }
+  const stats = { files: 0, dirs: 0, bytes: 0 };
+  const err = copyTree(srcReal, dstTarget, overwrite, allowedRoots, stats);
+  if (err) return err;
+  return { ok: '1', resolved_path: resolveRealOrParent(dstTarget), copied_files: String(stats.files), copied_dirs: String(stats.dirs), bytes_copied: String(stats.bytes) };
+}
+
 function handleSetattr(args, allowedRoots) {
   const rawPath = argStr(args, 'path', '');
   if (!rawPath) return errOut('invalid_argument', 'path is required');
@@ -888,6 +988,7 @@ module.exports = {
     if (action === 'delete') return handleDelete(args, allowedRoots);
     if (action === 'mkdir') return handleMkdir(args, allowedRoots);
     if (action === 'rename') return handleRename(args, allowedRoots);
+    if (action === 'copy') return handleCopy(args, allowedRoots);
     if (action === 'setattr') return handleSetattr(args, allowedRoots);
     return errOut('invalid_argument', 'unknown action: ' + action);
   },

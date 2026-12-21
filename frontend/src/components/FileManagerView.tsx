@@ -7,6 +7,7 @@ import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { FileTransfersView } from '@/components/FileTransfersView';
 import { EmptyState, type EmptyAction } from '@/components/empty/EmptyState';
 import { FilesWireframe } from '@/components/empty/EmptyWireframes';
+import { ArchiveInspectorDialog } from '@/components/file-manager/ArchiveInspectorDialog';
 import { FileEntriesTable } from '@/components/file-manager/FileEntriesTable';
 import { FileManagerDialogs } from '@/components/file-manager/FileManagerDialogs';
 import { FileAttributesDialog } from '@/components/file-manager/FileAttributesDialog';
@@ -432,6 +433,8 @@ export const FileManagerView: React.FC<Props> = ({
                 void c.loadDir(c.listing?.resolved_path || c.pathInput, 1, v, c.sortBy, c.order);
               }}
               selectedCount={c.selectedEntries.length}
+              onBatchCopyToClipboard={() => c.stageClipboard('copy', c.selectedEntries, true)}
+              onBatchCutToClipboard={() => c.stageClipboard('move', c.selectedEntries, true)}
               onOpenBatchArchive={
                 supportsArchivePack ? () => c.openArchiveDialog(c.selectedEntries, true) : undefined
               }
@@ -440,6 +443,9 @@ export const FileManagerView: React.FC<Props> = ({
                 c.setBatchDeleteModal(true);
               }}
               onClearSelection={() => c.setSelectedPaths(new Set())}
+              clipboard={c.clipboard}
+              onPasteClipboard={() => void c.pasteClipboardHere()}
+              onClearClipboard={c.clearClipboard}
               transferSettings={transfers?.settings}
               onOpenTransferSettings={transfers ? () => c.setTransferSettingsOpen(true) : undefined}
               activeTransferCount={transfers?.summary.active ?? 0}
@@ -493,6 +499,11 @@ export const FileManagerView: React.FC<Props> = ({
                   onArchive={
                     supportsArchivePack ? (entry) => c.openArchiveDialog([entry], false) : undefined
                   }
+                  onInspectArchive={
+                    supportsArchivePack ? (entry) => c.openArchiveInspector(entry.path) : undefined
+                  }
+                  onCopy={c.openCopyDialog}
+                  onStageClipboard={(mode, entry) => c.stageClipboard(mode, [entry], false)}
                   onRename={c.openRenameDialog}
                   onEditAttributes={c.openAttrDialog}
                   onDelete={(entry) => {
@@ -548,6 +559,7 @@ export const FileManagerView: React.FC<Props> = ({
                   onLoadNext={c.handleLoadNextChunk}
                   onJumpChunk={c.handleJumpChunk}
                   onChangeChunkLimit={c.handleChangeChunkLimit}
+                  onInspectArchive={supportsArchivePack ? c.openArchiveInspector : undefined}
                 />
               )}
             </div>
@@ -580,6 +592,18 @@ export const FileManagerView: React.FC<Props> = ({
           renameOverwrite={c.renameOverwrite}
           onRenameOverwriteChange={c.setRenameOverwrite}
           onRenameSubmit={c.handleRenameSubmit}
+          copyTarget={c.copyTarget}
+          onCloseCopy={c.closeCopyDialog}
+          copyError={c.copyError}
+          copyNewPath={c.copyNewPath}
+          onCopyNewPathChange={c.setCopyNewPath}
+          copyOverwrite={c.copyOverwrite}
+          onCopyOverwriteChange={c.setCopyOverwrite}
+          copyCreateParents={c.copyCreateParents}
+          onCopyCreateParentsChange={c.setCopyCreateParents}
+          copyRecursive={c.copyRecursive}
+          onCopyRecursiveChange={c.setCopyRecursive}
+          onCopySubmit={c.handleCopySubmit}
           newFileModal={c.newFileModal}
           onNewFileModalChange={(open) => {
             c.setNewFileModal(open);
@@ -644,6 +668,16 @@ export const FileManagerView: React.FC<Props> = ({
           onAtimeChange={c.setAttrAtime}
           onClose={c.closeAttrDialog}
           onSubmit={c.handleAttrSubmit}
+        />
+
+        <ArchiveInspectorDialog
+          siteId={site.id}
+          archivePath={c.archiveInspectPath}
+          currentDir={c.listing?.resolved_path || c.pathInput || ''}
+          onClose={c.closeArchiveInspector}
+          onExtracted={async () => {
+            await c.loadDir(c.listing?.resolved_path || c.pathInput, c.page);
+          }}
         />
 
         {transfers && (

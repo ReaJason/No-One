@@ -31,7 +31,7 @@ import (
 
 const (
 	PluginID                     = "fs.manager"
-	PluginVer                    = "1.2.0"
+	PluginVer                    = "1.3.0"
 	MinChunkSize                 = 1024
 	DefaultChunkSize             = 256 * 1024
 	MaxChunkSize                 = 1024 * 1024
@@ -294,6 +294,22 @@ type RenameResponse struct {
 	ResolvedPath string `json:"resolved_path"`
 }
 
+type CopyRequest struct {
+	Path          string   `json:"path"`
+	NewPath       string   `json:"new_path"`
+	Overwrite     bool     `json:"overwrite"`
+	Recursive     *bool    `json:"recursive,omitempty"`
+	CreateParents bool     `json:"create_parents,omitempty"`
+	AllowedRoots  []string `json:"-"`
+}
+
+type CopyResponse struct {
+	ResolvedPath string `json:"resolved_path"`
+	CopiedFiles  int    `json:"copied_files"`
+	CopiedDirs   int    `json:"copied_dirs"`
+	BytesCopied  int64  `json:"bytes_copied"`
+}
+
 // SetAttributesRequest edits permission bits and/or timestamps of a remote path.
 // Nil fields are left untouched.
 type SetAttributesRequest struct {
@@ -315,7 +331,7 @@ type SetAttributesResponse struct {
 // ArtifactResolver resolves the target-optimal fs.manager plugin artifact lazily once local boundary checks pass.
 type ArtifactResolver func(ctx context.Context) (payload []byte, entry string, err error)
 
-// Client invokes fs.manager v1.2.0 over an NNEP/2.0 endpoint session.
+// Client invokes fs.manager v1.3.0 over an NNEP/2.0 endpoint session.
 type Client struct {
 	pc           session.EndpointSession
 	mu           sync.Mutex
@@ -2954,6 +2970,48 @@ func (c *Client) RenameContext(ctx context.Context, req RenameRequest) (*RenameR
 	}
 	return &RenameResponse{
 		ResolvedPath: resolvedPath,
+	}, nil
+}
+
+func (c *Client) Copy(req CopyRequest) (*CopyResponse, error) {
+	return c.CopyContext(context.Background(), req)
+}
+
+func (c *Client) CopyContext(ctx context.Context, req CopyRequest) (*CopyResponse, error) {
+	if strings.TrimSpace(req.Path) == "" || strings.TrimSpace(req.NewPath) == "" {
+		return nil, &Error{Code: "invalid_argument", Message: "path and new_path are required"}
+	}
+	if err := CheckAllowedRoots(req.Path, req.AllowedRoots); err != nil {
+		return nil, err
+	}
+	if err := CheckAllowedRoots(req.NewPath, req.AllowedRoots); err != nil {
+		return nil, err
+	}
+	recursive := true
+	if req.Recursive != nil {
+		recursive = *req.Recursive
+	}
+	args := map[string]any{
+		"action":         []byte("copy"),
+		"path":           []byte(req.Path),
+		"new_path":       []byte(req.NewPath),
+		"overwrite":      boolFlag(req.Overwrite),
+		"recursive":      boolFlag(recursive),
+		"create_parents": boolFlag(req.CreateParents),
+	}
+	res, err := c.execContext(ctx, args, req.AllowedRoots)
+	if err != nil {
+		return nil, err
+	}
+	resolvedPath := stringValue(res, "resolved_path")
+	if err := checkResolvedAllowedRoots(resolvedPath, req.AllowedRoots); err != nil {
+		return nil, err
+	}
+	return &CopyResponse{
+		ResolvedPath: resolvedPath,
+		CopiedFiles:  int(intValue(res, "copied_files")),
+		CopiedDirs:   int(intValue(res, "copied_dirs")),
+		BytesCopied:  intValue(res, "bytes_copied"),
 	}, nil
 }
 
