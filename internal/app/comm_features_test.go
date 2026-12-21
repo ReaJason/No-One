@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"io"
 	"net/http"
@@ -19,6 +20,67 @@ import (
 	"noone/internal/comm/mux"
 	"noone/internal/comm/ntlv"
 )
+
+func negotiateTestWSCodec(ctx context.Context, tr mux.FrameTransport, keys envelope.DerivedKeys, epID [envelope.EndpointIDSize]byte) (*envelope.SessionCodec, error) {
+	openWire, err := tr.ReadFrame(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hdr, plain, err := envelope.UnpackFrame(keys, openWire, envelope.UnpackOptions{
+		ExpectResponse:     false,
+		NowUnix:            uint32(time.Now().Unix()),
+		SkipTimestampCheck: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := handshake.DecodeSessionOpenRequest(plain)
+	if err != nil {
+		return nil, err
+	}
+	suite, ok := handshake.NegotiateCipherSuite(req.Suites, []envelope.CipherSuite{
+		envelope.SuiteAES128GCM,
+		envelope.SuiteAES128CTRHMACSHA256,
+		envelope.SuiteChaCha20Poly1305,
+		envelope.SuiteChaCha20HMACSHA256,
+	})
+	if !ok {
+		return nil, io.ErrUnexpectedEOF
+	}
+	var serverSalt [envelope.SessionSaltSize]byte
+	_, _ = rand.Read(serverSalt[:])
+	sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, suite, req.ClientSalt, serverSalt)
+	if err != nil {
+		return nil, err
+	}
+	codec, err := envelope.NewSessionCodec(sessKeys, false)
+	if err != nil {
+		return nil, err
+	}
+	respPlain, err := handshake.EncodeSessionOpenResponse(handshake.SessionOpenResponse{
+		Suite:      suite,
+		ServerSalt: serverSalt,
+	})
+	if err != nil {
+		return nil, err
+	}
+	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+	respWire, err := envelope.PackFrame(keys, envelope.Header{
+		Mode:        envelope.ModeHandshake,
+		Flags:       envelope.FlagResponse,
+		CipherSuite: hdr.CipherSuite,
+		EndpointID:  epID,
+		Nonce:       nonce,
+		TraceID:     hdr.TraceID,
+	}, respPlain)
+	if err != nil {
+		return nil, err
+	}
+	if err := tr.WriteFrame(ctx, respWire); err != nil {
+		return nil, err
+	}
+	return codec, nil
+}
 
 type appTestWSFrameTransport struct {
 	conn *websocket.Conn
@@ -104,19 +166,15 @@ func startResidentHTTPStreamTestEndpoint(t *testing.T, psk []byte) *residentHTTP
 				return
 			}
 			defer conn.Close(websocket.StatusNormalClosure, "done")
-			srvMux, err := mux.NewSession(&appTestWSFrameTransport{conn: conn}, mux.Config{
-				Role:       mux.RoleServer,
-				Keys:       keys,
-				EndpointID: epID,
-				UnaryHandler: func(ctx context.Context, hdr envelope.Header, reqMap map[string]any) (map[string]any, uint8, error) {
-					if hdr.Mode == envelope.ModeHandshake {
-						raw, encErr := handshake.EncodeResponse(makeCaps())
-						if encErr != nil {
-							return nil, 0, encErr
-						}
-						m, decErr := ntlv.DecodeMap(raw)
-						return m, 0, decErr
-					}
+			wsTr := &appTestWSFrameTransport{conn: conn}
+			codec, err := negotiateTestWSCodec(r.Context(), wsTr, keys, epID)
+			if err != nil {
+				return
+			}
+			srvMux, err := mux.NewSession(wsTr, mux.Config{
+				Role:  mux.RoleServer,
+				Codec: codec,
+				UnaryHandler: func(ctx context.Context, reqMap map[string]any) (map[string]any, uint8, error) {
 					return map[string]any{"status": "ok", "boot_instance_id": ep.currentBootID()}, 0, nil
 				},
 			})
@@ -192,12 +250,12 @@ func startResidentHTTPStreamTestEndpoint(t *testing.T, psk []byte) *residentHTTP
 
 		respNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 		respWire, err := envelope.PackFrame(keys, envelope.Header{
-			Mode:       hdr.Mode,
-			Flags:      envelope.FlagResponse,
-			EndpointID: epID,
-			Nonce:      respNonce,
-			TraceID:    hdr.TraceID,
-			StreamID:   hdr.StreamID,
+			Mode:        hdr.Mode,
+			Flags:       envelope.FlagResponse,
+			CipherSuite: hdr.CipherSuite,
+			EndpointID:  epID,
+			Nonce:       respNonce,
+			TraceID:     hdr.TraceID,
 		}, respPlain)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)

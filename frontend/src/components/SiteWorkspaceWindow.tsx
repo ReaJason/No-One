@@ -394,6 +394,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   } = sitePrefsController;
   const [cacheSummary, setCacheSummary] = useState<SiteCacheSummary | null>(null);
   const [groups, setGroups] = useState<SiteGroup[]>([]);
+  const [allSites, setAllSites] = useState<Site[]>([]);
   const [workspace, setWorkspace] = useState<WorkspaceInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -732,10 +733,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       const seq = ++fetchSeqRef.current;
       if (!silent) setRefreshing(true);
       try {
-        const [siteRes, wsRes, grpRes, cacheRes] = await Promise.all([
+        const [siteRes, wsRes, grpRes, sitesRes, cacheRes] = await Promise.all([
           api.getSite(siteId),
           api.getWorkspace(),
           api.listGroups().catch(() => ({ groups: [] as SiteGroup[] })),
+          api.listSites(true).catch(() => ({ sites: [] as Site[] })),
           api
             .getSiteCacheSummary(siteId)
             .catch(() => ({ summary: null as SiteCacheSummary | null })),
@@ -747,6 +749,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         setSite(loaded);
         setCacheSummary(cacheRes.summary);
         setGroups(grpRes.groups || []);
+        setAllSites(sitesRes.sites || []);
         setWorkspace(wsRes);
         setSiteDeleted(false);
         setLoadErrorRaw(null);
@@ -3010,6 +3013,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           onOpenChange={setSettingsOpen}
           site={site}
           groups={groups}
+          allSites={allSites}
           onOpenProxyPresetsSettings={() =>
             void focusControlHubWindow(workspace?.desktop_mode, {
               tab: 'settings',

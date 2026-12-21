@@ -106,10 +106,12 @@ class NoOneServletStreamRegressionTest {
         Class<?> type = generate("Tomcat", ShellType.FILTER, "test.stream.Filter");
         Object adapter = type.getConstructor().newInstance();
         NoOneStreamBridgeFixture.stage(adapter, type, NoOneStreamBridgeFixture.SERVLET, PSK, site);
-        String channel = "00112233445566778899aabbccddeeff";
+        byte[] token = Nnep2TestVectors.newChannelToken(PSK, site);
+        String channel = Nnep2TestVectors.hex(token);
+        byte[] clientSalt = Nnep2TestVectors.randomBytes(16);
         Request downRequest = request(null);
-        setContent(downRequest, Nnep2TestVectors.duplexRequest(PSK, site,
-                (int) (System.currentTimeMillis() / 1000L), "duplex_down", channel, null));
+        setContent(downRequest, Nnep2TestVectors.duplexOpenRequest(PSK, site,
+                (int) (System.currentTimeMillis() / 1000L), channel, clientSalt, false));
         Response downResponse = response(downRequest);
         java.io.ByteArrayOutputStream downstream = new java.io.ByteArrayOutputStream();
         downResponse.getCoyoteResponse().setOutputBuffer(new ByteSink(downstream));
@@ -136,27 +138,25 @@ class NoOneServletStreamRegressionTest {
         java.util.List<byte[]> initialEvents = readSseFrames(downstream);
         assertEquals(1, initialEvents.size());
         assertEquals(1, initialEvents.get(0)[2] & 15);
-        byte[] salt = new byte[]{9, 8, 7, 6};
+        Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
+                PSK, site, clientSalt, initialEvents.get(0));
         Request upload = request(null);
-        setContent(upload, Nnep2TestVectors.duplexRequest(PSK, site, (int) (System.currentTimeMillis() / 1000L),
-                "duplex_up", channel, java.util.Collections.singletonList(
-                        Nnep2TestVectors.streamRequest(PSK, site, salt, 1, 2, 0, 1, Nnep2TestVectors.echoOpenPayload()))));
+        setContent(upload, Nnep2TestVectors.duplexUpBinary(token, 0L,
+                sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload())));
         Response uploadResponse = response(upload);
         java.io.ByteArrayOutputStream ackBody = new java.io.ByteArrayOutputStream();
         uploadResponse.getCoyoteResponse().setOutputBuffer(new ByteSink(ackBody));
         handle.invoke(adapter, upload, uploadResponse);
         assertEquals(200, uploadResponse.getStatus());
-        assertEquals(0x41, ackBody.toByteArray()[3] & 255);
-        assertEquals("ok", Nnep2TestVectors.unpackResponse(ackBody.toByteArray(), PSK, site).get("status"));
-        setContent(upload, Nnep2TestVectors.duplexRequest(PSK, site, (int) (System.currentTimeMillis() / 1000L),
-                "duplex_up", channel, java.util.Collections.singletonList(
-                        Nnep2TestVectors.streamRequest(PSK, site, salt, 2, 3, 2, 1, new byte[]{1, 2, 3, 4}))));
+        assertEquals(0, ackBody.size());
+        setContent(upload, Nnep2TestVectors.duplexUpBinary(token, 1L,
+                sess.packC2E(3, 2, 1, new byte[]{1, 2, 3, 4})));
         uploadResponse = response(upload);
         ackBody.reset();
         uploadResponse.getCoyoteResponse().setOutputBuffer(new ByteSink(ackBody));
         handle.invoke(adapter, upload, uploadResponse);
         assertEquals(200, uploadResponse.getStatus());
-        assertEquals(0x41, ackBody.toByteArray()[3] & 255);
+        assertEquals(0, ackBody.size());
         int count = 0;
         java.util.List<byte[]> events = readSseFrames(downstream);
         while (events.size() < 2 && count++ < 100) {
@@ -164,11 +164,10 @@ class NoOneServletStreamRegressionTest {
             events = readSseFrames(downstream);
         }
         assertTrue(events.size() >= 2);
-        assertEquals(3, events.get(1)[2] & 15);
-        assertTrue(Arrays.equals(new byte[]{1, 2, 3, 4},
-                Nnep2TestVectors.decryptResponsePayload(events.get(1), PSK, site)));
-        setContent(upload, Nnep2TestVectors.duplexRequest(PSK, site, (int) (System.currentTimeMillis() / 1000L),
-                "duplex_up", channel, java.util.Collections.singletonList(new byte[]{0, 0, 0, 1, 0})));
+        Nnep2TestVectors.StatefulFrame echoed = sess.unpackE2C(events.get(1));
+        assertEquals(3, echoed.mode);
+        assertTrue(Arrays.equals(new byte[]{1, 2, 3, 4}, echoed.payload));
+        setContent(upload, Nnep2TestVectors.duplexUpBinary(token, 2L, new byte[]{0, 0, 0, 1, 0}));
         uploadResponse = response(upload);
         uploadResponse.getCoyoteResponse().setOutputBuffer(new ByteSink(new java.io.ByteArrayOutputStream()));
         handle.invoke(adapter, upload, uploadResponse);
@@ -186,12 +185,14 @@ class NoOneServletStreamRegressionTest {
                 "test.duplex.JsonServlet", PSK);
         Object adapter = type.getConstructor().newInstance();
         NoOneStreamBridgeFixture.stage(adapter, type, NoOneStreamBridgeFixture.SERVLET, PSK, site);
-        String channel = "00112233445566778899aabbccddeeff";
+        byte[] token = Nnep2TestVectors.newChannelToken(PSK, site);
+        String channel = Nnep2TestVectors.hex(token);
+        byte[] clientSalt = Nnep2TestVectors.randomBytes(16);
         Request down = request(null);
         down.getCoyoteRequest().getMimeHeaders().addValue("X-Gate").setString("secret");
         down.getCoyoteRequest().getMimeHeaders().addValue("Content-Type").setString("application/json");
-        setContent(down, NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexRequest(
-                PSK, site, (int) (System.currentTimeMillis() / 1000L), "duplex_down", channel, null)));
+        setContent(down, NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexOpenRequest(
+                PSK, site, (int) (System.currentTimeMillis() / 1000L), channel, clientSalt, false)));
         Response downResponse = response(down);
         java.io.ByteArrayOutputStream downstream = new java.io.ByteArrayOutputStream();
         downResponse.getCoyoteResponse().setOutputBuffer(new ByteSink(downstream));
@@ -207,7 +208,7 @@ class NoOneServletStreamRegressionTest {
         opening.start();
         int attempts = 0;
         while (downstream.size() == 0 && error.get() == null && attempts++ < 100) Thread.sleep(10);
-        if (error.get() != null) throw new AssertionError("JSON duplex_down failed", error.get());
+        if (error.get() != null) throw new AssertionError("JSON duplex_open failed", error.get());
         assertEquals(202, downResponse.getStatus());
         assertTrue(downResponse.getContentType().startsWith("text/event-stream"));
         assertEquals("no-store, no-transform", downResponse.getHeader("Cache-Control"));
@@ -218,30 +219,23 @@ class NoOneServletStreamRegressionTest {
             handshake = NoOneJsonTrafficStreamFixture.jsonSse(downstream.toByteArray(), PSK, site, 1, null);
         }
         assertNotNull(handshake);
+        Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
+                PSK, site, clientSalt, handshake);
 
-        byte[] open = Nnep2TestVectors.streamRequest(PSK, site, new byte[]{9, 8, 7, 6}, 1, 2, 0, 1,
-                Nnep2TestVectors.echoOpenPayload());
-        byte[] data = Nnep2TestVectors.streamRequest(PSK, site, new byte[]{9, 8, 7, 6}, 2, 3, 2, 1,
-                "json-servlet-duplex".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        byte[] open = sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload());
+        byte[] data = sess.packC2E(3, 2, 1, "json-servlet-duplex".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         Request up = request(null);
         up.getCoyoteRequest().getMimeHeaders().addValue("X-Gate").setString("secret");
         up.getCoyoteRequest().getMimeHeaders().addValue("Content-Type").setString("application/json");
-        setContent(up, NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexRequest(
-                PSK, site, (int) (System.currentTimeMillis() / 1000L), "duplex_up", channel, java.util.Arrays.asList(open, data))));
+        setContent(up, NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexUpBinary(token, 0L, open, data)));
         Response upResponse = response(up);
         java.io.ByteArrayOutputStream ackBody = new java.io.ByteArrayOutputStream();
         upResponse.getCoyoteResponse().setOutputBuffer(new ByteSink(ackBody));
         handle.invoke(adapter, up, upResponse);
-        assertEquals(202, upResponse.getStatus());
-        assertTrue(upResponse.getContentType().startsWith("application/octet-stream"));
-        assertEquals("kept", upResponse.getHeader("X-Profile"));
-        assertEquals("no-store", upResponse.getHeader("Cache-Control"));
-        byte[] ack = NoOneJsonTrafficStreamFixture.jsonResponse(ackBody.toByteArray());
-        assertEquals(0x41, ack[3] & 255);
-        assertTrue(upResponse.getCoyoteResponse().getMimeHeaders().getValue("X-NNEP-Channel") == null);
-        assertEquals("ok", Nnep2TestVectors.unpackResponse(ack, PSK, site).get("status"));
+        assertEquals(200, upResponse.getStatus());
+        assertEquals(0, ackBody.size());
         attempts = 0;
-        byte[] echoed = null;
+        Nnep2TestVectors.StatefulFrame echoed = null;
         int consumed = 0;
         while (consumed < 2) {
             synchronized (downstream) {
@@ -253,8 +247,11 @@ class NoOneServletStreamRegressionTest {
                     if (consumed == 0) {
                         NoOneJsonTrafficStreamFixture.jsonSse(event.getBytes("UTF-8"), PSK, site, 1, null);
                     } else {
-                        echoed = NoOneJsonTrafficStreamFixture.jsonSse(event.getBytes("UTF-8"), PSK, site, 3,
-                                "json-servlet-duplex".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                        byte[] wire = NoOneJsonTrafficStreamFixture.jsonSseWire(event.getBytes("UTF-8"));
+                        echoed = sess.unpackE2C(wire);
+                        assertEquals(3, echoed.mode);
+                        assertTrue(Arrays.equals("json-servlet-duplex".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                                echoed.payload));
                     }
                     consumed++;
                     split = text.indexOf("\n\n");

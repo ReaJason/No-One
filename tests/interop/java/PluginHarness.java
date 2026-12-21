@@ -28,18 +28,27 @@ public final class PluginHarness extends ClassLoader {
 
     private static int requestSequence;
 
+    private static byte[] aesCtr(byte[] encKey, byte[] nonce12, byte[] data) throws Exception {
+        byte[] iv = new byte[16];
+        System.arraycopy(nonce12, 0, iv, 0, 12);
+        iv[15] = 1;
+        javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/CTR/NoPadding");
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, new javax.crypto.spec.SecretKeySpec(encKey, "AES"), new javax.crypto.spec.IvParameterSpec(iv));
+        return cipher.doFinal(data);
+    }
+
     private static byte[] pack(byte[] enc, byte[] mac, byte[] endpoint, byte[] magic, byte[] plain) throws Exception {
-        byte[] wire = new byte[72 + plain.length];
-        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x20;
-        System.arraycopy(endpoint, 0, wire, 4, 16);
+        byte[] wire = new byte[64 + plain.length];
+        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x30; wire[3] = 0; wire[4] = 0x02;
+        wire[5] = (byte) (plain.length >>> 16); wire[6] = (byte) (plain.length >>> 8); wire[7] = (byte) plain.length;
+        System.arraycopy(endpoint, 0, wire, 8, 16);
         long now = System.currentTimeMillis() / 1000L;
-        wire[20] = (byte) (now >>> 24); wire[21] = (byte) (now >>> 16); wire[22] = (byte) (now >>> 8); wire[23] = (byte) now;
-        for (int i = 24; i < 32; i++) wire[i] = (byte) (i * 7 + ++requestSequence);
-        wire[32] = 1;
-        wire[52] = (byte) (plain.length >>> 24); wire[53] = (byte) (plain.length >>> 16); wire[54] = (byte) (plain.length >>> 8); wire[55] = (byte) plain.length;
-        byte[] nonce = new byte[12]; System.arraycopy(wire, 20, nonce, 0, 12);
-        byte[] encrypted = NoOneConnector.chacha20Xor(enc, 1, nonce, plain);
-        System.arraycopy(encrypted, 0, wire, 56, encrypted.length);
+        wire[24] = (byte) (now >>> 24); wire[25] = (byte) (now >>> 16); wire[26] = (byte) (now >>> 8); wire[27] = (byte) now;
+        for (int i = 28; i < 36; i++) wire[i] = (byte) (i * 7 + ++requestSequence);
+        wire[36] = 1;
+        byte[] nonce = new byte[12]; System.arraycopy(wire, 24, nonce, 0, 12);
+        byte[] encrypted = aesCtr(enc, nonce, plain);
+        System.arraycopy(encrypted, 0, wire, 48, encrypted.length);
         byte[] signed = new byte[wire.length - 16]; System.arraycopy(wire, 0, signed, 0, signed.length);
         byte[] tag = NoOneConnector.hmacSha256(mac, signed);
         System.arraycopy(tag, 0, wire, wire.length - 16, 16);
@@ -52,10 +61,10 @@ public final class PluginHarness extends ClassLoader {
         return result;
     }
 
-    private static byte[] decrypt(byte[] enc, byte[] wire) {
-        byte[] nonce = new byte[12]; System.arraycopy(wire, 20, nonce, 0, 12);
-        byte[] encrypted = new byte[wire.length - 72]; System.arraycopy(wire, 56, encrypted, 0, encrypted.length);
-        return NoOneConnector.chacha20Xor(enc, 1, nonce, encrypted);
+    private static byte[] decrypt(byte[] enc, byte[] wire) throws Exception {
+        byte[] nonce = new byte[12]; System.arraycopy(wire, 24, nonce, 0, 12);
+        byte[] encrypted = new byte[wire.length - 64]; System.arraycopy(wire, 48, encrypted, 0, encrypted.length);
+        return aesCtr(enc, nonce, encrypted);
     }
 
     public static void main(String[] args) throws Exception {
@@ -77,20 +86,23 @@ public final class PluginHarness extends ClassLoader {
         if (plain.length > 262144) throw new RuntimeException("unexpected fixture size");
         Map decoded = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{plain});
         if (!(decoded.get("args") instanceof Map)) throw new RuntimeException("nested plugin args lost");
-        java.lang.reflect.Field c2eEnc = cls.getDeclaredField("c2eEncKey");
-        java.lang.reflect.Field e2cEnc = cls.getDeclaredField("e2cEncKey");
-        java.lang.reflect.Field c2eMac = cls.getDeclaredField("c2eMacKey");
+        java.lang.reflect.Field c2eEncF = cls.getDeclaredField("c2eEncSpec");
+        java.lang.reflect.Field e2cEncF = cls.getDeclaredField("e2cEncSpec");
+        java.lang.reflect.Field c2eMacF = cls.getDeclaredField("c2eMacSpec");
         java.lang.reflect.Field endpoint = cls.getDeclaredField("endpointId");
         java.lang.reflect.Field magic = cls.getDeclaredField("magic");
-        c2eEnc.setAccessible(true);
-        e2cEnc.setAccessible(true);
-        c2eMac.setAccessible(true);
+        c2eEncF.setAccessible(true);
+        e2cEncF.setAccessible(true);
+        c2eMacF.setAccessible(true);
         endpoint.setAccessible(true);
         magic.setAccessible(true);
-        byte[] wire = pack((byte[]) c2eEnc.get(connector), (byte[]) c2eMac.get(connector), (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), plain);
+        byte[] c2eEncKey = ((javax.crypto.spec.SecretKeySpec) c2eEncF.get(connector)).getEncoded();
+        byte[] e2cEncKey = ((javax.crypto.spec.SecretKeySpec) e2cEncF.get(connector)).getEncoded();
+        byte[] c2eMacKey = ((javax.crypto.spec.SecretKeySpec) c2eMacF.get(connector)).getEncoded();
+        byte[] wire = pack(c2eEncKey, c2eMacKey, (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), plain);
         byte[][] holder = new byte[1][];
         if (!connector.equals((Object) new Object[]{"frame", wire, holder, new Integer(0)})) throw new RuntimeException("plugin_exec rejected");
-        byte[] responsePlain = decrypt((byte[]) e2cEnc.get(connector), holder[0]);
+        byte[] responsePlain = decrypt(e2cEncKey, holder[0]);
         Map response = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{responsePlain});
         if (!"ok".equals(response.get("status")) || !(response.get("data") instanceof Map)) throw new RuntimeException("dynamic plugin load/exec failed: " + response);
         Map result = (Map) response.get("data");
@@ -98,14 +110,9 @@ public final class PluginHarness extends ClassLoader {
         Map listCall = new java.util.LinkedHashMap();
         listCall.put("op", "plugin_list");
         byte[] listPlain = (byte[]) encode.invoke(null, new Object[]{listCall});
-        byte[] listWire = pack((byte[]) c2eEnc.get(connector), (byte[]) c2eMac.get(connector), (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), listPlain);
-        listWire[24] ^= (byte) 0x5A;
-        byte[] listCipher = NoOneConnector.chacha20Xor((byte[]) c2eEnc.get(connector), 1, slice(listWire, 20, 12), listPlain);
-        System.arraycopy(listCipher, 0, listWire, 56, listCipher.length);
-        byte[] listTag = NoOneConnector.hmacSha256((byte[]) c2eMac.get(connector), slice(listWire, 0, listWire.length - 16));
-        System.arraycopy(listTag, 0, listWire, listWire.length - 16, 16);
+        byte[] listWire = pack(c2eEncKey, c2eMacKey, (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), listPlain);
         if (!connector.equals((Object) new Object[]{"frame", listWire, holder, new Integer(0)})) throw new RuntimeException("plugin_list rejected");
-        Map listResp = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt((byte[]) e2cEnc.get(connector), holder[0])});
+        Map listResp = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt(e2cEncKey, holder[0])});
         if (!"ok".equals(listResp.get("status"))
                 || !((Number) listResp.get("cache_count")).equals(new Integer(1))
                 || !((Number) listResp.get("cache_cap")).equals(new Integer(16))
@@ -133,9 +140,9 @@ public final class PluginHarness extends ClassLoader {
         cachedFalseReq.put("cache", Boolean.FALSE);
         cachedFalseReq.put("args", arguments);
         byte[] cachedFalsePlain = (byte[]) encode.invoke(null, new Object[]{cachedFalseReq});
-        byte[] cachedFalseWire = pack((byte[]) c2eEnc.get(connector), (byte[]) c2eMac.get(connector), (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), cachedFalsePlain);
+        byte[] cachedFalseWire = pack(c2eEncKey, c2eMacKey, (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), cachedFalsePlain);
         if (!connector.equals((Object) new Object[]{"frame", cachedFalseWire, holder, new Integer(0)})) throw new RuntimeException("cached plugin_exec with cache=false rejected");
-        Map cachedFalseResp = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt((byte[]) e2cEnc.get(connector), holder[0])});
+        Map cachedFalseResp = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt(e2cEncKey, holder[0])});
         if (!"ok".equals(cachedFalseResp.get("status"))
                 || !Boolean.TRUE.equals(cachedFalseResp.get("cache_hit"))
                 || !(cachedFalseResp.get("data") instanceof Map)
@@ -145,47 +152,29 @@ public final class PluginHarness extends ClassLoader {
         System.out.println("Verified dynamic single-class plugin loading and nested plugin NTLV ABI");
         Map invalidCall = new java.util.LinkedHashMap();
         invalidCall.put("op", "invalid.test");
-        byte[] invalidWire = pack((byte[]) c2eEnc.get(connector), (byte[]) c2eMac.get(connector), (byte[]) endpoint.get(connector), (byte[]) magic.get(connector),
+        byte[] invalidWire = pack(c2eEncKey, c2eMacKey, (byte[]) endpoint.get(connector), (byte[]) magic.get(connector),
                 (byte[]) encode.invoke(null, new Object[]{invalidCall}));
         if (!connector.equals((Object) new Object[]{"frame", invalidWire, holder, new Integer(0)})) throw new RuntimeException("error response rejected");
         if ((holder[0][3] & NoOneConnector.FLAG_RESPONSE) == 0 || (holder[0][3] & NoOneConnector.FLAG_ERROR) == 0) {
             throw new RuntimeException("error response flags missing");
         }
-        Map error = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt((byte[]) e2cEnc.get(connector), holder[0])});
+        Map error = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt(e2cEncKey, holder[0])});
         if (!"error".equals(error.get("status")) || !"unknown_op".equals(error.get("error_code"))) throw new RuntimeException("unexpected error response: " + error);
         System.out.println("Verified encrypted error response direction and error flags");
-        String[] methods = new String[]{"sys.env_probe", "fs.stat_read", "log.tail"};
+        String[] methods = new String[]{"sys.env_probe"};
         for (int i = 0; i < methods.length; i++) {
             Map call = new java.util.LinkedHashMap();
             call.put("op", "api.call");
             call.put("method", methods[i]);
             Map apiArgs = new java.util.LinkedHashMap();
-            if (i > 0) {
-                apiArgs.put("path", args[1]);
-                apiArgs.put("length", new Integer(37));
-            }
             call.put("args", apiArgs);
             byte[] callPlain = (byte[]) encode.invoke(null, new Object[]{call});
-            for (int n = 24; n < 32; n++) callPlain[callPlain.length - 1] ^= (byte) i;
-            byte[] callWire = pack((byte[]) c2eEnc.get(connector), (byte[]) c2eMac.get(connector), (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), callPlain);
-            callWire[24] ^= (byte) (i + 1);
-            // Repack with a new deterministic nonce for each request.
-            java.lang.reflect.Field rng = cls.getDeclaredField("rng");
-            rng.setAccessible(true);
-            byte[] nonce = new byte[8];
-            ((java.security.SecureRandom) rng.get(connector)).nextBytes(nonce);
-            long now = System.currentTimeMillis() / 1000L;
-            callWire[20] = (byte) (now >>> 24); callWire[21] = (byte) (now >>> 16); callWire[22] = (byte) (now >>> 8); callWire[23] = (byte) now;
-            System.arraycopy(nonce, 0, callWire, 24, 8);
-            byte[] cipher = NoOneConnector.chacha20Xor((byte[]) c2eEnc.get(connector), 1, slice(callWire, 20, 12), callPlain);
-            System.arraycopy(cipher, 0, callWire, 56, cipher.length);
-            byte[] tag = NoOneConnector.hmacSha256((byte[]) c2eMac.get(connector), slice(callWire, 0, callWire.length - 16));
-            System.arraycopy(tag, 0, callWire, callWire.length - 16, 16);
+            byte[] callWire = pack(c2eEncKey, c2eMacKey, (byte[]) endpoint.get(connector), (byte[]) magic.get(connector), callPlain);
             if (!connector.equals((Object) new Object[]{"frame", callWire, holder, new Integer(0)})) throw new RuntimeException(methods[i] + " rejected");
-            Map apiResponse = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt((byte[]) e2cEnc.get(connector), holder[0])});
+            Map apiResponse = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt(e2cEncKey, holder[0])});
             if (!"ok".equals(apiResponse.get("status")) || !(apiResponse.get("data") instanceof Map)) throw new RuntimeException(methods[i] + " failed: " + apiResponse);
         }
-        System.out.println("Verified all three declarative APIs through encrypted requests");
+        System.out.println("Verified built-in declarative API through encrypted request");
         if (args.length >= 6) {
             String portScanPath = args.length >= 7 ? args[6] : null;
             String procNetPath = args.length >= 8 ? args[7] : null;

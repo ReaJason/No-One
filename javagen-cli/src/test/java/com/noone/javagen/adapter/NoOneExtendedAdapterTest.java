@@ -370,7 +370,7 @@ class NoOneExtendedAdapterTest {
             assertArrayEquals(requestBytes, response);
             assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
                     (byte[]) loadedConnector.getDeclaredField("receivedSiteBaseId").get(null));
-            assertEquals(9, loadedConnector.getDeclaredField("receivedRuntimeFlags").getInt(null));
+            assertEquals(9 | 0x0100, loadedConnector.getDeclaredField("receivedRuntimeFlags").getInt(null));
             assertSame(adapter, loadedConnector.getDeclaredField("receivedHostHook").get(null));
             String frameThread = (String) loadedConnector.getDeclaredField("frameThread").get(null);
             assertNotNull(frameThread);
@@ -390,7 +390,7 @@ class NoOneExtendedAdapterTest {
                 new AdapterSpec("RawWebSocket", "Tomcat", ShellType.RAW_WEBSOCKET, 8, false, "GET"),
                 new AdapterSpec("JakartaRawWebSocket", "Tomcat", ShellType.JAKARTA_RAW_WEBSOCKET, 17, true, "GET")
         };
-        int[] expectedFlags = new int[]{2, 4, 9, 17, 32, 32};
+        int[] expectedFlags = new int[]{2 | 0x0100, 4 | 0x0300, 9 | 0x0100, 17 | 0x0100, 32 | 0x0100, 32 | 0x0300};
         for (int index = 0; index < specs.length; index++) {
             AdapterSpec spec = specs[index];
             NoOneConnectorToolConfig overrides = new NoOneConnectorToolConfig();

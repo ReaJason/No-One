@@ -3,8 +3,10 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"io"
 	"mime"
@@ -461,6 +463,52 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		// Binary pipelined HTTPDuplex uplink: [16B ChannelToken][8B BatchSeq BE][25B frames...]
+		if len(reqWire) >= 24 && reqWire[0] == keys.Magic[0] && reqWire[1] == keys.Magic[1] && reqWire[2] == 0x3F && reqWire[3] == 0x40 {
+			channelID := hex.EncodeToString(reqWire[:16])
+			batchSeq := binary.BigEndian.Uint64(reqWire[16:24])
+			val, ok := channels.Load(channelID)
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			upCh, ok := val.(chan []byte)
+			if !ok {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if batchSeq == ^uint64(0) {
+				w.WriteHeader(jsonProfile.Response.StatusCode)
+				return
+			}
+			rawFrames := reqWire[24:]
+			off := 0
+			for off < len(rawFrames) {
+				if len(rawFrames)-off < envelope.SessionMinFrameSize {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				shdr, sErr := envelope.DecodeSessionHeader(rawFrames[off:])
+				if sErr != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				fLen := envelope.SessionMinFrameSize + int(shdr.PayloadLen)
+				if off+fLen > len(rawFrames) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				frameCopy := append([]byte(nil), rawFrames[off:off+fLen]...)
+				off += fLen
+				select {
+				case upCh <- frameCopy:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			w.WriteHeader(jsonProfile.Response.StatusCode)
+			return
+		}
 		hdr, plain, err := envelope.UnpackFrame(keys, reqWire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
 		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
@@ -471,11 +519,65 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if hdr.Mode == envelope.ModeUnaryRPC && hdr.StreamID == 0 && hdr.Flags == envelope.FlagDuplex {
+		if hdr.Mode == envelope.ModeUnaryRPC && hdr.Flags == envelope.FlagDuplex {
 			op, _ := ntlv.GetString(reqMap, "op")
 			channelID, _ := ntlv.GetString(reqMap, "channel")
-			switch op {
-			case "duplex_down":
+			if op == "duplex_open" {
+				rawSuites, _ := ntlv.GetBytes(reqMap, "suites")
+				saltBytes, _ := ntlv.GetBytes(reqMap, "client_salt")
+				if len(rawSuites) == 0 || len(saltBytes) != envelope.SessionSaltSize {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				suites := make([]envelope.CipherSuite, len(rawSuites))
+				for i, b := range rawSuites {
+					suites[i] = envelope.CipherSuite(b)
+				}
+				suite, ok := handshake.NegotiateCipherSuite(suites, []envelope.CipherSuite{
+					envelope.SuiteAES128GCM,
+					envelope.SuiteAES128CTRHMACSHA256,
+					envelope.SuiteChaCha20Poly1305,
+					envelope.SuiteChaCha20HMACSHA256,
+				})
+				if !ok {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				var clientSalt, serverSalt [envelope.SessionSaltSize]byte
+				copy(clientSalt[:], saltBytes)
+				_, _ = rand.Read(serverSalt[:])
+				sessKeys, keyErr := envelope.DeriveSessionKeys(keys.PRK, suite, clientSalt, serverSalt)
+				if keyErr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				codec, codecErr := envelope.NewSessionCodec(sessKeys, false)
+				if codecErr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				hsPlain, hsErr := handshake.EncodeSessionOpenResponse(handshake.SessionOpenResponse{
+					Suite:      suite,
+					ServerSalt: serverSalt,
+				})
+				if hsErr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				hsNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+				hsWire, packErr := envelope.PackFrame(keys, envelope.Header{
+					Mode:        envelope.ModeHandshake,
+					Flags:       envelope.FlagResponse,
+					CipherSuite: hdr.CipherSuite,
+					EndpointID:  epID,
+					Nonce:       hsNonce,
+					TraceID:     hdr.TraceID,
+				}, hsPlain)
+				if packErr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+
 				upCh := make(chan []byte, 256)
 				done := make(chan struct{})
 				channels.Store(channelID, upCh)
@@ -486,9 +588,6 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 				w.Header().Set("X-Accel-Buffering", "no")
 				w.WriteHeader(jsonProfile.Response.StatusCode)
 				flusher, _ := w.(http.Flusher)
-				if flusher != nil {
-					flusher.Flush()
-				}
 				srvTr := &proxyIntegrationDuplexTransport{
 					upCh:    upCh,
 					w:       w,
@@ -496,11 +595,13 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 					profile: jsonProfile,
 					done:    done,
 				}
+				if err := srvTr.WriteFrame(r.Context(), hsWire); err != nil {
+					return
+				}
 				ms, sessErr := mux.NewSession(srvTr, mux.Config{
-					Role:       mux.RoleServer,
-					Keys:       keys,
-					EndpointID: epID,
-					UnaryHandler: func(_ context.Context, _ envelope.Header, req map[string]any) (map[string]any, uint8, error) {
+					Role:  mux.RoleServer,
+					Codec: codec,
+					UnaryHandler: func(_ context.Context, req map[string]any) (map[string]any, uint8, error) {
 						return handleUnary(req, true), 0, nil
 					},
 				})
@@ -531,52 +632,18 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 				close(done)
 				_ = ms.Close()
 				return
-			case "duplex_up":
-				val, ok := channels.Load(channelID)
-				if !ok {
-					w.WriteHeader(http.StatusNotFound)
-					return
-				}
-				upCh, ok := val.(chan []byte)
-				if !ok {
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-				frames, _ := reqMap["frames"].([]any)
-				for _, item := range frames {
-					frame, ok := item.([]byte)
-					if !ok {
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
-					select {
-					case upCh <- frame:
-					case <-r.Context().Done():
-						return
-					}
-				}
-				ackPlain, _ := ntlv.EncodeMap(map[string]any{"status": "ok"})
-				nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-				ackWire, _ := envelope.PackFrame(keys, envelope.Header{
-					Mode:       envelope.ModeUnaryRPC,
-					Flags:      envelope.FlagResponse | envelope.FlagDuplex,
-					EndpointID: epID,
-					Nonce:      nonce,
-					TraceID:    hdr.TraceID,
-				}, ackPlain)
-				writeProfileFrame(w, ackWire)
-				return
 			}
 		}
 
 		respPlain, _ := ntlv.EncodeMap(handleUnary(reqMap, false))
 		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 		respWire, _ := envelope.PackFrame(keys, envelope.Header{
-			Mode:       hdr.Mode,
-			Flags:      envelope.FlagResponse,
-			EndpointID: epID,
-			Nonce:      nonce,
-			TraceID:    hdr.TraceID,
+			Mode:        hdr.Mode,
+			Flags:       envelope.FlagResponse,
+			CipherSuite: hdr.CipherSuite,
+			EndpointID:  epID,
+			Nonce:       nonce,
+			TraceID:     hdr.TraceID,
 		}, respPlain)
 		writeProfileFrame(w, respWire)
 	}))

@@ -23,11 +23,13 @@ import (
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
+	"noone/internal/comm/tunnel"
 	"noone/internal/dbmanager"
 	"noone/internal/fsmanager"
 	"noone/internal/javagen"
 	"noone/internal/recon"
 	"noone/internal/store"
+	"noone/internal/tunnelproxy"
 	"noone/internal/webapi"
 )
 
@@ -389,6 +391,15 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"GET /api/sites/{id}/database/exports/{jobId}/artifact":           {http.MethodGet, "/api/sites/missing-site/database/exports/missing-job/artifact", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/database/exports/{jobId}/save-desktop":      {http.MethodPost, "/api/sites/missing-site/database/exports/missing-job/save-desktop", "", "", http.StatusNotFound, "not_found"},
 		"DELETE /api/sites/{id}/database/exports/{jobId}":                 {http.MethodDelete, "/api/sites/missing-site/database/exports/missing-job", "", "", http.StatusNotFound, "not_found"},
+		"PUT /api/tunnel/settings":                                        {http.MethodPut, "/api/tunnel/settings", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/tunnel-policy":                               {http.MethodGet, "/api/sites/missing-site/tunnel-policy", "", "", http.StatusNotFound, "not_found"},
+		"PUT /api/sites/{id}/tunnel-policy":                               {http.MethodPut, "/api/sites/missing-site/tunnel-policy", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/sites/{id}/tunnel-policy":                            {http.MethodDelete, "/api/sites/missing-site/tunnel-policy", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/tunnel-proxies":                                        {http.MethodPost, "/api/tunnel-proxies", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PUT /api/tunnel-proxies/{id}":                                    {http.MethodPut, "/api/tunnel-proxies/missing-proxy", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"DELETE /api/tunnel-proxies/{id}":                                 {http.MethodDelete, "/api/tunnel-proxies/missing-proxy", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/tunnel-proxies/{id}/start":                             {http.MethodPost, "/api/tunnel-proxies/missing-proxy/start", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/tunnel-proxies/{id}/stop":                              {http.MethodPost, "/api/tunnel-proxies/missing-proxy/stop", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/mcp/start":                                             {http.MethodPost, "/api/mcp/start", `{"address":"0.0.0.0:18765"}`, "application/json", http.StatusBadRequest, "mcp_start_failed"},
 		"PATCH /api/mcp/key":                                              {http.MethodPatch, "/api/mcp/key", `{"status":"disabled"}`, "application/json", http.StatusPreconditionFailed, "mcp_key_not_configured"},
 		"PUT /api/mcp/permissions/{siteId}":                               {http.MethodPut, "/api/mcp/permissions/missing-site", `{"scopes":["file:read"]}`, "application/json", http.StatusNotFound, "not_found"},
@@ -411,6 +422,9 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/portscan/presets/reset": true,
 		"GET /api/sites/{id}/snapshots":    true,
 		"GET /api/sites/{id}/runs":         true,
+		"GET /api/tunnel/settings":         true,
+		"GET /api/tunnel-proxies":          true,
+		"GET /api/tunnel/metrics":          true,
 		"GET /api/mcp/status":              true,
 		"POST /api/mcp/stop":               true,
 		"GET /api/mcp/key":                 true,
@@ -494,7 +508,16 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		dbExportID     = "missing-export-job"
 		cidrTaskID     string
 		historyEntryID string
+		tunnelProxyID  string
 	)
+	tunnelOutlet, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "AuditTunnelOutlet",
+		Runtime:  "nodejs",
+		Endpoint: "http://127.0.0.1:19877/outlet",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite tunnelOutlet: %v", err)
+	}
 	shareFixture, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:     "AuditShareFixture",
 		Runtime:  "php",
@@ -1008,6 +1031,61 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 				t.Fatalf("PUT /api/opsec status = %d: %s", rec.Code, rec.Body.String())
 			}
 		},
+		"PUT /api/tunnel/settings": func() {
+			rec := send(http.MethodPut, "/api/tunnel/settings", []byte(`{"default_connect_timeout_ms":15000,"default_idle_timeout_ms":300000,"max_hop_depth":4,"global_max_streams":512,"auto_upgrade_site_proxy":true,"drain_timeout_ms":30000}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/tunnel/settings status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"PUT /api/sites/{id}/tunnel-policy": func() {
+			rec := send(http.MethodPut, "/api/sites/"+tunnelOutlet.ID+"/tunnel-policy", []byte(`{"policy_mode":"denylist","rules":[{"action":"deny","target":"10.0.0.0/8"}],"max_concurrent_streams":64,"max_streams_per_client":32}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/sites/{id}/tunnel-policy status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"DELETE /api/sites/{id}/tunnel-policy": func() {
+			rec := send(http.MethodDelete, "/api/sites/"+tunnelOutlet.ID+"/tunnel-policy", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE /api/sites/{id}/tunnel-policy status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/tunnel-proxies": func() {
+			rec := send(http.MethodPost, "/api/tunnel-proxies", []byte(`{"name":"AuditProxy","outlet_site_id":"`+tunnelOutlet.ID+`","listen_host":"127.0.0.1","listen_port":0,"auto_start":false,"connect_timeout_ms":15000,"idle_timeout_ms":300000,"max_concurrent_streams":64}`), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/tunnel-proxies status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Proxy struct {
+					ID string `json:"id"`
+				} `json:"proxy"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			tunnelProxyID = resp.Proxy.ID
+		},
+		"PUT /api/tunnel-proxies/{id}": func() {
+			rec := send(http.MethodPut, "/api/tunnel-proxies/"+tunnelProxyID, []byte(`{"name":"AuditProxyUpdated","outlet_site_id":"`+tunnelOutlet.ID+`","listen_host":"127.0.0.1","listen_port":0,"auto_start":false,"connect_timeout_ms":15000,"idle_timeout_ms":300000,"max_concurrent_streams":32}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/tunnel-proxies/{id} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/tunnel-proxies/{id}/start": func() {
+			rec := send(http.MethodPost, "/api/tunnel-proxies/"+tunnelProxyID+"/start", []byte(`{}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/tunnel-proxies/{id}/start status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/tunnel-proxies/{id}/stop": func() {
+			rec := send(http.MethodPost, "/api/tunnel-proxies/"+tunnelProxyID+"/stop", []byte(`{}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/tunnel-proxies/{id}/stop status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"DELETE /api/tunnel-proxies/{id}": func() {
+			rec := send(http.MethodDelete, "/api/tunnel-proxies/"+tunnelProxyID, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE /api/tunnel-proxies/{id} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
 		"POST /api/mcp/start": func() {
 			rec := send(http.MethodPost, "/api/mcp/start", []byte(`{"address":"127.0.0.1:0"}`), "application/json")
 			if rec.Code != http.StatusOK {
@@ -1159,6 +1237,14 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"GET /api/sites/{id}/database/exports/{jobId}/artifact",
 		"DELETE /api/sites/{id}/database/exports/{jobId}",
 		"DELETE /api/sites/{id}/database/connections/{connId}",
+		"PUT /api/tunnel/settings",
+		"PUT /api/sites/{id}/tunnel-policy",
+		"DELETE /api/sites/{id}/tunnel-policy",
+		"POST /api/tunnel-proxies",
+		"PUT /api/tunnel-proxies/{id}",
+		"POST /api/tunnel-proxies/{id}/start",
+		"POST /api/tunnel-proxies/{id}/stop",
+		"DELETE /api/tunnel-proxies/{id}",
 		"POST /api/mcp/start",
 		"POST /api/mcp/stop",
 		"POST /api/mcp/key/rotate",
@@ -1263,6 +1349,15 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 		{"plugin not authorized", app.ErrPluginNotAuthorized, http.StatusForbidden, "authorization_required"},
 		{"plugin auth expired", app.ErrPluginAuthExpired, http.StatusForbidden, "authorization_expired"},
 		{"access denied", app.ErrAccessDenied, http.StatusForbidden, "access_denied"},
+		{"site in use as proxy", &store.SiteInUseAsProxyError{SiteID: "hop1", ReferencingSites: []store.SiteRef{{ID: "s2", Name: "S2"}}}, http.StatusConflict, "site_in_use_as_proxy"},
+		{"tunnel hop upgrade required", &app.TunnelHopUpgradeRequiredError{SiteIDs: []string{"hop1"}, SiteNames: []string{"Hop 1"}}, http.StatusConflict, "tunnel_hop_upgrade_required"},
+		{"tunnel proxy listen conflict", tunnelproxy.ErrListenConflict, http.StatusConflict, "tunnel_proxy_listen_conflict"},
+		{"tunnel proxy invalid listen host", tunnelproxy.ErrInvalidListenHost, http.StatusBadRequest, "invalid_input"},
+		{"tunnel proxy invalid config", tunnelproxy.ErrInvalidConfig, http.StatusBadRequest, "invalid_input"},
+		{"store proxy conflict", store.ErrProxyConflict, http.StatusBadRequest, "proxy_conflict"},
+		{"tunnel proxy conflict", &tunnel.Error{Code: tunnel.CodeProxyConflict, Message: "conflict"}, http.StatusBadRequest, "proxy_conflict"},
+		{"tunnel proxy cycle", &tunnel.Error{Code: tunnel.CodeProxyChainCycle, Message: "cycle"}, http.StatusBadRequest, "proxy_chain_cycle"},
+		{"tunnel mcp unauthorized", &tunnel.Error{Code: tunnel.CodeMCPProxySiteUnauthorized, Message: "denied"}, http.StatusForbidden, "mcp_proxy_site_unauthorized"},
 		{"unknown error", errors.New("unexpected"), http.StatusInternalServerError, "internal_error"},
 	}
 	for _, tc := range cases {

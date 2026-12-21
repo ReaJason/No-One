@@ -97,9 +97,9 @@ func phpTemplateWhitespace(source string) string {
 
 const phpBootstrapTemplate = `
 $cfg['prk'] = hash_hmac('sha256', $cfg['psk'], $cfg['site'], true);
-foreach (array('magic' => 'magic', 'decrypt' => 'c2e/enc', 'verify' => 'c2e/mac', 'encrypt' => 'e2c/enc', 'sign' => 'e2c/mac') as $k => $l) $cfg[$k] = hash_hmac('sha256', "nnep2/$l\x01", $cfg['prk'], true);
+foreach (array('magic' => 'magic', 'decrypt' => 'c2e/enc', 'verify' => 'c2e/mac', 'encrypt' => 'e2c/enc', 'sign' => 'e2c/mac') as $k => $l) $cfg[$k] = hash_hmac('sha256', "nnep3/$l\x01", $cfg['prk'], true);
 $cfg['magic'] = substr($cfg['magic'], 0, 2);
-$cfg['tag'] = substr(hash_hmac('sha256', 'php-slot', $cfg['prk']), 0, 16);
+$cfg['tag'] = substr(hash_hmac('sha256', 'php-slot-v3', $cfg['prk']), 0, 16);
 $cfg['mem'] = '';
 if (function_exists('apcu_store') && (!function_exists('apcu_enabled') || apcu_enabled())) $cfg['mem'] = 'apcu';
 elseif (function_exists('apc_store')) $cfg['mem'] = 'apc';
@@ -112,308 +112,225 @@ $cfg['resident'] = extension_loaded('swoole') || extension_loaded('openswoole') 
 if (!function_exists('nooneBootstrapRequest')) {
 function nnRand($len) {
     if (function_exists('random_bytes')) {
-        try {
-            $res = call_user_func('random_bytes', $len);
-            if (is_string($res) && strlen($res) === $len) return $res;
-        } catch (Throwable $e) {
-        } catch (Exception $e) {
-        }
+        try { $r = call_user_func('random_bytes', $len); if (is_string($r) && strlen($r) === $len) return $r; } catch (Throwable $e) {} catch (Exception $e) {}
     }
-    $res = @file_get_contents('/dev/urandom', false, null, 0, $len);
-    if (is_string($res) && strlen($res) === $len) return $res;
-    if (function_exists('openssl_random_pseudo_bytes')) {
-        $strong = false;
-        $res = openssl_random_pseudo_bytes($len, $strong);
-        if (is_string($res) && strlen($res) === $len && $strong) return $res;
-    }
-    throw new RuntimeException('secure random source unavailable');
+    $r = @file_get_contents('/dev/urandom', false, null, 0, $len);
+    if (is_string($r) && strlen($r) === $len) return $r;
+    if (function_exists('openssl_random_pseudo_bytes')) { $st = false; $r = openssl_random_pseudo_bytes($len, $st); if (is_string($r) && strlen($r) === $len && $st) return $r; }
+    throw new RuntimeException('rng');
 }
-
 function nnEq($l, $r) {
     if (!is_string($l) || !is_string($r) || strlen($l) !== strlen($r)) return false;
-    $d = 0;
-    for ($i = 0; $i < strlen($l); $i++) $d |= ord($l[$i]) ^ ord($r[$i]);
+    $d = 0; for ($i = 0; $i < strlen($l); $i++) $d |= ord($l[$i]) ^ ord($r[$i]);
     return $d === 0;
 }
-
-function nnU32($b, $o) {
-    $v = unpack('N', substr($b, $o, 4));
-    return (float) sprintf('%u', $v[1]);
-}
-
-function nnAdd32($l, $r) {
-    $lo = ($l & 0xffff) + ($r & 0xffff);
-    $hi = (($l >> 16) & 0xffff) + (($r >> 16) & 0xffff) + ($lo >> 16);
-    return (($hi & 0xffff) << 16) | ($lo & 0xffff);
-}
-
-function nnRotL($v, $n) {
-    return (($v << $n) & 0xffffffff) | (($v >> (32 - $n)) & ((1 << $n) - 1));
-}
-
+function nnU32($b, $o) { $v = unpack('N', substr($b, $o, 4)); return (float) sprintf('%u', $v[1]); }
+function nnAdd32($l, $r) { $lo = ($l & 0xffff) + ($r & 0xffff); $hi = (($l >> 16) & 0xffff) + (($r >> 16) & 0xffff) + ($lo >> 16); return (($hi & 0xffff) << 16) | ($lo & 0xffff); }
+function nnRotL($v, $n) { return (($v << $n) & 0xffffffff) | (($v >> (32 - $n)) & ((1 << $n) - 1)); }
 function nnQR(&$w, $a, $b, $c, $d) {
     $w[$a] = nnAdd32($w[$a], $w[$b]); $w[$d] = nnRotL($w[$d] ^ $w[$a], 16);
     $w[$c] = nnAdd32($w[$c], $w[$d]); $w[$b] = nnRotL($w[$b] ^ $w[$c], 12);
     $w[$a] = nnAdd32($w[$a], $w[$b]); $w[$d] = nnRotL($w[$d] ^ $w[$a], 8);
     $w[$c] = nnAdd32($w[$c], $w[$d]); $w[$b] = nnRotL($w[$b] ^ $w[$c], 7);
 }
-
 function nnChaCha($key, $ctr, $nonce, $src) {
     $st = array_merge(array(0x61707865, 0x3320646e, 0x79622d32, 0x6b206574), array_values(unpack('V8', $key)), array(0), array_values(unpack('V3', $nonce)));
     $out = '';
     for ($off = 0; $off < strlen($src); $off += 64) {
-        $st[12] = $ctr++ & 0xffffffff;
-        $w = $st;
+        $st[12] = $ctr++ & 0xffffffff; $w = $st;
         for ($r = 0; $r < 10; $r++) {
-            nnQR($w, 0, 4, 8, 12); nnQR($w, 1, 5, 9, 13);
-            nnQR($w, 2, 6, 10, 14); nnQR($w, 3, 7, 11, 15);
-            nnQR($w, 0, 5, 10, 15); nnQR($w, 1, 6, 11, 12);
-            nnQR($w, 2, 7, 8, 13); nnQR($w, 3, 4, 9, 14);
+            nnQR($w, 0, 4, 8, 12); nnQR($w, 1, 5, 9, 13); nnQR($w, 2, 6, 10, 14); nnQR($w, 3, 7, 11, 15);
+            nnQR($w, 0, 5, 10, 15); nnQR($w, 1, 6, 11, 12); nnQR($w, 2, 7, 8, 13); nnQR($w, 3, 4, 9, 14);
         }
-        $blk = '';
-        for ($i = 0; $i < 16; $i++) $blk .= pack('V', nnAdd32($w[$i], $st[$i]));
-        $part = substr($src, $off, 64);
-        $out .= $part ^ substr($blk, 0, strlen($part));
+        $blk = ''; for ($i = 0; $i < 16; $i++) $blk .= pack('V', nnAdd32($w[$i], $st[$i]));
+        $part = substr($src, $off, 64); $out .= $part ^ substr($blk, 0, strlen($part));
     }
     return $out;
 }
-
 function nnDir($cfg) {
     if (!$cfg['disk']) return false;
     $d = $cfg['temp'];
     if (@is_link($d)) return false;
-    if (!@is_dir($d)) {
-        if (!@mkdir($d, 0700, true) && !@is_dir($d)) return false;
-        @chmod($d, 0700);
-    }
+    if (!@is_dir($d)) { if (!@mkdir($d, 0700, true) && !@is_dir($d)) return false; @chmod($d, 0700); }
     return !@is_link($d) && @is_dir($d) && @is_writable($d);
 }
-
 function nnPath($cfg, $slot) { return $cfg['temp'] . DIRECTORY_SEPARATOR . $slot; }
-
 function nnLock($cfg, $timeout) {
     if (!nnDir($cfg)) return false;
-    $path = nnPath($cfg, 'lock');
-    if (@is_link($path)) return false;
-    $fp = @fopen($path, 'c');
-    if (!is_resource($fp)) return false;
-    @chmod($path, 0600);
-    $deadline = microtime(true) + $timeout;
+    $p = nnPath($cfg, 'lock');
+    if (@is_link($p)) return false;
+    $fp = @fopen($p, 'c'); if (!is_resource($fp)) return false;
+    @chmod($p, 0600); $dl = microtime(true) + $timeout;
     while (true) {
         if (@flock($fp, LOCK_EX | LOCK_NB)) return $fp;
-        if (microtime(true) >= $deadline) { @fclose($fp); return false; }
+        if (microtime(true) >= $dl) { @fclose($fp); return false; }
         usleep(5000);
     }
 }
-
 function nnRead($cfg, $slot, &$found) {
     $found = false;
-    if ($cfg['mem'] !== '') {
-        $val = call_user_func_array($cfg['mem'] . '_fetch', array('nn:' . $cfg['tag'] . ':' . $slot, &$found));
-        return $found && is_string($val) ? $val : null;
-    }
+    if ($cfg['mem'] !== '') { $v = call_user_func_array($cfg['mem'] . '_fetch', array('nn:' . $cfg['tag'] . ':' . $slot, &$found)); return $found && is_string($v) ? $v : null; }
     if (!$cfg['disk']) return null;
-    $path = nnPath($cfg, $slot);
-    if (!@is_file($path) || @is_link($path)) return null;
-    $stored = @file_get_contents($path);
-    if (!is_string($stored) || strlen($stored) < 28) return null;
-    $body = substr($stored, 0, -16);
-    if (!nnEq(substr(hash_hmac('sha256', $body, $cfg['sign'], true), 0, 16), substr($stored, -16))) return null;
+    $p = nnPath($cfg, $slot);
+    if (!@is_file($p) || @is_link($p)) return null;
+    $st = @file_get_contents($p);
+    if (!is_string($st) || strlen($st) < 28) return null;
+    $b = substr($st, 0, -16);
+    if (!nnEq(substr(hash_hmac('sha256', $b, $cfg['sign'], true), 0, 16), substr($st, -16))) return null;
     $found = true;
-    return nnChaCha($cfg['encrypt'], 1, substr($body, 0, 12), substr($body, 12));
+    return nnChaCha($cfg['encrypt'], 1, substr($b, 0, 12), substr($b, 12));
 }
-
 function nnWrite($cfg, $slot, $plain, $ttl) {
     if ($cfg['mem'] !== '') return call_user_func($cfg['mem'] . '_store', 'nn:' . $cfg['tag'] . ':' . $slot, $plain, $ttl);
     if (!nnDir($cfg)) return false;
-    $nonce = nnRand(12);
-    $body = $nonce . nnChaCha($cfg['encrypt'], 1, $nonce, $plain);
-    $stored = $body . substr(hash_hmac('sha256', $body, $cfg['sign'], true), 0, 16);
-    $tmp = @tempnam($cfg['temp'], '.nt');
-    if ($tmp === false) return false;
-    @chmod($tmp, 0600);
-    $dst = nnPath($cfg, $slot);
-    $ok = @file_put_contents($tmp, $stored, LOCK_EX) === strlen($stored);
-    if ($ok) {
-        $ok = @rename($tmp, $dst);
-        if (!$ok && DIRECTORY_SEPARATOR === '\\') {
-            @unlink($dst);
-            $ok = @rename($tmp, $dst);
-        }
-    }
+    $n = nnRand(12); $b = $n . nnChaCha($cfg['encrypt'], 1, $n, $plain);
+    $st = $b . substr(hash_hmac('sha256', $b, $cfg['sign'], true), 0, 16);
+    $tmp = @tempnam($cfg['temp'], '.nt'); if ($tmp === false) return false;
+    @chmod($tmp, 0600); $dst = nnPath($cfg, $slot);
+    $ok = @file_put_contents($tmp, $st, LOCK_EX) === strlen($st);
+    if ($ok) { $ok = @rename($tmp, $dst); if (!$ok && DIRECTORY_SEPARATOR === '\\') { @unlink($dst); $ok = @rename($tmp, $dst); } }
     if (!$ok) @unlink($tmp);
     return $ok;
 }
-
 function nnDel($cfg, $slot) {
     if ($cfg['mem'] !== '') call_user_func($cfg['mem'] . '_delete', 'nn:' . $cfg['tag'] . ':' . $slot);
     elseif ($cfg['disk']) @unlink(nnPath($cfg, $slot));
 }
-
 function nnAcceptNonce($cfg, $nonce) {
     if (($cfg['caps'] & 3) === 0) return true;
     $lock = null;
-    if ($cfg['mem'] === '' && $cfg['disk']) {
-        $lock = nnLock($cfg, 2.0);
-        if ($lock === false) return false;
-    }
+    if ($cfg['mem'] === '' && $cfg['disk']) { $lock = nnLock($cfg, 2.0); if ($lock === false) return false; }
     $ok = false;
     try {
-        $found = false;
-        $enc = nnRead($cfg, 'replay', $found);
-        $ring = $found ? json_decode($enc, true) : array();
+        $f = false; $enc = nnRead($cfg, 'replay', $f); $ring = $f ? json_decode($enc, true) : array();
         if (!is_array($ring)) $ring = array();
-        $key = bin2hex($nonce);
-        $now = time();
-        foreach ($ring as $old => $ts) if (!is_int($ts) || $now - $ts > 240) unset($ring[$old]);
-        $ok = !isset($ring[$key]);
+        $k = bin2hex($nonce); $now = time();
+        foreach ($ring as $o => $ts) if (!is_int($ts) || $now - $ts > 240) unset($ring[$o]);
+        $ok = !isset($ring[$k]);
         if ($ok) {
-            if (count($ring) >= 256) {
-                asort($ring, SORT_NUMERIC);
-                $oldest = array_keys($ring);
-                unset($ring[$oldest[0]]);
-            }
-            $ring[$key] = $now;
-            $ok = nnWrite($cfg, 'replay', json_encode($ring), 300);
+            if (count($ring) >= 256) { asort($ring, SORT_NUMERIC); $ks = array_keys($ring); unset($ring[$ks[0]]); }
+            $ring[$k] = $now; $ok = nnWrite($cfg, 'replay', json_encode($ring), 300);
         }
-    } catch (Throwable $e) { $ok = false; }
-    catch (Exception $e) { $ok = false; }
+    } catch (Throwable $e) { $ok = false; } catch (Exception $e) { $ok = false; }
     if (is_resource($lock)) { @flock($lock, LOCK_UN); @fclose($lock); }
     return $ok;
 }
 
-function nnPack($cfg, $mode, $flags, $req, $plain) {
-    $nonce = pack('N', time()) . nnRand(8);
-    $hdr = $cfg['magic'] . chr(32 | $mode) . chr($flags | 1) . $cfg['site'] . $req['worker'] . $nonce . $req['trace'] . pack('NN', 0, strlen($plain));
-    $body = $hdr . nnChaCha($cfg['encrypt'], 1, $nonce, $plain);
-    return $body . substr(hash_hmac('sha256', $body, $cfg['sign'], true), 0, 16);
-}
-
-function nnVerify($cfg, $wire) {
-    $len = strlen($wire);
-    if ($len < 72 || $len > 1048648 || substr($wire, 0, 2) !== $cfg['magic']) return null;
-    $vm = ord($wire[2]);
-    $plen = nnU32($wire, 52);
-    if (($vm >> 4) !== 2 || ($vm & 15) > 7 || (ord($wire[3]) & 1) !== 0 || substr($wire, 4, 12) !== $cfg['site']) return null;
-    if ($plen != $len - 72 || nnU32($wire, 48) != 0 || abs(time() - nnU32($wire, 20)) > 120) return null;
-    if (!nnEq(substr(hash_hmac('sha256', substr($wire, 0, -16), $cfg['verify'], true), 0, 16), substr($wire, -16))) return null;
-    return array('mode' => $vm & 15, 'flags' => ord($wire[3]), 'worker' => substr($wire, 16, 4), 'nonce' => substr($wire, 20, 12), 'trace' => substr($wire, 32, 16), 'len' => (int) $plen);
-}
-
-function nnConn($cfg, $src, $mode) {
-    if (!class_exists('NoOneConnector', false)) {
-        try { eval($src); }
-        catch (Throwable $e) { throw new RuntimeException('connector load failed'); }
-        catch (Exception $e) { throw new RuntimeException('connector load failed'); }
+function nnOpenSuite($s, $e, $m, $n, $a, $c, $t) {
+    $r = defined('OPENSSL_RAW_DATA') ? OPENSSL_RAW_DATA : true;
+    if ($s === 1) {
+        if (PHP_VERSION_ID < 70100 || !function_exists('openssl_decrypt')) return null;
+        $p = @openssl_decrypt($c, 'aes-128-gcm', substr($e, 0, 16), $r, $n, $t, $a);
+        return $p === false ? null : $p;
     }
+    if ($s !== 2 && $s !== 4) return null;
+    if (!nnEq(substr(hash_hmac('sha256', $a . $c, $m, true), 0, 16), $t)) return null;
+    if ($s === 4) return nnChaCha($e, 1, $n, $c);
+    if (!function_exists('openssl_decrypt')) return null;
+    if ($c === '') return '';
+    $p = @openssl_decrypt($c, 'aes-128-ctr', substr($e, 0, 16), $r, $n . "\x00\x00\x00\x01");
+    return $p === false ? null : $p;
+}
+
+function nnPack($cfg, $mode, $flags, $req, $plain) {
+    $s = $req['suite'];
+    $n = pack('N', time()) . nnRand(8);
+    $l = strlen($plain);
+    $h = $cfg['magic'] . chr(48 | $mode) . chr($flags | 1) . chr($s) . chr(($l >> 16) & 255) . chr(($l >> 8) & 255) . chr($l & 255) . $cfg['site'] . $req['worker'] . $n . $req['trace'];
+    $r = defined('OPENSSL_RAW_DATA') ? OPENSSL_RAW_DATA : true;
+    if ($s === 1) { $t = ''; $c = @openssl_encrypt($plain, 'aes-128-gcm', substr($cfg['encrypt'], 0, 16), $r, $n, $t, $h, 16); return $h . $c . $t; }
+    $c = $s === 2 ? ($l === 0 ? '' : @openssl_encrypt($plain, 'aes-128-ctr', substr($cfg['encrypt'], 0, 16), $r, $n . "\x00\x00\x00\x01")) : nnChaCha($cfg['encrypt'], 1, $n, $plain);
+    return $h . $c . substr(hash_hmac('sha256', $h . $c, $cfg['sign'], true), 0, 16);
+}
+
+function nnVerify($cfg, $w) {
+    $len = strlen($w);
+    if ($len < 64 || $len > 1048640 || substr($w, 0, 2) !== $cfg['magic']) return null;
+    $vm = ord($w[2]); $s = ord($w[4]);
+    $pl = (ord($w[5]) << 16) | (ord($w[6]) << 8) | ord($w[7]);
+    if (($vm >> 4) !== 3 || ($vm & 15) > 8 || (ord($w[3]) & 1) !== 0 || substr($w, 8, 12) !== $cfg['site'] || $pl !== $len - 64 || abs(time() - nnU32($w, 24)) > 120) return null;
+    $n = substr($w, 24, 12);
+    $p = nnOpenSuite($s, $cfg['decrypt'], $cfg['verify'], $n, substr($w, 0, 48), substr($w, 48, $pl), substr($w, -16));
+    if ($p === null) return null;
+    return array('mode' => $vm & 15, 'flags' => ord($w[3]), 'suite' => $s, 'worker' => substr($w, 20, 4), 'nonce' => $n, 'trace' => substr($w, 36, 12), 'len' => $pl, 'plain' => $p);
+}
+function nnConn($cfg, $src, $mode) {
+    if (!class_exists('NoOneConnector', false)) { try { eval($src); } catch (Throwable $e) { throw new RuntimeException('load'); } catch (Exception $e) { throw new RuntimeException('load'); } }
     return new NoOneConnector($cfg['psk'], $cfg['site'], 0, null, $mode);
 }
-
-function nnErr($cfg, $req, $code) { return nnPack($cfg, 0, 0x31, $req, "NNBS\x01\xff" . $code); }
-
-function nnUnpack($cfg, $data, $gz, $digest) {
-    if ($gz) {
-        if (($cfg['caps'] & 4) === 0) return null;
-        $data = @gzdecode($data, 262145);
-        if (!is_string($data) || strlen($data) > 262144) return null;
-    }
-    return strlen($data) <= 262144 && nnEq(hash('sha256', $data, true), $digest) ? $data : null;
+function nnErr($cfg, $req, $code) { return nnPack($cfg, 0, 0x31, $req, "NNBS\x03\xff" . $code); }
+function nnUnpack($cfg, $d, $gz, $dig) {
+    if ($gz) { if (($cfg['caps'] & 4) === 0) return null; $d = @gzdecode($d, 262145); if (!is_string($d) || strlen($d) > 262144) return null; }
+    return strlen($d) <= 262144 && nnEq(hash('sha256', $d, true), $dig) ? $d : null;
 }
-
-function nnStageChunk($cfg, $req, $plain) {
-    if (($cfg['caps'] & 3) === 0 || strlen($plain) < 56 || ord($plain[7]) !== 0) return nnErr($cfg, $req, 'chunk_invalid');
-    $staged = false;
-    nnRead($cfg, 'source', $staged);
-    if ($staged) return nnPack($cfg, 0, 0x21, $req, "NNBS\x01\x01\x00\x00");
-    $idx = ord($plain[16]) * 256 + ord($plain[17]);
-    $total = ord($plain[18]) * 256 + ord($plain[19]);
-    $decl = nnU32($plain, 20);
-    if ($total < 1 || $total > 64 || $idx >= $total || $decl > 262144 || strlen($plain) === 56) return nnErr($cfg, $req, 'chunk_invalid');
-    if ($decl != strlen($plain) - 56 && $total === 1) return nnErr($cfg, $req, 'chunk_invalid');
-    $slot = 'transfer_' . bin2hex(substr($plain, 8, 8));
+function nnStageChunk($cfg, $req, $p) {
+    if (($cfg['caps'] & 3) === 0 || strlen($p) < 56 || ord($p[7]) !== 0) return nnErr($cfg, $req, 'chunk_invalid');
+    $st = false; nnRead($cfg, 'source', $st);
+    if ($st) return nnPack($cfg, 0, 0x21, $req, "NNBS\x03\x01\x00\x00");
+    $idx = ord($p[16]) * 256 + ord($p[17]); $tot = ord($p[18]) * 256 + ord($p[19]); $decl = nnU32($p, 20);
+    if ($tot < 1 || $tot > 64 || $idx >= $tot || $decl > 262144 || strlen($p) === 56 || ($decl != strlen($p) - 56 && $tot === 1)) return nnErr($cfg, $req, 'chunk_invalid');
+    $slot = 'transfer_' . bin2hex(substr($p, 8, 8));
     if ($idx === 0 && $cfg['mem'] !== '') {
-        $active = call_user_func_array($cfg['mem'] . '_fetch', array('nn:' . $cfg['tag'] . ':active', &$found));
-        $active = $found ? explode(',', $active) : array();
-        if (count($active) >= 4 && !in_array($slot, $active, true)) return nnErr($cfg, $req, 'too_many_transfers');
-        if (!in_array($slot, $active, true)) $active[] = $slot;
-        nnWrite($cfg, 'active', implode(',', $active), 90);
+        $act = call_user_func_array($cfg['mem'] . '_fetch', array('nn:' . $cfg['tag'] . ':active', &$f));
+        $act = $f ? explode(',', $act) : array();
+        if (count($act) >= 4 && !in_array($slot, $act, true)) return nnErr($cfg, $req, 'too_many_transfers');
+        if (!in_array($slot, $act, true)) $act[] = $slot;
+        nnWrite($cfg, 'active', implode(',', $act), 90);
     } elseif ($idx === 0 && $cfg['disk']) {
-        $active = glob(nnPath($cfg, 'transfer_*'));
-        $live = 0;
-        if (is_array($active)) foreach ($active as $p) {
-            if (@filemtime($p) < time() - 60) @unlink($p);
-            else $live++;
-        }
+        $act = glob(nnPath($cfg, 'transfer_*')); $live = 0;
+        if (is_array($act)) foreach ($act as $fp) { if (@filemtime($fp) < time() - 60) @unlink($fp); else $live++; }
         if ($live >= 4) return nnErr($cfg, $req, 'too_many_transfers');
     }
-    $found = false;
-    $hdr = $idx === 0 ? pack('nnN', 0, $total, $decl) . $plain[6] . substr($plain, 24, 32) : nnRead($cfg, $slot, $found);
-    if (!is_string($hdr) || strlen($hdr) < 41 || ord($hdr[0]) * 256 + ord($hdr[1]) != $idx || ord($hdr[2]) * 256 + ord($hdr[3]) != $total || nnU32($hdr, 4) != $decl || $hdr[8] !== $plain[6] || substr($hdr, 9, 32) !== substr($plain, 24, 32)) {
-        nnDel($cfg, $slot);
-        return nnErr($cfg, $req, 'chunk_invalid');
-    }
-    $data = ($idx === 0 ? '' : substr($hdr, 41)) . substr($plain, 56);
-    if (strlen($data) > $decl) { nnDel($cfg, $slot); return nnErr($cfg, $req, 'chunk_invalid'); }
-    if ($idx + 1 < $total) {
-        if (!nnWrite($cfg, $slot, pack('n', $idx + 1) . substr($hdr, 2, 39) . $data, 90)) return nnErr($cfg, $req, 'storage_failed');
-        return nnPack($cfg, 0, 0x21, $req, "NNBS\x01\x00" . pack('n', $idx + 1));
+    $f = false;
+    $h = $idx === 0 ? pack('nnN', 0, $tot, $decl) . $p[6] . substr($p, 24, 32) : nnRead($cfg, $slot, $f);
+    if (!is_string($h) || strlen($h) < 41 || ord($h[0]) * 256 + ord($h[1]) != $idx || ord($h[2]) * 256 + ord($h[3]) != $tot || nnU32($h, 4) != $decl || $h[8] !== $p[6] || substr($h, 9, 32) !== substr($p, 24, 32)) { nnDel($cfg, $slot); return nnErr($cfg, $req, 'chunk_invalid'); }
+    $d = ($idx === 0 ? '' : substr($h, 41)) . substr($p, 56);
+    if (strlen($d) > $decl) { nnDel($cfg, $slot); return nnErr($cfg, $req, 'chunk_invalid'); }
+    if ($idx + 1 < $tot) {
+        if (!nnWrite($cfg, $slot, pack('n', $idx + 1) . substr($h, 2, 39) . $d, 90)) return nnErr($cfg, $req, 'storage_failed');
+        return nnPack($cfg, 0, 0x21, $req, "NNBS\x03\x00" . pack('n', $idx + 1));
     }
     nnDel($cfg, $slot);
-    if (strlen($data) != $decl) return nnErr($cfg, $req, 'chunk_invalid');
-    $src = nnUnpack($cfg, $data, ord($hdr[8]) === 1, substr($hdr, 9, 32));
+    if (strlen($d) != $decl) return nnErr($cfg, $req, 'chunk_invalid');
+    $src = nnUnpack($cfg, $d, ord($h[8]) === 1, substr($h, 9, 32));
     if ($src === null) return nnErr($cfg, $req, 'digest_mismatch');
     $mode = $cfg['mem'] !== '' ? $cfg['mem'] : ($cfg['resident'] ? 'process_mem' : 'ephemeral');
     try {
-        nnConn($cfg, $src, $mode);
-        nnRead($cfg, 'source', $found);
-        if (!$found && !nnWrite($cfg, 'source', $src, 0)) return nnErr($cfg, $req, 'storage_failed');
-    } catch (Throwable $e) { return nnErr($cfg, $req, 'load_failed'); }
-    catch (Exception $e) { return nnErr($cfg, $req, 'load_failed'); }
-    return nnPack($cfg, 0, 0x21, $req, "NNBS\x01\x01\x00\x00");
+        nnConn($cfg, $src, $mode); nnRead($cfg, 'source', $f);
+        if (!$f && !nnWrite($cfg, 'source', $src, 0)) return nnErr($cfg, $req, 'storage_failed');
+    } catch (Throwable $e) { return nnErr($cfg, $req, 'load_failed'); } catch (Exception $e) { return nnErr($cfg, $req, 'load_failed'); }
+    return nnPack($cfg, 0, 0x21, $req, "NNBS\x03\x01\x00\x00");
 }
-
-function nnStageInline($cfg, $req, $plain, $isBody) {
-    if (($cfg['caps'] & 3) !== 0 || !$isBody || strlen($plain) < 60 || ord($plain[7]) !== 0 || ord($plain[16]) !== 0 || ord($plain[17]) !== 0 || ord($plain[18]) !== 0 || ord($plain[19]) !== 1) return nnErr($cfg, $req, 'inline_unavailable');
-    $len = nnU32($plain, 56);
-    if ($len > strlen($plain) - 60 || $len > 262144 || nnU32($plain, 20) != $len) return nnErr($cfg, $req, 'chunk_invalid');
-    $src = nnUnpack($cfg, substr($plain, 60, $len), ord($plain[6]) === 1, substr($plain, 24, 32));
+function nnStageInline($cfg, $req, $p, $isBody) {
+    if (($cfg['caps'] & 3) !== 0 || !$isBody || strlen($p) < 60 || ord($p[7]) !== 0 || ord($p[16]) !== 0 || ord($p[17]) !== 0 || ord($p[18]) !== 0 || ord($p[19]) !== 1) return nnErr($cfg, $req, 'inline_unavailable');
+    $len = nnU32($p, 56);
+    if ($len > strlen($p) - 60 || $len > 262144 || nnU32($p, 20) != $len) return nnErr($cfg, $req, 'chunk_invalid');
+    $src = nnUnpack($cfg, substr($p, 60, $len), ord($p[6]) === 1, substr($p, 24, 32));
     if ($src === null) return nnErr($cfg, $req, 'digest_mismatch');
-    $inner = substr($plain, 60 + $len);
-    if (strlen($inner) < 72 || strlen($inner) > 1048648) return nnErr($cfg, $req, 'chunk_invalid');
-    try { return nnConn($cfg, $src, 'ephemeral')->handleInboundFrame($inner, time()); }
-    catch (Throwable $e) { return nnErr($cfg, $req, 'load_failed'); }
-    catch (Exception $e) { return nnErr($cfg, $req, 'load_failed'); }
+    $in = substr($p, 60 + $len);
+    if (strlen($in) < 64 || strlen($in) > 1048640) return nnErr($cfg, $req, 'chunk_invalid');
+    try { return nnConn($cfg, $src, 'ephemeral')->handleInboundFrame($in, time()); } catch (Throwable $e) { return nnErr($cfg, $req, 'load_failed'); } catch (Exception $e) { return nnErr($cfg, $req, 'load_failed'); }
 }
-
-function nooneBootstrapRequest($cfg, $wire, $isBody) {
+function nooneBootstrapRequest($cfg, $w, $isBody) {
     static $conn = null, $boot = null;
-    if ($conn !== null && (ord($wire[3]) & 0x20) === 0) return $conn->handleInboundFrame($wire, time());
-    $req = nnVerify($cfg, $wire);
-    if ($req === null) return null;
+    if ($conn !== null && (ord($w[3]) & 0x20) === 0) return $conn->handleInboundFrame($w, time());
+    $req = nnVerify($cfg, $w); if ($req === null) return null;
     if (($req['flags'] & 0x20) === 0) {
-        $found = false;
-        $src = nnRead($cfg, 'source', $found);
-        if ($found && is_string($src)) {
-            $mode = $cfg['mem'] !== '' ? $cfg['mem'] : ($cfg['resident'] ? 'process_mem' : 'ephemeral');
-            try { $conn = nnConn($cfg, $src, $mode); return $conn->handleInboundFrame($wire, time()); }
-            catch (Throwable $e) { nnDel($cfg, 'source'); }
-            catch (Exception $e) { nnDel($cfg, 'source'); }
+        $f = false; $src = nnRead($cfg, 'source', $f);
+        if ($f && is_string($src)) {
+            $m = $cfg['mem'] !== '' ? $cfg['mem'] : ($cfg['resident'] ? 'process_mem' : 'ephemeral');
+            try { $conn = nnConn($cfg, $src, $m); return $conn->handleInboundFrame($w, time()); } catch (Throwable $e) { nnDel($cfg, 'source'); } catch (Exception $e) { nnDel($cfg, 'source'); }
         }
         if (!nnAcceptNonce($cfg, $req['nonce'])) return null;
-        if ($boot === null) {
-            $stored = nnRead($cfg, 'boot', $found);
-            if ($found && strlen($stored) === 8) $boot = $stored;
-            else { $boot = nnRand(8); nnWrite($cfg, 'boot', $boot, 0); }
-        }
-        $ch = "NNBS\x01\x04" . chr($cfg['caps']) . "\x00" . pack('NN', 0, 262144) . $boot;
-        return nnPack($cfg, $req['mode'], 0x31, $req, $ch);
+        if ($boot === null) { $st = nnRead($cfg, 'boot', $f); if ($f && strlen($st) === 8) $boot = $st; else { $boot = nnRand(8); nnWrite($cfg, 'boot', $boot, 0); } }
+        return nnPack($cfg, $req['mode'], 0x31, $req, "NNBS\x03\x04" . chr($cfg['caps']) . "\x00" . pack('NN', 0, 262144) . $boot);
     }
     if (!nnAcceptNonce($cfg, $req['nonce'])) return null;
-    $plain = nnChaCha($cfg['decrypt'], 1, $req['nonce'], substr($wire, 56, $req['len']));
-    if (strlen($plain) < 56 || substr($plain, 0, 5) !== "NNBS\x01") return nnErr($cfg, $req, 'chunk_invalid');
-    $op = ord($plain[5]);
-    if ($op === 1) return nnStageChunk($cfg, $req, $plain);
-    if ($op === 2) return nnStageInline($cfg, $req, $plain, $isBody);
+    $p = $req['plain'];
+    if (strlen($p) < 56 || substr($p, 0, 5) !== "NNBS\x03") return nnErr($cfg, $req, 'chunk_invalid');
+    $op = ord($p[5]);
+    if ($op === 1) return nnStageChunk($cfg, $req, $p);
+    if ($op === 2) return nnStageInline($cfg, $req, $p, $isBody);
     return nnErr($cfg, $req, 'chunk_invalid');
 }
 }
@@ -568,7 +485,7 @@ elseif ($gate && isset($_POST[$f]) && is_string($_POST[$f])) $carrier = $_POST[$
 		}
 		out.WriteString("$wire = base64_decode($carrier, true);\n")
 	}
-	out.WriteString(`if (is_string($wire) && strlen($wire) >= 72 && strlen($wire) <= 1048648) {
+	out.WriteString(`if (is_string($wire) && strlen($wire) >= 64 && strlen($wire) <= 1048640) {
     $lvl = ob_get_level();
     ob_start();
     set_error_handler(function () { return true; });

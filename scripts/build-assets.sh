@@ -84,6 +84,10 @@ compile_java_single() {
 compile_java_single "$javac8" "1.5" "connectors/java/NoOneConnector.java" "$dist_dir/NoOneConnector.class"
 compile_java_single "$javac8" "1.5" "connectors/java/mux/NoOneMuxEngine.java" "$dist_dir/mux/NoOneMuxEngine.class"
 
+# 1a. Build JDK 8+ modern core connector and mux engine (major 52.0)
+compile_java_single "$modern_javac" "8" "connectors/java/NoOneConnector_j8.java" "$dist_dir/NoOneConnector_j8.class"
+compile_java_single "$modern_javac" "8" "connectors/java/mux/NoOneMuxEngine_j8.java" "$dist_dir/mux/NoOneMuxEngine_j8.class"
+
 compile_java_single "$javac8" "1.5" "plugins/diag_sys_info/java/DiagSysInfoPlugin.java" "$dist_dir/plugins/DiagSysInfoPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/fs_manager/java/FsManagerPlugin.java" "$dist_dir/plugins/FsManagerPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/cmd_exec/java/CmdExecPlugin.java" "$dist_dir/plugins/CmdExecPlugin.class"
@@ -142,25 +146,30 @@ compile_java_single "$modern_javac" "11" "plugins/proc_net/java/ProcNetPlugin_j1
 # 2. Export Java host stream bridges and build .NET connectors + baseline/modern plugins
 mkdir -p "$work_dir/java-bridges"
 (cd javagen-cli && (./gradlew exportStreamBridges --offline --console=plain -PstreamBridgeOut="$work_dir/java-bridges" || ./gradlew exportStreamBridges --console=plain -PstreamBridgeOut="$work_dir/java-bridges"))
-cp "$work_dir/java-bridges/ServletStreamBridge.class" "$work_dir/java-bridges/JakartaServletStreamBridge.class" \
+cp "$work_dir/java-bridges/ServletStreamBridge.class" "$work_dir/java-bridges/ServletStreamBridge_j8.class" \
+  "$work_dir/java-bridges/JakartaServletStreamBridge.class" \
   "$work_dir/java-bridges/WebFluxStreamBridge.class" "$work_dir/java-bridges/NettyStreamBridge.class" "$dist_dir/mux/"
 
 build_all_dotnet() {
   local work_dir="$1"
   local dist_dir="$2"
   dotnet build connectors/dotnet/NoOneConnector.csproj -c Release -o "$work_dir/dotnet-conn" -nologo -v quiet
-  if [[ ! -f "$work_dir/dotnet-conn/NoOneConnector.dll" ]]; then
-    echo 'Failed to build single net35 NoOneConnector.dll.' >&2
+  dotnet build connectors/dotnet/NoOneConnectorModern.csproj -c Release -o "$work_dir/dotnet-conn-net8" -nologo -v quiet
+  if [[ ! -f "$work_dir/dotnet-conn/NoOneConnector.dll" || ! -f "$work_dir/dotnet-conn-net8/NoOneConnector_net8.dll" ]]; then
+    echo 'Failed to build net35/net8 NoOneConnector DLLs.' >&2
     exit 1
   fi
   dotnet build connectors/dotnet/mux/NoOneMuxEngine.csproj -c Release -o "$work_dir/dotnet-mux" -nologo -v quiet
+  dotnet build connectors/dotnet/mux/NoOneMuxEngineModern.csproj -c Release -o "$work_dir/dotnet-mux-net8" -nologo -v quiet
   dotnet build connectors/dotnet/bridge/DotNetCoreStreamBridge.csproj -c Release -o "$work_dir/dotnet-bridge" -nologo -v quiet
-  if [[ ! -f "$work_dir/dotnet-mux/NoOneMuxEngine.dll" || ! -f "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" ]]; then
+  if [[ ! -f "$work_dir/dotnet-mux/NoOneMuxEngine.dll" || ! -f "$work_dir/dotnet-mux-net8/NoOneMuxEngine_net8.dll" || ! -f "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" ]]; then
     echo 'Failed to build .NET stream extensions.' >&2
     exit 1
   fi
   mv "$work_dir/dotnet-conn/NoOneConnector.dll" "$dist_dir/NoOneConnector.dll"
+  mv "$work_dir/dotnet-conn-net8/NoOneConnector_net8.dll" "$dist_dir/NoOneConnector_net8.dll"
   mv "$work_dir/dotnet-mux/NoOneMuxEngine.dll" "$dist_dir/mux/NoOneMuxEngine.dll"
+  mv "$work_dir/dotnet-mux-net8/NoOneMuxEngine_net8.dll" "$dist_dir/mux/NoOneMuxEngine_net8.dll"
   mv "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" "$dist_dir/mux/DotNetCoreStreamBridge.dll"
 
   build_dotnet_plugin() {
@@ -232,13 +241,19 @@ elif command -v docker >/dev/null 2>&1; then
       work_dir="$1"
       dist_dir="$2"
       dotnet build connectors/dotnet/NoOneConnector.csproj -c Release -o "$work_dir/dotnet-conn" -nologo -v quiet
+      dotnet build connectors/dotnet/NoOneConnectorModern.csproj -c Release -o "$work_dir/dotnet-conn-net8" -nologo -v quiet
       test -f "$work_dir/dotnet-conn/NoOneConnector.dll"
+      test -f "$work_dir/dotnet-conn-net8/NoOneConnector_net8.dll"
       dotnet build connectors/dotnet/mux/NoOneMuxEngine.csproj -c Release -o "$work_dir/dotnet-mux" -nologo -v quiet
+      dotnet build connectors/dotnet/mux/NoOneMuxEngineModern.csproj -c Release -o "$work_dir/dotnet-mux-net8" -nologo -v quiet
       dotnet build connectors/dotnet/bridge/DotNetCoreStreamBridge.csproj -c Release -o "$work_dir/dotnet-bridge" -nologo -v quiet
       test -f "$work_dir/dotnet-mux/NoOneMuxEngine.dll"
+      test -f "$work_dir/dotnet-mux-net8/NoOneMuxEngine_net8.dll"
       test -f "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll"
       mv "$work_dir/dotnet-conn/NoOneConnector.dll" "$dist_dir/NoOneConnector.dll"
+      mv "$work_dir/dotnet-conn-net8/NoOneConnector_net8.dll" "$dist_dir/NoOneConnector_net8.dll"
       mv "$work_dir/dotnet-mux/NoOneMuxEngine.dll" "$dist_dir/mux/NoOneMuxEngine.dll"
+      mv "$work_dir/dotnet-mux-net8/NoOneMuxEngine_net8.dll" "$dist_dir/mux/NoOneMuxEngine_net8.dll"
       mv "$work_dir/dotnet-bridge/DotNetCoreStreamBridge.dll" "$dist_dir/mux/DotNetCoreStreamBridge.dll"
 
       build_dotnet_plugin() {
@@ -306,6 +321,10 @@ check_asset_size() {
     exit 1
   fi
 }
+check_asset_size "$dist_dir/NoOneConnector.class" 28672
+check_asset_size "$dist_dir/NoOneConnector_j8.class" 28672
+check_asset_size "$dist_dir/NoOneConnector.dll" 36864
+check_asset_size "$dist_dir/NoOneConnector_net8.dll" 36864
 check_asset_size "$dist_dir/priv/PrivCorePlugin.dll" 131072
 check_asset_size "$dist_dir/priv/PrivCorePlugin_net8_win.dll" 131072
 check_asset_size "$dist_dir/priv/PrivChainEfs.dll" 49152

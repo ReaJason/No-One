@@ -20,6 +20,8 @@ const (
 	ErrCodeSiteRevoked           = "site_revoked"
 	ErrCodeStreamUnsupported     = "stream_unsupported"
 	ErrCodeStreamNotUpgraded     = "stream_not_upgraded"
+	ErrCodeProxyHopNotStaged     = "proxy_hop_not_staged"
+	ErrCodeTunnelUnsupported     = "tunnel_unsupported"
 )
 
 type SessionError struct {

@@ -138,14 +138,15 @@ for (const [label, code] of [['recon', reconSource], ['recon_js58', recon58Sourc
 }
 function call(req, name) {
   counter++;
-  const plain = host.nnepEncodeMap(req), trace = []; for (let i = 0; i < 16; i++) trace.push(counter + i);
+  const plain = host.nnepEncodeMap(req), trace = []; for (let i = 0; i < 12; i++) trace.push(counter + i);
   const nonce = [0, 0, 0, 0]; host.nnepWriteBE32(nonce, 0, now); for (let i = 0; i < 8; i++) nonce.push(counter + i + 1);
-  let h = conn.magic.concat([0x20, 0], conn.endpointID, nonce, trace, [0, 0, 0, 0, 0, 0, 0, 0]); host.nnepWriteBE32(h, 52, plain.length);
+  const n = plain.length;
+  const h = conn.magic.concat([0x30, 0, 4, (n >>> 16) & 255, (n >>> 8) & 255, n & 255], conn.endpointID, nonce, trace);
   const ct = host.nnepChaCha20Xor(conn.c2eEncKey, 1, nonce, plain), body = h.concat(ct), wire = body.concat(host.nnepHmacSha256(conn.c2eMacKey, body).slice(0, 16));
   const resp = conn.handleInboundFrame(wire, now); assert(resp, 'rejected ' + name);
   const outBody = resp.slice(0, -16), expect = host.nnepHmacSha256(conn.e2cMacKey, outBody).slice(0, 16);
   assert(host.nnepConstEq(expect, resp.slice(-16)), 'E2C tag ' + name);
-  const out = host.nnepDecodeMap(host.nnepChaCha20Xor(conn.e2cEncKey, 1, resp.slice(20, 32), resp.slice(56, -16)));
+  const out = host.nnepDecodeMap(host.nnepChaCha20Xor(conn.e2cEncKey, 1, resp.slice(24, 36), resp.slice(48, -16)));
   assert(out && host.nnepGetStr(out, 'status') === 'ok', name + ': ' + host.nnepGetStr(out, 'error') + ' ' + host.nnepGetStr(out, 'error_detail'));
   responses[name] = Buffer.from(resp).toString('hex'); return out;
 }
@@ -232,6 +233,6 @@ const ephHost = makeHost(); vm.createContext(ephHost); vm.runInContext(source, e
 const eph = new ephHost.NoOneConnector(hex(v.keys.psk_hex), hex(v.keys.site_base_id_hex), 'ephemeral');
 assert(eph.cacheMode === 'ephemeral', 'ephemeral cache mode missing');
 if (!fs.existsSync(path.dirname(outPath))) fs.mkdirSync(path.dirname(outPath), { recursive: true });
-fs.writeFileSync(outPath, JSON.stringify({ runtime_name: 'Classic ASP JScript NNEP/2.0', responses }, null, 2));
+fs.writeFileSync(outPath, JSON.stringify({ runtime_name: 'Classic ASP JScript NNEP/3.0', responses }, null, 2));
 console.log('Verified Classic ASP real diagnostic plugin, nested NTLV args, sys.env_probe, ASP payload sync and cache lifecycle (' + Object.keys(responses).length + ' calls)');
 require('./verify_review_regressions.js');

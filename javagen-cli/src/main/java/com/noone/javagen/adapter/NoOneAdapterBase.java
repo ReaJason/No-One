@@ -1,6 +1,8 @@
 package com.noone.javagen.adapter;
 
+import javax.crypto.Cipher;
 import javax.crypto.Mac;
+import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import javax.servlet.http.HttpServletRequest;
 import javax.servlet.http.HttpServletResponse;
@@ -18,8 +20,9 @@ import java.util.zip.GZIPInputStream;
 
 public abstract class NoOneAdapterBase extends ClassLoader {
 
-    protected static final int NN_MIN_FRAME_SIZE = 72;
-    protected static final int NN_MAX_FRAME_SIZE = 1048648;
+    protected static final int NN_MIN_FRAME_SIZE = 64;
+    protected static final int NN_MAX_FRAME_SIZE = 1048640;
+    private static final int NN_MIN_DUPLEX_SIZE = 24;
 
     protected volatile Object connector;
     private static volatile Object sharedConnector;
@@ -138,8 +141,10 @@ public abstract class NoOneAdapterBase extends ClassLoader {
 
     protected static byte[] handleBootstrapFrame(byte[] wire, Object hostHook,
                                                  String pskHex, String siteBaseIdHex, int runtimeFlags) {
-        if (wire == null || wire.length < 72 || ((wire[2] >>> 4) & 15) != 2
-                || (wire[2] & 15) > 7 || (wire[3] & 1) != 0) return null;
+        if (wire == null || wire.length < 64 || ((wire[2] >>> 4) & 15) != 3
+                || (wire[2] & 15) > 8 || (wire[3] & 1) != 0) return null;
+        int suite = wire[4] & 255;
+        if (suite != 1 && suite != 2) return null;
         byte[] psk = decodeHex(pskHex, 32);
         if (psk == null) return null;
         byte[] siteBaseId;
@@ -158,17 +163,16 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         byte[][] keys = keys(psk, siteBaseId);
         if (wire[0] != keys[0][0] || wire[1] != keys[0][1]) return null;
         for (int i = 0; i < 12; i++) {
-            if (wire[i + 4] != siteBaseId[i]) return null;
+            if (wire[i + 8] != siteBaseId[i]) return null;
         }
-        int payloadLen = beInt(wire, 52);
-        if (payloadLen < 0 || payloadLen > 1048576 || payloadLen != wire.length - 72) return null;
-        int seq = beInt(wire, 48);
-        if (seq == 0 && Math.abs(System.currentTimeMillis() / 1000L - (beInt(wire, 20) & 0xffffffffL)) > 120L) {
+        int payloadLen = ((wire[5] & 255) << 16) | ((wire[6] & 255) << 8) | (wire[7] & 255);
+        if (payloadLen < 0 || payloadLen > 1048576 || payloadLen != wire.length - 64) return null;
+        if (Math.abs(System.currentTimeMillis() / 1000L - (beInt(wire, 24) & 0xffffffffL)) > 120L) {
             return null;
         }
-        if (!MessageDigest.isEqual(Arrays.copyOf(hmac(keys[2], wire, wire.length - 16), 16),
-                Arrays.copyOfRange(wire, wire.length - 16, wire.length))) return null;
-        byte[] nonce = Arrays.copyOfRange(wire, 20, 32);
+        byte[] nonce = Arrays.copyOfRange(wire, 24, 36);
+        byte[] plain = openFrame(suite, keys, wire, nonce, payloadLen);
+        if (plain == null) return null;
         synchronized (REPLAY_NONCES) {
             for (int i = 0; i < 256; i++) {
                 if (Arrays.equals(nonce, REPLAY_NONCES[i])) return null;
@@ -176,7 +180,6 @@ public abstract class NoOneAdapterBase extends ClassLoader {
             REPLAY_NONCES[replayCursor] = nonce;
             replayCursor = (replayCursor + 1) & 255;
         }
-        byte[] plain = chacha20Xor(keys[1], 1, nonce, wire, 56, payloadLen);
         int flags = wire[3] & 255;
         if ((flags & 0x20) == 0) {
             byte[] ch = nnbs(24, 1);
@@ -186,8 +189,8 @@ public abstract class NoOneAdapterBase extends ClassLoader {
             System.arraycopy(BOOT_ID, 0, ch, 16, 8);
             return response(wire, nonce, keys, 0x30, ch);
         }
-        if ((flags & 0x21) != 0x20 || (wire[2] & 15) != 0 || seq != 0
-                || plain.length < 60 || beInt(plain, 0) != 0x4e4e4253 || plain[4] != 1) {
+        if ((flags & 0x21) != 0x20 || (wire[2] & 15) != 0
+                || plain.length < 60 || beInt(plain, 0) != 0x4e4e4253 || plain[4] != 3) {
             return null;
         }
         int op = plain[5] & 255;
@@ -345,11 +348,11 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         if (cur != null && Arrays.equals(psk, cur[5]) && Arrays.equals(siteBaseId, cur[6])) return cur;
         byte[] prk = hmac(siteBaseId, psk, psk.length);
         byte[][] res = new byte[][]{
-                hmac(prk, utf8Bytes("nnep2/magic\1"), 12),
-                hmac(prk, utf8Bytes("nnep2/c2e/enc\1"), 14),
-                hmac(prk, utf8Bytes("nnep2/c2e/mac\1"), 14),
-                hmac(prk, utf8Bytes("nnep2/e2c/enc\1"), 14),
-                hmac(prk, utf8Bytes("nnep2/e2c/mac\1"), 14),
+                hmac(prk, utf8Bytes("nnep3/magic\1"), 12),
+                hmac(prk, utf8Bytes("nnep3/c2e/enc\1"), 14),
+                hmac(prk, utf8Bytes("nnep3/c2e/mac\1"), 14),
+                hmac(prk, utf8Bytes("nnep3/e2c/enc\1"), 14),
+                hmac(prk, utf8Bytes("nnep3/e2c/mac\1"), 14),
                 psk, siteBaseId};
         cachedKeys = res;
         return res;
@@ -358,7 +361,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     private static byte[] nnbs(int size, int b5) {
         byte[] b = new byte[size];
         putBeInt(b, 0, 0x4e4e4253);
-        b[4] = 1;
+        b[4] = 3;
         b[5] = (byte) b5;
         return b;
     }
@@ -371,17 +374,21 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     }
 
     private static byte[] response(byte[] req, byte[] reqNonce, byte[][] keys, int flags, byte[] plain) {
-        byte[] out = new byte[72 + plain.length];
+        int suite = req[4] & 255;
+        byte[] out = new byte[64 + plain.length];
         out[0] = keys[0][0];
         out[1] = keys[0][1];
-        out[2] = (byte) (0x20 | (req[2] & 15));
+        out[2] = (byte) (0x30 | (req[2] & 15));
         out[3] = (byte) (1 | flags);
-        System.arraycopy(keys[6], 0, out, 4, 12);
-        System.arraycopy(req, 16, out, 16, 4);
-        System.arraycopy(req, 32, out, 32, 16);
-        putBeInt(out, 52, plain.length);
+        out[4] = (byte) suite;
+        out[5] = (byte) (plain.length >>> 16);
+        out[6] = (byte) (plain.length >>> 8);
+        out[7] = (byte) plain.length;
+        System.arraycopy(keys[6], 0, out, 8, 12);
+        System.arraycopy(req, 20, out, 20, 4);
+        System.arraycopy(req, 36, out, 36, 12);
         long now = System.currentTimeMillis();
-        putBeInt(out, 20, (int) (now / 1000L));
+        putBeInt(out, 24, (int) (now / 1000L));
         int ctr;
         synchronized (REPLAY_NONCES) {
             ctr = ++responseCounter;
@@ -390,11 +397,63 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         byte[] mat = Arrays.copyOf(reqNonce, reqNonce.length + ts.length + 4);
         System.arraycopy(ts, 0, mat, reqNonce.length, ts.length);
         putBeInt(mat, mat.length - 4, ctr);
-        System.arraycopy(hmac(keys[4], mat, mat.length), 0, out, 24, 8);
-        byte[] enc = chacha20Xor(keys[3], 1, Arrays.copyOfRange(out, 20, 32), plain, 0, plain.length);
-        System.arraycopy(enc, 0, out, 56, enc.length);
-        System.arraycopy(hmac(keys[4], out, out.length - 16), 0, out, out.length - 16, 16);
+        System.arraycopy(hmac(keys[4], mat, mat.length), 0, out, 28, 8);
+        sealFrame(suite, keys, out, Arrays.copyOfRange(out, 24, 36), plain);
         return out;
+    }
+
+    private static byte[] openFrame(int suite, byte[][] keys, byte[] wire, byte[] nonce, int payloadLen) {
+        try {
+            SecretKeySpec aesKey = new SecretKeySpec(Arrays.copyOf(keys[1], 16), "AES");
+            if (suite == 1) {
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                Object spec = Class.forName("javax.crypto.spec.GCMParameterSpec")
+                        .getConstructor(new Class[]{Integer.TYPE, byte[].class})
+                        .newInstance(new Object[]{Integer.valueOf(128), nonce});
+                cipher.init(Cipher.DECRYPT_MODE, aesKey, (java.security.spec.AlgorithmParameterSpec) spec);
+                cipher.getClass().getMethod("updateAAD", new Class[]{byte[].class, Integer.TYPE, Integer.TYPE})
+                        .invoke(cipher, new Object[]{wire, Integer.valueOf(0), Integer.valueOf(48)});
+                return cipher.doFinal(wire, 48, payloadLen + 16);
+            }
+            if (!MessageDigest.isEqual(Arrays.copyOf(hmac(keys[2], wire, wire.length - 16), 16),
+                    Arrays.copyOfRange(wire, wire.length - 16, wire.length))) return null;
+            byte[] iv = new byte[16];
+            System.arraycopy(nonce, 0, iv, 0, 12);
+            iv[15] = 1;
+            Cipher cipher = Cipher.getInstance("AES/CTR/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, aesKey, new IvParameterSpec(iv));
+            return cipher.doFinal(wire, 48, payloadLen);
+        } catch (Throwable error) {
+            return null;
+        }
+    }
+
+    private static void sealFrame(int suite, byte[][] keys, byte[] out, byte[] nonce, byte[] plain) {
+        try {
+            SecretKeySpec aesKey = new SecretKeySpec(Arrays.copyOf(keys[3], 16), "AES");
+            if (suite == 1) {
+                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+                Object spec = Class.forName("javax.crypto.spec.GCMParameterSpec")
+                        .getConstructor(new Class[]{Integer.TYPE, byte[].class})
+                        .newInstance(new Object[]{Integer.valueOf(128), nonce});
+                cipher.init(Cipher.ENCRYPT_MODE, aesKey, (java.security.spec.AlgorithmParameterSpec) spec);
+                cipher.getClass().getMethod("updateAAD", new Class[]{byte[].class, Integer.TYPE, Integer.TYPE})
+                        .invoke(cipher, new Object[]{out, Integer.valueOf(0), Integer.valueOf(48)});
+                byte[] ctAndTag = cipher.doFinal(plain, 0, plain.length);
+                System.arraycopy(ctAndTag, 0, out, 48, ctAndTag.length);
+                return;
+            }
+            byte[] iv = new byte[16];
+            System.arraycopy(nonce, 0, iv, 0, 12);
+            iv[15] = 1;
+            Cipher cipher = Cipher.getInstance("AES/CTR/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, aesKey, new IvParameterSpec(iv));
+            byte[] enc = cipher.doFinal(plain, 0, plain.length);
+            System.arraycopy(enc, 0, out, 48, enc.length);
+            System.arraycopy(hmac(keys[4], out, out.length - 16), 0, out, out.length - 16, 16);
+        } catch (Exception error) {
+            throw new IllegalStateException(error);
+        }
     }
 
     private static byte[] decodeHex(String value, int length) {
@@ -420,56 +479,6 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         } catch (Exception error) {
             throw new IllegalStateException(error);
         }
-    }
-
-    private static byte[] chacha20Xor(byte[] key, int counter, byte[] nonce,
-                                      byte[] source, int offset, int length) {
-        byte[] dst = new byte[length];
-        int[] st = new int[16];
-        int[] wk = new int[16];
-        st[0] = 0x61707865;
-        st[1] = 0x3320646e;
-        st[2] = 0x79622d32;
-        st[3] = 0x6b206574;
-        for (int i = 0; i < 8; i++) st[i + 4] = leInt(key, i * 4);
-        st[13] = leInt(nonce, 0);
-        st[14] = leInt(nonce, 4);
-        st[15] = leInt(nonce, 8);
-        for (int off = 0; off < length; off += 64) {
-            st[12] = counter++;
-            System.arraycopy(st, 0, wk, 0, 16);
-            for (int r = 0; r < 10; r++) {
-                qr(wk, 0, 4, 8, 12);
-                qr(wk, 1, 5, 9, 13);
-                qr(wk, 2, 6, 10, 14);
-                qr(wk, 3, 7, 11, 15);
-                qr(wk, 0, 5, 10, 15);
-                qr(wk, 1, 6, 11, 12);
-                qr(wk, 2, 7, 8, 13);
-                qr(wk, 3, 4, 9, 14);
-            }
-            int cnt = Math.min(64, length - off);
-            for (int i = 0; i < cnt; i++) {
-                dst[off + i] = (byte) (source[offset + off + i] ^ ((wk[i >>> 2] + st[i >>> 2]) >>> ((i & 3) << 3)));
-            }
-        }
-        return dst;
-    }
-
-    private static void qr(int[] s, int a, int b, int c, int d) {
-        s[a] += s[b];
-        s[d] = Integer.rotateLeft(s[d] ^ s[a], 16);
-        s[c] += s[d];
-        s[b] = Integer.rotateLeft(s[b] ^ s[c], 12);
-        s[a] += s[b];
-        s[d] = Integer.rotateLeft(s[d] ^ s[a], 8);
-        s[c] += s[d];
-        s[b] = Integer.rotateLeft(s[b] ^ s[c], 7);
-    }
-
-    private static int leInt(byte[] b, int o) {
-        return (b[o] & 255) | ((b[o + 1] & 255) << 8)
-                | ((b[o + 2] & 255) << 16) | ((b[o + 3] & 255) << 24);
     }
 
     private static int beInt(byte[] b, int o) {
@@ -716,7 +725,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         String parameter = req.getParameter(cfgRequestFieldName);
         if (parameter == null) return null;
         byte[] value = decodeConfiguredPayload(utf8Bytes(parameter));
-        return value != null && value.length >= 72 && value.length <= 1048648 ? value : null;
+        return value != null && value.length >= NN_MIN_DUPLEX_SIZE && value.length <= NN_MAX_FRAME_SIZE ? value : null;
     }
 
     protected static byte[] readBodyMultipart(HttpServletRequest req) throws IOException {
@@ -758,7 +767,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
                 hasLen = true;
             }
         }
-        if (hasLen && (len < 72 || len > cfgMaxEncodedBodyBytes)) return null;
+        if (hasLen && (len < NN_MIN_DUPLEX_SIZE || len > cfgMaxEncodedBodyBytes)) return null;
         return readStreamCapped(req.getInputStream(), len > 0 && len < 65536 ? (int) len : 8192);
     }
 
@@ -885,7 +894,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
             if (total > cfgMaxEncodedBodyBytes) return null;
             out.write(buf, 0, n);
         }
-        return total < 72 ? null : out.toByteArray();
+        return total < NN_MIN_DUPLEX_SIZE ? null : out.toByteArray();
     }
 
     private static byte[] readMultipartPart(HttpServletRequest req) {
@@ -945,13 +954,13 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     }
 
     protected static boolean validUpgrade(byte[] wire) {
-        return wire != null && wire.length >= 72 && (wire[2] & 15) == 1;
+        return wire != null && wire.length >= NN_MIN_FRAME_SIZE && ((wire[2] >>> 4) & 15) == 3 && (wire[2] & 15) == 1;
     }
 
     protected boolean invokeUnary(byte[] body, byte[][] holder) {
         try {
             Object current = getConnector();
-            if (current == null || (body != null && body.length >= 72 && (body[3] & 0x20) != 0)) {
+            if (current == null || (body != null && body.length >= NN_MIN_FRAME_SIZE && (body[3] & 0x20) != 0)) {
                 byte[] response = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
                 if (response == null) return false;
                 holder[0] = response;
@@ -976,6 +985,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
             }
             return false;
         }
+        if (body.length < NN_MIN_FRAME_SIZE) return false;
         if (conn == null || (body[3] & 0x20) != 0) {
             holder[0] = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
         } else {
@@ -989,7 +999,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     protected void handleNnepStandalone(HttpServletRequest httpReq, HttpServletResponse httpResp) throws IOException {
         try {
             byte[] body = readBody(httpReq);
-            if (body == null || body.length < 72 || body.length > 1048648 || !dispatchBody(httpReq, httpResp, body)) {
+            if (body == null || body.length < NN_MIN_DUPLEX_SIZE || body.length > NN_MAX_FRAME_SIZE || !dispatchBody(httpReq, httpResp, body)) {
                 writeFallbackResponse(httpResp);
             }
         } catch (Throwable t) {
@@ -1000,7 +1010,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     protected void handleNnepPipeline(HttpServletRequest httpReq, HttpServletResponse httpResp) throws IOException {
         try {
             byte[] body = readBody(httpReq);
-            if (body == null || body.length < 72 || body.length > 1048648) {
+            if (body == null || body.length < NN_MIN_DUPLEX_SIZE || body.length > NN_MAX_FRAME_SIZE) {
                 writeNnepResponse(httpResp, 400, null);
             } else if (!dispatchBody(httpReq, httpResp, body)) {
                 writeNnepResponse(httpResp, 403, null);

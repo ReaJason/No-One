@@ -52,7 +52,6 @@ func TestNTLVRoundTripAllTagsAndBoundaries(t *testing.T) {
 		t.Fatalf("round-trip mismatch:\ngot:  %#v\nwant: %#v", got, input)
 	}
 
-	// Verify typed accessors including string/bytes cross-extraction for PHP compatibility
 	if s, ok := GetString(got, "k_bytes"); !ok || len(s) != 4 {
 		t.Fatalf("GetString on bytes failed: %q %v", s, ok)
 	}
@@ -65,7 +64,6 @@ func TestNTLVRoundTripAllTagsAndBoundaries(t *testing.T) {
 }
 
 func TestNTLVDoSGuardrails(t *testing.T) {
-	// 1. Depth exceeded (17 nested lists)
 	depthRaw := make([]byte, 0, 18*5+1)
 	for range MaxNTLVDepth + 1 {
 		depthRaw = append(depthRaw, TagList, 0, 0, 0, 1)
@@ -75,7 +73,6 @@ func TestNTLVDoSGuardrails(t *testing.T) {
 		t.Fatalf("expected ErrDepthExceeded, got %v", err)
 	}
 
-	// 2. Exact MaxNTLVDepth (16) succeeds
 	okDepth := make([]byte, 0, 17*5+1)
 	for range MaxNTLVDepth {
 		okDepth = append(okDepth, TagList, 0, 0, 0, 1)
@@ -85,7 +82,6 @@ func TestNTLVDoSGuardrails(t *testing.T) {
 		t.Fatalf("depth %d should succeed, got %v", MaxNTLVDepth, err)
 	}
 
-	// 3. Declared length exceeds remaining bytes (String, Bytes, List, Map)
 	overflowCases := [][]byte{
 		{TagString, 0x00, 0x00, 0x10, 0x00, 'a'},
 		{TagBytes, 0x7f, 0xff, 0xff, 0xff, 0x01},
@@ -98,18 +94,15 @@ func TestNTLVDoSGuardrails(t *testing.T) {
 		}
 	}
 
-	// 4. MaxElements exceeded
 	tooMany := make([]byte, 0, 5+MaxNTLVElements+1)
 	tooMany = append(tooMany, TagList, 0x00, 0x00, byte((MaxNTLVElements>>8)&0xff), byte(MaxNTLVElements&0xff))
 	for range MaxNTLVElements {
 		tooMany = append(tooMany, TagNull)
 	}
-	// Root list (1) + MaxNTLVElements children = MaxNTLVElements + 1
 	if _, err := Decode(tooMany); !errors.Is(err, ErrElementsLimit) {
 		t.Fatalf("expected ErrElementsLimit, got %v", err)
 	}
 
-	// 5. Trailing bytes, invalid bool, non-map root
 	if _, err := Decode([]byte{TagNull, TagNull}); !errors.Is(err, ErrTrailingBytes) {
 		t.Fatalf("expected ErrTrailingBytes, got %v", err)
 	}
@@ -127,7 +120,6 @@ func TestGoldenVectorsSelfConsistent(t *testing.T) {
 		t.Fatalf("BuildGoldenVectors: %v", err)
 	}
 
-	// Verify all NTLV golden payloads decode cleanly
 	for name, hexStr := range map[string]string{
 		"empty":     v.NTLV.EmptyMapHex,
 		"all_tags":  v.NTLV.AllTagsHex,
@@ -143,7 +135,6 @@ func TestGoldenVectorsSelfConsistent(t *testing.T) {
 		}
 	}
 
-	// Verify frames unpack and satisfy mode/length specs
 	hsReq, _ := hex.DecodeString(v.Frames.HandshakeReqWireHex)
 	hdr, plain, err := envelope.UnpackFrame(keys, hsReq, envelope.UnpackOptions{
 		ExpectResponse: false,
@@ -154,20 +145,20 @@ func TestGoldenVectorsSelfConsistent(t *testing.T) {
 	}
 	if m, err := DecodeMap(plain); err != nil {
 		t.Fatalf("handshake req ntlv: %v", err)
-	} else if ver, ok := GetInt32(m, "ver"); !ok || ver != 2 {
+	} else if ver, ok := GetInt32(m, "ver"); !ok || ver != envelope.ProtocolVer {
 		t.Fatalf("unexpected handshake ver: %v %v", ver, ok)
 	}
 
+	// Verify 25B NNEP/3.0 stateful session frame sizes
 	winWire, _ := hex.DecodeString(v.Frames.StreamWindowWireHex)
-	if len(winWire) != 76 {
-		t.Fatalf("StreamWindow frame size = %d, want 76", len(winWire))
+	if len(winWire) != envelope.SessionMinFrameSize+4 {
+		t.Fatalf("StreamWindow frame size = %d, want %d", len(winWire), envelope.SessionMinFrameSize+4)
 	}
 	kaWire, _ := hex.DecodeString(v.Frames.KeepaliveWireHex)
-	if len(kaWire) != 72 {
-		t.Fatalf("Keepalive frame size = %d, want 72", len(kaWire))
+	if len(kaWire) != envelope.SessionMinFrameSize {
+		t.Fatalf("Keepalive frame size = %d, want %d", len(kaWire), envelope.SessionMinFrameSize)
 	}
 
-	// Verify negative vectors fail as expected
 	for _, neg := range []string{
 		v.Negative.TamperedAADWireHex,
 		v.Negative.TamperedCiphertextWireHex,

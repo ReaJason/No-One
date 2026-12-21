@@ -3,43 +3,51 @@ package carrier
 import (
 	"bufio"
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
-	"noone/internal/comm/mux"
+	"noone/internal/comm/netdial"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/traffic"
 )
 
 const (
-	// 800 KiB fits three full 256 KiB encrypted data frames plus control frames while staying
-	// well under the 1 MiB outer NNEP plaintext frame limit.
-	duplexBatchMaxBytes    = 800 * 1024
-	duplexNonBodyBatchMax  = 2048
-	duplexMaxSSEEventBytes = 8 * 1024 * 1024
-	duplexReadBufferBytes  = 64 * 1024
-	duplexReusableBufMax   = 512 * 1024
+	duplexBatchMaxBytes             = 800 * 1024
+	duplexNonBodyBatchMax           = 2048
+	duplexMaxSSEEventBytes          = 8 * 1024 * 1024
+	duplexReadBufferBytes           = 64 * 1024
+	duplexReusableBufMax            = 512 * 1024
+	duplexDefaultConcurrency        = 2
+	duplexMaxConcurrency            = 4
+	duplexChannelTokenSize          = 16
+	duplexUplinkHeaderSize          = duplexChannelTokenSize + 8 // 16B ChannelToken + 8B BatchSeq BE
+	duplexCloseBatchSeq      uint64 = math.MaxUint64
 )
 
-// HTTPDuplexCarrier uses authenticated in-band control frames and profile-shaped HTTP requests.
+// HTTPDuplexCarrier implements NNEP/3.0 zero-double-encryption binary pipelined HTTPDuplex.
 type HTTPDuplexCarrier struct {
 	cfg           EndpointConfig
 	routes        *EndpointRouteSelector
+	stack         *netdial.EndpointStack
+	ownsStack     bool
 	profile       traffic.TrafficProfile
 	customHeaders map[string]string
 	customQuery   map[string]string
+	concurrency   int
 }
 
 func NewHTTPDuplexCarrier(cfg EndpointConfig) (*HTTPDuplexCarrier, error) {
@@ -65,19 +73,81 @@ func NewHTTPDuplexCarrier(cfg EndpointConfig) (*HTTPDuplexCarrier, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &HTTPDuplexCarrier{cfg: cfg, routes: routes, profile: profile, customHeaders: headers, customQuery: query}, nil
+	stack, owned, err := resolveEndpointStack(cfg)
+	if err != nil {
+		return nil, err
+	}
+	conc := cfg.DuplexConcurrency
+	if conc <= 0 {
+		conc = duplexDefaultConcurrency
+	}
+	if conc > duplexMaxConcurrency {
+		conc = duplexMaxConcurrency
+	}
+	return &HTTPDuplexCarrier{
+		cfg:           cfg,
+		routes:        routes,
+		stack:         stack,
+		ownsStack:     owned,
+		profile:       profile,
+		customHeaders: headers,
+		customQuery:   query,
+		concurrency:   conc,
+	}, nil
 }
 
 func (c *HTTPDuplexCarrier) Mode() handshake.TransportMode {
 	return handshake.TransportHTTPDuplex
 }
 
-func (c *HTTPDuplexCarrier) controlFrame(op, channel string, frames []any, traceID [envelope.TraceIDSize]byte) ([]byte, error) {
-	payload := map[string]any{"op": op, "channel": channel}
-	if frames != nil {
-		payload["frames"] = frames
+func (c *HTTPDuplexCarrier) MaxFrameBytes() int {
+	if !traffic.IsBodyCarrier(c.profile.Request.Carrier.Type) {
+		return duplexNonBodyBatchMax
 	}
-	plain, err := ntlv.EncodeMap(payload)
+	return envelope.MaxFramePayloadBytes
+}
+
+func makeChannelToken(magic [envelope.MagicSize]byte) ([duplexChannelTokenSize]byte, error) {
+	var token [duplexChannelTokenSize]byte
+	token[0] = magic[0]
+	token[1] = magic[1]
+	token[2] = 0x3F
+	token[3] = 0x40
+	if _, err := rand.Read(token[4:]); err != nil {
+		return token, err
+	}
+	return token, nil
+}
+
+func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (*DialedStream, error) {
+	token, err := makeChannelToken(c.cfg.Keys.Magic)
+	if err != nil {
+		return nil, err
+	}
+	channelHex := hex.EncodeToString(token[:])
+
+	var clientSalt [envelope.SessionSaltSize]byte
+	if _, err := rand.Read(clientSalt[:]); err != nil {
+		return nil, err
+	}
+	traceID, err := envelope.NewTraceID()
+	if err != nil {
+		return nil, err
+	}
+	effSuites := effectivePreferredSuites(c.cfg.PreferredSuites)
+	suiteBytes := make([]byte, len(effSuites))
+	for i, s := range effSuites {
+		suiteBytes[i] = byte(s)
+	}
+	rawBinary := c.profile.Response.Carrier.Type == traffic.CarrierRawBody && c.profile.Response.Encoding == traffic.EncodingRaw
+
+	plain, err := ntlv.EncodeMap(map[string]any{
+		"op":          "duplex_open",
+		"channel":     channelHex,
+		"suites":      suiteBytes,
+		"client_salt": clientSalt[:],
+		"raw_binary":  rawBinary,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -85,46 +155,31 @@ func (c *HTTPDuplexCarrier) controlFrame(op, channel string, frames []any, trace
 	if err != nil {
 		return nil, err
 	}
-	return envelope.PackFrame(c.cfg.Keys, envelope.Header{
-		Mode: envelope.ModeUnaryRPC, Flags: envelope.FlagDuplex, EndpointID: c.cfg.EndpointID,
-		Nonce: nonce, TraceID: traceID,
+	openWire, err := envelope.PackFrame(c.cfg.Keys, envelope.Header{
+		Mode:        envelope.ModeUnaryRPC,
+		Flags:       envelope.FlagDuplex,
+		CipherSuite: effSuites[0],
+		EndpointID:  c.cfg.EndpointID,
+		Nonce:       nonce,
+		TraceID:     traceID,
 	}, plain)
-}
+	if err != nil {
+		return nil, err
+	}
 
-func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (mux.FrameTransport, error) {
-	var channelBytes [16]byte
-	if _, err := rand.Read(channelBytes[:]); err != nil {
-		return nil, err
-	}
-	channelID := hex.EncodeToString(channelBytes[:])
-	traceID, err := envelope.NewTraceID()
-	if err != nil {
-		return nil, err
-	}
-	wire, err := c.controlFrame("duplex_down", channelID, nil, traceID)
-	if err != nil {
-		return nil, err
-	}
 	downCtx, downCancel := context.WithCancel(context.Background())
-	req, err := newProfileHTTPRequest(downCtx, c.routes.Pick(downCtx), c.profile, c.customHeaders, c.customQuery, wire, time.Now())
+	req, err := newProfileHTTPRequest(downCtx, c.routes.Pick(downCtx), c.profile, c.customHeaders, c.customQuery, openWire, time.Now())
 	if err != nil {
 		downCancel()
 		return nil, err
 	}
-	downClient, err := buildHTTPClient(c.cfg, false, 0)
-	if err != nil {
-		downCancel()
-		return nil, err
-	}
+	downClient := c.stack.HTTPClient(false)
+	upClient := c.stack.HTTPClient(true)
 	upTimeout := c.cfg.Timeout
 	if upTimeout <= 0 {
 		upTimeout = DefaultTimeout
 	}
-	upClient, err := buildHTTPClient(c.cfg, true, upTimeout)
-	if err != nil {
-		downCancel()
-		return nil, err
-	}
+
 	type dialResult struct {
 		resp *http.Response
 		err  error
@@ -140,6 +195,7 @@ func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 			}
 		}
 	}()
+
 	dialTimeout := min(upTimeout, DefaultTimeout)
 	timer := time.NewTimer(dialTimeout)
 	defer timer.Stop()
@@ -158,33 +214,134 @@ func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 		downCancel()
 		return nil, classifyNetError(ctx.Err())
 	}
-	if resp.StatusCode != c.profile.Response.StatusCode {
+
+	if resp.StatusCode != c.profile.Response.StatusCode && resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
 		downCancel()
 		return nil, &TransportError{Code: ErrCodeUpgradeRejected, HTTPStatus: resp.StatusCode, Message: fmt.Sprintf("http duplex downlink rejected with HTTP %d", resp.StatusCode)}
-	}
-	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if mediaErr != nil || !strings.EqualFold(mediaType, "text/event-stream") {
-		_ = resp.Body.Close()
-		downCancel()
-		return nil, &TransportError{Code: ErrCodeUpgradeRejected, HTTPStatus: resp.StatusCode, Message: "http duplex downlink did not enter an SSE stream"}
 	}
 	if resp.ContentLength >= 0 {
 		_ = resp.Body.Close()
 		downCancel()
 		return nil, &TransportError{Code: ErrCodeUpgradeRejected, HTTPStatus: resp.StatusCode, Message: fmt.Sprintf("http duplex downlink was buffered to completion (Content-Length: %d)", resp.ContentLength)}
 	}
+
+	mediaType, _, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	isBinaryStream := mediaErr == nil && strings.EqualFold(mediaType, "application/octet-stream")
+	isSSEStream := mediaErr == nil && strings.EqualFold(mediaType, "text/event-stream")
+	if !isBinaryStream && !isSSEStream {
+		_ = resp.Body.Close()
+		downCancel()
+		return nil, &TransportError{Code: ErrCodeUpgradeRejected, HTTPStatus: resp.StatusCode, Message: fmt.Sprintf("http duplex downlink returned unsupported Content-Type %q", resp.Header.Get("Content-Type"))}
+	}
+
+	reader := bufio.NewReaderSize(resp.Body, duplexReadBufferBytes)
+
+	var onClose func()
+	if c.ownsStack {
+		onClose = c.stack.CloseIdleConnections
+	}
 	upCtx, upCancel := context.WithCancel(context.Background())
 	transport := &httpDuplexTransport{
-		cfg: c.cfg, routes: c.routes, profile: c.profile, customHeaders: c.customHeaders, customQuery: c.customQuery,
-		channelID: channelID, resp: resp, reader: bufio.NewReaderSize(resp.Body, duplexReadBufferBytes),
-		downClient: downClient, upClient: upClient,
-		downCancel: downCancel, upCtx: upCtx, upCancel: upCancel,
-		upCh: make(chan uplinkItem, 128), doneCh: make(chan struct{}),
+		cfg:            c.cfg,
+		routes:         c.routes,
+		profile:        c.profile,
+		customHeaders:  c.customHeaders,
+		customQuery:    c.customQuery,
+		channelToken:   token,
+		channelID:      channelHex,
+		binaryDownlink: isBinaryStream,
+		resp:           resp,
+		reader:         reader,
+		upClient:       upClient,
+		upTimeout:      upTimeout,
+		concurrency:    c.concurrency,
+		downCancel:     downCancel,
+		upCtx:          upCtx,
+		upCancel:       upCancel,
+		onClose:        onClose,
+		upCh:           make(chan uplinkItem, 256),
+		doneCh:         make(chan struct{}),
 	}
+
+	// Read the initial 64B+ stateless ModeHandshake|FlagResponse frame with caller ctx cancellation.
+	stopWatch := context.AfterFunc(ctx, func() {
+		_ = resp.Body.Close()
+		downCancel()
+	})
+	var firstFrame []byte
+	if isBinaryStream {
+		firstFrame, err = readRawStatelessFrame(reader)
+	} else {
+		firstFrame, err = transport.readSSEFrame()
+	}
+	stopWatch()
+	if err != nil {
+		_ = resp.Body.Close()
+		downCancel()
+		upCancel()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, classifyNetError(ctxErr)
+		}
+		return nil, classifyNetError(err)
+	}
+
+	codec, suite, err := completeSessionOpenResponse(c.cfg.Keys, firstFrame, clientSalt, traceID, c.cfg.PreferredSuites, time.Now())
+	if err != nil {
+		_ = resp.Body.Close()
+		downCancel()
+		upCancel()
+		return nil, err
+	}
+
 	transport.wg.Add(1)
 	go transport.uplinkLoop()
-	return transport, nil
+
+	return &DialedStream{
+		Transport: transport,
+		Codec:     codec,
+		Suite:     suite,
+	}, nil
+}
+
+func readRawStatelessFrame(r *bufio.Reader) ([]byte, error) {
+	var hdrBuf [envelope.HeaderSize]byte
+	if _, err := io.ReadFull(r, hdrBuf[:]); err != nil {
+		return nil, err
+	}
+	hdr, err := envelope.DecodeHeader(hdrBuf[:])
+	if err != nil {
+		return nil, err
+	}
+	if hdr.PayloadLen > envelope.MaxFramePayloadBytes {
+		return nil, &TransportError{Code: ErrCodeProtocolError, Message: "http duplex handshake payload exceeds 1 MiB"}
+	}
+	frame := make([]byte, envelope.MinFrameSize+int(hdr.PayloadLen))
+	copy(frame[:envelope.HeaderSize], hdrBuf[:])
+	if _, err := io.ReadFull(r, frame[envelope.HeaderSize:]); err != nil {
+		return nil, err
+	}
+	return frame, nil
+}
+
+func readRawSessionFrame(r *bufio.Reader) ([]byte, error) {
+	var hdrBuf [envelope.SessionHeaderSize]byte
+	if _, err := io.ReadFull(r, hdrBuf[:]); err != nil {
+		return nil, err
+	}
+	hdr, err := envelope.DecodeSessionHeader(hdrBuf[:])
+	if err != nil {
+		return nil, err
+	}
+	if hdr.PayloadLen > envelope.MaxFramePayloadBytes {
+		return nil, &TransportError{Code: ErrCodeProtocolError, Message: "http duplex session frame exceeds 1 MiB"}
+	}
+	frame := make([]byte, envelope.SessionMinFrameSize+int(hdr.PayloadLen))
+	copy(frame[:envelope.SessionHeaderSize], hdrBuf[:])
+	if _, err := io.ReadFull(r, frame[envelope.SessionHeaderSize:]); err != nil {
+		return nil, err
+	}
+	return frame, nil
 }
 
 type uplinkItem struct {
@@ -194,26 +351,31 @@ type uplinkItem struct {
 }
 
 type httpDuplexTransport struct {
-	cfg           EndpointConfig
-	routes        *EndpointRouteSelector
-	profile       traffic.TrafficProfile
-	customHeaders map[string]string
-	customQuery   map[string]string
-	channelID     string
-	resp          *http.Response
-	reader        *bufio.Reader
-	lineBuf       bytes.Buffer
-	eventBuf      bytes.Buffer
-	downClient    *http.Client
-	upClient      *http.Client
-	downCancel    context.CancelFunc
-	upCtx         context.Context
-	upCancel      context.CancelFunc
-	upCh          chan uplinkItem
-	pending       *uplinkItem
-	doneCh        chan struct{}
-	closeOnce     sync.Once
-	wg            sync.WaitGroup
+	cfg            EndpointConfig
+	routes         *EndpointRouteSelector
+	profile        traffic.TrafficProfile
+	customHeaders  map[string]string
+	customQuery    map[string]string
+	channelToken   [duplexChannelTokenSize]byte
+	channelID      string
+	binaryDownlink bool
+	resp           *http.Response
+	reader         *bufio.Reader
+	lineBuf        bytes.Buffer
+	eventBuf       bytes.Buffer
+	upClient       *http.Client
+	upTimeout      time.Duration
+	concurrency    int
+	downCancel     context.CancelFunc
+	upCtx          context.Context
+	upCancel       context.CancelFunc
+	onClose        func()
+	upCh           chan uplinkItem
+	pending        *uplinkItem
+	nextBatchSeq   atomic.Uint64
+	doneCh         chan struct{}
+	closeOnce      sync.Once
+	wg             sync.WaitGroup
 }
 
 func (t *httpDuplexTransport) ChannelID() string { return t.channelID }
@@ -276,12 +438,7 @@ func readSSEDataLineInto(reader *bufio.Reader, line, data *bytes.Buffer) (bool, 
 	return false, nil
 }
 
-func (t *httpDuplexTransport) ReadFrame(ctx context.Context) ([]byte, error) {
-	if ctx != nil {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-	}
+func (t *httpDuplexTransport) readSSEFrame() ([]byte, error) {
 	t.eventBuf.Reset()
 	for {
 		complete, err := readSSEDataLineInto(t.reader, &t.lineBuf, &t.eventBuf)
@@ -300,6 +457,18 @@ func (t *httpDuplexTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 		}
 		return wire, decErr
 	}
+}
+
+func (t *httpDuplexTransport) ReadFrame(ctx context.Context) ([]byte, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if t.binaryDownlink {
+		return readRawSessionFrame(t.reader)
+	}
+	return t.readSSEFrame()
 }
 
 func (t *httpDuplexTransport) decodeSSEFrame(data []byte) ([]byte, error) {
@@ -368,9 +537,13 @@ func (t *httpDuplexTransport) batchLimit() int {
 
 func (t *httpDuplexTransport) uplinkLoop() {
 	defer t.wg.Done()
+	sem := make(chan struct{}, t.concurrency)
+	var inflight sync.WaitGroup
+	defer inflight.Wait()
+
 	for {
 		var batch []uplinkItem
-		var totalBytes int
+		totalBytes := duplexUplinkHeaderSize
 	collect:
 		for {
 			var item uplinkItem
@@ -395,40 +568,52 @@ func (t *httpDuplexTransport) uplinkLoop() {
 				item.errCh <- item.ctx.Err()
 				continue
 			}
-			if len(batch) > 0 && totalBytes+len(item.wire)+5 > t.batchLimit() {
+			if len(batch) > 0 && totalBytes+len(item.wire) > t.batchLimit() {
 				t.pending = &item
 				break collect
 			}
 			batch = append(batch, item)
-			totalBytes += len(item.wire) + 5
+			totalBytes += len(item.wire)
 		}
 		if len(batch) == 0 {
 			continue
 		}
-		err := t.postBatch(batch)
-		for _, item := range batch {
-			item.errCh <- err
+
+		// Acquire pipeline concurrency slot before assigning BatchSeq so in-flight
+		// batches stay well inside the endpoint's capacity-8 reorder window.
+		select {
+		case sem <- struct{}{}:
+		case <-t.doneCh:
+			for _, item := range batch {
+				item.errCh <- io.ErrClosedPipe
+			}
+			return
 		}
-		if err != nil {
-			t.failQueued(err)
+
+		batchSeq := t.nextBatchSeq.Add(1) - 1
+		if batchSeq >= duplexCloseBatchSeq-1 {
+			<-sem
+			for _, item := range batch {
+				item.errCh <- io.ErrClosedPipe
+			}
 			go func() { _ = t.Close() }()
 			return
 		}
-	}
-}
-
-func (t *httpDuplexTransport) failQueued(err error) {
-	if t.pending != nil {
-		t.pending.errCh <- err
-		t.pending = nil
-	}
-	for {
-		select {
-		case item := <-t.upCh:
-			item.errCh <- err
-		default:
-			return
-		}
+		batchCopy := batch
+		inflight.Add(1)
+		go func() {
+			defer func() {
+				<-sem
+				inflight.Done()
+			}()
+			err := t.postBinaryBatch(batchSeq, batchCopy)
+			for _, item := range batchCopy {
+				item.errCh <- err
+			}
+			if err != nil {
+				go func() { _ = t.Close() }()
+			}
+		}()
 	}
 }
 
@@ -439,52 +624,22 @@ func (t *httpDuplexTransport) pickEndpoint(ctx context.Context) string {
 	return t.cfg.Endpoint
 }
 
-func (t *httpDuplexTransport) uplinkContext() context.Context {
-	if t.upCtx != nil {
-		return t.upCtx
+func (t *httpDuplexTransport) postBinaryBatch(batchSeq uint64, batch []uplinkItem) error {
+	totalLen := duplexUplinkHeaderSize
+	for _, item := range batch {
+		totalLen += len(item.wire)
 	}
-	return context.Background()
-}
+	payload := make([]byte, totalLen)
+	copy(payload[:duplexChannelTokenSize], t.channelToken[:])
+	binary.BigEndian.PutUint64(payload[duplexChannelTokenSize:duplexUplinkHeaderSize], batchSeq)
+	off := duplexUplinkHeaderSize
+	for _, item := range batch {
+		off += copy(payload[off:], item.wire)
+	}
 
-func (t *httpDuplexTransport) batchRequestContext(batch []uplinkItem) (context.Context, context.CancelFunc) {
-	base := t.uplinkContext()
-	if len(batch) == 1 && batch[0].ctx != nil {
-		reqCtx, cancel := context.WithCancel(base)
-		stop := context.AfterFunc(batch[0].ctx, cancel)
-		return reqCtx, func() {
-			stop()
-			cancel()
-		}
-	}
-	return context.WithCancel(base)
-}
-
-func (t *httpDuplexTransport) postBatch(batch []uplinkItem) error {
-	frames := make([]any, len(batch))
-	for index, item := range batch {
-		frames[index] = item.wire
-	}
-	traceID, err := envelope.NewTraceID()
-	if err != nil {
-		return err
-	}
-	plain, err := ntlv.EncodeMap(map[string]any{"op": "duplex_up", "channel": t.channelID, "frames": frames})
-	if err != nil {
-		return err
-	}
-	nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-	if err != nil {
-		return err
-	}
-	wire, err := envelope.PackFrame(t.cfg.Keys, envelope.Header{
-		Mode: envelope.ModeUnaryRPC, Flags: envelope.FlagDuplex, EndpointID: t.cfg.EndpointID, Nonce: nonce, TraceID: traceID,
-	}, plain)
-	if err != nil {
-		return err
-	}
-	reqCtx, cancelReq := t.batchRequestContext(batch)
+	reqCtx, cancelReq := context.WithTimeout(t.upCtx, t.upTimeout)
 	defer cancelReq()
-	req, err := newProfileHTTPRequest(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, wire, time.Now())
+	req, err := newProfileHTTPRequest(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, payload, time.Now())
 	if err != nil {
 		return err
 	}
@@ -492,49 +647,38 @@ func (t *httpDuplexTransport) postBatch(batch []uplinkItem) error {
 	if err != nil {
 		return classifyNetError(err)
 	}
-	defer resp.Body.Close()
-	var body io.Reader = resp.Body
-	if strings.EqualFold(strings.TrimSpace(resp.Header.Get("Content-Encoding")), "gzip") {
-		compressed, gzipErr := gzip.NewReader(io.LimitReader(resp.Body, int64(t.profile.MaxEncodedResponseBodyBytes())+1))
-		if gzipErr != nil {
-			return &TransportError{Code: ErrCodeProtocolError, Message: "invalid gzip response", Err: gzipErr}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+
+	if resp.StatusCode != t.profile.Response.StatusCode && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+		return &TransportError{
+			Code:       ErrCodeHTTPStatus,
+			HTTPStatus: resp.StatusCode,
+			Message:    fmt.Sprintf("HTTPDuplex binary uplink rejected with HTTP %d", resp.StatusCode),
 		}
-		defer compressed.Close()
-		body = compressed
-	}
-	limited, err := io.ReadAll(io.LimitReader(body, int64(t.profile.MaxEncodedResponseBodyBytes())+1))
-	if err != nil {
-		return classifyNetError(err)
-	}
-	if len(limited) > t.profile.MaxEncodedResponseBodyBytes() {
-		return &TransportError{Code: ErrCodeResponseTooLarge, HTTPStatus: resp.StatusCode, Message: "response exceeds configured carrier limit"}
-	}
-	ackWire, err := (traffic.HTTPFrameCodec{Profile: t.profile}).DecodeResponse(traffic.FrameResponse{
-		StatusCode: resp.StatusCode, Headers: resp.Header, Body: limited, Cookies: resp.Cookies(),
-	})
-	if err != nil {
-		code := ErrCodeProtocolError
-		if resp.StatusCode != t.profile.Response.StatusCode {
-			code = ErrCodeHTTPStatus
-		}
-		return &TransportError{Code: code, HTTPStatus: resp.StatusCode, Message: "invalid HTTPDuplex uplink response", Err: err}
-	}
-	header, plain, err := envelope.UnpackFrame(t.cfg.Keys, ackWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
-	if err != nil {
-		return &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "invalid HTTPDuplex acknowledgement", Err: err}
-	}
-	if header.Mode != envelope.ModeUnaryRPC || header.StreamID != 0 || header.Flags != envelope.FlagResponse|envelope.FlagDuplex || header.TraceID != traceID {
-		return &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "HTTPDuplex acknowledgement header mismatch"}
-	}
-	ack, err := ntlv.DecodeMap(plain)
-	if err != nil {
-		return &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "invalid HTTPDuplex acknowledgement payload", Err: err}
-	}
-	status, ok := ntlv.GetString(ack, "status")
-	if !ok || status != "ok" {
-		return &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "HTTPDuplex acknowledgement was not accepted"}
 	}
 	return nil
+}
+
+func (t *httpDuplexTransport) sendCloseMarker() {
+	if t.upClient == nil {
+		return
+	}
+	var marker [duplexUplinkHeaderSize]byte
+	copy(marker[:duplexChannelTokenSize], t.channelToken[:])
+	binary.BigEndian.PutUint64(marker[duplexChannelTokenSize:duplexUplinkHeaderSize], duplexCloseBatchSeq)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := newProfileHTTPRequest(ctx, t.pickEndpoint(ctx), t.profile, t.customHeaders, t.customQuery, marker[:], time.Now())
+	if err != nil {
+		return
+	}
+	resp, err := t.upClient.Do(req)
+	if err == nil && resp != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
+		_ = resp.Body.Close()
+	}
 }
 
 func (t *httpDuplexTransport) Close() error {
@@ -543,19 +687,17 @@ func (t *httpDuplexTransport) Close() error {
 		if t.upCancel != nil {
 			t.upCancel()
 		}
+		go t.sendCloseMarker()
 		if t.downCancel != nil {
 			t.downCancel()
 		}
 		if t.resp != nil && t.resp.Body != nil {
 			_ = t.resp.Body.Close()
 		}
-		if t.upClient != nil {
-			t.upClient.CloseIdleConnections()
-		}
-		if t.downClient != nil {
-			t.downClient.CloseIdleConnections()
-		}
 	})
 	t.wg.Wait()
+	if t.onClose != nil {
+		t.onClose()
+	}
 	return nil
 }

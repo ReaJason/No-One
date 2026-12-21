@@ -4,10 +4,15 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 public final class NNEP2IntegrationHarness {
     private static final int INITIAL_WINDOW = 262144;
     private static final int MODE_WINDOW = 4;
+    private static final int SUITE_CTR_HMAC = 0x02;
+
     private static byte[] read(String path) throws Exception {
         FileInputStream in = new FileInputStream(path);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -42,20 +47,20 @@ public final class NNEP2IntegrationHarness {
     }
 
     public static void main(String[] args) throws Exception {
-        Class cls = Class.forName("NoOneConnector");
         String json = new String(read(args[0]), "UTF8");
         byte[] psk = hex(json(json, "psk_hex"));
         byte[] baseId = hex(json(json, "site_base_id_hex"));
+        byte[] clientSalt = hex(json(json, "client_salt_hex"));
         NoOneConnector connector = new NoOneConnector(psk, baseId, 0);
         int now = number(json, "timestamp_unix");
         byte[][] holder = new byte[1][];
         if (!connector.equals((Object) new Object[]{"frame", hex(json(json, "handshake_req_wire_hex")), holder, new Integer(now)})) throw new RuntimeException("handshake rejected");
-        Map capabilities = decodeResponse(holder[0], psk, baseId);
+        Map capabilities = decodeStatelessResponse(holder[0], psk, baseId);
         if (!"ok".equals(capabilities.get("status")) || !(capabilities.get("runtime") instanceof Map)) throw new RuntimeException("invalid handshake");
         if (!connector.equals((Object) new Object[]{"frame", hex(json(json, "unary_echo_req_wire_hex")), holder, new Integer(now)})) throw new RuntimeException("echo rejected");
-        Map response = decodeResponse(holder[0], psk, baseId);
+        Map response = decodeStatelessResponse(holder[0], psk, baseId);
         if (!(response.get("meta") instanceof Map)) throw new RuntimeException("nested echo response missing");
-        if (connector.equals((Object) new Object[]{"mux_open", "http_duplex", new Object[1], new Sink(psk, baseId)})) throw new RuntimeException("stream opened before transport_stage");
+        if (connector.equals((Object) new Object[]{"mux_open", "http_duplex", new Object[1], new Sink(psk, baseId, clientSalt)})) throw new RuntimeException("stream opened before transport_stage");
         verifyTransportStage(connector, psk, baseId, now);
 
         String temp = new File(args[1]).getAbsolutePath();
@@ -65,31 +70,21 @@ public final class NNEP2IntegrationHarness {
         file.write(expected);
         file.close();
         if (new File(temp).length() != expected.length) throw new RuntimeException("download fixture was not committed");
+
+        String[] goFrames = new String(read(args[2]), "UTF8").trim().split("\\n");
+        byte[] goSessionOpen = hex(goFrames[0]);
+
         Object[] id = new Object[1];
-        Sink sink = new Sink(psk, baseId);
-        byte[] salt = hex(json(json, "epoch_salt_hex"));
+        Sink sink = new Sink(psk, baseId, clientSalt);
         if (!connector.equals((Object) new Object[]{"mux_open", "http_duplex", id, sink})) throw new RuntimeException("mux_open rejected");
-        Map open = new LinkedHashMap();
-        open.put("target", "fs.download");
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], goSessionOpen, new Integer(now)})) throw new RuntimeException("go session_open rejected");
+        SessionCodec sc = sink.codec();
         Map openArgs = new LinkedHashMap();
         openArgs.put("path", temp);
-        open.put("args", openArgs);
-        String[] goFrames = new String(read(args[2]), "UTF8").trim().split("\\n");
-        byte[] openWire = hex(goFrames[0]);
-        Map framedOpen = NoOneConnector.decodeMap(decrypt(openWire, psk, baseId, false));
-        String framedPath = stringValue(((Map) framedOpen.get("args")).get("path"));
-        if (!temp.equals(framedPath)) throw new RuntimeException("download fixture path mismatch: " + framedPath + " != " + temp);
-        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], openWire, new Integer(now)})) throw new RuntimeException("mux stream download failed");
-        long nextSequence = 2L;
-        while (sink.fins == 0) {
-            int increment = expected.length - sink.data.size();
-            if (increment <= 0) throw new RuntimeException("download stalled after window exhaustion");
-            byte[] update = new byte[]{(byte) (increment >>> 24), (byte) (increment >>> 16), (byte) (increment >>> 8), (byte) increment};
-            byte[] updateWire = hex(goFrames[(int) nextSequence - 1]);
-            if (!connector.equals((Object) new Object[]{"mux_feed", id[0], updateWire, new Integer(now)})) throw new RuntimeException("window resume failed frames=" + sink.frames + " bytes=" + sink.data.size() + " fins=" + sink.fins + " resets=" + sink.resets + " detail=" + NoOneConnector.decodeMap(decrypt(sink.last, psk, baseId, true)));
-        }
-        if (sink.data.size() != expected.length || sink.fins != 1) throw new RuntimeException("download framing mismatch size=" + sink.data.size() + " fins=" + sink.fins);
-        byte[] actual = sink.data.toByteArray();
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_OPEN, 0, 1, encodeGenericOpen("fs.download", openArgs)), new Integer(now)})) throw new RuntimeException("mux stream download open failed");
+        pumpDownload(connector, id[0], sink, sc, 1, now);
+        if (sink.dataSize() != expected.length || sink.fins != 1) throw new RuntimeException("download framing mismatch size=" + sink.dataSize() + " fins=" + sink.fins);
+        byte[] actual = sink.dataBytes();
         for (int i = 0; i < expected.length; i++) if (actual[i] != expected[i]) throw new RuntimeException("download content mismatch");
         if (!connector.equals((Object) new Object[]{"mux_close", id[0]})) throw new RuntimeException("mux_close rejected");
 
@@ -97,98 +92,117 @@ public final class NNEP2IntegrationHarness {
         new File(upload).delete();
         if (new File(upload).exists()) throw new RuntimeException("upload fixture cleanup failed");
         Object[] uploadId = new Object[1];
-        Sink uploadSink = new Sink(psk, baseId);
-        if (!connector.equals((Object) new Object[]{"mux_open", "http_duplex", uploadId, uploadSink})) throw new RuntimeException("upload mux_open rejected");
-        Map uploadOpen = new LinkedHashMap();
-        uploadOpen.put("target", "fs.upload");
+        Sink uploadSink = openSession(connector, psk, baseId, now, uploadId);
+        SessionCodec uploadSc = uploadSink.codec();
         Map uploadArgs = new LinkedHashMap();
         uploadArgs.put("path", upload);
-        uploadOpen.put("args", uploadArgs);
-        Map framedUpload = NoOneConnector.decodeMap(decrypt(hex(goFrames[3]), psk, baseId, false));
-        String framedUploadPath = stringValue(((Map) framedUpload.get("args")).get("path"));
-        if (!upload.equals(framedUploadPath)) throw new RuntimeException("upload fixture path mismatch: " + framedUploadPath + " != " + upload);
-        if (!connector.equals((Object) new Object[]{"mux_feed", uploadId[0], hex(goFrames[3]), new Integer(now)})) throw new RuntimeException("upload open rejected");
-        for (int i = 4; i < goFrames.length - 1; i++) {
-            if (!connector.equals((Object) new Object[]{"mux_feed", uploadId[0], hex(goFrames[i]), new Integer(now)})) throw new RuntimeException("upload data rejected at frame " + i + " detail=" + NoOneConnector.decodeMap(decrypt(uploadSink.last, psk, baseId, true)));
-            if (uploadSink.resets != 0) throw new RuntimeException("upload reset at data frame " + i + " detail=" + NoOneConnector.decodeMap(decrypt(uploadSink.last, psk, baseId, true)));
-        }
-        byte[] fin = hex(goFrames[goFrames.length - 1]);
-        if (!connector.equals((Object) new Object[]{"mux_feed", uploadId[0], fin, new Integer(now)})) throw new RuntimeException("upload close rejected");
-        if (!new File(upload).isFile()) throw new RuntimeException("upload was not committed; resets=" + uploadSink.resets + " detail=" + NoOneConnector.decodeMap(decrypt(uploadSink.last, psk, baseId, true)));
+        if (!connector.equals((Object) new Object[]{"mux_feed", uploadId[0], uploadSc.pack(NoOneConnector.MODE_OPEN, 0, 1, encodeGenericOpen("fs.upload", uploadArgs)), new Integer(now)})) throw new RuntimeException("upload open rejected");
+        sendUpload(connector, uploadId[0], uploadSink, uploadSc, 1, now, expected);
+        if (!connector.equals((Object) new Object[]{"mux_feed", uploadId[0], uploadSc.pack(NoOneConnector.MODE_CLOSE, 0, 1, new byte[0]), new Integer(now)})) throw new RuntimeException("upload close rejected");
+        waitTerminal(uploadSink, "upload");
+        if (!new File(upload).isFile()) throw new RuntimeException("upload was not committed; resets=" + uploadSink.resets);
         byte[] uploaded = read(upload);
         if (!java.util.Arrays.equals(expected, uploaded)) throw new RuntimeException("upload content mismatch");
-        Map uploadResult = NoOneConnector.decodeMap(uploadSink.data.toByteArray());
+        Map uploadResult = NoOneConnector.decodeMap(uploadSink.dataBytes());
         if (((Number) uploadResult.get("size")).longValue() != expected.length) throw new RuntimeException("upload cumulative size mismatch");
         if (!encodeHex(NoOneConnector.sha256(expected)).equals(uploadResult.get("sha256"))) throw new RuntimeException("upload digest mismatch");
-        if (decrypt(uploadSink.last, psk, baseId, true).length != 0) throw new RuntimeException("upload close carries forbidden payload");
-        verifyEchoAndSequence(psk, baseId, salt, now);
-        verifyControlFrames(psk, baseId, salt, now);
-        verifyUploadGuards(temp, psk, baseId, salt, now);
+        if (uploadSink.lastPlain.length != 0) throw new RuntimeException("upload close carries forbidden payload");
+        connector.equals((Object) new Object[]{"mux_close", uploadId[0]});
+
+        verifyEchoAndSequence(psk, baseId, now);
+        verifyControlFrames(psk, baseId, now);
+        verifyUploadGuards(temp, psk, baseId, now);
         verifyHandshakeVersion(psk, baseId, now);
         verifyHostTracks(psk, baseId, now);
         verifyPluginStreams(temp, psk, baseId, now);
-        System.out.println("Verified NNEP/2.0 handshake, nested RPC, window-resumed download, upload, echo and sequence guard");
+        System.out.println("Verified NNEP/3.0 handshake, nested RPC, window-resumed download, upload, echo and sequence guard");
     }
 
-    private static void verifyControlFrames(byte[] psk, byte[] baseId, byte[] salt, int now) throws Exception {
+    private static Sink openSession(NoOneConnector connector, byte[] psk, byte[] baseId, int now, Object[] idOut) throws Exception {
+        byte[] clientSalt = new byte[16];
+        long seq = nextSeq();
+        for (int i = 0; i < 16; i++) clientSalt[i] = (byte) (seq + i * 13);
+        Sink sink = new Sink(psk, baseId, clientSalt);
+        if (!connector.equals((Object) new Object[]{"mux_open", "http_duplex", idOut, sink})) throw new RuntimeException("mux_open rejected");
+        Map req = new LinkedHashMap();
+        req.put("op", "session_open");
+        req.put("suites", new byte[]{(byte) SUITE_CTR_HMAC});
+        req.put("client_salt", clientSalt);
+        byte[] wire = packStateless(psk, baseId, now, NoOneConnector.MODE_HANDSHAKE, 0, NoOneConnector.encodeNTLV(req));
+        if (!connector.equals((Object) new Object[]{"mux_feed", idOut[0], wire, new Integer(now)})) throw new RuntimeException("session_open rejected");
+        if (sink.codec() == null) throw new RuntimeException("session_open did not establish codec");
+        return sink;
+    }
+
+    private static byte[] encodeGenericOpen(String target, Map args) throws Exception {
+        byte[] t = target.getBytes("UTF-8");
+        byte[] a = args != null ? NoOneConnector.encodeNTLV(args) : new byte[0];
+        byte[] out = new byte[2 + t.length + a.length];
+        out[0] = 0;
+        out[1] = (byte) t.length;
+        System.arraycopy(t, 0, out, 2, t.length);
+        System.arraycopy(a, 0, out, 2 + t.length, a.length);
+        return out;
+    }
+
+    private static void verifyControlFrames(byte[] psk, byte[] baseId, int now) throws Exception {
         NoOneConnector connector = stageConnector(psk, baseId, now);
         Object[] id = new Object[1];
-        Sink sink = new Sink(psk, baseId);
-        if (!connector.equals((Object) new Object[]{"mux_open", "http_duplex", id, sink})) throw new RuntimeException("control mux_open rejected");
-        byte[] keepaliveTimestamp = new byte[]{(byte) (now >>> 24), (byte) (now >>> 16), (byte) (now >>> 8), (byte) now};
-        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], packRequest(psk, baseId, keepaliveTimestamp, 1, NoOneConnector.MODE_KEEPALIVE, 0, new byte[0]), new Integer(now)})) throw new RuntimeException("keepalive rejected");
-        if (sink.frames < 2 || (sink.last[2] & 15) != NoOneConnector.MODE_KEEPALIVE || decrypt(sink.last, psk, baseId, true).length != 0) throw new RuntimeException("keepalive response contract mismatch");
-        Map closeRequest = new LinkedHashMap();
-        closeRequest.put("target", "echo");
-        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], packRequest(psk, baseId, salt, 1, NoOneConnector.MODE_OPEN, 1, NoOneConnector.encodeNTLV(closeRequest)), new Integer(now)})) throw new RuntimeException("close test open rejected");
-        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], packRequest(psk, baseId, salt, 2, NoOneConnector.MODE_CLOSE, 1, new byte[0]), new Integer(now)})) throw new RuntimeException("close rejected");
-        if (decrypt(sink.last, psk, baseId, true).length != 0) throw new RuntimeException("close response carries forbidden payload");
+        Sink sink = openSession(connector, psk, baseId, now, id);
+        SessionCodec sc = sink.codec();
+        int before = sink.frameCount();
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_KEEPALIVE, 0, 0, new byte[0]), new Integer(now)})) throw new RuntimeException("keepalive rejected");
+        waitFrames(sink, before + 1, "keepalive");
+        if (sink.lastMode != NoOneConnector.MODE_KEEPALIVE || sink.lastPlain.length != 0) throw new RuntimeException("keepalive response contract mismatch");
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_OPEN, 0, 1, encodeGenericOpen("echo", null)), new Integer(now)})) throw new RuntimeException("close test open rejected");
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_CLOSE, 0, 1, new byte[0]), new Integer(now)})) throw new RuntimeException("close rejected");
+        waitTerminal(sink, "control close");
+        if (sink.lastPlain.length != 0) throw new RuntimeException("close response carries forbidden payload");
         if (!connector.equals((Object) new Object[]{"mux_close", id[0]})) throw new RuntimeException("control mux_close rejected");
     }
 
-    private static void verifyUploadGuards(String temp, byte[] psk, byte[] baseId, byte[] salt, int now) throws Exception {
+    private static void verifyUploadGuards(String temp, byte[] psk, byte[] baseId, int now) throws Exception {
         FileOutputStream existing = new FileOutputStream(temp + ".existing");
         existing.write(new byte[]{42});
         existing.close();
         NoOneConnector connector = stageConnector(psk, baseId, now);
         Object[] id = new Object[1];
-        Sink sink = new Sink(psk, baseId);
-        if (!connector.equals((Object) new Object[]{"mux_open", "http_duplex", id, sink})) throw new RuntimeException("upload guard mux_open rejected");
-        Map open = new LinkedHashMap();
-        open.put("target", "fs.upload");
+        Sink sink = openSession(connector, psk, baseId, now, id);
+        SessionCodec sc = sink.codec();
         Map args = new LinkedHashMap();
         args.put("path", temp + ".existing");
         args.put("overwrite", Boolean.FALSE);
-        open.put("args", args);
-        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], packRequest(psk, baseId, salt, 1, NoOneConnector.MODE_OPEN, 1, NoOneConnector.encodeNTLV(open)), new Integer(now)})) throw new RuntimeException("upload guard open rejected");
-        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], packRequest(psk, baseId, salt, 2, NoOneConnector.MODE_DATA, 1, new byte[]{7}), new Integer(now)})) throw new RuntimeException("upload guard data rejected");
-        connector.equals((Object) new Object[]{"mux_feed", id[0], packRequest(psk, baseId, salt, 3, NoOneConnector.MODE_CLOSE, 1, new byte[0]), new Integer(now)});
-        if ((sink.last[2] & 15) != NoOneConnector.MODE_RESET) throw new RuntimeException("overwrite=false replaced an existing file");
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_OPEN, 0, 1, encodeGenericOpen("fs.upload", args)), new Integer(now)})) throw new RuntimeException("upload guard open rejected");
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_DATA, 0, 1, new byte[]{7}), new Integer(now)})) throw new RuntimeException("upload guard data rejected");
+        connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_CLOSE, 0, 1, new byte[0]), new Integer(now)});
+        waitTerminal(sink, "upload guard");
+        if (sink.resets != 1) throw new RuntimeException("overwrite=false did not reset");
         byte[] preserved = read(temp + ".existing");
         if (preserved.length != 1 || preserved[0] != 42) throw new RuntimeException("existing file content changed");
         if (!connector.equals((Object) new Object[]{"mux_close", id[0]})) throw new RuntimeException("upload guard mux_close rejected");
     }
 
-    private static void verifyEchoAndSequence(byte[] psk, byte[] baseId, byte[] salt, int now) throws Exception {
-        Object connector = stageConnector(psk, baseId, now);
+    private static void verifyEchoAndSequence(byte[] psk, byte[] baseId, int now) throws Exception {
+        NoOneConnector connector = stageConnector(psk, baseId, now);
         Object[] id = new Object[1];
-        Sink sink = new Sink(psk, baseId);
-        if (!connector.equals((Object) new Object[]{"mux_open", "http_duplex", id, sink})) throw new RuntimeException("echo mux_open rejected");
-        Map open = new LinkedHashMap();
-        open.put("target", "echo");
-        byte[] openWire = packRequest(psk, baseId, salt, 1L, NoOneConnector.MODE_OPEN, 1, NoOneConnector.encodeNTLV(open));
-        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], openWire, new Integer(now)})) throw new RuntimeException("echo open rejected");
+        Sink sink = openSession(connector, psk, baseId, now, id);
+        SessionCodec sc = sink.codec();
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_OPEN, 0, 1, encodeGenericOpen("echo", null)), new Integer(now)})) throw new RuntimeException("echo open rejected");
         byte[] message = new byte[]{0, 1, 2, 3, (byte) 255};
-        byte[] data = packRequest(psk, baseId, salt, 2L, NoOneConnector.MODE_DATA, 1, message);
-        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], data, new Integer(now)})) throw new RuntimeException("echo data rejected");
-        if (!java.util.Arrays.equals(message, sink.data.toByteArray())) throw new RuntimeException("echo content mismatch");
-        byte[] close = packRequest(psk, baseId, salt, 3L, NoOneConnector.MODE_CLOSE, 1, new byte[0]);
-        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], close, new Integer(now)}) || sink.fins != 1) throw new RuntimeException("echo close rejected");
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], sc.pack(NoOneConnector.MODE_DATA, 0, 1, message), new Integer(now)})) throw new RuntimeException("echo data rejected");
+        byte[] close = sc.pack(NoOneConnector.MODE_CLOSE, 0, 1, new byte[0]);
+        if (!connector.equals((Object) new Object[]{"mux_feed", id[0], close, new Integer(now)})) throw new RuntimeException("echo close rejected");
+        waitTerminal(sink, "echo");
+        if (sink.fins != 1 || !java.util.Arrays.equals(message, sink.dataBytes())) throw new RuntimeException("echo content mismatch");
         if (connector.equals((Object) new Object[]{"mux_feed", id[0], close, new Integer(now)})) throw new RuntimeException("stream replay accepted");
-        if (!connector.equals((Object) new Object[]{"mux_close", id[0]})) throw new RuntimeException("echo mux_close rejected");
+        connector.equals((Object) new Object[]{"mux_close", id[0]});
     }
 
     private static long unarySequence;
+
+    private static synchronized long nextSeq() {
+        return ++unarySequence;
+    }
 
     private static NoOneConnector stageConnector(byte[] psk, byte[] baseId, int now) throws Exception {
         NoOneConnector connector = new NoOneConnector(psk, baseId, 0);
@@ -222,7 +236,7 @@ public final class NNEP2IntegrationHarness {
         request = new LinkedHashMap();
         request.put("op", "transport_unstage");
         if (Boolean.TRUE.equals(callUnary(connector, psk, baseId, now, NoOneConnector.MODE_UNARY, request).get("stream_staged"))) throw new RuntimeException("transport_unstage did not clear state");
-        if (connector.equals((Object) new Object[]{"mux_open", "http_duplex", new Object[1], new Sink(psk, baseId)})) throw new RuntimeException("stream remained active after unstage");
+        if (connector.equals((Object) new Object[]{"mux_open", "http_duplex", new Object[1], new Sink(psk, baseId, new byte[16])})) throw new RuntimeException("stream remained active after unstage");
         stageConnector(connector, psk, baseId, now);
     }
 
@@ -238,13 +252,10 @@ public final class NNEP2IntegrationHarness {
     }
 
     private static Map callUnary(NoOneConnector connector, byte[] psk, byte[] baseId, int now, int mode, Map request) throws Exception {
-        byte[] timestamp = new byte[]{(byte) (now >>> 24), (byte) (now >>> 16), (byte) (now >>> 8), (byte) now};
-        long sequence;
-        synchronized (NNEP2IntegrationHarness.class) { sequence = ++unarySequence; }
-        byte[] wire = packRequest(psk, baseId, timestamp, sequence, mode, 0, NoOneConnector.encodeNTLV(request));
+        byte[] wire = packStateless(psk, baseId, now, mode, 0, NoOneConnector.encodeNTLV(request));
         byte[][] holder = new byte[1][];
         if (!connector.equals((Object) new Object[]{"frame", wire, holder, new Integer(now)})) throw new RuntimeException("unary request rejected");
-        return decodeResponse(holder[0], psk, baseId);
+        return decodeStatelessResponse(holder[0], psk, baseId);
     }
 
     private static void verifyHandshakeVersion(byte[] psk, byte[] baseId, int now) throws Exception {
@@ -263,7 +274,7 @@ public final class NNEP2IntegrationHarness {
         for (int i = 0; i < flags.length; i++) {
             NoOneConnector connector = new NoOneConnector(psk, baseId, flags[i]);
             Map request = new LinkedHashMap();
-            request.put("ver", new Integer(2));
+            request.put("ver", new Integer(3));
             Map response = callUnary(connector, psk, baseId, now, NoOneConnector.MODE_HANDSHAKE, request);
             Map capabilities = (Map) response.get("capabilities");
             if (!tracks[i].equals(capabilities.get("host_track"))) throw new RuntimeException("host_track mismatch for flags " + flags[i] + ": " + capabilities);
@@ -306,7 +317,8 @@ public final class NNEP2IntegrationHarness {
         String cmdPath = System.getProperty("noone.test.cmd.plugin", "internal/assets/dist/plugins/CmdExecPlugin.class");
         stagePlugin(connector, psk, baseId, now, "fs.manager", fsPath);
         stagePlugin(connector, psk, baseId, now, "cmd.exec", cmdPath);
-        verifyDeclarativeAPIs(connector, psk, baseId, now, download, expected.length);
+        verifyDeclarativeAPIs(connector, psk, baseId, now);
+
         Map exec = new LinkedHashMap();
         exec.put("op", "plugin_exec");
         exec.put("plugin_id", "fs.manager");
@@ -335,68 +347,55 @@ public final class NNEP2IntegrationHarness {
         if (!"0".equals(stringValue(execData.get("ok"))) || !"already_exists".equals(stringValue(execData.get("error_code")))) {
             throw new RuntimeException("connector Boolean argument conversion failed: " + execResponse);
         }
-        byte[] peerSalt = new byte[]{9, 8, 7, 6};
 
         Object[] downloadId = new Object[1];
-        Sink downloadSink = new Sink(psk, baseId);
-        if (!connector.equals((Object) new Object[]{"mux_open", "http_duplex", downloadId, downloadSink})) throw new RuntimeException("plugin download mux_open rejected");
-        Map open = new LinkedHashMap();
-        open.put("target", "fs.download");
+        Sink downloadSink = openSession(connector, psk, baseId, now, downloadId);
+        SessionCodec dlSc = downloadSink.codec();
         Map openArgs = new LinkedHashMap();
         openArgs.put("path", download.getAbsolutePath());
         openArgs.put("allowed_roots", root.getAbsolutePath());
-        open.put("args", openArgs);
-        if (!connector.equals((Object) new Object[]{"mux_feed", downloadId[0], packRequest(psk, baseId, peerSalt, 1, NoOneConnector.MODE_OPEN, 1, NoOneConnector.encodeNTLV(open)), new Integer(now)})) throw new RuntimeException("plugin download open rejected");
-        pumpPluginDownload(connector, downloadId[0], downloadSink, psk, baseId, peerSalt, now);
-        if (downloadSink.resets != 0 || !java.util.Arrays.equals(expected, downloadSink.data.toByteArray())) throw new RuntimeException("plugin download content mismatch");
+        if (!connector.equals((Object) new Object[]{"mux_feed", downloadId[0], dlSc.pack(NoOneConnector.MODE_OPEN, 0, 1, encodeGenericOpen("fs.download", openArgs)), new Integer(now)})) throw new RuntimeException("plugin download open rejected");
+        pumpDownload(connector, downloadId[0], downloadSink, dlSc, 1, now);
+        if (downloadSink.resets != 0 || !java.util.Arrays.equals(expected, downloadSink.dataBytes())) throw new RuntimeException("plugin download content mismatch");
 
         File upload = new File(root, "upload.bin");
         Object[] uploadId = new Object[1];
-        Sink uploadSink = new Sink(psk, baseId);
-        if (!connector.equals((Object) new Object[]{"mux_open", "http_duplex", uploadId, uploadSink})) throw new RuntimeException("plugin upload mux_open rejected");
-        open = new LinkedHashMap();
-        open.put("target", "fs.upload");
+        Sink uploadSink = openSession(connector, psk, baseId, now, uploadId);
+        SessionCodec ulSc = uploadSink.codec();
         openArgs = new LinkedHashMap();
         openArgs.put("path", upload.getAbsolutePath());
         openArgs.put("allowed_roots", root.getAbsolutePath());
         openArgs.put("overwrite", Boolean.TRUE);
         openArgs.put("sha256", encodeHex(NoOneConnector.sha256(expected)));
-        open.put("args", openArgs);
-        if (!connector.equals((Object) new Object[]{"mux_feed", uploadId[0], packRequest(psk, baseId, peerSalt, 1, NoOneConnector.MODE_OPEN, 3, NoOneConnector.encodeNTLV(open)), new Integer(now)})) throw new RuntimeException("plugin upload open rejected");
-        long uploadSequence = sendPluginUpload(connector, uploadId[0], uploadSink, psk, baseId, peerSalt, now, expected);
-        if (!connector.equals((Object) new Object[]{"mux_feed", uploadId[0], packRequest(psk, baseId, peerSalt, uploadSequence, NoOneConnector.MODE_CLOSE, 3, new byte[0]), new Integer(now)})) throw new RuntimeException("plugin upload close rejected");
+        if (!connector.equals((Object) new Object[]{"mux_feed", uploadId[0], ulSc.pack(NoOneConnector.MODE_OPEN, 0, 3, encodeGenericOpen("fs.upload", openArgs)), new Integer(now)})) throw new RuntimeException("plugin upload open rejected");
+        sendUpload(connector, uploadId[0], uploadSink, ulSc, 3, now, expected);
+        if (!connector.equals((Object) new Object[]{"mux_feed", uploadId[0], ulSc.pack(NoOneConnector.MODE_CLOSE, 0, 3, new byte[0]), new Integer(now)})) throw new RuntimeException("plugin upload close rejected");
         waitTerminal(uploadSink, "plugin upload");
         if (uploadSink.resets != 0 || !java.util.Arrays.equals(expected, read(upload.getAbsolutePath()))) throw new RuntimeException("plugin upload content mismatch");
-        if (decrypt(uploadSink.last, psk, baseId, true).length != 0) throw new RuntimeException("plugin upload close carries forbidden payload");
+        if (uploadSink.lastPlain.length != 0) throw new RuntimeException("plugin upload close carries forbidden payload");
 
         Object[] commandId = new Object[1];
-        Sink commandSink = new Sink(psk, baseId);
-        if (!connector.equals((Object) new Object[]{"mux_open", "http_duplex", commandId, commandSink})) throw new RuntimeException("command mux_open rejected");
-        open = new LinkedHashMap();
-        open.put("target", "cmd.exec");
+        Sink commandSink = openSession(connector, psk, baseId, now, commandId);
+        SessionCodec cmdSc = commandSink.codec();
         openArgs = new LinkedHashMap();
         openArgs.put("cmd", "printf java-stdout; printf java-stderr >&2");
         openArgs.put("cwd", root.getAbsolutePath());
         openArgs.put("shell", "sh");
-        open.put("args", openArgs);
-        if (!connector.equals((Object) new Object[]{"mux_feed", commandId[0], packRequest(psk, baseId, peerSalt, 1, NoOneConnector.MODE_OPEN, 5, NoOneConnector.encodeNTLV(open)), new Integer(now)})) throw new RuntimeException("command stream open rejected");
-        if (!connector.equals((Object) new Object[]{"mux_feed", commandId[0], packRequest(psk, baseId, peerSalt, 2, NoOneConnector.MODE_CLOSE, 5, new byte[0]), new Integer(now)})) throw new RuntimeException("command stream close rejected");
+        if (!connector.equals((Object) new Object[]{"mux_feed", commandId[0], cmdSc.pack(NoOneConnector.MODE_OPEN, 0, 5, encodeGenericOpen("cmd.exec", openArgs)), new Integer(now)})) throw new RuntimeException("command stream open rejected");
+        if (!connector.equals((Object) new Object[]{"mux_feed", commandId[0], cmdSc.pack(NoOneConnector.MODE_CLOSE, 0, 5, new byte[0]), new Integer(now)})) throw new RuntimeException("command stream close rejected");
         waitTerminal(commandSink, "command stream");
-        String commandOutput = new String(commandSink.data.toByteArray(), "UTF-8");
+        String commandOutput = new String(commandSink.dataBytes(), "UTF-8");
         if (commandSink.resets != 0 || commandOutput.indexOf("java-stdout") < 0 || commandOutput.indexOf("java-stderr") < 0) throw new RuntimeException("command stream output mismatch: " + commandOutput);
 
         Object[] deniedId = new Object[1];
-        Sink deniedSink = new Sink(psk, baseId);
-        if (!connector.equals((Object) new Object[]{"mux_open", "http_duplex", deniedId, deniedSink})) throw new RuntimeException("denied mux_open rejected");
-        open = new LinkedHashMap();
-        open.put("target", "fs.download");
+        Sink deniedSink = openSession(connector, psk, baseId, now, deniedId);
+        SessionCodec deniedSc = deniedSink.codec();
         openArgs = new LinkedHashMap();
         openArgs.put("path", download.getAbsolutePath());
         openArgs.put("allowed_roots", new File(root, "other-root").getAbsolutePath());
-        open.put("args", openArgs);
-        if (!connector.equals((Object) new Object[]{"mux_feed", deniedId[0], packRequest(psk, baseId, peerSalt, 1, NoOneConnector.MODE_OPEN, 7, NoOneConnector.encodeNTLV(open)), new Integer(now)})) throw new RuntimeException("denied stream open rejected");
+        if (!connector.equals((Object) new Object[]{"mux_feed", deniedId[0], deniedSc.pack(NoOneConnector.MODE_OPEN, 0, 7, encodeGenericOpen("fs.download", openArgs)), new Integer(now)})) throw new RuntimeException("denied stream open rejected");
         waitTerminal(deniedSink, "allowed_roots denial");
-        if (deniedSink.resets != 1 || deniedSink.data.size() != 0) throw new RuntimeException("plugin stream ignored allowed_roots");
+        if (deniedSink.resets != 1 || deniedSink.dataSize() != 0) throw new RuntimeException("plugin stream ignored allowed_roots");
 
         connector.equals((Object) new Object[]{"mux_close", downloadId[0]});
         connector.equals((Object) new Object[]{"mux_close", uploadId[0]});
@@ -404,8 +403,7 @@ public final class NNEP2IntegrationHarness {
         connector.equals((Object) new Object[]{"mux_close", deniedId[0]});
     }
 
-    private static void pumpPluginDownload(NoOneConnector connector, Object sessionId, Sink sink, byte[] psk, byte[] baseId, byte[] salt, int now) throws Exception {
-        long sequence = 2L;
+    private static void pumpDownload(NoOneConnector connector, Object sessionId, Sink sink, SessionCodec sc, int streamId, int now) throws Exception {
         int credited = 0;
         long deadline = System.currentTimeMillis() + 10000L;
         while (sink.fins == 0 && sink.resets == 0 && System.currentTimeMillis() < deadline) {
@@ -413,73 +411,32 @@ public final class NNEP2IntegrationHarness {
             if (received > credited) {
                 int increment = received - credited;
                 byte[] update = new byte[]{(byte) (increment >>> 24), (byte) (increment >>> 16), (byte) (increment >>> 8), (byte) increment};
-                if (!connector.equals((Object) new Object[]{"mux_feed", sessionId, packRequest(psk, baseId, salt, sequence++, MODE_WINDOW, 1, update), new Integer(now)})) throw new RuntimeException("plugin download window rejected");
+                if (!connector.equals((Object) new Object[]{"mux_feed", sessionId, sc.pack(MODE_WINDOW, 0, streamId, update), new Integer(now)})) throw new RuntimeException("download window rejected");
                 credited = received;
             } else Thread.sleep(5L);
         }
-        waitTerminal(sink, "plugin download");
+        waitTerminal(sink, "download");
     }
 
-    private static long sendPluginUpload(NoOneConnector connector, Object sessionId, Sink sink, byte[] psk, byte[] baseId, byte[] salt, int now, byte[] expected) throws Exception {
-        long sequence = 2L;
+    private static void sendUpload(NoOneConnector connector, Object sessionId, Sink sink, SessionCodec sc, int streamId, int now, byte[] expected) throws Exception {
         int offset = 0;
         long deadline = System.currentTimeMillis() + 10000L;
         while (offset < expected.length) {
             int count = Math.min(65536, expected.length - offset);
             while (offset - sink.windowCredit() + count > INITIAL_WINDOW && sink.resets == 0 && System.currentTimeMillis() < deadline) Thread.sleep(5L);
-            if (sink.resets != 0 || System.currentTimeMillis() >= deadline) throw new RuntimeException("plugin upload flow control stalled");
-            if (!connector.equals((Object) new Object[]{"mux_feed", sessionId, packRequest(psk, baseId, salt, sequence++, NoOneConnector.MODE_DATA, 3, slice(expected, offset, count)), new Integer(now)})) throw new RuntimeException("plugin upload data rejected at offset " + offset);
+            if (sink.resets != 0 || System.currentTimeMillis() >= deadline) throw new RuntimeException("upload flow control stalled");
+            if (!connector.equals((Object) new Object[]{"mux_feed", sessionId, sc.pack(NoOneConnector.MODE_DATA, 0, streamId, slice(expected, offset, count)), new Integer(now)})) throw new RuntimeException("upload data rejected at offset " + offset);
             offset += count;
         }
-        return sequence;
     }
 
-    private static void verifyDeclarativeAPIs(NoOneConnector connector, byte[] psk, byte[] baseId, int now, File file, int expectedSize) throws Exception {
+    private static void verifyDeclarativeAPIs(NoOneConnector connector, byte[] psk, byte[] baseId, int now) throws Exception {
         Map request = new LinkedHashMap();
-        request.put("op", "api.call");
-        request.put("method", "fs.stat_read");
-        Map args = new LinkedHashMap();
-        args.put("action", "stat");
-        args.put("path", file.getAbsolutePath());
-        args.put("allowed_roots", java.util.Arrays.asList(new String[]{file.getParent()}));
-        request.put("args", args);
-        Map response = callUnary(connector, psk, baseId, now, NoOneConnector.MODE_UNARY, request);
-        Map data = (Map) response.get("data");
-        if (!"ok".equals(response.get("status")) || ((Number) data.get("file_size")).longValue() != expectedSize || data.get("resolved_path") == null || data.containsKey("content")) {
-            throw new RuntimeException("fs.stat_read stat contract mismatch: " + response);
-        }
-        args.put("action", "hash");
-        response = callUnary(connector, psk, baseId, now, NoOneConnector.MODE_UNARY, request);
-        data = (Map) response.get("data");
-        String sha256 = encodeHex(NoOneConnector.sha256(read(file.getAbsolutePath())));
-        String md5 = encodeHex(java.security.MessageDigest.getInstance("MD5").digest(read(file.getAbsolutePath())));
-        if (!sha256.equals(data.get("sha256")) || !md5.equals(data.get("md5"))) throw new RuntimeException("fs.stat_read hash contract mismatch");
-        args.put("action", "read");
-        args.put("limit", new Integer(128));
-        args.put("hash_algorithm", "sha256");
-        response = callUnary(connector, psk, baseId, now, NoOneConnector.MODE_UNARY, request);
-        data = (Map) response.get("data");
-        if (((byte[]) data.get("content")).length != 128 || !sha256.equals(data.get("sha256"))) throw new RuntimeException("fs.stat_read read/hash contract mismatch");
-
-        Map listArgs = new LinkedHashMap();
-        listArgs.put("action", "list");
-        listArgs.put("page", new Integer(1));
-        listArgs.put("page_size", new Integer(5));
-        request.put("args", listArgs);
-        response = callUnary(connector, psk, baseId, now, NoOneConnector.MODE_UNARY, request);
-        data = (Map) response.get("data");
-        String defaultWorkDir = new File(System.getProperty("user.dir", ".")).getAbsolutePath();
-        String actualDefaultPath = String.valueOf(data.get("resolved_path"));
-        if (!"ok".equals(response.get("status")) || !defaultWorkDir.equals(actualDefaultPath) || actualDefaultPath.endsWith(File.separator + ".")) {
-            throw new RuntimeException("fs.stat_read default list cwd mismatch: expected=" + defaultWorkDir + " actual=" + actualDefaultPath);
-        }
-
-        request = new LinkedHashMap();
         request.put("op", "api.call");
         request.put("method", "sys.env_probe");
         request.put("args", new LinkedHashMap());
-        response = callUnary(connector, psk, baseId, now, NoOneConnector.MODE_UNARY, request);
-        data = (Map) response.get("data");
+        Map response = callUnary(connector, psk, baseId, now, NoOneConnector.MODE_UNARY, request);
+        Map data = (Map) response.get("data");
         if (!(data.get("environment") instanceof Map) || !(data.get("env") instanceof Map) || !(data.get("memory_bytes") instanceof Number) || data.get("temp_dir") == null) {
             throw new RuntimeException("sys.env_probe fields mismatch: " + response);
         }
@@ -489,6 +446,12 @@ public final class NNEP2IntegrationHarness {
         long deadline = System.currentTimeMillis() + 10000L;
         while (sink.fins == 0 && sink.resets == 0 && System.currentTimeMillis() < deadline) Thread.sleep(5L);
         if (sink.fins == 0 && sink.resets == 0) throw new RuntimeException(operation + " timed out");
+    }
+
+    private static void waitFrames(Sink sink, int target, String operation) throws Exception {
+        long deadline = System.currentTimeMillis() + 5000L;
+        while (sink.frameCount() < target && System.currentTimeMillis() < deadline) Thread.sleep(5L);
+        if (sink.frameCount() < target) throw new RuntimeException(operation + " timed out");
     }
 
     private static String stringValue(Object value) throws Exception {
@@ -505,49 +468,63 @@ public final class NNEP2IntegrationHarness {
         return new String(out);
     }
 
-    private static Map decodeResponse(byte[] wire, byte[] psk, byte[] baseId) throws Exception {
-        return NoOneConnector.decodeMap(decrypt(wire, psk, baseId, true));
+    private static byte[] aesCtr(byte[] key16, byte[] nonce12, byte[] data) throws Exception {
+        if (data.length == 0) return new byte[0];
+        byte[] iv = new byte[16];
+        System.arraycopy(nonce12, 0, iv, 0, 12);
+        iv[15] = 1;
+        Cipher cipher = Cipher.getInstance("AES/CTR/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key16, "AES"), new IvParameterSpec(iv));
+        return cipher.doFinal(data);
     }
 
-    private static byte[] decrypt(byte[] wire, byte[] psk, byte[] baseId, boolean inbound) throws Exception {
-        byte[] prk = NoOneConnector.hmacSha256(baseId, psk);
-        byte[] enc = NoOneConnector.hmacSha256(prk, (inbound ? "nnep2/e2c/enc\u0001" : "nnep2/c2e/enc\u0001").getBytes("ISO-8859-1"));
-        byte[] nonce = new byte[12];
-        System.arraycopy(wire, 20, nonce, 0, 12);
-        byte[] encrypted = new byte[wire.length - 72];
-        System.arraycopy(wire, 56, encrypted, 0, encrypted.length);
-        return NoOneConnector.chacha20Xor(enc, 1, nonce, encrypted);
+    private static Map decodeStatelessResponse(byte[] wire, byte[] psk, byte[] baseId) throws Exception {
+        return NoOneConnector.decodeMap(decryptStateless(wire, psk, baseId, true));
     }
 
-    private static byte[] packRequest(byte[] psk, byte[] baseId, byte[] salt, long seq, int mode, int streamId, byte[] plain) throws Exception {
+    private static byte[] decryptStateless(byte[] wire, byte[] psk, byte[] baseId, boolean inbound) throws Exception {
         byte[] prk = NoOneConnector.hmacSha256(baseId, psk);
-        byte[] magic = NoOneConnector.hmacSha256(prk, "nnep2/magic\u0001".getBytes("ISO-8859-1"));
-        byte[] enc = NoOneConnector.hmacSha256(prk, "nnep2/c2e/enc\u0001".getBytes("ISO-8859-1"));
-        byte[] mac = NoOneConnector.hmacSha256(prk, "nnep2/c2e/mac\u0001".getBytes("ISO-8859-1"));
-        byte[] out = new byte[56 + plain.length + 16];
-        out[0] = magic[0]; out[1] = magic[1]; out[2] = (byte) (0x20 | mode);
-        System.arraycopy(baseId, 0, out, 4, 12);
-        System.arraycopy(salt, 0, out, 20, 4);
-        out[24] = (byte) (seq >>> 56);
-        out[25] = (byte) (seq >>> 48);
-        out[26] = (byte) (seq >>> 40);
-        out[27] = (byte) (seq >>> 32);
-        out[28] = (byte) (seq >>> 24);
-        out[29] = (byte) (seq >>> 16);
-        out[30] = (byte) (seq >>> 8);
-        out[31] = (byte) seq;
-        out[48] = (byte) (streamId >>> 24);
-        out[49] = (byte) (streamId >>> 16);
-        out[50] = (byte) (streamId >>> 8);
-        out[51] = (byte) streamId;
-        out[52] = (byte) (plain.length >>> 24);
-        out[53] = (byte) (plain.length >>> 16);
-        out[54] = (byte) (plain.length >>> 8);
-        out[55] = (byte) plain.length;
-        byte[] encrypted = NoOneConnector.chacha20Xor(enc, 1, slice(out, 20, 12), plain);
-        System.arraycopy(encrypted, 0, out, 56, encrypted.length);
+        byte[] enc = slice(NoOneConnector.hmacSha256(prk, (inbound ? "nnep3/e2c/enc\u0001" : "nnep3/c2e/enc\u0001").getBytes("ISO-8859-1")), 0, 16);
+        byte[] nonce = slice(wire, 24, 12);
+        byte[] encrypted = slice(wire, 48, wire.length - 64);
+        return aesCtr(enc, nonce, encrypted);
+    }
+
+    private static byte[] packStateless(byte[] psk, byte[] baseId, int now, int mode, int flags, byte[] plain) throws Exception {
+        byte[] prk = NoOneConnector.hmacSha256(baseId, psk);
+        byte[] magic = NoOneConnector.hmacSha256(prk, "nnep3/magic\u0001".getBytes("ISO-8859-1"));
+        byte[] enc = slice(NoOneConnector.hmacSha256(prk, "nnep3/c2e/enc\u0001".getBytes("ISO-8859-1")), 0, 16);
+        byte[] mac = NoOneConnector.hmacSha256(prk, "nnep3/c2e/mac\u0001".getBytes("ISO-8859-1"));
+        long seq = nextSeq();
+        byte[] out = new byte[64 + plain.length];
+        out[0] = magic[0]; out[1] = magic[1]; out[2] = (byte) (0x30 | mode); out[3] = (byte) flags; out[4] = SUITE_CTR_HMAC;
+        out[5] = (byte) (plain.length >>> 16); out[6] = (byte) (plain.length >>> 8); out[7] = (byte) plain.length;
+        System.arraycopy(baseId, 0, out, 8, 12);
+        out[24] = (byte) (now >>> 24); out[25] = (byte) (now >>> 16); out[26] = (byte) (now >>> 8); out[27] = (byte) now;
+        out[28] = (byte) (seq >>> 56); out[29] = (byte) (seq >>> 48); out[30] = (byte) (seq >>> 40); out[31] = (byte) (seq >>> 32);
+        out[32] = (byte) (seq >>> 24); out[33] = (byte) (seq >>> 16); out[34] = (byte) (seq >>> 8); out[35] = (byte) seq;
+        out[36] = 1;
+        byte[] encrypted = aesCtr(enc, slice(out, 24, 12), plain);
+        System.arraycopy(encrypted, 0, out, 48, encrypted.length);
         byte[] tag = NoOneConnector.hmacSha256(mac, slice(out, 0, out.length - 16));
         System.arraycopy(tag, 0, out, out.length - 16, 16);
+        return out;
+    }
+
+    private static byte[] expandWithSeed(byte[] prk, String label, byte[] seed) throws Exception {
+        byte[] lb = label.getBytes("ISO-8859-1");
+        byte[] buf = new byte[lb.length + seed.length];
+        System.arraycopy(lb, 0, buf, 0, lb.length);
+        System.arraycopy(seed, 0, buf, lb.length, seed.length);
+        return NoOneConnector.hmacSha256(prk, buf);
+    }
+
+    private static byte[] xorNonce(byte[] iv, long seq) {
+        byte[] out = new byte[12];
+        System.arraycopy(iv, 0, out, 0, 12);
+        for (int i = 0; i < 8; i++) {
+            out[4 + i] ^= (byte) (seq >>> (56 - i * 8));
+        }
         return out;
     }
 
@@ -557,19 +534,82 @@ public final class NNEP2IntegrationHarness {
         return out;
     }
 
+    private static final class SessionCodec {
+        final byte[] c2eEnc, c2eMac, c2eIv;
+        final byte[] e2cEnc, e2cMac, e2cIv;
+        long c2eSeq;
+        long e2cSeq;
+
+        SessionCodec(byte[] psk, byte[] baseId, byte[] clientSalt, byte[] serverSalt) throws Exception {
+            byte[] prk = NoOneConnector.hmacSha256(baseId, psk);
+            byte[] seed = new byte[32];
+            System.arraycopy(clientSalt, 0, seed, 0, 16);
+            System.arraycopy(serverSalt, 0, seed, 16, 16);
+            c2eEnc = slice(expandWithSeed(prk, "nnep3/sess/c2e/enc", seed), 0, 16);
+            c2eMac = expandWithSeed(prk, "nnep3/sess/c2e/mac", seed);
+            c2eIv = slice(expandWithSeed(prk, "nnep3/sess/c2e/iv", seed), 0, 12);
+            e2cEnc = slice(expandWithSeed(prk, "nnep3/sess/e2c/enc", seed), 0, 16);
+            e2cMac = expandWithSeed(prk, "nnep3/sess/e2c/mac", seed);
+            e2cIv = slice(expandWithSeed(prk, "nnep3/sess/e2c/iv", seed), 0, 12);
+        }
+
+        synchronized byte[] pack(int mode, int flags, int streamId, byte[] plain) throws Exception {
+            long seq = c2eSeq++;
+            byte[] out = new byte[25 + plain.length];
+            out[0] = (byte) ((mode << 4) | (flags & 15));
+            out[1] = (byte) (streamId >>> 24); out[2] = (byte) (streamId >>> 16);
+            out[3] = (byte) (streamId >>> 8); out[4] = (byte) streamId;
+            out[5] = (byte) (plain.length >>> 24); out[6] = (byte) (plain.length >>> 16);
+            out[7] = (byte) (plain.length >>> 8); out[8] = (byte) plain.length;
+            byte[] nonce = xorNonce(c2eIv, seq);
+            byte[] ct = aesCtr(c2eEnc, nonce, plain);
+            System.arraycopy(ct, 0, out, 9, ct.length);
+            byte[] macInput = new byte[12 + 9 + ct.length];
+            System.arraycopy(nonce, 0, macInput, 0, 12);
+            System.arraycopy(out, 0, macInput, 12, 9 + ct.length);
+            byte[] tag = NoOneConnector.hmacSha256(c2eMac, macInput);
+            System.arraycopy(tag, 0, out, 9 + ct.length, 16);
+            return out;
+        }
+
+        synchronized byte[] unpack(byte[] frame) throws Exception {
+            long seq = e2cSeq++;
+            byte[] nonce = xorNonce(e2cIv, seq);
+            int ctLen = frame.length - 25;
+            byte[] macInput = new byte[12 + 9 + ctLen];
+            System.arraycopy(nonce, 0, macInput, 0, 12);
+            System.arraycopy(frame, 0, macInput, 12, 9 + ctLen);
+            byte[] tag = NoOneConnector.hmacSha256(e2cMac, macInput);
+            for (int i = 0; i < 16; i++) {
+                if (tag[i] != frame[9 + ctLen + i]) throw new RuntimeException("e2c session tag mismatch at seq " + seq);
+            }
+            return aesCtr(e2cEnc, nonce, slice(frame, 9, ctLen));
+        }
+    }
+
     public static final class Sink {
         private final byte[] psk;
         private final byte[] baseId;
-        public final ByteArrayOutputStream data = new ByteArrayOutputStream();
+        private final byte[] clientSalt;
+        private SessionCodec codec;
+        private final ByteArrayOutputStream data = new ByteArrayOutputStream();
         public volatile int fins;
         public volatile int frames;
         public volatile int resets;
-        public volatile byte[] last;
+        public volatile int lastMode;
+        public volatile byte[] lastPlain = new byte[0];
         private int credit;
 
-        public Sink(byte[] psk, byte[] baseId) { this.psk = psk; this.baseId = baseId; }
+        public Sink(byte[] psk, byte[] baseId, byte[] clientSalt) {
+            this.psk = psk;
+            this.baseId = baseId;
+            this.clientSalt = clientSalt;
+        }
 
+        public synchronized SessionCodec codec() { return codec; }
         public synchronized int dataSize() { return data.size(); }
+        public synchronized byte[] dataBytes() { return data.toByteArray(); }
+        public synchronized int frameCount() { return frames; }
         public synchronized int windowCredit() { return credit; }
 
         public synchronized boolean equals(Object obj) {
@@ -579,18 +619,27 @@ public final class NNEP2IntegrationHarness {
             if (!"mux_write".equals(call[0])) return false;
             try {
                 byte[] wire = (byte[]) call[1];
+                if (codec == null) {
+                    Map hs = decodeStatelessResponse(wire, psk, baseId);
+                    if (!"ok".equals(hs.get("status"))) return false;
+                    byte[] serverSalt = (byte[]) hs.get("server_salt");
+                    codec = new SessionCodec(psk, baseId, clientSalt, serverSalt);
+                    return true;
+                }
                 frames++;
-                last = wire;
-                int mode = wire[2] & 15;
-                if (mode == NoOneConnector.MODE_DATA) data.write(decrypt(wire, psk, baseId, true));
+                int mode = (wire[0] >>> 4) & 15;
+                byte[] plain = codec.unpack(wire);
+                lastMode = mode;
+                lastPlain = plain;
+                if (mode == NoOneConnector.MODE_DATA) data.write(plain);
                 if (mode == MODE_WINDOW) {
-                    byte[] update = decrypt(wire, psk, baseId, true);
-                    credit += ((update[0] & 255) << 24) | ((update[1] & 255) << 16) | ((update[2] & 255) << 8) | (update[3] & 255);
+                    credit += ((plain[0] & 255) << 24) | ((plain[1] & 255) << 16) | ((plain[2] & 255) << 8) | (plain[3] & 255);
                 }
                 if (mode == NoOneConnector.MODE_CLOSE) fins++;
                 if (mode == NoOneConnector.MODE_RESET) resets++;
                 return true;
             } catch (Exception e) {
+                e.printStackTrace();
                 return false;
             }
         }

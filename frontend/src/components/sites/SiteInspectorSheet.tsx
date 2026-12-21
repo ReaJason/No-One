@@ -41,6 +41,7 @@ import {
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
+import { computeSiteProxyChain, resolveSiteProxyMode } from '@/lib/siteProxy';
 import { canShareSite, getShareSiteDisabledReason } from '@/lib/siteShare';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
 import { hasTrafficProfileDrift, shortContractHash } from '@/lib/trafficProfile';
@@ -48,6 +49,7 @@ import type { Site, SiteTab } from '@/types';
 
 interface Props {
   site: Site | null;
+  allSites?: Site[];
   groupPath: string;
   isOpenWindow: boolean;
   rttMs?: number;
@@ -64,6 +66,7 @@ interface Props {
 
 export const SiteInspectorSheet: React.FC<Props> = ({
   site,
+  allSites = [],
   groupPath,
   isOpenWindow,
   rttMs,
@@ -314,12 +317,35 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                 label={t('sites.inspector_proxy')}
                 valueClassName="font-mono wrap-anywhere"
               >
-                <TruncatedTooltip
-                  className="block font-mono text-foreground"
-                  content={site.proxy_display || undefined}
-                >
-                  {site.proxy_display || t('common.none')}
-                </TruncatedTooltip>
+                {(() => {
+                  const mode = resolveSiteProxyMode(site);
+                  if (mode === 'site_proxy' && site.proxy_site_id) {
+                    const chain = computeSiteProxyChain(site.proxy_site_id, allSites, {
+                      currentSiteId: site.id,
+                    });
+                    const chainText =
+                      chain.hops.length > 0
+                        ? chain.hops.map((h) => h.name).join(' → ')
+                        : site.proxy_site_id;
+                    return (
+                      <TruncatedTooltip
+                        className="block font-mono text-primary"
+                        content={chainText}
+                        data-testid="inspector-proxy-chain"
+                      >
+                        {chainText}
+                      </TruncatedTooltip>
+                    );
+                  }
+                  return (
+                    <TruncatedTooltip
+                      className="block font-mono text-foreground"
+                      content={site.proxy_display || undefined}
+                    >
+                      {site.proxy_display || t('common.none')}
+                    </TruncatedTooltip>
+                  );
+                })()}
               </PropertyItem>
 
               <PropertyItem

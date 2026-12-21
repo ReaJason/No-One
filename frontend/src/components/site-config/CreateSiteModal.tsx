@@ -125,12 +125,14 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   const submitDisabled =
     c.isBusy ||
     Boolean(c.endpointError) ||
+    Boolean(c.proxyError) ||
     c.hasKeyValueError ||
     Boolean(c.tlsJa3Error) ||
     Boolean(c.trafficJsonError) ||
     c.trafficRawHttpError;
   let submitDisabledReason: string | undefined;
   if (c.endpointError) submitDisabledReason = c.endpointError;
+  else if (c.proxyError) submitDisabledReason = c.proxyError;
   else if (c.hasKeyValueError) submitDisabledReason = t('modal.kv_empty_key_error');
   else if (c.tlsJa3Error) submitDisabledReason = c.tlsJa3Error;
   else if (c.trafficJsonError || c.trafficRawHttpError)
@@ -139,6 +141,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   const testDisabled =
     !c.endpoint.trim() ||
     Boolean(c.endpointError) ||
+    Boolean(c.proxyError) ||
     c.hasKeyValueError ||
     Boolean(c.tlsJa3Error) ||
     c.isBusy ||
@@ -418,7 +421,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   runtimeLabel={runtimeMeta.label}
                   disabled={testDisabled}
                   onTest={() => void c.handleTestConnection()}
-                  onCancel={() => c.testAbortRef.current?.abort()}
+                  onCancel={c.resetTestState}
                 />
               </div>
 
@@ -503,6 +506,9 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
           discardConfirmOpen={c.discardConfirmOpen}
           onDiscardConfirmOpenChange={c.setDiscardConfirmOpen}
           onConfirmDiscard={c.confirmDiscard}
+          hopUpgradePrompt={c.hopUpgradePrompt}
+          onDismissHopUpgrade={c.dismissHopUpgradePrompt}
+          onConfirmHopUpgrade={c.confirmHopUpgradeAndRetry}
         />
       </DialogContent>
     </Dialog>

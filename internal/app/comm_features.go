@@ -64,16 +64,34 @@ func (s *Service) UpgradeSiteTransport(ctx context.Context, actor Actor, siteID,
 	if preferred == "" {
 		preferred = "auto"
 	}
+	var policyPayload []byte
+	if hop, ok := s.ResolveHop(siteID); ok && hop != nil && hop.CompiledPolicy != nil {
+		policyPayload = hop.CompiledPolicy.BinaryPayload
+	}
 	return s.changeSiteTransport(ctx, actor, siteID, "site.transport.upgrade", preferred, func(sess session.EndpointSession) error {
-		_, err := sess.UpgradeTransport(ctx, handshake.TransportMode(preferred))
+		_, _, err := sess.EnsureStreamSession(ctx, session.EnsureStreamOptions{
+			PreferredMode:  handshake.TransportMode(preferred),
+			AllowAutoStage: true,
+			RecordCooldown: true,
+			PolicyPayload:  policyPayload,
+		})
 		return err
 	})
 }
 
 func (s *Service) DowngradeSiteTransport(ctx context.Context, actor Actor, siteID string) (TransportStatusResult, error) {
-	return s.changeSiteTransport(ctx, actor, siteID, "site.transport.downgrade", "", func(sess session.EndpointSession) error {
+	res, err := s.changeSiteTransport(ctx, actor, siteID, "site.transport.downgrade", "", func(sess session.EndpointSession) error {
 		return sess.DowngradeTransport(ctx)
 	})
+	if err == nil {
+		if s.tunnels != nil {
+			s.tunnels.InvalidateHop(siteID)
+		}
+		if s.tunnelProxies != nil {
+			s.tunnelProxies.InvalidateOutlet(siteID)
+		}
+	}
+	return res, err
 }
 
 func (s *Service) changeSiteTransport(ctx context.Context, actor Actor, siteID, action, preferredStreamMode string, mutate func(session.EndpointSession) error) (TransportStatusResult, error) {
@@ -139,11 +157,18 @@ func (s *Service) completeTransportChange(ctx context.Context, actor Actor, site
 func (s *Service) RevokeSite(ctx context.Context, actor Actor, siteID string) error {
 	s.cleanupSitePrivilege(ctx, siteID, "site_revoked")
 	s.cleanupSiteDatabase(ctx, siteID)
+
+	s.topologyWriteMu.Lock()
 	if err := s.store.SetSiteLifecycleStatus(ctx, siteID, "revoked"); err != nil {
+		s.topologyWriteMu.Unlock()
 		s.logActivity(ctx, actor, "site.revoke", siteID, "", "deny", errorCodeOf(err))
 		return err
 	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+
 	s.invalidateSiteCache(siteID, true)
+	s.invalidateAffectedTopologyBranches(ctx, affected)
 	s.logActivity(ctx, actor, "site.revoke", siteID, "", "allow", "ok")
 	s.notifySiteChanged(siteID)
 	return nil

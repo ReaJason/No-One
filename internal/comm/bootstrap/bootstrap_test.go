@@ -17,19 +17,19 @@ import (
 
 func TestParseChallenge(t *testing.T) {
 	plain := make([]byte, ChallengeSize)
-	copy(plain, "NNBS\x01")
+	copy(plain, BootstrapMagic)
 	plain[5] = RuntimePHP
 	plain[6] = CapPersistEncryptedTemp | CapGzipAccepted
-	binary.BigEndian.PutUint32(plain[8:12], 7)
+	binary.BigEndian.PutUint32(plain[8:12], envelope.RuntimeFlagJDK8Plus)
 	binary.BigEndian.PutUint32(plain[12:16], MaxRawBytes)
 	copy(plain[16:], "boot-123")
 	challenge, ok := ParseChallenge(plain)
-	if !ok || challenge.RuntimeCode != RuntimePHP || challenge.RuntimeFlags != 7 || string(challenge.StubBootID[:]) != "boot-123" {
+	if !ok || challenge.RuntimeCode != RuntimePHP || challenge.RuntimeFlags != envelope.RuntimeFlagJDK8Plus || string(challenge.StubBootID[:]) != "boot-123" {
 		t.Fatalf("ParseChallenge = %+v, %t", challenge, ok)
 	}
 	for _, malformed := range [][]byte{nil, plain[:23], append([]byte(nil), plain...)} {
 		if len(malformed) == 24 {
-			malformed[4] = 2
+			malformed[4] = 1 // NNBS\x01 must be rejected in NNEP/3.0
 		}
 		if _, valid := ParseChallenge(malformed); valid {
 			t.Fatal("invalid challenge accepted")
@@ -117,7 +117,7 @@ func TestStageOrInlineMultiChunkAndRetry(t *testing.T) {
 	epID := envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{})
 	traceID, _ := envelope.NewTraceID()
 	originalNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-	originalHeader := envelope.Header{Mode: envelope.ModeHandshake, EndpointID: epID, Nonce: originalNonce, TraceID: traceID}
+	originalHeader := envelope.Header{Mode: envelope.ModeHandshake, CipherSuite: envelope.SuiteAES128GCM, EndpointID: epID, Nonce: originalNonce, TraceID: traceID}
 	originalPlain := []byte("business-request")
 	challenge := Challenge{RuntimeCode: RuntimeNodeJS, StubCaps: CapPersistMemory | CapGzipAccepted, MaxChunkBytes: MaxRawBytes}
 	profile := traffic.DefaultTrafficProfile()
@@ -139,7 +139,7 @@ func TestStageOrInlineMultiChunkAndRetry(t *testing.T) {
 			return sealTestResponse(t, keys, epID, header, []byte("business-response")), nil
 		}
 		received++
-		if len(plain) < StageHeadSize || string(plain[:5]) != "NNBS\x01" || plain[5] != OpStageChunk {
+		if len(plain) < StageHeadSize || string(plain[:5]) != BootstrapMagic || plain[5] != OpStageChunk {
 			return nil, errors.New("invalid stage frame")
 		}
 		index := binary.BigEndian.Uint16(plain[16:18])
@@ -147,10 +147,10 @@ func TestStageOrInlineMultiChunkAndRetry(t *testing.T) {
 		if total < 2 {
 			return nil, errors.New("payload was not split")
 		}
-		ack := []byte("NNBS\x01\x00\x00\x00")
+		ack := []byte("NNBS\x03\x00\x00\x00")
 		if index == total-1 {
 			staged = true
-			ack = []byte("NNBS\x01\x01\x00\x00")
+			ack = []byte("NNBS\x03\x01\x00\x00")
 		} else {
 			binary.BigEndian.PutUint16(ack[6:8], index+1)
 		}
@@ -187,7 +187,7 @@ func TestStageOrInlinePreservesLargeBusinessPayload(t *testing.T) {
 	epID := envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{})
 	traceID, _ := envelope.NewTraceID()
 	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-	header := envelope.Header{Mode: envelope.ModeUnaryRPC, EndpointID: epID, Nonce: nonce, TraceID: traceID}
+	header := envelope.Header{Mode: envelope.ModeUnaryRPC, CipherSuite: envelope.SuiteAES128CTRHMACSHA256, EndpointID: epID, Nonce: nonce, TraceID: traceID}
 	originalPlain := make([]byte, 128*1024)
 	for index := range originalPlain {
 		originalPlain[index] = byte(index * 31)
@@ -212,7 +212,7 @@ func TestStageOrInlinePreservesLargeBusinessPayload(t *testing.T) {
 			return nil, errors.New("inline request changed the business payload")
 		}
 		responseNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		responseHeader := envelope.Header{Mode: innerHeader.Mode, Flags: envelope.FlagResponse, EndpointID: epID, Nonce: responseNonce, TraceID: innerHeader.TraceID}
+		responseHeader := envelope.Header{Mode: innerHeader.Mode, Flags: envelope.FlagResponse, CipherSuite: innerHeader.CipherSuite, EndpointID: epID, Nonce: responseNonce, TraceID: innerHeader.TraceID}
 		return envelope.PackFrame(keys, responseHeader, []byte("business-response"))
 	}
 	response, err := StageOrInline(context.Background(), StageRequest{
@@ -259,7 +259,7 @@ func TestStageOrInlinePersistenceRequirementAndError(t *testing.T) {
 func sealTestResponse(t *testing.T, keys envelope.DerivedKeys, epID [envelope.EndpointIDSize]byte, request envelope.Header, plain []byte) []byte {
 	t.Helper()
 	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-	wire, err := envelope.PackFrame(keys, envelope.Header{Mode: request.Mode, Flags: FlagStageAck, EndpointID: epID, Nonce: nonce, TraceID: request.TraceID}, plain)
+	wire, err := envelope.PackFrame(keys, envelope.Header{Mode: request.Mode, Flags: FlagStageAck, CipherSuite: request.CipherSuite, EndpointID: epID, Nonce: nonce, TraceID: request.TraceID}, plain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,11 +267,11 @@ func sealTestResponse(t *testing.T, keys envelope.DerivedKeys, epID [envelope.En
 }
 
 func TestStageRejectionAndConcurrentEarlyCompletion(t *testing.T) {
-	err := stageRejection(append([]byte{'N', 'N', 'B', 'S', 1, 0xff}, []byte("digest_mismatch")...))
+	err := stageRejection(append([]byte{'N', 'N', 'B', 'S', 3, 0xff}, []byte("digest_mismatch")...))
 	if !errors.Is(err, ErrBootstrapRejected) || !strings.Contains(err.Error(), "digest_mismatch") {
 		t.Fatalf("stageRejection = %v, want ErrBootstrapRejected with digest_mismatch", err)
 	}
-	if err := stageRejection([]byte{'N', 'N', 'B', 'S', 1, 0x00, 'x'}); !errors.Is(err, ErrInvalidStageAck) {
+	if err := stageRejection([]byte{'N', 'N', 'B', 'S', 3, 0x00, 'x'}); !errors.Is(err, ErrInvalidStageAck) {
 		t.Fatalf("invalid status error = %v, want ErrInvalidStageAck", err)
 	}
 
@@ -296,8 +296,7 @@ func TestStageRejectionAndConcurrentEarlyCompletion(t *testing.T) {
 		}
 		if reqHdr.Flags&envelope.FlagBootstrap != 0 {
 			stageFrames++
-			// Simulate peer request completing staging while this multi-chunk client sends chunk 0.
-			return sealTestResponse(t, keys, reqHdr.EndpointID, reqHdr, []byte{'N', 'N', 'B', 'S', 1, 1, 0, 0}), nil
+			return sealTestResponse(t, keys, reqHdr.EndpointID, reqHdr, []byte{'N', 'N', 'B', 'S', 3, 1, 0, 0}), nil
 		}
 		if string(plain) != "hello" || reqHdr.EndpointID != epID {
 			return nil, errors.New("retried business frame lost payload or WorkerSubID")

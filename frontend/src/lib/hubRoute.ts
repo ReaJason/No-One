@@ -5,6 +5,7 @@ export type HubTab =
   | 'sites'
   | 'generator'
   | 'traffic-profiles'
+  | 'tunnel-proxies'
   | 'mcp'
   | 'local'
   | 'settings';
@@ -15,7 +16,15 @@ export interface HubRouteState {
   settingsTab: SettingsTab;
 }
 
-export function parseHubRoute(search: string): HubRouteState {
+export function parseHubRoute(search: string, pathname = '/'): HubRouteState {
+  const normalizedPath = pathname.replace(/\/+$/, '') || '/';
+  if (normalizedPath === '/tunnel-proxies') {
+    return {
+      tab: 'tunnel-proxies',
+      groupId: null,
+      settingsTab: 'appearance',
+    };
+  }
   const params = new URLSearchParams(search);
   const rawTab = params.get('tab');
   const rawGroupId = params.get('group')?.trim() || null;
@@ -31,6 +40,7 @@ export function parseHubRoute(search: string): HubRouteState {
   if (
     rawTab === 'generator' ||
     rawTab === 'traffic-profiles' ||
+    rawTab === 'tunnel-proxies' ||
     rawTab === 'mcp' ||
     rawTab === 'local'
   ) {
@@ -61,6 +71,10 @@ export function buildHubRouteUrl(
   const pathname = options.pathname || '/';
   const hash = options.hash || '';
   const params = new URLSearchParams();
+
+  if (route.tab === 'tunnel-proxies') {
+    return `/tunnel-proxies${hash}`;
+  }
 
   if (route.tab === 'sites') {
     const groupId = route.groupId?.trim();

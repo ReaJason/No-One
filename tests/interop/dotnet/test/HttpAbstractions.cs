@@ -1,7 +1,19 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.IO;
+using System.Net.WebSockets;
 using System.Text;
+using System.Threading.Tasks;
+
+namespace System.Web.WebSockets
+{
+    public sealed class AspNetWebSocketContext
+    {
+        public WebSocket WebSocket { get; set; }
+        public NameValueCollection Headers { get; } = new NameValueCollection();
+    }
+}
 
 namespace System.Web
 {
@@ -42,6 +54,7 @@ namespace System.Web
     public sealed class HttpResponse
     {
         public string ContentType;
+        public string Charset;
         public int StatusCode;
         public bool BufferOutput;
         public readonly Stream OutputStream = new MemoryStream();
@@ -74,5 +87,11 @@ namespace System.Web
         public HttpRequest Request = new HttpRequest();
         public HttpResponse Response = new HttpResponse();
         public readonly HttpServerUtility Server = new HttpServerUtility();
+        public bool IsWebSocketRequest;
+        public Func<WebSockets.AspNetWebSocketContext, Task> AcceptedWebSocketHandler;
+        public void AcceptWebSocketRequest(Func<WebSockets.AspNetWebSocketContext, Task> userFunc)
+        {
+            AcceptedWebSocketHandler = userFunc;
+        }
     }
 }

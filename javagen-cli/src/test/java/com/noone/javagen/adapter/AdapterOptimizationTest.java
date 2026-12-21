@@ -559,12 +559,12 @@ class AdapterOptimizationTest {
         byte[] acknowledgement = NoOneBootstrapFixture.invoke(adapter, NoOneBootstrapFixture.stageFrame(
                 psk, siteBaseId, compressed, className, transferId, 0, 2,
                 Arrays.copyOf(compressed, split), compressed.length, false));
-        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 1, 0, 0, 1},
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 3, 0, 0, 1},
                 NoOneBootstrapFixture.decryptResponse(acknowledgement, psk, siteBaseId));
         byte[] completed = NoOneBootstrapFixture.invoke(adapter, NoOneBootstrapFixture.stageFrame(
                 psk, siteBaseId, compressed, className, transferId, 1, 2,
                 Arrays.copyOfRange(compressed, split, compressed.length), compressed.length, false));
-        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 1, 1, 0, 0},
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 3, 1, 0, 0},
                 NoOneBootstrapFixture.decryptResponse(completed, psk, siteBaseId));
         assertEquals(className, NoOneBootstrapFixture.connector(adapter).getClass().getName());
         assertEquals("1", String.valueOf(NoOneBootstrapFixture.pingAfterStage(adapter, psk, siteBaseId).get("pong")));

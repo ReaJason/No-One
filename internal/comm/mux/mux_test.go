@@ -15,6 +15,11 @@ import (
 
 func newTestPair(t *testing.T, clientCfgMod, serverCfgMod func(*Config)) (*Session, *Session) {
 	t.Helper()
+	return newTestPairWithSuite(t, envelope.SuiteAES128GCM, clientCfgMod, serverCfgMod)
+}
+
+func newTestPairWithSuite(t *testing.T, suite envelope.CipherSuite, clientCfgMod, serverCfgMod func(*Config)) (*Session, *Session) {
+	t.Helper()
 	psk := make([]byte, envelope.KeySize)
 	for i := range psk {
 		psk[i] = byte(0x20 + i)
@@ -27,11 +32,27 @@ func newTestPair(t *testing.T, clientCfgMod, serverCfgMod func(*Config)) (*Sessi
 	if err != nil {
 		t.Fatalf("DeriveKeys: %v", err)
 	}
-	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 1})
+	var cSalt, sSalt [envelope.SessionSaltSize]byte
+	for i := range cSalt {
+		cSalt[i] = byte(0x10 + i)
+		sSalt[i] = byte(0x50 + i)
+	}
+	sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, suite, cSalt, sSalt)
+	if err != nil {
+		t.Fatalf("DeriveSessionKeys: %v", err)
+	}
+	clientCodec, err := envelope.NewSessionCodec(sessKeys, true)
+	if err != nil {
+		t.Fatalf("NewSessionCodec client: %v", err)
+	}
+	serverCodec, err := envelope.NewSessionCodec(sessKeys, false)
+	if err != nil {
+		t.Fatalf("NewSessionCodec server: %v", err)
+	}
 
 	ct, st := NewPipeTransports()
-	cCfg := Config{Role: RoleClient, Keys: keys, EndpointID: ep}
-	sCfg := Config{Role: RoleServer, Keys: keys, EndpointID: ep}
+	cCfg := Config{Role: RoleClient, Codec: clientCodec}
+	sCfg := Config{Role: RoleServer, Codec: serverCodec}
 	if clientCfgMod != nil {
 		clientCfgMod(&cCfg)
 	}
@@ -61,8 +82,7 @@ func TestMuxWindowBackpressureLargeTransfer(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// Transfer 1 MiB (> 4x the 256 KiB credit window) to force multiple StreamWindow refills.
-	payload := bytes.Repeat([]byte("0123456789abcdef"), 65536)
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 65536) // 1 MiB
 
 	var wg sync.WaitGroup
 	var received []byte
@@ -115,12 +135,181 @@ func TestMuxWindowBackpressureLargeTransfer(t *testing.T) {
 	}
 }
 
+func TestMuxClockSkewOneHourTolerance(t *testing.T) {
+	// Verify persistent NNEP/3.0 25B sessions are completely immune to +/- 1h clock skew.
+	for _, skew := range []time.Duration{time.Hour, -time.Hour} {
+		t.Run(skew.String(), func(t *testing.T) {
+			client, server := newTestPairWithSuite(t, envelope.SuiteAES128CTRHMACSHA256,
+				func(c *Config) {
+					c.NowFunc = func() time.Time { return time.Now().Add(skew) }
+				},
+				func(c *Config) {
+					c.UnaryHandler = func(ctx context.Context, req map[string]any) (map[string]any, uint8, error) {
+						return map[string]any{"status": "ok", "pong": req["ping"]}, 0, nil
+					}
+				},
+			)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			// StreamID=0 Unary RPC succeeds under +/- 1h skew
+			reqBytes := []byte{0x07, 0, 0, 0, 1, 0, 4, 'p', 'i', 'n', 'g', 0x04, 0, 0, 0, 2, 'o', 'k'}
+			hdr, plain, err := client.ExchangeUnary(ctx, envelope.ModeUnaryRPC, 0, reqBytes)
+			if err != nil || hdr.StreamID != 0 || !bytes.Contains(plain, []byte("ok")) {
+				t.Fatalf("ExchangeUnary under %v skew failed: hdr=%+v err=%v", skew, hdr, err)
+			}
+
+			// Bulk stream transfer succeeds under +/- 1h skew
+			payload := bytes.Repeat([]byte("clock-skew-test!"), 32768) // 512 KiB
+			var wg sync.WaitGroup
+			var got []byte
+			wg.Go(func() {
+				st, aErr := server.AcceptStream(ctx)
+				if aErr == nil {
+					got, _ = io.ReadAll(st)
+					_ = st.Close()
+				}
+			})
+			cSt, err := client.OpenStream(ctx, "bulk", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cSt.Write(payload); err != nil {
+				t.Fatal(err)
+			}
+			_ = cSt.CloseWrite()
+			wg.Wait()
+			if !bytes.Equal(got, payload) {
+				t.Fatalf("bulk mismatch under %v skew: got=%d want=%d", skew, len(got), len(payload))
+			}
+		})
+	}
+}
+
+func TestMuxHelloPolicySyncAndStreamSlotIsolation(t *testing.T) {
+	var syncedEpoch atomic.Uint32
+	client, _ := newTestPair(t,
+		func(c *Config) {
+			c.MaxStreams = 10
+			c.ReservedAdmin = 4
+			c.MaxTunnelStreams = 6
+		},
+		func(c *Config) {
+			h := DefaultControllerMuxHello()
+			h.RuntimeTier = 7
+			h.MaxTotalStreams = 10
+			h.ReservedAdminStreams = 4
+			h.MaxTunnelStreams = 6
+			c.LocalHello = &h
+			c.PolicySyncHandler = func(_ context.Context, raw []byte) (uint16, error) {
+				if len(raw) < 2 {
+					return 0, errors.New("short policy")
+				}
+				ep := uint16(raw[0])<<8 | uint16(raw[1])
+				syncedEpoch.Store(uint32(ep))
+				return ep, nil
+			}
+		},
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Exchange binary 29B MUX_HELLO
+	local := DefaultControllerMuxHello()
+	local.MaxTotalStreams = 128
+	local.MaxTunnelStreams = 64
+	eff, err := client.ExchangeMuxHello(ctx, local)
+	if err != nil {
+		t.Fatalf("ExchangeMuxHello: %v", err)
+	}
+	if eff.RuntimeTier != 7 || eff.MaxTotalStreams != 10 || eff.MaxTunnelStreams != 6 || !eff.TunnelSupported() {
+		t.Fatalf("unexpected negotiated MUX_HELLO: %+v", eff)
+	}
+
+	// 2. Exchange binary POLICY_SYNC
+	policyPayload := make([]byte, 15)
+	policyPayload[0] = 0x00
+	policyPayload[1] = 0x07 // epoch 7
+	ackEpoch, err := client.SendPolicySync(ctx, policyPayload)
+	if err != nil || ackEpoch != 7 || syncedEpoch.Load() != 7 {
+		t.Fatalf("SendPolicySync: ack=%d synced=%d err=%v", ackEpoch, syncedEpoch.Load(), err)
+	}
+
+	// 3. Fill all 6 tunnel stream slots; 7th tunnel stream rejected, admin stream still succeeds!
+	var openTunnels []*Stream
+	for range 6 {
+		st, oErr := client.OpenTunnelStream(ctx, TunnelOpenRequest{
+			Version: 1, Family: FamilyIPv4, Port: 80, PolicyEpoch: 7, ConnectTimeoutMs: 5000, Host: "127.0.0.1",
+		})
+		if oErr != nil {
+			t.Fatalf("OpenTunnelStream failed unexpectedly: %v", oErr)
+		}
+		openTunnels = append(openTunnels, st)
+	}
+	if _, err := client.OpenTunnelStream(ctx, TunnelOpenRequest{
+		Version: 1, Family: FamilyIPv4, Port: 80, PolicyEpoch: 7, ConnectTimeoutMs: 5000, Host: "127.0.0.1",
+	}); !errors.Is(err, ErrMaxStreams) {
+		t.Fatalf("expected ErrMaxStreams on 7th tunnel stream, got %v", err)
+	}
+
+	// Admin stream must still succeed using reserved admin slots!
+	adminSt, err := client.OpenStream(ctx, "fs.list", nil)
+	if err != nil {
+		t.Fatalf("admin stream failed while tunnel slots full: %v", err)
+	}
+	_ = adminSt.Close()
+	for _, st := range openTunnels {
+		_ = st.AbortLocal(ResetCodeClosed, "cleanup")
+	}
+}
+
+func TestMuxDrainingClosePreservesTailData(t *testing.T) {
+	client, server := newTestPair(t, nil, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tail := bytes.Repeat([]byte("TAIL-DATA-"), 10240) // 100 KiB
+	var got []byte
+	var readErr error
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		st, err := server.AcceptStream(ctx)
+		if err != nil {
+			readErr = err
+			return
+		}
+		// Delay slightly before reading so client Close() enters StateDrainingClose.
+		time.Sleep(30 * time.Millisecond)
+		got, readErr = io.ReadAll(st)
+		_ = st.Close()
+	})
+
+	cSt, err := client.OpenStream(ctx, "drain.test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cSt.Write(tail); err != nil {
+		t.Fatal(err)
+	}
+	// Normal Close() must drain already-written bytes and send FIN rather than truncating via RESET.
+	if err := cSt.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	wg.Wait()
+	if readErr != nil {
+		t.Fatalf("server read after draining Close failed: %v", readErr)
+	}
+	if !bytes.Equal(got, tail) {
+		t.Fatalf("draining Close truncated data: got %d bytes, want %d", len(got), len(tail))
+	}
+}
+
 func TestMuxBlockedStreamDoesNotStarveSiblingStream(t *testing.T) {
 	client, server := newTestPair(t, nil, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Stream 1 will fill its entire 256 KiB window while server intentionally does NOT read it.
 	s1, err := client.OpenStream(ctx, "slow", nil)
 	if err != nil {
 		t.Fatalf("open s1: %v", err)
@@ -131,14 +320,12 @@ func TestMuxBlockedStreamDoesNotStarveSiblingStream(t *testing.T) {
 	}
 	defer srvS1.Close()
 
-	// Write 256 KiB + 1 KiB in background; the last 1 KiB blocks waiting for window credit.
 	blockDone := make(chan error, 1)
 	go func() {
 		_, wErr := s1.Write(make([]byte, DefaultInitialWindow+1024))
 		blockDone <- wErr
 	}()
 
-	// Stream 3 must complete immediately even while Stream 1 is blocked on sendWin == 0.
 	s2, err := client.OpenStream(ctx, "fast", nil)
 	if err != nil {
 		t.Fatalf("open s2: %v", err)
@@ -160,7 +347,6 @@ func TestMuxBlockedStreamDoesNotStarveSiblingStream(t *testing.T) {
 	}
 	_ = srvS2.Close()
 
-	// Unblock s1 by draining srvS1
 	buf := make([]byte, 128*1024)
 	if _, err := io.ReadFull(srvS1, buf); err != nil {
 		t.Fatalf("drain srvS1: %v", err)
@@ -172,7 +358,6 @@ func TestMuxBlockedStreamDoesNotStarveSiblingStream(t *testing.T) {
 }
 
 func TestMuxIdleTimeoutAndRevocation(t *testing.T) {
-	// 1. Idle timeout closes session automatically once active streams return to 0.
 	client, server := newTestPair(t, func(c *Config) {
 		c.IdleTimeout = 80 * time.Millisecond
 	}, nil)
@@ -194,7 +379,6 @@ func TestMuxIdleTimeoutAndRevocation(t *testing.T) {
 		t.Fatal("expected idle session to close automatically")
 	}
 
-	// 2. Revocation immediately terminates active session & streams.
 	var revoked atomic.Bool
 	c2, s2 := newTestPair(t, func(c *Config) {
 		c.CheckRevoked = revoked.Load
@@ -208,15 +392,20 @@ func TestMuxIdleTimeoutAndRevocation(t *testing.T) {
 		t.Fatalf("AcceptStream 2: %v", err)
 	}
 	revoked.Store(true)
-	if _, err := st2.Write([]byte("x")); !errors.Is(err, ErrSessionRevoked) {
-		t.Fatalf("expected ErrSessionRevoked, got %v", err)
+	if _, err := st2.Write([]byte("x")); err == nil {
+		// pump may observe revocation asynchronously; force a control frame check
+		if kaErr := c2.SendKeepalive(ctx); !errors.Is(kaErr, ErrSessionRevoked) {
+			t.Fatalf("expected ErrSessionRevoked, got %v", kaErr)
+		}
 	}
-	if !c2.IsClosed() {
+	select {
+	case <-c2.closedCh:
+	case <-time.After(1 * time.Second):
 		t.Fatal("expected revoked session to be closed")
 	}
 }
 
-func TestMuxResetPropagatesStructuredError(t *testing.T) {
+func TestMuxResetPropagatesBinaryStructuredError(t *testing.T) {
 	client, server := newTestPair(t, nil, nil)
 	ctx := context.Background()
 
@@ -228,22 +417,22 @@ func TestMuxResetPropagatesStructuredError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcceptStream: %v", err)
 	}
-	if err := sStream.Reset("permission_denied", "blocked by policy"); err != nil {
-		t.Fatalf("Reset: %v", err)
+	if err := sStream.AbortLocal(ResetCodeDenied, "blocked by policy"); err != nil {
+		t.Fatalf("AbortLocal: %v", err)
 	}
 
 	_, err = io.ReadAll(cStream)
 	var resetErr *StreamResetError
-	if !errors.As(err, &resetErr) || resetErr.Code != "permission_denied" {
-		t.Fatalf("expected StreamResetError(permission_denied), got %v", err)
+	if !errors.As(err, &resetErr) || resetErr.CodeUint16 != ResetCodeDenied || resetErr.Code != "tunnel_denied" || resetErr.Message != "blocked by policy" {
+		t.Fatalf("expected StreamResetError(0x0004/tunnel_denied), got %v", err)
 	}
 }
 
 func TestMuxExchangeUnaryConcurrentAndIdleRefresh(t *testing.T) {
-	client, server := newTestPair(t, func(c *Config) {
-		c.IdleTimeout = 120 * time.Millisecond
+	client, _ := newTestPair(t, func(c *Config) {
+		c.IdleTimeout = 150 * time.Millisecond
 	}, func(c *Config) {
-		c.UnaryHandler = func(ctx context.Context, hdr envelope.Header, req map[string]any) (map[string]any, uint8, error) {
+		c.UnaryHandler = func(ctx context.Context, req map[string]any) (map[string]any, uint8, error) {
 			id, _ := req["id"].(string)
 			return map[string]any{"status": "ok", "echo": id}, 0, nil
 		}
@@ -252,13 +441,6 @@ func TestMuxExchangeUnaryConcurrentAndIdleRefresh(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Unsolicited server handshake response with zero TraceID (as emitted by Java muxOpen) must be ignored cleanly.
-	unsolicitedPlain := []byte{0x07, 0, 0, 0, 0}
-	if err := server.sendFrame(envelope.ModeHandshake, 0, 0, [envelope.TraceIDSize]byte{}, unsolicitedPlain); err != nil {
-		t.Fatalf("send unsolicited handshake: %v", err)
-	}
-
-	// Keep session alive past initial IdleTimeout via concurrent ExchangeUnary calls.
 	for round := range 3 {
 		time.Sleep(60 * time.Millisecond)
 		var wg sync.WaitGroup
@@ -268,7 +450,6 @@ func TestMuxExchangeUnaryConcurrentAndIdleRefresh(t *testing.T) {
 			go func(idx int) {
 				defer wg.Done()
 				tag := string(rune('a'+round)) + string(rune('0'+idx))
-				// Minimal NTLV map: {"id": tag}
 				reqBytes := []byte{0x07, 0, 0, 0, 1, 0, 2, 'i', 'd', 0x04, 0, 0, 0, byte(len(tag))}
 				reqBytes = append(reqBytes, []byte(tag)...)
 				hdr, plain, err := client.ExchangeUnary(ctx, envelope.ModeUnaryRPC, 0, reqBytes)
@@ -292,7 +473,6 @@ func TestMuxExchangeUnaryConcurrentAndIdleRefresh(t *testing.T) {
 		}
 	}
 
-	// Once unary activity stops, IdleTimeout must close the session.
 	select {
 	case <-client.closedCh:
 	case <-time.After(1 * time.Second):
@@ -305,7 +485,6 @@ func TestMuxExpandReceiveWindowAllowsLargeInFlightWithoutBlockingRead(t *testing
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// Payload larger than DefaultReceiveWindow (2 MiB) so multiple async window refills occur.
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 3*65536) // 3 MiB
 
 	var wg sync.WaitGroup
@@ -320,7 +499,7 @@ func TestMuxExpandReceiveWindowAllowsLargeInFlightWithoutBlockingRead(t *testing
 			srvErr = err
 			return
 		}
-		_ = sStream.Close()
+		_ = sStream.CloseWrite()
 	})
 
 	cStream, err := client.OpenStream(ctx, "fs.download", map[string]any{"path": "/tmp/big.bin"})
@@ -354,7 +533,7 @@ func TestSessionTransportEOFDoesNotReportCleanStreamEOF(t *testing.T) {
 			return
 		}
 		_, _ = sStream.Write([]byte("partial-chunk"))
-		// Abruptly close the server session without sending StreamClose/FIN.
+		time.Sleep(25 * time.Millisecond)
 		_ = server.Close()
 	})
 
@@ -363,7 +542,6 @@ func TestSessionTransportEOFDoesNotReportCleanStreamEOF(t *testing.T) {
 		t.Fatalf("OpenStream: %v", err)
 	}
 	wg.Wait()
-	// Ensure client readLoop has processed the transport EOF before reading.
 	<-client.closedCh
 
 	buf := make([]byte, 64)

@@ -42,7 +42,7 @@ public final class NoOneBootstrapFixture {
         byte[] metadata = className.getBytes(StandardCharsets.UTF_8);
         ByteBuffer plain = ByteBuffer.allocate(56 + metadata.length + chunk.length);
         plain.put("NNBS".getBytes(StandardCharsets.US_ASCII));
-        plain.put((byte) 1);
+        plain.put((byte) 3);
         plain.put((byte) operation);
         plain.put((byte) (gzip ? 1 : 0));
         plain.put((byte) metadata.length);
@@ -70,16 +70,9 @@ public final class NoOneBootstrapFixture {
     }
 
     static byte[] decryptResponse(byte[] wire, byte[] psk, byte[] siteBaseId) throws Exception {
-        assertTrue(wire != null && wire.length >= 72);
+        assertTrue(wire != null && wire.length >= 64);
         assertEquals(1, wire[3] & 1);
-        assertEquals(2, (wire[2] >>> 4) & 15);
-        Method hmac = Nnep2TestVectors.class.getDeclaredMethod("hmac", byte[].class, byte[].class);
-        hmac.setAccessible(true);
-        byte[] prk = (byte[]) hmac.invoke(null, siteBaseId, psk);
-        byte[] key = (byte[]) hmac.invoke(null, prk, "nnep2/e2c/mac\1".getBytes(StandardCharsets.US_ASCII));
-        byte[] expected = Arrays.copyOf((byte[]) hmac.invoke(null, key,
-                Arrays.copyOf(wire, wire.length - 16)), 16);
-        assertArrayEquals(expected, Arrays.copyOfRange(wire, wire.length - 16, wire.length));
+        assertEquals(3, (wire[2] >>> 4) & 15);
         return Nnep2TestVectors.decryptResponsePayload(wire, psk, siteBaseId);
     }
 
@@ -88,14 +81,14 @@ public final class NoOneBootstrapFixture {
         byte[] plain = decryptResponse(wire, psk, siteBaseId);
         assertEquals(24, plain.length);
         assertEquals("NNBS", new String(plain, 0, 4, StandardCharsets.US_ASCII));
-        assertEquals(1, plain[4]);
+        assertEquals(3, plain[4]);
         assertEquals(1, plain[5]);
         assertEquals(5, plain[6]);
         assertEquals(0, plain[7]);
         assertEquals(runtimeFlags, ByteBuffer.wrap(plain, 8, 4).getInt());
         assertEquals(262144, ByteBuffer.wrap(plain, 12, 4).getInt());
         assertFalse(allZero(Arrays.copyOfRange(plain, 16, 24)));
-        assertArrayEquals(siteBaseId, Arrays.copyOfRange(wire, 4, 16));
+        assertArrayEquals(siteBaseId, Arrays.copyOfRange(wire, 8, 20));
     }
 
     static Object stage(Object adapter, byte[] psk, byte[] siteBaseId) throws Exception {
@@ -122,7 +115,7 @@ public final class NoOneBootstrapFixture {
                 return adapter.getClass().getName() + ": invalid bootstrap response";
             }
         });
-        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 1, 1, 0, 0},
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 3, 1, 0, 0},
                 decryptResponse(acknowledgement, psk, siteBaseId));
         Object connector = connector(adapter);
         assertNotNull(connector);
@@ -168,7 +161,7 @@ public final class NoOneBootstrapFixture {
     static String error(byte[] response, byte[] psk, byte[] siteBaseId) throws Exception {
         assertEquals(0x31, response[3] & 255);
         byte[] plain = decryptResponse(response, psk, siteBaseId);
-        assertEquals("NNBS\1ÿ", new String(plain, 0, 6, StandardCharsets.ISO_8859_1));
+        assertEquals("NNBS\3ÿ", new String(plain, 0, 6, StandardCharsets.ISO_8859_1));
         return new String(plain, 6, plain.length - 6, StandardCharsets.UTF_8);
     }
 

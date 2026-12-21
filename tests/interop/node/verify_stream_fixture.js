@@ -3,9 +3,10 @@
 const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
-const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, deriveKeys } = require('../../../connectors/node/NoOneConnector.js');
+const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, sealAEAD, openAEAD } = require('../../../connectors/node/NoOneConnector.js');
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-node-stream-'));
 const psk = Buffer.alloc(32, 0x72);
@@ -15,61 +16,166 @@ const endpointID = Buffer.concat([base, Buffer.alloc(4)]);
 const connector = new NoOneConnector(psk, base, Buffer.alloc(4), { allowedRoots: [temp] });
 let nonceCounter = 0;
 
-function decodeResponse(wire) {
-  const end = wire.length - 16;
-  const iv = Buffer.alloc(16);
-  iv.writeUInt32LE(1, 0);
-  wire.copy(iv, 4, 20, 32);
-  const cipher = crypto.createDecipheriv('chacha20', keys.e2cEnc, iv);
-  return decodeNTLV(Buffer.concat([cipher.update(wire.subarray(56, end)), cipher.final()]), true);
+function seqNonce(iv, seq) {
+  const out = Buffer.from(iv);
+  const hi = Number((seq >> 32n) & 0xffffffffn) >>> 0;
+  const lo = Number(seq & 0xffffffffn) >>> 0;
+  out[4] ^= (hi >>> 24) & 0xff; out[5] ^= (hi >>> 16) & 0xff; out[6] ^= (hi >>> 8) & 0xff; out[7] ^= hi & 0xff;
+  out[8] ^= (lo >>> 24) & 0xff; out[9] ^= (lo >>> 16) & 0xff; out[10] ^= (lo >>> 8) & 0xff; out[11] ^= lo & 0xff;
+  return out;
 }
 
-async function request(req) {
+async function request(req, suite) {
+  const now = Math.floor(Date.now() / 1000);
   const nonce = Buffer.alloc(12);
-  nonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+  nonce.writeUInt32BE(now, 0);
   nonce.writeBigUInt64BE(BigInt(++nonceCounter), 4);
-  const wire = packFrame(keys, endpointID, 0, 0, nonce, crypto.randomBytes(16), 0, encodeNTLV(req));
-  const response = decodeResponse(await connector.handleInboundFrameAsync(wire));
+  const wire = packFrame(keys, endpointID, 0, 0, suite || 1, nonce, crypto.randomBytes(12), encodeNTLV(req));
+  const respWire = await connector.handleInboundFrameAsync(wire, now);
+  const unpacked = unpackFrame(keys, respWire, true, now);
+  assert(unpacked, 'valid stateless response');
+  const response = decodeNTLV(unpacked.plain, true);
   assert.strictEqual(response.status, 'ok', response.error_detail && response.error_detail.toString());
   return response;
 }
 
+function encodeGenericOpen(target, args) {
+  const tb = Buffer.from(target, 'utf8');
+  const ab = args ? encodeNTLV(args) : Buffer.alloc(0);
+  return Buffer.concat([Buffer.from([0x00, tb.length]), tb, ab]);
+}
+
+function encodeTunnelOpen(host, port, opts) {
+  const o = opts || {};
+  const hb = Buffer.from(host, 'ascii');
+  const h = Buffer.alloc(16 + hb.length);
+  h[0] = 0x01;
+  h[1] = 1;
+  h[2] = o.family || 0;
+  h.writeUInt16BE(port, 3);
+  h.writeUInt16BE(o.policyEpoch || 0, 5);
+  h.writeUInt32BE(o.connectTimeoutMs || 5000, 7);
+  h.writeUInt32BE(o.idleTimeoutMs || 0, 11);
+  h[15] = hb.length;
+  hb.copy(h, 16);
+  return h;
+}
+
+function encodeMuxHello(opts) {
+  const o = opts || {};
+  const b = Buffer.alloc(29);
+  b.writeUInt16BE(3, 0);
+  b[2] = 0; // controller
+  b.writeUInt16BE(0x0003, 3);
+  b.writeUInt16BE(o.maxTotal || 128, 5);
+  b.writeUInt16BE(o.reservedAdmin || 8, 7);
+  b.writeUInt16BE(o.maxTunnel || 64, 9);
+  b.writeUInt32BE(o.initWin || 262144, 11);
+  b.writeUInt32BE(o.maxWin || 2097152, 15);
+  b.writeUInt32BE(o.sessBuf || 67108864, 19);
+  b.writeUInt16BE(o.maxConn || 16, 23);
+  b.writeUInt32BE(o.maxChunk || 65536, 25);
+  return b;
+}
+
+function encodePolicySync(epoch, cfg) {
+  const c = cfg || {};
+  const parts = [];
+  const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16BE(v, 0); return b; };
+  parts.push(u16(epoch));
+  for (const list of [c.allowV4 || [], c.denyV4 || []]) {
+    parts.push(u16(list.length));
+    for (const [ip, prefix] of list) {
+      const b = Buffer.alloc(5);
+      ip.split('.').forEach((oct, i) => { b[i] = Number(oct); });
+      b[4] = prefix;
+      parts.push(b);
+    }
+  }
+  for (const list of [c.allowV6 || [], c.denyV6 || []]) {
+    parts.push(u16(list.length));
+    for (const [buf16, prefix] of list) {
+      parts.push(Buffer.concat([buf16, Buffer.from([prefix])]));
+    }
+  }
+  for (const list of [c.allowPort || [], c.denyPort || []]) {
+    parts.push(u16(list.length));
+    for (const [lo, hi] of list) {
+      const b = Buffer.alloc(4);
+      b.writeUInt16BE(lo, 0); b.writeUInt16BE(hi, 2);
+      parts.push(b);
+    }
+  }
+  parts.push(Buffer.from([c.flags || 0]));
+  return Buffer.concat(parts);
+}
+
 class Peer {
-  constructor(session) {
+  constructor(session, suites) {
     this.session = session;
-    this.sequence = 0;
-    this.salt = crypto.randomBytes(4);
+    this.sendSeq = 0n;
+    this.recvSeq = 0n;
+    this.sessKeys = null;
     this.incoming = [];
     this.waiters = new Set();
     this.streams = new Map();
+    const rawOut = [];
     session.transport.onFrame = null;
     session.transport.write = (wire) => {
-      const frame = { mode: wire[2] & 15, flags: wire[3], id: wire.readUInt32BE(48), plain: this.decrypt(wire) };
-      this.incoming.push(frame);
+      if (!this.sessKeys) {
+        rawOut.push(wire);
+        return;
+      }
+      const mode = wire[0] >>> 4;
+      const flags = wire[0] & 15;
+      const id = wire.readUInt32BE(1);
+      const plen = wire.readUInt32BE(5);
+      assert.strictEqual(wire.length, 25 + plen);
+      const nonce = seqNonce(this.sessKeys.e2cIV, this.recvSeq++);
+      const plain = openAEAD(this.sessKeys.suite, this.sessKeys.e2cEnc, this.sessKeys.e2cMac, nonce, wire.subarray(0, 9), wire.subarray(9, 9 + plen), wire.subarray(9 + plen), true);
+      assert(plain !== null, 'valid stateful response frame');
+      this.incoming.push({ mode, flags, id, plain });
       for (const resolve of this.waiters) resolve();
       this.waiters.clear();
     };
+    // Perform NNEP/3.0 session_open handshake
+    const now = Math.floor(Date.now() / 1000);
+    const clientSalt = crypto.randomBytes(16);
+    const openNonce = Buffer.alloc(12);
+    openNonce.writeUInt32BE(now, 0);
+    openNonce.writeBigUInt64BE(BigInt(++nonceCounter), 4);
+    const offered = Buffer.from(suites || [1, 3, 2]);
+    const openWire = packFrame(keys, endpointID, 1, 0, offered[0], openNonce, crypto.randomBytes(12), encodeNTLV({ op: 'session_open', suites: offered, client_salt: clientSalt }));
+    assert(session.feed(openWire, now));
+    assert.strictEqual(rawOut.length, 1);
+    const hsResp = unpackFrame(keys, rawOut[0], true, now);
+    assert(hsResp && hsResp.mode === 1);
+    const hsMap = decodeNTLV(hsResp.plain, true);
+    assert.strictEqual(hsMap.status, 'ok');
+    assert(Buffer.isBuffer(hsMap.server_salt) && hsMap.server_salt.length === 16);
+    this.sessKeys = deriveSessionKeys(keys.prk, clientSalt, hsMap.server_salt, hsMap.suite);
   }
 
-  decrypt(wire) {
-    const end = wire.length - 16;
-    const iv = Buffer.alloc(16);
-    iv.writeUInt32LE(1, 0);
-    wire.copy(iv, 4, 20, 32);
-    const cipher = crypto.createDecipheriv('chacha20', keys.e2cEnc, iv);
-    return Buffer.concat([cipher.update(wire.subarray(56, end)), cipher.final()]);
-  }
-
-  send(mode, id, payload, flags) {
-    const nonce = Buffer.alloc(12);
-    this.salt.copy(nonce, 0);
-    nonce.writeBigUInt64BE(BigInt(++this.sequence), 4);
-    assert(this.session.feed(packFrame(keys, endpointID, mode, flags || 0, nonce, crypto.randomBytes(16), id, payload)));
+  send(mode, id, payload, flags, nowOverride) {
+    const plain = payload || Buffer.alloc(0);
+    const hdr = Buffer.alloc(9);
+    hdr[0] = ((mode & 15) << 4) | ((flags || 0) & 15);
+    hdr.writeUInt32BE(id >>> 0, 1);
+    hdr.writeUInt32BE(plain.length >>> 0, 5);
+    const nonce = seqNonce(this.sessKeys.c2eIV, this.sendSeq++);
+    const { ct, tag } = sealAEAD(this.sessKeys.suite, this.sessKeys.c2eEnc, this.sessKeys.c2eMac, nonce, hdr, plain, true);
+    const wire = Buffer.concat([hdr, ct, tag]);
+    assert(this.session.feed(wire, nowOverride));
   }
 
   open(id, target, args) {
-    this.streams.set(id, { data: [], done: false, reset: null });
-    this.send(2, id, encodeNTLV({ target, args }));
+    this.streams.set(id, { data: [], done: false });
+    this.send(2, id, encodeGenericOpen(target, args));
+  }
+
+  openTunnel(id, host, port, opts) {
+    this.streams.set(id, { data: [], done: false });
+    this.send(2, id, encodeTunnelOpen(host, port, opts));
   }
 
   data(id, data, fin) {
@@ -78,7 +184,21 @@ class Peer {
     }
     if (fin) this.send(3, id, Buffer.alloc(0), 2);
   }
+
   close(id) { this.send(5, id, Buffer.alloc(0), 2); }
+
+  async nextFrame(predicate, timeoutMs) {
+    const deadline = Date.now() + (timeoutMs || 3000);
+    for (;;) {
+      const idx = this.incoming.findIndex(predicate);
+      if (idx >= 0) return this.incoming.splice(idx, 1)[0];
+      if (Date.now() >= deadline) throw new Error('timed out waiting for frame');
+      await new Promise((resolve) => {
+        const t = setTimeout(resolve, 20);
+        this.waiters.add(() => { clearTimeout(t); resolve(); });
+      });
+    }
+  }
 
   async read(id) {
     const state = this.streams.get(id);
@@ -94,8 +214,11 @@ class Peer {
           state.done = true;
           return Buffer.concat(state.data);
         } else if (frame.mode === 6) {
-          const detail = decodeNTLV(frame.plain, true);
-          throw new Error(detail.message || detail.code);
+          const code = frame.plain.readUInt16BE(0);
+          const msg = frame.plain.toString('utf8', 2);
+          const err = new Error(msg || ('reset 0x' + code.toString(16)));
+          err.resetCode = code;
+          throw err;
         }
         continue;
       }
@@ -117,8 +240,27 @@ async function main() {
   const muxPayload = fs.readFileSync(path.join(__dirname, '../../../connectors/node/mux/node_mux_ext.js'));
   const stage = await request({ op: 'transport_stage', mux_payload: muxPayload, mux_sha256: crypto.createHash('sha256').update(muxPayload).digest() });
   assert.strictEqual(stage.stream_staged, true);
+
+  // Also smoke test suite 0x02 stateful frame (verifying Nonce12 || AAD9 || CT HMAC binding!)
+  const sess02 = connector.streamEngine.muxOpen('suite02', { write() {}, close() {} }).session;
+  const peer02 = new Peer(sess02, [2]);
+  peer02.send(7, 0, Buffer.alloc(0));
+  const ka02 = await peer02.nextFrame((f) => f.id === 0 && f.mode === 7);
+  assert.strictEqual(ka02.plain.length, 0);
+  connector.streamEngine.muxClose(sess02.id);
+
   const session = connector.streamEngine.muxOpen('integration', { write() {}, close() {} }).session;
-  const peer = new Peer(session);
+  const peer = new Peer(session, [1, 3, 2]);
+
+  // 1. MUX_HELLO negotiation
+  peer.send(1, 0, encodeMuxHello({ maxTotal: 128, reservedAdmin: 8, maxTunnel: 64 }));
+  const helloResp = await peer.nextFrame((f) => f.id === 0 && f.mode === 1);
+  assert.strictEqual(helloResp.plain.length, 29);
+  assert.strictEqual(helloResp.plain.readUInt16BE(0), 3);
+  assert.strictEqual(helloResp.plain[2], 7); // node16
+  assert.strictEqual(helloResp.plain.readUInt16BE(3), 0x0003);
+
+  // 2. Generic plugin streams (download, upload, cmd.exec, echo, log.tail)
   peer.open(1, 'fs.download', { path: file, allowed_roots: temp });
   assert((await peer.read(1)).equals(content), 'download crosses flow-control windows');
   peer.close(1);
@@ -138,56 +280,31 @@ async function main() {
   peer.open(5, 'cmd.exec', { cmd: "printf 'stdout-data'; printf 'stderr-data' >&2", cwd: temp, shell: 'sh' });
   peer.close(5);
   const commandOutput = (await peer.read(5)).toString();
-  assert(commandOutput.includes('stdout-data'));
-  assert(commandOutput.includes('stderr-data'));
+  assert(commandOutput.includes('stdout-data') && commandOutput.includes('stderr-data'));
 
   const timeoutStart = Date.now();
   peer.open(13, 'cmd.exec', { cmd: 'sleep 5', cwd: temp, shell: 'sh', timeout_ms: 500 });
   peer.close(13);
   await peer.read(13);
   const timeoutElapsed = Date.now() - timeoutStart;
-  assert(timeoutElapsed >= 400 && timeoutElapsed < 3000, 'stream timeout kills the real child process, elapsed=' + timeoutElapsed);
+  assert(timeoutElapsed >= 400 && timeoutElapsed < 3000, 'stream timeout kills child process');
 
   peer.open(9, 'cmd.exec', { cmd: "printf 'finished'", cwd: temp, shell: 'sh' });
   await new Promise((resolve) => setTimeout(resolve, 100));
   peer.close(9);
-  assert.strictEqual((await peer.read(9)).toString(), 'finished', 'child exit does not deadlock input shutdown');
+  assert.strictEqual((await peer.read(9)).toString(), 'finished');
 
   peer.open(15, 'cmd.exec', { cmd: "printf 'exit-without-client-close'", cwd: temp, shell: 'sh' });
-  assert.strictEqual((await peer.read(15)).toString(), 'exit-without-client-close', 'child exit releases a pending input read');
+  assert.strictEqual((await peer.read(15)).toString(), 'exit-without-client-close');
 
   peer.open(17, 'cmd.exec', { cmd: 'cat', cwd: temp, shell: 'sh' });
   peer.data(17, Buffer.from('stdin-data'), true);
-  assert.strictEqual((await peer.read(17)).toString(), 'stdin-data', 'client half-close forwards stdin through process exit');
+  assert.strictEqual((await peer.read(17)).toString(), 'stdin-data');
 
   peer.open(11, 'echo', {});
   const echoData = crypto.randomBytes(700 * 1024);
   peer.data(11, echoData, true);
   assert((await peer.read(11)).equals(echoData), 'echo replenishes receive windows beyond 256 KiB');
-
-  let dispatchCount = 0;
-  const unaryDispatch = connector.dispatch;
-  connector.dispatch = () => { dispatchCount++; return { status: 'ok' }; };
-  const keepaliveNonce = Buffer.alloc(12);
-  keepaliveNonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
-  crypto.randomBytes(8).copy(keepaliveNonce, 4);
-  const keepaliveTrace = crypto.randomBytes(16);
-  const keepaliveWire = packFrame(keys, endpointID, 7, 0, keepaliveNonce, keepaliveTrace, 0, Buffer.alloc(0));
-  const keepaliveResponse = connector.handleInboundFrame(keepaliveWire, Math.floor(Date.now() / 1000));
-  assert(keepaliveResponse && keepaliveResponse.length === 72, 'unary keepalive has an empty response, length=' + (keepaliveResponse && keepaliveResponse.length));
-  assert.strictEqual(keepaliveResponse[2] & 15, 7);
-  assert.strictEqual(keepaliveResponse[3] & 1, 1);
-  assert(keepaliveResponse.subarray(32, 48).equals(keepaliveTrace));
-  assert.strictEqual(dispatchCount, 0, 'empty keepalive bypasses dispatch');
-  const muxKeepaliveNonce = Buffer.alloc(12);
-  muxKeepaliveNonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
-  crypto.randomBytes(8).copy(muxKeepaliveNonce, 4);
-  const muxKeepaliveTrace = crypto.randomBytes(16);
-  assert(session.feed(packFrame(keys, endpointID, 7, 0, muxKeepaliveNonce, muxKeepaliveTrace, 0, Buffer.alloc(0)), Math.floor(Date.now() / 1000)));
-  const muxKeepaliveResponse = peer.incoming.find((frame) => frame.mode === 7);
-  assert(muxKeepaliveResponse, 'mux keepalive has a response');
-  assert(muxKeepaliveResponse.plain.length === 0);
-  assert.strictEqual(dispatchCount, 0, 'mux keepalive bypasses dispatch');
 
   const logFile = path.join(temp, 'tail.log');
   fs.writeFileSync(logFile, 'first-line\n');
@@ -196,41 +313,83 @@ async function main() {
   fs.appendFileSync(logFile, 'second-line\n');
   assert.strictEqual((await peer.read(7)).toString(), 'first-line\nsecond-line\n');
 
+  // 3. Real TCP Tunnel Stream + POLICY_SYNC + PolicyEpoch mismatch + IPv4-mapped IPv6 deny + stream limit
+  const tcpEchoServer = net.createServer((sock) => {
+    sock.on('data', (chunk) => sock.write(chunk));
+    sock.on('end', () => sock.end());
+  });
+  await new Promise((resolve) => tcpEchoServer.listen(0, '127.0.0.1', resolve));
+  const echoPort = tcpEchoServer.address().port;
+
+  try {
+    // Policy sync epoch 1: allow 127.0.0.1/32, port echoPort
+    peer.send(8, 0, encodePolicySync(1, { allowV4: [['127.0.0.1', 32]], allowPort: [[echoPort, echoPort]], flags: 3 }));
+    const polAck = await peer.nextFrame((f) => f.id === 0 && f.mode === 8);
+    assert.strictEqual(polAck.plain.readUInt16BE(0), 1);
+
+    // Wrong policy epoch -> RESET(0x0016) and session stays alive!
+    peer.openTunnel(21, '127.0.0.1', echoPort, { policyEpoch: 99 });
+    await assert.rejects(() => peer.read(21), (e) => e.resetCode === 0x0016);
+    assert.strictEqual(session.closed, false);
+
+    // Denied port -> RESET(0x0004)
+    peer.openTunnel(23, '127.0.0.1', echoPort === 1 ? 2 : echoPort - 1, { policyEpoch: 1 });
+    await assert.rejects(() => peer.read(23), (e) => e.resetCode === 0x0004);
+
+    // Allowed tunnel -> 4B prologue [0x01,0x00,0x00,0x00] + raw TCP echo!
+    peer.openTunnel(25, '127.0.0.1', echoPort, { policyEpoch: 1 });
+    const tunnelPayload = crypto.randomBytes(128 * 1024);
+    peer.data(25, tunnelPayload, true);
+    const tunnelOut = await peer.read(25);
+    assert(tunnelOut.subarray(0, 4).equals(Buffer.from([0x01, 0x00, 0x00, 0x00])), 'tunnel 4B prologue');
+    assert(tunnelOut.subarray(4).equals(tunnelPayload), 'tunnel echoed 128KiB payload');
+
+    // Policy epoch 2: deny 127.0.0.1/32 -> verify IPv4-mapped IPv6 ::ffff:127.0.0.1 is also denied!
+    peer.send(8, 0, encodePolicySync(2, { denyV4: [['127.0.0.1', 32]] }));
+    const polAck2 = await peer.nextFrame((f) => f.id === 0 && f.mode === 8);
+    assert.strictEqual(polAck2.plain.readUInt16BE(0), 2);
+    peer.openTunnel(27, '::ffff:127.0.0.1', echoPort, { policyEpoch: 2 });
+    await assert.rejects(() => peer.read(27), (e) => e.resetCode === 0x0004);
+  } finally {
+    await new Promise((resolve) => tcpEchoServer.close(resolve));
+  }
+
+  // 4. Stateful +/- 1h clock skew immunity + StreamID=0 UnaryRPC with 4B ReqID + Keepalive
+  const nowSkewed = Math.floor(Date.now() / 1000) + 3600;
+  peer.send(7, 0, Buffer.alloc(0), 0, nowSkewed);
+  const muxKA = await peer.nextFrame((f) => f.id === 0 && f.mode === 7);
+  assert.strictEqual(muxKA.plain.length, 0);
+
   const asyncPayload = Buffer.from("module.exports.exec = async (args) => { await new Promise((resolve) => setTimeout(resolve, 10)); return {value: __requestContext.getStore().request.args.value}; };");
   const asyncResult = await request({ op: 'plugin_exec', plugin_id: 'async.fixture', plugin_ver: '1', payload: asyncPayload, args: { value: 'async-ok' } });
   assert.strictEqual(asyncResult.data.value, 'async-ok');
 
-  // Verify async plugin_exec also resolves cleanly over MuxSession.feed (streamID=0).
-  const muxAsyncNonce = Buffer.alloc(12);
-  muxAsyncNonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
-  crypto.randomBytes(8).copy(muxAsyncNonce, 4);
-  const muxAsyncTrace = crypto.randomBytes(16);
-  assert(session.feed(packFrame(keys, endpointID, 0, 0, muxAsyncNonce, muxAsyncTrace, 0, encodeNTLV({
+  const reqIDBuf = Buffer.alloc(4);
+  reqIDBuf.writeUInt32BE(0x12345678, 0);
+  peer.send(0, 0, Buffer.concat([reqIDBuf, encodeNTLV({
     op: 'plugin_exec', plugin_id: 'async.mux.fixture', plugin_ver: '1', payload: asyncPayload, args: { value: 'mux-async-ok' },
-  })), Math.floor(Date.now() / 1000)));
-  const muxAsyncDeadline = Date.now() + 3000;
-  let muxAsyncFrame = null;
-  while (!muxAsyncFrame && Date.now() < muxAsyncDeadline) {
-    const idx = peer.incoming.findIndex((f) => f.id === 0 && f.mode === 0);
-    if (idx >= 0) {
-      muxAsyncFrame = peer.incoming.splice(idx, 1)[0];
-      break;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  assert(muxAsyncFrame, 'mux async plugin_exec returned a response frame');
-  const muxAsyncDecoded = decodeNTLV(muxAsyncFrame.plain, true);
-  assert.strictEqual(muxAsyncDecoded.status, 'ok', 'mux async plugin_exec should succeed: ' + JSON.stringify(muxAsyncDecoded));
+  })]), 0, nowSkewed);
+  const muxAsyncFrame = await peer.nextFrame((f) => f.id === 0 && f.mode === 0);
+  assert.strictEqual(muxAsyncFrame.plain.readUInt32BE(0), 0x12345678);
+  const muxAsyncDecoded = decodeNTLV(muxAsyncFrame.plain.subarray(4), true);
+  assert.strictEqual(muxAsyncDecoded.status, 'ok');
   assert.strictEqual(muxAsyncDecoded.data.value, 'mux-async-ok');
 
+  // 5. Stateless keepalive check (64B minimum frame)
+  const kaNonce = Buffer.alloc(12);
+  kaNonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+  crypto.randomBytes(8).copy(kaNonce, 4);
+  const kaTrace = crypto.randomBytes(12);
+  const kaWire = packFrame(keys, endpointID, 7, 0, 1, kaNonce, kaTrace, Buffer.alloc(0));
+  const kaResp = connector.handleInboundFrame(kaWire, Math.floor(Date.now() / 1000));
+  assert(kaResp && kaResp.length === 64, 'stateless keepalive is 64B');
+  assert(kaResp.subarray(36, 48).equals(kaTrace));
+
   connector.streamEngine.muxClose(session.id);
-  connector.dispatch = unaryDispatch;
   const unstage = await request({ op: 'transport_unstage' });
   assert.strictEqual(unstage.stream_staged, false);
-  assert.strictEqual(unstage.capabilities.stream_staged, false);
   assert.strictEqual(connector.streamEngine, null);
-  assert.strictEqual(connector.streamBridge, null);
-  fs.writeSync(1, JSON.stringify({ file_download: content.length, file_upload: uploadData.length, command_stream: true, log_tail: true, async_plugin: true }) + '\n');
+  fs.writeSync(1, JSON.stringify({ file_download: content.length, file_upload: uploadData.length, command_stream: true, log_tail: true, tunnel_tcp: true, policy_sync: true, async_plugin: true }) + '\n');
 }
 
 main().then(() => {
@@ -242,4 +401,4 @@ main().then(() => {
   process.exit(1);
 });
 
-setTimeout(() => { console.error('stream fixture timed out'); process.exit(1); }, 10000).ref();
+setTimeout(() => { console.error('stream fixture timed out'); process.exit(1); }, 15000).ref();

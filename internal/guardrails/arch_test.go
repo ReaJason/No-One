@@ -225,9 +225,12 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		minor uint16
 	}{
 		{"internal/assets/dist/NoOneConnector.class", 49, 0},
+		{"internal/assets/dist/NoOneConnector_j8.class", 52, 0},
 		{"internal/assets/dist/mux/NoOneMuxEngine.class", 49, 0},
+		{"internal/assets/dist/mux/NoOneMuxEngine_j8.class", 52, 0},
 		{"internal/assets/dist/mux/ServletStreamBridge.class", 50, 0},
-		{"internal/assets/dist/mux/JakartaServletStreamBridge.class", 50, 0},
+		{"internal/assets/dist/mux/ServletStreamBridge_j8.class", 52, 0},
+		{"internal/assets/dist/mux/JakartaServletStreamBridge.class", 52, 0},
 		{"internal/assets/dist/mux/WebFluxStreamBridge.class", 52, 0},
 		{"internal/assets/dist/mux/NettyStreamBridge.class", 52, 0},
 	}
@@ -375,7 +378,7 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 			t.Errorf("%s must not contain Java lambda (->)", rel)
 		}
 		spec, isPlugin := javaSourceSpecs[rel]
-		isJava15Target := !isPlugin || spec.BytecodeMajor <= 49
+		isJava15Target := (!isPlugin && !strings.HasSuffix(rel, "_j8.java")) || (isPlugin && spec.BytecodeMajor <= 49)
 		if isJava15Target {
 			for _, api := range forbiddenJava15APIs {
 				if strings.Contains(clean, api) {
@@ -393,7 +396,9 @@ func TestLightweightDefaultConnectorsAndAdapters(t *testing.T) {
 		max int64
 	}{
 		{"internal/assets/dist/NoOneConnector.class", 28672},
+		{"internal/assets/dist/NoOneConnector_j8.class", 28672},
 		{"internal/assets/dist/NoOneConnector.dll", 36864},
+		{"internal/assets/dist/NoOneConnector_net8.dll", 36864},
 		{"internal/assets/dist/NoOneConnector.js", 32768},
 	} {
 		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(tc.rel)))
@@ -447,7 +452,7 @@ func TestLightweightDefaultConnectorsAndAdapters(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"ServletStreamBridge.class", "JakartaServletStreamBridge.class"} {
+	for _, name := range []string{"ServletStreamBridge.class", "ServletStreamBridge_j8.class", "JakartaServletStreamBridge.class"} {
 		raw, err := os.ReadFile(filepath.Join(root, "internal", "assets", "dist", "mux", name))
 		if err != nil {
 			t.Fatal(err)

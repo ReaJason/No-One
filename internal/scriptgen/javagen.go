@@ -137,23 +137,32 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 		trafficProfileHash = boundTrafficProfile.Hash
 	}
 
+	targetTier := "java5_baseline"
+	preferredSuite := uint8(envelope.SuiteAES128CTRHMACSHA256)
+	if !isSuo5 && opts.TargetJDK >= 8 {
+		targetTier = "jdk8_modern"
+		preferredSuite = uint8(envelope.SuiteAES128GCM)
+	}
+
 	return &GeneratedScript{
-		Runtime:            "java",
-		Profile:            profileID,
-		Filename:           primary.Filename,
-		ContentType:        primary.ContentType,
-		Content:            primary.Content,
-		DeployGuide:        resp.DeployGuide,
-		RollbackGuide:      resp.RollbackGuide,
-		SHA256:             primary.SHA256,
-		ConnectorSHA256:    resp.ConnectorSHA256,
-		SiteBaseIDHex:      hex.EncodeToString(siteBaseID[:]),
-		Artifacts:          artifacts,
-		ConnectionPatch:    patch,
-		AvailableProfiles:  ProfilesForRuntime("java"),
-		TrafficProfile:     boundTrafficProfile,
-		TrafficProfileID:   trafficProfileID,
-		TrafficProfileHash: trafficProfileHash,
-		Probe:              probe,
+		Runtime:              "java",
+		Profile:              profileID,
+		Filename:             primary.Filename,
+		ContentType:          primary.ContentType,
+		Content:              primary.Content,
+		DeployGuide:          resp.DeployGuide,
+		RollbackGuide:        resp.RollbackGuide,
+		SHA256:               primary.SHA256,
+		ConnectorSHA256:      resp.ConnectorSHA256,
+		SiteBaseIDHex:        hex.EncodeToString(siteBaseID[:]),
+		Artifacts:            artifacts,
+		ConnectionPatch:      patch,
+		AvailableProfiles:    ProfilesForRuntime("java"),
+		TrafficProfile:       boundTrafficProfile,
+		TrafficProfileID:     trafficProfileID,
+		TrafficProfileHash:   trafficProfileHash,
+		Probe:                probe,
+		TargetTier:           targetTier,
+		PreferredCipherSuite: preferredSuite,
 	}, nil
 }

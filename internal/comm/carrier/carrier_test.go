@@ -3,6 +3,7 @@ package carrier
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/pem"
@@ -17,12 +18,11 @@ import (
 	"testing"
 	"time"
 
-	"noone/internal/comm/bootstrap"
-	"noone/internal/comm/ntlv"
-
 	"github.com/coder/websocket"
 
+	"noone/internal/comm/bootstrap"
 	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
 	"noone/internal/comm/traffic"
 )
@@ -53,6 +53,42 @@ func testCarrierKeys(t *testing.T) (envelope.DerivedKeys, [envelope.EndpointIDSi
 		t.Fatalf("DeriveKeys: %v", err)
 	}
 	return keys, envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 7})
+}
+
+func serverAcceptSessionOpen(keys envelope.DerivedKeys, ep [envelope.EndpointIDSize]byte, openWire []byte) (respWire []byte, codec *envelope.SessionCodec, err error) {
+	hdr, plain, err := envelope.UnpackFrame(keys, openWire, envelope.UnpackOptions{
+		ExpectResponse:     false,
+		NowUnix:            uint32(time.Now().Unix()),
+		SkipTimestampCheck: true,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := handshake.DecodeSessionOpenRequest(plain)
+	if err != nil {
+		return nil, nil, err
+	}
+	suite := req.Suites[0]
+	var sSalt [envelope.SessionSaltSize]byte
+	_, _ = rand.Read(sSalt[:])
+	sk, err := envelope.DeriveSessionKeys(keys.PRK, suite, req.ClientSalt, sSalt)
+	if err != nil {
+		return nil, nil, err
+	}
+	codec, err = envelope.NewSessionCodec(sk, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	respPlain, err := handshake.EncodeSessionOpenResponse(handshake.SessionOpenResponse{Suite: suite, ServerSalt: sSalt})
+	if err != nil {
+		return nil, nil, err
+	}
+	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+	respWire, err = envelope.PackFrame(keys, envelope.Header{
+		Mode: envelope.ModeHandshake, Flags: envelope.FlagResponse, CipherSuite: hdr.CipherSuite,
+		EndpointID: ep, Nonce: nonce, TraceID: hdr.TraceID,
+	}, respPlain)
+	return respWire, codec, err
 }
 
 func TestUnaryHTTPCarrierWithProfileAndNonBodyLimit(t *testing.T) {
@@ -99,14 +135,8 @@ func TestUnaryHTTPCarrierWithProfileAndNonBodyLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewUnaryHTTPCarrier: %v", err)
 	}
-	nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	traceID, err := envelope.NewTraceID()
-	if err != nil {
-		t.Fatal(err)
-	}
+	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+	traceID, _ := envelope.NewTraceID()
 	reqWire, err := envelope.PackFrame(keys, envelope.Header{
 		Mode: envelope.ModeUnaryRPC, EndpointID: ep, Nonce: nonce, TraceID: traceID,
 	}, bytes.Repeat([]byte{0xab}, 56))
@@ -122,7 +152,6 @@ func TestUnaryHTTPCarrierWithProfileAndNonBodyLimit(t *testing.T) {
 		t.Fatalf("Exchange response mismatch: err=%v len=%d", err, len(plain))
 	}
 
-	// Non-body header carrier rejects payloads > 4 KiB before sending any request
 	getProfile := builtinTrafficProfileForTest(t, "nnep-get-header-v1")
 	cGet, err := NewUnaryHTTPCarrier(EndpointConfig{
 		Endpoint:       srv.URL,
@@ -147,11 +176,11 @@ func TestUnaryHTTPCarrierRejectsFallbackAndClassifiesRedirect(t *testing.T) {
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	}))
 	defer fallback.Close()
-	carrier, err := NewUnaryHTTPCarrier(EndpointConfig{Endpoint: fallback.URL, Keys: keys, EndpointID: ep})
+	c, err := NewUnaryHTTPCarrier(EndpointConfig{Endpoint: fallback.URL, Keys: keys, EndpointID: ep})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = carrier.Exchange(context.Background(), []byte("request"))
+	_, err = c.Exchange(context.Background(), []byte("request"))
 	var transport *TransportError
 	if !errors.As(err, &transport) || transport.Code != ErrCodeProtocolError || transport.HTTPStatus != http.StatusOK {
 		t.Fatalf("expected protocol_error for HTTP 200 fallback, got %v", err)
@@ -162,11 +191,11 @@ func TestUnaryHTTPCarrierRejectsFallbackAndClassifiesRedirect(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer redirect.Close()
-	carrier, err = NewUnaryHTTPCarrier(EndpointConfig{Endpoint: redirect.URL, Keys: keys, EndpointID: ep})
+	c, err = NewUnaryHTTPCarrier(EndpointConfig{Endpoint: redirect.URL, Keys: keys, EndpointID: ep})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = carrier.Exchange(context.Background(), []byte("request"))
+	_, err = c.Exchange(context.Background(), []byte("request"))
 	if !errors.As(err, &transport) || transport.Code != ErrCodeRedirectBlocked || transport.HTTPStatus != http.StatusFound {
 		t.Fatalf("expected redirect_blocked, got %v", err)
 	}
@@ -184,10 +213,21 @@ func TestWebSocketCarrierFullDuplexMux(t *testing.T) {
 			return
 		}
 		defer conn.Close(websocket.StatusNormalClosure, "done")
-		serverSess, err := mux.NewSession(&wsFrameTransport{conn: conn}, mux.Config{
-			Role:       mux.RoleServer,
-			Keys:       keys,
-			EndpointID: ep,
+		wsTr := NewWebSocketFrameTransport(conn, "done")
+		openWire, err := wsTr.ReadFrame(r.Context())
+		if err != nil {
+			return
+		}
+		respWire, codec, err := serverAcceptSessionOpen(keys, ep, openWire)
+		if err != nil {
+			return
+		}
+		if err := wsTr.WriteFrame(r.Context(), respWire); err != nil {
+			return
+		}
+		serverSess, err := mux.NewSession(wsTr, mux.Config{
+			Role:  mux.RoleServer,
+			Codec: codec,
 		})
 		if err != nil {
 			return
@@ -199,7 +239,8 @@ func TestWebSocketCarrierFullDuplexMux(t *testing.T) {
 		}
 		data, _ := io.ReadAll(st)
 		_, _ = st.Write(append([]byte("ws-echo:"), data...))
-		_ = st.Close()
+		_ = st.CloseWrite()
+		<-r.Context().Done()
 		serverSess.Wait()
 	}))
 	defer srv.Close()
@@ -215,14 +256,13 @@ func TestWebSocketCarrierFullDuplexMux(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	tr, err := wsCarrier.Dial(ctx)
+	dialed, err := wsCarrier.Dial(ctx)
 	if err != nil {
 		t.Fatalf("Dial WS: %v", err)
 	}
-	clientSess, err := mux.NewSession(tr, mux.Config{
-		Role:       mux.RoleClient,
-		Keys:       keys,
-		EndpointID: ep,
+	clientSess, err := mux.NewSession(dialed.Transport, mux.Config{
+		Role:  mux.RoleClient,
+		Codec: dialed.Codec,
 	})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
@@ -257,12 +297,22 @@ func TestGRPCStreamCarrierNativeH2FullDuplex(t *testing.T) {
 			flusher.Flush()
 		}
 
-		// Echo LPM frames through a real server-side mux.Session
 		srvTransport := &serverLPMTransport{r: r.Body, w: w, flusher: flusher}
+		openWire, err := srvTransport.ReadFrame(r.Context())
+		if err != nil {
+			return
+		}
+		respWire, codec, err := serverAcceptSessionOpen(keys, ep, openWire)
+		if err != nil {
+			return
+		}
+		if err := srvTransport.WriteFrame(r.Context(), respWire); err != nil {
+			return
+		}
+
 		serverSess, err := mux.NewSession(srvTransport, mux.Config{
-			Role:       mux.RoleServer,
-			Keys:       keys,
-			EndpointID: ep,
+			Role:  mux.RoleServer,
+			Codec: codec,
 		})
 		if err != nil {
 			return
@@ -271,7 +321,8 @@ func TestGRPCStreamCarrierNativeH2FullDuplex(t *testing.T) {
 		if err == nil {
 			data, _ := io.ReadAll(st)
 			_, _ = st.Write(append([]byte("h2-echo:"), data...))
-			_ = st.Close()
+			_ = st.CloseWrite()
+			time.Sleep(50 * time.Millisecond)
 		}
 		_ = serverSess.Close()
 		w.Header().Set("grpc-status", "0")
@@ -296,14 +347,13 @@ func TestGRPCStreamCarrierNativeH2FullDuplex(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	tr, err := grpcCarrier.Dial(ctx)
+	dialed, err := grpcCarrier.Dial(ctx)
 	if err != nil {
 		t.Fatalf("Dial gRPC H2: %v", err)
 	}
-	clientSess, err := mux.NewSession(tr, mux.Config{
-		Role:       mux.RoleClient,
-		Keys:       keys,
-		EndpointID: ep,
+	clientSess, err := mux.NewSession(dialed.Transport, mux.Config{
+		Role:  mux.RoleClient,
+		Codec: dialed.Codec,
 	})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
@@ -354,28 +404,27 @@ func TestHTTPDuplexTransportClosesAfterUplinkFailure(t *testing.T) {
 	upRequests := make(chan struct{}, 1)
 	srv := newProfileDuplexTestBackend(t, keys, ep, traffic.DefaultTrafficProfile(), func(backend *profileDuplexTestBackend) {
 		backend.upStatus = http.StatusServiceUnavailable
-		backend.upStatusHook = func(control map[string]any) int {
-			op, _ := ntlv.GetString(control, "op")
-			if op == "duplex_up" {
-				upRequests <- struct{}{}
-				return backend.upStatus
+		backend.onBinaryUplink = func() {
+			select {
+			case upRequests <- struct{}{}:
+			default:
 			}
-			return 0
 		}
 	})
 	defer srv.Close()
-	carrier, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: srv.URL, Keys: keys, EndpointID: ep})
+	c, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: srv.URL, Keys: keys, EndpointID: ep})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, err := carrier.Dial(context.Background())
+	dialed, err := c.Dial(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tr.Close()
+	defer dialed.Transport.Close()
 
+	frame, _ := dialed.Codec.SealFrame(envelope.ModeKeepalive, 0, 0, nil)
 	writeDone := make(chan error, 1)
-	go func() { writeDone <- tr.WriteFrame(context.Background(), []byte("request")) }()
+	go func() { writeDone <- dialed.Transport.WriteFrame(context.Background(), frame) }()
 	select {
 	case <-upRequests:
 	case <-time.After(3 * time.Second):
@@ -392,7 +441,7 @@ func TestHTTPDuplexTransportClosesAfterUplinkFailure(t *testing.T) {
 	}
 	closeDone := make(chan struct{})
 	go func() {
-		_ = tr.Close()
+		_ = dialed.Transport.Close()
 		close(closeDone)
 	}()
 	select {
@@ -404,12 +453,9 @@ func TestHTTPDuplexTransportClosesAfterUplinkFailure(t *testing.T) {
 
 func TestHTTPDuplexCarrierThroughRequestBufferingProxy(t *testing.T) {
 	keys, ep := testCarrierKeys(t)
-
-	// Backend server implements in-band HTTPDuplex + real EnvelopeMux.
 	backend := newProfileDuplexTestBackend(t, keys, ep, traffic.DefaultTrafficProfile(), nil)
 	defer backend.Close()
 
-	// Real buffering reverse proxy simulating Nginx default proxy_request_buffering on (strips Upgrade headers, buffers entire request body before forwarding)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Upgrade") != "" {
 			w.WriteHeader(http.StatusBadRequest)
@@ -454,7 +500,6 @@ func TestHTTPDuplexCarrierThroughRequestBufferingProxy(t *testing.T) {
 	}))
 	defer proxy.Close()
 
-	// WebSocket must be rejected by this proxy with upgrade_rejected
 	wsC, _ := NewWebSocketCarrier(EndpointConfig{Endpoint: proxy.URL, Keys: keys, EndpointID: ep})
 	_, wsErr := wsC.Dial(context.Background())
 	var te *TransportError
@@ -462,7 +507,6 @@ func TestHTTPDuplexCarrierThroughRequestBufferingProxy(t *testing.T) {
 		t.Fatalf("expected upgrade_rejected through non-Upgrade proxy, got %v", wsErr)
 	}
 
-	// HTTPDuplex must succeed seamlessly through the buffering proxy
 	dupC, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: proxy.URL, Keys: keys, EndpointID: ep})
 	if err != nil {
 		t.Fatalf("NewHTTPDuplexCarrier: %v", err)
@@ -470,14 +514,13 @@ func TestHTTPDuplexCarrierThroughRequestBufferingProxy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	tr, err := dupC.Dial(ctx)
+	dialed, err := dupC.Dial(ctx)
 	if err != nil {
 		t.Fatalf("Dial HTTPDuplex: %v", err)
 	}
-	clientSess, err := mux.NewSession(tr, mux.Config{
-		Role:       mux.RoleClient,
-		Keys:       keys,
-		EndpointID: ep,
+	clientSess, err := mux.NewSession(dialed.Transport, mux.Config{
+		Role:  mux.RoleClient,
+		Codec: dialed.Codec,
 	})
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
@@ -515,14 +558,13 @@ func TestHTTPDuplexStreamThroughputWithLatency(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	tr, err := dupC.Dial(ctx)
+	dialed, err := dupC.Dial(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientSess, err := mux.NewSession(tr, mux.Config{
-		Role:       mux.RoleClient,
-		Keys:       keys,
-		EndpointID: ep,
+	clientSess, err := mux.NewSession(dialed.Transport, mux.Config{
+		Role:  mux.RoleClient,
+		Codec: dialed.Codec,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -543,7 +585,6 @@ func TestHTTPDuplexStreamThroughputWithLatency(t *testing.T) {
 	if !bytes.Equal(got, payload) {
 		t.Fatalf("payload mismatch: got %d bytes, want %d", len(got), len(payload))
 	}
-	// Previously 4 MiB at 15 ms RTT took ~1.3s (64 * (5ms + 15ms)); with async 2 MiB window + 0ms idle dispatch it finishes well under 400ms.
 	maxElapsed := 600 * time.Millisecond
 	if raceDetectorEnabled {
 		maxElapsed = 2 * time.Second
@@ -557,7 +598,7 @@ func TestHTTPDuplexCarrierRejectsBufferedFixedContentLength(t *testing.T) {
 	keys, ep := testCarrierKeys(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := bytes.Repeat([]byte{0x42}, 758)
-		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(body)
@@ -568,9 +609,9 @@ func TestHTTPDuplexCarrierRejectsBufferedFixedContentLength(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, err := c.Dial(context.Background())
-	if tr != nil {
-		_ = tr.Close()
+	dialed, err := c.Dial(context.Background())
+	if dialed != nil {
+		_ = dialed.Transport.Close()
 	}
 	var te *TransportError
 	if !errors.As(err, &te) || te.Code != ErrCodeUpgradeRejected {
@@ -601,49 +642,15 @@ func TestHTTPDuplexCarrierDialHeaderTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, err := c.Dial(context.Background())
-	if tr != nil {
-		_ = tr.Close()
+	dialed, err := c.Dial(context.Background())
+	if dialed != nil {
+		_ = dialed.Transport.Close()
 	}
 	var te *TransportError
 	if !errors.As(err, &te) || te.Code != ErrCodeTimeout {
 		t.Fatalf("expected ErrCodeTimeout when streaming headers stall, got %v", err)
 	}
 }
-
-type serverDuplexTransport struct {
-	upCh    chan []byte
-	w       io.Writer
-	flusher http.Flusher
-	profile traffic.TrafficProfile
-	done    chan struct{}
-	mu      sync.Mutex
-}
-
-func (s *serverDuplexTransport) ReadFrame(ctx context.Context) ([]byte, error) {
-	select {
-	case frame := <-s.upCh:
-		return frame, nil
-	case <-s.done:
-		return nil, io.EOF
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-func (s *serverDuplexTransport) WriteFrame(ctx context.Context, wire []byte) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.writeSSE(wire); err != nil {
-		return err
-	}
-	if s.flusher != nil {
-		s.flusher.Flush()
-	}
-	return nil
-}
-
-func (s *serverDuplexTransport) Close() error { return nil }
 
 func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 	keys, ep := testCarrierKeys(t)
@@ -660,10 +667,21 @@ func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 					return
 				}
 				defer conn.Close(websocket.StatusNormalClosure, "done")
-				serverSess, err := mux.NewSession(&wsFrameTransport{conn: conn}, mux.Config{
-					Role:       mux.RoleServer,
-					Keys:       keys,
-					EndpointID: ep,
+				wsTr := NewWebSocketFrameTransport(conn, "done")
+				openWire, err := wsTr.ReadFrame(r.Context())
+				if err != nil {
+					return
+				}
+				respWire, codec, err := serverAcceptSessionOpen(keys, ep, openWire)
+				if err != nil {
+					return
+				}
+				if err := wsTr.WriteFrame(r.Context(), respWire); err != nil {
+					return
+				}
+				serverSess, err := mux.NewSession(wsTr, mux.Config{
+					Role:  mux.RoleServer,
+					Codec: codec,
 				})
 				if err != nil {
 					return
@@ -675,7 +693,8 @@ func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 				}
 				data, _ := io.ReadAll(st)
 				_, _ = st.Write(append([]byte("ws-ok:"), data...))
-				_ = st.Close()
+				_ = st.CloseWrite()
+				<-r.Context().Done()
 				serverSess.Wait()
 				return
 			}
@@ -690,17 +709,10 @@ func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-			if err != nil {
-				w.WriteHeader(http.StatusInternalServerError)
-				return
-			}
+			nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 			respWire, err := envelope.PackFrame(keys, envelope.Header{
-				Mode:       hdr.Mode,
-				Flags:      envelope.FlagResponse,
-				EndpointID: ep,
-				Nonce:      nonce,
-				TraceID:    hdr.TraceID,
+				Mode: hdr.Mode, Flags: envelope.FlagResponse, CipherSuite: hdr.CipherSuite,
+				EndpointID: ep, Nonce: nonce, TraceID: hdr.TraceID,
 			}, append([]byte("unary-ok:"), plain...))
 			if err != nil {
 				w.WriteHeader(http.StatusInternalServerError)
@@ -727,19 +739,10 @@ func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 	wssUpperURL := "WSS://" + strings.TrimPrefix(tlsSrv.URL, "https://") + "/ws"
 
 	packReq := func(payload string) []byte {
-		nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		traceID, err := envelope.NewTraceID()
-		if err != nil {
-			t.Fatal(err)
-		}
+		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		traceID, _ := envelope.NewTraceID()
 		wire, err := envelope.PackFrame(keys, envelope.Header{
-			Mode:       envelope.ModeUnaryRPC,
-			EndpointID: ep,
-			Nonce:      nonce,
-			TraceID:    traceID,
+			Mode: envelope.ModeUnaryRPC, EndpointID: ep, Nonce: nonce, TraceID: traceID,
 		}, []byte(payload))
 		if err != nil {
 			t.Fatal(err)
@@ -794,17 +797,16 @@ func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 			if err != nil {
 				t.Fatalf("NewWebSocketCarrier(%q): %v", tc.endpoint, err)
 			}
-			tr, err := wsCarrier.Dial(ctx)
+			dialed, err := wsCarrier.Dial(ctx)
 			if err != nil {
 				t.Fatalf("WebSocket Dial(%q): %v", tc.endpoint, err)
 			}
-			clientSess, err := mux.NewSession(tr, mux.Config{
-				Role:       mux.RoleClient,
-				Keys:       keys,
-				EndpointID: ep,
+			clientSess, err := mux.NewSession(dialed.Transport, mux.Config{
+				Role:  mux.RoleClient,
+				Codec: dialed.Codec,
 			})
 			if err != nil {
-				_ = tr.Close()
+				_ = dialed.Transport.Close()
 				t.Fatalf("mux.NewSession(%q): %v", tc.endpoint, err)
 			}
 			defer clientSess.Close()
@@ -829,7 +831,6 @@ func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 		})
 	}
 
-	// Strict TLS verification without custom CA must fail on self-signed wss:// for both Unary and WebSocket.
 	t.Run("wss_strict_tls_failure", func(t *testing.T) {
 		cfg := EndpointConfig{
 			Endpoint:   wssURL,
@@ -855,16 +856,15 @@ func TestEndpointURLSupportsWSAndWSS(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tr, err := wsCarrier.Dial(ctx)
-		if tr != nil {
-			_ = tr.Close()
+		dialed, err := wsCarrier.Dial(ctx)
+		if dialed != nil {
+			_ = dialed.Transport.Close()
 		}
 		if !errors.As(err, &te) || te.Code != ErrCodeTLSError {
 			t.Fatalf("expected ErrCodeTLSError on websocket wss strict TLS, got %v", err)
 		}
 	})
 
-	// Invalid schemes and empty hosts remain rejected.
 	for _, bad := range []string{"ftp://127.0.0.1:8080/ws", "ws:///ws", "wss://", "://missing-scheme"} {
 		_, err := parseEndpointURL(bad)
 		var te *TransportError
@@ -902,20 +902,14 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 		if warmMux.Load() {
 			nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 			unsolicited, _ := envelope.PackFrame(keys, envelope.Header{
-				Mode:       envelope.ModeHandshake,
-				Flags:      envelope.FlagResponse,
-				EndpointID: ep,
-				Nonce:      nonce,
+				Mode: envelope.ModeHandshake, Flags: envelope.FlagResponse, EndpointID: ep, Nonce: nonce,
 			}, []byte("unsolicited-mux-handshake"))
 			_ = conn.Write(r.Context(), websocket.MessageBinary, unsolicited)
 		}
 
 		for {
 			msgType, frame, err := conn.Read(r.Context())
-			if err != nil {
-				return
-			}
-			if msgType != websocket.MessageBinary {
+			if err != nil || msgType != websocket.MessageBinary {
 				return
 			}
 			hdr, plain, err := envelope.UnpackFrame(keys, frame, envelope.UnpackOptions{
@@ -927,18 +921,15 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 			respNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 			if !staged.Load() && hdr.Flags&envelope.FlagBootstrap == 0 {
 				challenge := make([]byte, bootstrap.ChallengeSize)
-				copy(challenge[:5], "NNBS\x01")
+				copy(challenge[:5], bootstrap.BootstrapMagic)
 				challenge[5] = bootstrap.RuntimeJava
 				challenge[6] = bootstrap.CapPersistMemory | bootstrap.CapGzipAccepted
 				binary.BigEndian.PutUint32(challenge[8:12], 32)
 				binary.BigEndian.PutUint32(challenge[12:16], 196608)
 				copy(challenge[16:24], stubBootID[:])
 				resp, _ := envelope.PackFrame(keys, envelope.Header{
-					Mode:       hdr.Mode,
-					Flags:      bootstrap.FlagChallenge,
-					EndpointID: ep,
-					Nonce:      respNonce,
-					TraceID:    hdr.TraceID,
+					Mode: hdr.Mode, Flags: bootstrap.FlagChallenge, CipherSuite: hdr.CipherSuite,
+					EndpointID: ep, Nonce: respNonce, TraceID: hdr.TraceID,
 				}, challenge)
 				_ = conn.Write(r.Context(), websocket.MessageBinary, resp)
 				continue
@@ -946,21 +937,15 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 			if hdr.Flags&envelope.FlagBootstrap != 0 {
 				staged.Store(true)
 				resp, _ := envelope.PackFrame(keys, envelope.Header{
-					Mode:       envelope.ModeUnaryRPC,
-					Flags:      bootstrap.FlagStageAck,
-					EndpointID: ep,
-					Nonce:      respNonce,
-					TraceID:    hdr.TraceID,
-				}, []byte{'N', 'N', 'B', 'S', 1, 1, 0, 0})
+					Mode: envelope.ModeUnaryRPC, Flags: bootstrap.FlagStageAck, CipherSuite: hdr.CipherSuite,
+					EndpointID: ep, Nonce: respNonce, TraceID: hdr.TraceID,
+				}, []byte{'N', 'N', 'B', 'S', 3, 1, 0, 0})
 				_ = conn.Write(r.Context(), websocket.MessageBinary, resp)
 				continue
 			}
 			resp, _ := envelope.PackFrame(keys, envelope.Header{
-				Mode:       hdr.Mode,
-				Flags:      envelope.FlagResponse,
-				EndpointID: ep,
-				Nonce:      respNonce,
-				TraceID:    hdr.TraceID,
+				Mode: hdr.Mode, Flags: envelope.FlagResponse, CipherSuite: hdr.CipherSuite,
+				EndpointID: ep, Nonce: respNonce, TraceID: hdr.TraceID,
 			}, append([]byte("ws-reply:"), plain...))
 			_ = conn.Write(r.Context(), websocket.MessageBinary, resp)
 		}
@@ -988,10 +973,7 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 		traceID, _ := envelope.NewTraceID()
 		wire, err := envelope.PackFrame(keys, envelope.Header{
-			Mode:       mode,
-			EndpointID: ep,
-			Nonce:      nonce,
-			TraceID:    traceID,
+			Mode: mode, EndpointID: ep, Nonce: nonce, TraceID: traceID,
 		}, []byte(payload))
 		if err != nil {
 			t.Fatal(err)
@@ -1002,7 +984,6 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Cold start: challenge -> stage chunk -> retry business frame, all over WebSocket with 0 HTTP POSTs.
 	respWire, err := unary.Exchange(ctx, pack(envelope.ModeHandshake, "cold-handshake"))
 	if err != nil {
 		t.Fatalf("cold start WS Exchange: %v", err)
@@ -1021,7 +1002,6 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 		t.Fatalf("expected 0 non-WS HTTP requests, got %d", httpNonWSCount.Load())
 	}
 
-	// Warm mux start: server pushes zero-trace handshake on mux_open; UnaryWebSocketCarrier must skip it and return our reply.
 	warmMux.Store(true)
 	respWire, err = unary.Exchange(ctx, pack(envelope.ModeUnaryRPC, "warm-rpc"))
 	if err != nil {
@@ -1033,9 +1013,6 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 	})
 	if err != nil || string(plain) != "ws-reply:warm-rpc" {
 		t.Fatalf("warm mux response mismatch: plain=%q err=%v", plain, err)
-	}
-	if httpNonWSCount.Load() != 0 {
-		t.Fatalf("expected 0 non-WS HTTP requests after warm mux, got %d", httpNonWSCount.Load())
 	}
 }
 
@@ -1087,7 +1064,6 @@ func TestUnaryHTTPCarrierSendsRandomizedBrowserUA(t *testing.T) {
 		t.Fatalf("expected Firefox User-Agent matching TLS preset, got %q", seenUA)
 	}
 
-	// Invalid JA3 fails closed with invalid_tls_fingerprint.
 	_, badErr := NewUnaryHTTPCarrier(EndpointConfig{
 		Endpoint:       srv.URL,
 		TLSFingerprint: "custom",

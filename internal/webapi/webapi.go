@@ -28,6 +28,7 @@ import (
 	"noone/internal/comm/session"
 	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
+	"noone/internal/comm/tunnel"
 	"noone/internal/dbmanager"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
@@ -38,7 +39,9 @@ import (
 	"noone/internal/privilege"
 	"noone/internal/procnet"
 	"noone/internal/recon"
+	"noone/internal/scriptgen"
 	"noone/internal/store"
+	"noone/internal/tunnelproxy"
 )
 
 const (
@@ -669,6 +672,9 @@ type siteView struct {
 	GroupName               string                 `json:"group_name"`
 	Protocol                string                 `json:"protocol"` // none | http | https | ws | wss
 	TLSMode                 string                 `json:"tls_mode"` // none | http | https_insecure | https_custom_ca | https_strict | ws | wss_insecure | wss_custom_ca | wss_strict
+	ProxyMode               string                 `json:"proxy_mode,omitempty"`
+	ProxyChainDepth         int                    `json:"proxy_chain_depth"`
+	ProxyChainIDs           []string               `json:"proxy_chain_ids,omitempty"`
 	ProxyDisplay            string                 `json:"proxy_display,omitempty"`
 	Status                  string                 `json:"status"` // pending_deploy | connected | offline | archived | credential_unbound
 	LatestSnapshotAt        string                 `json:"latest_snapshot_at,omitempty"`
@@ -785,9 +791,17 @@ func (s *Server) buildSiteView(st store.Site, groupName string, stat store.SiteS
 			effJA3Hash = parsed.MD5Hex
 		}
 	}
+	topoMeta := s.app.SiteProxyTopologyMeta(st.ID)
+	proxyMode := topoMeta.ProxyMode
+	if proxyMode == "" {
+		proxyMode = st.ProxyMode()
+	}
 	v := siteView{
 		Site:                    st,
 		GroupName:               groupName,
+		ProxyMode:               proxyMode,
+		ProxyChainDepth:         topoMeta.ProxyChainDepth,
+		ProxyChainIDs:           topoMeta.ProxyChainIDs,
 		ProxyDisplay:            st.ProxyURL,
 		SnapshotCount:           stat.Count,
 		LatestSnapshotAt:        stat.LatestAt,
@@ -1075,11 +1089,12 @@ func (s *Server) handleJavaGenStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGenerateScript(w http.ResponseWriter, r *http.Request) {
 	siteID := r.PathValue("id")
 	var body struct {
-		Runtime          string                  `json:"runtime"`
-		Profile          string                  `json:"profile"`
-		TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
-		TrafficProfileID string                  `json:"traffic_profile_id,omitempty"`
-		JavaOptions      *javagen.JavaOptions    `json:"java_options,omitempty"`
+		Runtime          string                   `json:"runtime"`
+		Profile          string                   `json:"profile"`
+		TrafficProfile   *traffic.TrafficProfile  `json:"traffic_profile,omitempty"`
+		TrafficProfileID string                   `json:"traffic_profile_id,omitempty"`
+		JavaOptions      *javagen.JavaOptions     `json:"java_options,omitempty"`
+		DotNetOptions    *scriptgen.DotNetOptions `json:"dotnet_options,omitempty"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
@@ -1094,7 +1109,7 @@ func (s *Server) handleGenerateScript(w http.ResponseWriter, r *http.Request) {
 		}
 		targetProfile = loaded
 	}
-	gen, err := s.app.GenerateScriptWithRuntime(r.Context(), app.AdminActor(), siteID, body.Runtime, body.Profile, body.JavaOptions, targetProfile)
+	gen, err := s.app.GenerateScriptWithAllOptions(r.Context(), app.AdminActor(), siteID, body.Runtime, body.Profile, body.JavaOptions, body.DotNetOptions, targetProfile)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1121,11 +1136,12 @@ func (s *Server) handleConfirmDeployment(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 	siteID := r.PathValue("id")
 	var body struct {
-		Runtime          string                  `json:"runtime"`
-		Profile          string                  `json:"profile"`
-		TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
-		TrafficProfileID string                  `json:"traffic_profile_id,omitempty"`
-		JavaOptions      *javagen.JavaOptions    `json:"java_options,omitempty"`
+		Runtime          string                   `json:"runtime"`
+		Profile          string                   `json:"profile"`
+		TrafficProfile   *traffic.TrafficProfile  `json:"traffic_profile,omitempty"`
+		TrafficProfileID string                   `json:"traffic_profile_id,omitempty"`
+		JavaOptions      *javagen.JavaOptions     `json:"java_options,omitempty"`
+		DotNetOptions    *scriptgen.DotNetOptions `json:"dotnet_options,omitempty"`
 	}
 	if err := decodeOptionalJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
@@ -1140,7 +1156,7 @@ func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 		}
 		targetProfile = loaded
 	}
-	gen, err := s.app.RotateSiteKeyWithRuntime(r.Context(), siteID, body.Runtime, body.Profile, body.JavaOptions, targetProfile)
+	gen, err := s.app.RotateSiteKeyWithAllOptions(r.Context(), siteID, body.Runtime, body.Profile, body.JavaOptions, body.DotNetOptions, targetProfile)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1152,12 +1168,13 @@ func (s *Server) handleRotateKey(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePreviewScript(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Runtime          string                  `json:"runtime"`
-		Profile          string                  `json:"profile"`
-		DraftID          string                  `json:"draft_id"`
-		TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
-		TrafficProfileID string                  `json:"traffic_profile_id,omitempty"`
-		JavaOptions      *javagen.JavaOptions    `json:"java_options,omitempty"`
+		Runtime          string                   `json:"runtime"`
+		Profile          string                   `json:"profile"`
+		DraftID          string                   `json:"draft_id"`
+		TrafficProfile   *traffic.TrafficProfile  `json:"traffic_profile,omitempty"`
+		TrafficProfileID string                   `json:"traffic_profile_id,omitempty"`
+		JavaOptions      *javagen.JavaOptions     `json:"java_options,omitempty"`
+		DotNetOptions    *scriptgen.DotNetOptions `json:"dotnet_options,omitempty"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
@@ -1172,7 +1189,7 @@ func (s *Server) handlePreviewScript(w http.ResponseWriter, r *http.Request) {
 		}
 		targetProfile = loaded
 	}
-	res, err := s.app.PreviewScriptWithTrafficProfile(r.Context(), body.Runtime, body.Profile, body.DraftID, body.JavaOptions, targetProfile)
+	res, err := s.app.PreviewScriptWithAllOptions(r.Context(), body.Runtime, body.Profile, body.DraftID, body.JavaOptions, body.DotNetOptions, targetProfile)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -1245,8 +1262,15 @@ func (s *Server) handleConnectSite(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCheckConnection(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		AllowHopUpgrade bool `json:"allow_hop_upgrade"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
 	start := time.Now()
-	rt, err := s.app.CheckConnection(r.Context(), app.AdminActor(), r.PathValue("id"))
+	rt, err := s.app.CheckConnectionWithOptions(r.Context(), app.AdminActor(), r.PathValue("id"), body.AllowHopUpgrade)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -2430,6 +2454,53 @@ func writeErr(w http.ResponseWriter, err error) {
 	if err == nil {
 		return
 	}
+	if inUseErr, ok := errors.AsType[*store.SiteInUseAsProxyError](err); ok {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error_code":    "site_in_use_as_proxy",
+			"error_message": inUseErr.Error(),
+			"details": map[string]any{
+				"referencing_sites":   inUseErr.ReferencingSites,
+				"referencing_proxies": inUseErr.ReferencingProxies,
+			},
+		})
+		return
+	}
+	if hopErr, ok := errors.AsType[*app.TunnelHopUpgradeRequiredError](err); ok {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error_code":                  "tunnel_hop_upgrade_required",
+			"error_message":               hopErr.Error(),
+			"upgrade_required_site_ids":   hopErr.SiteIDs,
+			"upgrade_required_site_names": hopErr.SiteNames,
+			"details": map[string]any{
+				"upgrade_required_site_ids":   hopErr.SiteIDs,
+				"upgrade_required_site_names": hopErr.SiteNames,
+			},
+		})
+		return
+	}
+	if te, ok := errors.AsType[*tunnel.Error](err); ok {
+		status := http.StatusBadGateway
+		switch te.Code {
+		case tunnel.CodeProxyConflict,
+			tunnel.CodeProxySiteNotFound,
+			tunnel.CodeProxySiteUnavailable,
+			tunnel.CodeProxySiteUnsupported,
+			tunnel.CodeProxyChainCycle,
+			tunnel.CodeProxyChainTooDeep,
+			tunnel.CodeInvalidArgument:
+			status = http.StatusBadRequest
+		case tunnel.CodeMCPProxySiteUnauthorized, tunnel.CodeDenied, tunnel.CodeRouteBlocked:
+			status = http.StatusForbidden
+		case tunnel.CodeProxyHopNotStaged, tunnel.CodeSiteInUseAsProxy:
+			status = http.StatusConflict
+		case tunnel.CodeConnectTimeout, tunnel.CodeDeadlineExceeded, tunnel.CodeIdleTimeout:
+			status = http.StatusGatewayTimeout
+		case tunnel.CodeStreamLimit, tunnel.CodeBusy, tunnel.CodeResourceExhausted, tunnel.CodeQueueTimeout:
+			status = http.StatusServiceUnavailable
+		}
+		writeErrCode(w, status, te.Code, te.Error())
+		return
+	}
 	if pe, ok := errors.AsType[*privilege.Error](err); ok {
 		status := http.StatusUnprocessableEntity
 		switch pe.Code {
@@ -2624,6 +2695,12 @@ func writeErr(w http.ResponseWriter, err error) {
 		return
 	}
 	switch {
+	case errors.Is(err, tunnelproxy.ErrListenConflict):
+		writeErrCode(w, http.StatusConflict, "tunnel_proxy_listen_conflict", err.Error())
+	case errors.Is(err, tunnelproxy.ErrInvalidListenHost), errors.Is(err, tunnelproxy.ErrInvalidConfig):
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+	case errors.Is(err, store.ErrProxyConflict):
+		writeErrCode(w, http.StatusBadRequest, tunnel.CodeProxyConflict, err.Error())
 	case errors.Is(err, app.ErrInvalidInput):
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 	case errors.Is(err, app.ErrSiteRevoked):

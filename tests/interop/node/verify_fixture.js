@@ -38,8 +38,8 @@ if (connector.handleInboundFrame(hsReq, fix.negative.expired_timestamp_unix) !==
 if (connector.handleInboundFrame(Buffer.from('ordinary HTTP request', 'utf8'), now) !== null) throw new Error('ordinary request consumed');
 
 const result = {
-  runtime_name: 'Node.js ' + process.version + ' NNEP/2.0',
-  protocol_version: 2,
+  runtime_name: 'Node.js ' + process.version + ' NNEP/3.0',
+  protocol_version: 3,
   ntlv_vectors_verified: Object.keys(fix.ntlv).length,
   negative_vectors_verified: 5,
   handshake_verified: true,

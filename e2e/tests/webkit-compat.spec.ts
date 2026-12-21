@@ -100,7 +100,10 @@ test('Core UI & WKWebView/WebKit compatibility: navigation, modals, script previ
     'quick-switcher-option-nav:traffic-profiles'
   );
   await quickInput.press('ArrowDown');
-  await expect(quickInput).toHaveAttribute('aria-activedescendant', 'quick-switcher-option-nav:mcp');
+  await expect(quickInput).toHaveAttribute(
+    'aria-activedescendant',
+    'quick-switcher-option-nav:tunnel-proxies'
+  );
   await quickInput.press('ArrowUp');
   await expect(quickInput).toHaveAttribute(
     'aria-activedescendant',

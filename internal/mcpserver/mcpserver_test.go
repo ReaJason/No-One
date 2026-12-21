@@ -1169,3 +1169,206 @@ func TestMCPServerStopForcesCloseOnTimeoutAndAllowsRestart(t *testing.T) {
 		t.Fatalf("final Stop: %v", err)
 	}
 }
+
+func TestMCPMultiHopProxyAuthorizationAndDotNetDownloadScript(t *testing.T) {
+	ctx := context.Background()
+	svc := openTestApp(t)
+
+	issued, err := svc.RotateMCPKey(ctx)
+	if err != nil {
+		t.Fatalf("RotateMCPKey: %v", err)
+	}
+	mcpSrv := mcpserver.New(svc)
+	st, err := mcpSrv.Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("mcp Start: %v", err)
+	}
+	t.Cleanup(func() { _ = mcpSrv.Stop(ctx) })
+
+	sess := connectMCP(t, st.URL, issued.Token)
+	t.Cleanup(func() { _ = sess.Close() })
+
+	// Create 2-hop upstream chain: hop1 (direct) <- hop2 (via hop1).
+	hop1, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "MCPHop1",
+		Runtime:  "java",
+		Endpoint: "http://127.0.0.1:19831/hop1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite hop1: %v", err)
+	}
+	hop2, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:        "MCPHop2",
+		Runtime:     "nodejs",
+		Endpoint:    "http://127.0.0.1:19832/hop2",
+		ProxyMode:   "site_proxy",
+		ProxySiteID: hop1.ID,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite hop2: %v", err)
+	}
+
+	// 1. Neither hop authorized -> create_site denied with mcp_proxy_site_unauthorized.
+	res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_site",
+		Arguments: map[string]any{
+			"name":          "TargetViaChain",
+			"runtime":       "dotnet",
+			"endpoint":      "http://127.0.0.1:19833/target",
+			"proxy_mode":    "site_proxy",
+			"proxy_site_id": hop2.ID,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool create_site: %v", err)
+	}
+	if !res.IsError || !strings.Contains(extractText(res), "mcp_proxy_site_unauthorized") {
+		t.Fatalf("expected mcp_proxy_site_unauthorized when no hops authorized, got isError=%v text=%q", res.IsError, extractText(res))
+	}
+
+	// 2. Only hop2 authorized (missing hop1) -> still denied!
+	if _, err := svc.SetMCPSitePermission(ctx, hop2.ID, app.MCPSitePermissionInput{
+		Scopes: []string{app.ScopeDiagRead},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission hop2: %v", err)
+	}
+	res, err = sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_site",
+		Arguments: map[string]any{
+			"name":          "TargetViaChain",
+			"runtime":       "dotnet",
+			"endpoint":      "http://127.0.0.1:19833/target",
+			"proxy_mode":    "site_proxy",
+			"proxy_site_id": hop2.ID,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool create_site partial auth: %v", err)
+	}
+	if !res.IsError || !strings.Contains(extractText(res), "mcp_proxy_site_unauthorized") {
+		t.Fatalf("expected mcp_proxy_site_unauthorized when hop1 unauthorized, got isError=%v text=%q", res.IsError, extractText(res))
+	}
+
+	// 3. Grant hop1 as well -> entire chain authorized -> create_site succeeds!
+	if _, err := svc.SetMCPSitePermission(ctx, hop1.ID, app.MCPSitePermissionInput{
+		Scopes: []string{app.ScopeDiagRead},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission hop1: %v", err)
+	}
+	res, err = sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "create_site",
+		Arguments: map[string]any{
+			"name":          "TargetViaChain",
+			"runtime":       "dotnet",
+			"endpoint":      "http://127.0.0.1:19833/target",
+			"proxy_mode":    "site_proxy",
+			"proxy_site_id": hop2.ID,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool create_site authorized: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("expected create_site to succeed when full chain authorized, got error: %s", extractText(res))
+	}
+	var createOut struct {
+		Site struct {
+			ID              string   `json:"id"`
+			ProxyMode       string   `json:"proxy_mode"`
+			ProxySiteID     string   `json:"proxy_site_id"`
+			ProxyChainDepth int      `json:"proxy_chain_depth"`
+			ProxyChainIDs   []string `json:"proxy_chain_ids"`
+		} `json:"site"`
+	}
+	if err := json.Unmarshal([]byte(extractText(res)), &createOut); err != nil {
+		t.Fatalf("decode create_site output: %v (raw=%s)", err, extractText(res))
+	}
+	if createOut.Site.ProxyMode != "site_proxy" || createOut.Site.ProxySiteID != hop2.ID || createOut.Site.ProxyChainDepth != 2 {
+		t.Fatalf("unexpected created site proxy metadata: %+v", createOut.Site)
+	}
+
+	// 4. Revoke hop1 permission -> update_site pointing to hop2 must be denied.
+	if err := svc.RevokeMCPSitePermission(ctx, hop1.ID); err != nil {
+		t.Fatalf("RevokeMCPSitePermission hop1: %v", err)
+	}
+	directSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "DirectTarget",
+		Runtime:  "dotnet",
+		Endpoint: "http://127.0.0.1:19834/direct",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite directSite: %v", err)
+	}
+	res, err = sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_site",
+		Arguments: map[string]any{
+			"site_id":       directSite.ID,
+			"proxy_mode":    "site_proxy",
+			"proxy_site_id": hop2.ID,
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool update_site: %v", err)
+	}
+	if !res.IsError || !strings.Contains(extractText(res), "mcp_proxy_site_unauthorized") {
+		t.Fatalf("expected mcp_proxy_site_unauthorized on update_site, got isError=%v text=%q", res.IsError, extractText(res))
+	}
+
+	// Re-grant hop1 -> update_site succeeds.
+	if _, err := svc.SetMCPSitePermission(ctx, hop1.ID, app.MCPSitePermissionInput{
+		Scopes: []string{app.ScopeDiagRead},
+	}); err != nil {
+		t.Fatalf("re-grant hop1: %v", err)
+	}
+	res, err = sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "update_site",
+		Arguments: map[string]any{
+			"site_id":       directSite.ID,
+			"proxy_mode":    "site_proxy",
+			"proxy_site_id": hop2.ID,
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("expected update_site to succeed when chain authorized, err=%v text=%s", err, extractText(res))
+	}
+
+	// 5. download_script with dotnet_options returns target_tier & preferred_cipher_suite.
+	res, err = sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "download_script",
+		Arguments: map[string]any{
+			"site_id": directSite.ID,
+			"profile": "aspnet-core",
+			"dotnet_options": map[string]any{
+				"target_version": "net8",
+			},
+		},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("download_script dotnet net8 failed: err=%v text=%s", err, extractText(res))
+	}
+	var dlOut struct {
+		TargetTier           string `json:"target_tier"`
+		PreferredCipherSuite uint8  `json:"preferred_cipher_suite"`
+	}
+	if err := json.Unmarshal([]byte(extractText(res)), &dlOut); err != nil {
+		t.Fatalf("decode download_script output: %v (raw=%s)", err, extractText(res))
+	}
+	if dlOut.TargetTier != "net8_modern" || dlOut.PreferredCipherSuite != 1 {
+		t.Fatalf("unexpected download_script dotnet net8 metadata: %+v", dlOut)
+	}
+
+	// Invalid dotnet_options combination (iis-ashx + net8) must error.
+	res, err = sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "download_script",
+		Arguments: map[string]any{
+			"site_id": directSite.ID,
+			"profile": "iis-ashx",
+			"dotnet_options": map[string]any{
+				"target_version": "net8",
+			},
+		},
+	})
+	if err != nil || !res.IsError {
+		t.Fatalf("expected error for iis-ashx + net8, err=%v isError=%v text=%s", err, res.IsError, extractText(res))
+	}
+}

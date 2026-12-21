@@ -106,19 +106,28 @@ func extractTemplateParams(s string) []string {
 	return params
 }
 
+func loadI18nCatalogs(t *testing.T, root string) (map[string]string, map[string]string) {
+	t.Helper()
+	enPath := filepath.Join(root, "frontend", "src", "lib", "i18n", "en.ts")
+	zhPath := filepath.Join(root, "frontend", "src", "lib", "i18n", "zh.ts")
+	enRaw, err := os.ReadFile(enPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", enPath, err)
+	}
+	zhRaw, err := os.ReadFile(zhPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", zhPath, err)
+	}
+	en := parseCatalogEntries(t, extractCatalogObjectBlock(t, string(enRaw), "EN_MESSAGES"), "EN_MESSAGES")
+	zh := parseCatalogEntries(t, extractCatalogObjectBlock(t, string(zhRaw), "ZH_MESSAGES"), "ZH_MESSAGES")
+	return en, zh
+}
+
 func TestI18nCatalogCompleteness(t *testing.T) {
 	root := repoRoot(t)
 	i18nPath := filepath.Join(root, "frontend", "src", "lib", "i18n.tsx")
-	raw, err := os.ReadFile(i18nPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", i18nPath, err)
-	}
-	src := string(raw)
-
-	enBlock := extractCatalogObjectBlock(t, src, "EN_MESSAGES")
-	zhBlock := extractCatalogObjectBlock(t, src, "ZH_MESSAGES")
-	en := parseCatalogEntries(t, enBlock, "EN_MESSAGES")
-	zh := parseCatalogEntries(t, zhBlock, "ZH_MESSAGES")
+	i18nDir := filepath.Join(root, "frontend", "src", "lib", "i18n")
+	en, zh := loadI18nCatalogs(t, root)
 
 	for key, enVal := range en {
 		zhVal, ok := zh[key]
@@ -148,7 +157,8 @@ func TestI18nCatalogCompleteness(t *testing.T) {
 		if d.IsDir() || (!strings.HasSuffix(path, ".ts") && !strings.HasSuffix(path, ".tsx")) {
 			return nil
 		}
-		if filepath.Clean(path) == filepath.Clean(i18nPath) {
+		clean := filepath.Clean(path)
+		if clean == filepath.Clean(i18nPath) || strings.HasPrefix(clean, filepath.Clean(i18nDir)+string(os.PathSeparator)) {
 			return nil
 		}
 		data, err := os.ReadFile(path)
@@ -202,19 +212,13 @@ func parseTSRecordEntries(t *testing.T, block, name string) map[string]string {
 
 func TestOpsecCatalogFrontendI18nParity(t *testing.T) {
 	root := repoRoot(t)
-	i18nRaw, err := os.ReadFile(filepath.Join(root, "frontend", "src", "lib", "i18n.tsx"))
-	if err != nil {
-		t.Fatalf("read i18n.tsx: %v", err)
-	}
 	opsecRaw, err := os.ReadFile(filepath.Join(root, "frontend", "src", "lib", "opsec.ts"))
 	if err != nil {
 		t.Fatalf("read opsec.ts: %v", err)
 	}
-	i18nSrc := string(i18nRaw)
 	opsecSrc := string(opsecRaw)
 
-	en := parseCatalogEntries(t, extractCatalogObjectBlock(t, i18nSrc, "EN_MESSAGES"), "EN_MESSAGES")
-	zh := parseCatalogEntries(t, extractCatalogObjectBlock(t, i18nSrc, "ZH_MESSAGES"), "ZH_MESSAGES")
+	en, zh := loadI18nCatalogs(t, root)
 	labelKeys := parseTSRecordEntries(t, extractTSRecordBlock(t, opsecSrc, "OPSEC_OPERATION_LABEL_KEYS"), "OPSEC_OPERATION_LABEL_KEYS")
 	warningKeys := parseTSRecordEntries(t, extractTSRecordBlock(t, opsecSrc, "OPSEC_OPERATION_WARNING_KEYS"), "OPSEC_OPERATION_WARNING_KEYS")
 

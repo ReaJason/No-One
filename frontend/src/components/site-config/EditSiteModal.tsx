@@ -11,7 +11,8 @@ import { api, formatErrorHint } from '@/api';
 import { ConnectionTestBar } from '@/components/site-config/ConnectionTestBar';
 import { HEADER_PRESETS } from '@/components/site-config/AdvancedOptionsAccordion';
 import { KeyValueListEditor } from '@/components/site-config/KeyValueListEditor';
-import { ProxyUrlField } from '@/components/site-config/ProxyUrlField';
+import { SiteProxyField } from '@/components/SiteProxyField';
+import { SiteTunnelPolicyEditor } from '@/components/SiteTunnelPolicyEditor';
 import { ScriptPreviewPanel } from '@/components/site-config/ScriptPreviewPanel';
 import { SiteConfigConfirmDialogs } from '@/components/site-config/SiteConfigConfirmDialogs';
 import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
@@ -57,7 +58,7 @@ import {
 } from '@/lib/trafficProfile';
 import type { RuntimeType } from '@/types';
 
-type EditSiteTab = 'connection' | 'transport' | 'script' | 'maintenance';
+type EditSiteTab = 'connection' | 'transport' | 'tunnel' | 'script' | 'maintenance';
 
 export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   const { open, onOpenChange, onOpenTrafficProfilesLibrary, onOpenProxyPresetsSettings } = props;
@@ -79,6 +80,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     c.isBusy ||
     !c.name.trim() ||
     Boolean(c.endpointError) ||
+    Boolean(c.proxyError) ||
     c.hasKeyValueError ||
     Boolean(c.tlsJa3Error) ||
     Boolean(c.trafficJsonError) ||
@@ -86,6 +88,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   let submitDisabledReason: string | undefined;
   if (!c.name.trim()) submitDisabledReason = t('modal.name_required_tooltip');
   else if (c.endpointError) submitDisabledReason = c.endpointError;
+  else if (c.proxyError) submitDisabledReason = c.proxyError;
   else if (c.hasKeyValueError) submitDisabledReason = t('modal.kv_empty_key_error');
   else if (c.tlsJa3Error) submitDisabledReason = c.tlsJa3Error;
   else if (c.trafficJsonError || c.trafficRawHttpError)
@@ -204,6 +207,9 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 <TabsTrigger value="transport" data-testid="edit-site-tab-transport">
                   {t('edit_site.tab_transport')}
                 </TabsTrigger>
+                <TabsTrigger value="tunnel" data-testid="edit-site-tab-tunnel">
+                  {t('edit_site.tab_tunnel')}
+                </TabsTrigger>
                 <TabsTrigger value="script" data-testid="edit-site-tab-script">
                   {t('edit_site.tab_script')}
                 </TabsTrigger>
@@ -289,10 +295,17 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     {c.endpointError && <FieldError>{c.endpointError}</FieldError>}
                   </Field>
 
-                  <ProxyUrlField
+                  <SiteProxyField
                     inputId="edit-site-proxy-input"
-                    value={c.proxyUrl}
-                    onChange={c.setProxyUrl}
+                    currentSiteId={c.localSite?.id || null}
+                    allSites={c.allSites}
+                    maxHopDepth={c.maxHopDepth}
+                    proxyMode={c.proxyMode}
+                    proxyUrl={c.proxyUrl}
+                    proxySiteId={c.proxySiteId}
+                    onChangeProxyMode={c.setProxyMode}
+                    onChangeProxyUrl={c.setProxyUrl}
+                    onChangeProxySiteId={c.setProxySiteId}
                     onManagePresets={
                       onOpenProxyPresetsSettings
                         ? () => c.requestClose(onOpenProxyPresetsSettings)
@@ -308,6 +321,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     disabled={
                       !c.endpoint.trim() ||
                       Boolean(c.endpointError) ||
+                      Boolean(c.proxyError) ||
                       c.hasKeyValueError ||
                       Boolean(c.tlsJa3Error) ||
                       c.isBusy ||
@@ -316,7 +330,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       c.trafficRawHttpError
                     }
                     onTest={c.handleTestConnection}
-                    onCancel={() => c.testAbortRef.current?.abort()}
+                    onCancel={c.resetTestState}
                   />
                 </div>
               </TabsContent>
@@ -471,6 +485,16 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 />
               </TabsContent>
 
+              <TabsContent value="tunnel" className="mt-0 flex flex-col gap-4">
+                {c.localSite?.id && (
+                  <SiteTunnelPolicyEditor
+                    siteId={c.localSite.id}
+                    runtime={c.runtime}
+                    disabled={Boolean(c.localSite.archived_at)}
+                  />
+                )}
+              </TabsContent>
+
               <TabsContent value="script" className="mt-0 flex flex-col">
                 <ScriptPreviewPanel
                   isEdit
@@ -481,6 +505,18 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   scriptLoading={c.scriptLoading}
                   scriptError={c.scriptError}
                   scriptProfile={c.scriptProfile}
+                  dotnetTargetVersion={c.dotnetTargetVersion}
+                  onChangeDotnetTargetVersion={(ver) => {
+                    c.setDotnetTargetVersion(ver);
+                    void c.refreshPreviewForRuntime(
+                      c.runtime,
+                      false,
+                      c.scriptProfile,
+                      null,
+                      undefined,
+                      ver
+                    );
+                  }}
                   guideTab={c.guideTab}
                   onGuideTabChange={c.setGuideTab}
                   rotatingKey={c.rotatingKey}
@@ -641,6 +677,9 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
         discardConfirmOpen={c.discardConfirmOpen}
         onDiscardConfirmOpenChange={c.setDiscardConfirmOpen}
         onConfirmDiscard={c.confirmDiscard}
+        hopUpgradePrompt={c.hopUpgradePrompt}
+        onDismissHopUpgrade={c.dismissHopUpgradePrompt}
+        onConfirmHopUpgrade={c.confirmHopUpgradeAndRetry}
       />
     </Dialog>
   );

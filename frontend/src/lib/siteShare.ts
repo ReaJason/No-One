@@ -41,6 +41,7 @@ export async function copySiteShareLinks(
       return false;
     }
 
+    const anyHasSiteProxy = res.items.some((item) => item.has_site_proxy);
     const anyHasProxy = includeProxy && res.items.some((item) => item.has_proxy);
     const stripProxyAction = anyHasProxy
       ? {
@@ -79,6 +80,9 @@ export async function copySiteShareLinks(
         stripProxyAction
       );
     }
+    if (anyHasSiteProxy) {
+      pushToast(t('share.toast_site_proxy_omitted'), 'info', 5500);
+    }
     return true;
   } catch (err) {
     pushToast(formatErrorHint(err), 'error');
@@ -105,6 +109,12 @@ export async function finalizeSiteShareImport(
   }
 
   await onRefresh(primaryItem?.site.id || '');
+  const siteProxyCleared =
+    Boolean(result.site_proxy_cleared) ||
+    result.items.some((item) => Boolean(item.site_proxy_cleared));
+  if (siteProxyCleared) {
+    pushToast(t('import_site.toast_site_proxy_cleared'), 'info', 5500);
+  }
 
   if (result.items.length === 1 && primaryItem) {
     const target = primaryItem.site;

@@ -8,15 +8,14 @@ import (
 	"time"
 
 	"noone/internal/comm/envelope"
-	"noone/internal/comm/ntlv"
 )
 
 const (
-	DefaultInitialWindow  = 256 * 1024
-	DefaultReceiveWindow  = 2 * 1024 * 1024
-	MaxReceiveWindow      = 16 * 1024 * 1024
+	DefaultReceiveWindow  = DefaultMaxWindow
+	MaxReceiveWindow      = MaxAllowedWindow
 	WindowUpdateThreshold = 64 * 1024
-	MaxStreamDataChunk    = 256 * 1024
+	MaxStreamDataChunk    = DefaultMaxChunkBytes
+	DrainingCloseTimeout  = 5 * time.Second
 )
 
 var (
@@ -29,135 +28,123 @@ var (
 type StreamState uint8
 
 const (
-	StateIdle StreamState = iota
+	StateConnecting StreamState = iota
 	StateOpen
 	StateHalfClosedLocal
 	StateHalfClosedRemote
+	StateDrainingClose
 	StateClosed
 )
 
 type StreamResetError struct {
-	Code    string
-	Message string
+	CodeUint16 uint16
+	Code       string
+	Message    string
 }
 
 func (e *StreamResetError) Error() string {
-	if e.Message == "" {
-		return fmt.Sprintf("mux: stream reset (%s)", e.Code)
+	code := e.Code
+	if code == "" && e.CodeUint16 != 0 {
+		code = ResetCodeName(e.CodeUint16)
 	}
-	return fmt.Sprintf("mux: stream reset (%s): %s", e.Code, e.Message)
+	if e.Message == "" {
+		return fmt.Sprintf("mux: stream reset (%s)", code)
+	}
+	return fmt.Sprintf("mux: stream reset (%s): %s", code, e.Message)
 }
 
 func (e *StreamResetError) Unwrap() error {
 	return ErrStreamReset
 }
 
-// ringBuffer is a fixed-capacity byte ring buffer protected by its owning Stream's mutex.
-type ringBuffer struct {
-	buf  []byte
-	head int
-	size int
+type recvChunk struct {
+	data []byte
+	off  int
+	slab *envelope.Slab
 }
 
-func newRingBuffer(capacity int) ringBuffer {
-	return ringBuffer{buf: make([]byte, capacity)}
-}
-
-func (r *ringBuffer) cap() int  { return len(r.buf) }
-func (r *ringBuffer) len() int  { return r.size }
-func (r *ringBuffer) free() int { return len(r.buf) - r.size }
-
-func (r *ringBuffer) write(p []byte) error {
-	if len(p) > r.free() {
-		return ErrWindowViolation
-	}
-	tail := (r.head + r.size) % len(r.buf)
-	first := min(len(r.buf)-tail, len(p))
-	copy(r.buf[tail:tail+first], p[:first])
-	if len(p) > first {
-		copy(r.buf[0:len(p)-first], p[first:])
-	}
-	r.size += len(p)
-	return nil
-}
-
-func (r *ringBuffer) read(p []byte) int {
-	if r.size == 0 || len(p) == 0 {
-		return 0
-	}
-	n := min(r.size, len(p))
-	first := min(len(r.buf)-r.head, n)
-	copy(p[:first], r.buf[r.head:r.head+first])
-	if n > first {
-		copy(p[first:n], r.buf[0:n-first])
-	}
-	r.head = (r.head + n) % len(r.buf)
-	r.size -= n
-	return n
-}
-
-func (r *ringBuffer) grow(newCap int) {
-	if newCap <= len(r.buf) {
-		return
-	}
-	next := make([]byte, newCap)
-	if r.size > 0 {
-		first := min(len(r.buf)-r.head, r.size)
-		copy(next[:first], r.buf[r.head:r.head+first])
-		if r.size > first {
-			copy(next[first:r.size], r.buf[:r.size-first])
-		}
-	}
-	r.buf = next
-	r.head = 0
+type sendChunk struct {
+	slab *envelope.Slab
+	n    int
 }
 
 type Stream struct {
-	id      uint32
-	target  string
-	args    map[string]any
-	traceID [envelope.TraceIDSize]byte
-	sess    *Session
+	id         uint32
+	targetType uint8
+	target     string
+	args       map[string]any
+	tunnelOpen *TunnelOpenRequest
+	sess       *Session
 
-	mu               sync.Mutex
-	state            StreamState
-	sendWin          int
-	recvBuf          ringBuffer
-	consumedUnacked  int
-	windowThreshold  int
-	pendingWinCredit uint32
-	resetErr         error
-	readDeadline     time.Time
-	writeDeadline    time.Time
+	mu                  sync.Mutex
+	state               StreamState
+	remoteClosed        bool
+	discardInbound      bool
+	recvChunks          []recvChunk
+	recvQueued          int
+	recvWindow          int
+	maxWindow           int
+	reservedBudget      int
+	consumedUnacked     int
+	consumedSinceExpand int
+	peakQueued          int
+	windowThreshold     int
+	pendingWinCredit    uint32
+
+	sendWin        int
+	sendQueue      []sendChunk
+	sendQueued     int
+	sendFINPending bool
+	sendFINSent    bool
+	inSendRing     bool
+	drainTimer     *time.Timer
+
+	resetErr      error
+	readDeadline  time.Time
+	writeDeadline time.Time
 
 	recvNotify chan struct{}
 	sendNotify chan struct{}
 }
 
-func newStream(sess *Session, id uint32, target string, args map[string]any, traceID [envelope.TraceIDSize]byte, initialWindow int) *Stream {
-	threshold := WindowUpdateThreshold
-	if initialWindow > 0 && initialWindow/4 < threshold {
+func newStream(sess *Session, id uint32, targetType uint8, target string, args map[string]any, tunnelOpen *TunnelOpenRequest, initialWindow, maxWindow int) *Stream {
+	if initialWindow <= 0 {
+		initialWindow = DefaultInitialWindow
+	}
+	if maxWindow < initialWindow {
+		maxWindow = initialWindow
+	}
+	if maxWindow > MaxAllowedWindow {
+		maxWindow = MaxAllowedWindow
+	}
+	threshold := max(WindowUpdateThreshold, initialWindow/4)
+	if initialWindow < WindowUpdateThreshold {
 		threshold = max(initialWindow/4, 1)
 	}
 	return &Stream{
 		id:              id,
+		targetType:      targetType,
 		target:          target,
 		args:            args,
-		traceID:         traceID,
+		tunnelOpen:      tunnelOpen,
 		sess:            sess,
 		state:           StateOpen,
-		sendWin:         initialWindow,
-		recvBuf:         newRingBuffer(initialWindow),
+		recvWindow:      initialWindow,
+		maxWindow:       maxWindow,
+		reservedBudget:  initialWindow,
 		windowThreshold: threshold,
+		sendWin:         initialWindow,
 		recvNotify:      make(chan struct{}, 1),
 		sendNotify:      make(chan struct{}, 1),
 	}
 }
 
-func (s *Stream) ID() uint32                          { return s.id }
-func (s *Stream) Target() string                      { return s.target }
-func (s *Stream) Args() map[string]any                { return s.args }
-func (s *Stream) TraceID() [envelope.TraceIDSize]byte { return s.traceID }
+func (s *Stream) ID() uint32                     { return s.id }
+func (s *Stream) TargetType() uint8              { return s.targetType }
+func (s *Stream) Target() string                 { return s.target }
+func (s *Stream) Args() map[string]any           { return s.args }
+func (s *Stream) TunnelOpen() *TunnelOpenRequest { return s.tunnelOpen }
+func (s *Stream) IsTunnel() bool                 { return s.targetType == StreamTargetTunnel }
 
 func (s *Stream) State() StreamState {
 	s.mu.Lock()
@@ -191,33 +178,38 @@ func (s *Stream) SetWriteDeadline(t time.Time) error {
 	return nil
 }
 
-// ExpandReceiveWindow grows the local receive buffer and asynchronously grants the delta via ModeStreamWindow.
 func (s *Stream) ExpandReceiveWindow(targetBytes int) {
 	if targetBytes <= 0 {
 		return
 	}
-	if targetBytes > MaxReceiveWindow {
-		targetBytes = MaxReceiveWindow
+	if targetBytes > MaxAllowedWindow {
+		targetBytes = MaxAllowedWindow
 	}
 	s.mu.Lock()
-	if (s.state != StateOpen && s.state != StateHalfClosedLocal) || targetBytes <= s.recvBuf.cap() {
+	if s.discardInbound || (s.state != StateOpen && s.state != StateHalfClosedLocal) || targetBytes <= s.recvWindow {
 		s.mu.Unlock()
 		return
 	}
-	delta := targetBytes - s.recvBuf.cap()
-	s.recvBuf.grow(targetBytes)
-	if th := targetBytes / 4; th > s.windowThreshold {
-		s.windowThreshold = th
+	if targetBytes > s.maxWindow {
+		s.maxWindow = targetBytes
 	}
+	delta := targetBytes - s.recvWindow
+	if !s.sess.tryReserveRecvBudget(delta) {
+		s.mu.Unlock()
+		return
+	}
+	s.recvWindow += delta
+	s.reservedBudget += delta
+	s.windowThreshold = max(WindowUpdateThreshold, s.recvWindow/4)
 	s.pendingWinCredit += uint32(delta)
 	s.mu.Unlock()
-	s.sess.notifyWindowUpdate()
+	s.sess.scheduleWindowUpdate(s)
 }
 
 func (s *Stream) takePendingWinCredit() uint32 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state != StateOpen && s.state != StateHalfClosedLocal {
+	if s.discardInbound || (s.state != StateOpen && s.state != StateHalfClosedLocal) {
 		s.pendingWinCredit = 0
 		return 0
 	}
@@ -232,11 +224,23 @@ func (s *Stream) Read(p []byte) (int, error) {
 	}
 	for {
 		s.mu.Lock()
-		if s.recvBuf.len() > 0 {
-			n := s.recvBuf.read(p)
+		if s.discardInbound {
+			err := s.resetErr
+			s.mu.Unlock()
+			if err != nil {
+				return 0, err
+			}
+			return 0, ErrStreamClosed
+		}
+		if len(s.recvChunks) > 0 {
+			n := s.readFromChunksLocked(p)
 			notifyWin := false
-			if s.state == StateOpen || s.state == StateHalfClosedLocal {
+			if !s.discardInbound && (s.state == StateOpen || s.state == StateHalfClosedLocal) {
 				s.consumedUnacked += n
+				s.consumedSinceExpand += n
+				if s.maybeAdaptiveExpandLocked() {
+					notifyWin = true
+				}
 				if s.consumedUnacked >= s.windowThreshold {
 					s.pendingWinCredit += uint32(s.consumedUnacked)
 					s.consumedUnacked = 0
@@ -245,17 +249,16 @@ func (s *Stream) Read(p []byte) (int, error) {
 			}
 			s.mu.Unlock()
 			if notifyWin {
-				s.sess.notifyWindowUpdate()
+				s.sess.scheduleWindowUpdate(s)
 			}
 			return n, nil
 		}
-
 		if s.resetErr != nil {
 			err := s.resetErr
 			s.mu.Unlock()
 			return 0, err
 		}
-		if s.state == StateHalfClosedRemote || s.state == StateClosed {
+		if s.remoteClosed || s.state == StateHalfClosedRemote || s.state == StateClosed || s.state == StateDrainingClose {
 			s.mu.Unlock()
 			return 0, io.EOF
 		}
@@ -268,8 +271,53 @@ func (s *Stream) Read(p []byte) (int, error) {
 	}
 }
 
+func (s *Stream) readFromChunksLocked(p []byte) int {
+	total := 0
+	for total < len(p) && len(s.recvChunks) > 0 {
+		head := &s.recvChunks[0]
+		avail := len(head.data) - head.off
+		copied := copy(p[total:], head.data[head.off:])
+		total += copied
+		head.off += copied
+		s.recvQueued -= copied
+		if copied == avail {
+			if head.slab != nil {
+				head.slab.Release()
+			}
+			s.recvChunks[0] = recvChunk{}
+			s.recvChunks = s.recvChunks[1:]
+		}
+	}
+	if len(s.recvChunks) == 0 {
+		s.recvChunks = nil
+	}
+	return total
+}
+
+func (s *Stream) maybeAdaptiveExpandLocked() bool {
+	if s.recvWindow >= s.maxWindow {
+		return false
+	}
+	if s.consumedSinceExpand < s.recvWindow/2 || s.peakQueued < (s.recvWindow*3)/4 {
+		return false
+	}
+	nextWin := min(s.recvWindow*2, s.maxWindow)
+	delta := nextWin - s.recvWindow
+	if delta <= 0 || !s.sess.tryReserveRecvBudget(delta) {
+		return false
+	}
+	s.recvWindow = nextWin
+	s.reservedBudget += delta
+	s.windowThreshold = max(WindowUpdateThreshold, s.recvWindow/4)
+	s.consumedSinceExpand = 0
+	s.peakQueued = s.recvQueued
+	s.pendingWinCredit += uint32(delta)
+	return true
+}
+
 func (s *Stream) Write(p []byte) (int, error) {
 	written := 0
+	maxChunk := s.sess.effectiveMaxChunk()
 	for written < len(p) {
 		s.mu.Lock()
 		if s.resetErr != nil {
@@ -277,11 +325,13 @@ func (s *Stream) Write(p []byte) (int, error) {
 			s.mu.Unlock()
 			return written, err
 		}
-		if s.state == StateHalfClosedLocal || s.state == StateClosed {
+		if s.state == StateHalfClosedLocal || s.state == StateDrainingClose || s.state == StateClosed {
 			s.mu.Unlock()
 			return written, ErrStreamClosed
 		}
-		avail := s.sendWin
+		streamSpace := DefaultStreamSendBufLimit - s.sendQueued
+		sessSpace := s.sess.availableSendBudget()
+		avail := min(s.sendWin, streamSpace, sessSpace)
 		deadline := s.writeDeadline
 		if avail <= 0 {
 			s.mu.Unlock()
@@ -290,97 +340,254 @@ func (s *Stream) Write(p []byte) (int, error) {
 			}
 			continue
 		}
-		chunkSize := min(len(p)-written, avail, MaxStreamDataChunk)
+		chunkSize := min(len(p)-written, avail, maxChunk)
+		if !s.sess.tryReserveSendBudget(chunkSize) {
+			s.mu.Unlock()
+			if err := waitWithDeadline(s.sendNotify, s.sess.closedCh, deadline); err != nil {
+				return written, err
+			}
+			continue
+		}
+
+		slab := envelope.AcquireSlab(chunkSize)
+		copy(slab.PayloadSlice(chunkSize), p[written:written+chunkSize])
 		s.sendWin -= chunkSize
+		s.sendQueued += chunkSize
+		s.sendQueue = append(s.sendQueue, sendChunk{slab: slab, n: chunkSize})
 		s.mu.Unlock()
 
-		chunk := p[written : written+chunkSize]
-		if err := s.sess.sendFrame(envelope.ModeStreamData, 0, s.id, s.traceID, chunk); err != nil {
-			return written, err
-		}
+		s.sess.enqueueStreamData(s)
 		written += chunkSize
 	}
 	return written, nil
 }
 
-// CloseWrite sends a graceful FIN (ModeStreamClose) and moves to HalfClosedLocal or Closed.
+// CloseWrite appends FIN to the stream's outbound queue so all queued DATA is flushed before CLOSE|FIN.
 func (s *Stream) CloseWrite() error {
 	s.mu.Lock()
-	if s.state == StateHalfClosedLocal || s.state == StateClosed {
+	if s.state == StateHalfClosedLocal || s.state == StateDrainingClose || s.state == StateClosed {
 		s.mu.Unlock()
 		return nil
 	}
-	remove := false
-	if s.state == StateHalfClosedRemote {
+	if s.remoteClosed && len(s.sendQueue) == 0 && s.sendFINSent {
 		s.state = StateClosed
-		remove = true
-	} else {
-		s.state = StateHalfClosedLocal
+		s.mu.Unlock()
+		s.finishStream(false)
+		return nil
 	}
+	s.state = StateHalfClosedLocal
+	s.sendFINPending = true
 	s.mu.Unlock()
 
 	signalChan(s.sendNotify)
-	err := s.sess.sendFrame(envelope.ModeStreamClose, envelope.FlagFIN, s.id, s.traceID, nil)
-	if remove {
-		s.sess.removeStream(s.id)
+	s.sess.enqueueStreamData(s)
+	return nil
+}
+
+// CloseRead stops reading inbound data on this stream and drops queued inbound buffers.
+func (s *Stream) CloseRead() error {
+	s.mu.Lock()
+	if s.discardInbound {
+		s.mu.Unlock()
+		return nil
 	}
-	return err
+	s.discardInbound = true
+	s.dropRecvChunksLocked()
+	s.pendingWinCredit = 0
+	s.mu.Unlock()
+	signalChan(s.recvNotify)
+	return nil
 }
 
+// Close performs a graceful full close with 5s draining-close protection so buffered outbound DATA
+// is flushed before FIN rather than being preempted by a high-priority RESET.
 func (s *Stream) Close() error {
-	return s.CloseWrite()
+	s.mu.Lock()
+	if s.state == StateClosed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.discardInbound = true
+	s.dropRecvChunksLocked()
+	s.pendingWinCredit = 0
+
+	if s.remoteClosed && len(s.sendQueue) == 0 && s.sendFINSent {
+		s.state = StateClosed
+		s.mu.Unlock()
+		signalChan(s.recvNotify)
+		signalChan(s.sendNotify)
+		s.finishStream(true)
+		return nil
+	}
+
+	alreadyDraining := s.state == StateDrainingClose
+	s.state = StateDrainingClose
+	if !s.sendFINSent {
+		s.sendFINPending = true
+	}
+	if !alreadyDraining && s.drainTimer == nil {
+		s.drainTimer = time.AfterFunc(DrainingCloseTimeout, func() {
+			_ = s.AbortLocal(ResetCodeClosed, "draining close timeout")
+		})
+	}
+	s.mu.Unlock()
+
+	signalChan(s.recvNotify)
+	signalChan(s.sendNotify)
+	s.sess.enqueueStreamData(s)
+	return nil
 }
 
-// Reset abruptly terminates the stream and notifies the peer via ModeStreamReset.
-func (s *Stream) Reset(code, message string) error {
+// AbortLocal immediately drops local queues, transitions to closed, and sends high-priority binary RESET.
+func (s *Stream) AbortLocal(code uint16, message string) error {
 	s.mu.Lock()
 	if s.state == StateClosed {
 		s.mu.Unlock()
 		return nil
 	}
 	s.state = StateClosed
+	s.discardInbound = true
 	if s.resetErr == nil {
-		s.resetErr = &StreamResetError{Code: code, Message: message}
+		s.resetErr = &StreamResetError{CodeUint16: code, Code: ResetCodeName(code), Message: message}
 	}
+	s.stopDrainTimerLocked()
+	if s.discardInbound {
+		s.dropRecvChunksLocked()
+	}
+	droppedSend := s.dropSendQueueLocked()
+	budget := s.reservedBudget
+	s.reservedBudget = 0
 	s.mu.Unlock()
 
+	if droppedSend > 0 {
+		s.sess.releaseSendBudget(droppedSend)
+	}
+	if budget > 0 {
+		s.sess.releaseRecvBudget(budget)
+	}
 	signalChan(s.recvNotify)
 	signalChan(s.sendNotify)
-	s.sess.removeStream(s.id)
-
-	payload, err := ntlv.EncodeMap(map[string]any{
-		"code":    code,
-		"message": message,
+	s.sess.removeStream(s.id, s.IsTunnel())
+	return s.sess.enqueueControl(controlFrame{
+		mode:     envelope.ModeStreamReset,
+		flags:    envelope.SessFlagError,
+		streamID: s.id,
+		payload:  EncodeReset(code, message),
+		highPrio: true,
 	})
-	if err != nil {
-		return err
+}
+
+// Reset is a convenience wrapper around AbortLocal accepting string reset codes.
+func (s *Stream) Reset(code, message string) error {
+	return s.AbortLocal(ResetCodeFromString(code), message)
+}
+
+func (s *Stream) popNextSendChunk() (chunk sendChunk, sendFIN, hasMore bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state == StateClosed {
+		return sendChunk{}, false, false
 	}
-	return s.sess.sendFrame(envelope.ModeStreamReset, envelope.FlagError, s.id, s.traceID, payload)
+	if len(s.sendQueue) > 0 {
+		chunk = s.sendQueue[0]
+		s.sendQueue[0] = sendChunk{}
+		s.sendQueue = s.sendQueue[1:]
+		s.sendQueued -= chunk.n
+		if len(s.sendQueue) == 0 {
+			s.sendQueue = nil
+		}
+		hasMore = len(s.sendQueue) > 0 || (s.sendFINPending && !s.sendFINSent)
+		return chunk, false, hasMore
+	}
+	if s.sendFINPending && !s.sendFINSent {
+		s.sendFINPending = false
+		s.sendFINSent = true
+		return sendChunk{}, true, false
+	}
+	return sendChunk{}, false, false
+}
+
+func (s *Stream) afterFINSent() {
+	s.mu.Lock()
+	shouldFinish := false
+	dropRecv := false
+	if s.state == StateDrainingClose {
+		s.state = StateClosed
+		s.stopDrainTimerLocked()
+		shouldFinish = true
+		dropRecv = true
+	} else if s.remoteClosed {
+		s.state = StateClosed
+		s.stopDrainTimerLocked()
+		shouldFinish = true
+		dropRecv = s.discardInbound
+	}
+	s.mu.Unlock()
+	if shouldFinish {
+		s.finishStream(dropRecv)
+	}
 }
 
 func (s *Stream) pushData(data []byte, fin bool) error {
 	s.mu.Lock()
-	if s.state == StateClosed || s.state == StateHalfClosedRemote {
+	if s.state == StateClosed || s.remoteClosed {
 		s.mu.Unlock()
 		return nil
 	}
+	if s.discardInbound {
+		remove := false
+		if fin {
+			s.remoteClosed = true
+			if s.sendFINSent {
+				s.state = StateClosed
+				s.stopDrainTimerLocked()
+				remove = true
+			}
+		}
+		s.mu.Unlock()
+		if remove {
+			s.finishStream(true)
+		}
+		return nil
+	}
 	if len(data) > 0 {
-		if err := s.recvBuf.write(data); err != nil {
+		if s.recvQueued+len(data) > s.recvWindow {
 			s.state = StateClosed
-			s.resetErr = err
+			s.resetErr = ErrWindowViolation
+			s.stopDrainTimerLocked()
+			s.dropRecvChunksLocked()
+			droppedSend := s.dropSendQueueLocked()
+			budget := s.reservedBudget
+			s.reservedBudget = 0
 			s.mu.Unlock()
+			if droppedSend > 0 {
+				s.sess.releaseSendBudget(droppedSend)
+			}
+			if budget > 0 {
+				s.sess.releaseRecvBudget(budget)
+			}
 			signalChan(s.recvNotify)
 			signalChan(s.sendNotify)
-			s.sess.removeStream(s.id)
-			return err
+			s.sess.removeStream(s.id, s.IsTunnel())
+			return ErrWindowViolation
+		}
+		slab := envelope.AcquireSlab(len(data))
+		dst := slab.PayloadSlice(len(data))
+		copy(dst, data)
+		s.recvChunks = append(s.recvChunks, recvChunk{data: dst, slab: slab})
+		s.recvQueued += len(data)
+		if s.recvQueued > s.peakQueued {
+			s.peakQueued = s.recvQueued
 		}
 	}
 	remove := false
 	if fin {
-		if s.state == StateHalfClosedLocal {
+		s.remoteClosed = true
+		if (s.state == StateHalfClosedLocal || s.state == StateDrainingClose) && s.sendFINSent && len(s.sendQueue) == 0 {
 			s.state = StateClosed
+			s.stopDrainTimerLocked()
 			remove = true
-		} else {
+		} else if s.state != StateDrainingClose {
 			s.state = StateHalfClosedRemote
 		}
 	}
@@ -388,29 +595,32 @@ func (s *Stream) pushData(data []byte, fin bool) error {
 
 	signalChan(s.recvNotify)
 	if remove {
-		s.sess.removeStream(s.id)
+		s.finishStream(false)
 	}
 	return nil
 }
 
 func (s *Stream) handleRemoteClose() {
 	s.mu.Lock()
-	if s.state == StateClosed || s.state == StateHalfClosedRemote {
+	if s.state == StateClosed || s.remoteClosed {
 		s.mu.Unlock()
 		return
 	}
+	s.remoteClosed = true
 	remove := false
-	if s.state == StateHalfClosedLocal {
+	dropRecv := s.discardInbound
+	if (s.state == StateHalfClosedLocal || s.state == StateDrainingClose) && s.sendFINSent && len(s.sendQueue) == 0 {
 		s.state = StateClosed
+		s.stopDrainTimerLocked()
 		remove = true
-	} else {
+	} else if s.state != StateDrainingClose {
 		s.state = StateHalfClosedRemote
 	}
 	s.mu.Unlock()
 
 	signalChan(s.recvNotify)
 	if remove {
-		s.sess.removeStream(s.id)
+		s.finishStream(dropRecv)
 	}
 }
 
@@ -421,22 +631,42 @@ func (s *Stream) handleRemoteReset(err error) {
 		return
 	}
 	s.state = StateClosed
+	s.discardInbound = true
 	s.resetErr = err
+	s.stopDrainTimerLocked()
+	s.dropRecvChunksLocked()
+	droppedSend := s.dropSendQueueLocked()
+	budget := s.reservedBudget
+	s.reservedBudget = 0
 	s.mu.Unlock()
 
+	if droppedSend > 0 {
+		s.sess.releaseSendBudget(droppedSend)
+	}
+	if budget > 0 {
+		s.sess.releaseRecvBudget(budget)
+	}
 	signalChan(s.recvNotify)
 	signalChan(s.sendNotify)
-	s.sess.removeStream(s.id)
+	s.sess.removeStream(s.id, s.IsTunnel())
 }
 
-func (s *Stream) addSendWindow(increment uint32) {
+const maxSendWindowLimit int64 = 16 * 1024 * 1024
+
+func (s *Stream) addSendWindow(increment uint32) error {
 	if increment == 0 {
-		return
+		return nil
 	}
 	s.mu.Lock()
-	s.sendWin += int(increment)
+	nextWin := int64(s.sendWin) + int64(increment)
+	if nextWin < 0 || nextWin > maxSendWindowLimit {
+		s.mu.Unlock()
+		return fmt.Errorf("mux: send window overflow (%d + %d > %d)", s.sendWin, increment, maxSendWindowLimit)
+	}
+	s.sendWin = int(nextWin)
 	s.mu.Unlock()
 	signalChan(s.sendNotify)
+	return nil
 }
 
 func (s *Stream) failSession(err error) {
@@ -452,9 +682,75 @@ func (s *Stream) failSession(err error) {
 	if s.resetErr == nil {
 		s.resetErr = err
 	}
+	s.stopDrainTimerLocked()
+	if s.discardInbound {
+		s.dropRecvChunksLocked()
+	}
+	droppedSend := s.dropSendQueueLocked()
+	budget := s.reservedBudget
+	s.reservedBudget = 0
 	s.mu.Unlock()
+	if droppedSend > 0 {
+		s.sess.releaseSendBudget(droppedSend)
+	}
+	if budget > 0 {
+		s.sess.releaseRecvBudget(budget)
+	}
 	signalChan(s.recvNotify)
 	signalChan(s.sendNotify)
+}
+
+func (s *Stream) cleanupAndRemove() {
+	s.finishStream(true)
+}
+
+func (s *Stream) finishStream(dropRecv bool) {
+	s.mu.Lock()
+	s.stopDrainTimerLocked()
+	if dropRecv {
+		s.dropRecvChunksLocked()
+	}
+	droppedSend := s.dropSendQueueLocked()
+	budget := s.reservedBudget
+	s.reservedBudget = 0
+	s.mu.Unlock()
+	if droppedSend > 0 {
+		s.sess.releaseSendBudget(droppedSend)
+	}
+	if budget > 0 {
+		s.sess.releaseRecvBudget(budget)
+	}
+	s.sess.removeStream(s.id, s.IsTunnel())
+}
+
+func (s *Stream) dropRecvChunksLocked() {
+	for i := range s.recvChunks {
+		if s.recvChunks[i].slab != nil {
+			s.recvChunks[i].slab.Release()
+		}
+	}
+	s.recvChunks = nil
+	s.recvQueued = 0
+}
+
+func (s *Stream) dropSendQueueLocked() int {
+	total := 0
+	for i := range s.sendQueue {
+		total += s.sendQueue[i].n
+		if s.sendQueue[i].slab != nil {
+			s.sendQueue[i].slab.Release()
+		}
+	}
+	s.sendQueue = nil
+	s.sendQueued = 0
+	return total
+}
+
+func (s *Stream) stopDrainTimerLocked() {
+	if s.drainTimer != nil {
+		s.drainTimer.Stop()
+		s.drainTimer = nil
+	}
 }
 
 func signalChan(ch chan struct{}) {

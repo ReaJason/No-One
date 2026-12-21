@@ -11,3 +11,5 @@ type ConnectionPatch = builder.ConnectionPatch
 type ProbeResult = builder.ProbeResult
 
 type GeneratedScript = builder.BuildResult
+
+type DotNetOptions = builder.DotNetOptions

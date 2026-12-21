@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,8 +21,8 @@ func TestDatabaseSchema12CRUDCascadePruneAndBackup(t *testing.T) {
 	defer s.Close()
 
 	ver, err := s.UserVersion()
-	if err != nil || ver != 12 {
-		t.Fatalf("UserVersion = %d err=%v, want 12", ver, err)
+	if err != nil || ver != SchemaVersion {
+		t.Fatalf("UserVersion = %d err=%v, want %d", ver, err, SchemaVersion)
 	}
 
 	site := Site{
@@ -272,11 +273,344 @@ func TestDatabaseSchema11To12UpgradeBackup(t *testing.T) {
 	defer s2.Close()
 
 	ver, err := s2.UserVersion()
-	if err != nil || ver != 12 {
-		t.Fatalf("upgraded user_version = %d err=%v, want 12", ver, err)
+	if err != nil || ver != SchemaVersion {
+		t.Fatalf("upgraded user_version = %d err=%v, want %d", ver, err, SchemaVersion)
 	}
-	backups, err := filepath.Glob(fmt.Sprintf("%s.schema12.*.bak", dbPath))
+	backups, err := filepath.Glob(fmt.Sprintf("%s.schema%d.*.bak", dbPath, SchemaVersion))
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected 1 schema12 backup, got %v err=%v", backups, err)
+		t.Fatalf("expected 1 schema%d backup, got %v err=%v", SchemaVersion, backups, err)
+	}
+}
+
+func TestDatabaseSchema12To13MigrationBackupAndRollback(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v12.db")
+	s1, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open initial: %v", err)
+	}
+	if err := s1.CreateSite(ctx, Site{
+		ID:            "v12-site",
+		Name:          "V12 Site",
+		Runtime:       "java",
+		Endpoint:      "http://127.0.0.1:8080/agent",
+		PSKHex:        strings.Repeat("ab", 32),
+		CredentialRef: "v12-key",
+		CreatedAt:     "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	if _, err := s1.AppendGeneratorHistory(ctx, GeneratorHistoryEntry{
+		ID:        "gen-v12",
+		CreatedAt: "2026-01-01T00:00:00Z",
+		Runtime:   "dotnet",
+		Mode:      "builtin",
+		ProfileID: "iis-ashx",
+		Filename:  "noone.ashx",
+		SHA256:    "abcd1234",
+		ByteSize:  128,
+		Script:    json.RawMessage(`{"runtime":"dotnet","filename":"noone.ashx"}`),
+	}, 10); err != nil {
+		t.Fatalf("AppendGeneratorHistory: %v", err)
+	}
+	// Rewind database to exact Schema 12 layout.
+	for _, stmt := range []string{
+		`DROP TABLE tunnel_proxies`,
+		`DROP TABLE tunnel_settings`,
+		`DROP TABLE site_tunnel_policies`,
+		`DROP INDEX IF EXISTS idx_sites_proxy_site_id`,
+		`ALTER TABLE sites DROP COLUMN proxy_site_id`,
+		`ALTER TABLE generator_history DROP COLUMN dotnet_options_json`,
+		`PRAGMA user_version = 12`,
+	} {
+		if _, err := s1.db.Exec(stmt); err != nil {
+			t.Fatalf("setup v12 %s: %v", stmt, err)
+		}
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatalf("close v12: %v", err)
+	}
+
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open v12->v13: %v", err)
+	}
+	defer s2.Close()
+
+	ver, err := s2.UserVersion()
+	if err != nil || ver != 13 {
+		t.Fatalf("upgraded user_version = %d err=%v, want 13", ver, err)
+	}
+	backups, err := filepath.Glob(fmt.Sprintf("%s.schema13.*.bak", dbPath))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected 1 schema13 backup, got %v err=%v", backups, err)
+	}
+	bakRO := openSQLiteReadOnly(t, backups[0])
+	var bakVer int
+	if err := bakRO.QueryRow(`PRAGMA user_version`).Scan(&bakVer); err != nil || bakVer != 12 {
+		t.Fatalf("backup user_version = %d err=%v, want 12", bakVer, err)
+	}
+	_ = bakRO.Close()
+
+	gotSite, err := s2.GetSite(ctx, "v12-site")
+	if err != nil || gotSite.ProxySiteID != "" || gotSite.ProxyMode() != SiteProxyModeDirect {
+		t.Fatalf("migrated site = %+v err=%v", gotSite, err)
+	}
+	settings, err := s2.GetTunnelSettings(ctx)
+	if err != nil || settings.DefaultConnectTimeoutMS != DefaultTunnelConnectTimeoutMS || settings.MaxHopDepth != DefaultTunnelMaxHopDepth {
+		t.Fatalf("default tunnel settings after v12->v13 = %+v err=%v", settings, err)
+	}
+	hist, err := s2.ListGeneratorHistory(ctx, 10)
+	if err != nil || len(hist) != 1 || hist[0].ID != "gen-v12" || len(hist[0].DotNetOptions) != 0 {
+		t.Fatalf("migrated generator history = %+v err=%v", hist, err)
+	}
+
+	// Verify simulated v12->v13 failure caught by PRAGMA foreign_key_check rolls back to v12 backup.
+	failPath := filepath.Join(t.TempDir(), "v12-fk-fail.db")
+	sf, err := Open(failPath)
+	if err != nil {
+		t.Fatalf("Open failPath: %v", err)
+	}
+	if err := sf.CreateSite(ctx, Site{
+		ID:            "fk-keep",
+		Name:          "Keep",
+		Runtime:       "java",
+		PSKHex:        strings.Repeat("cd", 32),
+		CredentialRef: "fk-keep-key",
+		CreatedAt:     "2026-01-01T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateSite failPath: %v", err)
+	}
+	for _, stmt := range []string{
+		`PRAGMA foreign_keys = OFF`,
+		`INSERT INTO collection_runs (id, site_id, status, started_at) VALUES ('orphan-run', 'missing-site', 'failed', '2026-01-01T00:00:00Z')`,
+		`DROP TABLE tunnel_proxies`,
+		`DROP TABLE tunnel_settings`,
+		`DROP TABLE site_tunnel_policies`,
+		`DROP INDEX IF EXISTS idx_sites_proxy_site_id`,
+		`ALTER TABLE sites DROP COLUMN proxy_site_id`,
+		`PRAGMA user_version = 12`,
+	} {
+		if _, err := sf.db.Exec(stmt); err != nil {
+			t.Fatalf("setup fk-fail %s: %v", stmt, err)
+		}
+	}
+	if err := sf.Close(); err != nil {
+		t.Fatalf("close failPath: %v", err)
+	}
+
+	reopened, err := Open(failPath)
+	if err == nil {
+		_ = reopened.Close()
+		t.Fatal("expected Open to fail on foreign_key_check violation")
+	}
+	if !strings.Contains(err.Error(), "foreign key check failed") {
+		t.Fatalf("Open error = %v, want foreign key check failed", err)
+	}
+	failBackups, err := filepath.Glob(fmt.Sprintf("%s.schema13.*.bak", failPath))
+	if err != nil || len(failBackups) != 1 {
+		t.Fatalf("expected 1 retained schema13 backup after failed migration, got %v err=%v", failBackups, err)
+	}
+	ro := openSQLiteReadOnly(t, failPath)
+	var restoredVer int
+	if err := ro.QueryRow(`PRAGMA user_version`).Scan(&restoredVer); err != nil || restoredVer != 12 {
+		t.Fatalf("restored user_version = %d err=%v, want 12", restoredVer, err)
+	}
+	var tunnelTables int
+	if err := ro.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('site_tunnel_policies','tunnel_settings','tunnel_proxies')`).Scan(&tunnelTables); err != nil || tunnelTables != 0 {
+		t.Fatalf("restored db still has %d schema13 tables, want 0 (err=%v)", tunnelTables, err)
+	}
+	_ = ro.Close()
+}
+
+func TestEnsureSitesRuntimeSupportsASPPreservesAll34ColumnsIndexesTriggers(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy-pre-asp.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	// Replace sites with a legacy pre-ASP CHECK constraint while preserving all 34 columns + child rows.
+	if _, err := s.db.Exec(`PRAGMA foreign_keys = OFF;`); err != nil {
+		t.Fatalf("disable fk: %v", err)
+	}
+	legacyDDL := `
+		DROP TABLE sites;
+		CREATE TABLE sites (
+			id TEXT PRIMARY KEY,
+			group_id TEXT NOT NULL DEFAULT 'default',
+			name TEXT NOT NULL,
+			runtime TEXT NOT NULL CHECK(runtime IN ('java','php','dotnet','nodejs')),
+			endpoint TEXT NOT NULL DEFAULT '',
+			proxy_url TEXT NOT NULL DEFAULT '',
+			proxy_has_auth INTEGER NOT NULL DEFAULT 0,
+			tls_verify INTEGER NOT NULL DEFAULT 0,
+			ca_cert_pem TEXT NOT NULL DEFAULT '',
+			tls_fingerprint TEXT NOT NULL DEFAULT '',
+			tls_ja3 TEXT NOT NULL DEFAULT '',
+			custom_header_names TEXT NOT NULL DEFAULT '[]',
+			custom_query_param_names TEXT,
+			custom_headers_json TEXT NOT NULL DEFAULT '{}',
+			custom_query_params_json TEXT NOT NULL DEFAULT '{}',
+			psk_hex TEXT NOT NULL DEFAULT '',
+			credential_ref TEXT NOT NULL,
+			credential_bound INTEGER NOT NULL DEFAULT 1,
+			last_connected_at TEXT,
+			last_error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			archived_at TEXT,
+			traffic_profile_id TEXT NOT NULL DEFAULT 'nnep-http-raw-v1',
+			traffic_profile_json TEXT NOT NULL DEFAULT '',
+			traffic_profile_hash TEXT NOT NULL DEFAULT '',
+			pending_hash TEXT NOT NULL DEFAULT '',
+			deployed_traffic_hash TEXT NOT NULL DEFAULT '',
+			site_base_id_hex TEXT NOT NULL DEFAULT '',
+			mount_type TEXT NOT NULL DEFAULT '',
+			capabilities_json TEXT NOT NULL DEFAULT '{}',
+			preferred_stream_mode TEXT NOT NULL DEFAULT '',
+			env_tags_json TEXT NOT NULL DEFAULT '[]',
+			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked','maintenance','archived')),
+			proxy_site_id TEXT DEFAULT NULL REFERENCES sites(id) ON DELETE RESTRICT
+		);
+	`
+	if _, err := s.db.Exec(legacyDDL); err != nil {
+		t.Fatalf("create legacy pre-ASP sites table: %v", err)
+	}
+	if _, err := s.db.Exec(`
+		INSERT INTO sites (
+			id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify,
+			ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names,
+			custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound,
+			last_connected_at, last_error, created_at, archived_at, traffic_profile_id,
+			traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash,
+			site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode,
+			env_tags_json, status, proxy_site_id
+		) VALUES
+		(
+			'hop-1', 'default', 'Hop One', 'java', 'https://hop1.local/agent', '', 0, 1,
+			'CA-PEM', 'chrome', 'ja3-str', '["X-A"]', '["q1"]',
+			'{"X-A":"1"}', '{"q1":"v1"}', '` + strings.Repeat("11", 32) + `', 'ref-hop-1', 1,
+			'2026-01-01T01:00:00Z', '', '2026-01-01T00:00:00Z', NULL, 'nnep-http-raw-v1',
+			'', 'hash-1', 'pend-1', 'dep-1',
+			'00112233445566778899aabb', 'servlet_filter', '{"status":"ok","boot_instance_id":"boot-1"}', 'websocket',
+			'["edge","lab"]', 'maintenance', NULL
+		),
+		(
+			'leaf-1', 'default', 'Leaf One', 'nodejs', 'https://leaf1.local/agent', '', 0, 0,
+			'', '', '', '[]', '[]',
+			'{}', '{}', '` + strings.Repeat("22", 32) + `', 'ref-leaf-1', 1,
+			NULL, 'none', '2026-01-01T00:01:00Z', NULL, 'nnep-http-raw-v1',
+			'', 'hash-2', '', 'dep-2',
+			'aabbccddeeff001122334455', 'node_http', '{"status":"ok","boot_instance_id":"boot-2"}', 'http_duplex',
+			'["internal"]', 'active', 'hop-1'
+		);
+	`); err != nil {
+		t.Fatalf("insert legacy rows: %v", err)
+	}
+	if _, err := s.db.Exec(
+		`INSERT INTO collection_runs (id, site_id, status, started_at) VALUES ('run-keep', 'hop-1', 'succeeded', '2026-01-01T02:00:00Z')`,
+	); err != nil {
+		t.Fatalf("insert child collection_run: %v", err)
+	}
+	if _, err := s.db.Exec(
+		`INSERT INTO site_tunnel_policies (site_id, policy_mode, rules_json, max_concurrent_streams, max_streams_per_client, updated_at)
+		 VALUES ('hop-1', 'denylist', '[{"cidr":"10.0.0.0/8"}]', 48, 16, '2026-01-01T02:00:00Z')`,
+	); err != nil {
+		t.Fatalf("insert child site_tunnel_policies: %v", err)
+	}
+	if _, err := s.db.Exec(`PRAGMA user_version = 12;`); err != nil {
+		t.Fatalf("set user_version = 12: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close legacy db: %v", err)
+	}
+
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen legacy pre-ASP db: %v", err)
+	}
+	defer reopened.Close()
+
+	// Verify 34 columns exist on rebuilt sites table.
+	colRows, err := reopened.db.Query(`PRAGMA table_info(sites)`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(sites): %v", err)
+	}
+	defer colRows.Close()
+	colCount := 0
+	for colRows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := colRows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			t.Fatalf("scan table_info: %v", err)
+		}
+		colCount++
+	}
+	if err := colRows.Err(); err != nil {
+		t.Fatalf("rows table_info: %v", err)
+	}
+	if colCount != 34 {
+		t.Fatalf("rebuilt sites column count = %d, want 34", colCount)
+	}
+
+	// Verify all NNEP/3.0 columns and proxy_site_id survived intact.
+	hop, err := reopened.GetSite(ctx, "hop-1")
+	if err != nil {
+		t.Fatalf("GetSite(hop-1): %v", err)
+	}
+	if hop.SiteBaseIDHex != "00112233445566778899aabb" ||
+		hop.MountType != "servlet_filter" ||
+		hop.PreferredStreamMode != "websocket" ||
+		hop.LifecycleStatus != "maintenance" ||
+		hop.Capabilities == nil || hop.Capabilities.BootInstanceID != "boot-1" ||
+		len(hop.EnvTags) != 2 || hop.EnvTags[0] != "edge" {
+		t.Fatalf("hop-1 NNEP fields lost during ASP rebuild: %+v", hop)
+	}
+	leaf, err := reopened.GetSite(ctx, "leaf-1")
+	if err != nil {
+		t.Fatalf("GetSite(leaf-1): %v", err)
+	}
+	if leaf.ProxySiteID != "hop-1" || leaf.ProxyMode() != SiteProxyModeSiteProxy ||
+		leaf.SiteBaseIDHex != "aabbccddeeff001122334455" || leaf.PreferredStreamMode != "http_duplex" {
+		t.Fatalf("leaf-1 fields lost during ASP rebuild: %+v", leaf)
+	}
+
+	// Verify child rows were NOT cascade-deleted during sites table rebuild.
+	if _, err := reopened.GetRun(ctx, "run-keep"); err != nil {
+		t.Fatalf("child collection_run lost during ASP rebuild: %v", err)
+	}
+	pol, err := reopened.GetSiteTunnelPolicy(ctx, "hop-1")
+	if err != nil || pol.PolicyMode != TunnelPolicyModeDenylist || pol.MaxConcurrentStreams != 48 {
+		t.Fatalf("child site_tunnel_policy lost during ASP rebuild: %+v err=%v", pol, err)
+	}
+
+	// Verify all secondary indexes and triggers were recreated.
+	for _, wantIdx := range []string{"idx_sites_group", "idx_sites_site_base_id_hex", "idx_sites_proxy_site_id"} {
+		var found int
+		if err := reopened.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'sites' AND name = ?`, wantIdx).Scan(&found); err != nil || found != 1 {
+			t.Fatalf("index %s missing after ASP rebuild: found=%d err=%v", wantIdx, found, err)
+		}
+	}
+	for _, wantTrg := range []string{"trg_sites_status_insert", "trg_sites_status_update"} {
+		var found int
+		if err := reopened.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'sites' AND name = ?`, wantTrg).Scan(&found); err != nil || found != 1 {
+			t.Fatalf("trigger %s missing after ASP rebuild: found=%d err=%v", wantTrg, found, err)
+		}
+	}
+	// Verify recreated triggers enforce status values and new CHECK accepts 'asp'.
+	if _, err := reopened.db.Exec(`UPDATE sites SET status = 'invalid_status' WHERE id = 'hop-1'`); err == nil {
+		t.Fatal("expected recreated status trigger/CHECK to reject invalid status")
+	}
+	if err := reopened.CreateSite(ctx, Site{
+		ID:            "asp-after-rebuild",
+		Name:          "ASP Site",
+		Runtime:       "asp",
+		PSKHex:        strings.Repeat("33", 32),
+		CredentialRef: "ref-asp",
+		CreatedAt:     "2026-01-02T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("CreateSite(asp) after rebuild failed: %v", err)
 	}
 }

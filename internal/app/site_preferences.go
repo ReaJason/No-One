@@ -19,17 +19,30 @@ func (s *Service) UpdateSiteWorkspacePreferences(
 	siteID string,
 	patch store.SiteWorkspacePreferences,
 ) (*store.SiteWorkspacePreferences, error) {
+	s.topologyWriteMu.Lock()
 	site, err := s.store.GetSite(ctx, siteID)
 	if err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, err
 	}
 	if err := store.ValidateSiteWorkspacePreferencesPatch(patch); err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
 	}
 	if patch.Connection != nil {
 		if err := store.ValidateSiteConnectionPreferencesForEndpoint(*patch.Connection, site.Endpoint); err != nil {
+			s.topologyWriteMu.Unlock()
 			return nil, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
 		}
 	}
-	return s.store.PatchSiteWorkspacePreferences(ctx, siteID, patch)
+	updated, err := s.store.PatchSiteWorkspacePreferences(ctx, siteID, patch)
+	if err != nil {
+		s.topologyWriteMu.Unlock()
+		return nil, err
+	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+
+	s.invalidateAffectedTopologyBranches(ctx, affected)
+	return updated, nil
 }

@@ -137,4 +137,39 @@ func TestGeneratorHistoryAppendDeduplicatePruneAndDelete(t *testing.T) {
 	if err := s.DeleteGeneratorHistory(ctx, "gen-extra-0"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("DeleteGeneratorHistory(missing) = %v, want ErrNotFound", err)
 	}
+
+	// DotNetOptions round-trip persistence and invalid JSON validation.
+	savedDotNet, err := s.AppendGeneratorHistory(ctx, GeneratorHistoryEntry{
+		ID:            "gen-dotnet-1",
+		CreatedAt:     "2026-12-20T09:00:00Z",
+		Runtime:       "dotnet",
+		Mode:          "builtin",
+		ProfileID:     "aspnet-core",
+		Filename:      "NoOneMiddleware.cs",
+		SHA256:        "5555",
+		ByteSize:      1024,
+		DotNetOptions: json.RawMessage(`{"target_version":"net8"}`),
+		Script:        json.RawMessage(`{"runtime":"dotnet","filename":"NoOneMiddleware.cs","sha256":"5555"}`),
+	}, 10)
+	if err != nil {
+		t.Fatalf("AppendGeneratorHistory(dotnet): %v", err)
+	}
+	if string(savedDotNet.DotNetOptions) != `{"target_version":"net8"}` {
+		t.Fatalf("saved DotNetOptions = %s, want net8", string(savedDotNet.DotNetOptions))
+	}
+	listedDotNet, err := s.ListGeneratorHistory(ctx, 10)
+	if err != nil || len(listedDotNet) == 0 || listedDotNet[0].ID != "gen-dotnet-1" || string(listedDotNet[0].DotNetOptions) != `{"target_version":"net8"}` {
+		t.Fatalf("listed dotnet history = %+v err=%v", listedDotNet, err)
+	}
+	if _, err := s.AppendGeneratorHistory(ctx, GeneratorHistoryEntry{
+		ID:            "gen-dotnet-bad",
+		Runtime:       "dotnet",
+		Mode:          "builtin",
+		Filename:      "bad.cs",
+		SHA256:        "6666",
+		DotNetOptions: json.RawMessage(`{invalid`),
+		Script:        json.RawMessage(`{"runtime":"dotnet"}`),
+	}, 10); err == nil {
+		t.Fatal("expected invalid dotnet_options JSON to be rejected")
+	}
 }

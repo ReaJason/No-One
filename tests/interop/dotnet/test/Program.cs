@@ -100,7 +100,7 @@ public static class Program
         };
         File.WriteAllText(outPath, JsonSerializer.Serialize(output, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
         if (!passThrough || !replay || !tamperedAad || !tamperedCiphertext || !handshakeDeterministic || !nested || !integerBoundaries || !malformed || echo == null) return 2;
-        Console.WriteLine("Verified NNEP/2.0 single net35 DLL on " + output.runtime_name);
+        Console.WriteLine("Verified NNEP/3.0 single DLL on " + output.runtime_name);
         return 0;
     }
 }

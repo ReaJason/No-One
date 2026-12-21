@@ -2,6 +2,7 @@ package envelope
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"sync"
@@ -46,7 +47,6 @@ func TestDeriveKeysDirectionIsolation(t *testing.T) {
 }
 
 func TestChaCha20RFC8439Vector(t *testing.T) {
-	// RFC 8439 Section 2.4.2 test vector
 	keyHex := "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 	nonceHex := "000000000000004a00000000"
 	plaintext := []byte("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
@@ -67,91 +67,223 @@ func TestChaCha20RFC8439Vector(t *testing.T) {
 	}
 }
 
-func TestPackUnpackStatelessAndTamperRejection(t *testing.T) {
+func TestPackUnpackStatelessAllSuitesAndTamperRejection(t *testing.T) {
 	keys, ep := testKeys(t)
 	now := uint32(1800000000)
-	nonce, err := MakeStatelessNonce(now)
-	if err != nil {
-		t.Fatalf("MakeStatelessNonce: %v", err)
-	}
-	traceID, _ := NewTraceID()
-	hdr := Header{
-		Mode:       ModeUnaryRPC,
-		Flags:      FlagInlinePayload,
-		EndpointID: ep,
-		Nonce:      nonce,
-		TraceID:    traceID,
-		StreamID:   0,
-	}
-	plain := []byte("hello nnep/2.0 payload")
-	wire, err := PackFrame(keys, hdr, plain)
-	if err != nil {
-		t.Fatalf("PackFrame: %v", err)
-	}
-	if len(wire) != MinFrameSize+len(plain) {
-		t.Fatalf("wire len = %d, want %d", len(wire), MinFrameSize+len(plain))
+
+	suites := []CipherSuite{
+		SuiteAES128GCM,
+		SuiteAES128CTRHMACSHA256,
+		SuiteChaCha20Poly1305,
+		SuiteChaCha20HMACSHA256,
 	}
 
-	replay := NewReplayCache()
-	gotHdr, gotPlain, err := UnpackFrame(keys, wire, UnpackOptions{
-		ExpectResponse: false,
-		NowUnix:        now + 120,
-		ReplayCache:    replay,
-	})
-	if err != nil {
-		t.Fatalf("UnpackFrame: %v", err)
+	for _, suite := range suites {
+		t.Run(suite.String(), func(t *testing.T) {
+			nonce, err := MakeStatelessNonce(now)
+			if err != nil {
+				t.Fatalf("MakeStatelessNonce: %v", err)
+			}
+			traceID, _ := NewTraceID()
+			hdr := Header{
+				Mode:        ModeUnaryRPC,
+				Flags:       FlagInlinePayload,
+				CipherSuite: suite,
+				EndpointID:  ep,
+				Nonce:       nonce,
+				TraceID:     traceID,
+			}
+			plain := []byte("hello nnep/3.0 payload for " + suite.String())
+			wire, err := PackFrame(keys, hdr, plain)
+			if err != nil {
+				t.Fatalf("PackFrame: %v", err)
+			}
+			if len(wire) != MinFrameSize+len(plain) {
+				t.Fatalf("wire len = %d, want %d", len(wire), MinFrameSize+len(plain))
+			}
+			if MinFrameSize != 64 || HeaderSize != 48 || TraceIDSize != 12 {
+				t.Fatalf("unexpected NNEP/3.0 header constants: %d %d %d", HeaderSize, MinFrameSize, TraceIDSize)
+			}
+			if wire[2] != (ProtocolVer<<4)|ModeUnaryRPC || wire[4] != uint8(suite) {
+				t.Fatalf("unexpected wire header bytes: verMode=0x%02x suite=0x%02x", wire[2], wire[4])
+			}
+
+			replay := NewReplayCache()
+			gotHdr, gotPlain, err := UnpackFrame(keys, wire, UnpackOptions{
+				ExpectResponse: false,
+				NowUnix:        now + 120,
+				ReplayCache:    replay,
+			})
+			if err != nil {
+				t.Fatalf("UnpackFrame: %v", err)
+			}
+			if !bytes.Equal(gotPlain, plain) {
+				t.Fatalf("plaintext mismatch: got %q", gotPlain)
+			}
+			if gotHdr.TraceID != traceID || gotHdr.EndpointID != ep || gotHdr.Mode != ModeUnaryRPC || gotHdr.Flags != FlagInlinePayload || gotHdr.CipherSuite != suite {
+				t.Fatalf("header mismatch: %+v", gotHdr)
+			}
+
+			// Replay must be rejected
+			if _, _, err := UnpackFrame(keys, wire, UnpackOptions{
+				ExpectResponse: false,
+				NowUnix:        now,
+				ReplayCache:    replay,
+			}); !errors.Is(err, ErrReplayDetected) {
+				t.Fatalf("expected ErrReplayDetected, got %v", err)
+			}
+
+			// Timestamp outside +-120s window must be rejected
+			if _, _, err := UnpackFrame(keys, wire, UnpackOptions{
+				ExpectResponse: false,
+				NowUnix:        now + 121,
+			}); !errors.Is(err, ErrTimestampSkew) {
+				t.Fatalf("expected ErrTimestampSkew, got %v", err)
+			}
+
+			// Direction mismatch must be rejected
+			if _, _, err := UnpackFrame(keys, wire, UnpackOptions{
+				ExpectResponse: true,
+				NowUnix:        now,
+			}); !errors.Is(err, ErrDirectionMismatch) {
+				t.Fatalf("expected ErrDirectionMismatch, got %v", err)
+			}
+
+			// AAD tamper (TraceID byte at offset 36)
+			tamperedAAD := append([]byte(nil), wire...)
+			tamperedAAD[36] ^= 0x01
+			if _, _, err := UnpackFrame(keys, tamperedAAD, UnpackOptions{ExpectResponse: false, NowUnix: now}); !errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("expected ErrAuthFailed on AAD tamper, got %v", err)
+			}
+
+			// Ciphertext tamper
+			tamperedCT := append([]byte(nil), wire...)
+			tamperedCT[HeaderSize] ^= 0x80
+			if _, _, err := UnpackFrame(keys, tamperedCT, UnpackOptions{ExpectResponse: false, NowUnix: now}); !errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("expected ErrAuthFailed on ciphertext tamper, got %v", err)
+			}
+
+			// Tag tamper
+			tamperedTag := append([]byte(nil), wire...)
+			tamperedTag[len(tamperedTag)-1] ^= 0x01
+			if _, _, err := UnpackFrame(keys, tamperedTag, UnpackOptions{ExpectResponse: false, NowUnix: now}); !errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("expected ErrAuthFailed on tag tamper, got %v", err)
+			}
+
+			// Empty payload frame is exactly 64 bytes
+			emptyNonce, _ := MakeStatelessNonce(now)
+			emptyWire, err := PackFrame(keys, Header{Mode: ModeKeepalive, CipherSuite: suite, EndpointID: ep, Nonce: emptyNonce}, nil)
+			if err != nil {
+				t.Fatalf("PackFrame empty: %v", err)
+			}
+			if len(emptyWire) != MinFrameSize {
+				t.Fatalf("empty wire len = %d, want %d", len(emptyWire), MinFrameSize)
+			}
+			_, emptyPlain, err := UnpackFrame(keys, emptyWire, UnpackOptions{ExpectResponse: false, NowUnix: now})
+			if err != nil || len(emptyPlain) != 0 {
+				t.Fatalf("UnpackFrame empty: len=%d err=%v", len(emptyPlain), err)
+			}
+		})
 	}
-	if !bytes.Equal(gotPlain, plain) {
-		t.Fatalf("plaintext mismatch: got %q", gotPlain)
-	}
-	if gotHdr.TraceID != traceID || gotHdr.EndpointID != ep || gotHdr.Mode != ModeUnaryRPC || gotHdr.Flags != FlagInlinePayload {
-		t.Fatalf("header mismatch: %+v", gotHdr)
+}
+
+func TestSessionCodecAllSuitesInPlaceAndOrdering(t *testing.T) {
+	keys, _ := testKeys(t)
+	var clientSalt, serverSalt [SessionSaltSize]byte
+	_, _ = rand.Read(clientSalt[:])
+	_, _ = rand.Read(serverSalt[:])
+
+	suites := []CipherSuite{
+		SuiteAES128GCM,
+		SuiteAES128CTRHMACSHA256,
+		SuiteChaCha20Poly1305,
+		SuiteChaCha20HMACSHA256,
 	}
 
-	// Replay must be rejected
-	if _, _, err := UnpackFrame(keys, wire, UnpackOptions{
-		ExpectResponse: false,
-		NowUnix:        now,
-		ReplayCache:    replay,
-	}); !errors.Is(err, ErrReplayDetected) {
-		t.Fatalf("expected ErrReplayDetected, got %v", err)
-	}
+	for _, suite := range suites {
+		t.Run(suite.String(), func(t *testing.T) {
+			sessKeys, err := DeriveSessionKeys(keys.PRK, suite, clientSalt, serverSalt)
+			if err != nil {
+				t.Fatalf("DeriveSessionKeys: %v", err)
+			}
+			client, err := NewSessionCodec(sessKeys, true)
+			if err != nil {
+				t.Fatalf("NewSessionCodec client: %v", err)
+			}
+			server, err := NewSessionCodec(sessKeys, false)
+			if err != nil {
+				t.Fatalf("NewSessionCodec server: %v", err)
+			}
 
-	// Timestamp outside +-120s window must be rejected
-	if _, _, err := UnpackFrame(keys, wire, UnpackOptions{
-		ExpectResponse: false,
-		NowUnix:        now + 121,
-	}); !errors.Is(err, ErrTimestampSkew) {
-		t.Fatalf("expected ErrTimestampSkew, got %v", err)
-	}
+			// Test StreamID=0 and StreamID>0 across multiple frames including empty keepalive
+			payloads := [][]byte{
+				[]byte("hello-mux"),
+				nil,
+				bytes.Repeat([]byte("A"), 17*1024),
+				bytes.Repeat([]byte("Z"), 64*1024),
+			}
+			for i, p := range payloads {
+				slab := AcquireSlab(len(p))
+				copy(slab.PayloadSlice(len(p)), p)
+				frame, err := client.SealInPlace(slab, ModeStreamData, SessFlagFIN, uint32(i), len(p))
+				if err != nil {
+					slab.Release()
+					t.Fatalf("SealInPlace %d: %v", i, err)
+				}
+				if len(frame) != SessionMinFrameSize+len(p) {
+					slab.Release()
+					t.Fatalf("frame len = %d, want %d", len(frame), SessionMinFrameSize+len(p))
+				}
+				wireCopy := append([]byte(nil), frame...)
+				slab.Release()
 
-	// Direction mismatch must be rejected
-	if _, _, err := UnpackFrame(keys, wire, UnpackOptions{
-		ExpectResponse: true,
-		NowUnix:        now,
-	}); !errors.Is(err, ErrDirectionMismatch) {
-		t.Fatalf("expected ErrDirectionMismatch, got %v", err)
-	}
+				// Tampering header byte 0 must fail and NOT advance recv seq
+				bad := append([]byte(nil), wireCopy...)
+				bad[0] ^= 0x01
+				if _, _, err := server.OpenInPlace(bad); !errors.Is(err, ErrAuthFailed) {
+					t.Fatalf("expected ErrAuthFailed on tampered session header, got %v", err)
+				}
 
-	// AAD header tamper (TraceID byte) must fail auth
-	tamperedAAD := append([]byte(nil), wire...)
-	tamperedAAD[32] ^= 0x01
-	if _, _, err := UnpackFrame(keys, tamperedAAD, UnpackOptions{ExpectResponse: false, NowUnix: now}); !errors.Is(err, ErrAuthFailed) {
-		t.Fatalf("expected ErrAuthFailed on AAD tamper, got %v", err)
-	}
+				hdr, plain, err := server.OpenInPlace(wireCopy)
+				if err != nil {
+					t.Fatalf("OpenInPlace %d: %v", i, err)
+				}
+				if hdr.Mode != ModeStreamData || hdr.Flags != SessFlagFIN || hdr.StreamID != uint32(i) {
+					t.Fatalf("unexpected session header: %+v", hdr)
+				}
+				if !bytes.Equal(plain, p) {
+					t.Fatalf("payload %d mismatch", i)
+				}
 
-	// Ciphertext tamper must fail auth
-	tamperedCT := append([]byte(nil), wire...)
-	tamperedCT[HeaderSize] ^= 0x80
-	if _, _, err := UnpackFrame(keys, tamperedCT, UnpackOptions{ExpectResponse: false, NowUnix: now}); !errors.Is(err, ErrAuthFailed) {
-		t.Fatalf("expected ErrAuthFailed on ciphertext tamper, got %v", err)
-	}
+				// Server -> client direction
+				respWire, err := server.SealFrame(ModeUnaryRPC, SessFlagResponse, 0, []byte("pong"))
+				if err != nil {
+					t.Fatalf("server SealFrame: %v", err)
+				}
+				respHdr, respPlain, err := client.OpenFrame(respWire)
+				if err != nil || respHdr.Mode != ModeUnaryRPC || respHdr.Flags != SessFlagResponse || string(respPlain) != "pong" {
+					t.Fatalf("client OpenFrame: hdr=%+v plain=%q err=%v", respHdr, respPlain, err)
+				}
+			}
 
-	// Tag tamper must fail auth
-	tamperedTag := append([]byte(nil), wire...)
-	tamperedTag[len(tamperedTag)-1] ^= 0x01
-	if _, _, err := UnpackFrame(keys, tamperedTag, UnpackOptions{ExpectResponse: false, NowUnix: now}); !errors.Is(err, ErrAuthFailed) {
-		t.Fatalf("expected ErrAuthFailed on tag tamper, got %v", err)
+			if client.SendSeq() != uint64(len(payloads)) || server.RecvSeq() != uint64(len(payloads)) {
+				t.Fatalf("unexpected seq counts: send=%d recv=%d", client.SendSeq(), server.RecvSeq())
+			}
+
+			// Out-of-order / skipped frame must fail authentication because implicit seq disagrees
+			f1, _ := client.SealFrame(ModeStreamData, 0, 1, []byte("one"))
+			f2, _ := client.SealFrame(ModeStreamData, 0, 1, []byte("two"))
+			if _, _, err := server.OpenFrame(f2); !errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("expected ErrAuthFailed on out-of-order frame, got %v", err)
+			}
+			// Original f1 must still succeed because failed Open did not advance recvSeq
+			if _, plain, err := server.OpenFrame(f1); err != nil || string(plain) != "one" {
+				t.Fatalf("expected f1 to succeed after rejected f2, got %q %v", plain, err)
+			}
+			if _, plain, err := server.OpenFrame(f2); err != nil || string(plain) != "two" {
+				t.Fatalf("expected f2 to succeed in order, got %q %v", plain, err)
+			}
+		})
 	}
 }
 
@@ -172,7 +304,6 @@ func TestReplayCacheRingEvictionAndConcurrency(t *testing.T) {
 	if err := rc.CheckAndRecord(first); !errors.Is(err, ErrReplayDetected) {
 		t.Fatalf("expected first slot to still be cached, got %v", err)
 	}
-	// Inserting slot 256 evicts slot 0
 	var extra [NonceSize]byte
 	extra[0] = 0xff
 	if err := rc.CheckAndRecord(extra); err != nil {
@@ -182,7 +313,6 @@ func TestReplayCacheRingEvictionAndConcurrency(t *testing.T) {
 		t.Fatalf("expected evicted slot to be accepted again, got %v", err)
 	}
 
-	// Concurrent stress test under -race
 	rc2 := NewReplayCache()
 	var wg sync.WaitGroup
 	for g := range 8 {
@@ -198,71 +328,4 @@ func TestReplayCacheRingEvictionAndConcurrency(t *testing.T) {
 		}(byte(g))
 	}
 	wg.Wait()
-}
-
-func TestStreamSeqGuardAndEmptyKeepalive(t *testing.T) {
-	keys, ep := testKeys(t)
-	salt := [4]byte{0xde, 0xad, 0xbe, 0xef}
-	sender := NewStreamSeqGuard(salt)
-	receiver := NewStreamSeqGuard([4]byte{0x11, 0x22, 0x33, 0x44})
-
-	for seq := uint64(1); seq <= 3; seq++ {
-		hdr := Header{
-			Mode:       ModeStreamData,
-			Flags:      FlagResponse,
-			EndpointID: ep,
-			Nonce:      sender.NextSendNonce(),
-			StreamID:   1,
-		}
-		wire, err := PackFrame(keys, hdr, []byte("chunk"))
-		if err != nil {
-			t.Fatalf("PackFrame seq %d: %v", seq, err)
-		}
-		gotHdr, gotPlain, err := UnpackFrame(keys, wire, UnpackOptions{
-			ExpectResponse: true,
-			SeqGuard:       receiver,
-		})
-		if err != nil {
-			t.Fatalf("UnpackFrame seq %d: %v", seq, err)
-		}
-		if gotHdr.StreamSeq() != seq || string(gotPlain) != "chunk" {
-			t.Fatalf("unexpected seq=%d plain=%q", gotHdr.StreamSeq(), gotPlain)
-		}
-	}
-
-	// Replaying seq 3 or skipping to seq 5 must fail
-	hdrReplay := Header{
-		Mode:       ModeStreamData,
-		Flags:      FlagResponse,
-		EndpointID: ep,
-		Nonce:      MakeStreamNonce(salt, 3),
-		StreamID:   1,
-	}
-	wireReplay, _ := PackFrame(keys, hdrReplay, []byte("dup"))
-	if _, _, err := UnpackFrame(keys, wireReplay, UnpackOptions{ExpectResponse: true, SeqGuard: receiver}); !errors.Is(err, ErrStreamSeqMismatch) {
-		t.Fatalf("expected ErrStreamSeqMismatch on replay, got %v", err)
-	}
-
-	hdrSkip := Header{
-		Mode:       ModeStreamData,
-		Flags:      FlagResponse,
-		EndpointID: ep,
-		Nonce:      MakeStreamNonce(salt, 5),
-		StreamID:   1,
-	}
-	wireSkip, _ := PackFrame(keys, hdrSkip, []byte("skip"))
-	if _, _, err := UnpackFrame(keys, wireSkip, UnpackOptions{ExpectResponse: true, SeqGuard: receiver}); !errors.Is(err, ErrStreamSeqMismatch) {
-		t.Fatalf("expected ErrStreamSeqMismatch on skip, got %v", err)
-	}
-
-	// Empty keepalive frame is exactly 72 bytes
-	now := uint32(1800000000)
-	kaNonce, _ := MakeStatelessNonce(now)
-	kaWire, err := PackFrame(keys, Header{Mode: ModeKeepalive, EndpointID: ep, Nonce: kaNonce}, nil)
-	if err != nil {
-		t.Fatalf("PackFrame keepalive: %v", err)
-	}
-	if len(kaWire) != MinFrameSize {
-		t.Fatalf("keepalive len = %d, want %d", len(kaWire), MinFrameSize)
-	}
 }

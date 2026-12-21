@@ -26,6 +26,7 @@ type GeneratorHistoryEntry struct {
 	SHA256             string          `json:"sha256"`
 	ByteSize           int             `json:"byte_size"`
 	JavaOptions        json.RawMessage `json:"java_options,omitempty"`
+	DotNetOptions      json.RawMessage `json:"dotnet_options,omitempty"`
 	Script             json.RawMessage `json:"script"`
 }
 
@@ -44,6 +45,7 @@ func (s *Store) migrateGeneratorHistoryTable() error {
 			sha256 TEXT NOT NULL,
 			byte_size INTEGER NOT NULL DEFAULT 0,
 			java_options_json TEXT NOT NULL DEFAULT '',
+			dotnet_options_json TEXT NOT NULL DEFAULT '',
 			script_json TEXT NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_generator_history_created
@@ -53,6 +55,9 @@ func (s *Store) migrateGeneratorHistoryTable() error {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate generator_history failed: %w", err)
 		}
+	}
+	if err := s.ensureColumn("generator_history", "dotnet_options_json", `TEXT NOT NULL DEFAULT ''`); err != nil {
+		return err
 	}
 	return nil
 }
@@ -75,7 +80,7 @@ func (s *Store) ListGeneratorHistory(ctx context.Context, limit int) ([]Generato
 		limit = DefaultGeneratorHistoryLimit
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, created_at, runtime, mode, profile_id, traffic_profile_id, traffic_profile_name, traffic_profile_hash, filename, sha256, byte_size, java_options_json, script_json
+		`SELECT id, created_at, runtime, mode, profile_id, traffic_profile_id, traffic_profile_name, traffic_profile_hash, filename, sha256, byte_size, java_options_json, dotnet_options_json, script_json
 		 FROM generator_history
 		 ORDER BY created_at DESC, id DESC
 		 LIMIT ?`,
@@ -89,9 +94,10 @@ func (s *Store) ListGeneratorHistory(ctx context.Context, limit int) ([]Generato
 	out := []GeneratorHistoryEntry{}
 	for rows.Next() {
 		var (
-			item            GeneratorHistoryEntry
-			javaOptionsJSON string
-			scriptJSON      string
+			item              GeneratorHistoryEntry
+			javaOptionsJSON   string
+			dotnetOptionsJSON string
+			scriptJSON        string
 		)
 		if err := rows.Scan(
 			&item.ID,
@@ -106,6 +112,7 @@ func (s *Store) ListGeneratorHistory(ctx context.Context, limit int) ([]Generato
 			&item.SHA256,
 			&item.ByteSize,
 			&javaOptionsJSON,
+			&dotnetOptionsJSON,
 			&scriptJSON,
 		); err != nil {
 			return nil, err
@@ -115,6 +122,12 @@ func (s *Store) ListGeneratorHistory(ctx context.Context, limit int) ([]Generato
 				return nil, fmt.Errorf("invalid generator_history java_options_json for entry %s", item.ID)
 			}
 			item.JavaOptions = json.RawMessage(javaOptionsJSON)
+		}
+		if dotnetOptionsJSON != "" {
+			if !json.Valid([]byte(dotnetOptionsJSON)) {
+				return nil, fmt.Errorf("invalid generator_history dotnet_options_json for entry %s", item.ID)
+			}
+			item.DotNetOptions = json.RawMessage(dotnetOptionsJSON)
 		}
 		if !json.Valid([]byte(scriptJSON)) {
 			return nil, fmt.Errorf("invalid generator_history script_json for entry %s", item.ID)
@@ -154,6 +167,9 @@ func (s *Store) AppendGeneratorHistory(ctx context.Context, entry GeneratorHisto
 	if len(entry.JavaOptions) > 0 && !json.Valid(entry.JavaOptions) {
 		return nil, fmt.Errorf("generator history java_options must be valid JSON")
 	}
+	if len(entry.DotNetOptions) > 0 && !json.Valid(entry.DotNetOptions) {
+		return nil, fmt.Errorf("generator history dotnet_options must be valid JSON")
+	}
 	if entry.ByteSize < 0 {
 		entry.ByteSize = 0
 	}
@@ -181,8 +197,8 @@ func (s *Store) AppendGeneratorHistory(ctx context.Context, entry GeneratorHisto
 
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO generator_history
-		 (id, created_at, runtime, mode, profile_id, traffic_profile_id, traffic_profile_name, traffic_profile_hash, filename, sha256, byte_size, java_options_json, script_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 (id, created_at, runtime, mode, profile_id, traffic_profile_id, traffic_profile_name, traffic_profile_hash, filename, sha256, byte_size, java_options_json, dotnet_options_json, script_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		entry.ID,
 		entry.CreatedAt,
 		entry.Runtime,
@@ -195,6 +211,7 @@ func (s *Store) AppendGeneratorHistory(ctx context.Context, entry GeneratorHisto
 		entry.SHA256,
 		entry.ByteSize,
 		string(entry.JavaOptions),
+		string(entry.DotNetOptions),
 		string(entry.Script),
 	); err != nil {
 		return nil, err

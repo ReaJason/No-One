@@ -86,8 +86,10 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 	keyTag := sha256.Sum256([]byte("noone-key-tag:" + pskHex))
 
 	var (
-		built           *hooks.BuildResult
-		connectorSHA256 string
+		built                *hooks.BuildResult
+		connectorSHA256      string
+		targetTier           string
+		preferredCipherSuite uint8
 	)
 	switch runtime {
 	case "java":
@@ -96,6 +98,8 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 			return nil, artErr
 		}
 		connectorSHA256 = hooks.SHA256HexString(string(artifact))
+		targetTier = "java5_baseline"
+		preferredCipherSuite = uint8(envelope.SuiteAES128CTRHMACSHA256)
 		switch profile {
 		case "jsp":
 			built, err = hooks.GenerateJavaJSPWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
@@ -103,21 +107,33 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 			built, err = hooks.GenerateJavaJSPXWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
 		}
 	case "php":
+		targetTier = "php_openssl"
+		preferredCipherSuite = uint8(envelope.SuiteAES128GCM)
 		built = hooks.GeneratePHPWithTrafficProfile(pskHex, siteBaseIDHex, profile == "prepend", withHash)
 	case "dotnet":
+		resolvedVer, verErr := hooks.ResolveDotNetTargetVersion(profile, req.DotNetOptions)
+		if verErr != nil {
+			return nil, verErr
+		}
+		targetTier, preferredCipherSuite = hooks.DotNetTargetTier(resolvedVer)
+		dotnetOpts := &hooks.DotNetOptions{TargetVersion: resolvedVer}
 		switch profile {
 		case "aspnet-core":
-			built = hooks.GenerateDotNetWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
+			built, err = hooks.GenerateDotNetWithOptions(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash, dotnetOpts)
 		case "iis-ashx":
-			built = hooks.GenerateDotNetAshxWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
+			built, err = hooks.GenerateDotNetAshxWithOptions(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash, dotnetOpts)
 		case "iis-aspx":
-			built = hooks.GenerateDotNetAspxWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
+			built, err = hooks.GenerateDotNetAspxWithOptions(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash, dotnetOpts)
 		case "iis-asmx":
-			built = hooks.GenerateDotNetAsmxWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
+			built, err = hooks.GenerateDotNetAsmxWithOptions(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash, dotnetOpts)
 		}
 	case "nodejs":
+		targetTier = "node_modern"
+		preferredCipherSuite = uint8(envelope.SuiteAES128GCM)
 		built = hooks.GenerateNodeWithTrafficProfile(pskHex, siteBaseIDHex, profile == "esm", withHash)
 	case "asp":
+		targetTier = "stateless_fallback"
+		preferredCipherSuite = uint8(envelope.SuiteChaCha20HMACSHA256)
 		built = hooks.GenerateASPWithTrafficProfile(pskHex, siteBaseIDHex, withHash)
 	}
 	if err != nil {
@@ -134,6 +150,7 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 		ConnectionPatch:   buildConnectionPatch(withHash),
 		AvailableProfiles: profiles, TrafficProfile: &withHash,
 		TrafficProfileID: withHash.ID, TrafficProfileHash: withHash.Hash,
+		TargetTier: targetTier, PreferredCipherSuite: preferredCipherSuite,
 	}, nil
 }
 

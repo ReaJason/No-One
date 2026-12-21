@@ -173,6 +173,10 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
 
   const isSingleValid = validItems.length === 1 && invalidItems.length === 0;
   const hasAnyProxyInLinks = useMemo(() => validItems.some((item) => item.has_proxy), [validItems]);
+  const anyClearsSiteProxy = useMemo(
+    () => validItems.some((item) => item.clears_site_proxy),
+    [validItems]
+  );
   const firstLoopbackProxy = useMemo(
     () =>
       validItems.find((item) => item.is_loopback_proxy && item.payload?.proxy_url)?.payload
@@ -365,6 +369,14 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                             </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-1">
+                            {item.clears_site_proxy && (
+                              <span
+                                className="rounded-sm bg-status-warn/15 px-2 py-0 text-[10px] leading-4 font-medium text-status-warn"
+                                data-testid={`import-clears-site-proxy-badge-${item.index}`}
+                              >
+                                {t('import_site.clears_site_proxy_badge')}
+                              </span>
+                            )}
                             {item.conflict_site && (
                               <span
                                 className="rounded-sm bg-status-warn/15 px-2 py-0 text-[10px] leading-4 font-medium text-status-warn"
@@ -517,6 +529,13 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                     onChange={setOverrideProxyUrl}
                     onManagePresets={onManageProxyPresets}
                   />
+                )}
+
+                {anyClearsSiteProxy && conflictPolicy === 'update_existing' && (
+                  <Alert data-testid="import-clears-site-proxy-notice">
+                    <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+                    <AlertDescription>{t('import_site.clears_site_proxy_notice')}</AlertDescription>
+                  </Alert>
                 )}
 
                 {conflictCount > 0 && (

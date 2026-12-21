@@ -35,7 +35,7 @@ func TestBuildInjectsIdentityAndNNEP2Frame(t *testing.T) {
 		if !strings.Contains(strings.ToLower(result.Content), psk) {
 			t.Errorf("%s omitted raw PSK", runtime)
 		}
-		if runtime != "java" && !strings.Contains(result.Content, "72") {
+		if runtime != "java" && !strings.Contains(result.Content, "64") {
 			t.Errorf("%s did not update minimum frame size", runtime)
 		}
 	}
@@ -89,8 +89,10 @@ func TestBuildUsesExplicitSiteBaseID(t *testing.T) {
 	addr := ln.Addr().String()
 	_ = ln.Close()
 
+	cacheDir := t.TempDir()
 	srvCtx, stopSrv := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(srvCtx, phpBin, "-S", addr, "-t", dir)
+	cmd := exec.CommandContext(srvCtx, phpBin, "-d", "sys_temp_dir="+cacheDir, "-d", "apc.enable_cli=0", "-S", addr, "-t", dir)
+	cmd.Env = append(os.Environ(), "TMPDIR="+cacheDir, "TMP="+cacheDir, "TEMP="+cacheDir)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {

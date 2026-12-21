@@ -62,7 +62,7 @@ public static class MonoHarness
         string output = "{\"runtime_name\":\"Mono " + Environment.Version + "\",\"pass_through_rejected\":true,\"tamper_rejected\":" + (tamper ? "true" : "false") + ",\"replay_rejected\":" + (replay ? "true" : "false") + ",\"handshake_resp_wire_hex\":\"" + HexEncode(handshake) + "\",\"echo_resp_wire_hex\":\"" + HexEncode(echo) + "\",\"nested_ntlv\":" + (nested ? "true" : "false") + ",\"avg_op_micros\":0}";
         File.WriteAllText(args[2], output, new UTF8Encoding(false));
         if (!tamper || !replay || !nested || handshake == null || echo == null) return 2;
-        Console.WriteLine("Verified NNEP/2.0 on Mono / .NET Framework CLR " + Environment.Version);
+        Console.WriteLine("Verified NNEP/3.0 on Mono / .NET Framework CLR " + Environment.Version);
         return 0;
     }
 }

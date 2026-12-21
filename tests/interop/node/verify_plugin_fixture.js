@@ -10,7 +10,7 @@ const net = require('net');
 const zlib = require('zlib');
 const childProcess = require('child_process');
 const dgram = require('dgram');
-const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, deriveKeys } = require(path.join(__dirname, '..', '..', '..', 'connectors', 'node', 'NoOneConnector.js'));
+const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, sealAEAD, openAEAD } = require(path.join(__dirname, '..', '..', '..', 'connectors', 'node', 'NoOneConnector.js'));
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-node-interop-'));
 const file = path.join(temp, 'sample.txt');
@@ -23,39 +23,33 @@ const connector = new NoOneConnector(psk, base, Buffer.alloc(4), { allowedRoots:
 let nonceCounter = 1;
 
 function request(req, mode) {
+  const now = Math.floor(Date.now() / 1000);
   const nonce = Buffer.alloc(12);
-  nonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+  nonce.writeUInt32BE(now, 0);
   nonce.writeBigUInt64BE(BigInt(nonceCounter++), 4);
-  const wire = packFrame(keys, endpointID, mode || 0, 0, nonce, crypto.randomBytes(16), 0, encodeNTLV(req));
-  const responseWire = connector.handleInboundFrame(wire, Math.floor(Date.now() / 1000));
+  const wire = packFrame(keys, endpointID, mode || 0, 0, 1, nonce, crypto.randomBytes(12), encodeNTLV(req));
+  const responseWire = connector.handleInboundFrame(wire, now);
   assert(responseWire, 'authenticated response');
-  assert.strictEqual(responseWire[3] & 1, 1);
-  const end = responseWire.length - 16;
-  const expected = crypto.createHmac('sha256', keys.e2cMac).update(responseWire.subarray(0, end)).digest().subarray(0, 16);
-  assert(crypto.timingSafeEqual(responseWire.subarray(end), expected));
-  const iv = Buffer.alloc(16);
-  iv.writeUInt32LE(1, 0);
-  responseWire.copy(iv, 4, 20, 32);
-  const cipher = crypto.createDecipheriv('chacha20', keys.e2cEnc, iv);
-  const plain = Buffer.concat([cipher.update(responseWire.subarray(56, end)), cipher.final()]);
-  const response = decodeNTLV(plain, true);
+  const unpacked = unpackFrame(keys, responseWire, true, now);
+  assert(unpacked, 'authenticated response unpacked');
+  const response = decodeNTLV(unpacked.plain, true);
   assert(response, 'NTLV response');
   return response;
 }
 
-const handshake = request({ ver: 2 }, 1);
+const handshake = request({ ver: 3 }, 1);
 assert.strictEqual(handshake.status, 'ok');
 assert.strictEqual(handshake.runtime.language, 'nodejs');
 assert.strictEqual(handshake.capabilities.memory_resident, true);
 assert.strictEqual(handshake.capabilities.stream_staged, false);
 assert.strictEqual(handshake.capabilities.host_track, 'nodejs_http');
 assert.strictEqual(handshake.capabilities.websocket_upgrade, false);
-assert.deepStrictEqual(handshake.builtin_apis, ['sys.env_probe', 'fs.stat_read', 'log.tail']);
+assert.deepStrictEqual(handshake.builtin_apis, ['sys.env_probe']);
 const payloadCheck = request({ op: 'transport_stage', mux_payload: Buffer.from('invalid'), mux_sha256: Buffer.alloc(32) });
 assert.strictEqual(payloadCheck.error_code, 'digest_mismatch');
 assert.strictEqual(request({ op: 'transport_stage', mux_payload: Buffer.from('invalid') }).error_code, 'digest_mismatch');
 assert.strictEqual(request({ op: 'transport_stage', mux_payload: Buffer.from('throw new Error("bad")'), mux_sha256: crypto.createHash('sha256').update('throw new Error("bad")').digest() }).error_code, 'stage_failed');
-assert.strictEqual(request({ ver: 1 }, 1).error, 'version_mismatch');
+assert.strictEqual(request({ ver: 2 }, 1).error, 'version_mismatch');
 assert(handshake.builtin_apis.includes('sys.env_probe'));
 const environment = request({ op: 'api.call', method: 'sys.env_probe', args: {} }).data;
 assert(environment.runtime && environment.env && environment.mounts.length > 0);
@@ -67,32 +61,10 @@ for (const value of [9007199254740992n, 9223372036854775807n, -92233720368547758
 const encodedMax = encodeNTLV(9223372036854775807n);
 assert.deepStrictEqual(decodeNTLV(encodedMax), 9223372036854775807n);
 assert.throws(() => encodeNTLV(9223372036854775808n), /int64 range/);
-const stat = request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'read', path: file, offset: 0, limit: 6, allowed_roots: temp } });
-assert.strictEqual(stat.status, 'ok', stat.error_detail && stat.error_detail.toString());
-assert.strictEqual(stat.data.content.toString(), 'first\n');
-assert.strictEqual(stat.data.file_size, 13n);
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { path: file, allowed_roots: path.dirname(temp) } }).status, 'ok');
 const outsideRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-node-outside-'));
-const outside = path.join(outsideRoot, 'outside.txt');
-fs.writeFileSync(outside, 'outside');
 const siblingRoot = fs.mkdtempSync(path.join(path.dirname(temp), path.basename(temp) + '-sibling-'));
-const siblingFile = path.join(siblingRoot, 'sibling.txt');
-fs.writeFileSync(siblingFile, 'sibling');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: file } }).status, 'ok');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: outside } }).error, 'permission_denied');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: outside, allowed_roots: temp } }).error, 'permission_denied');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: outside, allowed_roots: '' } }).error, 'permission_denied');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: file, allowed_roots: '' } }).status, 'ok');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: temp, allowed_roots: '' } }).status, 'ok');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: siblingFile, allowed_roots: '' } }).error, 'permission_denied');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: outside, allowed_roots: null } }).error, 'permission_denied');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: outside, allowed_roots: '   ' } }).error, 'permission_denied');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: outside, allowed_roots: ',' } }).error, 'permission_denied');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: outside, allowed_roots: ['   '] } }).error, 'permission_denied');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { action: 'stat', path: outside, allowed_roots: [] } }).status, 'ok');
-assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { path: file, offset: 14 } }).error, 'invalid_range');
-const tail = request({ op: 'api.call', method: 'log.tail', args: { path: file, offset: 6, allowed_roots: [temp] } });
-assert.strictEqual(tail.data.content.toString(), 'second\n', tail.error_detail && tail.error_detail.toString());
+assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { path: file } }).error, 'unknown_api');
+assert.strictEqual(request({ op: 'api.call', method: 'log.tail', args: { path: file } }).error, 'unknown_api');
 
 const payload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'fs_manager', 'node', 'fs_manager.js'));
 const args = { action: 'read', path: file, offset: 0, limit: 1024 };
@@ -150,25 +122,37 @@ assert.strictEqual(stage.capabilities.host_track, 'nodejs_http');
 assert.strictEqual(request({ op: 'transport_stage', mux_payload: muxPayload, mux_sha256: crypto.createHash('sha256').update(muxPayload).digest() }).status, 'ok');
 const outboundFrames = [];
 const session = connector.streamEngine.muxOpen('pipe', { write(wire) { outboundFrames.push(wire); }, close() {} }).session;
-function streamFrame(mode, streamID, seq, payload, flags) {
-  const nonce = Buffer.alloc(12);
-  nonce.writeUInt32BE(streamID === 0 ? Math.floor(Date.now() / 1000) : 0xcafebabe, 0);
-  nonce.writeBigUInt64BE(BigInt(seq), 4);
-  return packFrame(keys, endpointID, mode, flags || 0, nonce, crypto.randomBytes(16), streamID, payload);
+const nowHs = Math.floor(Date.now() / 1000);
+const clientSalt = crypto.randomBytes(16);
+const openNonce = Buffer.alloc(12); openNonce.writeUInt32BE(nowHs, 0); openNonce.writeBigUInt64BE(BigInt(nonceCounter++), 4);
+assert(session.feed(packFrame(keys, endpointID, 1, 0, 1, openNonce, crypto.randomBytes(12), encodeNTLV({ op: 'session_open', suites: Buffer.from([1]), client_salt: clientSalt })), nowHs));
+const hsOut = decodeNTLV(unpackFrame(keys, outboundFrames.shift(), true, nowHs).plain, true);
+const sk = deriveSessionKeys(keys.prk, clientSalt, hsOut.server_salt, hsOut.suite);
+let sendSeq = 0n;
+function seqNonce(iv, seq) {
+  const out = Buffer.from(iv);
+  const hi = Number((seq >> 32n) & 0xffffffffn) >>> 0, lo = Number(seq & 0xffffffffn) >>> 0;
+  out[4] ^= (hi >>> 24) & 255; out[5] ^= (hi >>> 16) & 255; out[6] ^= (hi >>> 8) & 255; out[7] ^= hi & 255;
+  out[8] ^= (lo >>> 24) & 255; out[9] ^= (lo >>> 16) & 255; out[10] ^= (lo >>> 8) & 255; out[11] ^= lo & 255;
+  return out;
 }
-assert(session.feed(streamFrame(2, 1, 1, encodeNTLV({ target: 'echo', args: {} })), Math.floor(Date.now() / 1000)));
-assert(session.feed(streamFrame(3, 1, 2, Buffer.from('stream-data'), 2), Math.floor(Date.now() / 1000)));
-assert.strictEqual(session.streams.has(1), false);
-assert.strictEqual(outboundFrames.length, 2);
-assert.strictEqual(outboundFrames[0][2] & 15, 3);
-assert.strictEqual(outboundFrames[1][2] & 15, 5);
-assert.strictEqual(outboundFrames[1][3] & 2, 2);
-assert.strictEqual(outboundFrames[0][3] & 1, 1);
-assert(session.feed(streamFrame(0, 0, 0x1000000, encodeNTLV({ op: 'echo', data: Buffer.from('mux-unary') })), Math.floor(Date.now() / 1000)));
-assert.strictEqual(outboundFrames.length, 3);
-assert.strictEqual(outboundFrames[2][2] & 15, 0);
-assert.strictEqual(outboundFrames[2].readUInt32BE(48), 0);
-assert.strictEqual(session.feed(streamFrame(3, 1, 2, Buffer.from('replay')), Math.floor(Date.now() / 1000)), false);
+function streamFrame(mode, streamID, payload, flags, overrideSeq) {
+  const plain = payload || Buffer.alloc(0);
+  const hdr = Buffer.alloc(9);
+  hdr[0] = ((mode & 15) << 4) | ((flags || 0) & 15);
+  hdr.writeUInt32BE(streamID >>> 0, 1);
+  hdr.writeUInt32BE(plain.length >>> 0, 5);
+  const seq = overrideSeq !== undefined ? overrideSeq : sendSeq++;
+  const { ct, tag } = sealAEAD(sk.suite, sk.c2eEnc, sk.c2eMac, seqNonce(sk.c2eIV, seq), hdr, plain, true);
+  return Buffer.concat([hdr, ct, tag]);
+}
+const echoOpen = Buffer.concat([Buffer.from([0x00, 4]), Buffer.from('echo'), encodeNTLV({})]);
+assert(session.feed(streamFrame(2, 1, echoOpen), nowHs));
+assert(session.feed(streamFrame(3, 1, Buffer.from('stream-data'), 2), nowHs));
+const rpcReq = Buffer.concat([Buffer.from([0, 0, 0, 1]), encodeNTLV({ op: 'echo', data: Buffer.from('mux-unary') })]);
+assert(session.feed(streamFrame(0, 0, rpcReq), nowHs));
+// Replaying old seq=0 fails AEAD authentication and closes session
+assert.strictEqual(session.feed(streamFrame(3, 1, Buffer.from('replay'), 0, 0n), nowHs), false);
 connector.streamEngine.muxClose(session.id);
 const unstage = request({ op: 'transport_unstage' });
 assert.strictEqual(unstage.stream_staged, false);
@@ -202,21 +186,17 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     const packed = Buffer.alloc(4);
     packed.writeUInt16BE(openPort, 0);
     packed.writeUInt16BE(closedPort, 2);
+    const nowPs = Math.floor(Date.now() / 1000);
     const nonce = Buffer.alloc(12);
-    nonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+    nonce.writeUInt32BE(nowPs, 0);
     nonce.writeBigUInt64BE(BigInt(nonceCounter++), 4);
-    const wire = packFrame(keys, endpointID, 0, 0, nonce, crypto.randomBytes(16), 0, encodeNTLV({
+    const wire = packFrame(keys, endpointID, 0, 0, 1, nonce, crypto.randomBytes(12), encodeNTLV({
       op: 'plugin_exec', plugin_id: 'net.port_scan', plugin_ver: '1.0.0', payload: psPayload, cache: true,
       args: { ip: '127.0.0.1', p: packed, t: 500, c: 8 },
     }));
-    const respWire = await connector.handleInboundFrameAsync(wire, Math.floor(Date.now() / 1000));
+    const respWire = await connector.handleInboundFrameAsync(wire, nowPs);
     assert(respWire, 'net.port_scan async response missing');
-    const end = respWire.length - 16;
-    const iv = Buffer.alloc(16);
-    iv.writeUInt32LE(1, 0);
-    respWire.copy(iv, 4, 20, 32);
-    const decipher = crypto.createDecipheriv('chacha20', keys.e2cEnc, iv);
-    const psResp = decodeNTLV(Buffer.concat([decipher.update(respWire.subarray(56, end)), decipher.final()]), true);
+    const psResp = decodeNTLV(unpackFrame(keys, respWire, true, nowPs).plain, true);
     assert.strictEqual(psResp.status, 'ok');
     assert.strictEqual(psResp.data.ok, '1');
     assert.strictEqual(psResp.data.b, 'net');
@@ -225,18 +205,16 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
 
     const reconPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'recon', 'node', 'recon.js'));
     async function asyncPluginExec(payload, pluginID, args) {
+      const nowEx = Math.floor(Date.now() / 1000);
       const nonce = Buffer.alloc(12);
-      nonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+      nonce.writeUInt32BE(nowEx, 0);
       nonce.writeBigUInt64BE(BigInt(nonceCounter++), 4);
-      const wire = packFrame(keys, endpointID, 0, 0, nonce, crypto.randomBytes(16), 0, encodeNTLV({
+      const wire = packFrame(keys, endpointID, 0, 0, 1, nonce, crypto.randomBytes(12), encodeNTLV({
         op: 'plugin_exec', plugin_id: pluginID, plugin_ver: '1.0.0', payload, cache: true, args,
       }));
-      const respWire = await connector.handleInboundFrameAsync(wire, Math.floor(Date.now() / 1000));
+      const respWire = await connector.handleInboundFrameAsync(wire, nowEx);
       assert(respWire, pluginID + ' async response missing');
-      const end = respWire.length - 16;
-      const iv = Buffer.alloc(16); iv.writeUInt32LE(1, 0); respWire.copy(iv, 4, 20, 32);
-      const dec = crypto.createDecipheriv('chacha20', keys.e2cEnc, iv);
-      return decodeNTLV(Buffer.concat([dec.update(respWire.subarray(56, end)), dec.final()]), true);
+      return decodeNTLV(unpackFrame(keys, respWire, true, nowEx).plain, true);
     }
 
     if (netFixture) {
@@ -469,17 +447,16 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     const echoPort = echoSrv.address().port;
     try {
       const hrPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'http_repeater', 'node', 'http_repeater.js'));
+      const hrNow = Math.floor(Date.now() / 1000);
       const hrNonce = Buffer.alloc(12);
-      hrNonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+      hrNonce.writeUInt32BE(hrNow, 0);
       hrNonce.writeBigUInt64BE(BigInt(nonceCounter++), 4);
-      const hrWire = packFrame(keys, endpointID, 0, 0, hrNonce, crypto.randomBytes(16), 0, encodeNTLV({
+      const hrWire = packFrame(keys, endpointID, 0, 0, 1, hrNonce, crypto.randomBytes(12), encodeNTLV({
         op: 'plugin_exec', plugin_id: 'net.http_repeater', plugin_ver: '1.0.0', payload: hrPayload, cache: true,
         args: { m: 'PATCH', u: `http://127.0.0.1:${echoPort}/api/test?k=1`, h: 'Content-Type: application/json\r\nX-Node: 16\r\n', b: Buffer.from('{"hello":"node16"}'), t: 5000 },
       }));
-      const hrRespWire = await connector.handleInboundFrameAsync(hrWire, Math.floor(Date.now() / 1000));
-      const hrIv = Buffer.alloc(16); hrIv.writeUInt32LE(1, 0); hrRespWire.copy(hrIv, 4, 20, 32);
-      const hrDec = crypto.createDecipheriv('chacha20', keys.e2cEnc, hrIv);
-      const hrResp = decodeNTLV(Buffer.concat([hrDec.update(hrRespWire.subarray(56, hrRespWire.length - 16)), hrDec.final()]), true);
+      const hrRespWire = await connector.handleInboundFrameAsync(hrWire, hrNow);
+      const hrResp = decodeNTLV(unpackFrame(keys, hrRespWire, true, hrNow).plain, true);
       assert.strictEqual(hrResp.status, 'ok');
       assert.strictEqual(hrResp.data.ok, '1');
       assert.strictEqual(hrResp.data.sc, '200');
@@ -503,14 +480,14 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
       assert.strictEqual(fs.readFileSync(fs20CopyDst, 'utf8'), 'first\nsecond\n');
 
       const cmd20 = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'cmd_exec', 'node', 'cmd_exec_node20_unix.js'));
-      const cmd20Wire = packFrame(keys, endpointID, 0, 0, (() => { const n = Buffer.alloc(12); n.writeUInt32BE(Math.floor(Date.now() / 1000), 0); n.writeBigUInt64BE(BigInt(nonceCounter++), 4); return n; })(), crypto.randomBytes(16), 0, encodeNTLV({
+      const cmd20Now = Math.floor(Date.now() / 1000);
+      const cmd20Nonce = Buffer.alloc(12); cmd20Nonce.writeUInt32BE(cmd20Now, 0); cmd20Nonce.writeBigUInt64BE(BigInt(nonceCounter++), 4);
+      const cmd20Wire = packFrame(keys, endpointID, 0, 0, 1, cmd20Nonce, crypto.randomBytes(12), encodeNTLV({
         op: 'plugin_exec', plugin_id: 'cmd.exec', plugin_ver: '1.0.0', payload: cmd20, cache: true,
         args: { cmd: 'printf node20-ok', cwd: temp, timeout_ms: 3000 },
       }));
-      const cmd20RespWire = await connector.handleInboundFrameAsync(cmd20Wire, Math.floor(Date.now() / 1000));
-      const cmd20Iv = Buffer.alloc(16); cmd20Iv.writeUInt32LE(1, 0); cmd20RespWire.copy(cmd20Iv, 4, 20, 32);
-      const cmd20Dec = crypto.createDecipheriv('chacha20', keys.e2cEnc, cmd20Iv);
-      const cmd20Resp = decodeNTLV(Buffer.concat([cmd20Dec.update(cmd20RespWire.subarray(56, cmd20RespWire.length - 16)), cmd20Dec.final()]), true);
+      const cmd20RespWire = await connector.handleInboundFrameAsync(cmd20Wire, cmd20Now);
+      const cmd20Resp = decodeNTLV(unpackFrame(keys, cmd20RespWire, true, cmd20Now).plain, true);
       assert.strictEqual(cmd20Resp.status, 'ok');
       assert.strictEqual(cmd20Resp.data.stdout.toString(), 'node20-ok');
 
@@ -523,17 +500,16 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
 
     const dbPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'db_manager', 'node', 'db_manager.js'));
     async function callDb(dbArgs, withPayload) {
+      const dbNow = Math.floor(Date.now() / 1000);
       const n = Buffer.alloc(12);
-      n.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+      n.writeUInt32BE(dbNow, 0);
       n.writeBigUInt64BE(BigInt(nonceCounter++), 4);
       const req = { op: 'plugin_exec', plugin_id: 'db.manager', plugin_ver: '1.0.0', cache: true, args: dbArgs };
       if (withPayload) req.payload = dbPayload;
-      const w = packFrame(keys, endpointID, 0, 0, n, crypto.randomBytes(16), 0, encodeNTLV(req));
-      const rw = await connector.handleInboundFrameAsync(w, Math.floor(Date.now() / 1000));
+      const w = packFrame(keys, endpointID, 0, 0, 1, n, crypto.randomBytes(12), encodeNTLV(req));
+      const rw = await connector.handleInboundFrameAsync(w, dbNow);
       assert(rw, 'db.manager async response missing');
-      const iv = Buffer.alloc(16); iv.writeUInt32LE(1, 0); rw.copy(iv, 4, 20, 32);
-      const dec = crypto.createDecipheriv('chacha20', keys.e2cEnc, iv);
-      const parsed = decodeNTLV(Buffer.concat([dec.update(rw.subarray(56, rw.length - 16)), dec.final()]), true);
+      const parsed = decodeNTLV(unpackFrame(keys, rw, true, dbNow).plain, true);
       assert.strictEqual(parsed.status, 'ok');
       return parsed.data;
     }
@@ -644,10 +620,11 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
 
     const dbInspPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'db_inspector', 'node', 'db_inspector.js'));
     fs.writeFileSync(path.join(temp, '.env'), 'DATABASE_URL=postgres://interop_user:interopPlainPass!@127.0.0.1:5432/interop_db\n');
+    const inspNow = Math.floor(Date.now() / 1000);
     const inspNonce = Buffer.alloc(12);
-    inspNonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+    inspNonce.writeUInt32BE(inspNow, 0);
     inspNonce.writeBigUInt64BE(BigInt(nonceCounter++), 4);
-    const inspWire = packFrame(keys, endpointID, 0, 0, inspNonce, crypto.randomBytes(16), 0, encodeNTLV({
+    const inspWire = packFrame(keys, endpointID, 0, 0, 1, inspNonce, crypto.randomBytes(12), encodeNTLV({
       op: 'plugin_exec',
       plugin_id: 'db.inspector',
       plugin_ver: '1.0.0',
@@ -655,11 +632,9 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
       payload: dbInspPayload,
       args: { a: 'inspect', roots: [temp] },
     }));
-    const inspRw = await connector.handleInboundFrameAsync(inspWire, Math.floor(Date.now() / 1000));
+    const inspRw = await connector.handleInboundFrameAsync(inspWire, inspNow);
     assert(inspRw, 'db.inspector async response missing');
-    const inspIv = Buffer.alloc(16); inspIv.writeUInt32LE(1, 0); inspRw.copy(inspIv, 4, 20, 32);
-    const inspDec = crypto.createDecipheriv('chacha20', keys.e2cEnc, inspIv);
-    const inspParsed = decodeNTLV(Buffer.concat([inspDec.update(inspRw.subarray(56, inspRw.length - 16)), inspDec.final()]), true);
+    const inspParsed = decodeNTLV(unpackFrame(keys, inspRw, true, inspNow).plain, true);
     assert.strictEqual(inspParsed.status, 'ok');
     const inspData = inspParsed.data;
     assert(String(inspData.ok) === '1' || inspData.ok === true, 'node db.inspector ok mismatch');
@@ -864,5 +839,5 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     fs.rmSync(outsideRoot, { recursive: true, force: true });
     fs.rmSync(siblingRoot, { recursive: true, force: true });
   }
-  console.log(JSON.stringify({ runtime: process.version, protocol: 2, handshake: true, declarative_api: true, plugin_lifecycle: true, port_scan: true, recon: true, multidimensional_args: true, mux_sequence_guard: true }));
+  console.log(JSON.stringify({ runtime: process.version, protocol: 3, handshake: true, declarative_api: true, plugin_lifecycle: true, port_scan: true, recon: true, multidimensional_args: true, mux_sequence_guard: true }));
 })().catch((err) => { console.error(err); process.exit(1); });

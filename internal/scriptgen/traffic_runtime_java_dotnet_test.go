@@ -352,7 +352,7 @@ application.setAttribute("noone.bootstrap.tested", Boolean.TRUE);
         Field flagsField = connector.getClass().getDeclaredField("runtimeFlags");
         flagsField.setAccessible(true);
         int expectedFlags = "1".equals(System.getenv("NOONE_TEST_JAKARTA")) ? 128 : 64;
-        if (flagsField.getInt(connector) != expectedFlags) throw new AssertionError("JSP track mismatch: " + flagsField.getInt(connector));
+        if ((flagsField.getInt(connector) & 0xff) != expectedFlags) throw new AssertionError("JSP track mismatch: " + flagsField.getInt(connector));
         byte[] bytecode = Files.readAllBytes(new java.io.File(System.getenv("NOONE_TEST_BRIDGE_PATH")).toPath());
         if (!bridgeHook.equals((Object) new Object[]{"install_bridge", System.getenv("NOONE_TEST_BRIDGE"), bytecode, connector})) throw new AssertionError("bridge installation failed");
     }
@@ -713,7 +713,7 @@ func (r *jspSSEValidationReader) Read(p []byte) (int, error) {
 			}
 			if err := json.Unmarshal([]byte(payload), &event); err != nil {
 				r.invalid.Store(true)
-			} else if wire, err := base64.RawURLEncoding.DecodeString(event.Data); err != nil || len(wire) < envelope.MinFrameSize {
+			} else if wire, err := base64.RawURLEncoding.DecodeString(event.Data); err != nil || len(wire) < envelope.SessionMinFrameSize {
 				r.invalid.Store(true)
 			} else {
 				r.events.Add(1)
@@ -1048,11 +1048,14 @@ public final class JspHttpDuplexHarness {
 			t.Errorf("decode request frame: %v", err)
 			return nil, nil
 		}
+		if len(wire) >= 24 && bytes.Equal(wire[:2], keys.Magic[:]) && wire[2] == 0x3f && wire[3] == 0x40 {
+			return nil, map[string]any{"op": "duplex_up"}
+		}
 		header, plain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
 		if err != nil {
 			return nil, nil
 		}
-		if header.Flags == envelope.FlagDuplex && (header.Mode != envelope.ModeUnaryRPC || header.StreamID != 0) {
+		if header.Flags == envelope.FlagDuplex && header.Mode != envelope.ModeUnaryRPC {
 			t.Errorf("unexpected duplex control header: %+v", header)
 		}
 		if header.Mode != envelope.ModeUnaryRPC || (header.Flags != 0 && header.Flags != envelope.FlagDuplex) {
@@ -1106,9 +1109,9 @@ public final class JspHttpDuplexHarness {
 		}
 		request.Body = io.NopCloser(bytes.NewReader(requestBody))
 		profileJSON(t, requestBody)
-		traceID, control := decodeRequest(t, requestBody)
+		_, control := decodeRequest(t, requestBody)
 		op, _ := ntlv.GetString(control, "op")
-		if op != "duplex_down" && op != "duplex_up" {
+		if op != "duplex_open" && op != "duplex_up" {
 			proxy.ServeHTTP(w, request)
 			return
 		}
@@ -1120,7 +1123,7 @@ public final class JspHttpDuplexHarness {
 		if request.Header.Get("Content-Type") != "application/json" || request.Header.Get("X-Api-Channel") != "sync" {
 			invalidHeaders.Store(true)
 		}
-		if op == "duplex_down" {
+		if op == "duplex_open" {
 			duplexDown.Store(true)
 			outbound := request.Clone(request.Context())
 			outbound.URL.Scheme = target.Scheme
@@ -1129,7 +1132,7 @@ public final class JspHttpDuplexHarness {
 			outbound.Host = target.Host
 			response, err := proxy.Transport.RoundTrip(outbound)
 			if err != nil {
-				t.Errorf("proxy duplex_down: %v", err)
+				t.Errorf("proxy duplex_open: %v", err)
 				return
 			}
 			if response.Header.Get("Content-Type") != "text/event-stream" ||
@@ -1167,24 +1170,8 @@ public final class JspHttpDuplexHarness {
 		response := recorder.Result()
 		responseBody, err := io.ReadAll(response.Body)
 		response.Body.Close()
-		if err != nil || !json.Valid(responseBody) || response.Header.Get("Content-Type") != "application/json" {
+		if err != nil || response.StatusCode != http.StatusOK || len(responseBody) != 0 {
 			invalidACK.Store(true)
-		} else {
-			ackWire, err := (traffic.HTTPFrameCodec{Profile: profile}).DecodeResponse(traffic.FrameResponse{
-				StatusCode: response.StatusCode,
-				Headers:    response.Header,
-				Body:       responseBody,
-			})
-			if err != nil {
-				invalidACK.Store(true)
-			} else {
-				header, plain, err := envelope.UnpackFrame(keys, ackWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
-				ack, decodeErr := ntlv.DecodeMap(plain)
-				status, _ := ntlv.GetString(ack, "status")
-				if err != nil || decodeErr != nil || header.Flags != envelope.FlagResponse|envelope.FlagDuplex || !bytes.Equal(header.TraceID[:], traceID) || status != "ok" {
-					invalidACK.Store(true)
-				}
-			}
 		}
 		for name, values := range response.Header {
 			for _, value := range values {

@@ -66,10 +66,12 @@ class NoOneServletPluginStreamRegressionTest {
         Object connector = stageFilePlugin(type, adapter);
         assertNotNull(connector);
         Method handle = handleMethod(type);
-        String channel = "00112233445566778899aabbccddeeff";
+        byte[] token = Nnep2TestVectors.newChannelToken(PSK, SITE_BASE_ID);
+        String channel = Nnep2TestVectors.hex(token);
+        byte[] clientSalt = Nnep2TestVectors.randomBytes(16);
         Request downRequest = NoOneServletStreamRegressionTest.request(null);
-        setUpload(downRequest, Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                (int) (System.currentTimeMillis() / 1000L), "duplex_down", channel, null));
+        setUpload(downRequest, Nnep2TestVectors.duplexOpenRequest(PSK, SITE_BASE_ID,
+                (int) (System.currentTimeMillis() / 1000L), channel, clientSalt, false));
         Response downResponse = NoOneServletStreamRegressionTest.response(downRequest);
         ByteArrayOutputStream downstream = new ByteArrayOutputStream();
         downResponse.getCoyoteResponse().setOutputBuffer(
@@ -77,24 +79,24 @@ class NoOneServletPluginStreamRegressionTest {
         AtomicReference<Throwable> openingError = new AtomicReference<>();
         Thread opening = invokeAsync(handle, adapter, downRequest, downResponse, openingError);
         try {
-            waitForSseFrames(downstream, 1);
+            List<byte[]> hsList = waitForSseFrames(downstream, 1);
+            Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
+                    PSK, SITE_BASE_ID, clientSalt, hsList.get(0));
             Request upload = NoOneServletStreamRegressionTest.request(null);
-            setUpload(upload, Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                    (int) (System.currentTimeMillis() / 1000L), "duplex_up", channel,
-                    java.util.Collections.singletonList(streamFrame(1, 2, 0, downloadOpen(source)))));
+            setUpload(upload, Nnep2TestVectors.duplexUpBinary(token, 0L,
+                    sess.packC2E(2, 0, 1, downloadOpen(source))));
             ByteArrayOutputStream ackBody = new ByteArrayOutputStream();
             assertEquals(200, invokeUpload(handle, adapter, upload, ackBody));
-            assertEquals(0x41, ackBody.toByteArray()[3] & 255);
-            assertEquals("ok", Nnep2TestVectors.unpackResponse(ackBody.toByteArray(), PSK, SITE_BASE_ID).get("status"));
+            assertEquals(0, ackBody.size());
             List<byte[]> frames = waitForSseFrames(downstream, 3);
             assertEquals(1, frames.get(0)[2] & 15);
-            assertEquals(3, frames.get(1)[2] & 15);
-            assertArrayEquals(content, Nnep2TestVectors.decryptResponsePayload(frames.get(1), PSK, SITE_BASE_ID));
-            assertEquals(5, frames.get(2)[2] & 15);
+            Nnep2TestVectors.StatefulFrame f1 = sess.unpackE2C(frames.get(1));
+            assertEquals(3, f1.mode);
+            assertArrayEquals(content, f1.payload);
+            Nnep2TestVectors.StatefulFrame f2 = sess.unpackE2C(frames.get(2));
+            assertEquals(5, f2.mode);
 
-            setUpload(upload, Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                    (int) (System.currentTimeMillis() / 1000L), "duplex_up", channel,
-                    java.util.Collections.singletonList(new byte[]{0, 0, 0, 1, 0})));
+            setUpload(upload, Nnep2TestVectors.duplexUpBinary(token, 1L, new byte[]{0, 0, 0, 1, 0}));
             assertEquals(403, invokeUpload(handle, adapter, upload, new ByteArrayOutputStream()));
             opening.join(2000);
             assertFalse(opening.isAlive());
@@ -124,17 +126,30 @@ class NoOneServletPluginStreamRegressionTest {
         Response response = NoOneServletStreamRegressionTest.response(request);
         ByteArrayOutputStream downstream = new ByteArrayOutputStream();
         response.getCoyoteResponse().setOutputBuffer(new NoOneServletStreamRegressionTest.ByteSink(downstream));
-        CountDownLatch releaseInput = new CountDownLatch(1);
-        setBlockingContent(request, grpcRecord(streamFrame(1, 2, 0, downloadOpen(source))), releaseInput);
+        java.io.PipedOutputStream pipeOut = new java.io.PipedOutputStream();
+        java.io.PipedInputStream pipeIn = new java.io.PipedInputStream(pipeOut, 65536);
+        setStreamingContent(request, pipeIn);
+        byte[] clientSalt = Nnep2TestVectors.randomBytes(16);
+        byte[] sessionOpen = Nnep2TestVectors.sessionOpenRequest(PSK, SITE_BASE_ID,
+                (int) (System.currentTimeMillis() / 1000L), clientSalt);
+        pipeOut.write(grpcRecord(sessionOpen));
+        pipeOut.flush();
         AtomicReference<Throwable> openingError = new AtomicReference<>();
         Thread opening = invokeAsync(handle, adapter, request, response, openingError);
         try {
+            List<Record> hsRecords = waitForRecords(downstream, true, 1);
+            assertEquals(1, hsRecords.get(0).payload[2] & 15);
+            Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
+                    PSK, SITE_BASE_ID, clientSalt, hsRecords.get(0).payload);
+            pipeOut.write(grpcRecord(sess.packC2E(2, 0, 1, downloadOpen(source))));
+            pipeOut.flush();
             List<Record> records = waitForRecords(downstream, true, 3);
-            assertEquals(1, records.get(0).payload[2] & 15);
-            assertEquals(3, records.get(1).payload[2] & 15);
-            assertArrayEquals(content, Nnep2TestVectors.decryptResponsePayload(records.get(1).payload, PSK, SITE_BASE_ID));
-            assertEquals(5, records.get(2).payload[2] & 15);
-            releaseInput.countDown();
+            Nnep2TestVectors.StatefulFrame f1 = sess.unpackE2C(records.get(1).payload);
+            assertEquals(3, f1.mode);
+            assertArrayEquals(content, f1.payload);
+            Nnep2TestVectors.StatefulFrame f2 = sess.unpackE2C(records.get(2).payload);
+            assertEquals(5, f2.mode);
+            pipeOut.close();
             opening.join(3000);
             assertFalse(opening.isAlive());
             records = readRecords(downstream.toByteArray(), true);
@@ -146,7 +161,7 @@ class NoOneServletPluginStreamRegressionTest {
             }
             assertMuxStatesEmpty(type, adapter);
         } finally {
-            releaseInput.countDown();
+            try { pipeOut.close(); } catch (Exception ignored) { }
             if (opening.isAlive()) opening.interrupt();
             opening.join(2000);
         }
@@ -178,9 +193,26 @@ class NoOneServletPluginStreamRegressionTest {
         return Nnep2TestVectors.streamOpenPayload("fs.download", args);
     }
 
-    private byte[] streamFrame(long sequence, int mode, int flags, byte[] payload) throws Exception {
-        return Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID, new byte[]{9, 8, 7, 6},
-                sequence, mode, flags, 1, payload);
+    private static void setStreamingContent(Request request, java.io.InputStream in) {
+        request.getCoyoteRequest().setInputBuffer(new org.apache.coyote.InputBuffer() {
+            @Override
+            public int doRead(org.apache.tomcat.util.net.ApplicationBufferHandler handler) throws java.io.IOException {
+                byte[] buf = new byte[4096];
+                int n = in.read(buf);
+                if (n < 0) return -1;
+                handler.setByteBuffer(ByteBuffer.wrap(buf, 0, n));
+                return n;
+            }
+
+            @Override
+            public int available() {
+                try {
+                    return in.available();
+                } catch (java.io.IOException e) {
+                    return 0;
+                }
+            }
+        });
     }
 
     private static byte[] upgrade() throws Exception {

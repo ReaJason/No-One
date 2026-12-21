@@ -44,20 +44,24 @@ func Generate(runtime, pskHex string) (*GeneratedScript, error) {
 
 func GenerateWithProfile(runtime, profile, pskHex string) (*GeneratedScript, error) {
 	tp := traffic.DefaultTrafficProfile()
-	return generateWithTraffic(runtime, profile, pskHex, &tp)
+	return generateWithTraffic(runtime, profile, pskHex, nil, &tp)
 }
 
 func GenerateWithTrafficProfile(runtime, profile, pskHex string, trafficProfile *traffic.TrafficProfile) (*GeneratedScript, error) {
+	return GenerateWithDotNetOptions(runtime, profile, pskHex, nil, trafficProfile)
+}
+
+func GenerateWithDotNetOptions(runtime, profile, pskHex string, dotnetOpts *DotNetOptions, trafficProfile *traffic.TrafficProfile) (*GeneratedScript, error) {
 	tp := traffic.DefaultTrafficProfile()
 	if trafficProfile != nil {
 		tp = *trafficProfile
 	}
-	return generateWithTraffic(runtime, profile, pskHex, &tp)
+	return generateWithTraffic(runtime, profile, pskHex, dotnetOpts, &tp)
 }
 
-func generateWithTraffic(runtime, profile, pskHex string, tp *traffic.TrafficProfile) (*GeneratedScript, error) {
+func generateWithTraffic(runtime, profile, pskHex string, dotnetOpts *DotNetOptions, tp *traffic.TrafficProfile) (*GeneratedScript, error) {
 	result, err := generator.Build(builder.BuildRequest{
-		Runtime: runtime, Profile: profile, PSKHex: pskHex, TrafficProfile: tp,
+		Runtime: runtime, Profile: profile, PSKHex: pskHex, TrafficProfile: tp, DotNetOptions: dotnetOpts,
 	})
 	if err != nil {
 		return nil, err
@@ -73,6 +77,6 @@ func generateWithTraffic(runtime, profile, pskHex string, tp *traffic.TrafficPro
 		ConnectionPatch: result.ConnectionPatch, Artifacts: result.Artifacts,
 		AvailableProfiles: ProfilesForRuntime(runtime), TrafficProfile: result.TrafficProfile,
 		TrafficProfileID: result.TrafficProfileID, TrafficProfileHash: result.TrafficProfileHash,
-		Probe: result.Probe,
+		Probe: result.Probe, TargetTier: result.TargetTier, PreferredCipherSuite: result.PreferredCipherSuite,
 	}, nil
 }

@@ -55,32 +55,32 @@ class NoOneReactiveStreamTest {
             headers.set("X-NNEP-Upgrade", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(auth));
             java.util.concurrent.BlockingQueue<byte[]> frames = new java.util.concurrent.LinkedBlockingQueue<>();
             java.net.URI uri = java.net.URI.create("ws://127.0.0.1:" + server.port() + "/");
-            byte[] streamOpen = com.noone.javagen.Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                    new byte[]{9, 8, 7, 6}, 1, 2, 0, 1, com.noone.javagen.Nnep2TestVectors.echoOpenPayload());
-            byte[] streamData = com.noone.javagen.Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                    new byte[]{9, 8, 7, 6}, 2, 3, 2, 1, "stream-data".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] clientSalt = com.noone.javagen.Nnep2TestVectors.randomBytes(16);
+            byte[] sessionOpen = com.noone.javagen.Nnep2TestVectors.sessionOpenRequest(PSK, SITE_BASE_ID,
+                    (int) (System.currentTimeMillis() / 1000L), clientSalt);
+            reactor.core.publisher.Sinks.Many<byte[]> outbound = reactor.core.publisher.Sinks.many().unicast().onBackpressureBuffer();
+            outbound.tryEmitNext(sessionOpen);
             new org.springframework.web.reactive.socket.client.ReactorNettyWebSocketClient().execute(uri, headers, session -> {
-                org.springframework.web.reactive.socket.WebSocketMessage open = session.binaryMessage(
-                        factory -> factory.wrap(streamOpen));
-                org.springframework.web.reactive.socket.WebSocketMessage data = session.binaryMessage(
-                        factory -> factory.wrap(streamData));
                 reactor.core.publisher.Flux<org.springframework.web.reactive.socket.WebSocketMessage> incoming = session.receive()
                         .doOnNext(message -> {
                             byte[] value = new byte[message.getPayload().readableByteCount()];
                             message.getPayload().read(value);
                             frames.add(value);
                         });
-                return session.send(reactor.core.publisher.Flux.just(open, data)).thenMany(incoming).then();
+                return session.send(outbound.asFlux().map(bytes -> session.binaryMessage(factory -> factory.wrap(bytes))))
+                        .and(incoming.then());
             }).subscribe(null, errors::add);
             byte[] handshake = pollFrame(frames, errors, "WebSocket 未进入 WebSocketSession 流分支");
-            java.util.Map<String, Object> handshakePayload = com.noone.javagen.Nnep2TestVectors.unpackResponse(handshake, PSK, SITE_BASE_ID);
-            java.util.Map<?, ?> runtime = (java.util.Map<?, ?>) handshakePayload.get("runtime");
-            assertEquals(Boolean.TRUE, runtime.get("reactive"));
+            com.noone.javagen.Nnep2TestVectors.SessionState sess = com.noone.javagen.Nnep2TestVectors.SessionState
+                    .fromHandshakeResponse(PSK, SITE_BASE_ID, clientSalt, handshake);
+            outbound.tryEmitNext(sess.packC2E(2, 0, 1, com.noone.javagen.Nnep2TestVectors.echoOpenPayload()));
+            outbound.tryEmitNext(sess.packC2E(3, 2, 1, "stream-data".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
             byte[] streamResponse = pollFrame(frames, errors, "WebSocket 未执行 mux_feed");
-            assertTrue((streamResponse[3] & 1) != 0, "流响应方向无效");
-            assertEquals(3, streamResponse[2] & 15, "响应不是 DATA 帧");
+            com.noone.javagen.Nnep2TestVectors.StatefulFrame sf = sess.unpackE2C(streamResponse);
+            assertEquals(3, sf.mode, "响应不是 DATA 帧");
             org.junit.jupiter.api.Assertions.assertArrayEquals("stream-data".getBytes(java.nio.charset.StandardCharsets.UTF_8),
-                    com.noone.javagen.Nnep2TestVectors.decryptResponsePayload(streamResponse, PSK, SITE_BASE_ID));
+                    sf.payload);
+            outbound.tryEmitComplete();
         } finally {
             server.disposeNow();
         }

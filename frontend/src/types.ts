@@ -62,6 +62,24 @@ export interface SiteRuntimeInfo {
   sapi_or_host?: string;
 }
 
+export type DotNetTargetVersion = 'net35' | 'net45' | 'net8';
+
+export interface DotNetGenOptions {
+  target_version: DotNetTargetVersion;
+}
+
+export type ScriptTargetTier =
+  | 'java5_baseline'
+  | 'jdk8_modern'
+  | 'net35_baseline'
+  | 'net45_iis_ws'
+  | 'net8_modern'
+  | 'node_modern'
+  | 'php_openssl'
+  | 'stateless_fallback';
+
+export type SiteProxyMode = 'direct' | 'external_proxy' | 'site_proxy';
+
 export interface Site {
   id: string;
   group_id: string;
@@ -69,7 +87,11 @@ export interface Site {
   name: string;
   runtime: RuntimeType;
   endpoint: string;
+  proxy_mode?: SiteProxyMode;
   proxy_url?: string;
+  proxy_site_id?: string;
+  proxy_chain_depth?: number;
+  proxy_chain_ids?: string[];
   proxy_has_auth?: boolean;
   proxy_display?: string;
   tls_verify: boolean;
@@ -359,6 +381,8 @@ export interface GeneratedScript {
   traffic_profile_hash?: string;
   probe?: JavaGenProbeResult;
   available_profiles?: ScriptProfile[];
+  target_tier?: ScriptTargetTier;
+  preferred_cipher_suite?: number;
 }
 
 export interface CollectionRun {
@@ -423,6 +447,7 @@ export interface GeneratorHistoryEntry {
   sha256: string;
   byte_size: number;
   java_options?: JavaGenOptions;
+  dotnet_options?: DotNetGenOptions;
   script: GeneratedScript;
 }
 
@@ -437,6 +462,7 @@ export interface GeneratorHistoryAppendInput {
   sha256: string;
   byte_size: number;
   java_options?: JavaGenOptions;
+  dotnet_options?: DotNetGenOptions;
   script: GeneratedScript;
 }
 
@@ -444,6 +470,7 @@ export interface GeneratorSessionSnapshot {
   selectedProfileId: string;
   runtime: RuntimeType;
   scriptProfile: string;
+  dotnetTargetVersion?: DotNetTargetVersion;
   javaGenMode: 'builtin' | 'advanced';
   javaOpts: JavaGenOptions;
   script: GeneratedScript | null;
@@ -1978,6 +2005,7 @@ export interface SiteShareLinkItem {
   runtime: RuntimeType;
   endpoint: string;
   has_proxy: boolean;
+  has_site_proxy?: boolean;
   is_loopback_proxy: boolean;
   share_link: string;
 }
@@ -2026,6 +2054,7 @@ export interface ParsedSiteShareItem {
   payload?: SiteSharePayloadPreview;
   has_proxy: boolean;
   is_loopback_proxy: boolean;
+  clears_site_proxy?: boolean;
   traffic_profile_name?: string;
   contract_hash?: string;
   matched_local_profile_id?: string;
@@ -2057,6 +2086,7 @@ export interface ImportedSiteShareItem {
   index: number;
   action: 'created' | 'updated' | 'skipped';
   site: Site;
+  site_proxy_cleared?: boolean;
 }
 
 export interface ImportSiteShareResponse {
@@ -2064,6 +2094,95 @@ export interface ImportSiteShareResponse {
   updated: Site[];
   skipped: Site[];
   items: ImportedSiteShareItem[];
+  site_proxy_cleared?: boolean;
+}
+
+export interface TunnelSettings {
+  default_connect_timeout_ms: number;
+  default_idle_timeout_ms: number;
+  max_hop_depth: number;
+  global_max_streams: number;
+  auto_upgrade_site_proxy: boolean;
+  drain_timeout_ms: number;
+}
+
+export type TunnelPolicyMode = 'allow_all' | 'allowlist' | 'denylist';
+
+export interface TunnelPolicyRule {
+  action: 'allow' | 'deny';
+  target: string;
+  ports?: string;
+  note?: string;
+}
+
+export interface SiteTunnelPolicy {
+  site_id: string;
+  policy_mode: TunnelPolicyMode;
+  rules: TunnelPolicyRule[];
+  max_concurrent_streams: number;
+  max_streams_per_client: number;
+  updated_at?: string;
+}
+
+export interface TunnelProxyInput {
+  name: string;
+  outlet_site_id: string;
+  listen_host: string;
+  listen_port: number;
+  auto_start: boolean;
+  connect_timeout_ms: number;
+  idle_timeout_ms: number;
+  max_concurrent_streams: number;
+}
+
+export interface TunnelProxyConfig extends TunnelProxyInput {
+  id: string;
+  bound_port?: number;
+  running: boolean;
+  active_streams?: number;
+  total_dials?: number;
+  failed_dials?: number;
+  bytes_in?: number;
+  bytes_out?: number;
+  last_error?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface TunnelSiteMetric {
+  site_id: string;
+  site_name?: string;
+  active_streams: number;
+  total_dials: number;
+  failed_dials: number;
+  bytes_in: number;
+  bytes_out: number;
+  p50_first_byte_ms?: number;
+  p95_first_byte_ms?: number;
+  cipher_suite?: number;
+  carrier_mode?: string;
+}
+
+export interface TunnelProxyMetric {
+  proxy_id: string;
+  proxy_name?: string;
+  outlet_site_id?: string;
+  running?: boolean;
+  active_streams: number;
+  total_dials: number;
+  failed_dials: number;
+  bytes_in: number;
+  bytes_out: number;
+  p50_first_byte_ms?: number;
+  p95_first_byte_ms?: number;
+  cipher_suite?: number;
+  carrier_mode?: string;
+}
+
+export interface TunnelMetricsSnapshot {
+  captured_at?: string;
+  by_site: TunnelSiteMetric[];
+  by_proxy: TunnelProxyMetric[];
 }
 
 export interface OpsecOperation {

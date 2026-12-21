@@ -175,6 +175,20 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   payload_exceeds_carrier_limit: 'carrier_limit',
   proxy_failed: 'proxy_failed',
   invalid_proxy: 'proxy_failed',
+  proxy_conflict: 'invalid_config',
+  proxy_site_not_found: 'invalid_config',
+  proxy_site_unavailable: 'proxy_failed',
+  proxy_site_unsupported: 'invalid_config',
+  proxy_chain_cycle: 'invalid_config',
+  proxy_chain_too_deep: 'invalid_config',
+  site_in_use_as_proxy: 'invalid_config',
+  proxy_hop_not_staged: 'proxy_failed',
+  tunnel_hop_upgrade_required: 'proxy_failed',
+  proxy_carrier_capacity_insufficient: 'carrier_limit',
+  tunnel_proxy_listen_conflict: 'invalid_config',
+  tunnel_denied: 'permission_denied',
+  mcp_proxy_site_unauthorized: 'permission_denied',
+  opsec_blocked: 'permission_denied',
   dns_failed: 'dns_failed',
   connection_refused: 'connection_refused',
   timeout: 'timeout',
@@ -769,6 +783,34 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
         '打开连接设置并执行「轮换密钥」以生成新的 PSK。',
         '将新生成的连接器脚本重新部署至目标服务器。',
       ],
+    },
+  },
+  tunnel_proxy_listen_conflict: {
+    en: {
+      title: 'Listen Port Conflict',
+      summary: 'The configured loopback listen host and port are already in use.',
+      nextSteps: [
+        'Choose another loopback port or set port to 0 for an automatic free port, then retry.',
+      ],
+    },
+    zh: {
+      title: '监听端口冲突',
+      summary: '指定的本机回环监听地址和端口已被占用。',
+      nextSteps: ['请更换其他本机空闲端口，或将端口设为 0 自动分配空闲端口后重试。'],
+    },
+  },
+  tunnel_denied: {
+    en: {
+      title: 'Blocked by Upstream Tunnel Policy',
+      summary: 'The upstream proxy hop rejected this target according to its tunnel egress policy.',
+      nextSteps: [
+        'Review the upstream hop site Tunnel Policy (allowlist/denylist target and port rules).',
+      ],
+    },
+    zh: {
+      title: '被上游隧道出口策略拒绝',
+      summary: '上游跳板站点依据其隧道出口策略拒绝了本次目标连接。',
+      nextSteps: ['请检查上游跳板站点的隧道出口策略（白名单/黑名单目标与端口规则）。'],
     },
   },
   invalid_proxy: {

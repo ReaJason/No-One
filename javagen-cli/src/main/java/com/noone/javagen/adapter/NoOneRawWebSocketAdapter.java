@@ -134,12 +134,13 @@ public class NoOneRawWebSocketAdapter extends NoOneAdapterBase implements Filter
     }
 
     public void onReadBinary(Object helper, byte[] message) {
-        if (message == null || message.length < NN_MIN_FRAME_SIZE || message.length > NN_MAX_FRAME_SIZE) {
+        if (message == null || message.length > NN_MAX_FRAME_SIZE) {
             return;
         }
         try {
             Object sessionId = rawSessions.get(helper);
             if (sessionId != null) {
+                if (message.length < 25) return;
                 rawWriterHelper.set(helper);
                 try {
                     getConnector().equals(new Object[]{"mux_feed", sessionId, message,
@@ -150,6 +151,7 @@ public class NoOneRawWebSocketAdapter extends NoOneAdapterBase implements Filter
                     if (rawSessions.get(helper) == null) sendClose(helper);
                 }
             }
+            if (message.length < NN_MIN_FRAME_SIZE) return;
             byte[][] holder = new byte[1][];
             Object conn = getConnector();
             if (conn == null || (message[3] & 0x20) != 0) {

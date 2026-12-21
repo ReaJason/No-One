@@ -51,6 +51,7 @@ import {
 } from '@/lib/siteGroups';
 import { hasTrafficProfileDrift } from '@/lib/trafficProfile';
 import { resolveSiteOsDisplay } from '@/lib/siteOs';
+import { extractSiteInUseConflict, type SiteInUseConflict } from '@/lib/siteProxy';
 import { resolveSiteRuntimeDisplay } from '@/lib/siteRuntime';
 import { copySiteShareLinks, finalizeSiteShareImport } from '@/lib/siteShare';
 import { postSyncMessage } from '@/lib/windowSync';
@@ -82,6 +83,7 @@ interface Props {
   onOpenTrafficProfilesLibrary?: () => void;
   onOpenGenerator?: (profileId?: string) => void;
   onOpenProxyPresetsSettings?: () => void;
+  onOpenTunnelProxies?: () => void;
 }
 
 function siteActivityTimestamp(site: Site): string | undefined {
@@ -118,6 +120,7 @@ export const SitesView: React.FC<Props> = ({
   onOpenTrafficProfilesLibrary,
   onOpenGenerator,
   onOpenProxyPresetsSettings,
+  onOpenTunnelProxies,
 }) => {
   const { t } = useI18n();
   const defaultGroupLabel = t('groups.default_name');
@@ -130,6 +133,10 @@ export const SitesView: React.FC<Props> = ({
   );
   const [inspectedSiteId, setInspectedSiteId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Site | null>(null);
+  const [deleteBlockedInfo, setDeleteBlockedInfo] = useState<{
+    site: Site;
+    conflict: SiteInUseConflict;
+  } | null>(null);
 
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery ?? '');
   const [runtimeFilter, setRuntimeFilter] = useState<'' | RuntimeType>('');
@@ -807,7 +814,13 @@ export const SitesView: React.FC<Props> = ({
       await onRefresh();
       pushToast(t('sites.toast_deleted', { name: target.name }), 'info');
     } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
+      const inUse = extractSiteInUseConflict(err);
+      if (inUse) {
+        setDeleteTarget(null);
+        setDeleteBlockedInfo({ site: target, conflict: inUse });
+      } else {
+        pushToast(formatErrorHint(err), 'error');
+      }
     } finally {
       setDeleting(false);
     }
@@ -1059,6 +1072,7 @@ export const SitesView: React.FC<Props> = ({
       {filteredSites.length > 0 && (
         <SitesTable
           sites={filteredSites}
+          allSites={sites}
           openSiteIds={openSiteIds}
           selectedSiteIds={selectedSiteIds}
           inspectedSiteId={inspectedSiteId}
@@ -1088,6 +1102,7 @@ export const SitesView: React.FC<Props> = ({
 
       <SiteInspectorSheet
         site={inspectedSite}
+        allSites={sites}
         groupPath={inspectedGroupPath}
         isOpenWindow={Boolean(inspectedSite && openSiteIds.has(inspectedSite.id))}
         rttMs={inspectedSite ? siteRttMs[inspectedSite.id] : undefined}
@@ -1182,6 +1197,97 @@ export const SitesView: React.FC<Props> = ({
             >
               {showDeletingSpinner && <Spinner data-icon="inline-start" />}
               {showDeletingSpinner ? t('common.deleting') : t('sites.delete_confirm_btn')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={Boolean(deleteBlockedInfo)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteBlockedInfo(null);
+        }}
+      >
+        <AlertDialogContent data-testid="delete-site-in-use-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('site_proxy.in_use_title')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('site_proxy.in_use_desc', { name: deleteBlockedInfo?.site.name || '' })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+
+          {deleteBlockedInfo && (
+            <div className="flex flex-col gap-3 text-xs">
+              {deleteBlockedInfo.conflict.referencingSites.length > 0 && (
+                <div className="flex flex-col gap-1" data-testid="delete-site-in-use-sites">
+                  <span className="font-medium text-foreground">
+                    {t('site_proxy.in_use_sites_label')}
+                  </span>
+                  <ul className="flex flex-col gap-1 rounded-lg border border-border/70 bg-muted/25 p-2">
+                    {deleteBlockedInfo.conflict.referencingSites.map((ref) => {
+                      const targetSite = sites.find((s) => s.id === ref.id);
+                      return (
+                        <li key={ref.id} className="flex items-center justify-between gap-2">
+                          <span className="truncate font-mono text-foreground">{ref.name}</span>
+                          {targetSite && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              data-testid={`in-use-edit-site-${ref.id}`}
+                              onClick={() => {
+                                setDeleteBlockedInfo(null);
+                                openEditModal(targetSite);
+                              }}
+                            >
+                              {t('site_proxy.in_use_edit_site')}
+                            </Button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
+              {deleteBlockedInfo.conflict.referencingProxies.length > 0 && (
+                <div className="flex flex-col gap-1" data-testid="delete-site-in-use-proxies">
+                  <span className="font-medium text-foreground">
+                    {t('site_proxy.in_use_proxies_label')}
+                  </span>
+                  <ul className="flex flex-col gap-1 rounded-lg border border-border/70 bg-muted/25 p-2">
+                    {deleteBlockedInfo.conflict.referencingProxies.map((ref) => (
+                      <li key={ref.id} className="truncate font-mono text-foreground">
+                        {ref.name}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          <AlertDialogFooter>
+            {onOpenTunnelProxies &&
+              (deleteBlockedInfo?.conflict.referencingProxies.length ?? 0) > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="in-use-open-proxies-btn"
+                  onClick={() => {
+                    setDeleteBlockedInfo(null);
+                    onOpenTunnelProxies();
+                  }}
+                >
+                  {t('site_proxy.in_use_open_proxies')}
+                </Button>
+              )}
+            <AlertDialogAction
+              data-testid="delete-site-in-use-close-btn"
+              onClick={() => setDeleteBlockedInfo(null)}
+            >
+              {t('common.close')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

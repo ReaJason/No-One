@@ -1921,7 +1921,7 @@ func isStreamTransportFallbackError(err error) bool {
 	}
 	if resetErr, ok := errors.AsType[*mux.StreamResetError](err); ok {
 		switch resetErr.Code {
-		case "stream_unsupported", "plugin_not_staged", "unsupported_stream":
+		case "stream_unsupported", "plugin_not_staged", "unsupported_stream", "tunnel_unsupported":
 			return true
 		default:
 			return false
@@ -2085,7 +2085,7 @@ func (c *Client) downloadToFileStream(
 			return nil, true, nil, ctx.Err()
 		}
 		var resetErr *mux.StreamResetError
-		if errors.As(rErr, &resetErr) && (resetErr.Code == "stream_unsupported" || resetErr.Code == "plugin_not_staged") && c.hasPluginArtifact() {
+		if errors.As(rErr, &resetErr) && (resetErr.Code == "stream_unsupported" || resetErr.Code == "plugin_not_staged" || resetErr.Code == "tunnel_unsupported") && c.hasPluginArtifact() {
 			if payload, sha256Sum, entry, rerr := c.resolveArtifact(ctx); rerr == nil && len(payload) > 0 {
 				if _, loadErr := c.pc.PluginLoad(ctx, session.PluginLoadRequest{
 					PluginID:  PluginID,
@@ -2865,7 +2865,7 @@ func isUnsupportedUploadStreamErr(err error) bool {
 		return false
 	}
 	switch resetErr.Code {
-	case "stream_unsupported", "unknown_stream", "unsupported", "invalid_stream", "invalid_target":
+	case "stream_unsupported", "unknown_stream", "unsupported", "invalid_stream", "invalid_target", "tunnel_unsupported":
 		return true
 	default:
 		return false
@@ -2878,10 +2878,21 @@ func mapUploadStreamError(ctx context.Context, err error) error {
 	}
 	if resetErr, ok := errors.AsType[*mux.StreamResetError](err); ok {
 		code := resetErr.Code
-		if code == "file_exists" {
+		msgLower := strings.ToLower(strings.TrimSpace(resetErr.Message))
+		switch {
+		case code == "file_exists" || strings.HasPrefix(msgLower, "already_exists") || strings.HasPrefix(msgLower, "file_exists") || strings.Contains(msgLower, "already exists"):
 			code = "already_exists"
-		}
-		if code == "" {
+		case code == "tunnel_denied" || strings.HasPrefix(msgLower, "permission_denied"):
+			code = "permission_denied"
+		case strings.HasPrefix(msgLower, "path_not_found"):
+			code = "path_not_found"
+		case strings.HasPrefix(msgLower, "invalid_argument"):
+			code = "invalid_argument"
+		case strings.HasPrefix(msgLower, "write_failed"):
+			code = "write_failed"
+		case code == "tunnel_io_failed":
+			code = "io_error"
+		case code == "":
 			code = "io_error"
 		}
 		return &Error{Code: code, Message: resetErr.Message}

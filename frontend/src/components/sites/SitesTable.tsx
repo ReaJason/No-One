@@ -85,6 +85,7 @@ function attachSiteDragPreview(dataTransfer: DataTransfer, label: string): void 
 
 interface Props {
   sites: Site[];
+  allSites?: Site[];
   openSiteIds: Set<string>;
   selectedSiteIds: Set<string>;
   inspectedSiteId: string | null;
@@ -113,6 +114,7 @@ interface Props {
 
 export const SitesTable: React.FC<Props> = ({
   sites,
+  allSites,
   openSiteIds,
   selectedSiteIds,
   inspectedSiteId,
@@ -411,7 +413,7 @@ export const SitesTable: React.FC<Props> = ({
                           </span>
                         </TooltipLabel>
                       )}
-                      {renderProxyBadge(st, t)}
+                      {renderProxyBadge(st, t, allSites ?? sites)}
                       {st.custom_header_names && st.custom_header_names.length > 0 && (
                         <TooltipLabel
                           content={t('sites.custom_headers_tooltip', {

@@ -446,6 +446,7 @@ jobs:
             tests/spatial-system.spec.ts \
             tests/toolkit-opsec.spec.ts \
             tests/traffic-profile.spec.ts \
+            tests/tunnel-proxy.spec.ts \
             tests/ui-states.spec.ts \
             tests/webkit-compat.spec.ts
 

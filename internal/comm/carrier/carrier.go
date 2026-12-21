@@ -2,6 +2,7 @@ package carrier
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
@@ -9,12 +10,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
+	"noone/internal/comm/netdial"
 	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
 )
@@ -28,24 +31,27 @@ const (
 
 	ContentTypeGRPC    = "application/grpc+nnep"
 	ContentTypeGRPCWeb = "application/grpc-web+nnep"
+
+	MinTunnelCarrierFrameBytes = 2048
 )
 
 const (
-	ErrCodeInvalidEndpoint  = "invalid_endpoint"
-	ErrCodeInvalidProxy     = "invalid_proxy"
-	ErrCodeInvalidTLSCA     = "invalid_tls_ca"
-	ErrCodeInvalidTLSFP     = "invalid_tls_fingerprint"
-	ErrCodeInvalidHeaders   = "invalid_headers"
-	ErrCodeInvalidQuery     = "invalid_query_params"
-	ErrCodePayloadTooLarge  = "payload_exceeds_carrier_limit"
-	ErrCodeTimeout          = "timeout"
-	ErrCodeTLSError         = "tls_error"
-	ErrCodeNetworkError     = "network_error"
-	ErrCodeHTTPStatus       = "http_status"
-	ErrCodeUpgradeRejected  = "upgrade_rejected"
-	ErrCodeProtocolError    = "protocol_error"
-	ErrCodeResponseTooLarge = "response_too_large"
-	ErrCodeRedirectBlocked  = "redirect_blocked"
+	ErrCodeInvalidEndpoint         = "invalid_endpoint"
+	ErrCodeInvalidProxy            = "invalid_proxy"
+	ErrCodeInvalidTLSCA            = "invalid_tls_ca"
+	ErrCodeInvalidTLSFP            = "invalid_tls_fingerprint"
+	ErrCodeInvalidHeaders          = "invalid_headers"
+	ErrCodeInvalidQuery            = "invalid_query_params"
+	ErrCodePayloadTooLarge         = "payload_exceeds_carrier_limit"
+	ErrCodeTimeout                 = "timeout"
+	ErrCodeTLSError                = "tls_error"
+	ErrCodeNetworkError            = "network_error"
+	ErrCodeHTTPStatus              = "http_status"
+	ErrCodeUpgradeRejected         = "upgrade_rejected"
+	ErrCodeProtocolError           = "protocol_error"
+	ErrCodeResponseTooLarge        = "response_too_large"
+	ErrCodeRedirectBlocked         = "redirect_blocked"
+	ErrCodeCarrierCapacityTooSmall = "proxy_carrier_capacity_insufficient"
 )
 
 type TransportError struct {
@@ -72,6 +78,8 @@ type EndpointConfig struct {
 	UploadURLs        []string
 	RouteStrategy     string
 	ProxyURL          string
+	DialContext       netdial.DialFunc
+	Stack             *netdial.EndpointStack
 	TLSVerify         bool
 	CACertPEM         string
 	TLSFingerprint    string
@@ -82,6 +90,8 @@ type EndpointConfig struct {
 	Timeout           time.Duration
 	Keys              envelope.DerivedKeys
 	EndpointID        [envelope.EndpointIDSize]byte
+	PreferredSuites   []envelope.CipherSuite
+	DuplexConcurrency int
 	OnBootstrap       func(epID [envelope.EndpointIDSize]byte, stubBootID [8]byte)
 }
 
@@ -90,9 +100,42 @@ type UnaryCarrier interface {
 	CloseIdleConnections()
 }
 
+// DialedStream bundles a connected FrameTransport with its negotiated NNEP/3.0 SessionCodec.
+type DialedStream struct {
+	Transport mux.FrameTransport
+	Codec     *envelope.SessionCodec
+	Suite     envelope.CipherSuite
+}
+
 type StreamCarrier interface {
 	Mode() handshake.TransportMode
-	Dial(ctx context.Context) (mux.FrameTransport, error)
+	MaxFrameBytes() int
+	Dial(ctx context.Context) (*DialedStream, error)
+}
+
+func effectivePreferredSuites(suites []envelope.CipherSuite) []envelope.CipherSuite {
+	if len(suites) > 0 {
+		out := make([]envelope.CipherSuite, 0, len(suites))
+		for _, s := range suites {
+			if envelope.ValidCipherSuite(s) {
+				out = append(out, s)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return []envelope.CipherSuite{
+		envelope.SuiteAES128GCM,
+		envelope.SuiteAES128CTRHMACSHA256,
+		envelope.SuiteChaCha20Poly1305,
+		envelope.SuiteChaCha20HMACSHA256,
+	}
+}
+
+func primaryCipherSuite(suites []envelope.CipherSuite) envelope.CipherSuite {
+	eff := effectivePreferredSuites(suites)
+	return eff[0]
 }
 
 func ValidateCustomHeaders(headers map[string]string) (map[string]string, error) {
@@ -255,42 +298,36 @@ func resolveTLSAndUAFamily(cfg EndpointConfig) (fp, ja3, uaFamily string, err er
 	return normFP, normJA3, tlsfp.UAFamilyForPreset(normFP), nil
 }
 
-func buildBuiltHTTPClient(cfg EndpointConfig, enableHTTP2 bool, timeout time.Duration) (*tlsfp.BuiltClient, error) {
+func resolveEndpointStack(cfg EndpointConfig) (stack *netdial.EndpointStack, owned bool, err error) {
+	if cfg.Stack != nil {
+		return cfg.Stack, false, nil
+	}
 	fp, ja3, _, err := resolveTLSAndUAFamily(cfg)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	built, err := tlsfp.NewHTTPClient(tlsfp.ClientOptions{
-		ProxyURL:    cfg.ProxyURL,
-		TLSVerify:   cfg.TLSVerify,
-		CACertPEM:   cfg.CACertPEM,
-		Fingerprint: fp,
-		JA3:         ja3,
-		EnableHTTP2: enableHTTP2,
-		Timeout:     timeout,
+	stack, err = netdial.NewEndpointStack(netdial.StackConfig{
+		ProxyURL:       cfg.ProxyURL,
+		DialContext:    cfg.DialContext,
+		TLSVerify:      cfg.TLSVerify,
+		CACertPEM:      cfg.CACertPEM,
+		TLSFingerprint: fp,
+		TLSJA3:         ja3,
 	})
 	if err != nil {
 		switch {
 		case errors.Is(err, tlsfp.ErrInvalidCACert):
-			return nil, &TransportError{Code: ErrCodeInvalidTLSCA, Message: err.Error(), Err: err}
-		case errors.Is(err, tlsfp.ErrInvalidProxy):
-			return nil, &TransportError{Code: ErrCodeInvalidProxy, Message: err.Error(), Err: err}
+			return nil, false, &TransportError{Code: ErrCodeInvalidTLSCA, Message: err.Error(), Err: err}
+		case errors.Is(err, tlsfp.ErrInvalidProxy), errors.Is(err, netdial.ErrProxyConflict):
+			return nil, false, &TransportError{Code: ErrCodeInvalidProxy, Message: err.Error(), Err: err}
 		default:
-			return nil, &TransportError{Code: ErrCodeInvalidTLSFP, Message: err.Error(), Err: err}
+			return nil, false, &TransportError{Code: ErrCodeInvalidTLSFP, Message: err.Error(), Err: err}
 		}
 	}
-	return built, nil
+	return stack, true, nil
 }
 
-func buildHTTPClient(cfg EndpointConfig, enableHTTP2 bool, timeout time.Duration) (*http.Client, error) {
-	built, err := buildBuiltHTTPClient(cfg, enableHTTP2, timeout)
-	if err != nil {
-		return nil, err
-	}
-	return built.Client, nil
-}
-
-func buildUpgradeAuthValue(keys envelope.DerivedKeys, epID [envelope.EndpointIDSize]byte, now time.Time) (string, error) {
+func buildUpgradeAuthValue(keys envelope.DerivedKeys, epID [envelope.EndpointIDSize]byte, suite envelope.CipherSuite, now time.Time) (string, error) {
 	reqBytes, err := handshake.EncodeRequest()
 	if err != nil {
 		return "", err
@@ -304,16 +341,86 @@ func buildUpgradeAuthValue(keys envelope.DerivedKeys, epID [envelope.EndpointIDS
 		return "", err
 	}
 	wire, err := envelope.PackFrame(keys, envelope.Header{
-		Mode:       envelope.ModeHandshake,
-		EndpointID: epID,
-		Nonce:      nonce,
-		TraceID:    traceID,
-		StreamID:   0,
+		Mode:        envelope.ModeHandshake,
+		CipherSuite: suite,
+		EndpointID:  epID,
+		Nonce:       nonce,
+		TraceID:     traceID,
 	}, reqBytes)
 	if err != nil {
 		return "", err
 	}
 	return base64.RawURLEncoding.EncodeToString(wire), nil
+}
+
+func buildSessionOpenFrame(keys envelope.DerivedKeys, epID [envelope.EndpointIDSize]byte, suites []envelope.CipherSuite, now time.Time) (wire []byte, clientSalt [envelope.SessionSaltSize]byte, traceID [envelope.TraceIDSize]byte, err error) {
+	if _, err = rand.Read(clientSalt[:]); err != nil {
+		return nil, clientSalt, traceID, err
+	}
+	if traceID, err = envelope.NewTraceID(); err != nil {
+		return nil, clientSalt, traceID, err
+	}
+	nonce, err := envelope.MakeStatelessNonce(uint32(now.Unix()))
+	if err != nil {
+		return nil, clientSalt, traceID, err
+	}
+	effSuites := effectivePreferredSuites(suites)
+	plain, err := handshake.EncodeSessionOpenRequest(handshake.SessionOpenRequest{
+		Suites:     effSuites,
+		ClientSalt: clientSalt,
+	})
+	if err != nil {
+		return nil, clientSalt, traceID, err
+	}
+	wire, err = envelope.PackFrame(keys, envelope.Header{
+		Mode:        envelope.ModeHandshake,
+		CipherSuite: effSuites[0],
+		EndpointID:  epID,
+		Nonce:       nonce,
+		TraceID:     traceID,
+	}, plain)
+	if err != nil {
+		return nil, clientSalt, traceID, err
+	}
+	return wire, clientSalt, traceID, nil
+}
+
+func completeSessionOpenResponse(keys envelope.DerivedKeys, respWire []byte, clientSalt [envelope.SessionSaltSize]byte, expectedTrace [envelope.TraceIDSize]byte, proposedSuites []envelope.CipherSuite, now time.Time) (*envelope.SessionCodec, envelope.CipherSuite, error) {
+	hdr, plain, err := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{
+		ExpectResponse:     true,
+		NowUnix:            uint32(now.Unix()),
+		SkipTimestampCheck: true,
+	})
+	if err != nil {
+		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: "invalid NNEP/3.0 session_open response frame", Err: err}
+	}
+	if hdr.Mode != envelope.ModeHandshake || (hdr.Flags&envelope.FlagResponse) == 0 {
+		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: "unexpected NNEP/3.0 session_open response mode"}
+	}
+	var zeroTrace [envelope.TraceIDSize]byte
+	if expectedTrace != zeroTrace && hdr.TraceID != zeroTrace && hdr.TraceID != expectedTrace {
+		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: "NNEP/3.0 session_open trace_id mismatch"}
+	}
+	resp, err := handshake.DecodeSessionOpenResponse(plain)
+	if err != nil {
+		return nil, 0, &TransportError{Code: ErrCodeUpgradeRejected, Message: err.Error(), Err: err}
+	}
+	effProposed := effectivePreferredSuites(proposedSuites)
+	if !slices.Contains(effProposed, resp.Suite) {
+		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("endpoint selected unproposed cipher suite 0x%02x", uint8(resp.Suite))}
+	}
+	if !slices.Contains(effProposed, hdr.CipherSuite) {
+		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("endpoint replied with unproposed outer cipher suite 0x%02x", uint8(hdr.CipherSuite))}
+	}
+	sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, resp.Suite, clientSalt, resp.ServerSalt)
+	if err != nil {
+		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: err.Error(), Err: err}
+	}
+	codec, err := envelope.NewSessionCodec(sessKeys, true)
+	if err != nil {
+		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: err.Error(), Err: err}
+	}
+	return codec, resp.Suite, nil
 }
 
 func applyProfileGateHeadersAndQuery(hdrs http.Header, query url.Values, cfg EndpointConfig) {

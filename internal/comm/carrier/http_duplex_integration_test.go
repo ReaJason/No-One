@@ -4,7 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +21,7 @@ import (
 	"time"
 
 	"noone/internal/comm/envelope"
+	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/traffic"
@@ -27,15 +31,129 @@ type profileDuplexTestBackend struct {
 	profile          traffic.TrafficProfile
 	channels         sync.Map
 	upStatus         int
-	rejectAuth       bool
 	jsonBody         bool
-	upStatusHook     func(map[string]any) int
 	payload          []byte
 	upDelay          time.Duration
 	downlinkHold     chan struct{}
 	requestHook      func(*http.Request)
 	onUplinkBatch    func(int)
+	onBinaryUplink   func()
 	expandRecvWindow int
+}
+
+type serverDuplexChannel struct {
+	w         io.Writer
+	flusher   http.Flusher
+	profile   traffic.TrafficProfile
+	rawBinary bool
+	inCh      chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+	writeMu   sync.Mutex
+
+	reorderMu  sync.Mutex
+	nextSeq    uint64
+	reorderBuf map[uint64][][]byte
+}
+
+func newServerDuplexChannel(w io.Writer, flusher http.Flusher, profile traffic.TrafficProfile, rawBinary bool) *serverDuplexChannel {
+	return &serverDuplexChannel{
+		w:          w,
+		flusher:    flusher,
+		profile:    profile,
+		rawBinary:  rawBinary,
+		inCh:       make(chan []byte, 512),
+		done:       make(chan struct{}),
+		reorderBuf: make(map[uint64][][]byte),
+	}
+}
+
+func (c *serverDuplexChannel) pushBatch(batchSeq uint64, raw []byte) (int, error) {
+	var frames [][]byte
+	off := 0
+	for off < len(raw) {
+		if len(raw)-off < envelope.SessionMinFrameSize {
+			return 0, errors.New("truncated 25B session frame")
+		}
+		hdr, err := envelope.DecodeSessionHeader(raw[off : off+envelope.SessionHeaderSize])
+		if err != nil {
+			return 0, err
+		}
+		fl := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
+		if off+fl > len(raw) {
+			return 0, errors.New("frame exceeds uplink batch")
+		}
+		frames = append(frames, append([]byte(nil), raw[off:off+fl]...))
+		off += fl
+	}
+	c.reorderMu.Lock()
+	defer c.reorderMu.Unlock()
+	if batchSeq < c.nextSeq {
+		return len(frames), nil
+	}
+	if batchSeq >= c.nextSeq+8 {
+		return 0, errors.New("reorder overflow")
+	}
+	c.reorderBuf[batchSeq] = frames
+	for {
+		ready, ok := c.reorderBuf[c.nextSeq]
+		if !ok {
+			break
+		}
+		delete(c.reorderBuf, c.nextSeq)
+		c.nextSeq++
+		for _, f := range ready {
+			select {
+			case c.inCh <- f:
+			case <-c.done:
+				return len(frames), nil
+			}
+		}
+	}
+	return len(frames), nil
+}
+
+func (c *serverDuplexChannel) ReadFrame(ctx context.Context) ([]byte, error) {
+	select {
+	case frame := <-c.inCh:
+		return frame, nil
+	case <-c.done:
+		return nil, io.EOF
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *serverDuplexChannel) WriteFrame(ctx context.Context, wire []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.rawBinary {
+		if _, err := c.w.Write(wire); err != nil {
+			return err
+		}
+	} else {
+		payload := []byte(base64.RawURLEncoding.EncodeToString(wire))
+		if c.profile.Response.Carrier.Type == traffic.CarrierTemplate || (c.profile.Response.Carrier.Type == traffic.CarrierRawBody && c.profile.Response.Encoding != traffic.EncodingRaw) {
+			payload = encodeProfileTestResponse(c.profile, wire)
+		}
+		for line := range strings.SplitSeq(strings.ReplaceAll(string(payload), "\r\n", "\n"), "\n") {
+			if _, err := fmt.Fprintf(c.w, "data: %s\n", line); err != nil {
+				return err
+			}
+		}
+		if _, err := io.WriteString(c.w, "\n"); err != nil {
+			return err
+		}
+	}
+	if c.flusher != nil {
+		c.flusher.Flush()
+	}
+	return nil
+}
+
+func (c *serverDuplexChannel) Close() error {
+	c.closeOnce.Do(func() { close(c.done) })
+	return nil
 }
 
 func decodeProfileTestRequest(r *http.Request, profile traffic.TrafficProfile) ([]byte, error) {
@@ -89,153 +207,145 @@ func newProfileDuplexTestBackend(t *testing.T, keys envelope.DerivedKeys, endpoi
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+
+		// Binary uplink route: Magic[0..2] || 0x3F || 0x40 || Rand(12B) || BatchSeq(8B) || 25B frames
+		if len(wire) >= 24 && wire[0] == keys.Magic[0] && wire[1] == keys.Magic[1] && wire[2] == 0x3F && wire[3] == 0x40 {
+			if backend.onBinaryUplink != nil {
+				backend.onBinaryUplink()
+			}
+			if backend.upDelay > 0 {
+				time.Sleep(backend.upDelay)
+			}
+			if backend.upStatus != 0 {
+				w.WriteHeader(backend.upStatus)
+				return
+			}
+			channelHex := hex.EncodeToString(wire[:16])
+			batchSeq := binary.BigEndian.Uint64(wire[16:24])
+			val, ok := backend.channels.Load(channelHex)
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			ch, ok := val.(*serverDuplexChannel)
+			if !ok {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if batchSeq == duplexCloseBatchSeq {
+				_ = ch.Close()
+				backend.channels.Delete(channelHex)
+				w.WriteHeader(profile.Response.StatusCode)
+				return
+			}
+			count, pErr := ch.pushBatch(batchSeq, wire[24:])
+			if pErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if backend.onUplinkBatch != nil {
+				backend.onUplinkBatch(count)
+			}
+			w.WriteHeader(profile.Response.StatusCode)
+			return
+		}
+
 		header, plain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
-		if err != nil && !backend.rejectAuth {
+		if err != nil {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		control, err := ntlv.DecodeMap(plain)
-		if backend.upStatusHook != nil {
-			if status := backend.upStatusHook(control); status != 0 {
-				w.Header().Set("Content-Length", "0")
-				w.WriteHeader(status)
-				return
-			}
-		}
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		op, _ := ntlv.GetString(control, "op")
-		channel, _ := ntlv.GetString(control, "channel")
-		if op == "duplex_up" {
-			if backend.upStatus != 0 {
-				w.Header().Set("Content-Length", "0")
-				w.WriteHeader(backend.upStatus)
-				return
-			}
-			backend.handleUplink(w, r, keys, endpointID, header, control, channel)
-			return
-		}
-		if op != "duplex_down" {
+		if op != "duplex_open" {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		backend.handleDownlink(w, r, keys, endpointID, channel)
-		if backend.upStatus != 0 {
+		channelHex, _ := ntlv.GetString(control, "channel")
+		rawSuites, _ := ntlv.GetBytes(control, "suites")
+		clientSaltBytes, _ := ntlv.GetBytes(control, "client_salt")
+		rawBinary, _ := ntlv.GetBool(control, "raw_binary")
+
+		var cSalt, sSalt [envelope.SessionSaltSize]byte
+		copy(cSalt[:], clientSaltBytes)
+		_, _ = rand.Read(sSalt[:])
+		suite := envelope.CipherSuite(rawSuites[0])
+		sk, err := envelope.DeriveSessionKeys(keys.PRK, suite, cSalt, sSalt)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-	}))
-}
-
-func (b *profileDuplexTestBackend) handleUplink(w http.ResponseWriter, r *http.Request, keys envelope.DerivedKeys, endpointID [envelope.EndpointIDSize]byte, request envelope.Header, control map[string]any, channel string) {
-	if b.upDelay > 0 {
-		time.Sleep(b.upDelay)
-	}
-	if b.upStatus != 0 {
-		w.WriteHeader(b.upStatus)
-		return
-	}
-	registered, ok := b.channels.Load(channel)
-	if !ok {
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
-	upstream, ok := registered.(chan []byte)
-	if !ok {
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	frames, ok := control["frames"].([]any)
-	if !ok || len(frames) == 0 {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	if b.onUplinkBatch != nil {
-		b.onUplinkBatch(len(frames))
-	}
-	for _, value := range frames {
-		frame, valid := value.([]byte)
-		if !valid {
-			w.WriteHeader(http.StatusBadRequest)
+		codec, err := envelope.NewSessionCodec(sk, false)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		upstream <- frame
-	}
-	plain, _ := ntlv.EncodeMap(map[string]any{"status": "ok"})
-	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-	ack, _ := envelope.PackFrame(keys, envelope.Header{Mode: envelope.ModeUnaryRPC, Flags: envelope.FlagResponse | envelope.FlagDuplex, EndpointID: endpointID, Nonce: nonce, TraceID: request.TraceID}, plain)
-	w.Header().Set("Content-Type", b.profile.Response.ContentType)
-	for key, value := range b.profile.Response.Headers {
-		w.Header().Set(key, value)
-	}
-	w.WriteHeader(b.profile.Response.StatusCode)
-	_, _ = w.Write(encodeProfileTestResponse(b.profile, ack))
-}
+		respPlain, _ := handshake.EncodeSessionOpenResponse(handshake.SessionOpenResponse{Suite: suite, ServerSalt: sSalt})
+		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		hsRespWire, _ := envelope.PackFrame(keys, envelope.Header{
+			Mode: envelope.ModeHandshake, Flags: envelope.FlagResponse, CipherSuite: header.CipherSuite,
+			EndpointID: endpointID, Nonce: nonce, TraceID: header.TraceID,
+		}, respPlain)
 
-func (b *profileDuplexTestBackend) handleDownlink(w http.ResponseWriter, r *http.Request, keys envelope.DerivedKeys, endpointID [envelope.EndpointIDSize]byte, channel string) {
-	upstream := make(chan []byte, 256)
-	b.channels.Store(channel, upstream)
-	defer b.channels.Delete(channel)
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-store, no-transform")
-	w.Header().Set("X-Accel-Buffering", "no")
-	for key, value := range b.profile.Response.Headers {
-		switch strings.ToLower(key) {
-		case "content-type", "content-length", "transfer-encoding", "cache-control", "connection":
-		default:
-			w.Header().Set(key, value)
-		}
-	}
-	w.WriteHeader(b.profile.Response.StatusCode)
-	flusher, _ := w.(http.Flusher)
-	if flusher != nil {
-		flusher.Flush()
-	}
-	transport := &serverDuplexTransport{upCh: upstream, w: w, flusher: flusher, done: make(chan struct{}), profile: b.profile}
-	session, err := mux.NewSession(transport, mux.Config{Role: mux.RoleServer, Keys: keys, EndpointID: endpointID})
-	if err != nil {
-		return
-	}
-	stream, err := session.AcceptStream(r.Context())
-	if err == nil {
-		if b.expandRecvWindow > 0 {
-			stream.ExpandReceiveWindow(b.expandRecvWindow)
-		}
-		if b.payload != nil {
-			_, _ = stream.Write(b.payload)
+		flusher, _ := w.(http.Flusher)
+		ch := newServerDuplexChannel(w, flusher, profile, rawBinary)
+		backend.channels.Store(channelHex, ch)
+		defer func() {
+			_ = ch.Close()
+			backend.channels.Delete(channelHex)
+		}()
+
+		if rawBinary {
+			w.Header().Set("Content-Type", "application/octet-stream")
 		} else {
-			data, _ := io.ReadAll(stream)
-			if stream.Target() == "test.sink" {
-				_, _ = fmt.Fprintf(stream, "received:%d", len(data))
+			w.Header().Set("Content-Type", "text/event-stream")
+		}
+		w.Header().Set("Cache-Control", "no-store, no-transform")
+		w.Header().Set("X-Accel-Buffering", "no")
+		for key, value := range profile.Response.Headers {
+			switch strings.ToLower(key) {
+			case "content-type", "content-length", "transfer-encoding", "cache-control", "connection":
+			default:
+				w.Header().Set(key, value)
+			}
+		}
+		w.WriteHeader(profile.Response.StatusCode)
+		_ = ch.WriteFrame(r.Context(), hsRespWire)
+
+		sess, err := mux.NewSession(ch, mux.Config{Role: mux.RoleServer, Codec: codec})
+		if err != nil {
+			return
+		}
+		stream, err := sess.AcceptStream(r.Context())
+		if err == nil {
+			if backend.expandRecvWindow > 0 {
+				stream.ExpandReceiveWindow(backend.expandRecvWindow)
+			}
+			if backend.payload != nil {
+				_, _ = stream.Write(backend.payload)
 			} else {
-				_, _ = stream.Write(append([]byte("duplex-echo:"), data...))
+				data, _ := io.ReadAll(stream)
+				if stream.Target() == "test.sink" {
+					_, _ = fmt.Fprintf(stream, "received:%d", len(data))
+				} else {
+					_, _ = stream.Write(append([]byte("duplex-echo:"), data...))
+				}
+			}
+			_ = stream.CloseWrite()
+			if backend.downlinkHold != nil {
+				<-backend.downlinkHold
+			} else {
+				time.Sleep(100 * time.Millisecond)
 			}
 		}
-		_ = stream.Close()
-		if b.downlinkHold != nil {
-			<-b.downlinkHold
-		} else {
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
-	<-r.Context().Done()
-	close(transport.done)
-	_ = session.Close()
-}
-
-func (s *serverDuplexTransport) writeSSE(wire []byte) error {
-	payload := []byte(base64.RawURLEncoding.EncodeToString(wire))
-	if s.profile.Response.Carrier.Type == traffic.CarrierTemplate || (s.profile.Response.Carrier.Type == traffic.CarrierRawBody && s.profile.Response.Encoding != traffic.EncodingRaw) {
-		payload = encodeProfileTestResponse(s.profile, wire)
-	}
-	for line := range strings.SplitSeq(strings.ReplaceAll(string(payload), "\r\n", "\n"), "\n") {
-		if _, err := fmt.Fprintf(s.w, "data: %s\n", line); err != nil {
-			return err
-		}
-	}
-	_, err := io.WriteString(s.w, "\n")
-	return err
+		<-r.Context().Done()
+		_ = ch.Close()
+		_ = sess.Close()
+	}))
 }
 
 func TestHTTPDuplexJSONTrafficProfileEndToEnd(t *testing.T) {
@@ -246,7 +356,6 @@ func TestHTTPDuplexJSONTrafficProfileEndToEnd(t *testing.T) {
 	profile.Request.Cookies = map[string]string{"locale": "zh-CN"}
 	profile.Response.Headers = map[string]string{"X-Api-Result": "accepted"}
 	var err error
-	var carrier *HTTPDuplexCarrier
 	profile, err = profile.WithHash()
 	if err != nil {
 		t.Fatal(err)
@@ -269,20 +378,20 @@ func TestHTTPDuplexJSONTrafficProfileEndToEnd(t *testing.T) {
 		}
 	})
 	defer backend.Close()
-	carrier, err = NewHTTPDuplexCarrier(EndpointConfig{Endpoint: backend.URL, TrafficProfile: &profile, CustomHeaders: map[string]string{"X-Site-Extra": "configured"}, CustomQueryParams: map[string]string{"region": "test"}, Keys: keys, EndpointID: endpointID})
+	c, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: backend.URL, TrafficProfile: &profile, CustomHeaders: map[string]string{"X-Site-Extra": "configured"}, CustomQueryParams: map[string]string{"region": "test"}, Keys: keys, EndpointID: endpointID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport, err := carrier.Dial(context.Background())
+	dialed, err := c.Dial(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	session, err := mux.NewSession(transport, mux.Config{Role: mux.RoleClient, Keys: keys, EndpointID: endpointID})
+	sess, err := mux.NewSession(dialed.Transport, mux.Config{Role: mux.RoleClient, Codec: dialed.Codec})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer session.Close()
-	stream, err := session.OpenStream(context.Background(), "test.echo", nil)
+	defer sess.Close()
+	stream, err := sess.OpenStream(context.Background(), "test.echo", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,21 +431,21 @@ func TestHTTPDuplexSSEEventParsingAndBounds(t *testing.T) {
 	}
 	backend := newProfileDuplexTestBackend(t, keys, endpointID, profile, nil)
 	defer backend.Close()
-	carrier, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: backend.URL, TrafficProfile: &profile, Keys: keys, EndpointID: endpointID})
+	c, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: backend.URL, TrafficProfile: &profile, Keys: keys, EndpointID: endpointID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport, err := carrier.Dial(context.Background())
+	dialed, err := c.Dial(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer transport.Close()
-	session, err := mux.NewSession(transport, mux.Config{Role: mux.RoleClient, Keys: keys, EndpointID: endpointID})
+	defer dialed.Transport.Close()
+	sess, err := mux.NewSession(dialed.Transport, mux.Config{Role: mux.RoleClient, Codec: dialed.Codec})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer session.Close()
-	stream, err := session.OpenStream(context.Background(), "test.echo", nil)
+	defer sess.Close()
+	stream, err := sess.OpenStream(context.Background(), "test.echo", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,424 +487,49 @@ func TestHTTPDuplexSSECommentsEmptyEventsAndLineEndings(t *testing.T) {
 	}
 }
 
-func TestHTTPDuplexDefersNonBodyBatchOverflow(t *testing.T) {
-	keys, endpointID := testCarrierKeys(t)
+func TestHTTPDuplexNonBodyBatchLimitAndMaxFrameBytes(t *testing.T) {
+	keys, ep := testCarrierKeys(t)
 	profile := builtinTrafficProfileForTest(t, "nnep-get-header-v1")
-	var requestCount atomic.Int32
-	var receivedMu sync.Mutex
-	var received [][]byte
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestCount.Add(1)
-		encoded := r.Header.Get(profile.Request.Carrier.FieldName)
-		wire, err := traffic.DecodePayload([]byte(encoded), profile.Request.Encoding)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		header, plain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
-		if err != nil || header.Mode != envelope.ModeUnaryRPC || header.StreamID != 0 || header.Flags != envelope.FlagDuplex {
-			t.Errorf("invalid duplex control frame: header=%+v err=%v", header, err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		control, err := ntlv.DecodeMap(plain)
-		op, _ := ntlv.GetString(control, "op")
-		channel, _ := ntlv.GetString(control, "channel")
-		frames, valid := control["frames"].([]any)
-		if err != nil || op != "duplex_up" || channel != "0123456789abcdef0123456789abcdef" || !valid || len(frames) != 1 {
-			t.Errorf("invalid duplex_up control: op=%q channel=%q frames=%v err=%v", op, channel, frames, err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		frame, valid := frames[0].([]byte)
-		if !valid {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		receivedMu.Lock()
-		received = append(received, append([]byte(nil), frame...))
-		receivedMu.Unlock()
-		plain, _ = ntlv.EncodeMap(map[string]any{"status": "ok"})
-		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		ack, _ := envelope.PackFrame(keys, envelope.Header{
-			Mode: envelope.ModeUnaryRPC, Flags: envelope.FlagResponse | envelope.FlagDuplex,
-			EndpointID: endpointID, Nonce: nonce, TraceID: header.TraceID,
-		}, plain)
-		w.Header().Set(profile.Response.Carrier.FieldName, base64.RawURLEncoding.EncodeToString(ack))
-		w.Header().Set("Content-Type", profile.Response.ContentType)
-		w.WriteHeader(profile.Response.StatusCode)
-	}))
-	defer backend.Close()
-	transport := &httpDuplexTransport{
-		cfg:        EndpointConfig{Endpoint: backend.URL, Keys: keys, EndpointID: endpointID},
-		profile:    profile,
-		upClient:   &http.Client{Timeout: time.Second},
-		channelID:  "0123456789abcdef0123456789abcdef",
-		upCh:       make(chan uplinkItem, 2),
-		doneCh:     make(chan struct{}),
-		downCancel: func() {},
+	c, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: "http://127.0.0.1:8080/ep", TrafficProfile: &profile, Keys: keys, EndpointID: ep})
+	if err != nil {
+		t.Fatal(err)
 	}
-	first := uplinkItem{wire: bytes.Repeat([]byte{1}, duplexNonBodyBatchMax-5), errCh: make(chan error, 1)}
-	second := uplinkItem{wire: []byte("next"), errCh: make(chan error, 1)}
-	transport.upCh <- first
-	transport.upCh <- second
-	transport.wg.Add(1)
-	go transport.uplinkLoop()
-	defer transport.Close()
-	for index, item := range []uplinkItem{first, second} {
-		select {
-		case err := <-item.errCh:
-			if err != nil {
-				t.Fatalf("uplink %d failed: %v", index, err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("uplink %d did not finish", index)
-		}
+	if got := c.MaxFrameBytes(); got != duplexNonBodyBatchMax {
+		t.Fatalf("non-body MaxFrameBytes=%d, want %d", got, duplexNonBodyBatchMax)
 	}
-	if requestCount.Load() != 2 {
-		t.Fatalf("uplink HTTP request count=%d, want 2", requestCount.Load())
+
+	rawProfile := traffic.DefaultTrafficProfile()
+	cRaw, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: "http://127.0.0.1:8080/ep", TrafficProfile: &rawProfile, Keys: keys, EndpointID: ep})
+	if err != nil {
+		t.Fatal(err)
 	}
-	receivedMu.Lock()
-	defer receivedMu.Unlock()
-	if len(received) != 2 {
-		t.Fatalf("received uplink frame count=%d, want 2", len(received))
-	}
-	if !bytes.Equal(received[0], first.wire) || !bytes.Equal(received[1], second.wire) {
-		t.Fatalf("uplink order or payloads differ: lengths=%d,%d", len(received[0]), len(received[1]))
+	if got := cRaw.MaxFrameBytes(); got != envelope.MaxFramePayloadBytes {
+		t.Fatalf("raw body MaxFrameBytes=%d, want %d", got, envelope.MaxFramePayloadBytes)
 	}
 }
 
-func TestHTTPDuplexValidatesAuthenticatedUplinkAck(t *testing.T) {
-	keys, endpointID := testCarrierKeys(t)
-	var wrongTraceID [envelope.TraceIDSize]byte
-	copy(wrongTraceID[:], "different-trace!")
-	for _, testCase := range []struct {
-		name      string
-		mutate    func(*envelope.Header, map[string]any)
-		wantError bool
-	}{
-		{name: "accepted"},
-		{name: "wrong_trace", mutate: func(header *envelope.Header, _ map[string]any) { header.TraceID = wrongTraceID }, wantError: true},
-		{name: "missing_duplex_flag", mutate: func(header *envelope.Header, _ map[string]any) { header.Flags = envelope.FlagResponse }, wantError: true},
-		{name: "wrong_mode", mutate: func(header *envelope.Header, _ map[string]any) { header.Mode = envelope.ModeHandshake }, wantError: true},
-		{name: "wrong_stream", mutate: func(header *envelope.Header, _ map[string]any) { header.StreamID = 1 }, wantError: true},
-		{name: "rejected_status", mutate: func(_ *envelope.Header, payload map[string]any) { payload["status"] = "rejected" }, wantError: true},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				wire, err := io.ReadAll(io.LimitReader(r.Body, envelope.MaxFramePayloadBytes+envelope.HeaderSize))
-				if err != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				header, _, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
-				if err != nil || header.Mode != envelope.ModeUnaryRPC || header.StreamID != 0 || header.Flags != envelope.FlagDuplex {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				payload := map[string]any{"status": "ok"}
-				ackHeader := envelope.Header{
-					Mode: envelope.ModeUnaryRPC, Flags: envelope.FlagResponse | envelope.FlagDuplex,
-					EndpointID: endpointID, TraceID: header.TraceID,
-				}
-				if testCase.mutate != nil {
-					testCase.mutate(&ackHeader, payload)
-				}
-				ackHeader.Nonce, err = envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-				if err != nil {
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-				plain, err := ntlv.EncodeMap(payload)
-				if err != nil {
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-				ack, err := envelope.PackFrame(keys, ackHeader, plain)
-				if err != nil {
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-				w.Header().Set("Content-Type", "application/octet-stream")
-				_, _ = w.Write(ack)
-			}))
-			defer backend.Close()
-			transport := &httpDuplexTransport{
-				cfg:     EndpointConfig{Endpoint: backend.URL, Keys: keys, EndpointID: endpointID},
-				profile: traffic.DefaultTrafficProfile(), upClient: backend.Client(),
-				channelID: "0123456789abcdef0123456789abcdef",
-			}
-			err := transport.postBatch([]uplinkItem{{wire: []byte("inner-frame")}})
-			if testCase.wantError && err == nil {
-				t.Fatal("expected invalid acknowledgement rejection")
-			}
-			if !testCase.wantError && err != nil {
-				t.Fatalf("valid acknowledgement rejected: %v", err)
-			}
-		})
-	}
-}
-
-func TestHTTPDuplexNonBodyBatchLimit(t *testing.T) {
-	profile := builtinTrafficProfileForTest(t, "nnep-get-header-v1")
-	transport := &httpDuplexTransport{profile: profile}
-	if got := transport.batchLimit(); got != duplexNonBodyBatchMax {
-		t.Fatalf("non-body batch limit=%d, want %d", got, duplexNonBodyBatchMax)
-	}
-	profile.Request.Carrier.Type = traffic.CarrierRawBody
-	profile.Request.Encoding = traffic.EncodingRaw
-	transport.profile = profile
-	if got := transport.batchLimit(); got != duplexBatchMaxBytes {
-		t.Fatalf("body batch limit=%d, want %d", got, duplexBatchMaxBytes)
-	}
-}
-func TestHTTPDuplexRejectsNonSSESuccessfulResponse(t *testing.T) {
+func TestHTTPDuplexRejectsNonStreamSuccessfulResponse(t *testing.T) {
 	keys, endpointID := testCarrierKeys(t)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"status":"ok"}`)
 	}))
 	defer backend.Close()
-	carrier, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: backend.URL, Keys: keys, EndpointID: endpointID})
+	c, err := NewHTTPDuplexCarrier(EndpointConfig{Endpoint: backend.URL, Keys: keys, EndpointID: endpointID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport, err := carrier.Dial(context.Background())
-	if transport != nil {
-		_ = transport.Close()
+	dialed, err := c.Dial(context.Background())
+	if dialed != nil {
+		_ = dialed.Transport.Close()
 	}
 	var transportErr *TransportError
 	if !errors.As(err, &transportErr) || transportErr.Code != ErrCodeUpgradeRejected {
-		t.Fatalf("expected rejected non-SSE response, got %v", err)
+		t.Fatalf("expected rejected non-stream response, got %v", err)
 	}
 }
 
-func TestHTTPDuplexSSESkipsFilteredResponseHeaders(t *testing.T) {
-	keys, endpointID := testCarrierKeys(t)
-	profile := builtinTrafficProfileForTest(t, "nnep-json-api-v1")
-	profile.Response.Headers = map[string]string{
-		"X-Api-Result":  "accepted",
-		"Cache-Control": "private",
-		"Connection":    "keep-alive",
-	}
-	var err error
-	profile, err = profile.WithHash()
-	if err != nil {
-		t.Fatal(err)
-	}
-	backend := newProfileDuplexTestBackend(t, keys, endpointID, profile, func(b *profileDuplexTestBackend) {
-		b.jsonBody = true
-	})
-	defer backend.Close()
-	c, err := NewHTTPDuplexCarrier(EndpointConfig{
-		Endpoint:       backend.URL,
-		TrafficProfile: &profile,
-		Keys:           keys,
-		EndpointID:     endpointID,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr, err := c.Dial(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tr.Close()
-	sess, err := mux.NewSession(tr, mux.Config{Role: mux.RoleClient, Keys: keys, EndpointID: endpointID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
-	st, err := sess.OpenStream(context.Background(), "test.echo", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Write([]byte("filtered-headers-sse")); err != nil {
-		t.Fatal(err)
-	}
-	_ = st.CloseWrite()
-	got, err := io.ReadAll(st)
-	if err != nil || string(got) != "duplex-echo:filtered-headers-sse" {
-		t.Fatalf("SSE with filtered Cache-Control/Connection failed: got=%q err=%v", got, err)
-	}
-}
-
-func TestHTTPDuplexWriteFrameCanceledBeforeSendNotDispatched(t *testing.T) {
-	keys, endpointID := testCarrierKeys(t)
-	firstEntered := make(chan struct{})
-	releaseFirst := make(chan struct{})
-	var mu sync.Mutex
-	var received [][]byte
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		wire, err := io.ReadAll(r.Body)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		header, plain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
-		if err != nil {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		control, err := ntlv.DecodeMap(plain)
-		if err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		frames, _ := control["frames"].([]any)
-		isFirst := false
-		mu.Lock()
-		for _, item := range frames {
-			frame, ok := item.([]byte)
-			if !ok {
-				mu.Unlock()
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			received = append(received, append([]byte(nil), frame...))
-			if string(frame) == "first-frame" {
-				isFirst = true
-			}
-		}
-		mu.Unlock()
-		if isFirst {
-			close(firstEntered)
-			<-releaseFirst
-		}
-		ackPlain, _ := ntlv.EncodeMap(map[string]any{"status": "ok"})
-		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		ack, _ := envelope.PackFrame(keys, envelope.Header{
-			Mode: envelope.ModeUnaryRPC, Flags: envelope.FlagResponse | envelope.FlagDuplex,
-			EndpointID: endpointID, Nonce: nonce, TraceID: header.TraceID,
-		}, ackPlain)
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(ack)
-	}))
-	defer backend.Close()
-	upCtx, upCancel := context.WithCancel(context.Background())
-	tr := &httpDuplexTransport{
-		cfg:        EndpointConfig{Endpoint: backend.URL, Keys: keys, EndpointID: endpointID},
-		profile:    traffic.DefaultTrafficProfile(),
-		upClient:   backend.Client(),
-		channelID:  "0123456789abcdef0123456789abcdef",
-		upCtx:      upCtx,
-		upCancel:   upCancel,
-		downCancel: func() {},
-		upCh:       make(chan uplinkItem, 8),
-		doneCh:     make(chan struct{}),
-	}
-	tr.wg.Add(1)
-	go tr.uplinkLoop()
-	defer tr.Close()
-
-	firstErrCh := make(chan error, 1)
-	go func() {
-		firstErrCh <- tr.WriteFrame(context.Background(), []byte("first-frame"))
-	}()
-	<-firstEntered
-
-	// Queue a second frame while first is in-flight, then cancel its context before first finishes.
-	cancelCtx, cancelSecond := context.WithCancel(context.Background())
-	secondErrCh := make(chan error, 1)
-	go func() {
-		secondErrCh <- tr.WriteFrame(cancelCtx, []byte("canceled-frame"))
-	}()
-	// Wait briefly until second frame is queued in upCh, then cancel it.
-	deadline := time.Now().Add(time.Second)
-	for len(tr.upCh) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	cancelSecond()
-	if err := <-secondErrCh; !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled for queued frame, got %v", err)
-	}
-	// Pre-canceled WriteFrame must also fail immediately without queueing.
-	preCanceled, cancelPre := context.WithCancel(context.Background())
-	cancelPre()
-	if err := tr.WriteFrame(preCanceled, []byte("pre-canceled-frame")); !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context.Canceled for pre-canceled frame, got %v", err)
-	}
-
-	close(releaseFirst)
-	if err := <-firstErrCh; err != nil {
-		t.Fatalf("first frame failed: %v", err)
-	}
-	if err := tr.WriteFrame(context.Background(), []byte("third-frame")); err != nil {
-		t.Fatalf("third frame failed after canceled frame: %v", err)
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	for _, frame := range received {
-		if string(frame) == "canceled-frame" || string(frame) == "pre-canceled-frame" {
-			t.Fatalf("canceled frame %q was dispatched to backend", string(frame))
-		}
-	}
-	if len(received) != 2 || string(received[0]) != "first-frame" || string(received[1]) != "third-frame" {
-		t.Fatalf("unexpected received frames: %q", received)
-	}
-}
-
-func TestHTTPDuplexCloseInterruptsStalledAck(t *testing.T) {
-	keys, endpointID := testCarrierKeys(t)
-	stalled := make(chan struct{})
-	reqCanceled := make(chan struct{})
-	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.ReadAll(r.Body)
-		close(stalled)
-		<-r.Context().Done()
-		close(reqCanceled)
-	}))
-	defer backend.Close()
-	defer backend.CloseClientConnections()
-	upCtx, upCancel := context.WithCancel(context.Background())
-	tr := &httpDuplexTransport{
-		cfg:        EndpointConfig{Endpoint: backend.URL, Keys: keys, EndpointID: endpointID},
-		profile:    traffic.DefaultTrafficProfile(),
-		upClient:   &http.Client{Timeout: 30 * time.Second},
-		channelID:  "0123456789abcdef0123456789abcdef",
-		upCtx:      upCtx,
-		upCancel:   upCancel,
-		downCancel: func() {},
-		upCh:       make(chan uplinkItem, 4),
-		doneCh:     make(chan struct{}),
-	}
-	tr.wg.Add(1)
-	go tr.uplinkLoop()
-
-	writeErrCh := make(chan error, 1)
-	go func() {
-		writeErrCh <- tr.WriteFrame(context.Background(), []byte("stalled-frame"))
-	}()
-	<-stalled
-
-	start := time.Now()
-	closeDone := make(chan error, 1)
-	go func() {
-		closeDone <- tr.Close()
-	}()
-	select {
-	case err := <-closeDone:
-		if err != nil {
-			t.Fatalf("Close returned error: %v", err)
-		}
-		if elapsed := time.Since(start); elapsed > 2*time.Second {
-			t.Fatalf("Close took %v waiting on stalled ACK", elapsed)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Close deadlocked waiting for stalled uplink ACK")
-	}
-	select {
-	case <-reqCanceled:
-	case <-time.After(2 * time.Second):
-		t.Fatal("backend did not observe canceled uplink request on Close")
-	}
-	if err := <-writeErrCh; err == nil {
-		t.Fatal("expected WriteFrame to fail when transport closes")
-	}
-}
-
-func TestHTTPDuplexMuxSessionCoalescesUplinkBatches(t *testing.T) {
+func TestHTTPDuplexMuxSessionCoalescesBinaryUplinkBatches(t *testing.T) {
 	keys, endpointID := testCarrierKeys(t)
 	profile := traffic.DefaultTrafficProfile()
 	var batchMu sync.Mutex
@@ -803,7 +537,7 @@ func TestHTTPDuplexMuxSessionCoalescesUplinkBatches(t *testing.T) {
 	downlinkHold := make(chan struct{})
 
 	backend := newProfileDuplexTestBackend(t, keys, endpointID, profile, func(b *profileDuplexTestBackend) {
-		b.upDelay = 25 * time.Millisecond
+		b.upDelay = 20 * time.Millisecond
 		b.expandRecvWindow = mux.DefaultReceiveWindow
 		b.downlinkHold = downlinkHold
 		b.onUplinkBatch = func(n int) {
@@ -816,21 +550,22 @@ func TestHTTPDuplexMuxSessionCoalescesUplinkBatches(t *testing.T) {
 	defer close(downlinkHold)
 
 	c, err := NewHTTPDuplexCarrier(EndpointConfig{
-		Endpoint:       backend.URL,
-		TrafficProfile: &profile,
-		Keys:           keys,
-		EndpointID:     endpointID,
+		Endpoint:          backend.URL,
+		TrafficProfile:    &profile,
+		Keys:              keys,
+		EndpointID:        endpointID,
+		DuplexConcurrency: 2,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, err := c.Dial(context.Background())
+	dialed, err := c.Dial(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tr.Close()
+	defer dialed.Transport.Close()
 
-	sess, err := mux.NewSession(tr, mux.Config{Role: mux.RoleClient, Keys: keys, EndpointID: endpointID})
+	sess, err := mux.NewSession(dialed.Transport, mux.Config{Role: mux.RoleClient, Codec: dialed.Codec})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -842,9 +577,7 @@ func TestHTTPDuplexMuxSessionCoalescesUplinkBatches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenStream: %v", err)
 	}
-	// Send 2 MiB (8 x 256 KiB frames). With writeMu decoupled and 800 KiB batching,
-	// multiple full 256 KiB frames must coalesce into single duplex_up HTTP POSTs.
-	payload := bytes.Repeat([]byte("0123456789abcdef"), 128*1024)
+	payload := bytes.Repeat([]byte("0123456789abcdef"), 128*1024) // 2 MiB
 	if _, err := st.Write(payload); err != nil {
 		t.Fatalf("Write 2MiB: %v", err)
 	}
@@ -870,24 +603,22 @@ func TestHTTPDuplexMuxSessionCoalescesUplinkBatches(t *testing.T) {
 		}
 	}
 	if maxBatch < 2 {
-		t.Fatalf("expected uplink batch coalescing (>=2 frames/POST), got batches=%v", batchSizes)
+		t.Fatalf("expected binary uplink batch coalescing (>=2 frames/POST), got batches=%v", batchSizes)
 	}
 	if len(batchSizes) >= totalFrames {
 		t.Fatalf("expected fewer POSTs than frames, posts=%d frames=%d batches=%v", len(batchSizes), totalFrames, batchSizes)
 	}
 }
 
-func TestHTTPDuplexMuxKeepaliveAndCloseWaitForAck(t *testing.T) {
+func TestHTTPDuplexMuxKeepaliveWaitForAck(t *testing.T) {
 	keys, endpointID := testCarrierKeys(t)
 	profile := traffic.DefaultTrafficProfile()
 	var failUplink atomic.Bool
 	backend := newProfileDuplexTestBackend(t, keys, endpointID, profile, func(b *profileDuplexTestBackend) {
-		b.upStatusHook = func(control map[string]any) int {
-			op, _ := ntlv.GetString(control, "op")
-			if op == "duplex_up" && failUplink.Load() {
-				return http.StatusInternalServerError
+		b.onBinaryUplink = func() {
+			if failUplink.Load() {
+				b.upStatus = http.StatusInternalServerError
 			}
-			return 0
 		}
 	})
 	defer backend.Close()
@@ -901,13 +632,13 @@ func TestHTTPDuplexMuxKeepaliveAndCloseWaitForAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tr, err := c.Dial(context.Background())
+	dialed, err := c.Dial(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tr.Close()
+	defer dialed.Transport.Close()
 
-	sess, err := mux.NewSession(tr, mux.Config{Role: mux.RoleClient, Keys: keys, EndpointID: endpointID})
+	sess, err := mux.NewSession(dialed.Transport, mux.Config{Role: mux.RoleClient, Codec: dialed.Codec})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -917,6 +648,6 @@ func TestHTTPDuplexMuxKeepaliveAndCloseWaitForAck(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := sess.SendKeepalive(ctx); err == nil {
-		t.Fatal("expected SendKeepalive to synchronously fail when duplex_up returns HTTP 500")
+		t.Fatal("expected SendKeepalive to synchronously fail when binary uplink returns HTTP 500")
 	}
 }

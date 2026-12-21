@@ -120,30 +120,40 @@ func roundTripEchoFrame(ctx context.Context, keys envelope.DerivedKeys, endpoint
 	}
 
 	now := uint32(time.Now().Unix())
-	nonce, err := envelope.MakeStatelessNonce(now)
-	if err != nil {
-		return err
-	}
-	traceID, err := envelope.NewTraceID()
-	if err != nil {
-		return err
-	}
 	plain, err := ntlv.EncodeMap(map[string]any{"op": "echo", "data": data})
 	if err != nil {
 		return err
 	}
-	reqWire, err := envelope.PackFrame(keys, envelope.Header{
-		Mode:       envelope.ModeUnaryRPC,
-		EndpointID: epID,
-		Nonce:      nonce,
-		TraceID:    traceID,
-	}, plain)
-	if err != nil {
-		return fmt.Errorf("PackFrame: %w", err)
+	var (
+		respWire []byte
+		lastErr  error
+	)
+	for _, suite := range []envelope.CipherSuite{envelope.SuiteAES128GCM, envelope.SuiteAES128CTRHMACSHA256} {
+		n, nErr := envelope.MakeStatelessNonce(now)
+		if nErr != nil {
+			return nErr
+		}
+		tid, tErr := envelope.NewTraceID()
+		if tErr != nil {
+			return tErr
+		}
+		reqWire, pErr := envelope.PackFrame(keys, envelope.Header{
+			Mode:        envelope.ModeUnaryRPC,
+			CipherSuite: suite,
+			EndpointID:  epID,
+			Nonce:       n,
+			TraceID:     tid,
+		}, plain)
+		if pErr != nil {
+			return fmt.Errorf("PackFrame: %w", pErr)
+		}
+		respWire, lastErr = tr.Exchange(ctx, reqWire)
+		if lastErr == nil {
+			break
+		}
 	}
-	respWire, err := tr.Exchange(ctx, reqWire)
-	if err != nil {
-		return fmt.Errorf("Exchange: %w", err)
+	if lastErr != nil {
+		return fmt.Errorf("Exchange: %w", lastErr)
 	}
 	_, payload, err := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{
 		ExpectResponse: true,

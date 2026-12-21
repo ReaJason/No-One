@@ -74,7 +74,7 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         String[] respHeaders = shellToolConfig.getRespHeaders() == null ? new String[0] : shellToolConfig.getRespHeaders();
         String[] respExtraFields = shellToolConfig.getRespExtraFields() == null ? new String[0] : shellToolConfig.getRespExtraFields();
         int maxEncodedBody = shellToolConfig.getMaxEncodedBodyBytes() <= 0
-                ? 1048648
+                ? 1048640
                 : shellToolConfig.getMaxEncodedBodyBytes();
         int respStatus = shellToolConfig.getRespStatus() <= 0 ? 200 : shellToolConfig.getRespStatus();
         int fbStatus = shellToolConfig.getFallbackStatus() <= 0 ? 200 : shellToolConfig.getFallbackStatus();
@@ -149,17 +149,35 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
     private static final int RUNTIME_FLAG_WEBFLUX = 8;
     private static final int RUNTIME_FLAG_NETTY = 16;
     private static final int RUNTIME_FLAG_RAW_WS = 32;
+    private static final int RUNTIME_FLAG_JDK8_PLUS = 0x0100;
+    private static final int RUNTIME_FLAG_JDK11_PLUS = 0x0200;
 
     private int runtimeFlags(String templateClassName) {
         if (templateClassName == null) throw new IllegalArgumentException("shellTemplateClassName is required");
-        if (templateClassName.endsWith("NoOneRawWebSocketAdapter")) return RUNTIME_FLAG_RAW_WS;
-        if (templateClassName.endsWith("NoOneSpringWebFluxNettyHandlerAdapter")) return RUNTIME_FLAG_REACTIVE | RUNTIME_FLAG_NETTY;
-        if (templateClassName.endsWith("NoOneSpringWebFluxWebFilterAdapter")
+        int flags;
+        if (templateClassName.endsWith("NoOneRawWebSocketAdapter")) {
+            flags = RUNTIME_FLAG_RAW_WS;
+        } else if (templateClassName.endsWith("NoOneSpringWebFluxNettyHandlerAdapter")) {
+            flags = RUNTIME_FLAG_REACTIVE | RUNTIME_FLAG_NETTY;
+        } else if (templateClassName.endsWith("NoOneSpringWebFluxWebFilterAdapter")
                 || templateClassName.endsWith("NoOneSpringWebFluxHandlerMethodAdapter")
-                || templateClassName.endsWith("NoOneSpringWebFluxHandlerFunctionAdapter")) return RUNTIME_FLAG_REACTIVE | RUNTIME_FLAG_WEBFLUX;
-        boolean jakarta = shellConfig.isJakarta()
-                || (shellConfig.getShellType() != null && shellConfig.getShellType().toLowerCase().contains("jakarta"));
-        return jakarta ? RUNTIME_FLAG_JAKARTA_SERVLET : RUNTIME_FLAG_SERVLET;
+                || templateClassName.endsWith("NoOneSpringWebFluxHandlerFunctionAdapter")) {
+            flags = RUNTIME_FLAG_REACTIVE | RUNTIME_FLAG_WEBFLUX;
+        } else {
+            boolean jakarta = shellConfig.isJakarta()
+                    || (shellConfig.getShellType() != null && shellConfig.getShellType().toLowerCase().contains("jakarta"));
+            flags = jakarta ? RUNTIME_FLAG_JAKARTA_SERVLET : RUNTIME_FLAG_SERVLET;
+        }
+        if (shellConfig != null) {
+            int jre = shellConfig.getTargetJreVersion();
+            if (jre >= Opcodes.V1_8) {
+                flags |= RUNTIME_FLAG_JDK8_PLUS;
+            }
+            if (jre >= Opcodes.V11) {
+                flags |= RUNTIME_FLAG_JDK11_PLUS;
+            }
+        }
+        return flags;
     }
 
     private DynamicType.Builder<?> redefineFlattenedTemplate() {
@@ -168,8 +186,7 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             throw new IllegalStateException("shellTemplateClassName is required");
         }
         ClassLoader cl = NoOneConnectorGenerator.class.getClassLoader();
-        boolean preferJdkChacha = shellConfig != null && shellConfig.getTargetJreVersion() >= Opcodes.V11;
-        byte[] flattenedBytes = flattenAdapterTemplate(templateClassName, cl, shellToolConfig, preferJdkChacha);
+        byte[] flattenedBytes = flattenAdapterTemplate(templateClassName, cl, shellToolConfig, false);
 
         ClassFileLocator locator = new ClassFileLocator.Compound(
                 ClassFileLocator.Simple.of(templateClassName, flattenedBytes),
@@ -898,7 +915,7 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         scalars.put("cfgRequestFieldName", valueOrDefault(config.getRequestFieldName(), "payload"));
         scalars.put("cfgReqLeftAnchor", valueOrDefault(config.getRequestLeftAnchor(), ""));
         scalars.put("cfgReqRightAnchor", valueOrDefault(config.getRequestRightAnchor(), ""));
-        scalars.put("cfgMaxEncodedBodyBytes", Integer.valueOf(config.getMaxEncodedBodyBytes() <= 0 ? 1048648 : config.getMaxEncodedBodyBytes()));
+        scalars.put("cfgMaxEncodedBodyBytes", Integer.valueOf(config.getMaxEncodedBodyBytes() <= 0 ? 1048640 : config.getMaxEncodedBodyBytes()));
         scalars.put("cfgRespStatus", Integer.valueOf(config.getRespStatus() <= 0 ? 200 : config.getRespStatus()));
         scalars.put("cfgRespContentType", valueOrDefault(config.getRespContentType(), "application/octet-stream"));
         scalars.put("cfgRespHasCacheControl", Integer.valueOf(config.isRespHasCacheControl() ? 1 : 0));

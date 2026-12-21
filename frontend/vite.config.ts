@@ -32,8 +32,12 @@ export default defineConfig(({ mode }) => {
                 test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
               },
               {
-                name: 'i18n',
-                test: /src[\\/]lib[\\/]i18n\.tsx$/,
+                name: 'i18n-en',
+                test: /src[\\/]lib[\\/]i18n[\\/]en\.ts$/,
+              },
+              {
+                name: 'i18n-zh',
+                test: /src[\\/]lib[\\/]i18n[\\/]zh\.ts$/,
               },
               {
                 name: 'zh-segmenter',

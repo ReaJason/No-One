@@ -53,7 +53,7 @@ func (c *UnaryWebSocketCarrier) Exchange(ctx context.Context, wire []byte) ([]by
 		defer cancel()
 	}
 
-	tr, err := c.ws.Dial(opCtx)
+	tr, err := c.ws.dialRaw(opCtx)
 	if err != nil {
 		var te *TransportError
 		if errors.As(err, &te) && te.Code == ErrCodeUpgradeRejected && c.httpFallback != nil {
@@ -63,7 +63,6 @@ func (c *UnaryWebSocketCarrier) Exchange(ctx context.Context, wire []byte) ([]by
 	}
 	defer tr.Close()
 
-	// WebSocket binary frames carry raw NNEP envelopes without HTTP body/header framing limits.
 	return exchangeWithBootstrap(opCtx, c.cfg, traffic.DefaultTrafficProfile(), wire, func(stageCtx context.Context, frame []byte) ([]byte, error) {
 		return c.exchangeOnTransport(stageCtx, tr, frame)
 	})
@@ -81,10 +80,9 @@ func (c *UnaryWebSocketCarrier) exchangeOnTransport(ctx context.Context, tr mux.
 			return nil, classifyNetError(err)
 		}
 		if len(respWire) < envelope.MinFrameSize || !bytes.Equal(respWire[:envelope.MagicSize], c.cfg.Keys.Magic[:]) {
-			return nil, &TransportError{Code: ErrCodeProtocolError, Message: "endpoint did not return an authenticated NNEP/2.0 frame"}
+			return nil, &TransportError{Code: ErrCodeProtocolError, Message: "endpoint did not return an authenticated NNEP/3.0 frame"}
 		}
 		respHdr, err := envelope.DecodeHeader(respWire)
-		// Warm mux-enabled endpoints proactively emit a zero-trace handshake frame on mux_open; skip it to read our reply.
 		if err == nil && reqHdrErr == nil && reqHdr.TraceID != zeroTrace &&
 			respHdr.Mode == envelope.ModeHandshake &&
 			respHdr.Flags&envelope.FlagResponse != 0 &&

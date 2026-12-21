@@ -18,15 +18,15 @@ public static class StageHarness
 
     private static Dictionary<string, object> Call(Dictionary<string, object> request)
     {
-        byte[] wire = TestWire.Pack(_connector, request.ContainsKey("ver") ? 1 : 0, (byte[])_encode.Invoke(null, new object[] { request }), 0, 0);
+        byte[] wire = TestWire.Pack(_connector, request.ContainsKey("ver") ? 1 : 0, (byte[])_encode.Invoke(null, new object[] { request }));
         byte[][] holder = new byte[1][];
         Require(_connector.Equals(new object[] { "frame", wire, holder, _now }) && holder[0] != null, "unary frame rejected");
-        return (Dictionary<string, object>)_decode.Invoke(null, new object[] { TestWire.Unpack(_connector, holder[0], request.ContainsKey("ver") ? 1 : 0, 0, 0) });
+        return (Dictionary<string, object>)_decode.Invoke(null, new object[] { TestWire.Unpack(_connector, holder[0], request.ContainsKey("ver") ? 1 : 0) });
     }
 
     private static Dictionary<string, object> Handshake()
     {
-        return Call(new Dictionary<string, object> { { "ver", 2 } });
+        return Call(new Dictionary<string, object> { { "ver", 3 } });
     }
 
     private static bool Staged(Dictionary<string, object> response)
@@ -80,7 +80,7 @@ public static class StageHarness
                 Require(!Staged(Handshake()), "digest failure rollback");
                 Dictionary<string, object> staged = Stage(mux, goodDigest, null, null);
                 Require((string)staged["status"] == "ok" && Staged(staged) && Staged(Handshake()), "stage activation");
-                Require((string)Stage(new byte[0], new byte[0], null, null)["status"] == "ok", "stage idempotence");
+                Require((string)Stage(mux, goodDigest, null, null)["status"] == "ok", "stage SHA-256 idempotence");
                 Require(HostHook.InstallAttempts == 0, "mux-only staging must not install host bridge");
                 object[] channel = new object[1];
                 Require(_connector.Equals(new object[] { "mux_open", "http", channel, new Sink() }), "mux must work after staging");

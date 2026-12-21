@@ -2,8 +2,14 @@ package hooks
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,19 +19,353 @@ import (
 	"testing"
 	"time"
 
-	"noone/internal/comm/bootstrap"
-	"noone/internal/comm/envelope"
+	"golang.org/x/crypto/chacha20"
+	"golang.org/x/crypto/chacha20poly1305"
+
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/traffic"
 )
 
+const (
+	nnep3Ver              = 3
+	nnep3HeaderSize       = 48
+	nnep3TagSize          = 16
+	nnep3MinFrameSize     = 64
+	nnep3SessHeaderSize   = 9
+	nnep3SessMinFrameSize = 25
+	nnep3SuiteAESGCM      = 0x01
+	nnep3SuiteAESCTRHMAC  = 0x02
+	nnep3SuiteChaChaPoly  = 0x03
+	nnep3SuiteChaChaHMAC  = 0x04
+	nnep3FlagResponse     = 0x01
+	nnep3FlagFIN          = 0x02
+	nnep3FlagError        = 0x10
+	nnep3FlagBootstrap    = 0x20
+	nnep3FlagDuplex       = 0x40
+	nnep3ModeUnary        = 0x00
+	nnep3ModeHandshake    = 0x01
+	nnep3ModeStreamOpen   = 0x02
+	nnep3ModeStreamData   = 0x03
+	nnep3ModeStreamWindow = 0x04
+	nnep3ModeStreamClose  = 0x05
+	nnep3ModeStreamReset  = 0x06
+	nnep3ModeKeepalive    = 0x07
+	nnep3ModePolicySync   = 0x08
+)
+
+type nnep3TestKeys struct {
+	SiteBaseID [12]byte
+	PRK        [32]byte
+	Magic      [2]byte
+	C2EEnc     [32]byte
+	C2EMac     [32]byte
+	E2CEnc     [32]byte
+	E2CMac     [32]byte
+}
+
+type nnep3SessionKeys struct {
+	Suite  byte
+	C2EEnc []byte
+	C2EMac []byte
+	C2EIV  [12]byte
+	E2CEnc []byte
+	E2CMac []byte
+	E2CIV  [12]byte
+}
+
+func nnep3HMAC(key, msg []byte) [32]byte {
+	m := hmac.New(sha256.New, key)
+	m.Write(msg)
+	var out [32]byte
+	copy(out[:], m.Sum(nil))
+	return out
+}
+
+func nnep3DefaultSiteBaseID(psk []byte) [12]byte {
+	h := sha256.New()
+	h.Write([]byte("NNEP2-EP"))
+	h.Write(psk)
+	var out [12]byte
+	copy(out[:], h.Sum(nil)[:12])
+	return out
+}
+
+func nnep3DeriveKeys(psk []byte, siteBaseID [12]byte) nnep3TestKeys {
+	prk := nnep3HMAC(siteBaseID[:], psk)
+	magicFull := nnep3HMAC(prk[:], []byte("nnep3/magic\x01"))
+	var k nnep3TestKeys
+	k.SiteBaseID = siteBaseID
+	k.PRK = prk
+	copy(k.Magic[:], magicFull[:2])
+	k.C2EEnc = nnep3HMAC(prk[:], []byte("nnep3/c2e/enc\x01"))
+	k.C2EMac = nnep3HMAC(prk[:], []byte("nnep3/c2e/mac\x01"))
+	k.E2CEnc = nnep3HMAC(prk[:], []byte("nnep3/e2c/enc\x01"))
+	k.E2CMac = nnep3HMAC(prk[:], []byte("nnep3/e2c/mac\x01"))
+	return k
+}
+
+func nnep3DeriveSessionKeys(prk [32]byte, clientSalt, serverSalt []byte, suite byte) nnep3SessionKeys {
+	seed := make([]byte, 32)
+	copy(seed[:16], clientSalt)
+	copy(seed[16:], serverSalt)
+	keyLen := 16
+	if suite == nnep3SuiteChaChaPoly || suite == nnep3SuiteChaChaHMAC {
+		keyLen = 32
+	}
+	derive := func(label string) [32]byte {
+		msg := append([]byte(label), seed...)
+		return nnep3HMAC(prk[:], msg)
+	}
+	c2eEnc := derive("nnep3/sess/c2e/enc")
+	c2eMac := derive("nnep3/sess/c2e/mac")
+	c2eIV := derive("nnep3/sess/c2e/iv")
+	e2cEnc := derive("nnep3/sess/e2c/enc")
+	e2cMac := derive("nnep3/sess/e2c/mac")
+	e2cIV := derive("nnep3/sess/e2c/iv")
+	sk := nnep3SessionKeys{
+		Suite:  suite,
+		C2EEnc: append([]byte(nil), c2eEnc[:keyLen]...),
+		C2EMac: append([]byte(nil), c2eMac[:]...),
+		E2CEnc: append([]byte(nil), e2cEnc[:keyLen]...),
+		E2CMac: append([]byte(nil), e2cMac[:]...),
+	}
+	copy(sk.C2EIV[:], c2eIV[:12])
+	copy(sk.E2CIV[:], e2cIV[:12])
+	return sk
+}
+
+func nnep3Seal(suite byte, encKey, macKey, nonce, aad, plain []byte, bindNonce bool) ([]byte, []byte, error) {
+	switch suite {
+	case nnep3SuiteAESGCM:
+		blk, err := aes.NewCipher(encKey[:16])
+		if err != nil {
+			return nil, nil, err
+		}
+		aead, err := cipher.NewGCM(blk)
+		if err != nil {
+			return nil, nil, err
+		}
+		sealed := aead.Seal(nil, nonce, plain, aad)
+		return sealed[:len(sealed)-16], sealed[len(sealed)-16:], nil
+	case nnep3SuiteAESCTRHMAC:
+		ct := make([]byte, len(plain))
+		if len(plain) > 0 {
+			blk, err := aes.NewCipher(encKey[:16])
+			if err != nil {
+				return nil, nil, err
+			}
+			var iv [16]byte
+			copy(iv[:12], nonce)
+			binary.BigEndian.PutUint32(iv[12:], 1)
+			cipher.NewCTR(blk, iv[:]).XORKeyStream(ct, plain)
+		}
+		m := hmac.New(sha256.New, macKey)
+		if bindNonce {
+			m.Write(nonce)
+		}
+		m.Write(aad)
+		m.Write(ct)
+		return ct, m.Sum(nil)[:16], nil
+	case nnep3SuiteChaChaPoly:
+		aead, err := chacha20poly1305.New(encKey[:32])
+		if err != nil {
+			return nil, nil, err
+		}
+		sealed := aead.Seal(nil, nonce, plain, aad)
+		return sealed[:len(sealed)-16], sealed[len(sealed)-16:], nil
+	case nnep3SuiteChaChaHMAC:
+		ct := make([]byte, len(plain))
+		if len(plain) > 0 {
+			c, err := chacha20.NewUnauthenticatedCipher(encKey[:32], nonce)
+			if err != nil {
+				return nil, nil, err
+			}
+			c.SetCounter(1)
+			c.XORKeyStream(ct, plain)
+		}
+		m := hmac.New(sha256.New, macKey)
+		if bindNonce {
+			m.Write(nonce)
+		}
+		m.Write(aad)
+		m.Write(ct)
+		return ct, m.Sum(nil)[:16], nil
+	default:
+		return nil, nil, fmt.Errorf("unsupported suite %#x", suite)
+	}
+}
+
+func nnep3Open(suite byte, encKey, macKey, nonce, aad, ct, tag []byte, bindNonce bool) ([]byte, error) {
+	switch suite {
+	case nnep3SuiteAESGCM:
+		blk, err := aes.NewCipher(encKey[:16])
+		if err != nil {
+			return nil, err
+		}
+		aead, err := cipher.NewGCM(blk)
+		if err != nil {
+			return nil, err
+		}
+		combined := make([]byte, len(ct)+len(tag))
+		copy(combined, ct)
+		copy(combined[len(ct):], tag)
+		return aead.Open(nil, nonce, combined, aad)
+	case nnep3SuiteAESCTRHMAC:
+		m := hmac.New(sha256.New, macKey)
+		if bindNonce {
+			m.Write(nonce)
+		}
+		m.Write(aad)
+		m.Write(ct)
+		if !hmac.Equal(m.Sum(nil)[:16], tag) {
+			return nil, fmt.Errorf("hmac mismatch")
+		}
+		plain := make([]byte, len(ct))
+		if len(ct) > 0 {
+			blk, err := aes.NewCipher(encKey[:16])
+			if err != nil {
+				return nil, err
+			}
+			var iv [16]byte
+			copy(iv[:12], nonce)
+			binary.BigEndian.PutUint32(iv[12:], 1)
+			cipher.NewCTR(blk, iv[:]).XORKeyStream(plain, ct)
+		}
+		return plain, nil
+	case nnep3SuiteChaChaPoly:
+		aead, err := chacha20poly1305.New(encKey[:32])
+		if err != nil {
+			return nil, err
+		}
+		combined := make([]byte, len(ct)+len(tag))
+		copy(combined, ct)
+		copy(combined[len(ct):], tag)
+		return aead.Open(nil, nonce, combined, aad)
+	case nnep3SuiteChaChaHMAC:
+		m := hmac.New(sha256.New, macKey)
+		if bindNonce {
+			m.Write(nonce)
+		}
+		m.Write(aad)
+		m.Write(ct)
+		if !hmac.Equal(m.Sum(nil)[:16], tag) {
+			return nil, fmt.Errorf("hmac mismatch")
+		}
+		plain := make([]byte, len(ct))
+		if len(ct) > 0 {
+			c, err := chacha20.NewUnauthenticatedCipher(encKey[:32], nonce)
+			if err != nil {
+				return nil, err
+			}
+			c.SetCounter(1)
+			c.XORKeyStream(plain, ct)
+		}
+		return plain, nil
+	default:
+		return nil, fmt.Errorf("unsupported suite %#x", suite)
+	}
+}
+
+func nnep3PackStateless(k nnep3TestKeys, mode, flags, suite byte, plain []byte) ([]byte, error) {
+	var nonce [12]byte
+	binary.BigEndian.PutUint32(nonce[:4], uint32(time.Now().Unix()))
+	_, _ = rand.Read(nonce[4:])
+	var trace [12]byte
+	_, _ = rand.Read(trace[:])
+	hdr := make([]byte, nnep3HeaderSize)
+	copy(hdr[0:2], k.Magic[:])
+	hdr[2] = (nnep3Ver << 4) | (mode & 0x0f)
+	hdr[3] = flags
+	hdr[4] = suite
+	n := len(plain)
+	hdr[5] = byte(n >> 16)
+	hdr[6] = byte(n >> 8)
+	hdr[7] = byte(n)
+	copy(hdr[8:20], k.SiteBaseID[:])
+	copy(hdr[24:36], nonce[:])
+	copy(hdr[36:48], trace[:])
+	ct, tag, err := nnep3Seal(suite, k.C2EEnc[:], k.C2EMac[:], nonce[:], hdr, plain, false)
+	if err != nil {
+		return nil, err
+	}
+	wire := make([]byte, 0, len(hdr)+len(ct)+len(tag))
+	wire = append(wire, hdr...)
+	wire = append(wire, ct...)
+	wire = append(wire, tag...)
+	return wire, nil
+}
+
+func nnep3UnpackStatelessResp(k nnep3TestKeys, wire []byte) (mode, flags, suite byte, plain []byte, err error) {
+	if len(wire) < nnep3MinFrameSize {
+		return 0, 0, 0, nil, fmt.Errorf("short frame %d", len(wire))
+	}
+	if !bytes.Equal(wire[0:2], k.Magic[:]) {
+		return 0, 0, 0, nil, fmt.Errorf("bad magic %x", wire[0:2])
+	}
+	if wire[2]>>4 != nnep3Ver {
+		return 0, 0, 0, nil, fmt.Errorf("bad ver %d", wire[2]>>4)
+	}
+	mode = wire[2] & 0x0f
+	flags = wire[3]
+	if flags&nnep3FlagResponse == 0 {
+		return 0, 0, 0, nil, fmt.Errorf("missing response flag")
+	}
+	suite = wire[4]
+	plen := int(wire[5])<<16 | int(wire[6])<<8 | int(wire[7])
+	if len(wire) != nnep3MinFrameSize+plen {
+		return 0, 0, 0, nil, fmt.Errorf("length mismatch %d vs %d", len(wire), nnep3MinFrameSize+plen)
+	}
+	plain, err = nnep3Open(suite, k.E2CEnc[:], k.E2CMac[:], wire[24:36], wire[0:48], wire[48:48+plen], wire[48+plen:], false)
+	return mode, flags, suite, plain, err
+}
+
+func nnep3SeqNonce(iv [12]byte, seq uint64) [12]byte {
+	out := iv
+	var seqBuf [8]byte
+	binary.BigEndian.PutUint64(seqBuf[:], seq)
+	for i := 0; i < 8; i++ {
+		out[4+i] ^= seqBuf[i]
+	}
+	return out
+}
+
+func nnep3PackStateful(sk nnep3SessionKeys, seq uint64, mode, flags byte, streamID uint32, plain []byte) ([]byte, error) {
+	hdr := make([]byte, nnep3SessHeaderSize)
+	hdr[0] = (mode << 4) | (flags & 0x0f)
+	binary.BigEndian.PutUint32(hdr[1:5], streamID)
+	binary.BigEndian.PutUint32(hdr[5:9], uint32(len(plain)))
+	nonce := nnep3SeqNonce(sk.C2EIV, seq)
+	ct, tag, err := nnep3Seal(sk.Suite, sk.C2EEnc, sk.C2EMac, nonce[:], hdr, plain, true)
+	if err != nil {
+		return nil, err
+	}
+	wire := make([]byte, 0, nnep3SessMinFrameSize+len(ct))
+	wire = append(wire, hdr...)
+	wire = append(wire, ct...)
+	wire = append(wire, tag...)
+	return wire, nil
+}
+
+func nnep3UnpackStateful(sk nnep3SessionKeys, seq uint64, wire []byte) (mode, flags byte, streamID uint32, plain []byte, err error) {
+	if len(wire) < nnep3SessMinFrameSize {
+		return 0, 0, 0, nil, fmt.Errorf("short stateful frame %d", len(wire))
+	}
+	mode = wire[0] >> 4
+	flags = wire[0] & 0x0f
+	streamID = binary.BigEndian.Uint32(wire[1:5])
+	plen := int(binary.BigEndian.Uint32(wire[5:9]))
+	if len(wire) != nnep3SessMinFrameSize+plen {
+		return 0, 0, 0, nil, fmt.Errorf("stateful length mismatch %d vs %d", len(wire), nnep3SessMinFrameSize+plen)
+	}
+	nonce := nnep3SeqNonce(sk.E2CIV, seq)
+	plain, err = nnep3Open(sk.Suite, sk.E2CEnc, sk.E2CMac, nonce[:], wire[:9], wire[9:9+plen], wire[9+plen:], true)
+	return mode, flags, streamID, plain, err
+}
+
 func TestPHPBootstrapTemplateIsMinimalAndSyntacticallyValid(t *testing.T) {
 	pskHex := strings.Repeat("01", 32)
 	psk, _ := hex.DecodeString(pskHex)
-	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
+	siteBaseID := nnep3DefaultSiteBaseID(psk)
 	php, phpErr := exec.LookPath("php")
 	tmpDir := t.TempDir()
 	for _, profile := range traffic.BuiltinTrafficProfiles() {
@@ -68,14 +408,8 @@ func TestPHPBootstrapSkipsReplayCacheForStagedBusinessFrames(t *testing.T) {
 	}
 	pskHex := strings.Repeat("33", 32)
 	psk, _ := hex.DecodeString(pskHex)
-	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := envelope.DeriveKeys(psk, siteBaseID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	siteBaseID := nnep3DefaultSiteBaseID(psk)
+	keys := nnep3DeriveKeys(psk, siteBaseID)
 	generated := GeneratePHPWithTrafficProfile(pskHex, hex.EncodeToString(siteBaseID[:]), false, traffic.DefaultTrafficProfile())
 	tmpDir := t.TempDir()
 	cacheDir := filepath.Join(tmpDir, "cache")
@@ -112,48 +446,32 @@ func TestPHPBootstrapSkipsReplayCacheForStagedBusinessFrames(t *testing.T) {
 		return stdout.Bytes()
 	}
 
-	pack := func(flags uint8, plain []byte) []byte {
-		t.Helper()
-		nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		traceID, err := envelope.NewTraceID()
-		if err != nil {
-			t.Fatal(err)
-		}
-		wire, err := envelope.PackFrame(keys, envelope.Header{
-			Mode:       envelope.ModeUnaryRPC,
-			Flags:      flags,
-			EndpointID: envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
-			Nonce:      nonce,
-			TraceID:    traceID,
-		}, plain)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return wire
-	}
-
-	bundle, err := bootstrap.PrepareConnectorBundle(bootstrap.RuntimePHP, bootstrap.CapPersistEncryptedTemp)
+	rawPHP, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "php", "NoOneConnector.php"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	stage := make([]byte, 56)
-	copy(stage, "NNBS\x01")
-	stage[5] = bootstrap.OpStageChunk
-	binary.BigEndian.PutUint16(stage[18:20], 1)
-	binary.BigEndian.PutUint32(stage[20:24], uint32(len(bundle.Payload)))
-	copy(stage[24:56], bundle.RawSHA256[:])
-	stage = append(stage, bundle.Payload...)
+	coreSrc := strings.TrimPrefix(strings.TrimSpace(string(rawPHP)), "<?php")
+	coreBytes := []byte(strings.TrimSpace(coreSrc))
+	digest := sha256.Sum256(coreBytes)
 
-	ackWire := execPHP(pack(envelope.FlagBootstrap, stage))
-	_, ackPlain, err := envelope.UnpackFrame(keys, ackWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
-	if err != nil || string(ackPlain) != "NNBS\x01\x01\x00\x00" {
+	stage := make([]byte, 56)
+	copy(stage, "NNBS\x03")
+	stage[5] = 1 // OpStageChunk
+	binary.BigEndian.PutUint16(stage[18:20], 1)
+	binary.BigEndian.PutUint32(stage[20:24], uint32(len(coreBytes)))
+	copy(stage[24:56], digest[:])
+	stage = append(stage, coreBytes...)
+
+	stageWire, err := nnep3PackStateless(keys, nnep3ModeUnary, nnep3FlagBootstrap, nnep3SuiteAESGCM, stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ackWire := execPHP(stageWire)
+	_, _, _, ackPlain, err := nnep3UnpackStatelessResp(keys, ackWire)
+	if err != nil || string(ackPlain) != "NNBS\x03\x01\x00\x00" {
 		t.Fatalf("stage ack = %x, err = %v", ackPlain, err)
 	}
 
-	// Locate the isolated .nn_* slot directory and remove its replay cache created during staging.
 	slotDir := findPHPSlotDir(t, cacheDir)
 	if runtime.GOOS != "windows" {
 		info, err := os.Stat(slotDir)
@@ -176,17 +494,26 @@ func TestPHPBootstrapSkipsReplayCacheForStagedBusinessFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	respWire := execPHP(pack(0, pingPlain))
-	_, respPlain, err := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
-	if err != nil {
-		t.Fatalf("business ping unpack: %v", err)
-	}
-	values, err := ntlv.DecodeMap(respPlain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pong, _ := ntlv.GetString(values, "pong"); pong != "1" {
-		t.Fatalf("business ping pong = %q", pong)
+	for _, suite := range []byte{nnep3SuiteAESGCM, nnep3SuiteAESCTRHMAC, nnep3SuiteChaChaHMAC} {
+		reqWire, err := nnep3PackStateless(keys, nnep3ModeUnary, 0, suite, pingPlain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		respWire := execPHP(reqWire)
+		_, _, gotSuite, respPlain, err := nnep3UnpackStatelessResp(keys, respWire)
+		if err != nil {
+			t.Fatalf("business ping unpack (suite=%#x): %v", suite, err)
+		}
+		if gotSuite != suite {
+			t.Fatalf("response suite = %#x, want %#x", gotSuite, suite)
+		}
+		values, err := ntlv.DecodeMap(respPlain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pong, _ := ntlv.GetString(values, "pong"); pong != "1" {
+			t.Fatalf("business ping pong = %q (suite=%#x)", pong, suite)
+		}
 	}
 
 	if _, err := os.Stat(replayPath); !os.IsNotExist(err) {
@@ -222,14 +549,8 @@ func TestPHPBootstrapChunkedBodyAndOuterOutputBufferIsolation(t *testing.T) {
 	}
 	pskHex := strings.Repeat("44", 32)
 	psk, _ := hex.DecodeString(pskHex)
-	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := envelope.DeriveKeys(psk, siteBaseID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	siteBaseID := nnep3DefaultSiteBaseID(psk)
+	keys := nnep3DeriveKeys(psk, siteBaseID)
 	tp := traffic.DefaultTrafficProfile()
 	tp.Request.Match = []traffic.MatchRule{{Location: "header", Name: "X-Gate", Op: "exact", Value: "1"}}
 	generated := GeneratePHPWithTrafficProfile(pskHex, hex.EncodeToString(siteBaseID[:]), true, tp)
@@ -279,7 +600,6 @@ func TestPHPBootstrapChunkedBodyAndOuterOutputBufferIsolation(t *testing.T) {
 		return stdout.Bytes()
 	}
 
-	// 1. Unmatched prepend request must preserve outer output buffer and avoid creating temp slot dir.
 	unmatchedOut := runPrepend([]byte("hello"), "''", false)
 	if string(unmatchedOut) != "STRAY_OUTER_BUFFER|HOST_FALLTHROUGH" {
 		t.Fatalf("unmatched prepend stdout = %q, want %q", string(unmatchedOut), "STRAY_OUTER_BUFFER|HOST_FALLTHROUGH")
@@ -292,25 +612,11 @@ func TestPHPBootstrapChunkedBodyAndOuterOutputBufferIsolation(t *testing.T) {
 		t.Fatalf("unmatched prepend request created cache entries: %v", entries)
 	}
 
-	// 2. Empty CONTENT_LENGTH (nginx FastCGI chunked request) must still read php://input and strip outer OB on auth response.
 	pingPlain, err := ntlv.EncodeMap(map[string]any{"op": "ping"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	traceID, err := envelope.NewTraceID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pingWire, err := envelope.PackFrame(keys, envelope.Header{
-		Mode:       envelope.ModeUnaryRPC,
-		EndpointID: envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
-		Nonce:      nonce,
-		TraceID:    traceID,
-	}, pingPlain)
+	pingWire, err := nnep3PackStateless(keys, nnep3ModeUnary, 0, nnep3SuiteAESGCM, pingPlain)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,15 +624,14 @@ func TestPHPBootstrapChunkedBodyAndOuterOutputBufferIsolation(t *testing.T) {
 	if bytes.Contains(challengeWire, []byte("STRAY_OUTER_BUFFER")) || bytes.Contains(challengeWire, []byte("HOST_FALLTHROUGH")) {
 		t.Fatalf("authenticated response leaked outer buffer or host fallthrough: %q", string(challengeWire))
 	}
-	hdr, chPlain, err := envelope.UnpackFrame(keys, challengeWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
+	_, flags, _, chPlain, err := nnep3UnpackStatelessResp(keys, challengeWire)
 	if err != nil {
 		t.Fatalf("chunked request challenge unpack failed: %v", err)
 	}
-	if hdr.Flags != (envelope.FlagResponse|envelope.FlagBootstrap|envelope.FlagError) || !bytes.HasPrefix(chPlain, []byte("NNBS\x01\x04")) {
-		t.Fatalf("unexpected challenge flags=%#x plain=%x", hdr.Flags, chPlain)
+	if flags != (nnep3FlagResponse|nnep3FlagBootstrap|nnep3FlagError) || !bytes.HasPrefix(chPlain, []byte("NNBS\x03\x04")) {
+		t.Fatalf("unexpected challenge flags=%#x plain=%x", flags, chPlain)
 	}
 
-	// 3. Oversized chunked stream (missing CONTENT_LENGTH) must abort early and fall through without executing bootstrap.
 	oversized := bytes.Repeat([]byte("A"), tp.MaxEncodedRequestBytes()+1024)
 	overOut := runPrepend(oversized, "", true)
 	if string(overOut) != "STRAY_OUTER_BUFFER|HOST_FALLTHROUGH" {
@@ -341,14 +646,8 @@ func TestPHPBootstrapBoundedLockTimeout(t *testing.T) {
 	}
 	pskHex := strings.Repeat("55", 32)
 	psk, _ := hex.DecodeString(pskHex)
-	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := envelope.DeriveKeys(psk, siteBaseID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	siteBaseID := nnep3DefaultSiteBaseID(psk)
+	keys := nnep3DeriveKeys(psk, siteBaseID)
 	generated := GeneratePHPWithTrafficProfile(pskHex, hex.EncodeToString(siteBaseID[:]), false, traffic.DefaultTrafficProfile())
 	tmpDir := t.TempDir()
 	cacheDir := filepath.Join(tmpDir, "cache")
@@ -362,20 +661,7 @@ func TestPHPBootstrapBoundedLockTimeout(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		traceID, err := envelope.NewTraceID()
-		if err != nil {
-			t.Fatal(err)
-		}
-		wire, err := envelope.PackFrame(keys, envelope.Header{
-			Mode:       envelope.ModeUnaryRPC,
-			EndpointID: envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
-			Nonce:      nonce,
-			TraceID:    traceID,
-		}, plain)
+		wire, err := nnep3PackStateless(keys, nnep3ModeUnary, 0, nnep3SuiteAESGCM, plain)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -410,9 +696,8 @@ func TestPHPBootstrapBoundedLockTimeout(t *testing.T) {
 		return stdout.Bytes()
 	}
 
-	// Prime the slot directory and lock file via an initial uncontended challenge request.
 	firstResp := invoke(packPing())
-	if _, _, err := envelope.UnpackFrame(keys, firstResp, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())}); err != nil {
+	if _, _, _, _, err := nnep3UnpackStatelessResp(keys, firstResp); err != nil {
 		t.Fatalf("initial challenge failed: %v", err)
 	}
 	slotDir := findPHPSlotDir(t, cacheDir)
@@ -427,7 +712,6 @@ func TestPHPBootstrapBoundedLockTimeout(t *testing.T) {
 		}
 	}
 
-	// Hold an exclusive flock from a separate PHP process and verify the request times out rather than blocking indefinitely.
 	readyPath := filepath.Join(tmpDir, "lock.ready")
 	holderScript := filepath.Join(tmpDir, "hold_lock.php")
 	holderCode := "<?php\n$fp = fopen(" + QuotePHPString(filepath.ToSlash(lockPath)) + ", 'c');\nflock($fp, LOCK_EX);\nfile_put_contents(" + QuotePHPString(filepath.ToSlash(readyPath)) + ", '1');\nsleep(8);\nflock($fp, LOCK_UN);\nfclose($fp);\n"
@@ -459,7 +743,7 @@ func TestPHPBootstrapBoundedLockTimeout(t *testing.T) {
 	if elapsed < 1500*time.Millisecond || elapsed > 6*time.Second {
 		t.Fatalf("bounded lock wait elapsed = %v, want within [1.5s, 6s]", elapsed)
 	}
-	if _, _, err := envelope.UnpackFrame(keys, contendedResp, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())}); err == nil {
+	if _, _, _, _, err := nnep3UnpackStatelessResp(keys, contendedResp); err == nil {
 		t.Fatal("expected contended lock timeout to fail closed without returning a valid NNEP frame")
 	}
 }

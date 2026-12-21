@@ -113,11 +113,14 @@ func (s *Service) UpdateTrafficProfile(ctx context.Context, id string, profile t
 	if err != nil {
 		return nil, err
 	}
+	s.topologyWriteMu.Lock()
 	refCount, err := s.store.CountSitesByTrafficProfile(ctx, id)
 	if err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, err
 	}
 	if refCount > 0 {
+		s.topologyWriteMu.Unlock()
 		s.logActivity(ctx, AdminActor(), "traffic_profile.update", id, "", "deny", "traffic_profile_in_use")
 		return nil, fmt.Errorf("%w: %s is referenced by %d site(s)", store.ErrTrafficProfileInUse, id, refCount)
 	}
@@ -126,11 +129,15 @@ func (s *Service) UpdateTrafficProfile(ctx context.Context, id string, profile t
 		Password: withHash.Password, PSKHex: withHash.PSKHex,
 		SpecJSON: string(raw), ContractHash: withHash.Hash, UpdatedAt: nowRFC3339(),
 	}); err != nil {
+		s.topologyWriteMu.Unlock()
 		if errors.Is(err, store.ErrTrafficProfileInUse) {
 			s.logActivity(ctx, AdminActor(), "traffic_profile.update", id, "", "deny", "traffic_profile_in_use")
 		}
 		return nil, err
 	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+	s.invalidateAffectedTopologyBranches(ctx, affected)
 	s.logActivity(ctx, AdminActor(), "traffic_profile.update", id, "", "allow", "ok")
 	return &withHash, nil
 }
@@ -163,12 +170,17 @@ func (s *Service) UpdateTrafficProfilePassword(ctx context.Context, id, password
 	if err != nil {
 		return nil, err
 	}
+	s.topologyWriteMu.Lock()
 	if err := s.store.UpdateTrafficProfileCredentials(ctx, id, withHash.Password, withHash.PSKHex, string(raw), nowRFC3339()); err != nil {
+		s.topologyWriteMu.Unlock()
 		if errors.Is(err, store.ErrTrafficProfileInUse) {
 			s.logActivity(ctx, AdminActor(), "traffic_profile.update_password", id, "", "deny", "traffic_profile_in_use")
 		}
 		return nil, err
 	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+	s.invalidateAffectedTopologyBranches(ctx, affected)
 	s.logActivityWithDetails(ctx, AdminActor(), "traffic_profile.update_password", id, "", "allow", "ok", &store.ActivityDetails{
 		Summary: "Updated traffic profile connection password",
 		Params: map[string]any{

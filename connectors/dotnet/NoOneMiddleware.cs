@@ -10,8 +10,9 @@ namespace NoOne.Management
 {
     public sealed class NoOneMiddleware : IDisposable
     {
-        private const int MaxFrameBytes = 1048648;
-        private const int RuntimeFlagsDotNetCore = 1 | 2 | 4;
+        private const int MinFrameBytes = 64;
+        private const int MaxFrameBytes = 1048640;
+        private const int RuntimeFlagsDotNetCore = 1 | 2 | 4 | 0x0200;
         private static Lazy<object> Connector = new Lazy<object>(LoadConnector);
         private static readonly object BridgeLock = new object();
         private static object _streamBridge;
@@ -46,7 +47,8 @@ namespace NoOne.Management
             string pskHex = Environment.GetEnvironmentVariable("NOONE_PSK_HEX") ?? "";
             string baseHex = Environment.GetEnvironmentVariable("NOONE_SITE_BASE_ID_HEX") ?? "";
             if (pskHex.Length != 64 || baseHex.Length != 24) throw new InvalidOperationException("NoOne connector identity is not configured");
-            return CreateConnector(Convert.FromHexString(pskHex), Convert.FromHexString(baseHex), File.ReadAllBytes("NoOneConnector.dll"));
+            string path = File.Exists("NoOneConnector_net8.dll") ? "NoOneConnector_net8.dll" : "NoOneConnector.dll";
+            return CreateConnector(Convert.FromHexString(pskHex), Convert.FromHexString(baseHex), File.ReadAllBytes(path));
         }
 
         private static int Now() { return (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds(); }
@@ -84,7 +86,7 @@ namespace NoOne.Management
             }
             context.Request.EnableBuffering(bufferThreshold: MaxFrameBytes);
             byte[] requestBody = await ReadBoundedBody(context.Request.Body, context.RequestAborted);
-            if (requestBody == null)
+            if (requestBody == null || requestBody.Length < 24)
             {
                 context.Request.Body.Position = 0;
                 await next(context);
@@ -104,7 +106,7 @@ namespace NoOne.Management
                 if (holder[0] != null) await WriteResponseAsync(context, holder[0]);
                 return;
             }
-            if (!Connector.Value.Equals(new object[] { "frame", requestBody, holder, Now() }) || holder[0] == null)
+            if (requestBody.Length < MinFrameBytes || !Connector.Value.Equals(new object[] { "frame", requestBody, holder, Now() }) || holder[0] == null)
             {
                 context.Request.Body.Position = 0;
                 await next(context);

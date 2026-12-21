@@ -3,6 +3,7 @@ package webapi_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -48,6 +49,67 @@ func (t *webapiWSFrameTransport) Close() error {
 	return t.conn.Close(websocket.StatusNormalClosure, "closed")
 }
 
+func negotiateWebAPITestWSCodec(ctx context.Context, tr mux.FrameTransport, keys envelope.DerivedKeys, epID [envelope.EndpointIDSize]byte) (*envelope.SessionCodec, error) {
+	openWire, err := tr.ReadFrame(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hdr, plain, err := envelope.UnpackFrame(keys, openWire, envelope.UnpackOptions{
+		ExpectResponse:     false,
+		NowUnix:            uint32(time.Now().Unix()),
+		SkipTimestampCheck: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := handshake.DecodeSessionOpenRequest(plain)
+	if err != nil {
+		return nil, err
+	}
+	suite, ok := handshake.NegotiateCipherSuite(req.Suites, []envelope.CipherSuite{
+		envelope.SuiteAES128GCM,
+		envelope.SuiteAES128CTRHMACSHA256,
+		envelope.SuiteChaCha20Poly1305,
+		envelope.SuiteChaCha20HMACSHA256,
+	})
+	if !ok {
+		return nil, io.ErrUnexpectedEOF
+	}
+	var serverSalt [envelope.SessionSaltSize]byte
+	_, _ = rand.Read(serverSalt[:])
+	sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, suite, req.ClientSalt, serverSalt)
+	if err != nil {
+		return nil, err
+	}
+	codec, err := envelope.NewSessionCodec(sessKeys, false)
+	if err != nil {
+		return nil, err
+	}
+	respPlain, err := handshake.EncodeSessionOpenResponse(handshake.SessionOpenResponse{
+		Suite:      suite,
+		ServerSalt: serverSalt,
+	})
+	if err != nil {
+		return nil, err
+	}
+	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+	respWire, err := envelope.PackFrame(keys, envelope.Header{
+		Mode:        envelope.ModeHandshake,
+		Flags:       envelope.FlagResponse,
+		CipherSuite: hdr.CipherSuite,
+		EndpointID:  epID,
+		Nonce:       nonce,
+		TraceID:     hdr.TraceID,
+	}, respPlain)
+	if err != nil {
+		return nil, err
+	}
+	if err := tr.WriteFrame(ctx, respWire); err != nil {
+		return nil, err
+	}
+	return codec, nil
+}
+
 func startRawWSProtocolEndpoint(t *testing.T, psk []byte, useTLS bool) (*httptest.Server, string, string) {
 	t.Helper()
 	baseID, err := envelope.DefaultSiteBaseID(psk)
@@ -62,6 +124,63 @@ func startRawWSProtocolEndpoint(t *testing.T, psk []byte, useTLS bool) (*httptes
 	var staged atomic.Bool
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handleStateless := func(hdr envelope.Header, plain []byte) []byte {
+			var respPlain []byte
+			if hdr.Mode == envelope.ModeHandshake {
+				respPlain, _ = handshake.EncodeResponse(&handshake.EndpointCapabilities{
+					Status:         "ok",
+					BootInstanceID: "boot-ws-webapi",
+					Runtime:        handshake.RuntimeInfo{Language: "java", Version: "17.0.1", WorkerModel: "resident"},
+					Capabilities: handshake.Capabilities{
+						MemoryResident:   true,
+						LocalCacheStore:  handshake.CacheCollectibleLoader,
+						WebSocketUpgrade: true,
+						StreamStaged:     staged.Load(),
+						HostTrack:        "java_raw_ws",
+					},
+				})
+			} else {
+				reqMap, _ := ntlv.DecodeMap(plain)
+				op, _ := ntlv.GetString(reqMap, "op")
+				switch op {
+				case "transport_stage":
+					staged.Store(true)
+					respPlain, _ = ntlv.EncodeMap(map[string]any{
+						"status":           "ok",
+						"boot_instance_id": "boot-ws-webapi",
+						"stream_staged":    true,
+						"capabilities": map[string]any{
+							"memory_resident":   true,
+							"websocket_upgrade": true,
+							"http2_trailers":    false,
+							"chunked_streaming": false,
+							"stream_staged":     true,
+							"host_track":        "java_raw_ws",
+						},
+					})
+				case "transport_unstage":
+					staged.Store(false)
+					respPlain, _ = ntlv.EncodeMap(map[string]any{
+						"status":           "ok",
+						"boot_instance_id": "boot-ws-webapi",
+						"stream_staged":    false,
+					})
+				default:
+					respPlain, _ = ntlv.EncodeMap(map[string]any{"status": "ok", "boot_instance_id": "boot-ws-webapi"})
+				}
+			}
+			nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+			respWire, _ := envelope.PackFrame(keys, envelope.Header{
+				Mode:        hdr.Mode,
+				Flags:       envelope.FlagResponse,
+				CipherSuite: hdr.CipherSuite,
+				EndpointID:  epID,
+				Nonce:       nonce,
+				TraceID:     hdr.TraceID,
+			}, respPlain)
+			return respWire
+		}
+
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 			if r.Header.Get(carrier.UpgradeAuthHeader) == "" || !staged.Load() {
 				w.WriteHeader(http.StatusForbidden)
@@ -72,38 +191,76 @@ func startRawWSProtocolEndpoint(t *testing.T, psk []byte, useTLS bool) (*httptes
 				return
 			}
 			defer conn.Close(websocket.StatusNormalClosure, "done")
-			srvMux, err := mux.NewSession(&webapiWSFrameTransport{conn: conn}, mux.Config{
-				Role:       mux.RoleServer,
-				Keys:       keys,
-				EndpointID: epID,
-				UnaryHandler: func(ctx context.Context, hdr envelope.Header, reqMap map[string]any) (map[string]any, uint8, error) {
-					if hdr.Mode == envelope.ModeHandshake {
-						raw, encErr := handshake.EncodeResponse(&handshake.EndpointCapabilities{
-							Status:         "ok",
-							BootInstanceID: "boot-ws-webapi",
-							Runtime:        handshake.RuntimeInfo{Language: "java", Version: "17.0.1", WorkerModel: "resident"},
-							Capabilities: handshake.Capabilities{
-								MemoryResident:   true,
-								LocalCacheStore:  handshake.CacheCollectibleLoader,
-								WebSocketUpgrade: true,
-								StreamStaged:     true,
-								HostTrack:        "java_raw_ws",
-							},
-						})
-						if encErr != nil {
-							return nil, 0, encErr
-						}
-						m, decErr := ntlv.DecodeMap(raw)
-						return m, 0, decErr
-					}
-					return map[string]any{"status": "ok", "boot_instance_id": "boot-ws-webapi"}, 0, nil
-				},
+			wsTr := &webapiWSFrameTransport{conn: conn}
+			firstWire, err := wsTr.ReadFrame(r.Context())
+			if err != nil {
+				return
+			}
+			firstHdr, firstPlain, err := envelope.UnpackFrame(keys, firstWire, envelope.UnpackOptions{
+				ExpectResponse:     false,
+				NowUnix:            uint32(time.Now().Unix()),
+				SkipTimestampCheck: true,
 			})
 			if err != nil {
 				return
 			}
-			defer srvMux.Close()
-			srvMux.Wait()
+			if firstHdr.Mode == envelope.ModeHandshake {
+				if openReq, openErr := handshake.DecodeSessionOpenRequest(firstPlain); openErr == nil && len(openReq.Suites) > 0 {
+					suite, ok := handshake.NegotiateCipherSuite(openReq.Suites, []envelope.CipherSuite{
+						envelope.SuiteAES128GCM,
+						envelope.SuiteAES128CTRHMACSHA256,
+						envelope.SuiteChaCha20Poly1305,
+						envelope.SuiteChaCha20HMACSHA256,
+					})
+					if !ok {
+						return
+					}
+					var serverSalt [envelope.SessionSaltSize]byte
+					_, _ = rand.Read(serverSalt[:])
+					sessKeys, kErr := envelope.DeriveSessionKeys(keys.PRK, suite, openReq.ClientSalt, serverSalt)
+					if kErr != nil {
+						return
+					}
+					codec, cErr := envelope.NewSessionCodec(sessKeys, false)
+					if cErr != nil {
+						return
+					}
+					respPlain, eErr := handshake.EncodeSessionOpenResponse(handshake.SessionOpenResponse{
+						Suite:      suite,
+						ServerSalt: serverSalt,
+					})
+					if eErr != nil {
+						return
+					}
+					nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+					respWire, pErr := envelope.PackFrame(keys, envelope.Header{
+						Mode:        envelope.ModeHandshake,
+						Flags:       envelope.FlagResponse,
+						CipherSuite: firstHdr.CipherSuite,
+						EndpointID:  epID,
+						Nonce:       nonce,
+						TraceID:     firstHdr.TraceID,
+					}, respPlain)
+					if pErr != nil || wsTr.WriteFrame(r.Context(), respWire) != nil {
+						return
+					}
+					srvMux, mErr := mux.NewSession(wsTr, mux.Config{
+						Role:  mux.RoleServer,
+						Codec: codec,
+						UnaryHandler: func(ctx context.Context, reqMap map[string]any) (map[string]any, uint8, error) {
+							return map[string]any{"status": "ok", "boot_instance_id": "boot-ws-webapi"}, 0, nil
+						},
+					})
+					if mErr != nil {
+						return
+					}
+					defer srvMux.Close()
+					srvMux.Wait()
+					return
+				}
+			}
+			// Stateless unary exchange over WebSocket.
+			_ = wsTr.WriteFrame(r.Context(), handleStateless(firstHdr, firstPlain))
 			return
 		}
 
@@ -120,56 +277,8 @@ func startRawWSProtocolEndpoint(t *testing.T, psk []byte, useTLS bool) (*httptes
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		var respPlain []byte
-		if hdr.Mode == envelope.ModeHandshake {
-			respPlain, _ = handshake.EncodeResponse(&handshake.EndpointCapabilities{
-				Status:         "ok",
-				BootInstanceID: "boot-ws-webapi",
-				Runtime:        handshake.RuntimeInfo{Language: "java", Version: "17.0.1", WorkerModel: "resident"},
-				Capabilities: handshake.Capabilities{
-					MemoryResident:   true,
-					LocalCacheStore:  handshake.CacheCollectibleLoader,
-					WebSocketUpgrade: true,
-					StreamStaged:     staged.Load(),
-					HostTrack:        "java_raw_ws",
-				},
-			})
-		} else {
-			reqMap, _ := ntlv.DecodeMap(plain)
-			op, _ := ntlv.GetString(reqMap, "op")
-			switch op {
-			case "transport_stage":
-				staged.Store(true)
-				respPlain, _ = ntlv.EncodeMap(map[string]any{
-					"status":           "ok",
-					"boot_instance_id": "boot-ws-webapi",
-					"stream_staged":    true,
-					"capabilities": map[string]any{
-						"memory_resident":   true,
-						"websocket_upgrade": true,
-						"http2_trailers":    false,
-						"chunked_streaming": false,
-						"stream_staged":     true,
-						"host_track":        "java_raw_ws",
-					},
-				})
-			case "transport_unstage":
-				staged.Store(false)
-				respPlain, _ = ntlv.EncodeMap(map[string]any{
-					"status":           "ok",
-					"boot_instance_id": "boot-ws-webapi",
-					"stream_staged":    false,
-				})
-			default:
-				respPlain, _ = ntlv.EncodeMap(map[string]any{"status": "ok", "boot_instance_id": "boot-ws-webapi"})
-			}
-		}
-		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		respWire, _ := envelope.PackFrame(keys, envelope.Header{
-			Mode: hdr.Mode, Flags: envelope.FlagResponse, EndpointID: epID, Nonce: nonce, TraceID: hdr.TraceID,
-		}, respPlain)
 		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(respWire)
+		_, _ = w.Write(handleStateless(hdr, plain))
 	})
 
 	if useTLS {
@@ -400,19 +509,15 @@ func startHTTPStreamProtocolEndpoint(t *testing.T, psk []byte) (*httptest.Server
 				return
 			}
 			defer conn.Close(websocket.StatusNormalClosure, "done")
-			srvMux, err := mux.NewSession(&webapiWSFrameTransport{conn: conn}, mux.Config{
-				Role:       mux.RoleServer,
-				Keys:       keys,
-				EndpointID: epID,
-				UnaryHandler: func(ctx context.Context, hdr envelope.Header, reqMap map[string]any) (map[string]any, uint8, error) {
-					if hdr.Mode == envelope.ModeHandshake {
-						raw, encErr := handshake.EncodeResponse(makeCaps())
-						if encErr != nil {
-							return nil, 0, encErr
-						}
-						m, decErr := ntlv.DecodeMap(raw)
-						return m, 0, decErr
-					}
+			wsTr := &webapiWSFrameTransport{conn: conn}
+			codec, err := negotiateWebAPITestWSCodec(r.Context(), wsTr, keys, epID)
+			if err != nil {
+				return
+			}
+			srvMux, err := mux.NewSession(wsTr, mux.Config{
+				Role:  mux.RoleServer,
+				Codec: codec,
+				UnaryHandler: func(ctx context.Context, reqMap map[string]any) (map[string]any, uint8, error) {
 					return map[string]any{"status": "ok", "boot_instance_id": "boot-http-webapi"}, 0, nil
 				},
 			})
@@ -483,12 +588,12 @@ func startHTTPStreamProtocolEndpoint(t *testing.T, psk []byte) (*httptest.Server
 		}
 		respNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 		respWire, err := envelope.PackFrame(keys, envelope.Header{
-			Mode:       hdr.Mode,
-			Flags:      envelope.FlagResponse,
-			EndpointID: epID,
-			Nonce:      respNonce,
-			TraceID:    hdr.TraceID,
-			StreamID:   hdr.StreamID,
+			Mode:        hdr.Mode,
+			Flags:       envelope.FlagResponse,
+			CipherSuite: hdr.CipherSuite,
+			EndpointID:  epID,
+			Nonce:       respNonce,
+			TraceID:     hdr.TraceID,
 		}, respPlain)
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)

@@ -12,13 +12,15 @@ import (
 
 	"noone/internal/comm/bootstrap"
 	"noone/internal/comm/envelope"
+	"noone/internal/comm/netdial"
 	"noone/internal/comm/traffic"
 )
 
 type UnaryHTTPCarrier struct {
 	cfg           EndpointConfig
 	routes        *EndpointRouteSelector
-	client        *http.Client
+	stack         *netdial.EndpointStack
+	ownsStack     bool
 	timeout       time.Duration
 	profile       traffic.TrafficProfile
 	customHeaders map[string]string
@@ -52,15 +54,15 @@ func NewUnaryHTTPCarrier(cfg EndpointConfig) (*UnaryHTTPCarrier, error) {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	// Timeout is enforced per call via context so reused sessions respect each caller's deadline.
-	client, err := buildHTTPClient(cfg, true, 0)
+	stack, owned, err := resolveEndpointStack(cfg)
 	if err != nil {
 		return nil, err
 	}
 	return &UnaryHTTPCarrier{
 		cfg:           cfg,
 		routes:        routes,
-		client:        client,
+		stack:         stack,
+		ownsStack:     owned,
 		timeout:       timeout,
 		profile:       profile,
 		customHeaders: headers,
@@ -69,7 +71,9 @@ func NewUnaryHTTPCarrier(cfg EndpointConfig) (*UnaryHTTPCarrier, error) {
 }
 
 func (c *UnaryHTTPCarrier) CloseIdleConnections() {
-	c.client.CloseIdleConnections()
+	if c.stack != nil {
+		c.stack.CloseIdleConnections()
+	}
 }
 
 func (c *UnaryHTTPCarrier) Exchange(ctx context.Context, wire []byte) ([]byte, error) {
@@ -132,7 +136,7 @@ func parseBootstrapChallenge(keys envelope.DerivedKeys, reqWire, respWire []byte
 	if err != nil {
 		return bootstrap.Challenge{}, envelope.Header{}, nil, err
 	}
-	if respHdr.TraceID != reqHdr.TraceID || respHdr.Flags != bootstrap.FlagChallenge || respHdr.Mode != reqHdr.Mode || respHdr.StreamID != 0 {
+	if respHdr.TraceID != reqHdr.TraceID || respHdr.Flags != bootstrap.FlagChallenge || respHdr.Mode != reqHdr.Mode {
 		return bootstrap.Challenge{}, envelope.Header{}, nil, fmt.Errorf("bootstrap response header mismatch")
 	}
 	challenge, ok := bootstrap.ParseChallenge(plain)
@@ -161,7 +165,7 @@ func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byt
 		return nil, err
 	}
 
-	resp, err := c.client.Do(req)
+	resp, err := c.stack.HTTPClient(true).Do(req)
 	if err != nil {
 		return nil, classifyNetError(err)
 	}
@@ -206,7 +210,7 @@ func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byt
 		return nil, &TransportError{Code: code, HTTPStatus: resp.StatusCode, Message: err.Error(), Err: err}
 	}
 	if len(wireResp) < envelope.MinFrameSize || !bytes.Equal(wireResp[:envelope.MagicSize], c.cfg.Keys.Magic[:]) {
-		return nil, &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "endpoint did not return an authenticated NNEP/2.0 frame"}
+		return nil, &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "endpoint did not return an authenticated NNEP/3.0 frame"}
 	}
 	return wireResp, nil
 }

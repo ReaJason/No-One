@@ -40,10 +40,16 @@ func TestJavaJSPLightweightFirstPacketContract(t *testing.T) {
 				"X-NNEP-Upgrade",
 				"X-NNEP-Duplex",
 				"application/grpc+nnep",
+				"nnChaCha20",
+				"nnep2/",
+				"NNBS\\u0001",
 			} {
 				if strings.Contains(generated.Content, removed) {
-					t.Errorf("generated %s contains first-packet stream implementation %q", tc.name, removed)
+					t.Errorf("generated %s contains forbidden legacy symbol %q", tc.name, removed)
 				}
+			}
+			if len(generated.Content) > 24576 {
+				t.Errorf("generated %s size = %d, exceeds 24576 bootstrap budget", tc.name, len(generated.Content))
 			}
 			for _, required := range []string{
 				"private static final int NN_TRACK_JSP = 64;",
@@ -58,9 +64,12 @@ func TestJavaJSPLightweightFirstPacketContract(t *testing.T) {
 				"application.setAttribute(NN_STREAM_ATTR, bridge);",
 				"new Object[]{\"is_stream\", request}",
 				"new Object[]{\"handle\", request, response}",
+				"\"nnep3/\"",
+				"\"AES/CTR/NoPadding\"",
+				"\"NNBS\\u0003\"",
 			} {
 				if !strings.Contains(generated.Content, required) {
-					t.Errorf("generated %s is missing staged bridge contract %q", tc.name, required)
+					t.Errorf("generated %s is missing staged bridge / NNEP3 contract %q", tc.name, required)
 				}
 			}
 			for _, unresolved := range []string{"%s", "%d", "%t", "%!("} {

@@ -75,6 +75,8 @@ export const OPSEC_OPERATION_LABEL_KEYS: Record<string, I18nKey> = {
   'plugin.exec': 'opsec.op_plugin_exec',
   'db.query': 'opsec.op_db_query',
   'db.exec': 'opsec.op_db_exec',
+  'tunnel.policy': 'opsec.op.tunnel_policy',
+  'tunnel.proxy': 'opsec.op.tunnel_proxy',
 };
 
 export const OPSEC_OPERATION_WARNING_KEYS: Record<string, I18nKey> = {
@@ -106,6 +108,8 @@ export const OPSEC_OPERATION_WARNING_KEYS: Record<string, I18nKey> = {
   'plugin.exec': 'opsec.op_plugin_exec_desc',
   'db.query': 'opsec.op_db_query_desc',
   'db.exec': 'opsec.op_db_exec_desc',
+  'tunnel.policy': 'opsec.warn.tunnel_policy',
+  'tunnel.proxy': 'opsec.warn.tunnel_proxy',
 };
 
 export interface OpsecWarningDetail {

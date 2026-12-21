@@ -25,7 +25,7 @@ func packConnectorRequest(t *testing.T, keys envelope.DerivedKeys, mode, flags u
 		t.Fatal(err)
 	}
 	wire, err := envelope.PackFrame(keys, envelope.Header{
-		Mode: mode, Flags: flags, Nonce: nonce, TraceID: traceID,
+		Mode: mode, Flags: flags, CipherSuite: envelope.SuiteAES128CTRHMACSHA256, Nonce: nonce, TraceID: traceID,
 		EndpointID: envelope.MakeEndpointID(keys.SiteBaseID, [envelope.WorkerSubIDSize]byte{}),
 	}, plain)
 	if err != nil {

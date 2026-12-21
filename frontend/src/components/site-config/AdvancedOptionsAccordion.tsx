@@ -4,7 +4,7 @@ import {
   KeyValueListEditor,
   type KeyValuePreset,
 } from '@/components/site-config/KeyValueListEditor';
-import { ProxyUrlField } from '@/components/site-config/ProxyUrlField';
+import { SiteProxyField } from '@/components/SiteProxyField';
 import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
 import type { SiteConfigController } from '@/components/site-config/useSiteConfigController';
 import { useI18n } from '@/lib/i18n';
@@ -33,10 +33,17 @@ export const AdvancedOptionsFields: React.FC<Props> = ({
 
   return (
     <div className="flex flex-col gap-3" data-testid="advanced-options-content">
-      <ProxyUrlField
+      <SiteProxyField
         inputId="create-site-proxy-input"
-        value={c.proxyUrl}
-        onChange={c.setProxyUrl}
+        currentSiteId={c.localSite?.id || null}
+        allSites={c.allSites}
+        maxHopDepth={c.maxHopDepth}
+        proxyMode={c.proxyMode}
+        proxyUrl={c.proxyUrl}
+        proxySiteId={c.proxySiteId}
+        onChangeProxyMode={c.setProxyMode}
+        onChangeProxyUrl={c.setProxyUrl}
+        onChangeProxySiteId={c.setProxySiteId}
         onManagePresets={onOpenProxyPresetsSettings}
       />
 

@@ -75,6 +75,7 @@ type SiteShareLinkItem struct {
 	Runtime         string `json:"runtime"`
 	Endpoint        string `json:"endpoint"`
 	HasProxy        bool   `json:"has_proxy"`
+	HasSiteProxy    bool   `json:"has_site_proxy,omitempty"`
 	IsLoopbackProxy bool   `json:"is_loopback_proxy"`
 	ShareLink       string `json:"share_link"`
 }
@@ -96,6 +97,7 @@ type ParsedSiteShareItem struct {
 	Payload               *SiteSharePayload    `json:"payload,omitempty"`
 	HasProxy              bool                 `json:"has_proxy"`
 	IsLoopbackProxy       bool                 `json:"is_loopback_proxy"`
+	ClearsSiteProxy       bool                 `json:"clears_site_proxy,omitempty"`
 	TrafficProfileName    string               `json:"traffic_profile_name,omitempty"`
 	ContractHash          string               `json:"contract_hash,omitempty"`
 	MatchedLocalProfileID string               `json:"matched_local_profile_id,omitempty"`
@@ -114,16 +116,18 @@ type ImportSiteShareInput struct {
 }
 
 type ImportSiteShareItemResult struct {
-	Index  int         `json:"index"`
-	Action string      `json:"action"` // created | updated | skipped
-	Site   *store.Site `json:"site"`
+	Index            int         `json:"index"`
+	Action           string      `json:"action"` // created | updated | skipped
+	Site             *store.Site `json:"site"`
+	SiteProxyCleared bool        `json:"site_proxy_cleared,omitempty"`
 }
 
 type ImportSiteShareResult struct {
-	Created []*store.Site               `json:"created"`
-	Updated []*store.Site               `json:"updated"`
-	Skipped []*store.Site               `json:"skipped"`
-	Items   []ImportSiteShareItemResult `json:"items"`
+	Created          []*store.Site               `json:"created"`
+	Updated          []*store.Site               `json:"updated"`
+	Skipped          []*store.Site               `json:"skipped"`
+	Items            []ImportSiteShareItemResult `json:"items"`
+	SiteProxyCleared bool                        `json:"site_proxy_cleared,omitempty"`
 }
 
 func resolveSiteBaseID(psk []byte, siteBaseIDHex string) ([envelope.SiteBaseIDSize]byte, error) {
@@ -620,6 +624,7 @@ func (s *Service) BuildSiteShareLinksAs(ctx context.Context, actor Actor, in Cre
 		}
 
 		hasProxy := proxyURL != ""
+		hasSiteProxy := strings.TrimSpace(site.ProxySiteID) != ""
 		loopbackProxy := IsLoopbackProxyURL(proxyURL)
 		items = append(items, SiteShareLinkItem{
 			SiteID:          site.ID,
@@ -627,6 +632,7 @@ func (s *Service) BuildSiteShareLinksAs(ctx context.Context, actor Actor, in Cre
 			Runtime:         site.Runtime,
 			Endpoint:        site.Endpoint,
 			HasProxy:        hasProxy,
+			HasSiteProxy:    hasSiteProxy,
 			IsLoopbackProxy: loopbackProxy,
 			ShareLink:       link,
 		})
@@ -739,6 +745,9 @@ func (s *Service) ParseSiteShareLinks(ctx context.Context, rawText string, expli
 		if existing, ok := conflictMap[siteConflictKey(payload.Endpoint, payload.Runtime)]; ok {
 			sameCred := strings.EqualFold(strings.TrimSpace(existing.PSKHex), payload.PSKHex) &&
 				strings.EqualFold(strings.TrimSpace(existing.TrafficProfileHash), payload.TrafficProfile.Hash)
+			if strings.TrimSpace(existing.ProxySiteID) != "" {
+				item.ClearsSiteProxy = true
+			}
 			item.ConflictSite = &ConflictSiteSummary{
 				ID:             existing.ID,
 				Name:           existing.Name,
@@ -902,6 +911,8 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 			updatedCandidate.Endpoint = payload.Endpoint
 			updatedCandidate.ProxyURL = effectiveProxy
 			updatedCandidate.ProxyHasAuth = proxyHasAuth
+			updatedCandidate.ProxySiteID = ""
+			clearedSiteProxy := strings.TrimSpace(existing.ProxySiteID) != ""
 			updatedCandidate.TLSVerify = payload.TLSVerify
 			updatedCandidate.CACertPEM = payload.CACertPEM
 			updatedCandidate.TLSFingerprint = payload.TLSFingerprint
@@ -929,13 +940,19 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 				s.cleanupSitePrivilege(ctx, existing.ID, "site_imported_update")
 			}
 			unarchive := existing.ArchivedAt != nil
+			s.topologyWriteMu.Lock()
 			if err := s.store.UpdateSiteFromImport(ctx, updatedCandidate, unarchive); err != nil {
+				s.topologyWriteMu.Unlock()
 				return nil, err
 			}
+			affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+			s.topologyWriteMu.Unlock()
+
 			s.mu.Lock()
 			delete(s.pluginClients, existing.ID)
 			s.mu.Unlock()
 			s.invalidateSiteCache(existing.ID, true)
+			s.invalidateAffectedTopologyBranches(ctx, affected)
 
 			reloaded, getErr := s.store.GetSite(ctx, existing.ID)
 			if getErr != nil {
@@ -943,10 +960,14 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 			}
 			conflictMap[key] = *reloaded
 			result.Updated = append(result.Updated, reloaded)
+			if clearedSiteProxy {
+				result.SiteProxyCleared = true
+			}
 			result.Items = append(result.Items, ImportSiteShareItemResult{
-				Index:  idx,
-				Action: "updated",
-				Site:   reloaded,
+				Index:            idx,
+				Action:           "updated",
+				Site:             reloaded,
+				SiteProxyCleared: clearedSiteProxy,
 			})
 			s.logActivityWithDetails(ctx, actor, "site.import", reloaded.ID, "", "allow", "ok", &store.ActivityDetails{
 				Summary: "Updated existing site from share link",
@@ -1002,9 +1023,13 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 			TrafficProfileHash:    siteProfile.Hash,
 			DeployedTrafficHash:   deployedHash,
 		}
+		s.topologyWriteMu.Lock()
 		if err := s.store.CreateSite(ctx, newSite); err != nil {
+			s.topologyWriteMu.Unlock()
 			return nil, err
 		}
+		_ = s.rebuildTopologySnapshotLocked(ctx, nil)
+		s.topologyWriteMu.Unlock()
 		reloaded, getErr := s.store.GetSite(ctx, newSite.ID)
 		if getErr != nil {
 			return nil, getErr

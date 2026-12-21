@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 12
+	SchemaVersion    = 13
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
 
@@ -28,11 +28,17 @@ const (
 	SiteStatusOffline           = "offline"
 	SiteStatusConnected         = "connected"
 	SiteStatusPendingDeploy     = "pending_deploy"
+
+	SiteProxyModeDirect        = "direct"
+	SiteProxyModeExternalProxy = "external_proxy"
+	SiteProxyModeSiteProxy     = "site_proxy"
 )
 
 var (
 	ErrNotFound                 = errors.New("record not found")
 	ErrConflict                 = errors.New("record already exists")
+	ErrProxyConflict            = errors.New("proxy_url and proxy_site_id cannot both be set")
+	ErrSiteInUseAsProxy         = errors.New("site is referenced as a proxy or tunnel outlet")
 	ErrTrafficProfileInUse      = errors.New("traffic profile is referenced by existing sites")
 	ErrAlreadyRunning           = errors.New("collection already running for site")
 	ErrIdempotencyClash         = errors.New("idempotency key conflict")
@@ -56,6 +62,7 @@ type Site struct {
 	Endpoint              string                          `json:"endpoint"`
 	ProxyURL              string                          `json:"proxy_url,omitempty"`
 	ProxyHasAuth          bool                            `json:"proxy_has_auth"`
+	ProxySiteID           string                          `json:"proxy_site_id,omitempty"`
 	TLSVerify             bool                            `json:"tls_verify"`
 	CACertPEM             string                          `json:"ca_cert_pem,omitempty"`
 	TLSFingerprint        string                          `json:"tls_fingerprint,omitempty"`
@@ -101,6 +108,16 @@ func (s Site) DerivedStatus() string {
 
 func (s Site) HasPendingScript() bool {
 	return strings.TrimSpace(s.PendingTrafficHash) != ""
+}
+
+func (s Site) ProxyMode() string {
+	if strings.TrimSpace(s.ProxySiteID) != "" {
+		return SiteProxyModeSiteProxy
+	}
+	if strings.TrimSpace(s.ProxyURL) != "" {
+		return SiteProxyModeExternalProxy
+	}
+	return SiteProxyModeDirect
 }
 
 func (s Site) IsDeploymentConfirmed() bool {
@@ -231,14 +248,25 @@ type Store struct {
 	dbPath string
 }
 
+func isMemoryDBPath(dbPath string) bool {
+	trimmed := strings.TrimSpace(dbPath)
+	return trimmed == ":memory:" || strings.HasPrefix(trimmed, "file::memory:")
+}
+
 func Open(dbPath string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
-		return nil, fmt.Errorf("create db dir: %w", err)
-	}
-	if err := rejectNewerSchemaVersion(dbPath); err != nil {
-		return nil, err
+	inMemory := isMemoryDBPath(dbPath)
+	if !inMemory {
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+			return nil, fmt.Errorf("create db dir: %w", err)
+		}
+		if err := rejectNewerSchemaVersion(dbPath); err != nil {
+			return nil, err
+		}
 	}
 	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)", dbPath)
+	if inMemory {
+		dsn = "file::memory:?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
@@ -246,10 +274,14 @@ func Open(dbPath string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 
 	s := &Store{db: db, dbPath: dbPath}
-	backupPath, backupErr := s.prepareMigrationBackup()
-	if backupErr != nil {
-		_ = db.Close()
-		return nil, backupErr
+	var backupPath string
+	if !inMemory {
+		var backupErr error
+		backupPath, backupErr = s.prepareMigrationBackup()
+		if backupErr != nil {
+			_ = db.Close()
+			return nil, backupErr
+		}
 	}
 	if err := s.migrate(); err != nil {
 		_ = db.Close()
@@ -347,6 +379,9 @@ func (s *Store) prepareMigrationBackup() (string, error) {
 
 // PruneMigrationBackups deletes older schema migration backup files for this database, keeping the newest keepLatest files.
 func (s *Store) PruneMigrationBackups(keepLatest int) (int, error) {
+	if isMemoryDBPath(s.dbPath) {
+		return 0, nil
+	}
 	if keepLatest < 0 {
 		keepLatest = 0
 	}
@@ -453,8 +488,16 @@ func (s *Store) UserVersion() (int, error) {
 }
 
 func (s *Store) migrate() error {
+	// Disable foreign keys outside any SQL transaction so SQLite honors the PRAGMA
+	// during table alterations and legacy table rebuilds; re-enable unconditionally on exit.
+	if _, err := s.db.Exec(`PRAGMA foreign_keys = OFF;`); err != nil {
+		return fmt.Errorf("disable foreign keys before migration: %w", err)
+	}
+	defer func() {
+		_, _ = s.db.Exec(`PRAGMA foreign_keys = ON;`)
+	}()
+
 	stmts := []string{
-		`PRAGMA foreign_keys = ON;`,
 		`PRAGMA journal_mode = WAL;`,
 		`PRAGMA busy_timeout = 5000;`,
 		`CREATE TABLE IF NOT EXISTS site_groups (
@@ -500,7 +543,8 @@ func (s *Store) migrate() error {
 			capabilities_json TEXT NOT NULL DEFAULT '{}',
 			preferred_stream_mode TEXT NOT NULL DEFAULT '',
 			env_tags_json TEXT NOT NULL DEFAULT '[]',
-			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked','maintenance','archived'))
+			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked','maintenance','archived')),
+			proxy_site_id TEXT DEFAULT NULL REFERENCES sites(id) ON DELETE RESTRICT
 		);`,
 		`CREATE TABLE IF NOT EXISTS traffic_profiles (
 			id TEXT PRIMARY KEY,
@@ -725,6 +769,12 @@ func (s *Store) migrate() error {
 	if err := s.ensureColumn("site_privileges", "chain_id", `TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("sites", "proxy_site_id", `TEXT DEFAULT NULL REFERENCES sites(id) ON DELETE RESTRICT`); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`UPDATE sites SET proxy_site_id = NULL WHERE TRIM(COALESCE(proxy_site_id, '')) = ''`); err != nil {
+		return fmt.Errorf("normalize sites.proxy_site_id: %w", err)
+	}
 	if err := s.ensureColumn("traffic_profiles", "password", `TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
@@ -744,6 +794,9 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if err := s.migrateDatabaseTables(); err != nil {
+		return err
+	}
+	if err := s.migrateTunnelTables(); err != nil {
 		return err
 	}
 	if _, err := s.db.Exec(
@@ -773,8 +826,41 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_sites_group ON sites(group_id, created_at ASC, id ASC)`); err != nil {
 		return fmt.Errorf("create idx_sites_group: %w", err)
 	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_sites_proxy_site_id ON sites(proxy_site_id)`); err != nil {
+		return fmt.Errorf("create idx_sites_proxy_site_id: %w", err)
+	}
+	if err := s.checkForeignKeys(); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, SchemaVersion)); err != nil {
 		return fmt.Errorf("advance schema version to %d: %w", SchemaVersion, err)
+	}
+	if _, err := s.db.Exec(`PRAGMA foreign_keys = ON;`); err != nil {
+		return fmt.Errorf("re-enable foreign keys after migration: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) checkForeignKeys() error {
+	rows, err := s.db.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("foreign_key_check failed: %w", err)
+	}
+	defer rows.Close()
+	var violations []string
+	for rows.Next() {
+		var tbl, parent string
+		var rowid, fkid sql.NullInt64
+		if err := rows.Scan(&tbl, &rowid, &parent, &fkid); err != nil {
+			return fmt.Errorf("scan foreign_key_check: %w", err)
+		}
+		violations = append(violations, fmt.Sprintf("%s(rowid=%d)->%s(fk=%d)", tbl, rowid.Int64, parent, fkid.Int64))
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(violations) > 0 {
+		return fmt.Errorf("foreign key check failed: %s", strings.Join(violations, "; "))
 	}
 	return nil
 }
@@ -807,6 +893,7 @@ func (s *Store) ensureColumn(table, column, colDef string) error {
 }
 
 // ensureSitesRuntimeSupportsASP upgrades legacy sites tables whose CHECK constraint omitted 'asp'.
+// Runs outside any outer transaction with PRAGMA foreign_keys = OFF so dropping sites never cascades child rows.
 func (s *Store) ensureSitesRuntimeSupportsASP() error {
 	var createSQL string
 	if err := s.db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sites'`).Scan(&createSQL); err != nil {
@@ -815,18 +902,19 @@ func (s *Store) ensureSitesRuntimeSupportsASP() error {
 	if strings.Contains(createSQL, `'asp'`) {
 		return nil
 	}
-	if _, err := s.db.Exec(`PRAGMA foreign_keys = OFF;`); err != nil {
+	var fkWasOn int
+	if err := s.db.QueryRow(`PRAGMA foreign_keys`).Scan(&fkWasOn); err != nil {
 		return err
 	}
-	defer func() { _, _ = s.db.Exec(`PRAGMA foreign_keys = ON;`) }()
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
+	if fkWasOn != 0 {
+		if _, err := s.db.Exec(`PRAGMA foreign_keys = OFF;`); err != nil {
+			return err
+		}
+		defer func() { _, _ = s.db.Exec(`PRAGMA foreign_keys = ON;`) }()
 	}
-	defer func() { _ = tx.Rollback() }()
 
 	stmts := []string{
+		`DROP TABLE IF EXISTS sites_new;`,
 		`CREATE TABLE sites_new (
 			id TEXT PRIMARY KEY,
 			group_id TEXT NOT NULL DEFAULT 'default',
@@ -860,20 +948,52 @@ func (s *Store) ensureSitesRuntimeSupportsASP() error {
 			capabilities_json TEXT NOT NULL DEFAULT '{}',
 			preferred_stream_mode TEXT NOT NULL DEFAULT '',
 			env_tags_json TEXT NOT NULL DEFAULT '[]',
-			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked','maintenance','archived'))
+			status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','revoked','maintenance','archived')),
+			proxy_site_id TEXT DEFAULT NULL REFERENCES sites(id) ON DELETE RESTRICT
 		);`,
-		`INSERT INTO sites_new (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash)
-			 SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash FROM sites;`,
+		`INSERT INTO sites_new (
+			id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify,
+			ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names,
+			custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound,
+			last_connected_at, last_error, created_at, archived_at, traffic_profile_id,
+			traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash,
+			site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode,
+			env_tags_json, status, proxy_site_id
+		)
+		SELECT
+			id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify,
+			ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names,
+			custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound,
+			last_connected_at, last_error, created_at, archived_at, traffic_profile_id,
+			traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash,
+			site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode,
+			env_tags_json, status,
+			CASE WHEN TRIM(COALESCE(proxy_site_id, '')) = '' THEN NULL ELSE TRIM(proxy_site_id) END
+		FROM sites;`,
 		`DROP TABLE sites;`,
 		`ALTER TABLE sites_new RENAME TO sites;`,
 		`CREATE INDEX IF NOT EXISTS idx_sites_group ON sites(group_id, created_at ASC, id ASC);`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_sites_site_base_id_hex ON sites(site_base_id_hex) WHERE site_base_id_hex <> '';`,
+		`CREATE INDEX IF NOT EXISTS idx_sites_proxy_site_id ON sites(proxy_site_id);`,
+		`CREATE TRIGGER IF NOT EXISTS trg_sites_status_insert
+			BEFORE INSERT ON sites
+			WHEN NEW.status NOT IN ('active','revoked','maintenance','archived')
+			BEGIN
+				SELECT RAISE(ABORT, 'invalid sites.status');
+			END;`,
+		`CREATE TRIGGER IF NOT EXISTS trg_sites_status_update
+			BEFORE UPDATE OF status ON sites
+			WHEN NEW.status NOT IN ('active','revoked','maintenance','archived')
+			BEGIN
+				SELECT RAISE(ABORT, 'invalid sites.status');
+			END;`,
 	}
 	for _, st := range stmts {
-		if _, err := tx.Exec(st); err != nil {
+		if _, err := s.db.Exec(st); err != nil {
 			return fmt.Errorf("upgrade sites runtime check: %w", err)
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // RecoverInterruptedRuns marks any leftover running collection runs as interrupted on startup.
@@ -1184,7 +1304,22 @@ func decodeStringMapJSON(raw string) map[string]string {
 	return out
 }
 
+func validateSiteProxyConfig(siteID, proxyURL, proxySiteID string) error {
+	trimmedURL := strings.TrimSpace(proxyURL)
+	trimmedSiteID := strings.TrimSpace(proxySiteID)
+	if trimmedURL != "" && trimmedSiteID != "" {
+		return ErrProxyConflict
+	}
+	if trimmedSiteID != "" && trimmedSiteID == strings.TrimSpace(siteID) {
+		return fmt.Errorf("%w: site %s cannot proxy through itself", ErrProxyConflict, strings.TrimSpace(siteID))
+	}
+	return nil
+}
+
 func (s *Store) CreateSite(ctx context.Context, site Site) error {
+	if err := validateSiteProxyConfig(site.ID, site.ProxyURL, site.ProxySiteID); err != nil {
+		return err
+	}
 	if site.TrafficProfile != nil {
 		if err := site.TrafficProfile.Validate(); err != nil {
 			return err
@@ -1226,13 +1361,13 @@ func (s *Store) CreateSite(ctx context.Context, site Site) error {
 		}
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO sites (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO sites (id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status, proxy_site_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		site.ID, groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth), boolToInt(site.TLSVerify), site.CACertPEM, site.TLSFingerprint, site.TLSJA3,
 		encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames),
 		encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams), strings.ToLower(strings.TrimSpace(site.PSKHex)),
 		site.CredentialRef, boolToInt(site.CredentialBound), site.LastConnectedAt, site.LastError, site.CreatedAt, site.ArchivedAt, site.TrafficProfileID, profileJSON, site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash,
-		siteBaseIDHex, site.MountType, capsJSON, preferredStreamMode, encodeStringSliceJSON(site.EnvTags), lifecycleStatus,
+		siteBaseIDHex, site.MountType, capsJSON, preferredStreamMode, encodeStringSliceJSON(site.EnvTags), lifecycleStatus, nullableForeignID(site.ProxySiteID),
 	)
 	return err
 }
@@ -1240,6 +1375,9 @@ func (s *Store) CreateSite(ctx context.Context, site Site) error {
 // UpdateSiteConfig atomically updates only configuration columns without overwriting
 // concurrent runtime status updates (last_connected_at, last_error, archived_at).
 func (s *Store) UpdateSiteConfig(ctx context.Context, site Site) error {
+	if err := validateSiteProxyConfig(site.ID, site.ProxyURL, site.ProxySiteID); err != nil {
+		return err
+	}
 	if site.TrafficProfile != nil {
 		if err := site.TrafficProfile.Validate(); err != nil {
 			return err
@@ -1253,9 +1391,9 @@ func (s *Store) UpdateSiteConfig(ctx context.Context, site Site) error {
 		site.TrafficProfileID = "nnep-http-raw-v1"
 	}
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, tls_verify = ?, ca_cert_pem = ?, tls_fingerprint = ?, tls_ja3 = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, credential_bound = ?, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = ?, deployed_traffic_hash = ?
+		`UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, proxy_site_id = ?, tls_verify = ?, ca_cert_pem = ?, tls_fingerprint = ?, tls_ja3 = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, credential_bound = ?, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = ?, deployed_traffic_hash = ?
 		 WHERE id = ?`,
-		groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth),
+		groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth), nullableForeignID(site.ProxySiteID),
 		boolToInt(site.TLSVerify), site.CACertPEM, site.TLSFingerprint, site.TLSJA3, encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames), encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams), boolToInt(site.CredentialBound), site.TrafficProfileID, trafficProfileJSON(site.TrafficProfile), site.TrafficProfileHash, site.PendingTrafficHash, site.DeployedTrafficHash, site.ID,
 	)
 	if err != nil {
@@ -1269,6 +1407,9 @@ func (s *Store) UpdateSiteConfig(ctx context.Context, site Site) error {
 }
 
 func (s *Store) UpdateSiteFromImport(ctx context.Context, site Site, clearArchived bool) error {
+	if err := validateSiteProxyConfig(site.ID, site.ProxyURL, site.ProxySiteID); err != nil {
+		return err
+	}
 	if site.TrafficProfile != nil {
 		if err := site.TrafficProfile.Validate(); err != nil {
 			return err
@@ -1286,14 +1427,14 @@ func (s *Store) UpdateSiteFromImport(ctx context.Context, site Site, clearArchiv
 		return err
 	}
 	siteBaseIDHex := strings.ToLower(strings.TrimSpace(site.SiteBaseIDHex))
-	query := `UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, tls_verify = ?, ca_cert_pem = ?, tls_fingerprint = ?, tls_ja3 = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, psk_hex = ?, credential_bound = 1, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = '', deployed_traffic_hash = ?, site_base_id_hex = ?, preferred_stream_mode = ?, env_tags_json = ?`
+	query := `UPDATE sites SET group_id = ?, name = ?, runtime = ?, endpoint = ?, proxy_url = ?, proxy_has_auth = ?, proxy_site_id = ?, tls_verify = ?, ca_cert_pem = ?, tls_fingerprint = ?, tls_ja3 = ?, custom_header_names = ?, custom_query_param_names = ?, custom_headers_json = ?, custom_query_params_json = ?, psk_hex = ?, credential_bound = 1, traffic_profile_id = ?, traffic_profile_json = ?, traffic_profile_hash = ?, pending_hash = '', deployed_traffic_hash = ?, site_base_id_hex = ?, preferred_stream_mode = ?, env_tags_json = ?`
 	if clearArchived {
 		query += `, archived_at = NULL, status = 'active'`
 	}
 	query += ` WHERE id = ?`
 	res, err := s.db.ExecContext(ctx,
 		query,
-		groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth),
+		groupID, site.Name, site.Runtime, site.Endpoint, site.ProxyURL, boolToInt(site.ProxyHasAuth), nullableForeignID(site.ProxySiteID),
 		boolToInt(site.TLSVerify), site.CACertPEM, site.TLSFingerprint, site.TLSJA3,
 		encodeStringSliceJSON(site.CustomHeaderNames), encodeStringSliceJSON(site.CustomQueryParamNames),
 		encodeStringMapJSON(site.CustomHeaders), encodeStringMapJSON(site.CustomQueryParams),
@@ -1372,7 +1513,30 @@ func (s *Store) SetSiteArchivedAt(ctx context.Context, siteID string, archivedAt
 }
 
 func (s *Store) DeleteSite(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM sites WHERE id = ?`, id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	refSites, err := querySiteRefsTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	refProxies, err := queryProxyRefsTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+
+	if len(refSites) > 0 || len(refProxies) > 0 {
+		return &SiteInUseAsProxyError{
+			SiteID:             id,
+			ReferencingSites:   refSites,
+			ReferencingProxies: refProxies,
+		}
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM sites WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -1380,7 +1544,7 @@ func (s *Store) DeleteSite(ctx context.Context, id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // RecordSiteConnectionResult atomically updates only connection status fields without
@@ -1556,13 +1720,13 @@ func (s *Store) GetAllSiteLatestRuns(ctx context.Context) (map[string]Collection
 
 func (s *Store) GetSite(ctx context.Context, id string) (*Site, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status
+		`SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, proxy_site_id, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status
 		 FROM sites WHERE id = ?`, id)
 	return scanSite(row)
 }
 
 func (s *Store) ListSites(ctx context.Context, includeArchived bool) ([]Site, error) {
-	q := `SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status FROM sites`
+	q := `SELECT id, group_id, name, runtime, endpoint, proxy_url, proxy_has_auth, proxy_site_id, tls_verify, ca_cert_pem, tls_fingerprint, tls_ja3, custom_header_names, custom_query_param_names, custom_headers_json, custom_query_params_json, psk_hex, credential_ref, credential_bound, last_connected_at, last_error, created_at, archived_at, traffic_profile_id, traffic_profile_json, traffic_profile_hash, pending_hash, deployed_traffic_hash, site_base_id_hex, mount_type, capabilities_json, preferred_stream_mode, env_tags_json, status FROM sites`
 	if !includeArchived {
 		q += ` WHERE archived_at IS NULL`
 	}
@@ -1594,9 +1758,9 @@ func scanSite(sc rowScanner) (*Site, error) {
 	var customHeadersMapJSON, customQueryParamsMapJSON string
 	var trafficProfileJSONRaw string
 	var capabilitiesJSONRaw, envTagsJSONRaw string
-	var lastConn, archived sql.NullString
+	var proxySiteID, lastConn, archived sql.NullString
 	err := sc.Scan(
-		&st.ID, &st.GroupID, &st.Name, &st.Runtime, &st.Endpoint, &st.ProxyURL, &proxyAuth, &tlsV, &st.CACertPEM, &st.TLSFingerprint, &st.TLSJA3,
+		&st.ID, &st.GroupID, &st.Name, &st.Runtime, &st.Endpoint, &st.ProxyURL, &proxyAuth, &proxySiteID, &tlsV, &st.CACertPEM, &st.TLSFingerprint, &st.TLSJA3,
 		&customHeaderNamesJSON, &customQueryParamNamesJSON, &customHeadersMapJSON, &customQueryParamsMapJSON, &st.PSKHex, &st.CredentialRef, &credB, &lastConn, &st.LastError, &st.CreatedAt, &archived, &st.TrafficProfileID, &trafficProfileJSONRaw, &st.TrafficProfileHash, &st.PendingTrafficHash, &st.DeployedTrafficHash,
 		&st.SiteBaseIDHex, &st.MountType, &capabilitiesJSONRaw, &st.PreferredStreamMode, &envTagsJSONRaw, &st.LifecycleStatus,
 	)
@@ -1608,6 +1772,9 @@ func scanSite(sc rowScanner) (*Site, error) {
 	}
 	if strings.TrimSpace(st.GroupID) == "" {
 		st.GroupID = DefaultGroupID
+	}
+	if proxySiteID.Valid {
+		st.ProxySiteID = strings.TrimSpace(proxySiteID.String)
 	}
 	st.CustomHeaderNames = decodeStringSliceJSON(customHeaderNamesJSON)
 	st.CustomQueryParamNames = decodeStringSliceJSON(customQueryParamNamesJSON)
@@ -2664,4 +2831,42 @@ func nonNilStrings(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+func querySiteRefsTx(ctx context.Context, tx *sql.Tx, siteID string) ([]SiteRef, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, name FROM sites WHERE proxy_site_id = ? ORDER BY created_at ASC, id ASC`, siteID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	refs := []SiteRef{}
+	for rows.Next() {
+		var ref SiteRef
+		if err := rows.Scan(&ref.ID, &ref.Name); err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
+}
+
+func queryProxyRefsTx(ctx context.Context, tx *sql.Tx, siteID string) ([]ProxyRef, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, name FROM tunnel_proxies WHERE outlet_site_id = ? ORDER BY created_at ASC, id ASC`, siteID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	refs := []ProxyRef{}
+	for rows.Next() {
+		var ref ProxyRef
+		if err := rows.Scan(&ref.ID, &ref.Name); err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
 }

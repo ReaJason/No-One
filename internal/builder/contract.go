@@ -1,9 +1,12 @@
 package builder
 
 import (
+	"noone/internal/builder/hooks"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/traffic"
 )
+
+type DotNetOptions = hooks.DotNetOptions
 
 type BuildRequest struct {
 	Runtime        string
@@ -11,6 +14,7 @@ type BuildRequest struct {
 	PSKHex         string
 	SiteBaseID     [envelope.SiteBaseIDSize]byte
 	TrafficProfile *traffic.TrafficProfile
+	DotNetOptions  *DotNetOptions
 }
 
 // ScriptProfile describes an available deployment profile for a runtime.
@@ -44,23 +48,25 @@ type ProbeResult struct {
 
 // BuildResult holds the generated output and contract metadata for a BuildRequest.
 type BuildResult struct {
-	Runtime            string                  `json:"runtime"`
-	Profile            string                  `json:"profile"`
-	Filename           string                  `json:"filename"`
-	ContentType        string                  `json:"content_type"`
-	Content            string                  `json:"content"`
-	DeployGuide        string                  `json:"deploy_guide"`
-	RollbackGuide      string                  `json:"rollback_guide"`
-	SHA256             string                  `json:"sha256"`
-	ConnectorSHA256    string                  `json:"connector_sha256,omitempty"`
-	SiteBaseIDHex      string                  `json:"site_base_id_hex"`
-	Artifacts          []Artifact              `json:"artifacts,omitempty"`
-	ConnectionPatch    *ConnectionPatch        `json:"connection_patch,omitempty"`
-	AvailableProfiles  []ScriptProfile         `json:"available_profiles,omitempty"`
-	TrafficProfile     *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
-	TrafficProfileID   string                  `json:"traffic_profile_id,omitempty"`
-	TrafficProfileHash string                  `json:"traffic_profile_hash,omitempty"`
-	Probe              *ProbeResult            `json:"probe,omitempty"`
+	Runtime              string                  `json:"runtime"`
+	Profile              string                  `json:"profile"`
+	Filename             string                  `json:"filename"`
+	ContentType          string                  `json:"content_type"`
+	Content              string                  `json:"content"`
+	DeployGuide          string                  `json:"deploy_guide"`
+	RollbackGuide        string                  `json:"rollback_guide"`
+	SHA256               string                  `json:"sha256"`
+	ConnectorSHA256      string                  `json:"connector_sha256,omitempty"`
+	SiteBaseIDHex        string                  `json:"site_base_id_hex"`
+	Artifacts            []Artifact              `json:"artifacts,omitempty"`
+	ConnectionPatch      *ConnectionPatch        `json:"connection_patch,omitempty"`
+	AvailableProfiles    []ScriptProfile         `json:"available_profiles,omitempty"`
+	TrafficProfile       *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+	TrafficProfileID     string                  `json:"traffic_profile_id,omitempty"`
+	TrafficProfileHash   string                  `json:"traffic_profile_hash,omitempty"`
+	Probe                *ProbeResult            `json:"probe,omitempty"`
+	TargetTier           string                  `json:"target_tier,omitempty"`
+	PreferredCipherSuite uint8                   `json:"preferred_cipher_suite,omitempty"`
 }
 
 // Generator is the control-plane interface implemented by internal/builder.

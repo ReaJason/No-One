@@ -640,13 +640,22 @@ func (s *Server) enrichMCPSiteWithPerm(st store.Site, p store.MCPSitePermission,
 }
 
 func (s *Server) formatMCPSite(st store.Site, permInfo map[string]any) map[string]any {
+	topoMeta := s.app.SiteProxyTopologyMeta(st.ID)
+	proxyMode := topoMeta.ProxyMode
+	if proxyMode == "" {
+		proxyMode = st.ProxyMode()
+	}
 	out := map[string]any{
 		"id":                       st.ID,
 		"group_id":                 st.GroupID,
 		"name":                     st.Name,
 		"runtime":                  st.Runtime,
 		"endpoint":                 st.Endpoint,
+		"proxy_mode":               proxyMode,
 		"proxy_url":                st.ProxyURL,
+		"proxy_site_id":            st.ProxySiteID,
+		"proxy_chain_depth":        topoMeta.ProxyChainDepth,
+		"proxy_chain_ids":          topoMeta.ProxyChainIDs,
 		"proxy_has_auth":           st.ProxyHasAuth,
 		"tls_verify":               st.TLSVerify,
 		"has_custom_ca":            st.CACertPEM != "",

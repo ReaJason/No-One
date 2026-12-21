@@ -661,16 +661,18 @@ if (!nnIsStream && nnGateOk) {
     byte[] nnCarrier = null;
     %s
     byte[] nnWire = %s;
-    if (nnWire != null && nnWire.length >= 72 && nnWire.length <= NN_MAX_WIRE_FRAME) {
+    if (nnWire != null && nnWire.length <= NN_MAX_WIRE_FRAME) {
         try {
+            boolean nnDuplexUp = nnWire.length >= 24 && (nnWire[2] & 255) == 0x3F && (nnWire[3] & 255) == 0x40;
+            boolean nnDuplexFrame = nnWire.length >= 64 && (nnWire[3] & 0x40) != 0;
             byte[][] nnAck = new byte[1][];
-            if ((nnWire[3] & 0x40) != 0) {
+            if (nnDuplexUp || nnDuplexFrame) {
                 if (nnStreamBridge != null && nnBridge(nnStreamBridge,
                         new Object[]{"handle_duplex", nnWire, request, response, NN_DUPLEX_FMT, nnAck})) {
                     if (nnAck[0] == null) return;
                     nnBinaryOut = nnAck[0];
                 }
-            } else {
+            } else if (nnWire.length >= 64) {
                 nnBinaryOut = nnBootstrapProcess(nnWire, request, application);
             }
         } catch (Throwable ignored) {

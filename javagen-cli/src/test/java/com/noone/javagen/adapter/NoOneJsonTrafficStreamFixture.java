@@ -81,12 +81,16 @@ final class NoOneJsonTrafficStreamFixture {
         return Base64.getUrlDecoder().decode(text.substring(prefix.length(), text.length() - 2));
     }
 
-    static byte[] jsonSse(byte[] body, byte[] psk, byte[] site, int expectedMode, byte[] expectedPayload) throws Exception {
+    static byte[] jsonSseWire(byte[] body) {
         String text = new String(body, StandardCharsets.UTF_8);
         String prefix = "data: {\"code\":0,\"msg\":\"ok\",\"data\":\"";
         if (!text.startsWith(prefix) || !text.endsWith("\"}\n\n")) throw new AssertionError(text);
         String encoded = text.substring(prefix.length(), text.length() - 4);
-        byte[] wire = Base64.getUrlDecoder().decode(encoded);
+        return Base64.getUrlDecoder().decode(encoded);
+    }
+
+    static byte[] jsonSse(byte[] body, byte[] psk, byte[] site, int expectedMode, byte[] expectedPayload) throws Exception {
+        byte[] wire = jsonSseWire(body);
         assertEquals(expectedMode, wire[2] & 15);
         if (expectedPayload == null) return wire;
         assertArrayEquals(expectedPayload, com.noone.javagen.Nnep2TestVectors.decryptResponsePayload(wire, psk, site));

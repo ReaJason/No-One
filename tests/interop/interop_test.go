@@ -83,7 +83,7 @@ func unpackResponse(t *testing.T, runtime string, keys envelope.DerivedKeys, now
 	}
 	header, plain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: now})
 	if errors.Is(err, envelope.ErrTimestampSkew) && len(wire) >= envelope.HeaderSize {
-		responseNow := binary.BigEndian.Uint32(wire[20:24])
+		responseNow := binary.BigEndian.Uint32(wire[24:28])
 		header, plain, err = envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: responseNow})
 	}
 	if err != nil {
@@ -151,7 +151,7 @@ func verifyEndpointOutputFile(t *testing.T, path string) {
 	}
 	text, _ := ntlv.GetString(echo, "text")
 	data, _ := ntlv.GetBytes(echo, "data")
-	if text != "NoOne NNEP/2.0" || !bytes.Equal(data, []byte{0, 1, 2, 0xfe, 0xff}) {
+	if text != "NoOne NNEP/3.0" || !bytes.Equal(data, []byte{0, 1, 2, 0xfe, 0xff}) {
 		t.Fatalf("[%s] echo response mismatch: %v", output.RuntimeName, echo)
 	}
 	meta, ok := ntlv.GetMap(echo, "meta")
@@ -162,7 +162,7 @@ func verifyEndpointOutputFile(t *testing.T, path string) {
 	if !ok || len(items) != 3 || items[0] != int32(1) || items[1] != int64(9007199254740991) || items[2] != true {
 		t.Fatalf("[%s] nested echo values mismatch: %#v", output.RuntimeName, meta)
 	}
-	t.Logf("[%s] verified NNEP/2.0 handshake, nested echo and negative checks (avg=%d us/op)", output.RuntimeName, output.AvgOpMicros)
+	t.Logf("[%s] verified NNEP/3.0 handshake, nested echo and negative checks (avg=%d us/op)", output.RuntimeName, output.AvgOpMicros)
 }
 
 func traceID(t *testing.T, value string) [envelope.TraceIDSize]byte {
@@ -179,83 +179,37 @@ func traceID(t *testing.T, value string) [envelope.TraceIDSize]byte {
 func generateJavaStreamFixture(t *testing.T) error {
 	t.Helper()
 	vectors, keys := goldenVectors(t)
-	salt, err := hex.DecodeString(vectors.Frames.EpochSaltHex)
+	clientSalt, err := hex.DecodeString(vectors.Frames.ClientSaltHex)
 	if err != nil {
 		return err
 	}
-	var epochSalt [4]byte
-	copy(epochSalt[:], salt)
-	var sequence uint64
-	pack := func(sessionSequence *uint64, mode uint8, flags uint8, streamID uint32, payload any) ([]byte, error) {
-		*sessionSequence++
-		sequence := *sessionSequence
-		var plain []byte
-		switch value := payload.(type) {
-		case nil:
-		case []byte:
-			plain = value
-		case map[string]any:
-			plain, err = ntlv.EncodeMap(value)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return envelope.PackFrame(keys, envelope.Header{
-			Mode: mode, Flags: flags, EndpointID: envelope.MakeEndpointID(keys.SiteBaseID, [envelope.WorkerSubIDSize]byte{}),
-			Nonce: envelope.MakeStreamNonce(epochSalt, sequence), StreamID: streamID,
-		}, plain)
-	}
-	frames := make([][]byte, 0, 14)
-	open, err := pack(&sequence, envelope.ModeStreamOpen, 0, 1, map[string]any{"target": "fs.download", "args": map[string]any{"path": filepath.Join(interopWorkDir(), "java-stream.bin")}})
+	hsPlain, err := ntlv.EncodeMap(map[string]any{
+		"op":          "session_open",
+		"suites":      []byte{byte(envelope.SuiteAES128CTRHMACSHA256)},
+		"client_salt": clientSalt,
+	})
 	if err != nil {
 		return err
 	}
-	frames = append(frames, open)
-	const downloadSize = 400002
-	const initialWindow = 262144
-	for _, increment := range []uint32{initialWindow, downloadSize - initialWindow} {
-		credit := make([]byte, 4)
-		binary.BigEndian.PutUint32(credit, increment)
-		window, err := pack(&sequence, envelope.ModeStreamWindow, 0, 1, credit)
-		if err != nil {
-			return err
-		}
-		frames = append(frames, window)
-	}
-	var uploadSequence uint64
-	uploadOpen, err := pack(&uploadSequence, envelope.ModeStreamOpen, 0, 3, map[string]any{"target": "fs.upload", "args": map[string]any{"path": filepath.Join(interopWorkDir(), "java-stream.bin.upload")}})
+	nonce, err := envelope.MakeStatelessNonce(vectors.Frames.TimestampUnix)
 	if err != nil {
 		return err
 	}
-	frames = append(frames, uploadOpen)
-	const uploadSize = 400002
-	remaining := uploadSize
-	for offset := 0; remaining > 0; {
-		length := min(remaining, 65536)
-		chunk := make([]byte, length)
-		for i := range chunk {
-			chunk[i] = byte((offset + i) * 31)
-		}
-		remaining -= length
-		offset += length
-		flags := uint8(0)
-		chunkWire, err := pack(&uploadSequence, envelope.ModeStreamData, flags, 3, chunk)
-		if err != nil {
-			return err
-		}
-		frames = append(frames, chunkWire)
-	}
-	closeWire, err := pack(&uploadSequence, envelope.ModeStreamClose, envelope.FlagFIN, 3, nil)
+	traceID, err := envelope.NewTraceID()
 	if err != nil {
 		return err
 	}
-	frames = append(frames, closeWire)
-	var output bytes.Buffer
-	for _, frame := range frames {
-		output.WriteString(hex.EncodeToString(frame))
-		output.WriteByte('\n')
+	sessionOpen, err := envelope.PackFrame(keys, envelope.Header{
+		Mode:        envelope.ModeHandshake,
+		CipherSuite: envelope.SuiteAES128CTRHMACSHA256,
+		EndpointID:  envelope.MakeEndpointID(keys.SiteBaseID, [envelope.WorkerSubIDSize]byte{}),
+		Nonce:       nonce,
+		TraceID:     traceID,
+	}, hsPlain)
+	if err != nil {
+		return err
 	}
-	return os.WriteFile(filepath.Join(testdataDir(), "java_stream_frames.hex"), output.Bytes(), 0o644)
+	return os.WriteFile(filepath.Join(testdataDir(), "java_stream_frames.hex"), []byte(hex.EncodeToString(sessionOpen)+"\n"), 0o644)
 }
 
 func TestVerifyJava8Interop(t *testing.T) {

@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -83,31 +84,67 @@ func startRawWSIntegrationEndpoint(t *testing.T, pskHex, gateHeader, gateValue s
 				return
 			}
 			defer conn.Close(websocket.StatusNormalClosure, "done")
-			srvMux, err := mux.NewSession(&integrationWSFrameTransport{conn: conn}, mux.Config{
-				Role:       mux.RoleServer,
-				Keys:       keys,
-				EndpointID: epID,
-				UnaryHandler: func(ctx context.Context, hdr envelope.Header, reqMap map[string]any) (map[string]any, uint8, error) {
-					if hdr.Mode == envelope.ModeHandshake {
-						raw, encErr := handshake.EncodeResponse(&handshake.EndpointCapabilities{
-							Status:         "ok",
-							BootInstanceID: "integration-raw-ws",
-							Runtime:        handshake.RuntimeInfo{Language: "java", Version: "17.0.0", WorkerModel: "resident"},
-							Capabilities: handshake.Capabilities{
-								MemoryResident:   true,
-								LocalCacheStore:  handshake.CacheCollectibleLoader,
-								WebSocketUpgrade: true,
-								StreamStaged:     true,
-								HostTrack:        "java_raw_ws",
-							},
-							BuiltinAPIs: []string{"sys.env_probe"},
-						})
-						if encErr != nil {
-							return nil, 0, encErr
-						}
-						m, decErr := ntlv.DecodeMap(raw)
-						return m, 0, decErr
-					}
+			tr := &integrationWSFrameTransport{conn: conn}
+			firstWire, err := tr.ReadFrame(r.Context())
+			if err != nil {
+				return
+			}
+			hsHdr, hsPlain, err := envelope.UnpackFrame(keys, firstWire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+			if err != nil || hsHdr.Mode != envelope.ModeHandshake {
+				return
+			}
+			hsReq, err := ntlv.DecodeMap(hsPlain)
+			if err != nil {
+				return
+			}
+			cSaltRaw, _ := ntlv.GetBytes(hsReq, "client_salt")
+			if len(cSaltRaw) != envelope.SessionSaltSize {
+				return
+			}
+			var clientSalt, serverSalt [envelope.SessionSaltSize]byte
+			copy(clientSalt[:], cSaltRaw)
+			if _, err := rand.Read(serverSalt[:]); err != nil {
+				return
+			}
+			suite := hsHdr.CipherSuite
+			if !envelope.ValidCipherSuite(suite) {
+				suite = envelope.DefaultCipherSuite
+			}
+			sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, suite, clientSalt, serverSalt)
+			if err != nil {
+				return
+			}
+			hsRespPlain, err := ntlv.EncodeMap(map[string]any{
+				"status":      "ok",
+				"suite":       int32(suite),
+				"server_salt": serverSalt[:],
+			})
+			if err != nil {
+				return
+			}
+			hsNonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+			if err != nil {
+				return
+			}
+			hsRespWire, err := envelope.PackFrame(keys, envelope.Header{
+				Mode:        envelope.ModeHandshake,
+				Flags:       envelope.FlagResponse,
+				CipherSuite: suite,
+				EndpointID:  epID,
+				Nonce:       hsNonce,
+				TraceID:     hsHdr.TraceID,
+			}, hsRespPlain)
+			if err != nil || tr.WriteFrame(r.Context(), hsRespWire) != nil {
+				return
+			}
+			sessCodec, err := envelope.NewSessionCodec(sessKeys, false)
+			if err != nil {
+				return
+			}
+			srvMux, err := mux.NewSession(tr, mux.Config{
+				Role:  mux.RoleServer,
+				Codec: sessCodec,
+				UnaryHandler: func(ctx context.Context, reqMap map[string]any) (map[string]any, uint8, error) {
 					return map[string]any{
 						"status":           "ok",
 						"boot_instance_id": "integration-raw-ws",
@@ -196,11 +233,12 @@ func startRawWSIntegrationEndpoint(t *testing.T, pskHex, gateHeader, gateValue s
 			return
 		}
 		respWire, err := envelope.PackFrame(keys, envelope.Header{
-			Mode:       hdr.Mode,
-			Flags:      envelope.FlagResponse,
-			EndpointID: epID,
-			Nonce:      nonce,
-			TraceID:    hdr.TraceID,
+			Mode:        hdr.Mode,
+			Flags:       envelope.FlagResponse,
+			CipherSuite: hdr.CipherSuite,
+			EndpointID:  epID,
+			Nonce:       nonce,
+			TraceID:     hdr.TraceID,
 		}, respPlain)
 		if err != nil {
 			http.Error(w, "pack error", http.StatusInternalServerError)

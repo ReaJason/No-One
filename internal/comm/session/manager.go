@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"noone/internal/assets"
@@ -15,7 +17,9 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/mux"
+	"noone/internal/comm/netdial"
 	"noone/internal/comm/ntlv"
+	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
 )
 
@@ -23,6 +27,20 @@ const (
 	DefaultProxyCooldownTTL = 10 * time.Minute
 	DefaultAsyncIdleTimeout = 5 * time.Minute
 )
+
+// StreamExtensionResolver selects the mux & bridge bundle for (hostTrack, runtimeTier).
+var StreamExtensionResolver = assets.StreamExtensionForEndpoint
+
+// EnsureStreamOptions configures unified stream session establishment for both
+// manual transport upgrade and tunnel proxy hops.
+type EnsureStreamOptions struct {
+	PreferredMode  handshake.TransportMode
+	AllowAutoStage bool
+	RecordCooldown bool
+	RequireTunnel  bool
+	LocalHello     *mux.MuxHello
+	PolicyPayload  []byte
+}
 
 type EndpointSession interface {
 	EndpointID() [envelope.EndpointIDSize]byte
@@ -34,9 +52,13 @@ type EndpointSession interface {
 	PluginList(ctx context.Context) (*PluginListResponse, error)
 	PluginUnload(ctx context.Context, pluginID string) (*PluginUnloadResponse, error)
 	OpenStream(ctx context.Context, target string, args map[string]any) (*mux.Stream, error)
+	EnsureStreamSession(ctx context.Context, opts EnsureStreamOptions) (*mux.Session, handshake.TransportMode, error)
 	UpgradeTransport(ctx context.Context, preferred handshake.TransportMode) (handshake.TransportMode, error)
 	DowngradeTransport(ctx context.Context) error
 	ActiveTransport() handshake.TransportMode
+	ActiveCipherSuite() envelope.CipherSuite
+	MuxSession() *mux.Session
+	CloseIdleConnections()
 	Revoke()
 }
 
@@ -48,7 +70,10 @@ type SiteSpec struct {
 	OperationURLs     []string
 	UploadURLs        []string
 	RouteStrategy     string
+	RouteKey          string
 	ProxyURL          string
+	DialContext       netdial.DialFunc
+	PoolOptions       netdial.PoolOptions
 	TLSVerify         bool
 	CACertPEM         string
 	TLSFingerprint    string
@@ -57,6 +82,10 @@ type SiteSpec struct {
 	CustomQueryParams map[string]string
 	TrafficProfile    *traffic.TrafficProfile
 	Timeout           time.Duration
+	Runtime           string
+	RuntimeFlags      uint32
+	PreferredSuites   []envelope.CipherSuite
+	DuplexConcurrency int
 	Revoked           bool
 }
 
@@ -106,12 +135,68 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 	}
 	epID := envelope.MakeEndpointID(spec.SiteBaseID, [envelope.WorkerSubIDSize]byte{})
 	siteID := spec.SiteID
+
+	preferredSuites := spec.PreferredSuites
+	if len(preferredSuites) == 0 {
+		preferredSuites = envelope.PreferredSuitesForRuntime(spec.Runtime, spec.RuntimeFlags)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if prev, exists := m.sites[spec.SiteID]; exists && prev.matches(spec, keys) && !prev.stackClosed.Load() {
+		if spec.Revoked {
+			m.revoked[spec.SiteID] = true
+			prev.closeStackAndMux()
+		} else {
+			delete(m.revoked, spec.SiteID)
+		}
+		return prev, nil
+	}
+
+	var stack *netdial.EndpointStack
+	if spec.Endpoint != "" {
+		var profFP, profJA3 string
+		if spec.TrafficProfile != nil {
+			profFP = spec.TrafficProfile.TLSFingerprint
+			profJA3 = spec.TrafficProfile.TLSJA3
+		}
+		rawFP, rawJA3 := tlsfp.ResolveEffectiveConfig(spec.TLSFingerprint, spec.TLSJA3, profFP, profJA3)
+		normFP, normJA3, _, verr := tlsfp.ValidateConfig(rawFP, rawJA3)
+		if verr != nil {
+			return nil, &carrier.TransportError{Code: carrier.ErrCodeInvalidTLSFP, Message: verr.Error(), Err: verr}
+		}
+		stack, err = netdial.NewEndpointStack(netdial.StackConfig{
+			RouteKey:       spec.RouteKey,
+			ProxyURL:       spec.ProxyURL,
+			DialContext:    spec.DialContext,
+			TLSVerify:      spec.TLSVerify,
+			CACertPEM:      spec.CACertPEM,
+			TLSFingerprint: normFP,
+			TLSJA3:         normJA3,
+			Pool:           spec.PoolOptions,
+		})
+		if err != nil {
+			switch {
+			case errors.Is(err, tlsfp.ErrInvalidCACert):
+				return nil, &carrier.TransportError{Code: carrier.ErrCodeInvalidTLSCA, Message: err.Error(), Err: err}
+			case errors.Is(err, tlsfp.ErrInvalidProxy), errors.Is(err, netdial.ErrProxyConflict):
+				return nil, &carrier.TransportError{Code: carrier.ErrCodeInvalidProxy, Message: err.Error(), Err: err}
+			default:
+				return nil, &carrier.TransportError{Code: carrier.ErrCodeInvalidTLSFP, Message: err.Error(), Err: err}
+			}
+		}
+	}
+
+	var registeredSess *endpointSession
 	cfg := carrier.EndpointConfig{
 		Endpoint:          spec.Endpoint,
 		OperationURLs:     spec.OperationURLs,
 		UploadURLs:        spec.UploadURLs,
 		RouteStrategy:     spec.RouteStrategy,
 		ProxyURL:          spec.ProxyURL,
+		DialContext:       spec.DialContext,
+		Stack:             stack,
 		TLSVerify:         spec.TLSVerify,
 		CACertPEM:         spec.CACertPEM,
 		TLSFingerprint:    spec.TLSFingerprint,
@@ -122,22 +207,11 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 		Timeout:           spec.Timeout,
 		Keys:              keys,
 		EndpointID:        epID,
+		PreferredSuites:   preferredSuites,
+		DuplexConcurrency: spec.DuplexConcurrency,
 		OnBootstrap: func(bootEP [envelope.EndpointIDSize]byte, stubBootID [8]byte) {
-			m.handleSiteBootstrap(siteID, bootEP, stubBootID)
+			m.handleSiteBootstrapFor(siteID, registeredSess, bootEP, stubBootID)
 		},
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if prev, exists := m.sites[spec.SiteID]; exists && prev.matches(spec, keys) {
-		if spec.Revoked {
-			m.revoked[spec.SiteID] = true
-			prev.closeMux()
-		} else {
-			delete(m.revoked, spec.SiteID)
-		}
-		return prev, nil
 	}
 
 	var unary carrier.UnaryCarrier
@@ -148,6 +222,9 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 			unary, err = carrier.NewUnaryHTTPCarrier(cfg)
 		}
 		if err != nil {
+			if stack != nil {
+				stack.Close()
+			}
 			return nil, err
 		}
 	}
@@ -158,16 +235,22 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 	}
 
 	sess := &endpointSession{
-		mgr:        m,
-		siteID:     spec.SiteID,
-		keys:       keys,
-		cfg:        cfg,
-		unary:      unary,
-		endpointID: epID,
-		replay:     envelope.NewReplayCache(),
-		instances:  NewInstanceCache(MaxTrackedInstancesPerSite),
-		activeMode: handshake.TransportUnaryHTTP,
+		mgr:             m,
+		siteID:          spec.SiteID,
+		routeKey:        spec.RouteKey,
+		hasCustomDial:   spec.DialContext != nil,
+		keys:            keys,
+		cfg:             cfg,
+		stack:           stack,
+		unary:           unary,
+		endpointID:      epID,
+		replay:          envelope.NewReplayCache(),
+		instances:       NewInstanceCache(MaxTrackedInstancesPerSite),
+		activeMode:      handshake.TransportUnaryHTTP,
+		activeSuite:     0,
+		preferredSuites: preferredSuites,
 	}
+	registeredSess = sess
 	m.sites[spec.SiteID] = sess
 	m.bindBaseIDLocked(spec.SiteBaseID, spec.SiteID)
 	if spec.Revoked {
@@ -184,9 +267,11 @@ func resetSessionOnBootstrap(sess *endpointSession, epID [envelope.EndpointIDSiz
 	}
 	sess.instances.ResetBootstrap(epID, stubBootID, now)
 	sess.mu.Lock()
+	sess.resetEpoch++
 	sess.caps = nil
 	sess.endpointID = epID
 	sess.activeMode = handshake.TransportUnaryHTTP
+	sess.activeSuite = 0
 	sess.manualUpgraded = false
 	sess.preferredStreamMode = ""
 	muxSession := sess.muxSess
@@ -197,10 +282,13 @@ func resetSessionOnBootstrap(sess *endpointSession, epID [envelope.EndpointIDSiz
 	}
 }
 
-func (m *Manager) handleSiteBootstrap(siteID string, epID [envelope.EndpointIDSize]byte, stubBootID [8]byte) {
+func (m *Manager) handleSiteBootstrapFor(siteID string, target *endpointSession, epID [envelope.EndpointIDSize]byte, stubBootID [8]byte) {
 	m.mu.Lock()
 	sess := m.sites[siteID]
 	m.mu.Unlock()
+	if target != nil && sess != target {
+		return
+	}
 	resetSessionOnBootstrap(sess, epID, stubBootID, m.nowFunc())
 }
 
@@ -258,7 +346,8 @@ func (m *Manager) GetSession(siteID string) (EndpointSession, bool) {
 	return s, ok
 }
 
-// RevokeSite immediately marks siteID revoked in memory and terminates any active MuxSession.
+// RevokeSite immediately marks siteID revoked in memory and tears down both active MuxSession
+// and the site's EndpointStack (releasing all idle and active connections).
 func (m *Manager) RevokeSite(siteID string) {
 	m.mu.Lock()
 	m.revoked[siteID] = true
@@ -266,7 +355,7 @@ func (m *Manager) RevokeSite(siteID string) {
 	m.mu.Unlock()
 
 	if s != nil {
-		s.closeMux()
+		s.closeStackAndMux()
 	}
 }
 
@@ -277,21 +366,28 @@ func (m *Manager) IsRevoked(siteID string) bool {
 }
 
 type endpointSession struct {
-	mgr       *Manager
-	siteID    string
-	keys      envelope.DerivedKeys
-	cfg       carrier.EndpointConfig
-	unary     carrier.UnaryCarrier
-	replay    *envelope.ReplayCache
-	instances *InstanceCache
+	mgr             *Manager
+	siteID          string
+	routeKey        string
+	hasCustomDial   bool
+	keys            envelope.DerivedKeys
+	cfg             carrier.EndpointConfig
+	stack           *netdial.EndpointStack
+	unary           carrier.UnaryCarrier
+	replay          *envelope.ReplayCache
+	instances       *InstanceCache
+	preferredSuites []envelope.CipherSuite
 
 	mu                  sync.Mutex
 	upgradeMu           sync.Mutex
+	stackClosed         atomic.Bool
+	resetEpoch          uint64
 	endpointID          [envelope.EndpointIDSize]byte
 	caps                *handshake.EndpointCapabilities
 	cooldowns           handshake.LinkCooldowns
 	muxSess             *mux.Session
 	activeMode          handshake.TransportMode
+	activeSuite         envelope.CipherSuite
 	manualUpgraded      bool
 	preferredStreamMode handshake.TransportMode
 }
@@ -299,6 +395,8 @@ type endpointSession struct {
 func (s *endpointSession) matches(spec SiteSpec, keys envelope.DerivedKeys) bool {
 	return s.siteID == spec.SiteID && s.keys.SiteBaseID == spec.SiteBaseID &&
 		hmac.Equal(s.cfg.Keys.PRK[:], keys.PRK[:]) &&
+		s.routeKey == spec.RouteKey &&
+		s.hasCustomDial == (spec.DialContext != nil) &&
 		s.cfg.Endpoint == spec.Endpoint && s.cfg.ProxyURL == spec.ProxyURL &&
 		reflect.DeepEqual(s.cfg.OperationURLs, spec.OperationURLs) &&
 		reflect.DeepEqual(s.cfg.UploadURLs, spec.UploadURLs) &&
@@ -329,6 +427,39 @@ func (s *endpointSession) ActiveTransport() handshake.TransportMode {
 	return handshake.TransportUnaryHTTP
 }
 
+func (s *endpointSession) ActiveCipherSuite() envelope.CipherSuite {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.muxSess != nil && !s.muxSess.IsClosed() {
+		return s.muxSess.CipherSuite()
+	}
+	if envelope.ValidCipherSuite(s.activeSuite) {
+		return s.activeSuite
+	}
+	if len(s.preferredSuites) > 0 && envelope.ValidCipherSuite(s.preferredSuites[0]) {
+		return s.preferredSuites[0]
+	}
+	return envelope.DefaultCipherSuite
+}
+
+func (s *endpointSession) MuxSession() *mux.Session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.muxSess != nil && !s.muxSess.IsClosed() {
+		return s.muxSess
+	}
+	return nil
+}
+
+func (s *endpointSession) CloseIdleConnections() {
+	if s.stack != nil {
+		s.stack.CloseIdleConnections()
+	}
+	if s.unary != nil {
+		s.unary.CloseIdleConnections()
+	}
+}
+
 func (s *endpointSession) Revoke() {
 	s.mgr.RevokeSite(s.siteID)
 }
@@ -341,6 +472,14 @@ func (s *endpointSession) closeMux() {
 	s.mu.Unlock()
 	if ms != nil {
 		_ = ms.Close()
+	}
+}
+
+func (s *endpointSession) closeStackAndMux() {
+	s.stackClosed.Store(true)
+	s.closeMux()
+	if s.stack != nil {
+		s.stack.Close()
 	}
 }
 
@@ -358,7 +497,7 @@ func (s *endpointSession) closeMuxIf(target *mux.Session) {
 }
 
 func (s *endpointSession) close() {
-	s.closeMux()
+	s.closeStackAndMux()
 	if s.unary != nil {
 		s.unary.CloseIdleConnections()
 	}
@@ -407,6 +546,9 @@ func (s *endpointSession) Handshake(ctx context.Context) (*handshake.EndpointCap
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	startEpoch := s.resetEpoch
+	s.mu.Unlock()
 	respHdr, respPlain, err := s.exchangeRaw(ctx, envelope.ModeHandshake, 0, reqBytes)
 	if err != nil {
 		return nil, err
@@ -428,9 +570,14 @@ func (s *endpointSession) Handshake(ctx context.Context) (*handshake.EndpointCap
 	}
 
 	s.mu.Lock()
-	s.endpointID = respHdr.EndpointID
-	s.caps = ec.Clone()
-	snap := s.caps.Clone()
+	if s.resetEpoch == startEpoch {
+		s.endpointID = respHdr.EndpointID
+		if envelope.ValidCipherSuite(respHdr.CipherSuite) {
+			s.activeSuite = respHdr.CipherSuite
+		}
+		s.caps = ec.Clone()
+	}
+	snap := ec.Clone()
 	s.mu.Unlock()
 	return snap, nil
 }
@@ -465,68 +612,166 @@ func (s *endpointSession) OpenStream(ctx context.Context, target string, args ma
 			Message: "endpoint instance stream extension is not staged; manual upgrade required",
 		}
 	}
-	muxSess, err := s.ensureMuxSession(ctx, caps, preferred)
+	muxSess, _, err := s.EnsureStreamSession(ctx, EnsureStreamOptions{
+		PreferredMode:  preferred,
+		AllowAutoStage: false,
+		RecordCooldown: true,
+	})
 	if err != nil {
 		return nil, err
 	}
 	return muxSess.OpenStream(ctx, target, args)
 }
 
-func (s *endpointSession) ensureMuxSession(ctx context.Context, caps *handshake.EndpointCapabilities, preferred handshake.TransportMode) (*mux.Session, error) {
+// EnsureStreamSession unifies manual transport upgrade and tunnel hop session preparation.
+// It performs singleflight idempotent staging, persistent NNEP/3.0 carrier dial, MUX_HELLO
+// negotiation, optional POLICY_SYNC push, and automatic re-staging on BootInstanceID change.
+func (s *endpointSession) EnsureStreamSession(ctx context.Context, opts EnsureStreamOptions) (*mux.Session, handshake.TransportMode, error) {
 	s.upgradeMu.Lock()
 	defer s.upgradeMu.Unlock()
-	return s.ensureMuxSessionLocked(ctx, caps, preferred)
-}
 
-func (s *endpointSession) ensureMuxSessionLocked(ctx context.Context, caps *handshake.EndpointCapabilities, preferred handshake.TransportMode) (*mux.Session, error) {
 	if s.isRevoked() {
-		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
+		return nil, handshake.TransportUnaryHTTP, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
 	}
+	if err := validatePreferredStreamMode(opts.PreferredMode); err != nil {
+		return nil, handshake.TransportUnaryHTTP, err
+	}
+
 	s.mu.Lock()
 	existing := s.muxSess
 	existingMode := s.activeMode
 	s.mu.Unlock()
-	if existing != nil && !existing.IsClosed() && (preferred == "" || preferred == "auto" || preferred == existingMode) {
-		return existing, nil
+	if existing != nil && !existing.IsClosed() && (opts.PreferredMode == "" || opts.PreferredMode == "auto" || opts.PreferredMode == existingMode) {
+		if opts.RequireTunnel {
+			if hello, ok := existing.NegotiatedHello(); ok && !hello.TunnelSupported() {
+				return nil, handshake.TransportUnaryHTTP, &SessionError{
+					Code:    ErrCodeTunnelUnsupported,
+					Message: "endpoint mux engine does not support tunnel proxy streams",
+				}
+			}
+		}
+		if len(opts.PolicyPayload) >= 2 {
+			wantEpoch := binary.BigEndian.Uint16(opts.PolicyPayload[:2])
+			if existing.AppliedPolicyEpoch() != wantEpoch {
+				if _, err := existing.SendPolicySync(ctx, opts.PolicyPayload); err != nil {
+					return nil, handshake.TransportUnaryHTTP, err
+				}
+			}
+		}
+		return existing, existingMode, nil
 	}
 
+	caps, err := s.Capabilities(ctx)
+	if err != nil {
+		return nil, handshake.TransportUnaryHTTP, err
+	}
 	if caps == nil || !caps.Capabilities.MemoryResident {
-		return nil, &SessionError{
+		return nil, handshake.TransportUnaryHTTP, &SessionError{
 			Code:    ErrCodeStreamUnsupported,
 			Message: "endpoint is stateless and does not support persistent streams",
 		}
 	}
+	if len(handshake.EffectiveStreamTransports(caps.Capabilities, nil, s.mgr.nowFunc())) == 0 {
+		return nil, handshake.TransportUnaryHTTP, &SessionError{
+			Code:    ErrCodeStreamUnsupported,
+			Message: "endpoint has no stream transport capability",
+		}
+	}
 
+	s.mu.Lock()
+	epID := s.endpointID
+	s.mu.Unlock()
+
+	alreadyStaged := caps.Capabilities.StreamStaged && s.instances.IsStreamStaged(epID)
+	if !alreadyStaged {
+		if !opts.AllowAutoStage {
+			return nil, handshake.TransportUnaryHTTP, &SessionError{
+				Code:    ErrCodeProxyHopNotStaged,
+				Message: "endpoint stream extension is not staged",
+			}
+		}
+		caps, err = s.stageStreamExtensionLocked(ctx, caps)
+		if err != nil {
+			return nil, handshake.TransportUnaryHTTP, err
+		}
+	}
+
+	muxSess, mode, err := s.dialMuxSessionLocked(ctx, caps, opts)
+	if err != nil && alreadyStaged && opts.AllowAutoStage && s.unary != nil && ctx.Err() == nil && hasLocalStreamBundle(caps.Capabilities.HostTrack, caps.Capabilities.RuntimeTier) {
+		if refreshedCaps, refreshErr := s.refreshStreamExtensionLocked(ctx, caps); refreshErr == nil {
+			s.mu.Lock()
+			s.cooldowns = handshake.LinkCooldowns{}
+			s.mu.Unlock()
+			caps = refreshedCaps
+			muxSess, mode, err = s.dialMuxSessionLocked(ctx, caps, opts)
+		}
+	}
+	if err != nil {
+		return nil, handshake.TransportUnaryHTTP, err
+	}
+	if muxSess.IsClosed() {
+		s.closeMuxIf(muxSess)
+		return nil, handshake.TransportUnaryHTTP, &SessionError{
+			Code:    ErrCodeStreamUnsupported,
+			Message: "stream session closed immediately after upgrade",
+		}
+	}
+
+	s.mu.Lock()
+	if opts.RecordCooldown {
+		s.manualUpgraded = true
+		s.preferredStreamMode = opts.PreferredMode
+	}
+	s.mu.Unlock()
+	return muxSess, mode, nil
+}
+
+func (s *endpointSession) dialMuxSessionLocked(ctx context.Context, caps *handshake.EndpointCapabilities, opts EnsureStreamOptions) (*mux.Session, handshake.TransportMode, error) {
 	now := s.mgr.nowFunc()
 	s.mu.Lock()
 	candidates := handshake.EffectiveStreamTransports(caps.Capabilities, &s.cooldowns, now)
-	if preferred != "" && preferred != "auto" {
+	if opts.PreferredMode != "" && opts.PreferredMode != "auto" {
 		candidates = nil
-		if streamCapabilityAvailable(caps.Capabilities, preferred) && !s.cooldowns.IsBlocked(preferred, now) {
-			candidates = []handshake.TransportMode{preferred}
+		if streamCapabilityAvailable(caps.Capabilities, opts.PreferredMode) && !s.cooldowns.IsBlocked(opts.PreferredMode, now) {
+			candidates = []handshake.TransportMode{opts.PreferredMode}
 		}
 	}
 	epID := s.endpointID
 	s.mu.Unlock()
 
 	if len(candidates) == 0 {
-		return nil, &SessionError{
+		return nil, handshake.TransportUnaryHTTP, &SessionError{
 			Code:    ErrCodeStreamUnsupported,
 			Message: "no stream carrier currently available",
 		}
 	}
 
+	localHello := mux.DefaultControllerMuxHello()
+	if opts.LocalHello != nil {
+		localHello = *opts.LocalHello
+	}
+
 	var lastErr error
+	var capacityRejected bool
 	for _, mode := range candidates {
-		sc, err := s.buildStreamCarrier(mode, epID)
+		sc, err := s.buildStreamCarrier(mode, epID, caps)
 		if err != nil {
 			lastErr = err
 			continue
 		}
-		tr, dialErr := sc.Dial(ctx)
+		if opts.RequireTunnel && sc.MaxFrameBytes() <= carrier.MinTunnelCarrierFrameBytes {
+			capacityRejected = true
+			lastErr = &SessionError{
+				Code:    carrier.ErrCodeCarrierCapacityTooSmall,
+				Message: fmt.Sprintf("stream carrier %s max frame %d bytes is insufficient for tunnel proxy", mode, sc.MaxFrameBytes()),
+			}
+			continue
+		}
+
+		dialed, dialErr := sc.Dial(ctx)
 		if dialErr != nil {
 			lastErr = dialErr
-			if ctx.Err() == nil {
+			if opts.RecordCooldown && ctx.Err() == nil {
 				s.mu.Lock()
 				s.cooldowns.Block(mode, s.mgr.nowFunc().Add(s.mgr.proxyCooldownTTL))
 				s.mu.Unlock()
@@ -535,76 +780,83 @@ func (s *endpointSession) ensureMuxSessionLocked(ctx context.Context, caps *hand
 		}
 
 		idleTimeout := mux.DefaultIdleTimeout
-		keepaliveInterval := time.Duration(0)
 		if mode != handshake.TransportHTTPDuplex {
 			idleTimeout = DefaultAsyncIdleTimeout
-			keepaliveInterval = mux.DefaultKeepaliveInterval
 		}
 
-		muxSess, err := mux.NewSession(tr, mux.Config{
+		muxSess, err := mux.NewSession(dialed.Transport, mux.Config{
 			Role:              mux.RoleClient,
-			Keys:              s.keys,
-			EndpointID:        epID,
+			Codec:             dialed.Codec,
+			LocalHello:        &localHello,
+			CarrierMaxFrame:   sc.MaxFrameBytes(),
 			IdleTimeout:       idleTimeout,
-			KeepaliveInterval: keepaliveInterval,
+			KeepaliveInterval: mux.DefaultKeepaliveInterval,
 			CheckRevoked: func() bool {
 				return s.isRevoked()
 			},
 		})
 		if err != nil {
-			_ = tr.Close()
+			_ = dialed.Transport.Close()
 			lastErr = err
 			continue
 		}
 
-		if mode == handshake.TransportHTTPDuplex {
-			probeCtx := ctx
-			var cancelProbe context.CancelFunc
-			if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-				timeout := s.cfg.Timeout
-				if timeout <= 0 {
-					timeout = carrier.DefaultTimeout
-				}
-				probeCtx, cancelProbe = context.WithTimeout(ctx, timeout)
+		helloCtx := ctx
+		var cancelHello context.CancelFunc
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			timeout := s.cfg.Timeout
+			if timeout <= 0 {
+				timeout = carrier.DefaultTimeout
 			}
-			probeErr := muxSess.SendKeepalive(probeCtx)
-			if cancelProbe != nil {
-				cancelProbe()
+			helloCtx, cancelHello = context.WithTimeout(ctx, timeout)
+		}
+		effHello, helloErr := muxSess.ExchangeMuxHello(helloCtx, localHello)
+		if cancelHello != nil {
+			cancelHello()
+		}
+		if helloErr != nil {
+			_ = muxSess.Close()
+			lastErr = helloErr
+			if opts.RecordCooldown && ctx.Err() == nil {
+				s.mu.Lock()
+				s.cooldowns.Block(mode, s.mgr.nowFunc().Add(s.mgr.proxyCooldownTTL))
+				s.mu.Unlock()
 			}
-			if probeErr == nil && muxSess.IsClosed() {
-				probeErr = mux.ErrSessionClosed
+			continue
+		}
+
+		if opts.RequireTunnel && !effHello.TunnelSupported() {
+			_ = muxSess.Close()
+			return nil, handshake.TransportUnaryHTTP, &SessionError{
+				Code:    ErrCodeTunnelUnsupported,
+				Message: "endpoint mux engine does not support tunnel proxy streams",
 			}
-			if probeErr != nil {
+		}
+
+		if len(opts.PolicyPayload) > 0 {
+			if _, pErr := muxSess.SendPolicySync(ctx, opts.PolicyPayload); pErr != nil {
 				_ = muxSess.Close()
-				lastErr = probeErr
-				if ctx.Err() == nil {
-					s.mu.Lock()
-					s.cooldowns.Block(mode, s.mgr.nowFunc().Add(s.mgr.proxyCooldownTTL))
-					s.mu.Unlock()
-				}
-				continue
+				return nil, handshake.TransportUnaryHTTP, pErr
 			}
 		}
 
 		var toClose *mux.Session
 		s.mu.Lock()
-		if s.muxSess != nil && !s.muxSess.IsClosed() && (preferred == "" || preferred == "auto" || s.activeMode == mode) {
-			toClose = muxSess
-			muxSess = s.muxSess
-		} else {
-			toClose = s.muxSess
-			s.muxSess = muxSess
-			s.activeMode = mode
-		}
+		toClose = s.muxSess
+		s.muxSess = muxSess
+		s.activeMode = mode
+		s.activeSuite = dialed.Suite
 		s.mu.Unlock()
 		if toClose != nil && toClose != muxSess {
 			_ = toClose.Close()
 		}
-
-		return muxSess, nil
+		return muxSess, mode, nil
 	}
 
-	return nil, &SessionError{
+	if capacityRejected {
+		return nil, handshake.TransportUnaryHTTP, lastErr
+	}
+	return nil, handshake.TransportUnaryHTTP, &SessionError{
 		Code:    ErrCodeStreamUnsupported,
 		Message: fmt.Sprintf("all stream carriers failed: %v", lastErr),
 		Err:     lastErr,
@@ -612,67 +864,16 @@ func (s *endpointSession) ensureMuxSessionLocked(ctx context.Context, caps *hand
 }
 
 func (s *endpointSession) UpgradeTransport(ctx context.Context, preferred handshake.TransportMode) (handshake.TransportMode, error) {
-	s.upgradeMu.Lock()
-	defer s.upgradeMu.Unlock()
-	if s.isRevoked() {
-		return handshake.TransportUnaryHTTP, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
-	}
-	if err := validatePreferredStreamMode(preferred); err != nil {
-		return handshake.TransportUnaryHTTP, err
-	}
-	caps, err := s.Capabilities(ctx)
-	if err != nil {
-		return handshake.TransportUnaryHTTP, err
-	}
-	if caps == nil || !caps.Capabilities.MemoryResident {
-		return handshake.TransportUnaryHTTP, &SessionError{Code: ErrCodeStreamUnsupported, Message: "endpoint is stateless and does not support persistent streams"}
-	}
-	if len(handshake.EffectiveStreamTransports(caps.Capabilities, nil, s.mgr.nowFunc())) == 0 {
-		return handshake.TransportUnaryHTTP, &SessionError{Code: ErrCodeStreamUnsupported, Message: "endpoint has no stream transport capability"}
-	}
-	s.mu.Lock()
-	manual := s.manualUpgraded
-	active := s.activeMode
-	muxSess := s.muxSess
-	epID := s.endpointID
-	s.mu.Unlock()
-	if manual && muxSess != nil && !muxSess.IsClosed() && (preferred == "" || preferred == "auto" || preferred == active) {
-		return active, nil
-	}
-	alreadyStaged := caps.Capabilities.StreamStaged && s.instances.IsStreamStaged(epID)
-	if !alreadyStaged {
-		caps, err = s.stageStreamExtensionLocked(ctx, caps)
-		if err != nil {
-			return handshake.TransportUnaryHTTP, err
-		}
-	}
-	muxSess, err = s.ensureMuxSessionLocked(ctx, caps, preferred)
-	if err != nil && alreadyStaged && s.unary != nil && ctx.Err() == nil && hasLocalStreamBundle(caps.Capabilities.HostTrack) {
-		if refreshedCaps, refreshErr := s.refreshStreamExtensionLocked(ctx, caps); refreshErr == nil {
-			s.mu.Lock()
-			s.cooldowns = handshake.LinkCooldowns{}
-			s.mu.Unlock()
-			caps = refreshedCaps
-			muxSess, err = s.ensureMuxSessionLocked(ctx, caps, preferred)
-		}
-	}
-	if err != nil {
-		return handshake.TransportUnaryHTTP, err
-	}
-	if muxSess.IsClosed() {
-		s.closeMuxIf(muxSess)
-		return handshake.TransportUnaryHTTP, &SessionError{Code: ErrCodeStreamUnsupported, Message: "stream session closed immediately after upgrade"}
-	}
-	s.mu.Lock()
-	s.manualUpgraded = true
-	s.preferredStreamMode = preferred
-	active = s.activeMode
-	s.mu.Unlock()
-	return active, nil
+	_, mode, err := s.EnsureStreamSession(ctx, EnsureStreamOptions{
+		PreferredMode:  preferred,
+		AllowAutoStage: true,
+		RecordCooldown: true,
+	})
+	return mode, err
 }
 
-func hasLocalStreamBundle(hostTrack string) bool {
-	_, err := assets.StreamExtensionForTrack(hostTrack)
+func hasLocalStreamBundle(hostTrack string, runtimeTier uint8) bool {
+	_, err := StreamExtensionResolver(hostTrack, runtimeTier)
 	return err == nil
 }
 
@@ -680,7 +881,7 @@ func (s *endpointSession) stageStreamExtensionLocked(ctx context.Context, caps *
 	if s.unary == nil {
 		return nil, &SessionError{Code: ErrCodeStreamUnsupported, Message: "transport staging requires a unary HTTP carrier"}
 	}
-	bundle, err := assets.StreamExtensionForTrack(caps.Capabilities.HostTrack)
+	bundle, err := StreamExtensionResolver(caps.Capabilities.HostTrack, caps.Capabilities.RuntimeTier)
 	if err != nil {
 		return nil, &SessionError{Code: ErrCodeStreamUnsupported, Message: err.Error(), Err: err}
 	}
@@ -831,9 +1032,21 @@ func validatePreferredStreamMode(mode handshake.TransportMode) error {
 	return &SessionError{Code: ErrCodeStreamUnsupported, Message: fmt.Sprintf("unsupported preferred stream transport %q", mode)}
 }
 
-func (s *endpointSession) buildStreamCarrier(mode handshake.TransportMode, epID [envelope.EndpointIDSize]byte) (carrier.StreamCarrier, error) {
+func (s *endpointSession) buildStreamCarrier(mode handshake.TransportMode, epID [envelope.EndpointIDSize]byte, caps *handshake.EndpointCapabilities) (carrier.StreamCarrier, error) {
 	cfg := s.cfg
 	cfg.EndpointID = epID
+	cfg.Stack = s.stack
+	if caps != nil && len(caps.Capabilities.CipherSuites) > 0 {
+		suites := make([]envelope.CipherSuite, 0, len(caps.Capabilities.CipherSuites))
+		for _, b := range caps.Capabilities.CipherSuites {
+			if envelope.ValidCipherSuite(envelope.CipherSuite(b)) {
+				suites = append(suites, envelope.CipherSuite(b))
+			}
+		}
+		if len(suites) > 0 {
+			cfg.PreferredSuites = suites
+		}
+	}
 	switch mode {
 	case handshake.TransportWebSocket:
 		return carrier.NewWebSocketCarrier(cfg)
@@ -881,11 +1094,62 @@ func (s *endpointSession) exchangeRawWithCarrier(ctx context.Context, mode, flag
 
 	s.mu.Lock()
 	activeMux := s.muxSess
+	epID := s.endpointID
+	suite := s.activeSuite
 	s.mu.Unlock()
-	if activeMux != nil && !activeMux.IsClosed() && !unaryOnly {
-		respHdr, respPlain, err := activeMux.ExchangeUnary(ctx, mode, flags, plaintext)
+	suiteLocked := envelope.ValidCipherSuite(suite)
+	candidates := []envelope.CipherSuite{suite}
+	if !suiteLocked && mode == envelope.ModeHandshake {
+		candidates = nil
+		seen := make(map[envelope.CipherSuite]bool, 4)
+		for _, candidate := range s.preferredSuites {
+			if envelope.ValidCipherSuite(candidate) && !seen[candidate] {
+				seen[candidate] = true
+				candidates = append(candidates, candidate)
+			}
+		}
+		if len(candidates) == 0 {
+			candidates = []envelope.CipherSuite{
+				envelope.SuiteAES128GCM,
+				envelope.SuiteAES128CTRHMACSHA256,
+				envelope.SuiteChaCha20HMACSHA256,
+			}
+		}
+		suite = candidates[0]
+	} else if !suiteLocked {
+		if len(s.preferredSuites) > 0 && envelope.ValidCipherSuite(s.preferredSuites[0]) {
+			suite = s.preferredSuites[0]
+		} else {
+			suite = envelope.DefaultCipherSuite
+		}
+		candidates = []envelope.CipherSuite{suite}
+	}
+
+	// StreamID=0 UnaryRPC over persistent NNEP/3.0 mux session (mode 0x0 only; ModeHandshake uses stateless unary).
+	if activeMux != nil && !activeMux.IsClosed() && !unaryOnly && mode == envelope.ModeUnaryRPC {
+		var sessFlags uint8
+		if flags&envelope.FlagGzip != 0 {
+			sessFlags |= envelope.SessFlagGzip
+		}
+		if flags&envelope.FlagError != 0 {
+			sessFlags |= envelope.SessFlagError
+		}
+		sessHdr, respPlain, err := activeMux.ExchangeUnary(ctx, envelope.ModeUnaryRPC, sessFlags, plaintext)
 		if err == nil {
-			return respHdr, respPlain, nil
+			mappedFlags := envelope.FlagResponse
+			if sessHdr.Flags&envelope.SessFlagError != 0 {
+				mappedFlags |= envelope.FlagError
+			}
+			if sessHdr.Flags&envelope.SessFlagGzip != 0 {
+				mappedFlags |= envelope.FlagGzip
+			}
+			return envelope.Header{
+				Version:     envelope.ProtocolVer,
+				Mode:        sessHdr.Mode,
+				Flags:       mappedFlags,
+				CipherSuite: activeMux.CipherSuite(),
+				EndpointID:  epID,
+			}, respPlain, nil
 		}
 		if s.isRevoked() || errors.Is(err, mux.ErrSessionRevoked) {
 			return envelope.Header{}, nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
@@ -904,32 +1168,43 @@ func (s *endpointSession) exchangeRawWithCarrier(ctx context.Context, mode, flag
 	}
 
 	nowUnix := uint32(s.mgr.nowFunc().Unix())
-	nonce, err := envelope.MakeStatelessNonce(nowUnix)
-	if err != nil {
-		return envelope.Header{}, nil, err
+	var (
+		respWire []byte
+		traceID  [envelope.TraceIDSize]byte
+		err      error
+	)
+	for idx, candidate := range candidates {
+		nonce, nErr := envelope.MakeStatelessNonce(nowUnix)
+		if nErr != nil {
+			return envelope.Header{}, nil, nErr
+		}
+		traceID, err = envelope.NewTraceID()
+		if err != nil {
+			return envelope.Header{}, nil, err
+		}
+		reqWire, pErr := envelope.PackFrame(s.keys, envelope.Header{
+			Mode:        mode,
+			Flags:       flags,
+			CipherSuite: candidate,
+			EndpointID:  epID,
+			Nonce:       nonce,
+			TraceID:     traceID,
+		}, plaintext)
+		if pErr != nil {
+			return envelope.Header{}, nil, pErr
+		}
+		respWire, err = s.unary.Exchange(ctx, reqWire)
+		if err == nil {
+			suite = candidate
+			break
+		}
+		if suiteLocked || idx+1 >= len(candidates) || ctx.Err() != nil {
+			return envelope.Header{}, nil, normalizeTransportError(err)
+		}
+		if !isSuiteProbeRetryable(err) {
+			return envelope.Header{}, nil, normalizeTransportError(err)
+		}
 	}
-	traceID, err := envelope.NewTraceID()
-	if err != nil {
-		return envelope.Header{}, nil, err
-	}
-
-	s.mu.Lock()
-	epID := s.endpointID
-	s.mu.Unlock()
-
-	reqWire, err := envelope.PackFrame(s.keys, envelope.Header{
-		Mode:       mode,
-		Flags:      flags,
-		EndpointID: epID,
-		Nonce:      nonce,
-		TraceID:    traceID,
-		StreamID:   0,
-	}, plaintext)
-	if err != nil {
-		return envelope.Header{}, nil, err
-	}
-
-	respWire, err := s.unary.Exchange(ctx, reqWire)
 	if err != nil {
 		return envelope.Header{}, nil, normalizeTransportError(err)
 	}
@@ -945,7 +1220,33 @@ func (s *endpointSession) exchangeRawWithCarrier(ctx context.Context, mode, flag
 	if respHdr.TraceID != traceID {
 		return envelope.Header{}, nil, errors.New("session: response trace_id mismatch")
 	}
+	if !suiteLocked {
+		confirmed := suite
+		if envelope.ValidCipherSuite(respHdr.CipherSuite) {
+			confirmed = respHdr.CipherSuite
+		}
+		s.mu.Lock()
+		if !envelope.ValidCipherSuite(s.activeSuite) {
+			s.activeSuite = confirmed
+		}
+		s.mu.Unlock()
+	}
 	return respHdr, respPlain, nil
+}
+
+func isSuiteProbeRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if trErr, ok := errors.AsType[*carrier.TransportError](err); ok {
+		switch trErr.Code {
+		case carrier.ErrCodeProtocolError, carrier.ErrCodeHTTPStatus:
+			return trErr.HTTPStatus == 0 || trErr.HTTPStatus == 200 || trErr.HTTPStatus == 202
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func lastIndexByte(s string, b byte) int {

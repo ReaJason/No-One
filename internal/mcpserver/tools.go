@@ -29,6 +29,7 @@ import (
 	"noone/internal/privilege"
 	"noone/internal/procnet"
 	"noone/internal/recon"
+	"noone/internal/scriptgen"
 	"noone/internal/store"
 )
 
@@ -157,7 +158,9 @@ type createSiteArgs struct {
 	Runtime           string                  `json:"runtime" jsonschema:"Target runtime: java, php, dotnet, nodejs, or asp"`
 	GroupID           string                  `json:"group_id,omitempty" jsonschema:"Optional site group ID (defaults to 'default')"`
 	Endpoint          string                  `json:"endpoint,omitempty" jsonschema:"Optional deployed HTTP, HTTPS, WS, or WSS endpoint URL (can also be set later with update_site)"`
+	ProxyMode         string                  `json:"proxy_mode,omitempty" jsonschema:"Optional proxy mode: direct (or none), external_proxy (or url), or site_proxy (or site)"`
 	ProxyURL          string                  `json:"proxy_url,omitempty" jsonschema:"Optional HTTP, HTTPS, or SOCKS5 proxy URL (e.g. http://127.0.0.1:8080 or socks5://127.0.0.1:1080)"`
+	ProxySiteID       string                  `json:"proxy_site_id,omitempty" jsonschema:"Optional upstream managed site ID for site_proxy chaining (mutually exclusive with proxy_url; all upstream hops require active MCP site permissions)"`
 	TLSVerify         bool                    `json:"tls_verify,omitempty" jsonschema:"Enable strict HTTPS/WSS certificate verification (default false)"`
 	CACertPEM         string                  `json:"ca_cert_pem,omitempty" jsonschema:"Optional custom CA certificate PEM for HTTPS/WSS verification"`
 	TLSFingerprint    string                  `json:"tls_fingerprint,omitempty" jsonschema:"Optional uTLS browser fingerprint preset: random (default), chrome, chrome_120, edge, firefox, safari, ios, android, randomized, or custom"`
@@ -174,7 +177,9 @@ type updateSiteArgs struct {
 	Name              *string                 `json:"name,omitempty" jsonschema:"Updated site name"`
 	Runtime           *string                 `json:"runtime,omitempty" jsonschema:"Target runtime: java, php, dotnet, nodejs, or asp"`
 	Endpoint          *string                 `json:"endpoint,omitempty" jsonschema:"Deployed HTTP, HTTPS, WS, or WSS endpoint URL"`
+	ProxyMode         *string                 `json:"proxy_mode,omitempty" jsonschema:"Optional proxy mode: direct (or none), external_proxy (or url), or site_proxy (or site)"`
 	ProxyURL          *string                 `json:"proxy_url,omitempty" jsonschema:"Optional HTTP, HTTPS, or SOCKS5 proxy URL (empty string clears proxy)"`
+	ProxySiteID       *string                 `json:"proxy_site_id,omitempty" jsonschema:"Optional upstream managed site ID for site_proxy chaining (empty string clears site proxy; all upstream hops require active MCP site permissions)"`
 	TLSVerify         *bool                   `json:"tls_verify,omitempty" jsonschema:"Enable strict HTTPS/WSS certificate verification"`
 	CACertPEM         *string                 `json:"ca_cert_pem,omitempty" jsonschema:"Custom CA certificate PEM"`
 	TLSFingerprint    *string                 `json:"tls_fingerprint,omitempty" jsonschema:"Optional uTLS browser fingerprint preset (empty string inherits from traffic profile or random browser)"`
@@ -186,13 +191,14 @@ type updateSiteArgs struct {
 }
 
 type downloadScriptArgs struct {
-	SiteID           string                  `json:"site_id" jsonschema:"Target site ID"`
-	SaveAs           string                  `json:"save_as,omitempty" jsonschema:"Optional relative path inside workspace downloads/scripts directory (defaults to <site_id>/<filename>)"`
-	Profile          string                  `json:"profile,omitempty" jsonschema:"Optional deployment profile ID"`
-	JavaOptions      *javagen.JavaOptions    `json:"java_options,omitempty" jsonschema:"Optional advanced Java generation options (container, component, server_version, target_jdk, debug, by_pass_java_module, shrink, lambda_suffix, static_initialize, injector_helper_class_name, obfuscation, obfuscation_scope, packer, url_pattern, class_name, traffic_match, traffic_profile, probe ({enabled, method: ResponseBody|ResponseHeader, resp_header_name})); components include javax and Jakarta variants (e.g. Filter/JakartaFilter, Valve/JakartaValve, Listener/JakartaListener, Servlet/JakartaServlet, Interceptor/JakartaInterceptor, ControllerHandler/JakartaControllerHandler, RawWebSocket/JakartaRawWebSocket), agent injectors, Jetty Customizer, and Spring WebFlux WebFilter/NettyHandler/HandlerMethod/HandlerFunction"`
-	TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Optional explicit target HTTP traffic profile for script compilation without mutating the site active profile"`
-	TrafficProfileID string                  `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
-	IncludeContent   bool                    `json:"include_content,omitempty" jsonschema:"If true, also include the full script text in the tool response (default false; script is always written to local_path)"`
+	SiteID           string                   `json:"site_id" jsonschema:"Target site ID"`
+	SaveAs           string                   `json:"save_as,omitempty" jsonschema:"Optional relative path inside workspace downloads/scripts directory (defaults to <site_id>/<filename>)"`
+	Profile          string                   `json:"profile,omitempty" jsonschema:"Optional deployment profile ID"`
+	JavaOptions      *javagen.JavaOptions     `json:"java_options,omitempty" jsonschema:"Optional advanced Java generation options (container, component, server_version, target_jdk, debug, by_pass_java_module, shrink, lambda_suffix, static_initialize, injector_helper_class_name, obfuscation, obfuscation_scope, packer, url_pattern, class_name, traffic_match, traffic_profile, probe ({enabled, method: ResponseBody|ResponseHeader, resp_header_name})); components include javax and Jakarta variants (e.g. Filter/JakartaFilter, Valve/JakartaValve, Listener/JakartaListener, Servlet/JakartaServlet, Interceptor/JakartaInterceptor, ControllerHandler/JakartaControllerHandler, RawWebSocket/JakartaRawWebSocket), agent injectors, Jetty Customizer, and Spring WebFlux WebFilter/NettyHandler/HandlerMethod/HandlerFunction"`
+	DotNetOptions    *scriptgen.DotNetOptions `json:"dotnet_options,omitempty" jsonschema:"Optional .NET target version options ({target_version: net35 | net45 | net8})"`
+	TrafficProfile   *traffic.TrafficProfile  `json:"traffic_profile,omitempty" jsonschema:"Optional explicit target HTTP traffic profile for script compilation without mutating the site active profile"`
+	TrafficProfileID string                   `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
+	IncludeContent   bool                     `json:"include_content,omitempty" jsonschema:"If true, also include the full script text in the tool response (default false; script is always written to local_path)"`
 }
 
 type confirmDeploymentArgs struct {
@@ -545,12 +551,20 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			[]string{"site.create"},
 			func(ctx context.Context, _ *mcp.CallToolRequest, args createSiteArgs) (*mcp.CallToolResult, map[string]any, error) {
 				actor := actorFromCtx(ctx)
+				if proxySiteID := strings.TrimSpace(args.ProxySiteID); proxySiteID != "" {
+					if permErr := s.app.VerifyMCPProxyChainPermission(ctx, proxySiteID); permErr != nil {
+						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.create_site", proxySiteID, "", "mcp_proxy_site_unauthorized")
+						return errToolResult(permErr), nil, nil
+					}
+				}
 				site, err := s.app.CreateSiteAs(ctx, actor, app.CreateSiteInput{
 					GroupID:           args.GroupID,
 					Name:              args.Name,
 					Runtime:           args.Runtime,
 					Endpoint:          args.Endpoint,
+					ProxyMode:         args.ProxyMode,
 					ProxyURL:          args.ProxyURL,
+					ProxySiteID:       args.ProxySiteID,
 					TLSVerify:         args.TLSVerify,
 					CACertPEM:         args.CACertPEM,
 					TLSFingerprint:    args.TLSFingerprint,
@@ -577,12 +591,31 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			[]string{"site.update"},
 			func(ctx context.Context, _ *mcp.CallToolRequest, args updateSiteArgs) (*mcp.CallToolResult, map[string]any, error) {
 				actor := actorFromCtx(ctx)
+				var checkProxySiteID string
+				if args.ProxySiteID != nil {
+					checkProxySiteID = strings.TrimSpace(*args.ProxySiteID)
+				} else if args.ProxyMode != nil {
+					mode := strings.ToLower(strings.TrimSpace(*args.ProxyMode))
+					if mode == "site_proxy" || mode == "site" {
+						if cur, gErr := s.app.GetSite(ctx, args.SiteID); gErr == nil && cur != nil {
+							checkProxySiteID = strings.TrimSpace(cur.ProxySiteID)
+						}
+					}
+				}
+				if checkProxySiteID != "" {
+					if permErr := s.app.VerifyMCPProxyChainPermission(ctx, checkProxySiteID); permErr != nil {
+						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.update_site", checkProxySiteID, "", "mcp_proxy_site_unauthorized")
+						return errToolResult(permErr), nil, nil
+					}
+				}
 				in := app.UpdateSiteInput{
 					GroupID:        args.GroupID,
 					Name:           args.Name,
 					Runtime:        args.Runtime,
 					Endpoint:       args.Endpoint,
+					ProxyMode:      args.ProxyMode,
 					ProxyURL:       args.ProxyURL,
+					ProxySiteID:    args.ProxySiteID,
 					TLSVerify:      args.TLSVerify,
 					CACertPEM:      args.CACertPEM,
 					TLSFingerprint: args.TLSFingerprint,
@@ -624,7 +657,7 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 					}
 					targetProfile = profile
 				}
-				dl, err := s.app.DownloadScriptToWorkspaceWithTrafficProfile(ctx, actor, args.SiteID, args.SaveAs, args.Profile, args.JavaOptions, targetProfile)
+				dl, err := s.app.DownloadScriptToWorkspaceWithAllOptions(ctx, actor, args.SiteID, args.SaveAs, args.Profile, args.JavaOptions, args.DotNetOptions, targetProfile)
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {
 						return errToolResult(app.ErrAccessDenied), nil, nil
@@ -632,16 +665,18 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 					return errToolResult(err), nil, nil
 				}
 				out := map[string]any{
-					"site_id":        dl.SiteID,
-					"runtime":        dl.Script.Runtime,
-					"profile":        dl.Script.Profile,
-					"filename":       dl.Script.Filename,
-					"content_type":   dl.Script.ContentType,
-					"local_path":     dl.LocalPath,
-					"size_bytes":     dl.SizeBytes,
-					"sha256":         dl.Script.SHA256,
-					"deploy_guide":   dl.Script.DeployGuide,
-					"rollback_guide": dl.Script.RollbackGuide,
+					"site_id":                dl.SiteID,
+					"runtime":                dl.Script.Runtime,
+					"profile":                dl.Script.Profile,
+					"filename":               dl.Script.Filename,
+					"content_type":           dl.Script.ContentType,
+					"local_path":             dl.LocalPath,
+					"size_bytes":             dl.SizeBytes,
+					"sha256":                 dl.Script.SHA256,
+					"target_tier":            dl.Script.TargetTier,
+					"preferred_cipher_suite": dl.Script.PreferredCipherSuite,
+					"deploy_guide":           dl.Script.DeployGuide,
+					"rollback_guide":         dl.Script.RollbackGuide,
 					"traffic_profile_id": func() string {
 						if dl.Script.TrafficProfile != nil {
 							return dl.Script.TrafficProfile.ID
@@ -927,6 +962,11 @@ func (s *Server) diagTools() []ToolSpec {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
+				if st, getErr := s.app.GetSite(ctx, args.SiteID); getErr == nil && st != nil && strings.TrimSpace(st.ProxySiteID) != "" {
+					if chainErr := s.app.VerifyMCPProxyChainPermission(ctx, st.ProxySiteID); chainErr != nil {
+						return errToolResult(chainErr), nil, nil
+					}
+				}
 				rt, err := s.app.CheckConnection(ctx, actor, args.SiteID)
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {

@@ -11,6 +11,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { useI18n } from '@/lib/i18n';
+import type { HopUpgradeConflict } from '@/lib/siteProxy';
 
 interface Props {
   rotateConfirmOpen: boolean;
@@ -19,6 +20,9 @@ interface Props {
   discardConfirmOpen: boolean;
   onDiscardConfirmOpenChange: (open: boolean) => void;
   onConfirmDiscard: () => void;
+  hopUpgradePrompt?: HopUpgradeConflict | null;
+  onDismissHopUpgrade?: () => void;
+  onConfirmHopUpgrade?: () => void;
 }
 
 export const SiteConfigConfirmDialogs: React.FC<Props> = ({
@@ -28,6 +32,9 @@ export const SiteConfigConfirmDialogs: React.FC<Props> = ({
   discardConfirmOpen,
   onDiscardConfirmOpenChange,
   onConfirmDiscard,
+  hopUpgradePrompt = null,
+  onDismissHopUpgrade,
+  onConfirmHopUpgrade,
 }) => {
   const { t } = useI18n();
 
@@ -64,6 +71,46 @@ export const SiteConfigConfirmDialogs: React.FC<Props> = ({
               onClick={onConfirmDiscard}
             >
               {t('modal.unsaved_discard')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={Boolean(hopUpgradePrompt)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) onDismissHopUpgrade?.();
+        }}
+      >
+        <AlertDialogContent data-testid="hop-upgrade-confirm-modal">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('site_proxy.hop_upgrade_title')}</AlertDialogTitle>
+            <AlertDialogDescription>{t('site_proxy.hop_upgrade_desc')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          {hopUpgradePrompt && hopUpgradePrompt.siteNames.length > 0 && (
+            <ul
+              className="flex flex-col gap-1 rounded-lg border border-border/70 bg-muted/25 px-3 py-2 text-xs text-foreground"
+              data-testid="hop-upgrade-site-list"
+            >
+              {hopUpgradePrompt.siteNames.map((name, idx) => (
+                <li key={`${hopUpgradePrompt.siteIds[idx] || name}-${idx}`} className="font-mono">
+                  {name}
+                </li>
+              ))}
+            </ul>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              data-testid="hop-upgrade-cancel-btn"
+              onClick={() => onDismissHopUpgrade?.()}
+            >
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="hop-upgrade-confirm-btn"
+              onClick={() => onConfirmHopUpgrade?.()}
+            >
+              {t('site_proxy.hop_upgrade_confirm')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

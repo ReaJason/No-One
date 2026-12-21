@@ -137,11 +137,12 @@ tasks.named<JavaCompile>("compileJava") {
             ?: emptyList()
         val expectedBridges = setOf(
             "NoOneServletStreamBridge.class",
+            "NoOneServletStreamBridge_j8.class",
             "NoOneWebFluxStreamBridge.class",
             "NoOneNettyStreamBridge.class",
         )
         if (bridgeFiles.map { it.name }.toSet() != expectedBridges) {
-            throw GradleException("Stream bridges must compile to exactly three independent classes: $bridgeFiles")
+            throw GradleException("Stream bridges must compile to exactly four independent classes: $bridgeFiles")
         }
         for (bridge in bridgeFiles) {
             val bridgeNode = org.objectweb.asm.tree.ClassNode(org.objectweb.asm.Opcodes.ASM9)
@@ -190,6 +191,7 @@ val exportStreamBridges by tasks.registering {
         .orElse(exportedStreamBridgesDir.map { it.asFile })
     inputs.files(
         "build/classes/java/main/com/noone/javagen/bridge/NoOneServletStreamBridge.class",
+        "build/classes/java/main/com/noone/javagen/bridge/NoOneServletStreamBridge_j8.class",
         "build/classes/java/main/com/noone/javagen/bridge/NoOneWebFluxStreamBridge.class",
         "build/classes/java/main/com/noone/javagen/bridge/NoOneNettyStreamBridge.class",
     )
@@ -201,6 +203,7 @@ val exportStreamBridges by tasks.registering {
             ?.map { it.name }?.toSet() ?: emptySet()
         val expected = setOf(
             "NoOneServletStreamBridge.class",
+            "NoOneServletStreamBridge_j8.class",
             "NoOneWebFluxStreamBridge.class",
             "NoOneNettyStreamBridge.class",
         )
@@ -210,6 +213,11 @@ val exportStreamBridges by tasks.registering {
             "ServletStreamBridge",
             org.objectweb.asm.Opcodes.V1_6,
         )
+        val servletJ8 = exportStreamBridgeClass(
+            File(bridgeDir, "NoOneServletStreamBridge_j8.class").readBytes(),
+            "ServletStreamBridge_j8",
+            org.objectweb.asm.Opcodes.V1_8,
+        )
         val jakartaWriter = org.objectweb.asm.ClassWriter(0)
         val remapper = org.objectweb.asm.commons.ClassRemapper(
             jakartaWriter,
@@ -218,15 +226,19 @@ val exportStreamBridges by tasks.registering {
                     if (internalName.startsWith("javax/servlet/")) {
                         return "jakarta/servlet/" + internalName.removePrefix("javax/servlet/")
                     }
-                    if (internalName == "ServletStreamBridge") return "JakartaServletStreamBridge"
+                    if (internalName.startsWith("javax/websocket/")) {
+                        return "jakarta/websocket/" + internalName.removePrefix("javax/websocket/")
+                    }
+                    if (internalName == "ServletStreamBridge_j8") return "JakartaServletStreamBridge"
                     return internalName
                 }
             },
         )
-        org.objectweb.asm.ClassReader(servlet).accept(remapper, 0)
+        org.objectweb.asm.ClassReader(servletJ8).accept(remapper, 0)
         val jakarta = jakartaWriter.toByteArray()
         val exported = linkedMapOf(
             "ServletStreamBridge.class" to servlet,
+            "ServletStreamBridge_j8.class" to servletJ8,
             "JakartaServletStreamBridge.class" to jakarta,
             "WebFluxStreamBridge.class" to exportStreamBridgeClass(
                 File(bridgeDir, "NoOneWebFluxStreamBridge.class").readBytes(),
@@ -250,7 +262,7 @@ val exportStreamBridges by tasks.registering {
             val node = org.objectweb.asm.tree.ClassNode(org.objectweb.asm.Opcodes.ASM9)
             org.objectweb.asm.ClassReader(bytes).accept(node, 0)
             val expectedName = name.removeSuffix(".class")
-            val expectedMajor = if (name == "WebFluxStreamBridge.class" || name == "NettyStreamBridge.class") 52 else 50
+            val expectedMajor = if (name == "ServletStreamBridge.class") 50 else 52
             if (node.name != expectedName || node.version != expectedMajor || node.innerClasses.isNotEmpty()) {
                 throw GradleException("Invalid single-class stream bridge export: $name")
             }

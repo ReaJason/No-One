@@ -8,6 +8,9 @@ const __dirname = path.dirname(__filename);
 const FRONTEND_DIR = path.resolve(__dirname, '..');
 const SRC_DIR = path.join(FRONTEND_DIR, 'src');
 const I18N_FILE = path.join(SRC_DIR, 'lib', 'i18n.tsx');
+const I18N_EN_FILE = path.join(SRC_DIR, 'lib', 'i18n', 'en.ts');
+const I18N_ZH_FILE = path.join(SRC_DIR, 'lib', 'i18n', 'zh.ts');
+const I18N_FILES = new Set([I18N_FILE, I18N_EN_FILE, I18N_ZH_FILE]);
 
 const CHECK_ATTRS = new Set(['title', 'aria-label', 'placeholder', 'alt']);
 
@@ -89,6 +92,8 @@ const ALLOWED_EXACT_TEXT = new Set([
 // Files where locale branching is intentional infrastructure rather than UI copy.
 const LOCALE_BRANCH_ALLOWLIST = new Set([
   path.join(SRC_DIR, 'lib', 'i18n.tsx'),
+  path.join(SRC_DIR, 'lib', 'i18n', 'en.ts'),
+  path.join(SRC_DIR, 'lib', 'i18n', 'zh.ts'),
   path.join(SRC_DIR, 'lib', 'locale.ts'),
   path.join(SRC_DIR, 'lib', 'time.ts'),
   path.join(SRC_DIR, 'lib', 'trafficProfile.ts'),
@@ -239,37 +244,31 @@ function isTechnicalLiteral(raw) {
 }
 
 function parseCatalog(errors) {
-  const code = fs.readFileSync(I18N_FILE, 'utf8');
-  const lineStarts = computeLineStarts(code);
-  const program = parseSource(I18N_FILE, code);
-
   const catalogs = { EN_MESSAGES: null, ZH_MESSAGES: null };
 
-  function extractObjectEntries(objNode, name) {
+  function extractObjectEntries(objNode, name, relFile, lineStarts) {
     const map = new Map();
     for (const prop of objNode.properties) {
       if (prop.type !== 'Property') continue;
       const key = prop.computed ? null : getStaticStringValue(prop.key);
       if (key === null) {
-        errors.push(`src/lib/i18n.tsx:${getLine(lineStarts, prop)} ${name} uses non-literal key`);
+        errors.push(`${relFile}:${getLine(lineStarts, prop)} ${name} uses non-literal key`);
         continue;
       }
       if (map.has(key)) {
-        errors.push(
-          `src/lib/i18n.tsx:${getLine(lineStarts, prop)} duplicate key "${key}" in ${name}`
-        );
+        errors.push(`${relFile}:${getLine(lineStarts, prop)} duplicate key "${key}" in ${name}`);
       }
       const val = getStaticStringValue(prop.value);
       if (val !== null) {
         if (!val.trim()) {
           errors.push(
-            `src/lib/i18n.tsx:${getLine(lineStarts, prop)} empty translation for "${key}" in ${name}`
+            `${relFile}:${getLine(lineStarts, prop)} empty translation for "${key}" in ${name}`
           );
         }
-        map.set(key, { value: val, line: getLine(lineStarts, prop) });
+        map.set(key, { value: val, line: getLine(lineStarts, prop), file: relFile });
       } else {
         errors.push(
-          `src/lib/i18n.tsx:${getLine(lineStarts, prop)} non-string value for "${key}" in ${name}`
+          `${relFile}:${getLine(lineStarts, prop)} non-string value for "${key}" in ${name}`
         );
       }
     }
@@ -288,22 +287,38 @@ function parseCatalog(errors) {
     return expr.type === 'ObjectExpression' ? expr : null;
   }
 
-  function visit(node) {
-    if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier') {
-      const name = node.id.name;
-      if (name === 'EN_MESSAGES' || name === 'ZH_MESSAGES') {
-        const obj = unwrapObject(node.init);
-        if (obj) {
-          catalogs[name] = extractObjectEntries(obj, name);
+  function scanCatalogFile(filePath) {
+    if (!fs.existsSync(filePath)) return;
+    const code = fs.readFileSync(filePath, 'utf8');
+    const lineStarts = computeLineStarts(code);
+    const program = parseSource(filePath, code);
+    const relFile = relPath(filePath);
+
+    function visit(node) {
+      if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier') {
+        const name = node.id.name;
+        if (name === 'EN_MESSAGES' || name === 'ZH_MESSAGES') {
+          const obj = unwrapObject(node.init);
+          if (obj) {
+            catalogs[name] = extractObjectEntries(obj, name, relFile, lineStarts);
+          }
         }
       }
+      forEachChild(node, visit);
     }
-    forEachChild(node, visit);
+    visit(program);
   }
-  visit(program);
+
+  scanCatalogFile(I18N_EN_FILE);
+  scanCatalogFile(I18N_ZH_FILE);
+  if (!catalogs.EN_MESSAGES || !catalogs.ZH_MESSAGES) {
+    scanCatalogFile(I18N_FILE);
+  }
 
   if (!catalogs.EN_MESSAGES || !catalogs.ZH_MESSAGES) {
-    errors.push('src/lib/i18n.tsx: failed to locate EN_MESSAGES and ZH_MESSAGES object literals');
+    errors.push(
+      'src/lib/i18n/{en.ts,zh.ts}: failed to locate EN_MESSAGES and ZH_MESSAGES object literals'
+    );
     return { en: new Map(), zh: new Map() };
   }
 
@@ -313,7 +328,7 @@ function parseCatalog(errors) {
   for (const [key, entry] of en.entries()) {
     if (!zh.has(key)) {
       errors.push(
-        `src/lib/i18n.tsx:${entry.line} key "${key}" exists in EN_MESSAGES but is missing from ZH_MESSAGES`
+        `${entry.file}:${entry.line} key "${key}" exists in EN_MESSAGES but is missing from ZH_MESSAGES`
       );
       continue;
     }
@@ -323,14 +338,14 @@ function parseCatalog(errors) {
     for (const p of enParams) {
       if (!zhParams.has(p)) {
         errors.push(
-          `src/lib/i18n.tsx:${zhEntry.line} key "${key}" in ZH_MESSAGES is missing placeholder {${p}}`
+          `${zhEntry.file}:${zhEntry.line} key "${key}" in ZH_MESSAGES is missing placeholder {${p}}`
         );
       }
     }
     for (const p of zhParams) {
       if (!enParams.has(p)) {
         errors.push(
-          `src/lib/i18n.tsx:${zhEntry.line} key "${key}" in ZH_MESSAGES has extra placeholder {${p}}`
+          `${zhEntry.file}:${zhEntry.line} key "${key}" in ZH_MESSAGES has extra placeholder {${p}}`
         );
       }
     }
@@ -339,7 +354,7 @@ function parseCatalog(errors) {
   for (const [key, entry] of zh.entries()) {
     if (!en.has(key)) {
       errors.push(
-        `src/lib/i18n.tsx:${entry.line} key "${key}" exists in ZH_MESSAGES but is missing from EN_MESSAGES`
+        `${entry.file}:${entry.line} key "${key}" exists in ZH_MESSAGES but is missing from EN_MESSAGES`
       );
     }
   }
@@ -456,7 +471,7 @@ function checkFile(filePath, catalogKeys, errors) {
       }
     }
 
-    if (filePath !== I18N_FILE && !isUiPrimitive) {
+    if (!I18N_FILES.has(filePath) && !isUiPrimitive) {
       // 4. Disallow hardcoded visible text in JSX text nodes
       if (node.type === 'JSXText') {
         const txt = getText(code, node).replace(/\s+/g, ' ').trim();

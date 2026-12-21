@@ -32,10 +32,12 @@ nnSite = nnHexToBytes(NN_SITE_BASE_ID_HEX);
 nnPRK = nnHmac(nnSite, nnPsk, nnPsk.length);
 String[] labels = new String[]{"magic", "c2e/enc", "c2e/mac", "e2c/enc", "e2c/mac"};
 for (int i = 0; i < labels.length; i++) {
-byte[] lb = nnUTF8Bytes("nnep2/" + labels[i] + "\u0001");
+byte[] lb = nnUTF8Bytes("nnep3/" + labels[i] + "\u0001");
 nnKeys[i] = nnHmac(nnPRK, lb, lb.length);
 }
 nnKeys[0] = nnSlice(nnKeys[0], 0, 2);
+nnKeys[1] = nnSlice(nnKeys[1], 0, 16);
+nnKeys[3] = nnSlice(nnKeys[3], 0, 16);
 nnBootID = new byte[8];
 nnRandom.nextBytes(nnBootID);
 }
@@ -52,36 +54,22 @@ v[o + 2] = (byte) (n >>> 8);
 v[o + 3] = (byte) n;
 }
 
-private static int nnReadLE(byte[] v, int o) {
-return (v[o] & 255) | ((v[o + 1] & 255) << 8) | ((v[o + 2] & 255) << 16) | ((v[o + 3] & 255) << 24);
+private static byte[] nnAesCtr(byte[] key16, byte[] nonce12, byte[] src, int off, int len, boolean enc) throws Exception {
+if (len == 0) return new byte[0];
+javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/CTR/NoPadding");
+byte[] iv = new byte[16];
+System.arraycopy(nonce12, 0, iv, 0, 12);
+iv[15] = 1;
+c.init(enc ? 1 : 2, new javax.crypto.spec.SecretKeySpec(key16, "AES"), new javax.crypto.spec.IvParameterSpec(iv));
+return c.doFinal(src, off, len);
 }
 
-private static void nnRound(int[] w, int a, int b, int c, int d) {
-w[a] += w[b]; w[d] = Integer.rotateLeft(w[d] ^ w[a], 16);
-w[c] += w[d]; w[b] = Integer.rotateLeft(w[b] ^ w[c], 12);
-w[a] += w[b]; w[d] = Integer.rotateLeft(w[d] ^ w[a], 8);
-w[c] += w[d]; w[b] = Integer.rotateLeft(w[b] ^ w[c], 7);
-}
-
-private static byte[] nnChaCha20(byte[] key, byte[] nonce, byte[] src, int off, int len) {
-int[] st = new int[]{0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-nnReadLE(nonce, 0), nnReadLE(nonce, 4), nnReadLE(nonce, 8)};
-for (int i = 0; i < 8; i++) st[4 + i] = nnReadLE(key, i * 4);
-int[] wk = new int[16];
-byte[] out = new byte[len];
-for (int pos = 0; pos < len; pos += 64) {
-System.arraycopy(st, 0, wk, 0, 16);
-for (int r = 0; r < 10; r++) {
-nnRound(wk, 0, 4, 8, 12); nnRound(wk, 1, 5, 9, 13);
-nnRound(wk, 2, 6, 10, 14); nnRound(wk, 3, 7, 11, 15);
-nnRound(wk, 0, 5, 10, 15); nnRound(wk, 1, 6, 11, 12);
-nnRound(wk, 2, 7, 8, 13); nnRound(wk, 3, 4, 9, 14);
-}
-int cnt = Math.min(64, len - pos);
-for (int i = 0; i < cnt; i++) out[pos + i] = (byte) (src[off + pos + i] ^ ((wk[i >>> 2] + st[i >>> 2]) >>> ((i & 3) << 3)));
-st[12]++;
-}
-return out;
+private static byte[] nnAesGcm(byte[] key16, byte[] nonce12, byte[] aad, int aadLen, byte[] src, int off, int len, boolean enc) throws Exception {
+javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+Object spec = Class.forName("javax.crypto.spec.GCMParameterSpec").getConstructor(new Class[]{Integer.TYPE, byte[].class}).newInstance(new Object[]{Integer.valueOf(128), nonce12});
+c.init(enc ? 1 : 2, new javax.crypto.spec.SecretKeySpec(key16, "AES"), (java.security.spec.AlgorithmParameterSpec) spec);
+c.getClass().getMethod("updateAAD", new Class[]{byte[].class, Integer.TYPE, Integer.TYPE}).invoke(c, new Object[]{aad, Integer.valueOf(0), Integer.valueOf(aadLen)});
+return c.doFinal(src, off, len);
 }
 
 private static String nnKeyText(byte[] value) throws Exception { return new String(value, "ISO-8859-1"); }
@@ -98,49 +86,65 @@ return true;
 
 private static Object[] nnUnpackStub(byte[] wire) throws Exception {
 nnInitStub();
-if (wire.length < 72 || wire.length > NN_MAX_WIRE_FRAME || wire[0] != nnKeys[0][0] || wire[1] != nnKeys[0][1]) return null;
-if (((wire[2] & 255) >>> 4) != 2 || (wire[2] & 15) > 7 || (wire[3] & 1) != 0 || !java.security.MessageDigest.isEqual(nnSlice(wire, 4, 16), nnSite)) return null;
-int length = nnReadInt(wire, 52);
-if (length < 0 || length != wire.length - 72 || nnReadInt(wire, 48) != 0) return null;
-long skew = System.currentTimeMillis() / 1000L - (nnReadInt(wire, 20) & 0xffffffffL);
+if (wire.length < 64 || wire.length > NN_MAX_WIRE_FRAME || wire[0] != nnKeys[0][0] || wire[1] != nnKeys[0][1]) return null;
+int ver = (wire[2] & 255) >>> 4, mode = wire[2] & 15, flags = wire[3] & 255, suite = wire[4] & 255;
+if (ver != 3 || mode > 8 || (flags & 1) != 0 || (suite != 1 && suite != 2) || !java.security.MessageDigest.isEqual(nnSlice(wire, 8, 20), nnSite)) return null;
+int length = ((wire[5] & 255) << 16) | ((wire[6] & 255) << 8) | (wire[7] & 255);
+if (length < 0 || length > 1048576 || length != wire.length - 64) return null;
+long skew = System.currentTimeMillis() / 1000L - (nnReadInt(wire, 24) & 0xffffffffL);
 if (skew < -120L || skew > 120L) return null;
+byte[] nonce = nnSlice(wire, 24, 36);
+byte[] plain;
+if (suite == 2) {
 if (!java.security.MessageDigest.isEqual(nnSlice(nnHmac(nnKeys[2], wire, wire.length - 16), 0, 16), nnSlice(wire, wire.length - 16, wire.length))) return null;
-byte[] nonce = nnSlice(wire, 20, 32);
 if (!nnAccept(nonce)) return null;
-return new Object[]{Integer.valueOf(wire[2] & 15), Integer.valueOf(wire[3] & 255), nnSlice(wire, 32, 48), nonce,
-nnChaCha20(nnKeys[1], nonce, wire, 56, length), nnSlice(wire, 16, 20)};
+plain = nnAesCtr(nnKeys[1], nonce, wire, 48, length, false);
+} else {
+try { plain = nnAesGcm(nnKeys[1], nonce, wire, 48, wire, 48, length + 16, false); } catch (Throwable bad) { return null; }
+if (!nnAccept(nonce)) return null;
+}
+return new Object[]{Integer.valueOf(mode), Integer.valueOf(flags), nnSlice(wire, 36, 48), nonce, plain, nnSlice(wire, 20, 24), Integer.valueOf(suite)};
 }
 
 private static byte[] nnPackStub(int mode, int flags, Object[] request, byte[] plain) throws Exception {
-byte[] nonce = new byte[12], out = new byte[72 + plain.length];
+int suite = ((Integer) request[6]).intValue();
+byte[] nonce = new byte[12], out = new byte[64 + plain.length];
 nnRandom.nextBytes(nonce);
 nnWriteInt(nonce, 0, (int) (System.currentTimeMillis() / 1000L));
 out[0] = nnKeys[0][0];
 out[1] = nnKeys[0][1];
-out[2] = (byte) (32 | mode);
+out[2] = (byte) (0x30 | (mode & 15));
 out[3] = (byte) flags;
-System.arraycopy(nnSite, 0, out, 4, 12);
-System.arraycopy((byte[]) request[5], 0, out, 16, 4);
-System.arraycopy(nonce, 0, out, 20, 12);
-System.arraycopy((byte[]) request[2], 0, out, 32, 16);
-nnWriteInt(out, 52, plain.length);
-byte[] enc = nnChaCha20(nnKeys[3], nonce, plain, 0, plain.length);
-System.arraycopy(enc, 0, out, 56, enc.length);
+out[4] = (byte) suite;
+out[5] = (byte) (plain.length >>> 16);
+out[6] = (byte) (plain.length >>> 8);
+out[7] = (byte) plain.length;
+System.arraycopy(nnSite, 0, out, 8, 12);
+System.arraycopy((byte[]) request[5], 0, out, 20, 4);
+System.arraycopy(nonce, 0, out, 24, 12);
+System.arraycopy((byte[]) request[2], 0, out, 36, 12);
+if (suite == 1) {
+byte[] ct = nnAesGcm(nnKeys[3], nonce, out, 48, plain, 0, plain.length, true);
+System.arraycopy(ct, 0, out, 48, ct.length);
+} else {
+byte[] enc = nnAesCtr(nnKeys[3], nonce, plain, 0, plain.length, true);
+System.arraycopy(enc, 0, out, 48, enc.length);
 System.arraycopy(nnHmac(nnKeys[4], out, out.length - 16), 0, out, out.length - 16, 16);
+}
 return out;
 }
 
 private static byte[] nnError(Object[] request, String code) throws Exception {
 byte[] msg = nnUTF8Bytes(code), plain = new byte[6 + msg.length];
 nnWriteInt(plain, 0, 0x4e4e4253);
-plain[4] = 1;
+plain[4] = 3;
 plain[5] = (byte) 0xff;
 System.arraycopy(msg, 0, plain, 6, msg.length);
 return nnPackStub(0, 0x31, request, plain);
 }
 
 private static byte[] nnAck(Object[] request, int status, int next) throws Exception {
-byte[] plain = new byte[]{'N', 'N', 'B', 'S', 1, (byte) status, (byte) (next >>> 8), (byte) next};
+byte[] plain = new byte[]{'N', 'N', 'B', 'S', 3, (byte) status, (byte) (next >>> 8), (byte) next};
 return nnPackStub(0, 0x21, request, plain);
 }
 
@@ -161,17 +165,24 @@ raw = output.toByteArray();
 return raw.length <= 262144 && java.security.MessageDigest.isEqual(java.security.MessageDigest.getInstance("SHA-256").digest(raw), digest) ? raw : null;
 }
 
+private static int nnJdkFlags() {
+int f = 0;
+try { Class.forName("java.util.Base64"); f |= 0x0100; } catch (Throwable ignored) {}
+try { Class.forName("java.net.http.HttpClient"); f |= 0x0200; } catch (Throwable ignored) {}
+return f;
+}
+
 private static Object nnCreate(byte[] raw, String className, Object request, ServletContext application) throws Exception {
 if (!className.matches("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*")) throw new IllegalArgumentException("invalid connector class name");
 NNBridgeLoader loader = new NNBridgeLoader(Thread.currentThread().getContextClassLoader());
 Class<?> connectorType = loader.define(className, raw);
-int flags = nnJakartaRequest(request.getClass()) ? NN_TRACK_JAKARTA_JSP : NN_TRACK_JSP;
+int flags = (nnJakartaRequest(request.getClass()) ? NN_TRACK_JAKARTA_JSP : NN_TRACK_JSP) | nnJdkFlags();
 return connectorType.getConstructor(byte[].class, byte[].class, Integer.TYPE, Object.class).newInstance(
 nnPsk, nnSite, Integer.valueOf(flags), nnHostHook(application));
 }
 
 private static byte[] nnStage(Object[] request, byte[] plain, Object servletRequest, ServletContext application) throws Exception {
-if (plain.length < 56 || nnReadInt(plain, 0) != 0x4e4e4253 || plain[4] != 1) return nnError(request, "chunk_invalid");
+if (plain.length < 56 || nnReadInt(plain, 0) != 0x4e4e4253 || plain[4] != 3) return nnError(request, "chunk_invalid");
 int operation = plain[5] & 255, compression = plain[6] & 255, metadataLength = plain[7] & 255;
 int meta = nnReadInt(plain, 16), index = meta >>> 16, total = meta & 65535, length = nnReadInt(plain, 20);
 if (total < 1 || total > 64 || index >= total || length < 1 || length > 262144 || metadataLength < 1 || metadataLength > 128
@@ -180,7 +191,7 @@ String transferID = nnKeyText(nnSlice(plain, 8, 16)), digest = nnKeyText(nnSlice
 String className = nnUTF8String(plain, 56, metadataLength);
 byte[] payload = nnSlice(plain, 56 + metadataLength, plain.length);
 if (operation == 2) {
-if (index != 0 || total != 1 || payload.length < 4 + length + 72 || nnReadInt(payload, 0) != length) return nnError(request, "chunk_invalid");
+if (index != 0 || total != 1 || payload.length < 4 + length + 64 || nnReadInt(payload, 0) != length) return nnError(request, "chunk_invalid");
 try {
 byte[] raw = nnExpand(nnSlice(payload, 4, 4 + length), compression == 1, nnSlice(plain, 24, 56));
 if (raw == null) return nnError(request, "digest_mismatch");
@@ -240,10 +251,10 @@ Object[] request = nnUnpackStub(wire);
 if (request == null) return null;
 if ((((Integer) request[1]).intValue() & 0x20) != 0) return nnStage(request, (byte[]) request[4], servletRequest, application);
 byte[] challenge = new byte[24];
-System.arraycopy(nnUTF8Bytes("NNBS\u0001"), 0, challenge, 0, 5);
+System.arraycopy(nnUTF8Bytes("NNBS\u0003"), 0, challenge, 0, 5);
 challenge[5] = 1;
 challenge[6] = 5;
-nnWriteInt(challenge, 8, nnJakartaRequest(servletRequest.getClass()) ? NN_TRACK_JAKARTA_JSP : NN_TRACK_JSP);
+nnWriteInt(challenge, 8, (nnJakartaRequest(servletRequest.getClass()) ? NN_TRACK_JAKARTA_JSP : NN_TRACK_JSP) | nnJdkFlags());
 nnWriteInt(challenge, 12, 262144);
 System.arraycopy(nnBootID, 0, challenge, 16, 8);
 return nnPackStub(((Integer) request[0]).intValue(), 0x31, request, challenge);

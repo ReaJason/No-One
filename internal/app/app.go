@@ -22,6 +22,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"noone/internal/assets"
@@ -29,10 +30,12 @@ import (
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
+	"noone/internal/comm/netdial"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/comm/tlsfp"
 	"noone/internal/comm/traffic"
+	"noone/internal/comm/tunnel"
 	"noone/internal/dbmanager"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
@@ -46,6 +49,7 @@ import (
 	"noone/internal/recon"
 	"noone/internal/scriptgen"
 	"noone/internal/store"
+	"noone/internal/tunnelproxy"
 )
 
 const (
@@ -172,6 +176,14 @@ type Service struct {
 	onSiteChange  func(siteID string)
 	privileges    *privilege.Manager
 	dbMgr         *dbmanager.Manager
+
+	topology        atomic.Pointer[TopologySnapshot]
+	topologyWriteMu sync.Mutex
+	policySyncMu    sync.Mutex
+	policyEpochSeq  atomic.Uint32
+	tunnels         *tunnel.Manager
+	tunnelProxies   *tunnelproxy.Manager
+	evictUnsubs     map[string]siteEvictSub
 
 	cidrMu      sync.Mutex
 	cidrTasks   map[string]*portScanCIDRTaskRuntime
@@ -725,6 +737,41 @@ func (s *Service) uploadPayloadSplitBytes(ctx context.Context, siteID string) in
 func (s *Service) acquireSiteSession(resolved *resolvedSiteContext, timeout time.Duration) (session.EndpointSession, error) {
 	site := resolved.Site
 	connPrefs := s.siteConnectionPreferences(context.Background(), site.ID)
+
+	var (
+		routeKey     string
+		runtimeFlags = runtimeFlagsFromSite(*site)
+		dialContext  netdial.DialFunc
+		poolOpts     = netdial.DirectPoolOptions()
+		proxyURL     = resolved.FullProxy
+		proxySiteID  = strings.TrimSpace(site.ProxySiteID)
+	)
+	if snap := s.topology.Load(); snap != nil {
+		if node := snap.Nodes[site.ID]; node != nil {
+			routeKey = node.RouteKey
+			if node.RuntimeFlags != 0 {
+				runtimeFlags = node.RuntimeFlags
+			}
+		}
+		if proxySiteID != "" {
+			var expectedHopRouteKey string
+			if hopNode := snap.Nodes[proxySiteID]; hopNode != nil {
+				expectedHopRouteKey = hopNode.RouteKey
+			}
+			if s.tunnels != nil {
+				dialContext = s.tunnels.SiteNetDialer(proxySiteID, expectedHopRouteKey, nil, true)
+			}
+			poolOpts = netdial.SiteProxyPoolOptions()
+			proxyURL = ""
+		}
+	} else if proxySiteID != "" {
+		if s.tunnels != nil {
+			dialContext = s.tunnels.SiteNetDialer(proxySiteID, "", nil, true)
+		}
+		poolOpts = netdial.SiteProxyPoolOptions()
+		proxyURL = ""
+	}
+
 	sess, err := s.sessions.RegisterSite(session.SiteSpec{
 		SiteID:            site.ID,
 		SiteBaseID:        resolved.Keys.SiteBaseID,
@@ -733,7 +780,10 @@ func (s *Service) acquireSiteSession(resolved *resolvedSiteContext, timeout time
 		OperationURLs:     connPrefs.OperationURLs,
 		UploadURLs:        connPrefs.UploadURLs,
 		RouteStrategy:     connPrefs.Strategy,
-		ProxyURL:          resolved.FullProxy,
+		RouteKey:          routeKey,
+		ProxyURL:          proxyURL,
+		DialContext:       dialContext,
+		PoolOptions:       poolOpts,
 		TLSVerify:         site.TLSVerify,
 		CACertPEM:         strings.TrimSpace(site.CACertPEM),
 		TLSFingerprint:    site.TLSFingerprint,
@@ -742,9 +792,19 @@ func (s *Service) acquireSiteSession(resolved *resolvedSiteContext, timeout time
 		CustomQueryParams: resolved.CustomQueryParams,
 		TrafficProfile:    resolved.TrafficProfile,
 		Timeout:           timeout,
-		Revoked:           site.ArchivedAt != nil,
+		Runtime:           site.Runtime,
+		RuntimeFlags:      runtimeFlags,
+		Revoked:           site.ArchivedAt != nil || strings.EqualFold(site.LifecycleStatus, "revoked"),
 	})
-	return sess, err
+	if err != nil {
+		return nil, err
+	}
+	if proxySiteID != "" {
+		s.registerSiteEvictIdle(site.ID, proxySiteID, routeKey, sess)
+	} else {
+		s.unregisterSiteEvictIdle(site.ID)
+	}
+	return sess, nil
 }
 
 func Open(opts Options) (*Service, error) {
@@ -829,8 +889,35 @@ func Open(opts Options) (*Service, error) {
 		pluginClients:  make(map[string]*cachedPluginClient),
 		sessions:       session.NewManager(),
 		draftPSKs:      make(map[string]draftPSKEntry),
+		evictUnsubs:    make(map[string]siteEvictSub),
 		cidrTasks:      make(map[string]*portScanCIDRTaskRuntime),
 	}
+	tunnelSettings, err := st.GetTunnelSettings(context.Background())
+	if err != nil || tunnelSettings == nil {
+		def := store.DefaultTunnelSettings()
+		tunnelSettings = &def
+	}
+	tunnelMgr, err := tunnel.NewManager(svc, storeToTunnelSettings(*tunnelSettings))
+	if err != nil {
+		_ = svc.Close()
+		return nil, fmt.Errorf("init tunnel manager: %w", err)
+	}
+	tunnelMgr.OnHopAutoStaged = func(siteID string, mode handshake.TransportMode) {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if sess, ok := svc.sessions.GetSession(siteID); ok && sess != nil {
+			if caps, capsErr := sess.Capabilities(bgCtx); capsErr == nil && caps != nil {
+				_ = svc.store.UpdateSiteCapabilities(bgCtx, siteID, caps)
+			}
+			now := nowRFC3339()
+			if st, getErr := svc.store.GetSite(bgCtx, siteID); getErr == nil && st != nil {
+				_ = svc.store.RecordSiteConnectionResult(bgCtx, siteID, st.Endpoint, &now, "")
+			}
+		}
+		svc.notifySiteChanged(siteID)
+	}
+	svc.tunnels = tunnelMgr
+	svc.tunnelProxies = tunnelproxy.NewManager(tunnelMgr)
 	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)
 	svc.transfers = newTransferManager(svc, opts.WorkspaceDir)
 	svc.dbMgr = dbmanager.NewManager(st, opts.WorkspaceDir)
@@ -838,6 +925,10 @@ func Open(opts Options) (*Service, error) {
 		_ = svc.Close()
 		return nil, fmt.Errorf("sync builtin traffic profiles: %w", err)
 	}
+	svc.topologyWriteMu.Lock()
+	_ = svc.rebuildTopologySnapshotLocked(context.Background(), nil)
+	svc.topologyWriteMu.Unlock()
+	svc.autoStartTunnelProxies(context.Background())
 	svc.recoverPortScanCIDRTaskHistories(context.Background(), recoveredCIDRTasks)
 	return svc, nil
 }
@@ -913,6 +1004,13 @@ func (s *Service) Close() error {
 	if s.transfers != nil {
 		s.transfers.close()
 	}
+	if s.tunnelProxies != nil {
+		_ = s.tunnelProxies.Close()
+	}
+	s.clearAllEvictIdle()
+	if s.tunnels != nil {
+		s.tunnels.Close()
+	}
 	if s.sessions != nil {
 		s.sessions.Close()
 	}
@@ -933,6 +1031,7 @@ func (s *Service) Close() error {
 
 func (s *Service) invalidateSiteCache(siteID string, closeTransport bool) {
 	if closeTransport {
+		s.unregisterSiteEvictIdle(siteID)
 		s.sessions.RevokeSite(siteID)
 	}
 }
@@ -994,7 +1093,9 @@ type CreateSiteInput struct {
 	Name              string                  `json:"name"`
 	Runtime           string                  `json:"runtime"`
 	Endpoint          string                  `json:"endpoint"`
+	ProxyMode         string                  `json:"proxy_mode,omitempty"`
 	ProxyURL          string                  `json:"proxy_url"`
+	ProxySiteID       string                  `json:"proxy_site_id,omitempty"`
 	TLSVerify         bool                    `json:"tls_verify"`
 	CACertPEM         string                  `json:"ca_cert_pem"`
 	TLSFingerprint    string                  `json:"tls_fingerprint,omitempty"`
@@ -1057,7 +1158,7 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 	if err != nil {
 		return nil, err
 	}
-	proxyNormalized, err := carrier.ValidateProxyURL(in.ProxyURL)
+	proxyNormalized, proxySiteID, err := resolveSiteProxyInputs(in.ProxyMode, in.ProxyURL, in.ProxySiteID)
 	if err != nil {
 		return nil, err
 	}
@@ -1151,6 +1252,7 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 		Endpoint:              ep,
 		ProxyURL:              proxyNormalized,
 		ProxyHasAuth:          proxyHasAuth,
+		ProxySiteID:           proxySiteID,
 		TLSVerify:             in.TLSVerify,
 		CACertPEM:             strings.TrimSpace(in.CACertPEM),
 		TLSFingerprint:        normTLSFP,
@@ -1170,9 +1272,19 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 		site.TrafficProfileID = in.TrafficProfile.ID
 		site.TrafficProfileHash = in.TrafficProfile.Hash
 	}
+	s.topologyWriteMu.Lock()
+	if proxySiteID != "" {
+		if err := s.validateProxySiteTarget(s.topology.Load(), "", proxySiteID); err != nil {
+			s.topologyWriteMu.Unlock()
+			return nil, err
+		}
+	}
 	if err := s.store.CreateSite(ctx, site); err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, err
 	}
+	_ = s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
 	if draftID != "" {
 		s.deleteDraftPSK(draftID)
 	}
@@ -1186,7 +1298,9 @@ type UpdateSiteInput struct {
 	Name              *string                 `json:"name,omitempty"`
 	Runtime           *string                 `json:"runtime,omitempty"`
 	Endpoint          *string                 `json:"endpoint,omitempty"`
+	ProxyMode         *string                 `json:"proxy_mode,omitempty"`
 	ProxyURL          *string                 `json:"proxy_url,omitempty"`
+	ProxySiteID       *string                 `json:"proxy_site_id,omitempty"`
 	TLSVerify         *bool                   `json:"tls_verify,omitempty"`
 	CACertPEM         *string                 `json:"ca_cert_pem,omitempty"`
 	TLSFingerprint    *string                 `json:"tls_fingerprint,omitempty"`
@@ -1202,12 +1316,15 @@ func (s *Service) UpdateSite(ctx context.Context, id string, in UpdateSiteInput)
 }
 
 func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in UpdateSiteInput) (*store.Site, error) {
+	s.topologyWriteMu.Lock()
 	site, err := s.store.GetSite(ctx, id)
 	if err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, err
 	}
 	originalSite := *site
 	if actor.Type == "mcp" && site.ArchivedAt != nil {
+		s.topologyWriteMu.Unlock()
 		s.logActivity(ctx, actor, "site.update", site.ID, "", "deny", "site_archived")
 		return nil, ErrSiteArchived
 	}
@@ -1217,6 +1334,7 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 	if in.GroupID != nil {
 		gid, err := s.resolveSiteGroupID(ctx, *in.GroupID)
 		if err != nil {
+			s.topologyWriteMu.Unlock()
 			return nil, err
 		}
 		site.GroupID = gid
@@ -1227,12 +1345,20 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		case "java", "php", "dotnet", "nodejs", "asp":
 			site.Runtime = rt
 		default:
+			s.topologyWriteMu.Unlock()
 			return nil, fmt.Errorf("%w: unsupported runtime %q", ErrInvalidInput, rt)
+		}
+		if site.Runtime != originalSite.Runtime && !isTunnelCapableRuntime(site.Runtime) {
+			if refErr := s.checkSiteInUseAsProxyLocked(ctx, site.ID); refErr != nil {
+				s.topologyWriteMu.Unlock()
+				return nil, refErr
+			}
 		}
 	}
 	if in.Endpoint != nil {
 		newEP, err := validateEndpointURL(*in.Endpoint)
 		if err != nil {
+			s.topologyWriteMu.Unlock()
 			return nil, err
 		}
 		if site.Endpoint != "" && newEP != site.Endpoint {
@@ -1241,13 +1367,21 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		}
 		site.Endpoint = newEP
 	}
-	if in.ProxyURL != nil {
-		proxyNormalized, err := carrier.ValidateProxyURL(*in.ProxyURL)
-		if err != nil {
-			return nil, err
+	if in.ProxyMode != nil || in.ProxyURL != nil || in.ProxySiteID != nil {
+		nextURL, nextSiteID, proxyErr := resolveSiteProxyUpdate(originalSite, in.ProxyMode, in.ProxyURL, in.ProxySiteID)
+		if proxyErr != nil {
+			s.topologyWriteMu.Unlock()
+			return nil, proxyErr
 		}
-		site.ProxyURL = proxyNormalized
-		site.ProxyHasAuth = proxyURLHasAuth(proxyNormalized)
+		if nextSiteID != "" {
+			if valErr := s.validateProxySiteTarget(s.topology.Load(), site.ID, nextSiteID); valErr != nil {
+				s.topologyWriteMu.Unlock()
+				return nil, valErr
+			}
+		}
+		site.ProxyURL = nextURL
+		site.ProxyHasAuth = proxyURLHasAuth(nextURL)
+		site.ProxySiteID = nextSiteID
 	}
 	if in.TLSVerify != nil {
 		site.TLSVerify = *in.TLSVerify
@@ -1266,6 +1400,7 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		}
 		normFP, normJA3, _, tlsErr := tlsfp.ValidateConfig(nextFP, nextJA3)
 		if tlsErr != nil {
+			s.topologyWriteMu.Unlock()
 			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, tlsErr)
 		}
 		site.TLSFingerprint = normFP
@@ -1274,6 +1409,7 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 	if in.CustomHeaders != nil {
 		validHeaders, err := carrier.ValidateCustomHeaders(*in.CustomHeaders)
 		if err != nil {
+			s.topologyWriteMu.Unlock()
 			return nil, err
 		}
 		site.CustomHeaders = validHeaders
@@ -1282,6 +1418,7 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 	if in.CustomQueryParams != nil {
 		validQueryParams, err := carrier.ValidateCustomQueryParams(*in.CustomQueryParams)
 		if err != nil {
+			s.topologyWriteMu.Unlock()
 			return nil, err
 		}
 		site.CustomQueryParams = validQueryParams
@@ -1315,6 +1452,7 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 			}
 		}
 		if err := in.TrafficProfile.Validate(); err != nil {
+			s.topologyWriteMu.Unlock()
 			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 		if strings.TrimSpace(in.TrafficProfile.ID) == "" {
@@ -1322,6 +1460,7 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		}
 		profile, profileErr := in.TrafficProfile.WithHash()
 		if profileErr != nil {
+			s.topologyWriteMu.Unlock()
 			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, profileErr)
 		}
 		site.TrafficProfile = &profile
@@ -1330,6 +1469,7 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		if strings.TrimSpace(profile.Password) != "" || strings.TrimSpace(profile.PSKHex) != "" {
 			_, hexKey, pskErr := profile.ResolvePSK()
 			if pskErr != nil {
+				s.topologyWriteMu.Unlock()
 				return nil, fmt.Errorf("%w: %w", ErrInvalidInput, pskErr)
 			}
 			nextSitePSKHex = hexKey
@@ -1338,6 +1478,7 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 	if in.TrafficProfile == nil && in.TrafficProfileID != nil {
 		profile, profileErr := s.resolveTrafficProfile(ctx, *in.TrafficProfileID)
 		if profileErr != nil {
+			s.topologyWriteMu.Unlock()
 			return nil, profileErr
 		}
 		site.TrafficProfile = profile
@@ -1347,38 +1488,52 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 			nextSitePSKHex = hexKey
 		}
 	}
-	if sitePrivilegeConfigChanged(originalSite, *site) {
-		s.cleanupSitePrivilege(ctx, site.ID, "site_config_changed")
-	}
 	if err := s.store.UpdateSiteConfig(ctx, *site); err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, err
 	}
 	if nextSitePSKHex != "" && nextSitePSKHex != strings.ToLower(strings.TrimSpace(site.PSKHex)) {
 		if err := s.store.UpdateSitePSKHex(ctx, site.ID, nextSitePSKHex); err != nil {
+			s.topologyWriteMu.Unlock()
 			return nil, err
 		}
 		s.mu.Lock()
 		delete(s.pluginClients, site.ID)
 		s.mu.Unlock()
 	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+
+	if sitePrivilegeConfigChanged(originalSite, *site) {
+		s.cleanupSitePrivilege(ctx, site.ID, "site_config_changed")
+	}
 	s.invalidateSiteCache(site.ID, true)
+	s.invalidateAffectedTopologyBranches(ctx, affected)
 	s.logActivity(ctx, actor, "site.update", site.ID, "", "allow", "ok")
 	s.notifySiteChanged(site.ID)
 	return s.store.GetSite(ctx, site.ID)
 }
 
 func (s *Service) ConfirmCredentialBinding(ctx context.Context, siteID string) (*store.Site, error) {
+	s.topologyWriteMu.Lock()
 	site, err := s.store.GetSite(ctx, siteID)
 	if err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, err
 	}
 	if _, err := decodeSitePSK(site); err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, ErrCredentialMissing
 	}
 	if err := s.store.SetSiteCredentialBound(ctx, site.ID, true); err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, err
 	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+
 	s.invalidateSiteCache(site.ID, false)
+	s.invalidateAffectedTopologyBranches(ctx, affected)
 	s.logActivity(ctx, AdminActor(), "site.bind_credential", site.ID, "", "allow", "ok")
 	s.notifySiteChanged(site.ID)
 	return s.store.GetSite(ctx, site.ID)
@@ -1390,10 +1545,17 @@ func (s *Service) DeleteSiteCredential(ctx context.Context, siteID string) error
 		return err
 	}
 	s.cleanupSitePrivilege(ctx, site.ID, "site_credential_deleted")
+
+	s.topologyWriteMu.Lock()
 	if err := s.store.UpdateSitePSKHex(ctx, site.ID, ""); err != nil {
+		s.topologyWriteMu.Unlock()
 		return err
 	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+
 	s.invalidateSiteCache(site.ID, false)
+	s.invalidateAffectedTopologyBranches(ctx, affected)
 	return nil
 }
 
@@ -1407,16 +1569,24 @@ func (s *Service) SetSitePSKHex(ctx context.Context, siteID, pskHex string) erro
 		return fmt.Errorf("%w: psk_hex must be 64 hexadecimal characters", ErrInvalidInput)
 	}
 	s.cleanupSitePrivilege(ctx, site.ID, "site_key_changed")
+
+	s.topologyWriteMu.Lock()
 	if err := s.store.UpdateSitePSKHex(ctx, siteID, hex.EncodeToString(psk)); err != nil {
+		s.topologyWriteMu.Unlock()
 		return err
 	}
 	if err := s.store.SetSiteCredentialBound(ctx, siteID, true); err != nil {
+		s.topologyWriteMu.Unlock()
 		return err
 	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+
 	s.mu.Lock()
 	delete(s.pluginClients, siteID)
 	s.mu.Unlock()
 	s.invalidateSiteCache(siteID, true)
+	s.invalidateAffectedTopologyBranches(ctx, affected)
 	return nil
 }
 
@@ -1428,10 +1598,17 @@ func (s *Service) ArchiveSite(ctx context.Context, siteID string) (*store.Site, 
 	s.cleanupSitePrivilege(ctx, site.ID, "site_archived")
 	s.cleanupSiteDatabase(ctx, site.ID)
 	now := nowRFC3339()
+
+	s.topologyWriteMu.Lock()
 	if err := s.store.SetSiteArchivedAt(ctx, site.ID, &now); err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, err
 	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+
 	s.invalidateSiteCache(site.ID, true)
+	s.invalidateAffectedTopologyBranches(ctx, affected)
 	if s.transfers != nil {
 		s.transfers.cancelSite(site.ID, "transfer canceled because site was archived")
 	}
@@ -1445,9 +1622,15 @@ func (s *Service) UnarchiveSite(ctx context.Context, siteID string) (*store.Site
 	if err != nil {
 		return nil, err
 	}
+	s.topologyWriteMu.Lock()
 	if err := s.store.SetSiteArchivedAt(ctx, site.ID, nil); err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, err
 	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+
+	s.invalidateAffectedTopologyBranches(ctx, affected)
 	s.logActivity(ctx, AdminActor(), "site.unarchive", site.ID, "", "allow", "ok")
 	s.notifySiteChanged(site.ID)
 	return s.store.GetSite(ctx, site.ID)
@@ -1460,19 +1643,34 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 	if err != nil {
 		return err
 	}
-	s.cleanupSitePrivilege(ctx, site.ID, "site_deleted")
-	s.cleanupSiteDatabase(ctx, site.ID)
+	s.topologyWriteMu.Lock()
+	if refErr := s.checkSiteInUseAsProxyLocked(ctx, site.ID); refErr != nil {
+		s.topologyWriteMu.Unlock()
+		return refErr
+	}
 	if err := s.store.DeleteSite(ctx, site.ID); err != nil {
+		s.topologyWriteMu.Unlock()
 		return err
 	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+
+	s.cleanupSitePrivilege(ctx, site.ID, "site_deleted")
+	s.cleanupSiteDatabase(ctx, site.ID)
+
 	if site.ID != "" {
 		_ = os.RemoveAll(filepath.Join(s.workspaceDir, "exports", "database", site.ID))
 	}
 
+	s.unregisterSiteEvictIdle(site.ID)
 	s.mu.Lock()
 	delete(s.pluginClients, site.ID)
 	s.mu.Unlock()
 	s.sessions.RemoveSite(site.ID)
+	if s.tunnels != nil {
+		s.tunnels.RemoveHop(site.ID)
+	}
+	s.invalidateAffectedTopologyBranches(ctx, affected)
 
 	if s.transfers != nil {
 		s.transfers.pruneSite(site.ID)
@@ -1527,6 +1725,10 @@ func (s *Service) PreviewScriptWithOptions(ctx context.Context, runtime, profile
 }
 
 func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, profile, draftID string, javaOpts *javagen.JavaOptions, trafficProfile *traffic.TrafficProfile) (*PreviewScriptResult, error) {
+	return s.PreviewScriptWithAllOptions(ctx, runtime, profile, draftID, javaOpts, nil, trafficProfile)
+}
+
+func (s *Service) PreviewScriptWithAllOptions(ctx context.Context, runtime, profile, draftID string, javaOpts *javagen.JavaOptions, dotnetOpts *scriptgen.DotNetOptions, trafficProfile *traffic.TrafficProfile) (*PreviewScriptResult, error) {
 	rt := strings.TrimSpace(runtime)
 	switch rt {
 	case "java", "php", "dotnet", "nodejs", "asp":
@@ -1576,6 +1778,8 @@ func (s *Service) PreviewScriptWithTrafficProfile(ctx context.Context, runtime, 
 			options.TrafficProfile = &defaultProfile
 		}
 		gen, err = scriptgen.GenerateWithOptions(ctx, rt, profile, hexStr, &options)
+	case dotnetOpts != nil:
+		gen, err = scriptgen.GenerateWithDotNetOptions(rt, profile, hexStr, dotnetOpts, trafficProfile)
 	case trafficProfile != nil:
 		gen, err = scriptgen.GenerateWithTrafficProfile(rt, profile, hexStr, trafficProfile)
 	default:
@@ -1604,7 +1808,10 @@ func wrapScriptGenError(err error) error {
 type DraftConnectionInput struct {
 	Runtime           string                  `json:"runtime"`
 	Endpoint          string                  `json:"endpoint"`
+	ProxyMode         string                  `json:"proxy_mode,omitempty"`
 	ProxyURL          string                  `json:"proxy_url"`
+	ProxySiteID       string                  `json:"proxy_site_id,omitempty"`
+	AllowHopUpgrade   bool                    `json:"allow_hop_upgrade,omitempty"`
 	TLSVerify         bool                    `json:"tls_verify"`
 	CACertPEM         string                  `json:"ca_cert_pem"`
 	TLSFingerprint    string                  `json:"tls_fingerprint,omitempty"`
@@ -1701,9 +1908,52 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 	default:
 		return nil, fmt.Errorf("%w: traffic_profile_id or draft_id is required", ErrInvalidInput)
 	}
-	fullProxy, err := carrier.ValidateProxyURL(in.ProxyURL)
+	fullProxy, proxySiteID, err := resolveSiteProxyInputs(in.ProxyMode, in.ProxyURL, in.ProxySiteID)
 	if err != nil {
 		return nil, err
+	}
+
+	var (
+		dialContext     netdial.DialFunc
+		poolOpts        = netdial.DirectPoolOptions()
+		routeKey        string
+		upgradedHopIDs  []string
+		hopChainForWait []string
+	)
+	if proxySiteID != "" {
+		snap := s.topology.Load()
+		if err := s.validateProxySiteTarget(snap, "", proxySiteID); err != nil {
+			return nil, err
+		}
+		hopNode := snap.Nodes[proxySiteID]
+		hopChainForWait = slices.Clone(hopNode.RouteChain)
+		var missingIDs []string
+		var missingNames []string
+		for _, hopID := range hopChainForWait {
+			sess, ok := s.sessions.GetSession(hopID)
+			if !ok || sess == nil || sess.MuxSession() == nil || sess.MuxSession().IsClosed() {
+				missingIDs = append(missingIDs, hopID)
+				name := hopID
+				if n := snap.Nodes[hopID]; n != nil && strings.TrimSpace(n.SiteName) != "" {
+					name = n.SiteName
+				}
+				missingNames = append(missingNames, name)
+			}
+		}
+		if len(missingIDs) > 0 && !in.AllowHopUpgrade {
+			return nil, &TunnelHopUpgradeRequiredError{
+				SiteIDs:   missingIDs,
+				SiteNames: missingNames,
+			}
+		}
+		upgradedHopIDs = missingIDs
+		allowAutoStage := in.AllowHopUpgrade
+		if s.tunnels != nil {
+			dialContext = s.tunnels.SiteNetDialer(proxySiteID, hopNode.RouteKey, &allowAutoStage, false)
+		}
+		poolOpts = netdial.SiteProxyPoolOptions()
+		routeKey = "draft:" + hopNode.RouteKey
+		fullProxy = ""
 	}
 
 	pctx, cancel := context.WithTimeout(ctx, s.pingTimeout)
@@ -1724,7 +1974,10 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 		SiteBaseID:        siteBaseID,
 		PSK:               pskRaw,
 		Endpoint:          ep,
+		RouteKey:          routeKey,
 		ProxyURL:          fullProxy,
+		DialContext:       dialContext,
+		PoolOptions:       poolOpts,
 		TLSVerify:         in.TLSVerify,
 		CACertPEM:         strings.TrimSpace(in.CACertPEM),
 		TLSFingerprint:    normDraftFP,
@@ -1733,6 +1986,7 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 		CustomQueryParams: in.CustomQueryParams,
 		TrafficProfile:    in.TrafficProfile,
 		Timeout:           s.pingTimeout,
+		Runtime:           in.Runtime,
 	})
 	if err != nil {
 		return nil, err
@@ -1740,6 +1994,16 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 
 	start := time.Now()
 	capabilities, err := sess.Capabilities(pctx)
+	if in.AllowHopUpgrade && len(upgradedHopIDs) > 0 {
+		for _, hopID := range upgradedHopIDs {
+			if hopSess, ok := s.sessions.GetSession(hopID); ok && hopSess != nil && hopSess.MuxSession() != nil {
+				s.logActivityWithDetails(ctx, AdminActor(), "site.transport.upgrade", hopID, "", "allow", "ok", &store.ActivityDetails{
+					Summary: "Auto-upgraded proxy hop transport during draft connection test",
+					Params:  map[string]any{"source": "test_draft", "transport": string(hopSess.ActiveTransport())},
+				})
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1747,7 +2011,11 @@ func (s *Service) TestDraftConnection(ctx context.Context, in DraftConnectionInp
 		capabilities != nil &&
 		capabilities.Capabilities.MemoryResident &&
 		capabilities.Capabilities.WebSocketUpgrade {
-		if _, err := sess.UpgradeTransport(pctx, handshake.TransportWebSocket); err != nil {
+		if _, _, err := sess.EnsureStreamSession(pctx, session.EnsureStreamOptions{
+			PreferredMode:  handshake.TransportWebSocket,
+			AllowAutoStage: true,
+			RecordCooldown: false,
+		}); err != nil {
 			return nil, err
 		}
 	}
@@ -1778,16 +2046,20 @@ func (s *Service) GenerateScriptWithOptions(ctx context.Context, actor Actor, si
 }
 
 func (s *Service) GenerateScriptWithTrafficProfile(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
-	return s.generateScriptWithRuntime(ctx, actor, siteID, profile, javaOpts, targetTrafficProfile, "")
+	return s.generateScriptWithRuntime(ctx, actor, siteID, profile, javaOpts, nil, targetTrafficProfile, "")
 }
 
 // GenerateScriptWithRuntime compiles with a requested runtime and persists that
 // runtime only after generation has completed successfully.
 func (s *Service) GenerateScriptWithRuntime(ctx context.Context, actor Actor, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
-	return s.generateScriptWithRuntime(ctx, actor, siteID, profile, javaOpts, targetTrafficProfile, runtime)
+	return s.generateScriptWithRuntime(ctx, actor, siteID, profile, javaOpts, nil, targetTrafficProfile, runtime)
 }
 
-func (s *Service) generateScriptWithRuntime(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile, runtimeOverride string) (*scriptgen.GeneratedScript, error) {
+func (s *Service) GenerateScriptWithAllOptions(ctx context.Context, actor Actor, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, dotnetOpts *scriptgen.DotNetOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+	return s.generateScriptWithRuntime(ctx, actor, siteID, profile, javaOpts, dotnetOpts, targetTrafficProfile, runtime)
+}
+
+func (s *Service) generateScriptWithRuntime(ctx context.Context, actor Actor, siteID, profile string, javaOpts *javagen.JavaOptions, dotnetOpts *scriptgen.DotNetOptions, targetTrafficProfile *traffic.TrafficProfile, runtimeOverride string) (*scriptgen.GeneratedScript, error) {
 	site, err := s.store.GetSite(ctx, siteID)
 	if err != nil {
 		return nil, err
@@ -1820,6 +2092,14 @@ func (s *Service) generateScriptWithRuntime(ctx context.Context, actor Actor, si
 		default:
 			return nil, fmt.Errorf("%w: unsupported runtime %q", ErrInvalidInput, runtimeOverride)
 		}
+		if runtime != site.Runtime && !isTunnelCapableRuntime(runtime) {
+			s.topologyWriteMu.Lock()
+			refErr := s.checkSiteInUseAsProxyLocked(ctx, site.ID)
+			s.topologyWriteMu.Unlock()
+			if refErr != nil {
+				return nil, refErr
+			}
+		}
 	}
 	var gen *scriptgen.GeneratedScript
 	if runtime == "java" && javaOpts != nil {
@@ -1830,7 +2110,7 @@ func (s *Service) generateScriptWithRuntime(ctx context.Context, actor Actor, si
 			s.preserveExistingUserAgentPatch(site.ID, &options, gen)
 		}
 	} else {
-		gen, err = scriptgen.GenerateWithTrafficProfile(runtime, profile, hex.EncodeToString(psk), trafficProfile)
+		gen, err = scriptgen.GenerateWithDotNetOptions(runtime, profile, hex.EncodeToString(psk), dotnetOpts, trafficProfile)
 	}
 	if err != nil {
 		return nil, wrapScriptGenError(err)
@@ -1952,7 +2232,11 @@ func (s *Service) DownloadScriptToWorkspaceWithOptions(ctx context.Context, acto
 
 // DownloadScriptToWorkspaceWithTrafficProfile generates the site's script for an optional target traffic profile without mutating the site's active traffic profile.
 func (s *Service) DownloadScriptToWorkspaceWithTrafficProfile(ctx context.Context, actor Actor, siteID, saveAs, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*DownloadedScript, error) {
-	gen, err := s.GenerateScriptWithTrafficProfile(ctx, actor, siteID, profile, javaOpts, targetTrafficProfile)
+	return s.DownloadScriptToWorkspaceWithAllOptions(ctx, actor, siteID, saveAs, profile, javaOpts, nil, targetTrafficProfile)
+}
+
+func (s *Service) DownloadScriptToWorkspaceWithAllOptions(ctx context.Context, actor Actor, siteID, saveAs, profile string, javaOpts *javagen.JavaOptions, dotnetOpts *scriptgen.DotNetOptions, targetTrafficProfile *traffic.TrafficProfile) (*DownloadedScript, error) {
+	gen, err := s.GenerateScriptWithAllOptions(ctx, actor, siteID, "", profile, javaOpts, dotnetOpts, targetTrafficProfile)
 	if err != nil {
 		return nil, err
 	}
@@ -2218,14 +2502,18 @@ func (s *Service) RotateSiteKeyWithOptions(ctx context.Context, siteID, profile 
 }
 
 func (s *Service) RotateSiteKeyWithTrafficProfile(ctx context.Context, siteID, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
-	return s.rotateSiteKeyWithRuntime(ctx, siteID, "", profile, javaOpts, targetTrafficProfile)
+	return s.rotateSiteKeyWithRuntime(ctx, siteID, "", profile, javaOpts, nil, targetTrafficProfile)
 }
 
 func (s *Service) RotateSiteKeyWithRuntime(ctx context.Context, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
-	return s.rotateSiteKeyWithRuntime(ctx, siteID, runtime, profile, javaOpts, targetTrafficProfile)
+	return s.rotateSiteKeyWithRuntime(ctx, siteID, runtime, profile, javaOpts, nil, targetTrafficProfile)
 }
 
-func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeOverride, profile string, javaOpts *javagen.JavaOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+func (s *Service) RotateSiteKeyWithAllOptions(ctx context.Context, siteID, runtime, profile string, javaOpts *javagen.JavaOptions, dotnetOpts *scriptgen.DotNetOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
+	return s.rotateSiteKeyWithRuntime(ctx, siteID, runtime, profile, javaOpts, dotnetOpts, targetTrafficProfile)
+}
+
+func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeOverride, profile string, javaOpts *javagen.JavaOptions, dotnetOpts *scriptgen.DotNetOptions, targetTrafficProfile *traffic.TrafficProfile) (*scriptgen.GeneratedScript, error) {
 	s.rotateMu.Lock()
 	defer s.rotateMu.Unlock()
 	site, err := s.store.GetSite(ctx, siteID)
@@ -2254,6 +2542,14 @@ func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeO
 		default:
 			return nil, fmt.Errorf("%w: unsupported runtime %q", ErrInvalidInput, runtimeOverride)
 		}
+		if runtime != site.Runtime && !isTunnelCapableRuntime(runtime) {
+			s.topologyWriteMu.Lock()
+			refErr := s.checkSiteInUseAsProxyLocked(ctx, site.ID)
+			s.topologyWriteMu.Unlock()
+			if refErr != nil {
+				return nil, refErr
+			}
+		}
 	}
 	var gen *scriptgen.GeneratedScript
 	if runtime == "java" && javaOpts != nil {
@@ -2264,14 +2560,17 @@ func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeO
 			s.preserveExistingUserAgentPatch(site.ID, &options, gen)
 		}
 	} else {
-		gen, err = scriptgen.GenerateWithTrafficProfile(runtime, profile, newPSKHex, trafficProfile)
+		gen, err = scriptgen.GenerateWithDotNetOptions(runtime, profile, newPSKHex, dotnetOpts, trafficProfile)
 	}
 	if err != nil {
 		return nil, wrapScriptGenError(err)
 	}
 	s.cleanupSitePrivilege(ctx, site.ID, "site_key_rotated")
 	s.cleanupSiteDatabase(ctx, site.ID)
+
+	s.topologyWriteMu.Lock()
 	if err := s.store.UpdateSitePSKHex(ctx, site.ID, newPSKHex); err != nil {
+		s.topologyWriteMu.Unlock()
 		return nil, err
 	}
 	rollback := func(cause error, boundChanged, runtimeChanged, pendingChanged bool) error {
@@ -2296,6 +2595,8 @@ func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeO
 				rollbackErrs = append(rollbackErrs, fmt.Errorf("restore credential binding: %w", err))
 			}
 		}
+		_ = s.rebuildTopologySnapshotLocked(rollbackCtx, nil)
+		s.topologyWriteMu.Unlock()
 		s.invalidateSiteCache(site.ID, false)
 		if len(rollbackErrs) == 0 {
 			return cause
@@ -2316,10 +2617,14 @@ func (s *Service) rotateSiteKeyWithRuntime(ctx context.Context, siteID, runtimeO
 	if err := s.store.UpdateSitePendingTrafficHash(ctx, site.ID, trafficProfile.Hash); err != nil {
 		return nil, rollback(err, true, runtimeOverride != "" && runtime != site.Runtime, true)
 	}
+	affected := s.rebuildTopologySnapshotLocked(ctx, nil)
+	s.topologyWriteMu.Unlock()
+
 	s.mu.Lock()
 	delete(s.pluginClients, site.ID)
 	s.mu.Unlock()
 	s.invalidateSiteCache(site.ID, true)
+	s.invalidateAffectedTopologyBranches(ctx, affected)
 	s.logActivityWithDetails(ctx, AdminActor(), "site.rotate_key", site.ID, "", "allow", "ok", &store.ActivityDetails{
 		Summary: "Rotated site PSK and regenerated connector script",
 		Params: map[string]any{
@@ -2432,11 +2737,56 @@ func (s *Service) recordPrecheckConnectionError(siteID string, err error) {
 }
 
 func (s *Service) CheckConnection(ctx context.Context, actor Actor, siteID string) (string, error) {
+	return s.CheckConnectionWithOptions(ctx, actor, siteID, false)
+}
+
+func (s *Service) CheckConnectionWithOptions(ctx context.Context, actor Actor, siteID string, allowHopUpgrade bool) (string, error) {
 	resolved, err := s.resolveActiveSiteAndKeys(ctx, siteID)
 	if err != nil {
 		s.recordPrecheckConnectionError(siteID, err)
 		s.logActivity(ctx, actor, "site.check_connection", siteID, "", "deny", errorCodeOf(err))
 		return "", err
+	}
+	if proxySiteID := strings.TrimSpace(resolved.Site.ProxySiteID); proxySiteID != "" {
+		snap := s.topology.Load()
+		var autoUpgrade bool
+		if s.tunnels != nil {
+			autoUpgrade = s.tunnels.Settings().AutoUpgradeSiteProxy
+		}
+		if snap != nil {
+			if hopNode := snap.Nodes[proxySiteID]; hopNode != nil {
+				var missingIDs []string
+				var missingNames []string
+				for _, hopID := range hopNode.RouteChain {
+					hopSess, ok := s.sessions.GetSession(hopID)
+					if !ok || hopSess == nil || hopSess.MuxSession() == nil || hopSess.MuxSession().IsClosed() {
+						missingIDs = append(missingIDs, hopID)
+						name := hopID
+						if n := snap.Nodes[hopID]; n != nil && strings.TrimSpace(n.SiteName) != "" {
+							name = n.SiteName
+						}
+						missingNames = append(missingNames, name)
+					}
+				}
+				if len(missingIDs) > 0 && !autoUpgrade {
+					if !allowHopUpgrade {
+						upgradeErr := &TunnelHopUpgradeRequiredError{
+							SiteIDs:   missingIDs,
+							SiteNames: missingNames,
+						}
+						s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "deny", errorCodeOf(upgradeErr))
+						return "", upgradeErr
+					}
+					// Upgrade missing hops from outermost upstream inward before checking the target site.
+					for _, hopID := range slices.Backward(missingIDs) {
+						if _, upErr := s.UpgradeSiteTransport(ctx, actor, hopID, "auto"); upErr != nil {
+							s.logActivity(ctx, actor, "site.check_connection", resolved.Site.ID, "", "allow", errorCodeOf(upErr))
+							return "", upErr
+						}
+					}
+				}
+			}
+		}
 	}
 	pctx, cancel := context.WithTimeout(ctx, s.pingTimeout)
 	defer cancel()
@@ -6337,6 +6687,11 @@ func (s *Service) AuthorizeMCPPlugin(ctx context.Context, siteID, requiredScope 
 		return nil, ErrPluginAuthExpired
 	}
 	if slices.Contains(perm.Scopes, requiredScope) {
+		if proxySiteID := strings.TrimSpace(site.ProxySiteID); proxySiteID != "" {
+			if chainErr := s.VerifyMCPProxyChainPermission(ctx, proxySiteID); chainErr != nil {
+				return nil, chainErr
+			}
+		}
 		return perm.AllowedRoots, nil
 	}
 	return nil, ErrPluginNotAuthorized
@@ -6542,7 +6897,25 @@ func errorCodeOf(err error) string {
 		}
 		return "error"
 	}
+	if te, ok := errors.AsType[*tunnel.Error](err); ok {
+		if code := strings.TrimSpace(te.Code); code != "" {
+			return code
+		}
+		return "tunnel_error"
+	}
+	if _, ok := errors.AsType[*TunnelHopUpgradeRequiredError](err); ok {
+		return "tunnel_hop_upgrade_required"
+	}
+	if _, ok := errors.AsType[*store.SiteInUseAsProxyError](err); ok {
+		return "site_in_use_as_proxy"
+	}
 	switch {
+	case errors.Is(err, store.ErrProxyConflict):
+		return tunnel.CodeProxyConflict
+	case errors.Is(err, tunnelproxy.ErrListenConflict):
+		return "tunnel_proxy_listen_conflict"
+	case errors.Is(err, tunnelproxy.ErrInvalidListenHost), errors.Is(err, tunnelproxy.ErrInvalidConfig):
+		return "invalid_input"
 	case errors.Is(err, ErrSiteArchived):
 		return "site_archived"
 	case errors.Is(err, ErrSiteRevoked):

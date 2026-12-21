@@ -16,9 +16,11 @@ import {
 } from '@/lib/javaTrafficGate';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { DEFAULT_RUNTIME, getDefaultBuiltinProfileId } from '@/lib/runtimeMeta';
+import { normalizeDotNetTargetVersion } from '@/lib/siteProxy';
 import { serializeTrafficProfile } from '@/lib/trafficProfile';
 import type {
   ConnectionPatch,
+  DotNetTargetVersion,
   GeneratedScript,
   JavaGenOptions,
   JavaGenServer,
@@ -88,6 +90,7 @@ export function useSiteScriptPreview({
 
   const [draftId, setDraftId] = useState('');
   const [scriptProfile, setScriptProfile] = useState('');
+  const [dotnetTargetVersion, setDotnetTargetVersion] = useState<DotNetTargetVersion>('net35');
   const [script, setScript] = useState<GeneratedScript | null>(null);
   const [scriptLoading, setScriptLoading] = useState(false);
   const [scriptErrorRaw, setScriptErrorRaw] = useState<unknown>(null);
@@ -146,6 +149,7 @@ export function useSiteScriptPreview({
       setGeneratedBuiltinKey(null);
       setDraftId('');
       setScriptProfile('');
+      setDotnetTargetVersion('net35');
       setScript(null);
       setScriptLoading(false);
       setScriptErrorRaw(null);
@@ -200,6 +204,11 @@ export function useSiteScriptPreview({
             setScriptProfile(
               gen.profile || getDefaultBuiltinProfileId(siteRuntime || initialRuntime)
             );
+            setDotnetTargetVersion(
+              normalizeDotNetTargetVersion(
+                gen.profile || getDefaultBuiltinProfileId(siteRuntime || initialRuntime)
+              )
+            );
             setScriptCompiledProfileJSON(serializeTrafficProfile(gen.traffic_profile));
           }
         })
@@ -214,6 +223,9 @@ export function useSiteScriptPreview({
     } else {
       // Create wizard waits for an explicit "Generate Artifact" click in both Builtin and Advanced modes.
       setScriptProfile(getDefaultBuiltinProfileId(initialRuntime));
+      setDotnetTargetVersion(
+        normalizeDotNetTargetVersion(getDefaultBuiltinProfileId(initialRuntime))
+      );
       setScript(null);
       setScriptLoading(false);
       setScriptErrorRaw(null);
@@ -252,7 +264,9 @@ export function useSiteScriptPreview({
       const hadExported = scriptExported;
       scriptSeqRef.current++;
       setRuntime(nextRt);
-      setScriptProfile(getDefaultBuiltinProfileId(nextRt));
+      const nextBuiltin = getDefaultBuiltinProfileId(nextRt);
+      setScriptProfile(nextBuiltin);
+      setDotnetTargetVersion(normalizeDotNetTargetVersion(nextBuiltin));
       setJavaGenMode('builtin');
       setGeneratedJavaOptsKey(null);
       setGeneratedBuiltinKey(null);
@@ -277,7 +291,8 @@ export function useSiteScriptPreview({
       forceNewKey = false,
       nextProfile?: string,
       explicitJavaOpts?: JavaGenOptions | null,
-      explicitTrafficProfile?: TrafficProfile
+      explicitTrafficProfile?: TrafficProfile,
+      explicitDotNetVersion?: DotNetTargetVersion
     ) => {
       const runtimeChanged = nextRt !== runtime;
       let targetProfile = scriptProfile;
@@ -290,6 +305,17 @@ export function useSiteScriptPreview({
         !targetProfile || targetProfile.startsWith('javagen:')
           ? getDefaultBuiltinProfileId(nextRt)
           : targetProfile;
+      const profileChanged =
+        runtimeChanged || (nextProfile !== undefined && nextProfile !== scriptProfile);
+      const resolvedDotNetVersion = normalizeDotNetTargetVersion(
+        builtinProfile,
+        explicitDotNetVersion ?? (profileChanged ? undefined : dotnetTargetVersion)
+      );
+      const requestDotNetOptions =
+        nextRt === 'dotnet' ? { target_version: resolvedDotNetVersion } : undefined;
+      if (nextRt === 'dotnet') {
+        setDotnetTargetVersion(resolvedDotNetVersion);
+      }
       let javaOptions: JavaGenOptions | undefined;
       if (nextRt === 'java') {
         if (explicitJavaOpts === null) {
@@ -330,7 +356,8 @@ export function useSiteScriptPreview({
             builtinProfile || undefined,
             requestJavaOptions,
             explicitTrafficProfile,
-            explicitTrafficProfile ? targetTrafficId : undefined
+            explicitTrafficProfile ? targetTrafficId : undefined,
+            requestDotNetOptions
           );
           if (seq !== scriptSeqRef.current) return;
           setScript(gen);
@@ -355,6 +382,7 @@ export function useSiteScriptPreview({
           }
           if (runtimeChanged) {
             const refreshed = await api.getSite(localSite.id);
+            if (seq !== scriptSeqRef.current) return;
             setLocalSite(refreshed.site);
             await onUpdated?.(refreshed.site);
           }
@@ -367,7 +395,8 @@ export function useSiteScriptPreview({
             builtinProfile || undefined,
             requestJavaOptions,
             targetTraffic,
-            targetTrafficId
+            targetTrafficId,
+            requestDotNetOptions
           );
           if (seq !== scriptSeqRef.current) return;
           setDraftId(res.draft_id);
@@ -395,6 +424,7 @@ export function useSiteScriptPreview({
               JSON.stringify([
                 nextRt,
                 resolvedProfile,
+                nextRt === 'dotnet' ? resolvedDotNetVersion : '',
                 selectedTrafficProfileID,
                 resolvedTrafficJSON,
               ])
@@ -417,6 +447,7 @@ export function useSiteScriptPreview({
     [
       runtime,
       scriptProfile,
+      dotnetTargetVersion,
       javaGenMode,
       javaOpts,
       parsedTrafficProfile,
@@ -461,13 +492,23 @@ export function useSiteScriptPreview({
       : undefined;
     setRotatingKey(true);
     try {
+      const rotateDotNetOptions =
+        runtime === 'dotnet'
+          ? {
+              target_version: normalizeDotNetTargetVersion(
+                effectiveBuiltinProfile,
+                dotnetTargetVersion
+              ),
+            }
+          : undefined;
       const gen = await api.rotateKey(
         localSite.id,
         runtime !== localSite.runtime ? runtime : undefined,
         scriptProfile || undefined,
         rotateJavaOpts,
         parsedTrafficProfile,
-        selectedTrafficProfileID || undefined
+        selectedTrafficProfileID || undefined,
+        rotateDotNetOptions
       );
       setScript(gen);
       setScriptCompiledProfileJSON(
@@ -499,6 +540,8 @@ export function useSiteScriptPreview({
     javaGenMode,
     javaOpts,
     scriptProfile,
+    effectiveBuiltinProfile,
+    dotnetTargetVersion,
     parsedTrafficProfile,
     selectedTrafficProfileID,
     trafficProfileJSON,
@@ -592,6 +635,8 @@ export function useSiteScriptPreview({
     setGeneratedBuiltinKey,
     scriptProfile: effectiveBuiltinProfile,
     setScriptProfile,
+    dotnetTargetVersion,
+    setDotnetTargetVersion,
     script,
     setScript,
     scriptLoading,

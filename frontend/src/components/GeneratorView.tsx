@@ -27,8 +27,9 @@ import {
   JavaGenAdvancedForm,
 } from '@/components/site-config/JavaGenAdvancedForm';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Field, FieldLabel } from '@/components/ui/field';
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -49,6 +50,12 @@ import {
   getRuntimeMeta,
   RUNTIME_ORDER,
 } from '@/lib/runtimeMeta';
+import {
+  DOTNET_TARGET_VERSION_ORDER,
+  formatCipherSuiteLabel,
+  getDotNetTargetVersionConfig,
+  normalizeDotNetTargetVersion,
+} from '@/lib/siteProxy';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { FileToMemoryDialog } from '@/components/FileToMemoryDialog';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
@@ -64,6 +71,7 @@ import {
 } from '@/lib/trafficProfile';
 import type {
   ConnectionPatch,
+  DotNetTargetVersion,
   GeneratedScript,
   GeneratorHistoryEntry,
   GeneratorSessionSnapshot,
@@ -158,6 +166,12 @@ export const GeneratorView: React.FC<Props> = ({
   );
   const [scriptProfile, setScriptProfile] = useState<string>(
     () => sessionSnapshot?.scriptProfile ?? getDefaultBuiltinProfileId(DEFAULT_RUNTIME)
+  );
+  const [dotnetTargetVersion, setDotnetTargetVersion] = useState<DotNetTargetVersion>(() =>
+    normalizeDotNetTargetVersion(
+      sessionSnapshot?.scriptProfile ?? getDefaultBuiltinProfileId(DEFAULT_RUNTIME),
+      sessionSnapshot?.dotnetTargetVersion
+    )
   );
   const [javaGenStatus, setJavaGenStatus] = useState<'loading' | 'available' | 'unavailable'>(
     'loading'
@@ -271,6 +285,7 @@ export const GeneratorView: React.FC<Props> = ({
       selectedProfileId,
       runtime,
       scriptProfile,
+      dotnetTargetVersion,
       javaGenMode,
       javaOpts,
       script,
@@ -286,6 +301,7 @@ export const GeneratorView: React.FC<Props> = ({
     selectedProfileId,
     runtime,
     scriptProfile,
+    dotnetTargetVersion,
     javaGenMode,
     javaOpts,
     script,
@@ -404,11 +420,12 @@ export const GeneratorView: React.FC<Props> = ({
       JSON.stringify([
         runtime,
         scriptProfile || getDefaultBuiltinProfileId(runtime),
+        runtime === 'dotnet' ? dotnetTargetVersion : '',
         selectedProfile?.id || '',
         selectedProfile?.hash || '',
         selectedProfile?.psk_hex || '',
       ]),
-    [runtime, scriptProfile, selectedProfile]
+    [runtime, scriptProfile, dotnetTargetVersion, selectedProfile]
   );
 
   const javaOptsKey = useMemo(
@@ -520,7 +537,9 @@ export const GeneratorView: React.FC<Props> = ({
       abortRef.current?.abort();
       seqRef.current++;
       setRuntime(nextRt);
-      setScriptProfile(getDefaultBuiltinProfileId(nextRt));
+      const nextBuiltin = getDefaultBuiltinProfileId(nextRt);
+      setScriptProfile(nextBuiltin);
+      setDotnetTargetVersion(normalizeDotNetTargetVersion(nextBuiltin));
       setJavaGenMode('builtin');
       asmxRestoreRef.current = null;
       asmxHandledRef.current = false;
@@ -554,6 +573,10 @@ export const GeneratorView: React.FC<Props> = ({
     setOutputTab('result');
     const activeBuiltin = scriptProfile || getDefaultBuiltinProfileId(runtime);
     const activeJavaOpts = isAdvancedJava ? normalizeJavaOptionsForRequest(javaOpts) : undefined;
+    const activeDotNetOpts =
+      runtime === 'dotnet'
+        ? { target_version: normalizeDotNetTargetVersion(activeBuiltin, dotnetTargetVersion) }
+        : undefined;
 
     try {
       const res = await api.previewScript(
@@ -563,7 +586,8 @@ export const GeneratorView: React.FC<Props> = ({
         isAdvancedJava ? undefined : activeBuiltin,
         activeJavaOpts,
         undefined,
-        isSuo5Tool ? undefined : selectedProfile?.id
+        isSuo5Tool ? undefined : selectedProfile?.id,
+        activeDotNetOpts
       );
       if (seq !== seqRef.current) return;
       setScript(res.script);
@@ -606,6 +630,7 @@ export const GeneratorView: React.FC<Props> = ({
           sha256: primaryArt?.sha256 || res.script.sha256,
           byte_size: primaryBytes,
           java_options: activeJavaOpts,
+          dotnet_options: activeDotNetOpts,
           script: res.script,
         });
         if (seq === seqRef.current) {
@@ -644,6 +669,7 @@ export const GeneratorView: React.FC<Props> = ({
     activeDraftId,
     currentProfileDraftKey,
     scriptProfile,
+    dotnetTargetVersion,
     runtime,
     isAdvancedJava,
     javaOpts,
@@ -752,11 +778,17 @@ export const GeneratorView: React.FC<Props> = ({
       } else {
         setJavaGenMode('builtin');
         const nextBuiltin = entry.profile_id || getDefaultBuiltinProfileId(entry.runtime);
+        const nextDotNetVer = normalizeDotNetTargetVersion(
+          nextBuiltin,
+          entry.dotnet_options?.target_version
+        );
         setScriptProfile(nextBuiltin);
+        setDotnetTargetVersion(nextDotNetVer);
         setGeneratedBuiltinKey(
           JSON.stringify([
             entry.runtime,
             nextBuiltin,
+            entry.runtime === 'dotnet' ? nextDotNetVer : '',
             effectiveProfile?.id || '',
             effectiveProfile?.hash || '',
             effectiveProfile?.psk_hex || '',
@@ -1161,40 +1193,64 @@ export const GeneratorView: React.FC<Props> = ({
                 data-testid="wizard-script-options-content"
               >
                 {runtime === 'java' ? (
-                  <JavaGenAdvancedForm
-                    allowSuo5
-                    javaGenAvailable={javaGenStatus === 'available'}
-                    javaGenStatusLoading={javaGenStatus === 'loading'}
-                    javaGenPackers={javaGenPackers}
-                    javaGenServers={javaGenServers}
-                    javaGenMode={javaGenMode}
-                    javaOpts={javaOpts}
-                    isDirty={isJavaOptsDirty}
-                    hasGenerated={generatedJavaOptsKey !== null}
-                    scriptLoading={scriptLoading}
-                    generateDisabled={!isSuo5Tool && !selectedProfile}
-                    onChangeMode={(mode) => {
-                      if (mode === javaGenMode) return;
-                      abortRef.current?.abort();
-                      seqRef.current++;
-                      setJavaGenMode(mode);
-                      setScript(null);
-                      setScriptErrorRaw(null);
-                      setScriptLoading(false);
-                      setGeneratedBuiltinKey(null);
-                      setGeneratedJavaOptsKey(null);
-                      setActiveHistoryId(null);
-                    }}
-                    onChangeOpts={setJavaOpts}
-                    onGenerate={() => void handleGenerate()}
-                  />
+                  <div className="flex flex-col gap-2">
+                    <JavaGenAdvancedForm
+                      allowSuo5
+                      javaGenAvailable={javaGenStatus === 'available'}
+                      javaGenStatusLoading={javaGenStatus === 'loading'}
+                      javaGenPackers={javaGenPackers}
+                      javaGenServers={javaGenServers}
+                      javaGenMode={javaGenMode}
+                      javaOpts={javaOpts}
+                      isDirty={isJavaOptsDirty}
+                      hasGenerated={generatedJavaOptsKey !== null}
+                      scriptLoading={scriptLoading}
+                      generateDisabled={!isSuo5Tool && !selectedProfile}
+                      onChangeMode={(mode) => {
+                        if (mode === javaGenMode) return;
+                        abortRef.current?.abort();
+                        seqRef.current++;
+                        setJavaGenMode(mode);
+                        setScript(null);
+                        setScriptErrorRaw(null);
+                        setScriptLoading(false);
+                        setGeneratedBuiltinKey(null);
+                        setGeneratedJavaOptsKey(null);
+                        setActiveHistoryId(null);
+                      }}
+                      onChangeOpts={setJavaOpts}
+                      onGenerate={() => void handleGenerate()}
+                    />
+                    {!isSuo5Tool && (
+                      <div className="flex items-center gap-2">
+                        <Badge
+                          variant={
+                            isAdvancedJava && javaOpts.target_jdk >= 8 ? 'default' : 'secondary'
+                          }
+                          data-testid="java-tier-badge"
+                        >
+                          <span>
+                            {isAdvancedJava && javaOpts.target_jdk >= 8
+                              ? t('gen.java_tier_jdk8_modern')
+                              : t('gen.java_tier_java5_baseline')}
+                          </span>
+                        </Badge>
+                      </div>
+                    )}
+                  </div>
                 ) : null}
 
                 {(!isAdvancedJava || runtime !== 'java') && (
                   <div className="flex flex-col gap-3">
                     <RadioGroup
                       value={scriptProfile}
-                      onValueChange={(val) => setScriptProfile(val)}
+                      onValueChange={(val) => {
+                        setScriptProfile(val);
+                        if (runtime === 'dotnet') {
+                          const cfg = getDotNetTargetVersionConfig(val);
+                          setDotnetTargetVersion(cfg.defaultVersion);
+                        }
+                      }}
                       className="grid grid-cols-1 gap-2 sm:grid-cols-2"
                     >
                       {builtinProfiles.map((bp) => {
@@ -1214,6 +1270,45 @@ export const GeneratorView: React.FC<Props> = ({
                         );
                       })}
                     </RadioGroup>
+
+                    {runtime === 'dotnet' && (
+                      <Field>
+                        <FieldLabel htmlFor="generator-dotnet-target-version">
+                          {t('gen.dotnet_target_version')}
+                        </FieldLabel>
+                        <NativeSelect
+                          id="generator-dotnet-target-version"
+                          size="sm"
+                          className="w-full"
+                          data-testid="dotnet-target-version-select"
+                          value={dotnetTargetVersion}
+                          onChange={(e) =>
+                            setDotnetTargetVersion(e.target.value as DotNetTargetVersion)
+                          }
+                        >
+                          {DOTNET_TARGET_VERSION_ORDER.map((ver) => {
+                            const cfg = getDotNetTargetVersionConfig(scriptProfile);
+                            const disabled = cfg.disabled.includes(ver);
+                            const labelKey =
+                              ver === 'net8'
+                                ? 'gen.dotnet_target_net8'
+                                : ver === 'net45'
+                                  ? 'gen.dotnet_target_net45'
+                                  : 'gen.dotnet_target_net35';
+                            return (
+                              <NativeSelectOption key={ver} value={ver} disabled={disabled}>
+                                {t(labelKey)}
+                              </NativeSelectOption>
+                            );
+                          })}
+                        </NativeSelect>
+                        <FieldDescription>
+                          {scriptProfile === 'aspnet-core'
+                            ? t('gen.dotnet_target_hint_aspnet_core')
+                            : t('gen.dotnet_target_hint_iis')}
+                        </FieldDescription>
+                      </Field>
+                    )}
 
                     <div className="flex items-center justify-end gap-2">
                       <Button
@@ -1442,6 +1537,20 @@ export const GeneratorView: React.FC<Props> = ({
                               <span className="rounded-sm bg-status-ok/15 px-2 py-0 text-[10px] font-medium text-status-ok">
                                 {t('wizard.script_artifact_ready')}
                               </span>
+                            )}
+                            {script.target_tier && (
+                              <Badge variant="outline" data-testid="script-target-tier-badge">
+                                <span className="font-mono">
+                                  {t(`gen.tier_badge_${script.target_tier}`)}
+                                </span>
+                              </Badge>
+                            )}
+                            {formatCipherSuiteLabel(script.preferred_cipher_suite) && (
+                              <Badge variant="outline" data-testid="script-cipher-suite-badge">
+                                <span className="font-mono">
+                                  {formatCipherSuiteLabel(script.preferred_cipher_suite)}
+                                </span>
+                              </Badge>
                             )}
                             {scriptIsSuo5 ? (
                               <span

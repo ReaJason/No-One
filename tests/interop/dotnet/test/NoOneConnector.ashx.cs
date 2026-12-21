@@ -5,7 +5,8 @@ using System.Web;
 
 public sealed class NoOneAspNetHandler : IHttpHandler
 {
-    private const int MaxWireFrame = 1048648;
+    private const int MinFrameBytes = 64;
+    private const int MaxWireFrame = 1048640;
     private static readonly object Connector = LoadConnector();
     private static object _streamBridge;
 
@@ -40,7 +41,7 @@ public sealed class NoOneAspNetHandler : IHttpHandler
             adapter = Activator.CreateInstance(adapterType, new object[] { context });
         }
         byte[] inbound = ReadAll(context.Request.InputStream);
-        if (inbound == null || inbound.Length < 72) { context.Response.StatusCode = 400; return; }
+        if (inbound == null || inbound.Length < 24) { context.Response.StatusCode = 400; return; }
         byte[][] holder = new byte[1][];
         if ((inbound[3] & 0x40) != 0 && bridge != null)
         {
@@ -51,6 +52,7 @@ public sealed class NoOneAspNetHandler : IHttpHandler
                 return;
             }
         }
+        if (inbound.Length < MinFrameBytes) { context.Response.StatusCode = 400; return; }
         if (Connector.Equals(new object[] { "frame", inbound, holder, Now() }) && holder[0] != null)
         {
             WriteResponse(context, holder[0]);
@@ -79,7 +81,7 @@ public sealed class NoOneAspNetHandler : IHttpHandler
         }
     }
 
-    private static int Now() { return (int)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds; }
+    private static int Now() { return (int)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds; }
 
     private sealed class HostHook
     {

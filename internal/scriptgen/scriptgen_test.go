@@ -22,7 +22,7 @@ func TestGenerateJavaJSPOmitsEmbeddedConnector(t *testing.T) {
 					t.Errorf("generated %s contains connector core symbol %q", profile, forbidden)
 				}
 			}
-			for _, required := range []string{"nnBootstrapProcess", "nnTransfers", "nnChaCha20", "nnBootID"} {
+			for _, required := range []string{"nnBootstrapProcess", "nnTransfers", "nnAesCtr", "nnBootID"} {
 				if !strings.Contains(generated.Content, required) {
 					t.Errorf("generated %s lacks bootstrap symbol %q", profile, required)
 				}

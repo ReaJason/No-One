@@ -300,14 +300,14 @@ const result=%s;
 if(!result){miss();return;}
 if(result.rejected){%smiss();return;}
 const wire=%s;
-if(wire&&wire.length>=72&&wire.length<=maxWire){
-if(wire[3]&64){
+if(wire&&wire.length>=24&&wire.length<=maxWire){
+if((wire[3]&64)&&(wire.length>=64||wire[2]===63)){
 if(bridge&&bridge.handleDuplexFrame)try{
 const duplex=bridge.handleDuplexFrame(wire,req,res,%s);
 if(duplex===true)return;
 if(Buffer.isBuffer(duplex)){nnReply(res,duplex);return;}
 }catch(_){}
-}else{
+}else if(wire.length>=64){
 let output=null;
 try{output=await nnFrame(wire);}catch(_){}
 if(output){nnReply(res,output);return;}
@@ -318,7 +318,7 @@ async function nnFrame(wire){
 if(connector&&!(wire[3]&32))return connector.handleInboundFrameAsync(wire,now());
 const request=nnDecrypt(wire);if(!request)return null;
 if(request.flags&32)return nnStage(request);
-const plain=Buffer.alloc(24);plain.write('NNBS\x01',0,'latin1');plain[5]=3;plain[6]=5;plain.writeUInt32BE(262144,12);bootID.copy(plain,16);
+const plain=Buffer.alloc(24);plain.write('NNBS\x03',0,'latin1');plain[5]=3;plain[6]=5;plain.writeUInt32BE(262144,12);bootID.copy(plain,16);
 return nnSeal(request,49,plain);
 }
 function nnWrap(next,previous,server){

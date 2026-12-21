@@ -9,38 +9,40 @@ import (
 )
 
 const (
-	HeaderOpsec               = "X-NoOne-OPSEC"
-	HeaderOpsecOperation      = "X-NoOne-OPSEC-Operation"
-	HeaderValueNoOpsec        = "no-opsec"
-	PolicyVersion             = 1
-	OperationCommandExec      = "cmd.exec"
-	OperationFileWrite        = "file.write"
-	OperationFileUpload       = "file.upload"
-	OperationFileDelete       = "file.delete"
-	OperationFileMkdir        = "file.mkdir"
-	OperationFileRename       = "file.rename"
-	OperationFileSetAttr      = "file.setattr"
-	OperationFileTransfer     = "file.transfer"
-	OperationPortScan         = "net.port_scan"
-	OperationDNSBulk          = "net.dns_bulk"
-	OperationDNSQuery         = "net.dns_query"
-	OperationUDPProbe         = "net.udp_probe"
-	OperationSMBProbe         = "net.smb_probe"
-	OperationNetBIOSProbe     = "net.netbios_probe"
-	OperationOXIDProbe        = "net.oxid_probe"
-	OperationMS17Probe        = "net.ms17_probe"
-	OperationProcNet          = "net.procnet"
-	OperationHTTPRepeater     = "net.http_repeater"
-	OperationTransportUpgrade = "transport.upgrade"
-	OperationContainerList    = "java.container.list"
-	OperationContainerRemove  = "java.container.remove"
-	OperationPrivilegeElev    = "privilege.elevate"
-	OperationPrivilegeUnelev  = "privilege.unelevate"
-	OperationPluginLoad       = "plugin.load"
-	OperationPluginUnload     = "plugin.unload"
-	OperationPluginExec       = "plugin.exec"
-	OperationDatabaseQuery    = "db.query"
-	OperationDatabaseExec     = "db.exec"
+	HeaderOpsec                 = "X-NoOne-OPSEC"
+	HeaderOpsecOperation        = "X-NoOne-OPSEC-Operation"
+	HeaderValueNoOpsec          = "no-opsec"
+	PolicyVersion               = 1
+	OperationCommandExec        = "cmd.exec"
+	OperationFileWrite          = "file.write"
+	OperationFileUpload         = "file.upload"
+	OperationFileDelete         = "file.delete"
+	OperationFileMkdir          = "file.mkdir"
+	OperationFileRename         = "file.rename"
+	OperationFileSetAttr        = "file.setattr"
+	OperationFileTransfer       = "file.transfer"
+	OperationPortScan           = "net.port_scan"
+	OperationDNSBulk            = "net.dns_bulk"
+	OperationDNSQuery           = "net.dns_query"
+	OperationUDPProbe           = "net.udp_probe"
+	OperationSMBProbe           = "net.smb_probe"
+	OperationNetBIOSProbe       = "net.netbios_probe"
+	OperationOXIDProbe          = "net.oxid_probe"
+	OperationMS17Probe          = "net.ms17_probe"
+	OperationProcNet            = "net.procnet"
+	OperationHTTPRepeater       = "net.http_repeater"
+	OperationTransportUpgrade   = "transport.upgrade"
+	OperationContainerList      = "java.container.list"
+	OperationContainerRemove    = "java.container.remove"
+	OperationPrivilegeElev      = "privilege.elevate"
+	OperationPrivilegeUnelev    = "privilege.unelevate"
+	OperationPluginLoad         = "plugin.load"
+	OperationPluginUnload       = "plugin.unload"
+	OperationPluginExec         = "plugin.exec"
+	OperationDatabaseQuery      = "db.query"
+	OperationDatabaseExec       = "db.exec"
+	OperationTunnelPolicyManage = "tunnel.policy"
+	OperationTunnelProxyManage  = "tunnel.proxy"
 )
 
 type Operation struct {
@@ -79,6 +81,8 @@ var catalog = []Operation{
 	{ID: OperationPluginExec, Title: "Plugin execution", Warning: "Invokes a target-side plugin action (such as ZIP archiving, egress probing, heap dump, custom bytecode loading, or Shiro key mutation).", NoOpsec: true},
 	{ID: OperationDatabaseQuery, Title: "Database query", Warning: "Opens outbound database connections or reads target database files from the target runtime; leaves database session, authentication, and query audit logs.", NoOpsec: true},
 	{ID: OperationDatabaseExec, Title: "Database mutation", Warning: "Executes write SQL, DDL, transactions, or row mutations against a target-reachable database; alters remote database state and records transaction/query logs.", NoOpsec: true},
+	{ID: OperationTunnelPolicyManage, Title: "Tunnel policy management", Warning: "Changes outbound tunnel policy or global tunnel settings for site-proxy routing.", NoOpsec: true},
+	{ID: OperationTunnelProxyManage, Title: "Local tunnel proxy listener", Warning: "Starts, stops, or modifies a local loopback tunnel proxy listener.", NoOpsec: true},
 }
 
 var byID = func() map[string]Operation {
@@ -133,6 +137,14 @@ var routeOperations = map[string]string{
 	"POST /api/sites/{id}/database/connections/{connId}/execute":     OperationDatabaseExec,
 	"POST /api/sites/{id}/database/connections/{connId}/mutate":      OperationDatabaseExec,
 	"POST /api/sites/{id}/database/connections/{connId}/transaction": OperationDatabaseExec,
+	"PUT /api/tunnel/settings":                                       OperationTunnelPolicyManage,
+	"PUT /api/sites/{id}/tunnel-policy":                              OperationTunnelPolicyManage,
+	"DELETE /api/sites/{id}/tunnel-policy":                           OperationTunnelPolicyManage,
+	"POST /api/tunnel-proxies":                                       OperationTunnelProxyManage,
+	"PUT /api/tunnel-proxies/{id}":                                   OperationTunnelProxyManage,
+	"DELETE /api/tunnel-proxies/{id}":                                OperationTunnelProxyManage,
+	"POST /api/tunnel-proxies/{id}/start":                            OperationTunnelProxyManage,
+	"POST /api/tunnel-proxies/{id}/stop":                             OperationTunnelProxyManage,
 }
 
 var toolOperations = map[string]string{

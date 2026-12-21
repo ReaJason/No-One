@@ -224,7 +224,7 @@ class NoOneExtendedAdapterRuntimeTest {
                     0, 1, compressedConnector, compressedConnector.length, true));
             Frame stageAck = readServerFrame(bootstrapSocket.getInputStream());
             assertEquals(0x2, stageAck.opcode);
-            assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 1, 1, 0, 0},
+            assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 3, 1, 0, 0},
                     NoOneBootstrapFixture.decryptResponse(stageAck.payload, PSK, SITE_BASE_ID));
             assertNotNull(NoOneBootstrapFixture.connector(shell));
 
@@ -266,17 +266,27 @@ class NoOneExtendedAdapterRuntimeTest {
             String responseHeaders = readHeaders(socket.getInputStream());
             assertTrue(responseHeaders.startsWith("HTTP/1.1 101"), responseHeaders);
 
+            byte[] clientSalt = Nnep2TestVectors.randomBytes(16);
+            sendClientFrame(out, 0x2, Nnep2TestVectors.sessionOpenRequest(PSK, SITE_BASE_ID, timestamp, clientSalt));
             Frame handshakeFrame = readServerFrame(socket.getInputStream());
             assertEquals(0x2, handshakeFrame.opcode);
-            Map<String, Object> handshakePayload = unpackResponse(handshakeFrame.payload);
-            assertEquals("ok", String.valueOf(handshakePayload.get("status")));
-            assertTrue(handshakePayload.get("capabilities") instanceof Map);
+            Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
+                    PSK, SITE_BASE_ID, clientSalt, handshakeFrame.payload);
 
-            byte[] frame = packFrame((int) (System.currentTimeMillis() / 1000L));
-            sendClientFrame(out, 0x2, frame);
+            byte[] pingNtlv = Nnep2TestVectors.encodeNtlv(java.util.Collections.singletonMap("op", "ping"));
+            byte[] req0 = new byte[4 + pingNtlv.length];
+            req0[3] = 7;
+            System.arraycopy(pingNtlv, 0, req0, 4, pingNtlv.length);
+            sendClientFrame(out, 0x2, sess.packC2E(0, 0, 0, req0));
             Frame pong = readServerFrame(socket.getInputStream());
             assertEquals(0x2, pong.opcode);
-            Map<String, Object> payload = unpackResponse(pong.payload);
+            Nnep2TestVectors.StatefulFrame pongFrame = sess.unpackE2C(pong.payload);
+            assertEquals(0, pongFrame.mode);
+            assertEquals(0, pongFrame.streamId);
+            assertEquals(7, pongFrame.payload[3] & 255);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> payload = (Map<String, Object>) Nnep2TestVectors.decodeNtlv(
+                    Arrays.copyOfRange(pongFrame.payload, 4, pongFrame.payload.length));
             assertEquals("ok", String.valueOf(payload.get("status")));
             assertEquals("1", String.valueOf(payload.get("pong")));
 

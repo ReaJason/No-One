@@ -57,6 +57,7 @@ interface Props {
   onOpenTrafficProfilesLibrary: () => void;
   onOpenGenerator?: (profileId?: string) => void;
   onOpenProxyPresetsSettings?: () => void;
+  onOpenTunnelProxies?: () => void;
   onOpenMcpAccess: () => void;
 }
 
@@ -80,6 +81,7 @@ export const HomeView: React.FC<Props> = ({
   onOpenTrafficProfilesLibrary,
   onOpenGenerator,
   onOpenProxyPresetsSettings,
+  onOpenTunnelProxies,
   onOpenMcpAccess,
 }) => {
   const { t } = useI18n();
@@ -446,6 +448,7 @@ export const HomeView: React.FC<Props> = ({
               onOpenTrafficProfilesLibrary={onOpenTrafficProfilesLibrary}
               onOpenGenerator={onOpenGenerator}
               onOpenProxyPresetsSettings={onOpenProxyPresetsSettings}
+              onOpenTunnelProxies={onOpenTunnelProxies}
             />
           </section>
         </>

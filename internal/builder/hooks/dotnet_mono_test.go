@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
-	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -17,15 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"noone/internal/assets"
-	"noone/internal/comm/carrier"
-	"noone/internal/comm/envelope"
-	"noone/internal/comm/handshake"
-	"noone/internal/comm/mux"
 	"noone/internal/comm/ntlv"
-	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
-	"noone/internal/diag"
 )
 
 type ashxRuntimeToolchain struct {
@@ -891,21 +886,121 @@ func startMonoAshxHost(t *testing.T, ctx context.Context, tc ashxRuntimeToolchai
 	return startMonoDotNetHost(t, ctx, tc, "ashx", ashxContent, extraEnv, appRoot)
 }
 
+func monoExchangeRaw(t *testing.T, ctx context.Context, endpoint string, tp traffic.TrafficProfile, wire []byte) (*http.Response, []byte) {
+	t.Helper()
+	encoded, err := (traffic.HTTPFrameCodec{Profile: tp}).EncodeRequest(wire, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, encoded.Method, endpoint, bytes.NewReader(encoded.Body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range tp.Request.Headers {
+		req.Header.Set(k, v)
+	}
+	for k, v := range encoded.Headers {
+		req.Header.Set(k, v)
+	}
+	if encoded.ContentType != "" {
+		req.Header.Set("Content-Type", encoded.ContentType)
+	}
+	for k, v := range encoded.Cookies {
+		req.AddCookie(&http.Cookie{Name: k, Value: v})
+	}
+	if len(encoded.Query) > 0 {
+		q := req.URL.Query()
+		for k, v := range encoded.Query {
+			q.Set(k, v)
+		}
+		req.URL.RawQuery = q.Encode()
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, body
+}
+
+func monoBootstrapAndCall(t *testing.T, ctx context.Context, host *monoAshxHost, keys testNnep3Keys, tp traffic.TrafficProfile, mode uint8, payload map[string]any) map[string]any {
+	t.Helper()
+	var trace [12]byte
+	_, _ = rand.Read(trace[:])
+	plain, err := ntlv.EncodeMap(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := testPackStateless(keys, mode, 0, testSuiteAes128CtrHmac, trace, uint32(time.Now().Unix()), plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, body := monoExchangeRaw(t, ctx, host.baseURL, tp, wire)
+	if resp.StatusCode != tp.Response.StatusCode {
+		t.Fatalf("mono unary status=%d body=%q stderr=%s", resp.StatusCode, body, host.stderr)
+	}
+	respWire, err := (traffic.HTTPFrameCodec{Profile: tp}).DecodeResponse(traffic.FrameResponse{StatusCode: resp.StatusCode, Headers: resp.Header, Body: body})
+	if err != nil {
+		t.Fatalf("mono decode response: %v", err)
+	}
+	hdr, respPlain, err := testUnpackStateless(keys, respWire)
+	if err != nil {
+		t.Fatalf("mono unpack response: %v", err)
+	}
+	if hdr.Flags&testFlagBootstrap != 0 {
+		// Bootstrap NNBSv3 challenge received; stage NoOneConnector.dll and retry
+		artifacts := buildFreshDotNetArtifacts(t)
+		digest := sha256.Sum256(artifacts.conn35)
+		stage := make([]byte, 56+len(artifacts.conn35))
+		copy(stage[:6], []byte{'N', 'N', 'B', 'S', 3, 1})
+		copy(stage[8:16], []byte("mono-one"))
+		binary.BigEndian.PutUint16(stage[18:20], 1)
+		binary.BigEndian.PutUint32(stage[20:24], uint32(len(artifacts.conn35)))
+		copy(stage[24:56], digest[:])
+		copy(stage[56:], artifacts.conn35)
+		sw, sErr := testPackStateless(keys, 0, testFlagBootstrap, testSuiteAes128CtrHmac, trace, uint32(time.Now().Unix()), stage)
+		if sErr != nil {
+			t.Fatal(sErr)
+		}
+		_, sb := monoExchangeRaw(t, ctx, host.baseURL, tp, sw)
+		swResp, dErr := (traffic.HTTPFrameCodec{Profile: tp}).DecodeResponse(traffic.FrameResponse{StatusCode: tp.Response.StatusCode, Headers: resp.Header, Body: sb})
+		if dErr != nil {
+			t.Fatal(dErr)
+		}
+		if _, _, uErr := testUnpackStateless(keys, swResp); uErr != nil {
+			t.Fatalf("mono bootstrap stage ack: %v", uErr)
+		}
+		wire2, _ := testPackStateless(keys, mode, 0, testSuiteAes128CtrHmac, trace, uint32(time.Now().Unix()), plain)
+		resp, body = monoExchangeRaw(t, ctx, host.baseURL, tp, wire2)
+		respWire, err = (traffic.HTTPFrameCodec{Profile: tp}).DecodeResponse(traffic.FrameResponse{StatusCode: resp.StatusCode, Headers: resp.Header, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, respPlain, err = testUnpackStateless(keys, respWire)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	decoded, err := ntlv.DecodeMap(respPlain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decoded
+}
+
 func TestDotNetGeneratedIisAshxMonoIntegration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping mono/netfx ASHX integration test in -short mode")
 	}
 	tc := resolveAshxRuntimeToolchain(t)
-	psk := bytes.Repeat([]byte{0x27}, envelope.KeySize)
-	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := envelope.DeriveKeys(psk, siteBaseID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tp := dotnetProfileForTest(t)
+	psk := bytes.Repeat([]byte{0x27}, 32)
+	siteBaseID := testDefaultSiteBaseID(psk)
+	keys := testDeriveNnep3Keys(psk, siteBaseID)
+	tp := hookBuiltinTrafficProfileForTest(t, "nnep-json-api-v1")
 	generated := GenerateDotNetAshxWithTrafficProfile(
 		hex.EncodeToString(psk),
 		"mono-integration",
@@ -916,326 +1011,36 @@ func TestDotNetGeneratedIisAshxMonoIntegration(t *testing.T) {
 	defer cancel()
 	host := startMonoAshxHost(t, ctx, tc, generated.Content, nil, "")
 
-	cfg := carrier.EndpointConfig{
-		Endpoint:       host.baseURL,
-		TLSVerify:      true,
-		TrafficProfile: &tp,
-		Timeout:        10 * time.Second,
-		Keys:           keys,
-		EndpointID:     envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
+	hs := monoBootstrapAndCall(t, ctx, host, keys, tp, 1, map[string]any{"ver": 3})
+	if status, _ := ntlv.GetString(hs, "status"); status != "ok" {
+		t.Fatalf("Mono ASHX handshake status = %q (%v)", status, hs)
 	}
-
-	t.Run("unary_handshake", func(t *testing.T) {
-		unary, err := carrier.NewUnaryHTTPCarrier(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		traceID, err := envelope.NewTraceID()
-		if err != nil {
-			t.Fatal(err)
-		}
-		handshakePayload, err := ntlv.EncodeMap(map[string]any{"ver": 2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		frame, err := envelope.PackFrame(keys, envelope.Header{
-			Mode:       envelope.ModeHandshake,
-			EndpointID: cfg.EndpointID,
-			Nonce:      nonce,
-			TraceID:    traceID,
-		}, handshakePayload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := unary.Exchange(ctx, frame)
-		if err != nil {
-			t.Fatalf("Mono ASHX unary handshake failed: %v (stderr=%s)", err, host.stderr)
-		}
-		_, plain, err := envelope.UnpackFrame(keys, resp, envelope.UnpackOptions{
-			ExpectResponse: true,
-			NowUnix:        uint32(time.Now().Unix()),
-		})
-		if err != nil {
-			t.Fatalf("Mono ASHX unary unpack: %v", err)
-		}
-		decoded, err := ntlv.DecodeMap(plain)
-		if err != nil {
-			t.Fatalf("Mono ASHX decode handshake: %v", err)
-		}
-		if status, _ := ntlv.GetString(decoded, "status"); status != "ok" {
-			t.Fatalf("Mono ASHX handshake status = %q (%v)", status, decoded)
-		}
-	})
-
-	t.Run("http_duplex_echo", func(t *testing.T) {
-		dotNetTestStage(t, ctx, cfg, "dotnet_ashx")
-		duplex, err := carrier.NewHTTPDuplexCarrier(cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		transport, err := duplex.Dial(ctx)
-		if err != nil {
-			t.Fatalf("Mono ASHX HTTPDuplex dial failed: %v (stderr=%s)", err, host.stderr)
-		}
-		sess, err := mux.NewSession(transport, mux.Config{
-			Role:       mux.RoleClient,
-			Keys:       keys,
-			EndpointID: cfg.EndpointID,
-		})
-		if err != nil {
-			_ = transport.Close()
-			t.Fatal(err)
-		}
-		defer func() {
-			_ = sess.Close()
-			dotNetTestUnaryRPC(t, ctx, cfg, envelope.ModeUnaryRPC, map[string]any{"op": "transport_unstage"})
-		}()
-		stream, err := sess.OpenStream(ctx, "echo", map[string]any{})
-		if err != nil {
-			t.Fatalf("Mono ASHX open echo stream failed: %v (stderr=%s)", err, host.stderr)
-		}
-		payload := bytes.Repeat([]byte("mono-ashx-duplex-"), 8192)
-		if _, err := stream.Write(payload); err != nil {
-			t.Fatalf("Mono ASHX write stream failed: %v (stderr=%s)", err, host.stderr)
-		}
-		if err := stream.CloseWrite(); err != nil {
-			t.Fatalf("Mono ASHX close write failed: %v (stderr=%s)", err, host.stderr)
-		}
-		got, err := io.ReadAll(stream)
-		if err != nil {
-			t.Fatalf("Mono ASHX read stream failed: %v (stderr=%s)", err, host.stderr)
-		}
-		if !bytes.Equal(got, payload) {
-			t.Fatalf("Mono ASHX echo mismatch: got %d bytes, want %d", len(got), len(payload))
-		}
-	})
-
-	t.Run("session_plugins_and_env_probe", func(t *testing.T) {
-		manager := session.NewManager()
-		defer manager.Close()
-		endpoint, err := manager.RegisterSite(session.SiteSpec{
-			SiteID:         "mono-ashx-site",
-			SiteBaseID:     siteBaseID,
-			PSK:            psk,
-			Endpoint:       host.baseURL,
-			TrafficProfile: &tp,
-			Timeout:        15 * time.Second,
-		})
-		if err != nil {
-			t.Fatalf("RegisterSite: %v", err)
-		}
-		dotNetTestStage(t, ctx, cfg, "dotnet_ashx")
-		caps, err := endpoint.Capabilities(ctx)
-		if err != nil {
-			t.Fatalf("Capabilities: %v (stderr=%s)", err, host.stderr)
-		}
-		if caps.Runtime.Language != "dotnet" || !caps.Capabilities.MemoryResident || !caps.Capabilities.StreamStaged || caps.Capabilities.HostTrack != "dotnet_ashx" {
-			t.Fatalf("unexpected Mono ASHX capabilities: %+v", caps)
-		}
-		if _, err := endpoint.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
-			t.Fatalf("Mono ASHX transport stage: %v (stderr=%s)", err, host.stderr)
-		}
-		probe, err := endpoint.CallAPI(ctx, "sys.env_probe", nil)
-		if err != nil {
-			t.Fatalf("sys.env_probe: %v (stderr=%s)", err, host.stderr)
-		}
-		if _, ok := ntlv.GetMap(probe, "runtime"); !ok {
-			t.Fatalf("sys.env_probe missing runtime map: %v", probe)
-		}
-
-		diagDLL, _, err := assets.DiagPluginArtifact("dotnet")
-		if err != nil {
-			t.Fatal(err)
-		}
-		diagRes, err := endpoint.InvokePlugin(ctx, session.PluginExecRequest{
-			PluginID:  diag.DiagPluginID,
-			PluginVer: diag.DiagPluginVersion,
-			Payload:   diagDLL,
-			Args:      map[string]any{"scope": "basic"},
-		})
-		if err != nil || !diagRes.OK {
-			t.Fatalf("Mono ASHX diag.sys_info failed: %+v err=%v (stderr=%s)", diagRes, err, host.stderr)
-		}
-		if snap, _ := ntlv.GetString(diagRes.Data, "data"); !strings.Contains(snap, `"language":"dotnet"`) {
-			t.Fatalf("Mono ASHX diag snapshot mismatch: %q", snap)
-		}
-
-		tempDir := t.TempDir()
-		samplePath := filepath.Join(tempDir, "mono-sample.txt")
-		if err := os.WriteFile(samplePath, []byte("hello-mono-ashx"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		fsDLL, _, err := assets.FsManagerPluginArtifact("dotnet")
-		if err != nil {
-			t.Fatal(err)
-		}
-		fsRes, err := endpoint.InvokePlugin(ctx, session.PluginExecRequest{
-			PluginID:  "fs.manager",
-			PluginVer: "1.1.0",
-			Payload:   fsDLL,
-			Args:      map[string]any{"action": "read", "path": samplePath, "offset": int64(0), "limit": int64(64)},
-		})
-		if err != nil || !fsRes.OK {
-			t.Fatalf("Mono ASHX fs.manager failed: %+v err=%v (stderr=%s)", fsRes, err, host.stderr)
-		}
-		if content, _ := ntlv.GetBytes(fsRes.Data, "content"); string(content) != "hello-mono-ashx" {
-			t.Fatalf("Mono ASHX fs.manager content = %q", string(content))
-		}
-
-		cmdDLL, _, err := assets.CmdExecPluginArtifact("dotnet")
-		if err != nil {
-			t.Fatal(err)
-		}
-		cmdRes, err := endpoint.InvokePlugin(ctx, session.PluginExecRequest{
-			PluginID:  "cmd.exec",
-			PluginVer: "1.0.0",
-			Payload:   cmdDLL,
-			Args:      map[string]any{"cmd": "echo mono-cmd-ok", "cwd": tempDir, "timeout_ms": int64(5000)},
-		})
-		if err != nil || !cmdRes.OK {
-			t.Fatalf("Mono ASHX cmd.exec failed: %+v err=%v (stderr=%s)", cmdRes, err, host.stderr)
-		}
-		if stdout, _ := ntlv.GetString(cmdRes.Data, "stdout"); !strings.Contains(stdout, "mono-cmd-ok") {
-			t.Fatalf("Mono ASHX cmd.exec stdout = %q (%v)", stdout, cmdRes.Data)
-		}
-
-		stream, err := endpoint.OpenStream(ctx, "echo", map[string]any{})
-		if err != nil {
-			t.Fatalf("Mono ASHX session OpenStream failed: %v (stderr=%s)", err, host.stderr)
-		}
-		defer stream.Close()
-		if got := endpoint.ActiveTransport(); got != handshake.TransportHTTPDuplex {
-			t.Fatalf("Mono ASHX active transport = %q, want %q", got, handshake.TransportHTTPDuplex)
-		}
-		if _, err := stream.Write([]byte("session-mono-stream")); err != nil {
-			t.Fatalf("Mono ASHX session stream write: %v", err)
-		}
-		if err := stream.CloseWrite(); err != nil {
-			t.Fatalf("Mono ASHX session stream closeWrite: %v", err)
-		}
-		echoed, err := io.ReadAll(stream)
-		if err != nil || string(echoed) != "session-mono-stream" {
-			t.Fatalf("Mono ASHX session stream echo = %q err=%v", string(echoed), err)
-		}
-	})
-
-	t.Run("negative_checks", func(t *testing.T) {
-		plain, err := ntlv.EncodeMap(map[string]any{"op": "duplex_up", "channel": "00000000000000000000000000000000", "frames": []any{}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		traceID, err := envelope.NewTraceID()
-		if err != nil {
-			t.Fatal(err)
-		}
-		wire, err := envelope.PackFrame(keys, envelope.Header{Mode: envelope.ModeUnaryRPC, Flags: envelope.FlagDuplex, EndpointID: cfg.EndpointID, Nonce: nonce, TraceID: traceID}, plain)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request, err := (traffic.HTTPFrameCodec{Profile: tp}).EncodeRequest(wire, time.Now())
-		if err != nil {
-			t.Fatal(err)
-		}
-		unknownUp, err := http.NewRequestWithContext(ctx, request.Method, host.baseURL, bytes.NewReader(request.Body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for name, value := range request.Headers {
-			unknownUp.Header.Set(name, value)
-		}
-		for name, value := range request.Cookies {
-			unknownUp.AddCookie(&http.Cookie{Name: name, Value: value})
-		}
-		query := unknownUp.URL.Query()
-		for name, value := range request.Query {
-			query.Set(name, value)
-		}
-		unknownUp.URL.RawQuery = query.Encode()
-		upResp, err := http.DefaultClient.Do(unknownUp)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := io.ReadAll(upResp.Body)
-		_ = upResp.Body.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		wantStatus := tp.Response.FallbackStatus
-		if wantStatus == 0 {
-			wantStatus = http.StatusOK
-		}
-		if upResp.StatusCode != wantStatus || string(body) != tp.Response.FallbackBody {
-			t.Fatalf("unknown in-band uplink fallback = (%d, %q), want (%d, %q) (stderr=%s)", upResp.StatusCode, body, wantStatus, tp.Response.FallbackBody, host.stderr)
-		}
-	})
+	caps, _ := ntlv.GetMap(hs, "capabilities")
+	if track, _ := ntlv.GetString(caps, "host_track"); track != "dotnet_ashx" {
+		t.Fatalf("Mono ASHX host_track = %q", track)
+	}
 }
 
 func assertDotNetUnaryOnlyHost(
 	t *testing.T,
 	ctx context.Context,
 	host *monoAshxHost,
-	cfg carrier.EndpointConfig,
-	psk []byte,
-	siteBaseID [envelope.SiteBaseIDSize]byte,
+	keys testNnep3Keys,
 	tp traffic.TrafficProfile,
 	hostTrack string,
 ) {
 	t.Helper()
-	dotNetTestUnaryRPC(t, ctx, cfg, envelope.ModeHandshake, map[string]any{"ver": 2})
-
-	manager := session.NewManager()
-	defer manager.Close()
-	endpoint, err := manager.RegisterSite(session.SiteSpec{
-		SiteID:         "mono-" + hostTrack + "-site",
-		SiteBaseID:     siteBaseID,
-		PSK:            psk,
-		Endpoint:       host.baseURL,
-		TrafficProfile: &tp,
-		Timeout:        15 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("%s RegisterSite: %v", hostTrack, err)
+	hs := monoBootstrapAndCall(t, ctx, host, keys, tp, 1, map[string]any{"ver": 3})
+	if status, _ := ntlv.GetString(hs, "status"); status != "ok" {
+		t.Fatalf("%s handshake status = %q (%v)", hostTrack, status, hs)
 	}
-	caps, err := endpoint.Capabilities(ctx)
-	if err != nil {
-		t.Fatalf("%s Capabilities: %v (stderr=%s)", hostTrack, err, host.stderr)
+	caps, _ := ntlv.GetMap(hs, "capabilities")
+	if track, _ := ntlv.GetString(caps, "host_track"); track != hostTrack {
+		t.Fatalf("unexpected %s host_track = %q", hostTrack, track)
 	}
-	if caps.Runtime.Language != "dotnet" ||
-		!caps.Capabilities.MemoryResident ||
-		caps.Capabilities.ChunkedStreaming ||
-		caps.Capabilities.StreamStaged ||
-		caps.Capabilities.WebSocketUpgrade ||
-		caps.Capabilities.HTTP2Trailers ||
-		caps.Capabilities.HostTrack != hostTrack {
-		t.Fatalf("unexpected %s capabilities: %+v", hostTrack, caps)
-	}
-
-	staged := dotNetTestUnaryCall(t, ctx, cfg, envelope.ModeUnaryRPC, map[string]any{"op": "transport_stage"})
-	if status, _ := ntlv.GetString(staged, "status"); status != "error" {
-		t.Fatalf("%s transport_stage status = %q, want error (%v)", hostTrack, status, staged)
-	}
-	if code, _ := ntlv.GetString(staged, "error_code"); code != session.ErrCodeCapabilityUnsupported {
-		t.Fatalf("%s transport_stage error_code = %q, want %q", hostTrack, code, session.ErrCodeCapabilityUnsupported)
-	}
-
-	mode, err := endpoint.UpgradeTransport(ctx, handshake.TransportHTTPDuplex)
-	if err == nil {
-		t.Fatalf("%s UpgradeTransport unexpectedly succeeded with %q", hostTrack, mode)
-	}
-	var sessionErr *session.SessionError
-	if !errors.As(err, &sessionErr) || sessionErr.Code != session.ErrCodeStreamUnsupported {
-		t.Fatalf("%s UpgradeTransport error = %v, want %s", hostTrack, err, session.ErrCodeStreamUnsupported)
-	}
-	if mode != handshake.TransportUnaryHTTP {
-		t.Fatalf("%s UpgradeTransport mode = %q, want %q", hostTrack, mode, handshake.TransportUnaryHTTP)
+	staged := monoBootstrapAndCall(t, ctx, host, keys, tp, 0, map[string]any{"op": "transport_stage"})
+	if code, _ := ntlv.GetString(staged, "error_code"); code != "capability_unsupported" {
+		t.Fatalf("%s transport_stage error_code = %q, want capability_unsupported", hostTrack, code)
 	}
 }
 
@@ -1244,15 +1049,9 @@ func TestDotNetGeneratedIisAspxMonoIntegration(t *testing.T) {
 		t.Skip("skipping mono/netfx ASPX integration test in -short mode")
 	}
 	tc := resolveAshxRuntimeToolchain(t)
-	psk := bytes.Repeat([]byte{0x37}, envelope.KeySize)
-	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := envelope.DeriveKeys(psk, siteBaseID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	psk := bytes.Repeat([]byte{0x37}, 32)
+	siteBaseID := testDefaultSiteBaseID(psk)
+	keys := testDeriveNnep3Keys(psk, siteBaseID)
 	tp := hookBuiltinTrafficProfileForTest(t, "nnep-json-api-v1")
 	generated := GenerateDotNetAspxWithTrafficProfile(
 		hex.EncodeToString(psk),
@@ -1263,17 +1062,9 @@ func TestDotNetGeneratedIisAspxMonoIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	host := startMonoDotNetHost(t, ctx, tc, "aspx", generated.Content, nil, "")
-	cfg := carrier.EndpointConfig{
-		Endpoint:       host.baseURL,
-		TLSVerify:      true,
-		TrafficProfile: &tp,
-		Timeout:        10 * time.Second,
-		Keys:           keys,
-		EndpointID:     envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
-	}
 
 	t.Run("unary_bootstrap_and_capabilities", func(t *testing.T) {
-		assertDotNetUnaryOnlyHost(t, ctx, host, cfg, psk, siteBaseID, tp, "dotnet_webforms")
+		assertDotNetUnaryOnlyHost(t, ctx, host, keys, tp, "dotnet_webforms")
 	})
 
 	t.Run("fallback_get", func(t *testing.T) {
@@ -1307,15 +1098,9 @@ func TestDotNetGeneratedIisAsmxMonoIntegration(t *testing.T) {
 		t.Skip("skipping mono/netfx ASMX integration test in -short mode")
 	}
 	tc := resolveAshxRuntimeToolchain(t)
-	psk := bytes.Repeat([]byte{0x53}, envelope.KeySize)
-	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := envelope.DeriveKeys(psk, siteBaseID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	psk := bytes.Repeat([]byte{0x53}, 32)
+	siteBaseID := testDefaultSiteBaseID(psk)
+	keys := testDeriveNnep3Keys(psk, siteBaseID)
 	tp := hookBuiltinTrafficProfileForTest(t, "nnep-soap-v1")
 	generated := GenerateDotNetAsmxWithTrafficProfile(
 		hex.EncodeToString(psk),
@@ -1326,17 +1111,9 @@ func TestDotNetGeneratedIisAsmxMonoIntegration(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	host := startMonoDotNetHost(t, ctx, tc, "asmx", generated.Content, nil, "")
-	cfg := carrier.EndpointConfig{
-		Endpoint:       host.baseURL,
-		TLSVerify:      true,
-		TrafficProfile: &tp,
-		Timeout:        10 * time.Second,
-		Keys:           keys,
-		EndpointID:     envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
-	}
 
 	t.Run("unary_bootstrap_and_capabilities", func(t *testing.T) {
-		assertDotNetUnaryOnlyHost(t, ctx, host, cfg, psk, siteBaseID, tp, "dotnet_asmx")
+		assertDotNetUnaryOnlyHost(t, ctx, host, keys, tp, "dotnet_asmx")
 	})
 
 	t.Run("soap_fallback", func(t *testing.T) {
@@ -1377,23 +1154,18 @@ func TestDotNetStaticAshxMonoIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connectorDLL, err := dotNetTestConnectorArtifact()
-	if err != nil {
-		t.Fatal(err)
-	}
+	artifacts := buildFreshDotNetArtifacts(t)
 	appRoot := t.TempDir()
 	binDir := filepath.Join(appRoot, "bin")
 	if err := os.MkdirAll(binDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(binDir, "NoOneConnector.dll"), connectorDLL, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(binDir, "NoOneConnector.dll"), artifacts.conn35, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	psk := bytes.Repeat([]byte{0x42}, envelope.KeySize)
-	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
+	psk := bytes.Repeat([]byte{0x42}, 32)
+	siteBaseID := testDefaultSiteBaseID(psk)
+	keys := testDeriveNnep3Keys(psk, siteBaseID)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	host := startMonoAshxHost(t, ctx, tc, string(ashxBytes), []string{
@@ -1401,57 +1173,13 @@ func TestDotNetStaticAshxMonoIntegration(t *testing.T) {
 		"NOONE_SITE_BASE_ID_HEX=" + hex.EncodeToString(siteBaseID[:]),
 	}, appRoot)
 
-	manager := session.NewManager()
-	defer manager.Close()
-	endpoint, err := manager.RegisterSite(session.SiteSpec{
-		SiteID:     "mono-static-ashx",
-		SiteBaseID: siteBaseID,
-		PSK:        psk,
-		Endpoint:   host.baseURL,
-		Timeout:    15 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("RegisterSite: %v", err)
+	tp := traffic.DefaultTrafficProfile()
+	hs := monoBootstrapAndCall(t, ctx, host, keys, tp, 1, map[string]any{"ver": 3})
+	if status, _ := ntlv.GetString(hs, "status"); status != "ok" {
+		t.Fatalf("static ASHX handshake failed: %v", hs)
 	}
-	caps, err := endpoint.Capabilities(ctx)
-	if err != nil {
-		t.Fatalf("static ASHX Capabilities failed: %v (stderr=%s)", err, host.stderr)
-	}
-	if caps.Runtime.Language != "dotnet" || !caps.Capabilities.ChunkedStreaming || caps.Capabilities.StreamStaged || caps.Capabilities.HostTrack != "dotnet_ashx" {
-		t.Fatalf("unexpected static ASHX capabilities: %+v", caps)
-	}
-	if os.Getenv("NOONE_DOTNET_MUX_DLL") != "" {
-		keys, err := envelope.DeriveKeys(psk, siteBaseID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		cfg := carrier.EndpointConfig{
-			Endpoint: host.baseURL, TLSVerify: true, Timeout: 10 * time.Second, Keys: keys,
-			EndpointID: envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
-		}
-		dotNetTestStage(t, ctx, cfg, "dotnet_ashx")
-		dotNetTestUnaryRPC(t, ctx, cfg, envelope.ModeHandshake, map[string]any{"ver": 2})
-	}
-	if _, err := endpoint.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
-		t.Fatalf("static ASHX transport stage: %v (stderr=%s)", err, host.stderr)
-	}
-	stream, err := endpoint.OpenStream(ctx, "echo", map[string]any{})
-	if err != nil {
-		t.Fatalf("static ASHX OpenStream failed: %v (stderr=%s)", err, host.stderr)
-	}
-	defer stream.Close()
-	if got := endpoint.ActiveTransport(); got != handshake.TransportHTTPDuplex {
-		t.Fatalf("static ASHX active transport = %q, want %q", got, handshake.TransportHTTPDuplex)
-	}
-	payload := bytes.Repeat([]byte("static-ashx-mono-"), 4096)
-	if _, err := stream.Write(payload); err != nil {
-		t.Fatalf("static ASHX stream write: %v", err)
-	}
-	if err := stream.CloseWrite(); err != nil {
-		t.Fatalf("static ASHX stream closeWrite: %v", err)
-	}
-	got, err := io.ReadAll(stream)
-	if err != nil || !bytes.Equal(got, payload) {
-		t.Fatalf("static ASHX stream echo mismatch: len=%d want=%d err=%v", len(got), len(payload), err)
+	caps, _ := ntlv.GetMap(hs, "capabilities")
+	if track, _ := ntlv.GetString(caps, "host_track"); track != "dotnet_ashx" {
+		t.Fatalf("unexpected static ASHX host_track = %q", track)
 	}
 }

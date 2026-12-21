@@ -29,20 +29,16 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 
 public final class NoOneWebFluxStreamBridge implements InvocationHandler {
-    private static Scheduler newBlockingScheduler() {
-        return Schedulers.fromExecutorService(Executors.newCachedThreadPool());
-    }
-
-    private static <T> Mono<T> subscribeBlocking(Mono<T> source) {
-        Scheduler scheduler = newBlockingScheduler();
-        return source.subscribeOn(scheduler).doFinally(signal -> scheduler.dispose());
-    }
-
-    private static final int MIN_FRAME = 72;
-    private static final int MAX_FRAME = 1048648;
+    private static final int MIN_STATELESS_FRAME = 64;
+    private static final int MIN_FRAME = 25;
+    private static final int MAX_FRAME = 1048640;
+    private static final int BACKPRESSURE_HIGH = 64;
+    private static final int BACKPRESSURE_LOW = 32;
     private static final int FMT_CARRIER = 0;
     private static final int FMT_ENCODING = 1;
     private static final int FMT_PREFIX = 2;
@@ -62,12 +58,36 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     private static final int MUX_GRPC_STATUS = 10;
     private static final int MUX_OUTPUT_CLOSED = 11;
     private static final int MUX_FORMAT = 12;
+    private static final int MUX_RAW_BINARY = 13;
+    private static final int MUX_DEMAND = 14;
+    private static final int MUX_PAUSED = 15;
+    private static final int MUX_STATE_LEN = 16;
 
     private volatile Object connector;
     private volatile boolean shutdown;
+    private volatile ExecutorService sharedExecutor;
+    private volatile Scheduler sharedScheduler;
     private static volatile Method webFluxStatusCodeMethod;
     private final Map<String, Object[]> channels = new HashMap<>();
     private final Map muxStates = Collections.synchronizedMap(new IdentityHashMap());
+
+    private Scheduler blockingScheduler() {
+        Scheduler current = sharedScheduler;
+        if (current != null) return current;
+        synchronized (this) {
+            if (sharedScheduler == null) {
+                ExecutorService pool = Executors.newFixedThreadPool(
+                        Math.max(4, Math.min(16, Runtime.getRuntime().availableProcessors() * 2)));
+                sharedExecutor = pool;
+                sharedScheduler = Schedulers.fromExecutorService(pool);
+            }
+            return sharedScheduler;
+        }
+    }
+
+    private <T> Mono<T> subscribeBlocking(Mono<T> source) {
+        return source.subscribeOn(blockingScheduler());
+    }
 
     @Override
     public boolean equals(Object value) {
@@ -100,7 +120,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         HttpHeaders headers = exchange.getRequest().getHeaders();
         String upgrade = headers.getFirst("X-NNEP-Upgrade");
         String contentType = headers.getFirst(HttpHeaders.CONTENT_TYPE);
-        return (upgrade != null && upgrade.length() >= 96) || isGrpc(contentType);
+        return (upgrade != null && upgrade.length() >= 86) || isGrpc(contentType);
     }
 
     private boolean handle(Object value, Object holder) {
@@ -154,60 +174,50 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     private boolean handleDuplex(byte[] wire, Object value, Object[] format, Object[] ack) {
         if (shutdown || !(value instanceof ServerWebExchange) || format == null || format.length <= FMT_STATUS
-                || ack == null || ack.length == 0) return false;
+                || ack == null || ack.length == 0 || wire == null) return false;
         ServerWebExchange exchange = (ServerWebExchange) value;
         String channel = null;
         Object[] mux = null;
         try {
             int now = (int) (System.currentTimeMillis() / 1000L);
-            Object[] unpacked = new Object[1];
-            if (!connector.equals(new Object[]{"_unpack", wire, Boolean.FALSE, Integer.valueOf(now), null, unpacked})
-                    || !(unpacked[0] instanceof Object[])) return false;
-            Object[] frame = (Object[]) unpacked[0];
-            if (((Integer) frame[0]).intValue() != 0 || ((Long) frame[4]).longValue() != 0L
-                    || (((Integer) frame[1]).intValue() & 0x41) != 0x40) return false;
-            Object[] decoded = new Object[1];
-            if (!connector.equals(new Object[]{"_decode_ntlv", frame[2], decoded}) || !(decoded[0] instanceof Map)) {
-                throw new IllegalStateException("NTLV decode rejected");
-            }
-            Map plain = (Map) decoded[0];
-            String operation = plain.get("op") instanceof String ? (String) plain.get("op") : null;
-            channel = plain.get("channel") instanceof String ? (String) plain.get("channel") : null;
-            if (!validChannel(channel)) return false;
-            if ("duplex_down".equals(operation)) {
-                if (!reserveDuplex(channel)) return false;
-                mux = openMux("http_duplex", channel, false);
-                Object[] registered = expandDuplexState(mux, format);
-                synchronized (channels) { channels.put(channel, registered); }
-                mux = registered;
-                ack[0] = writeDuplex(exchange, registered, format);
-                return true;
-            }
-            if (!"duplex_up".equals(operation) || !(plain.get("frames") instanceof List)) return false;
-            synchronized (channels) { mux = channels.get(channel); }
-            if (mux == null || !(sessionId(mux) instanceof String) || mux.length <= MUX_FORMAT || format(mux) == null) return false;
-            List frames = (List) plain.get("frames");
-            for (int i = 0; i < frames.size(); i++) {
-                if (!(frames.get(i) instanceof byte[])) return false;
-                if (!feedFrame(mux, (byte[]) frames.get(i))) {
-                    closeChannel(channel);
+            if (connector.equals(new Object[]{"_is_duplex_up", wire})) {
+                if (!connector.equals(new Object[]{"mux_duplex_up", wire, Integer.valueOf(now)})) {
                     return false;
                 }
+                ack[0] = writeStatus(exchange, 200, null);
+                return true;
             }
-            Map status = new HashMap();
-            status.put("status", "ok");
-            Object[] encoded = new Object[1];
-            Object[] nonce = new Object[1];
-            if (!connector.equals(new Object[]{"_encode_ntlv", status, encoded}) || !(encoded[0] instanceof byte[])) {
-                throw new IllegalStateException("NTLV encode rejected");
+            if (wire.length < MIN_STATELESS_FRAME) return false;
+            mux = new Object[MUX_STATE_LEN];
+            mux[MUX_CLOSED] = Boolean.FALSE;
+            mux[MUX_PENDING] = new ArrayDeque<Object>();
+            mux[MUX_GRPC] = Boolean.FALSE;
+            mux[MUX_GRPC_WEB] = Boolean.FALSE;
+            mux[MUX_GRPC_STATUS] = "0";
+            mux[MUX_OUTPUT_CLOSED] = Boolean.FALSE;
+            mux[MUX_FORMAT] = format;
+            mux[MUX_DEMAND] = new AtomicLong(0L);
+            mux[MUX_PAUSED] = Boolean.FALSE;
+            Object proxy = java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{Runnable.class}, this);
+            mux[MUX_PROXY] = proxy;
+            muxStates.put(proxy, mux);
+            Object[] idHolder = new Object[1];
+            Object[] rawOut = new Object[1];
+            if (!connector.equals(new Object[]{"mux_open_duplex", wire, Integer.valueOf(now), idHolder, proxy, rawOut})
+                    || !(idHolder[0] instanceof String)) {
+                muxStates.remove(proxy);
+                return false;
             }
-            if (!connector.equals(new Object[]{"_nonce", Integer.valueOf(now), nonce}) || !(nonce[0] instanceof byte[])) {
-                throw new IllegalStateException("nonce rejected");
+            channel = (String) idHolder[0];
+            mux[MUX_SESSION_ID] = channel;
+            boolean raw = Boolean.TRUE.equals(rawOut[0])
+                    && "raw_body".equalsIgnoreCase(carrier(format))
+                    && "raw".equalsIgnoreCase(encoding(format));
+            mux[MUX_RAW_BINARY] = Boolean.valueOf(raw);
+            synchronized (channels) {
+                channels.put(channel, mux);
             }
-            if (!connector.equals(new Object[]{"_pack", Integer.valueOf(0), Integer.valueOf(0x41), Long.valueOf(0L),
-                    frame[3], nonce[0], encoded[0], (Object) ack}) || !(ack[0] instanceof byte[])) {
-                throw new IllegalStateException("pack rejected");
-            }
+            ack[0] = writeDuplex(exchange, mux, format, raw);
             return true;
         } catch (Throwable error) {
             ack[0] = null;
@@ -255,11 +265,11 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         return expanded;
     }
 
-    private Mono<Void> writeDuplex(ServerWebExchange exchange, Object[] mux, Object[] format) {
+    private Mono<Void> writeDuplex(ServerWebExchange exchange, Object[] mux, Object[] format, boolean rawBinary) {
         int statusCode = formatStatus(format);
         setWebFluxStatusCode(exchange.getResponse(), statusCode);
         HttpHeaders responseHeaders = exchange.getResponse().getHeaders();
-        responseHeaders.set(HttpHeaders.CONTENT_TYPE, "text/event-stream");
+        responseHeaders.set(HttpHeaders.CONTENT_TYPE, rawBinary ? "application/octet-stream" : "text/event-stream");
         responseHeaders.set(HttpHeaders.CACHE_CONTROL, "no-store, no-transform");
         responseHeaders.set("X-Accel-Buffering", "no");
         String[] custom = headers(format);
@@ -396,9 +406,8 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     }
 
     private static boolean isUpgradeHandshake(byte[] wire) {
-        return wire != null && wire.length >= MIN_FRAME && wire.length <= MAX_FRAME
-                && (wire[2] & 15) == 1 && (wire[3] & 1) == 0
-                && (wire[48] | wire[49] | wire[50] | wire[51]) == 0;
+        return wire != null && wire.length >= MIN_STATELESS_FRAME && wire.length <= MAX_FRAME
+                && ((wire[2] >>> 4) & 15) == 3 && (wire[2] & 15) == 1 && (wire[3] & 1) == 0;
     }
 
     private static boolean isWebSocket(ServerWebExchange exchange) {
@@ -565,13 +574,16 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     private Object[] openMux(String transport, String channel, boolean grpcWeb) throws Exception {
         if (shutdown) throw new IOException("stream bridge is shut down");
         Object[] idHolder = new Object[1];
-        Object[] mux = new Object[MUX_FORMAT];
+        Object[] mux = new Object[MUX_STATE_LEN];
         mux[MUX_CLOSED] = Boolean.FALSE;
         mux[MUX_PENDING] = new ArrayDeque<Object>();
         mux[MUX_GRPC] = Boolean.valueOf("grpc".equals(transport));
         mux[MUX_GRPC_WEB] = Boolean.valueOf(grpcWeb);
         mux[MUX_GRPC_STATUS] = "0";
         mux[MUX_OUTPUT_CLOSED] = Boolean.FALSE;
+        mux[MUX_RAW_BINARY] = Boolean.FALSE;
+        mux[MUX_DEMAND] = new AtomicLong(0L);
+        mux[MUX_PAUSED] = Boolean.FALSE;
         Object proxy = java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{Runnable.class}, this);
         mux[MUX_PROXY] = proxy;
         muxStates.put(proxy, mux);
@@ -626,6 +638,18 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             if (webSocket) mux[MUX_WEBSOCKET_SINK] = sink;
             else mux[MUX_HTTP_SINK] = sink;
         }
+        sink.onRequest(n -> {
+            AtomicLong demand = (AtomicLong) mux[MUX_DEMAND];
+            if (demand != null && n > 0) {
+                long prev;
+                long next;
+                do {
+                    prev = demand.get();
+                    next = prev > Long.MAX_VALUE - n ? Long.MAX_VALUE : prev + n;
+                } while (!demand.compareAndSet(prev, next));
+            }
+            drainMux(mux);
+        });
         sink.onCancel(() -> closeMux(mux));
         sink.onDispose(() -> closeMux(mux));
         drainMux(mux);
@@ -633,15 +657,23 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     @SuppressWarnings("unchecked")
     private void drainMux(Object[] mux) {
+        boolean resumeWritable = false;
+        String sid = null;
         synchronized (mux) {
             FluxSink<org.reactivestreams.Publisher<DataBuffer>> httpSink =
                     (FluxSink<org.reactivestreams.Publisher<DataBuffer>>) mux[MUX_HTTP_SINK];
             FluxSink<WebSocketMessage> webSocketSink = (FluxSink<WebSocketMessage>) mux[MUX_WEBSOCKET_SINK];
             if (httpSink == null && webSocketSink == null) return;
+            AtomicLong demand = (AtomicLong) mux[MUX_DEMAND];
             ArrayDeque<Object> pending = pending(mux);
             while (!pending.isEmpty()) {
+                Object head = pending.peek();
+                if (head instanceof byte[] && demand != null && demand.get() <= 0L) {
+                    break;
+                }
                 Object item = pending.poll();
                 if (item instanceof byte[]) {
+                    if (demand != null && demand.get() != Long.MAX_VALUE) demand.decrementAndGet();
                     byte[] frame = (byte[]) item;
                     if (webSocketSink != null) {
                         webSocketSink.next(new WebSocketMessage(WebSocketMessage.Type.BINARY,
@@ -649,8 +681,13 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
                     } else {
                         org.springframework.core.io.buffer.DataBufferFactory factory =
                                 (org.springframework.core.io.buffer.DataBufferFactory) mux[MUX_BUFFER_FACTORY];
-                        httpSink.next(Mono.just(factory.wrap(mux.length > MUX_FORMAT && format(mux) != null
-                                ? sseRecord(frame, format(mux)) : lengthRecord(frame, grpc(mux)))));
+                        byte[] outBytes;
+                        if (mux.length > MUX_FORMAT && format(mux) != null) {
+                            outBytes = Boolean.TRUE.equals(mux[MUX_RAW_BINARY]) ? frame : sseRecord(frame, format(mux));
+                        } else {
+                            outBytes = lengthRecord(frame, grpc(mux));
+                        }
+                        httpSink.next(Mono.just(factory.wrap(outBytes)));
                     }
                 } else if (httpSink != null) {
                     if (grpcWeb(mux)) {
@@ -661,6 +698,14 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
                     httpSink.complete();
                 } else webSocketSink.complete();
             }
+            if (Boolean.TRUE.equals(mux[MUX_PAUSED]) && pending.size() <= BACKPRESSURE_LOW) {
+                mux[MUX_PAUSED] = Boolean.FALSE;
+                resumeWritable = true;
+                sid = sessionId(mux) instanceof String ? (String) sessionId(mux) : null;
+            }
+        }
+        if (resumeWritable && sid != null && connector != null) {
+            try { connector.equals(new Object[]{"mux_writable", sid, Boolean.TRUE}); } catch (Throwable ignored) { }
         }
     }
 
@@ -728,9 +773,20 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     @SuppressWarnings("unchecked")
     private boolean handleMuxCommand(Object[] mux, Object[] command) {
         if (command.length >= 2 && "mux_write".equals(command[0]) && command[1] instanceof byte[]) {
+            boolean pauseWritable = false;
+            String sid = null;
             synchronized (mux) {
                 if (closed(mux)) return false;
-                pending(mux).add(command[1]);
+                ArrayDeque<Object> q = pending(mux);
+                q.add(command[1]);
+                if (!Boolean.TRUE.equals(mux[MUX_PAUSED]) && q.size() >= BACKPRESSURE_HIGH) {
+                    mux[MUX_PAUSED] = Boolean.TRUE;
+                    pauseWritable = true;
+                    sid = sessionId(mux) instanceof String ? (String) sessionId(mux) : null;
+                }
+            }
+            if (pauseWritable && sid != null && connector != null) {
+                try { connector.equals(new Object[]{"mux_writable", sid, Boolean.FALSE}); } catch (Throwable ignored) { }
             }
             drainMux(mux);
             return true;
@@ -765,12 +821,22 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         }
         muxStates.clear();
         connector = null;
+        Scheduler sched = sharedScheduler;
+        sharedScheduler = null;
+        if (sched != null) {
+            try { sched.dispose(); } catch (Throwable ignored) { }
+        }
+        ExecutorService pool = sharedExecutor;
+        sharedExecutor = null;
+        if (pool != null) {
+            try { pool.shutdownNow(); } catch (Throwable ignored) { }
+        }
     }
 
     private Mono<byte[]> invokeUnary(byte[] body) {
         return subscribeBlocking(Mono.fromCallable(() -> {
             byte[][] holder = new byte[1][];
-            boolean accepted = body.length >= MIN_FRAME && body.length <= MAX_FRAME
+            boolean accepted = body.length >= MIN_STATELESS_FRAME && body.length <= MAX_FRAME
                     && connector.equals(new Object[]{"frame", body, holder,
                     Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
             return accepted ? holder[0] : null;

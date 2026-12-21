@@ -1,4 +1,5 @@
 import type { TranslateFn } from '@/lib/i18n';
+import { computeSiteProxyChain } from '@/lib/siteProxy';
 import { isNativeWebSocketSite } from '@/lib/trafficProfile';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import type { Site } from '@/types';
@@ -129,7 +130,28 @@ export function renderTLSBadge(site: Site, t: TranslateFn) {
   }
 }
 
-export function renderProxyBadge(site: Site, t: TranslateFn) {
+export function renderProxyBadge(site: Site, t: TranslateFn, allSites: readonly Site[] = []) {
+  const proxySiteId = site.proxy_site_id?.trim();
+  if (proxySiteId) {
+    const chain = computeSiteProxyChain(proxySiteId, allSites, { currentSiteId: site.id });
+    const firstHopName = chain.hops[0]?.name || proxySiteId;
+    const depth = site.proxy_chain_depth || chain.depth || 1;
+    const chainTooltip =
+      chain.hops.length > 0 ? chain.hops.map((h) => h.name).join(' → ') : proxySiteId;
+    return (
+      <TooltipLabel content={chainTooltip} side="top" touchBehavior="tap">
+        <span
+          tabIndex={0}
+          className="rounded-sm bg-primary/10 px-2 py-0 font-mono text-xs text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+          data-testid={`site-proxy-${site.id}`}
+        >
+          {depth > 1
+            ? t('site_proxy.badge_site_proxy_depth', { depth, name: firstHopName })
+            : t('site_proxy.badge_site_proxy', { name: firstHopName })}
+        </span>
+      </TooltipLabel>
+    );
+  }
   const display = site.proxy_display?.trim();
   if (!display) return null;
   const scheme = display.split('://')[0]?.toUpperCase() || 'PROXY';

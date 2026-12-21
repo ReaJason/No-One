@@ -15,7 +15,7 @@ public static class PluginLifecycleHarness
     private static Dictionary<string, object> RoundTrip(Dictionary<string, object> request)
     {
         byte[] plain = (byte[])encode.Invoke(null, new object[] { request });
-        byte[] wire = TestWire.Pack(connector, 0, plain, 0, 0);
+        byte[] wire = TestWire.Pack(connector, 0, plain);
         byte[] response = (byte[])invoke.Invoke(connector, new object[] { wire, (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
         if (response == null) throw new InvalidOperationException("connector returned no response");
         return (Dictionary<string, object>)decode.Invoke(null, new object[] { Decrypt(response) });
@@ -185,11 +185,6 @@ public static class PluginLifecycleHarness
 
     private static byte[] Decrypt(byte[] wire)
     {
-        byte[] key = (byte[])connectorType.GetField("_e2cEnc", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(connector);
-        byte[] nonce = new byte[12];
-        Buffer.BlockCopy(wire, 20, nonce, 0, 12);
-        byte[] encrypted = new byte[wire.Length - 72];
-        Buffer.BlockCopy(wire, 56, encrypted, 0, encrypted.Length);
-        return (byte[])connectorType.GetMethod("ChaCha20Xor").Invoke(null, new object[] { key, (uint)1, nonce, encrypted });
+        return TestWire.Unpack(connector, wire, 0);
     }
 }

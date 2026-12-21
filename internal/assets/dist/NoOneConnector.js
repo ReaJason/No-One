@@ -7,13 +7,17 @@ const path = require('path');
 const os = require('os');
 const { AsyncLocalStorage } = require('async_hooks');
 
-const HEADER_SIZE = 56, TAG_SIZE = 16, MIN_FRAME = 72, MAX_FRAME = 1048576;
-const PROTO_VER = 2, MAX_SKEW = 120, MAX_DEPTH = 16, MAX_ELEMS = 16384;
-const MAX_SAFE = 9007199254740991, MODE_UNARY = 0, MODE_HANDSHAKE = 1, MODE_KEEPALIVE = 7;
-const FLAG_RESP = 1, FLAG_ERR = 16, MAX_PAYLOAD = 262144, MAX_PLUGINS = 16;
-const MAX_CACHE = 2097152, MAX_DETAIL = 512, DEF_TIMEOUT = 5000, MAX_TIMEOUT = 30000;
+const HEADER_SIZE = 48, TAG_SIZE = 16, MIN_FRAME = 64, MAX_FRAME = 1048576;
+const PROTO_VER = 3, MAX_SKEW = 120, MAX_DEPTH = 16, MAX_ELEMS = 16384;
+const MAX_SAFE = 9007199254740991;
+const MODE_UNARY = 0, MODE_HANDSHAKE = 1, MODE_KEEPALIVE = 7, MODE_POLICY = 8;
+const FLAG_RESP = 1, FLAG_ERR = 16;
+const SUITE_AES_GCM = 1, SUITE_AES_CTR_HMAC = 2, SUITE_CHACHA_POLY = 3;
+const MAX_PAYLOAD = 262144, MAX_PLUGINS = 16, MAX_CACHE = 2097152, MAX_DETAIL = 512;
+const DEF_TIMEOUT = 5000, MAX_TIMEOUT = 30000;
 const RUNTIME = 'nodejs ' + process.version;
 const ALLOWED_MODS = new Set(['os', 'v8', 'path', 'util', 'crypto', 'zlib', 'perf_hooks', 'url', 'querystring', 'fs', 'net', 'tls', 'http', 'https', 'child_process', 'dgram', 'dns']);
+const MUX_MODS = new Set(['crypto', 'net', 'dns']);
 const ENV_KEYS = ['APP_ENV', 'HOSTNAME', 'OS', 'PATH', 'HOME', 'USER', 'LANG', 'TEMP', 'TMP', 'COMPUTERNAME', 'PROCESSOR_ARCHITECTURE'];
 const RE_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const RE_VER = /^[A-Za-z0-9._+-]{1,32}$/;
@@ -29,7 +33,6 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 const sha256 = (data) => crypto.createHash('sha256').update(data).digest();
 const hmac256 = (key, data) => crypto.createHmac('sha256', key).update(data).digest();
 const codedErr = (code, msg) => Object.assign(new Error(msg || code), { code });
-const apiErr = (code, msg) => Object.assign(new Error(msg || code), { nnepCode: code });
 const fail = (msg) => { throw new Error(msg); };
 const clampMs = (v) => Math.max(50, Math.min(MAX_TIMEOUT, number(v, DEF_TIMEOUT)));
 
@@ -38,14 +41,6 @@ function tlvHead(tag, len) {
   h[0] = tag;
   h.writeUInt32BE(len, 1);
   return h;
-}
-
-function chacha20Xor(key, ctr, nonce, data) {
-  const iv = alloc(16);
-  iv.writeUInt32LE(ctr >>> 0, 0);
-  nonce.copy(iv, 4, 0, 12);
-  const cipher = crypto.createCipheriv('chacha20', key, iv);
-  return concat([cipher.update(data), cipher.final()]);
 }
 
 function uint32(buf, off) {
@@ -143,33 +138,6 @@ function number(v, fb) {
   return Number.isSafeInteger(n) ? n : fb;
 }
 
-function integer(v, fb) {
-  if (v === undefined || v === null || v === '') return fb;
-  if (typeof v === 'bigint') return v;
-  if (typeof v === 'number') return Number.isSafeInteger(v) ? BigInt(v) : fb;
-  const raw = text(v, '').trim();
-  if (!/^-?\d+$/.test(raw)) return fb;
-  try { return BigInt(raw); } catch (_) { return fb; }
-}
-
-function allowedRootValues(val) {
-  const roots = [];
-  for (const item of (Array.isArray(val) ? val : [val])) {
-    if (item === undefined || item === null) continue;
-    for (const root of text(item).split(/[\r\n,;]+/)) { const t = root.trim(); if (t) roots.push(t); }
-  }
-  return roots;
-}
-
-function pathMetadata(target, stat) {
-  const dir = stat.isDirectory(), size = dir ? 0n : BigInt(stat.size);
-  return {
-    ok: '1', name: path.basename(target), path: target, resolved_path: target,
-    type: dir ? 'dir' : 'file', size, file_size: size,
-    mtime: Math.floor(stat.mtimeMs / 1000), readable: true, writable: true,
-  };
-}
-
 function errRes(code, detail) {
   const out = { status: 'error', error: code, error_code: code, runtime: RUNTIME };
   if (detail) out.error_detail = Buffer.from(String(detail), 'utf8').subarray(0, MAX_DETAIL);
@@ -184,10 +152,70 @@ function deriveKeys(psk, siteBaseID) {
   if (base.length !== 12) fail('siteBaseID must be 12 bytes');
   const prk = hmac256(base, psk), exp = (lbl) => hmac256(prk, lbl);
   return {
-    base, prk, magic: exp('nnep2/magic\x01').subarray(0, 2),
-    c2eEnc: exp('nnep2/c2e/enc\x01'), c2eMac: exp('nnep2/c2e/mac\x01'),
-    e2cEnc: exp('nnep2/e2c/enc\x01'), e2cMac: exp('nnep2/e2c/mac\x01'),
+    base, prk, magic: exp('nnep3/magic\x01').subarray(0, 2),
+    c2eEnc: exp('nnep3/c2e/enc\x01'), c2eMac: exp('nnep3/c2e/mac\x01'),
+    e2cEnc: exp('nnep3/e2c/enc\x01'), e2cMac: exp('nnep3/e2c/mac\x01'),
   };
+}
+
+function deriveSessionKeys(prk, clientSalt, serverSalt, suite) {
+  const seed = concat([clientSalt, serverSalt]);
+  const keyLen = (suite === SUITE_AES_GCM || suite === SUITE_AES_CTR_HMAC) ? 16 : 32;
+  const exp = (lbl) => hmac256(prk, concat([Buffer.from(lbl, 'latin1'), seed]));
+  return {
+    suite,
+    c2eEnc: exp('nnep3/sess/c2e/enc').subarray(0, keyLen),
+    c2eMac: exp('nnep3/sess/c2e/mac'),
+    c2eIV: exp('nnep3/sess/c2e/iv').subarray(0, 12),
+    e2cEnc: exp('nnep3/sess/e2c/enc').subarray(0, keyLen),
+    e2cMac: exp('nnep3/sess/e2c/mac'),
+    e2cIV: exp('nnep3/sess/e2c/iv').subarray(0, 12),
+  };
+}
+
+function sealAEAD(suite, encKey, macKey, nonce, aad, plain, bindNonce) {
+  if (suite === SUITE_AES_GCM || suite === SUITE_CHACHA_POLY) {
+    const algo = suite === SUITE_AES_GCM ? 'aes-128-gcm' : 'chacha20-poly1305';
+    const key = suite === SUITE_AES_GCM ? encKey.subarray(0, 16) : encKey;
+    const c = suite === SUITE_AES_GCM ? crypto.createCipheriv(algo, key, nonce) : crypto.createCipheriv(algo, key, nonce, { authTagLength: TAG_SIZE });
+    c.setAAD(aad);
+    const ct = plain.length ? concat([c.update(plain), c.final()]) : c.final();
+    return { ct, tag: c.getAuthTag() };
+  }
+  if (suite === SUITE_AES_CTR_HMAC) {
+    let ct = Buffer.alloc(0);
+    if (plain.length) {
+      const iv = alloc(16); nonce.copy(iv, 0, 0, 12); iv.writeUInt32BE(1, 12);
+      const c = crypto.createCipheriv('aes-128-ctr', encKey.subarray(0, 16), iv);
+      ct = concat([c.update(plain), c.final()]);
+    }
+    const m = crypto.createHmac('sha256', macKey);
+    if (bindNonce) m.update(nonce);
+    return { ct, tag: m.update(aad).update(ct).digest().subarray(0, TAG_SIZE) };
+  }
+  fail('unsupported cipher suite');
+}
+
+function openAEAD(suite, encKey, macKey, nonce, aad, ct, tag, bindNonce) {
+  try {
+    if (suite === SUITE_AES_GCM || suite === SUITE_CHACHA_POLY) {
+      const algo = suite === SUITE_AES_GCM ? 'aes-128-gcm' : 'chacha20-poly1305';
+      const key = suite === SUITE_AES_GCM ? encKey.subarray(0, 16) : encKey;
+      const d = suite === SUITE_AES_GCM ? crypto.createDecipheriv(algo, key, nonce) : crypto.createDecipheriv(algo, key, nonce, { authTagLength: TAG_SIZE });
+      d.setAAD(aad); d.setAuthTag(tag);
+      return concat([d.update(ct), d.final()]);
+    }
+    if (suite === SUITE_AES_CTR_HMAC) {
+      const m = crypto.createHmac('sha256', macKey);
+      if (bindNonce) m.update(nonce);
+      if (!safeEq(m.update(aad).update(ct).digest().subarray(0, TAG_SIZE), tag)) return null;
+      if (!ct.length) return Buffer.alloc(0);
+      const iv = alloc(16); nonce.copy(iv, 0, 0, 12); iv.writeUInt32BE(1, 12);
+      const d = crypto.createDecipheriv('aes-128-ctr', encKey.subarray(0, 16), iv);
+      return concat([d.update(ct), d.final()]);
+    }
+  } catch (_) {}
+  return null;
 }
 
 class ReplayCache {
@@ -204,31 +232,51 @@ class ReplayCache {
   }
 }
 
-function validateMeta(conn, wire, expectResp, now) {
-  if (!isBuf(wire) || wire.length < MIN_FRAME || wire.length > MIN_FRAME + MAX_FRAME) return null;
-  if (!wire.subarray(0, 2).equals(conn.keys.magic) || wire[2] >>> 4 !== PROTO_VER || (wire[2] & 15) > MODE_KEEPALIVE) return null;
-  const flags = wire[3];
-  if ((flags & FLAG_RESP) !== (expectResp ? FLAG_RESP : 0) || !wire.subarray(4, 16).equals(conn.keys.base)) return null;
-  const n = wire.readUInt32BE(52), streamID = wire.readUInt32BE(48);
-  if (n > MAX_FRAME || wire.length !== MIN_FRAME + n) return null;
-  if (streamID === 0 && Math.abs(number(now, nowSec()) - wire.readUInt32BE(20)) > MAX_SKEW) return null;
-  return {
-    mode: wire[2] & 15, flags, endpointID: Buffer.from(wire.subarray(4, 20)),
-    nonce: Buffer.from(wire.subarray(20, 32)), traceID: Buffer.from(wire.subarray(32, 48)), streamID, payloadLength: n,
-  };
-}
-
-function packFrame(keys, epID, mode, flags, nonce, traceID, streamID, plain) {
+function packFrame(keys, epID, mode, flags, suite, nonce, traceID, plain) {
+  const s = suite || SUITE_AES_GCM;
   if (!isBuf(plain)) plain = Buffer.from(plain || '');
   if (plain.length > MAX_FRAME) fail('payload too large');
   const h = Buffer.alloc(HEADER_SIZE);
-  keys.magic.copy(h, 0); h[2] = PROTO_VER << 4 | mode; h[3] = flags;
-  epID.copy(h, 4, 0, 16); nonce.copy(h, 20, 0, 12); traceID.copy(h, 32, 0, 16);
-  h.writeUInt32BE(streamID >>> 0, 48); h.writeUInt32BE(plain.length, 52);
-  const isResp = flags & FLAG_RESP;
-  const ct = chacha20Xor(isResp ? keys.e2cEnc : keys.c2eEnc, 1, nonce, plain);
-  const tag = crypto.createHmac('sha256', isResp ? keys.e2cMac : keys.c2eMac).update(h).update(ct).digest().subarray(0, TAG_SIZE);
+  keys.magic.copy(h, 0);
+  h[2] = (PROTO_VER << 4) | (mode & 15);
+  h[3] = flags & 255;
+  h[4] = s & 255;
+  h[5] = (plain.length >>> 16) & 255;
+  h[6] = (plain.length >>> 8) & 255;
+  h[7] = plain.length & 255;
+  epID.copy(h, 8, 0, 16);
+  nonce.copy(h, 24, 0, 12);
+  traceID.copy(h, 36, 0, 12);
+  const isResp = (flags & FLAG_RESP) !== 0;
+  const { ct, tag } = sealAEAD(s, isResp ? keys.e2cEnc : keys.c2eEnc, isResp ? keys.e2cMac : keys.c2eMac, nonce, h, plain);
   return concat([h, ct, tag]);
+}
+
+function unpackFrame(keys, wire, expectResp, now) {
+  if (!isBuf(wire) || wire.length < MIN_FRAME || wire.length > MIN_FRAME + MAX_FRAME) return null;
+  if (wire[0] !== keys.magic[0] || wire[1] !== keys.magic[1]) return null;
+  const ver = wire[2] >>> 4, mode = wire[2] & 15, flags = wire[3], suite = wire[4];
+  if (ver !== PROTO_VER || mode > MODE_POLICY) return null;
+  if ((flags & FLAG_RESP) !== (expectResp ? FLAG_RESP : 0)) return null;
+  if (suite !== SUITE_AES_GCM && suite !== SUITE_AES_CTR_HMAC && suite !== SUITE_CHACHA_POLY) return null;
+  const n = (wire[5] << 16) | (wire[6] << 8) | wire[7];
+  if (n > MAX_FRAME || wire.length !== MIN_FRAME + n) return null;
+  if (!wire.subarray(8, 20).equals(keys.base)) return null;
+  if (Math.abs(number(now, nowSec()) - wire.readUInt32BE(24)) > MAX_SKEW) return null;
+  const nonce = Buffer.from(wire.subarray(24, 36));
+  const aad = wire.subarray(0, HEADER_SIZE);
+  const ct = wire.subarray(HEADER_SIZE, HEADER_SIZE + n);
+  const tag = wire.subarray(HEADER_SIZE + n);
+  const plain = openAEAD(suite, expectResp ? keys.e2cEnc : keys.c2eEnc, expectResp ? keys.e2cMac : keys.c2eMac, nonce, aad, ct, tag);
+  if (plain === null) return null;
+  return {
+    mode, flags, suite,
+    endpointID: Buffer.from(wire.subarray(8, 24)),
+    nonce,
+    traceID: Buffer.from(wire.subarray(36, 48)),
+    payloadLength: n,
+    plain,
+  };
 }
 
 class NoOneConnector {
@@ -252,6 +300,7 @@ class NoOneConnector {
     this.sessions = new Map();
     this.streamEngine = null;
     this.streamBridge = null;
+    this.streamEngineDigest = null;
     this.server = null;
     this.upgradeGate = null;
     this.allowedModules = opts.allowedModules ? new Set(opts.allowedModules) : ALLOWED_MODS;
@@ -263,14 +312,10 @@ class NoOneConnector {
     this.chunkedStreaming = opts.chunkedStreaming !== false;
   }
 
-  _unpack(wire, now, guard) {
-    const hdr = validateMeta(this, wire, false, now);
+  _unpack(wire, now) {
+    const hdr = unpackFrame(this.keys, wire, false, now);
     if (!hdr) return null;
-    const end = wire.length - TAG_SIZE;
-    if (!safeEq(wire.subarray(end), hmac256(this.keys.c2eMac, wire.subarray(0, end)).subarray(0, TAG_SIZE))) return null;
-    if (hdr.streamID === 0) { if (!this.replay.accept(hdr.nonce)) return null; }
-    else if (guard && !guard(hdr)) return null;
-    hdr.plain = chacha20Xor(this.keys.c2eEnc, 1, hdr.nonce, wire.subarray(HEADER_SIZE, end));
+    if (!this.replay.accept(hdr.nonce)) return null;
     return hdr;
   }
 
@@ -280,12 +325,12 @@ class NoOneConnector {
     const nonce = Buffer.alloc(12);
     nonce.writeUInt32BE(number(now, nowSec()) >>> 0, 0);
     rand(8).copy(nonce, 4);
-    return packFrame(this.keys, this.endpointID, hdr.mode, outFlags, nonce, hdr.traceID, hdr.streamID, res === null ? Buffer.alloc(0) : encodeMap(res));
+    return packFrame(this.keys, this.endpointID, hdr.mode, outFlags, hdr.suite || SUITE_AES_GCM, nonce, hdr.traceID, res === null ? Buffer.alloc(0) : encodeMap(res));
   }
 
   unpackUnary(wire, nowUnix) {
     const now = number(nowUnix, nowSec()), hdr = this._unpack(wire, now);
-    if (!hdr || hdr.streamID !== 0) return null;
+    if (!hdr) return null;
     if (hdr.mode === MODE_KEEPALIVE) return !hdr.plain.length ? { hdr, req: null, now } : null;
     if (hdr.mode !== MODE_UNARY && hdr.mode !== MODE_HANDSHAKE) return null;
     const req = decodeMap(hdr.plain);
@@ -341,7 +386,7 @@ class NoOneConnector {
       },
       limits: { max_payload_bytes: MAX_PAYLOAD, max_cache_bytes: MAX_CACHE, max_cached_plugins: MAX_PLUGINS },
       cached_plugins: Array.from(this.pluginCache.entries()).map(([id, e]) => id + '@' + e.ver),
-      builtin_apis: ['sys.env_probe', 'fs.stat_read', 'log.tail'],
+      builtin_apis: ['sys.env_probe'],
     };
   }
 
@@ -361,17 +406,9 @@ class NoOneConnector {
     }
   }
 
-  callAPI(method, args) {
-    try {
-      if (method === 'sys.env_probe') return okRes(this.environmentProbe());
-      if (method === 'fs.stat_read' || method === 'log.tail') return this.fileAPI(method, args);
-      return errRes('unknown_api');
-    } catch (e) {
-      if (e && e.nnepCode) return errRes(e.nnepCode, e.message);
-      if (e && (e.code === 'ENOENT' || e.code === 'ENOTDIR')) return errRes('path_not_found');
-      if (e && (e.code === 'EACCES' || e.code === 'EPERM')) return errRes('permission_denied');
-      return errRes('io_error', e && e.message);
-    }
+  callAPI(method) {
+    if (method === 'sys.env_probe') return okRes(this.environmentProbe());
+    return errRes('unknown_api');
   }
 
   environmentProbe() {
@@ -389,58 +426,6 @@ class NoOneConnector {
       disk_free_bytes: free, disk_total_bytes: total,
       mounts: [{ path: path.parse(process.cwd()).root, free_bytes: free, total_bytes: total }], temp_dir: os.tmpdir(),
     };
-  }
-
-  fileAPI(method, args) {
-    const action = text(args.action, 'read');
-    const target = this.resolvePath(text(args.path, action === 'list' ? process.cwd() : ''), args.allowed_roots);
-    const stat = fs.statSync(target);
-    if (stat.isDirectory()) {
-      if (method === 'log.tail') throw apiErr('not_a_file');
-      if (action === 'stat') return okRes(pathMetadata(target, stat));
-      const page = Math.max(1, number(args.page, 1)), pageSize = Math.max(1, Math.min(500, number(args.page_size, 100)));
-      const names = fs.readdirSync(target).sort();
-      const entries = names.slice((page - 1) * pageSize, page * pageSize).map((n) => {
-        const full = path.join(target, n); return pathMetadata(full, fs.lstatSync(full));
-      });
-      return okRes({ ok: '1', resolved_path: target, entries, total: names.length, page, page_size: pageSize, has_more: page * pageSize < names.length });
-    }
-    const meta = pathMetadata(target, stat);
-    if (method === 'fs.stat_read' && action === 'stat') return okRes(meta);
-    if (method === 'fs.stat_read' && action === 'hash') {
-      meta.sha256 = this.hash(target, 'sha256'); meta.md5 = this.hash(target, 'md5');
-      return okRes(meta);
-    }
-    const off = integer(args.offset, method === 'log.tail' ? meta.file_size : 0n);
-    const limVal = integer(args.limit, integer(args.length, 65536n));
-    if (off < 0n || off > meta.file_size) throw apiErr('invalid_range');
-    if (limVal < 0n) throw apiErr('invalid_argument');
-    const lim = Number(limVal > 262144n ? 262144n : limVal);
-    const fd = fs.openSync(target, 'r');
-    try {
-      const buf = Buffer.alloc(Math.min(lim, Number(meta.file_size - off)));
-      const n = fs.readSync(fd, buf, 0, buf.length, Number(off)), next = off + BigInt(n);
-      return okRes(Object.assign(meta, { content: buf.subarray(0, n), offset: off, next_offset: next, eof: next >= meta.file_size }));
-    } finally { fs.closeSync(fd); }
-  }
-
-  resolvePath(raw, reqRoots) {
-    if (!raw) throw apiErr('invalid_argument', 'path required');
-    const target = fs.realpathSync(path.resolve(raw)), parsed = allowedRootValues(reqRoots);
-    const roots = (Array.isArray(reqRoots) && !reqRoots.length) ? [] : (parsed.length ? parsed : allowedRootValues(this.allowedRoots));
-    const realRoots = roots.map((r) => { try { return fs.realpathSync(path.resolve(r)); } catch (_) { return path.resolve(r); } });
-    const within = (r) => target === r || target.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
-    if (realRoots.length && !realRoots.some(within)) throw apiErr('permission_denied', 'outside allowed_roots');
-    return target;
-  }
-
-  hash(file, algo) {
-    const h = crypto.createHash(algo), fd = fs.openSync(file, 'r');
-    try {
-      const buf = alloc(65536); let n;
-      while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n));
-      return h.digest('hex');
-    } finally { fs.closeSync(fd); }
   }
 
   validatePlugin(id, ver, payload, digest, sizeCode) {
@@ -622,8 +607,11 @@ class NoOneConnector {
   setUpgradeGate(gate) { this.upgradeGate = typeof gate === 'function' ? gate : null; }
   streamNonce() { const h = Buffer.alloc(4); h.writeUInt32BE(nowSec()); return concat([h, rand(8)]); }
   streamError(code) { return errRes(code); }
-  streamPack(mode, flags, nonce, traceID, streamID, plain) { return packFrame(this.keys, this.endpointID, mode, flags | FLAG_RESP, nonce, traceID, streamID, plain); }
-  streamUnpack(wire, now, guard) { return this._unpack(wire, now, guard); }
+  streamPack(mode, flags, suite, nonce, traceID, plain) { return packFrame(this.keys, this.endpointID, mode, flags | FLAG_RESP, suite || SUITE_AES_GCM, nonce, traceID, plain); }
+  streamUnpack(wire, now) { return this._unpack(wire, now); }
+  deriveSessionKeys(clientSalt, serverSalt, suite) { return deriveSessionKeys(this.keys.prk, clientSalt, serverSalt, suite); }
+  sealAEAD(suite, encKey, macKey, nonce, aad, plain, bindNonce) { return sealAEAD(suite, encKey, macKey, nonce, aad, plain, bindNonce); }
+  openAEAD(suite, encKey, macKey, nonce, aad, ct, tag, bindNonce) { return openAEAD(suite, encKey, macKey, nonce, aad, ct, tag, bindNonce); }
   streamDecode(raw) { return decodeNTLV(raw, true); }
   streamEncode(map) { return encodeMap(map); }
   streamDispatch(req, hdr) { return requestContext.run({ connector: this, header: hdr, request: req }, () => this.dispatch(req, hdr.mode)); }
@@ -634,21 +622,32 @@ class NoOneConnector {
     if (!isBuf(payload) || !payload.length || payload.length > MAX_FRAME || !isBuf(digest) || digest.length !== 32 || !safeEq(digest, sha256(payload))) {
       return errRes('digest_mismatch');
     }
-    if (this.streamEngine) return this.transportResult(true);
+    if (this.streamEngine && this.streamEngineDigest && safeEq(this.streamEngineDigest, digest)) {
+      return this.transportResult(true);
+    }
     let loaded = null;
+    const prevEngine = this.streamEngine;
     const prevUpgrades = this.server ? this.server.rawListeners('upgrade').map((fn) => ({ once: typeof fn.listener === 'function', fn: fn.listener || fn })) : [];
     try {
       const mod = { exports: {} };
-      const requireAllowed = (name) => { if (String(name).replace(/^node:/, '') !== 'crypto') fail('module not allowed'); return require('crypto'); };
+      const requireAllowed = (name) => {
+        const norm = String(name).replace(/^node:/, '');
+        if (!MUX_MODS.has(norm)) fail('module not allowed');
+        return require(norm);
+      };
       new vm.Script('(function(module,exports,require,owner){' + payload.toString('utf8') + '\n})', { filename: 'noone:mux' }).runInThisContext({ timeout: 2000 })(mod, mod.exports, requireAllowed, this);
       loaded = mod.exports;
       if (!loaded || typeof loaded.mount !== 'function' || typeof loaded.unmount !== 'function' || typeof loaded.handleUnaryFrame !== 'function') fail('invalid stream extension');
+      if (prevEngine) {
+        this.streamEngine = null; this.streamBridge = null; this.streamEngineDigest = null; this.sessions.clear();
+        try { prevEngine.unmount(); } catch (_) {}
+      }
       loaded.mount();
-      this.streamBridge = loaded; this.streamEngine = loaded;
+      this.streamBridge = loaded; this.streamEngine = loaded; this.streamEngineDigest = Buffer.from(digest);
       return this.transportResult(true);
     } catch (err) {
       if (loaded) try { loaded.unmount(true); } catch (_) {}
-      this.streamEngine = null; this.streamBridge = null;
+      this.streamEngine = null; this.streamBridge = null; this.streamEngineDigest = null;
       if (this.server) {
         this.server.removeAllListeners('upgrade');
         for (const item of prevUpgrades) item.once ? this.server.once('upgrade', item.fn) : this.server.on('upgrade', item.fn);
@@ -659,7 +658,7 @@ class NoOneConnector {
 
   transportUnstage() {
     const engine = this.streamEngine;
-    this.streamEngine = null; this.streamBridge = null; this.sessions.clear();
+    this.streamEngine = null; this.streamBridge = null; this.streamEngineDigest = null; this.sessions.clear();
     if (engine) engine.unmount();
     return this.transportResult(false);
   }
@@ -669,4 +668,7 @@ class NoOneConnector {
   }
 }
 
-module.exports = { NoOneConnector, encodeNTLV, decodeNTLV, encodeMap, decodeMap, packFrame, deriveKeys, requestContext };
+module.exports = {
+  NoOneConnector, encodeNTLV, decodeNTLV, encodeMap, decodeMap,
+  packFrame, unpackFrame, deriveKeys, deriveSessionKeys, sealAEAD, openAEAD, requestContext,
+};

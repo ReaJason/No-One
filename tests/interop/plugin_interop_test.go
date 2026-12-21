@@ -89,10 +89,13 @@ func buildDotNetPluginFixture(t *testing.T, kvV1, kvV2, faultThrow, faultBadAbi,
 		binary.BigEndian.PutUint32(nonce[:4], vectors.Frames.TimestampUnix)
 		binary.BigEndian.PutUint64(nonce[4:], sequence)
 		var trace [envelope.TraceIDSize]byte
-		binary.BigEndian.PutUint64(trace[8:], sequence)
+		binary.BigEndian.PutUint64(trace[4:], sequence)
 		wire, err := envelope.PackFrame(keys, envelope.Header{
-			Mode: envelope.ModeUnaryRPC, EndpointID: envelope.MakeEndpointID(keys.SiteBaseID, [envelope.WorkerSubIDSize]byte{}),
-			Nonce: nonce, TraceID: trace,
+			Mode:        envelope.ModeUnaryRPC,
+			CipherSuite: envelope.SuiteAES128CTRHMACSHA256,
+			EndpointID:  envelope.MakeEndpointID(keys.SiteBaseID, [envelope.WorkerSubIDSize]byte{}),
+			Nonce:       nonce,
+			TraceID:     trace,
 		}, plain)
 		if err != nil {
 			t.Fatalf("PackFrame(%s): %v", name, err)
@@ -405,14 +408,6 @@ func TestLivePluginClientDeltaHandshake(t *testing.T) {
 	content := []byte{'N', 'N', 'E', 'P', 2, 0, 0xfe, 0xff}
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		t.Fatal(err)
-	}
-	stat, err := endpoint.CallAPI(ctx, "fs.stat_read", map[string]any{"path": path, "offset": int64(2), "limit": int64(3)})
-	if err != nil {
-		t.Fatalf("fs.stat_read: %v", err)
-	}
-	statContent, _ := ntlv.GetBytes(stat, "content")
-	if !bytes.Equal(statContent, content[2:5]) {
-		t.Fatalf("fs.stat_read content mismatch: %v", stat)
 	}
 	environment, err := endpoint.CallAPI(ctx, "sys.env_probe", map[string]any{"nested": map[string]any{"enabled": true}})
 	if err != nil {

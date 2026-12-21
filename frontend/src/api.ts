@@ -55,6 +55,7 @@ import type {
   DevBrowserSessionResult,
   DNSBulkResult,
   DNSQueryResult,
+  DotNetGenOptions,
   DraftConnectionResult,
   DraftScriptPreview,
   ExportResult,
@@ -134,13 +135,19 @@ import type {
   SiteGroup,
   SitePluginsCacheResponse,
   SitePluginsResponse,
+  SiteProxyMode,
   SiteTab,
+  SiteTunnelPolicy,
   SiteWorkspacePreferences,
   SMBProbeResult,
   Snapshot,
   TrafficProfile,
   TrafficProfilePreview,
   TransferDestination,
+  TunnelMetricsSnapshot,
+  TunnelProxyConfig,
+  TunnelProxyInput,
+  TunnelSettings,
   UDPProbeResult,
   WindowsStatus,
   WorkspaceInfo,
@@ -351,23 +358,41 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     }
   }
   if (!res.ok) {
-    throw new ApiError(
-      data.error_code || 'http_error',
-      data.error_message || `HTTP ${res.status}`,
-      res.status,
-      {
-        failedIndex: typeof data.failed_index === 'number' ? data.failed_index : undefined,
-        sqlState: typeof data.sql_state === 'string' ? data.sql_state : undefined,
-        vendorCode:
-          data.vendor_code !== undefined && data.vendor_code !== null
-            ? String(data.vendor_code)
-            : undefined,
-        details:
-          data.details && typeof data.details === 'object'
-            ? (data.details as Record<string, unknown>)
-            : undefined,
+    const nestedErr = data && typeof data.error === 'object' && data.error ? data.error : null;
+    const errorCode =
+      (typeof data.error_code === 'string' && data.error_code) ||
+      (typeof nestedErr?.code === 'string' && nestedErr.code) ||
+      'http_error';
+    const errorMessage =
+      (typeof data.error_message === 'string' && data.error_message) ||
+      (typeof nestedErr?.message === 'string' && nestedErr.message) ||
+      `HTTP ${res.status}`;
+    const mergedDetails: Record<string, unknown> = {};
+    if (nestedErr?.details && typeof nestedErr.details === 'object') {
+      Object.assign(mergedDetails, nestedErr.details as Record<string, unknown>);
+    }
+    if (data.details && typeof data.details === 'object') {
+      Object.assign(mergedDetails, data.details as Record<string, unknown>);
+    }
+    for (const key of [
+      'upgrade_required_site_ids',
+      'upgrade_required_site_names',
+      'referencing_sites',
+      'referencing_proxies',
+    ]) {
+      if (data[key] !== undefined && mergedDetails[key] === undefined) {
+        mergedDetails[key] = data[key];
       }
-    );
+    }
+    throw new ApiError(errorCode, errorMessage, res.status, {
+      failedIndex: typeof data.failed_index === 'number' ? data.failed_index : undefined,
+      sqlState: typeof data.sql_state === 'string' ? data.sql_state : undefined,
+      vendorCode:
+        data.vendor_code !== undefined && data.vendor_code !== null
+          ? String(data.vendor_code)
+          : undefined,
+      details: Object.keys(mergedDetails).length > 0 ? mergedDetails : undefined,
+    });
   }
   if (jsonParseFailed) {
     throw new ApiError('invalid_json', `Unexpected non-JSON response from ${path}`, res.status);
@@ -485,7 +510,8 @@ export const api = {
     profile?: string,
     javaOptions?: JavaGenOptions,
     trafficProfile?: TrafficProfile,
-    trafficProfileId?: string
+    trafficProfileId?: string,
+    dotnetOptions?: DotNetGenOptions
   ) =>
     req<DraftScriptPreview>('/api/scripts/preview', {
       method: 'POST',
@@ -494,6 +520,7 @@ export const api = {
         ...(profile ? { profile } : {}),
         ...(draftId ? { draft_id: draftId } : {}),
         ...(javaOptions ? { java_options: javaOptions } : {}),
+        ...(dotnetOptions ? { dotnet_options: dotnetOptions } : {}),
         ...(trafficProfile ? { traffic_profile: trafficProfile } : {}),
         ...(trafficProfileId ? { traffic_profile_id: trafficProfileId } : {}),
       }),
@@ -527,7 +554,10 @@ export const api = {
     body: {
       runtime: RuntimeType;
       endpoint: string;
+      proxy_mode?: SiteProxyMode;
       proxy_url?: string;
+      proxy_site_id?: string;
+      allow_hop_upgrade?: boolean;
       tls_verify?: boolean;
       ca_cert_pem?: string;
       tls_fingerprint?: string;
@@ -575,7 +605,9 @@ export const api = {
     name: string;
     runtime: RuntimeType;
     endpoint?: string;
+    proxy_mode?: SiteProxyMode;
     proxy_url?: string;
+    proxy_site_id?: string;
     tls_verify?: boolean;
     ca_cert_pem?: string;
     tls_fingerprint?: string;
@@ -610,7 +642,9 @@ export const api = {
       name?: string;
       runtime?: RuntimeType;
       endpoint?: string;
+      proxy_mode?: SiteProxyMode;
       proxy_url?: string;
+      proxy_site_id?: string;
       tls_verify?: boolean;
       ca_cert_pem?: string;
       tls_fingerprint?: string;
@@ -634,7 +668,8 @@ export const api = {
     profile?: string,
     javaOptions?: JavaGenOptions,
     trafficProfile?: TrafficProfile,
-    trafficProfileId?: string
+    trafficProfileId?: string,
+    dotnetOptions?: DotNetGenOptions
   ) =>
     req<GeneratedScript>(sitePath(id, '/script'), {
       method: 'POST',
@@ -642,6 +677,7 @@ export const api = {
         ...(runtime ? { runtime } : {}),
         ...(profile ? { profile } : {}),
         ...(javaOptions ? { java_options: javaOptions } : {}),
+        ...(dotnetOptions ? { dotnet_options: dotnetOptions } : {}),
         ...(trafficProfile ? { traffic_profile: trafficProfile } : {}),
         ...(trafficProfileId ? { traffic_profile_id: trafficProfileId } : {}),
       }),
@@ -652,7 +688,8 @@ export const api = {
     profile?: string,
     javaOptions?: JavaGenOptions,
     trafficProfile?: TrafficProfile,
-    trafficProfileId?: string
+    trafficProfileId?: string,
+    dotnetOptions?: DotNetGenOptions
   ) =>
     req<GeneratedScript>(sitePath(id, '/rotate-key'), {
       method: 'POST',
@@ -660,17 +697,118 @@ export const api = {
         ...(runtime ? { runtime } : {}),
         ...(profile ? { profile } : {}),
         ...(javaOptions ? { java_options: javaOptions } : {}),
+        ...(dotnetOptions ? { dotnet_options: dotnetOptions } : {}),
         ...(trafficProfile ? { traffic_profile: trafficProfile } : {}),
         ...(trafficProfileId ? { traffic_profile_id: trafficProfileId } : {}),
       }),
     }),
 
+  getTunnelSettings: async (): Promise<TunnelSettings> => {
+    const res = await req<TunnelSettings | { settings: TunnelSettings }>('/api/tunnel/settings');
+    return 'settings' in res && res.settings ? res.settings : (res as TunnelSettings);
+  },
+  updateTunnelSettings: async (settings: TunnelSettings): Promise<TunnelSettings> => {
+    const { updated_at: _omitUpdatedAt, ...payload } = settings as TunnelSettings & {
+      updated_at?: string;
+    };
+    const res = await req<TunnelSettings | { settings: TunnelSettings }>('/api/tunnel/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    return 'settings' in res && res.settings ? res.settings : (res as TunnelSettings);
+  },
+  getSiteTunnelPolicy: async (siteId: string): Promise<SiteTunnelPolicy> => {
+    const res = await req<SiteTunnelPolicy | { policy: SiteTunnelPolicy }>(
+      sitePath(siteId, '/tunnel-policy')
+    );
+    return 'policy' in res && res.policy ? res.policy : (res as SiteTunnelPolicy);
+  },
+  updateSiteTunnelPolicy: async (
+    siteId: string,
+    body: Pick<
+      SiteTunnelPolicy,
+      'policy_mode' | 'rules' | 'max_concurrent_streams' | 'max_streams_per_client'
+    >
+  ): Promise<SiteTunnelPolicy> => {
+    const res = await req<SiteTunnelPolicy | { policy: SiteTunnelPolicy }>(
+      sitePath(siteId, '/tunnel-policy'),
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }
+    );
+    return 'policy' in res && res.policy ? res.policy : (res as SiteTunnelPolicy);
+  },
+  deleteSiteTunnelPolicy: async (siteId: string): Promise<SiteTunnelPolicy | null> => {
+    const res = await req<SiteTunnelPolicy | { policy?: SiteTunnelPolicy; ok?: boolean }>(
+      sitePath(siteId, '/tunnel-policy'),
+      { method: 'DELETE' }
+    );
+    if ('policy' in res && res.policy) return res.policy;
+    if ('policy_mode' in res) return res;
+    return null;
+  },
+  listTunnelProxies: async (): Promise<TunnelProxyConfig[]> => {
+    const res = await req<{ proxies?: TunnelProxyConfig[] } | TunnelProxyConfig[]>(
+      '/api/tunnel-proxies'
+    );
+    return Array.isArray(res) ? res : res.proxies || [];
+  },
+  createTunnelProxy: async (body: TunnelProxyInput): Promise<TunnelProxyConfig> => {
+    const res = await req<{ proxy: TunnelProxyConfig } | TunnelProxyConfig>('/api/tunnel-proxies', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    return 'proxy' in res && res.proxy ? res.proxy : (res as TunnelProxyConfig);
+  },
+  updateTunnelProxy: async (id: string, body: TunnelProxyInput): Promise<TunnelProxyConfig> => {
+    const res = await req<{ proxy: TunnelProxyConfig } | TunnelProxyConfig>(
+      `/api/tunnel-proxies/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(body),
+      }
+    );
+    return 'proxy' in res && res.proxy ? res.proxy : (res as TunnelProxyConfig);
+  },
+  deleteTunnelProxy: (id: string) =>
+    req<{ ok: boolean }>(`/api/tunnel-proxies/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  startTunnelProxy: async (id: string): Promise<TunnelProxyConfig> => {
+    const res = await req<{ proxy: TunnelProxyConfig } | TunnelProxyConfig>(
+      `/api/tunnel-proxies/${encodeURIComponent(id)}/start`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+    return 'proxy' in res && res.proxy ? res.proxy : (res as TunnelProxyConfig);
+  },
+  stopTunnelProxy: async (id: string): Promise<TunnelProxyConfig> => {
+    const res = await req<{ proxy: TunnelProxyConfig } | TunnelProxyConfig>(
+      `/api/tunnel-proxies/${encodeURIComponent(id)}/stop`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      }
+    );
+    return 'proxy' in res && res.proxy ? res.proxy : (res as TunnelProxyConfig);
+  },
+  getTunnelMetrics: async (): Promise<TunnelMetricsSnapshot> => {
+    const res = await req<Partial<TunnelMetricsSnapshot>>('/api/tunnel/metrics');
+    return {
+      captured_at: res.captured_at,
+      by_site: Array.isArray(res.by_site) ? res.by_site : [],
+      by_proxy: Array.isArray(res.by_proxy) ? res.by_proxy : [],
+    };
+  },
+
   connectSite: (id: string, signal?: AbortSignal) =>
     req<ConnectResult>(sitePath(id, '/connect'), { method: 'POST', signal }),
-  checkConnection: (id: string, signal?: AbortSignal) =>
+  checkConnection: (id: string, signal?: AbortSignal, options?: { allowHopUpgrade?: boolean }) =>
     req<CheckConnectionResult>(sitePath(id, '/check'), {
       method: 'POST',
       signal,
+      ...(options?.allowHopUpgrade ? { body: JSON.stringify({ allow_hop_upgrade: true }) } : {}),
     }),
   upgradeSiteTransport: (id: string, preferred = 'auto') =>
     req<{ site: Site; active_transport: string; candidate_transports: string[] }>(

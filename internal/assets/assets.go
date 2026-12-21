@@ -41,6 +41,30 @@ func readCached(path string) ([]byte, error) {
 	return entry.data, entry.err
 }
 
+// ConnectorArtifactForRuntimeFlags returns the raw built NoOneConnector bytes
+// selected for a runtime and bootstrap RuntimeFlags bitmask.
+// Callers must treat the returned slice as read-only.
+func ConnectorArtifactForRuntimeFlags(runtime string, runtimeFlags uint32) ([]byte, error) {
+	switch runtime {
+	case "java":
+		if (runtimeFlags & 0x0100) != 0 {
+			if data, err := readCached("dist/NoOneConnector_j8.class"); err == nil {
+				return data, nil
+			}
+		}
+		return readCached("dist/NoOneConnector.class")
+	case "dotnet":
+		if (runtimeFlags & 0x0200) != 0 {
+			if data, err := readCached("dist/NoOneConnector_net8.dll"); err == nil {
+				return data, nil
+			}
+		}
+		return readCached("dist/NoOneConnector.dll")
+	default:
+		return ConnectorArtifact(runtime)
+	}
+}
+
 // ConnectorArtifact returns the raw built NoOneConnector bytes for a runtime.
 // Callers must treat the returned slice as read-only.
 func ConnectorArtifact(runtime string) ([]byte, error) {
@@ -147,20 +171,54 @@ type StreamExtensionBundle struct {
 }
 
 func StreamExtensionForTrack(hostTrack string) (*StreamExtensionBundle, error) {
+	return StreamExtensionForEndpoint(hostTrack, 0)
+}
+
+func StreamExtensionForEndpoint(hostTrack string, runtimeTier uint8) (*StreamExtensionBundle, error) {
 	var muxPath, bridgePath string
+	javaModern := runtimeTier >= 2 && runtimeTier <= 3
+	dotnetNet8 := runtimeTier == 6
 	switch hostTrack {
 	case "java_servlet", "java_jsp":
-		muxPath, bridgePath = "dist/mux/NoOneMuxEngine.class", "dist/mux/ServletStreamBridge.class"
+		if javaModern {
+			muxPath, bridgePath = "dist/mux/NoOneMuxEngine_j8.class", "dist/mux/ServletStreamBridge_j8.class"
+		} else {
+			muxPath, bridgePath = "dist/mux/NoOneMuxEngine.class", "dist/mux/ServletStreamBridge.class"
+		}
 	case "java_jakarta_servlet", "java_jakarta_jsp":
-		muxPath, bridgePath = "dist/mux/NoOneMuxEngine.class", "dist/mux/JakartaServletStreamBridge.class"
+		if javaModern {
+			muxPath = "dist/mux/NoOneMuxEngine_j8.class"
+		} else {
+			muxPath = "dist/mux/NoOneMuxEngine.class"
+		}
+		bridgePath = "dist/mux/JakartaServletStreamBridge.class"
 	case "java_webflux":
-		muxPath, bridgePath = "dist/mux/NoOneMuxEngine.class", "dist/mux/WebFluxStreamBridge.class"
+		if javaModern {
+			muxPath = "dist/mux/NoOneMuxEngine_j8.class"
+		} else {
+			muxPath = "dist/mux/NoOneMuxEngine.class"
+		}
+		bridgePath = "dist/mux/WebFluxStreamBridge.class"
 	case "java_netty":
-		muxPath, bridgePath = "dist/mux/NoOneMuxEngine.class", "dist/mux/NettyStreamBridge.class"
+		if javaModern {
+			muxPath = "dist/mux/NoOneMuxEngine_j8.class"
+		} else {
+			muxPath = "dist/mux/NoOneMuxEngine.class"
+		}
+		bridgePath = "dist/mux/NettyStreamBridge.class"
 	case "java_raw_ws":
-		muxPath = "dist/mux/NoOneMuxEngine.class"
+		if javaModern {
+			muxPath = "dist/mux/NoOneMuxEngine_j8.class"
+		} else {
+			muxPath = "dist/mux/NoOneMuxEngine.class"
+		}
 	case "dotnet_aspnetcore":
-		muxPath, bridgePath = "dist/mux/NoOneMuxEngine.dll", "dist/mux/DotNetCoreStreamBridge.dll"
+		if dotnetNet8 {
+			muxPath = "dist/mux/NoOneMuxEngine_net8.dll"
+		} else {
+			muxPath = "dist/mux/NoOneMuxEngine.dll"
+		}
+		bridgePath = "dist/mux/DotNetCoreStreamBridge.dll"
 	case "dotnet_ashx":
 		muxPath = "dist/mux/NoOneMuxEngine.dll"
 	case "nodejs_http":

@@ -38,6 +38,9 @@ func (s *Service) AppendGeneratorHistory(ctx context.Context, entry store.Genera
 	if err := validateOptionalJSONField(entry.JavaOptions, "java_options"); err != nil {
 		return nil, err
 	}
+	if err := validateOptionalJSONField(entry.DotNetOptions, "dotnet_options"); err != nil {
+		return nil, err
+	}
 	return s.store.AppendGeneratorHistory(ctx, entry, store.DefaultGeneratorHistoryLimit)
 }
 

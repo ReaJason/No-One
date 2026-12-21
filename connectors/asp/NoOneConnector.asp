@@ -1,8 +1,9 @@
 <%@ Language="JScript" %><%
-var NNEP_HEADER_SIZE = 56;
+var NNEP_HEADER_SIZE = 48;
 var NNEP_TAG_SIZE = 16;
-var NNEP_MIN_FRAME = 72;
-var NNEP_VER = 2;
+var NNEP_MIN_FRAME = 64;
+var NNEP_VER = 3;
+var NNEP_SUITE_CHACHA_HMAC = 4;
 var NNEP_MAX_PAYLOAD = 262144;
 var NNEP_MAX_FRAME_PAYLOAD = 1048576;
 var NNEP_MAX_CACHED = 16;
@@ -378,11 +379,11 @@ function NoOneConnector(pskBytes, siteBaseID, runtimeFlags) {
     if (siteBaseID.length !== 12) throw new Error("SiteBaseID must be 12 bytes");
     this.siteBaseID = siteBaseID;
     var prk = nnepHmacSha256(siteBaseID, pskBytes);
-    this.magic = nnepSlice(nnepHmacSha256(prk, nnepStrToBytes("nnep2/magic\x01")), 0, 2);
-    this.c2eEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep2/c2e/enc\x01"));
-    this.c2eMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep2/c2e/mac\x01"));
-    this.e2cEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep2/e2c/enc\x01"));
-    this.e2cMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep2/e2c/mac\x01"));
+    this.magic = nnepSlice(nnepHmacSha256(prk, nnepStrToBytes("nnep3/magic\x01")), 0, 2);
+    this.c2eEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep3/c2e/enc\x01"));
+    this.c2eMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep3/c2e/mac\x01"));
+    this.e2cEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep3/e2c/enc\x01"));
+    this.e2cMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep3/e2c/mac\x01"));
     this.runtimeFlags = runtimeFlags || 0;
     this.cacheMode = force || ((typeof Request !== "undefined") ? "ephemeral" : "process_mem");
     this.endpointID = nnepConcat(siteBaseID, [0, 0, 0, 0]);
@@ -397,17 +398,17 @@ NoOneConnector.prototype._acceptNonce = function(nonce) {
     this.replayRing[this.replayNext] = key; this.replayNext = (this.replayNext + 1) % 256; if (this.replayCount < 256) this.replayCount++; return true;
 };
 NoOneConnector.prototype.handleInboundFrame = function(wire, nowUnixSec) {
-    if (!wire || wire.length < 72 || wire.length > 72 + NNEP_MAX_FRAME_PAYLOAD) return null;
-    if (wire[0] !== this.magic[0] || wire[1] !== this.magic[1] || (wire[2] >>> 4) !== 2) return null;
-    var mode = wire[2] & 15, flags = wire[3], n = nnepReadBE32(wire, 52), streamID = nnepReadBE32(wire, 48), now = nowUnixSec || Math.floor(new Date().getTime() / 1000);
-    if (mode > 7 || (flags & 1) || streamID !== 0 || n > NNEP_MAX_FRAME_PAYLOAD || wire.length !== 72 + n) return null;
-    for (var i = 0; i < 12; i++) if (wire[4 + i] !== this.siteBaseID[i]) return null;
-    var reqNonce = nnepSlice(wire, 20, 12);
-    if (Math.abs(now - nnepReadBE32(wire, 20)) > 120) return null;
+    if (!wire || wire.length < NNEP_MIN_FRAME || wire.length > NNEP_MIN_FRAME + NNEP_MAX_FRAME_PAYLOAD) return null;
+    if (wire[0] !== this.magic[0] || wire[1] !== this.magic[1] || (wire[2] >>> 4) !== NNEP_VER) return null;
+    var mode = wire[2] & 15, flags = wire[3], suite = wire[4], n = ((wire[5] & 255) << 16) | ((wire[6] & 255) << 8) | (wire[7] & 255), now = nowUnixSec || Math.floor(new Date().getTime() / 1000);
+    if (mode > 8 || (flags & 1) || suite !== NNEP_SUITE_CHACHA_HMAC || n > NNEP_MAX_FRAME_PAYLOAD || wire.length !== NNEP_MIN_FRAME + n) return null;
+    for (var i = 0; i < 12; i++) if (wire[8 + i] !== this.siteBaseID[i]) return null;
+    var reqNonce = nnepSlice(wire, 24, 12);
+    if (Math.abs(now - nnepReadBE32(wire, 24)) > 120) return null;
     var want = nnepHmacSha256(this.c2eMacKey, nnepSlice(wire, 0, wire.length - 16)), diff = 0;
     for (i = 0; i < 16; i++) diff |= wire[wire.length - 16 + i] ^ want[i];
     if (diff || !this._acceptNonce(reqNonce)) return null;
-    var trace = nnepSlice(wire, 32, 16), plain = nnepChaCha20Xor(this.c2eEncKey, 1, reqNonce, nnepSlice(wire, 56, n));
+    var trace = nnepSlice(wire, 36, 12), plain = nnepChaCha20Xor(this.c2eEncKey, 1, reqNonce, nnepSlice(wire, 48, n));
     if (mode === 7 && n === 0) return this._pack(mode, [], 0, trace, now, reqNonce);
     if (mode !== 0 && mode !== 1) return null;
     var req = nnepDecodeMap(plain); if (!req) return null;
@@ -421,13 +422,14 @@ NoOneConnector.prototype.handleInboundFrame = function(wire, nowUnixSec) {
 NoOneConnector.prototype._pack = function(mode, plain, flags, trace, now, reqNonce) {
     this.responseCounter++;
     var millis = String(new Date().getTime()), nonce = nnepDeriveRespNonce(this.e2cMacKey, reqNonce, now, millis, this.responseCounter);
-    var h = [this.magic[0], this.magic[1], (2 << 4) | mode, flags | 1];
-    h = nnepConcat(h, this.endpointID); h = nnepConcat(h, nonce); h = nnepConcat(h, trace); h = nnepConcat(h, [0, 0, 0, 0, 0, 0, 0, 0]); nnepWriteBE32(h, 48, 0); nnepWriteBE32(h, 52, plain.length);
+    var n = plain.length;
+    var h = [this.magic[0], this.magic[1], (NNEP_VER << 4) | mode, flags | 1, NNEP_SUITE_CHACHA_HMAC, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+    h = nnepConcat(h, this.endpointID); h = nnepConcat(h, nonce); h = nnepConcat(h, trace);
     var ct = nnepChaCha20Xor(this.e2cEncKey, 1, nonce, plain), body = nnepConcat(h, ct);
     return nnepConcat(body, nnepSlice(nnepHmacSha256(this.e2cMacKey, body), 0, 16));
 };
 NoOneConnector.prototype._handshake = function(req) {
-    if (nnepNumber(nnepGet(req, "ver"), 0) !== 2) return nnepErr(nnepRuntimeLabel(), "version_mismatch", null);
+    if (nnepNumber(nnepGet(req, "ver"), 0) !== NNEP_VER) return nnepErr(nnepRuntimeLabel(), "version_mismatch", null);
     var resident = this.cacheMode === "process_mem", cached = this._cachedPlugins(), m = nnepData(nnepRuntimeLabel(), null);
     nnepPut(m, "runtime", { language: "asp", version: nnepRuntimeVersion(), container: "iis-asp", os: "Windows_NT", arch: "AMD64", work_dir: this._workDir(), path_sep: "\\", worker_model: resident ? "resident" : "request", reactive: false });
     nnepPut(m, "capabilities", { memory_resident: resident, local_cache_store: resident ? "process_mem" : "none", websocket_upgrade: false, http2_trailers: false, chunked_streaming: false, reverse_outbound: false, stream_staged: false, host_track: "" });
@@ -451,7 +453,7 @@ NoOneConnector.prototype._dispatch = function(req) {
 NoOneConnector.prototype._api = function(method, args) {
     if (method !== "sys.env_probe") return nnepErr(nnepRuntimeLabel(), "unknown_api", null);
     if (this.installedOnly) return this._installedExec({ k_plugin_id: "diag.sys_info", k_plugin_ver: "1.0.0", k_args: args });
-    var data = {}, env = {}, caps = this._handshake({ k_ver: 2 }); nnepPut(data, "runtime", nnepGet(caps, "runtime"));
+    var data = {}, env = {}, caps = this._handshake({ k_ver: NNEP_VER }); nnepPut(data, "runtime", nnepGet(caps, "runtime"));
     try { var shell = Server.CreateObject("WScript.Shell"), proc = shell.Environment("PROCESS"), en = new Enumerator(proc); for (; !en.atEnd(); en.moveNext()) { var pair = "" + en.item(), eq = pair.indexOf("="); if (eq > 0) env["k_" + pair.substr(0, eq)] = pair.substr(eq + 1); } } catch (e) { nnepPut(data, "warning", "env_unavailable"); }
     nnepPut(data, "env", env); nnepPut(data, "temp_dir", this._tempDir()); nnepPut(data, "memory", { model: "request_scoped" }); return nnepData(nnepRuntimeLabel(), data);
 };

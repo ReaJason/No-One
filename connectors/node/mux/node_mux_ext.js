@@ -1,11 +1,21 @@
 'use strict';
 
 const crypto = require('crypto');
+const net = require('net');
+const dns = require('dns');
 
-const MIN_FRAME_SIZE = 72;
+const STATELESS_MIN = 64;
+const SESS_HDR = 9;
+const TAG_SIZE = 16;
+const SESS_MIN = 25;
 const MAX_FRAME_PAYLOAD = 1048576;
-const MAX_WIRE_FRAME = MIN_FRAME_SIZE + MAX_FRAME_PAYLOAD;
-const PROTOCOL_VER = 2;
+const MAX_WIRE_FRAME = STATELESS_MIN + MAX_FRAME_PAYLOAD;
+const PROTOCOL_VER = 3;
+
+const SUITE_AES_GCM = 1;
+const SUITE_AES_CTR_HMAC = 2;
+const SUITE_CHACHA_POLY = 3;
+
 const MODE_UNARY = 0;
 const MODE_HANDSHAKE = 1;
 const MODE_OPEN = 2;
@@ -14,19 +24,64 @@ const MODE_WINDOW = 4;
 const MODE_CLOSE = 5;
 const MODE_RESET = 6;
 const MODE_KEEPALIVE = 7;
-const FLAG_FIN = 2;
-const FLAG_ERROR = 16;
-const FLAG_DUPLEX = 64;
-const INITIAL_WINDOW = 256 * 1024;
+const MODE_POLICY = 8;
+
+const STATELESS_FLAG_RESP = 0x01;
+const STATELESS_FLAG_ERR = 0x10;
+const STATELESS_FLAG_DUPLEX = 0x40;
+
+const SESS_FLAG_RESP = 0x01;
+const SESS_FLAG_FIN = 0x02;
+const SESS_FLAG_ERR = 0x04;
+
+const ERR_PROTOCOL = 0x0001;
+const ERR_INVALID_ARG = 0x0002;
+const ERR_UNSUPPORTED = 0x0003;
+const ERR_DENIED = 0x0004;
+const ERR_DNS_FAILED = 0x0005;
+const ERR_CONNECT_TIMEOUT = 0x0006;
+const ERR_CONNECT_REFUSED = 0x0007;
+const ERR_NET_UNREACH = 0x0008;
+const ERR_HOST_UNREACH = 0x0009;
+const ERR_CONNECT_FAILED = 0x000A;
+const ERR_CONN_RESET = 0x000B;
+const ERR_IO_FAILED = 0x000C;
+const ERR_IDLE_TIMEOUT = 0x000D;
+const ERR_STREAM_LIMIT = 0x000E;
+const ERR_BUSY = 0x000F;
+const ERR_RESOURCE = 0x0010;
+const ERR_CLOSED = 0x0013;
+const ERR_POLICY_EPOCH = 0x0016;
+const ERR_WINDOW = 0x0017;
+
+const RUNTIME_TIER_NODE16 = 7;
+const MUX_HELLO_FLAGS = 0x0003; // bit0=tunnel_proxy_supported | bit1=in_place_aead
+const DEF_MAX_TOTAL = 128;
+const DEF_RESERVED_ADMIN = 8;
+const DEF_MAX_TUNNEL = 64;
+const DEF_INIT_WIN = 262144;
+const DEF_MAX_WIN = 2097152;
+const MAX_WIN_HARD = 4194304;
+const DEF_SESSION_BUF = 67108864;
+const DEF_MAX_CONNECT = 16;
+const DEF_MAX_CHUNK = 65536;
 const UPLOAD_RECEIVE_WINDOW = 2 * 1024 * 1024;
-const WINDOW_INCREMENT = 64 * 1024;
 const UPLOAD_WINDOW_THRESHOLD = 512 * 1024;
-const MAX_STREAM_DATA = 256 * 1024;
-const MAX_STREAMS = 16;
-const MAX_ERROR_DETAIL = 512;
+
+const PUMP_BUDGET_BYTES = 512 * 1024;
+const PUMP_BUDGET_NS = 2000000n;
+const SOCKET_PAUSE_HI = 512 * 1024;
+const SOCKET_RESUME_LO = 256 * 1024;
+const MAX_RESET_MSG = 8192;
+const DUPLEX_REORDER_CAP = 8;
+const DUPLEX_CLOSE_SEQ = 0xffffffffffffffffn;
+const SLAB_SIZE = 1024 * 1024;
 
 const streamUnpack = owner.streamUnpack.bind(owner);
 const streamPack = owner.streamPack.bind(owner);
+const deriveSessionKeys = owner.deriveSessionKeys.bind(owner);
+const sealAEAD = owner.sealAEAD.bind(owner);
+const openAEAD = owner.openAEAD.bind(owner);
 const streamDecode = owner.streamDecode;
 const streamEncode = owner.streamEncode;
 const streamNonce = owner.streamNonce.bind(owner);
@@ -40,7 +95,178 @@ let serverCloseWrapper = null;
 let capturedListeners = [];
 let initialListeners = [];
 
+let activeSlab = Buffer.allocUnsafe(SLAB_SIZE);
+let slabOff = 0;
+
+function allocPooled(size) {
+  if (size > SLAB_SIZE >>> 1) return Buffer.allocUnsafe(size);
+  if (slabOff + size > SLAB_SIZE) {
+    activeSlab = Buffer.allocUnsafe(SLAB_SIZE);
+    slabOff = 0;
+  }
+  const view = activeSlab.subarray(slabOff, slabOff + size);
+  slabOff += size;
+  return view;
+}
+
 function noop() {}
+
+function text(value, fallback) {
+  if (value === undefined || value === null) return fallback || '';
+  return Buffer.isBuffer(value) ? value.toString('utf8') : String(value);
+}
+
+function number(value, fallback) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'bigint') return Number(value);
+  const parsed = Number(text(value, ''));
+  return Number.isSafeInteger(parsed) ? parsed : fallback;
+}
+
+function bool(v) {
+  return v === true || v === 1 || v === '1' || v === 'true';
+}
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+
+function chooseSuite(rawSuites) {
+  let list = [];
+  if (Buffer.isBuffer(rawSuites)) {
+    for (let i = 0; i < rawSuites.length; i++) list.push(rawSuites[i]);
+  } else if (Array.isArray(rawSuites)) {
+    for (const s of rawSuites) list.push(number(s, 0));
+  }
+  if (list.includes(SUITE_AES_GCM)) return SUITE_AES_GCM;
+  if (list.includes(SUITE_CHACHA_POLY)) return SUITE_CHACHA_POLY;
+  if (list.includes(SUITE_AES_CTR_HMAC)) return SUITE_AES_CTR_HMAC;
+  return 0;
+}
+
+function makeResetPayload(code, msg) {
+  let raw = Buffer.from(String(msg || ''), 'utf8');
+  if (raw.length > MAX_RESET_MSG) {
+    const suffix = Buffer.from('...[truncated from ' + raw.length + 'B]', 'utf8');
+    const keep = Math.max(0, MAX_RESET_MSG - suffix.length);
+    raw = Buffer.concat([raw.subarray(0, keep), suffix]);
+  }
+  const out = allocPooled(2 + raw.length);
+  out.writeUInt16BE(code & 0xffff, 0);
+  if (raw.length) raw.copy(out, 2);
+  return out;
+}
+
+function computeSeqNonce(iv, seq, out) {
+  iv.copy(out, 0, 0, 12);
+  const hi = Number((seq >> 32n) & 0xffffffffn) >>> 0;
+  const lo = Number(seq & 0xffffffffn) >>> 0;
+  out[4] ^= (hi >>> 24) & 0xff;
+  out[5] ^= (hi >>> 16) & 0xff;
+  out[6] ^= (hi >>> 8) & 0xff;
+  out[7] ^= hi & 0xff;
+  out[8] ^= (lo >>> 24) & 0xff;
+  out[9] ^= (lo >>> 16) & 0xff;
+  out[10] ^= (lo >>> 8) & 0xff;
+  out[11] ^= lo & 0xff;
+  return out;
+}
+
+class ChunkQueue {
+  constructor() {
+    this.chunks = [];
+    this.head = 0;
+    this.offset = 0;
+    this.length = 0;
+  }
+
+  push(buf) {
+    if (!buf || !buf.length) return;
+    this.chunks.push(buf);
+    this.length += buf.length;
+  }
+
+  peekByte(idx) {
+    let rem = idx;
+    for (let i = this.head; i < this.chunks.length; i++) {
+      const c = this.chunks[i];
+      const off = i === this.head ? this.offset : 0;
+      const avail = c.length - off;
+      if (rem < avail) return c[off + rem];
+      rem -= avail;
+    }
+    return -1;
+  }
+
+  peekUInt16BE(idx) {
+    return (this.peekByte(idx) << 8) | this.peekByte(idx + 1);
+  }
+
+  peekUInt32BE(idx) {
+    return (((this.peekByte(idx) << 24) | (this.peekByte(idx + 1) << 16) | (this.peekByte(idx + 2) << 8) | this.peekByte(idx + 3)) >>> 0);
+  }
+
+  peekBigUInt64BE(idx) {
+    const hi = BigInt(this.peekUInt32BE(idx));
+    const lo = BigInt(this.peekUInt32BE(idx + 4));
+    return (hi << 32n) | lo;
+  }
+
+  consume(n) {
+    let rem = n;
+    this.length -= n;
+    while (rem > 0 && this.head < this.chunks.length) {
+      const c = this.chunks[this.head];
+      const avail = c.length - this.offset;
+      if (rem < avail) {
+        this.offset += rem;
+        return;
+      }
+      rem -= avail;
+      this.chunks[this.head] = null;
+      this.head++;
+      this.offset = 0;
+    }
+    if (this.head > 32 && this.head * 2 >= this.chunks.length) {
+      this.chunks = this.chunks.slice(this.head);
+      this.head = 0;
+    }
+    if (this.length === 0) {
+      this.chunks = [];
+      this.head = 0;
+      this.offset = 0;
+    }
+  }
+
+  read(n) {
+    if (n === 0) return Buffer.alloc(0);
+    const first = this.chunks[this.head];
+    const avail = first.length - this.offset;
+    if (n <= avail) {
+      const slice = first.subarray(this.offset, this.offset + n);
+      this.consume(n);
+      return slice;
+    }
+    const out = Buffer.allocUnsafe(n);
+    let pos = 0;
+    while (pos < n) {
+      const c = this.chunks[this.head];
+      const a = c.length - this.offset;
+      const take = Math.min(a, n - pos);
+      c.copy(out, pos, this.offset, this.offset + take);
+      pos += take;
+      this.consume(take);
+    }
+    return out;
+  }
+
+  clear() {
+    this.chunks = [];
+    this.head = 0;
+    this.offset = 0;
+    this.length = 0;
+  }
+}
 
 class DrainGate {
   constructor(writable, onFailure) {
@@ -105,28 +331,238 @@ class DrainGate {
   }
 }
 
-function text(value, fallback) {
-  if (value === undefined || value === null) return fallback || '';
-  return Buffer.isBuffer(value) ? value.toString('utf8') : String(value);
+// ---- Precompiled Binary Policy Table (POLICY_SYNC) ----
+
+function parseIPv4(ip) {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let v = 0;
+  for (let i = 0; i < 4; i++) {
+    const n = Number(parts[i]);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    v = ((v << 8) | n) >>> 0;
+  }
+  return v;
 }
 
-function number(value, fallback) {
-  if (typeof value === 'number') return value;
-  const parsed = Number(text(value, ''));
-  return Number.isSafeInteger(parsed) ? parsed : fallback;
+function parseIPv6(ip) {
+  let s = ip.toLowerCase();
+  const zoneIdx = s.indexOf('%');
+  if (zoneIdx >= 0) s = s.slice(0, zoneIdx);
+  // Handle embedded IPv4 suffix (e.g., ::ffff:192.0.2.1)
+  const lastColon = s.lastIndexOf(':');
+  if (lastColon >= 0 && s.indexOf('.', lastColon) >= 0) {
+    const v4 = parseIPv4(s.slice(lastColon + 1));
+    if (v4 === null) return null;
+    s = s.slice(0, lastColon + 1) + ((v4 >>> 16) & 0xffff).toString(16) + ':' + (v4 & 0xffff).toString(16);
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (halves.length === 2 && missing < 0) return null;
+  const words = [];
+  for (const w of left) {
+    const n = parseInt(w, 16);
+    if (!Number.isInteger(n) || n < 0 || n > 0xffff) return null;
+    words.push(n);
+  }
+  for (let i = 0; i < missing; i++) words.push(0);
+  for (const w of right) {
+    const n = parseInt(w, 16);
+    if (!Number.isInteger(n) || n < 0 || n > 0xffff) return null;
+    words.push(n);
+  }
+  if (words.length !== 8) return null;
+  const bytes = Buffer.allocUnsafe(16);
+  for (let i = 0; i < 8; i++) bytes.writeUInt16BE(words[i], i * 2);
+  return bytes;
+}
+
+function isIPv4MappedV6(b16) {
+  for (let i = 0; i < 10; i++) if (b16[i] !== 0) return false;
+  return b16[10] === 0xff && b16[11] === 0xff;
+}
+
+function matchV4List(v4, list) {
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i];
+    if (((v4 & r.mask) >>> 0) === r.net) return true;
+  }
+  return false;
+}
+
+function matchV6List(b16, list) {
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i];
+    let ok = true;
+    const fullBytes = r.prefix >>> 3;
+    for (let j = 0; j < fullBytes; j++) {
+      if (b16[j] !== r.bytes[j]) { ok = false; break; }
+    }
+    if (ok && (r.prefix & 7) !== 0) {
+      const mask = (0xff << (8 - (r.prefix & 7))) & 0xff;
+      if ((b16[fullBytes] & mask) !== (r.bytes[fullBytes] & mask)) ok = false;
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+class PolicyTable {
+  constructor() {
+    this.epoch = 0;
+    this.allowV4 = [];
+    this.denyV4 = [];
+    this.allowV6 = [];
+    this.denyV6 = [];
+    this.allowPort = [];
+    this.denyPort = [];
+    this.strictIP = false;
+    this.strictPort = false;
+  }
+
+  static decode(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 14) return null;
+    let off = 0;
+    const p = new PolicyTable();
+    p.epoch = buf.readUInt16BE(off); off += 2;
+
+    const readV4 = () => {
+      if (off + 2 > buf.length) return null;
+      const cnt = buf.readUInt16BE(off); off += 2;
+      if (off + cnt * 5 > buf.length) return null;
+      const out = [];
+      for (let i = 0; i < cnt; i++) {
+        const ip = buf.readUInt32BE(off);
+        const prefix = buf[off + 4];
+        off += 5;
+        if (prefix > 32) return null;
+        const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
+        out.push({ net: (ip & mask) >>> 0, mask });
+      }
+      return out;
+    };
+
+    const readV6 = () => {
+      if (off + 2 > buf.length) return null;
+      const cnt = buf.readUInt16BE(off); off += 2;
+      if (off + cnt * 17 > buf.length) return null;
+      const out = [];
+      for (let i = 0; i < cnt; i++) {
+        const bytes = Buffer.from(buf.subarray(off, off + 16));
+        const prefix = buf[off + 16];
+        off += 17;
+        if (prefix > 128) return null;
+        out.push({ bytes, prefix });
+      }
+      return out;
+    };
+
+    const readPorts = () => {
+      if (off + 2 > buf.length) return null;
+      const cnt = buf.readUInt16BE(off); off += 2;
+      if (off + cnt * 4 > buf.length) return null;
+      const out = [];
+      for (let i = 0; i < cnt; i++) {
+        const lo = buf.readUInt16BE(off);
+        const hi = buf.readUInt16BE(off + 2);
+        off += 4;
+        if (lo > hi) return null;
+        out.push({ lo, hi });
+      }
+      return out;
+    };
+
+    p.allowV4 = readV4(); if (!p.allowV4) return null;
+    p.denyV4 = readV4(); if (!p.denyV4) return null;
+    p.allowV6 = readV6(); if (!p.allowV6) return null;
+    p.denyV6 = readV6(); if (!p.denyV6) return null;
+    p.allowPort = readPorts(); if (!p.allowPort) return null;
+    p.denyPort = readPorts(); if (!p.denyPort) return null;
+    if (off < buf.length) {
+      const flags = buf[off++];
+      p.strictIP = (flags & 1) !== 0;
+      p.strictPort = (flags & 2) !== 0;
+    }
+    if (off !== buf.length) return null;
+    return p;
+  }
+
+  allowPortNum(port) {
+    for (let i = 0; i < this.denyPort.length; i++) {
+      if (port >= this.denyPort[i].lo && port <= this.denyPort[i].hi) return false;
+    }
+    if (this.allowPort.length > 0 || this.strictPort) {
+      for (let i = 0; i < this.allowPort.length; i++) {
+        if (port >= this.allowPort[i].lo && port <= this.allowPort[i].hi) return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  allowIP(ipStr) {
+    const ipVer = net.isIP(ipStr);
+    const hasAllow = this.strictIP || this.allowV4.length > 0 || this.allowV6.length > 0;
+    if (ipVer === 4) {
+      const v4 = parseIPv4(ipStr);
+      if (v4 === null) return false;
+      const mapped = Buffer.alloc(16);
+      mapped[10] = 0xff; mapped[11] = 0xff;
+      mapped.writeUInt32BE(v4, 12);
+      if (matchV4List(v4, this.denyV4) || matchV6List(mapped, this.denyV6)) return false;
+      if (!hasAllow) return true;
+      return matchV4List(v4, this.allowV4) || matchV6List(mapped, this.allowV6);
+    }
+    if (ipVer === 6) {
+      const v6 = parseIPv6(ipStr);
+      if (!v6) return false;
+      const mappedV4 = isIPv4MappedV6(v6) ? v6.readUInt32BE(12) : null;
+      if (matchV6List(v6, this.denyV6)) return false;
+      if (mappedV4 !== null && matchV4List(mappedV4, this.denyV4)) return false;
+      if (!hasAllow) return true;
+      if (matchV6List(v6, this.allowV6)) return true;
+      if (mappedV4 !== null && matchV4List(mappedV4, this.allowV4)) return true;
+      return false;
+    }
+    return false;
+  }
+}
+
+function isValidHostASCII(host) {
+  if (!host || host.length < 1 || host.length > 253) return false;
+  for (let i = 0; i < host.length; i++) {
+    const c = host.charCodeAt(i);
+    if (c <= 0x20 || c >= 0x7f) return false;
+    if (c === 0x2f || c === 0x40 || c === 0x5b || c === 0x5d || c === 0x25) return false; // / @ [ ] %
+  }
+  return true;
+}
+
+function mapErrnoToTunnelCode(err) {
+  const c = err && err.code ? err.code : '';
+  if (c === 'ECONNREFUSED') return ERR_CONNECT_REFUSED;
+  if (c === 'ENETUNREACH') return ERR_NET_UNREACH;
+  if (c === 'EHOSTUNREACH') return ERR_HOST_UNREACH;
+  if (c === 'ETIMEDOUT') return ERR_CONNECT_TIMEOUT;
+  if (c === 'EMFILE' || c === 'ENFILE' || c === 'ENOMEM') return ERR_RESOURCE;
+  return ERR_CONNECT_FAILED;
 }
 
 async function handleUnaryFrame(wire, nowUnixSec) {
   const hdr = streamUnpack(wire, nowUnixSec);
-  if (!hdr || hdr.streamID !== 0) return null;
+  if (!hdr) return null;
   if (hdr.mode === MODE_KEEPALIVE) {
-    return hdr.plain.length === 0 ? streamPack(MODE_KEEPALIVE, 0, streamNonce(), hdr.traceID, 0, Buffer.alloc(0)) : null;
+    return hdr.plain.length === 0 ? streamPack(MODE_KEEPALIVE, 0, hdr.suite, streamNonce(), hdr.traceID, Buffer.alloc(0)) : null;
   }
   if (hdr.mode !== MODE_UNARY && hdr.mode !== MODE_HANDSHAKE) return null;
   const req = streamDecode(hdr.plain);
   if (!req) return null;
   if (!req.ver && !req.op) {
-    return streamPack(hdr.mode, FLAG_ERROR, streamNonce(), hdr.traceID, 0, streamEncode(owner.streamError('invalid_request')));
+    return streamPack(hdr.mode, STATELESS_FLAG_ERR, hdr.suite, streamNonce(), hdr.traceID, streamEncode(owner.streamError('invalid_request')));
   }
   let response;
   try {
@@ -139,18 +575,49 @@ async function handleUnaryFrame(wire, nowUnixSec) {
     response = owner.streamError('exec_failed');
   }
   response.boot_instance_id = owner.bootInstanceID;
-  return streamPack(hdr.mode, response.status === 'error' ? FLAG_ERROR : 0, streamNonce(), hdr.traceID, 0, streamEncode(response));
+  return streamPack(hdr.mode, response.status === 'error' ? STATELESS_FLAG_ERR : 0, hdr.suite, streamNonce(), hdr.traceID, streamEncode(response));
 }
+
+// ---- MuxSession (NNEP/3.0 25B Stateful Frames + 2-Level Fair Time-Sliced Pump) ----
 
 class MuxSession {
   constructor(id, transport) {
     this.id = id;
     this.transport = transport;
     this.streams = new Map();
-    this.sendSalt = crypto.randomBytes(4);
-    this.sendSeq = 0;
-    this.recvSalt = null;
-    this.recvSeq = 0;
+    this.tunnelCount = 0;
+    this.adminCount = 0;
+    this.activeConnects = 0;
+    this.sessionBufUsed = 0;
+
+    this.stateful = false;
+    this.sessKeys = null;
+    this.sendSeq = 0n;
+    this.recvSeq = 0n;
+    this._sendNonceBuf = Buffer.allocUnsafe(12);
+    this._recvNonceBuf = Buffer.allocUnsafe(12);
+
+    this.maxTotalStreams = DEF_MAX_TOTAL;
+    this.reservedAdminStreams = DEF_RESERVED_ADMIN;
+    this.maxTunnelStreams = DEF_MAX_TUNNEL;
+    this.initialWindow = DEF_INIT_WIN;
+    this.maxWindow = DEF_MAX_WIN;
+    this.sessionBufferBytes = DEF_SESSION_BUF;
+    this.maxConnectConcurrency = DEF_MAX_CONNECT;
+    this.maxChunkBytes = DEF_MAX_CHUNK;
+    this.policy = new PolicyTable();
+
+    this.ctrlQueue = [];
+    this.activeStreams = [];
+    this.activeSet = new Set();
+    this.pumpScheduled = false;
+    this.pumping = false;
+    this.drainHooked = false;
+
+    // HTTPDuplex uplink reorder buffer
+    this.nextBatchSeq = 0n;
+    this.reorderBuf = new Map();
+
     this.closed = false;
     this.idleTimer = setTimeout(() => this.close(), 60000);
     this.idleTimer.unref();
@@ -160,20 +627,136 @@ class MuxSession {
     }
   }
 
-  send(mode, flags, streamID, traceID, plain) {
-    if (this.closed) return false;
-    let nonce;
-    if (streamID === 0) {
-      nonce = streamNonce();
-    } else {
-      this.sendSeq++;
-      nonce = Buffer.alloc(12);
-      this.sendSalt.copy(nonce, 0);
-      nonce.writeUInt32BE(Math.floor(this.sendSeq / 4294967296), 4);
-      nonce.writeUInt32BE(this.sendSeq % 4294967296, 8);
+  activateSessionKeys(sessKeys) {
+    this.sessKeys = sessKeys;
+    this.stateful = true;
+    this.sendSeq = 0n;
+    this.recvSeq = 0n;
+  }
+
+  _packStateful(mode, flags, streamID, plain) {
+    const hdr = allocPooled(SESS_HDR);
+    hdr[0] = ((mode & 15) << 4) | (flags & 15);
+    hdr.writeUInt32BE(streamID >>> 0, 1);
+    hdr.writeUInt32BE(plain.length >>> 0, 5);
+    const nonce = computeSeqNonce(this.sessKeys.e2cIV, this.sendSeq++, this._sendNonceBuf);
+    const { ct, tag } = sealAEAD(this.sessKeys.suite, this.sessKeys.e2cEnc, this.sessKeys.e2cMac, nonce, hdr, plain, true);
+    const frame = allocPooled(SESS_HDR + ct.length + TAG_SIZE);
+    hdr.copy(frame, 0);
+    if (ct.length) ct.copy(frame, SESS_HDR);
+    tag.copy(frame, SESS_HDR + ct.length);
+    return frame;
+  }
+
+  _unpackStateful(wire) {
+    if (!Buffer.isBuffer(wire) || wire.length < SESS_MIN) return null;
+    const typeFlags = wire[0];
+    const mode = typeFlags >>> 4;
+    const flags = typeFlags & 15;
+    if ((flags & SESS_FLAG_RESP) !== 0 || mode > MODE_POLICY) return null;
+    const streamID = wire.readUInt32BE(1);
+    const plen = wire.readUInt32BE(5);
+    if (plen > MAX_FRAME_PAYLOAD || wire.length !== SESS_MIN + plen) return null;
+    const nonce = computeSeqNonce(this.sessKeys.c2eIV, this.recvSeq++, this._recvNonceBuf);
+    const aad = wire.subarray(0, SESS_HDR);
+    const ct = wire.subarray(SESS_HDR, SESS_HDR + plen);
+    const tag = wire.subarray(SESS_HDR + plen);
+    const plain = openAEAD(this.sessKeys.suite, this.sessKeys.c2eEnc, this.sessKeys.c2eMac, nonce, aad, ct, tag, true);
+    if (plain === null) return null;
+    return { mode, flags, streamID, plain };
+  }
+
+  sendControl(mode, flags, streamID, plain) {
+    if (this.closed || !this.stateful) return false;
+    this.ctrlQueue.push({ mode, flags: (flags || 0) | SESS_FLAG_RESP, streamID: streamID >>> 0, plain: plain || Buffer.alloc(0) });
+    this.schedulePump();
+    return true;
+  }
+
+  enqueueStream(stream) {
+    if (this.closed || !this.stateful || this.activeSet.has(stream)) return;
+    this.activeSet.add(stream);
+    this.activeStreams.push(stream);
+    this.schedulePump();
+  }
+
+  schedulePump() {
+    if (this.closed || this.pumping || this.pumpScheduled) return;
+    if (this.isBackpressured()) {
+      this._hookDrain();
+      return;
     }
-    this.transport.write(streamPack(mode, flags, nonce, traceID, streamID, plain));
-    return !this.closed;
+    this.pumpScheduled = true;
+    setImmediate(() => {
+      this.pumpScheduled = false;
+      this.pump();
+    });
+  }
+
+  _hookDrain() {
+    if (this.drainHooked || this.closed) return;
+    this.drainHooked = true;
+    this.waitDrain().then(() => {
+      this.drainHooked = false;
+      if (!this.closed) this.pump();
+    });
+  }
+
+  pump() {
+    if (this.closed || !this.stateful || this.pumping) return;
+    this.pumping = true;
+    const hasCork = typeof this.transport.cork === 'function';
+    if (hasCork) this.transport.cork();
+    let sentBytes = 0;
+    const startNs = process.hrtime.bigint();
+    try {
+      while (!this.closed) {
+        if (this.ctrlQueue.length) {
+          const item = this.ctrlQueue.shift();
+          const wire = this._packStateful(item.mode, item.flags, item.streamID, item.plain);
+          this.transport.write(wire);
+          sentBytes += wire.length;
+          if (this.isBackpressured()) {
+            this._hookDrain();
+            break;
+          }
+          continue;
+        }
+        if (!this.activeStreams.length) break;
+        if (sentBytes >= PUMP_BUDGET_BYTES || (process.hrtime.bigint() - startNs) >= PUMP_BUDGET_NS) {
+          this.pumpScheduled = true;
+          setImmediate(() => {
+            this.pumpScheduled = false;
+            this.pump();
+          });
+          break;
+        }
+        const stream = this.activeStreams.shift();
+        this.activeSet.delete(stream);
+        if (stream.closed) continue;
+        const maxTake = Math.min(stream.sendWindow, this.maxChunkBytes, Math.max(1, PUMP_BUDGET_BYTES - sentBytes));
+        const chunk = stream.popOutboundChunk(maxTake);
+        if (chunk && chunk.length) {
+          const wire = this._packStateful(MODE_DATA, SESS_FLAG_RESP, stream.id, chunk);
+          this.transport.write(wire);
+          sentBytes += wire.length;
+          stream.onChunkSent(chunk.length);
+        }
+        if (stream.hasOutboundWork()) {
+          this.activeSet.add(stream);
+          this.activeStreams.push(stream);
+        } else {
+          stream.maybeFinishOutbound();
+        }
+        if (this.isBackpressured()) {
+          this._hookDrain();
+          break;
+        }
+      }
+    } finally {
+      if (hasCork) this.transport.uncork();
+      this.pumping = false;
+    }
   }
 
   isBackpressured() {
@@ -181,97 +764,282 @@ class MuxSession {
   }
 
   waitDrain() {
-    if (this.closed || !this.transport || typeof this.transport.waitDrain !== 'function') {
-      return Promise.resolve();
-    }
+    if (this.closed || !this.transport || typeof this.transport.waitDrain !== 'function') return Promise.resolve();
     return this.transport.waitDrain();
   }
 
   feed(wire, now) {
     if (this.closed) return false;
-    const hdr = streamUnpack(wire, now, (candidate) => {
-      if (candidate.streamID === 0) return true;
-      if (!this.recvSalt) this.recvSalt = Buffer.from(candidate.nonce.subarray(0, 4));
-      if (!this.recvSalt.equals(candidate.nonce.subarray(0, 4))) return false;
-      const seq = candidate.nonce.readUInt32BE(4) * 4294967296 + candidate.nonce.readUInt32BE(8);
-      if (seq !== this.recvSeq + 1) return false;
-      this.recvSeq = seq;
-      return true;
-    });
-    if (!hdr) {
+    if (!this.stateful) {
+      return this._handleSessionOpen(wire, now);
+    }
+    const frame = this._unpackStateful(wire);
+    if (!frame) {
       this.close();
       return false;
     }
-    if (hdr.streamID === 0) {
-      if (hdr.mode === MODE_KEEPALIVE) {
-        if (hdr.plain.length !== 0) return false;
-        return this.send(MODE_KEEPALIVE, 0, 0, hdr.traceID, Buffer.alloc(0));
-      }
-      if (hdr.mode !== MODE_UNARY && hdr.mode !== MODE_HANDSHAKE) return false;
-      const req = streamDecode(hdr.plain);
-      if (!req) return false;
-      if (text(req.op) === 'plugin_exec') {
-        Promise.resolve()
-          .then(() => owner.context.run({ connector: owner, header: hdr, request: req }, () => owner.pluginExecAsync(req)))
-          .then((response) => {
-            const out = response || owner.streamError('exec_failed');
-            out.boot_instance_id = owner.bootInstanceID;
-            this.send(hdr.mode, out.status === 'error' ? FLAG_ERROR : 0, 0, hdr.traceID, streamEncode(out));
-          })
-          .catch(() => {
-            const out = owner.streamError('exec_failed');
-            out.boot_instance_id = owner.bootInstanceID;
-            this.send(hdr.mode, FLAG_ERROR, 0, hdr.traceID, streamEncode(out));
-          });
-        return true;
-      }
-      const response = owner.streamDispatch(req, hdr);
-      response.boot_instance_id = owner.bootInstanceID;
-      return this.send(hdr.mode, response.status === 'error' ? FLAG_ERROR : 0, 0, hdr.traceID, streamEncode(response));
+    this.touchIdle();
+    if (frame.streamID === 0) {
+      return this._handleControlStream(frame);
     }
-    if (hdr.mode === MODE_OPEN) {
-      if (this.streams.has(hdr.streamID) || this.streams.size >= MAX_STREAMS) return false;
-      const req = streamDecode(hdr.plain);
-      if (!req) return false;
-      const stream = new MuxStream(this, hdr.streamID, hdr.traceID, text(req.target), req.args || Object.create(null));
-      this.streams.set(hdr.streamID, stream);
-      clearTimeout(this.idleTimer);
-      stream.start();
-      return true;
+    if (frame.mode === MODE_OPEN) {
+      return this._handleStreamOpen(frame.streamID, frame.plain);
     }
-    const stream = this.streams.get(hdr.streamID);
+    const stream = this.streams.get(frame.streamID);
     if (!stream) return true;
-    if (hdr.mode === MODE_DATA) {
-      if (!stream.receive(hdr.plain, Boolean(hdr.flags & FLAG_FIN))) {
-        stream.reset('window_violation', 'receive window exceeded');
+    if (frame.mode === MODE_DATA) {
+      if (!stream.receive(frame.plain, Boolean(frame.flags & SESS_FLAG_FIN))) {
+        stream.reset(ERR_WINDOW, 'receive window exceeded');
       }
-      if (this.streams.size === 0) this.armIdleTimer();
       return true;
     }
-    if (hdr.mode === MODE_WINDOW && hdr.plain.length === 4) {
-      stream.credit(hdr.plain.readUInt32BE(0));
+    if (frame.mode === MODE_WINDOW && frame.plain.length === 4) {
+      stream.credit(frame.plain.readUInt32BE(0));
       return true;
     }
-    if (hdr.mode === MODE_CLOSE) {
+    if (frame.mode === MODE_CLOSE) {
       stream.remoteClose();
-      this.armIdleTimer();
       return true;
     }
-    if (hdr.mode === MODE_RESET) {
+    if (frame.mode === MODE_RESET) {
       stream.abort();
-      this.streams.delete(hdr.streamID);
-      this.armIdleTimer();
+      this.release(stream);
       return true;
     }
     return false;
   }
 
-  release(stream) {
-    this.streams.delete(stream.id);
-    this.armIdleTimer();
+  _handleSessionOpen(wire, now) {
+    const hdr = streamUnpack(wire, now);
+    if (!hdr || hdr.mode !== MODE_HANDSHAKE) {
+      this.close();
+      return false;
+    }
+    const req = streamDecode(hdr.plain);
+    if (!req || text(req.op) !== 'session_open' || !Buffer.isBuffer(req.client_salt) || req.client_salt.length !== 16) {
+      this.close();
+      return false;
+    }
+    const suite = chooseSuite(req.suites);
+    if (!suite) {
+      this.close();
+      return false;
+    }
+    const serverSalt = crypto.randomBytes(16);
+    const sessKeys = deriveSessionKeys(req.client_salt, serverSalt, suite);
+    const respWire = streamPack(
+      MODE_HANDSHAKE,
+      STATELESS_FLAG_RESP,
+      hdr.suite,
+      streamNonce(),
+      hdr.traceID,
+      streamEncode({ status: 'ok', suite, server_salt: serverSalt })
+    );
+    this.transport.write(respWire);
+    this.activateSessionKeys(sessKeys);
+    this.touchIdle();
+    return true;
   }
 
-  armIdleTimer() {
+  _handleControlStream(frame) {
+    if (frame.mode === MODE_KEEPALIVE) {
+      if (frame.plain.length !== 0) return false;
+      return this.sendControl(MODE_KEEPALIVE, 0, 0, Buffer.alloc(0));
+    }
+    if (frame.mode === MODE_HANDSHAKE) {
+      return this._handleMuxHello(frame.plain);
+    }
+    if (frame.mode === MODE_POLICY) {
+      return this._handlePolicySync(frame.plain);
+    }
+    if (frame.mode === MODE_UNARY) {
+      if (frame.plain.length < 5) return false;
+      const reqID = frame.plain.readUInt32BE(0);
+      const req = streamDecode(frame.plain.subarray(4));
+      if (!req) return false;
+      const syntheticHdr = { mode: MODE_UNARY, flags: frame.flags, streamID: 0 };
+      const reply = (res) => {
+        const out = res || owner.streamError('exec_failed');
+        out.boot_instance_id = owner.bootInstanceID;
+        const body = streamEncode(out);
+        const payload = allocPooled(4 + body.length);
+        payload.writeUInt32BE(reqID >>> 0, 0);
+        body.copy(payload, 4);
+        this.sendControl(MODE_UNARY, out.status === 'error' ? SESS_FLAG_ERR : 0, 0, payload);
+      };
+      if (text(req.op) === 'plugin_exec') {
+        Promise.resolve()
+          .then(() => owner.context.run({ connector: owner, header: syntheticHdr, request: req }, () => owner.pluginExecAsync(req)))
+          .then(reply)
+          .catch(() => reply(owner.streamError('exec_failed')));
+        return true;
+      }
+      let response;
+      try { response = owner.streamDispatch(req, syntheticHdr); }
+      catch (_) { response = owner.streamError('exec_failed'); }
+      reply(response);
+      return true;
+    }
+    return false;
+  }
+
+  _handleMuxHello(plain) {
+    if (plain.length !== 29) return false;
+    const ver = plain.readUInt16BE(0);
+    if (ver !== PROTOCOL_VER) return false;
+    const reqMaxTotal = plain.readUInt16BE(5);
+    const reqReserved = plain.readUInt16BE(7);
+    const reqMaxTunnel = plain.readUInt16BE(9);
+    const reqInitWin = plain.readUInt32BE(11);
+    const reqMaxWin = plain.readUInt32BE(15);
+    const reqSessBuf = plain.readUInt32BE(19);
+    const reqMaxConn = plain.readUInt16BE(23);
+    const reqMaxChunk = plain.readUInt32BE(25);
+
+    this.maxTotalStreams = clamp(Math.min(reqMaxTotal || DEF_MAX_TOTAL, DEF_MAX_TOTAL), 1, DEF_MAX_TOTAL);
+    this.reservedAdminStreams = this.maxTotalStreams > 1 ? clamp(reqReserved || DEF_RESERVED_ADMIN, 1, this.maxTotalStreams - 1) : 0;
+    const maxAllowedTunnel = Math.max(1, this.maxTotalStreams - this.reservedAdminStreams);
+    this.maxTunnelStreams = clamp(Math.min(reqMaxTunnel || DEF_MAX_TUNNEL, maxAllowedTunnel), 1, maxAllowedTunnel);
+    this.initialWindow = clamp(reqInitWin || DEF_INIT_WIN, 16384, MAX_WIN_HARD);
+    this.maxWindow = clamp(Math.max(this.initialWindow, reqMaxWin || DEF_MAX_WIN), this.initialWindow, MAX_WIN_HARD);
+    this.sessionBufferBytes = clamp(reqSessBuf || DEF_SESSION_BUF, this.initialWindow, 268435456);
+    this.maxConnectConcurrency = clamp(reqMaxConn || DEF_MAX_CONNECT, 1, 64);
+    this.maxChunkBytes = clamp(reqMaxChunk || DEF_MAX_CHUNK, 4096, 262144);
+
+    const resp = allocPooled(29);
+    resp.writeUInt16BE(PROTOCOL_VER, 0);
+    resp[2] = RUNTIME_TIER_NODE16;
+    resp.writeUInt16BE(MUX_HELLO_FLAGS, 3);
+    resp.writeUInt16BE(this.maxTotalStreams, 5);
+    resp.writeUInt16BE(this.reservedAdminStreams, 7);
+    resp.writeUInt16BE(this.maxTunnelStreams, 9);
+    resp.writeUInt32BE(this.initialWindow, 11);
+    resp.writeUInt32BE(this.maxWindow, 15);
+    resp.writeUInt32BE(this.sessionBufferBytes, 19);
+    resp.writeUInt16BE(this.maxConnectConcurrency, 23);
+    resp.writeUInt32BE(this.maxChunkBytes, 25);
+    return this.sendControl(MODE_HANDSHAKE, 0, 0, resp);
+  }
+
+  _handlePolicySync(plain) {
+    const parsed = PolicyTable.decode(plain);
+    if (!parsed) return false;
+    this.policy = parsed;
+    const ack = allocPooled(2);
+    ack.writeUInt16BE(parsed.epoch & 0xffff, 0);
+    return this.sendControl(MODE_POLICY, 0, 0, ack);
+  }
+
+  _sendStreamReset(streamID, code, msg) {
+    this.sendControl(MODE_RESET, SESS_FLAG_ERR, streamID, makeResetPayload(code, msg));
+  }
+
+  _handleStreamOpen(streamID, plain) {
+    if (this.streams.has(streamID)) {
+      this._sendStreamReset(streamID, ERR_PROTOCOL, 'duplicate stream id');
+      return true;
+    }
+    if (!plain || plain.length < 2) {
+      this._sendStreamReset(streamID, ERR_PROTOCOL, 'empty stream open');
+      return true;
+    }
+    const targetType = plain[0];
+    if (targetType === 0x00) {
+      if (this.streams.size >= this.maxTotalStreams) {
+        this._sendStreamReset(streamID, ERR_STREAM_LIMIT, 'stream limit exceeded');
+        return true;
+      }
+      const targetLen = plain[1];
+      if (2 + targetLen > plain.length) {
+        this._sendStreamReset(streamID, ERR_PROTOCOL, 'truncated generic stream open');
+        return true;
+      }
+      const target = plain.toString('utf8', 2, 2 + targetLen);
+      let args = Object.create(null);
+      if (2 + targetLen < plain.length) {
+        args = streamDecode(plain.subarray(2 + targetLen));
+        if (!args) {
+          this._sendStreamReset(streamID, ERR_PROTOCOL, 'invalid generic stream args');
+          return true;
+        }
+      }
+      const stream = new GenericStream(this, streamID, target, args);
+      this.streams.set(streamID, stream);
+      this.adminCount++;
+      clearTimeout(this.idleTimer);
+      stream.start();
+      return true;
+    }
+    if (targetType === 0x01) {
+      if (plain.length < 17) {
+        this._sendStreamReset(streamID, ERR_PROTOCOL, 'truncated tunnel open');
+        return true;
+      }
+      const ver = plain[1];
+      const family = plain[2];
+      const port = plain.readUInt16BE(3);
+      const epoch = plain.readUInt16BE(5);
+      const connectTimeoutMs = plain.readUInt32BE(7);
+      const idleTimeoutMs = plain.readUInt32BE(11);
+      const hostLen = plain[15];
+      if (ver !== 1 || 16 + hostLen !== plain.length) {
+        this._sendStreamReset(streamID, ERR_PROTOCOL, 'invalid tunnel open header');
+        return true;
+      }
+      const host = plain.toString('ascii', 16, 16 + hostLen);
+      if ((family !== 0 && family !== 4 && family !== 6) || port < 1 || port > 65535 || !isValidHostASCII(host)) {
+        this._sendStreamReset(streamID, ERR_INVALID_ARG, 'invalid tunnel host/port/family');
+        return true;
+      }
+      if (connectTimeoutMs < 1000 || connectTimeoutMs > 30000 || (idleTimeoutMs !== 0 && (idleTimeoutMs < 10000 || idleTimeoutMs > 86400000))) {
+        this._sendStreamReset(streamID, ERR_INVALID_ARG, 'invalid tunnel timeout');
+        return true;
+      }
+      if (epoch !== this.policy.epoch) {
+        this._sendStreamReset(streamID, ERR_POLICY_EPOCH, 'policy epoch mismatch');
+        return true;
+      }
+      const freeForAdmin = Math.max(0, this.reservedAdminStreams - this.adminCount);
+      if (this.streams.size >= this.maxTotalStreams || this.tunnelCount >= this.maxTunnelStreams || (this.maxTotalStreams - this.streams.size) <= freeForAdmin) {
+        this._sendStreamReset(streamID, ERR_STREAM_LIMIT, 'tunnel stream limit exceeded');
+        return true;
+      }
+      if (this.activeConnects >= this.maxConnectConcurrency) {
+        this._sendStreamReset(streamID, ERR_BUSY, 'connect concurrency limit exceeded');
+        return true;
+      }
+      if (this.sessionBufUsed + this.initialWindow > this.sessionBufferBytes) {
+        this._sendStreamReset(streamID, ERR_BUSY, 'session buffer budget exceeded');
+        return true;
+      }
+      if (!this.policy.allowPortNum(port)) {
+        this._sendStreamReset(streamID, ERR_DENIED, 'target port denied by policy');
+        return true;
+      }
+      const stream = new TunnelStream(this, streamID, { family, port, host, connectTimeoutMs, idleTimeoutMs });
+      this.streams.set(streamID, stream);
+      this.tunnelCount++;
+      this.sessionBufUsed += stream.reservedBudget;
+      clearTimeout(this.idleTimer);
+      stream.start();
+      return true;
+    }
+    this._sendStreamReset(streamID, ERR_PROTOCOL, 'unknown stream target type');
+    return true;
+  }
+
+  release(stream) {
+    if (!this.streams.delete(stream.id)) return;
+    if (stream.isTunnel) {
+      this.tunnelCount = Math.max(0, this.tunnelCount - 1);
+      this.sessionBufUsed = Math.max(0, this.sessionBufUsed - stream.reservedBudget);
+    } else {
+      this.adminCount = Math.max(0, this.adminCount - 1);
+    }
+    this.touchIdle();
+  }
+
+  touchIdle() {
     clearTimeout(this.idleTimer);
     if (this.closed || this.streams.size) return;
     this.idleTimer = setTimeout(() => this.close(), 60000);
@@ -282,34 +1050,44 @@ class MuxSession {
     if (this.closed) return;
     this.closed = true;
     clearTimeout(this.idleTimer);
-    for (const stream of this.streams.values()) stream.close();
+    for (const stream of Array.from(this.streams.values())) stream.abort();
     this.streams.clear();
+    this.tunnelCount = 0;
+    this.adminCount = 0;
+    this.sessionBufUsed = 0;
+    this.ctrlQueue = [];
+    this.activeStreams = [];
+    this.activeSet.clear();
+    this.reorderBuf.clear();
     sessions.delete(this.id);
     owner.sessions.delete(this.id);
     if (this.transport.close) this.transport.close();
   }
 }
 
-class MuxStream {
-  constructor(session, id, traceID, target, args) {
+// ---- Generic / Plugin Stream (TargetType = 0x00) ----
+
+class GenericStream {
+  constructor(session, id, target, args) {
+    this.isTunnel = false;
+    this.reservedBudget = 0;
     this.session = session;
     this.id = id;
-    this.traceID = traceID;
     this.target = target;
     this.args = args;
     this.queue = [];
     this.readOffset = 0;
     this.readBytes = 0;
-    this.receiveWindow = INITIAL_WINDOW;
-    this.windowThreshold = WINDOW_INCREMENT;
+    this.receiveWindow = session.initialWindow;
+    this.windowThreshold = Math.max(65536, session.initialWindow >>> 2);
     this.consumed = 0;
     this.remoteEnded = false;
     this.closed = false;
     this.localEnded = false;
-    this.sendWindow = INITIAL_WINDOW;
-    this.pending = [];
-    this.sending = false;
     this.ended = false;
+    this.sendWindow = session.initialWindow;
+    this.outbound = [];
+    this.outboundBytes = 0;
     this.waiters = new Set();
   }
 
@@ -323,98 +1101,75 @@ class MuxStream {
     return new Promise((resolve) => this.waiters.add(resolve));
   }
 
-  waitOrDrain() {
-    if (this.closed || !this.session.isBackpressured()) return Promise.resolve();
-    return new Promise((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        this.waiters.delete(finish);
-        resolve();
-      };
-      this.waiters.add(finish);
-      this.session.waitDrain().then(finish);
-    });
-  }
-
   async write(data) {
-    const buf = Buffer.from(data || '');
+    const buf = Buffer.isBuffer(data) ? data : Buffer.from(data || '');
     if (!buf.length) return;
-    this.pending.push(buf);
-    await this.flush();
     if (this.closed) throw new Error('stream closed');
-  }
-
-  async flush() {
-    while (this.pending.length && !this.closed) {
-      if (this.sending || this.sendWindow === 0) {
-        await this.wait();
-        continue;
-      }
-      if (this.session.isBackpressured()) {
-        await this.waitOrDrain();
-        continue;
-      }
-      this.sending = true;
-      try {
-        while (this.pending.length && this.sendWindow > 0 && !this.closed) {
-          const buf = this.pending[0];
-          const chunkLen = Math.min(buf.length, this.sendWindow, MAX_STREAM_DATA);
-          if (!this.session.send(MODE_DATA, 0, this.id, this.traceID, buf.subarray(0, chunkLen))) break;
-          this.sendWindow -= chunkLen;
-          if (chunkLen === buf.length) this.pending.shift();
-          else this.pending[0] = buf.subarray(chunkLen);
-          if (this.session.isBackpressured()) break;
-        }
-      } finally {
-        this.sending = false;
-        this.signal();
-      }
-      if (!this.closed && this.session.isBackpressured()) {
-        await this.waitOrDrain();
-      }
+    this.outbound.push(buf);
+    this.outboundBytes += buf.length;
+    this.session.enqueueStream(this);
+    while (!this.closed && this.outboundBytes > SOCKET_PAUSE_HI) {
+      await this.wait();
     }
-    if (!this.pending.length && this.ended) this.finish();
     if (this.closed) throw new Error('stream closed');
   }
 
   async end() {
     if (this.closed) return;
-    if (!this.ended) {
-      this.ended = true;
-      this.signal();
-    }
-    if (!this.pending.length) {
-      this.finish();
+    this.ended = true;
+    if (this.outboundBytes === 0) {
+      this.maybeFinishOutbound();
       return;
     }
-    if (!this.sending && this.sendWindow > 0) {
-      await this.flush();
-      return;
+    this.session.enqueueStream(this);
+    while (!this.closed && !this.localEnded) {
+      await this.wait();
     }
-    await this.wait();
-    if (!this.pending.length) this.finish();
   }
 
-  finish() {
-    if (this.localEnded || this.closed) return;
+  popOutboundChunk(maxLen) {
+    if (!this.outbound.length || maxLen <= 0) return null;
+    const head = this.outbound[0];
+    if (head.length <= maxLen) {
+      this.outbound.shift();
+      this.outboundBytes -= head.length;
+      return head;
+    }
+    const slice = head.subarray(0, maxLen);
+    this.outbound[0] = head.subarray(maxLen);
+    this.outboundBytes -= maxLen;
+    return slice;
+  }
+
+  onChunkSent(n) {
+    this.sendWindow -= n;
+    if (this.outboundBytes <= SOCKET_RESUME_LO) this.signal();
+  }
+
+  hasOutboundWork() {
+    return !this.closed && this.outboundBytes > 0 && this.sendWindow > 0;
+  }
+
+  maybeFinishOutbound() {
+    if (this.localEnded || this.closed || !this.ended || this.outboundBytes > 0) return;
     this.localEnded = true;
-    this.session.send(MODE_CLOSE, FLAG_FIN, this.id, this.traceID, Buffer.alloc(0));
+    this.session.sendControl(MODE_CLOSE, SESS_FLAG_FIN, this.id, Buffer.alloc(0));
+    this.signal();
     if (this.remoteEnded) this.session.release(this);
   }
 
   credit(increment) {
     if (!increment || increment > 0xffffffff - this.sendWindow) {
-      this.reset('window_violation');
+      this.reset(ERR_WINDOW, 'send window overflow');
       return;
     }
     this.sendWindow += increment;
+    if (this.outboundBytes > 0) this.session.enqueueStream(this);
     this.signal();
   }
 
   receive(data, fin) {
-    if (this.remoteEnded || this.closed || data.length > MAX_STREAM_DATA || data.length > this.receiveWindow - (this.readBytes + this.consumed)) {
+    if (this.remoteEnded || this.closed || data.length > MAX_FRAME_PAYLOAD || data.length > this.receiveWindow - (this.readBytes + this.consumed)) {
       return false;
     }
     if (data.length) {
@@ -423,8 +1178,9 @@ class MuxStream {
     }
     if (fin) this.remoteEnded = true;
     if (this.target === 'echo') {
-      this.write(this.take(MAX_STREAM_DATA)).catch(() => {});
-      if (fin) this.end().catch(() => {});
+      const taken = this.take(this.receiveWindow);
+      if (taken.length) this.write(taken).catch(noop);
+      if (fin) this.end().catch(noop);
     }
     this.signal();
     return true;
@@ -447,18 +1203,18 @@ class MuxStream {
       }
     }
     this.consumed += limit - remaining;
-    if (this.consumed >= this.windowThreshold) {
-      const creditBuf = Buffer.alloc(4);
+    if (this.consumed >= this.windowThreshold && !this.closed && !this.remoteEnded) {
+      const creditBuf = allocPooled(4);
       creditBuf.writeUInt32BE(this.consumed, 0);
-      this.session.send(MODE_WINDOW, 0, this.id, this.traceID, creditBuf);
+      this.session.sendControl(MODE_WINDOW, 0, this.id, creditBuf);
       this.consumed = 0;
     }
-    return Buffer.concat(out);
+    return out.length === 1 ? out[0] : Buffer.concat(out);
   }
 
   async read(limit) {
     for (;;) {
-      const chunk = this.take(Math.max(1, Math.min(MAX_STREAM_DATA, limit || MAX_STREAM_DATA)));
+      const chunk = this.take(Math.max(1, Math.min(262144, limit || 262144)));
       if (chunk.length) return chunk;
       if (this.remoteEnded || this.closed) return Buffer.alloc(0);
       await this.wait();
@@ -468,7 +1224,8 @@ class MuxStream {
   remoteClose() {
     if (this.remoteEnded) return;
     this.remoteEnded = true;
-    if (this.target === 'echo') this.end().catch(() => {});
+    if (this.target === 'echo') this.end().catch(noop);
+    if (this.localEnded) this.session.release(this);
     this.signal();
   }
 
@@ -479,34 +1236,39 @@ class MuxStream {
       : (this.target === 'cmd.exec' ? 'cmd.exec' : '');
     const entry = owner.pluginCache.get(pluginID);
     if (!entry || !entry.exported || typeof entry.exported.stream !== 'function') {
-      this.reset('stream_unsupported');
+      this.reset(ERR_UNSUPPORTED, 'stream target unsupported');
       return;
     }
     if (this.target === 'fs.upload') {
-      this.receiveWindow = UPLOAD_RECEIVE_WINDOW;
-      this.windowThreshold = UPLOAD_WINDOW_THRESHOLD;
-      const grantBuf = Buffer.alloc(4);
-      grantBuf.writeUInt32BE(UPLOAD_RECEIVE_WINDOW - INITIAL_WINDOW, 0);
-      this.session.send(MODE_WINDOW, 0, this.id, this.traceID, grantBuf);
+      const delta = UPLOAD_RECEIVE_WINDOW - this.receiveWindow;
+      if (delta > 0) {
+        this.receiveWindow = UPLOAD_RECEIVE_WINDOW;
+        this.windowThreshold = UPLOAD_WINDOW_THRESHOLD;
+        const grantBuf = allocPooled(4);
+        grantBuf.writeUInt32BE(delta, 0);
+        this.session.sendControl(MODE_WINDOW, 0, this.id, grantBuf);
+      }
     }
     Promise.resolve()
       .then(() => owner.context.run({ connector: owner, stream: this, args: this.args }, () => entry.exported.stream(this.target, this.args, this)))
       .catch((err) => {
-        const message = err && err.message ? err.message.slice(0, MAX_ERROR_DETAIL) : 'stream_failed';
-        this.reset('stream_failed', message);
+        const message = err && err.message ? String(err.message) : 'stream_failed';
+        this.reset(ERR_IO_FAILED, message);
       });
   }
 
   reset(code, message) {
     if (this.closed) return;
-    this.session.send(MODE_RESET, FLAG_ERROR, this.id, this.traceID, streamEncode({ code, message: message || code }));
+    const errCode = typeof code === 'number' ? code : ERR_IO_FAILED;
+    this.session._sendStreamReset(this.id, errCode, message || String(code));
     this.abort();
     this.session.release(this);
   }
 
   abort() {
     this.closed = true;
-    this.pending = [];
+    this.outbound = [];
+    this.outboundBytes = 0;
     this.queue = [];
     this.readBytes = 0;
     this.signal();
@@ -518,10 +1280,342 @@ class MuxStream {
   }
 }
 
+// ---- Native TCP Tunnel Stream (TargetType = 0x01) ----
+
+class TunnelStream {
+  constructor(session, id, opts) {
+    this.isTunnel = true;
+    this.reservedBudget = session.initialWindow;
+    this.session = session;
+    this.id = id;
+    this.opts = opts;
+    this.socket = null;
+    this.connected = false;
+    this.connecting = false;
+    this.closed = false;
+    this.remoteEnded = false;
+    this.localEnded = false;
+    this.ended = false;
+    this.socketPaused = false;
+    this.connectTimer = null;
+    this.idleTimer = null;
+
+    this.receiveWindow = session.initialWindow;
+    this.windowThreshold = Math.max(65536, session.initialWindow >>> 2);
+    this.inboundQueue = [];
+    this.inboundBytes = 0;
+    this.consumed = 0;
+
+    this.sendWindow = session.initialWindow;
+    this.outbound = [];
+    this.outboundBytes = 0;
+  }
+
+  start() {
+    this.connecting = true;
+    this.session.activeConnects++;
+    const deadline = Date.now() + this.opts.connectTimeoutMs;
+    this.connectTimer = setTimeout(() => {
+      this._finishConnect();
+      this.reset(ERR_CONNECT_TIMEOUT, 'connect timeout');
+    }, this.opts.connectTimeoutMs);
+    this.connectTimer.unref();
+
+    const ipVer = net.isIP(this.opts.host);
+    if (ipVer !== 0) {
+      if ((this.opts.family === 4 && ipVer !== 4) || (this.opts.family === 6 && ipVer !== 6)) {
+        this._finishConnect();
+        this.reset(ERR_DNS_FAILED, 'address family mismatch');
+        return;
+      }
+      if (!this.session.policy.allowIP(this.opts.host)) {
+        this._finishConnect();
+        this.reset(ERR_DENIED, 'target ip denied by policy');
+        return;
+      }
+      this._dialTargets([{ address: this.opts.host, family: ipVer }], 0, deadline);
+      return;
+    }
+
+    dns.lookup(this.opts.host, { all: true, verbatim: true }, (err, addresses) => {
+      if (this.closed) {
+        this._finishConnect();
+        return;
+      }
+      if (err || !addresses || !addresses.length) {
+        this._finishConnect();
+        this.reset(ERR_DNS_FAILED, err ? err.message : 'dns lookup failed');
+        return;
+      }
+      const filtered = this.opts.family ? addresses.filter((a) => a.family === this.opts.family) : addresses;
+      if (!filtered.length) {
+        this._finishConnect();
+        this.reset(ERR_DNS_FAILED, 'no address for requested family');
+        return;
+      }
+      const allowed = filtered.filter((a) => this.session.policy.allowIP(a.address));
+      if (!allowed.length) {
+        this._finishConnect();
+        this.reset(ERR_DENIED, 'resolved ip denied by policy');
+        return;
+      }
+      this._dialTargets(allowed, 0, deadline);
+    });
+  }
+
+  _finishConnect() {
+    if (this.connectTimer) {
+      clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+    if (this.connecting) {
+      this.connecting = false;
+      this.session.activeConnects = Math.max(0, this.session.activeConnects - 1);
+    }
+  }
+
+  _dialTargets(list, idx, deadline) {
+    if (this.closed) {
+      this._finishConnect();
+      return;
+    }
+    if (idx >= list.length) {
+      this._finishConnect();
+      this.reset(ERR_CONNECT_FAILED, 'all target addresses failed');
+      return;
+    }
+    if (Date.now() >= deadline) {
+      this._finishConnect();
+      this.reset(ERR_CONNECT_TIMEOUT, 'connect timeout');
+      return;
+    }
+    const target = list[idx];
+    const sock = net.createConnection({ host: target.address, port: this.opts.port, family: target.family });
+    this.socket = sock;
+    let settled = false;
+
+    const onError = (err) => {
+      if (settled) return;
+      settled = true;
+      sock.removeListener('connect', onConnect);
+      sock.destroy();
+      if (this.socket === sock) this.socket = null;
+      if (this.closed) {
+        this._finishConnect();
+        return;
+      }
+      if (idx + 1 < list.length && Date.now() < deadline) {
+        this._dialTargets(list, idx + 1, deadline);
+        return;
+      }
+      this._finishConnect();
+      this.reset(mapErrnoToTunnelCode(err), err && err.message ? err.message : 'connect failed');
+    };
+
+    const onConnect = () => {
+      if (settled) return;
+      settled = true;
+      sock.removeListener('error', onError);
+      this._finishConnect();
+      if (this.closed) {
+        sock.destroy();
+        return;
+      }
+      this.connected = true;
+      try { sock.setNoDelay(true); } catch (_) {}
+      // Send 4-byte tunnel success prologue
+      const prologue = Buffer.from([0x01, 0x00, 0x00, 0x00]);
+      this.outbound.push(prologue);
+      this.outboundBytes += 4;
+      this.session.enqueueStream(this);
+      this._attachSocket(sock);
+      this._flushInbound();
+      this._touchIdle();
+    };
+
+    sock.once('error', onError);
+    sock.once('connect', onConnect);
+  }
+
+  _attachSocket(sock) {
+    sock.on('data', (chunk) => {
+      if (this.closed) return;
+      this._touchIdle();
+      this.outbound.push(chunk);
+      this.outboundBytes += chunk.length;
+      if (!this.socketPaused && this.outboundBytes >= SOCKET_PAUSE_HI) {
+        this.socketPaused = true;
+        sock.pause();
+      }
+      this.session.enqueueStream(this);
+    });
+    sock.on('end', () => {
+      if (this.closed) return;
+      this.ended = true;
+      if (this.outboundBytes === 0) this.maybeFinishOutbound();
+      else this.session.enqueueStream(this);
+    });
+    sock.on('error', (err) => {
+      if (this.closed) return;
+      const code = err && err.code === 'ECONNRESET' ? ERR_CONN_RESET : ERR_IO_FAILED;
+      this.reset(code, err && err.message ? err.message : 'socket error');
+    });
+    sock.on('close', () => {
+      if (!this.closed && this.localEnded && this.remoteEnded) {
+        this.closed = true;
+        this._clearIdle();
+        this.session.release(this);
+      }
+    });
+    sock.on('drain', () => {
+      if (!this.closed) this._flushInbound();
+    });
+  }
+
+  _touchIdle() {
+    this._clearIdle();
+    if (this.closed || !this.opts.idleTimeoutMs) return;
+    this.idleTimer = setTimeout(() => {
+      this.reset(ERR_IDLE_TIMEOUT, 'tunnel idle timeout');
+    }, this.opts.idleTimeoutMs);
+    this.idleTimer.unref();
+  }
+
+  _clearIdle() {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  _flushInbound() {
+    if (!this.connected || !this.socket || this.socket.destroyed || this.closed) return;
+    let drained = 0;
+    while (this.inboundQueue.length) {
+      const chunk = this.inboundQueue.shift();
+      this.inboundBytes -= chunk.length;
+      drained += chunk.length;
+      const ok = this.socket.write(chunk);
+      if (!ok) break;
+    }
+    if (drained > 0) {
+      this._touchIdle();
+      this.consumed += drained;
+      if (this.consumed >= this.windowThreshold && !this.closed && !this.remoteEnded) {
+        const creditBuf = allocPooled(4);
+        creditBuf.writeUInt32BE(this.consumed, 0);
+        this.session.sendControl(MODE_WINDOW, 0, this.id, creditBuf);
+        this.consumed = 0;
+      }
+    }
+    if (this.remoteEnded && this.inboundQueue.length === 0 && !this.socket.writableEnded) {
+      try { this.socket.end(); } catch (_) {}
+    }
+  }
+
+  receive(data, fin) {
+    if (this.remoteEnded || this.closed || data.length > MAX_FRAME_PAYLOAD || data.length > this.receiveWindow - (this.inboundBytes + this.consumed)) {
+      return false;
+    }
+    if (data.length) {
+      this.inboundQueue.push(data);
+      this.inboundBytes += data.length;
+    }
+    if (fin) this.remoteEnded = true;
+    if (this.connected) this._flushInbound();
+    return true;
+  }
+
+  remoteClose() {
+    if (this.remoteEnded) return;
+    this.remoteEnded = true;
+    if (this.connected) this._flushInbound();
+    if (this.localEnded && this.inboundQueue.length === 0) {
+      this.closed = true;
+      this._clearIdle();
+      this.session.release(this);
+    }
+  }
+
+  popOutboundChunk(maxLen) {
+    if (!this.outbound.length || maxLen <= 0) return null;
+    const head = this.outbound[0];
+    if (head.length <= maxLen) {
+      this.outbound.shift();
+      this.outboundBytes -= head.length;
+      return head;
+    }
+    const slice = head.subarray(0, maxLen);
+    this.outbound[0] = head.subarray(maxLen);
+    this.outboundBytes -= maxLen;
+    return slice;
+  }
+
+  onChunkSent(n) {
+    this.sendWindow -= n;
+    if (this.socketPaused && this.outboundBytes <= SOCKET_RESUME_LO && this.socket && !this.socket.destroyed) {
+      this.socketPaused = false;
+      this.socket.resume();
+    }
+  }
+
+  hasOutboundWork() {
+    return !this.closed && this.outboundBytes > 0 && this.sendWindow > 0;
+  }
+
+  maybeFinishOutbound() {
+    if (this.localEnded || this.closed || !this.ended || this.outboundBytes > 0) return;
+    this.localEnded = true;
+    this.session.sendControl(MODE_CLOSE, SESS_FLAG_FIN, this.id, Buffer.alloc(0));
+    if (this.remoteEnded && this.inboundQueue.length === 0) {
+      this.closed = true;
+      this._clearIdle();
+      this.session.release(this);
+    }
+  }
+
+  credit(increment) {
+    if (!increment || increment > 0xffffffff - this.sendWindow) {
+      this.reset(ERR_WINDOW, 'send window overflow');
+      return;
+    }
+    this.sendWindow += increment;
+    if (this.outboundBytes > 0) this.session.enqueueStream(this);
+  }
+
+  reset(code, message) {
+    if (this.closed) return;
+    this.session._sendStreamReset(this.id, code, message);
+    this.abort();
+    this.session.release(this);
+  }
+
+  abort() {
+    this.closed = true;
+    this._finishConnect();
+    this._clearIdle();
+    this.outbound = [];
+    this.outboundBytes = 0;
+    this.inboundQueue = [];
+    this.inboundBytes = 0;
+    if (this.socket) {
+      const s = this.socket;
+      this.socket = null;
+      try { s.destroy(); } catch (_) {}
+    }
+  }
+
+  close() {
+    this.abort();
+  }
+}
+
+// ---- Transports (Buffer[] ChunkQueue + cork/uncork) ----
+
 class WebSocketTransport {
   constructor(socket) {
     this.socket = socket;
-    this.buffer = Buffer.alloc(0);
+    this.rx = new ChunkQueue();
     this.fragments = [];
     this.fragmentOpcode = 0;
     this.fragmentBytes = 0;
@@ -531,36 +1625,39 @@ class WebSocketTransport {
     this.gate = new DrainGate(socket, () => this.close());
   }
 
+  cork() { if (!this.closed && typeof this.socket.cork === 'function') this.socket.cork(); }
+  uncork() { if (!this.closed && typeof this.socket.uncork === 'function') this.socket.uncork(); }
+
   write(data) {
     if (this.closed || this.socket.destroyed) return false;
-    let header;
-    if (data.length < 126) {
-      header = Buffer.from([0x82, data.length]);
-    } else if (data.length < 65536) {
-      header = Buffer.from([0x82, 126, data.length >>> 8, data.length & 255]);
+    let hdrLen;
+    if (data.length < 126) hdrLen = 2;
+    else if (data.length < 65536) hdrLen = 4;
+    else hdrLen = 10;
+    const out = allocPooled(hdrLen + data.length);
+    out[0] = 0x82;
+    if (hdrLen === 2) {
+      out[1] = data.length;
+    } else if (hdrLen === 4) {
+      out[1] = 126;
+      out.writeUInt16BE(data.length, 2);
     } else {
-      header = Buffer.alloc(10);
-      header[0] = 0x82;
-      header[1] = 127;
-      header.writeBigUInt64BE(BigInt(data.length), 2);
+      out[1] = 127;
+      out.writeBigUInt64BE(BigInt(data.length), 2);
     }
-    return this.gate.write(Buffer.concat([header, data]));
+    data.copy(out, hdrLen);
+    return this.gate.write(out);
   }
 
-  isBackpressured() {
-    return this.gate.backpressured;
-  }
-
-  waitDrain() {
-    return this.gate.wait();
-  }
+  isBackpressured() { return this.gate.backpressured; }
+  waitDrain() { return this.gate.wait(); }
 
   push(chunk) {
     if (this.closed) return;
-    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
-    while (this.buffer.length >= 2) {
-      const first = this.buffer[0];
-      const second = this.buffer[1];
+    this.rx.push(chunk);
+    while (this.rx.length >= 2) {
+      const first = this.rx.peekByte(0);
+      const second = this.rx.peekByte(1);
       const fin = Boolean(first & 128);
       const opcode = first & 15;
       const control = (opcode & 8) !== 0;
@@ -571,24 +1668,23 @@ class WebSocketTransport {
       let payloadLen = second & 127;
       let offset = 2;
       if (payloadLen === 126) {
-        if (this.buffer.length < 4) return;
-        payloadLen = this.buffer.readUInt16BE(2);
+        if (this.rx.length < 4) return;
+        payloadLen = this.rx.peekUInt16BE(2);
         if (payloadLen < 126) { this.close(); return; }
         offset = 4;
       } else if (payloadLen === 127) {
-        if (this.buffer.length < 10) return;
-        const size64 = this.buffer.readBigUInt64BE(2);
+        if (this.rx.length < 10) return;
+        const size64 = this.rx.peekBigUInt64BE(2);
         if (size64 < 65536n || size64 > BigInt(MAX_WIRE_FRAME)) { this.close(); return; }
         payloadLen = Number(size64);
         offset = 10;
       }
       if (!(second & 128) || payloadLen > MAX_WIRE_FRAME) { this.close(); return; }
-      offset += 4;
-      if (this.buffer.length < offset + payloadLen) return;
-      const payload = Buffer.from(this.buffer.subarray(offset, offset + payloadLen));
-      const maskKey = this.buffer.subarray(offset - 4, offset);
-      for (let i = 0; i < payload.length; i++) payload[i] ^= maskKey[i % 4];
-      this.buffer = this.buffer.subarray(offset + payloadLen);
+      if (this.rx.length < offset + 4 + payloadLen) return;
+      this.rx.consume(offset);
+      const maskKey = this.rx.read(4);
+      const payload = Buffer.from(this.rx.read(payloadLen));
+      for (let i = 0; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
       if (opcode === 8) {
         this.gate.write(Buffer.from([0x88, 0]));
         this.close();
@@ -608,7 +1704,7 @@ class WebSocketTransport {
       if (this.fragmentBytes > MAX_WIRE_FRAME) { this.close(); return; }
       this.fragments.push(payload);
       if (!fin) continue;
-      const full = Buffer.concat(this.fragments);
+      const full = this.fragments.length === 1 ? this.fragments[0] : Buffer.concat(this.fragments);
       const messageOpcode = this.fragmentOpcode;
       this.fragments = [];
       this.fragmentOpcode = 0;
@@ -620,6 +1716,7 @@ class WebSocketTransport {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.rx.clear();
     this.gate.close();
     this.socket.destroy();
     if (this.onClose) this.onClose();
@@ -631,7 +1728,7 @@ class GRPCTransport {
     this.req = req;
     this.res = res;
     this.grpcWeb = grpcWeb;
-    this.buffer = Buffer.alloc(0);
+    this.rx = new ChunkQueue();
     this.closed = false;
     this.onFrame = null;
     this.onClose = null;
@@ -639,11 +1736,12 @@ class GRPCTransport {
     this._onReqData = (chunk) => this.push(chunk);
     this._onReqEnd = () => this.end();
     this._onReqAbort = () => this.close();
-    this._onReqClose = () => {
-      if (!this.req.complete) this.close();
-    };
+    this._onReqClose = () => { if (!this.req.complete) this.close(); };
     this._reqAttached = false;
   }
+
+  cork() { if (!this.closed && this.res.socket && typeof this.res.socket.cork === 'function') this.res.socket.cork(); }
+  uncork() { if (!this.closed && this.res.socket && typeof this.res.socket.uncork === 'function') this.res.socket.uncork(); }
 
   attachRequest() {
     if (this._reqAttached || !this.req || typeof this.req.on !== 'function') return;
@@ -657,26 +1755,28 @@ class GRPCTransport {
 
   push(chunk) {
     if (this.closed) return;
-    this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk;
-    while (this.buffer.length >= 5) {
-      const flag = this.buffer[0];
-      const len = this.buffer.readUInt32BE(1);
+    this.rx.push(chunk);
+    while (this.rx.length >= 5) {
+      const flag = this.rx.peekByte(0);
+      const len = this.rx.peekUInt32BE(1);
       if (len > MAX_WIRE_FRAME || (flag !== 0 && flag !== 128)) {
         this.close();
         return;
       }
-      if (this.buffer.length < len + 5) return;
-      const payload = this.buffer.subarray(5, len + 5);
-      this.buffer = this.buffer.subarray(len + 5);
+      if (this.rx.length < len + 5) return;
+      this.rx.consume(5);
+      const payload = this.rx.read(len);
       if (flag === 0 && this.onFrame) this.onFrame(payload);
     }
   }
 
   write(data) {
     if (this.closed || this.res.destroyed || this.res.writableEnded) return false;
-    const prefix = Buffer.alloc(5);
-    prefix.writeUInt32BE(data.length, 1);
-    const ok = this.gate.write(Buffer.concat([prefix, data]));
+    const out = allocPooled(5 + data.length);
+    out[0] = 0;
+    out.writeUInt32BE(data.length, 1);
+    data.copy(out, 5);
+    const ok = this.gate.write(out);
     if (!this.closed) {
       if (typeof this.res.flush === 'function') this.res.flush();
       else if (typeof this.res.flushHeaders === 'function') this.res.flushHeaders();
@@ -684,21 +1784,14 @@ class GRPCTransport {
     return ok;
   }
 
-  isBackpressured() {
-    return this.gate.backpressured;
-  }
-
-  waitDrain() {
-    return this.gate.wait();
-  }
-
-  end() {
-    if (this.buffer.length) this.close();
-  }
+  isBackpressured() { return this.gate.backpressured; }
+  waitDrain() { return this.gate.wait(); }
+  end() { if (this.rx.length) this.close(); }
 
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.rx.clear();
     if (this._reqAttached && this.req && typeof this.req.removeListener === 'function') {
       this._reqAttached = false;
       this.req.removeListener('data', this._onReqData);
@@ -722,6 +1815,83 @@ class GRPCTransport {
           this.res.end();
         }
       } catch (_) {}
+    }
+    this.gate.close();
+    if (this.onClose) this.onClose();
+  }
+}
+
+class RawBinaryDuplexTransport {
+  constructor(res) {
+    this.res = res;
+    this.closed = false;
+    this.onClose = null;
+    this.gate = new DrainGate(res, () => this.close());
+  }
+
+  cork() { if (!this.closed && this.res.socket && typeof this.res.socket.cork === 'function') this.res.socket.cork(); }
+  uncork() { if (!this.closed && this.res.socket && typeof this.res.socket.uncork === 'function') this.res.socket.uncork(); }
+
+  write(wire) {
+    if (this.closed || this.res.destroyed || this.res.writableEnded) return false;
+    const ok = this.gate.write(wire);
+    if (!this.closed && typeof this.res.flush === 'function') this.res.flush();
+    return ok;
+  }
+
+  isBackpressured() { return this.gate.backpressured; }
+  waitDrain() { return this.gate.wait(); }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (!this.res.writableEnded && !this.res.destroyed) {
+      try { this.res.end(); } catch (_) {}
+    }
+    this.gate.close();
+    if (this.onClose) this.onClose();
+  }
+}
+
+class SSEMuxTransport {
+  constructor(res, format) {
+    this.res = res;
+    this.format = format;
+    this.closed = false;
+    this.onClose = null;
+    this.gate = new DrainGate(res, () => this.close());
+  }
+
+  cork() { if (!this.closed && this.res.socket && typeof this.res.socket.cork === 'function') this.res.socket.cork(); }
+  uncork() { if (!this.closed && this.res.socket && typeof this.res.socket.uncork === 'function') this.res.socket.uncork(); }
+
+  encode(wire) {
+    let encoding = 'base64url';
+    if (this.format.carrier === 'raw_body' && this.format.encoding !== 'raw') encoding = this.format.encoding;
+    if (this.format.carrier === 'template') encoding = this.format.encoding;
+    let encoded;
+    if (encoding === 'hex') encoded = wire.toString('hex');
+    else if (encoding === 'base64') encoded = wire.toString('base64');
+    else encoded = wire.toString('base64url');
+    const payload = this.format.carrier === 'template' ? text(this.format.prefix) + encoded + text(this.format.suffix) : encoded;
+    return payload.includes('\n') || payload.includes('\r') ? payload.replace(/\r\n?|\n/g, '\ndata: ') : payload;
+  }
+
+  write(wire) {
+    if (this.closed || this.res.destroyed || this.res.writableEnded) return false;
+    const ok = this.gate.write('data: ' + this.encode(wire) + '\n\n');
+    if (!this.closed && typeof this.res.flush === 'function') this.res.flush();
+    return ok;
+  }
+
+  isBackpressured() { return this.gate.backpressured; }
+  waitDrain() { return this.gate.wait(); }
+
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (!this.res.writableEnded && !this.res.destroyed) {
+      try { this.res.end(); } catch (_) {}
     }
     this.gate.close();
     if (this.onClose) this.onClose();
@@ -761,7 +1931,7 @@ function authenticateUpgrade(req) {
   const wire = Buffer.from(String(auth), 'base64url');
   if (wire.length > MAX_WIRE_FRAME) return null;
   const hdr = streamUnpack(wire, Math.floor(Date.now() / 1000));
-  if (!hdr || hdr.mode !== MODE_HANDSHAKE || hdr.streamID !== 0) return null;
+  if (!hdr || hdr.mode !== MODE_HANDSHAKE) return null;
   const handshake = streamDecode(hdr.plain);
   return handshake && number(handshake.ver, 0) === PROTOCOL_VER ? hdr : null;
 }
@@ -787,58 +1957,78 @@ function upgrade(req, socket, head) {
   return true;
 }
 
-class SSEMuxTransport {
-  constructor(res, format) {
-    this.res = res;
-    this.format = format;
-    this.closed = false;
-    this.onClose = null;
-    this.gate = new DrainGate(res, () => this.close());
+function splitStatefulFrames(buf) {
+  const frames = [];
+  let off = 0;
+  while (off < buf.length) {
+    if (off + SESS_MIN > buf.length) return null;
+    const plen = buf.readUInt32BE(off + 5);
+    const total = SESS_MIN + plen;
+    if (plen > MAX_FRAME_PAYLOAD || off + total > buf.length) return null;
+    frames.push(buf.subarray(off, off + total));
+    off += total;
   }
+  return frames;
+}
 
-  encode(wire) {
-    let encoding = 'base64url';
-    if (this.format.carrier === 'raw_body' && this.format.encoding !== 'raw') encoding = this.format.encoding;
-    if (this.format.carrier === 'template') encoding = this.format.encoding;
-    let encoded;
-    if (encoding === 'hex') encoded = wire.toString('hex');
-    else if (encoding === 'base64') encoded = wire.toString('base64');
-    else encoded = wire.toString('base64url');
-    const payload = this.format.carrier === 'template' ? text(this.format.prefix) + encoded + text(this.format.suffix) : encoded;
-    return payload.includes('\n') || payload.includes('\r') ? payload.replace(/\r\n?|\n/g, '\ndata: ') : payload;
-  }
-
-  write(wire) {
-    if (this.closed || this.res.destroyed || this.res.writableEnded) return false;
-    const ok = this.gate.write('data: ' + this.encode(wire) + '\n\n');
-    if (!this.closed && typeof this.res.flush === 'function') this.res.flush();
-    return ok;
-  }
-
-  isBackpressured() {
-    return this.gate.backpressured;
-  }
-
-  waitDrain() {
-    return this.gate.wait();
-  }
-
-  close() {
-    if (this.closed) return;
-    this.closed = true;
-    if (!this.res.writableEnded && !this.res.destroyed) {
-      try {
-        this.res.end();
-      } catch (_) {}
+function handleBinaryDuplexUplink(wire, res, format) {
+  const reject = () => {
+    if (!res.headersSent && !res.destroyed) res.writeHead(403, { 'Content-Length': '0' });
+    if (!res.writableEnded && !res.destroyed) res.end();
+    return true;
+  };
+  const channel = wire.subarray(0, 16).toString('hex');
+  const batchSeq = wire.readBigUInt64BE(16);
+  const session = sessions.get(channel);
+  if (!session || !session.stateful) return reject();
+  const okResp = () => {
+    if (!res.headersSent && !res.destroyed) {
+      const headers = { 'Content-Length': '0', 'Cache-Control': 'no-store' };
+      for (const name of Object.keys((format && format.headers) || {})) {
+        if (!['content-type', 'content-length', 'transfer-encoding', 'cache-control', 'connection'].includes(name.toLowerCase())) {
+          headers[name] = format.headers[name];
+        }
+      }
+      res.writeHead((format && format.status) || 200, headers);
     }
-    this.gate.close();
-    if (this.onClose) this.onClose();
+    if (!res.writableEnded && !res.destroyed) res.end();
+    return true;
+  };
+  if (batchSeq === DUPLEX_CLOSE_SEQ) {
+    session.close();
+    return okResp();
   }
+  const frames = splitStatefulFrames(wire.subarray(24));
+  if (!frames) {
+    session.close();
+    return reject();
+  }
+  if (batchSeq < session.nextBatchSeq || batchSeq >= session.nextBatchSeq + BigInt(DUPLEX_REORDER_CAP) || session.reorderBuf.has(batchSeq)) {
+    return reject();
+  }
+  session.reorderBuf.set(batchSeq, frames);
+  while (session.reorderBuf.has(session.nextBatchSeq)) {
+    const batch = session.reorderBuf.get(session.nextBatchSeq);
+    session.reorderBuf.delete(session.nextBatchSeq);
+    session.nextBatchSeq++;
+    for (const f of batch) {
+      if (!session.feed(f, Math.floor(Date.now() / 1000))) {
+        session.close();
+        return reject();
+      }
+    }
+  }
+  return okResp();
 }
 
 function handleDuplexFrame(wire, req, res, format) {
+  if (!Buffer.isBuffer(wire) || wire.length < 24) return false;
+  if (wire[0] === owner.keys.magic[0] && wire[1] === owner.keys.magic[1] && wire[2] === 0x3f && wire[3] === 0x40) {
+    return handleBinaryDuplexUplink(wire, res, format);
+  }
+  if (wire.length < STATELESS_MIN) return false;
   const hdr = streamUnpack(wire, Math.floor(Date.now() / 1000));
-  if (!hdr || hdr.mode !== MODE_UNARY || hdr.streamID !== 0 || hdr.flags !== FLAG_DUPLEX) return false;
+  if (!hdr || hdr.mode !== MODE_UNARY || hdr.flags !== STATELESS_FLAG_DUPLEX) return false;
   const reject = () => {
     if (!res.headersSent && !res.destroyed) res.writeHead(403, { 'Content-Length': '0' });
     if (!res.writableEnded && !res.destroyed) res.end();
@@ -846,43 +2036,58 @@ function handleDuplexFrame(wire, req, res, format) {
   };
   if (!owner.chunkedStreaming) return reject();
   const request = streamDecode(hdr.plain);
-  if (!request) return reject();
+  if (!request || text(request.op) !== 'duplex_open') return reject();
   const channel = text(request.channel);
   if (!/^[a-f0-9]{32}$/.test(channel)) return reject();
-  if (text(request.op) === 'duplex_down') {
-    if (res.headersSent || res.writableEnded || res.destroyed) return true;
-    if (req && typeof req.once === 'function') req.once('error', noop);
-    const headers = { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' };
-    for (const name of Object.keys(format.headers || {})) {
-      if (!['content-type', 'content-length', 'transfer-encoding', 'cache-control', 'connection'].includes(name.toLowerCase())) headers[name] = format.headers[name];
-    }
-    const transport = new SSEMuxTransport(res, format);
-    const session = openMux(channel, transport);
-    if (!session) {
-      transport.close();
-      return reject();
-    }
-    res.writeHead(format.status || 200, headers);
-    res.flushHeaders();
-    if (typeof res.flush === 'function') res.flush();
-    return true;
-  }
-  if (text(request.op) !== 'duplex_up' || !Array.isArray(request.frames)) return reject();
-  const session = sessions.get(channel);
-  if (!session) return reject();
-  for (const frame of request.frames) {
-    if (!Buffer.isBuffer(frame) || !muxFeed(channel, frame, Math.floor(Date.now() / 1000))) {
-      session.close();
-      return reject();
+  const token = Buffer.from(channel, 'hex');
+  if (token[0] !== owner.keys.magic[0] || token[1] !== owner.keys.magic[1] || token[2] !== 0x3f || token[3] !== 0x40) return reject();
+  if (!Buffer.isBuffer(request.client_salt) || request.client_salt.length !== 16) return reject();
+  const suite = chooseSuite(request.suites);
+  if (!suite) return reject();
+  if (res.headersSent || res.writableEnded || res.destroyed) return true;
+  if (req && typeof req.once === 'function') req.once('error', noop);
+
+  const rawBinary = bool(request.raw_binary);
+  const headers = {
+    'Content-Type': rawBinary ? 'application/octet-stream' : 'text/event-stream',
+    'Cache-Control': 'no-store, no-transform',
+    'X-Accel-Buffering': 'no',
+  };
+  for (const name of Object.keys((format && format.headers) || {})) {
+    if (!['content-type', 'content-length', 'transfer-encoding', 'cache-control', 'connection'].includes(name.toLowerCase())) {
+      headers[name] = format.headers[name];
     }
   }
-  return streamPack(MODE_UNARY, FLAG_DUPLEX, streamNonce(), hdr.traceID, 0, streamEncode({ status: 'ok' }));
+  const transport = rawBinary ? new RawBinaryDuplexTransport(res) : new SSEMuxTransport(res, format || {});
+  const session = openMux(channel, transport);
+  if (!session) {
+    transport.close();
+    return reject();
+  }
+  const serverSalt = crypto.randomBytes(16);
+  const sessKeys = deriveSessionKeys(request.client_salt, serverSalt, suite);
+  session.activateSessionKeys(sessKeys);
+
+  res.writeHead((format && format.status) || 200, headers);
+  res.flushHeaders();
+  const openResp = streamPack(
+    MODE_HANDSHAKE,
+    STATELESS_FLAG_RESP,
+    hdr.suite,
+    streamNonce(),
+    hdr.traceID,
+    streamEncode({ status: 'ok', suite, server_salt: serverSalt })
+  );
+  transport.write(openResp);
+  if (typeof res.flush === 'function') res.flush();
+  return true;
 }
 
 function handleGRPCStream(req, res) {
   const contentType = text(req.headers['content-type']).toLowerCase().split(';', 1)[0].trim();
-  const grpcWeb = contentType === 'application/grpc-web+nnep';
-  if (req.method !== 'POST' || (!grpcWeb && (req.httpVersionMajor !== 2 || !owner.http2Trailers || contentType !== 'application/grpc+nnep'))) {
+  const grpcWeb = contentType === 'application/grpc-web+nnep' || contentType === 'application/grpc-web';
+  const grpcH2 = contentType === 'application/grpc+nnep' || contentType === 'application/grpc';
+  if (req.method !== 'POST' || (!grpcWeb && (req.httpVersionMajor !== 2 || !owner.http2Trailers || !grpcH2))) {
     return false;
   }
   if (!authenticateUpgrade(req)) return false;
@@ -912,7 +2117,7 @@ function isStreamRequest(req) {
 
 async function handleHTTP(req, res) {
   const contentType = text(req.headers['content-type']).toLowerCase().split(';', 1)[0].trim();
-  if (contentType === 'application/grpc+nnep' || contentType === 'application/grpc-web+nnep') {
+  if (contentType === 'application/grpc+nnep' || contentType === 'application/grpc' || contentType === 'application/grpc-web+nnep' || contentType === 'application/grpc-web') {
     return handleGRPCStream(req, res);
   }
   return false;
@@ -1019,9 +2224,13 @@ module.exports = {
   mount,
   unmount,
   MuxSession,
-  MuxStream,
+  GenericStream,
+  TunnelStream,
+  PolicyTable,
   WebSocketTransport,
   GRPCTransport,
+  RawBinaryDuplexTransport,
+  SSEMuxTransport,
   openMux,
   muxOpen,
   muxFeed,

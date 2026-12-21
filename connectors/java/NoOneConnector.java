@@ -1,3 +1,4 @@
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.security.MessageDigest;
@@ -10,26 +11,49 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.zip.GZIPInputStream;
+import javax.crypto.Cipher;
+import javax.crypto.Mac;
+import javax.crypto.spec.IvParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
-/** NNEP/2.0 Java 5 lightweight HTTP core connector; EnvelopeMux is staged dynamically via transport_stage. */
+/** NNEP/3.0 Java 5 microkernel HTTP core connector (suite 0x02 AES-128-CTR + HMAC-SHA256). */
 public final class NoOneConnector extends ClassLoader {
+    public static final int PROTOCOL_VER = 3;
+    public static final int SUITE_AES_128_GCM = 0x01;
+    public static final int SUITE_AES_128_CTR_HMAC = 0x02;
     public static final int FLAG_RESPONSE = 0x01;
+    public static final int FLAG_FIN = 0x02;
+    public static final int FLAG_INLINE = 0x04;
+    public static final int FLAG_GZIP = 0x08;
     public static final int FLAG_ERROR = 0x10;
+    public static final int FLAG_BOOTSTRAP = 0x20;
+    public static final int FLAG_DUPLEX = 0x40;
     public static final int MODE_UNARY = 0;
     public static final int MODE_HANDSHAKE = 1;
     public static final int MODE_OPEN = 2;
     public static final int MODE_DATA = 3;
+    public static final int MODE_WINDOW = 4;
     public static final int MODE_CLOSE = 5;
     public static final int MODE_RESET = 6;
     public static final int MODE_KEEPALIVE = 7;
+    public static final int MODE_POLICY_SYNC = 8;
+
+    private static final int HEADER_SIZE = 48;
+    private static final int MIN_FRAME_SIZE = 64;
+    private static final int MAX_PAYLOAD = 1048576;
+    private static final Object INVALID_NTLV = new Object();
+    private static final ThreadLocal MAC_TL = new ThreadLocal();
+    private static final ThreadLocal CIPHER_TL = new ThreadLocal();
 
     private byte[] siteBaseId;
     private byte[] endpointId;
+    private byte[] prk;
     private byte[] magic;
-    private byte[] c2eEncKey;
-    private byte[] c2eMacKey;
-    private byte[] e2cEncKey;
-    private byte[] e2cMacKey;
+    private SecretKeySpec c2eEncSpec;
+    private SecretKeySpec c2eMacSpec;
+    private SecretKeySpec e2cEncSpec;
+    private SecretKeySpec e2cMacSpec;
     private byte[] bootInstanceId;
     private byte[] epochSalt;
     private int runtimeFlags;
@@ -39,6 +63,8 @@ public final class NoOneConnector extends ClassLoader {
     private LinkedHashMap replayCache;
     private Object transportLock;
     private volatile Object muxEngine;
+    private byte[] stagedMuxSha;
+    private byte[] stagedBridgeSha;
     private final Object hostHook;
     private Object installedCollector;
 
@@ -62,12 +88,12 @@ public final class NoOneConnector extends ClassLoader {
         if (configuredSiteBaseId == null || configuredSiteBaseId.length == 0) configuredSiteBaseId = defaultSiteBaseId(psk);
         if (configuredSiteBaseId.length != 12) throw new IllegalArgumentException("siteBaseId must be 12 bytes");
         siteBaseId = (byte[]) configuredSiteBaseId.clone();
-        byte[] prk = hmacSha256(siteBaseId, psk);
-        magic = slice(hmacSha256(prk, utf8Bytes("nnep2/magic\u0001")), 0, 2);
-        c2eEncKey = hmacSha256(prk, utf8Bytes("nnep2/c2e/enc\u0001"));
-        c2eMacKey = hmacSha256(prk, utf8Bytes("nnep2/c2e/mac\u0001"));
-        e2cEncKey = hmacSha256(prk, utf8Bytes("nnep2/e2c/enc\u0001"));
-        e2cMacKey = hmacSha256(prk, utf8Bytes("nnep2/e2c/mac\u0001"));
+        prk = hmacSha256(siteBaseId, psk);
+        magic = slice(hmacSha256(prk, utf8Bytes("nnep3/magic\u0001")), 0, 2);
+        c2eEncSpec = new SecretKeySpec(slice(hmacSha256(prk, utf8Bytes("nnep3/c2e/enc\u0001")), 0, 16), "AES");
+        c2eMacSpec = new SecretKeySpec(hmacSha256(prk, utf8Bytes("nnep3/c2e/mac\u0001")), "HmacSHA256");
+        e2cEncSpec = new SecretKeySpec(slice(hmacSha256(prk, utf8Bytes("nnep3/e2c/enc\u0001")), 0, 16), "AES");
+        e2cMacSpec = new SecretKeySpec(hmacSha256(prk, utf8Bytes("nnep3/e2c/mac\u0001")), "HmacSHA256");
         rng = new SecureRandom();
         endpointId = new byte[16];
         rng.nextBytes(endpointId);
@@ -90,18 +116,17 @@ public final class NoOneConnector extends ClassLoader {
     }
 
     private static byte[] defaultSiteBaseId(byte[] psk) {
-        ByteArrayOutputStream in = new ByteArrayOutputStream();
         byte[] prefix = utf8Bytes("NNEP2-EP");
-        in.write(prefix, 0, prefix.length);
-        in.write(psk, 0, psk.length);
-        return slice(sha256(in.toByteArray()), 0, 12);
+        byte[] in = new byte[prefix.length + psk.length];
+        System.arraycopy(prefix, 0, in, 0, prefix.length);
+        System.arraycopy(psk, 0, in, prefix.length, psk.length);
+        return slice(sha256(in), 0, 12);
     }
 
     private Class definePluginClass(byte[] bytecode) {
         return defineClass(null, bytecode, 0, bytecode.length);
     }
 
-    /** Host ABI: frame, set_host_hook, mux_* delegation, and core_* callbacks for staged NoOneMuxEngine. */
     public boolean equals(Object obj) {
         if (obj == this) return true;
         if (!(obj instanceof Object[])) return false;
@@ -112,26 +137,45 @@ public final class NoOneConnector extends ClassLoader {
         String action = (String) ctx[0];
         if ("frame".equals(action)) return legacyFrameCall(ctx, 1);
         if ("set_host_hook".equals(action)) return false;
-        if ("mux_open".equals(action) || "mux_feed".equals(action) || "mux_close".equals(action)) {
+        if ("mux_open".equals(action) || "mux_feed".equals(action) || "mux_close".equals(action)
+                || "mux_writable".equals(action) || "mux_duplex_up".equals(action) || "mux_open_duplex".equals(action)) {
             Object engine = muxEngine;
             return engine != null && engine.equals(ctx);
         }
         try {
+            if ("_magic".equals(action)) {
+                ((Object[]) ctx[1])[0] = (byte[]) magic.clone();
+                return true;
+            }
+            if ("_is_duplex_up".equals(action)) {
+                return isDuplexUplink((byte[]) ctx[1]);
+            }
             if ("_unpack".equals(action)) {
                 Object[] out = (Object[]) ctx[5];
-                out[0] = unpackFrame((byte[]) ctx[1], ((Boolean) ctx[2]).booleanValue(), ((Integer) ctx[3]).intValue(), (Object[]) ctx[4]);
+                out[0] = unpackFrame((byte[]) ctx[1], ((Boolean) ctx[2]).booleanValue(), ((Integer) ctx[3]).intValue(), !"peek".equals(ctx[4]));
                 return out[0] != null;
             }
             if ("_pack".equals(action)) {
-                ((Object[]) ctx[7])[0] = packFrame(((Integer) ctx[1]).intValue(), ((Integer) ctx[2]).intValue(), ((Long) ctx[3]).longValue(), (byte[]) ctx[4], (byte[]) ctx[5], (byte[]) ctx[6]);
+                int suite = ctx.length >= 9 && ctx[8] instanceof Number ? ((Number) ctx[8]).intValue() : SUITE_AES_128_CTR_HMAC;
+                ((Object[]) ctx[7])[0] = packFrame(((Integer) ctx[1]).intValue(), ((Integer) ctx[2]).intValue(),
+                        (byte[]) ctx[4], (byte[]) ctx[5], (byte[]) ctx[6], suite);
                 return true;
             }
+            if ("_derive_session".equals(action)) {
+                ((Object[]) ctx[4])[0] = deriveSessionKeys((byte[]) ctx[1], (byte[]) ctx[2], ((Number) ctx[3]).intValue());
+                return ((Object[]) ctx[4])[0] != null;
+            }
+            if ("_handle_stream0_rpc".equals(action)) {
+                Object[] out = (Object[]) ctx[2];
+                return handleStream0Rpc((byte[]) ctx[1], out);
+            }
             if ("_handle_stream0".equals(action)) {
-                ((Object[]) ctx[5])[0] = handleStream0(((Integer) ctx[1]).intValue(), (byte[]) ctx[2], (byte[]) ctx[3], ((Integer) ctx[4]).intValue());
+                int suite = ctx.length >= 7 && ctx[6] instanceof Number ? ((Number) ctx[6]).intValue() : SUITE_AES_128_CTR_HMAC;
+                ((Object[]) ctx[5])[0] = handleStream0(((Integer) ctx[1]).intValue(), (byte[]) ctx[2], (byte[]) ctx[3], ((Integer) ctx[4]).intValue(), suite);
                 return ((Object[]) ctx[5])[0] != null;
             }
-            if ("_handshake_wire".equals(action)) {
-                ((Object[]) ctx[1])[0] = packFrame(MODE_HANDSHAKE, FLAG_RESPONSE, 0L, new byte[16], responseNonce(0), encodeNTLV(handshake(null)));
+            if ("_runtime_flags".equals(action)) {
+                ((Object[]) ctx[1])[0] = new Integer(runtimeFlags);
                 return true;
             }
             if ("_get_cached_plugin".equals(action)) {
@@ -158,15 +202,32 @@ public final class NoOneConnector extends ClassLoader {
                 return isAllowed((File) ctx[1], ctx[2]);
             } else return false;
             return true;
-        } catch (Throwable t) { return false; }
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private boolean isDuplexUplink(byte[] wire) {
+        return wire != null && wire.length >= 24 && wire[0] == magic[0] && wire[1] == magic[1]
+                && (wire[2] & 255) == 0x3F && (wire[3] & 255) == 0x40;
     }
 
     private boolean legacyFrameCall(Object[] ctx, int base) {
         if (ctx.length < base + 2 || !(ctx[base] instanceof byte[]) || !(ctx[base + 1] instanceof byte[][])) return false;
+        byte[] wire = (byte[]) ctx[base];
         byte[][] holder = (byte[][]) ctx[base + 1];
         int now = ctx.length >= base + 3 && ctx[base + 2] instanceof Integer ? ((Integer) ctx[base + 2]).intValue() : 0;
         try {
-            holder[0] = handleInboundFrame((byte[]) ctx[base], now);
+            if (isDuplexUplink(wire)) {
+                Object engine = muxEngine;
+                if (engine != null && engine.equals(new Object[]{"mux_duplex_up", wire, new Integer(now)})) {
+                    holder[0] = new byte[0];
+                    return true;
+                }
+                holder[0] = null;
+                return false;
+            }
+            holder[0] = handleInboundFrame(wire, now);
             return holder[0] != null;
         } catch (Throwable t) {
             holder[0] = null;
@@ -175,14 +236,35 @@ public final class NoOneConnector extends ClassLoader {
     }
 
     public byte[] handleInboundFrame(byte[] wire, int nowUnixSec) {
-        Object[] request = unpackFrame(wire, false, nowUnixSec, null);
+        Object[] request = unpackFrame(wire, false, nowUnixSec, true);
         if (request == null) return null;
         int mode = ((Integer) request[0]).intValue();
         if (mode != MODE_UNARY && mode != MODE_HANDSHAKE && mode != MODE_KEEPALIVE) return null;
-        return handleStream0(mode, (byte[]) request[2], (byte[]) request[3], nowUnixSec);
+        int suite = ((Integer) request[6]).intValue();
+        return handleStream0(mode, (byte[]) request[2], (byte[]) request[3], nowUnixSec, suite);
     }
 
-    private byte[] handleStream0(int mode, byte[] raw, byte[] traceId, int now) {
+    private boolean handleStream0Rpc(byte[] raw, Object[] out) {
+        Map plain = decodeMap(raw);
+        if (plain == null) return false;
+        Map response;
+        try {
+            response = dispatch(plain);
+        } catch (Throwable t) {
+            response = errorResp("exec_failed", t.toString());
+        }
+        boolean isErr = response != null && "error".equals(stringValue(response.get("status")));
+        byte[] payload = encodeNTLV(response);
+        if (payload.length > MAX_PAYLOAD - 4) {
+            isErr = true;
+            payload = encodeNTLV(errorResp("payload_too_large", "response exceeds 1 MiB frame limit"));
+        }
+        out[0] = payload;
+        if (out.length >= 2) out[1] = Boolean.valueOf(isErr);
+        return true;
+    }
+
+    private byte[] handleStream0(int mode, byte[] raw, byte[] traceId, int now, int suite) {
         Map plain = mode == MODE_KEEPALIVE ? new LinkedHashMap() : decodeMap(raw);
         if (plain == null) return null;
         Map response = null;
@@ -195,11 +277,34 @@ public final class NoOneConnector extends ClassLoader {
         }
         if (response != null && "error".equals(stringValue(response.get("status")))) responseFlags |= FLAG_ERROR;
         byte[] payload = mode == MODE_KEEPALIVE ? new byte[0] : encodeNTLV(response);
-        if (payload.length > 1048576) {
+        if (payload.length > MAX_PAYLOAD) {
             responseFlags = FLAG_RESPONSE | FLAG_ERROR;
             payload = encodeNTLV(errorResp("payload_too_large", "response exceeds 1 MiB frame limit"));
         }
-        return packFrame(mode, responseFlags, 0, traceId, responseNonce(now), payload);
+        return packFrame(mode, responseFlags, traceId, responseNonce(now), payload, suite);
+    }
+
+    private Object[] deriveSessionKeys(byte[] clientSalt, byte[] serverSalt, int suite) {
+        if (clientSalt == null || clientSalt.length != 16 || serverSalt == null || serverSalt.length != 16) return null;
+        if (suite != SUITE_AES_128_CTR_HMAC) return null;
+        byte[] seed = new byte[32];
+        System.arraycopy(clientSalt, 0, seed, 0, 16);
+        System.arraycopy(serverSalt, 0, seed, 16, 16);
+        byte[] c2eEnc = slice(hmacLabeled(prk, "nnep3/sess/c2e/enc", seed), 0, 16);
+        byte[] c2eMac = hmacLabeled(prk, "nnep3/sess/c2e/mac", seed);
+        byte[] c2eIv = slice(hmacLabeled(prk, "nnep3/sess/c2e/iv", seed), 0, 12);
+        byte[] e2cEnc = slice(hmacLabeled(prk, "nnep3/sess/e2c/enc", seed), 0, 16);
+        byte[] e2cMac = hmacLabeled(prk, "nnep3/sess/e2c/mac", seed);
+        byte[] e2cIv = slice(hmacLabeled(prk, "nnep3/sess/e2c/iv", seed), 0, 12);
+        return new Object[]{c2eEnc, c2eMac, c2eIv, e2cEnc, e2cMac, e2cIv};
+    }
+
+    private static byte[] hmacLabeled(byte[] key, String label, byte[] seed) {
+        byte[] lb = utf8Bytes(label);
+        byte[] msg = new byte[lb.length + seed.length];
+        System.arraycopy(lb, 0, msg, 0, lb.length);
+        System.arraycopy(seed, 0, msg, lb.length, seed.length);
+        return hmacSha256(key, msg);
     }
 
     private byte[] responseNonce(int nowUnixSec) {
@@ -210,26 +315,25 @@ public final class NoOneConnector extends ClassLoader {
         return nonce;
     }
 
-    private Object[] unpackFrame(byte[] wire, boolean expectResponse, int now, Object[] sequence) {
-        final int maxSkewSec = 120;
-        if (wire == null || wire.length < 72 || wire[0] != magic[0] || wire[1] != magic[1] || ((wire[2] >>> 4) & 15) != 2) return null;
+    private Object[] unpackFrame(byte[] wire, boolean expectResponse, int now, boolean recordReplay) {
+        if (wire == null || wire.length < MIN_FRAME_SIZE || wire[0] != magic[0] || wire[1] != magic[1]) return null;
+        if (((wire[2] >>> 4) & 15) != PROTOCOL_VER) return null;
+        int mode = wire[2] & 15;
+        if (mode > MODE_POLICY_SYNC) return null;
         int flags = wire[3] & 255;
         if (((flags & FLAG_RESPONSE) != 0) != expectResponse) return null;
-        int mode = wire[2] & 15;
-        if (mode > MODE_KEEPALIVE) return null;
-        for (int i = 0; i < 12; i++) if (wire[4 + i] != siteBaseId[i]) return null;
-        int payloadLen = readBE32(wire, 52);
-        if (payloadLen < 0 || payloadLen > 1048576 || payloadLen != wire.length - 72) return null;
+        int suite = wire[4] & 255;
+        if (suite != SUITE_AES_128_CTR_HMAC) return null;
+        int payloadLen = readBE24(wire, 5);
+        if (payloadLen < 0 || payloadLen > MAX_PAYLOAD || payloadLen != wire.length - MIN_FRAME_SIZE) return null;
         if ((mode == MODE_CLOSE || mode == MODE_KEEPALIVE) && payloadLen != 0) return null;
-        long streamId = readBE32(wire, 48) & 0xffffffffL;
-        byte[] nonce = slice(wire, 20, 12);
-        if (streamId == 0) {
-            long current = now != 0 ? now & 0xffffffffL : System.currentTimeMillis() / 1000L;
-            if (Math.abs(current - (readBE32(nonce, 0) & 0xffffffffL)) > maxSkewSec) return null;
-        }
-        byte[] tag = slice(hmacSha256(expectResponse ? e2cMacKey : c2eMacKey, wire, 0, wire.length - 16), 0, 16);
-        if (!constantTimeEquals(tag, wire, wire.length - 16, 16)) return null;
-        if (streamId == 0) {
+        for (int i = 0; i < 12; i++) if (wire[8 + i] != siteBaseId[i]) return null;
+        long current = now != 0 ? now & 0xffffffffL : System.currentTimeMillis() / 1000L;
+        if (Math.abs(current - (readBE32(wire, 24) & 0xffffffffL)) > 120L) return null;
+        byte[] tag = hmacWithSpec(expectResponse ? e2cMacSpec : c2eMacSpec, wire, 0, HEADER_SIZE + payloadLen);
+        if (!constantTimeEquals(tag, 0, wire, HEADER_SIZE + payloadLen, 16)) return null;
+        byte[] nonce = slice(wire, 24, 12);
+        if (recordReplay) {
             String key = hexEncode(nonce);
             synchronized (replayCache) {
                 if (replayCache.containsKey(key)) return null;
@@ -240,41 +344,94 @@ public final class NoOneConnector extends ClassLoader {
                 }
                 replayCache.put(key, Boolean.TRUE);
             }
-        } else if (sequence != null) {
-            synchronized (sequence) {
-                if (!((Boolean) sequence[9]).booleanValue()) {
-                    System.arraycopy(nonce, 0, sequence[2], 0, 4);
-                    sequence[9] = Boolean.TRUE;
-                }
-                long received = ((Long) sequence[3]).longValue() + 1L;
-                if (readBE64(nonce, 4) != received || !constantTimeEquals(slice(nonce, 0, 4), (byte[]) sequence[2])) return null;
-                sequence[3] = new Long(received);
-            }
         }
-        byte[] plain = chacha20Xor(expectResponse ? e2cEncKey : c2eEncKey, 1, nonce, wire, 56, payloadLen, null, 0);
-        return new Object[]{new Integer(mode), new Integer(flags), plain, slice(wire, 32, 16), new Long(streamId), nonce};
+        byte[] plain = new byte[payloadLen];
+        if (payloadLen > 0) {
+            aesCtrCrypt(expectResponse ? e2cEncSpec : c2eEncSpec, nonce, wire, HEADER_SIZE, payloadLen, plain, 0);
+        }
+        if ((flags & FLAG_GZIP) != 0 && plain.length > 0) {
+            plain = gunzip(plain);
+            if (plain == null) return null;
+        }
+        return new Object[]{new Integer(mode), new Integer(flags), plain, slice(wire, 36, 12), new Long(0L), nonce, new Integer(suite)};
     }
 
-    private byte[] packFrame(int mode, int flags, long streamId, byte[] traceId, byte[] nonce, byte[] plain) {
+    private byte[] packFrame(int mode, int flags, byte[] traceId, byte[] nonce, byte[] plain, int suite) {
+        if (suite != SUITE_AES_128_CTR_HMAC) throw new IllegalArgumentException("unsupported cipher suite");
         if (plain == null) plain = new byte[0];
-        if (plain.length > 1048576) throw new IllegalArgumentException("frame payload exceeds 1 MiB");
-        if ((mode == MODE_CLOSE || mode == MODE_KEEPALIVE) && plain.length != 0) throw new IllegalArgumentException("control frame payload must be empty");
+        if (plain.length > MAX_PAYLOAD) throw new IllegalArgumentException("frame payload exceeds 1 MiB");
+        if ((mode == MODE_CLOSE || mode == MODE_KEEPALIVE) && plain.length != 0) {
+            throw new IllegalArgumentException("control frame payload must be empty");
+        }
         int payloadLen = plain.length;
-        byte[] wire = new byte[56 + payloadLen + 16];
+        byte[] wire = new byte[HEADER_SIZE + payloadLen + 16];
         wire[0] = magic[0];
         wire[1] = magic[1];
-        wire[2] = (byte) ((2 << 4) | mode);
+        wire[2] = (byte) ((PROTOCOL_VER << 4) | (mode & 15));
         wire[3] = (byte) flags;
-        System.arraycopy(endpointId, 0, wire, 4, 16);
-        System.arraycopy(nonce, 0, wire, 20, 12);
-        if (traceId != null) System.arraycopy(traceId, 0, wire, 32, Math.min(16, traceId.length));
-        writeBE32(wire, 48, (int) streamId);
-        writeBE32(wire, 52, payloadLen);
+        wire[4] = (byte) suite;
+        writeBE24(wire, 5, payloadLen);
+        System.arraycopy(endpointId, 0, wire, 8, 16);
+        System.arraycopy(nonce, 0, wire, 24, 12);
+        if (traceId != null) System.arraycopy(traceId, 0, wire, 36, Math.min(12, traceId.length));
         boolean isResp = (flags & FLAG_RESPONSE) != 0;
-        chacha20Xor(isResp ? e2cEncKey : c2eEncKey, 1, nonce, plain, 0, payloadLen, wire, 56);
-        byte[] tag = hmacSha256(isResp ? e2cMacKey : c2eMacKey, wire, 0, 56 + payloadLen);
-        System.arraycopy(tag, 0, wire, 56 + payloadLen, 16);
+        if (payloadLen > 0) {
+            aesCtrCrypt(isResp ? e2cEncSpec : c2eEncSpec, nonce, plain, 0, payloadLen, wire, HEADER_SIZE);
+        }
+        byte[] tag = hmacWithSpec(isResp ? e2cMacSpec : c2eMacSpec, wire, 0, HEADER_SIZE + payloadLen);
+        System.arraycopy(tag, 0, wire, HEADER_SIZE + payloadLen, 16);
         return wire;
+    }
+
+    private static void aesCtrCrypt(SecretKeySpec keySpec, byte[] nonce12, byte[] src, int srcOff, int len, byte[] dst, int dstOff) {
+        try {
+            Cipher cipher = (Cipher) CIPHER_TL.get();
+            if (cipher == null) {
+                cipher = Cipher.getInstance("AES/CTR/NoPadding");
+                CIPHER_TL.set(cipher);
+            }
+            byte[] iv = new byte[16];
+            System.arraycopy(nonce12, 0, iv, 0, 12);
+            iv[15] = 1;
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec, new IvParameterSpec(iv));
+            cipher.doFinal(src, srcOff, len, dst, dstOff);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static byte[] hmacWithSpec(SecretKeySpec keySpec, byte[] data, int offset, int length) {
+        try {
+            Mac mac = (Mac) MAC_TL.get();
+            if (mac == null) {
+                mac = Mac.getInstance("HmacSHA256");
+                MAC_TL.set(mac);
+            }
+            mac.init(keySpec);
+            mac.update(data, offset, length);
+            return mac.doFinal();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static byte[] gunzip(byte[] data) {
+        try {
+            GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(data));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            int total = 0;
+            while ((n = gis.read(buf)) >= 0) {
+                total += n;
+                if (total > MAX_PAYLOAD) { gis.close(); return null; }
+                out.write(buf, 0, n);
+            }
+            gis.close();
+            return out.toByteArray();
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private String hostTrack() {
@@ -317,12 +474,14 @@ public final class NoOneConnector extends ClassLoader {
         caps.put("reverse_outbound", Boolean.FALSE);
         caps.put("stream_staged", Boolean.valueOf(muxEngine != null));
         caps.put("host_track", hostTrack());
+        caps.put("runtime_tier", "java5");
+        caps.put("cipher_suites", Arrays.asList(new Integer[]{new Integer(SUITE_AES_128_CTR_HMAC)}));
         return caps;
     }
 
     private Map handshake(Map request) {
-        if (request != null && longValue(request.get("ver"), 0L) != 2) {
-            return errorResp("version_mismatch", "handshake ver must be 2");
+        if (request != null && longValue(request.get("ver"), 0L) != PROTOCOL_VER) {
+            return errorResp("version_mismatch", "handshake ver must be 3");
         }
         Map response = successResp();
         Map runtime = runtimeInfo();
@@ -335,7 +494,7 @@ public final class NoOneConnector extends ClassLoader {
         limits.put("max_cached_plugins", new Integer(16));
         response.put("limits", limits);
         response.put("cached_plugins", cachedPluginList());
-        response.put("builtin_apis", Arrays.asList(new String[]{"sys.env_probe", "fs.stat_read", "log.tail"}));
+        response.put("builtin_apis", Arrays.asList(new String[]{"sys.env_probe"}));
         return response;
     }
 
@@ -353,7 +512,7 @@ public final class NoOneConnector extends ClassLoader {
             if (req.containsKey("meta")) out.put("meta", req.get("meta"));
             return out;
         }
-        if ("api.call".equals(op)) return callAPI(stringValue(req.get("method")), req.get("args") instanceof Map ? (Map) req.get("args") : new LinkedHashMap());
+        if ("api.call".equals(op)) return callAPI(stringValue(req.get("method")));
         if ("transport_stage".equals(op) || "transport_unstage".equals(op)) return handleTransport(req);
         if ("plugin_load".equals(op) || "plugin_list".equals(op) || "plugin_unload".equals(op)) return handlePluginCache(req);
         if ("plugin_exec".equals(op)) return handlePluginExec(req);
@@ -363,45 +522,49 @@ public final class NoOneConnector extends ClassLoader {
     private Map handleTransport(Map req) {
         if ("transport_unstage".equals(stringValue(req.get("op")))) {
             synchronized (transportLock) {
-                Object prev = muxEngine;
-                muxEngine = null;
-                if (prev != null) {
-                    try { prev.equals(new Object[]{"mux_shutdown"}); } catch (Throwable ignored) {}
-                }
-                Object hook = hostHook;
-                if (hook != null) {
-                    try { hook.equals(new Object[]{"uninstall_bridge"}); } catch (Throwable ignored) {}
-                }
+                teardownTransportLocked();
             }
             return transportResponse();
         }
-        if (muxEngine != null) return transportResponse();
         byte[] muxPayload = bytesValue(req.get("mux_payload"));
         byte[] bridgePayload = bytesValue(req.get("bridge_payload"));
         if (muxPayload == null || muxPayload.length == 0) return errorResp("stage_failed", "mux_payload is required");
         if (muxPayload.length > 262144 || (bridgePayload != null && bridgePayload.length > 262144)) {
             return errorResp("payload_too_large", "transport extension exceeds limit");
         }
-        if (!constantTimeEquals(bytesValue(req.get("mux_sha256")), sha256(muxPayload))) return errorResp("digest_mismatch", "mux_payload digest mismatch");
-        if (bridgePayload != null && !constantTimeEquals(bytesValue(req.get("bridge_sha256")), sha256(bridgePayload))) {
+        byte[] muxDigest = sha256(muxPayload);
+        if (!constantTimeEquals(bytesValue(req.get("mux_sha256")), muxDigest)) {
+            return errorResp("digest_mismatch", "mux_payload digest mismatch");
+        }
+        byte[] bridgeDigest = (bridgePayload != null && bridgePayload.length > 0) ? sha256(bridgePayload) : null;
+        if (bridgeDigest != null && !constantTimeEquals(bytesValue(req.get("bridge_sha256")), bridgeDigest)) {
             return errorResp("digest_mismatch", "bridge_payload digest mismatch");
         }
-        Object engine = null;
-        boolean bridgeInstalled = false;
         synchronized (transportLock) {
-            if (muxEngine != null) return transportResponse();
+            if (muxEngine != null && constantTimeEquals(stagedMuxSha, muxDigest)
+                    && ((stagedBridgeSha == null && bridgeDigest == null)
+                    || (stagedBridgeSha != null && bridgeDigest != null && constantTimeEquals(stagedBridgeSha, bridgeDigest)))) {
+                return transportResponse();
+            }
+            teardownTransportLocked();
+            Object engine = null;
+            boolean bridgeInstalled = false;
             try {
                 NoOneConnector loader = new NoOneConnector(NoOneConnector.class.getClassLoader());
                 Class cls = loader.definePluginClass(muxPayload);
                 engine = cls.newInstance();
-                if (!engine.equals(new Object[]{"mux_init", this, epochSalt, rng})) throw new IllegalStateException("mux engine initialization rejected");
-                if (bridgePayload != null && bridgePayload.length > 0) {
+                if (!engine.equals(new Object[]{"mux_init", this, epochSalt, rng})) {
+                    throw new IllegalStateException("mux engine initialization rejected");
+                }
+                if (bridgeDigest != null) {
                     Object hook = hostHook;
                     if (hook == null) throw new IllegalStateException("host bridge hook is unavailable");
                     bridgeInstalled = hook.equals(new Object[]{"install_bridge", stringValue(req.get("bridge_class")), bridgePayload, this});
                     if (!bridgeInstalled) throw new IllegalStateException("host bridge installation rejected");
                 }
                 muxEngine = engine;
+                stagedMuxSha = muxDigest;
+                stagedBridgeSha = bridgeDigest;
             } catch (Throwable t) {
                 if (bridgeInstalled) {
                     try { hostHook.equals(new Object[]{"uninstall_bridge"}); } catch (Throwable ignored) {}
@@ -415,6 +578,20 @@ public final class NoOneConnector extends ClassLoader {
         return transportResponse();
     }
 
+    private void teardownTransportLocked() {
+        Object prev = muxEngine;
+        muxEngine = null;
+        stagedMuxSha = null;
+        stagedBridgeSha = null;
+        if (prev != null) {
+            try { prev.equals(new Object[]{"mux_shutdown"}); } catch (Throwable ignored) {}
+        }
+        Object hook = hostHook;
+        if (hook != null) {
+            try { hook.equals(new Object[]{"uninstall_bridge"}); } catch (Throwable ignored) {}
+        }
+    }
+
     private Map transportResponse() {
         Map response = successResp();
         Map capabilities = buildCapabilities();
@@ -423,8 +600,7 @@ public final class NoOneConnector extends ClassLoader {
         return response;
     }
 
-    private Map callAPI(String method, Map args) {
-        if ("fs.stat_read".equals(method) || "log.tail".equals(method)) return fileAPI(method, args);
+    private Map callAPI(String method) {
         if (!"sys.env_probe".equals(method)) return errorResp("unknown_api", "unsupported declarative API: " + method);
         Map data = runtimeInfo();
         data.put("runtime", new LinkedHashMap(data));
@@ -444,17 +620,20 @@ public final class NoOneConnector extends ClassLoader {
         data.put("temp_dir", System.getProperty("java.io.tmpdir", ""));
         List mounts = new ArrayList();
         File[] roots = File.listRoots();
-        for (int i = 0; i < roots.length; i++) {
-            Map mount = new LinkedHashMap();
-            mount.put("path", roots[i].getAbsolutePath());
-            mounts.add(mount);
+        if (roots != null) {
+            for (int i = 0; i < roots.length; i++) {
+                Map mount = new LinkedHashMap();
+                mount.put("path", roots[i].getAbsolutePath());
+                mounts.add(mount);
+            }
         }
         data.put("mounts", mounts);
-        return successRespWithData(data);
+        Map response = successResp();
+        response.put("data", data);
+        return response;
     }
 
     private Map runtimeInfo() {
-        final int CAP_REACTIVE = 1;
         Map data = new LinkedHashMap();
         data.put("language", "java");
         data.put("version", System.getProperty("java.version", "1.5"));
@@ -472,7 +651,7 @@ public final class NoOneConnector extends ClassLoader {
         data.put("arch", System.getProperty("os.arch", "unknown"));
         data.put("work_dir", System.getProperty("user.dir", ""));
         data.put("path_sep", File.separator);
-        data.put("reactive", Boolean.valueOf((runtimeFlags & CAP_REACTIVE) != 0));
+        data.put("reactive", Boolean.valueOf((runtimeFlags & 1) != 0));
         return data;
     }
 
@@ -644,9 +823,7 @@ public final class NoOneConnector extends ClassLoader {
         }
         if (!ok) return errorResp("abi_mismatch", "plugin exec ABI rejected request");
         if (!ephemeral) {
-            synchronized (pluginCache) {
-                ((long[]) entry[6])[0]++;
-            }
+            synchronized (pluginCache) { ((long[]) entry[6])[0]++; }
         }
         Map response = successResp();
         response.put("data", out);
@@ -719,13 +896,12 @@ public final class NoOneConnector extends ClassLoader {
     }
 
     private static Map errorResp(String code, String detail) {
-        final int maxErrorDetail = 512;
         Map out = new LinkedHashMap();
         out.put("status", "error");
         out.put("error_code", code);
         out.put("error", code);
         if (detail != null && detail.length() > 0) {
-            if (detail.length() > maxErrorDetail) detail = detail.substring(0, maxErrorDetail);
+            if (detail.length() > 512) detail = detail.substring(0, 512);
             out.put("error_detail", detail);
         }
         return out;
@@ -822,8 +998,6 @@ public final class NoOneConnector extends ClassLoader {
         return false;
     }
 
-    private static final Object INVALID_NTLV = new Object();
-
     private static Object readValue(byte[] data, int[] offset, int depth, int[] elements) {
         if (depth > 16 || ++elements[0] > 16384 || offset[0] >= data.length) return INVALID_NTLV;
         int tag = data[offset[0]++] & 255;
@@ -883,104 +1057,6 @@ public final class NoOneConnector extends ClassLoader {
         try { return Long.parseLong(stringValue(value)); } catch (Throwable t) { return fallback; }
     }
 
-    private Map fileAPI(String method, Map args) {
-        boolean tail = "log.tail".equals(method);
-        String raw = stringValue(args.get("path"));
-        String action = stringValue(args.get("action"));
-        if (action.length() == 0) action = "read";
-        if (raw.length() == 0 && !tail && "list".equals(action)) raw = System.getProperty("user.dir", ".");
-        if (raw.length() == 0) return errorResp("invalid_argument", "path is required");
-        File target = new File(raw).getAbsoluteFile();
-        if (!isAllowed(target, allowedRootsValue(args.get("allowed_roots")))) return errorResp("permission_denied", "path outside allowed_roots");
-        if (!target.exists()) return errorResp("path_not_found", null);
-        if ("stat".equals(action)) return successRespWithData(fileStat(target));
-        if (target.isDirectory()) {
-            if (!"fs.stat_read".equals(method)) return errorResp("not_a_file", null);
-            File[] children = target.listFiles();
-            if (children == null) return errorResp("permission_denied", null);
-            List entries = new ArrayList();
-            int page = (int) Math.max(1L, longValue(args.get("page"), 1L));
-            int pageSize = (int) Math.max(1L, Math.min(500L, longValue(args.get("page_size"), 100L)));
-            int start = Math.min(children.length, (page - 1) * pageSize);
-            int end = Math.min(children.length, start + pageSize);
-            for (int i = start; i < end; i++) entries.add(fileStat(children[i]));
-            Map data = fileStat(target);
-            data.put("entries", entries);
-            data.put("total", new Integer(children.length));
-            data.put("page", new Integer(page));
-            data.put("page_size", new Integer(pageSize));
-            data.put("has_more", Boolean.valueOf(end < children.length));
-            return successRespWithData(data);
-        }
-        if (!target.isFile()) return errorResp("not_a_file", null);
-        long offset = longValue(args.get("offset"), tail ? target.length() : 0L);
-        long limit = longValue(args.get("limit"), longValue(args.get("length"), 65536L));
-        limit = Math.max(0L, Math.min(262144L, limit));
-        if (offset < 0L || offset > target.length()) return errorResp("invalid_range", null);
-        java.io.RandomAccessFile input = null;
-        try {
-            if ("fs.stat_read".equals(method) && "hash".equals(action)) {
-                Map data = fileStat(target);
-                fileDigest(target, "SHA-256", data);
-                fileDigest(target, "MD5", data);
-                return successRespWithData(data);
-            }
-            input = new java.io.RandomAccessFile(target, "r");
-            input.seek(offset);
-            byte[] content = new byte[(int) Math.min(limit, target.length() - offset)];
-            int count = input.read(content);
-            if (count < 0) count = 0;
-            if (count != content.length) content = slice(content, 0, count);
-            Map data = fileStat(target);
-            data.put("content", content);
-            data.put("offset", new Long(offset));
-            data.put("next_offset", new Long(offset + count));
-            data.put("eof", Boolean.valueOf(offset + count >= target.length()));
-            String algorithm = stringValue(args.get("hash_algorithm"));
-            if (algorithm.length() > 0) fileDigest(target, "md5".equals(algorithm) ? "MD5" : "SHA-256", data);
-            return successRespWithData(data);
-        } catch (Throwable t) {
-            return errorResp("io_error", t.toString());
-        } finally {
-            if (input != null) try { input.close(); } catch (Throwable ignored) {}
-        }
-    }
-
-    private Map successRespWithData(Map data) {
-        Map response = successResp();
-        response.put("data", data);
-        return response;
-    }
-
-    private static Map fileStat(File file) {
-        Map out = new LinkedHashMap();
-        long size = file.isDirectory() ? 0L : file.length();
-        out.put("ok", "1");
-        out.put("name", file.getName());
-        out.put("resolved_path", file.getAbsolutePath());
-        out.put("path", out.get("resolved_path"));
-        out.put("type", file.isDirectory() ? "dir" : "file");
-        out.put("file_size", new Long(size));
-        out.put("size", out.get("file_size"));
-        out.put("mtime", new Long(file.lastModified() / 1000L));
-        out.put("readable", Boolean.valueOf(file.canRead()));
-        out.put("writable", Boolean.valueOf(file.canWrite()));
-        return out;
-    }
-
-    private static void fileDigest(File file, String algorithm, Map out) throws Exception {
-        MessageDigest digest = MessageDigest.getInstance(algorithm);
-        java.io.FileInputStream input = new java.io.FileInputStream(file);
-        try {
-            byte[] buffer = new byte[65536];
-            int count;
-            while ((count = input.read(buffer)) >= 0) if (count > 0) digest.update(buffer, 0, count);
-        } finally {
-            input.close();
-        }
-        out.put("md5".equalsIgnoreCase(algorithm) ? "md5" : "sha256", hexEncode(digest.digest()));
-    }
-
     private static boolean isAllowed(File file, Object allowedRoots) {
         if (allowedRoots == null) return true;
         String roots = allowedRootsValue(allowedRoots);
@@ -1016,13 +1092,13 @@ public final class NoOneConnector extends ClassLoader {
     }
 
     private static boolean constantTimeEquals(byte[] a, byte[] b) {
-        return a != null && b != null && constantTimeEquals(a, b, 0, b.length);
+        return a != null && b != null && a.length == b.length && constantTimeEquals(a, 0, b, 0, b.length);
     }
 
-    private static boolean constantTimeEquals(byte[] a, byte[] b, int offset, int length) {
-        if (a == null || b == null || a.length != length || b.length - offset < length) return false;
+    private static boolean constantTimeEquals(byte[] a, int aOff, byte[] b, int bOff, int length) {
+        if (a == null || b == null || a.length - aOff < length || b.length - bOff < length) return false;
         int diff = 0;
-        for (int i = 0; i < length; i++) diff |= (a[i] ^ b[offset + i]) & 255;
+        for (int i = 0; i < length; i++) diff |= (a[aOff + i] ^ b[bOff + i]) & 255;
         return diff == 0;
     }
 
@@ -1031,50 +1107,16 @@ public final class NoOneConnector extends ClassLoader {
         catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 
-    public static byte[] hmacSha256(byte[] key, byte[] data) { return hmacSha256(key, data, 0, data.length); }
-
-    private static byte[] hmacSha256(byte[] key, byte[] data, int offset, int length) {
-        try {
-            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
-            mac.init(new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"));
-            mac.update(data, offset, length);
-            return mac.doFinal();
-        } catch (Exception e) { throw new IllegalStateException(e); }
+    public static byte[] hmacSha256(byte[] key, byte[] data) {
+        return hmacWithSpec(new SecretKeySpec(key, "HmacSHA256"), data, 0, data.length);
     }
 
-    public static byte[] chacha20Xor(byte[] key, int counter, byte[] nonce, byte[] src) {
-        return chacha20Xor(key, counter, nonce, src, 0, src.length, null, 0);
+    private static int readBE24(byte[] b, int off) {
+        return ((b[off] & 255) << 16) | ((b[off + 1] & 255) << 8) | (b[off + 2] & 255);
     }
 
-    private static byte[] chacha20Xor(byte[] key, int counter, byte[] nonce, byte[] src, int srcOff, int length, byte[] dst, int dstOff) {
-        if (dst == null) dst = new byte[length];
-        int[] state = new int[16];
-        int[] work = new int[16];
-        state[0] = 0x61707865; state[1] = 0x3320646e; state[2] = 0x79622d32; state[3] = 0x6b206574;
-        for (int i = 0; i < 8; i++) state[4 + i] = readLE32(key, i * 4);
-        state[13] = readLE32(nonce, 0); state[14] = readLE32(nonce, 4); state[15] = readLE32(nonce, 8);
-        byte[] block = new byte[64];
-        for (int off = 0; off < length; off += 64) {
-            state[12] = counter++;
-            System.arraycopy(state, 0, work, 0, 16);
-            for (int r = 0; r < 10; r++) {
-                quarterRound(work, 0, 4, 8, 12); quarterRound(work, 1, 5, 9, 13);
-                quarterRound(work, 2, 6, 10, 14); quarterRound(work, 3, 7, 11, 15);
-                quarterRound(work, 0, 5, 10, 15); quarterRound(work, 1, 6, 11, 12);
-                quarterRound(work, 2, 7, 8, 13); quarterRound(work, 3, 4, 9, 14);
-            }
-            for (int i = 0; i < 16; i++) writeLE32(block, i * 4, work[i] + state[i]);
-            int n = Math.min(64, length - off);
-            for (int i = 0; i < n; i++) dst[dstOff + off + i] = (byte) (src[srcOff + off + i] ^ block[i]);
-        }
-        return dst;
-    }
-
-    private static void quarterRound(int[] w, int a, int b, int c, int d) {
-        w[a] += w[b]; w[d] = Integer.rotateLeft(w[d] ^ w[a], 16);
-        w[c] += w[d]; w[b] = Integer.rotateLeft(w[b] ^ w[c], 12);
-        w[a] += w[b]; w[d] = Integer.rotateLeft(w[d] ^ w[a], 8);
-        w[c] += w[d]; w[b] = Integer.rotateLeft(w[b] ^ w[c], 7);
+    private static void writeBE24(byte[] b, int off, int value) {
+        b[off] = (byte) (value >>> 16); b[off + 1] = (byte) (value >>> 8); b[off + 2] = (byte) value;
     }
 
     private static int readBE32(byte[] b, int off) {
@@ -1090,17 +1132,10 @@ public final class NoOneConnector extends ClassLoader {
     }
 
     private static void writeBE32(ByteArrayOutputStream out, int value) {
-        byte[] data = new byte[4];
-        writeBE32(data, 0, value);
-        out.write(data, 0, 4);
-    }
-
-    private static int readLE32(byte[] b, int off) {
-        return (b[off] & 255) | ((b[off + 1] & 255) << 8) | ((b[off + 2] & 255) << 16) | ((b[off + 3] & 255) << 24);
-    }
-
-    private static void writeLE32(byte[] b, int off, int value) {
-        b[off] = (byte) value; b[off + 1] = (byte) (value >>> 8); b[off + 2] = (byte) (value >>> 16); b[off + 3] = (byte) (value >>> 24);
+        out.write((value >>> 24) & 255);
+        out.write((value >>> 16) & 255);
+        out.write((value >>> 8) & 255);
+        out.write(value & 255);
     }
 
     private static byte[] utf8Bytes(String s) {

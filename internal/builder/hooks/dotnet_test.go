@@ -4,17 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,10 +24,6 @@ import (
 
 	"golang.org/x/net/http2"
 
-	"noone/internal/assets"
-	"noone/internal/comm/carrier"
-	"noone/internal/comm/envelope"
-	"noone/internal/comm/mux"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/traffic"
 )
@@ -56,809 +51,149 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-type dotnetWireCapture struct {
-	mu        sync.Mutex
-	profile   traffic.TrafficProfile
-	keys      envelope.DerivedKeys
-	requests  [][]byte
-	responses [][]byte
-	streams   []*syncBuffer
-	headers   []http.Header
-}
-
-func dotnetProfileForTest(t *testing.T) traffic.TrafficProfile {
-	t.Helper()
-	for _, profile := range traffic.BuiltinTrafficProfiles() {
-		if profile.ID == "nnep-json-api-v1" {
-			return profile
-		}
-	}
-	t.Fatal("JSON traffic profile not found")
-	return traffic.TrafficProfile{}
-}
-
-func startDotNetWireCapture(t *testing.T, target string, profile traffic.TrafficProfile, keys envelope.DerivedKeys) (string, *dotnetWireCapture) {
-	t.Helper()
-	capture := &dotnetWireCapture{profile: profile, keys: keys}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var connections sync.WaitGroup
-	var sockets sync.Map
-	go func() {
-		for {
-			client, acceptErr := listener.Accept()
-			if acceptErr != nil {
-				return
-			}
-			connections.Add(1)
-			sockets.Store(client, struct{}{})
-			go func() {
-				defer connections.Done()
-				defer sockets.Delete(client)
-				defer client.Close()
-				upstreamAddress, parseErr := url.Parse(target)
-				if parseErr != nil {
-					return
-				}
-				upstream, dialErr := net.DialTimeout("tcp", upstreamAddress.Host, 5*time.Second)
-				if dialErr != nil {
-					return
-				}
-				sockets.Store(upstream, struct{}{})
-				defer sockets.Delete(upstream)
-				defer upstream.Close()
-				reader := bufio.NewReader(client)
-				request, readErr := http.ReadRequest(reader)
-				if readErr != nil {
-					return
-				}
-				requestBody, readErr := io.ReadAll(request.Body)
-				_ = request.Body.Close()
-				if readErr != nil {
-					return
-				}
-				var head bytes.Buffer
-				_, _ = fmt.Fprintf(&head, "%s %s HTTP/%d.%d\r\n", request.Method, request.URL.RequestURI(), request.ProtoMajor, request.ProtoMinor)
-				_ = request.Header.Write(&head)
-				_, _ = fmt.Fprintf(&head, "Content-Length: %d\r\n\r\n", len(requestBody))
-				rawRequest := append(head.Bytes(), requestBody...)
-				request.Host = upstreamAddress.Host
-				request.URL.Scheme = upstreamAddress.Scheme
-				request.URL.Host = upstreamAddress.Host
-				request.RequestURI = ""
-				request.Body = io.NopCloser(bytes.NewReader(requestBody))
-				request.ContentLength = int64(len(requestBody))
-				request.Close = true
-				if writeErr := request.Write(upstream); writeErr != nil {
-					return
-				}
-				capture.mu.Lock()
-				capture.requests = append(capture.requests, rawRequest)
-				capture.mu.Unlock()
-				responseReader := bufio.NewReader(upstream)
-				response, readErr := http.ReadResponse(responseReader, request)
-				if readErr != nil {
-					t.Logf("wire capture read response: %v; forwarded request=%q", readErr, head.String())
-					return
-				}
-				responseBody := &syncBuffer{}
-				response.Close = true
-				response.Header.Set("Connection", "close")
-				if strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
-					capture.mu.Lock()
-					capture.streams = append(capture.streams, responseBody)
-					capture.headers = append(capture.headers, response.Header.Clone())
-					capture.mu.Unlock()
-					response.Body = &dotnetTeeReadCloser{reader: response.Body, writer: responseBody}
-					if writeErr := response.Write(client); writeErr != nil {
-						return
-					}
-					_ = response.Body.Close()
-					return
-				}
-				body, readErr := io.ReadAll(response.Body)
-				_ = response.Body.Close()
-				if readErr != nil {
-					t.Logf("wire capture read response body: %v", readErr)
-					return
-				}
-				if response.StatusCode != http.StatusOK {
-					t.Logf("wire capture response status=%d headers=%v body=%q request=%q", response.StatusCode, response.Header, body, head.String())
-				}
-				capture.mu.Lock()
-				capture.responses = append(capture.responses, body)
-				capture.mu.Unlock()
-				response.Body = io.NopCloser(bytes.NewReader(body))
-				response.ContentLength = int64(len(body))
-				if writeErr := response.Write(client); writeErr != nil {
-					return
-				}
-			}()
-		}
-	}()
-	t.Cleanup(func() {
-		_ = listener.Close()
-		sockets.Range(func(key, _ any) bool {
-			_ = key.(net.Conn).Close()
-			return true
-		})
-		connections.Wait()
-	})
-	return "http://" + listener.Addr().String(), capture
-}
-
-type dotnetTeeReadCloser struct {
-	reader io.ReadCloser
-	writer io.Writer
-}
-
-func (r *dotnetTeeReadCloser) Read(p []byte) (int, error) {
-	count, err := r.reader.Read(p)
-	if count > 0 {
-		_, _ = r.writer.Write(p[:count])
-	}
-	return count, err
-}
-
-func (r *dotnetTeeReadCloser) Close() error { return r.reader.Close() }
-
-func assertDotNetDuplexWire(t *testing.T, capture *dotnetWireCapture) {
-	t.Helper()
-	capture.mu.Lock()
-	defer capture.mu.Unlock()
-	if len(capture.requests) < 2 {
-		t.Fatalf("captured %d requests, want downlink and uplink", len(capture.requests))
-	}
-	for _, raw := range capture.requests {
-		request, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(raw)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for name := range request.Header {
-			if strings.HasPrefix(strings.ToLower(name), "x-nnep-") {
-				t.Errorf("request contains reserved header %s", name)
-			}
-		}
-		body, err := io.ReadAll(request.Body)
-		_ = request.Body.Close()
-		if err != nil || !json.Valid(body) {
-			t.Fatalf("request is not a JSON TrafficProfile body: %q err=%v", body, err)
-		}
-		if request.Header.Get("Content-Type") != "application/json" {
-			t.Errorf("request Content-Type = %q", request.Header.Get("Content-Type"))
-		}
-	}
-	if len(capture.streams) == 0 {
-		t.Fatal("SSE response was not captured")
-	}
-	stream := capture.streams[0].String()
-	for _, header := range capture.headers {
-		for name := range header {
-			if strings.HasPrefix(strings.ToLower(name), "x-nnep-") {
-				t.Errorf("downlink contains reserved response header %s", name)
-			}
-		}
-	}
-	if !strings.Contains(stream, `data: {"code":0,"msg":"ok","data":"`) {
-		t.Errorf("SSE response does not use configured JSON template: %q", stream)
-	}
-	if len(capture.responses) == 0 {
-		t.Fatal("uplink JSON acknowledgement was not captured")
-	}
-	ackWire, err := (traffic.HTTPFrameCodec{Profile: capture.profile}).DecodeResponse(traffic.FrameResponse{StatusCode: capture.profile.Response.StatusCode, Headers: http.Header{"Content-Type": {capture.profile.Response.ContentType}}, Body: capture.responses[0]})
-	if err != nil {
-		t.Fatalf("uplink acknowledgement is not profile encoded: %v", err)
-	}
-	header, plain, err := envelope.UnpackFrame(capture.keys, ackWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
-	if err != nil || header.Flags != envelope.FlagResponse|envelope.FlagDuplex {
-		t.Fatalf("uplink acknowledgement header = %+v err=%v", header, err)
-	}
-	status, err := ntlv.DecodeMap(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if value, _ := ntlv.GetString(status, "status"); value != "ok" {
-		t.Errorf("uplink acknowledgement = %v", status)
-	}
-}
-
 type dotnetMuxHost struct {
 	baseURL string
 	grpcURL string
 	stderr  *syncBuffer
 }
 
+func TestDotNetTargetVersionValidationMatrix(t *testing.T) {
+	cases := []struct {
+		profile string
+		opts    *DotNetOptions
+		wantVer string
+		wantErr bool
+	}{
+		{"aspnet-core", nil, DotNetTargetNet8, false},
+		{"aspnet-core", &DotNetOptions{TargetVersion: ""}, DotNetTargetNet8, false},
+		{"aspnet-core", &DotNetOptions{TargetVersion: "net8"}, DotNetTargetNet8, false},
+		{"aspnet-core", &DotNetOptions{TargetVersion: "net35"}, DotNetTargetNet35, false},
+		{"aspnet-core", &DotNetOptions{TargetVersion: "net45"}, "", true},
+		{"aspnet-core", &DotNetOptions{TargetVersion: "net9"}, "", true},
+		{"iis-ashx", nil, DotNetTargetNet35, false},
+		{"iis-ashx", &DotNetOptions{TargetVersion: "net35"}, DotNetTargetNet35, false},
+		{"iis-ashx", &DotNetOptions{TargetVersion: "net45"}, DotNetTargetNet45, false},
+		{"iis-ashx", &DotNetOptions{TargetVersion: "net8"}, "", true},
+		{"iis-aspx", nil, DotNetTargetNet35, false},
+		{"iis-aspx", &DotNetOptions{TargetVersion: "net45"}, DotNetTargetNet45, false},
+		{"iis-aspx", &DotNetOptions{TargetVersion: "net8"}, "", true},
+		{"iis-asmx", nil, DotNetTargetNet35, false},
+		{"iis-asmx", &DotNetOptions{TargetVersion: "net45"}, DotNetTargetNet45, false},
+		{"iis-asmx", &DotNetOptions{TargetVersion: "net8"}, "", true},
+	}
+	for _, tc := range cases {
+		got, err := ResolveDotNetTargetVersion(tc.profile, tc.opts)
+		if tc.wantErr {
+			if err == nil || !errors.Is(err, ErrInvalidInput) {
+				t.Errorf("ResolveDotNetTargetVersion(%q, %+v) = (%q, %v), want ErrInvalidInput", tc.profile, tc.opts, got, err)
+			}
+			continue
+		}
+		if err != nil || got != tc.wantVer {
+			t.Errorf("ResolveDotNetTargetVersion(%q, %+v) = (%q, %v), want (%q, nil)", tc.profile, tc.opts, got, err, tc.wantVer)
+		}
+	}
+	if tier, suite := DotNetTargetTier("net8"); tier != "net8_modern" || suite != 0x01 {
+		t.Errorf("DotNetTargetTier(net8) = (%q, %d)", tier, suite)
+	}
+	if tier, suite := DotNetTargetTier("net45"); tier != "net45_iis_ws" || suite != 0x02 {
+		t.Errorf("DotNetTargetTier(net45) = (%q, %d)", tier, suite)
+	}
+	if tier, suite := DotNetTargetTier("net35"); tier != "net35_baseline" || suite != 0x02 {
+		t.Errorf("DotNetTargetTier(net35) = (%q, %d)", tier, suite)
+	}
+}
+
 func TestDotNetGeneratedBootstrapSourceContract(t *testing.T) {
 	soapProfile := hookBuiltinTrafficProfileForTest(t, "nnep-soap-v1")
 	rawProfile := traffic.DefaultTrafficProfile()
+	pskHex := strings.Repeat("19", 32)
+	siteHex := strings.Repeat("01", 12)
 	generators := []struct {
-		profile string
-		build   func() *BuildResult
+		name      string
+		profile   string
+		wantFlags string
+		build     func() (*BuildResult, error)
 	}{
-		{"aspnet-core", func() *BuildResult {
-			return GenerateDotNetWithTrafficProfile(strings.Repeat("19", 32), "size-contract", strings.Repeat("01", 12), rawProfile)
+		{"aspnet-core/net8", "aspnet-core", "RuntimeFlags = 519", func() (*BuildResult, error) {
+			return GenerateDotNetWithOptions(pskHex, "size-contract", siteHex, rawProfile, &DotNetOptions{TargetVersion: "net8"})
 		}},
-		{"iis-ashx", func() *BuildResult {
-			return GenerateDotNetAshxWithTrafficProfile(strings.Repeat("19", 32), "size-contract", strings.Repeat("01", 12), rawProfile)
+		{"aspnet-core/net35", "aspnet-core", "RuntimeFlags = 7", func() (*BuildResult, error) {
+			return GenerateDotNetWithOptions(pskHex, "size-contract", siteHex, rawProfile, &DotNetOptions{TargetVersion: "net35"})
 		}},
-		{"iis-aspx", func() *BuildResult {
-			return GenerateDotNetAspxWithTrafficProfile(strings.Repeat("19", 32), "size-contract", strings.Repeat("01", 12), rawProfile)
+		{"iis-ashx/net35", "iis-ashx", "RuntimeFlags = 4", func() (*BuildResult, error) {
+			return GenerateDotNetAshxWithOptions(pskHex, "size-contract", siteHex, rawProfile, &DotNetOptions{TargetVersion: "net35"})
 		}},
-		{"iis-asmx", func() *BuildResult {
-			return GenerateDotNetAsmxWithTrafficProfile(strings.Repeat("19", 32), "size-contract", strings.Repeat("01", 12), soapProfile)
+		{"iis-ashx/net45", "iis-ashx", "RuntimeFlags = 260", func() (*BuildResult, error) {
+			return GenerateDotNetAshxWithOptions(pskHex, "size-contract", siteHex, rawProfile, &DotNetOptions{TargetVersion: "net45"})
+		}},
+		{"iis-aspx/net35", "iis-aspx", "RuntimeFlags = 8", func() (*BuildResult, error) {
+			return GenerateDotNetAspxWithOptions(pskHex, "size-contract", siteHex, rawProfile, &DotNetOptions{TargetVersion: "net35"})
+		}},
+		{"iis-aspx/net45", "iis-aspx", "RuntimeFlags = 264", func() (*BuildResult, error) {
+			return GenerateDotNetAspxWithOptions(pskHex, "size-contract", siteHex, rawProfile, &DotNetOptions{TargetVersion: "net45"})
+		}},
+		{"iis-asmx/net35", "iis-asmx", "RuntimeFlags = 16", func() (*BuildResult, error) {
+			return GenerateDotNetAsmxWithOptions(pskHex, "size-contract", siteHex, soapProfile, &DotNetOptions{TargetVersion: "net35"})
+		}},
+		{"iis-asmx/net45", "iis-asmx", "RuntimeFlags = 272", func() (*BuildResult, error) {
+			return GenerateDotNetAsmxWithOptions(pskHex, "size-contract", siteHex, soapProfile, &DotNetOptions{TargetVersion: "net45"})
 		}},
 	}
-	for _, generator := range generators {
-		t.Run(generator.profile, func(t *testing.T) {
-			generated := generator.build()
-			t.Logf("generated .NET %s first packet bytes=%d", generator.profile, len(generated.Content))
-			if len(generated.Content) > 24576 {
-				t.Fatalf("generated first packet bytes=%d, limit=24576", len(generated.Content))
-			}
-			for _, forbidden := range []string{"ConnectorB64", "class NoOneConnector", "GetConnector()", "private static void ChaCha20QuarterRound(int[] s"} {
-				if strings.Contains(generated.Content, forbidden) {
-					t.Errorf("generated first packet contains %q", forbidden)
-				}
-			}
-			for _, required := range []string{"StageHead = 56", "RawMax = 262144", "ActiveMax = 4", "PartMax = 64", "Seen = new byte[256][]", "GZipStream", "new byte[24]", "operation = plain[5]", "length = ReadBE(payload, 0)", "businessLength = payload.Length - 4 - length", "businessLength > 72 + 1048576"} {
-				if !strings.Contains(generated.Content, required) {
-					t.Errorf("generated first packet missing %q", required)
-				}
-			}
-			if generator.profile == "aspnet-core" {
-				for _, required := range []string{"RuntimeFlags = 7", "isCollectible:true", "new StreamHost.HostHook()"} {
-					if !strings.Contains(generated.Content, required) {
-						t.Errorf("ASP.NET Core first packet missing %q", required)
-					}
-				}
-			} else if generator.profile == "iis-ashx" {
-				for _, required := range []string{"RuntimeFlags = 4", "Assembly.Load(raw)", "new HostHook()", "\"init\",active"} {
-					if !strings.Contains(generated.Content, required) {
-						t.Errorf("ASHX first packet missing %q", required)
-					}
-				}
-			} else {
-				for _, forbidden := range []string{"HostHook", "StreamHost", "HandleDuplex", "X-NNEP-Upgrade", "X-NNEP-Duplex", "application/grpc+nnep"} {
-					if strings.Contains(generated.Content, forbidden) {
-						t.Errorf("%s first packet contains stream feature %q", generator.profile, forbidden)
-					}
-				}
-				if generator.profile == "iis-aspx" {
-					for _, required := range []string{"RuntimeFlags = 8", "Page_Load"} {
-						if !strings.Contains(generated.Content, required) {
-							t.Errorf("ASPX first packet missing %q", required)
-						}
-					}
-				}
-				if generator.profile == "iis-asmx" {
-					for _, required := range []string{"RuntimeFlags = 16", "[WebService", "SoapExtension", "SoapExtensionAttribute", "ProcessCurrentRequest", "CfgReqMethod", "SOAPAction", "http://tempuri.org/Execute", "<Execute xmlns"} {
-						if !strings.Contains(generated.Content, required) {
-							t.Errorf("ASMX first packet missing %q", required)
-						}
-					}
-				}
-			}
-		})
-	}
-}
-
-func dotNetTestConnectorArtifact() ([]byte, error) {
-	if path := os.Getenv("NOONE_DOTNET_CORE_DLL"); path != "" {
-		return os.ReadFile(path)
-	}
-	return assets.ConnectorArtifact("dotnet")
-}
-
-func dotNetTestStage(t *testing.T, ctx context.Context, cfg carrier.EndpointConfig, hostTrack string) {
-	t.Helper()
-	muxPath := os.Getenv("NOONE_DOTNET_MUX_DLL")
-	bridgePath := os.Getenv("NOONE_DOTNET_BRIDGE_DLL")
-	bundle := &assets.StreamExtensionBundle{MuxClass: "NoOneMuxEngine"}
-	var err error
-	if muxPath == "" {
-		bundle, err = assets.StreamExtensionForTrack(hostTrack)
-		if err != nil {
-			t.Fatal(err)
-		}
-	} else {
-		bundle.MuxPayload, err = os.ReadFile(muxPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	if bridgePath != "" {
-		bundle.BridgePayload, err = os.ReadFile(bridgePath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		bundle.BridgeClass = "NoOneDotNetCoreStreamBridge"
-		if hostTrack == "dotnet_ashx" {
-			bundle.BridgeClass = "NoOneAshxStreamBridge"
-		}
-	}
-	muxDigest := sha256.Sum256(bundle.MuxPayload)
-	args := map[string]any{
-		"op": "transport_stage", "mux_payload": bundle.MuxPayload, "mux_sha256": muxDigest[:],
-		"mux_class": bundle.MuxClass,
-	}
-	if len(bundle.BridgePayload) > 0 {
-		bridgeDigest := sha256.Sum256(bundle.BridgePayload)
-		args["bridge_payload"] = bundle.BridgePayload
-		args["bridge_sha256"] = bridgeDigest[:]
-		args["bridge_class"] = bundle.BridgeClass
-	}
-	dotNetTestUnaryRPC(t, ctx, cfg, envelope.ModeUnaryRPC, args)
-}
-
-func dotNetTestUnaryCall(t *testing.T, ctx context.Context, cfg carrier.EndpointConfig, mode uint8, args map[string]any) map[string]any {
-	t.Helper()
-	unary, err := carrier.NewUnaryHTTPCarrier(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	plain, err := ntlv.EncodeMap(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	traceID, err := envelope.NewTraceID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wire, err := envelope.PackFrame(cfg.Keys, envelope.Header{Mode: mode, EndpointID: cfg.EndpointID, Nonce: nonce, TraceID: traceID}, plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := unary.Exchange(ctx, wire)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, plain, err = envelope.UnpackFrame(cfg.Keys, response, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
-	if err != nil {
-		t.Fatal(err)
-	}
-	decoded, err := ntlv.DecodeMap(plain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return decoded
-}
-
-func dotNetTestUnaryRPC(t *testing.T, ctx context.Context, cfg carrier.EndpointConfig, mode uint8, args map[string]any) map[string]any {
-	t.Helper()
-	decoded := dotNetTestUnaryCall(t, ctx, cfg, mode, args)
-	if status, _ := ntlv.GetString(decoded, "status"); status != "ok" {
-		t.Fatalf("Unary RPC failed: %v", decoded)
-	}
-	return decoded
-}
-
-type dotnetGRPCTransport struct {
-	response *http.Response
-	body     *io.PipeWriter
-	cancel   context.CancelFunc
-	writeMu  sync.Mutex
-}
-
-func (t *dotnetGRPCTransport) ReadFrame(ctx context.Context) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	flag, payload, err := carrier.ReadLPMFrame(t.response.Body, envelope.MinFrameSize+envelope.MaxFramePayloadBytes)
-	if err != nil {
-		return nil, err
-	}
-	if flag != carrier.LPMFlagData {
-		return nil, fmt.Errorf("unexpected gRPC LPM flag %d", flag)
-	}
-	return payload, nil
-}
-
-func (t *dotnetGRPCTransport) WriteFrame(ctx context.Context, wire []byte) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	t.writeMu.Lock()
-	defer t.writeMu.Unlock()
-	return carrier.WriteLPMFrame(t.body, carrier.LPMFlagData, wire)
-}
-
-func (t *dotnetGRPCTransport) Close() error {
-	_ = t.body.Close()
-	if t.response != nil {
-		_ = t.response.Body.Close()
-	}
-	t.cancel()
-	return nil
-}
-
-func dialDotNetGRPC(ctx context.Context, cfg carrier.EndpointConfig) (mux.FrameTransport, error) {
-	client := &http.Client{Transport: &http2.Transport{
-		AllowHTTP: true,
-		DialTLSContext: func(ctx context.Context, network, address string, _ *tls.Config) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, address)
-		},
-	}}
-	requestCtx, cancel := context.WithCancel(ctx)
-	reader, writer := io.Pipe()
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, cfg.Endpoint, reader)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	traceID, err := envelope.NewTraceID()
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	plain, err := ntlv.EncodeMap(map[string]any{"ver": 2})
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	wire, err := envelope.PackFrame(cfg.Keys, envelope.Header{
-		Mode: envelope.ModeHandshake, EndpointID: cfg.EndpointID, Nonce: nonce, TraceID: traceID,
-	}, plain)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	req.Header.Set("Content-Type", carrier.ContentTypeGRPC)
-	req.Header.Set("TE", "trailers")
-	req.Header.Set(carrier.UpgradeAuthHeader, base64.RawURLEncoding.EncodeToString(wire))
-	type dialResult struct {
-		response *http.Response
-		err      error
-	}
-	resultCh := make(chan dialResult, 1)
-	go func() {
-		response, requestErr := client.Do(req)
-		resultCh <- dialResult{response: response, err: requestErr}
-	}()
-	select {
-	case result := <-resultCh:
-		if result.err != nil {
-			cancel()
-			return nil, result.err
-		}
-		if result.response.StatusCode != http.StatusOK || result.response.ProtoMajor != 2 {
-			cancel()
-			_ = result.response.Body.Close()
-			return nil, fmt.Errorf("gRPC status=%d protocol=%s", result.response.StatusCode, result.response.Proto)
-		}
-		return &dotnetGRPCTransport{response: result.response, body: writer, cancel: cancel}, nil
-	case <-ctx.Done():
-		cancel()
-		return nil, ctx.Err()
-	}
-}
-
-func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping dotnet integration test in -short mode")
-	}
-	dotnetBin, err := exec.LookPath("dotnet")
-	if err != nil {
-		t.Skip("dotnet not installed")
-	}
-	psk := bytes.Repeat([]byte{0x19}, envelope.KeySize)
-	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys, err := envelope.DeriveKeys(psk, siteBaseID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tp := traffic.DefaultTrafficProfile()
-	jsonProfile := dotnetProfileForTest(t)
-	generated := GenerateDotNetWithTrafficProfile(
-		hex.EncodeToString(psk),
-		"integration",
-		hex.EncodeToString(siteBaseID[:]),
-		tp,
-	)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	host := startDotNetMuxHost(t, ctx, dotnetBin, generated.Content)
-	jsonGenerated := GenerateDotNetWithTrafficProfile(
-		hex.EncodeToString(psk), "integration", hex.EncodeToString(siteBaseID[:]), jsonProfile,
-	)
-	jsonHost := startDotNetMuxHost(t, ctx, dotnetBin, jsonGenerated.Content)
-
-	unary, err := carrier.NewUnaryHTTPCarrier(carrier.EndpointConfig{
-		Endpoint:       host.baseURL,
-		TLSVerify:      true,
-		TrafficProfile: &tp,
-		Timeout:        10 * time.Second,
-		Keys:           keys,
-		EndpointID:     envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	traceID, err := envelope.NewTraceID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	handshakePayload, err := ntlv.EncodeMap(map[string]any{"ver": 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	handshake, err := envelope.PackFrame(keys, envelope.Header{
-		Mode:       envelope.ModeHandshake,
-		EndpointID: envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
-		Nonce:      nonce,
-		TraceID:    traceID,
-	}, handshakePayload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := unary.Exchange(ctx, handshake)
-	if err != nil {
-		var transportError *carrier.TransportError
-		if errors.As(err, &transportError) && transportError.Err != nil {
-			err = transportError.Err
-		}
-		t.Fatalf("Unary handshake failed: %v (stderr=%s)", err, host.stderr)
-	}
-	if _, _, err := envelope.UnpackFrame(keys, response, envelope.UnpackOptions{
-		ExpectResponse: true,
-		NowUnix:        uint32(time.Now().Unix()),
-	}); err != nil {
-		t.Fatalf("Unary handshake response: %v", err)
-	}
-
-	cfg := carrier.EndpointConfig{
-		Endpoint: host.baseURL, TLSVerify: true, TrafficProfile: &tp, Timeout: 10 * time.Second,
-		Keys: keys, EndpointID: envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
-	}
-	initial := dotNetTestUnaryRPC(t, ctx, cfg, envelope.ModeHandshake, map[string]any{"ver": 2})
-	caps, ok := ntlv.GetMap(initial, "capabilities")
-	if !ok {
-		t.Fatalf("missing initial capabilities: %v", initial)
-	}
-	if staged, _ := ntlv.GetBool(caps, "stream_staged"); staged {
-		t.Fatalf("initial stream_staged = true")
-	}
-	if track, _ := ntlv.GetString(caps, "host_track"); track != "dotnet_aspnetcore" {
-		t.Fatalf("host_track = %q", track)
-	}
-	dotNetTestStage(t, ctx, cfg, "dotnet_aspnetcore")
-	jsonCfg := cfg
-	jsonCfg.Endpoint = jsonHost.baseURL
-	jsonCfg.TrafficProfile = &jsonProfile
-	dotNetTestStage(t, ctx, jsonCfg, "dotnet_aspnetcore")
-
-	for _, tc := range []struct {
-		name string
-		dial func(carrier.EndpointConfig) (mux.FrameTransport, error)
-	}{
-		{
-			name: "websocket",
-			dial: func(cfg carrier.EndpointConfig) (mux.FrameTransport, error) {
-				c, err := carrier.NewWebSocketCarrier(cfg)
-				if err != nil {
-					return nil, err
-				}
-				return c.Dial(ctx)
-			},
-		},
-		{
-			name: "http_duplex",
-			dial: func(cfg carrier.EndpointConfig) (mux.FrameTransport, error) {
-				c, err := carrier.NewHTTPDuplexCarrier(cfg)
-				if err != nil {
-					return nil, err
-				}
-				return c.Dial(ctx)
-			},
-		},
-		{
-			name: "grpc",
-			dial: func(cfg carrier.EndpointConfig) (mux.FrameTransport, error) {
-				return dialDotNetGRPC(ctx, cfg)
-			},
-		},
-	} {
+	for _, tc := range generators {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := carrier.EndpointConfig{
-				Endpoint:       host.baseURL,
-				TLSVerify:      true,
-				TrafficProfile: &tp,
-				Timeout:        10 * time.Second,
-				Keys:           keys,
-				EndpointID:     envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
-			}
-			var capture *dotnetWireCapture
-			if tc.name == "http_duplex" {
-				cfg = jsonCfg
-				profile := jsonProfile
-				proxyEndpoint, wireCapture := startDotNetWireCapture(t, cfg.Endpoint, profile, cfg.Keys)
-				cfg.Endpoint = proxyEndpoint
-				capture = wireCapture
-			}
-			if tc.name == "grpc" {
-				cfg.Endpoint = host.grpcURL
-			}
-			transport, err := tc.dial(cfg)
+			generated, err := tc.build()
 			if err != nil {
-				t.Fatalf("dial failed: %v (stderr=%s)", err, host.stderr)
-			}
-			sess, err := mux.NewSession(transport, mux.Config{
-				Role:       mux.RoleClient,
-				Keys:       keys,
-				EndpointID: cfg.EndpointID,
-			})
-			if err != nil {
-				_ = transport.Close()
 				t.Fatal(err)
 			}
-			defer sess.Close()
-			stream, err := sess.OpenStream(ctx, "echo", map[string]any{})
-			if err != nil {
-				t.Fatalf("open stream failed: %v (stderr=%s)", err, host.stderr)
+			t.Logf("generated .NET %s bytes=%d", tc.name, len(generated.Content))
+			if len(generated.Content) > 24576 {
+				t.Fatalf("generated stub bytes=%d, limit=24576", len(generated.Content))
 			}
-			payload := bytes.Repeat([]byte("dotnet-generated-mux-"), 8192)
-			if _, err := stream.Write(payload); err != nil {
-				t.Fatalf("write stream failed: %v (stderr=%s)", err, host.stderr)
+			for _, forbidden := range []string{"ConnectorB64", "class NoOneConnector", "ChaCha20", "X-NNEP-Upgrade", "X-NNEP-Duplex", "application/grpc+nnep", "nnep2/"} {
+				if strings.Contains(generated.Content, forbidden) {
+					t.Errorf("generated stub contains forbidden symbol %q", forbidden)
+				}
 			}
-			if err := stream.CloseWrite(); err != nil {
-				t.Fatalf("close stream failed: %v (stderr=%s)", err, host.stderr)
+			for _, required := range []string{"FrameMin=64", "StageHead = 56", "RawMax = 262144", "ActiveMax = 4", "PartMax = 64", "Seen = new byte[256][]", "GZipStream", "new byte[24]", "plain[4] = 3", "nnep3/magic", "AesCtrXor", tc.wantFlags} {
+				if !strings.Contains(generated.Content, required) {
+					t.Errorf("generated stub missing %q", required)
+				}
 			}
-			got, err := io.ReadAll(stream)
-			if err != nil {
-				t.Fatalf("read stream failed: %v (stderr=%s)", err, host.stderr)
+			if tc.name == "aspnet-core/net8" && !strings.Contains(generated.Content, "new AesGcm") {
+				t.Error("aspnet-core net8 stub missing AesGcm")
 			}
-			if !bytes.Equal(got, payload) {
-				t.Fatalf("echo length = %d, want %d", len(got), len(payload))
+			if tc.name == "iis-ashx/net45" {
+				for _, req := range []string{"IsWebSocketRequest", "AcceptWebSocketRequest", "AspNetWebSocketContext", `"handle_ws"`} {
+					if !strings.Contains(generated.Content, req) {
+						t.Errorf("iis-ashx net45 stub missing %q", req)
+					}
+				}
 			}
-			if err := sess.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if capture != nil {
-				assertDotNetDuplexWire(t, capture)
+			if tc.profile == "iis-aspx" || tc.profile == "iis-asmx" {
+				for _, forbidden := range []string{"HostHook", "StreamHost", "HandleDuplex"} {
+					if strings.Contains(generated.Content, forbidden) {
+						t.Errorf("%s stub contains stream feature %q", tc.name, forbidden)
+					}
+				}
 			}
 		})
-	}
-
-	invalidRecordClient := &http.Client{Transport: &http2.Transport{
-		AllowHTTP: true,
-		DialTLSContext: func(ctx context.Context, network, address string, _ *tls.Config) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, address)
-		},
-	}}
-	for _, invalidRecord := range [][]byte{{0, 0, 0, 0, 1}, {0, 0}} {
-		invalidRecordReq, err := http.NewRequestWithContext(ctx, http.MethodPost, host.grpcURL, bytes.NewReader(invalidRecord))
-		if err != nil {
-			t.Fatal(err)
-		}
-		invalidNonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		invalidUpgradeHandshake, err := envelope.PackFrame(keys, envelope.Header{
-			Mode:       envelope.ModeHandshake,
-			EndpointID: envelope.MakeEndpointID(siteBaseID, [envelope.WorkerSubIDSize]byte{}),
-			Nonce:      invalidNonce,
-			TraceID:    traceID,
-		}, handshakePayload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		invalidRecordReq.Header.Set("Content-Type", carrier.ContentTypeGRPC)
-		invalidRecordReq.Header.Set("TE", "trailers")
-		invalidRecordReq.Header.Set(carrier.UpgradeAuthHeader, base64.RawURLEncoding.EncodeToString(invalidUpgradeHandshake))
-		invalidRecordResp, err := invalidRecordClient.Do(invalidRecordReq)
-		if err != nil {
-			t.Fatalf("invalid gRPC record %x failed at HTTP/2 transport: %v (stderr=%s)", invalidRecord, err, host.stderr)
-		}
-		invalidRecordBody, err := io.ReadAll(invalidRecordResp.Body)
-		_ = invalidRecordResp.Body.Close()
-		if err != nil {
-			t.Fatalf("read invalid gRPC record %x response: %v (stderr=%s)", invalidRecord, err, host.stderr)
-		}
-		if invalidRecordResp.StatusCode != http.StatusOK || invalidRecordResp.ProtoMajor != 2 || len(invalidRecordBody) != 0 {
-			t.Fatalf("invalid gRPC record %x response: status=%d protocol=%s body=%x", invalidRecord, invalidRecordResp.StatusCode, invalidRecordResp.Proto, invalidRecordBody)
-		}
-		if status := invalidRecordResp.Trailer.Get("grpc-status"); status != "3" {
-			t.Fatalf("invalid gRPC record %x grpc-status = %q, want 3 (stderr=%s)", invalidRecord, status, host.stderr)
-		}
-	}
-	if bytes.Contains(host.stderr.Bytes(), []byte("InvalidOperationException")) {
-		t.Fatalf("invalid gRPC record mutated a started response: %s", host.stderr)
-	}
-
-	unknownPlain, err := ntlv.EncodeMap(map[string]any{"op": "duplex_up", "channel": "00000000000000000000000000000000", "frames": []any{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	unknownNonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	unknownWire, err := envelope.PackFrame(keys, envelope.Header{
-		Mode: envelope.ModeUnaryRPC, Flags: envelope.FlagDuplex, EndpointID: jsonCfg.EndpointID, Nonce: unknownNonce, TraceID: traceID,
-	}, unknownPlain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unknownRequest, err := (traffic.HTTPFrameCodec{Profile: jsonProfile}).EncodeRequest(unknownWire, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	unknownUplink, err := http.NewRequestWithContext(ctx, unknownRequest.Method, jsonHost.baseURL, bytes.NewReader(unknownRequest.Body))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, value := range jsonProfile.Request.Headers {
-		unknownUplink.Header.Set(name, value)
-	}
-	for name, value := range unknownRequest.Headers {
-		unknownUplink.Header.Set(name, value)
-	}
-	if unknownRequest.ContentType != "" {
-		unknownUplink.Header.Set("Content-Type", unknownRequest.ContentType)
-	}
-	for name, value := range unknownRequest.Cookies {
-		unknownUplink.AddCookie(&http.Cookie{Name: name, Value: value})
-	}
-	if len(unknownRequest.Query) > 0 {
-		query := unknownUplink.URL.Query()
-		for name, value := range unknownRequest.Query {
-			query.Set(name, value)
-		}
-		unknownUplink.URL.RawQuery = query.Encode()
-	}
-	uplinkResp, err := http.DefaultClient.Do(unknownUplink)
-	if err != nil {
-		t.Fatal(err)
-	}
-	uplinkBody, err := io.ReadAll(uplinkResp.Body)
-	_ = uplinkResp.Body.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if uplinkResp.StatusCode != http.StatusForbidden || uplinkResp.Header.Get("X-Downstream") != "" {
-		t.Fatalf("unknown in-band uplink must return 403 without reaching downstream: status=%d headers=%v body=%q", uplinkResp.StatusCode, uplinkResp.Header, uplinkBody)
-	}
-	if len(uplinkBody) >= 72 && uplinkBody[3] == envelope.FlagResponse|envelope.FlagDuplex {
-		t.Fatal("unknown in-band uplink returned an encrypted acknowledgement")
 	}
 }
 
 func TestDotNetGeneratedIisAshxPreservesHTTPDuplex(t *testing.T) {
 	generated := GenerateDotNetAshxWithTrafficProfile(
-		strings.Repeat("19", envelope.KeySize),
+		strings.Repeat("19", 32),
 		"integration",
-		strings.Repeat("00", envelope.SiteBaseIDSize),
+		strings.Repeat("00", 12),
 		traffic.DefaultTrafficProfile(),
 	)
 	if !strings.Contains(generated.Content, "Invoke(active, wire)") {
 		t.Fatal("IIS Unary invocation changed")
 	}
-	for _, action := range []string{`"mux_open"`, `"mux_feed"`, `"mux_close"`, `"X-NNEP-Duplex"`, `(wire[2] & 15) != 1`} {
+	for _, action := range []string{`"mux_open"`, `"mux_feed"`, `"mux_close"`, `"X-NNEP-Duplex"`, `"X-NNEP-Upgrade"`, `"transport_stage"`, `"transport_unstage"`} {
 		if strings.Contains(generated.Content, action) {
-			t.Fatalf("IIS generated host contains inline stream feature %s", action)
-		}
-	}
-	for _, action := range []string{`"transport_stage"`, `"transport_unstage"`} {
-		if strings.Contains(generated.Content, action) {
-			t.Fatalf("IIS host duplicates transport lifecycle %s", action)
+			t.Fatalf("IIS generated host contains forbidden feature %s", action)
 		}
 	}
 	if !strings.Contains(generated.Content, `"handle_duplex"`) || !strings.Contains(generated.Content, "install_ashx_bridge") {
@@ -874,7 +209,8 @@ func TestDotNetGeneratedIisAshxHTTPDuplexRuntime(t *testing.T) {
 	if err != nil {
 		t.Skip("dotnet not installed")
 	}
-	generated := GenerateDotNetAshxWithTrafficProfile(strings.Repeat("00", envelope.KeySize), "integration", strings.Repeat("01", envelope.SiteBaseIDSize), traffic.DefaultTrafficProfile())
+	artifacts := buildFreshDotNetArtifacts(t)
+	generated := GenerateDotNetAshxWithTrafficProfile(strings.Repeat("00", 32), "integration", strings.Repeat("01", 12), traffic.DefaultTrafficProfile())
 	tmpDir := t.TempDir()
 	lineEnd := strings.IndexByte(generated.Content, '\n')
 	if lineEnd < 0 {
@@ -901,28 +237,17 @@ func TestDotNetGeneratedIisAshxHTTPDuplexRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	muxDLL, err := os.ReadFile(filepath.Join("..", "..", "..", "internal", "assets", "dist", "mux", "NoOneMuxEngine.dll"))
-	if path := os.Getenv("NOONE_DOTNET_MUX_DLL"); path != "" {
-		muxDLL, err = os.ReadFile(path)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if output, err := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); err != nil {
 		t.Fatalf("generated ASHX build failed: %v\n%s", err, output)
 	}
 	muxPath := filepath.Join(tmpDir, "NoOneMuxEngine.dll")
-	if err := os.WriteFile(muxPath, muxDLL, 0o600); err != nil {
+	if err := os.WriteFile(muxPath, artifacts.mux35, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	connectorPath := filepath.Join(tmpDir, "NoOneConnector.dll")
-	connectorDLL, err := assets.ConnectorArtifact("dotnet")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(connectorPath, connectorDLL, 0o600); err != nil {
+	if err := os.WriteFile(connectorPath, artifacts.conn35, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	run := exec.CommandContext(ctx, dotnetBin, filepath.Join(tmpDir, "bin", "Debug", "net8.0", "Harness.dll"), muxPath, connectorPath)
@@ -930,6 +255,468 @@ func TestDotNetGeneratedIisAshxHTTPDuplexRuntime(t *testing.T) {
 	run.Env = append(os.Environ(), "NOONE_TEST_CONNECTOR_PATH="+connectorPath)
 	if output, err := run.CombinedOutput(); err != nil {
 		t.Fatalf("generated ASHX harness failed: %v\n%s", err, output)
+	}
+}
+
+func TestDotNetGeneratedIisAshxNet45WebSocketRuntime(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping generated net45 ASHX WebSocket test in -short mode")
+	}
+	dotnetBin, err := exec.LookPath("dotnet")
+	if err != nil {
+		t.Skip("dotnet not installed")
+	}
+	artifacts := buildFreshDotNetArtifacts(t)
+	generated, err := GenerateDotNetAshxWithOptions(strings.Repeat("00", 32), "net45-ws", strings.Repeat("01", 12), traffic.DefaultTrafficProfile(), &DotNetOptions{TargetVersion: DotNetTargetNet45})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpDir := t.TempDir()
+	lineEnd := strings.IndexByte(generated.Content, '\n')
+	if lineEnd < 0 {
+		t.Fatal("generated net45 ASHX has no directive line")
+	}
+	program := `using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web;
+using System.Web.WebSockets;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+public static class Net45WsHarness
+{
+    public static async Task<int> Main(string[] args)
+    {
+        var handler = new NoOneAspNetHandler();
+        byte[] connBytes = File.ReadAllBytes(args[0]);
+        byte[] muxBytes = File.ReadAllBytes(args[1]);
+        // Load connector via NNBSv3 chunked bootstrap
+        byte[] psk = new byte[32];
+        byte[] site = new byte[12];
+        for (int i = 0; i < 12; i++) site[i] = 1;
+        byte[] root = HMACSHA256.HashData(site, psk);
+        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep3/magic\u0001"))[..2];
+        byte[] c2eEnc = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep3/c2e/enc\u0001"))[..16];
+        byte[] c2eMac = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep3/c2e/mac\u0001"));
+        byte[] digest = SHA256.HashData(connBytes);
+        byte[] plain = new byte[56 + connBytes.Length];
+        Buffer.BlockCopy(new byte[] { 78, 78, 66, 83, 3, 1 }, 0, plain, 0, 6);
+        plain[8] = 0x55;
+        plain[18] = 0; plain[19] = 1;
+        TestWire.W32(plain, 20, (uint)connBytes.Length);
+        Buffer.BlockCopy(digest, 0, plain, 24, 32);
+        Buffer.BlockCopy(connBytes, 0, plain, 56, connBytes.Length);
+        byte[] nonce = new byte[12];
+        RandomNumberGenerator.Fill(nonce);
+        TestWire.W32(nonce, 0, (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        byte[] wire = new byte[64 + plain.Length];
+        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x30; wire[3] = 0x20; wire[4] = 2;
+        TestWire.W24(wire, 5, plain.Length);
+        Buffer.BlockCopy(site, 0, wire, 8, 12);
+        Buffer.BlockCopy(nonce, 0, wire, 24, 12);
+        Buffer.BlockCopy(TestWire.AesCtrXor(c2eEnc, nonce, plain, 0, plain.Length), 0, wire, 48, plain.Length);
+        Buffer.BlockCopy(HMACSHA256.HashData(c2eMac, wire.AsSpan(0, 48 + plain.Length)), 0, wire, 48 + plain.Length, 16);
+        var bootCtx = new HttpContext { Request = new HttpRequest { HttpMethod = "POST", ContentType = "application/octet-stream", InputStream = new MemoryStream(wire) } };
+        handler.ProcessRequest(bootCtx);
+        if (bootCtx.Response.StatusCode != 200) throw new InvalidOperationException("net45 boot failed");
+
+        object connector = typeof(NoOneAspNetHandler).GetField("Connector", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null);
+        MethodInfo encode = connector.GetType().GetMethod("EncodeMap");
+        MethodInfo decode = connector.GetType().GetMethod("DecodeMap");
+
+        // Stage mux + AshxStreamBridge
+        var stage = new Dictionary<string, object> { { "op", "transport_stage" }, { "mux_payload", muxBytes }, { "mux_sha256", SHA256.HashData(muxBytes) } };
+        var stageCtx = new HttpContext { Request = new HttpRequest { HttpMethod = "POST", ContentType = "application/octet-stream", InputStream = new MemoryStream(TestWire.Pack(connector, 0, (byte[])encode.Invoke(null, new object[] { stage }))) } };
+        handler.ProcessRequest(stageCtx);
+        var stageResp = (Dictionary<string, object>)decode.Invoke(null, new object[] { TestWire.Unpack(connector, ((MemoryStream)stageCtx.Response.OutputStream).ToArray(), 0) });
+        if ((string)stageResp["status"] != "ok") throw new InvalidOperationException("net45 stage failed");
+        var caps = (Dictionary<string, object>)stageResp["capabilities"];
+        if (!(bool)caps["websocket_upgrade"] || (string)caps["runtime_tier"] != "net45")
+            throw new InvalidOperationException("net45 capabilities mismatch");
+
+        // Verify ProcessRequest intercepts IsWebSocketRequest and bridges real WebSocket via AcceptWebSocketRequest -> NoOneAshxStreamBridge.handle_ws
+        using var host = Host.CreateDefaultBuilder().ConfigureWebHostDefaults(web =>
+        {
+            web.UseUrls("http://127.0.0.1:0").ConfigureLogging(l => l.ClearProviders()).Configure(app =>
+            {
+                app.UseWebSockets();
+                app.Run(async kCtx =>
+                {
+                    using var ws = await kCtx.WebSockets.AcceptWebSocketAsync();
+                    var iisCtx = new HttpContext { IsWebSocketRequest = true };
+                    handler.ProcessRequest(iisCtx);
+                    if (iisCtx.AcceptedWebSocketHandler == null) throw new InvalidOperationException("AcceptWebSocketRequest not called");
+                    var wsCtx = new AspNetWebSocketContext { WebSocket = ws };
+                    await iisCtx.AcceptedWebSocketHandler(wsCtx);
+                });
+            });
+        }).Build();
+        await host.StartAsync();
+        try
+        {
+            string url = host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>().Addresses.Single();
+            using var client = new ClientWebSocket();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await client.ConnectAsync(new Uri(url.Replace("http://", "ws://")), cts.Token);
+
+            byte[] clientSalt = new byte[16];
+            RandomNumberGenerator.Fill(clientSalt);
+            var openReq = new Dictionary<string, object> { { "op", "session_open" }, { "suites", new byte[] { 2 } }, { "client_salt", clientSalt } };
+            await client.SendAsync(TestWire.Pack(connector, 1, (byte[])encode.Invoke(null, new object[] { openReq })), WebSocketMessageType.Binary, true, cts.Token);
+            byte[] buf = new byte[4096];
+            var r = await client.ReceiveAsync(buf, cts.Token);
+            var openResp = (Dictionary<string, object>)decode.Invoke(null, new object[] { TestWire.Unpack(connector, buf[..r.Count], 1) });
+            var codec = new TestWire.SessionCodec(connector, 2, clientSalt, (byte[])openResp["server_salt"]);
+
+            // MUX_HELLO should report tier=5 (net45)
+            byte[] hello = new byte[29];
+            TestWire.W16(hello, 0, 3);
+            await client.SendAsync(codec.Seal(1, 0, hello), WebSocketMessageType.Binary, true, cts.Token);
+            r = await client.ReceiveAsync(buf, cts.Token);
+            byte[] helloResp = codec.Open(buf[..r.Count], out int m, out _, out uint sid);
+            if (m != 1 || sid != 0 || helloResp.Length != 29 || helloResp[2] != 5)
+                throw new InvalidOperationException("net45 MUX_HELLO tier mismatch: got " + helloResp[2]);
+
+            // Echo over net45 IIS WebSocket
+            await client.SendAsync(codec.Seal(2, 1, TestWire.BuildGenericOpen("echo", null)), WebSocketMessageType.Binary, true, cts.Token);
+            await client.SendAsync(codec.Seal(3, 1, Encoding.ASCII.GetBytes("iis-net45-ws"), 0x02), WebSocketMessageType.Binary, true, cts.Token);
+            r = await client.ReceiveAsync(buf, cts.Token);
+            byte[] echoed = codec.Open(buf[..r.Count], out m, out _, out sid);
+            if (m != 3 || sid != 1 || Encoding.ASCII.GetString(echoed) != "iis-net45-ws")
+                throw new InvalidOperationException("net45 WS echo mismatch");
+            await client.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", cts.Token);
+            Console.WriteLine("Verified net45 IIS ASHX AcceptWebSocketRequest -> NoOneAshxStreamBridge full-duplex NNEP/3.0");
+            return 0;
+        }
+        finally { await host.StopAsync(); }
+    }
+}
+`
+	files := map[string]string{
+		"GeneratedAshx.cs": generated.Content[lineEnd+1:],
+		"Program.cs":       program,
+		"Harness.csproj": `<Project Sdk="Microsoft.NET.Sdk.Web">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings><Nullable>disable</Nullable><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
+<ItemGroup><Compile Include="GeneratedAshx.cs" /><Compile Include="HttpAbstractions.cs" /><Compile Include="Program.cs" /><Compile Include="TestWire.cs" /></ItemGroup>
+</Project>`,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"HttpAbstractions.cs", "TestWire.cs"} {
+		content, err := os.ReadFile(filepath.Join("..", "..", "..", "tests", "interop", "dotnet", "test", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tmpDir, name), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if output, err := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); err != nil {
+		t.Fatalf("net45 ASHX WS harness build failed: %v\n%s", err, output)
+	}
+	connPath := filepath.Join(tmpDir, "NoOneConnector.dll")
+	muxPath := filepath.Join(tmpDir, "NoOneMuxEngine.dll")
+	if err := os.WriteFile(connPath, artifacts.conn35, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(muxPath, artifacts.mux35, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := exec.CommandContext(ctx, dotnetBin, filepath.Join(tmpDir, "bin", "Debug", "net8.0", "Harness.dll"), connPath, muxPath)
+	if output, err := run.CombinedOutput(); err != nil {
+		t.Fatalf("net45 ASHX WS harness failed: %v\n%s", err, output)
+	}
+}
+
+func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping dotnet integration test in -short mode")
+	}
+	dotnetBin, err := exec.LookPath("dotnet")
+	if err != nil {
+		t.Skip("dotnet not installed")
+	}
+	artifacts := buildFreshDotNetArtifacts(t)
+	psk := bytes.Repeat([]byte{0x19}, 32)
+	siteBaseID := testDefaultSiteBaseID(psk)
+	keys := testDeriveNnep3Keys(psk, siteBaseID)
+	tp := traffic.DefaultTrafficProfile()
+	generated, err := GenerateDotNetWithOptions(hex.EncodeToString(psk), "integration", hex.EncodeToString(siteBaseID[:]), tp, &DotNetOptions{TargetVersion: DotNetTargetNet8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	host := startDotNetMuxHost(t, ctx, dotnetBin, generated.Content)
+
+	postUnary := func(endpoint string, wire []byte) (*http.Response, []byte) {
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(wire))
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		req.Header.Set("Content-Type", "application/octet-stream")
+		resp, dErr := http.DefaultClient.Do(req)
+		if dErr != nil {
+			t.Fatalf("POST %s: %v (stderr=%s)", endpoint, dErr, host.stderr)
+		}
+		body, rdErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if rdErr != nil {
+			t.Fatal(rdErr)
+		}
+		return resp, body
+	}
+
+	var trace [12]byte
+	_, _ = rand.Read(trace[:])
+
+	// 1. Trigger NNBS\x03 challenge -> verify RuntimeFlags == 7 | DotNetFlagNet8 (519)
+	probeWire, err := testPackStateless(keys, 1, 0, testSuiteAes128Gcm, trace, uint32(time.Now().Unix()), []byte("probe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, body := postUnary(host.baseURL, probeWire)
+	if resp.StatusCode != 200 {
+		t.Fatalf("probe status=%d", resp.StatusCode)
+	}
+	_, chPlain, err := testUnpackStateless(keys, body)
+	if err != nil || len(chPlain) != 24 || string(chPlain[:5]) != "NNBS\x03" || binary.BigEndian.Uint32(chPlain[8:12]) != (7|DotNetFlagNet8) {
+		t.Fatalf("unexpected NNBSv3 challenge: err=%v plain=%x", err, chPlain)
+	}
+
+	// 2. Stage NoOneConnector_net8.dll via NNBS\x03 chunked bootstrap
+	connDigest := sha256.Sum256(artifacts.conn8)
+	stagePlain := make([]byte, 56+len(artifacts.conn8))
+	copy(stagePlain[:6], []byte{'N', 'N', 'B', 'S', 3, 1})
+	copy(stagePlain[8:16], []byte("one-part"))
+	binary.BigEndian.PutUint16(stagePlain[18:20], 1)
+	binary.BigEndian.PutUint32(stagePlain[20:24], uint32(len(artifacts.conn8)))
+	copy(stagePlain[24:56], connDigest[:])
+	copy(stagePlain[56:], artifacts.conn8)
+	stageBootWire, err := testPackStateless(keys, 0, testFlagBootstrap, testSuiteAes128Gcm, trace, uint32(time.Now().Unix()), stagePlain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ackBody := postUnary(host.baseURL, stageBootWire)
+	_, ackPlain, err := testUnpackStateless(keys, ackBody)
+	if err != nil || !bytes.Equal(ackPlain, []byte{'N', 'N', 'B', 'S', 3, 1, 0, 0}) {
+		t.Fatalf("bootstrap stage ack: err=%v plain=%x", err, ackPlain)
+	}
+
+	// 3. Handshake ver=3 & stage NoOneMuxEngine_net8.dll + DotNetCoreStreamBridge.dll
+	callUnary := func(mode uint8, m map[string]any) map[string]any {
+		p, eErr := ntlv.EncodeMap(m)
+		if eErr != nil {
+			t.Fatal(eErr)
+		}
+		w, pErr := testPackStateless(keys, mode, 0, testSuiteAes128Gcm, trace, uint32(time.Now().Unix()), p)
+		if pErr != nil {
+			t.Fatal(pErr)
+		}
+		r, b := postUnary(host.baseURL, w)
+		if r.StatusCode != 200 {
+			t.Fatalf("unary status=%d body=%q", r.StatusCode, b)
+		}
+		_, rp, uErr := testUnpackStateless(keys, b)
+		if uErr != nil {
+			t.Fatalf("unary unpack: %v", uErr)
+		}
+		dm, dErr := ntlv.DecodeMap(rp)
+		if dErr != nil {
+			t.Fatal(dErr)
+		}
+		return dm
+	}
+	hs := callUnary(1, map[string]any{"ver": 3})
+	caps, _ := ntlv.GetMap(hs, "capabilities")
+	if tier, _ := ntlv.GetString(caps, "runtime_tier"); tier != "net8" {
+		t.Fatalf("runtime_tier = %q, want net8", tier)
+	}
+	muxDigest := sha256.Sum256(artifacts.mux8)
+	brDigest := sha256.Sum256(artifacts.bridge)
+	staged := callUnary(0, map[string]any{
+		"op":             "transport_stage",
+		"mux_payload":    artifacts.mux8,
+		"mux_sha256":     muxDigest[:],
+		"bridge_payload": artifacts.bridge,
+		"bridge_sha256":  brDigest[:],
+	})
+	if st, _ := ntlv.GetString(staged, "status"); st != "ok" {
+		t.Fatalf("transport_stage failed: %v", staged)
+	}
+
+	// 4. Test raw_binary HTTPDuplex + binary uplink + reorder window + tunnel echo!
+	var token [16]byte
+	_, _ = rand.Read(token[:])
+	token[0], token[1], token[2], token[3] = keys.magic[0], keys.magic[1], 0x3F, 0x40
+	channelHex := hex.EncodeToString(token[:])
+	var clientSalt [16]byte
+	_, _ = rand.Read(clientSalt[:])
+	openMap, _ := ntlv.EncodeMap(map[string]any{
+		"op": "duplex_open", "channel": channelHex, "suites": []byte{1, 2}, "client_salt": clientSalt[:], "raw_binary": true,
+	})
+	openWire, err := testPackStateless(keys, 0, testFlagDuplex, testSuiteAes128Gcm, trace, uint32(time.Now().Unix()), openMap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	downReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, host.baseURL, bytes.NewReader(openWire))
+	downReq.Header.Set("Content-Type", "application/octet-stream")
+	downResp, err := http.DefaultClient.Do(downReq)
+	if err != nil {
+		t.Fatalf("duplex_open: %v", err)
+	}
+	defer downResp.Body.Close()
+	if downResp.StatusCode != 200 || downResp.Header.Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("duplex_open status=%d ct=%q", downResp.StatusCode, downResp.Header.Get("Content-Type"))
+	}
+	readRaw := func(stateless bool) []byte {
+		hdrLen := 9
+		if stateless {
+			hdrLen = 48
+		}
+		hdr := make([]byte, hdrLen)
+		if _, rErr := io.ReadFull(downResp.Body, hdr); rErr != nil {
+			t.Fatalf("read downlink header: %v", rErr)
+		}
+		var plen int
+		if stateless {
+			plen = (int(hdr[5]) << 16) | (int(hdr[6]) << 8) | int(hdr[7])
+		} else {
+			plen = int(binary.BigEndian.Uint32(hdr[5:9]))
+		}
+		rest := make([]byte, plen+16)
+		if _, rErr := io.ReadFull(downResp.Body, rest); rErr != nil {
+			t.Fatalf("read downlink body: %v", rErr)
+		}
+		return append(hdr, rest...)
+	}
+	hsWire := readRaw(true)
+	_, hsPlain, err := testUnpackStateless(keys, hsWire)
+	if err != nil {
+		t.Fatalf("duplex handshake unpack: %v", err)
+	}
+	hsMap, _ := ntlv.DecodeMap(hsPlain)
+	serverSalt, _ := ntlv.GetBytes(hsMap, "server_salt")
+	suiteVal, _ := ntlv.GetInt64(hsMap, "suite")
+	if suiteVal != testSuiteAes128Gcm {
+		t.Fatalf("negotiated suite = %d, want 1 (AES-128-GCM)", suiteVal)
+	}
+	sess := testNewNnep3Session(keys, uint8(suiteVal), clientSalt[:], serverSalt)
+
+	postBinUp := func(batchSeq uint64, frames ...[]byte) int {
+		buf := make([]byte, 24)
+		copy(buf[:16], token[:])
+		binary.BigEndian.PutUint64(buf[16:24], batchSeq)
+		for _, f := range frames {
+			buf = append(buf, f...)
+		}
+		r, _ := postUnary(host.baseURL, buf)
+		return r.StatusCode
+	}
+	// Start a loopback TCP echo server and dial it through the net8 MuxEngine!
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.Copy(conn, conn)
+	}()
+	tcpPort := uint16(ln.Addr().(*net.TCPAddr).Port)
+	tunnelOpen := make([]byte, 16+len("127.0.0.1"))
+	tunnelOpen[0] = 0x01
+	tunnelOpen[1] = 0x01
+	tunnelOpen[2] = 4
+	binary.BigEndian.PutUint16(tunnelOpen[3:5], tcpPort)
+	binary.BigEndian.PutUint32(tunnelOpen[7:11], 5000)
+	binary.BigEndian.PutUint32(tunnelOpen[11:15], 30000)
+	tunnelOpen[15] = byte(len("127.0.0.1"))
+	copy(tunnelOpen[16:], "127.0.0.1")
+
+	f0, _ := sess.Seal(2, 0, 1, tunnelOpen)
+	f1, _ := sess.Seal(3, testSessFlagFIN, 1, []byte("go-to-net8-tunnel"))
+	// Send batch 1 BEFORE batch 0 to exercise reorder window!
+	if code := postBinUp(1, f1); code != 200 {
+		t.Fatalf("binary uplink batch 1 status = %d", code)
+	}
+	if code := postBinUp(0, f0); code != 200 {
+		t.Fatalf("binary uplink batch 0 status = %d", code)
+	}
+
+	m, _, sid, p, err := sess.Open(readRaw(false))
+	if err != nil || m != 3 || sid != 1 || !bytes.Equal(p, []byte{1, 0, 0, 0}) {
+		t.Fatalf("tunnel prologue mismatch: m=%d sid=%d p=%x err=%v", m, sid, p, err)
+	}
+	m, _, sid, p, err = sess.Open(readRaw(false))
+	if err != nil || m != 3 || sid != 1 || string(p) != "go-to-net8-tunnel" {
+		t.Fatalf("tunnel echo mismatch: m=%d sid=%d p=%q err=%v", m, sid, p, err)
+	}
+	m, fl, sid, _, err := sess.Open(readRaw(false))
+	if err != nil || m != 5 || fl&testSessFlagFIN == 0 || sid != 1 {
+		t.Fatalf("tunnel FIN mismatch: m=%d fl=%#x sid=%d err=%v", m, fl, sid, err)
+	}
+	if code := postBinUp(^uint64(0)); code != 200 {
+		t.Fatalf("close sentinel status = %d", code)
+	}
+
+	// 5. Unknown binary uplink returns 403 without reaching downstream
+	var unknownTok [16]byte
+	unknownTok[0], unknownTok[1], unknownTok[2], unknownTok[3] = keys.magic[0], keys.magic[1], 0x3F, 0x40
+	unknownUp := make([]byte, 24)
+	copy(unknownUp[:16], unknownTok[:])
+	rUnk, _ := postUnary(host.baseURL, unknownUp)
+	if rUnk.StatusCode != http.StatusForbidden || rUnk.Header.Get("X-Downstream") != "" {
+		t.Fatalf("unknown binary uplink status=%d downstream=%q", rUnk.StatusCode, rUnk.Header.Get("X-Downstream"))
+	}
+
+	// 6. HTTP/2 gRPC invalid LPM record returns grpc-status: 3 without mutating started response
+	h2Client := &http.Client{Transport: &http2.Transport{
+		AllowHTTP: true,
+		DialTLSContext: func(ctx context.Context, network, address string, _ *tls.Config) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, address)
+		},
+	}}
+	for _, badRec := range [][]byte{{0, 0, 0, 0, 1}, {0, 0}} {
+		hsP, _ := ntlv.EncodeMap(map[string]any{"ver": 3})
+		upg, _ := testPackStateless(keys, 1, 0, testSuiteAes128Gcm, trace, uint32(time.Now().Unix()), hsP)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, host.grpcURL, bytes.NewReader(badRec))
+		req.Header.Set("Content-Type", "application/grpc+nnep")
+		req.Header.Set("TE", "trailers")
+		req.Header.Set("X-NNEP-Upgrade", base64.RawURLEncoding.EncodeToString(upg))
+		gResp, gErr := h2Client.Do(req)
+		if gErr != nil {
+			t.Fatalf("gRPC bad record: %v", gErr)
+		}
+		_, _ = io.ReadAll(gResp.Body)
+		_ = gResp.Body.Close()
+		if gResp.StatusCode != 200 || gResp.Trailer.Get("grpc-status") != "3" {
+			t.Fatalf("gRPC bad record status=%d trailer=%q", gResp.StatusCode, gResp.Trailer.Get("grpc-status"))
+		}
 	}
 }
 

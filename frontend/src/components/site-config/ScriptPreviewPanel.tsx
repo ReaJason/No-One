@@ -14,6 +14,7 @@ import { formatBytes } from '@/components/diagnostics/formatters';
 import { FailedState } from '@/components/empty/FailedState';
 import { GuideStepsBox } from '@/components/site-config/GuideStepsBox';
 import { JavaGenAdvancedForm } from '@/components/site-config/JavaGenAdvancedForm';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -22,8 +23,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
+import {
+  DOTNET_TARGET_VERSION_ORDER,
+  formatCipherSuiteLabel,
+  getDotNetTargetVersionConfig,
+} from '@/lib/siteProxy';
 import { shortContractHash } from '@/lib/trafficProfile';
 import type {
+  DotNetTargetVersion,
   GeneratedScript,
   JavaGenOptions,
   JavaPackerCategory,
@@ -47,6 +54,8 @@ interface Props {
   scriptLoading: boolean;
   scriptError?: AppError | null;
   scriptProfile: string;
+  dotnetTargetVersion?: DotNetTargetVersion;
+  onChangeDotnetTargetVersion?: (version: DotNetTargetVersion) => void;
   guideTab: string;
   onGuideTabChange: (tab: string) => void;
   rotatingKey: boolean;
@@ -83,6 +92,8 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
   scriptLoading,
   scriptError = null,
   scriptProfile,
+  dotnetTargetVersion = 'net35',
+  onChangeDotnetTargetVersion,
   guideTab,
   onGuideTabChange,
   rotatingKey,
@@ -284,20 +295,70 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
       )}
 
       {runtime === 'java' && (
-        <JavaGenAdvancedForm
-          javaGenAvailable={javaGenAvailable}
-          javaGenStatusLoading={javaGenStatusLoading}
-          javaGenPackers={javaGenPackers}
-          javaGenServers={javaGenServers}
-          javaGenMode={javaGenMode}
-          javaOpts={javaOpts}
-          isDirty={isJavaOptsDirty}
-          hasGenerated={hasGeneratedJavaOpts}
-          scriptLoading={scriptLoading}
-          onChangeMode={onChangeJavaMode}
-          onChangeOpts={onChangeJavaOpts}
-          onGenerate={onGenerateJavaArtifact}
-        />
+        <div className="flex flex-col gap-2">
+          <JavaGenAdvancedForm
+            javaGenAvailable={javaGenAvailable}
+            javaGenStatusLoading={javaGenStatusLoading}
+            javaGenPackers={javaGenPackers}
+            javaGenServers={javaGenServers}
+            javaGenMode={javaGenMode}
+            javaOpts={javaOpts}
+            isDirty={isJavaOptsDirty}
+            hasGenerated={hasGeneratedJavaOpts}
+            scriptLoading={scriptLoading}
+            onChangeMode={onChangeJavaMode}
+            onChangeOpts={onChangeJavaOpts}
+            onGenerate={onGenerateJavaArtifact}
+          />
+          <div className="flex items-center gap-2">
+            <Badge
+              variant={
+                javaGenMode === 'advanced' && javaOpts.target_jdk >= 8 ? 'default' : 'secondary'
+              }
+              data-testid="java-tier-badge"
+            >
+              <span>
+                {javaGenMode === 'advanced' && javaOpts.target_jdk >= 8
+                  ? t('gen.java_tier_jdk8_modern')
+                  : t('gen.java_tier_java5_baseline')}
+              </span>
+            </Badge>
+          </div>
+        </div>
+      )}
+
+      {runtime === 'dotnet' && onChangeDotnetTargetVersion && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/20 px-3 py-2 text-xs">
+          <label
+            htmlFor="edit-dotnet-target-version-select"
+            className="font-medium text-foreground"
+          >
+            {t('gen.dotnet_target_version')}
+          </label>
+          <NativeSelect
+            id="edit-dotnet-target-version-select"
+            size="sm"
+            data-testid="dotnet-target-version-select"
+            value={dotnetTargetVersion}
+            onChange={(e) => onChangeDotnetTargetVersion(e.target.value as DotNetTargetVersion)}
+          >
+            {DOTNET_TARGET_VERSION_ORDER.map((ver) => {
+              const cfg = getDotNetTargetVersionConfig(scriptProfile);
+              const disabled = cfg.disabled.includes(ver);
+              const labelKey =
+                ver === 'net8'
+                  ? 'gen.dotnet_target_net8'
+                  : ver === 'net45'
+                    ? 'gen.dotnet_target_net45'
+                    : 'gen.dotnet_target_net35';
+              return (
+                <NativeSelectOption key={ver} value={ver} disabled={disabled}>
+                  {t(labelKey)}
+                </NativeSelectOption>
+              );
+            })}
+          </NativeSelect>
+        </div>
       )}
 
       {scriptLoading ? (
@@ -310,6 +371,18 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
             <div className="flex flex-wrap items-center gap-3">
               <span className="font-medium text-foreground">{script.filename}</span>
+              {script.target_tier && (
+                <Badge variant="outline" data-testid="script-target-tier-badge">
+                  <span className="font-mono">{t(`gen.tier_badge_${script.target_tier}`)}</span>
+                </Badge>
+              )}
+              {formatCipherSuiteLabel(script.preferred_cipher_suite) && (
+                <Badge variant="outline" data-testid="script-cipher-suite-badge">
+                  <span className="font-mono">
+                    {formatCipherSuiteLabel(script.preferred_cipher_suite)}
+                  </span>
+                </Badge>
+              )}
               {artifactByteSize > 0 && (
                 <span data-testid="script-artifact-size">{formatBytes(artifactByteSize)}</span>
               )}

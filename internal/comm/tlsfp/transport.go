@@ -24,16 +24,29 @@ var ErrInvalidCACert = errors.New("failed to parse custom CA certificate PEM")
 // ErrInvalidProxy is returned when ProxyURL cannot be parsed or is unsupported.
 var ErrInvalidProxy = errors.New("invalid proxy URL")
 
+// ErrProxyDialConflict is returned when both ProxyURL and DialContext are configured.
+var ErrProxyDialConflict = errors.New("tlsfp: ProxyURL and DialContext are mutually exclusive")
+
 // ClientOptions configures an outbound uTLS-backed HTTP client.
 type ClientOptions struct {
-	ProxyURL       string
-	TLSVerify      bool
-	CACertPEM      string
-	Fingerprint    string
-	JA3            string
-	EnableHTTP2    bool
-	Timeout        time.Duration
-	HandshakeLimit time.Duration
+	ProxyURL              string
+	DialContext           func(ctx context.Context, network, addr string) (net.Conn, error)
+	TLSVerify             bool
+	CACertPEM             string
+	Fingerprint           string
+	JA3                   string
+	EnableHTTP2           bool
+	Timeout               time.Duration
+	HandshakeLimit        time.Duration
+	DialTimeout           time.Duration
+	KeepAlive             time.Duration
+	MaxIdleConns          int
+	MaxIdleConnsPerHost   int
+	MaxConnsPerHost       int
+	IdleConnTimeout       time.Duration
+	ExpectContinueTimeout time.Duration
+	HTTP2SendPingTimeout  time.Duration
+	HTTP2PingTimeout      time.Duration
 }
 
 // BuiltClient bundles the configured http.Client alongside its resolved TLS fingerprint metadata.
@@ -42,6 +55,19 @@ type BuiltClient struct {
 	EffectivePreset string
 	JA3Hash         string
 	UAFamily        string
+}
+
+// ResolvedTransportSpec holds pre-parsed CA, JA3, preset, proxy, and session cache state
+// so an EndpointStack can share one parsed configuration across H2+H1 and H1-only clients.
+type ResolvedTransportSpec struct {
+	EffectivePreset string
+	JA3Hash         string
+	UAFamily        string
+	ParsedJA3       *ParsedJA3
+	RootPool        *x509.CertPool
+	InsecureSkip    bool
+	ProxyURL        *url.URL
+	SessionCache    utls.ClientSessionCache
 }
 
 type plainHTTPTargetKey struct{}
@@ -79,9 +105,12 @@ func (c *utlsConnAdapter) ConnectionState() tls.ConnectionState {
 	}
 }
 
-// NewHTTPClient creates an *http.Client using uTLS for all outbound TLS handshakes
-// and randomized browser User-Agent strings matching the resolved TLS browser family.
-func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
+// ResolveTransportSpec parses and validates TLS fingerprint, JA3, custom CA, and proxy URL once.
+func ResolveTransportSpec(opts ClientOptions) (*ResolvedTransportSpec, error) {
+	if strings.TrimSpace(opts.ProxyURL) != "" && opts.DialContext != nil {
+		return nil, ErrProxyDialConflict
+	}
+
 	normFP, normJA3, ja3Hash, err := ValidateConfig(opts.Fingerprint, opts.JA3)
 	if err != nil {
 		return nil, err
@@ -116,7 +145,6 @@ func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
 	}
 
 	var proxyURL *url.URL
-	var httpOnlyProxyFn func(*http.Request) (*url.URL, error)
 	if strings.TrimSpace(opts.ProxyURL) != "" {
 		pu, parseErr := url.Parse(strings.TrimSpace(opts.ProxyURL))
 		if parseErr != nil {
@@ -131,8 +159,72 @@ func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
 			return nil, fmt.Errorf("%w: unsupported scheme %q", ErrInvalidProxy, pu.Scheme)
 		}
 		proxyURL = pu
-		// Apply http.Transport.Proxy only for plaintext http:// targets so https://
-		// always goes through DialTLSContext -> dialTunnel -> uTLS (never stdlib TLS).
+	}
+
+	return &ResolvedTransportSpec{
+		EffectivePreset: resolvedPreset,
+		JA3Hash:         ja3Hash,
+		UAFamily:        UAFamilyForConfig(resolvedPreset, parsedJA3),
+		ParsedJA3:       parsedJA3,
+		RootPool:        rootPool,
+		InsecureSkip:    insecureSkip,
+		ProxyURL:        proxyURL,
+		SessionCache:    utls.NewLRUClientSessionCache(64),
+	}, nil
+}
+
+// NewHTTPClient creates an *http.Client using uTLS for all outbound TLS handshakes
+// and randomized browser User-Agent strings matching the resolved TLS browser family.
+func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
+	spec, err := ResolveTransportSpec(opts)
+	if err != nil {
+		return nil, err
+	}
+	return NewHTTPClientFromSpec(spec, opts), nil
+}
+
+// NewHTTPClientFromSpec builds an *http.Client reusing a pre-parsed ResolvedTransportSpec.
+func NewHTTPClientFromSpec(spec *ResolvedTransportSpec, opts ClientOptions) *BuiltClient {
+	hsTimeout := opts.HandshakeLimit
+	if hsTimeout <= 0 {
+		hsTimeout = 10 * time.Second
+	}
+	dialTimeout := opts.DialTimeout
+	if dialTimeout <= 0 {
+		dialTimeout = 10 * time.Second
+	}
+	keepAlive := opts.KeepAlive
+	if keepAlive <= 0 {
+		keepAlive = 30 * time.Second
+	}
+	maxIdle := opts.MaxIdleConns
+	if maxIdle <= 0 {
+		maxIdle = 32
+	}
+	maxIdlePerHost := opts.MaxIdleConnsPerHost
+	if maxIdlePerHost <= 0 {
+		maxIdlePerHost = 8
+	}
+	idleTimeout := opts.IdleConnTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = 60 * time.Second
+	}
+	expectContinue := opts.ExpectContinueTimeout
+	if expectContinue <= 0 {
+		expectContinue = 1 * time.Second
+	}
+	h2SendPing := opts.HTTP2SendPingTimeout
+	if h2SendPing <= 0 {
+		h2SendPing = 30 * time.Second
+	}
+	h2Ping := opts.HTTP2PingTimeout
+	if h2Ping <= 0 {
+		h2Ping = 15 * time.Second
+	}
+
+	var httpOnlyProxyFn func(*http.Request) (*url.URL, error)
+	if spec.ProxyURL != nil && opts.DialContext == nil {
+		pu := spec.ProxyURL
 		httpOnlyProxyFn = func(req *http.Request) (*url.URL, error) {
 			if req != nil && req.URL != nil && strings.EqualFold(req.URL.Scheme, "https") {
 				return nil, nil
@@ -141,27 +233,27 @@ func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
 		}
 	}
 
-	hsTimeout := opts.HandshakeLimit
-	if hsTimeout <= 0 {
-		hsTimeout = 10 * time.Second
+	baseDialer := &net.Dialer{
+		Timeout:   dialTimeout,
+		KeepAlive: keepAlive,
+	}
+	plainDial := baseDialer.DialContext
+	if opts.DialContext != nil {
+		plainDial = opts.DialContext
 	}
 
-	uaFamily := UAFamilyForConfig(resolvedPreset, parsedJA3)
-
 	rt := &utlsRoundTripper{
-		proxyURL:       proxyURL,
-		rootPool:       rootPool,
-		insecureSkip:   insecureSkip,
-		preset:         resolvedPreset,
-		parsedJA3:      parsedJA3,
-		uaFamily:       uaFamily,
+		proxyURL:       spec.ProxyURL,
+		customDial:     opts.DialContext,
+		rootPool:       spec.RootPool,
+		insecureSkip:   spec.InsecureSkip,
+		preset:         spec.EffectivePreset,
+		parsedJA3:      spec.ParsedJA3,
+		uaFamily:       spec.UAFamily,
 		enableHTTP2:    opts.EnableHTTP2,
 		handshakeLimit: hsTimeout,
-		sessionCache:   utls.NewLRUClientSessionCache(64),
-		dialer: &net.Dialer{
-			Timeout:   10 * time.Second,
-			KeepAlive: 30 * time.Second,
-		},
+		sessionCache:   spec.SessionCache,
+		dialer:         baseDialer,
 	}
 
 	protocols := new(http.Protocols)
@@ -170,17 +262,18 @@ func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
 
 	rt.tr = &http.Transport{
 		Proxy:                 httpOnlyProxyFn,
-		DialContext:           rt.dialer.DialContext,
+		DialContext:           plainDial,
 		DialTLSContext:        rt.dialTLSContext,
 		Protocols:             protocols,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   8,
-		IdleConnTimeout:       60 * time.Second,
+		MaxIdleConns:          maxIdle,
+		MaxIdleConnsPerHost:   maxIdlePerHost,
+		MaxConnsPerHost:       opts.MaxConnsPerHost,
+		IdleConnTimeout:       idleTimeout,
 		TLSHandshakeTimeout:   hsTimeout,
-		ExpectContinueTimeout: 1 * time.Second,
+		ExpectContinueTimeout: expectContinue,
 		HTTP2: &http.HTTP2Config{
-			SendPingTimeout: 30 * time.Second,
-			PingTimeout:     15 * time.Second,
+			SendPingTimeout: h2SendPing,
+			PingTimeout:     h2Ping,
 		},
 	}
 
@@ -192,14 +285,15 @@ func NewHTTPClient(opts ClientOptions) (*BuiltClient, error) {
 				return http.ErrUseLastResponse
 			},
 		},
-		EffectivePreset: resolvedPreset,
-		JA3Hash:         ja3Hash,
-		UAFamily:        uaFamily,
-	}, nil
+		EffectivePreset: spec.EffectivePreset,
+		JA3Hash:         spec.JA3Hash,
+		UAFamily:        spec.UAFamily,
+	}
 }
 
 type utlsRoundTripper struct {
 	proxyURL       *url.URL
+	customDial     func(ctx context.Context, network, addr string) (net.Conn, error)
 	rootPool       *x509.CertPool
 	insecureSkip   bool
 	preset         string
@@ -223,6 +317,7 @@ func (rt *utlsRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	plainViaHTTPSProxy := req.URL != nil &&
 		strings.EqualFold(req.URL.Scheme, "http") &&
 		rt.proxyURL != nil &&
+		rt.customDial == nil &&
 		strings.EqualFold(rt.proxyURL.Scheme, "https")
 
 	if needClone || plainViaHTTPSProxy {
@@ -240,8 +335,6 @@ func (rt *utlsRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 func (rt *utlsRoundTripper) dialTLSContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	// When net/http.Transport connects to an https:// proxy for a plaintext http:// target,
-	// dial the proxy directly via raw TCP + HTTP/1.1 uTLS without re-entering dialTunnel.
 	if plain, _ := ctx.Value(plainHTTPTargetKey{}).(bool); plain {
 		rawProxyConn, err := rt.dialer.DialContext(ctx, network, addr)
 		if err != nil {
@@ -353,9 +446,6 @@ func (rt *utlsRoundTripper) buildUConn(rawConn net.Conn, ucfg *utls.Config, allo
 	return uconn, nil
 }
 
-// reconcileRandomizedExtensions aligns uTLS HelloRandomized SupportedCurves and KeyShares
-// so X25519MLKEM768 is never advertised without a matching initial KeyShare (avoiding
-// unsupported HelloRetryRequest selection) and every KeyShare belongs to SupportedCurves.
 func reconcileRandomizedExtensions(exts []utls.TLSExtension) {
 	var curvesExt *utls.SupportedCurvesExtension
 	var ksExt *utls.KeyShareExtension
@@ -416,7 +506,6 @@ func forceHTTP1Extensions(exts []utls.TLSExtension) []utls.TLSExtension {
 		case *utls.ALPNExtension:
 			out = append(out, &utls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}})
 		case *utls.ApplicationSettingsExtension, *utls.ApplicationSettingsExtensionNew:
-			// ALPS extensions require h2; drop when forcing HTTP/1.1 (e.g. WebSocket Upgrade / Duplex).
 			continue
 		default:
 			out = append(out, e)
@@ -426,6 +515,9 @@ func forceHTTP1Extensions(exts []utls.TLSExtension) []utls.TLSExtension {
 }
 
 func (rt *utlsRoundTripper) dialTunnel(ctx context.Context, network, addr string) (net.Conn, error) {
+	if rt.customDial != nil {
+		return rt.customDial(ctx, network, addr)
+	}
 	if rt.proxyURL == nil {
 		return rt.dialer.DialContext(ctx, network, addr)
 	}

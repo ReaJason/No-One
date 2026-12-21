@@ -139,21 +139,24 @@ class NoOneNettyStreamRegressionTest {
                 .buildAsync(URI.create("ws://127.0.0.1:" + port + "/"), listener)
                 .get(3, TimeUnit.SECONDS);
         try {
-            byte[] open = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                    new byte[]{9, 8, 7, 6}, 1, 2, 0, 1, Nnep2TestVectors.echoOpenPayload());
-            byte[] data = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                    new byte[]{9, 8, 7, 6}, 2, 3, 2, 1, payload.getBytes(StandardCharsets.UTF_8));
+            byte[] clientSalt = Nnep2TestVectors.randomBytes(16);
+            byte[] sessionOpen = Nnep2TestVectors.sessionOpenRequest(PSK, SITE_BASE_ID,
+                    (int) (System.currentTimeMillis() / 1000L), clientSalt);
+            webSocket.sendBinary(ByteBuffer.wrap(sessionOpen), true).join();
+            byte[] handshake = frames.poll(3, TimeUnit.SECONDS);
+            assertNotNull(handshake, "Netty WebSocket 未返回 session_open 握手");
+            assertEquals(1, handshake[2] & 15);
+            Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
+                    PSK, SITE_BASE_ID, clientSalt, handshake);
+            byte[] open = sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload());
+            byte[] data = sess.packC2E(3, 2, 1, payload.getBytes(StandardCharsets.UTF_8));
             webSocket.sendBinary(ByteBuffer.wrap(open), true).join();
             webSocket.sendBinary(ByteBuffer.wrap(data), true).join();
-            byte[] handshake = frames.poll(3, TimeUnit.SECONDS);
-            assertNotNull(handshake, "Netty WebSocket 未返回 mux_open 握手");
-            assertEquals(1, handshake[2] & 15);
             byte[] response = frames.poll(3, TimeUnit.SECONDS);
             assertNotNull(response, "Netty WebSocket 未返回 DATA 回显");
-            assertEquals(3, response[2] & 15);
-            assertTrue((response[3] & 1) != 0);
-            assertArrayEquals(payload.getBytes(StandardCharsets.UTF_8),
-                    Nnep2TestVectors.decryptResponsePayload(response, PSK, SITE_BASE_ID));
+            Nnep2TestVectors.StatefulFrame sf = sess.unpackE2C(response);
+            assertEquals(3, sf.mode);
+            assertArrayEquals(payload.getBytes(StandardCharsets.UTF_8), sf.payload);
         } finally {
             if (!closed.isDone()) {
                 try {
@@ -173,9 +176,11 @@ class NoOneNettyStreamRegressionTest {
         EventLoopGroup group = new NioEventLoopGroup(2);
         Channel server = startServer(type, group);
         try {
-            String channelId = "00112233445566778899aabbccddeeff";
-            byte[] downBody = Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                    (int) (System.currentTimeMillis() / 1000L), "duplex_down", channelId, null);
+            byte[] token = Nnep2TestVectors.newChannelToken(PSK, SITE_BASE_ID);
+            String channelId = Nnep2TestVectors.hex(token);
+            byte[] clientSalt = Nnep2TestVectors.randomBytes(16);
+            byte[] downBody = Nnep2TestVectors.duplexOpenRequest(PSK, SITE_BASE_ID,
+                    (int) (System.currentTimeMillis() / 1000L), channelId, clientSalt, false);
             java.net.Socket down = new java.net.Socket();
             down.connect(new java.net.InetSocketAddress("127.0.0.1", port(server)), 3000);
             down.setSoTimeout(3000);
@@ -193,26 +198,23 @@ class NoOneNettyStreamRegressionTest {
                 assertEquals(null, downHeaders.get("x-nnep-channel"));
                 byte[] handshake = decodeSseChunk(readChunk(down.getInputStream()));
                 assertEquals(1, handshake[2] & 15);
+                Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
+                        PSK, SITE_BASE_ID, clientSalt, handshake);
 
                 HttpClient upClient = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
-                byte[] open = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                        new byte[]{9, 8, 7, 6}, 1, 2, 0, 1, Nnep2TestVectors.echoOpenPayload());
-                HttpResponse<byte[]> openAck = upload(upClient, server, channelId, open);
+                byte[] open = sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload());
+                HttpResponse<byte[]> openAck = uploadBinary(upClient, server, token, 0L, open);
                 assertEquals(200, openAck.statusCode());
-                assertEquals(0x41, openAck.body()[3] & 255);
-                assertEquals("ok", Nnep2TestVectors.unpackResponse(openAck.body(), PSK, SITE_BASE_ID).get("status"));
-                byte[] data = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                        new byte[]{9, 8, 7, 6}, 2, 3, 2, 1,
-                        "netty-duplex".getBytes(StandardCharsets.UTF_8));
-                HttpResponse<byte[]> dataAck = upload(upClient, server, channelId, data);
+                assertEquals(0, openAck.body().length);
+                byte[] data = sess.packC2E(3, 2, 1, "netty-duplex".getBytes(StandardCharsets.UTF_8));
+                HttpResponse<byte[]> dataAck = uploadBinary(upClient, server, token, 1L, data);
                 assertEquals(200, dataAck.statusCode());
-                assertEquals(0x41, dataAck.body()[3] & 255);
+                assertEquals(0, dataAck.body().length);
 
                 byte[] response = decodeSseChunk(readChunk(down.getInputStream()));
-                assertEquals(3, response[2] & 15);
-                assertTrue((response[3] & 1) != 0);
-                assertArrayEquals("netty-duplex".getBytes(StandardCharsets.UTF_8),
-                        Nnep2TestVectors.decryptResponsePayload(response, PSK, SITE_BASE_ID));
+                Nnep2TestVectors.StatefulFrame sf = sess.unpackE2C(response);
+                assertEquals(3, sf.mode);
+                assertArrayEquals("netty-duplex".getBytes(StandardCharsets.UTF_8), sf.payload);
             } finally {
                 down.close();
             }
@@ -228,13 +230,15 @@ class NoOneNettyStreamRegressionTest {
                 "test.duplex.JsonNetty", PSK);
         EventLoopGroup group = new NioEventLoopGroup(2);
         Channel server = startServer(type, group);
-        String channelId = "00112233445566778899aabbccddeeff";
+        byte[] token = Nnep2TestVectors.newChannelToken(PSK, SITE_BASE_ID);
+        String channelId = Nnep2TestVectors.hex(token);
+        byte[] clientSalt = Nnep2TestVectors.randomBytes(16);
         java.net.Socket down = new java.net.Socket();
         try {
             down.connect(new java.net.InetSocketAddress("127.0.0.1", port(server)), 3000);
             down.setSoTimeout(3000);
-            byte[] body = NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                    (int) (System.currentTimeMillis() / 1000L), "duplex_down", channelId, null));
+            byte[] body = NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexOpenRequest(PSK, SITE_BASE_ID,
+                    (int) (System.currentTimeMillis() / 1000L), channelId, clientSalt, false));
             String headers = "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Gate: secret\r\nContent-Type: application/json\r\n"
                     + "Content-Length: " + body.length + "\r\nConnection: close\r\n\r\n";
             down.getOutputStream().write(headers.getBytes(StandardCharsets.ISO_8859_1));
@@ -247,15 +251,14 @@ class NoOneNettyStreamRegressionTest {
             assertEquals("kept", responseHeaders.get("x-profile"));
             assertEquals("no-store, no-transform", responseHeaders.get("cache-control"));
             assertEquals(null, responseHeaders.get("x-nnep-channel"));
-            NoOneJsonTrafficStreamFixture.jsonSse(NoOneJsonTrafficStreamFixture.readChunk(down.getInputStream()),
+            byte[] hsWire = NoOneJsonTrafficStreamFixture.jsonSse(NoOneJsonTrafficStreamFixture.readChunk(down.getInputStream()),
                     PSK, SITE_BASE_ID, 1, null);
+            Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
+                    PSK, SITE_BASE_ID, clientSalt, hsWire);
 
-            byte[] open = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID, new byte[]{9, 8, 7, 6}, 1, 2, 0, 1,
-                    Nnep2TestVectors.echoOpenPayload());
-            byte[] data = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID, new byte[]{9, 8, 7, 6}, 2, 3, 2, 1,
-                    "json-netty-duplex".getBytes(StandardCharsets.UTF_8));
-            byte[] upload = NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                    (int) (System.currentTimeMillis() / 1000L), "duplex_up", channelId, java.util.Arrays.asList(open, data)));
+            byte[] open = sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload());
+            byte[] data = sess.packC2E(3, 2, 1, "json-netty-duplex".getBytes(StandardCharsets.UTF_8));
+            byte[] upload = NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexUpBinary(token, 0L, open, data));
             java.net.Socket uploadSocket = new java.net.Socket("127.0.0.1", port(server));
             uploadSocket.setSoTimeout(3000);
             String uploadHeaders = "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Gate: secret\r\nContent-Type: application/json\r\n"
@@ -269,15 +272,13 @@ class NoOneNettyStreamRegressionTest {
             int uploadLength = Integer.parseInt(uploadResponseHeaders.getOrDefault("content-length", "0"));
             byte[] uploadResponseBody = uploadSocket.getInputStream().readNBytes(uploadLength);
             uploadSocket.close();
-            assertTrue(uploadStatus.startsWith("HTTP/1.1 202"), uploadStatus);
-            assertEquals("application/octet-stream", uploadResponseHeaders.get("content-type"));
-            assertEquals("no-store", uploadResponseHeaders.get("cache-control"));
-            assertEquals("kept", uploadResponseHeaders.get("x-profile"));
-            byte[] ack = NoOneJsonTrafficStreamFixture.jsonResponse(uploadResponseBody);
-            assertEquals(0x41, ack[3] & 255);
-            assertEquals("ok", Nnep2TestVectors.unpackResponse(ack, PSK, SITE_BASE_ID).get("status"));
-            NoOneJsonTrafficStreamFixture.jsonSse(NoOneJsonTrafficStreamFixture.readChunk(down.getInputStream()),
-                    PSK, SITE_BASE_ID, 3, "json-netty-duplex".getBytes(StandardCharsets.UTF_8));
+            assertTrue(uploadStatus.startsWith("HTTP/1.1 200"), uploadStatus);
+            assertEquals(0, uploadResponseBody.length);
+            byte[] echoedWire = NoOneJsonTrafficStreamFixture.jsonSseWire(
+                    NoOneJsonTrafficStreamFixture.readChunk(down.getInputStream()));
+            Nnep2TestVectors.StatefulFrame sf = sess.unpackE2C(echoedWire);
+            assertEquals(3, sf.mode);
+            assertArrayEquals("json-netty-duplex".getBytes(StandardCharsets.UTF_8), sf.payload);
         } finally {
             down.close();
             stopServer(server, group);
@@ -290,29 +291,23 @@ class NoOneNettyStreamRegressionTest {
         Class<?> type = NoOneServletStreamRegressionTest.generate(
                 "SpringWebFlux", ShellType.NETTY_HANDLER, "test.netty.GrpcStream");
         EventLoopGroup group = new NioEventLoopGroup(2);
-        Channel server = startServer(type, group);
+        Channel server = startStreamingServer(type, group);
         try {
             String upgrade = Base64.getUrlEncoder().withoutPadding().encodeToString(
                     Nnep2TestVectors.handshakeRequest(PSK, SITE_BASE_ID,
                             (int) (System.currentTimeMillis() / 1000L)));
-            byte[] open = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                    new byte[]{9, 8, 7, 6}, 1, 2, 0, 1, Nnep2TestVectors.echoOpenPayload());
-            byte[] data = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                    new byte[]{9, 8, 7, 6}, 2, 3, 2, 1,
-                    "netty-grpc".getBytes(StandardCharsets.UTF_8));
-            byte[] openRecord = grpcRecord(open);
-            byte[] dataRecord = grpcRecord(data);
-            byte[] requestBody = ByteBuffer.allocate(openRecord.length + dataRecord.length)
-                    .put(openRecord).put(dataRecord).array();
+            byte[] clientSalt = Nnep2TestVectors.randomBytes(16);
+            byte[] sessionOpenRec = grpcRecord(Nnep2TestVectors.sessionOpenRequest(
+                    PSK, SITE_BASE_ID, (int) (System.currentTimeMillis() / 1000L), clientSalt));
             java.net.Socket socket = new java.net.Socket();
             socket.connect(new java.net.InetSocketAddress("127.0.0.1", port(server)), 3000);
             socket.setSoTimeout(3000);
             try {
                 String requestHeaders = "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Gate: secret\r\nX-Rule: yes\r\n"
                         + "X-NNEP-Upgrade: " + upgrade + "\r\nContent-Type: application/grpc+nnep\r\n"
-                        + "Content-Length: " + requestBody.length + "\r\nConnection: close\r\n\r\n";
+                        + "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
                 socket.getOutputStream().write(requestHeaders.getBytes(StandardCharsets.ISO_8859_1));
-                socket.getOutputStream().write(requestBody);
+                writeHttpChunk(socket.getOutputStream(), sessionOpenRec);
                 socket.getOutputStream().flush();
                 String status = readHttpLine(socket.getInputStream());
                 assertTrue(status.startsWith("HTTP/1.1 200"), status);
@@ -320,13 +315,23 @@ class NoOneNettyStreamRegressionTest {
                      line = readHttpLine(socket.getInputStream())) { }
                 byte[] handshake = readGrpcRecord(ByteBuffer.wrap(readChunk(socket.getInputStream())));
                 assertEquals(1, handshake[2] & 15);
+                Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
+                        PSK, SITE_BASE_ID, clientSalt, handshake);
+                byte[] openRecord = grpcRecord(sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload()));
+                byte[] dataRecord = grpcRecord(sess.packC2E(3, 2, 1, "netty-grpc".getBytes(StandardCharsets.UTF_8)));
+                byte[] combined = ByteBuffer.allocate(openRecord.length + dataRecord.length)
+                        .put(openRecord).put(dataRecord).array();
+                writeHttpChunk(socket.getOutputStream(), combined);
+                socket.getOutputStream().flush();
                 byte[] response = readGrpcRecord(ByteBuffer.wrap(readChunk(socket.getInputStream())));
-                assertEquals(3, response[2] & 15);
-                assertTrue((response[3] & 1) != 0);
-                assertArrayEquals("netty-grpc".getBytes(StandardCharsets.UTF_8),
-                        Nnep2TestVectors.decryptResponsePayload(response, PSK, SITE_BASE_ID));
+                Nnep2TestVectors.StatefulFrame f1 = sess.unpackE2C(response);
+                assertEquals(3, f1.mode);
+                assertArrayEquals("netty-grpc".getBytes(StandardCharsets.UTF_8), f1.payload);
                 byte[] close = readGrpcRecord(ByteBuffer.wrap(readChunk(socket.getInputStream())));
-                assertEquals(5, close[2] & 15);
+                Nnep2TestVectors.StatefulFrame f2 = sess.unpackE2C(close);
+                assertEquals(5, f2.mode);
+                socket.getOutputStream().write("0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                socket.getOutputStream().flush();
                 assertEquals("0", readHttpLine(socket.getInputStream()));
                 assertEquals("grpc-status: 0", readHttpLine(socket.getInputStream()));
                 assertEquals("", readHttpLine(socket.getInputStream()));
@@ -350,20 +355,28 @@ class NoOneNettyStreamRegressionTest {
             String upgrade = Base64.getUrlEncoder().withoutPadding().encodeToString(
                     Nnep2TestVectors.handshakeRequest(PSK, SITE_BASE_ID,
                             (int) (System.currentTimeMillis() / 1000L)));
-            byte[] open = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                    new byte[]{9, 8, 7, 6}, 1, 2, 0, 1, Nnep2TestVectors.echoOpenPayload());
+            byte[] clientSalt = Nnep2TestVectors.randomBytes(16);
+            byte[] sessionOpenRec = grpcRecord(Nnep2TestVectors.sessionOpenRequest(
+                    PSK, SITE_BASE_ID, (int) (System.currentTimeMillis() / 1000L), clientSalt));
             byte[] payload = (grpcWeb ? "netty-h2-grpc-web" : "netty-h2-grpc").getBytes(StandardCharsets.UTF_8);
-            byte[] data = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                    new byte[]{9, 8, 7, 6}, 2, 3, 2, 1, payload);
-            byte[] requestBody = ByteBuffer.allocate(open.length + data.length + 10)
-                    .put(grpcRecord(open)).put(grpcRecord(data)).array();
             byte[][] chunks = new byte[][]{
-                    java.util.Arrays.copyOfRange(requestBody, 0, 2),
-                    java.util.Arrays.copyOfRange(requestBody, 2, 13),
-                    java.util.Arrays.copyOfRange(requestBody, 13, requestBody.length)};
-            reactor.core.publisher.Flux<io.netty.buffer.ByteBuf> body = reactor.core.publisher.Flux.range(0, chunks.length)
-                    .concatMap(index -> reactor.core.publisher.Mono.delay(java.time.Duration.ofMillis(30))
-                            .thenReturn(io.netty.buffer.Unpooled.wrappedBuffer(chunks[index])));
+                    java.util.Arrays.copyOfRange(sessionOpenRec, 0, 2),
+                    java.util.Arrays.copyOfRange(sessionOpenRec, 2, 13),
+                    java.util.Arrays.copyOfRange(sessionOpenRec, 13, sessionOpenRec.length)};
+            reactor.core.publisher.Sinks.Many<io.netty.buffer.ByteBuf> outbound =
+                    reactor.core.publisher.Sinks.many().unicast().onBackpressureBuffer();
+            reactor.core.publisher.Flux.range(0, chunks.length)
+                    .concatMap(index -> reactor.core.publisher.Mono.delay(java.time.Duration.ofMillis(20))
+                            .thenReturn(chunks[index]))
+                    .subscribe(c -> outbound.tryEmitNext(io.netty.buffer.Unpooled.wrappedBuffer(c)));
+            java.util.concurrent.atomic.AtomicReference<Nnep2TestVectors.SessionState> sessRef =
+                    new java.util.concurrent.atomic.AtomicReference<>();
+            java.util.concurrent.atomic.AtomicBoolean sentData = new java.util.concurrent.atomic.AtomicBoolean(false);
+            java.io.ByteArrayOutputStream collected = new java.io.ByteArrayOutputStream();
+            java.util.concurrent.atomic.AtomicInteger statusRef = new java.util.concurrent.atomic.AtomicInteger();
+            java.util.concurrent.atomic.AtomicReference<io.netty.handler.codec.http.HttpHeaders> trailersRef =
+                    new java.util.concurrent.atomic.AtomicReference<>(new io.netty.handler.codec.http.DefaultHttpHeaders());
+
             reactor.netty.http.client.HttpClient client = reactor.netty.http.client.HttpClient.create()
                     .baseUrl("http://127.0.0.1:" + port(server))
                     .protocol(reactor.netty.http.HttpProtocol.H2C)
@@ -373,23 +386,68 @@ class NoOneNettyStreamRegressionTest {
                         headers.set("X-NNEP-Upgrade", upgrade);
                         headers.set("Content-Type", grpcWeb ? "application/grpc-web+nnep" : "application/grpc+nnep");
                     });
-            Http2Exchange exchange = client.post().uri("/").send(body).responseSingle((response, bytes) ->
-                    reactor.core.publisher.Mono.zip(bytes.asByteArray(), response.trailerHeaders()
-                                    .defaultIfEmpty(new io.netty.handler.codec.http.DefaultHttpHeaders()))
-                            .map(values -> new Http2Exchange(response.status().code(), values.getT1(), values.getT2())))
-                    .block(java.time.Duration.ofSeconds(5));
-            assertNotNull(exchange);
-            assertEquals(200, exchange.status);
-            java.util.List<GrpcWireRecord> records = readGrpcRecords(exchange.body);
+            client.post().uri("/").send(outbound.asFlux()).responseConnection((response, conn) -> {
+                statusRef.set(response.status().code());
+                reactor.core.publisher.Mono<Void> readBody = conn.inbound().receive().asByteArray()
+                        .doOnNext(bytes -> {
+                            synchronized (collected) {
+                                collected.write(bytes, 0, bytes.length);
+                                if (!sentData.get()) {
+                                    byte[] cur = collected.toByteArray();
+                                    if (cur.length >= 5) {
+                                        int rlen = ByteBuffer.wrap(cur, 1, 4).getInt();
+                                        if (cur.length >= 5 + rlen) {
+                                            try {
+                                                byte[] hsWire = java.util.Arrays.copyOfRange(cur, 5, 5 + rlen);
+                                                Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState
+                                                        .fromHandshakeResponse(PSK, SITE_BASE_ID, clientSalt, hsWire);
+                                                sessRef.set(sess);
+                                                sentData.set(true);
+                                                byte[] open = grpcRecord(sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload()));
+                                                byte[] data = grpcRecord(sess.packC2E(3, 2, 1, payload));
+                                                byte[] merged = ByteBuffer.allocate(open.length + data.length).put(open).put(data).array();
+                                                outbound.tryEmitNext(io.netty.buffer.Unpooled.wrappedBuffer(merged));
+                                            } catch (Exception e) {
+                                                throw new RuntimeException(e);
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    byte[] cur = collected.toByteArray();
+                                    int off = 0, count = 0;
+                                    while (off + 5 <= cur.length) {
+                                        int rlen = ByteBuffer.wrap(cur, off + 1, 4).getInt();
+                                        if (rlen < 0 || off + 5 + rlen > cur.length) break;
+                                        count++;
+                                        off += 5 + rlen;
+                                    }
+                                    if (count >= 3) {
+                                        outbound.tryEmitComplete();
+                                    }
+                                }
+                            }
+                        }).then();
+                reactor.core.publisher.Mono<Void> readTrailers = response.trailerHeaders()
+                        .defaultIfEmpty(new io.netty.handler.codec.http.DefaultHttpHeaders())
+                        .doOnNext(trailersRef::set)
+                        .then();
+                return readBody.then(readTrailers);
+            }).then().block(java.time.Duration.ofSeconds(10));
+            assertEquals(200, statusRef.get());
+            Nnep2TestVectors.SessionState sess = sessRef.get();
+            assertNotNull(sess, "Netty H2 gRPC 未收到 session_open 响应");
+            java.util.List<GrpcWireRecord> records = readGrpcRecords(collected.toByteArray());
             assertEquals(grpcWeb ? 4 : 3, records.size());
             assertEquals(1, records.get(0).payload[2] & 15);
-            assertEquals(3, records.get(1).payload[2] & 15);
-            assertArrayEquals(payload, Nnep2TestVectors.decryptResponsePayload(records.get(1).payload, PSK, SITE_BASE_ID));
-            assertEquals(5, records.get(2).payload[2] & 15);
+            Nnep2TestVectors.StatefulFrame f1 = sess.unpackE2C(records.get(1).payload);
+            assertEquals(3, f1.mode);
+            assertArrayEquals(payload, f1.payload);
+            Nnep2TestVectors.StatefulFrame f2 = sess.unpackE2C(records.get(2).payload);
+            assertEquals(5, f2.mode);
             if (grpcWeb) {
                 assertEquals(0x80, records.get(3).flag);
                 assertArrayEquals("grpc-status: 0\r\n\r\n".getBytes(StandardCharsets.US_ASCII), records.get(3).payload);
-            } else assertEquals("0", exchange.trailers.get("grpc-status"));
+            } else assertEquals("0", trailersRef.get().get("grpc-status"));
 
             for (byte[] invalidBody : new byte[][]{new byte[]{0, 0, 0, 0, 1}, new byte[]{0, 0}}) {
                 String invalidUpgrade = Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -407,21 +465,19 @@ class NoOneNettyStreamRegressionTest {
                         .post().uri("/")
                         .send(reactor.core.publisher.Mono.just(io.netty.buffer.Unpooled.wrappedBuffer(invalidBody)))
                         .responseSingle((response, bytes) ->
-                                reactor.core.publisher.Mono.zip(bytes.asByteArray(), response.trailerHeaders()
-                                                .defaultIfEmpty(new io.netty.handler.codec.http.DefaultHttpHeaders()))
+                                reactor.core.publisher.Mono.zip(bytes.asByteArray().defaultIfEmpty(new byte[0]),
+                                                response.trailerHeaders().defaultIfEmpty(new io.netty.handler.codec.http.DefaultHttpHeaders()))
                                         .map(values -> new Http2Exchange(response.status().code(), values.getT1(), values.getT2())))
                         .block(java.time.Duration.ofSeconds(5));
                 assertNotNull(invalidExchange);
                 assertEquals(200, invalidExchange.status);
                 java.util.List<GrpcWireRecord> invalidRecords = readGrpcRecords(invalidExchange.body);
                 if (grpcWeb) {
-                    assertEquals(2, invalidRecords.size());
-                    assertEquals(1, invalidRecords.get(0).payload[2] & 15);
-                    assertEquals(0x80, invalidRecords.get(1).flag);
-                    assertArrayEquals("grpc-status: 3\r\n\r\n".getBytes(StandardCharsets.US_ASCII), invalidRecords.get(1).payload);
-                } else {
                     assertEquals(1, invalidRecords.size());
-                    assertEquals(1, invalidRecords.get(0).payload[2] & 15);
+                    assertEquals(0x80, invalidRecords.get(0).flag);
+                    assertArrayEquals("grpc-status: 3\r\n\r\n".getBytes(StandardCharsets.US_ASCII), invalidRecords.get(0).payload);
+                } else {
+                    assertEquals(0, invalidRecords.size());
                     assertEquals("3", invalidExchange.trailers.get("grpc-status"));
                 }
             }
@@ -430,14 +486,18 @@ class NoOneNettyStreamRegressionTest {
         }
     }
 
-    private static HttpResponse<byte[]> upload(HttpClient client, Channel server,
-                                               String channelId, byte[] frame) throws Exception {
-        byte[] wire = Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                (int) (System.currentTimeMillis() / 1000L), "duplex_up", channelId,
-                java.util.Collections.singletonList(frame));
+    private static HttpResponse<byte[]> uploadBinary(HttpClient client, Channel server,
+                                                     byte[] token, long batchSeq, byte[]... frames) throws Exception {
+        byte[] wire = Nnep2TestVectors.duplexUpBinary(token, batchSeq, frames);
         HttpRequest request = gated(HttpRequest.newBuilder(), server)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(wire)).build();
         return client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private static void writeHttpChunk(java.io.OutputStream out, byte[] data) throws IOException {
+        out.write((Integer.toHexString(data.length) + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+        out.write(data);
+        out.write("\r\n".getBytes(StandardCharsets.ISO_8859_1));
     }
 
     private static byte[] decodeSseChunk(byte[] chunk) {
@@ -528,7 +588,6 @@ class NoOneNettyStreamRegressionTest {
                                         Object adapter = type.getConstructor().newInstance();
                                         NoOneStreamBridgeFixture.stage(adapter, type, NoOneStreamBridgeFixture.NETTY, PSK, SITE_BASE_ID);
                                         stream.pipeline().addLast(new io.netty.handler.codec.http2.Http2StreamFrameToHttpObjectCodec(true));
-                                        stream.pipeline().addLast(new HttpObjectAggregator(2 * 1024 * 1024));
                                         stream.pipeline().addLast((ChannelHandler) adapter);
                                     }
                                 }));
@@ -568,6 +627,19 @@ class NoOneNettyStreamRegressionTest {
                                 context.read();
                             }
                         });
+                    }
+                }).bind("127.0.0.1", 0).sync().channel();
+    }
+
+    private static Channel startStreamingServer(Class<?> type, EventLoopGroup group) throws Exception {
+        return new ServerBootstrap().group(group).channel(NioServerSocketChannel.class)
+                .childHandler(new ChannelInitializer<SocketChannel>() {
+                    @Override
+                    protected void initChannel(SocketChannel channel) throws Exception {
+                        Object adapter = type.getConstructor().newInstance();
+                        NoOneStreamBridgeFixture.stage(adapter, type, NoOneStreamBridgeFixture.NETTY, PSK, SITE_BASE_ID);
+                        channel.pipeline().addLast(new HttpServerCodec());
+                        channel.pipeline().addLast((ChannelHandler) adapter);
                     }
                 }).bind("127.0.0.1", 0).sync().channel();
     }

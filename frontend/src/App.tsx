@@ -7,6 +7,7 @@ import {
   Key01Icon,
   McpServerIcon,
   RefreshIcon,
+  Route01Icon,
   Search01Icon,
   Settings01Icon,
   TestTube01Icon,
@@ -129,6 +130,11 @@ const GeneratorView = lazy(() =>
 const TrafficProfilesView = lazy(() =>
   import('@/components/TrafficProfilesView').then((module) => ({
     default: module.TrafficProfilesView,
+  }))
+);
+const TunnelProxiesView = lazy(() =>
+  import('@/components/TunnelProxiesView').then((module) => ({
+    default: module.TunnelProxiesView,
   }))
 );
 const MCPView = lazy(() =>
@@ -353,7 +359,7 @@ function MainControlWindow({
   onUnauthorized?: () => void;
   onLeaveDevSession?: () => void;
 }) {
-  const initialHubRoute = useRef(parseHubRoute(window.location.search));
+  const initialHubRoute = useRef(parseHubRoute(window.location.search, window.location.pathname));
   const [tab, setTab] = useState<HubTab>(initialHubRoute.current.tab);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>(initialHubRoute.current.settingsTab);
   const [sites, setSites] = useState<Site[]>([]);
@@ -864,6 +870,7 @@ function MainControlWindow({
     sites: selectedGroupPath || t('nav.home'),
     generator: t('nav.generator'),
     'traffic-profiles': t('nav.traffic_profiles'),
+    'tunnel-proxies': t('nav.tunnel_proxies'),
     mcp: t('nav.mcp'),
     local: t('nav.local_data'),
     settings: t('nav.settings'),
@@ -940,6 +947,18 @@ function MainControlWindow({
                   >
                     <HugeiconsIcon icon={VenetianMaskIcon} strokeWidth={2} />
                     <span>{t('nav.traffic_profiles')}</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={tab === 'tunnel-proxies'}
+                    aria-current={tab === 'tunnel-proxies' ? 'page' : undefined}
+                    tooltip={t('nav.tunnel_proxies')}
+                    data-testid="nav-tunnel-proxies"
+                    onClick={() => switchHubTab('tunnel-proxies')}
+                  >
+                    <HugeiconsIcon icon={Route01Icon} strokeWidth={2} />
+                    <span>{t('nav.tunnel_proxies')}</span>
                   </SidebarMenuButton>
                 </SidebarMenuItem>
                 <SidebarMenuItem>
@@ -1249,6 +1268,7 @@ function MainControlWindow({
                         setSettingsTab('proxy_presets');
                         switchHubTab('settings');
                       }}
+                      onOpenTunnelProxies={() => switchHubTab('tunnel-proxies')}
                       onOpenMcpAccess={() => switchHubTab('mcp')}
                     />
                   )}
@@ -1273,6 +1293,7 @@ function MainControlWindow({
                         setSettingsTab('proxy_presets');
                         switchHubTab('settings');
                       }}
+                      onOpenTunnelProxies={() => switchHubTab('tunnel-proxies')}
                     />
                   )}
                   {tab === 'generator' && (
@@ -1300,6 +1321,7 @@ function MainControlWindow({
                       onOpenGenerator={openGeneratorWithProfile}
                     />
                   )}
+                  {tab === 'tunnel-proxies' && <TunnelProxiesView sites={sites} />}
                   {tab === 'mcp' && (
                     <MCPView
                       sites={sites}

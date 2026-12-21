@@ -16,11 +16,14 @@ class NoOneList
 }
 class NoOneConnector
 {
-    const HEADER_SIZE = 56;
+    const HEADER_SIZE = 48;
     const TAG_SIZE = 16;
-    const MIN_FRAME_SIZE = 72;
-    const PROTOCOL_VER = 2;
+    const MIN_FRAME_SIZE = 64;
+    const PROTOCOL_VER = 3;
     const FLAG_RESPONSE = 0x01;
+    const SUITE_AES_GCM = 1;
+    const SUITE_AES_CTR_HMAC = 2;
+    const SUITE_CHACHA_HMAC = 4;
 
     const MAX_PAYLOAD_BYTES = 262144;
     const MAX_CACHED_PLUGINS = 16;
@@ -37,6 +40,7 @@ class NoOneConnector
     const MODE_UNARY = 0;
     const MODE_HANDSHAKE = 1;
     const MODE_KEEPALIVE = 7;
+    const MODE_POLICY = 8;
 
     public $siteBaseID;
     public $endpointID;
@@ -81,14 +85,14 @@ class NoOneConnector
         $this->runtimeFlags = (int) $runtimeFlags;
         $this->installedCollector = $installedCollector;
         $prk = hash_hmac('sha256', $psk, $siteBaseID, true);
-        $this->magic = substr(hash_hmac('sha256', "nnep2/magic\x01", $prk, true), 0, 2);
-        $this->c2eEncKey = hash_hmac('sha256', "nnep2/c2e/enc\x01", $prk, true);
-        $this->c2eMacKey = hash_hmac('sha256', "nnep2/c2e/mac\x01", $prk, true);
-        $this->e2cEncKey = hash_hmac('sha256', "nnep2/e2c/enc\x01", $prk, true);
-        $this->e2cMacKey = hash_hmac('sha256', "nnep2/e2c/mac\x01", $prk, true);
+        $this->magic = substr(hash_hmac('sha256', "nnep3/magic\x01", $prk, true), 0, 2);
+        $this->c2eEncKey = hash_hmac('sha256', "nnep3/c2e/enc\x01", $prk, true);
+        $this->c2eMacKey = hash_hmac('sha256', "nnep3/c2e/mac\x01", $prk, true);
+        $this->e2cEncKey = hash_hmac('sha256', "nnep3/e2c/enc\x01", $prk, true);
+        $this->e2cMacKey = hash_hmac('sha256', "nnep3/e2c/mac\x01", $prk, true);
         $this->endpointID = $siteBaseID . "\0\0\0\0";
         $this->bootInstanceID = bin2hex(self::randomBytes(8));
-        $this->apcuPrefix = 'noone2:' . bin2hex($this->magic) . ':';
+        $this->apcuPrefix = 'noone3:' . bin2hex($this->magic) . ':';
         $this->pluginCache = array();
         $this->cacheBytes = 0;
         $this->replayRing = array_fill(0, 256, null);
@@ -107,27 +111,69 @@ class NoOneConnector
     private function isResident() { return $this->cacheMode === 'process_mem'; }
     private function hasSharedCache() { return $this->cacheMode === 'apcu' || $this->cacheMode === 'apc'; }
 
+    public static function openSuite($suite, $encKey, $macKey, $nonce, $aad, $ct, $tag)
+    {
+        $rawFlag = defined('OPENSSL_RAW_DATA') ? OPENSSL_RAW_DATA : true;
+        if ($suite === self::SUITE_AES_GCM) {
+            if (PHP_VERSION_ID < 70100 || !function_exists('openssl_decrypt')) return null;
+            $plain = @openssl_decrypt($ct, 'aes-128-gcm', substr($encKey, 0, 16), $rawFlag, $nonce, $tag, $aad);
+            return $plain === false ? null : $plain;
+        }
+        if ($suite === self::SUITE_AES_CTR_HMAC) {
+            if (!function_exists('openssl_decrypt')) return null;
+            $want = substr(hash_hmac('sha256', $aad . $ct, $macKey, true), 0, 16);
+            if (!self::constantTimeEquals($want, $tag)) return null;
+            if ($ct === '') return '';
+            $plain = @openssl_decrypt($ct, 'aes-128-ctr', substr($encKey, 0, 16), $rawFlag, $nonce . "\x00\x00\x00\x01");
+            return $plain === false ? null : $plain;
+        }
+        if ($suite === self::SUITE_CHACHA_HMAC) {
+            $want = substr(hash_hmac('sha256', $aad . $ct, $macKey, true), 0, 16);
+            if (!self::constantTimeEquals($want, $tag)) return null;
+            return self::chacha20Xor($encKey, 1, $nonce, $ct);
+        }
+        return null;
+    }
+
+    public static function sealSuite($suite, $encKey, $macKey, $nonce, $aad, $plain)
+    {
+        $rawFlag = defined('OPENSSL_RAW_DATA') ? OPENSSL_RAW_DATA : true;
+        if ($suite === self::SUITE_AES_GCM) {
+            $tag = '';
+            $ct = @openssl_encrypt($plain, 'aes-128-gcm', substr($encKey, 0, 16), $rawFlag, $nonce, $tag, $aad, 16);
+            if ($ct === false || strlen($tag) !== 16) throw new RuntimeException('aes-128-gcm encrypt failed');
+            return $aad . $ct . $tag;
+        }
+        if ($suite === self::SUITE_AES_CTR_HMAC) {
+            $ct = $plain === '' ? '' : @openssl_encrypt($plain, 'aes-128-ctr', substr($encKey, 0, 16), $rawFlag, $nonce . "\x00\x00\x00\x01");
+            if ($ct === false) throw new RuntimeException('aes-128-ctr encrypt failed');
+            return $aad . $ct . substr(hash_hmac('sha256', $aad . $ct, $macKey, true), 0, 16);
+        }
+        $ct = self::chacha20Xor($encKey, 1, $nonce, $plain);
+        return $aad . $ct . substr(hash_hmac('sha256', $aad . $ct, $macKey, true), 0, 16);
+    }
+
     public function handleInboundFrame($wire, $nowUnixSec)
     {
         if (!is_string($wire)) return null;
         $len = strlen($wire);
-        if ($len < 72 || $len > 72 + self::MAX_FRAME_PAYLOAD || substr($wire, 0, 2) !== $this->magic) return null;
+        if ($len < self::MIN_FRAME_SIZE || $len > self::MIN_FRAME_SIZE + self::MAX_FRAME_PAYLOAD || substr($wire, 0, 2) !== $this->magic) return null;
         $vm = ord($wire[2]); $mode = $vm & 15;
-        if (($vm >> 4) !== 2 || $mode > 7 || (ord($wire[3]) & 1) !== 0 || substr($wire, 4, 12) !== $this->siteBaseID) return null;
-        $payloadLen = self::readU32($wire, 52);
-        if ($payloadLen > self::MAX_FRAME_PAYLOAD || (int) $payloadLen !== $len - 72) return null;
-        $payloadLen = (int) $payloadLen;
-        $streamID = (int) self::readU32($wire, 48);
+        $suite = ord($wire[4]);
+        if (($vm >> 4) !== self::PROTOCOL_VER || $mode > self::MODE_POLICY || (ord($wire[3]) & 1) !== 0 || substr($wire, 8, 12) !== $this->siteBaseID) return null;
+        $payloadLen = (ord($wire[5]) << 16) | (ord($wire[6]) << 8) | ord($wire[7]);
+        if ($payloadLen > self::MAX_FRAME_PAYLOAD || $payloadLen !== $len - self::MIN_FRAME_SIZE) return null;
         $now = $nowUnixSec > 0 ? (float) $nowUnixSec : (float) time();
-        $nonce = substr($wire, 20, 12);
-        if ($streamID === 0 && abs($now - self::readU32($wire, 20)) > 120.0) return null;
-        $body = substr($wire, 0, $len - 16);
-        $tag = substr(hash_hmac('sha256', $body, $this->c2eMacKey, true), 0, 16);
-        if (!self::constantTimeEquals($tag, substr($wire, -16))) return null;
-        if ($streamID === 0 && !$this->acceptNonce($nonce)) return null;
-        $plain = self::chacha20Xor($this->c2eEncKey, 1, $nonce, substr($wire, 56, $payloadLen));
-        if ($streamID !== 0) return null;
-        if ($mode === self::MODE_KEEPALIVE && $payloadLen === 0) return $this->packResponse($mode, '', 0, substr($wire, 32, 16), $now, $nonce);
+        $nonce = substr($wire, 24, 12);
+        if (abs($now - self::readU32($wire, 24)) > 120.0) return null;
+        $hdr = substr($wire, 0, self::HEADER_SIZE);
+        $ct = substr($wire, self::HEADER_SIZE, $payloadLen);
+        $tag = substr($wire, -16);
+        $plain = self::openSuite($suite, $this->c2eEncKey, $this->c2eMacKey, $nonce, $hdr, $ct, $tag);
+        if ($plain === null) return null;
+        if (!$this->acceptNonce($nonce)) return null;
+        $trace = substr($wire, 36, 12);
+        if ($mode === self::MODE_KEEPALIVE && $payloadLen === 0) return $this->packResponse($mode, $suite, '', 0, $trace, $now, $nonce);
         if ($mode !== self::MODE_UNARY && $mode !== self::MODE_HANDSHAKE) return null;
         $req = self::decodeMap($plain);
         if (!is_array($req)) return null;
@@ -145,7 +191,7 @@ class NoOneConnector
             $out = self::encodeMap(self::errResp('result_too_large', null));
             $flags = self::FLAG_ERROR;
         }
-        return $this->packResponse($mode, $out, $flags, substr($wire, 32, 16), $now, $nonce);
+        return $this->packResponse($mode, $suite, $out, $flags, $trace, $now, $nonce);
     }
 
     private function acceptNonce($nonce)
@@ -161,14 +207,15 @@ class NoOneConnector
         return true;
     }
 
-    private function packResponse($mode, $plain, $flags, $trace, $now, $reqNonce)
+    private function packResponse($mode, $suite, $plain, $flags, $trace, $now, $reqNonce)
     {
         $flags |= 1;
         $ts = $now > 0 ? (int) $now : self::readU32($reqNonce, 0);
         $nonce = pack('N', $ts) . self::randomBytes(8);
-        $h = $this->magic . chr((2 << 4) | $mode) . chr($flags) . $this->endpointID . $nonce . $trace . pack('NN', 0, strlen($plain));
-        $ct = self::chacha20Xor($this->e2cEncKey, 1, $nonce, $plain);
-        return $h . $ct . substr(hash_hmac('sha256', $h . $ct, $this->e2cMacKey, true), 0, 16);
+        $n = strlen($plain);
+        $len3 = chr(($n >> 16) & 255) . chr(($n >> 8) & 255) . chr($n & 255);
+        $h = $this->magic . chr((self::PROTOCOL_VER << 4) | $mode) . chr($flags) . chr($suite) . $len3 . $this->endpointID . $nonce . $trace;
+        return self::sealSuite($suite, $this->e2cEncKey, $this->e2cMacKey, $nonce, $h, $plain);
     }
 
     public function protocolKeys()
@@ -177,16 +224,9 @@ class NoOneConnector
     }
     private static function runtimeLabel() { return 'php ' . PHP_VERSION; }
 
-// @mux:begin
-    private function streamCapabilities()
-    {
-        return array('websocket_upgrade' => false, 'http2_trailers' => false, 'chunked_streaming' => false, 'reverse_outbound' => false);
-    }
-// @mux:end
-
     private function handshake($req)
     {
-        if (!isset($req['ver']) || self::numeric($req['ver']) !== 2.0) return self::errResp('version_mismatch', null);
+        if (!isset($req['ver']) || self::numeric($req['ver']) !== 3.0) return self::errResp('version_mismatch', null);
         $swoole = extension_loaded('swoole') || extension_loaded('openswoole');
         $resident = $this->isResident();
         $caps = array(
@@ -240,7 +280,7 @@ class NoOneConnector
                 if ($out['error'] !== null || !is_array($out['value'])) return self::errResp('exec_failed', null);
                 return self::dataResp($out['value']);
             }
-            $hs = $this->handshake(array('ver' => 2));
+            $hs = $this->handshake(array('ver' => 3));
             $env = self::environment();
             $cwd = (string) getcwd();
             $data = array(

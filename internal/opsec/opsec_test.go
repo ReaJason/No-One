@@ -62,6 +62,44 @@ func TestCatalogAndRouteToolMappings(t *testing.T) {
 	if op, ok := RoutePatternOperation("POST /api/sites/{id}/database/connections/{connId}/mutate"); !ok || op.ID != OperationDatabaseExec {
 		t.Fatalf("database mutate route mapping = %+v, %v", op, ok)
 	}
+	if op, ok := Lookup(OperationTunnelPolicyManage); !ok || !op.NoOpsec || op.ID != "tunnel.policy" ||
+		op.Warning != "Changes outbound tunnel policy or global tunnel settings for site-proxy routing." {
+		t.Fatalf("tunnel.policy lookup = %+v, %v", op, ok)
+	}
+	if op, ok := Lookup(OperationTunnelProxyManage); !ok || !op.NoOpsec || op.ID != "tunnel.proxy" ||
+		op.Warning != "Starts, stops, or modifies a local loopback tunnel proxy listener." {
+		t.Fatalf("tunnel.proxy lookup = %+v, %v", op, ok)
+	}
+	for _, pat := range []string{
+		"PUT /api/tunnel/settings",
+		"PUT /api/sites/{id}/tunnel-policy",
+		"DELETE /api/sites/{id}/tunnel-policy",
+	} {
+		if op, ok := RoutePatternOperation(pat); !ok || op.ID != OperationTunnelPolicyManage || !op.NoOpsec {
+			t.Fatalf("route %q mapping = %+v, %v, want %q", pat, op, ok, OperationTunnelPolicyManage)
+		}
+	}
+	for _, pat := range []string{
+		"POST /api/tunnel-proxies",
+		"PUT /api/tunnel-proxies/{id}",
+		"DELETE /api/tunnel-proxies/{id}",
+		"POST /api/tunnel-proxies/{id}/start",
+		"POST /api/tunnel-proxies/{id}/stop",
+	} {
+		if op, ok := RoutePatternOperation(pat); !ok || op.ID != OperationTunnelProxyManage || !op.NoOpsec {
+			t.Fatalf("route %q mapping = %+v, %v, want %q", pat, op, ok, OperationTunnelProxyManage)
+		}
+	}
+	for _, roPat := range []string{
+		"GET /api/tunnel/settings",
+		"GET /api/sites/{id}/tunnel-policy",
+		"GET /api/tunnel-proxies",
+		"GET /api/tunnel/metrics",
+	} {
+		if op, ok := RoutePatternOperation(roPat); ok {
+			t.Fatalf("read-only route %q must not be classified NO OPSEC, got %+v", roPat, op)
+		}
+	}
 	routesCopy := RouteMappings()
 	routesCopy["GET /api/mutated"] = OperationCommandExec
 	if _, ok := RoutePatternOperation("GET /api/mutated"); ok {

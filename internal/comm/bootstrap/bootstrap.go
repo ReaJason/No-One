@@ -20,6 +20,8 @@ import (
 )
 
 const (
+	BootstrapMagic = "NNBS\x03"
+
 	RuntimeJava   uint8 = 1
 	RuntimeDotNet uint8 = 2
 	RuntimeNodeJS uint8 = 3
@@ -50,6 +52,9 @@ var (
 	ErrBootstrapRetryRejected       = errors.New("bootstrap: connector was not active after staging")
 )
 
+// ConnectorArtifactResolver selects the connector binary for (runtime, runtimeFlags).
+var ConnectorArtifactResolver = assets.ConnectorArtifactForRuntimeFlags
+
 type Challenge struct {
 	RuntimeCode   uint8
 	StubCaps      uint8
@@ -59,23 +64,25 @@ type Challenge struct {
 }
 
 type ConnectorBundle struct {
-	RuntimeCode uint8
-	Raw         []byte
-	Payload     []byte
-	Meta        []byte
-	RawSHA256   [32]byte
-	Compressed  bool
+	RuntimeCode  uint8
+	RuntimeFlags uint32
+	Raw          []byte
+	Payload      []byte
+	Meta         []byte
+	RawSHA256    [32]byte
+	Compressed   bool
 }
 
 func ParseChallenge(plain []byte) (Challenge, bool) {
-	if len(plain) != ChallengeSize || string(plain[:5]) != "NNBS\x01" || plain[7] != 0 {
+	if len(plain) != ChallengeSize || string(plain[:5]) != BootstrapMagic || plain[7] != 0 {
 		return Challenge{}, false
 	}
 	if plain[5] < RuntimeJava || plain[5] > RuntimeASP {
 		return Challenge{}, false
 	}
 	challenge := Challenge{
-		RuntimeCode: plain[5], StubCaps: plain[6],
+		RuntimeCode:   plain[5],
+		StubCaps:      plain[6],
 		RuntimeFlags:  binary.BigEndian.Uint32(plain[8:12]),
 		MaxChunkBytes: binary.BigEndian.Uint32(plain[12:16]),
 	}
@@ -87,6 +94,15 @@ func ParseChallenge(plain []byte) (Challenge, bool) {
 }
 
 func PrepareConnectorBundle(runtimeCode, stubCaps uint8) (ConnectorBundle, error) {
+	return PrepareConnectorBundleForChallenge(Challenge{
+		RuntimeCode: runtimeCode,
+		StubCaps:    stubCaps,
+	})
+}
+
+func PrepareConnectorBundleForChallenge(challenge Challenge) (ConnectorBundle, error) {
+	runtimeCode := challenge.RuntimeCode
+	stubCaps := challenge.StubCaps
 	runtimeName := map[uint8]string{
 		RuntimeJava: "java", RuntimeDotNet: "dotnet", RuntimeNodeJS: "nodejs",
 		RuntimePHP: "php", RuntimeASP: "asp",
@@ -94,7 +110,7 @@ func PrepareConnectorBundle(runtimeCode, stubCaps uint8) (ConnectorBundle, error
 	if runtimeName == "" {
 		return ConnectorBundle{}, fmt.Errorf("bootstrap: unsupported runtime code %d", runtimeCode)
 	}
-	artifact, err := assets.ConnectorArtifact(runtimeName)
+	artifact, err := ConnectorArtifactResolver(runtimeName, challenge.RuntimeFlags)
 	if err != nil {
 		return ConnectorBundle{}, err
 	}
@@ -112,15 +128,11 @@ func PrepareConnectorBundle(runtimeCode, stubCaps uint8) (ConnectorBundle, error
 		}
 		metadata = []byte(className)
 	case RuntimePHP:
-		raw, err = pruneScript(runtimeName, raw)
-		if err == nil {
-			raw = bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte("<?php")))
-		}
+		raw = stripLegacyMuxSections(raw)
+		raw = bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte("<?php")))
 	case RuntimeASP:
-		raw, err = pruneScript(runtimeName, raw)
-		if err == nil {
-			raw = extractASPCore(raw)
-		}
+		raw = stripLegacyMuxSections(raw)
+		raw = extractASPCore(raw)
 	}
 	if err != nil {
 		return ConnectorBundle{}, err
@@ -129,8 +141,12 @@ func PrepareConnectorBundle(runtimeCode, stubCaps uint8) (ConnectorBundle, error
 		return ConnectorBundle{}, fmt.Errorf("bootstrap: connector payload size %d exceeds limits", len(raw))
 	}
 	bundle := ConnectorBundle{
-		RuntimeCode: runtimeCode, Raw: raw, Payload: raw, Meta: metadata,
-		RawSHA256: sha256.Sum256(raw),
+		RuntimeCode:  runtimeCode,
+		RuntimeFlags: challenge.RuntimeFlags,
+		Raw:          raw,
+		Payload:      raw,
+		Meta:         metadata,
+		RawSHA256:    sha256.Sum256(raw),
 	}
 	if stubCaps&CapGzipAccepted != 0 {
 		var compressed bytes.Buffer
@@ -152,12 +168,29 @@ func PrepareConnectorBundle(runtimeCode, stubCaps uint8) (ConnectorBundle, error
 	return bundle, nil
 }
 
-func pruneScript(runtimeName string, source []byte) ([]byte, error) {
-	pruned, err := assets.PruneMuxSource(string(source), true)
-	if err != nil {
-		return nil, fmt.Errorf("bootstrap: prune %s connector: %w", runtimeName, err)
+// stripLegacyMuxSections removes any remaining @mux:begin ... @mux:end lines if present
+// while keeping bootstrap independent of internal/assets/prune.go.
+func stripLegacyMuxSections(source []byte) []byte {
+	if !bytes.Contains(source, []byte("@mux:begin")) {
+		return source
 	}
-	return []byte(pruned), nil
+	lines := strings.Split(string(source), "\n")
+	out := make([]string, 0, len(lines))
+	skipping := false
+	for _, line := range lines {
+		if strings.Contains(line, "@mux:begin") {
+			skipping = true
+			continue
+		}
+		if strings.Contains(line, "@mux:end") {
+			skipping = false
+			continue
+		}
+		if !skipping {
+			out = append(out, line)
+		}
+	}
+	return []byte(strings.Join(out, "\n"))
 }
 
 func extractASPCore(source []byte) []byte {
@@ -216,7 +249,7 @@ func StageOrInline(ctx context.Context, req StageRequest) ([]byte, error) {
 	if req.Exchange == nil || req.Now == nil {
 		return nil, fmt.Errorf("bootstrap: exchange and clock are required")
 	}
-	bundle, err := PrepareConnectorBundle(req.Challenge.RuntimeCode, req.Challenge.StubCaps)
+	bundle, err := PrepareConnectorBundleForChallenge(req.Challenge)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +314,7 @@ func StageOrInline(ctx context.Context, req StageRequest) ([]byte, error) {
 
 func encodeStageRequest(operation uint8, bundle ConnectorBundle, transferID [8]byte, index, total int, payload []byte) []byte {
 	header := make([]byte, StageHeadSize+len(bundle.Meta))
-	copy(header[:5], "NNBS\x01")
+	copy(header[:5], BootstrapMagic)
 	header[5] = operation
 	if bundle.Compressed {
 		header[6] = 1
@@ -330,8 +363,12 @@ func sendBootstrap(ctx context.Context, req StageRequest, plain []byte) ([]byte,
 		return nil, err
 	}
 	header := envelope.Header{
-		Mode: envelope.ModeUnaryRPC, Flags: envelope.FlagBootstrap,
-		EndpointID: req.EndpointID, Nonce: nonce, TraceID: req.OriginalHeader.TraceID,
+		Mode:        envelope.ModeUnaryRPC,
+		Flags:       envelope.FlagBootstrap,
+		CipherSuite: req.OriginalHeader.CipherSuite,
+		EndpointID:  req.EndpointID,
+		Nonce:       nonce,
+		TraceID:     req.OriginalHeader.TraceID,
 	}
 	wire, err := envelope.PackFrame(req.Keys, header, plain)
 	if err != nil {
@@ -348,37 +385,50 @@ func packBusiness(req StageRequest) ([]byte, error) {
 	header := req.OriginalHeader
 	header.EndpointID = req.EndpointID
 	header.Nonce = nonce
+	switch req.Challenge.RuntimeCode {
+	case RuntimeJava:
+		if req.Challenge.RuntimeFlags&envelope.RuntimeFlagJDK8Plus == 0 && header.CipherSuite != envelope.SuiteAES128CTRHMACSHA256 {
+			header.CipherSuite = envelope.SuiteAES128CTRHMACSHA256
+		}
+	case RuntimeDotNet:
+		if req.Challenge.RuntimeFlags&envelope.DotNetFlagNet8 == 0 && header.CipherSuite != envelope.SuiteAES128CTRHMACSHA256 {
+			header.CipherSuite = envelope.SuiteAES128CTRHMACSHA256
+		}
+	case RuntimeASP:
+		header.CipherSuite = envelope.SuiteChaCha20HMACSHA256
+	}
 	return envelope.PackFrame(req.Keys, header, req.OriginalPlain)
 }
 
 func unpackBootstrap(keys envelope.DerivedKeys, wire []byte, traceID [envelope.TraceIDSize]byte, nowFunc func() time.Time) (envelope.Header, []byte, error) {
 	header, plain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{
-		ExpectResponse: true, NowUnix: uint32(nowFunc().Unix()),
+		ExpectResponse: true,
+		NowUnix:        uint32(nowFunc().Unix()),
 	})
 	if err != nil {
 		return envelope.Header{}, nil, err
 	}
-	if header.TraceID != traceID || header.Mode != envelope.ModeUnaryRPC || header.StreamID != 0 {
+	if header.TraceID != traceID || header.Mode != envelope.ModeUnaryRPC {
 		return envelope.Header{}, nil, fmt.Errorf("bootstrap: response header mismatch")
 	}
 	return header, plain, nil
 }
 
 func validateStageAck(plain []byte, index, total int) (bool, error) {
-	if len(plain) == 8 && hmac.Equal(plain, []byte{'N', 'N', 'B', 'S', 1, 1, 0, 0}) {
+	if len(plain) == 8 && hmac.Equal(plain, []byte{'N', 'N', 'B', 'S', 3, 1, 0, 0}) {
 		return true, nil
 	}
 	if index == total-1 {
 		return false, ErrInvalidStageAck
 	}
-	if len(plain) != 8 || string(plain[:6]) != "NNBS\x01\x00" || int(binary.BigEndian.Uint16(plain[6:8])) != index+1 {
+	if len(plain) != 8 || string(plain[:6]) != BootstrapMagic+"\x00" || int(binary.BigEndian.Uint16(plain[6:8])) != index+1 {
 		return false, ErrInvalidStageAck
 	}
 	return false, nil
 }
 
 func stageRejection(plain []byte) error {
-	if len(plain) >= 7 && string(plain[:5]) == "NNBS\x01" && plain[5] == 0xff {
+	if len(plain) >= 7 && string(plain[:5]) == BootstrapMagic && plain[5] == 0xff {
 		return fmt.Errorf("%w: %s", ErrBootstrapRejected, string(plain[6:]))
 	}
 	return ErrInvalidStageAck

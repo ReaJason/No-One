@@ -15,8 +15,9 @@ import java.util.List;
 import java.util.Map;
 
 public final class NoOneServletStreamBridge implements InvocationHandler {
-    private static final int MIN_FRAME = 72;
-    private static final int MAX_FRAME = 1048648;
+    private static final int MIN_STATELESS_FRAME = 64;
+    private static final int MIN_FRAME = 25;
+    private static final int MAX_FRAME = 1048640;
     private static final int MODE_UPGRADE = 1;
     private static final int MODE_DUPLEX = 2;
     private static final int MODE_GRPC = 3;
@@ -36,7 +37,8 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
     private static final int ST_PENDING = 5;
     private static final int ST_WRITER = 6;
     private static final int ST_LAST_ACTIVE = 7;
-    private static final int ST_DUPLEX_LENGTH = 8;
+    private static final int ST_RAW_BINARY = 8;
+    private static final int ST_DUPLEX_LENGTH = 9;
 
     private volatile Object connector;
     private volatile boolean shutdown;
@@ -73,7 +75,7 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
         HttpServletRequest req = (HttpServletRequest) value;
         String upgrade = req.getHeader("X-NNEP-Upgrade");
         String contentType = req.getContentType();
-        return (upgrade != null && upgrade.length() >= 96)
+        return (upgrade != null && upgrade.length() >= 86)
                 || (contentType != null && (contentType.startsWith("application/grpc+nnep")
                 || contentType.startsWith("application/grpc-web+nnep")));
     }
@@ -116,46 +118,36 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
         if (!(request instanceof HttpServletRequest) || !(response instanceof HttpServletResponse)) return false;
         try {
             int now = (int) (System.currentTimeMillis() / 1000L);
-            Object[] unpacked = new Object[1];
-            if (!connector.equals(new Object[]{"_unpack", wire, Boolean.FALSE, Integer.valueOf(now), null, unpacked})
-                    || !(unpacked[0] instanceof Object[])) return false;
-            Object[] frame = (Object[]) unpacked[0];
-            if (((Integer) frame[0]).intValue() != 0 || ((Long) frame[4]).longValue() != 0L
-                    || (((Integer) frame[1]).intValue() & 0x41) != 0x40) return false;
-            Object[] decoded = new Object[1];
-            if (!connector.equals(new Object[]{"_decode_ntlv", frame[2], decoded}) || !(decoded[0] instanceof Map)) return false;
-            Map plain = (Map) decoded[0];
-            String operation = plain.get("op") instanceof String ? (String) plain.get("op") : null;
-            String channel = plain.get("channel") instanceof String ? (String) plain.get("channel") : null;
-            if (!validChannel(channel)) return false;
-            if ("duplex_down".equals(operation)) {
-                openDuplex(channel, (HttpServletResponse) response, format);
-                return true;
-            }
-            if (!"duplex_up".equals(operation) || !(plain.get("frames") instanceof List)) return false;
-            Object[] state = (Object[]) muxBridges.get(channel);
-            if (state == null || state.length == 0 || !(state[ST_SESSION_ID] instanceof String)
-                    || state.length < ST_MIN_DUPLEX_LENGTH || !(state[ST_DUPLEX_FORMAT] instanceof Object[])) return false;
-            List frames = (List) plain.get("frames");
-            for (int i = 0; i < frames.size(); i++) {
-                if (!(frames.get(i) instanceof byte[]) || !connector.equals(new Object[]{"mux_feed", sessionId(state), frames.get(i), Integer.valueOf(now)})) {
-                    closeMux(sessionId(state), channel);
+            if (connector.equals(new Object[]{"_is_duplex_up", wire})) {
+                String chHex = bytesToHex(wire, 0, 16);
+                Object[] st = (Object[]) muxBridges.get(chHex);
+                if (st != null) touch(st);
+                if (!connector.equals(new Object[]{"mux_duplex_up", wire, Integer.valueOf(now)})) {
                     return false;
                 }
+                writeResponse((HttpServletResponse) response, 200, null);
+                ack[0] = null;
+                return true;
             }
-            Map status = new HashMap();
-            status.put("status", "ok");
-            Object[] encoded = new Object[1];
-            Object[] nonce = new Object[1];
-            if (!connector.equals(new Object[]{"_encode_ntlv", status, encoded}) || !(encoded[0] instanceof byte[])
-                    || !connector.equals(new Object[]{"_nonce", Integer.valueOf(now), nonce}) || !(nonce[0] instanceof byte[])) return false;
-            if (!connector.equals(new Object[]{"_pack", Integer.valueOf(0), Integer.valueOf(0x41), Long.valueOf(0L),
-                    frame[3], nonce[0], encoded[0], ack}) || ack[0] == null) return false;
+            if (wire.length < MIN_STATELESS_FRAME) return false;
+            openDuplex(wire, now, (HttpServletResponse) response, format);
+            ack[0] = null;
             return true;
         } catch (Throwable error) {
             ack[0] = null;
             return false;
         }
+    }
+
+    private static String bytesToHex(byte[] data, int off, int len) {
+        char[] digits = new char[]{'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+        char[] out = new char[len * 2];
+        for (int i = 0; i < len; i++) {
+            int b = data[off + i] & 255;
+            out[i * 2] = digits[b >>> 4];
+            out[i * 2 + 1] = digits[b & 15];
+        }
+        return new String(out);
     }
 
     private static String sessionId(Object[] state) { return (String) state[ST_SESSION_ID]; }
@@ -176,28 +168,34 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
     private static String[] headers(Object[] format) { return (String[]) format[FMT_HEADERS]; }
     private static int status(Object[] format) { return ((Number) format[FMT_STATUS]).intValue(); }
 
-    private void openDuplex(String channel, HttpServletResponse resp, Object[] format) throws Exception {
+    private static boolean rawBinary(Object[] state) {
+        return state.length > ST_RAW_BINARY && Boolean.TRUE.equals(state[ST_RAW_BINARY]);
+    }
+
+    private void openDuplex(byte[] wire, int now, HttpServletResponse resp, Object[] format) throws Exception {
         Object[] state = new Object[]{null, resp, Integer.valueOf(MODE_DUPLEX), Boolean.FALSE, format, new ArrayList(), null,
-                Long.valueOf(System.currentTimeMillis())};
+                Long.valueOf(System.currentTimeMillis()), Boolean.FALSE};
         Object writer = registerWriter(state);
-        synchronized (muxBridges) {
-            if (muxBridges.containsKey(channel)) {
-                closeState(state);
-                throw new IOException("duplicate duplex channel");
-            }
-            muxBridges.put(channel, state);
-        }
-        if (!connector.equals(new Object[]{"mux_open", "http_duplex", state, writer}) || !(state[ST_SESSION_ID] instanceof String)) {
-            closeMux(null, channel);
+        Object[] rawOut = new Object[2];
+        if (!connector.equals(new Object[]{"mux_open_duplex", wire, Integer.valueOf(now), state, writer, rawOut})
+                || !(state[ST_SESSION_ID] instanceof String)) {
             closeState(state);
-            throw new IOException("duplex mux_open rejected");
+            throw new IOException("duplex mux_open_duplex rejected");
+        }
+        boolean raw = Boolean.TRUE.equals(rawOut[0])
+                && "raw_body".equalsIgnoreCase(carrier(format))
+                && "raw".equalsIgnoreCase(encoding(format));
+        state[ST_RAW_BINARY] = Boolean.valueOf(raw);
+        String channelKey = rawOut[1] instanceof String ? (String) rawOut[1] : sessionId(state);
+        synchronized (muxBridges) {
+            muxBridges.put(channelKey, state);
         }
         try {
             int status = status(format);
             resp.setStatus(status <= 0 ? 200 : status);
             resp.setHeader("X-Accel-Buffering", "no");
             resp.setHeader("Cache-Control", "no-store, no-transform");
-            resp.setContentType("text/event-stream");
+            resp.setContentType(raw ? "application/octet-stream" : "text/event-stream");
             String[] headers = headers(format);
             for (int i = 0; headers != null && i + 1 < headers.length; i += 2) {
                 if (!reservedStreamHeader(headers[i])) resp.setHeader(headers[i], headers[i + 1]);
@@ -206,13 +204,17 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
                 List pending = (List) pending(state);
                 state[ST_PENDING] = null;
                 OutputStream out = resp.getOutputStream();
-                for (int i = 0; i < pending.size(); i++) writeSse(out, (byte[]) pending.get(i), format);
+                for (int i = 0; i < pending.size(); i++) {
+                    byte[] frame = (byte[]) pending.get(i);
+                    if (raw) out.write(frame);
+                    else writeSse(out, frame, format);
+                }
                 out.flush();
                 resp.flushBuffer();
             }
             awaitMux(state);
         } finally {
-            closeMux(sessionId(state), channel);
+            closeMux(sessionId(state), channelKey);
             closeState(state);
         }
     }
@@ -446,7 +448,8 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
                         ((List) pending(state)).add(frame);
                         return true;
                     }
-                    writeSse(out, frame, format(state));
+                    if (rawBinary(state)) out.write(frame);
+                    else writeSse(out, frame, format(state));
                     out.flush();
                     response(state).flushBuffer();
                     return true;
@@ -550,7 +553,8 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
     }
 
     private static boolean validUpgrade(byte[] wire) {
-        return wire != null && wire.length >= MIN_FRAME && wire.length <= MAX_FRAME && (wire[2] & 15) == 1;
+        return wire != null && wire.length >= MIN_STATELESS_FRAME && wire.length <= MAX_FRAME
+                && ((wire[2] >>> 4) & 15) == 3 && (wire[2] & 15) == 1 && (wire[3] & 1) == 0;
     }
 
     private static boolean validChannel(String value) {

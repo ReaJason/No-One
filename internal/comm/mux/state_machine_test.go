@@ -33,7 +33,7 @@ func runMuxStateMachineSeed(t *testing.T, seed uint64) {
 	defer cancel()
 
 	client, server := newTestPair(t, nil, func(cfg *Config) {
-		cfg.UnaryHandler = func(_ context.Context, _ envelope.Header, req map[string]any) (map[string]any, uint8, error) {
+		cfg.UnaryHandler = func(_ context.Context, req map[string]any) (map[string]any, uint8, error) {
 			seq, _ := ntlv.GetInt64(req, "seq")
 			return map[string]any{"status": "ok", "seq": seq}, 0, nil
 		}

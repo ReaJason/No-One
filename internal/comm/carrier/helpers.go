@@ -26,6 +26,7 @@ const (
 	TransportErrInvalidProxy               = "invalid_proxy"
 	TransportErrInvalidHeaders             = "invalid_headers"
 	TransportErrPayloadExceedsCarrierLimit = "payload_exceeds_carrier_limit"
+	TransportErrCarrierCapacityTooSmall    = "proxy_carrier_capacity_insufficient"
 )
 
 // SortedHeaderNames returns sorted header names without values for non-secret persistence.
@@ -116,6 +117,8 @@ func NormalizeErrorCode(err error) (string, string) {
 			}
 		case ErrCodeProtocolError:
 			code = TransportErrUnauthenticated
+		case ErrCodeCarrierCapacityTooSmall:
+			code = TransportErrCarrierCapacityTooSmall
 		case ErrCodeNetworkError:
 			code = classifyNetworkErrorCode(te.Err)
 		}

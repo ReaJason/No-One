@@ -14,7 +14,7 @@ import (
 
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
-	"noone/internal/comm/mux"
+	"noone/internal/comm/netdial"
 	"noone/internal/comm/tlsfp"
 )
 
@@ -23,7 +23,6 @@ const (
 	LPMFlagTrailer byte = 0x80
 )
 
-// WriteLPMFrame writes a 5-byte gRPC / gRPC-Web Length-Prefixed Message frame.
 func WriteLPMFrame(w io.Writer, flag byte, payload []byte) error {
 	var hdr [5]byte
 	hdr[0] = flag
@@ -39,7 +38,14 @@ func WriteLPMFrame(w io.Writer, flag byte, payload []byte) error {
 	return nil
 }
 
-// ReadLPMFrame reads one 5-byte gRPC / gRPC-Web Length-Prefixed Message frame.
+func encodeLPMFrame(flag byte, payload []byte) []byte {
+	out := make([]byte, 5+len(payload))
+	out[0] = flag
+	binary.BigEndian.PutUint32(out[1:5], uint32(len(payload)))
+	copy(out[5:], payload)
+	return out
+}
+
 func ReadLPMFrame(r io.Reader, maxLen int) (byte, []byte, error) {
 	var hdr [5]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -62,9 +68,11 @@ func ReadLPMFrame(r io.Reader, maxLen int) (byte, []byte, error) {
 // GRPCStreamCarrier implements native HTTP/2 bidirectional 5B LPM streaming (application/grpc+nnep)
 // as well as gRPC-Web trailer-framed streaming (application/grpc-web+nnep).
 type GRPCStreamCarrier struct {
-	cfg     EndpointConfig
-	routes  *EndpointRouteSelector
-	grpcWeb bool
+	cfg       EndpointConfig
+	routes    *EndpointRouteSelector
+	stack     *netdial.EndpointStack
+	ownsStack bool
+	grpcWeb   bool
 }
 
 func NewGRPCStreamCarrier(cfg EndpointConfig, grpcWeb bool) (*GRPCStreamCarrier, error) {
@@ -81,19 +89,32 @@ func NewGRPCStreamCarrier(cfg EndpointConfig, grpcWeb bool) (*GRPCStreamCarrier,
 	if err != nil {
 		return nil, err
 	}
-	return &GRPCStreamCarrier{cfg: cfg, routes: routes, grpcWeb: grpcWeb}, nil
+	stack, owned, err := resolveEndpointStack(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &GRPCStreamCarrier{cfg: cfg, routes: routes, stack: stack, ownsStack: owned, grpcWeb: grpcWeb}, nil
 }
 
 func (c *GRPCStreamCarrier) Mode() handshake.TransportMode {
 	return handshake.TransportGRPC
 }
 
-func (c *GRPCStreamCarrier) Dial(ctx context.Context) (mux.FrameTransport, error) {
+func (c *GRPCStreamCarrier) MaxFrameBytes() int {
+	return envelope.MaxFramePayloadBytes
+}
+
+func (c *GRPCStreamCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 	u, err := parseHTTPEndpointURL(c.routes.Pick(ctx))
 	if err != nil {
 		return nil, err
 	}
-	authVal, err := buildUpgradeAuthValue(c.cfg.Keys, c.cfg.EndpointID, time.Now())
+	now := time.Now()
+	authVal, err := buildUpgradeAuthValue(c.cfg.Keys, c.cfg.EndpointID, primaryCipherSuite(c.cfg.PreferredSuites), now)
+	if err != nil {
+		return nil, err
+	}
+	openWire, clientSalt, traceID, err := buildSessionOpenFrame(c.cfg.Keys, c.cfg.EndpointID, c.cfg.PreferredSuites, now)
 	if err != nil {
 		return nil, err
 	}
@@ -111,25 +132,20 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 	}
 	u.RawQuery = q.Encode()
 
-	built, err := buildBuiltHTTPClient(c.cfg, true, 0)
-	if err != nil {
-		return nil, err
-	}
-	tlsfp.EnsureRequestUserAgent(hdrs, built.UAFamily)
-	client := built.Client
+	tlsfp.EnsureRequestUserAgent(hdrs, c.stack.UAFamily())
+	client := c.stack.HTTPClient(true)
 
 	pr, pw := io.Pipe()
+	bodyReader := io.MultiReader(bytes.NewReader(encodeLPMFrame(LPMFlagData, openWire)), pr)
 	reqCtx, cancel := context.WithCancel(context.Background())
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, u.String(), pr)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, u.String(), bodyReader)
 	if err != nil {
 		cancel()
 		_ = pw.Close()
-		client.CloseIdleConnections()
 		return nil, err
 	}
 	req.Header = hdrs
 
-	// Start the bidirectional HTTP/2 request; wait for response headers under dial ctx.
 	type dialRes struct {
 		resp *http.Response
 		err  error
@@ -146,57 +162,85 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (mux.FrameTransport, error
 		}
 	}()
 
+	var resp *http.Response
 	select {
 	case res := <-resCh:
 		if res.err != nil {
 			cancel()
 			_ = pw.Close()
-			client.CloseIdleConnections()
 			return nil, classifyNetError(res.err)
 		}
-		if res.resp.StatusCode != http.StatusOK {
-			cancel()
-			_ = pw.Close()
-			_ = res.resp.Body.Close()
-			client.CloseIdleConnections()
-			return nil, &TransportError{
-				Code:       ErrCodeUpgradeRejected,
-				HTTPStatus: res.resp.StatusCode,
-				Message:    fmt.Sprintf("grpc stream rejected with HTTP %d", res.resp.StatusCode),
-			}
-		}
-		if !c.grpcWeb && res.resp.ProtoMajor < 2 {
-			cancel()
-			_ = pw.Close()
-			_ = res.resp.Body.Close()
-			client.CloseIdleConnections()
-			return nil, &TransportError{
-				Code:       ErrCodeUpgradeRejected,
-				HTTPStatus: res.resp.StatusCode,
-				Message:    "native grpc stream requires HTTP/2",
-			}
-		}
-		return &grpcFrameTransport{
-			client:  client,
-			resp:    res.resp,
-			pw:      pw,
-			cancel:  cancel,
-			grpcWeb: c.grpcWeb,
-		}, nil
+		resp = res.resp
 	case <-ctx.Done():
 		cancel()
 		_ = pw.Close()
-		client.CloseIdleConnections()
 		return nil, classifyNetError(ctx.Err())
 	}
+
+	if resp.StatusCode != http.StatusOK {
+		cancel()
+		_ = pw.Close()
+		_ = resp.Body.Close()
+		return nil, &TransportError{
+			Code:       ErrCodeUpgradeRejected,
+			HTTPStatus: resp.StatusCode,
+			Message:    fmt.Sprintf("grpc stream rejected with HTTP %d", resp.StatusCode),
+		}
+	}
+	if !c.grpcWeb && resp.ProtoMajor < 2 {
+		cancel()
+		_ = pw.Close()
+		_ = resp.Body.Close()
+		return nil, &TransportError{
+			Code:       ErrCodeUpgradeRejected,
+			HTTPStatus: resp.StatusCode,
+			Message:    "native grpc stream requires HTTP/2",
+		}
+	}
+
+	var onClose func()
+	if c.ownsStack {
+		onClose = c.stack.CloseIdleConnections
+	}
+	tr := &grpcFrameTransport{
+		resp:    resp,
+		pw:      pw,
+		cancel:  cancel,
+		grpcWeb: c.grpcWeb,
+		onClose: onClose,
+	}
+
+	stopWatch := context.AfterFunc(ctx, func() {
+		_ = tr.Close()
+	})
+	respWire, err := tr.ReadFrame(ctx)
+	stopWatch()
+	if err != nil {
+		_ = tr.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, classifyNetError(ctxErr)
+		}
+		return nil, classifyNetError(err)
+	}
+	codec, suite, err := completeSessionOpenResponse(c.cfg.Keys, respWire, clientSalt, traceID, c.cfg.PreferredSuites, time.Now())
+	if err != nil {
+		_ = tr.Close()
+		return nil, err
+	}
+
+	return &DialedStream{
+		Transport: tr,
+		Codec:     codec,
+		Suite:     suite,
+	}, nil
 }
 
 type grpcFrameTransport struct {
-	client    *http.Client
 	resp      *http.Response
 	pw        *io.PipeWriter
 	cancel    context.CancelFunc
 	grpcWeb   bool
+	onClose   func()
 	writeMu   sync.Mutex
 	closeOnce sync.Once
 }
@@ -216,7 +260,6 @@ func (t *grpcFrameTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	if (flag & LPMFlagTrailer) != 0 {
-		// gRPC-Web end-of-stream trailer frame
 		if err := checkGRPCWebTrailers(payload); err != nil {
 			return nil, err
 		}
@@ -242,8 +285,8 @@ func (t *grpcFrameTransport) Close() error {
 		_ = t.pw.Close()
 		_ = t.resp.Body.Close()
 		t.cancel()
-		if t.client != nil {
-			t.client.CloseIdleConnections()
+		if t.onClose != nil {
+			t.onClose()
 		}
 	})
 	return nil

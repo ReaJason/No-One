@@ -88,9 +88,10 @@ func (s *Server) handleParseSiteShareLinks(w http.ResponseWriter, r *http.Reques
 }
 
 type importedSiteItemView struct {
-	Index  int      `json:"index"`
-	Action string   `json:"action"`
-	Site   siteView `json:"site"`
+	Index            int      `json:"index"`
+	Action           string   `json:"action"`
+	Site             siteView `json:"site"`
+	SiteProxyCleared bool     `json:"site_proxy_cleared,omitempty"`
 }
 
 func (s *Server) handleImportSiteShareLinks(w http.ResponseWriter, r *http.Request) {
@@ -155,9 +156,10 @@ func (s *Server) handleImportSiteShareLinks(w http.ResponseWriter, r *http.Reque
 	for _, item := range res.Items {
 		if item.Site != nil {
 			itemViews = append(itemViews, importedSiteItemView{
-				Index:  item.Index,
-				Action: item.Action,
-				Site:   s.enrichSite(r.Context(), *item.Site),
+				Index:            item.Index,
+				Action:           item.Action,
+				Site:             s.enrichSite(r.Context(), *item.Site),
+				SiteProxyCleared: item.SiteProxyCleared,
 			})
 		}
 	}
@@ -167,9 +169,10 @@ func (s *Server) handleImportSiteShareLinks(w http.ResponseWriter, r *http.Reque
 		status = http.StatusCreated
 	}
 	writeJSON(w, status, map[string]any{
-		"created": createdViews,
-		"updated": updatedViews,
-		"skipped": skippedViews,
-		"items":   itemViews,
+		"created":            createdViews,
+		"updated":            updatedViews,
+		"skipped":            skippedViews,
+		"items":              itemViews,
+		"site_proxy_cleared": res.SiteProxyCleared,
 	})
 }

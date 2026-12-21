@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1136,12 +1138,65 @@ func TestOneMiBChunkTransferClampsFrameAndDowngradesDownload(t *testing.T) {
 }
 
 type testDuplexServerTransport struct {
-	upCh    chan []byte
-	w       io.Writer
-	flusher http.Flusher
-	done    chan struct{}
-	mu      sync.Mutex
-	closed  bool
+	upCh       chan []byte
+	w          io.Writer
+	flusher    http.Flusher
+	rawBinary  bool
+	done       chan struct{}
+	closeOnce  sync.Once
+	mu         sync.Mutex
+	closed     bool
+	reorderMu  sync.Mutex
+	nextSeq    uint64
+	reorderBuf map[uint64][][]byte
+}
+
+func (s *testDuplexServerTransport) pushBatch(batchSeq uint64, raw []byte) error {
+	var frames [][]byte
+	off := 0
+	for off < len(raw) {
+		if len(raw)-off < envelope.SessionMinFrameSize {
+			return io.ErrUnexpectedEOF
+		}
+		hdr, err := envelope.DecodeSessionHeader(raw[off : off+envelope.SessionHeaderSize])
+		if err != nil {
+			return err
+		}
+		fl := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
+		if off+fl > len(raw) {
+			return io.ErrUnexpectedEOF
+		}
+		frames = append(frames, append([]byte(nil), raw[off:off+fl]...))
+		off += fl
+	}
+	s.reorderMu.Lock()
+	defer s.reorderMu.Unlock()
+	if batchSeq < s.nextSeq {
+		return nil
+	}
+	if batchSeq >= s.nextSeq+8 {
+		return errors.New("reorder overflow")
+	}
+	if s.reorderBuf == nil {
+		s.reorderBuf = make(map[uint64][][]byte)
+	}
+	s.reorderBuf[batchSeq] = frames
+	for {
+		ready, ok := s.reorderBuf[s.nextSeq]
+		if !ok {
+			break
+		}
+		delete(s.reorderBuf, s.nextSeq)
+		s.nextSeq++
+		for _, f := range ready {
+			select {
+			case s.upCh <- f:
+			case <-s.done:
+				return nil
+			}
+		}
+	}
+	return nil
 }
 
 func (s *testDuplexServerTransport) ReadFrame(ctx context.Context) ([]byte, error) {
@@ -1161,8 +1216,14 @@ func (s *testDuplexServerTransport) WriteFrame(_ context.Context, wire []byte) e
 	if s.closed {
 		return io.ErrClosedPipe
 	}
-	if _, err := io.WriteString(s.w, "data: "+base64.RawURLEncoding.EncodeToString(wire)+"\n\n"); err != nil {
-		return err
+	if s.rawBinary {
+		if _, err := s.w.Write(wire); err != nil {
+			return err
+		}
+	} else {
+		if _, err := io.WriteString(s.w, "data: "+base64.RawURLEncoding.EncodeToString(wire)+"\n\n"); err != nil {
+			return err
+		}
 	}
 	if s.flusher != nil {
 		s.flusher.Flush()
@@ -1174,7 +1235,175 @@ func (s *testDuplexServerTransport) Close() error {
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
+	s.closeOnce.Do(func() { close(s.done) })
 	return nil
+}
+
+func serveTestDuplexHTTP(
+	w http.ResponseWriter,
+	r *http.Request,
+	keys envelope.DerivedKeys,
+	epID [envelope.EndpointIDSize]byte,
+	channels *sync.Map,
+	handleUnary func(req map[string]any, viaStream bool) map[string]any,
+	handleStream func(ms *mux.Session, s *mux.Stream, closeDown func()),
+) {
+	raw, readErr := io.ReadAll(io.LimitReader(r.Body, envelope.MinFrameSize+envelope.MaxFramePayloadBytes+1))
+	if readErr != nil || len(raw) > envelope.MinFrameSize+envelope.MaxFramePayloadBytes {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if len(raw) >= 24 && bytes.Equal(raw[:2], keys.Magic[:]) && raw[2] == 0x3f && raw[3] == 0x40 {
+		channelID := hex.EncodeToString(raw[:16])
+		batchSeq := binary.BigEndian.Uint64(raw[16:24])
+		value, ok := channels.Load(channelID)
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		srvTr, ok := value.(*testDuplexServerTransport)
+		if !ok {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if batchSeq == ^uint64(0) {
+			_ = srvTr.Close()
+			channels.Delete(channelID)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if err := srvTr.pushBatch(batchSeq, raw[24:]); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	hdr, plain, unpackErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+	if unpackErr != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	control, decodeErr := ntlv.DecodeMap(plain)
+	if decodeErr == nil && hdr.Mode == envelope.ModeUnaryRPC && hdr.Flags == envelope.FlagDuplex {
+		op, _ := ntlv.GetString(control, "op")
+		channelID, channelOK := ntlv.GetString(control, "channel")
+		if op == "duplex_open" && channelOK && len(channelID) == 32 {
+			clientSaltBytes, ok := ntlv.GetBytes(control, "client_salt")
+			if !ok || len(clientSaltBytes) != envelope.SessionSaltSize {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var clientSalt, serverSalt [envelope.SessionSaltSize]byte
+			copy(clientSalt[:], clientSaltBytes)
+			_, _ = rand.Read(serverSalt[:])
+			rawBinary, _ := ntlv.GetBool(control, "raw_binary")
+
+			suite := envelope.SuiteAES128GCM
+			sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, suite, clientSalt, serverSalt)
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			codec, err := envelope.NewSessionCodec(sessKeys, false)
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			hsPlain, err := ntlv.EncodeMap(map[string]any{
+				"status":      "ok",
+				"suite":       int32(suite),
+				"server_salt": serverSalt[:],
+			})
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+			hsWire, err := envelope.PackFrame(keys, envelope.Header{
+				Mode:        envelope.ModeHandshake,
+				Flags:       envelope.FlagResponse,
+				CipherSuite: hdr.CipherSuite,
+				EndpointID:  epID,
+				Nonce:       nonce,
+				TraceID:     hdr.TraceID,
+			}, hsPlain)
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+
+			flusher, _ := w.(http.Flusher)
+			srvTr := &testDuplexServerTransport{
+				upCh:      make(chan []byte, 256),
+				w:         w,
+				flusher:   flusher,
+				rawBinary: rawBinary,
+				done:      make(chan struct{}),
+			}
+			channels.Store(channelID, srvTr)
+			defer channels.Delete(channelID)
+
+			if rawBinary {
+				w.Header().Set("Content-Type", "application/octet-stream")
+			} else {
+				w.Header().Set("Content-Type", "text/event-stream")
+			}
+			w.Header().Set("Cache-Control", "no-store, no-transform")
+			w.Header().Set("X-Accel-Buffering", "no")
+			w.WriteHeader(http.StatusOK)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			if err := srvTr.WriteFrame(r.Context(), hsWire); err != nil {
+				return
+			}
+			ms, sessionErr := mux.NewSession(srvTr, mux.Config{
+				Role:  mux.RoleServer,
+				Codec: codec,
+				UnaryHandler: func(_ context.Context, req map[string]any) (map[string]any, uint8, error) {
+					return handleUnary(req, true), 0, nil
+				},
+			})
+			if sessionErr != nil {
+				return
+			}
+			closeDown := make(chan struct{})
+			var closeDownOnce sync.Once
+			triggerCloseDown := func() { closeDownOnce.Do(func() { close(closeDown) }) }
+			go func() {
+				for {
+					st, acceptErr := ms.AcceptStream(r.Context())
+					if acceptErr != nil {
+						return
+					}
+					go handleStream(ms, st, triggerCloseDown)
+				}
+			}()
+			select {
+			case <-r.Context().Done():
+			case <-closeDown:
+			case <-srvTr.done:
+			}
+			_ = srvTr.Close()
+			_ = ms.Close()
+			return
+		}
+	}
+
+	respBytes, _ := ntlv.EncodeMap(handleUnary(control, false))
+	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+	wire, _ := envelope.PackFrame(keys, envelope.Header{
+		Mode:        hdr.Mode,
+		Flags:       envelope.FlagResponse,
+		CipherSuite: hdr.CipherSuite,
+		EndpointID:  epID,
+		Nonce:       nonce,
+		TraceID:     hdr.TraceID,
+	}, respBytes)
+	w.Header().Set("Content-Type", "application/octet-stream")
+	_, _ = w.Write(wire)
 }
 
 func TestFSClientStreamDownloadOverHTTPDuplexAndFallback(t *testing.T) {
@@ -1305,138 +1534,21 @@ func TestFSClientStreamDownloadOverHTTPDuplexAndFallback(t *testing.T) {
 
 	var channels sync.Map
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, readErr := io.ReadAll(io.LimitReader(r.Body, envelope.MinFrameSize+envelope.MaxFramePayloadBytes+1))
-		if readErr != nil || len(raw) > envelope.MinFrameSize+envelope.MaxFramePayloadBytes {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		hdr, plain, unpackErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
-		if unpackErr != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		control, decodeErr := ntlv.DecodeMap(plain)
-		if decodeErr == nil && hdr.Mode == envelope.ModeUnaryRPC && hdr.StreamID == 0 && hdr.Flags == envelope.FlagDuplex {
-			op, _ := ntlv.GetString(control, "op")
-			channelID, channelOK := ntlv.GetString(control, "channel")
-			switch op {
-			case "duplex_down":
-				if !channelOK || len(channelID) != 32 {
-					w.WriteHeader(http.StatusBadRequest)
+		serveTestDuplexHTTP(w, r, keys, epID, &channels,
+			func(req map[string]any, _ bool) map[string]any { return handleUnary(req) },
+			func(_ *mux.Session, s *mux.Stream, _ func()) {
+				streamOpens.Add(1)
+				if rejectStream.Load() {
+					_ = s.Reset("stream_unsupported", "not supported")
 					return
 				}
-				upCh := make(chan []byte, 256)
-				channels.Store(channelID, upCh)
-				defer channels.Delete(channelID)
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.Header().Set("Cache-Control", "no-store, no-transform")
-				w.Header().Set("X-Accel-Buffering", "no")
-				w.WriteHeader(http.StatusOK)
-				flusher, _ := w.(http.Flusher)
-				if flusher != nil {
-					flusher.Flush()
+				_, _ = s.Write(payload)
+				if mutateMtimeOnPost.Load() {
+					currentMtime.Add(10)
 				}
-				done := make(chan struct{})
-				srvTr := &testDuplexServerTransport{upCh: upCh, w: w, flusher: flusher, done: done}
-				ms, sessionErr := mux.NewSession(srvTr, mux.Config{
-					Role:       mux.RoleServer,
-					Keys:       keys,
-					EndpointID: epID,
-					UnaryHandler: func(_ context.Context, _ envelope.Header, req map[string]any) (map[string]any, uint8, error) {
-						return handleUnary(req), 0, nil
-					},
-				})
-				if sessionErr != nil {
-					return
-				}
-				go func() {
-					for {
-						st, acceptErr := ms.AcceptStream(r.Context())
-						if acceptErr != nil {
-							return
-						}
-						go func(s *mux.Stream) {
-							streamOpens.Add(1)
-							if rejectStream.Load() {
-								_ = s.Reset("stream_unsupported", "not supported")
-								return
-							}
-							_, _ = s.Write(payload)
-							if mutateMtimeOnPost.Load() {
-								currentMtime.Add(10)
-							}
-							_ = s.Close()
-						}(st)
-					}
-				}()
-				<-r.Context().Done()
-				_ = srvTr.Close()
-				close(done)
-				_ = ms.Close()
-				return
-			case "duplex_up":
-				value, ok := channels.Load(channelID)
-				if !channelOK || !ok {
-					w.WriteHeader(http.StatusNotFound)
-					return
-				}
-				upCh, ok := value.(chan []byte)
-				if !ok {
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-				frames, ok := control["frames"].([]any)
-				if !ok {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				for _, value := range frames {
-					frame, ok := value.([]byte)
-					if !ok {
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
-					select {
-					case upCh <- frame:
-					case <-r.Context().Done():
-						return
-					}
-				}
-				ackPlain, encodeErr := ntlv.EncodeMap(map[string]any{"status": "ok"})
-				nonce, nonceErr := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-				if encodeErr != nil || nonceErr != nil {
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-				ack, packErr := envelope.PackFrame(keys, envelope.Header{
-					Mode:       envelope.ModeUnaryRPC,
-					Flags:      envelope.FlagResponse | envelope.FlagDuplex,
-					EndpointID: epID,
-					Nonce:      nonce,
-					TraceID:    hdr.TraceID,
-				}, ackPlain)
-				if packErr != nil {
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-				w.Header().Set("Content-Type", "application/octet-stream")
-				_, _ = w.Write(ack)
-				return
-			}
-		}
-
-		reqMap := control
-		respBytes, _ := ntlv.EncodeMap(handleUnary(reqMap))
-		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		wire, _ := envelope.PackFrame(keys, envelope.Header{
-			Mode:       hdr.Mode,
-			Flags:      envelope.FlagResponse,
-			EndpointID: epID,
-			Nonce:      nonce,
-			TraceID:    hdr.TraceID,
-		}, respBytes)
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(wire)
+				_ = s.Close()
+			},
+		)
 	}))
 	defer srv.Close()
 
@@ -1943,134 +2055,35 @@ func TestFSClientStreamUploadOverHTTPDuplexAndFallback(t *testing.T) {
 
 	var channels sync.Map
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, readErr := io.ReadAll(io.LimitReader(r.Body, envelope.MinFrameSize+envelope.MaxFramePayloadBytes+1))
-		if readErr != nil || len(raw) > envelope.MinFrameSize+envelope.MaxFramePayloadBytes {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		hdr, plain, unpackErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
-		if unpackErr != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		control, decodeErr := ntlv.DecodeMap(plain)
-		if decodeErr == nil && hdr.Mode == envelope.ModeUnaryRPC && hdr.StreamID == 0 && hdr.Flags == envelope.FlagDuplex {
-			op, _ := ntlv.GetString(control, "op")
-			channelID, channelOK := ntlv.GetString(control, "channel")
-			switch op {
-			case "duplex_down":
-				upCh := make(chan []byte, 256)
-				channels.Store(channelID, upCh)
-				defer channels.Delete(channelID)
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.Header().Set("Cache-Control", "no-store, no-transform")
-				w.WriteHeader(http.StatusOK)
-				flusher, _ := w.(http.Flusher)
-				if flusher != nil {
-					flusher.Flush()
-				}
-				done := make(chan struct{})
-				srvTr := &testDuplexServerTransport{upCh: upCh, w: w, flusher: flusher, done: done}
-				ms, sessionErr := mux.NewSession(srvTr, mux.Config{
-					Role:       mux.RoleServer,
-					Keys:       keys,
-					EndpointID: epID,
-					UnaryHandler: func(_ context.Context, _ envelope.Header, req map[string]any) (map[string]any, uint8, error) {
-						return handleUnary(req), 0, nil
-					},
-				})
-				if sessionErr != nil {
+		serveTestDuplexHTTP(w, r, keys, epID, &channels,
+			func(req map[string]any, _ bool) map[string]any { return handleUnary(req) },
+			func(_ *mux.Session, s *mux.Stream, _ func()) {
+				streamOpens.Add(1)
+				if rejectStream.Load() {
+					_ = s.Reset("stream_unsupported", "upload stream unsupported")
 					return
 				}
-				go func() {
-					for {
-						st, acceptErr := ms.AcceptStream(r.Context())
-						if acceptErr != nil {
-							return
-						}
-						go func(s *mux.Stream) {
-							streamOpens.Add(1)
-							if rejectStream.Load() {
-								_ = s.Reset("stream_unsupported", "upload stream unsupported")
-								return
-							}
-							args := s.Args()
-							target := stringValue(args, "path")
-							overwrite := boolValue(args, "overwrite")
-							mu.Lock()
-							_, exists := storedFiles[target]
-							mu.Unlock()
-							if exists && !overwrite {
-								_ = s.Reset("file_exists", "file already exists")
-								return
-							}
-							received, readAllErr := io.ReadAll(s)
-							if readAllErr != nil {
-								_ = s.Reset("io_error", readAllErr.Error())
-								return
-							}
-							mu.Lock()
-							storedFiles[target] = received
-							mu.Unlock()
-							_ = s.Close()
-						}(st)
-					}
-				}()
-				<-r.Context().Done()
-				_ = srvTr.Close()
-				close(done)
-				_ = ms.Close()
-				return
-			case "duplex_up":
-				value, ok := channels.Load(channelID)
-				if !channelOK || !ok {
-					w.WriteHeader(http.StatusNotFound)
+				args := s.Args()
+				target := stringValue(args, "path")
+				overwrite := boolValue(args, "overwrite")
+				mu.Lock()
+				_, exists := storedFiles[target]
+				mu.Unlock()
+				if exists && !overwrite {
+					_ = s.Reset("file_exists", "file already exists")
 					return
 				}
-				upCh, ok := value.(chan []byte)
-				if !ok {
-					w.WriteHeader(http.StatusInternalServerError)
+				received, readAllErr := io.ReadAll(s)
+				if readAllErr != nil {
+					_ = s.Reset("io_error", readAllErr.Error())
 					return
 				}
-				frames, _ := control["frames"].([]any)
-				for _, item := range frames {
-					frame, ok := item.([]byte)
-					if !ok {
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
-					select {
-					case upCh <- frame:
-					case <-r.Context().Done():
-						return
-					}
-				}
-				ackPlain, _ := ntlv.EncodeMap(map[string]any{"status": "ok"})
-				nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-				ack, _ := envelope.PackFrame(keys, envelope.Header{
-					Mode:       envelope.ModeUnaryRPC,
-					Flags:      envelope.FlagResponse | envelope.FlagDuplex,
-					EndpointID: epID,
-					Nonce:      nonce,
-					TraceID:    hdr.TraceID,
-				}, ackPlain)
-				w.Header().Set("Content-Type", "application/octet-stream")
-				_, _ = w.Write(ack)
-				return
-			}
-		}
-
-		respBytes, _ := ntlv.EncodeMap(handleUnary(control))
-		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		wire, _ := envelope.PackFrame(keys, envelope.Header{
-			Mode:       hdr.Mode,
-			Flags:      envelope.FlagResponse,
-			EndpointID: epID,
-			Nonce:      nonce,
-			TraceID:    hdr.TraceID,
-		}, respBytes)
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(wire)
+				mu.Lock()
+				storedFiles[target] = received
+				mu.Unlock()
+				_ = s.Close()
+			},
+		)
 	}))
 	defer srv.Close()
 
@@ -2304,144 +2317,31 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		hdr, plain, unpackErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
-		if unpackErr != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		control, decodeErr := ntlv.DecodeMap(plain)
-		if decodeErr != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		if hdr.Flags&envelope.FlagDuplex != 0 {
-			op, _ := ntlv.GetString(control, "op")
-			channelID, channelOK := ntlv.GetString(control, "channel")
-			switch op {
-			case "duplex_down":
-				flusher, ok := w.(http.Flusher)
-				if !channelOK || !ok {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				upCh := make(chan []byte, 64)
-				done := make(chan struct{})
-				channels.Store(channelID, upCh)
-				defer channels.Delete(channelID)
-
-				w.Header().Set("Content-Type", "text/event-stream")
-				w.WriteHeader(http.StatusOK)
-				flusher.Flush()
-
-				srvTr := &testDuplexServerTransport{upCh: upCh, w: w, flusher: flusher, done: done}
-				ms, sessionErr := mux.NewSession(srvTr, mux.Config{
-					Role:       mux.RoleServer,
-					Keys:       keys,
-					EndpointID: epID,
-					UnaryHandler: func(_ context.Context, _ envelope.Header, req map[string]any) (map[string]any, uint8, error) {
-						return handleUnary(req, true), 0, nil
-					},
-				})
-				if sessionErr != nil {
-					return
-				}
-				closeDown := make(chan struct{})
-				go func() {
-					for {
-						st, acceptErr := ms.AcceptStream(r.Context())
-						if acceptErr != nil {
-							return
-						}
-						go func(s *mux.Stream) {
-							recordEvent("open_stream")
-							if stallFirstChunk.Load() {
-								// Simulate an SSE-throttled proxy that delays the first chunk past probe threshold.
-								select {
-								case <-time.After(6 * time.Second):
-								case <-r.Context().Done():
-									return
-								case <-done:
-									return
-								}
-								_, _ = s.Write(payload[:mux.DefaultInitialWindow])
-								_ = s.Close()
-								return
-							}
-							if dropAfterFirstChunk.Load() {
-								_, _ = s.Write(payload[:mux.DefaultInitialWindow])
-								time.Sleep(30 * time.Millisecond)
-								_ = ms.Close()
-								close(closeDown)
-								return
-							}
-							_, _ = s.Write(payload)
-							_ = s.Close()
-						}(st)
-					}
-				}()
-				select {
-				case <-r.Context().Done():
-				case <-closeDown:
-				}
-				_ = srvTr.Close()
-				close(done)
-				_ = ms.Close()
-				return
-			case "duplex_up":
-				value, ok := channels.Load(channelID)
-				if !channelOK || !ok {
-					w.WriteHeader(http.StatusNotFound)
-					return
-				}
-				upCh, ok := value.(chan []byte)
-				if !ok {
-					w.WriteHeader(http.StatusInternalServerError)
-					return
-				}
-				frames, ok := control["frames"].([]any)
-				if !ok {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				for _, value := range frames {
-					frame, ok := value.([]byte)
-					if !ok {
-						w.WriteHeader(http.StatusBadRequest)
-						return
-					}
+		serveTestDuplexHTTP(w, r, keys, epID, &channels, handleUnary,
+			func(ms *mux.Session, s *mux.Stream, closeDown func()) {
+				recordEvent("open_stream")
+				if stallFirstChunk.Load() {
+					// Simulate an SSE-throttled proxy that delays the first chunk past probe threshold.
 					select {
-					case upCh <- frame:
+					case <-time.After(6 * time.Second):
 					case <-r.Context().Done():
 						return
 					}
+					_, _ = s.Write(payload[:mux.DefaultInitialWindow])
+					_ = s.Close()
+					return
 				}
-				ackPlain, _ := ntlv.EncodeMap(map[string]any{"status": "ok"})
-				nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-				ack, _ := envelope.PackFrame(keys, envelope.Header{
-					Mode:       envelope.ModeUnaryRPC,
-					Flags:      envelope.FlagResponse | envelope.FlagDuplex,
-					EndpointID: epID,
-					Nonce:      nonce,
-					TraceID:    hdr.TraceID,
-				}, ackPlain)
-				w.Header().Set("Content-Type", "application/octet-stream")
-				_, _ = w.Write(ack)
-				return
-			}
-		}
-
-		respBytes, _ := ntlv.EncodeMap(handleUnary(control, false))
-		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-		wire, _ := envelope.PackFrame(keys, envelope.Header{
-			Mode:       hdr.Mode,
-			Flags:      envelope.FlagResponse,
-			EndpointID: epID,
-			Nonce:      nonce,
-			TraceID:    hdr.TraceID,
-		}, respBytes)
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(wire)
+				if dropAfterFirstChunk.Load() {
+					_, _ = s.Write(payload[:mux.DefaultInitialWindow])
+					time.Sleep(30 * time.Millisecond)
+					_ = ms.Close()
+					closeDown()
+					return
+				}
+				_, _ = s.Write(payload)
+				_ = s.Close()
+			},
+		)
 	}))
 	defer srv.Close()
 

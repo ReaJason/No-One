@@ -19,8 +19,8 @@ func TestStreamExtensionForTrackUsesRealEmbeddedArtifacts(t *testing.T) {
 	}{
 		{track: "java_servlet", bridge: true, javaMajor: 50},
 		{track: "java_jsp", bridge: true, javaMajor: 50},
-		{track: "java_jakarta_servlet", bridge: true, javaMajor: 50},
-		{track: "java_jakarta_jsp", bridge: true, javaMajor: 50},
+		{track: "java_jakarta_servlet", bridge: true, javaMajor: 52},
+		{track: "java_jakarta_jsp", bridge: true, javaMajor: 52},
 		{track: "java_webflux", bridge: true, javaMajor: 52},
 		{track: "java_netty", bridge: true, javaMajor: 52},
 		{track: "java_raw_ws", javaMajor: 0},

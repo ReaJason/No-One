@@ -1,31 +1,58 @@
 package envelope
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
 	"errors"
-	"math/bits"
+	"fmt"
+	"hash"
+
+	"golang.org/x/crypto/chacha20"
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
 const (
 	KeySize         = 32
+	AES128KeySize   = 16
 	SiteBaseIDSize  = 12
 	WorkerSubIDSize = 4
 	EndpointIDSize  = SiteBaseIDSize + WorkerSubIDSize
 	NonceSize       = 12
-	TraceIDSize     = 16
+	TraceIDSize     = 12
 	TagSize         = 16
 	MagicSize       = 2
+	SessionSaltSize = 16
+)
+
+const (
+	RuntimeFlagJDK8Plus  uint32 = 0x0100
+	RuntimeFlagJDK11Plus uint32 = 0x0200
+	DotNetFlagNet45      uint32 = 0x0100
+	DotNetFlagNet8       uint32 = 0x0200
+)
+
+type CipherSuite uint8
+
+const (
+	SuiteAES128GCM           CipherSuite = 0x01
+	SuiteAES128CTRHMACSHA256 CipherSuite = 0x02
+	SuiteChaCha20Poly1305    CipherSuite = 0x03
+	SuiteChaCha20HMACSHA256  CipherSuite = 0x04
+	DefaultCipherSuite       CipherSuite = SuiteAES128GCM
 )
 
 var (
-	ErrAuthFailed       = errors.New("envelope: authentication failed")
-	ErrInvalidKey       = errors.New("envelope: psk must be 32 bytes")
-	ErrInvalidBaseID    = errors.New("envelope: site_base_id must be 12 bytes")
-	ErrInvalidNonce     = errors.New("envelope: nonce must be 12 bytes")
-	ErrEndpointMismatch = errors.New("envelope: endpoint site_base_id mismatch")
+	ErrAuthFailed          = errors.New("envelope: authentication failed")
+	ErrInvalidKey          = errors.New("envelope: psk must be 32 bytes")
+	ErrInvalidBaseID       = errors.New("envelope: site_base_id must be 12 bytes")
+	ErrInvalidNonce        = errors.New("envelope: nonce must be 12 bytes")
+	ErrEndpointMismatch    = errors.New("envelope: endpoint site_base_id mismatch")
+	ErrUnsupportedSuite    = errors.New("envelope: unsupported cipher suite")
+	ErrSessionSeqExhausted = errors.New("envelope: session sequence space exhausted")
 )
 
 type Direction uint8
@@ -34,6 +61,61 @@ const (
 	DirectionC2E Direction = iota
 	DirectionE2C
 )
+
+func ValidCipherSuite(s CipherSuite) bool {
+	return s >= SuiteAES128GCM && s <= SuiteChaCha20HMACSHA256
+}
+
+func SuiteKeyLen(s CipherSuite) int {
+	switch s {
+	case SuiteAES128GCM, SuiteAES128CTRHMACSHA256:
+		return AES128KeySize
+	case SuiteChaCha20Poly1305, SuiteChaCha20HMACSHA256:
+		return KeySize
+	default:
+		return 0
+	}
+}
+
+func (s CipherSuite) String() string {
+	switch s {
+	case SuiteAES128GCM:
+		return "AES-128-GCM"
+	case SuiteAES128CTRHMACSHA256:
+		return "AES-128-CTR-HMAC-SHA256"
+	case SuiteChaCha20Poly1305:
+		return "ChaCha20-Poly1305"
+	case SuiteChaCha20HMACSHA256:
+		return "ChaCha20-HMAC-SHA256"
+	default:
+		return fmt.Sprintf("unknown(0x%02x)", uint8(s))
+	}
+}
+
+// PreferredSuitesForRuntime returns the ordered list of NNEP/3.0 cipher suites
+// for a given runtime name and optional Stub RuntimeFlags.
+func PreferredSuitesForRuntime(runtime string, runtimeFlags uint32) []CipherSuite {
+	switch runtime {
+	case "java":
+		if runtimeFlags&RuntimeFlagJDK8Plus != 0 {
+			return []CipherSuite{SuiteAES128GCM, SuiteAES128CTRHMACSHA256}
+		}
+		return []CipherSuite{SuiteAES128CTRHMACSHA256, SuiteAES128GCM}
+	case "dotnet":
+		if runtimeFlags&DotNetFlagNet8 != 0 {
+			return []CipherSuite{SuiteAES128GCM, SuiteAES128CTRHMACSHA256}
+		}
+		return []CipherSuite{SuiteAES128CTRHMACSHA256, SuiteAES128GCM}
+	case "nodejs":
+		return []CipherSuite{SuiteAES128GCM, SuiteChaCha20Poly1305, SuiteAES128CTRHMACSHA256}
+	case "php":
+		return []CipherSuite{SuiteAES128GCM, SuiteAES128CTRHMACSHA256, SuiteChaCha20HMACSHA256}
+	case "asp":
+		return []CipherSuite{SuiteChaCha20HMACSHA256}
+	default:
+		return []CipherSuite{SuiteAES128GCM, SuiteAES128CTRHMACSHA256, SuiteChaCha20Poly1305, SuiteChaCha20HMACSHA256}
+	}
+}
 
 type DerivedKeys struct {
 	SiteBaseID [SiteBaseIDSize]byte
@@ -45,6 +127,19 @@ type DerivedKeys struct {
 	E2CMacKey  [KeySize]byte
 }
 
+// SessionKeys holds per-session directional encryption, MAC, and implicit IV material.
+type SessionKeys struct {
+	Suite     CipherSuite
+	C2EEncKey [KeySize]byte
+	C2EMacKey [KeySize]byte
+	C2EIV     [NonceSize]byte
+	E2CEncKey [KeySize]byte
+	E2CMacKey [KeySize]byte
+	E2CIV     [NonceSize]byte
+}
+
+// DefaultSiteBaseID retains the NNEP2-EP domain prefix so Schema 12->13 migrated sites
+// preserve their existing site_base_id_hex.
 func DefaultSiteBaseID(psk []byte) ([SiteBaseIDSize]byte, error) {
 	var id [SiteBaseIDSize]byte
 	if len(psk) != KeySize {
@@ -64,17 +159,42 @@ func DeriveKeys(psk []byte, siteBaseID [SiteBaseIDSize]byte) (DerivedKeys, error
 	}
 	out.SiteBaseID = siteBaseID
 
-	// Single-round HKDF-SHA256: PRK = HMAC-SHA256(salt=SiteBaseID, IKM=PSK)
 	prkMac := hmac.New(sha256.New, siteBaseID[:])
 	prkMac.Write(psk)
 	copy(out.PRK[:], prkMac.Sum(nil))
 
-	magicFull := expandLabel(out.PRK, "nnep2/magic\x01")
+	magicFull := expandLabel(out.PRK, "nnep3/magic\x01")
 	copy(out.Magic[:], magicFull[:MagicSize])
-	out.C2EEncKey = expandLabel(out.PRK, "nnep2/c2e/enc\x01")
-	out.C2EMacKey = expandLabel(out.PRK, "nnep2/c2e/mac\x01")
-	out.E2CEncKey = expandLabel(out.PRK, "nnep2/e2c/enc\x01")
-	out.E2CMacKey = expandLabel(out.PRK, "nnep2/e2c/mac\x01")
+	out.C2EEncKey = expandLabel(out.PRK, "nnep3/c2e/enc\x01")
+	out.C2EMacKey = expandLabel(out.PRK, "nnep3/c2e/mac\x01")
+	out.E2CEncKey = expandLabel(out.PRK, "nnep3/e2c/enc\x01")
+	out.E2CMacKey = expandLabel(out.PRK, "nnep3/e2c/mac\x01")
+
+	return out, nil
+}
+
+func DeriveSessionKeys(prk [KeySize]byte, suite CipherSuite, clientSalt, serverSalt [SessionSaltSize]byte) (SessionKeys, error) {
+	var out SessionKeys
+	if !ValidCipherSuite(suite) {
+		return out, fmt.Errorf("%w: 0x%02x", ErrUnsupportedSuite, uint8(suite))
+	}
+	out.Suite = suite
+	var seed [SessionSaltSize * 2]byte
+	copy(seed[:SessionSaltSize], clientSalt[:])
+	copy(seed[SessionSaltSize:], serverSalt[:])
+
+	keyLen := SuiteKeyLen(suite)
+	c2eEnc := expandLabelWithSeed(prk, "nnep3/sess/c2e/enc", seed[:])
+	copy(out.C2EEncKey[:keyLen], c2eEnc[:keyLen])
+	out.C2EMacKey = expandLabelWithSeed(prk, "nnep3/sess/c2e/mac", seed[:])
+	c2eIV := expandLabelWithSeed(prk, "nnep3/sess/c2e/iv", seed[:])
+	copy(out.C2EIV[:], c2eIV[:NonceSize])
+
+	e2cEnc := expandLabelWithSeed(prk, "nnep3/sess/e2c/enc", seed[:])
+	copy(out.E2CEncKey[:keyLen], e2cEnc[:keyLen])
+	out.E2CMacKey = expandLabelWithSeed(prk, "nnep3/sess/e2c/mac", seed[:])
+	e2cIV := expandLabelWithSeed(prk, "nnep3/sess/e2c/iv", seed[:])
+	copy(out.E2CIV[:], e2cIV[:NonceSize])
 
 	return out, nil
 }
@@ -87,6 +207,15 @@ func expandLabel(prk [KeySize]byte, label string) [KeySize]byte {
 	return out
 }
 
+func expandLabelWithSeed(prk [KeySize]byte, label string, seed []byte) [KeySize]byte {
+	h := hmac.New(sha256.New, prk[:])
+	h.Write([]byte(label))
+	h.Write(seed)
+	var out [KeySize]byte
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
 func (k DerivedKeys) KeysForDirection(dir Direction) (encKey, macKey [KeySize]byte) {
 	if dir == DirectionE2C {
 		return k.E2CEncKey, k.E2CMacKey
@@ -94,157 +223,17 @@ func (k DerivedKeys) KeysForDirection(dir Direction) (encKey, macKey [KeySize]by
 	return k.C2EEncKey, k.C2EMacKey
 }
 
-func ChaCha20Block(key [KeySize]byte, counter uint32, nonce [NonceSize]byte, out *[64]byte) {
-	k0 := binary.LittleEndian.Uint32(key[0:4])
-	k1 := binary.LittleEndian.Uint32(key[4:8])
-	k2 := binary.LittleEndian.Uint32(key[8:12])
-	k3 := binary.LittleEndian.Uint32(key[12:16])
-	k4 := binary.LittleEndian.Uint32(key[16:20])
-	k5 := binary.LittleEndian.Uint32(key[20:24])
-	k6 := binary.LittleEndian.Uint32(key[24:28])
-	k7 := binary.LittleEndian.Uint32(key[28:32])
-	n0 := binary.LittleEndian.Uint32(nonce[0:4])
-	n1 := binary.LittleEndian.Uint32(nonce[4:8])
-	n2 := binary.LittleEndian.Uint32(nonce[8:12])
-	chacha20Core(k0, k1, k2, k3, k4, k5, k6, k7, counter, n0, n1, n2, out)
-}
-
-func chacha20Core(k0, k1, k2, k3, k4, k5, k6, k7, counter, n0, n1, n2 uint32, out *[64]byte) {
-	const (
-		c0 = 0x61707865
-		c1 = 0x3320646e
-		c2 = 0x79622d32
-		c3 = 0x6b206574
-	)
-	x0, x1, x2, x3 := uint32(c0), uint32(c1), uint32(c2), uint32(c3)
-	x4, x5, x6, x7 := k0, k1, k2, k3
-	x8, x9, x10, x11 := k4, k5, k6, k7
-	x12, x13, x14, x15 := counter, n0, n1, n2
-
-	for range 10 {
-		x0 += x4
-		x12 = bits.RotateLeft32(x12^x0, 16)
-		x8 += x12
-		x4 = bits.RotateLeft32(x4^x8, 12)
-		x0 += x4
-		x12 = bits.RotateLeft32(x12^x0, 8)
-		x8 += x12
-		x4 = bits.RotateLeft32(x4^x8, 7)
-
-		x1 += x5
-		x13 = bits.RotateLeft32(x13^x1, 16)
-		x9 += x13
-		x5 = bits.RotateLeft32(x5^x9, 12)
-		x1 += x5
-		x13 = bits.RotateLeft32(x13^x1, 8)
-		x9 += x13
-		x5 = bits.RotateLeft32(x5^x9, 7)
-
-		x2 += x6
-		x14 = bits.RotateLeft32(x14^x2, 16)
-		x10 += x14
-		x6 = bits.RotateLeft32(x6^x10, 12)
-		x2 += x6
-		x14 = bits.RotateLeft32(x14^x2, 8)
-		x10 += x14
-		x6 = bits.RotateLeft32(x6^x10, 7)
-
-		x3 += x7
-		x15 = bits.RotateLeft32(x15^x3, 16)
-		x11 += x15
-		x7 = bits.RotateLeft32(x7^x11, 12)
-		x3 += x7
-		x15 = bits.RotateLeft32(x15^x3, 8)
-		x11 += x15
-		x7 = bits.RotateLeft32(x7^x11, 7)
-
-		x0 += x5
-		x15 = bits.RotateLeft32(x15^x0, 16)
-		x10 += x15
-		x5 = bits.RotateLeft32(x5^x10, 12)
-		x0 += x5
-		x15 = bits.RotateLeft32(x15^x0, 8)
-		x10 += x15
-		x5 = bits.RotateLeft32(x5^x10, 7)
-
-		x1 += x6
-		x12 = bits.RotateLeft32(x12^x1, 16)
-		x11 += x12
-		x6 = bits.RotateLeft32(x6^x11, 12)
-		x1 += x6
-		x12 = bits.RotateLeft32(x12^x1, 8)
-		x11 += x12
-		x6 = bits.RotateLeft32(x6^x11, 7)
-
-		x2 += x7
-		x13 = bits.RotateLeft32(x13^x2, 16)
-		x8 += x13
-		x7 = bits.RotateLeft32(x7^x8, 12)
-		x2 += x7
-		x13 = bits.RotateLeft32(x13^x2, 8)
-		x8 += x13
-		x7 = bits.RotateLeft32(x7^x8, 7)
-
-		x3 += x4
-		x14 = bits.RotateLeft32(x14^x3, 16)
-		x9 += x14
-		x4 = bits.RotateLeft32(x4^x9, 12)
-		x3 += x4
-		x14 = bits.RotateLeft32(x14^x3, 8)
-		x9 += x14
-		x4 = bits.RotateLeft32(x4^x9, 7)
-	}
-
-	binary.LittleEndian.PutUint32(out[0:4], x0+c0)
-	binary.LittleEndian.PutUint32(out[4:8], x1+c1)
-	binary.LittleEndian.PutUint32(out[8:12], x2+c2)
-	binary.LittleEndian.PutUint32(out[12:16], x3+c3)
-	binary.LittleEndian.PutUint32(out[16:20], x4+k0)
-	binary.LittleEndian.PutUint32(out[20:24], x5+k1)
-	binary.LittleEndian.PutUint32(out[24:28], x6+k2)
-	binary.LittleEndian.PutUint32(out[28:32], x7+k3)
-	binary.LittleEndian.PutUint32(out[32:36], x8+k4)
-	binary.LittleEndian.PutUint32(out[36:40], x9+k5)
-	binary.LittleEndian.PutUint32(out[40:44], x10+k6)
-	binary.LittleEndian.PutUint32(out[44:48], x11+k7)
-	binary.LittleEndian.PutUint32(out[48:52], x12+counter)
-	binary.LittleEndian.PutUint32(out[52:56], x13+n0)
-	binary.LittleEndian.PutUint32(out[56:60], x14+n1)
-	binary.LittleEndian.PutUint32(out[60:64], x15+n2)
-}
-
 func ChaCha20XOR(key [KeySize]byte, initialCounter uint32, nonce [NonceSize]byte, src []byte) []byte {
 	dst := make([]byte, len(src))
-	k0 := binary.LittleEndian.Uint32(key[0:4])
-	k1 := binary.LittleEndian.Uint32(key[4:8])
-	k2 := binary.LittleEndian.Uint32(key[8:12])
-	k3 := binary.LittleEndian.Uint32(key[12:16])
-	k4 := binary.LittleEndian.Uint32(key[16:20])
-	k5 := binary.LittleEndian.Uint32(key[20:24])
-	k6 := binary.LittleEndian.Uint32(key[24:28])
-	k7 := binary.LittleEndian.Uint32(key[28:32])
-	n0 := binary.LittleEndian.Uint32(nonce[0:4])
-	n1 := binary.LittleEndian.Uint32(nonce[4:8])
-	n2 := binary.LittleEndian.Uint32(nonce[8:12])
-
-	var block [64]byte
-	counter := initialCounter
-	off := 0
-	for ; off+64 <= len(src); off += 64 {
-		chacha20Core(k0, k1, k2, k3, k4, k5, k6, k7, counter, n0, n1, n2, &block)
-		counter++
-		s := src[off : off+64]
-		d := dst[off : off+64]
-		for i := 0; i < 64; i += 8 {
-			binary.LittleEndian.PutUint64(d[i:i+8], binary.LittleEndian.Uint64(s[i:i+8])^binary.LittleEndian.Uint64(block[i:i+8]))
-		}
+	if len(src) == 0 {
+		return dst
 	}
-	if off < len(src) {
-		chacha20Core(k0, k1, k2, k3, k4, k5, k6, k7, counter, n0, n1, n2, &block)
-		for i := 0; off+i < len(src); i++ {
-			dst[off+i] = src[off+i] ^ block[i]
-		}
+	c, err := chacha20.NewUnauthenticatedCipher(key[:], nonce[:])
+	if err != nil {
+		panic(err)
 	}
+	c.SetCounter(initialCounter)
+	c.XORKeyStream(dst, src)
 	return dst
 }
 
@@ -253,8 +242,18 @@ func ComputeTag(macKey [KeySize]byte, header, ciphertext []byte) [TagSize]byte {
 	h.Write(header)
 	h.Write(ciphertext)
 	var tag [TagSize]byte
-	copy(tag[:], h.Sum(nil)[:TagSize])
+	var sum [sha256.Size]byte
+	copy(tag[:], h.Sum(sum[:0])[:TagSize])
 	return tag
+}
+
+func computeSessionTagWithHash(h hash.Hash, nonce [NonceSize]byte, aad, ciphertext, dst []byte) {
+	h.Reset()
+	h.Write(nonce[:])
+	h.Write(aad)
+	h.Write(ciphertext)
+	var sum [sha256.Size]byte
+	copy(dst[:TagSize], h.Sum(sum[:0])[:TagSize])
 }
 
 func VerifyTag(got []byte, want [TagSize]byte) bool {
@@ -274,4 +273,134 @@ func DeriveDeterministicRespNonce(e2cMacKey [KeySize]byte, reqNonce [NonceSize]b
 	h.Write(ctr[:])
 	copy(out[4:12], h.Sum(nil)[:8])
 	return out
+}
+
+func sealStateless(suite CipherSuite, encKey, macKey [KeySize]byte, nonce [NonceSize]byte, aad, plaintext, dst []byte) error {
+	switch suite {
+	case SuiteAES128GCM:
+		block, err := aes.NewCipher(encKey[:AES128KeySize])
+		if err != nil {
+			return err
+		}
+		aead, err := cipher.NewGCM(block)
+		if err != nil {
+			return err
+		}
+		aead.Seal(dst[:0], nonce[:], plaintext, aad)
+		return nil
+
+	case SuiteAES128CTRHMACSHA256:
+		block, err := aes.NewCipher(encKey[:AES128KeySize])
+		if err != nil {
+			return err
+		}
+		var iv [aes.BlockSize]byte
+		copy(iv[:NonceSize], nonce[:])
+		binary.BigEndian.PutUint32(iv[NonceSize:], 1)
+		ct := dst[:len(plaintext)]
+		if len(plaintext) > 0 {
+			cipher.NewCTR(block, iv[:]).XORKeyStream(ct, plaintext)
+		}
+		tag := ComputeTag(macKey, aad, ct)
+		copy(dst[len(plaintext):len(plaintext)+TagSize], tag[:])
+		return nil
+
+	case SuiteChaCha20Poly1305:
+		aead, err := chacha20poly1305.New(encKey[:])
+		if err != nil {
+			return err
+		}
+		aead.Seal(dst[:0], nonce[:], plaintext, aad)
+		return nil
+
+	case SuiteChaCha20HMACSHA256:
+		ct := dst[:len(plaintext)]
+		if len(plaintext) > 0 {
+			c, err := chacha20.NewUnauthenticatedCipher(encKey[:], nonce[:])
+			if err != nil {
+				return err
+			}
+			c.SetCounter(1)
+			c.XORKeyStream(ct, plaintext)
+		}
+		tag := ComputeTag(macKey, aad, ct)
+		copy(dst[len(plaintext):len(plaintext)+TagSize], tag[:])
+		return nil
+
+	default:
+		return fmt.Errorf("%w: 0x%02x", ErrUnsupportedSuite, uint8(suite))
+	}
+}
+
+func openStateless(suite CipherSuite, encKey, macKey [KeySize]byte, nonce [NonceSize]byte, aad, ciphertext, tag []byte) ([]byte, error) {
+	switch suite {
+	case SuiteAES128GCM:
+		block, err := aes.NewCipher(encKey[:AES128KeySize])
+		if err != nil {
+			return nil, err
+		}
+		aead, err := cipher.NewGCM(block)
+		if err != nil {
+			return nil, err
+		}
+		combined := make([]byte, len(ciphertext)+len(tag))
+		copy(combined, ciphertext)
+		copy(combined[len(ciphertext):], tag)
+		plain, err := aead.Open(combined[:0], nonce[:], combined, aad)
+		if err != nil {
+			return nil, ErrAuthFailed
+		}
+		return plain, nil
+
+	case SuiteAES128CTRHMACSHA256:
+		expected := ComputeTag(macKey, aad, ciphertext)
+		if !VerifyTag(tag, expected) {
+			return nil, ErrAuthFailed
+		}
+		plain := make([]byte, len(ciphertext))
+		if len(ciphertext) > 0 {
+			block, err := aes.NewCipher(encKey[:AES128KeySize])
+			if err != nil {
+				return nil, err
+			}
+			var iv [aes.BlockSize]byte
+			copy(iv[:NonceSize], nonce[:])
+			binary.BigEndian.PutUint32(iv[NonceSize:], 1)
+			cipher.NewCTR(block, iv[:]).XORKeyStream(plain, ciphertext)
+		}
+		return plain, nil
+
+	case SuiteChaCha20Poly1305:
+		aead, err := chacha20poly1305.New(encKey[:])
+		if err != nil {
+			return nil, err
+		}
+		combined := make([]byte, len(ciphertext)+len(tag))
+		copy(combined, ciphertext)
+		copy(combined[len(ciphertext):], tag)
+		plain, err := aead.Open(combined[:0], nonce[:], combined, aad)
+		if err != nil {
+			return nil, ErrAuthFailed
+		}
+		return plain, nil
+
+	case SuiteChaCha20HMACSHA256:
+		expected := ComputeTag(macKey, aad, ciphertext)
+		if !VerifyTag(tag, expected) {
+			return nil, ErrAuthFailed
+		}
+		plain := make([]byte, len(ciphertext))
+		if len(ciphertext) > 0 {
+			c, err := chacha20.NewUnauthenticatedCipher(encKey[:], nonce[:])
+			if err != nil {
+				return nil, err
+			}
+			c.SetCounter(1)
+			c.XORKeyStream(plain, ciphertext)
+		}
+		return plain, nil
+
+	default:
+		return nil, fmt.Errorf("%w: 0x%02x", ErrUnsupportedSuite, uint8(suite))
+	}
 }

@@ -20,7 +20,7 @@ assertReview(bin2hex(NoOneConnector::encodeNTLV(new NoOneInt64(4294967295.0))) =
 assertReview(bin2hex(NoOneConnector::encodeNTLV(new NoOneInt64(-1.0))) === '03ffffffffffffffff', 'Int64 negative boundary was encoded incorrectly');
 
 $source = file_get_contents(dirname(__FILE__) . '/../../../connectors/php/NoOneConnector.php');
-assertReview(substr_count($source, '// @mux:begin') === 1 && substr_count($source, '// @mux:end') === 1, 'PHP mux markers must be paired');
+assertReview(strpos($source, '@mux:') === false, 'PHP dead @mux markers must be removed');
 $int64Vectors = array(
     array('9007199254740992', '030020000000000000'),
     array('-9007199254740993', '03ffdfffffffffffff'),
@@ -47,32 +47,36 @@ $vectorPath = isset($argv[1]) ? $argv[1] : dirname(__FILE__) . '/../vectors.json
 $vectors = json_decode(file_get_contents($vectorPath), true);
 assertReview(is_array($vectors) && isset($vectors['keys'], $vectors['frames']), 'real NNEP vectors are required');
 $conn = new NoOneConnector(pack('H*', $vectors['keys']['psk_hex']), pack('H*', $vectors['keys']['site_base_id_hex']), 0, null, 'ephemeral');
-function reviewRequest($conn, $request, $mode, $now, $sequence)
+function reviewRequest($conn, $request, $mode, $now, $sequence, $suite = 1)
 {
     $plain = NoOneConnector::encodeMap($request);
     $nonce = pack('N', $now);
-    for ($i = 0; $i < 8; $i++) $nonce .= chr($sequence + $i);
+    for ($i = 0; $i < 8; $i++) $nonce .= chr(($sequence + $i) & 255);
     $trace = '';
-    for ($i = 0; $i < 16; $i++) $trace .= chr($sequence + $i + 16);
-    $header = $conn->magic . chr(0x20 | $mode) . "\x04" . $conn->endpointID . $nonce . $trace . pack('NN', 0, strlen($plain));
-    $ciphertext = NoOneConnector::chacha20Xor($conn->c2eEncKey, 1, $nonce, $plain);
-    $body = $header . $ciphertext;
-    $wire = $body . substr(hash_hmac('sha256', $body, $conn->c2eMacKey, true), 0, 16);
+    for ($i = 0; $i < 12; $i++) $trace .= chr(($sequence + $i + 16) & 255);
+    $n = strlen($plain);
+    $len3 = chr(($n >> 16) & 255) . chr(($n >> 8) & 255) . chr($n & 255);
+    $header = $conn->magic . chr(0x30 | $mode) . "\x04" . chr($suite) . $len3 . $conn->endpointID . $nonce . $trace;
+    $wire = NoOneConnector::sealSuite($suite, $conn->c2eEncKey, $conn->c2eMacKey, $nonce, $header, $plain);
     return $conn->handleInboundFrame($wire, $now);
 }
 function reviewResponse($conn, $response)
 {
-    assertReview(is_string($response), 'authenticated request frame rejected');
-    $plain = NoOneConnector::chacha20Xor($conn->e2cEncKey, 1, substr($response, 20, 12), substr($response, 56, -16));
+    assertReview(is_string($response) && strlen($response) >= 64, 'authenticated request frame rejected');
+    $rlen = (ord($response[5]) << 16) | (ord($response[6]) << 8) | ord($response[7]);
+    $plain = NoOneConnector::openSuite(ord($response[4]), $conn->e2cEncKey, $conn->e2cMacKey, substr($response, 24, 12), substr($response, 0, 48), substr($response, 48, $rlen), substr($response, -16));
+    assertReview($plain !== null, 'response auth failed');
     $decoded = NoOneConnector::decodeMap($plain);
     assertReview(is_array($decoded), 'invalid response NTLV: ' . bin2hex($plain));
     return $decoded;
 }
 $now = $vectors['frames']['timestamp_unix'];
-$badHandshake = reviewResponse($conn, reviewRequest($conn, array('ver' => 1), 1, $now, 1));
-assertReview(is_array($badHandshake) && $badHandshake['status'] === 'error' && $badHandshake['error'] === 'version_mismatch', 'handshake did not enforce ver == 2: ' . json_encode($badHandshake));
-$goodHandshake = reviewResponse($conn, reviewRequest($conn, array('ver' => 2), 1, $now, 32));
-assertReview(is_array($goodHandshake) && $goodHandshake['status'] === 'ok' && $goodHandshake['runtime']['language'] === 'php', 'valid ver == 2 handshake rejected');
+$badHandshake = reviewResponse($conn, reviewRequest($conn, array('ver' => 2), 1, $now, 1));
+assertReview(is_array($badHandshake) && $badHandshake['status'] === 'error' && $badHandshake['error'] === 'version_mismatch', 'handshake did not enforce ver == 3: ' . json_encode($badHandshake));
+foreach (array(1, 2, 4) as $suite) {
+    $goodHandshake = reviewResponse($conn, reviewRequest($conn, array('ver' => 3), 1, $now, 10 + $suite, $suite));
+    assertReview(is_array($goodHandshake) && $goodHandshake['status'] === 'ok' && $goodHandshake['runtime']['language'] === 'php', 'valid ver == 3 handshake rejected for suite ' . $suite);
+}
 $probe = reviewResponse($conn, reviewRequest($conn, array('op' => 'api.call', 'method' => 'sys.env_probe', 'args' => array()), 0, $now, 40));
 assertReview($probe['status'] === 'ok' && $probe['data']['runtime']['language'] === 'php', 'sys.env_probe runtime missing');
 assertReview(isset($probe['data']['environment']) && $probe['data']['environment'] === $probe['data']['env'], 'sys.env_probe environment aliases differ');

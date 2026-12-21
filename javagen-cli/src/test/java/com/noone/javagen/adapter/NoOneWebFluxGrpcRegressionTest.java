@@ -14,6 +14,7 @@ import org.springframework.web.server.WebHandler;
 import org.springframework.web.server.adapter.WebHttpHandlerBuilder;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.HttpProtocol;
 import reactor.netty.http.client.HttpClient;
@@ -21,11 +22,11 @@ import reactor.netty.http.server.HttpServer;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -33,10 +34,13 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class NoOneWebFluxGrpcRegressionTest {
@@ -95,28 +99,29 @@ class NoOneWebFluxGrpcRegressionTest {
                         Exchange exchange = client.post().uri("/")
                                 .send(Mono.just(Unpooled.wrappedBuffer(invalidBody)))
                                 .responseSingle((response, bytes) ->
-                                        Mono.zip(bytes.asByteArray(), response.trailerHeaders().defaultIfEmpty(new DefaultHttpHeaders()))
+                                        Mono.zip(bytes.asByteArray().defaultIfEmpty(new byte[0]),
+                                                        response.trailerHeaders().defaultIfEmpty(new DefaultHttpHeaders()))
                                                 .map(values -> new Exchange(response.status().code(), values.getT1(), values.getT2())))
                                 .block(Duration.ofSeconds(5));
                         if (exchange == null) throw new AssertionError("WebFlux gRPC 错误响应为空");
                         assertEquals(200, exchange.status);
                         List<Record> records = readRecords(exchange.body);
                         if (grpcWeb) {
-                            assertEquals(2, records.size());
-                            assertEquals(1, records.get(0).payload[2] & 15);
-                            assertEquals(0x80, records.get(1).flag);
-                            assertEquals("grpc-status: 3\r\n\r\n", new String(records.get(1).payload, StandardCharsets.US_ASCII));
-                        } else {
                             assertEquals(1, records.size());
-                            assertEquals(1, records.get(0).payload[2] & 15);
+                            assertEquals(0x80, records.get(0).flag);
+                            assertEquals("grpc-status: 3\r\n\r\n", new String(records.get(0).payload, StandardCharsets.US_ASCII));
+                        } else {
+                            assertEquals(0, records.size());
                             assertEquals("3", exchange.trailers.get("grpc-status"));
                         }
                     }
                 }
 
-                String channel = "0123456789abcdef0123456789abcdef";
-                byte[] downBody = Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                        (int) (System.currentTimeMillis() / 1000L), "duplex_down", channel, null);
+                byte[] token = Nnep2TestVectors.newChannelToken(PSK, SITE_BASE_ID);
+                String channel = Nnep2TestVectors.hex(token);
+                byte[] downBody = Nnep2TestVectors.duplexOpenRequest(PSK, SITE_BASE_ID,
+                        (int) (System.currentTimeMillis() / 1000L), channel,
+                        Nnep2TestVectors.randomBytes(16), false);
                 HttpClient downClient = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
                         .protocol(HttpProtocol.HTTP11);
                 reactor.core.Disposable downSub = downClient.post().uri("/")
@@ -131,9 +136,7 @@ class NoOneWebFluxGrpcRegressionTest {
                             .responseSingle((response, bytes) -> Mono.just(response.status().code()))
                             .block(Duration.ofSeconds(5));
                     assertEquals(400, truncatedStatus);
-                    byte[] invalidUp = Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                            (int) (System.currentTimeMillis() / 1000L), "duplex_up", channel,
-                            java.util.Collections.singletonList(new byte[]{0, 1}));
+                    byte[] invalidUp = Nnep2TestVectors.duplexUpBinary(token, 0L, new byte[]{0, 1});
                     Integer invalidStatus = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
                             .protocol(HttpProtocol.HTTP11)
                             .post().uri("/")
@@ -156,72 +159,45 @@ class NoOneWebFluxGrpcRegressionTest {
     @Timeout(20)
     void duplexInternalFailuresReturn500AndReleaseBridgeState() throws Exception {
         for (boolean entity : new boolean[]{false, true}) {
-            for (String failure : new String[]{"_decode_ntlv", "mux_open", "_pack"}) {
-                TestWebFluxAdapter adapter = new TestWebFluxAdapter();
-                Object connector = adapter.getConnector();
-                NoOneStreamBridgeFixture.stage(connector, PSK, SITE_BASE_ID, NoOneStreamBridgeFixture.WEBFLUX);
-                Object bridge = NoOneStreamBridgeFixture.bridgeInstance(NoOneWebFluxAdapterBase.class, adapter);
-                assertTrue(bridge != null && bridge.equals(new Object[]{"init",
-                        failingConnector(connector, failure)}));
-                StaticApplicationContext applicationContext = new StaticApplicationContext();
-                applicationContext.registerBean("webHandler", WebHandler.class,
-                        () -> (WebHandler) exchange -> entity
-                                ? adapter.handleNnepWebFluxEntity(exchange).flatMap(resp -> {
-                                    exchange.getResponse().setStatusCode(resp.getStatusCode());
-                                    return exchange.getResponse().setComplete();
-                                })
-                                : adapter.handleNnepWebFlux(exchange));
-                applicationContext.refresh();
+            TestWebFluxAdapter adapter = new TestWebFluxAdapter();
+            Object connector = adapter.getConnector();
+            NoOneStreamBridgeFixture.stage(connector, PSK, SITE_BASE_ID, NoOneStreamBridgeFixture.WEBFLUX);
+            Object bridge = NoOneStreamBridgeFixture.bridgeInstance(NoOneWebFluxAdapterBase.class, adapter);
+            assertTrue(bridge != null && bridge.equals(new Object[]{"init",
+                    failingConnector(connector, "mux_open_duplex")}));
+            StaticApplicationContext applicationContext = new StaticApplicationContext();
+            applicationContext.registerBean("webHandler", WebHandler.class,
+                    () -> (WebHandler) exchange -> entity
+                            ? adapter.handleNnepWebFluxEntity(exchange).flatMap(resp -> {
+                                exchange.getResponse().setStatusCode(resp.getStatusCode());
+                                return exchange.getResponse().setComplete();
+                            })
+                            : adapter.handleNnepWebFlux(exchange));
+            applicationContext.refresh();
+            try {
+                HttpHandler handler = WebHttpHandlerBuilder.applicationContext(applicationContext).build();
+                DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
+                        .protocol(HttpProtocol.HTTP11)
+                        .handle(new ReactorHttpHandlerAdapter(handler)).bindNow();
                 try {
-                    HttpHandler handler = WebHttpHandlerBuilder.applicationContext(applicationContext).build();
-                    DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
-                            .protocol(HttpProtocol.HTTP11)
-                            .handle(new ReactorHttpHandlerAdapter(handler)).bindNow();
-                    try {
-                        String channel = "0123456789abcdef0123456789abcdef";
-                        if ("_pack".equals(failure)) {
-                            byte[] downBody = Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                                    (int) (System.currentTimeMillis() / 1000L), "duplex_down", channel, null);
-                            reactor.core.Disposable down = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
-                                    .protocol(HttpProtocol.HTTP11).post().uri("/")
-                                    .send(Mono.just(Unpooled.wrappedBuffer(downBody)))
-                                    .responseContent().subscribe();
-                            try {
-                                awaitState(bridge, false);
-                                byte[] openFrame = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID,
-                                        new byte[]{9, 8, 7, 6}, 1, 2, 0, 1, Nnep2TestVectors.echoOpenPayload());
-                                byte[] upBody = Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                                        (int) (System.currentTimeMillis() / 1000L), "duplex_up", channel,
-                                        java.util.Collections.singletonList(openFrame));
-                                Integer status = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
-                                        .protocol(HttpProtocol.HTTP11).post().uri("/")
-                                        .send(Mono.just(Unpooled.wrappedBuffer(upBody)))
-                                        .responseSingle((response, bytes) -> Mono.just(response.status().code()))
-                                        .block(Duration.ofSeconds(5));
-                                assertEquals(500, status, failure + " entity=" + entity);
-                                awaitState(bridge, true);
-                            } finally {
-                                down.dispose();
-                            }
-                        } else {
-                            byte[] body = Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                                    (int) (System.currentTimeMillis() / 1000L), "duplex_down", channel, null);
-                            Integer status = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
-                                    .protocol(HttpProtocol.HTTP11).post().uri("/")
-                                    .send(Mono.just(Unpooled.wrappedBuffer(body)))
-                                    .responseSingle((response, bytes) -> Mono.just(response.status().code()))
-                                    .block(Duration.ofSeconds(5));
-                            assertEquals(500, status, failure + " entity=" + entity);
-                            assertTrue(state(bridge, "channels").isEmpty(), failure + " channels");
-                            assertTrue(state(bridge, "muxStates").isEmpty(), failure + " muxStates");
-                        }
-                    } finally {
-                        server.disposeNow();
-                    }
+                    byte[] token = Nnep2TestVectors.newChannelToken(PSK, SITE_BASE_ID);
+                    byte[] body = Nnep2TestVectors.duplexOpenRequest(PSK, SITE_BASE_ID,
+                            (int) (System.currentTimeMillis() / 1000L), Nnep2TestVectors.hex(token),
+                            Nnep2TestVectors.randomBytes(16), false);
+                    Integer status = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
+                            .protocol(HttpProtocol.HTTP11).post().uri("/")
+                            .send(Mono.just(Unpooled.wrappedBuffer(body)))
+                            .responseSingle((response, bytes) -> Mono.just(response.status().code()))
+                            .block(Duration.ofSeconds(5));
+                    assertEquals(500, status, "mux_open_duplex entity=" + entity);
+                    assertTrue(state(bridge, "channels").isEmpty(), "channels");
+                    assertTrue(state(bridge, "muxStates").isEmpty(), "muxStates");
                 } finally {
-                    applicationContext.close();
-                    bridge.equals(new Object[]{"shutdown"});
+                    server.disposeNow();
                 }
+            } finally {
+                applicationContext.close();
+                bridge.equals(new Object[]{"shutdown"});
             }
         }
     }
@@ -252,7 +228,7 @@ class NoOneWebFluxGrpcRegressionTest {
         Object connector = adapter.getConnector();
         NoOneStreamBridgeFixture.stage(connector, PSK, SITE_BASE_ID, NoOneStreamBridgeFixture.WEBFLUX);
         Object bridge = NoOneStreamBridgeFixture.bridgeInstance(NoOneWebFluxAdapterBase.class, adapter);
-        assertTrue(bridge.equals(new Object[]{"init", failingConnector(connector, "mux_feed")}));
+        assertTrue(bridge.equals(new Object[]{"init", failingConnector(connector, "mux_duplex_up")}));
         StaticApplicationContext applicationContext = new StaticApplicationContext();
         applicationContext.registerBean("webHandler", WebHandler.class,
                 () -> (WebHandler) adapter::handleNnepWebFlux);
@@ -262,28 +238,26 @@ class NoOneWebFluxGrpcRegressionTest {
             DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
                     .protocol(HttpProtocol.HTTP11).handle(new ReactorHttpHandlerAdapter(handler)).bindNow();
             try {
-                String channel = "0123456789abcdef0123456789abcdef";
-                byte[] downBody = Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                        (int) (System.currentTimeMillis() / 1000L), "duplex_down", channel, null);
+                byte[] token = Nnep2TestVectors.newChannelToken(PSK, SITE_BASE_ID);
+                byte[] downBody = Nnep2TestVectors.duplexOpenRequest(PSK, SITE_BASE_ID,
+                        (int) (System.currentTimeMillis() / 1000L), Nnep2TestVectors.hex(token),
+                        Nnep2TestVectors.randomBytes(16), false);
                 reactor.core.Disposable down = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
                         .protocol(HttpProtocol.HTTP11).post().uri("/")
                         .send(Mono.just(Unpooled.wrappedBuffer(downBody)))
                         .responseContent().subscribe();
                 try {
                     awaitState(bridge, false);
-                    byte[] upBody = Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                            (int) (System.currentTimeMillis() / 1000L), "duplex_up", channel,
-                            java.util.Collections.singletonList(new byte[]{1}));
+                    byte[] upBody = Nnep2TestVectors.duplexUpBinary(token, 0L, new byte[]{1});
                     Integer status = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
                             .protocol(HttpProtocol.HTTP11).post().uri("/")
                             .send(Mono.just(Unpooled.wrappedBuffer(upBody)))
                             .responseSingle((response, bytes) -> Mono.just(response.status().code()))
                             .block(Duration.ofSeconds(5));
                     assertEquals(500, status);
-                    assertTrue(state(bridge, "channels").isEmpty());
-                    assertTrue(state(bridge, "muxStates").isEmpty());
                 } finally {
                     down.dispose();
+                    awaitState(bridge, true);
                 }
             } finally {
                 server.disposeNow();
@@ -309,9 +283,10 @@ class NoOneWebFluxGrpcRegressionTest {
             DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
                     .protocol(HttpProtocol.HTTP11).handle(new ReactorHttpHandlerAdapter(handler)).bindNow();
             try {
-                byte[] body = Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                        (int) (System.currentTimeMillis() / 1000L), "duplex_down",
-                        "0123456789abcdef0123456789abcdef", null);
+                byte[] token = Nnep2TestVectors.newChannelToken(PSK, SITE_BASE_ID);
+                byte[] body = Nnep2TestVectors.duplexOpenRequest(PSK, SITE_BASE_ID,
+                        (int) (System.currentTimeMillis() / 1000L), Nnep2TestVectors.hex(token),
+                        Nnep2TestVectors.randomBytes(16), false);
                 Integer status = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
                         .protocol(HttpProtocol.HTTP11).post().uri("/")
                         .send(Mono.just(Unpooled.wrappedBuffer(body)))
@@ -333,7 +308,7 @@ class NoOneWebFluxGrpcRegressionTest {
         Object connector = adapter.getConnector();
         NoOneStreamBridgeFixture.stage(connector, PSK, SITE_BASE_ID, NoOneStreamBridgeFixture.WEBFLUX);
         Object bridge = NoOneStreamBridgeFixture.bridgeInstance(NoOneWebFluxAdapterBase.class, adapter);
-        assertTrue(bridge.equals(new Object[]{"init", failingConnector(connector, "_decode_ntlv")}));
+        assertTrue(bridge.equals(new Object[]{"init", failingConnector(connector, "mux_open_duplex_io")}));
         try {
             Object[] ack = new Object[1];
             Object[] format = new Object[]{"raw_body", "raw", "", "", new String[0], Integer.valueOf(200)};
@@ -343,9 +318,10 @@ class NoOneWebFluxGrpcRegressionTest {
                             new Class[]{org.springframework.web.server.ServerWebExchange.class},
                             (proxy, method, args) -> null);
             try {
-                bridge.equals(new Object[]{"handle_duplex", Nnep2TestVectors.duplexRequest(PSK, SITE_BASE_ID,
-                        (int) (System.currentTimeMillis() / 1000L), "duplex_down",
-                        "0123456789abcdef0123456789abcdef", null), dummyExchange, null, format, ack});
+                byte[] token = Nnep2TestVectors.newChannelToken(PSK, SITE_BASE_ID);
+                bridge.equals(new Object[]{"handle_duplex", Nnep2TestVectors.duplexOpenRequest(PSK, SITE_BASE_ID,
+                        (int) (System.currentTimeMillis() / 1000L), Nnep2TestVectors.hex(token),
+                        Nnep2TestVectors.randomBytes(16), false), dummyExchange, null, format, ack});
                 throw new AssertionError("受检异常未传播");
             } catch (Throwable failure) {
                 assertTrue(failure instanceof RuntimeException);
@@ -375,41 +351,99 @@ class NoOneWebFluxGrpcRegressionTest {
                 String upgrade = Base64.getUrlEncoder().withoutPadding().encodeToString(
                         Nnep2TestVectors.handshakeRequest(PSK, SITE_BASE_ID,
                                 (int) (System.currentTimeMillis() / 1000L)));
-                byte[] open = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID, new byte[]{9, 8, 7, 6},
-                        1, 2, 0, 1, Nnep2TestVectors.echoOpenPayload());
+                byte[] clientSalt = Nnep2TestVectors.randomBytes(16);
+                byte[] sessionOpenRec = grpcRecord(Nnep2TestVectors.sessionOpenRequest(
+                        PSK, SITE_BASE_ID, (int) (System.currentTimeMillis() / 1000L), clientSalt));
                 byte[] payload = (grpcWeb ? "webflux-grpc-web" : "webflux-http2-grpc").getBytes(StandardCharsets.UTF_8);
-                byte[] data = Nnep2TestVectors.streamRequest(PSK, SITE_BASE_ID, new byte[]{9, 8, 7, 6},
-                        2, 3, 2, 1, payload);
-                byte[] requestBody = concat(grpcRecord(open), grpcRecord(data));
-                List<byte[]> chunks = List.of(
-                        Arrays.copyOfRange(requestBody, 0, 2),
-                        Arrays.copyOfRange(requestBody, 2, 13),
-                        Arrays.copyOfRange(requestBody, 13, requestBody.length));
-                Flux<ByteBuf> body = Flux.range(0, chunks.size()).concatMap(index ->
-                        Mono.delay(Duration.ofMillis(30)).thenReturn(Unpooled.wrappedBuffer(chunks.get(index))));
+
+                Sinks.Many<ByteBuf> outbound = Sinks.many().unicast().onBackpressureBuffer();
+                List<byte[]> openChunks = List.of(
+                        Arrays.copyOfRange(sessionOpenRec, 0, 2),
+                        Arrays.copyOfRange(sessionOpenRec, 2, 13),
+                        Arrays.copyOfRange(sessionOpenRec, 13, sessionOpenRec.length));
+                Flux.range(0, openChunks.size())
+                        .concatMap(i -> Mono.delay(Duration.ofMillis(20)).thenReturn(openChunks.get(i)))
+                        .subscribe(chunk -> outbound.tryEmitNext(Unpooled.wrappedBuffer(chunk)));
+
+                AtomicReference<Nnep2TestVectors.SessionState> sessRef = new AtomicReference<>();
+                AtomicBoolean sentData = new AtomicBoolean(false);
+                ByteArrayOutputStream collected = new ByteArrayOutputStream();
+                AtomicInteger statusRef = new AtomicInteger();
+                AtomicReference<HttpHeaders> trailersRef = new AtomicReference<>(new DefaultHttpHeaders());
+
                 HttpClient client = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
                         .protocol(grpcWeb ? HttpProtocol.HTTP11 : HttpProtocol.H2C)
                         .headers(headers -> {
                             headers.set("X-NNEP-Upgrade", upgrade);
                             headers.set("Content-Type", grpcWeb ? "application/grpc-web+nnep" : "application/grpc+nnep");
                         });
-                Exchange exchange = client.post().uri("/").send(body).responseSingle((response, bytes) ->
-                        Mono.zip(bytes.asByteArray(), response.trailerHeaders().defaultIfEmpty(new DefaultHttpHeaders()))
-                                .map(values -> new Exchange(response.status().code(), values.getT1(), values.getT2())))
-                        .block(Duration.ofSeconds(5));
-                if (exchange == null) throw new AssertionError("WebFlux gRPC 响应为空");
-                assertEquals(200, exchange.status);
-                List<Record> records = readRecords(exchange.body);
+                client.post().uri("/")
+                        .send(outbound.asFlux())
+                        .responseConnection((response, conn) -> {
+                            statusRef.set(response.status().code());
+                            Mono<Void> readBody = conn.inbound().receive().asByteArray()
+                                    .doOnNext(bytes -> {
+                                        synchronized (collected) {
+                                            collected.write(bytes, 0, bytes.length);
+                                            if (!sentData.get()) {
+                                                byte[] cur = collected.toByteArray();
+                                                if (cur.length >= 5) {
+                                                    int rlen = ByteBuffer.wrap(cur, 1, 4).getInt();
+                                                    if (cur.length >= 5 + rlen) {
+                                                        try {
+                                                            byte[] hsWire = Arrays.copyOfRange(cur, 5, 5 + rlen);
+                                                            Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState
+                                                                    .fromHandshakeResponse(PSK, SITE_BASE_ID, clientSalt, hsWire);
+                                                            sessRef.set(sess);
+                                                            sentData.set(true);
+                                                            byte[] open = sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload());
+                                                            byte[] data = sess.packC2E(3, 2, 1, payload);
+                                                            outbound.tryEmitNext(Unpooled.wrappedBuffer(concat(grpcRecord(open), grpcRecord(data))));
+                                                        } catch (Exception e) {
+                                                            throw new RuntimeException(e);
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                byte[] cur = collected.toByteArray();
+                                                int off = 0, count = 0;
+                                                while (off + 5 <= cur.length) {
+                                                    int rlen = ByteBuffer.wrap(cur, off + 1, 4).getInt();
+                                                    if (rlen < 0 || off + 5 + rlen > cur.length) break;
+                                                    count++;
+                                                    off += 5 + rlen;
+                                                }
+                                                if (count >= 3) {
+                                                    outbound.tryEmitComplete();
+                                                }
+                                            }
+                                        }
+                                    }).then();
+                            Mono<Void> readTrailers = response.trailerHeaders()
+                                    .defaultIfEmpty(new DefaultHttpHeaders())
+                                    .doOnNext(trailersRef::set)
+                                    .then();
+                            return readBody.then(readTrailers);
+                        })
+                        .then()
+                        .block(Duration.ofSeconds(10));
+
+                assertEquals(200, statusRef.get());
+                Nnep2TestVectors.SessionState sess = sessRef.get();
+                assertNotNull(sess, "WebFlux gRPC 未收到 session_open 响应");
+                List<Record> records = readRecords(collected.toByteArray());
                 assertEquals(grpcWeb ? 4 : 3, records.size());
                 assertEquals(1, records.get(0).payload[2] & 15);
-                assertEquals(3, records.get(1).payload[2] & 15);
-                assertArrayEquals(payload, Nnep2TestVectors.decryptResponsePayload(records.get(1).payload, PSK, SITE_BASE_ID));
-                assertEquals(5, records.get(2).payload[2] & 15);
+                Nnep2TestVectors.StatefulFrame f1 = sess.unpackE2C(records.get(1).payload);
+                assertEquals(3, f1.mode);
+                assertArrayEquals(payload, f1.payload);
+                Nnep2TestVectors.StatefulFrame f2 = sess.unpackE2C(records.get(2).payload);
+                assertEquals(5, f2.mode);
                 if (grpcWeb) {
                     assertEquals(0x80, records.get(3).flag);
                     assertEquals("grpc-status: 0\r\n\r\n", new String(records.get(3).payload, StandardCharsets.US_ASCII));
                 } else {
-                    assertEquals("0", exchange.trailers.get("grpc-status"));
+                    assertEquals("0", trailersRef.get().get("grpc-status"));
                 }
             } finally {
                 server.disposeNow();
@@ -464,9 +498,14 @@ class NoOneWebFluxGrpcRegressionTest {
             if ("equals".equals(method.getName()) && args != null && args.length == 1
                     && args[0] instanceof Object[]) {
                 Object[] command = (Object[]) args[0];
-                if (command.length > 0 && failure.equals(command[0]) && calls.getAndIncrement() == 0) {
-                    if ("_decode_ntlv".equals(failure)) throw new IOException(failure);
-                    throw new IllegalStateException(failure);
+                if (command.length > 0) {
+                    if ("mux_open_duplex_io".equals(failure) && "mux_open_duplex".equals(command[0])
+                            && calls.getAndIncrement() == 0) {
+                        throw new IOException("mux_open_duplex");
+                    }
+                    if (failure.equals(command[0]) && calls.getAndIncrement() == 0) {
+                        throw new IllegalStateException(failure);
+                    }
                 }
                 return delegate.equals(command);
             }

@@ -86,7 +86,7 @@ class NoOneListenerAdapterTest {
                 PSK, SITE_BASE_ID, renamed, sampledName, new byte[]{1, 2, 3, 4, 5, 6, 7, 8},
                 0, 1, compressed, compressed.length, true));
         assertEquals(200, stage.status);
-        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 1, 1, 0, 0},
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 3, 1, 0, 0},
                 NoOneBootstrapFixture.decryptResponse(stage.body, PSK, SITE_BASE_ID));
         Object generatedConnector = NoOneBootstrapFixture.connector(runningListener);
         assertEquals(sampledName, generatedConnector.getClass().getName());

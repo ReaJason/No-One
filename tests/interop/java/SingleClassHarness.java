@@ -82,19 +82,19 @@ public final class SingleClassHarness extends ClassLoader {
             } catch (java.lang.reflect.InvocationTargetException error) {
                 error.getTargetException().printStackTrace();
             }
-            throw new RuntimeException("NNEP/2.0 unary/handshake exchange failed handshake=" + handshakeOK + " echo=" + echoOK);
+            throw new RuntimeException("NNEP/3.0 unary/handshake exchange failed handshake=" + handshakeOK + " echo=" + echoOK);
         }
 
         long started = System.currentTimeMillis();
         for (int i = 0; i < 20; i++) {
             byte[] unique = (byte[]) echo.clone();
-            unique[24] ^= (byte) (i + 1);
+            unique[28] ^= (byte) (i + 1);
             connector.equals((Object)new Object[]{"frame", unique, holder, nowObj});
         }
         long avgMicros = (System.currentTimeMillis() - started) * 1000L / 20L;
         StringBuffer out = new StringBuffer();
         out.append("{\n  \"runtime_name\": \"Java ").append(System.getProperty("java.version", "1.5"))
-                .append(" (NNEP/2.0, major 49.0)\",\n")
+                .append(" (NNEP/3.0, major 49.0)\",\n")
                 .append("  \"pass_through_rejected\": ").append(passThrough).append(",\n")
                 .append("  \"tamper_rejected\": ").append(tamper).append(",\n")
                 .append("  \"replay_rejected\": ").append(replay && expired).append(",\n")
@@ -104,6 +104,6 @@ public final class SingleClassHarness extends ClassLoader {
         FileOutputStream file = new FileOutputStream(args[2]);
         file.write(out.toString().getBytes("UTF8"));
         file.close();
-        System.out.println("Verified NNEP/2.0 single class: " + classBytes.length + " bytes");
+        System.out.println("Verified NNEP/3.0 single class: " + classBytes.length + " bytes");
     }
 }

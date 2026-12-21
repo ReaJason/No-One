@@ -3,6 +3,7 @@ package handshake
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"noone/internal/comm/envelope"
@@ -29,6 +30,17 @@ const (
 	CacheNone              = "none"
 )
 
+const (
+	RuntimeTierController uint8 = 0
+	RuntimeTierJava5      uint8 = 1
+	RuntimeTierJava8      uint8 = 2
+	RuntimeTierJava11Plus uint8 = 3
+	RuntimeTierNet35      uint8 = 4
+	RuntimeTierNet45      uint8 = 5
+	RuntimeTierNet8       uint8 = 6
+	RuntimeTierNode16     uint8 = 7
+)
+
 type RuntimeInfo struct {
 	Language    string `json:"language"`
 	Version     string `json:"version"`
@@ -42,14 +54,18 @@ type RuntimeInfo struct {
 }
 
 type Capabilities struct {
-	MemoryResident   bool   `json:"memory_resident"`
-	LocalCacheStore  string `json:"local_cache_store"`
-	WebSocketUpgrade bool   `json:"websocket_upgrade"`
-	HTTP2Trailers    bool   `json:"http2_trailers"`
-	ChunkedStreaming bool   `json:"chunked_streaming"`
-	ReverseOutbound  bool   `json:"reverse_outbound"`
-	StreamStaged     bool   `json:"stream_staged"`
-	HostTrack        string `json:"host_track"`
+	MemoryResident   bool    `json:"memory_resident"`
+	LocalCacheStore  string  `json:"local_cache_store"`
+	WebSocketUpgrade bool    `json:"websocket_upgrade"`
+	HTTP2Trailers    bool    `json:"http2_trailers"`
+	ChunkedStreaming bool    `json:"chunked_streaming"`
+	ReverseOutbound  bool    `json:"reverse_outbound"`
+	StreamStaged     bool    `json:"stream_staged"`
+	HostTrack        string  `json:"host_track"`
+	RuntimeTier      uint8   `json:"runtime_tier,omitempty"`
+	RuntimeFlags     uint32  `json:"runtime_flags,omitempty"`
+	TunnelSupported  bool    `json:"tunnel_supported,omitempty"`
+	CipherSuites     []uint8 `json:"cipher_suites,omitempty"`
 }
 
 type Limits struct {
@@ -73,6 +89,9 @@ func (ec *EndpointCapabilities) Clone() *EndpointCapabilities {
 		return nil
 	}
 	cp := *ec
+	if ec.Capabilities.CipherSuites != nil {
+		cp.Capabilities.CipherSuites = append([]uint8(nil), ec.Capabilities.CipherSuites...)
+	}
 	if ec.CachedPlugins != nil {
 		cp.CachedPlugins = append([]string(nil), ec.CachedPlugins...)
 	}
@@ -108,6 +127,28 @@ func EncodeResponse(ec *EndpointCapabilities) ([]byte, error) {
 	if status == "" {
 		status = "ok"
 	}
+	capsMap := map[string]any{
+		"memory_resident":   ec.Capabilities.MemoryResident,
+		"local_cache_store": ec.Capabilities.LocalCacheStore,
+		"websocket_upgrade": ec.Capabilities.WebSocketUpgrade,
+		"http2_trailers":    ec.Capabilities.HTTP2Trailers,
+		"chunked_streaming": ec.Capabilities.ChunkedStreaming,
+		"reverse_outbound":  ec.Capabilities.ReverseOutbound,
+		"stream_staged":     ec.Capabilities.StreamStaged,
+		"host_track":        ec.Capabilities.HostTrack,
+	}
+	if ec.Capabilities.RuntimeTier != 0 {
+		capsMap["runtime_tier"] = int32(ec.Capabilities.RuntimeTier)
+	}
+	if ec.Capabilities.RuntimeFlags != 0 {
+		capsMap["runtime_flags"] = int64(ec.Capabilities.RuntimeFlags)
+	}
+	if ec.Capabilities.TunnelSupported {
+		capsMap["tunnel_supported"] = true
+	}
+	if len(ec.Capabilities.CipherSuites) > 0 {
+		capsMap["cipher_suites"] = ec.Capabilities.CipherSuites
+	}
 	return ntlv.EncodeMap(map[string]any{
 		"status":           status,
 		"boot_instance_id": ec.BootInstanceID,
@@ -122,16 +163,7 @@ func EncodeResponse(ec *EndpointCapabilities) ([]byte, error) {
 			"worker_model": ec.Runtime.WorkerModel,
 			"reactive":     ec.Runtime.Reactive,
 		},
-		"capabilities": map[string]any{
-			"memory_resident":   ec.Capabilities.MemoryResident,
-			"local_cache_store": ec.Capabilities.LocalCacheStore,
-			"websocket_upgrade": ec.Capabilities.WebSocketUpgrade,
-			"http2_trailers":    ec.Capabilities.HTTP2Trailers,
-			"chunked_streaming": ec.Capabilities.ChunkedStreaming,
-			"reverse_outbound":  ec.Capabilities.ReverseOutbound,
-			"stream_staged":     ec.Capabilities.StreamStaged,
-			"host_track":        ec.Capabilities.HostTrack,
-		},
+		"capabilities": capsMap,
 		"limits": map[string]any{
 			"max_payload_bytes":  int32(ec.Limits.MaxPayloadBytes),
 			"max_cache_bytes":    int32(ec.Limits.MaxCacheBytes),
@@ -177,6 +209,16 @@ func DecodeResponse(raw []byte) (*EndpointCapabilities, error) {
 		ec.Capabilities.ReverseOutbound, _ = ntlv.GetBool(caps, "reverse_outbound")
 		ec.Capabilities.StreamStaged, _ = ntlv.GetBool(caps, "stream_staged")
 		ec.Capabilities.HostTrack, _ = ntlv.GetString(caps, "host_track")
+		if v, ok := ntlv.GetInt64(caps, "runtime_tier"); ok && v >= 0 && v <= 255 {
+			ec.Capabilities.RuntimeTier = uint8(v)
+		}
+		if v, ok := ntlv.GetInt64(caps, "runtime_flags"); ok && v >= 0 {
+			ec.Capabilities.RuntimeFlags = uint32(v)
+		}
+		ec.Capabilities.TunnelSupported, _ = ntlv.GetBool(caps, "tunnel_supported")
+		if suites, ok := ntlv.GetBytes(caps, "cipher_suites"); ok && len(suites) > 0 {
+			ec.Capabilities.CipherSuites = append([]uint8(nil), suites...)
+		}
 	}
 	if ec.Capabilities.LocalCacheStore == "" {
 		ec.Capabilities.LocalCacheStore = CacheNone
@@ -201,6 +243,106 @@ func DecodeResponse(raw []byte) (*EndpointCapabilities, error) {
 		ec.BuiltinAPIs = apis
 	}
 	return ec, nil
+}
+
+// SessionOpenRequest is the initial NNEP/3.0 stateless frame payload for WS/gRPC session setup.
+type SessionOpenRequest struct {
+	Suites     []envelope.CipherSuite
+	ClientSalt [envelope.SessionSaltSize]byte
+}
+
+// SessionOpenResponse is the server reply confirming the negotiated suite and server salt.
+type SessionOpenResponse struct {
+	Suite      envelope.CipherSuite
+	ServerSalt [envelope.SessionSaltSize]byte
+}
+
+func EncodeSessionOpenRequest(req SessionOpenRequest) ([]byte, error) {
+	suites := make([]byte, len(req.Suites))
+	for i, s := range req.Suites {
+		suites[i] = byte(s)
+	}
+	return ntlv.EncodeMap(map[string]any{
+		"op":          "session_open",
+		"suites":      suites,
+		"client_salt": req.ClientSalt[:],
+	})
+}
+
+func DecodeSessionOpenRequest(raw []byte) (SessionOpenRequest, error) {
+	m, err := ntlv.DecodeMap(raw)
+	if err != nil {
+		return SessionOpenRequest{}, err
+	}
+	op, _ := ntlv.GetString(m, "op")
+	if op != "session_open" {
+		return SessionOpenRequest{}, fmt.Errorf("handshake: expected op=session_open, got %q", op)
+	}
+	rawSuites, ok := ntlv.GetBytes(m, "suites")
+	if !ok || len(rawSuites) == 0 {
+		return SessionOpenRequest{}, errors.New("handshake: missing suites in session_open")
+	}
+	saltBytes, ok := ntlv.GetBytes(m, "client_salt")
+	if !ok || len(saltBytes) != envelope.SessionSaltSize {
+		return SessionOpenRequest{}, errors.New("handshake: invalid client_salt in session_open")
+	}
+	out := SessionOpenRequest{Suites: make([]envelope.CipherSuite, len(rawSuites))}
+	for i, b := range rawSuites {
+		out.Suites[i] = envelope.CipherSuite(b)
+	}
+	copy(out.ClientSalt[:], saltBytes)
+	return out, nil
+}
+
+func EncodeSessionOpenResponse(resp SessionOpenResponse) ([]byte, error) {
+	if !envelope.ValidCipherSuite(resp.Suite) {
+		return nil, fmt.Errorf("handshake: invalid negotiated suite 0x%02x", uint8(resp.Suite))
+	}
+	return ntlv.EncodeMap(map[string]any{
+		"status":      "ok",
+		"suite":       int32(resp.Suite),
+		"server_salt": resp.ServerSalt[:],
+	})
+}
+
+func DecodeSessionOpenResponse(raw []byte) (SessionOpenResponse, error) {
+	m, err := ntlv.DecodeMap(raw)
+	if err != nil {
+		return SessionOpenResponse{}, err
+	}
+	status, _ := ntlv.GetString(m, "status")
+	if status != "ok" {
+		errMsg, _ := ntlv.GetString(m, "error")
+		return SessionOpenResponse{}, fmt.Errorf("handshake: session_open failed (status=%q): %s", status, errMsg)
+	}
+	suiteVal, ok := ntlv.GetInt64(m, "suite")
+	if !ok || suiteVal <= 0 || suiteVal > 255 {
+		return SessionOpenResponse{}, errors.New("handshake: missing suite in session_open response")
+	}
+	suite := envelope.CipherSuite(suiteVal)
+	if !envelope.ValidCipherSuite(suite) {
+		return SessionOpenResponse{}, fmt.Errorf("handshake: unsupported suite 0x%02x in session_open response", uint8(suite))
+	}
+	saltBytes, ok := ntlv.GetBytes(m, "server_salt")
+	if !ok || len(saltBytes) != envelope.SessionSaltSize {
+		return SessionOpenResponse{}, errors.New("handshake: invalid server_salt in session_open response")
+	}
+	var out SessionOpenResponse
+	out.Suite = suite
+	copy(out.ServerSalt[:], saltBytes)
+	return out, nil
+}
+
+func NegotiateCipherSuite(clientSuites, serverSuites []envelope.CipherSuite) (envelope.CipherSuite, bool) {
+	for _, cs := range clientSuites {
+		if !envelope.ValidCipherSuite(cs) {
+			continue
+		}
+		if slices.Contains(serverSuites, cs) {
+			return cs, true
+		}
+	}
+	return 0, false
 }
 
 // LinkCooldowns stores per-transport proxy failure cooldown deadlines.
@@ -268,6 +410,8 @@ func (ec *EndpointCapabilities) HasCapability(req string) bool {
 		return ec.Runtime.Reactive
 	case "local_cache":
 		return ec.Capabilities.LocalCacheStore != "" && ec.Capabilities.LocalCacheStore != CacheNone
+	case "tunnel_proxy":
+		return ec.Capabilities.TunnelSupported
 	default:
 		return false
 	}

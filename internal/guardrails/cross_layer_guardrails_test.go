@@ -65,10 +65,12 @@ func validateOpsecCrossLayerIntegrity(in opsecIntegrityInput) []string {
 
 	// File transfer retry and directory/rename/setattr currently expose WebAPI routes only.
 	webapiOnlyOps := map[string]bool{
-		opsec.OperationFileMkdir:    true,
-		opsec.OperationFileRename:   true,
-		opsec.OperationFileSetAttr:  true,
-		opsec.OperationFileTransfer: true,
+		opsec.OperationFileMkdir:          true,
+		opsec.OperationFileRename:         true,
+		opsec.OperationFileSetAttr:        true,
+		opsec.OperationFileTransfer:       true,
+		opsec.OperationTunnelPolicyManage: true,
+		opsec.OperationTunnelProxyManage:  true,
 	}
 	for _, opID := range sortedMapKeys(in.catalogIDs) {
 		if !usedOpsByRoute[opID] {
