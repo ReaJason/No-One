@@ -1,0 +1,41 @@
+# 插件参数、运行日志与文件归档约定
+
+本页记录 `plugins` 工作台与控制面的跨层约定：声明式参数 schema、一次插件运行的可观测日志，以及 `archive.pack` 文件归档的密码/等级/循环检测边界。
+
+## 1. 声明式参数 schema
+
+`GET /api/sites/{id}/plugins` 返回的 `builtins[].args_schema` 是可选的字段数组。有 schema 的内置插件由通用表单渲染；没有 schema 的旧插件保留专用表单，自定义插件保留 key/value 参数表单。
+
+| 字段 | 含义 |
+| --- | --- |
+| `key` / `label` / `description` | 参数名与 i18n 文案 key |
+| `type` | `string`、`textarea`、`select`、`number`、`boolean` |
+| `required` / `default` / `placeholder` | 表单必填、默认值和占位符 |
+| `options[]` | `select` 的 `value` 与可本地化 `label` |
+| `minimum` / `maximum` / `step` / `integer` | `number` 范围、步长和整数约束 |
+| `visible_when[]` | 依赖其他参数的条件显示规则 |
+
+`visible_when` 的每一项包含 `key`、可选的 `equals` 与 `not_equals`；同一项内为“或”，多个项之间为“且”。前端只收集当前可见字段；控制面 `normalizePluginArgs` 同样按当前值执行默认值、必填、选项、布尔和数字范围校验，因此 MCP/直调 WebAPI 也不能绕过 schema。当前 `archive.pack` 是首个使用该 schema 的插件，`action` 在 `compress / list / extract` 之间切换时分别显示源路径/输出/等级/密码，或归档路径/分页字段。
+
+定义在控制面单点维护（`PluginArgDefinition` / `pluginArgsSchemaFor`），前端只读服务端描述，不在表单中重复类型规则。新增插件时只需为 `pluginArgsSchemaFor` 增加 schema；专用文件上传等交互仍可保留 bespoke 表单覆盖。
+
+## 2. 插件运行日志与状态
+
+`POST /api/sites/{id}/plugins/exec` 的成功响应增加 `run_id`、`status`、`started_at`、`finished_at` 与 `logs[]`。每个日志条目有单调 `seq`、UTC 时间 `at`、`phase`、`level`、英文原始 `message` 和可选 `data`。
+
+阶段顺序：`prepare`（参数准备/校验）→ `artifact`（内置载荷就绪，含 variant/字节数）→ `dispatch`（向目标发送 `plugin_exec`，含 runtime、timeout、参数）→ `response`（目标响应：runtime/cache_hit/duration_ms/result）→ `complete` 或 `error`。目标错误/传输错误会把 `run_log` 放进 action history 的 request；成功时日志随 response 持久化。UI 在运行中展示 `Running + 已耗时` 的 live 状态条；完成后在结果卡下方显示时间线、可展开的步骤数据、`Run ID` 和状态徽章；历史详情展开后复用同一时间线。
+
+日志不执行脱敏；参数、目标响应与结果均按 NoOne 全可见策略保存和返回。
+
+## 3. 文件归档（archive.pack）
+
+`file.archive` 请求支持 `paths[]` 多文件/多目录、`level 0..9`、`include_root`、`overwrite` 与 `password`（ZipCrypto，传统 PKZIP）。`archive.pack` 作为扩展插件同样可在插件工作台执行 `compress / list / extract`，并提供同样的 `password` 参数。密码为空保持明文 ZIP；密码错误的解压返回 `invalid_password`，未提供密码返回 `password_required`。
+
+### 本地预检
+
+- 前端 `analyzeArchivePlan` 在提交前即提示：输出等于源、输出位于源目录内、源路径重叠、重复源路径；输出等于源为阻断错误，其余为警告。`POST /files/archive` 在控制面也执行同样的路径级检查并返回 `warnings[]`，阻止输出等于源。
+- 目标端 `archive.pack` 始终跳过符号链接、跳过归档输出与临时文件、按去重后的 entry name 收录，避免自包含/符号链接循环。真正的文件系统遍历以目标端 canonicalize 结果为准；前端/控制面只做尽量提前的轻量预检。
+
+### 加密实现兼容性
+
+四个运行时（Java / PHP / .NET / Node.js）均实现传统 PKZIP ZipCrypto 的加密与解密（12 字节加密头、CRC 校验、明文 UTF-8 密码）；目录条目不加密。Java 以单个 `.class` 兼容 Java 5 基线，PHP 保持 PHP 5.3 语法基线（随机字节调用做运行时能力探测），.NET 同时覆盖 net35 与 net8 变体。
