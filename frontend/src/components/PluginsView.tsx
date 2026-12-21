@@ -21,6 +21,7 @@ import { CustomPluginArgsForm } from '@/components/plugins/CustomPluginArgsForm'
 import { MemoryDumpForm } from '@/components/plugins/MemoryDumpForm';
 import { PluginActionHistoryList } from '@/components/plugins/PluginActionHistoryList';
 import { PluginExecutionResultCard } from '@/components/plugins/PluginExecutionResultCard';
+import { PluginLiveRunStatus, PluginRunLogPanel } from '@/components/plugins/PluginRunLogPanel';
 import { PluginSchemaForm } from '@/components/plugins/PluginSchemaForm';
 import { ShiroKeyForm } from '@/components/plugins/ShiroKeyForm';
 import {
@@ -127,6 +128,7 @@ export const PluginsView: React.FC<Props> = ({
   const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
   const [unloadTarget, setUnloadTarget] = useState<string | null>(null);
   const [executingPluginId, setExecutingPluginId] = useState<string | null>(null);
+  const [liveRun, setLiveRun] = useState<{ pluginId: string; startedAtMs: number } | null>(null);
   const [execErrorByPlugin, setExecErrorByPlugin] = useState<Record<string, string>>({});
   const [lastResultByPlugin, setLastResultByPlugin] = useState<Record<string, PluginExecResponse>>(
     {}
@@ -193,6 +195,7 @@ export const PluginsView: React.FC<Props> = ({
     setActionHistory([]);
     setSelectedPluginId(null);
     setExecutingPluginId(null);
+    setLiveRun(null);
     setExecErrorByPlugin({});
     setLastResultByPlugin({});
     setErrorRaw(null);
@@ -352,6 +355,7 @@ export const PluginsView: React.FC<Props> = ({
     if (!targetId) return;
 
     setExecutingPluginId(targetId);
+    setLiveRun({ pluginId: targetId, startedAtMs: Date.now() });
     setExecErrorByPlugin((prev) => ({ ...prev, [targetId]: '' }));
     try {
       const res = selectedExtension
@@ -371,14 +375,17 @@ export const PluginsView: React.FC<Props> = ({
             ...(payload.timeoutMS ? { timeout_ms: payload.timeoutMS } : {}),
           });
       setLastResultByPlugin((prev) => ({ ...prev, [targetId]: res }));
+      setLiveRun(null);
       await loadPlugins(false);
       onCacheSummaryChange?.();
     } catch (err) {
       setExecErrorByPlugin((prev) => ({ ...prev, [targetId]: formatErrorHint(err) }));
+      setLiveRun(null);
       await loadPluginsCache();
       onCacheSummaryChange?.();
     } finally {
       setExecutingPluginId(null);
+      setLiveRun((prev) => (prev && prev.pluginId === targetId ? null : prev));
     }
   }
 
@@ -752,6 +759,13 @@ export const PluginsView: React.FC<Props> = ({
                   <div className="border-t border-border/70 pt-3">{renderSelectedForm()}</div>
                 </div>
 
+                {liveRun && liveRun.pluginId === selectedPluginId && (
+                  <PluginLiveRunStatus
+                    pluginId={liveRun.pluginId}
+                    startedAtMs={liveRun.startedAtMs}
+                  />
+                )}
+
                 {activeExecError && (
                   <Alert variant="destructive" data-testid="plugin-exec-error">
                     <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
@@ -760,10 +774,20 @@ export const PluginsView: React.FC<Props> = ({
                 )}
 
                 {activeExecResult && (
-                  <PluginExecutionResultCard
-                    response={activeExecResult}
-                    onOpenPathInFiles={onOpenPathInFiles}
-                  />
+                  <>
+                    <PluginExecutionResultCard
+                      response={activeExecResult}
+                      onOpenPathInFiles={onOpenPathInFiles}
+                    />
+                    {activeExecResult.logs && activeExecResult.logs.length > 0 && (
+                      <PluginRunLogPanel
+                        logs={activeExecResult.logs}
+                        status={activeExecResult.status}
+                        runId={activeExecResult.run_id}
+                        startedAt={activeExecResult.started_at}
+                      />
+                    )}
+                  </>
                 )}
               </>
             ) : (
