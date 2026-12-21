@@ -18,8 +18,10 @@ import {
   useSiteConfigController,
   type SiteConfigModalProps,
 } from '@/components/site-config/useSiteConfigController';
+import { api, formatErrorHint } from '@/api';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -33,9 +35,11 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
+import { pushToast } from '@/components/ui/toast';
 import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { useDelayedAction } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
+import { notifyOpsecStatusChanged } from '@/lib/opsec';
 import { getRuntimeMeta, RUNTIME_ORDER } from '@/lib/runtimeMeta';
 import {
   DEFAULT_WS_TRAFFIC_PROFILE_ID,
@@ -61,6 +65,10 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
 
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [opsecEnabled, setOpsecEnabled] = useState(false);
+  const [opsecStatusLoaded, setOpsecStatusLoaded] = useState(false);
+  const [disableOpsecOnCreate, setDisableOpsecOnCreate] = useState(false);
+  const [opsecSaving, setOpsecSaving] = useState(false);
   const profileManuallySelectedRef = useRef(false);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -68,15 +76,32 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     if (!open) {
       setSubmitAttempted(false);
       setShowAdvanced(false);
+      setOpsecStatusLoaded(false);
+      setDisableOpsecOnCreate(false);
+      setOpsecSaving(false);
       profileManuallySelectedRef.current = false;
       return;
     }
+    let active = true;
+    void api
+      .getOpsecStatus()
+      .then((status) => {
+        if (!active) return;
+        setOpsecEnabled(status.enabled);
+        setOpsecStatusLoaded(true);
+      })
+      .catch(() => {
+        if (active) setOpsecStatusLoaded(false);
+      });
     const hasSuggestedGate =
       Object.keys(props.defaultConnectionPatch?.suggested_headers || {}).length > 0 ||
       Object.keys(props.defaultConnectionPatch?.suggested_query_params || {}).length > 0;
     if (hasSuggestedGate) {
       setShowAdvanced(true);
     }
+    return () => {
+      active = false;
+    };
   }, [open, props.defaultConnectionPatch]);
 
   const { endpoint, trafficProfiles, selectedTrafficProfileID, handleSelectTrafficProfile } = c;
@@ -124,6 +149,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
 
   const submitDisabled =
     c.isBusy ||
+    opsecSaving ||
     Boolean(c.endpointError) ||
     Boolean(c.proxyError) ||
     c.hasKeyValueError ||
@@ -148,14 +174,29 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
     Boolean(c.trafficJsonError) ||
     c.trafficRawHttpError;
 
-  function handleFormSubmit(enterAfter: boolean) {
+  async function handleFormSubmit(enterAfter: boolean) {
     if (!c.name.trim()) {
       setSubmitAttempted(true);
       nameInputRef.current?.focus();
       return;
     }
     if (submitDisabled) return;
-    void c.handleSubmit(enterAfter);
+    if (disableOpsecOnCreate && opsecEnabled) {
+      setOpsecSaving(true);
+      try {
+        const status = await api.setOpsecEnabled(false);
+        setOpsecEnabled(status.enabled);
+        setDisableOpsecOnCreate(false);
+        notifyOpsecStatusChanged(status.enabled);
+        pushToast(t('opsec.disabled_toast'), 'success');
+      } catch (err) {
+        c.setError(formatErrorHint(err));
+        setOpsecSaving(false);
+        return;
+      }
+      setOpsecSaving(false);
+    }
+    await c.handleSubmit(enterAfter);
   }
 
   return (
@@ -209,7 +250,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
           noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            handleFormSubmit(false);
+            void handleFormSubmit(false);
           }}
           className="flex min-h-0 flex-1 flex-col"
         >
@@ -425,6 +466,34 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 />
               </div>
 
+              {c.runtime !== 'asp' && opsecStatusLoaded && (
+                <div className="flex items-start gap-2 rounded-md border border-status-warn/40 bg-status-warn/8 px-3 py-2">
+                  <Checkbox
+                    id="create-site-disable-opsec"
+                    data-testid="create-site-disable-opsec"
+                    checked={disableOpsecOnCreate || !opsecEnabled}
+                    disabled={!opsecEnabled || c.isBusy || opsecSaving}
+                    onCheckedChange={(checked) => setDisableOpsecOnCreate(checked)}
+                    className="mt-0"
+                  />
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <FieldLabel
+                      htmlFor="create-site-disable-opsec"
+                      className="text-xs font-normal text-foreground"
+                    >
+                      {t('create_site.disable_opsec_label')}
+                    </FieldLabel>
+                    <span className="text-[11px] leading-relaxed text-muted-foreground">
+                      {t(
+                        opsecEnabled
+                          ? 'create_site.disable_opsec_desc_on'
+                          : 'create_site.disable_opsec_desc_off'
+                      )}
+                    </span>
+                  </div>
+                </div>
+              )}
+
               {/* Collapsible advanced options */}
               <div className="flex flex-col gap-3 border-t border-border/70 pt-4">
                 <button
@@ -479,7 +548,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 variant="outline"
                 data-testid="create-site-submit-enter"
                 disabled={submitDisabled}
-                onClick={() => handleFormSubmit(true)}
+                onClick={() => void handleFormSubmit(true)}
               >
                 {showSavingSpinner === 'enter' && <Spinner data-icon="inline-start" />}
                 {t('modal.save_enter')}

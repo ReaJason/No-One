@@ -58,6 +58,7 @@ import {
   InputGroupInput,
   InputGroupTextarea,
 } from '@/components/ui/input-group';
+import { Input } from '@/components/ui/input';
 import {
   NativeSelect,
   NativeSelectOptGroup,
@@ -73,6 +74,7 @@ import {
 } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
+import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
@@ -80,9 +82,15 @@ import { useSitePrivilege } from '@/hooks/useSitePrivilege';
 import { useOnTabActiveChange, useTabActiveRef } from '@/hooks/useTabActive';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import { OPSEC_STATUS_CHANGED_EVENT } from '@/lib/opsec';
+import { OPSEC_STATUS_CHANGED_EVENT, notifyOpsecStatusChanged } from '@/lib/opsec';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import { extractSentencePreview, getEffectiveCssZoom } from '@/lib/scrollManager';
+import {
+  validateCommandTemplateInput,
+  validateShellPathInput,
+  type CommandTemplateValidation,
+  type ShellPathValidation,
+} from '@/components/terminal/terminalHelpers';
 import type {
   CommandIdentity,
   CommandPrivilege,
@@ -205,6 +213,8 @@ export interface TerminalSessionState {
   loadedSiteId?: string;
   cwd: string;
   shell: TerminalShell;
+  shellPath: string;
+  commandTemplate: string;
   encoding: TerminalEncoding;
   timeoutMs: number;
   entries: TerminalTranscriptEntry[];
@@ -218,6 +228,8 @@ export function createInitialTerminalSession(defaultCwd = ''): TerminalSessionSt
     loadedSiteId: undefined,
     cwd: defaultCwd,
     shell: 'auto',
+    shellPath: '',
+    commandTemplate: '',
     encoding: 'auto',
     timeoutMs: 10000,
     entries: [],
@@ -350,6 +362,14 @@ export const TerminalView: React.FC<Props> = ({
   const [shell, setShell] = useState<TerminalShell>(
     () => preferences?.shell ?? session?.shell ?? 'auto'
   );
+  const [shellPath, setShellPath] = useState(
+    () => preferences?.shell_path ?? session?.shellPath ?? ''
+  );
+  const [commandTemplate, setCommandTemplate] = useState(
+    () => preferences?.command_template ?? session?.commandTemplate ?? ''
+  );
+  const [shellPathError, setShellPathError] = useState<ShellPathValidation>('ok');
+  const [templateError, setTemplateError] = useState<CommandTemplateValidation>('ok');
   const [encoding, setEncoding] = useState<TerminalEncoding>(
     () => preferences?.encoding ?? session?.encoding ?? 'auto'
   );
@@ -381,6 +401,11 @@ export const TerminalView: React.FC<Props> = ({
   const [historyIdx, setHistoryIdx] = useState<number>(-1);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [opsecEnabled, setOpsecEnabled] = useState(true);
+  const [opsecDisabling, setOpsecDisabling] = useState(false);
+  const [blockedCommand, setBlockedCommand] = useState<{
+    cmd: string;
+    identity: CommandIdentity;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -402,6 +427,12 @@ export const TerminalView: React.FC<Props> = ({
       window.removeEventListener(OPSEC_STATUS_CHANGED_EVENT, onStatusChanged);
     };
   }, []);
+
+  useEffect(() => {
+    if (!opsecEnabled) {
+      setBlockedCommand(null);
+    }
+  }, [opsecEnabled]);
 
   const entryIdRef = useRef(session?.nextEntryId || 1);
   const execAbortRef = useRef<AbortController | null>(null);
@@ -444,12 +475,17 @@ export const TerminalView: React.FC<Props> = ({
     setCwd(nextPrefs?.cwd || defaultCwd);
     setEditingCwd(false);
     setShell(nextPrefs?.shell ?? 'auto');
+    setShellPath(nextPrefs?.shell_path ?? '');
+    setCommandTemplate(nextPrefs?.command_template ?? '');
+    setShellPathError('ok');
+    setTemplateError('ok');
     setEncoding(nextPrefs?.encoding ?? 'auto');
     setTimeoutMs(nextPrefs?.timeout_ms ?? 10000);
     setWrapLines(nextPrefs?.wrap_lines ?? false);
     setActiveExecution(null);
     setElapsedMs(0);
     setPrivilegeRetryEntryId(null);
+    setBlockedCommand(null);
     entryIdRef.current = 1;
   }, [site.id, defaultCwd]);
 
@@ -458,6 +494,18 @@ export const TerminalView: React.FC<Props> = ({
       setShell(preferences.shell);
     }
   }, [preferences?.shell]);
+
+  useEffect(() => {
+    if (preferences?.shell_path !== undefined) {
+      setShellPath(preferences.shell_path);
+    }
+  }, [preferences?.shell_path]);
+
+  useEffect(() => {
+    if (preferences?.command_template !== undefined) {
+      setCommandTemplate(preferences.command_template);
+    }
+  }, [preferences?.command_template]);
 
   useEffect(() => {
     if (preferences?.encoding !== undefined) {
@@ -541,6 +589,8 @@ export const TerminalView: React.FC<Props> = ({
       loadedSiteId,
       cwd,
       shell,
+      shellPath,
+      commandTemplate,
       encoding,
       timeoutMs,
       entries,
@@ -548,7 +598,18 @@ export const TerminalView: React.FC<Props> = ({
       history,
       nextEntryId: entryIdRef.current,
     });
-  }, [loadedSiteId, cwd, shell, encoding, timeoutMs, entries, clearAnchorIndex, history]);
+  }, [
+    loadedSiteId,
+    cwd,
+    shell,
+    shellPath,
+    commandTemplate,
+    encoding,
+    timeoutMs,
+    entries,
+    clearAnchorIndex,
+    history,
+  ]);
 
   useEffect(() => {
     if (!cwd && defaultCwd) {
@@ -936,6 +997,60 @@ export const TerminalView: React.FC<Props> = ({
     }
   }
 
+  function commitShellPath(next: string) {
+    setShellPath(next);
+    const validation = validateShellPathInput(next);
+    setShellPathError(validation);
+    if (validation !== 'ok') return;
+    const trimmed = next.trim();
+    if (trimmed === (preferencesRef.current?.shell_path ?? '')) return;
+    onUpdatePreferencesRef.current?.({ shell_path: trimmed });
+  }
+
+  function commitCommandTemplate(next: string) {
+    setCommandTemplate(next);
+    const validation = validateCommandTemplateInput(next);
+    setTemplateError(validation);
+    if (validation !== 'ok') return;
+    const trimmed = next.trim();
+    if (trimmed === (preferencesRef.current?.command_template ?? '')) return;
+    onUpdatePreferencesRef.current?.({ command_template: trimmed });
+  }
+
+  function shellPathErrorText(validation: ShellPathValidation): string {
+    if (validation === 'not_absolute') return t('term.shell_path_requires_absolute');
+    if (validation === 'control_character') return t('term.shell_path_invalid_character');
+    if (validation === 'too_long') return t('term.shell_path_too_long');
+    return '';
+  }
+
+  function templateErrorText(validation: CommandTemplateValidation): string {
+    if (validation === 'missing_placeholder')
+      return t('term.command_template_requires_placeholder');
+    if (validation === 'too_long') return t('term.command_template_too_long');
+    return '';
+  }
+
+  async function disableOpsecAndResumePending() {
+    if (opsecDisabling) return;
+    const pending = blockedCommand;
+    setOpsecDisabling(true);
+    try {
+      const status = await api.setOpsecEnabled(false);
+      setOpsecEnabled(status.enabled);
+      notifyOpsecStatusChanged(status.enabled);
+      pushToast(t('opsec.disabled_toast'), 'success');
+      if (pending) {
+        setBlockedCommand(null);
+        void runCommand(pending.cmd, pending.identity);
+      }
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error', 4500);
+    } finally {
+      setOpsecDisabling(false);
+    }
+  }
+
   async function runCommand(rawCmd?: string, identityOverride?: CommandIdentity) {
     if (offlineCachedMode) return;
     const cmd = (rawCmd !== undefined ? rawCmd : cmdInput).trim();
@@ -954,6 +1069,7 @@ export const TerminalView: React.FC<Props> = ({
     draftBeforeHistoryRef.current = '';
     setHistory((prev) => (prev[prev.length - 1] === cmd ? prev : [...prev.slice(-99), cmd]));
     setHistoryIdx(-1);
+    setBlockedCommand(null);
     runningRef.current = true;
     setRunning(true);
 
@@ -978,6 +1094,8 @@ export const TerminalView: React.FC<Props> = ({
           cmd,
           cwd: cwdBefore || undefined,
           shell,
+          ...(shellPath.trim() ? { shell_path: shellPath.trim() } : {}),
+          ...(commandTemplate.trim() ? { command_template: commandTemplate.trim() } : {}),
           encoding,
           identity: requestIdentity,
           timeout_ms: timeoutMs,
@@ -1008,6 +1126,9 @@ export const TerminalView: React.FC<Props> = ({
     } catch (err) {
       const wasAborted = ctrl.signal.aborted;
       const errorCode = err instanceof ApiError ? err.code : undefined;
+      if (errorCode === 'opsec_blocked') {
+        setBlockedCommand({ cmd, identity: requestIdentity });
+      }
       setEntries((prev) => [
         ...prev,
         {
@@ -1016,7 +1137,11 @@ export const TerminalView: React.FC<Props> = ({
           cwdBefore,
           timestamp: ts,
           aborted: wasAborted,
-          error: wasAborted ? t('term.aborted_notice') : formatErrorHint(err),
+          error: wasAborted
+            ? t('term.aborted_notice')
+            : errorCode === 'opsec_blocked'
+              ? t('term.opsec_blocked_error')
+              : formatErrorHint(err),
           errorCode,
           privilege: {
             requested_identity: requestIdentity,
@@ -1202,10 +1327,22 @@ export const TerminalView: React.FC<Props> = ({
   }
 
   const nonDefaultShell = shell !== 'auto';
+  const nonDefaultShellPath = shellPath.trim() !== '';
+  const nonDefaultCommandTemplate = commandTemplate.trim() !== '';
   const nonDefaultEncoding = encoding !== 'auto';
   const nonDefaultTimeout = timeoutMs !== 10000;
-  const hasOptionOverrides = nonDefaultShell || nonDefaultEncoding || nonDefaultTimeout;
-  const optionsSummary = `${nonDefaultShell ? SHELL_DISPLAY[shell] : t('term.interpreter_auto_short')} · ${nonDefaultEncoding ? formatEncodingLabel(encoding) : t('term.encoding_auto_short')} · ${timeoutMs / 1000}s`;
+  const hasOptionOverrides =
+    nonDefaultShell ||
+    nonDefaultShellPath ||
+    nonDefaultCommandTemplate ||
+    nonDefaultEncoding ||
+    nonDefaultTimeout;
+  const shellSummary = nonDefaultShellPath
+    ? shellPath.trim()
+    : nonDefaultShell
+      ? (SHELL_DISPLAY[shell] ?? shell)
+      : t('term.interpreter_auto_short');
+  const optionsSummary = `${shellSummary}${nonDefaultCommandTemplate ? ` · ${t('term.template_active')}` : ''} · ${nonDefaultEncoding ? formatEncodingLabel(encoding) : t('term.encoding_auto_short')} · ${timeoutMs / 1000}s`;
   const outputWrapClass = wrapLines ? 'whitespace-pre-wrap wrap-anywhere' : 'whitespace-pre';
   const elevatedActive = privilegeController.view?.status === 'elevated';
   const interactiveIdentity =
@@ -1629,7 +1766,7 @@ export const TerminalView: React.FC<Props> = ({
         <div
           role="alert"
           data-testid="terminal-opsec-warning"
-          className="flex shrink-0 items-start gap-2 rounded-md border border-status-warn/60 bg-status-warn/10 px-3 py-2 text-xs text-foreground"
+          className="flex shrink-0 flex-wrap items-start gap-2 rounded-md border border-status-warn/60 bg-status-warn/10 px-3 py-2 text-xs text-foreground"
         >
           <HugeiconsIcon
             icon={Alert02Icon}
@@ -1640,6 +1777,49 @@ export const TerminalView: React.FC<Props> = ({
             <span className="font-semibold">{t('opsec.terminal_banner_title')}</span>
             <span className="text-muted-foreground">{t('opsec.terminal_banner_desc')}</span>
           </div>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="terminal-opsec-disable-btn"
+            disabled={opsecDisabling}
+            onClick={() => void disableOpsecAndResumePending()}
+          >
+            {opsecDisabling && <Spinner data-icon="inline-start" />}
+            {t('opsec.disable_button')}
+          </Button>
+        </div>
+      )}
+
+      {opsecEnabled && blockedCommand && !offlineCachedMode && (
+        <div
+          role="alert"
+          data-testid="terminal-opsec-blocked"
+          className="flex shrink-0 flex-wrap items-start gap-2 rounded-md border border-status-warn/60 bg-card px-3 py-2 text-xs text-foreground shadow-sm"
+        >
+          <HugeiconsIcon
+            icon={Alert02Icon}
+            strokeWidth={2}
+            className="mt-0 size-4 shrink-0 text-status-warn"
+          />
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="font-semibold">{t('opsec.blocked_title')}</span>
+            <span className="text-muted-foreground">{t('opsec.blocked_desc')}</span>
+            <code className="block max-h-16 overflow-auto rounded-sm bg-muted/50 px-2 py-1 font-mono text-[11px] break-all whitespace-pre-wrap text-foreground select-text">
+              {blockedCommand.cmd}
+            </code>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            variant="default"
+            data-testid="terminal-opsec-blocked-disable-btn"
+            disabled={opsecDisabling}
+            onClick={() => void disableOpsecAndResumePending()}
+          >
+            {opsecDisabling && <Spinner data-icon="inline-start" />}
+            {t('opsec.disable_and_run_button')}
+          </Button>
         </div>
       )}
 
@@ -1783,7 +1963,7 @@ export const TerminalView: React.FC<Props> = ({
                 />
                 <span>{optionsSummary}</span>
               </PopoverTrigger>
-              <PopoverContent align="end" className="flex w-80 flex-col gap-3 p-4">
+              <PopoverContent align="end" className="flex w-[min(92vw,26rem)] flex-col gap-3 p-4">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-foreground">
                     {t('term.options_title')}
@@ -1795,10 +1975,16 @@ export const TerminalView: React.FC<Props> = ({
                       variant="ghost"
                       onClick={() => {
                         setShell('auto');
+                        setShellPath('');
+                        setCommandTemplate('');
+                        setShellPathError('ok');
+                        setTemplateError('ok');
                         setEncoding('auto');
                         setTimeoutMs(10000);
                         onUpdatePreferencesRef.current?.({
                           shell: 'auto',
+                          shell_path: '',
+                          command_template: '',
                           encoding: 'auto',
                           timeout_ms: 10000,
                         });
@@ -1857,6 +2043,90 @@ export const TerminalView: React.FC<Props> = ({
                       </>
                     )}
                   </NativeSelect>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="terminal-shell-path-input"
+                    className="text-[11px] font-medium text-muted-foreground"
+                  >
+                    {t('term.shell_path')}
+                  </label>
+                  <Input
+                    id="terminal-shell-path-input"
+                    size="sm"
+                    className="font-mono text-[11px]"
+                    data-testid="terminal-shell-path-input"
+                    aria-label={t('term.shell_path')}
+                    aria-invalid={shellPathError !== 'ok'}
+                    value={shellPath}
+                    disabled={offlineCachedMode}
+                    placeholder={t('term.shell_path_placeholder')}
+                    onChange={(e) => {
+                      setShellPath(e.target.value);
+                      setShellPathError(validateShellPathInput(e.target.value));
+                    }}
+                    onBlur={(e) => commitShellPath(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') e.currentTarget.blur();
+                    }}
+                  />
+                  <span
+                    role={shellPathError !== 'ok' ? 'alert' : undefined}
+                    data-testid={
+                      shellPathError !== 'ok'
+                        ? 'terminal-shell-path-error'
+                        : 'terminal-shell-path-hint'
+                    }
+                    className={cn(
+                      'text-[10px] leading-relaxed',
+                      shellPathError !== 'ok' ? 'text-destructive' : 'text-muted-foreground'
+                    )}
+                  >
+                    {shellPathError !== 'ok'
+                      ? shellPathErrorText(shellPathError)
+                      : t('term.shell_path_hint')}
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="terminal-command-template-input"
+                    className="text-[11px] font-medium text-muted-foreground"
+                  >
+                    {t('term.command_template')}
+                  </label>
+                  <Textarea
+                    id="terminal-command-template-input"
+                    className="min-h-[3.25rem] font-mono text-[11px]"
+                    data-testid="terminal-command-template-input"
+                    aria-label={t('term.command_template')}
+                    aria-invalid={templateError !== 'ok'}
+                    value={commandTemplate}
+                    disabled={offlineCachedMode}
+                    placeholder={t('term.command_template_placeholder')}
+                    onChange={(e) => {
+                      setCommandTemplate(e.target.value);
+                      setTemplateError(validateCommandTemplateInput(e.target.value));
+                    }}
+                    onBlur={(e) => commitCommandTemplate(e.target.value)}
+                  />
+                  <span
+                    role={templateError !== 'ok' ? 'alert' : undefined}
+                    data-testid={
+                      templateError !== 'ok'
+                        ? 'terminal-command-template-error'
+                        : 'terminal-command-template-hint'
+                    }
+                    className={cn(
+                      'text-[10px] leading-relaxed',
+                      templateError !== 'ok' ? 'text-destructive' : 'text-muted-foreground'
+                    )}
+                  >
+                    {templateError !== 'ok'
+                      ? templateErrorText(templateError)
+                      : t('term.command_template_hint')}
+                  </span>
                 </div>
 
                 <div className="flex flex-col gap-1">

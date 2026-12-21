@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"noone/internal/cmdexec"
 )
 
 type SiteDiagnosticsPreferences struct {
@@ -27,11 +29,13 @@ type SiteFilesPreferences struct {
 }
 
 type SiteTerminalPreferences struct {
-	Shell     *string `json:"shell,omitempty"`
-	Encoding  *string `json:"encoding,omitempty"`
-	TimeoutMS *int    `json:"timeout_ms,omitempty"`
-	WrapLines *bool   `json:"wrap_lines,omitempty"`
-	Cwd       *string `json:"cwd,omitempty"`
+	Shell           *string `json:"shell,omitempty"`
+	ShellPath       *string `json:"shell_path,omitempty"`
+	CommandTemplate *string `json:"command_template,omitempty"`
+	Encoding        *string `json:"encoding,omitempty"`
+	TimeoutMS       *int    `json:"timeout_ms,omitempty"`
+	WrapLines       *bool   `json:"wrap_lines,omitempty"`
+	Cwd             *string `json:"cwd,omitempty"`
 }
 
 type SitePortScanPreferences struct {
@@ -242,8 +246,23 @@ func validateFilesPreferences(p *SiteFilesPreferences) error {
 
 func validateTerminalPreferences(p *SiteTerminalPreferences) error {
 	if p.Shell != nil {
-		if err := validateEnum("terminal.shell", *p.Shell, "auto", "sh", "bash", "cmd", "powershell"); err != nil {
-			return err
+		shell := strings.TrimSpace(*p.Shell)
+		if err := validateEnum("terminal.shell", shell, "auto", "sh", "bash", "cmd", "powershell"); err != nil {
+			// Absolute POSIX paths are accepted as a convenience alias; the
+			// dedicated terminal.shell_path field is preferred by the UI.
+			if pathErr := cmdexec.ValidateShellPath(shell); pathErr != nil {
+				return err
+			}
+		}
+	}
+	if p.ShellPath != nil {
+		if err := cmdexec.ValidateShellPath(*p.ShellPath); err != nil {
+			return fmt.Errorf("terminal.shell_path: %w", err)
+		}
+	}
+	if p.CommandTemplate != nil {
+		if err := cmdexec.ValidateCommandTemplate(*p.CommandTemplate); err != nil {
+			return fmt.Errorf("terminal.command_template: %w", err)
 		}
 	}
 	if p.Encoding != nil {
@@ -478,6 +497,12 @@ func mergeSiteWorkspacePreferencesPayload(dst *siteWorkspacePreferencesPayload, 
 		}
 		if patch.Terminal.Shell != nil {
 			dst.Terminal.Shell = cloneStringPtr(patch.Terminal.Shell)
+		}
+		if patch.Terminal.ShellPath != nil {
+			dst.Terminal.ShellPath = cloneStringPtr(patch.Terminal.ShellPath)
+		}
+		if patch.Terminal.CommandTemplate != nil {
+			dst.Terminal.CommandTemplate = cloneStringPtr(patch.Terminal.CommandTemplate)
 		}
 		if patch.Terminal.Encoding != nil {
 			dst.Terminal.Encoding = cloneStringPtr(patch.Terminal.Encoding)

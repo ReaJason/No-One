@@ -479,13 +479,15 @@ type fileArchiveExtractArgs struct {
 }
 
 type execCommandArgs struct {
-	SiteID    string `json:"site_id" jsonschema:"Target site ID (requires per-site cmd:exec authorization)"`
-	Cmd       string `json:"cmd" jsonschema:"Command string to execute on the remote host"`
-	Cwd       string `json:"cwd,omitempty" jsonschema:"Optional working directory path"`
-	Shell     string `json:"shell,omitempty" jsonschema:"Optional shell mode: auto (default), sh, bash, cmd, or powershell"`
-	Encoding  string `json:"encoding,omitempty" jsonschema:"Optional output character encoding: auto (default, auto-detects UTF-8/GBK/GB18030/Big5/Shift_JIS/EUC-KR/UTF-16/Windows-1252), utf-8, gbk, gb18030, big5, shift_jis, euc-kr, utf-16le, utf-16be, or windows-1252"`
-	Identity  string `json:"identity,omitempty" jsonschema:"Optional execution identity: original (default) or elevated"`
-	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"Optional command timeout in milliseconds (default 10000, max 25000)"`
+	SiteID          string `json:"site_id" jsonschema:"Target site ID (requires per-site cmd:exec authorization)"`
+	Cmd             string `json:"cmd" jsonschema:"Command string to execute on the remote host"`
+	Cwd             string `json:"cwd,omitempty" jsonschema:"Optional working directory path"`
+	Shell           string `json:"shell,omitempty" jsonschema:"Optional shell mode: auto (default), sh, bash, cmd, or powershell"`
+	ShellPath       string `json:"shell_path,omitempty" jsonschema:"Optional absolute POSIX shell executable path (for example /bin/sh or /bin/bash); takes precedence over shell"`
+	CommandTemplate string `json:"command_template,omitempty" jsonschema:"Optional command wrapper template; use {{command}} as the placeholder for the operator command"`
+	Encoding        string `json:"encoding,omitempty" jsonschema:"Optional output character encoding: auto (default, auto-detects UTF-8/GBK/GB18030/Big5/Shift_JIS/EUC-KR/UTF-16/Windows-1252), utf-8, gbk, gb18030, big5, shift_jis, euc-kr, utf-16le, utf-16be, or windows-1252"`
+	Identity        string `json:"identity,omitempty" jsonschema:"Optional execution identity: original (default) or elevated"`
+	TimeoutMS       int    `json:"timeout_ms,omitempty" jsonschema:"Optional command timeout in milliseconds (default 10000, max 25000)"`
 }
 
 type elevateSiteArgs struct {
@@ -2094,12 +2096,15 @@ func (s *Server) cmdExecTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				resp, err := s.app.ExecCommand(ctx, actor, args.SiteID, cmdexec.ExecRequest{
-					Cmd:       args.Cmd,
-					Cwd:       args.Cwd,
-					Shell:     args.Shell,
-					Encoding:  args.Encoding,
-					Identity:  args.Identity,
-					TimeoutMS: args.TimeoutMS,
+					Cmd:             args.Cmd,
+					Cwd:             args.Cwd,
+					Shell:           args.Shell,
+					ShellPath:       args.ShellPath,
+					CommandTemplate: args.CommandTemplate,
+					Encoding:        args.Encoding,
+					Identity:        args.Identity,
+					TimeoutMS:       args.TimeoutMS,
+					EnforceOpsec:    true,
 				})
 				if err != nil {
 					return errToolResult(err), nil, nil
