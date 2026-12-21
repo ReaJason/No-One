@@ -720,7 +720,7 @@ return function ($action, $args) {
         'cancel' => false,
         'ddl_extract' => true,
         'binary_cells' => true,
-        'read_only_session' => ($backend === 'sqlite3' || $backend === 'pdo_sqlite' || $family === 'mysql' || $family === 'postgresql'),
+        'read_only_session' => ($backend !== 'odbc' && ($backend === 'sqlite3' || $backend === 'pdo_sqlite' || $family === 'mysql' || $family === 'postgresql' || $family === 'oracle')),
         'structured_mutate' => true,
         'meta_fallback' => false,
     );
@@ -772,9 +772,13 @@ return function ($action, $args) {
             if ($database !== '') {
                 $out .= ';dbname=' . $database;
             }
-            $sslMode = $propStr($props, array('sslmode', 'sslMode'), '');
+            $sslMode = $propStr($props, array('ssl_mode', 'sslmode', 'sslMode'), '');
             if ($sslMode !== '') {
                 $out .= ';sslmode=' . $sslMode;
+            }
+            $caPath = $propStr($props, array('ca_cert_path', 'sslrootcert'), '');
+            if ($caPath !== '') {
+                $out .= ';sslrootcert=' . $caPath;
             }
             return $out;
         }
@@ -784,12 +788,24 @@ return function ($action, $args) {
             if ($database !== '') {
                 $out .= ';Database=' . $database;
             }
+            $encProp = $propStr($props, array('encrypt', 'Encrypt'), '');
+            if ($encProp !== '') {
+                $out .= ';Encrypt=' . (($encProp === '1' || strtolower($encProp) === 'true') ? '1' : '0');
+            }
+            $tscProp = $propStr($props, array('trustServerCertificate', 'TrustServerCertificate'), '');
+            if ($tscProp !== '') {
+                $out .= ';TrustServerCertificate=' . (($tscProp === '1' || strtolower($tscProp) === 'true') ? '1' : '0');
+            }
             return $out;
         }
         if ($backend === 'pdo_oci') {
             $p = $port > 0 ? $port : 1521;
             $svc = $database !== '' ? ('/' . $database) : '';
-            return 'oci:dbname=//' . $host . ':' . $p . $svc . ';charset=AL32UTF8';
+            $oraCs = $propStr($props, array('oracle_charset', 'charset'), 'AL32UTF8');
+            if ($oraCs === '' || strtoupper(str_replace('-', '', $oraCs)) === 'UTF8' || strtoupper(str_replace('-', '', $oraCs)) === 'UTF8MB4') {
+                $oraCs = 'AL32UTF8';
+            }
+            return 'oci:dbname=//' . $host . ':' . $p . $svc . ';charset=' . $oraCs;
         }
         if ($backend === 'pdo_odbc') {
             return 'odbc:' . ($connstr !== '' ? $connstr : $database);
@@ -798,7 +814,7 @@ return function ($action, $args) {
     };
 
     $runPdo = function () use (
-        $backend, $engine, $family, $subAction, $buildPdoDsn, $user, $pass, $connectTimeoutMs, $queryTimeoutMs,
+        $backend, $engine, $family, $subAction, $buildPdoDsn, $user, $pass, $props, $propStr, $connectTimeoutMs, $queryTimeoutMs,
         $readOnly, $after, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8, $encodeBinaryCell,
         $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $database, $appendBatchResult
@@ -815,6 +831,21 @@ return function ($action, $args) {
         );
         if (defined('PDO::ATTR_STRINGIFY_FETCHES')) {
             $opts[PDO::ATTR_STRINGIFY_FETCHES] = false;
+        }
+        if ($backend === 'pdo_mysql') {
+            $sslMode = strtoupper($propStr($props, array('ssl_mode', 'sslMode', 'sslmode'), ''));
+            $caPath = $propStr($props, array('ca_cert_path', 'sslca'), '');
+            $sslVerify = strtolower($propStr($props, array('ssl_verify', 'tls_verify'), ''));
+            if ($caPath !== '' && defined('PDO::MYSQL_ATTR_SSL_CA')) {
+                $opts[PDO::MYSQL_ATTR_SSL_CA] = $caPath;
+            }
+            if (defined('PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT')) {
+                if ($sslMode === 'VERIFY_CA' || $sslMode === 'VERIFY_IDENTITY' || $sslMode === 'VERIFY_FULL' || $sslVerify === 'true' || $sslVerify === '1') {
+                    $opts[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = true;
+                } elseif ($sslMode === 'REQUIRED' || $sslMode === 'PREFERRED') {
+                    $opts[PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT] = false;
+                }
+            }
         }
         $pdo = new PDO($pdoDsn, $user, $pass, $opts);
         try {
@@ -896,6 +927,18 @@ return function ($action, $args) {
                 $sessionInfo['read_only'] = false;
                 $capabilities['read_only_session'] = false;
                 $openWarnings[] = 'SET SESSION TRANSACTION READ ONLY failed: ' . $roErr->getMessage();
+            }
+        } elseif ($family === 'oracle' && $readOnly) {
+            try {
+                if ($pdo->exec('SET TRANSACTION READ ONLY') === false) {
+                    $sessionInfo['read_only'] = false;
+                    $capabilities['read_only_session'] = false;
+                    $openWarnings[] = 'SET TRANSACTION READ ONLY failed; read-only not guaranteed';
+                }
+            } catch (Exception $roErr) {
+                $sessionInfo['read_only'] = false;
+                $capabilities['read_only_session'] = false;
+                $openWarnings[] = 'SET TRANSACTION READ ONLY failed: ' . $roErr->getMessage();
             }
         } elseif ($readOnly) {
             $sessionInfo['read_only'] = false;
@@ -1564,11 +1607,17 @@ return function ($action, $args) {
         if (defined('MYSQLI_OPT_LOCAL_INFILE')) {
             @mysqli_options($mysqli, MYSQLI_OPT_LOCAL_INFILE, 0);
         }
-        $sslMode = strtoupper($propStr($props, array('sslMode', 'sslmode'), ''));
+        $sslMode = strtoupper(str_replace('-', '_', $propStr($props, array('ssl_mode', 'sslMode', 'sslmode'), '')));
+        $caPath = $propStr($props, array('ca_cert_path', 'sslca'), '');
+        $sslVerify = strtolower($propStr($props, array('ssl_verify', 'tls_verify'), ''));
         $flags = 0;
-        if ($sslMode === 'REQUIRED' || $sslMode === 'VERIFY_CA' || $sslMode === 'VERIFY_IDENTITY') {
+        if ($caPath !== '' && function_exists('mysqli_ssl_set')) {
+            @mysqli_ssl_set($mysqli, null, null, $caPath, null, null);
+        }
+        if ($sslMode === 'REQUIRE' || $sslMode === 'REQUIRED' || $sslMode === 'VERIFY_CA' || $sslMode === 'VERIFY_IDENTITY' || $sslMode === 'VERIFY_FULL' || $sslVerify === 'true' || $sslVerify === '1') {
             $flags |= MYSQLI_CLIENT_SSL;
-            if ($sslMode === 'REQUIRED' && defined('MYSQLI_CLIENT_SSL_DONT_VERIFY_SERVER_CERT')) {
+            $needVerify = ($sslMode === 'VERIFY_CA' || $sslMode === 'VERIFY_IDENTITY' || $sslMode === 'VERIFY_FULL' || $sslVerify === 'true' || $sslVerify === '1');
+            if (!$needVerify && defined('MYSQLI_CLIENT_SSL_DONT_VERIFY_SERVER_CERT')) {
                 $flags |= MYSQLI_CLIENT_SSL_DONT_VERIFY_SERVER_CERT;
             }
         }
@@ -2014,15 +2063,23 @@ return function ($action, $args) {
         if ($pass !== '') {
             $parts[] = 'password=' . $pgEsc($pass);
         }
-        $sslMode = $propStr($props, array('sslmode', 'sslMode'), '');
+        $sslMode = $propStr($props, array('ssl_mode', 'sslmode', 'sslMode'), '');
         if ($sslMode !== '') {
             $parts[] = 'sslmode=' . $pgEsc($sslMode);
+        }
+        $caPath = $propStr($props, array('ca_cert_path', 'sslrootcert'), '');
+        if ($caPath !== '') {
+            $parts[] = 'sslrootcert=' . $pgEsc($caPath);
         }
         $conn = @pg_connect(implode(' ', $parts), PGSQL_CONNECT_FORCE_NEW);
         if (!$conn) {
             return $packError('connect_failed', 'pg_connect failed');
         }
-        @pg_set_client_encoding($conn, 'UTF8');
+        $pgCharset = $propStr($props, array('charset', 'client_encoding'), 'UTF8');
+        if ($pgCharset === '' || strtoupper(str_replace(array('-', '_'), '', $pgCharset)) === 'UTF8' || strtoupper(str_replace(array('-', '_'), '', $pgCharset)) === 'UTF8MB4') {
+            $pgCharset = 'UTF8';
+        }
+        @pg_set_client_encoding($conn, $pgCharset);
         @pg_query($conn, 'SET statement_timeout = ' . (int) $queryTimeoutMs);
         if ($schema !== '') {
             @pg_query($conn, 'SET search_path TO "' . str_replace('"', '""', $schema) . '"');
@@ -2270,13 +2327,18 @@ return function ($action, $args) {
     };
 
     $runOci8 = function () use (
-        $host, $port, $database, $user, $pass, $props, $dsn, $queryTimeoutMs, $after,
+        $host, $port, $database, $user, $pass, $props, $dsn, $queryTimeoutMs, $readOnly, $after,
         $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $propStr, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
         $encodeBinaryCell, $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
     ) {
         $p = $port > 0 ? $port : 1521;
         $connStr = $dsn !== '' ? $dsn : ('//' . $host . ':' . $p . ($database !== '' ? ('/' . $database) : ''));
+        if (stripos($connStr, 'oci:dbname=') === 0) {
+            $rest = substr($connStr, 11);
+            $semi = strpos($rest, ';');
+            $connStr = $semi !== false ? substr($rest, 0, $semi) : $rest;
+        }
         $logon = strtolower($propStr($props, array('internal_logon'), ''));
         $sessMode = OCI_DEFAULT;
         if ($logon === 'sysdba' && defined('OCI_SYSDBA')) {
@@ -2284,7 +2346,11 @@ return function ($action, $args) {
         } elseif ($logon === 'sysoper' && defined('OCI_SYSOPER')) {
             $sessMode = OCI_SYSOPER;
         }
-        $conn = @oci_new_connect($user, $pass, $connStr, 'AL32UTF8', $sessMode);
+        $oraCs = $propStr($props, array('oracle_charset', 'charset'), 'AL32UTF8');
+        if ($oraCs === '' || strtoupper(str_replace('-', '', $oraCs)) === 'UTF8' || strtoupper(str_replace('-', '', $oraCs)) === 'UTF8MB4') {
+            $oraCs = 'AL32UTF8';
+        }
+        $conn = @oci_new_connect($user, $pass, $connStr, $oraCs, $sessMode);
         if (!$conn) {
             $e = oci_error();
             $msg = is_array($e) && isset($e['message']) ? $e['message'] : 'oci_connect failed';
@@ -2293,6 +2359,18 @@ return function ($action, $args) {
         }
         if (function_exists('oci_set_call_timeout')) {
             @oci_set_call_timeout($conn, $queryTimeoutMs);
+        }
+        $openWarnings = array();
+        if ($readOnly) {
+            $roSt = @oci_parse($conn, 'SET TRANSACTION READ ONLY');
+            if (!$roSt || !@oci_execute($roSt, OCI_NO_AUTO_COMMIT)) {
+                $sessionInfo['read_only'] = false;
+                $capabilities['read_only_session'] = false;
+                $openWarnings[] = 'SET TRANSACTION READ ONLY failed on oci8; read-only not guaranteed';
+            }
+            if ($roSt) {
+                @oci_free_statement($roSt);
+            }
         }
         $server = array(
             'product' => 'Oracle',
@@ -2313,10 +2391,14 @@ return function ($action, $args) {
         }
         if ($subAction === 'open' || $subAction === 'test' || $subAction === 'ping') {
             @oci_close($conn);
-            return $packResult(array(
+            $okPayload = array(
                 'kind' => 'ok', 'server' => $server, 'session' => $sessionInfo,
                 'capabilities' => $capabilities, 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
-            ));
+            );
+            if (count($openWarnings) > 0) {
+                $okPayload['warnings'] = $openWarnings;
+            }
+            return $packResult($okPayload);
         }
 
         $execOciOne = function ($sql, $pList, $inTx) use (
@@ -2531,7 +2613,7 @@ return function ($action, $args) {
     };
 
     $runSqlsrv = function () use (
-        $host, $port, $database, $user, $pass, $props, $connectTimeoutMs, $queryTimeoutMs, $after,
+        $host, $port, $database, $user, $pass, $props, $connectTimeoutMs, $queryTimeoutMs, $readOnly, $after,
         $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $propStr, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
         $encodeBinaryCell, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
@@ -2556,6 +2638,12 @@ return function ($action, $args) {
         $tscProp = $propStr($props, array('trustServerCertificate', 'TrustServerCertificate'), '');
         if ($tscProp !== '') {
             $info['TrustServerCertificate'] = ($tscProp === '1' || strtolower($tscProp) === 'true') ? 1 : 0;
+        }
+        $openWarnings = array();
+        if ($readOnly) {
+            $sessionInfo['read_only'] = false;
+            $capabilities['read_only_session'] = false;
+            $openWarnings[] = 'read-only session mode unsupported on sqlsrv backend';
         }
         $conn = @sqlsrv_connect($srv, $info);
         if (!$conn) {
@@ -2582,10 +2670,14 @@ return function ($action, $args) {
         }
         if ($subAction === 'open' || $subAction === 'test' || $subAction === 'ping') {
             @sqlsrv_close($conn);
-            return $packResult(array(
+            $okPayload = array(
                 'kind' => 'ok', 'server' => $server, 'session' => $sessionInfo,
                 'capabilities' => $capabilities, 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
-            ));
+            );
+            if (count($openWarnings) > 0) {
+                $okPayload['warnings'] = $openWarnings;
+            }
+            return $packResult($okPayload);
         }
 
         $execSqlsrvOne = function ($sql, $pList) use (
@@ -2818,7 +2910,7 @@ return function ($action, $args) {
     };
 
     $runOdbcNative = function () use (
-        $engine, $dsn, $connstr, $user, $pass, $after, $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic,
+        $engine, $dsn, $connstr, $user, $pass, $readOnly, $after, $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic,
         $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes, $t0, $capabilities, $sessionInfo,
         $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8, $encodeBinaryCell, $mapKindByTypeName,
         $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
@@ -2832,6 +2924,12 @@ return function ($action, $args) {
             $ss = (string) @odbc_error();
             $msg = (string) @odbc_errormsg();
             return $packError($classifyError($msg, $ss, '', 'connect_failed'), $msg !== '' ? $msg : 'odbc_connect failed', $ss);
+        }
+        $openWarnings = array();
+        if ($readOnly) {
+            $sessionInfo['read_only'] = false;
+            $capabilities['read_only_session'] = false;
+            $openWarnings[] = 'read-only session mode unsupported on native odbc backend';
         }
         $server = array(
             'product' => $engine !== '' ? $engine : 'ODBC',
@@ -2848,10 +2946,14 @@ return function ($action, $args) {
         }
         if ($subAction === 'open' || $subAction === 'test' || $subAction === 'ping') {
             @odbc_close($conn);
-            return $packResult(array(
+            $okPayload = array(
                 'kind' => 'ok', 'server' => $server, 'session' => $sessionInfo,
                 'capabilities' => $capabilities, 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
-            ));
+            );
+            if (count($openWarnings) > 0) {
+                $okPayload['warnings'] = $openWarnings;
+            }
+            return $packResult($okPayload);
         }
 
         $execOdbcOne = function ($sql, $pList) use (

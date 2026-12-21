@@ -1737,6 +1737,7 @@ public sealed class NoOnePlugin
                 EmitError(outMap, bin, "driver_load_failed", "provider factory returned null DbConnection: " + matchedProvider, null, null);
                 return null;
             }
+            connStr = AdaptSqliteConnStrForProvider(connStr, matchedProvider);
             conn.ConnectionString = connStr;
             conn.Open();
         }
@@ -1787,7 +1788,7 @@ public sealed class NoOnePlugin
         };
 
         Dictionary<string, bool> caps = DefaultCapabilities();
-        caps["read_only_session"] = effectiveReadOnly;
+        caps["read_only_session"] = reqRo ? effectiveReadOnly : EngineSupportsReadOnlySession(engine, family);
 
         return new OpenResult
         {
@@ -1834,6 +1835,42 @@ public sealed class NoOnePlugin
         }
     }
 
+    private static string AdaptSqliteConnStrForProvider(string connStr, string providerName)
+    {
+        if (string.IsNullOrEmpty(connStr) || string.IsNullOrEmpty(providerName)) return connStr;
+        if (providerName.IndexOf("System.Data.SQLite", StringComparison.OrdinalIgnoreCase) < 0) return connStr;
+        string[] parts = connStr.Split(';');
+        List<string> rewritten = new List<string>(parts.Length);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string p = parts[i].Trim();
+            if (p.Length == 0) continue;
+            int eq = p.IndexOf('=');
+            if (eq > 0)
+            {
+                string k = p.Substring(0, eq).Trim().ToLowerInvariant();
+                string v = p.Substring(eq + 1).Trim().Trim('"', '\'').ToLowerInvariant();
+                if (k == "mode" && v == "readonly")
+                {
+                    rewritten.Add("Read Only=True");
+                    continue;
+                }
+            }
+            rewritten.Add(p);
+        }
+        return string.Join(";", rewritten);
+    }
+
+    private static bool EngineSupportsReadOnlySession(string engine, string family)
+    {
+        string eng = (engine ?? "").Trim().ToLowerInvariant();
+        string fam = (family ?? "").Trim().ToLowerInvariant();
+        return eng == "sqlite" || fam == "sqlite"
+            || eng == "postgresql" || eng == "opengauss" || eng == "gaussdb" || eng == "kingbase" || fam == "postgresql"
+            || eng == "mysql" || eng == "mariadb" || eng == "gaussdb_mysql" || fam == "mysql"
+            || eng == "oracle" || fam == "oracle";
+    }
+
     private static bool EnforceReadOnlySession(DbConnection conn, string engine, string family, string connStr, List<string> warnings)
     {
         string eng = (engine ?? "").Trim().ToLowerInvariant();
@@ -1851,10 +1888,11 @@ public sealed class NoOnePlugin
         {
             return TryExecReadOnlySql(conn, "SET SESSION TRANSACTION READ ONLY", warnings);
         }
-        if (eng == "oracle")
+        if (eng == "oracle" || fam == "oracle")
         {
             return TryExecReadOnlySql(conn, "SET TRANSACTION READ ONLY", warnings);
         }
+        warnings?.Add("read-only session mode unsupported on engine " + eng);
         return false;
     }
 

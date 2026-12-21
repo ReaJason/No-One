@@ -709,7 +709,7 @@ try {
     }
 
     if (readOnly) {
-        if (engine === "postgresql" || engine === "opengauss" || engine === "kingbase") {
+        if (engine === "postgresql" || engine === "opengauss" || engine === "gaussdb" || engine === "kingbase") {
             try {
                 conn.Execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY");
                 roApplied = true;

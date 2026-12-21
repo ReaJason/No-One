@@ -358,9 +358,44 @@ function parseConnSpec(rawC, args) {
   const props = argMap(c, 'props');
   const libs = argList(c, 'libs').map((x) => (Buffer.isBuffer(x) ? x.toString('utf8') : String(x)));
   const after = argList(c, 'after').map((x) => (Buffer.isBuffer(x) ? x.toString('utf8') : String(x)));
+  const urlVal = argStr(c, 'url', '');
+  const dsnVal = argStr(c, 'dsn', '');
+  const connstrVal = argStr(c, 'connstr', '');
   const defaultPort = family === 'mysql' ? 3306 : (family === 'postgresql' ? 5432 : 0);
-  const host = argStr(c, 'host', '127.0.0.1');
-  const port = argInt(c, 'port', defaultPort);
+  let host = argStr(c, 'host', '');
+  let port = argInt(c, 'port', 0);
+  let database = argStr(c, 'database', '');
+  let schema = argStr(c, 'schema', '');
+  let user = argStr(c, 'user', '');
+  let pass = argStr(c, 'pass', '');
+
+  const rawOverride = urlVal || dsnVal || connstrVal;
+  if (rawOverride && (!host || !port)) {
+    try {
+      let body = rawOverride.trim();
+      if (/^jdbc:/i.test(body)) body = body.slice(5);
+      const schemeIdx = body.indexOf('://');
+      if (schemeIdx > 0) {
+        const parsed = new URL('http://' + body.slice(schemeIdx + 3));
+        if (!host && parsed.hostname) host = parsed.hostname;
+        if (!port && parsed.port) {
+          const pn = parseInt(parsed.port, 10);
+          if (pn > 0 && pn <= 65535) port = pn;
+        }
+        if (!database && parsed.pathname) database = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+        if (!user && parsed.username) user = decodeURIComponent(parsed.username);
+        if (!pass && parsed.password) pass = decodeURIComponent(parsed.password);
+        parsed.searchParams.forEach((v, k) => {
+          if (props[k] === undefined) props[k] = v;
+        });
+      }
+    } catch (_) {
+      // ignore unparseable non-URI overrides (e.g. CLI strings)
+    }
+  }
+  if (!host) host = '127.0.0.1';
+  if (!port) port = defaultPort;
+
   const connectTimeoutMs = clamp(argInt(c, 'connect_timeout_ms', 10000), 200, MAX_TIMEOUT_MS);
   const queryTimeoutMs = clamp(argInt(args, 'to', argInt(c, 'query_timeout_ms', 15000)), 200, MAX_TIMEOUT_MS);
   const readOnly = argBool(args, 'ro', argBool(c, 'read_only', false));
@@ -370,17 +405,17 @@ function parseConnSpec(rawC, args) {
     engine,
     family,
     backend,
-    url: argStr(c, 'url', ''),
-    dsn: argStr(c, 'dsn', ''),
-    connstr: argStr(c, 'connstr', ''),
+    url: urlVal,
+    dsn: dsnVal,
+    connstr: connstrVal,
     driver: argStr(c, 'driver', ''),
     libs,
     host,
     port,
-    database: argStr(c, 'database', ''),
-    schema: argStr(c, 'schema', ''),
-    user: argStr(c, 'user', ''),
-    pass: argStr(c, 'pass', ''),
+    database,
+    schema,
+    user,
+    pass,
     props,
     after,
     connectTimeoutMs,
@@ -388,6 +423,45 @@ function parseConnSpec(rawC, args) {
     readOnly,
     previewBytes,
   };
+}
+
+function loadTlsCaCert(props) {
+  const caPath = propStr(props, ['ca_cert_path', 'sslrootcert', 'sslca'], '').trim();
+  if (!caPath) return null;
+  try {
+    return fs.readFileSync(caPath);
+  } catch (err) {
+    throw dbErr('tls_failed', 'failed to read CA certificate (' + caPath + '): ' + String(err && err.message ? err.message : err));
+  }
+}
+
+function mysqlCollationForCharset(charsetRaw) {
+  const cs = String(charsetRaw || '').trim().toLowerCase().replace(/-/g, '');
+  switch (cs) {
+    case 'utf8':
+    case 'utf8mb3':
+      return 33; // utf8_general_ci
+    case 'latin1':
+      return 8; // latin1_swedish_ci
+    case 'gbk':
+      return 28; // gbk_chinese_ci
+    case 'gb2312':
+      return 24; // gb2312_chinese_ci
+    case 'ascii':
+      return 11; // ascii_general_ci
+    case 'binary':
+      return 63; // binary
+    default:
+      return 45; // utf8mb4_general_ci
+  }
+}
+
+function pgClientEncodingForCharset(charsetRaw) {
+  const cs = String(charsetRaw || '').trim();
+  if (!cs) return 'UTF8';
+  const norm = cs.toLowerCase().replace(/[-_]/g, '');
+  if (norm === 'utf8' || norm === 'utf8mb4') return 'UTF8';
+  return cs;
 }
 
 // ============================================================================
@@ -868,14 +942,22 @@ class MysqlWireConn {
       }
     }
 
-    const sslModeRaw = propStr(this.spec.props, ['sslMode', 'sslmode'], '').toUpperCase();
+    const sslModeRaw = propStr(this.spec.props, ['ssl_mode', 'sslMode', 'sslmode'], '').toUpperCase().replace(/-/g, '_');
     const useSSLProp = propStr(this.spec.props, ['useSSL'], '').toLowerCase();
     const reqSSLProp = propStr(this.spec.props, ['requireSSL'], '').toLowerCase();
+    const tlsVerifyProp = propStr(this.spec.props, ['tls_verify', 'ssl_verify'], '').toLowerCase();
     let sslMode = sslModeRaw;
+    if (sslMode === 'DISABLE' || sslMode === 'OFF' || sslMode === 'FALSE' || sslMode === 'NONE') sslMode = 'DISABLED';
+    else if (sslMode === 'PREFER') sslMode = 'PREFERRED';
+    else if (sslMode === 'REQUIRE') sslMode = 'REQUIRED';
+    else if (sslMode === 'VERIFY_FULL') sslMode = 'VERIFY_IDENTITY';
     if (!sslMode) {
       if (useSSLProp === 'false' || useSSLProp === '0') sslMode = 'DISABLED';
+      else if (tlsVerifyProp === 'true' || tlsVerifyProp === '1') sslMode = 'VERIFY_IDENTITY';
       else if (reqSSLProp === 'true' || reqSSLProp === '1') sslMode = 'REQUIRED';
       else sslMode = 'PREFERRED';
+    } else if ((tlsVerifyProp === 'true' || tlsVerifyProp === '1') && (sslMode === 'PREFERRED' || sslMode === 'REQUIRED')) {
+      sslMode = 'VERIFY_IDENTITY';
     }
 
     const wantTls = sslMode !== 'DISABLED';
@@ -901,16 +983,22 @@ class MysqlWireConn {
 
     this.clientCaps = caps >>> 0;
     this.deprecateEof = (this.clientCaps & MY_CLIENT_DEPRECATE_EOF) !== 0;
+    const collationId = mysqlCollationForCharset(propStr(this.spec.props, ['charset', 'characterEncoding'], 'utf8mb4'));
 
     if (doTls) {
+      const caBuf = loadTlsCaCert(this.spec.props);
       const sslReq = Buffer.alloc(32);
       sslReq.writeUInt32LE(this.clientCaps, 0);
       sslReq.writeUInt32LE(0x01000000, 4);
-      sslReq[8] = 45; // utf8mb4
+      sslReq[8] = collationId;
       await this.writePacket(sslReq, deadline, false);
+      const rejectUnauthorized = tlsVerifyProp === 'false' || tlsVerifyProp === '0'
+        ? false
+        : (sslMode === 'VERIFY_CA' || sslMode === 'VERIFY_IDENTITY');
       const tlsOpts = {
-        rejectUnauthorized: sslMode === 'VERIFY_CA' || sslMode === 'VERIFY_IDENTITY',
+        rejectUnauthorized,
       };
+      if (caBuf) tlsOpts.ca = caBuf;
       if (this.spec.host && !net.isIP(this.spec.host)) tlsOpts.servername = this.spec.host;
       if (sslMode === 'VERIFY_CA') tlsOpts.checkServerIdentity = () => undefined;
       await this.stream.upgradeTls(tlsOpts, deadline);
@@ -922,7 +1010,7 @@ class MysqlWireConn {
     const fixed = Buffer.alloc(32);
     fixed.writeUInt32LE(this.clientCaps, 0);
     fixed.writeUInt32LE(0x01000000, 4);
-    fixed[8] = 45; // utf8mb4_general_ci
+    fixed[8] = collationId;
     parts.push(fixed);
     parts.push(Buffer.from(this.spec.user || '', 'utf8'), Buffer.from([0]));
     if (this.clientCaps & MY_CLIENT_SECURE_CONNECTION) {
@@ -1735,7 +1823,15 @@ class PgWireConn {
   }
 
   async startup(deadline) {
-    const sslMode = propStr(this.spec.props, ['sslmode', 'sslMode'], 'prefer').toLowerCase();
+    let sslMode = propStr(this.spec.props, ['ssl_mode', 'sslmode', 'sslMode'], 'prefer').toLowerCase().replace(/_/g, '-');
+    const tlsVerifyProp = propStr(this.spec.props, ['tls_verify', 'ssl_verify'], '').toLowerCase();
+    if (sslMode === 'disabled' || sslMode === 'off' || sslMode === 'false' || sslMode === 'none') sslMode = 'disable';
+    else if (sslMode === 'preferred') sslMode = 'prefer';
+    else if (sslMode === 'required') sslMode = 'require';
+    else if (sslMode === 'verify-identity') sslMode = 'verify-full';
+    if ((tlsVerifyProp === 'true' || tlsVerifyProp === '1') && (sslMode === 'prefer' || sslMode === 'require')) {
+      sslMode = 'verify-full';
+    }
     const wantSsl = sslMode !== 'disable';
     const requireSsl = sslMode === 'require' || sslMode === 'verify-ca' || sslMode === 'verify-full';
 
@@ -1744,15 +1840,20 @@ class PgWireConn {
         throw dbErr('tls_failed', 'Node connector does not allow tls module; re-bootstrap connector');
       }
       if (tlsMod) {
+        const caBuf = loadTlsCaCert(this.spec.props);
         const sslReq = Buffer.allocUnsafe(8);
         sslReq.writeInt32BE(8, 0);
         sslReq.writeInt32BE(80877103, 4);
         await this.stream.write(sslReq, deadline);
         const ans = await this.stream.readExact(1, deadline);
         if (ans[0] === 0x53) { // 'S'
+          const rejectUnauthorized = tlsVerifyProp === 'false' || tlsVerifyProp === '0'
+            ? false
+            : (sslMode === 'verify-ca' || sslMode === 'verify-full');
           const tlsOpts = {
-            rejectUnauthorized: sslMode === 'verify-ca' || sslMode === 'verify-full',
+            rejectUnauthorized,
           };
+          if (caBuf) tlsOpts.ca = caBuf;
           if (this.spec.host && !net.isIP(this.spec.host)) tlsOpts.servername = this.spec.host;
           if (sslMode === 'verify-ca') tlsOpts.checkServerIdentity = () => undefined;
           await this.stream.upgradeTls(tlsOpts, deadline);
@@ -1762,10 +1863,11 @@ class PgWireConn {
       }
     }
 
+    const clientEncoding = pgClientEncodingForCharset(propStr(this.spec.props, ['charset', 'client_encoding'], 'UTF8'));
     const kv = [
       'user', this.spec.user || 'postgres',
       'database', this.spec.database || this.spec.user || 'postgres',
-      'client_encoding', 'UTF8',
+      'client_encoding', clientEncoding,
       'application_name', propStr(this.spec.props, ['ApplicationName', 'application_name'], 'NoOne'),
     ];
     const parts = [Buffer.from([0, 3, 0, 0])];
