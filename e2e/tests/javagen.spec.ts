@@ -12,6 +12,7 @@ import {
   openGenerator,
   switchEditSiteTab,
 } from './helpers/siteWizard';
+import { setOpsecEnabledForTest } from './helpers/server';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const BIN_PATH = path.join(REPO_ROOT, 'bin', 'noone-desktop');
@@ -173,6 +174,7 @@ async function startNoOneServer(opts: { javagenDir?: string; prefix: string }): 
 
   try {
     await waitForServer(baseURL);
+    await setOpsecEnabledForTest(baseURL, false);
   } catch (err) {
     proc.kill('SIGTERM');
     fs.rmSync(workspaceDir, { recursive: true, force: true });

@@ -634,7 +634,6 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   for (const builtinId of [
     'diag.sys_info',
     'fs.manager',
-    'archive.pack',
     'cmd.exec',
     'java.container',
     'db.manager',
@@ -645,12 +644,28 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     'java.memory_dump',
     'java.shiro_key',
     'java.bytecode',
+    'archive.pack',
   ]) {
     await expect(javaPage.getByTestId(`extension-plugin-${extId}`)).toBeVisible();
   }
   for (const removedId of ['net.egress_probe', 'net.recon']) {
     await expect(javaPage.getByTestId(`extension-plugin-${removedId}`)).toHaveCount(0);
   }
+
+  // The archive.pack extension uses the declarative argument schema: select/number/string
+  // controls plus fields that change visibility with the action selection.
+  await javaPage.getByTestId('extension-plugin-archive.pack').click();
+  await expect(javaPage.getByTestId('plugin-form-archive.pack')).toBeVisible();
+  await expect(javaPage.getByTestId('plugin-schema-input-action')).toHaveValue('compress');
+  await expect(javaPage.getByTestId('plugin-schema-field-paths')).toBeVisible();
+  await expect(javaPage.getByTestId('plugin-schema-field-password')).toBeVisible();
+  await expect(javaPage.getByTestId('plugin-schema-field-archive')).toHaveCount(0);
+  await javaPage.getByTestId('plugin-schema-input-action').selectOption('list');
+  await expect(javaPage.getByTestId('plugin-schema-field-paths')).toHaveCount(0);
+  await expect(javaPage.getByTestId('plugin-schema-field-archive')).toBeVisible();
+  await expect(javaPage.getByTestId('plugin-schema-field-page')).toBeVisible();
+  await javaPage.getByTestId('plugin-schema-input-action').selectOption('compress');
+  await expect(javaPage.getByTestId('plugin-schema-field-paths')).toBeVisible();
 
   await javaPage.getByTestId('extension-plugin-java.bytecode').click();
   await expect(javaPage.getByTestId('plugin-form-java.bytecode')).toBeVisible();
@@ -666,6 +681,10 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     .click();
   await expect(javaPage.getByTestId('plugin-exec-result-card')).toBeVisible({ timeout: 20_000 });
   await expect(javaPage.getByTestId('plugin-exec-result-card')).toContainText(/VM|OpenJDK/);
+  // Loading/executing an extension plugin must keep the left extension catalog visible.
+  for (const extId of ['java.memory_dump', 'java.bytecode', 'java.shiro_key']) {
+    await expect(javaPage.getByTestId(`extension-plugin-${extId}`)).toBeVisible();
+  }
 
   await javaPage.getByTestId('plugins-history-scope-all').click();
   await expect(javaPage.getByTestId('plugins-action-history')).toContainText('java.memory_dump');

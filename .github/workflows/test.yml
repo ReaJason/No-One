@@ -436,6 +436,7 @@ jobs:
             tests/filemanager.spec.ts \
             tests/groups.spec.ts \
             tests/hover-overlays.spec.ts \
+            tests/plugin-archive-system.spec.ts \
             tests/process-tags.spec.ts \
             tests/scrollbars.spec.ts \
             tests/settings.spec.ts \
