@@ -1168,6 +1168,22 @@ func waitForExportTerminal(t *testing.T, mgr *Manager, siteID, jobID string) *Ex
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
+		mgr.mu.Lock()
+		st := mgr.exports[jobID]
+		var doneCh <-chan struct{}
+		if st != nil {
+			doneCh = st.done
+		}
+		mgr.mu.Unlock()
+		if doneCh != nil {
+			// Wait for the export goroutine to finish closing and removing .partial files.
+			select {
+			case <-doneCh:
+			case <-time.After(time.Until(deadline)):
+				t.Fatalf("export job %s goroutine did not exit within 5s", jobID)
+			}
+		}
+
 		j, err := mgr.GetExport(context.Background(), siteID, jobID)
 		if err != nil {
 			t.Fatalf("GetExport(%s): %v", jobID, err)
