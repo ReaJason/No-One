@@ -1,6 +1,7 @@
 import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
+  Archive01Icon,
   ArrowDataTransferVerticalIcon,
   ArrowRight01Icon,
   ArrowTurnBackwardIcon,
@@ -70,6 +71,7 @@ interface Props {
   pageSize: number;
   onChangePageSize: (v: number) => void;
   selectedCount: number;
+  onOpenBatchArchive?: () => void;
   onOpenBatchDelete: () => void;
   onClearSelection: () => void;
   transferSettings?: FileTransferSettings;
@@ -108,6 +110,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
   pageSize,
   onChangePageSize,
   selectedCount,
+  onOpenBatchArchive,
   onOpenBatchDelete,
   onClearSelection,
   transferSettings,
@@ -483,6 +486,18 @@ export const FileManagerToolbar: React.FC<Props> = ({
             {t('fm.selected_count', { count: selectedCount })}
           </span>
           <div className="flex items-center gap-2">
+            {onOpenBatchArchive && (
+              <Button
+                size="xs"
+                variant="outline"
+                data-testid="fs-batch-archive-btn"
+                disabled={busy}
+                onClick={onOpenBatchArchive}
+              >
+                <HugeiconsIcon icon={Archive01Icon} strokeWidth={2} data-icon="inline-start" />
+                {t('fm.archive_selected')}
+              </Button>
+            )}
             <Button
               size="xs"
               variant="destructive"

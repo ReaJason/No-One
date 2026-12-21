@@ -389,12 +389,19 @@ http.createServer((req, res) => mw(req, res, () => {
     // 3. Switch to Plugins and back to Terminal -> transcript entries are preserved (P0-3)
     await page.getByTestId('site-nav-plugins').click();
     await expect(page.getByTestId('plugins-view')).toBeVisible();
-    await expect(page.getByTestId('plugins-view')).toContainText('cmd.exec');
-    await expect(page.getByTestId('plugins-view')).toContainText('net.port_scan');
-    await expect(page.getByTestId('plugins-view')).toContainText('sys.proc_net');
-    await expect(page.getByTestId('plugins-view')).toContainText('net.http_repeater');
-    await expect(page.getByTestId('plugins-view')).toContainText('node16-universal');
-    await expect(page.getByTestId('plugins-view')).toContainText('node20-unix');
+    for (const builtinId of [
+      'diag.sys_info',
+      'fs.manager',
+      'archive.pack',
+      'cmd.exec',
+      'net.port_scan',
+      'sys.proc_net',
+      'net.http_repeater',
+      'db.manager',
+    ]) {
+      await expect(page.getByTestId('plugins-view')).not.toContainText(builtinId);
+    }
+    await expect(page.getByTestId('plugins-load-custom-btn')).toBeVisible();
 
     await page.getByTestId('site-nav-terminal').click();
     await expect(page.getByTestId('terminal-view')).toBeVisible();

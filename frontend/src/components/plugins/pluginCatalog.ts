@@ -1,0 +1,176 @@
+import type { I18nKey } from '@/lib/i18n';
+import type {
+  BuiltinPluginDescriptor,
+  CachedPluginInfo,
+  PluginActionHistoryEntry,
+  SitePluginsResponse,
+} from '@/types';
+
+export const BUILTIN_SIDEBAR_PLUGIN_IDS = new Set<string>([
+  'diag.sys_info',
+  'fs.manager',
+  'archive.pack',
+  'cmd.exec',
+  'db.manager',
+  'db.inspector',
+  'net.port_scan',
+  'sys.proc_net',
+  'net.http_repeater',
+  'java.container',
+]);
+
+export const EXTENSION_PLUGIN_IDS = [
+  'net.egress_probe',
+  'java.memory_dump',
+  'java.shiro_key',
+  'java.bytecode',
+] as const;
+
+export type ExtensionPluginId = (typeof EXTENSION_PLUGIN_IDS)[number];
+
+export interface ExtensionPluginMeta {
+  id: ExtensionPluginId;
+  titleKey: I18nKey;
+  descKey: I18nKey;
+  defaultTimeoutMS: number;
+}
+
+export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMeta> = {
+  'net.egress_probe': {
+    id: 'net.egress_probe',
+    titleKey: 'plugins.ext_egress_name',
+    descKey: 'plugins.ext_egress_desc',
+    defaultTimeoutMS: 20000,
+  },
+  'java.memory_dump': {
+    id: 'java.memory_dump',
+    titleKey: 'plugins.ext_memdump_name',
+    descKey: 'plugins.ext_memdump_desc',
+    defaultTimeoutMS: 180000,
+  },
+  'java.shiro_key': {
+    id: 'java.shiro_key',
+    titleKey: 'plugins.ext_shiro_name',
+    descKey: 'plugins.ext_shiro_desc',
+    defaultTimeoutMS: 15000,
+  },
+  'java.bytecode': {
+    id: 'java.bytecode',
+    titleKey: 'plugins.ext_bytecode_name',
+    descKey: 'plugins.ext_bytecode_desc',
+    defaultTimeoutMS: 30000,
+  },
+};
+
+export function isBuiltinSidebarPlugin(pluginId: string): boolean {
+  return BUILTIN_SIDEBAR_PLUGIN_IDS.has(pluginId);
+}
+
+export function isExtensionPluginId(pluginId: string): pluginId is ExtensionPluginId {
+  return pluginId in EXTENSION_PLUGIN_META;
+}
+
+export function isExtensionDescriptor(desc: BuiltinPluginDescriptor): boolean {
+  if (desc.category === 'extension') return true;
+  if (desc.category === 'builtin') return false;
+  return isExtensionPluginId(desc.plugin_id);
+}
+
+export function getExtensionPlugins(data: SitePluginsResponse | null): BuiltinPluginDescriptor[] {
+  if (!data) return [];
+  return data.builtins.filter(
+    (item) => isExtensionDescriptor(item) && !isBuiltinSidebarPlugin(item.plugin_id)
+  );
+}
+
+export interface ManagedCustomPlugin {
+  pluginId: string;
+  pluginVer: string;
+  loaded: boolean;
+  cachedInfo?: CachedPluginInfo;
+}
+
+export function getCustomPlugins(
+  data: SitePluginsResponse | null,
+  history: PluginActionHistoryEntry[]
+): ManagedCustomPlugin[] {
+  const byId = new Map<string, ManagedCustomPlugin>();
+
+  for (const loaded of data?.plugins ?? []) {
+    if (isBuiltinSidebarPlugin(loaded.PluginID) || isExtensionPluginId(loaded.PluginID)) {
+      continue;
+    }
+    byId.set(loaded.PluginID, {
+      pluginId: loaded.PluginID,
+      pluginVer: loaded.PluginVer,
+      loaded: true,
+      cachedInfo: loaded,
+    });
+  }
+
+  for (const item of history) {
+    const pid = item.plugin_id;
+    if (!pid || pid === '*' || isBuiltinSidebarPlugin(pid) || isExtensionPluginId(pid)) {
+      continue;
+    }
+    if (!byId.has(pid)) {
+      byId.set(pid, {
+        pluginId: pid,
+        pluginVer: item.plugin_ver || '1.0.0',
+        loaded: false,
+      });
+    }
+  }
+
+  return Array.from(byId.values()).sort((a, b) => {
+    if (a.loaded !== b.loaded) return a.loaded ? -1 : 1;
+    return a.pluginId.localeCompare(b.pluginId);
+  });
+}
+
+export function filterManagedHistory(
+  history: PluginActionHistoryEntry[],
+  selectedPluginId: string | null,
+  scope: 'selected' | 'all'
+): PluginActionHistoryEntry[] {
+  const visible = history.filter((item) => {
+    if (!item.plugin_id || item.plugin_id === '*') return false;
+    return !isBuiltinSidebarPlugin(item.plugin_id);
+  });
+  if (scope === 'selected' && selectedPluginId) {
+    return visible.filter((item) => item.plugin_id === selectedPluginId);
+  }
+  return visible;
+}
+
+export function extractParentDirectory(remotePath: string): string {
+  const cleaned = remotePath.trim();
+  if (!cleaned) return '/';
+  const isWin = /^[A-Za-z]:/.test(cleaned) || cleaned.startsWith('\\\\');
+  if (isWin) {
+    const normalized = cleaned.replace(/[\\/]+$/, '');
+    const idx = Math.max(normalized.lastIndexOf('\\'), normalized.lastIndexOf('/'));
+    if (idx <= 2) return normalized.slice(0, 3) || normalized;
+    return normalized.slice(0, idx);
+  }
+  const normalized = cleaned.replace(/\/+$/, '');
+  const idx = normalized.lastIndexOf('/');
+  if (idx <= 0) return '/';
+  return normalized.slice(0, idx);
+}
+
+export function extractPluginResultOk(result?: Record<string, string> | null): {
+  ok: boolean;
+  errorCode?: string;
+  errorMessage?: string;
+} {
+  if (!result) return { ok: true };
+  if (result.ok === '0') {
+    return {
+      ok: false,
+      errorCode: result.error_code || undefined,
+      errorMessage: result.error_message || result.error_code || undefined,
+    };
+  }
+  return { ok: true };
+}

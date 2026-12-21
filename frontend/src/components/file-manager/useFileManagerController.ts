@@ -11,6 +11,7 @@ import {
 } from '@/api';
 import type { OverwriteConfirmState } from '@/components/file-manager/FileManagerDialogs';
 import {
+  fmtSize,
   isSameRemotePath,
   joinRemotePath,
   normalizeRemotePath,
@@ -202,6 +203,14 @@ export function useFileManagerController(
   const [overwriteConfirm, setOverwriteConfirm] = useState<OverwriteConfirmState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FsEntry | null>(null);
   const [deleteRecursive, setDeleteRecursive] = useState(false);
+
+  const [archiveTargets, setArchiveTargets] = useState<FsEntry[]>([]);
+  const [archiveOutput, setArchiveOutput] = useState('');
+  const [archiveLevel, setArchiveLevel] = useState(6);
+  const [archiveIncludeRoot, setArchiveIncludeRoot] = useState(true);
+  const [archiveOverwrite, setArchiveOverwrite] = useState(false);
+  const [archiveError, setArchiveError] = useState('');
+  const [archiveFromBatch, setArchiveFromBatch] = useState(false);
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const dirRevisionRef = useRef(0);
@@ -1446,6 +1455,68 @@ export function useFileManagerController(
     }
   }
 
+  function openArchiveDialog(targets: FsEntry[], fromBatch = false) {
+    if (targets.length === 0 || offlineCachedMode) return;
+    const baseDir = listing?.resolved_path || pathInput || '/';
+    let defaultName = 'archive.zip';
+    if (targets.length === 1) {
+      const cleaned = targets[0].name.replace(/[\\/]+$/, '');
+      if (cleaned) {
+        defaultName = /\.zip$/i.test(cleaned) ? `${cleaned}.archive.zip` : `${cleaned}.zip`;
+      }
+    }
+    setArchiveTargets(targets);
+    setArchiveOutput(joinRemotePath(baseDir, defaultName));
+    setArchiveLevel(6);
+    setArchiveIncludeRoot(true);
+    setArchiveOverwrite(false);
+    setArchiveError('');
+    setArchiveFromBatch(fromBatch);
+  }
+
+  function closeArchiveDialog() {
+    setArchiveTargets([]);
+    setArchiveError('');
+    setArchiveFromBatch(false);
+  }
+
+  async function handleArchiveSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmedOutput = archiveOutput.trim();
+    if (archiveTargets.length === 0 || !trimmedOutput) return;
+    setBusy(true);
+    setArchiveError('');
+    try {
+      const res = await api.fileArchive(site.id, {
+        paths: archiveTargets.map((item) => item.path),
+        output: trimmedOutput,
+        format: 'zip',
+        level: archiveLevel,
+        include_root: archiveIncludeRoot,
+        overwrite: archiveOverwrite,
+      });
+      pushToast(
+        t('fm.archive_toast_success', {
+          path: res.archive,
+          files: res.files,
+          size: fmtSize(res.size, false),
+        }),
+        'success',
+        4000
+      );
+      const clearSelectionAfter = archiveFromBatch;
+      closeArchiveDialog();
+      if (clearSelectionAfter) {
+        setSelectedPaths(new Set());
+      }
+      await loadDir(listing?.resolved_path || pathInput, page);
+    } catch (err) {
+      setArchiveError(formatErrorHint(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const breadcrumbs = useMemo(
     () => splitBreadcrumbs(listing?.resolved_path),
     [listing?.resolved_path]
@@ -1651,5 +1722,18 @@ export function useFileManagerController(
     batchDeleteRecursive,
     setBatchDeleteRecursive,
     handleConfirmBatchDelete,
+    archiveTargets,
+    archiveOutput,
+    setArchiveOutput,
+    archiveLevel,
+    setArchiveLevel,
+    archiveIncludeRoot,
+    setArchiveIncludeRoot,
+    archiveOverwrite,
+    setArchiveOverwrite,
+    archiveError,
+    openArchiveDialog,
+    closeArchiveDialog,
+    handleArchiveSubmit,
   };
 }

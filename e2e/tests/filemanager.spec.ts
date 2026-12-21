@@ -447,6 +447,18 @@ test('FileManager Workbench E2E: Remote Directory Tree, Resizable Split, Breadcr
   await expect(page.getByTestId('fs-entry-batch_1.txt')).toHaveCount(0);
   await expect(page.getByTestId('fs-entry-batch_2.txt')).toHaveCount(0);
 
+  // 7b. Pack a file into a ZIP archive via archive.pack on live Node.js target & clean up
+  await page.getByTestId('fs-archive-README.md').click();
+  await expect(page.getByTestId('fs-archive-modal')).toBeVisible();
+  await page.getByTestId('fs-archive-submit').click();
+  await expect(page.getByTestId('fs-entry-README.md.zip')).toBeVisible({ timeout: 20_000 });
+  const nodeZipBytes = fs.readFileSync(path.join(sandboxDir, 'README.md.zip'));
+  expect(nodeZipBytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
+  await page.getByTestId('fs-delete-README.md.zip').click();
+  await expect(page.getByTestId('fs-delete-modal')).toBeVisible();
+  await page.getByTestId('fs-confirm-delete-btn').click();
+  await expect(page.getByTestId('fs-entry-README.md.zip')).toHaveCount(0, { timeout: 15_000 });
+
   // 8. Configure custom chunk size (16 KiB) + MD5 verification via Transfer Settings dialog
   await page.getByTestId('fs-transfer-settings-btn').click();
   await expect(page.getByTestId('fs-transfer-settings-modal')).toBeVisible();

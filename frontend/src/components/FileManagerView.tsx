@@ -122,6 +122,7 @@ export const FileManagerView: React.FC<Props> = ({
     [transfers?.transfers]
   );
   const showingTransfers = Boolean(transfers && subView === 'transfers');
+  const supportsArchivePack = site.runtime !== 'asp';
   const openTransfers =
     transfers && onSubViewChange ? () => onSubViewChange('transfers') : undefined;
   const transfersDisabledReason =
@@ -431,6 +432,9 @@ export const FileManagerView: React.FC<Props> = ({
                 void c.loadDir(c.listing?.resolved_path || c.pathInput, 1, v, c.sortBy, c.order);
               }}
               selectedCount={c.selectedEntries.length}
+              onOpenBatchArchive={
+                supportsArchivePack ? () => c.openArchiveDialog(c.selectedEntries, true) : undefined
+              }
               onOpenBatchDelete={() => {
                 c.setBatchDeleteRecursive(false);
                 c.setBatchDeleteModal(true);
@@ -486,6 +490,9 @@ export const FileManagerView: React.FC<Props> = ({
                   onOpenFile={(path) => c.openFileGuarded(path, c.readMode, 0, 1)}
                   onSaveToWorkspace={c.handleSaveDownloadToWorkspace}
                   onBrowserDownload={c.handleBrowserDownload}
+                  onArchive={
+                    supportsArchivePack ? (entry) => c.openArchiveDialog([entry], false) : undefined
+                  }
                   onRename={c.openRenameDialog}
                   onEditAttributes={c.openAttrDialog}
                   onDelete={(entry) => {
@@ -611,6 +618,18 @@ export const FileManagerView: React.FC<Props> = ({
           batchDeleteRecursive={c.batchDeleteRecursive}
           onBatchDeleteRecursiveChange={c.setBatchDeleteRecursive}
           onConfirmBatchDelete={c.handleConfirmBatchDelete}
+          archiveTargets={c.archiveTargets}
+          onCloseArchive={c.closeArchiveDialog}
+          archiveError={c.archiveError}
+          archiveOutput={c.archiveOutput}
+          onArchiveOutputChange={c.setArchiveOutput}
+          archiveLevel={c.archiveLevel}
+          onArchiveLevelChange={c.setArchiveLevel}
+          archiveIncludeRoot={c.archiveIncludeRoot}
+          onArchiveIncludeRootChange={c.setArchiveIncludeRoot}
+          archiveOverwrite={c.archiveOverwrite}
+          onArchiveOverwriteChange={c.setArchiveOverwrite}
+          onArchiveSubmit={c.handleArchiveSubmit}
         />
 
         <FileAttributesDialog

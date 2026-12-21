@@ -12,7 +12,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, classifyError, formatErrorHint, type AppError } from '@/api';
+import { api, classifyError, type AppError } from '@/api';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
@@ -207,26 +207,6 @@ export function JavaContainerView({
     [history]
   );
 
-  const handleDeleteHistory = useCallback(async () => {
-    if (!activeHistoryId) return;
-    try {
-      await api.deleteJavaContainerHistory(site.id, activeHistoryId);
-      const remaining = await loadHistory();
-      const next = remaining.find((item) => Boolean(item.response));
-      if (next?.response) {
-        setActiveHistoryId(next.id);
-        setSnapshot(next.response);
-      } else {
-        setActiveHistoryId('');
-        setSnapshot(null);
-      }
-      onCacheSummaryChange?.();
-      pushToast(t('jc.history_deleted'), 'success', 2500);
-    } catch (err) {
-      pushToast(formatErrorHint(err), 'error', 4000);
-    }
-  }, [activeHistoryId, loadHistory, onCacheSummaryChange, site.id, t]);
-
   const handleConfirmRemove = useCallback(async () => {
     if (!removeTarget || offlineCachedMode) return;
     setRemoving(true);
@@ -384,32 +364,19 @@ export function JavaContainerView({
           )}
 
           {history.length > 0 && (
-            <div className="flex items-center gap-1">
-              <NativeSelect
-                size="sm"
-                aria-label={t('jc.history_placeholder')}
-                data-testid="java-container-history-select"
-                value={activeHistoryId}
-                onChange={(e) => handleSelectHistory(e.target.value)}
-              >
-                {history.map((item) => (
-                  <NativeSelectOption key={item.id} value={item.id}>
-                    {`${item.action === 'remove' ? t('jc.action_remove') : t('jc.action_list')} · ${formatLocalDateTime(item.created_at)} (${item.total_count})`}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-              {activeHistoryId && (
-                <Button
-                  size="icon-sm"
-                  variant="ghost"
-                  aria-label={t('jc.history_delete')}
-                  data-testid="java-container-history-delete-btn"
-                  onClick={() => void handleDeleteHistory()}
-                >
-                  <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
-                </Button>
-              )}
-            </div>
+            <NativeSelect
+              size="sm"
+              aria-label={t('jc.history_placeholder')}
+              data-testid="java-container-history-select"
+              value={activeHistoryId}
+              onChange={(e) => handleSelectHistory(e.target.value)}
+            >
+              {history.map((item) => (
+                <NativeSelectOption key={item.id} value={item.id}>
+                  {`${item.action === 'remove' ? t('jc.action_remove') : t('jc.action_list')} · ${formatLocalDateTime(item.created_at)} (${item.total_count})`}
+                </NativeSelectOption>
+              ))}
+            </NativeSelect>
           )}
 
           <Button

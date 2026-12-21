@@ -183,56 +183,58 @@ http.createServer((req, res) => mw(req, res, () => {
     });
     expect((await historySavedPromise).status()).toBe(201);
 
-    // 2f. Plugins: load snapshot + invoke diag.sys_info so plugin action history is recorded
+    // 2f. Plugins: verify built-in plugins stay hidden, load & invoke a custom Node.js plugin so history is persisted
     await page.getByTestId('site-nav-plugins').click();
     await expect(page.getByTestId('plugins-view')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId('cached-plugin-row-diag.sys_info')).toBeVisible({
+    await expect(page.getByTestId('plugins-view')).not.toContainText('diag.sys_info');
+    await expect(page.getByTestId('plugins-view')).not.toContainText('fs.manager');
+    await expect(page.getByTestId('plugins-clear-cache-btn')).toHaveCount(0);
+
+    await page.getByTestId('plugins-load-custom-btn').click();
+    await expect(page.getByTestId('load-custom-plugin-modal')).toBeVisible();
+    const customPluginSource = [
+      "'use strict';",
+      'module.exports = {',
+      '  exec(args) {',
+      '    const raw = args && args.msg;',
+      "    const msg = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw || '');",
+      "    return { ok: '1', echo: msg, replay_tag: 'custom-replay-ok-99' };",
+      '  },',
+      '};',
+    ].join('\n');
+    await page.locator('#custom-plugin-file').setInputFiles({
+      name: 'replay_echo.js',
+      mimeType: 'application/javascript',
+      buffer: Buffer.from(customPluginSource, 'utf8'),
+    });
+    await expect(page.locator('#custom-plugin-id')).toHaveValue('custom.replay_echo');
+    await page.getByTestId('load-custom-plugin-submit').click();
+    await expect(page.getByTestId('load-custom-plugin-modal')).toHaveCount(0, { timeout: 15_000 });
+    await expect(page.getByTestId('custom-plugin-custom.replay_echo')).toBeVisible({
       timeout: 15_000,
     });
-    const readBuiltinCornerLayout = async (pluginId: string) => {
-      const card = page.getByTestId(`builtin-plugin-${pluginId}`);
-      const [cardBox, statusBox, actionBox] = await Promise.all([
-        card.boundingBox(),
-        card.getByText(/^(Staged|Not Loaded)$/).boundingBox(),
-        card.getByRole('button', { name: /^(Stage|Unload)$/ }).boundingBox(),
-      ]);
-      if (!cardBox || !statusBox || !actionBox) {
-        throw new Error(`Built-in plugin ${pluginId} status or action is missing`);
-      }
-      return {
-        statusRight: cardBox.x + cardBox.width - statusBox.x - statusBox.width,
-        actionRight: cardBox.x + cardBox.width - actionBox.x - actionBox.width,
-        statusAboveAction: statusBox.y < actionBox.y,
-      };
-    };
-    const [diagLayout, portScanLayout] = await Promise.all([
-      readBuiltinCornerLayout('diag.sys_info'),
-      readBuiltinCornerLayout('net.port_scan'),
-    ]);
-    for (const layout of [diagLayout, portScanLayout]) {
-      expect(layout.statusAboveAction).toBe(true);
-      expect(Math.abs(layout.statusRight - layout.actionRight)).toBeLessThanOrEqual(1);
-    }
-    expect(Math.abs(diagLayout.statusRight - portScanLayout.statusRight)).toBeLessThanOrEqual(1);
-    await page.getByTestId('invoke-plugin-diag.sys_info').click();
-    await expect(page.getByTestId('invoke-plugin-modal')).toBeVisible();
+
+    await page.getByTestId('plugin-custom-arg-key-0').fill('msg');
+    await page.getByTestId('plugin-custom-arg-val-0').fill('hello-replay-77');
     const pluginExecPromise = page.waitForResponse(
       (r) =>
         r.url().endsWith(`/api/sites/${siteId}/plugins/exec`) && r.request().method() === 'POST'
     );
-    await page.getByTestId('invoke-plugin-submit').click();
+    await page.getByTestId('plugin-execute-btn').click();
     expect((await pluginExecPromise).ok()).toBeTruthy();
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId('plugins-action-history')).toContainText('diag.sys_info', {
+    await expect(page.getByTestId('plugin-exec-result-card')).toContainText('custom-replay-ok-99', {
       timeout: 15_000,
     });
     const onlinePluginHistory = page.getByTestId('plugins-action-history');
+    await expect(onlinePluginHistory).toContainText('custom.replay_echo', {
+      timeout: 15_000,
+    });
     await expect(onlinePluginHistory.getByTestId('plugins-history-details')).toHaveCount(0);
     await onlinePluginHistory.getByTestId('plugins-history-toggle').first().click();
     const onlineHistoryDetails = onlinePluginHistory.getByTestId('plugins-history-details');
     await expect(onlineHistoryDetails).toBeVisible();
-    await expect(onlineHistoryDetails).toContainText('"scope": "handshake"');
-    await expect(onlineHistoryDetails).toContainText('"result"');
+    await expect(onlineHistoryDetails).toContainText('hello-replay-77');
+    await expect(onlineHistoryDetails).toContainText('custom-replay-ok-99');
     await onlinePluginHistory.getByTestId('plugins-history-toggle').first().click();
     await expect(onlinePluginHistory.getByTestId('plugins-history-details')).toHaveCount(0);
 
@@ -330,16 +332,17 @@ http.createServer((req, res) => mw(req, res, () => {
     // 4g. Plugins snapshot + action history replay
     await offlinePage.getByTestId('site-nav-plugins').click();
     await expect(offlinePage.getByTestId('plugins-cached-notice')).toBeVisible({ timeout: 15_000 });
-    await expect(offlinePage.getByTestId('cached-plugin-row-diag.sys_info')).toBeVisible();
-    await expect(offlinePage.getByTestId('plugins-action-history')).toContainText('diag.sys_info');
+    await expect(offlinePage.getByTestId('custom-plugin-custom.replay_echo')).toBeVisible();
+    await expect(offlinePage.getByTestId('plugins-clear-cache-btn')).toHaveCount(0);
+    await expect(offlinePage.getByTestId('plugin-execute-btn')).toBeDisabled();
     const offlinePluginHistory = offlinePage.getByTestId('plugins-action-history');
+    await expect(offlinePluginHistory).toContainText('custom.replay_echo');
     await expect(offlinePluginHistory.getByTestId('plugins-history-details')).toHaveCount(0);
     await offlinePluginHistory.getByTestId('plugins-history-toggle').first().click();
     const offlineHistoryDetails = offlinePluginHistory.getByTestId('plugins-history-details');
     await expect(offlineHistoryDetails).toBeVisible();
-    await expect(offlineHistoryDetails).toContainText('"scope": "handshake"');
-    await expect(offlineHistoryDetails).toContainText('"result"');
-    await expect(offlinePage.getByTestId('invoke-plugin-diag.sys_info')).toBeDisabled();
+    await expect(offlineHistoryDetails).toContainText('hello-replay-77');
+    await expect(offlineHistoryDetails).toContainText('custom-replay-ok-99');
     await offlinePage.close();
 
     // 5. Verify direct "Open in Cached Mode" from Sites table skips live probe completely

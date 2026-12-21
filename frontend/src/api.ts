@@ -53,6 +53,8 @@ import type {
   ExportResult,
   FileTransferListResponse,
   FileTransferTask,
+  FsArchiveRequest,
+  FsArchiveResponse,
   FsDeleteResponse,
   FsDownloadResponse,
   FsListResponse,
@@ -814,6 +816,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path, ...attrs }),
     }),
+  fileArchive: (siteId: string, body: FsArchiveRequest) =>
+    req<FsArchiveResponse>(sitePath(siteId, '/files/archive'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   listFileTransfers: (
     siteId: string,
@@ -1057,13 +1064,6 @@ export const api = {
     req<{ entries: JavaContainerHistoryEntry[] }>(
       sitePath(siteId, `/java-container/history${limit ? `?limit=${limit}` : ''}`)
     ),
-  deleteJavaContainerHistory: (siteId: string, entryId: string) =>
-    req<{ ok: boolean }>(
-      sitePath(siteId, `/java-container/history/${encodeURIComponent(entryId)}`),
-      {
-        method: 'DELETE',
-      }
-    ),
 
   sendSiteHttpRequest: (siteId: string, body: HttpRepeaterSendRequest, signal?: AbortSignal) =>
     req<HttpRepeaterSendResponse>(sitePath(siteId, '/http-repeater'), {
@@ -1095,8 +1095,6 @@ export const api = {
     req<SitePluginsCacheResponse>(
       sitePath(siteId, `/plugins/cache${limit ? `?limit=${limit}` : ''}`)
     ),
-  clearSitePluginsCache: (siteId: string) =>
-    req<{ ok: boolean }>(sitePath(siteId, '/plugins/cache'), { method: 'DELETE' }),
   loadSitePlugin: (
     siteId: string,
     body: {
@@ -1119,6 +1117,7 @@ export const api = {
   execSitePlugin: (
     siteId: string,
     body: {
+      builtin_id?: string;
       plugin_id: string;
       plugin_ver?: string;
       entry?: string;

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
+  Archive01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
   CloudDownloadIcon,
@@ -79,6 +80,7 @@ interface Props {
   onOpenFile: (path: string) => void;
   onSaveToWorkspace: (entry: FsEntry) => void;
   onBrowserDownload: (entry: FsEntry) => void;
+  onArchive?: (entry: FsEntry) => void;
   onRename: (entry: FsEntry) => void;
   onEditAttributes: (entry: FsEntry) => void;
   onDelete: (entry: FsEntry) => void;
@@ -123,6 +125,7 @@ export const FileEntriesTable: React.FC<Props> = ({
   onOpenFile,
   onSaveToWorkspace,
   onBrowserDownload,
+  onArchive,
   onRename,
   onEditAttributes,
   onDelete,
@@ -488,6 +491,20 @@ export const FileEntriesTable: React.FC<Props> = ({
                               </TooltipLabel>
                             </>
                           )}
+                          {onArchive && (
+                            <TooltipLabel content={t('fm.archive_action')}>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={t('fm.archive_item_aria', { name: entry.name })}
+                                data-testid={`fs-archive-${entry.name}`}
+                                onClick={() => onArchive(entry)}
+                                disabled={busy || offlineCachedMode}
+                              >
+                                <HugeiconsIcon icon={Archive01Icon} strokeWidth={2} />
+                              </Button>
+                            </TooltipLabel>
+                          )}
                           <TooltipLabel content={t('fm.copy_path')}>
                             <Button
                               size="icon-xs"
@@ -770,6 +787,23 @@ export const FileEntriesTable: React.FC<Props> = ({
               <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} className="size-4" />
               {t('fm.attr_title')}
             </button>
+            {onArchive && (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="fs-context-archive"
+                className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                disabled={busy || offlineCachedMode}
+                onClick={() => {
+                  const entry = contextMenu.entry;
+                  setContextMenu(null);
+                  onArchive(entry);
+                }}
+              >
+                <HugeiconsIcon icon={Archive01Icon} strokeWidth={2} className="size-4" />
+                {t('fm.archive_action')}
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"

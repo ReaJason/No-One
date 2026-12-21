@@ -1961,6 +1961,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             key={site.id}
             site={site}
             offlineCachedMode={cachedMode}
+            onCacheSummaryChange={handleRefreshCacheSummary}
+            onOpenPathInFiles={canUseFm ? handleOpenPathInFiles : undefined}
             onOpenSettings={handleOpenSettings}
             onBackToDiagnostics={handleBackToDiagnostics}
             onReconnect={handleReconnect}
@@ -1971,10 +1973,13 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     );
   }, [
     cachedMode,
+    canUseFm,
     handleBackToDiagnostics,
     handleGoHomeDiagnostics,
+    handleOpenPathInFiles,
     handleOpenSettings,
     handleReconnect,
+    handleRefreshCacheSummary,
     pluginsMounted,
     reconnecting,
     site,

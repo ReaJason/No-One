@@ -25,6 +25,7 @@ import {
 } from '@/components/ui/dialog';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
@@ -91,6 +92,19 @@ interface Props {
   batchDeleteRecursive: boolean;
   onBatchDeleteRecursiveChange: (val: boolean) => void;
   onConfirmBatchDelete: () => void;
+
+  archiveTargets: FsEntry[];
+  onCloseArchive: () => void;
+  archiveError?: string;
+  archiveOutput: string;
+  onArchiveOutputChange: (val: string) => void;
+  archiveLevel: number;
+  onArchiveLevelChange: (val: number) => void;
+  archiveIncludeRoot: boolean;
+  onArchiveIncludeRootChange: (val: boolean) => void;
+  archiveOverwrite: boolean;
+  onArchiveOverwriteChange: (val: boolean) => void;
+  onArchiveSubmit: (e: React.FormEvent) => void;
 }
 
 export const FileManagerDialogs: React.FC<Props> = ({
@@ -140,6 +154,18 @@ export const FileManagerDialogs: React.FC<Props> = ({
   batchDeleteRecursive,
   onBatchDeleteRecursiveChange,
   onConfirmBatchDelete,
+  archiveTargets,
+  onCloseArchive,
+  archiveError,
+  archiveOutput,
+  onArchiveOutputChange,
+  archiveLevel,
+  onArchiveLevelChange,
+  archiveIncludeRoot,
+  onArchiveIncludeRootChange,
+  archiveOverwrite,
+  onArchiveOverwriteChange,
+  onArchiveSubmit,
 }) => {
   const { t } = useI18n();
   const showBusySpinner = useDelayedLoading(busy);
@@ -488,6 +514,121 @@ export const FileManagerDialogs: React.FC<Props> = ({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* Pack ZIP Archive Dialog */}
+      <Dialog
+        open={archiveTargets.length > 0}
+        onOpenChange={(open) => {
+          if (!open && !busy) onCloseArchive();
+        }}
+      >
+        <DialogContent className="sm:max-w-md" data-testid="fs-archive-modal">
+          <DialogHeader>
+            <DialogTitle>{t('fm.archive_title')}</DialogTitle>
+          </DialogHeader>
+          {archiveError && (
+            <Alert variant="destructive" data-testid="fs-archive-error">
+              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+              <AlertDescription>{archiveError}</AlertDescription>
+            </Alert>
+          )}
+          <form onSubmit={onArchiveSubmit} className="flex flex-col gap-4">
+            <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+              <div className="font-medium text-foreground">
+                {t('fm.archive_sources_label', { count: archiveTargets.length })}
+              </div>
+              <div className="mt-1 truncate font-mono text-[11px]">
+                {archiveTargets
+                  .slice(0, 4)
+                  .map((item) => item.name)
+                  .join(', ')}
+                {archiveTargets.length > 4 ? ` (+${archiveTargets.length - 4})` : ''}
+              </div>
+            </div>
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="fs-archive-output-input">{t('fm.archive_output')}</FieldLabel>
+                <Input
+                  id="fs-archive-output-input"
+                  size="sm"
+                  className="font-mono"
+                  data-testid="fs-archive-output"
+                  value={archiveOutput}
+                  onChange={(e) => onArchiveOutputChange(e.target.value)}
+                  placeholder="/tmp/archive.zip"
+                  required
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="fs-archive-level-select">{t('fm.archive_level')}</FieldLabel>
+                <NativeSelect
+                  id="fs-archive-level-select"
+                  size="sm"
+                  data-testid="fs-archive-level"
+                  value={archiveLevel}
+                  onChange={(e) => onArchiveLevelChange(Number(e.target.value))}
+                >
+                  <NativeSelectOption value={0}>
+                    0 · {t('fm.archive_level_store')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value={1}>
+                    1 · {t('fm.archive_level_fastest')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value={2}>2</NativeSelectOption>
+                  <NativeSelectOption value={3}>3</NativeSelectOption>
+                  <NativeSelectOption value={4}>4</NativeSelectOption>
+                  <NativeSelectOption value={5}>5</NativeSelectOption>
+                  <NativeSelectOption value={6}>
+                    6 · {t('fm.archive_level_default')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value={7}>7</NativeSelectOption>
+                  <NativeSelectOption value={8}>8</NativeSelectOption>
+                  <NativeSelectOption value={9}>
+                    9 · {t('fm.archive_level_best')}
+                  </NativeSelectOption>
+                </NativeSelect>
+              </Field>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="fs-archive-include-root-check"
+                  data-testid="fs-archive-include-root"
+                  checked={archiveIncludeRoot}
+                  onCheckedChange={(checked) => onArchiveIncludeRootChange(checked)}
+                />
+                <FieldLabel htmlFor="fs-archive-include-root-check" className="font-normal">
+                  {t('fm.archive_include_root')}
+                </FieldLabel>
+              </Field>
+              <Field orientation="horizontal">
+                <Checkbox
+                  id="fs-archive-overwrite-check"
+                  data-testid="fs-archive-overwrite"
+                  checked={archiveOverwrite}
+                  onCheckedChange={(checked) => onArchiveOverwriteChange(checked)}
+                />
+                <FieldLabel htmlFor="fs-archive-overwrite-check" className="font-normal">
+                  {t('fm.archive_overwrite')}
+                </FieldLabel>
+              </Field>
+            </FieldGroup>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={onCloseArchive}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit" size="sm" data-testid="fs-archive-submit" disabled={busy}>
+                {showBusySpinner && <Spinner data-icon="inline-start" />}
+                {t('fm.archive_submit')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </>
   );
 };

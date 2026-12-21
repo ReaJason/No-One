@@ -549,6 +549,23 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(sitePage.getByTestId('fs-delete-modal')).toBeVisible();
     await sitePage.getByTestId('fs-confirm-delete-btn').click();
     await expect(sitePage.getByTestId('toast-container')).toContainText('Deleted');
+
+    // Archive packing UI: enabled across PHP and Java via archive.pack
+    await sitePage.getByTestId('fs-archive-sample.png').click();
+    await expect(sitePage.getByTestId('fs-archive-modal')).toBeVisible();
+    await sitePage.getByTestId('fs-archive-submit').click();
+    await expect(sitePage.getByTestId('fs-entry-sample.png.zip')).toBeVisible({
+      timeout: 20_000,
+    });
+    const packedZipPath = path.join(REPO_ROOT, 'lab', 'runtime', rt, 'sandbox', 'sample.png.zip');
+    const packedZipBytes = fs.readFileSync(packedZipPath);
+    expect(packedZipBytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
+    await sitePage.getByTestId('fs-delete-sample.png.zip').click();
+    await expect(sitePage.getByTestId('fs-delete-modal')).toBeVisible();
+    await sitePage.getByTestId('fs-confirm-delete-btn').click();
+    await expect(sitePage.getByTestId('fs-entry-sample.png.zip')).toHaveCount(0, {
+      timeout: 15_000,
+    });
   }
 
   // 3b. Java Container View & dynamic sidebar keyboard shortcuts verification on live Tomcat 10.1 vs PHP
@@ -596,13 +613,83 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await expect(
     javaPage.getByTestId('java-container-history-select').locator('option')
   ).toHaveCount(2);
-  await javaPage.getByTestId('java-container-history-delete-btn').click();
-  await expect(
-    javaPage.getByTestId('java-container-history-select').locator('option')
-  ).toHaveCount(1);
+  await expect(javaPage.getByTestId('java-container-history-delete-btn')).toHaveCount(0);
+
+  // 3c. Java Extension Plugins Workbench: built-ins hidden, extension forms execute & record non-deletable history
+  await javaPage.getByTestId('site-nav-plugins').click();
+  await expect(javaPage.getByTestId('plugins-view')).toBeVisible({ timeout: 15_000 });
+  for (const builtinId of [
+    'diag.sys_info',
+    'fs.manager',
+    'archive.pack',
+    'cmd.exec',
+    'java.container',
+    'db.manager',
+  ]) {
+    await expect(javaPage.getByTestId('plugins-view')).not.toContainText(builtinId);
+  }
+  for (const extId of [
+    'net.egress_probe',
+    'java.memory_dump',
+    'java.shiro_key',
+    'java.bytecode',
+  ]) {
+    await expect(javaPage.getByTestId(`extension-plugin-${extId}`)).toBeVisible();
+  }
+
+  await javaPage.getByTestId('extension-plugin-java.memory_dump').click();
+  await expect(javaPage.getByTestId('plugin-form-java.memory_dump')).toBeVisible();
+  await javaPage.getByTestId('plugin-execute-btn').click();
+  await expect(javaPage.getByTestId('plugin-exec-result-card')).toBeVisible({ timeout: 20_000 });
+  await expect(javaPage.getByTestId('plugin-exec-result-card')).toContainText(/VM|OpenJDK/);
+
+  await javaPage.getByTestId('extension-plugin-net.egress_probe').click();
+  await expect(javaPage.getByTestId('plugin-form-net.egress_probe')).toBeVisible();
+  await javaPage.getByTestId('plugin-egress-port').fill('8080');
+  await javaPage.getByTestId('plugin-execute-btn').click();
+  await expect(javaPage.getByTestId('plugin-exec-result-card')).toContainText('Reachable', {
+    timeout: 20_000,
+  });
+
+  await javaPage.getByTestId('plugins-history-scope-all').click();
+  await expect(javaPage.getByTestId('plugins-action-history')).toContainText('java.memory_dump');
+  await expect(javaPage.getByTestId('plugins-action-history')).toContainText('net.egress_probe');
+  await expect(javaPage.getByTestId('plugins-clear-cache-btn')).toHaveCount(0);
 
   await phpPage.close();
   await javaPage.close();
+
+  // 3d. Verify archive.pack File Manager UI on live .NET 8 and Node.js 22 lab containers
+  for (const extra of [
+    { id: createdSiteIds.dotnet, hostSubdir: 'dotnet' },
+    { id: createdSiteIds.nodejs, hostSubdir: 'node' },
+  ]) {
+    const extraPage = await context.newPage();
+    await extraPage.goto(`${BASE_URL}/sites/${extra.id}?tab=files`);
+    await expect(extraPage.getByTestId('file-manager-view')).toBeVisible({ timeout: 20_000 });
+    await extraPage.getByTestId('fs-path-input').fill('/sandbox');
+    await extraPage.getByTestId('fs-go-btn').click();
+    await expect(extraPage.getByTestId('fs-resolved-path')).toHaveText('/sandbox', {
+      timeout: 15_000,
+    });
+    await extraPage.getByTestId('fs-archive-sample.png').click();
+    await expect(extraPage.getByTestId('fs-archive-modal')).toBeVisible();
+    await extraPage.getByTestId('fs-archive-submit').click();
+    await expect(extraPage.getByTestId('fs-entry-sample.png.zip')).toBeVisible({
+      timeout: 20_000,
+    });
+    const extraZipBytes = fs.readFileSync(
+      path.join(REPO_ROOT, 'lab', 'runtime', extra.hostSubdir, 'sandbox', 'sample.png.zip')
+    );
+    expect(extraZipBytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe(true);
+    await extraPage.getByTestId('fs-delete-sample.png.zip').click();
+    await expect(extraPage.getByTestId('fs-delete-modal')).toBeVisible();
+    await extraPage.getByTestId('fs-confirm-delete-btn').click();
+    await expect(extraPage.getByTestId('fs-entry-sample.png.zip')).toHaveCount(0, {
+      timeout: 15_000,
+    });
+    await extraPage.close();
+  }
 
   // 4. MCP GUI: Verify loopback server auto-started on launch, toggle stop/start, generate Platform Key, authorize per-site plugins & revoke
   await page.getByTestId('nav-mcp').click();
