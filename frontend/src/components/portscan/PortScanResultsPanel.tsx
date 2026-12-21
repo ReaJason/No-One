@@ -36,6 +36,7 @@ import {
   formatPresetDisplayName,
 } from '@/lib/portScanPresets';
 import type { PortScanFinding, PortScanResponse, RiskPortLevel, RiskPortPreset } from '@/types';
+import { PortScanEnhancedSections } from './PortScanEnhancedSections';
 import { CATEGORY_LABEL_KEY, RISK_SORT_WEIGHT, RiskLevelBadge, RiskLevelIcon } from './portScanUi';
 
 type SortKey = 'risk' | 'port';
@@ -338,6 +339,8 @@ export const PortScanResultsPanel: React.FC<Props> = ({
             </AlertDescription>
           </Alert>
         )}
+
+        <PortScanEnhancedSections result={result} t={t} />
 
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/80 px-3 py-2">

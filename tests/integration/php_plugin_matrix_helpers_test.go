@@ -92,6 +92,9 @@ func runPHPMatrixFullPluginsSuite(
 	t.Run("archive_pack", func(t *testing.T) {
 		assertPHPMatrixArchivePack(t, ctx, env, actor, site.ID, target)
 	})
+	t.Run("net_recon", func(t *testing.T) {
+		assertPHPMatrixReconAllActions(t, ctx, env, actor, site.ID)
+	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertPHPMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target)
 	})
@@ -1121,6 +1124,7 @@ func assertPHPMatrixPluginLifecycle(
 		assets.PluginIDDBManager,
 		assets.PluginIDDBInspector,
 		assets.PluginIDArchivePack,
+		assets.PluginIDRecon,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in %s cache after suite: %+v", id, wantCacheMode, listResp.Builtins)
@@ -1226,4 +1230,9 @@ func assertPHPMatrixArchivePack(
 	}); err == nil || !strings.Contains(err.Error(), "already_exists") {
 		t.Fatalf("expected already_exists when overwrite=false, got err=%v", err)
 	}
+}
+
+func assertPHPMatrixReconAllActions(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
+	t.Helper()
+	assertMatrixReconAllActions(t, ctx, env, actor, siteID)
 }

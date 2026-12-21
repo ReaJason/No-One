@@ -9,6 +9,7 @@ const http = require('http');
 const net = require('net');
 const zlib = require('zlib');
 const childProcess = require('child_process');
+const dgram = require('dgram');
 const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, deriveKeys } = require(path.join(__dirname, '..', '..', '..', 'connectors', 'node', 'NoOneConnector.js'));
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-node-interop-'));
@@ -176,6 +177,19 @@ assert.strictEqual(session.closed, true);
 assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1);
 
 (async () => {
+  const netFixturePath = process.env['NOONE_NET_FIXTURE_CONFIG'];
+  const netFixture = netFixturePath && fs.existsSync(netFixturePath) ? JSON.parse(fs.readFileSync(netFixturePath, 'utf8')) : null;
+  function packPortList(ports) {
+    const out = Buffer.alloc(ports.length * 2);
+    for (let i = 0; i < ports.length; i++) out.writeUInt16BE(ports[i], i * 2);
+    return out;
+  }
+  function unpackPortList(buf) {
+    const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf && buf.data ? buf.data : buf || []);
+    const out = [];
+    for (let i = 0; i + 1 < b.length; i += 2) out.push(b.readUInt16BE(i));
+    return out;
+  }
   const openSrv = net.createServer();
   await new Promise((resolve) => openSrv.listen(0, '127.0.0.1', resolve));
   const openPort = openSrv.address().port;
@@ -208,7 +222,237 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     assert.strictEqual(psResp.data.b, 'net');
     assert.strictEqual(psResp.data.n, '2');
     assert(Buffer.isBuffer(psResp.data.o) && psResp.data.o.length === 2 && psResp.data.o.readUInt16BE(0) === openPort, 'net.port_scan open port mismatch');
+
+    const reconPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'recon', 'node', 'recon.js'));
+    async function asyncPluginExec(payload, pluginID, args) {
+      const nonce = Buffer.alloc(12);
+      nonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
+      nonce.writeBigUInt64BE(BigInt(nonceCounter++), 4);
+      const wire = packFrame(keys, endpointID, 0, 0, nonce, crypto.randomBytes(16), 0, encodeNTLV({
+        op: 'plugin_exec', plugin_id: pluginID, plugin_ver: '1.0.0', payload, cache: true, args,
+      }));
+      const respWire = await connector.handleInboundFrameAsync(wire, Math.floor(Date.now() / 1000));
+      assert(respWire, pluginID + ' async response missing');
+      const end = respWire.length - 16;
+      const iv = Buffer.alloc(16); iv.writeUInt32LE(1, 0); respWire.copy(iv, 4, 20, 32);
+      const dec = crypto.createDecipheriv('chacha20', keys.e2cEnc, iv);
+      return decodeNTLV(Buffer.concat([dec.update(respWire.subarray(56, end)), dec.final()]), true);
+    }
+
+    if (netFixture) {
+      const openPorts = [netFixture.http_banner_port, netFixture.ssh_banner_port, netFixture.mysql_banner_port, netFixture.redis_banner_port].sort((a, b) => a - b);
+      const scanPorts = openPorts.concat([netFixture.closed_tcp_port]);
+      const enhancedArgs = {
+        ip: netFixture.host, p: packPortList(scanPorts), t: '800', c: '16', eh: '5000',
+        gb: '1', fp: '1', ud: '1', bt: '1000', bb: '2048',
+        up: packPortList([netFixture.udp_echo_port, netFixture.udp_silent_port]),
+        uh: '68656c6c6f', ut: '300', um: '4096',
+      };
+      const enchResp = await asyncPluginExec(psPayload, 'net.port_scan', enhancedArgs);
+      assert.strictEqual(enchResp.status, 'ok');
+      assert.strictEqual(enchResp.data.ok, '1', enchResp.data.error_code + ':' + enchResp.data.error_message);
+      assert.strictEqual(enchResp.data.n, String(scanPorts.length));
+      assert.deepStrictEqual(unpackPortList(enchResp.data.o), openPorts, 'node enhanced open ports mismatch');
+      const banners = JSON.parse(enchResp.data.bn);
+      const fingerprints = JSON.parse(enchResp.data.fp);
+      const udpResults = JSON.parse(enchResp.data.ur);
+      assert.strictEqual(banners.length, 4);
+      assert.strictEqual(fingerprints.length, 4);
+      assert.strictEqual(udpResults.length, 2);
+      const expectedFp = {};
+      expectedFp[netFixture.http_banner_port] = { service: 'http', product: 'nginx', version: '1.25.0' };
+      expectedFp[netFixture.ssh_banner_port] = { service: 'ssh', product: 'OpenSSH', version: '9.6p1' };
+      expectedFp[netFixture.mysql_banner_port] = { service: 'mysql', product: 'MySQL', version: netFixture.mysql_version };
+      expectedFp[netFixture.redis_banner_port] = { service: 'redis', product: 'Redis', version: '7.2.4' };
+      for (let i = 0; i < banners.length; i++) {
+        const b = banners[i];
+        assert.strictEqual(b.port, openPorts[i], 'node banner port order mismatch');
+        assert(typeof b.banner === 'string' && b.banner.length > 0, 'node banner text missing');
+        assert(typeof b.raw_hex === 'string' && b.raw_hex.length > 0, 'node banner raw_hex missing');
+        if (b.port === netFixture.http_banner_port) assert(b.banner.includes('Server: nginx/1.25.0'));
+        if (b.port === netFixture.ssh_banner_port) assert(b.banner.startsWith('SSH-2.0-OpenSSH_9.6p1'));
+        if (b.port === netFixture.mysql_banner_port) assert(b.raw_hex.includes(Buffer.from(netFixture.mysql_version).toString('hex')));
+        if (b.port === netFixture.redis_banner_port) assert(b.banner.includes('redis_version:7.2.4'));
+      }
+      for (const fp of fingerprints) {
+        const want = expectedFp[fp.port];
+        assert(want, 'node unexpected fingerprint port ' + fp.port);
+        assert.strictEqual(fp.service, want.service, 'node fp service ' + JSON.stringify(fp));
+        assert.strictEqual(fp.product, want.product, 'node fp product ' + JSON.stringify(fp));
+        assert.strictEqual(fp.version, want.version, 'node fp version ' + JSON.stringify(fp));
+        assert.strictEqual(fp.confidence, 'high');
+      }
+      const echoRes = udpResults.find((u) => u.port === netFixture.udp_echo_port);
+      const silentRes = udpResults.find((u) => u.port === netFixture.udp_silent_port);
+      assert(echoRes && silentRes);
+      assert.strictEqual(echoRes.status, 'responded');
+      assert.strictEqual(echoRes.sent_hex, '68656c6c6f');
+      assert.strictEqual(echoRes.response_hex, '6563686f3a68656c6c6f');
+      assert.strictEqual(echoRes.response_bytes, 10);
+      assert.strictEqual(echoRes.response_text, 'echo:hello');
+      assert.strictEqual(silentRes.status, 'no_response');
+      assert.strictEqual(silentRes.error_code, 'timeout');
+      assert.deepStrictEqual(unpackPortList(enchResp.data.u), [netFixture.udp_echo_port], 'node responded udp port mismatch');
+
+      const fpOnlyResp = await asyncPluginExec(psPayload, 'net.port_scan', {
+        ip: netFixture.host, p: packPortList(openPorts), t: '800', c: '8', eh: '3000', gb: '0', fp: '1', ud: '0', bt: '800', bb: '2048',
+      });
+      assert.strictEqual(fpOnlyResp.data.ok, '1');
+      assert.strictEqual(fpOnlyResp.data.bn, undefined, 'node fp-only should omit banners');
+      assert.strictEqual(JSON.parse(fpOnlyResp.data.fp).length, 4);
+      assert.strictEqual(fpOnlyResp.data.ur, undefined);
+
+      const offResp = await asyncPluginExec(psPayload, 'net.port_scan', {
+        ip: netFixture.host, p: packPortList(openPorts), t: '800', c: '8', eh: '3000', gb: 'true', fp: 'yes', ud: 'true',
+      });
+      assert.strictEqual(offResp.data.ok, '1');
+      assert.strictEqual(offResp.data.bn, undefined);
+      assert.strictEqual(offResp.data.fp, undefined);
+      assert.strictEqual(offResp.data.ur, undefined);
+
+      const emptyResp = await asyncPluginExec(psPayload, 'net.port_scan', {
+        ip: netFixture.host, p: packPortList([netFixture.closed_tcp_port]), t: '500', c: '4', eh: '1500', gb: '0', fp: '0', ud: '1',
+        up: packPortList([netFixture.udp_echo_port]), uh: '', ut: '300', um: '4096',
+      });
+      assert.strictEqual(emptyResp.data.ok, '1');
+      const emptyUdp = JSON.parse(emptyResp.data.ur);
+      assert.strictEqual(emptyUdp[0].sent_bytes, 0);
+      assert.strictEqual(emptyUdp[0].sent_hex, '');
+      assert.strictEqual(emptyUdp[0].status, 'responded');
+      assert.strictEqual(emptyUdp[0].response_hex, '6563686f3a');
+
+      const badHexResp = await asyncPluginExec(psPayload, 'net.port_scan', {
+        ip: netFixture.host, p: packPortList([netFixture.closed_tcp_port]), t: '500', c: '4', eh: '1500', gb: '0', fp: '0', ud: '1',
+        up: packPortList([netFixture.udp_echo_port]), uh: 'zz', ut: '300', um: '4096',
+      });
+      assert.strictEqual(badHexResp.data.ok, '0');
+      assert.strictEqual(badHexResp.data.error_code, 'invalid_udp_payload');
+
+      const limitResp = await asyncPluginExec(psPayload, 'net.port_scan', {
+        ip: netFixture.host, p: packPortList([netFixture.http_banner_port]), t: '500', c: '4', eh: '1500', gb: '1', fp: '0', ud: '0', bt: '500', bb: '64',
+      });
+      assert.strictEqual(limitResp.data.ok, '1');
+      const limitedBanners = JSON.parse(limitResp.data.bn);
+      assert.strictEqual(limitedBanners.length, 1);
+      assert.strictEqual(limitedBanners[0].bytes_read, 64, 'node banner max bytes mismatch');
+      assert.strictEqual(limitedBanners[0].raw_hex.length, 128);
+    }
     assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1);
+
+    const reconBadResp = await asyncPluginExec(reconPayload, 'net.recon', { a: 'bogus_action' });
+    assert.strictEqual(reconBadResp.status, 'ok');
+    assert.strictEqual(reconBadResp.data.ok, '0');
+    assert.strictEqual(reconBadResp.data.error_code, 'invalid_action');
+    const closedUdpSock = dgram.createSocket('udp4');
+    await new Promise((resolve) => closedUdpSock.bind(0, '127.0.0.1', resolve));
+    const closedUdpPort = closedUdpSock.address().port;
+    await new Promise((resolve) => closedUdpSock.close(resolve));
+    const reconUdpResp = await asyncPluginExec(reconPayload, 'net.recon', { a: 'udp_probe', h: '127.0.0.1', p: closedUdpPort, ph: '00ff', t: 200, m: 256 });
+    assert.strictEqual(reconUdpResp.status, 'ok');
+    assert.strictEqual(reconUdpResp.data.ok, '1');
+    assert.strictEqual(reconUdpResp.data.b, 'node');
+    const reconUdpResult = JSON.parse(reconUdpResp.data.result);
+    assert.strictEqual(reconUdpResult.action, 'udp_probe');
+    assert.strictEqual(reconUdpResult.sent_bytes, 2);
+    assert(typeof reconUdpResult.status === 'string' && reconUdpResult.status.length > 0);
+
+    if (netFixture) {
+      async function callReconFixture(args) {
+        const resp = await asyncPluginExec(reconPayload, 'net.recon', args);
+        assert.strictEqual(resp.status, 'ok', 'node recon transport ' + JSON.stringify(args));
+        assert.strictEqual(resp.data.ok, '1', 'node recon ' + args.a + ' ' + resp.data.error_code + ':' + resp.data.error_message);
+        assert.strictEqual(resp.data.b, 'node');
+        return JSON.parse(resp.data.result);
+      }
+      const dnsBase = { s: netFixture.host, sp: String(netFixture.dns_port), t: '2000' };
+      const recordChecks = [
+        ['A', '10.20.30.40'], ['AAAA', '2001:db8::42'], ['CNAME', 'alias.recon.test'],
+        ['NS', 'ns1.recon.test'], ['PTR', 'host.recon.test'], ['MX', 'mail.recon.test'],
+        ['TXT', 'v=spf1 include:recon.test -all'], ['SOA', '2026122101'],
+        ['SRV', '443 service.recon.test'], ['CAA', 'letsencrypt.org'], ['ANY', '10.20.30.40'],
+      ];
+      for (const rec of recordChecks) {
+        const res = await callReconFixture(Object.assign({ a: 'dns_query', n: netFixture.dns_alpha_name, rt: rec[0] }, dnsBase));
+        assert.strictEqual(res.action, 'dns_query');
+        assert.strictEqual(res.status, 'ok', 'node dns ' + rec[0] + ' status ' + res.status);
+        assert.strictEqual(res.rcode, 0);
+        assert(res.answers.length >= 1, 'node dns ' + rec[0] + ' answers empty');
+        assert(res.answers.some((ans) => ans.data.includes(rec[1])), 'node dns ' + rec[0] + ' data ' + JSON.stringify(res.answers));
+        if (rec[0] === 'ANY') assert(res.answers.length >= 4 && res.answers.some((ans) => ans.type === 'TXT'));
+      }
+      const truncRes = await callReconFixture(Object.assign({ a: 'dns_query', n: netFixture.dns_truncated_name, rt: 'A' }, dnsBase));
+      assert.strictEqual(truncRes.status, 'ok');
+      assert.strictEqual(truncRes.truncated, false);
+      assert(truncRes.answers.some((ans) => ans.data === '10.20.30.41'), 'node dns tcp fallback failed');
+      const missingRes = await callReconFixture(Object.assign({ a: 'dns_query', n: netFixture.dns_missing_name, rt: 'A' }, dnsBase));
+      assert.strictEqual(missingRes.status, 'nxdomain');
+      assert.strictEqual(missingRes.rcode, 3);
+      assert.strictEqual(missingRes.answers.length, 0);
+      const failRes = await callReconFixture(Object.assign({ a: 'dns_query', n: netFixture.dns_fail_name, rt: 'A' }, dnsBase));
+      assert.strictEqual(failRes.status, 'servfail');
+      assert.strictEqual(failRes.rcode, 2);
+      const bulkRes = await callReconFixture(Object.assign({
+        a: 'dns_bulk', ns: JSON.stringify([netFixture.dns_alpha_name, netFixture.dns_beta_name, netFixture.dns_missing_name]), rt: 'A', c: '4',
+      }, dnsBase));
+      assert.strictEqual(bulkRes.total, 3);
+      assert.strictEqual(bulkRes.resolved, 2);
+      assert.strictEqual(bulkRes.failed, 1);
+      const bulkByName = {};
+      for (const item of bulkRes.results) bulkByName[item.name] = item;
+      assert.strictEqual(bulkByName[netFixture.dns_alpha_name].status, 'ok');
+      assert(bulkByName[netFixture.dns_alpha_name].answers.some((ans) => ans.data === netFixture.dns_alpha_ipv4));
+      assert.strictEqual(bulkByName[netFixture.dns_beta_name].status, 'ok');
+      assert(bulkByName[netFixture.dns_beta_name].answers.some((ans) => ans.data === netFixture.dns_beta_ipv4));
+      assert.strictEqual(bulkByName[netFixture.dns_missing_name].status, 'nxdomain');
+      const udpEcho = await callReconFixture({ a: 'udp_probe', h: netFixture.host, p: String(netFixture.udp_echo_port), ph: '68656c6c6f', t: '800', m: '4096' });
+      assert.strictEqual(udpEcho.status, 'responded');
+      assert.strictEqual(udpEcho.response_hex, '6563686f3a68656c6c6f');
+      assert.strictEqual(udpEcho.response_text, 'echo:hello');
+      const udpEmpty = await callReconFixture({ a: 'udp_probe', h: netFixture.host, p: String(netFixture.udp_echo_port), ph: '', t: '800', m: '4096' });
+      assert.strictEqual(udpEmpty.status, 'responded');
+      assert.strictEqual(udpEmpty.sent_bytes, 0);
+      assert.strictEqual(udpEmpty.response_hex, '6563686f3a');
+      const udpSilent = await callReconFixture({ a: 'udp_probe', h: netFixture.host, p: String(netFixture.udp_silent_port), ph: '68656c6c6f', t: '200', m: '4096' });
+      assert.strictEqual(udpSilent.status, 'no_response');
+      assert.strictEqual(udpSilent.error_code, 'timeout');
+      const smb = await callReconFixture({ a: 'smb_probe', h: netFixture.host, p: String(netFixture.smb_port), t: '2000' });
+      assert.strictEqual(smb.status, 'ok');
+      assert.strictEqual(smb.dialect, netFixture.smb2_dialect);
+      assert.strictEqual(smb.dialect_id, 0x0302);
+      assert.strictEqual(smb.signing_enabled, true);
+      assert.strictEqual(smb.signing_required, false);
+      assert.strictEqual(smb.server_guid, netFixture.smb2_server_guid.toUpperCase());
+      assert.strictEqual(smb.security_blob_hex, Buffer.from(netFixture.smb2_security).toString('hex'));
+      const smb1 = await callReconFixture({ a: 'smb_probe', h: netFixture.host, p: String(netFixture.smb1_port), t: '2000' });
+      assert.strictEqual(smb1.status, 'ok');
+      assert.strictEqual(smb1.smb_version, 'SMB1');
+      assert.strictEqual(smb1.dialect, 'NT LM 0.12');
+      const nb = await callReconFixture({ a: 'netbios_probe', h: netFixture.host, p: String(netFixture.netbios_port), t: '1500' });
+      assert.strictEqual(nb.status, 'ok');
+      assert.strictEqual(nb.netbios_name, netFixture.netbios_name);
+      assert.strictEqual(nb.workgroup, netFixture.netbios_workgroup);
+      assert.strictEqual(nb.mac_address, netFixture.netbios_mac);
+      assert.strictEqual(nb.name_count, 2);
+      assert(nb.names.some((n) => n.name === netFixture.netbios_workgroup && n.group === true && n.flags === 0x8400), 'node netbios group flags mismatch ' + JSON.stringify(nb.names));
+      const oxid = await callReconFixture({ a: 'oxid_probe', h: netFixture.host, p: String(netFixture.oxid_port), t: '2000' });
+      assert.strictEqual(oxid.status, 'ok');
+      assert.strictEqual(oxid.binding_ack_result, 0);
+      assert.strictEqual(oxid.server_alive, true);
+      assert.strictEqual(oxid.endpoint, netFixture.oxid_endpoint);
+      const ms17v = await callReconFixture({ a: 'ms17_probe', h: netFixture.host, p: String(netFixture.ms17_vuln_port), t: '4000' });
+      assert.strictEqual(ms17v.status, 'vulnerable');
+      assert.strictEqual(ms17v.vulnerable, true);
+      assert.strictEqual(ms17v.access_denied, false);
+      assert.strictEqual(ms17v.smb1_negotiated, true);
+      assert.strictEqual(ms17v.session_setup, true);
+      assert.strictEqual(ms17v.tree_connect, true);
+      assert.strictEqual(ms17v.pipe_probe_sent, true);
+      const ms17p = await callReconFixture({ a: 'ms17_probe', h: netFixture.host, p: String(netFixture.ms17_patched_port), t: '4000' });
+      assert.strictEqual(ms17p.status, 'patched');
+      assert.strictEqual(ms17p.vulnerable, false);
+      assert.strictEqual(ms17p.access_denied, true);
+    }
+    assert.strictEqual(request({ op: 'plugin_unload', plugin_id: 'net.recon' }).unloaded, 1);
 
     const echoSrv = http.createServer((req, res) => {
       const chunks = [];
@@ -620,5 +864,5 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     fs.rmSync(outsideRoot, { recursive: true, force: true });
     fs.rmSync(siblingRoot, { recursive: true, force: true });
   }
-  console.log(JSON.stringify({ runtime: process.version, protocol: 2, handshake: true, declarative_api: true, plugin_lifecycle: true, port_scan: true, multidimensional_args: true, mux_sequence_guard: true }));
+  console.log(JSON.stringify({ runtime: process.version, protocol: 2, handshake: true, declarative_api: true, plugin_lifecycle: true, port_scan: true, recon: true, multidimensional_args: true, mux_sequence_guard: true }));
 })().catch((err) => { console.error(err); process.exit(1); });

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
@@ -25,6 +25,8 @@ import {
 import { MemoryDumpForm } from '@/components/plugins/MemoryDumpForm';
 import { PluginActionHistoryList } from '@/components/plugins/PluginActionHistoryList';
 import { PluginExecutionResultCard } from '@/components/plugins/PluginExecutionResultCard';
+import { ReconForm, type ReconFormSubmitPayload } from '@/components/plugins/ReconForm';
+import { ReconResultCard, type ReconResultState } from '@/components/plugins/ReconResultCard';
 import { ShiroKeyForm } from '@/components/plugins/ShiroKeyForm';
 import {
   EXTENSION_PLUGIN_META,
@@ -133,6 +135,8 @@ export const PluginsView: React.FC<Props> = ({
   const [lastResultByPlugin, setLastResultByPlugin] = useState<Record<string, PluginExecResponse>>(
     {}
   );
+  const [lastReconResult, setLastReconResult] = useState<ReconResultState | null>(null);
+  const reconAbortRef = useRef<AbortController | null>(null);
 
   // Load Custom Plugin dialog
   const [loadOpen, setLoadOpen] = useState(false);
@@ -191,15 +195,25 @@ export const PluginsView: React.FC<Props> = ({
   );
 
   useEffect(() => {
+    reconAbortRef.current?.abort();
+    reconAbortRef.current = null;
     setData(null);
     setCachedSnapshotAt('');
     setActionHistory([]);
     setSelectedPluginId(null);
+    setExecutingPluginId(null);
     setExecErrorByPlugin({});
     setLastResultByPlugin({});
+    setLastReconResult(null);
     setErrorRaw(null);
     void loadPlugins(true);
   }, [loadPlugins]);
+
+  useEffect(() => {
+    return () => {
+      reconAbortRef.current?.abort();
+    };
+  }, [site.id]);
 
   const extensionPlugins = useMemo(
     () => getExtensionPlugins(data).filter((item) => item.supported),
@@ -384,6 +398,75 @@ export const PluginsView: React.FC<Props> = ({
     }
   }
 
+  async function handleExecuteRecon(payload: ReconFormSubmitPayload) {
+    if (offlineCachedMode) return;
+    const targetId = 'net.recon';
+    reconAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    reconAbortRef.current = ctrl;
+    setExecutingPluginId(targetId);
+    setExecErrorByPlugin((prev) => ({ ...prev, [targetId]: '' }));
+    try {
+      let nextState: ReconResultState;
+      switch (payload.action) {
+        case 'dns_bulk':
+          nextState = {
+            action: 'dns_bulk',
+            response: await api.reconDNSBulk(site.id, payload.request, ctrl.signal),
+          };
+          break;
+        case 'dns_query':
+          nextState = {
+            action: 'dns_query',
+            response: await api.reconDNSQuery(site.id, payload.request, ctrl.signal),
+          };
+          break;
+        case 'udp_probe':
+          nextState = {
+            action: 'udp_probe',
+            response: await api.reconUDPProbe(site.id, payload.request, ctrl.signal),
+          };
+          break;
+        case 'smb_probe':
+          nextState = {
+            action: 'smb_probe',
+            response: await api.reconSMBProbe(site.id, payload.request, ctrl.signal),
+          };
+          break;
+        case 'netbios_probe':
+          nextState = {
+            action: 'netbios_probe',
+            response: await api.reconNetBIOSProbe(site.id, payload.request, ctrl.signal),
+          };
+          break;
+        case 'oxid_probe':
+          nextState = {
+            action: 'oxid_probe',
+            response: await api.reconOXIDProbe(site.id, payload.request, ctrl.signal),
+          };
+          break;
+        case 'ms17_probe':
+          nextState = {
+            action: 'ms17_probe',
+            response: await api.reconMS17Probe(site.id, payload.request, ctrl.signal),
+          };
+          break;
+      }
+      if (!ctrl.signal.aborted) {
+        setLastReconResult(nextState);
+      }
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setExecErrorByPlugin((prev) => ({ ...prev, [targetId]: formatErrorHint(err) }));
+      }
+    } finally {
+      if (reconAbortRef.current === ctrl) {
+        reconAbortRef.current = null;
+      }
+      setExecutingPluginId((prev) => (prev === targetId ? null : prev));
+    }
+  }
+
   function renderSelectedForm() {
     if (!selectedPluginId) return null;
     const isExecuting = executingPluginId === selectedPluginId;
@@ -424,6 +507,15 @@ export const PluginsView: React.FC<Props> = ({
               disabled={formDisabled}
               executing={isExecuting}
               onExecute={handleExecutePlugin}
+            />
+          );
+        case 'net.recon':
+          return (
+            <ReconForm
+              key={selectedExtension.plugin_id}
+              disabled={formDisabled}
+              executing={isExecuting}
+              onExecute={handleExecuteRecon}
             />
           );
         default:
@@ -763,6 +855,9 @@ export const PluginsView: React.FC<Props> = ({
                     response={activeExecResult}
                     onOpenPathInFiles={onOpenPathInFiles}
                   />
+                )}
+                {selectedPluginId === 'net.recon' && lastReconResult && (
+                  <ReconResultCard state={lastReconResult} />
                 )}
               </>
             ) : (

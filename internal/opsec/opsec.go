@@ -22,6 +22,13 @@ const (
 	OperationFileSetAttr      = "file.setattr"
 	OperationFileTransfer     = "file.transfer"
 	OperationPortScan         = "net.port_scan"
+	OperationDNSBulk          = "net.dns_bulk"
+	OperationDNSQuery         = "net.dns_query"
+	OperationUDPProbe         = "net.udp_probe"
+	OperationSMBProbe         = "net.smb_probe"
+	OperationNetBIOSProbe     = "net.netbios_probe"
+	OperationOXIDProbe        = "net.oxid_probe"
+	OperationMS17Probe        = "net.ms17_probe"
 	OperationProcNet          = "net.procnet"
 	OperationHTTPRepeater     = "net.http_repeater"
 	OperationTransportUpgrade = "transport.upgrade"
@@ -53,6 +60,13 @@ var catalog = []Operation{
 	{ID: OperationFileSetAttr, Title: "Remote file attribute change", Warning: "Modifies target file permissions or timestamps via chmod/utimes; updates inode status-change metadata and audit events.", NoOpsec: true},
 	{ID: OperationFileTransfer, Title: "File transfer retry", Warning: "Resumes or restarts an asynchronous file transfer; generates multi-chunk network traffic and writes staged data on upload tasks.", NoOpsec: true},
 	{ID: OperationPortScan, Title: "Risk port scan", Warning: "Initiates concurrent outbound TCP connection probes from the target; connection bursts are observable in firewall logs and IDS.", NoOpsec: true},
+	{ID: OperationDNSBulk, Title: "Bulk DNS resolution", Warning: "Sends DNS queries for multiple names from the target host; generates resolver traffic and upstream query logs.", NoOpsec: true},
+	{ID: OperationDNSQuery, Title: "DNS record query", Warning: "Sends a targeted DNS record query from the target host; produces resolver lookups and authoritative server query logs.", NoOpsec: true},
+	{ID: OperationUDPProbe, Title: "UDP datagram probe", Warning: "Transmits UDP datagrams to a target port from the target host; creates egress datagrams recorded by firewall and IDS sensors.", NoOpsec: true},
+	{ID: OperationSMBProbe, Title: "SMB negotiation probe", Warning: "Opens a TCP connection and performs an SMB dialect negotiation on the target host; produces service connection and SMB negotiation logs.", NoOpsec: true},
+	{ID: OperationNetBIOSProbe, Title: "NetBIOS node status probe", Warning: "Sends a NetBIOS node status request over UDP from the target host; generates egress datagrams and NBNS query records.", NoOpsec: true},
+	{ID: OperationOXIDProbe, Title: "DCOM OXID resolver probe", Warning: "Binds to the DCOM session service and requests an OXID resolver response; generates endpoint mapper and RPC service audit events.", NoOpsec: true},
+	{ID: OperationMS17Probe, Title: "MS17 SMB pipe probe", Warning: "Negotiates SMB extended security and inspects named pipe state for MS17-010 exposure; produces SMB session and pipe access logs.", NoOpsec: true},
 	{ID: OperationProcNet, Title: "Network connection table inspection", Warning: "Enumerates processes and socket tables (/proc, Win32 process/token APIs, or fallback ps/lsof/tasklist/netstat subprocesses).", NoOpsec: true},
 	{ID: OperationHTTPRepeater, Title: "HTTP request replay", Warning: "Originates outbound HTTP/HTTPS requests from the target process; leaves DNS lookups, egress connections, and upstream access logs.", NoOpsec: true},
 	{ID: OperationTransportUpgrade, Title: "Stream transport upgrade", Warning: "Loads stream bridge extensions and upgrades the session to persistent WebSocket or HTTP duplex streaming, altering network traffic patterns.", NoOpsec: true},
@@ -89,6 +103,15 @@ var routeOperations = map[string]string{
 	"POST /api/sites/{id}/files/transfers/upload":                    OperationFileUpload,
 	"POST /api/sites/{id}/files/transfers/{taskId}/retry":            OperationFileTransfer,
 	"POST /api/sites/{id}/portscan":                                  OperationPortScan,
+	"POST /api/sites/{id}/portscan/cidr":                             OperationPortScan,
+	"POST /api/sites/{id}/portscan/cidr/{taskId}/cancel":             OperationPortScan,
+	"POST /api/sites/{id}/recon/dns-bulk":                            OperationDNSBulk,
+	"POST /api/sites/{id}/recon/dns-query":                           OperationDNSQuery,
+	"POST /api/sites/{id}/recon/udp-probe":                           OperationUDPProbe,
+	"POST /api/sites/{id}/recon/smb-probe":                           OperationSMBProbe,
+	"POST /api/sites/{id}/recon/netbios-probe":                       OperationNetBIOSProbe,
+	"POST /api/sites/{id}/recon/oxid-probe":                          OperationOXIDProbe,
+	"POST /api/sites/{id}/recon/ms17-probe":                          OperationMS17Probe,
 	"POST /api/sites/{id}/procnet":                                   OperationProcNet,
 	"POST /api/sites/{id}/http-repeater":                             OperationHTTPRepeater,
 	"POST /api/sites/{id}/transport/upgrade":                         OperationTransportUpgrade,
@@ -121,6 +144,13 @@ var toolOperations = map[string]string{
 	"file_archive":           OperationFileWrite,
 	"file_archive_extract":   OperationFileWrite,
 	"scan_risk_ports":        OperationPortScan,
+	"dns_bulk":               OperationDNSBulk,
+	"dns_query":              OperationDNSQuery,
+	"udp_probe":              OperationUDPProbe,
+	"smb_probe":              OperationSMBProbe,
+	"netbios_probe":          OperationNetBIOSProbe,
+	"oxid_probe":             OperationOXIDProbe,
+	"ms17_probe":             OperationMS17Probe,
 	"inspect_process_ports":  OperationProcNet,
 	"send_http_request":      OperationHTTPRepeater,
 	"upgrade_site_transport": OperationTransportUpgrade,

@@ -684,5 +684,6 @@ func runPHPEdgeAPCuSharedCache(t *testing.T, ctx context.Context, target phpMatr
 	assertPHPMatrixDBManagerAllActions(t, ctx, env, actor, site.ID)
 	assertPHPMatrixDBInspector(t, ctx, env, actor, site.ID)
 	assertPHPMatrixArchivePack(t, ctx, env, actor, site.ID, target)
+	assertPHPMatrixReconAllActions(t, ctx, env, actor, site.ID)
 	assertPHPMatrixPluginLifecycle(t, ctx, env, actor, site.ID, target)
 }

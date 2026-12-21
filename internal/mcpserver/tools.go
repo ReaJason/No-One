@@ -28,6 +28,7 @@ import (
 	"noone/internal/portscan"
 	"noone/internal/privilege"
 	"noone/internal/procnet"
+	"noone/internal/recon"
 	"noone/internal/store"
 )
 
@@ -101,6 +102,7 @@ func (s *Server) toolsForOpsec(opsecEnabled bool) []ToolSpec {
 	specs = append(specs, s.diagTools()...)
 	specs = append(specs, s.diagPluginTools()...)
 	specs = append(specs, s.portScanTools()...)
+	specs = append(specs, s.reconTools()...)
 	specs = append(specs, s.procNetTools()...)
 	specs = append(specs, s.httpRepeaterTools()...)
 	specs = append(specs, s.javaContainerTools()...)
@@ -244,6 +246,52 @@ type scanRiskPortsArgs struct {
 	IncludeCommonRiskPorts bool   `json:"include_common_risk_ports,omitempty" jsonschema:"Include built-in common high-risk ports in addition to explicit ports"`
 	TimeoutMS              int    `json:"timeout_ms,omitempty" jsonschema:"Per-port TCP connect timeout in milliseconds (100-5000, default 800)"`
 	Concurrency            int    `json:"concurrency,omitempty" jsonschema:"Maximum concurrent TCP probes (1-128, default 64)"`
+	GrabBanners            bool   `json:"grab_banners,omitempty" jsonschema:"Capture TCP service banners from open ports after the port scan"`
+	Fingerprint            bool   `json:"fingerprint,omitempty" jsonschema:"Identify service product and version fingerprints from open ports and banners"`
+	BannerTimeoutMS        int    `json:"banner_timeout_ms,omitempty" jsonschema:"Banner capture timeout per open port in milliseconds (100-5000)"`
+	BannerMaxBytes         int    `json:"banner_max_bytes,omitempty" jsonschema:"Maximum banner bytes to read per open port (64-8192)"`
+	UDPProbePorts          []int  `json:"udp_probe_ports,omitempty" jsonschema:"Optional UDP ports to probe from the site after the TCP scan (max 256)"`
+	UDPPayloadHex          string `json:"udp_payload_hex,omitempty" jsonschema:"Optional hexadecimal UDP probe payload, mutually exclusive with udp_payload_text"`
+	UDPPayloadText         string `json:"udp_payload_text,omitempty" jsonschema:"Optional UTF-8 UDP probe payload, mutually exclusive with udp_payload_hex"`
+	UDPTimeoutMS           int    `json:"udp_timeout_ms,omitempty" jsonschema:"UDP probe response timeout in milliseconds (100-10000)"`
+	UDPMaxBytes            int    `json:"udp_max_bytes,omitempty" jsonschema:"Maximum UDP response bytes to capture (64-65536)"`
+	EnhancedBudgetMS       int    `json:"enhanced_budget_ms,omitempty" jsonschema:"Overall time budget for banner, fingerprint, and UDP enhancement in milliseconds (300-15000)"`
+}
+
+type reconDNSBulkArgs struct {
+	SiteID      string   `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
+	Names       []string `json:"names" jsonschema:"DNS names to resolve in bulk (1-256 entries)"`
+	RecordType  string   `json:"record_type,omitempty" jsonschema:"DNS record type: A (default), AAAA, CNAME, MX, TXT, NS, PTR, SRV, CAA, SOA, or ANY"`
+	Server      string   `json:"server,omitempty" jsonschema:"Optional DNS resolver IP or host; empty uses the target host resolver"`
+	ServerPort  int      `json:"server_port,omitempty" jsonschema:"DNS resolver port (default 53)"`
+	TimeoutMS   int      `json:"timeout_ms,omitempty" jsonschema:"Per-name DNS timeout in milliseconds (100-10000, default 3000)"`
+	Concurrency int      `json:"concurrency,omitempty" jsonschema:"Concurrent DNS query count (1-32, default 8)"`
+}
+
+type reconDNSQueryArgs struct {
+	SiteID     string `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
+	Name       string `json:"name" jsonschema:"DNS name to query"`
+	RecordType string `json:"record_type,omitempty" jsonschema:"DNS record type: A (default), AAAA, CNAME, MX, TXT, NS, PTR, SRV, CAA, SOA, or ANY"`
+	Server     string `json:"server,omitempty" jsonschema:"Optional DNS resolver IP or host; empty uses the target host resolver"`
+	ServerPort int    `json:"server_port,omitempty" jsonschema:"DNS resolver port (default 53)"`
+	TimeoutMS  int    `json:"timeout_ms,omitempty" jsonschema:"DNS query timeout in milliseconds (100-10000, default 3000)"`
+}
+
+type reconUDPProbeArgs struct {
+	SiteID      string `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
+	Host        string `json:"host" jsonschema:"Target host or IP address for the UDP datagram"`
+	Port        int    `json:"port" jsonschema:"Target UDP port (1-65535)"`
+	PayloadHex  string `json:"payload_hex,omitempty" jsonschema:"Optional hexadecimal UDP payload, mutually exclusive with payload_text"`
+	PayloadText string `json:"payload_text,omitempty" jsonschema:"Optional UTF-8 UDP payload, mutually exclusive with payload_hex"`
+	TimeoutMS   int    `json:"timeout_ms,omitempty" jsonschema:"Response timeout in milliseconds (100-10000, default 1500)"`
+	MaxBytes    int    `json:"max_bytes,omitempty" jsonschema:"Maximum response bytes to capture (64-65536, default 4096)"`
+}
+
+type reconHostPortProbeArgs struct {
+	SiteID    string `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
+	Host      string `json:"host" jsonschema:"Target host or IP address for the protocol probe"`
+	Port      int    `json:"port,omitempty" jsonschema:"Optional target port; defaults to the protocol standard port"`
+	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"Probe timeout in milliseconds (200-15000)"`
 }
 
 type inspectProcessPortsArgs struct {
@@ -1024,6 +1072,222 @@ func (s *Server) portScanTools() []ToolSpec {
 					IncludeCommonRiskPorts: args.IncludeCommonRiskPorts,
 					TimeoutMS:              args.TimeoutMS,
 					Concurrency:            args.Concurrency,
+					GrabBanners:            args.GrabBanners,
+					Fingerprint:            args.Fingerprint,
+					BannerTimeoutMS:        args.BannerTimeoutMS,
+					BannerMaxBytes:         args.BannerMaxBytes,
+					UDPProbePorts:          args.UDPProbePorts,
+					UDPPayloadHex:          args.UDPPayloadHex,
+					UDPPayloadText:         args.UDPPayloadText,
+					UDPTimeoutMS:           args.UDPTimeoutMS,
+					UDPMaxBytes:            args.UDPMaxBytes,
+					EnhancedBudgetMS:       args.EnhancedBudgetMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
+func (s *Server) reconTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"dns_bulk",
+			"Resolve multiple DNS names from a target site in bulk with a selected record type via the net.recon plugin (requires per-site port:scan authorization).",
+			"recon",
+			app.ScopePortScan,
+			[]string{"net.dns_bulk", "mcp.dns_bulk"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args reconDNSBulkArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				target := ""
+				if len(args.Names) > 0 {
+					target = strings.TrimSpace(args.Names[0])
+				}
+				if _, denied := s.authorizePluginTool(ctx, actor, "dns_bulk", args.SiteID, target, app.ScopePortScan); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ReconDNSBulk(ctx, actor, args.SiteID, recon.DNSBulkRequest{
+					Names:       recon.StringList(args.Names),
+					RecordType:  args.RecordType,
+					Server:      args.Server,
+					ServerPort:  args.ServerPort,
+					TimeoutMS:   args.TimeoutMS,
+					Concurrency: args.Concurrency,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"dns_query",
+			"Query a single DNS name for a specific record type from a target site via the net.recon plugin (requires per-site port:scan authorization).",
+			"recon",
+			app.ScopePortScan,
+			[]string{"net.dns_query", "mcp.dns_query"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args reconDNSQueryArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "dns_query", args.SiteID, strings.TrimSpace(args.Name), app.ScopePortScan); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ReconDNSQuery(ctx, actor, args.SiteID, recon.DNSQueryRequest{
+					Name:       args.Name,
+					RecordType: args.RecordType,
+					Server:     args.Server,
+					ServerPort: args.ServerPort,
+					TimeoutMS:  args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"udp_probe",
+			"Send a UDP datagram to a target port from a site and capture the response bytes via the net.recon plugin (requires per-site port:scan authorization).",
+			"recon",
+			app.ScopePortScan,
+			[]string{"net.udp_probe", "mcp.udp_probe"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args reconUDPProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "udp_probe", args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ReconUDPProbe(ctx, actor, args.SiteID, recon.UDPProbeRequest{
+					Host:        args.Host,
+					Port:        args.Port,
+					PayloadHex:  args.PayloadHex,
+					PayloadText: args.PayloadText,
+					TimeoutMS:   args.TimeoutMS,
+					MaxBytes:    args.MaxBytes,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"smb_probe",
+			"Negotiate SMB and inspect dialect, signing, capabilities, and security blob from a target site via the net.recon plugin (requires per-site port:scan authorization).",
+			"recon",
+			app.ScopePortScan,
+			[]string{"net.smb_probe", "mcp.smb_probe"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args reconHostPortProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "smb_probe", args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ReconSMBProbe(ctx, actor, args.SiteID, recon.HostPortRequest{
+					Host:      args.Host,
+					Port:      args.Port,
+					TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"netbios_probe",
+			"Query NetBIOS node status for names, workgroup, and MAC address from a target site via the net.recon plugin (requires per-site port:scan authorization).",
+			"recon",
+			app.ScopePortScan,
+			[]string{"net.netbios_probe", "mcp.netbios_probe"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args reconHostPortProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "netbios_probe", args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ReconNetBIOSProbe(ctx, actor, args.SiteID, recon.HostPortRequest{
+					Host:      args.Host,
+					Port:      args.Port,
+					TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"oxid_probe",
+			"Resolve DCOM OXID endpoint bindings through the target IRemoteSCMActivator interface via the net.recon plugin (requires per-site port:scan authorization).",
+			"recon",
+			app.ScopePortScan,
+			[]string{"net.oxid_probe", "mcp.oxid_probe"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args reconHostPortProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "oxid_probe", args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ReconOXIDProbe(ctx, actor, args.SiteID, recon.HostPortRequest{
+					Host:      args.Host,
+					Port:      args.Port,
+					TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"ms17_probe",
+			"Inspect SMB extended security and named pipe state for MS17-010 exposure from a target site via the net.recon plugin (requires per-site port:scan authorization).",
+			"recon",
+			app.ScopePortScan,
+			[]string{"net.ms17_probe", "mcp.ms17_probe"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args reconHostPortProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "ms17_probe", args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ReconMS17Probe(ctx, actor, args.SiteID, recon.HostPortRequest{
+					Host:      args.Host,
+					Port:      args.Port,
+					TimeoutMS: args.TimeoutMS,
 				})
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {

@@ -43,6 +43,7 @@ import (
 	"noone/internal/portscan"
 	"noone/internal/privilege"
 	"noone/internal/procnet"
+	"noone/internal/recon"
 	"noone/internal/scriptgen"
 	"noone/internal/store"
 )
@@ -171,6 +172,12 @@ type Service struct {
 	onSiteChange  func(siteID string)
 	privileges    *privilege.Manager
 	dbMgr         *dbmanager.Manager
+
+	cidrMu      sync.Mutex
+	cidrTasks   map[string]*portScanCIDRTaskRuntime
+	cidrClosed  bool
+	cidrWG      sync.WaitGroup
+	cidrFinalMu sync.Mutex
 }
 
 func (s *Service) SetSiteChangeListener(fn func(siteID string)) {
@@ -311,6 +318,8 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return cmdexec.PluginVer, nil
 	case portscan.PluginID:
 		return portscan.PluginVer, nil
+	case recon.PluginID:
+		return recon.PluginVer, nil
 	case procnet.PluginID:
 		return procnet.PluginVer, nil
 	case httprepeater.PluginID:
@@ -787,6 +796,14 @@ func Open(opts Options) (*Service, error) {
 		}
 		return nil, fmt.Errorf("recover interrupted database export jobs: %w", err)
 	}
+	recoveredCIDRTasks, err := st.RecoverInterruptedPortScanCIDRTaskRecords(context.Background())
+	if err != nil {
+		_ = st.Close()
+		if lf != nil {
+			releaseFileLock(lf)
+		}
+		return nil, fmt.Errorf("recover interrupted port scan CIDR tasks: %w", err)
+	}
 
 	pingT := opts.PingTimeout
 	if pingT <= 0 {
@@ -812,6 +829,7 @@ func Open(opts Options) (*Service, error) {
 		pluginClients:  make(map[string]*cachedPluginClient),
 		sessions:       session.NewManager(),
 		draftPSKs:      make(map[string]draftPSKEntry),
+		cidrTasks:      make(map[string]*portScanCIDRTaskRuntime),
 	}
 	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)
 	svc.transfers = newTransferManager(svc, opts.WorkspaceDir)
@@ -820,6 +838,7 @@ func Open(opts Options) (*Service, error) {
 		_ = svc.Close()
 		return nil, fmt.Errorf("sync builtin traffic profiles: %w", err)
 	}
+	svc.recoverPortScanCIDRTaskHistories(context.Background(), recoveredCIDRTasks)
 	return svc, nil
 }
 
@@ -883,6 +902,7 @@ func (s *Service) resolveTrafficProfile(ctx context.Context, id string) (*traffi
 }
 
 func (s *Service) Close() error {
+	s.closePortScanCIDRTasks(10 * time.Second)
 	if s.privileges != nil {
 		s.privileges.CleanupAll(context.Background())
 	}
@@ -4786,22 +4806,53 @@ func (s *Service) ListRiskPortCatalog() []portscan.RiskPortSpec {
 	return portscan.CommonRiskPorts()
 }
 
-func (s *Service) ScanPorts(ctx context.Context, actor Actor, siteID string, req portscan.ScanRequest) (*portscan.ScanResponse, error) {
+func applyPortScanRequestDefaults(req *portscan.ScanRequest) {
 	if strings.TrimSpace(req.IP) == "" {
 		req.IP = portscan.DefaultIP
 	}
 	if len(req.Ports) == 0 && strings.TrimSpace(req.PortsExpr) == "" && !req.IncludeCommonRiskPorts {
 		req.IncludeCommonRiskPorts = true
 	}
+}
 
-	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopePortScan, nil)
+func portScanActivityParams(req portscan.ScanRequest) map[string]any {
 	params := map[string]any{
 		"ip":                        strings.TrimSpace(req.IP),
 		"include_common_risk_ports": req.IncludeCommonRiskPorts,
 		"timeout_ms":                req.TimeoutMS,
 		"concurrency":               req.Concurrency,
 	}
+	if req.GrabBanners {
+		params["grab_banners"] = true
+	}
+	if req.Fingerprint {
+		params["fingerprint"] = true
+	}
+	if req.BannerTimeoutMS > 0 {
+		params["banner_timeout_ms"] = req.BannerTimeoutMS
+	}
+	if req.BannerMaxBytes > 0 {
+		params["banner_max_bytes"] = req.BannerMaxBytes
+	}
+	if len(req.UDPProbePorts) > 0 {
+		params["udp_probe_ports"] = req.UDPProbePorts
+	}
+	if req.UDPTimeoutMS > 0 {
+		params["udp_timeout_ms"] = req.UDPTimeoutMS
+	}
+	if req.UDPMaxBytes > 0 {
+		params["udp_max_bytes"] = req.UDPMaxBytes
+	}
+	if req.EnhancedBudgetMS > 0 {
+		params["enhanced_budget_ms"] = req.EnhancedBudgetMS
+	}
+	return params
+}
 
+func (s *Service) ScanPorts(ctx context.Context, actor Actor, siteID string, req portscan.ScanRequest) (*portscan.ScanResponse, error) {
+	applyPortScanRequestDefaults(&req)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopePortScan, nil)
+	params := portScanActivityParams(req)
 	catalog, _, catalogErr := s.EffectiveRiskPortCatalog(ctx)
 	if catalogErr != nil {
 		s.logActivityWithDetails(ctx, actor, "net.port_scan", siteID, strings.TrimSpace(req.IP), "allow", errorCodeOf(catalogErr), &store.ActivityDetails{
@@ -4813,35 +4864,67 @@ func (s *Service) ScanPorts(ctx context.Context, actor Actor, siteID string, req
 		})
 		return nil, catalogErr
 	}
+	return s.scanHost(ctx, actor, siteID, req, catalog, params, authScope, true, true)
+}
 
+func portScanRemoteTimeout(base time.Duration, norm portscan.NormalizedScan) time.Duration {
+	pluginBudget := norm.DeadlineMS + 4000
+	if norm.Enhanced {
+		budget := norm.EnhancedBudgetMS
+		if norm.DeadlineMS+budget > 26000 {
+			budget = max(portscan.MinEnhancedBudgetMS, 26000-norm.DeadlineMS)
+		}
+		pluginBudget = max(pluginBudget, norm.DeadlineMS+budget+2000)
+	}
+	timeout := time.Duration(min(pluginBudget, 26000))*time.Millisecond + 6*time.Second
+	return max(base, timeout)
+}
+
+func (s *Service) scanHost(ctx context.Context, actor Actor, siteID string, req portscan.ScanRequest, catalog []portscan.RiskPortSpec, params map[string]any, authScope *store.ActivityAuthScope, recordHistory, logActivity bool) (*portscan.ScanResponse, error) {
 	norm, normErr := portscan.NormalizeRequestWithCatalog(req, catalog)
-	if normErr == nil {
+	if normErr == nil && logActivity {
 		params["ip"] = norm.IP
 		params["port_count"] = len(norm.Ports)
 		params["timeout_ms"] = norm.TimeoutMS
 		params["concurrency"] = norm.Concurrency
+		params["enhanced"] = norm.Enhanced
+		if norm.Enhanced {
+			params["grab_banners"] = norm.GrabBanners
+			params["fingerprint"] = norm.Fingerprint
+			params["banner_timeout_ms"] = norm.BannerTimeoutMS
+			params["banner_max_bytes"] = norm.BannerMaxBytes
+			params["udp_probe_ports"] = norm.UDPProbePorts
+			params["udp_payload_hex"] = norm.UDPPayloadHex
+			params["udp_timeout_ms"] = norm.UDPTimeoutMS
+			params["udp_max_bytes"] = norm.UDPMaxBytes
+			params["enhanced_budget_ms"] = norm.EnhancedBudgetMS
+		}
 	}
 	if normErr != nil {
-		s.logActivityWithDetails(ctx, actor, "net.port_scan", siteID, strings.TrimSpace(req.IP), "deny", errorCodeOf(normErr), &store.ActivityDetails{
-			Summary:    "Risk port scan rejected due to invalid input",
-			Params:     params,
-			TargetPath: strings.TrimSpace(req.IP),
-			AuthScope:  authScope,
-			Result:     errorResultDetails(normErr),
-		})
+		if logActivity {
+			s.logActivityWithDetails(ctx, actor, "net.port_scan", siteID, strings.TrimSpace(req.IP), "deny", errorCodeOf(normErr), &store.ActivityDetails{
+				Summary:    "Risk port scan rejected due to invalid input",
+				Params:     params,
+				TargetPath: strings.TrimSpace(req.IP),
+				AuthScope:  authScope,
+				Result:     errorResultDetails(normErr),
+			})
+		}
 		return nil, normErr
 	}
 
-	timeout := max(s.fileTimeout, time.Duration(norm.DeadlineMS)*time.Millisecond+6*time.Second)
+	timeout := portScanRemoteTimeout(s.fileTimeout, norm)
 	call, err := s.newRemotePluginClient(ctx, siteID, timeout)
 	if err != nil {
-		s.logActivityWithDetails(ctx, actor, "net.port_scan", siteID, norm.IP, "deny", errorCodeOf(err), &store.ActivityDetails{
-			Summary:    "Risk port scan denied or failed",
-			Params:     params,
-			TargetPath: norm.IP,
-			AuthScope:  authScope,
-			Result:     errorResultDetails(err),
-		})
+		if logActivity {
+			s.logActivityWithDetails(ctx, actor, "net.port_scan", siteID, norm.IP, "deny", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Risk port scan denied or failed",
+				Params:     params,
+				TargetPath: norm.IP,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(err),
+			})
+		}
 		return nil, err
 	}
 	defer call.cancel()
@@ -4851,56 +4934,73 @@ func (s *Service) ScanPorts(ctx context.Context, actor Actor, siteID string, req
 	if err != nil {
 		if errors.Is(err, assets.ErrUnsupportedRuntime) {
 			pErr := &portscan.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("net.port_scan plugin is not available for runtime %q", site.Runtime)}
-			s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, norm.IP, "deny", pErr.Code, &store.ActivityDetails{
-				Summary:    "Risk port scan unsupported on site runtime",
+			if logActivity {
+				s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, norm.IP, "deny", pErr.Code, &store.ActivityDetails{
+					Summary:    "Risk port scan unsupported on site runtime",
+					Params:     params,
+					TargetPath: norm.IP,
+					AuthScope:  authScope,
+					Result:     errorResultDetails(pErr),
+				})
+			}
+			return nil, pErr
+		}
+		if logActivity {
+			s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, norm.IP, "allow", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Risk port scan failed to resolve plugin artifact",
 				Params:     params,
 				TargetPath: norm.IP,
 				AuthScope:  authScope,
-				Result:     errorResultDetails(pErr),
+				Result:     errorResultDetails(err),
 			})
-			return nil, pErr
 		}
-		s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, norm.IP, "allow", errorCodeOf(err), &store.ActivityDetails{
-			Summary:    "Risk port scan failed to resolve plugin artifact",
-			Params:     params,
-			TargetPath: norm.IP,
-			AuthScope:  authScope,
-			Result:     errorResultDetails(err),
-		})
 		return nil, err
 	}
 
 	cli := portscan.NewClient(pc, payload, entry)
 	resp, err := cli.ScanWithCatalogContext(reqCtx, req, catalog)
 	if err != nil {
-		s.recordPortScanHistory(site.ID, req, norm.IP, norm.TimeoutMS, norm.Concurrency, nil, err)
-		s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, norm.IP, "allow", errorCodeOf(err), &store.ActivityDetails{
-			Summary:    "Risk port scan failed",
-			Params:     params,
-			TargetPath: norm.IP,
-			AuthScope:  authScope,
-			Result:     errorResultDetails(err),
-		})
+		if recordHistory {
+			s.recordPortScanHistory(site.ID, req, norm.IP, norm.TimeoutMS, norm.Concurrency, nil, err)
+		}
+		if logActivity {
+			s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, norm.IP, "allow", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Risk port scan failed",
+				Params:     params,
+				TargetPath: norm.IP,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(err),
+			})
+		}
 		return nil, err
 	}
-	s.recordPortScanHistory(site.ID, req, norm.IP, norm.TimeoutMS, norm.Concurrency, resp, nil)
+	if recordHistory {
+		s.recordPortScanHistory(site.ID, req, norm.IP, norm.TimeoutMS, norm.Concurrency, resp, nil)
+	}
 
-	s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, resp.IP, "allow", "ok", &store.ActivityDetails{
-		Summary:    fmt.Sprintf("Scanned %d ports on %s (%d open)", resp.Summary.CheckedCount, resp.IP, resp.Summary.OpenCount),
-		Params:     params,
-		TargetPath: resp.IP,
-		AuthScope:  authScope,
-		Result: map[string]any{
-			"open_count":     resp.Summary.OpenCount,
-			"critical_count": resp.Summary.CriticalCount,
-			"high_count":     resp.Summary.HighCount,
-			"medium_count":   resp.Summary.MediumCount,
-			"checked_count":  resp.Summary.CheckedCount,
-			"duration_ms":    resp.DurationMS,
-			"backend":        resp.Backend,
-			"truncated":      resp.Truncated,
-		},
-	})
+	if logActivity {
+		s.logActivityWithDetails(ctx, actor, "net.port_scan", site.ID, resp.IP, "allow", "ok", &store.ActivityDetails{
+			Summary:    fmt.Sprintf("Scanned %d ports on %s (%d open)", resp.Summary.CheckedCount, resp.IP, resp.Summary.OpenCount),
+			Params:     params,
+			TargetPath: resp.IP,
+			AuthScope:  authScope,
+			Result: map[string]any{
+				"open_count":          resp.Summary.OpenCount,
+				"critical_count":      resp.Summary.CriticalCount,
+				"high_count":          resp.Summary.HighCount,
+				"medium_count":        resp.Summary.MediumCount,
+				"checked_count":       resp.Summary.CheckedCount,
+				"duration_ms":         resp.DurationMS,
+				"backend":             resp.Backend,
+				"truncated":           resp.Truncated,
+				"enhanced":            resp.Enhanced,
+				"banner_count":        resp.Summary.BannerCount,
+				"fingerprint_count":   resp.Summary.FingerprintCount,
+				"udp_probe_count":     resp.Summary.UDPProbeCount,
+				"udp_responded_count": resp.Summary.UDPRespondedCount,
+			},
+		})
+	}
 	return resp, nil
 }
 
@@ -5352,7 +5452,8 @@ func BuiltinPluginCategory(pluginID string) string {
 	case assets.PluginIDEgressProbe,
 		assets.PluginIDMemoryDump,
 		assets.PluginIDBytecodeLoader,
-		assets.PluginIDShiroKey:
+		assets.PluginIDShiroKey,
+		recon.PluginID:
 		return PluginCategoryExtension
 	default:
 		return PluginCategoryBuiltin
@@ -5445,6 +5546,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{fsmanager.PluginID, fsmanager.PluginVer, "Remote directory listing, chunked upload/download, text/binary read & write"},
 		{cmdexec.PluginID, cmdexec.PluginVer, "Remote command execution with working directory tracking and timeout enforcement"},
 		{portscan.PluginID, portscan.PluginVer, "High-concurrency TCP risk port detection with compact binary wire encoding across all 5 runtimes"},
+		{recon.PluginID, recon.PluginVer, "Unified DNS resolution, UDP probing, and SMB, NetBIOS, OXID, and MS17 protocol probes across all 5 runtimes"},
 		{procnet.PluginID, procnet.PluginVer, "Process list and network port collection with PID correlation and gzip transport across all 5 runtimes"},
 		{httprepeater.PluginID, httprepeater.PluginVer, "HTTP/HTTPS request builder and repeater executing from target host across all 5 runtimes"},
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
@@ -5909,6 +6011,8 @@ func builtinPluginExecDefaultTimeoutMS(pluginID string) uint32 {
 		return 30000
 	case assets.PluginIDShiroKey:
 		return 15000
+	case recon.PluginID:
+		return 30000
 	default:
 		return 0
 	}
@@ -6386,6 +6490,12 @@ func errorCodeOf(err error) string {
 	}
 	if pe, ok := errors.AsType[*portscan.Error](err); ok {
 		if code := strings.TrimSpace(pe.Code); code != "" {
+			return code
+		}
+		return "error"
+	}
+	if re, ok := errors.AsType[*recon.Error](err); ok {
+		if code := strings.TrimSpace(re.Code); code != "" {
 			return code
 		}
 		return "error"

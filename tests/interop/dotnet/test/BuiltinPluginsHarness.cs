@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 
 public static class BuiltinPluginsHarness
 {
@@ -71,6 +72,32 @@ public static class BuiltinPluginsHarness
                     output = new Dictionary<string, object>();
                     if (!plugin.Equals(new object[] { "exec", argsMap, output }) || !Equals(output["ok"], "0") || !Equals(output["error_code"], "permission_denied")) return 51;
                 }
+                else if (path.IndexOf("Recon", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    argsMap = new Dictionary<string, object> { { "a", "bogus_action" } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 70;
+                    if (!Equals(output["ok"], "0") || !Equals(output["error_code"], "invalid_action")) return 71;
+                    UdpClient tmpUdp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+                    int closedUdpPort = ((IPEndPoint)tmpUdp.Client.LocalEndPoint).Port;
+                    tmpUdp.Close();
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "a", "udp_probe" }, { "h", "127.0.0.1" }, { "p", closedUdpPort },
+                        { "ph", "00ff" }, { "t", 200 }, { "m", 256 }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 72;
+                    object reconResultObj = output.ContainsKey("result") ? output["result"] : null;
+                    string reconJson = reconResultObj as string ?? (reconResultObj is byte[] reconResultBytes ? Encoding.UTF8.GetString(reconResultBytes) : "");
+                    if (!Equals(output["ok"], "1") || reconJson.IndexOf("\"action\":\"udp_probe\"", StringComparison.Ordinal) < 0 || reconJson.IndexOf("\"sent_bytes\":2", StringComparison.Ordinal) < 0)
+                    {
+                        Console.Error.WriteLine("net.recon udp_probe mismatch: " + reconJson);
+                        return 73;
+                    }
+                    try { VerifyNetFixtureRecon(plugin); }
+                    catch (Exception ex) { Console.Error.WriteLine("net.recon fixture failed: " + ex.Message); return 74; }
+                }
                 else if (path.IndexOf("PortScan", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     TcpListener openSrv = new TcpListener(IPAddress.Loopback, 0);
@@ -94,6 +121,8 @@ public static class BuiltinPluginsHarness
                         if (openBytes == null || openBytes.Length != 2 || ((openBytes[0] << 8) | openBytes[1]) != openPort) return 12;
                     }
                     finally { openSrv.Stop(); }
+                    try { VerifyNetFixturePortScan(plugin); }
+                    catch (Exception ex) { Console.Error.WriteLine("net.port_scan fixture failed: " + ex.Message); return 90; }
                 }
                 else if (path.IndexOf("DiagSysInfo", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
@@ -399,10 +428,471 @@ public static class BuiltinPluginsHarness
                     }
                 }
             }
-            Console.WriteLine("Verified fs.manager, cmd.exec, net.port_scan, diag.sys_info, sys.proc_net, net.http_repeater, db.manager and db.inspector nested NTLV ABI and stream entry");
+            Console.WriteLine("Verified fs.manager, cmd.exec, net.port_scan, net.recon, diag.sys_info, sys.proc_net, net.http_repeater, db.manager and db.inspector nested NTLV ABI and stream entry");
             return 0;
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class NetFixture
+    {
+        private readonly Dictionary<string, JsonElement> values = new Dictionary<string, JsonElement>();
+        public string Host;
+
+        public static NetFixture Load()
+        {
+            string path = "";
+            foreach (object keyObj in Environment.GetEnvironmentVariables().Keys)
+            {
+                string key = Convert.ToString(keyObj);
+                if (key.EndsWith("_NET_FIXTURE_CONFIG", StringComparison.Ordinal))
+                {
+                    string val = Environment.GetEnvironmentVariable(key);
+                    if (!string.IsNullOrEmpty(val)) { path = val; break; }
+                }
+            }
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            NetFixture f = new NetFixture();
+            using (JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path)))
+            {
+                foreach (JsonProperty prop in doc.RootElement.EnumerateObject())
+                {
+                    f.values[prop.Name] = prop.Value.Clone();
+                }
+            }
+            f.Host = f.Str("host");
+            return f;
+        }
+
+        public string Str(string key)
+        {
+            JsonElement v;
+            if (!values.TryGetValue(key, out v)) throw new InvalidOperationException("fixture config missing key " + key);
+            if (v.ValueKind == JsonValueKind.String) return v.GetString();
+            return v.ToString();
+        }
+
+        public int Int(string key)
+        {
+            JsonElement v;
+            if (!values.TryGetValue(key, out v)) throw new InvalidOperationException("fixture config missing key " + key);
+            if (v.ValueKind == JsonValueKind.Number) return v.GetInt32();
+            return int.Parse(v.ToString());
+        }
+    }
+
+    private static void Require(bool cond, string message)
+    {
+        if (!cond) throw new InvalidOperationException(message);
+    }
+
+    private static Dictionary<string, object> ExecPlugin(object plugin, Dictionary<string, object> args, string label)
+    {
+        Dictionary<string, object> output = new Dictionary<string, object>();
+        if (!plugin.Equals(new object[] { "exec", args, output })) throw new InvalidOperationException(label + " Map ABI rejected");
+        return output;
+    }
+
+    private static string OutStr(Dictionary<string, object> output, string key)
+    {
+        if (!output.ContainsKey(key) || output[key] == null) return "";
+        byte[] b = output[key] as byte[];
+        if (b != null) return Encoding.UTF8.GetString(b);
+        return Convert.ToString(output[key]);
+    }
+
+    private static bool OutHas(Dictionary<string, object> output, string key)
+    {
+        if (!output.ContainsKey(key) || output[key] == null) return false;
+        string s = OutStr(output, key);
+        return s.Length > 0;
+    }
+
+    private static byte[] OutBytes(Dictionary<string, object> output, string key)
+    {
+        if (!output.ContainsKey(key) || output[key] == null) return new byte[0];
+        byte[] b = output[key] as byte[];
+        if (b != null) return b;
+        return Encoding.UTF8.GetBytes(Convert.ToString(output[key]));
+    }
+
+    private static byte[] PackPorts(params int[] ports)
+    {
+        byte[] packed = new byte[ports.Length * 2];
+        for (int i = 0; i < ports.Length; i++)
+        {
+            packed[i * 2] = (byte)((ports[i] >> 8) & 0xff);
+            packed[i * 2 + 1] = (byte)(ports[i] & 0xff);
+        }
+        return packed;
+    }
+
+    private static int[] UnpackPorts(byte[] b)
+    {
+        int[] ports = new int[b.Length / 2];
+        for (int i = 0; i < ports.Length; i++) ports[i] = ((b[i * 2] & 0xff) << 8) | (b[i * 2 + 1] & 0xff);
+        return ports;
+    }
+
+    private static string HexOf(string s)
+    {
+        byte[] b = Encoding.UTF8.GetBytes(s);
+        StringBuilder sb = new StringBuilder(b.Length * 2);
+        for (int i = 0; i < b.Length; i++) sb.Append(b[i].ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+        return sb.ToString();
+    }
+
+    private static JsonElement ParseJson(string json)
+    {
+        using (JsonDocument doc = JsonDocument.Parse(json)) return doc.RootElement.Clone();
+    }
+
+    private static string JStr(JsonElement obj, string key)
+    {
+        JsonElement v;
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(key, out v)) return "";
+        if (v.ValueKind == JsonValueKind.String) return v.GetString();
+        return v.ToString();
+    }
+
+    private static int JInt(JsonElement obj, string key)
+    {
+        JsonElement v;
+        if (!obj.TryGetProperty(key, out v)) return int.MinValue;
+        if (v.ValueKind == JsonValueKind.Number) return v.GetInt32();
+        return int.Parse(v.GetString());
+    }
+
+    private static bool JBool(JsonElement obj, string key)
+    {
+        JsonElement v;
+        if (!obj.TryGetProperty(key, out v)) return false;
+        return v.ValueKind == JsonValueKind.True;
+    }
+
+    private static bool HasAnswerData(JsonElement answers, string expectedSubstring)
+    {
+        if (answers.ValueKind != JsonValueKind.Array) return false;
+        foreach (JsonElement item in answers.EnumerateArray())
+        {
+            if (JStr(item, "data").IndexOf(expectedSubstring, StringComparison.Ordinal) >= 0) return true;
+        }
+        return false;
+    }
+
+    private static void VerifyNetFixturePortScan(object plugin)
+    {
+        NetFixture f = NetFixture.Load();
+        if (f == null) return;
+        int httpPort = f.Int("http_banner_port");
+        int sshPort = f.Int("ssh_banner_port");
+        int mysqlPort = f.Int("mysql_banner_port");
+        int redisPort = f.Int("redis_banner_port");
+        int closedPort = f.Int("closed_tcp_port");
+        int udpEchoPort = f.Int("udp_echo_port");
+        int udpSilentPort = f.Int("udp_silent_port");
+        string mysqlVersion = f.Str("mysql_version");
+        int[] openPorts = new int[] { httpPort, sshPort, mysqlPort, redisPort };
+        Array.Sort(openPorts);
+        int[] scanPorts = new int[] { openPorts[0], openPorts[1], openPorts[2], openPorts[3], closedPort };
+        Dictionary<int, string[]> expectedFp = new Dictionary<int, string[]>();
+        expectedFp[httpPort] = new string[] { "http", "nginx", "1.25.0" };
+        expectedFp[sshPort] = new string[] { "ssh", "OpenSSH", "9.6p1" };
+        expectedFp[mysqlPort] = new string[] { "mysql", "MySQL", mysqlVersion };
+        expectedFp[redisPort] = new string[] { "redis", "Redis", "7.2.4" };
+
+        Dictionary<string, object> args = new Dictionary<string, object>
+        {
+            { "ip", f.Host }, { "p", PackPorts(scanPorts) }, { "t", "800" }, { "c", "16" }, { "eh", "5000" },
+            { "gb", "1" }, { "fp", "1" }, { "ud", "1" }, { "bt", "1000" }, { "bb", "2048" },
+            { "up", PackPorts(udpEchoPort, udpSilentPort) }, { "uh", "68656c6c6f" }, { "ut", "300" }, { "um", "4096" }
+        };
+        Dictionary<string, object> output = ExecPlugin(plugin, args, "net.port_scan enhanced");
+        Require(Equals(OutStr(output, "ok"), "1"), "enhanced scan failed " + OutStr(output, "error_code") + ":" + OutStr(output, "error_message"));
+        Require(Equals(OutStr(output, "n"), scanPorts.Length.ToString()), "enhanced checked mismatch " + OutStr(output, "n"));
+        int[] actualOpen = UnpackPorts(OutBytes(output, "o"));
+        Array.Sort(actualOpen);
+        Require(actualOpen.Length == openPorts.Length, "enhanced open count mismatch " + actualOpen.Length);
+        for (int i = 0; i < openPorts.Length; i++) Require(actualOpen[i] == openPorts[i], "enhanced open port mismatch " + string.Join(",", actualOpen));
+        JsonElement banners = ParseJson(OutStr(output, "bn"));
+        JsonElement fps = ParseJson(OutStr(output, "fp"));
+        JsonElement udpResults = ParseJson(OutStr(output, "ur"));
+        Require(banners.GetArrayLength() == 4, "enhanced banners count " + banners.GetArrayLength());
+        Require(fps.GetArrayLength() == 4, "enhanced fingerprints count " + fps.GetArrayLength());
+        Require(udpResults.GetArrayLength() == 2, "enhanced udp results count " + udpResults.GetArrayLength());
+        int bi = 0;
+        foreach (JsonElement b in banners.EnumerateArray())
+        {
+            int port = JInt(b, "port");
+            Require(port == openPorts[bi], "banner port order mismatch " + port);
+            bi++;
+            string banner = JStr(b, "banner");
+            string rawHex = JStr(b, "raw_hex");
+            Require(banner.Length > 0, "banner text missing port " + port);
+            Require(rawHex.Length > 0, "banner raw_hex missing port " + port);
+            if (port == httpPort) Require(banner.IndexOf("Server: nginx/1.25.0", StringComparison.Ordinal) >= 0, "http banner mismatch " + banner);
+            if (port == sshPort) Require(banner.StartsWith("SSH-2.0-OpenSSH_9.6p1", StringComparison.Ordinal), "ssh banner mismatch " + banner);
+            if (port == mysqlPort) Require(rawHex.IndexOf(HexOf(mysqlVersion), StringComparison.Ordinal) >= 0, "mysql raw hex mismatch");
+            if (port == redisPort) Require(banner.IndexOf("redis_version:7.2.4", StringComparison.Ordinal) >= 0, "redis banner mismatch " + banner);
+        }
+        foreach (JsonElement fp in fps.EnumerateArray())
+        {
+            int port = JInt(fp, "port");
+            string[] want;
+            Require(expectedFp.TryGetValue(port, out want), "unexpected fingerprint port " + port);
+            Require(Equals(JStr(fp, "service"), want[0]), "fp service mismatch " + fp.ToString());
+            Require(Equals(JStr(fp, "product"), want[1]), "fp product mismatch " + fp.ToString());
+            Require(Equals(JStr(fp, "version"), want[2]), "fp version mismatch " + fp.ToString());
+            Require(Equals(JStr(fp, "confidence"), "high"), "fp confidence mismatch " + fp.ToString());
+        }
+        JsonElement echoRes = default(JsonElement);
+        JsonElement silentRes = default(JsonElement);
+        foreach (JsonElement u in udpResults.EnumerateArray())
+        {
+            int port = JInt(u, "port");
+            if (port == udpEchoPort) echoRes = u;
+            if (port == udpSilentPort) silentRes = u;
+        }
+        Require(echoRes.ValueKind == JsonValueKind.Object && silentRes.ValueKind == JsonValueKind.Object, "udp result ports missing");
+        Require(Equals(JStr(echoRes, "status"), "responded"), "udp echo status " + echoRes.ToString());
+        Require(Equals(JStr(echoRes, "sent_hex"), "68656c6c6f"), "udp echo sent_hex " + echoRes.ToString());
+        Require(Equals(JStr(echoRes, "response_hex"), "6563686f3a68656c6c6f"), "udp echo response_hex " + echoRes.ToString());
+        Require(JInt(echoRes, "response_bytes") == 10, "udp echo response_bytes " + echoRes.ToString());
+        Require(Equals(JStr(echoRes, "response_text"), "echo:hello"), "udp echo response_text " + echoRes.ToString());
+        Require(Equals(JStr(silentRes, "status"), "no_response"), "udp silent status " + silentRes.ToString());
+        Require(Equals(JStr(silentRes, "error_code"), "timeout"), "udp silent error_code " + silentRes.ToString());
+        int[] respondedUdp = UnpackPorts(OutBytes(output, "u"));
+        Require(respondedUdp.Length == 1 && respondedUdp[0] == udpEchoPort, "responded udp port mismatch " + string.Join(",", respondedUdp));
+
+        output = ExecPlugin(plugin, new Dictionary<string, object>
+        {
+            { "ip", f.Host }, { "p", PackPorts(openPorts) }, { "t", "800" }, { "c", "8" }, { "eh", "3000" },
+            { "gb", "0" }, { "fp", "1" }, { "ud", "0" }, { "bt", "800" }, { "bb", "2048" }
+        }, "net.port_scan fp-only");
+        Require(Equals(OutStr(output, "ok"), "1"), "fp-only failed");
+        string fpOnlyBn = OutStr(output, "bn");
+        Require(fpOnlyBn.Length == 0 || fpOnlyBn == "[]", "fp-only should omit banners: " + fpOnlyBn);
+        Require(ParseJson(OutStr(output, "fp")).GetArrayLength() == 4, "fp-only fingerprints mismatch");
+
+        output = ExecPlugin(plugin, new Dictionary<string, object>
+        {
+            { "ip", f.Host }, { "p", PackPorts(openPorts) }, { "t", "800" }, { "c", "8" }, { "eh", "3000" },
+            { "gb", "true" }, { "fp", "yes" }, { "ud", "true" }
+        }, "net.port_scan flags non-1");
+        Require(Equals(OutStr(output, "ok"), "1"), "non-1 flags failed");
+        Require(OutStr(output, "bn").Length == 0 && OutStr(output, "fp").Length == 0 && OutStr(output, "ur").Length == 0, "non-1 flags must not enhance");
+
+        Dictionary<string, object> emptyArgs = new Dictionary<string, object>
+        {
+            { "ip", f.Host }, { "p", PackPorts(closedPort) }, { "t", "500" }, { "c", "4" }, { "eh", "1500" },
+            { "gb", "0" }, { "fp", "0" }, { "ud", "1" }, { "up", PackPorts(udpEchoPort) }, { "uh", "" }, { "ut", "300" }, { "um", "4096" }
+        };
+        output = ExecPlugin(plugin, emptyArgs, "net.port_scan empty udp payload");
+        Require(Equals(OutStr(output, "ok"), "1"), "empty udp payload failed " + OutStr(output, "error_code"));
+        JsonElement emptyUdp = ParseJson(OutStr(output, "ur"));
+        Require(emptyUdp.GetArrayLength() == 1, "empty udp result size");
+        JsonElement emptyItem = emptyUdp[0];
+        Require(JInt(emptyItem, "sent_bytes") == 0, "empty udp sent_bytes");
+        Require(Equals(JStr(emptyItem, "sent_hex"), ""), "empty udp sent_hex");
+        Require(Equals(JStr(emptyItem, "status"), "responded"), "empty udp status " + emptyItem.ToString());
+        Require(Equals(JStr(emptyItem, "response_hex"), "6563686f3a"), "empty udp response " + emptyItem.ToString());
+
+        Dictionary<string, object> badHexArgs = new Dictionary<string, object>(emptyArgs);
+        badHexArgs["uh"] = "zz";
+        output = ExecPlugin(plugin, badHexArgs, "net.port_scan invalid udp payload");
+        Require(Equals(OutStr(output, "ok"), "0") && Equals(OutStr(output, "error_code"), "invalid_udp_payload"), "invalid udp payload expected invalid_udp_payload, got " + OutStr(output, "error_code"));
+
+        output = ExecPlugin(plugin, new Dictionary<string, object>
+        {
+            { "ip", f.Host }, { "p", PackPorts(httpPort) }, { "t", "500" }, { "c", "4" }, { "eh", "1500" },
+            { "gb", "1" }, { "fp", "0" }, { "ud", "0" }, { "bt", "500" }, { "bb", "64" }
+        }, "net.port_scan banner max bytes");
+        Require(Equals(OutStr(output, "ok"), "1"), "banner limit failed");
+        JsonElement limited = ParseJson(OutStr(output, "bn"));
+        Require(limited.GetArrayLength() == 1, "banner limit size");
+        Require(JInt(limited[0], "bytes_read") == 64, "banner max bytes mismatch " + limited[0].ToString());
+        Require(JStr(limited[0], "raw_hex").Length == 128, "banner raw_hex max length mismatch " + JStr(limited[0], "raw_hex").Length);
+    }
+
+    private static JsonElement CallReconFixture(object plugin, Dictionary<string, object> args)
+    {
+        Dictionary<string, object> output = ExecPlugin(plugin, args, "net.recon " + Convert.ToString(args["a"]));
+        Require(Equals(OutStr(output, "ok"), "1"), "recon " + args["a"] + " failed " + OutStr(output, "error_code") + ":" + OutStr(output, "error_message"));
+        Require(Equals(OutStr(output, "b"), "dotnet"), "recon backend mismatch " + OutStr(output, "b"));
+        return ParseJson(OutStr(output, "result"));
+    }
+
+    private static void VerifyNetFixtureRecon(object plugin)
+    {
+        NetFixture f = NetFixture.Load();
+        if (f == null) return;
+        int dnsPort = f.Int("dns_port");
+        int udpEchoPort = f.Int("udp_echo_port");
+        int udpSilentPort = f.Int("udp_silent_port");
+        int smbPort = f.Int("smb_port");
+        int smb1Port = f.Int("smb1_port");
+        int nbPort = f.Int("netbios_port");
+        int oxidPort = f.Int("oxid_port");
+        int ms17VulnPort = f.Int("ms17_vuln_port");
+        int ms17PatchedPort = f.Int("ms17_patched_port");
+        string alpha = f.Str("dns_alpha_name");
+        string beta = f.Str("dns_beta_name");
+        string missing = f.Str("dns_missing_name");
+        string fail = f.Str("dns_fail_name");
+        string truncated = f.Str("dns_truncated_name");
+        string alphaIp = f.Str("dns_alpha_ipv4");
+        string betaIp = f.Str("dns_beta_ipv4");
+        string dnsAaaa = f.Str("dns_aaaa");
+        string dnsCname = f.Str("dns_cname");
+        string dnsNs = f.Str("dns_ns");
+        string dnsPtr = f.Str("dns_ptr");
+        string dnsMxHost = f.Str("dns_mx_host");
+        string dnsTxt = f.Str("dns_txt");
+        string dnsCaaValue = f.Str("dns_caa_value");
+        string dnsSoa = f.Str("dns_soa");
+
+        Dictionary<string, object> dnsBase = new Dictionary<string, object>
+        {
+            { "a", "dns_query" }, { "s", f.Host }, { "sp", dnsPort.ToString() }, { "t", "2000" }
+        };
+        string[][] recordChecks = new string[][]
+        {
+            new string[] { "A", alphaIp }, new string[] { "AAAA", dnsAaaa }, new string[] { "CNAME", dnsCname },
+            new string[] { "NS", dnsNs }, new string[] { "PTR", dnsPtr }, new string[] { "MX", dnsMxHost },
+            new string[] { "TXT", dnsTxt }, new string[] { "SOA", dnsSoa }, new string[] { "SRV", "443 service.recon.test" },
+            new string[] { "CAA", dnsCaaValue }, new string[] { "ANY", alphaIp }
+        };
+        foreach (string[] rec in recordChecks)
+        {
+            Dictionary<string, object> qargs = new Dictionary<string, object>(dnsBase);
+            qargs["n"] = alpha;
+            qargs["rt"] = rec[0];
+            JsonElement res = CallReconFixture(plugin, qargs);
+            Require(Equals(JStr(res, "action"), "dns_query"), "dns action mismatch " + res.ToString());
+            Require(Equals(JStr(res, "status"), "ok"), "dns " + rec[0] + " status " + JStr(res, "status"));
+            Require(JInt(res, "rcode") == 0, "dns " + rec[0] + " rcode mismatch " + res.ToString());
+            JsonElement answers = res.GetProperty("answers");
+            Require(answers.GetArrayLength() >= 1, "dns " + rec[0] + " answers empty");
+            Require(HasAnswerData(answers, rec[1]), "dns " + rec[0] + " data missing " + rec[1] + ": " + answers.ToString());
+            if (rec[0] == "ANY")
+            {
+                Require(answers.GetArrayLength() >= 4, "dns ANY answer count " + answers.ToString());
+                bool hasTxt = false;
+                foreach (JsonElement ans in answers.EnumerateArray()) if (JStr(ans, "type") == "TXT") hasTxt = true;
+                Require(hasTxt, "dns ANY missing TXT " + answers.ToString());
+            }
+        }
+
+        Dictionary<string, object> truncArgs = new Dictionary<string, object>(dnsBase);
+        truncArgs["n"] = truncated;
+        truncArgs["rt"] = "A";
+        JsonElement trunc = CallReconFixture(plugin, truncArgs);
+        Require(Equals(JStr(trunc, "status"), "ok"), "dns tcp fallback status " + trunc.ToString());
+        Require(!JBool(trunc, "truncated"), "dns tcp fallback truncated " + trunc.ToString());
+        Require(HasAnswerData(trunc.GetProperty("answers"), betaIp), "dns tcp fallback failed " + trunc.ToString());
+
+        Dictionary<string, object> missingArgs = new Dictionary<string, object>(dnsBase);
+        missingArgs["n"] = missing;
+        missingArgs["rt"] = "A";
+        JsonElement missingRes = CallReconFixture(plugin, missingArgs);
+        Require(Equals(JStr(missingRes, "status"), "nxdomain") && JInt(missingRes, "rcode") == 3, "dns nxdomain mismatch " + missingRes.ToString());
+        Require(missingRes.GetProperty("answers").GetArrayLength() == 0, "dns nxdomain answers not empty");
+
+        Dictionary<string, object> failArgs = new Dictionary<string, object>(dnsBase);
+        failArgs["n"] = fail;
+        failArgs["rt"] = "A";
+        JsonElement failRes = CallReconFixture(plugin, failArgs);
+        Require(Equals(JStr(failRes, "status"), "servfail") && JInt(failRes, "rcode") == 2, "dns servfail mismatch " + failRes.ToString());
+
+        string nsJson = "[\"" + alpha + "\",\"" + beta + "\",\"" + missing + "\"]";
+        JsonElement bulk = CallReconFixture(plugin, new Dictionary<string, object>
+        {
+            { "a", "dns_bulk" }, { "ns", nsJson }, { "rt", "A" }, { "c", "4" },
+            { "s", f.Host }, { "sp", dnsPort.ToString() }, { "t", "2000" }
+        });
+        Require(JInt(bulk, "total") == 3 && JInt(bulk, "resolved") == 2 && JInt(bulk, "failed") == 1, "bulk counts mismatch " + bulk.ToString());
+        Dictionary<string, JsonElement> byName = new Dictionary<string, JsonElement>();
+        foreach (JsonElement item in bulk.GetProperty("results").EnumerateArray()) byName[JStr(item, "name")] = item;
+        Require(byName.ContainsKey(alpha) && Equals(JStr(byName[alpha], "status"), "ok") && HasAnswerData(byName[alpha].GetProperty("answers"), alphaIp), "bulk alpha mismatch " + bulk.ToString());
+        Require(byName.ContainsKey(beta) && Equals(JStr(byName[beta], "status"), "ok") && HasAnswerData(byName[beta].GetProperty("answers"), betaIp), "bulk beta mismatch " + bulk.ToString());
+        Require(byName.ContainsKey(missing) && Equals(JStr(byName[missing], "status"), "nxdomain"), "bulk missing mismatch " + bulk.ToString());
+
+        JsonElement udpEcho = CallReconFixture(plugin, new Dictionary<string, object>
+        {
+            { "a", "udp_probe" }, { "h", f.Host }, { "p", udpEchoPort.ToString() }, { "ph", "68656c6c6f" }, { "t", "800" }, { "m", "4096" }
+        });
+        Require(Equals(JStr(udpEcho, "status"), "responded"), "udp echo status " + udpEcho.ToString());
+        Require(Equals(JStr(udpEcho, "response_hex"), "6563686f3a68656c6c6f"), "udp echo hex " + udpEcho.ToString());
+        Require(Equals(JStr(udpEcho, "response_text"), "echo:hello"), "udp echo text " + udpEcho.ToString());
+        JsonElement udpEmpty = CallReconFixture(plugin, new Dictionary<string, object>
+        {
+            { "a", "udp_probe" }, { "h", f.Host }, { "p", udpEchoPort.ToString() }, { "ph", "" }, { "t", "800" }, { "m", "4096" }
+        });
+        Require(Equals(JStr(udpEmpty, "status"), "responded"), "udp empty status " + udpEmpty.ToString());
+        Require(JInt(udpEmpty, "sent_bytes") == 0, "udp empty sent_bytes");
+        Require(Equals(JStr(udpEmpty, "response_hex"), "6563686f3a"), "udp empty response " + udpEmpty.ToString());
+        JsonElement udpSilent = CallReconFixture(plugin, new Dictionary<string, object>
+        {
+            { "a", "udp_probe" }, { "h", f.Host }, { "p", udpSilentPort.ToString() }, { "ph", "68656c6c6f" }, { "t", "200" }, { "m", "4096" }
+        });
+        Require(Equals(JStr(udpSilent, "status"), "no_response") && Equals(JStr(udpSilent, "error_code"), "timeout"), "udp silent mismatch " + udpSilent.ToString());
+
+        Dictionary<string, object> smbArgs = new Dictionary<string, object>
+        {
+            { "a", "smb_probe" }, { "h", f.Host }, { "p", smbPort.ToString() }, { "t", "2000" }
+        };
+        JsonElement smb = CallReconFixture(plugin, smbArgs);
+        Require(Equals(JStr(smb, "status"), "ok"), "smb status " + smb.ToString());
+        Require(Equals(JStr(smb, "dialect"), f.Str("smb2_dialect")), "smb dialect " + smb.ToString());
+        Require(JInt(smb, "dialect_id") == 0x0302, "smb dialect_id " + smb.ToString());
+        Require(JBool(smb, "signing_enabled") && !JBool(smb, "signing_required"), "smb signing " + smb.ToString());
+        Require(Equals(JStr(smb, "server_guid").ToUpperInvariant(), f.Str("smb2_server_guid").ToUpperInvariant()), "smb guid " + smb.ToString());
+        Require(Equals(JStr(smb, "security_blob_hex"), HexOf(f.Str("smb2_security"))), "smb security blob " + smb.ToString());
+        Dictionary<string, object> smb1Args = new Dictionary<string, object>(smbArgs);
+        smb1Args["p"] = smb1Port.ToString();
+        JsonElement smb1 = CallReconFixture(plugin, smb1Args);
+        Require(Equals(JStr(smb1, "status"), "ok"), "smb1 status " + smb1.ToString());
+        Require(Equals(JStr(smb1, "smb_version"), "SMB1"), "smb1 version " + smb1.ToString());
+        Require(Equals(JStr(smb1, "dialect"), "NT LM 0.12"), "smb1 dialect " + smb1.ToString());
+
+        JsonElement nb = CallReconFixture(plugin, new Dictionary<string, object>
+        {
+            { "a", "netbios_probe" }, { "h", f.Host }, { "p", nbPort.ToString() }, { "t", "1500" }
+        });
+        Require(Equals(JStr(nb, "status"), "ok"), "netbios status " + nb.ToString());
+        Require(Equals(JStr(nb, "netbios_name"), f.Str("netbios_name")), "netbios name " + nb.ToString());
+        Require(Equals(JStr(nb, "workgroup"), f.Str("netbios_workgroup")), "netbios workgroup " + nb.ToString());
+        Require(Equals(JStr(nb, "mac_address"), f.Str("netbios_mac")), "netbios mac " + nb.ToString());
+        Require(JInt(nb, "name_count") == 2, "netbios count " + nb.ToString());
+        bool groupOk = false;
+        foreach (JsonElement nm in nb.GetProperty("names").EnumerateArray())
+        {
+            if (Equals(JStr(nm, "name"), f.Str("netbios_workgroup")) && JBool(nm, "group") && JInt(nm, "flags") == 0x8400) groupOk = true;
+        }
+        Require(groupOk, "netbios group flags mismatch " + nb.ToString());
+
+        JsonElement oxid = CallReconFixture(plugin, new Dictionary<string, object>
+        {
+            { "a", "oxid_probe" }, { "h", f.Host }, { "p", oxidPort.ToString() }, { "t", "2000" }
+        });
+        Require(Equals(JStr(oxid, "status"), "ok"), "oxid status " + oxid.ToString());
+        Require(JInt(oxid, "binding_ack_result") == 0, "oxid ack result " + oxid.ToString());
+        Require(JBool(oxid, "server_alive"), "oxid server_alive " + oxid.ToString());
+        Require(Equals(JStr(oxid, "endpoint"), f.Str("oxid_endpoint")), "oxid endpoint " + oxid.ToString());
+
+        Dictionary<string, object> ms17Args = new Dictionary<string, object>
+        {
+            { "a", "ms17_probe" }, { "h", f.Host }, { "p", ms17VulnPort.ToString() }, { "t", "4000" }
+        };
+        JsonElement ms17v = CallReconFixture(plugin, ms17Args);
+        Require(Equals(JStr(ms17v, "status"), "vulnerable"), "ms17 vulnerable status " + ms17v.ToString());
+        Require(JBool(ms17v, "vulnerable") && !JBool(ms17v, "access_denied"), "ms17 vulnerable flags " + ms17v.ToString());
+        Require(JBool(ms17v, "smb1_negotiated") && JBool(ms17v, "session_setup") && JBool(ms17v, "tree_connect") && JBool(ms17v, "pipe_probe_sent"), "ms17 vulnerable steps " + ms17v.ToString());
+        Dictionary<string, object> ms17PatchedArgs = new Dictionary<string, object>(ms17Args);
+        ms17PatchedArgs["p"] = ms17PatchedPort.ToString();
+        JsonElement ms17p = CallReconFixture(plugin, ms17PatchedArgs);
+        Require(Equals(JStr(ms17p, "status"), "patched"), "ms17 patched status " + ms17p.ToString());
+        Require(!JBool(ms17p, "vulnerable") && JBool(ms17p, "access_denied"), "ms17 patched flags " + ms17p.ToString());
     }
 
     private static string DecodeDbPayload(Dictionary<string, object> output)

@@ -6,6 +6,12 @@ import { cn } from 'cn';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import type { I18nKey, TranslateFn } from '@/lib/i18n';
+import {
+  MAX_UDP_PAYLOAD_BYTES,
+  MAX_UDP_PROBE_PORTS,
+  type BuildPortScanEnhanceResult,
+  type PortScanEnhanceErrorField,
+} from '@/lib/portScanEnhanced';
 import type { RiskPortLevel } from '@/types';
 
 export const RISK_LABEL_KEY = {
@@ -120,4 +126,39 @@ export function PortScanSkeleton() {
       </div>
     </div>
   );
+}
+
+export const ENHANCE_ERROR_FIELD_KEY: Record<PortScanEnhanceErrorField, I18nKey> = {
+  banner_timeout_ms: 'portscan.enh_field_banner_timeout_ms',
+  banner_max_bytes: 'portscan.enh_field_banner_max_bytes',
+  udp_timeout_ms: 'portscan.enh_field_udp_timeout_ms',
+  udp_max_bytes: 'portscan.enh_field_udp_max_bytes',
+  enhanced_budget_ms: 'portscan.enh_field_enhanced_budget_ms',
+};
+
+export function formatPortScanEnhanceError(
+  result: BuildPortScanEnhanceResult,
+  t: TranslateFn
+): string | null {
+  if (result.ok) return null;
+  switch (result.errorCode) {
+    case 'invalid_udp_ports':
+      return t('portscan.enh_error_invalid_udp_ports', { token: result.invalidToken ?? '' });
+    case 'too_many_udp_ports':
+      return t('portscan.enh_error_too_many_udp_ports', { max: MAX_UDP_PROBE_PORTS });
+    case 'invalid_udp_payload':
+      return t('portscan.enh_error_invalid_udp_payload');
+    case 'udp_payload_too_large':
+      return t('portscan.enh_error_udp_payload_too_large', { max: MAX_UDP_PAYLOAD_BYTES });
+    case 'udp_payload_requires_ports':
+      return t('portscan.enh_error_udp_payload_requires_ports');
+    case 'invalid_parameter': {
+      if (!result.invalidField) {
+        return t('portscan.enh_error_invalid_parameter_generic');
+      }
+      return t('portscan.enh_error_invalid_parameter', {
+        field: t(ENHANCE_ERROR_FIELD_KEY[result.invalidField]),
+      });
+    }
+  }
 }

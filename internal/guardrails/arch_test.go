@@ -634,7 +634,7 @@ func TestDistSourceParityAndZeroExternalNodeDeps(t *testing.T) {
 		"crypto": true, "vm": true, "os": true, "v8": true, "path": true,
 		"util": true, "zlib": true, "perf_hooks": true, "url": true,
 		"querystring": true, "fs": true, "net": true, "tls": true, "http": true, "https": true,
-		"child_process": true, "async_hooks": true,
+		"child_process": true, "async_hooks": true, "dgram": true, "dns": true,
 	}
 	reRequire := regexp.MustCompile(`require\s*\(\s*['"]([^'"]+)['"]\s*\)`)
 	for _, rel := range nodeSources {

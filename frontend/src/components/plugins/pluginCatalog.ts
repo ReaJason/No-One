@@ -24,6 +24,7 @@ export const EXTENSION_PLUGIN_IDS = [
   'java.memory_dump',
   'java.shiro_key',
   'java.bytecode',
+  'net.recon',
 ] as const;
 
 export type ExtensionPluginId = (typeof EXTENSION_PLUGIN_IDS)[number];
@@ -60,6 +61,12 @@ export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMet
     descKey: 'plugins.ext_bytecode_desc',
     defaultTimeoutMS: 30000,
   },
+  'net.recon': {
+    id: 'net.recon',
+    titleKey: 'plugins.ext_recon_name',
+    descKey: 'plugins.ext_recon_desc',
+    defaultTimeoutMS: 60000,
+  },
 };
 
 export function isBuiltinSidebarPlugin(pluginId: string): boolean {
@@ -78,9 +85,17 @@ export function isExtensionDescriptor(desc: BuiltinPluginDescriptor): boolean {
 
 export function getExtensionPlugins(data: SitePluginsResponse | null): BuiltinPluginDescriptor[] {
   if (!data) return [];
-  return data.builtins.filter(
-    (item) => isExtensionDescriptor(item) && !isBuiltinSidebarPlugin(item.plugin_id)
-  );
+  const order = new Map<string, number>(EXTENSION_PLUGIN_IDS.map((id, index) => [id, index]));
+  return data.builtins
+    .filter((item) => isExtensionDescriptor(item) && !isBuiltinSidebarPlugin(item.plugin_id))
+    .sort((a, b) => {
+      const ai = order.get(a.plugin_id);
+      const bi = order.get(b.plugin_id);
+      if (ai !== undefined && bi !== undefined) return ai - bi;
+      if (ai !== undefined) return -1;
+      if (bi !== undefined) return 1;
+      return a.plugin_id.localeCompare(b.plugin_id);
+    });
 }
 
 export interface ManagedCustomPlugin {

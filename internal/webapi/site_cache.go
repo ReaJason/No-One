@@ -76,12 +76,12 @@ func (s *Server) handleClearSiteFSCache(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleListPortScanHistory(w http.ResponseWriter, r *http.Request) {
-	limit, ok := parsePositiveLimitParam(r, store.DefaultPortScanHistoryLimit)
-	if !ok {
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
+	filter, err := parsePortScanHistoryFilter(r)
+	if err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
-	entries, err := s.app.ListPortScanHistory(r.Context(), r.PathValue("id"), limit)
+	entries, err := s.app.ListPortScanHistoryFiltered(r.Context(), r.PathValue("id"), filter)
 	if err != nil {
 		writeErr(w, err)
 		return

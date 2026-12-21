@@ -5,6 +5,7 @@ import {
   ArrowDown01Icon,
   Cancel01Icon,
   Copy01Icon,
+  FileSearchIcon,
   InformationCircleIcon,
   PlayIcon,
   Radar01Icon,
@@ -19,12 +20,19 @@ import { api, classifyError, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
+import { PortScanCIDRPanel } from '@/components/portscan/PortScanCIDRPanel';
 import {
   PortScanCatalogDialog,
   PortScanOptionsDialog,
 } from '@/components/portscan/PortScanDialogs';
+import { PortScanHistoryDialog } from '@/components/portscan/PortScanHistoryDialog';
 import { PortScanResultsPanel } from '@/components/portscan/PortScanResultsPanel';
-import { PortScanSkeleton, RiskLevelBadge } from '@/components/portscan/portScanUi';
+import {
+  PortScanSkeleton,
+  RiskLevelBadge,
+  formatPortScanEnhanceError,
+} from '@/components/portscan/portScanUi';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import {
@@ -39,15 +47,30 @@ import {
 import { Field, FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
 import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { usePortScanCIDRWorkspace } from '@/hooks/usePortScanCIDRWorkspace';
 import { useTabActiveRef } from '@/hooks/useTabActive';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
+import {
+  DEFAULT_PORT_SCAN_ENHANCE_INPUT,
+  buildPortScanEnhanceFields,
+  type PortScanEnhanceInput,
+} from '@/lib/portScanEnhanced';
+import { MAX_CIDR_HOSTS, isPortScanCIDRStatusActive, parseCIDRPreview } from '@/lib/portScanCIDR';
+import {
+  historyCriticalCount,
+  historyTargetLabel,
+  isHistoryCIDREntry,
+  isPortScanCIDRReport,
+  isPortScanResponse,
+} from '@/lib/portScanHistory';
 import {
   DEFAULT_SCAN_DEADLINE_MS,
   MAX_PRESET_PORTS,
@@ -62,6 +85,8 @@ import { hasPersistedPortScanPreferences } from '@/lib/sitePreferences';
 import { formatLocalDateTime } from '@/lib/time';
 import { subscribeSyncMessages } from '@/lib/windowSync';
 import type {
+  PortScanCIDRReport,
+  PortScanCIDRTask,
   PortScanHistoryEntry,
   PortScanResponse,
   RiskPortPreset,
@@ -99,16 +124,24 @@ function formatHistoryOptionLabel(
   entry: PortScanHistoryEntry,
   t: ReturnType<typeof useI18n>['t']
 ): string {
-  const time = formatLocalDateTime(entry.created_at);
+  const parts: string[] = [formatLocalDateTime(entry.created_at), historyTargetLabel(entry)];
+  if (isHistoryCIDREntry(entry)) parts.push(t('portscan.history_cidr_badge'));
+  const enhanced =
+    Boolean(entry.enhanced) ||
+    (entry.banner_count ?? 0) > 0 ||
+    (entry.fingerprint_count ?? 0) > 0 ||
+    (entry.udp_probe_count ?? 0) > 0;
+  if (enhanced) parts.push(t('portscan.history_enhanced_badge'));
   if (entry.error_message) {
-    return `${time} · ${entry.target_ip} · ${t('portscan.history_error_badge')}`;
+    parts.push(t('portscan.history_error_badge'));
+    return parts.join(' · ');
   }
-  const openBadge = t('portscan.history_open_badge', { open: entry.open_count });
-  const criticalCount = entry.response?.summary?.critical_count ?? 0;
+  parts.push(t('portscan.history_open_badge', { open: entry.open_count }));
+  const criticalCount = historyCriticalCount(entry);
   if (criticalCount > 0) {
-    return `${time} · ${entry.target_ip} · ${openBadge} (${t('portscan.history_critical_badge', { count: criticalCount })})`;
+    parts.push(t('portscan.history_critical_badge', { count: criticalCount }));
   }
-  return `${time} · ${entry.target_ip} · ${openBadge}`;
+  return parts.join(' · ');
 }
 
 export const PortScanView: React.FC<Props> = ({
@@ -204,13 +237,28 @@ export const PortScanView: React.FC<Props> = ({
 
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [catalogDialogOpen, setCatalogDialogOpen] = useState(false);
+  const [historyDialogOpen, setHistoryDialogOpen] = useState(false);
+  const [mode, setMode] = useState<'single' | 'cidr'>('single');
+  const [enhanceInput, setEnhanceInput] = useState<PortScanEnhanceInput>(() => ({
+    ...DEFAULT_PORT_SCAN_ENHANCE_INPUT,
+  }));
+  const [cidrInput, setCidrInput] = useState('');
+  const [cidrTouched, setCidrTouched] = useState(false);
+  const [cidrStarting, setCidrStarting] = useState(false);
+  const [cidrActionErrorRaw, setCidrActionErrorRaw] = useState<unknown>(null);
+  const [cidrCancellingTaskId, setCidrCancellingTaskId] = useState<string | null>(null);
+  const [selectedCidrTaskId, setSelectedCidrTaskId] = useState('');
+  const [cidrHistoryReport, setCidrHistoryReport] = useState<{
+    report: PortScanCIDRReport;
+    entry: PortScanHistoryEntry;
+  } | null>(null);
 
   const [scanning, setScanning] = useState(false);
   const [scanMeta, setScanMeta] = useState<{ ip: string; count: number; startedAt: number } | null>(
     null
   );
   const [scanElapsedMs, setScanElapsedMs] = useState(0);
-  const showScanSpinner = useDelayedLoading(scanning);
+  const showScanSpinner = useDelayedLoading(scanning || cidrStarting);
 
   const [result, setResult] = useState<PortScanResponse | null>(null);
   const [errorRaw, setErrorRaw] = useState<unknown>(null);
@@ -220,6 +268,9 @@ export const PortScanView: React.FC<Props> = ({
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
 
   const abortRef = useRef<AbortController | null>(null);
+  const cidrStartAbortRef = useRef<AbortController | null>(null);
+  const siteIdRef = useRef(site.id);
+  siteIdRef.current = site.id;
 
   const error: AppError | null = useMemo(
     () => (errorRaw ? classifyError(errorRaw, locale) : null),
@@ -232,20 +283,27 @@ export const PortScanView: React.FC<Props> = ({
       options: { applyFormParams?: boolean; persist?: boolean } = {}
     ) => {
       const { applyFormParams = true, persist = false } = options;
+      const isCidrEntry = isHistoryCIDREntry(entry);
       setSelectedHistoryId(entry.id);
+      setMode(isCidrEntry ? 'cidr' : 'single');
       if (applyFormParams) {
-        const nextIp = entry.target_ip || '127.0.0.1';
         const nextExpr = entry.ports_expr || '';
-        setTargetIp(nextIp);
         setPortsExpr(nextExpr);
         setIncludeCommon(entry.include_common);
-        setTargetTouched(false);
         setPortsTouched(false);
         const patch: SitePortScanPreferences = {
-          target_ip: nextIp,
           ports_expr: nextExpr,
           include_common: entry.include_common,
         };
+        if (isCidrEntry) {
+          setCidrInput(entry.target_cidr || entry.target_ip || '');
+          setCidrTouched(false);
+        } else {
+          const nextIp = entry.target_ip || '127.0.0.1';
+          setTargetIp(nextIp);
+          setTargetTouched(false);
+          patch.target_ip = nextIp;
+        }
         if (entry.timeout_ms) {
           setTimeoutMs(String(entry.timeout_ms));
           if (entry.timeout_ms >= 100 && entry.timeout_ms <= 5000) {
@@ -262,8 +320,25 @@ export const PortScanView: React.FC<Props> = ({
           queuePreferencesPatch(patch, true);
         }
       }
-      if (entry.response) {
-        setResult(entry.response);
+      const response = entry.response;
+      if (response && isPortScanCIDRReport(response)) {
+        setCidrHistoryReport({ report: response, entry });
+        setSelectedCidrTaskId('');
+        setResult(null);
+        setErrorRaw(null);
+        setCidrActionErrorRaw(null);
+        return;
+      }
+      setCidrHistoryReport(null);
+      if (isCidrEntry) {
+        setResult(null);
+        setErrorRaw(entry.error_message || 'port_scan_failed');
+        setCidrActionErrorRaw(entry.error_message || 'port_scan_failed');
+        return;
+      }
+      setCidrActionErrorRaw(null);
+      if (response && isPortScanResponse(response)) {
+        setResult(response);
         setErrorRaw(null);
       } else {
         setResult(null);
@@ -295,13 +370,72 @@ export const PortScanView: React.FC<Props> = ({
   );
 
   useEffect(() => {
+    cidrStartAbortRef.current?.abort();
+    cidrStartAbortRef.current = null;
     setHistory([]);
     setSelectedHistoryId('');
     setResult(null);
     setErrorRaw(null);
     setHistoryLoading(true);
+    setMode('single');
+    setEnhanceInput({ ...DEFAULT_PORT_SCAN_ENHANCE_INPUT });
+    setCidrInput('');
+    setCidrTouched(false);
+    setCidrStarting(false);
+    setCidrActionErrorRaw(null);
+    setCidrCancellingTaskId(null);
+    setSelectedCidrTaskId('');
+    setCidrHistoryReport(null);
+    setHistoryDialogOpen(false);
     void loadHistory(true);
   }, [loadHistory]);
+
+  const handleCidrTaskFinished = useCallback(
+    (task: PortScanCIDRTask) => {
+      void loadHistory(false);
+      if (task.status === 'completed') {
+        const msg = t('portscan.cidr_toast_finished', {
+          cidr: task.cidr,
+          openPorts: task.open_port_count,
+          openHosts: task.open_host_count,
+        });
+        setLiveAnnouncement(msg);
+        pushToast(msg, 'success');
+        return;
+      }
+      if (task.status === 'failed') {
+        const msg = t('portscan.cidr_toast_failed', { cidr: task.cidr });
+        setLiveAnnouncement(msg);
+        pushToast(msg, 'error');
+        return;
+      }
+      if (task.status === 'cancelled') {
+        const msg = t('portscan.cidr_toast_cancelled', { cidr: task.cidr });
+        setLiveAnnouncement(msg);
+        pushToast(msg, 'info');
+        return;
+      }
+      if (task.status === 'interrupted') {
+        const msg = t('portscan.cidr_toast_interrupted', { cidr: task.cidr });
+        setLiveAnnouncement(msg);
+        pushToast(msg, 'info');
+      }
+    },
+    [loadHistory, t]
+  );
+
+  const {
+    tasks: cidrTasks,
+    loading: cidrTasksLoading,
+    errorRaw: cidrTasksErrorRaw,
+    startTask: startCidrTask,
+    cancelTask: cancelCidrTask,
+    reloadTasks: reloadCidrTasks,
+  } = usePortScanCIDRWorkspace(site.id, handleCidrTaskFinished, !offlineCachedMode);
+
+  useEffect(() => {
+    setCidrActionErrorRaw(null);
+  }, [site.id]);
 
   const loadCatalog = useCallback(async (showLoading = false) => {
     if (showLoading) setCatalogLoading(true);
@@ -333,6 +467,7 @@ export const PortScanView: React.FC<Props> = ({
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      cidrStartAbortRef.current?.abort();
     };
   }, []);
 
@@ -446,6 +581,36 @@ export const PortScanView: React.FC<Props> = ({
     t,
   ]);
 
+  const enhanceBuild = useMemo(() => buildPortScanEnhanceFields(enhanceInput), [enhanceInput]);
+
+  const enhanceErrorMessage = useMemo(
+    () => formatPortScanEnhanceError(enhanceBuild, t),
+    [enhanceBuild, t]
+  );
+
+  const cidrPreview = useMemo(() => parseCIDRPreview(cidrInput), [cidrInput]);
+
+  const cidrErrorMessage = useMemo(() => {
+    if (cidrPreview.ok) return null;
+    if (cidrPreview.errorCode === 'empty') {
+      return cidrTouched ? t('portscan.cidr_required') : null;
+    }
+    if (cidrPreview.errorCode === 'invalid_cidr') {
+      return t('portscan.cidr_invalid');
+    }
+    return t('portscan.cidr_too_large', { max: MAX_CIDR_HOSTS });
+  }, [cidrPreview, cidrTouched, t]);
+
+  const cidrActionError: AppError | null = useMemo(
+    () => (cidrActionErrorRaw ? classifyError(cidrActionErrorRaw, locale) : null),
+    [cidrActionErrorRaw, locale]
+  );
+
+  const cidrTasksError: AppError | null = useMemo(
+    () => (cidrTasksErrorRaw ? classifyError(cidrTasksErrorRaw, locale) : null),
+    [cidrTasksErrorRaw, locale]
+  );
+
   const parsedTimeoutNum = Number.parseInt(timeoutMs, 10);
   const parsedConcNum = Number.parseInt(concurrency, 10);
   const displayTimeout = Number.isFinite(parsedTimeoutNum) ? parsedTimeoutNum : 800;
@@ -456,12 +621,20 @@ export const PortScanView: React.FC<Props> = ({
     [displayConc, displayTimeout, effectiveSelection.count]
   );
   const exceedsBudgetWarning =
-    !offlineCachedMode && !scanning && worstCaseMs > DEFAULT_SCAN_DEADLINE_MS;
+    !offlineCachedMode && !scanning && !cidrStarting && worstCaseMs > DEFAULT_SCAN_DEADLINE_MS;
 
   const scanBlockReason = useMemo(() => {
     if (offlineCachedMode) return t('portscan.offline');
-    if (targetError === 'empty') return t('portscan.target_required');
-    if (targetError === 'invalid') return t('portscan.target_invalid');
+    if (mode === 'cidr') {
+      if (!cidrPreview.ok) {
+        if (cidrPreview.errorCode === 'empty') return t('portscan.cidr_required');
+        if (cidrPreview.errorCode === 'invalid_cidr') return t('portscan.cidr_invalid');
+        return t('portscan.cidr_too_large', { max: MAX_CIDR_HOSTS });
+      }
+    } else {
+      if (targetError === 'empty') return t('portscan.target_required');
+      if (targetError === 'invalid') return t('portscan.target_invalid');
+    }
     if (parsedPorts.errorKey === 'invalid_token') {
       return t('portscan.ports_invalid_token', { token: parsedPorts.invalidToken ?? '' });
     }
@@ -469,10 +642,17 @@ export const PortScanView: React.FC<Props> = ({
       return t('portscan.ports_too_many');
     }
     if (effectiveSelection.count === 0) return t('portscan.need_ports');
+    if (!enhanceBuild.ok) {
+      return enhanceErrorMessage ?? t('portscan.enh_error_invalid_parameter_generic');
+    }
     return null;
   }, [
+    cidrPreview,
     effectiveSelection.count,
     effectiveSelection.exceedsLimit,
+    enhanceBuild.ok,
+    enhanceErrorMessage,
+    mode,
     offlineCachedMode,
     parsedPorts.errorKey,
     parsedPorts.invalidToken,
@@ -522,7 +702,7 @@ export const PortScanView: React.FC<Props> = ({
   const handleScan = useCallback(
     async (e?: React.FormEvent) => {
       e?.preventDefault();
-      if (scanning || offlineCachedMode) return;
+      if (scanning || cidrStarting || offlineCachedMode) return;
 
       setTargetTouched(true);
       setPortsTouched(true);
@@ -575,6 +755,7 @@ export const PortScanView: React.FC<Props> = ({
             include_common_risk_ports: includeCommon,
             timeout_ms: Number.isFinite(parsedTimeoutNum) ? parsedTimeoutNum : undefined,
             concurrency: Number.isFinite(parsedConcNum) ? parsedConcNum : undefined,
+            ...(enhanceBuild.ok ? enhanceBuild.fields : {}),
           },
           ctrl.signal
         );
@@ -606,7 +787,9 @@ export const PortScanView: React.FC<Props> = ({
       }
     },
     [
+      cidrStarting,
       effectiveSelection.count,
+      enhanceBuild,
       includeCommon,
       loadHistory,
       offlineCachedMode,
@@ -626,20 +809,130 @@ export const PortScanView: React.FC<Props> = ({
     abortRef.current?.abort();
   }, []);
 
+  const handleModeChange = useCallback(
+    (next: 'single' | 'cidr') => {
+      if (next === mode || scanning || cidrStarting || offlineCachedMode) return;
+      setMode(next);
+      setSelectedHistoryId('');
+      setCidrHistoryReport(null);
+      setCidrActionErrorRaw(null);
+      if (next === 'cidr') setTargetTouched(false);
+      else setCidrTouched(false);
+    },
+    [cidrStarting, mode, offlineCachedMode, scanning]
+  );
+
+  const handleStartCIDR = useCallback(
+    async (e?: React.FormEvent) => {
+      e?.preventDefault();
+      if (cidrStarting || scanning || offlineCachedMode) return;
+      setCidrTouched(true);
+      setPortsTouched(true);
+      if (scanBlockReason || !cidrPreview.ok || !enhanceBuild.ok) return;
+      const trimmedExpr = portsExpr.trim();
+      const requestSiteId = site.id;
+      cidrStartAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      cidrStartAbortRef.current = ctrl;
+      setCidrStarting(true);
+      setCidrActionErrorRaw(null);
+      try {
+        const task = await startCidrTask(
+          {
+            cidr: cidrPreview.network,
+            ports_expr: trimmedExpr || undefined,
+            include_common_risk_ports: includeCommon,
+            timeout_ms: Number.isFinite(parsedTimeoutNum) ? parsedTimeoutNum : undefined,
+            concurrency: Number.isFinite(parsedConcNum) ? parsedConcNum : undefined,
+            ...enhanceBuild.fields,
+          },
+          ctrl.signal
+        );
+        if (cidrStartAbortRef.current !== ctrl || siteIdRef.current !== requestSiteId) return;
+        setSelectedCidrTaskId(task.id);
+        setCidrHistoryReport(null);
+        setSelectedHistoryId('');
+        setMode('cidr');
+        const startedMsg = t('portscan.cidr_toast_started', { cidr: task.cidr });
+        setLiveAnnouncement(startedMsg);
+        pushToast(startedMsg, 'success');
+        if (!isPortScanCIDRStatusActive(task.status)) {
+          handleCidrTaskFinished(task);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setCidrActionErrorRaw(err);
+      } finally {
+        if (cidrStartAbortRef.current === ctrl) {
+          cidrStartAbortRef.current = null;
+          setCidrStarting(false);
+        }
+      }
+    },
+    [
+      cidrPreview,
+      cidrStarting,
+      enhanceBuild,
+      handleCidrTaskFinished,
+      includeCommon,
+      offlineCachedMode,
+      parsedConcNum,
+      parsedTimeoutNum,
+      portsExpr,
+      scanBlockReason,
+      scanning,
+      site.id,
+      startCidrTask,
+      t,
+    ]
+  );
+
+  const handleCancelCidrTask = useCallback(
+    async (taskId: string) => {
+      if (offlineCachedMode || cidrCancellingTaskId) return;
+      setCidrCancellingTaskId(taskId);
+      setCidrActionErrorRaw(null);
+      try {
+        await cancelCidrTask(taskId);
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          setCidrActionErrorRaw(err);
+        }
+      } finally {
+        setCidrCancellingTaskId((prev) => (prev === taskId ? null : prev));
+      }
+    },
+    [cancelCidrTask, cidrCancellingTaskId, offlineCachedMode]
+  );
+
+  const handleSelectCidrTask = useCallback((taskId: string) => {
+    setSelectedCidrTaskId(taskId);
+    setCidrHistoryReport(null);
+    setSelectedHistoryId('');
+    setCidrActionErrorRaw(null);
+  }, []);
+
+  const handleClearCidrHistoryReport = useCallback(() => {
+    setCidrHistoryReport(null);
+    setSelectedHistoryId('');
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (!isActiveRef.current) return;
+      if (optionsOpen || catalogDialogOpen || historyDialogOpen) return;
       if (event.key === 'Escape' && scanning) {
         event.preventDefault();
         handleCancel();
         return;
       }
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        event.key === 'Enter' &&
-        !optionsOpen &&
-        !catalogDialogOpen
-      ) {
+      if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+        if (mode === 'cidr') {
+          if (cidrStarting || scanning || offlineCachedMode) return;
+          event.preventDefault();
+          void handleStartCIDR();
+          return;
+        }
         if (scanning || offlineCachedMode) return;
         event.preventDefault();
         void handleScan();
@@ -649,9 +942,13 @@ export const PortScanView: React.FC<Props> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     catalogDialogOpen,
+    cidrStarting,
     handleCancel,
     handleScan,
+    handleStartCIDR,
+    historyDialogOpen,
     isActiveRef,
+    mode,
     offlineCachedMode,
     optionsOpen,
     scanning,
@@ -716,8 +1013,20 @@ export const PortScanView: React.FC<Props> = ({
   }
 
   const activeHistoryEntry = history.find((item) => item.id === selectedHistoryId) ?? null;
-  const inputsDisabled = scanning || offlineCachedMode;
+  const inputsDisabled = scanning || offlineCachedMode || cidrStarting;
   const submitDisabled = inputsDisabled || Boolean(scanBlockReason);
+  const effectiveCidrTaskId = cidrTasks.some((item) => item.id === selectedCidrTaskId)
+    ? selectedCidrTaskId
+    : (cidrTasks[0]?.id ?? '');
+  const startBusy = mode === 'cidr' ? cidrStarting : scanning;
+  const startLabel =
+    mode === 'cidr'
+      ? cidrStarting
+        ? t('portscan.cidr_starting')
+        : t('portscan.cidr_start')
+      : scanning
+        ? t('portscan.scanning')
+        : t('portscan.run_scan');
   const selectedCategoryPreset =
     activePresetId && activePresetId !== '__all__' && activePresetId !== '__critical__'
       ? (presetById.get(activePresetId) ?? null)
@@ -744,6 +1053,18 @@ export const PortScanView: React.FC<Props> = ({
         }
         actions={
           <>
+            <TooltipLabel content={t('portscan.history_report_btn')}>
+              <Button
+                type="button"
+                variant="outline"
+                size="icon-sm"
+                aria-label={t('portscan.history_report_btn')}
+                onClick={() => setHistoryDialogOpen(true)}
+                data-testid="portscan-history-report-btn"
+              >
+                <HugeiconsIcon icon={FileSearchIcon} size={14} strokeWidth={2} />
+              </Button>
+            </TooltipLabel>
             {history.length > 0 && (
               <div className="flex items-center gap-2" data-testid="portscan-history-bar">
                 <NativeSelect
@@ -765,7 +1086,7 @@ export const PortScanView: React.FC<Props> = ({
                 </NativeSelect>
               </div>
             )}
-            {result && result.open_ports.length > 0 && (
+            {mode === 'single' && result && result.open_ports.length > 0 && (
               <Button
                 type="button"
                 variant="outline"
@@ -782,65 +1103,142 @@ export const PortScanView: React.FC<Props> = ({
       />
 
       <form
-        onSubmit={(ev) => void handleScan(ev)}
+        onSubmit={(ev) => {
+          if (mode === 'cidr') void handleStartCIDR(ev);
+          else void handleScan(ev);
+        }}
         className="@container flex shrink-0 flex-col gap-2 rounded-lg border border-border bg-card p-3"
         data-testid="portscan-form"
       >
         <div className="grid grid-cols-1 items-start gap-3 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto]">
           <div className="flex min-w-0 flex-col gap-2">
             <Field>
-              <FieldLabel htmlFor="portscan-ip">{t('portscan.target_ip')}</FieldLabel>
-              <Input
-                id="portscan-ip"
-                size="sm"
-                value={targetIp}
-                onChange={(e) => {
-                  setTargetIp(e.target.value);
-                  setTargetTouched(true);
-                  queuePreferencesPatch({ target_ip: e.target.value });
-                }}
-                onBlur={() => {
-                  setTargetTouched(true);
-                  flushPendingPreferences();
-                }}
-                placeholder={t('portscan.target_ip_placeholder')}
-                disabled={inputsDisabled}
-                aria-invalid={Boolean(targetErrorMessage) || undefined}
-                className="font-mono text-xs"
-                data-testid="portscan-ip-input"
-              />
-              {targetErrorMessage && <FieldError>{targetErrorMessage}</FieldError>}
-            </Field>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11px] text-muted-foreground">
-                {t('portscan.quick_targets')}:
-              </span>
-              {quickTargets.map((ip) => {
-                const isSelected = targetIp.trim() === ip;
-                return (
-                  <Button
-                    key={ip}
-                    type="button"
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <FieldLabel htmlFor={mode === 'cidr' ? 'portscan-cidr' : 'portscan-ip'}>
+                  {mode === 'cidr' ? t('portscan.cidr_target') : t('portscan.target_ip')}
+                </FieldLabel>
+                <SegmentedControl
+                  size="xs"
+                  aria-label={t('portscan.mode_aria')}
+                  data-testid="portscan-mode-control"
+                  value={mode}
+                  onValueChange={(value) => {
+                    if (value === 'single' || value === 'cidr') handleModeChange(value);
+                  }}
+                >
+                  <SegmentedControlItem
+                    value="single"
                     size="xs"
-                    variant={isSelected ? 'secondary' : 'outline'}
-                    aria-pressed={isSelected}
                     disabled={inputsDisabled}
-                    onClick={() => {
-                      setTargetIp(ip);
-                      setTargetTouched(true);
-                      queuePreferencesPatch({ target_ip: ip }, true);
-                    }}
-                    className={cn(
-                      'h-6 px-2 font-mono text-[11px]',
-                      isSelected &&
-                        'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
-                    )}
+                    data-testid="portscan-mode-single"
                   >
-                    {ip}
-                  </Button>
-                );
-              })}
-            </div>
+                    {t('portscan.mode_single')}
+                  </SegmentedControlItem>
+                  <SegmentedControlItem
+                    value="cidr"
+                    size="xs"
+                    disabled={inputsDisabled}
+                    data-testid="portscan-mode-cidr"
+                  >
+                    {t('portscan.mode_cidr')}
+                  </SegmentedControlItem>
+                </SegmentedControl>
+              </div>
+              {mode === 'single' ? (
+                <>
+                  <Input
+                    id="portscan-ip"
+                    size="sm"
+                    value={targetIp}
+                    onChange={(e) => {
+                      setTargetIp(e.target.value);
+                      setTargetTouched(true);
+                      queuePreferencesPatch({ target_ip: e.target.value });
+                    }}
+                    onBlur={() => {
+                      setTargetTouched(true);
+                      flushPendingPreferences();
+                    }}
+                    placeholder={t('portscan.target_ip_placeholder')}
+                    disabled={inputsDisabled}
+                    aria-invalid={Boolean(targetErrorMessage) || undefined}
+                    className="font-mono text-xs"
+                    data-testid="portscan-ip-input"
+                  />
+                  {targetErrorMessage && <FieldError>{targetErrorMessage}</FieldError>}
+                </>
+              ) : (
+                <>
+                  <Input
+                    id="portscan-cidr"
+                    size="sm"
+                    value={cidrInput}
+                    onChange={(e) => {
+                      setCidrInput(e.target.value);
+                      setCidrTouched(true);
+                    }}
+                    onBlur={() => setCidrTouched(true)}
+                    placeholder={t('portscan.cidr_placeholder')}
+                    disabled={inputsDisabled}
+                    aria-invalid={Boolean(cidrErrorMessage) || undefined}
+                    className="font-mono text-xs"
+                    data-testid="portscan-cidr-input"
+                  />
+                  {cidrErrorMessage && <FieldError>{cidrErrorMessage}</FieldError>}
+                  {cidrPreview.ok && (
+                    <div
+                      className="flex flex-col gap-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-[11px] text-muted-foreground"
+                      data-testid="portscan-cidr-preview"
+                    >
+                      <span>
+                        {t('portscan.cidr_preview_summary', {
+                          network: cidrPreview.network,
+                          count: cidrPreview.hostCount,
+                        })}
+                      </span>
+                      <span>
+                        {t('portscan.cidr_preview_range', {
+                          first: cidrPreview.hosts[0] ?? '',
+                          last: cidrPreview.hosts[cidrPreview.hosts.length - 1] ?? '',
+                        })}
+                      </span>
+                    </div>
+                  )}
+                </>
+              )}
+            </Field>
+            {mode === 'single' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] text-muted-foreground">
+                  {t('portscan.quick_targets')}:
+                </span>
+                {quickTargets.map((ip) => {
+                  const isSelected = targetIp.trim() === ip;
+                  return (
+                    <Button
+                      key={ip}
+                      type="button"
+                      size="xs"
+                      variant={isSelected ? 'secondary' : 'outline'}
+                      aria-pressed={isSelected}
+                      disabled={inputsDisabled}
+                      onClick={() => {
+                        setTargetIp(ip);
+                        setTargetTouched(true);
+                        queuePreferencesPatch({ target_ip: ip }, true);
+                      }}
+                      className={cn(
+                        'h-6 px-2 font-mono text-[11px]',
+                        isSelected &&
+                          'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
+                      )}
+                    >
+                      {ip}
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="flex min-w-0 flex-col gap-2">
@@ -939,7 +1337,7 @@ export const PortScanView: React.FC<Props> = ({
                 </Button>
               </TooltipLabel>
 
-              {scanning ? (
+              {mode === 'single' && scanning ? (
                 <TooltipLabel content={t('portscan.cancel_shortcut_hint')}>
                   <Button
                     type="button"
@@ -964,12 +1362,12 @@ export const PortScanView: React.FC<Props> = ({
                       disabled={submitDisabled}
                       data-testid="portscan-start-btn"
                     >
-                      {showScanSpinner ? (
+                      {startBusy && showScanSpinner ? (
                         <Spinner className="size-3.5" />
                       ) : (
                         <HugeiconsIcon icon={PlayIcon} size={14} strokeWidth={2} />
                       )}
-                      <span>{scanning ? t('portscan.scanning') : t('portscan.run_scan')}</span>
+                      <span>{startLabel}</span>
                     </Button>
                   </TooltipLabel>
                 </DisabledTooltipWrapper>
@@ -1006,7 +1404,7 @@ export const PortScanView: React.FC<Props> = ({
                     variant={activePresetId === '__all__' ? 'secondary' : 'ghost'}
                     aria-pressed={activePresetId === '__all__'}
                     size="xs"
-                    disabled={scanning}
+                    disabled={inputsDisabled}
                     data-testid="portscan-preset-all"
                     onClick={() => applyPreset(null)}
                   >
@@ -1020,7 +1418,7 @@ export const PortScanView: React.FC<Props> = ({
                       variant={activePresetId === '__critical__' ? 'secondary' : 'ghost'}
                       aria-pressed={activePresetId === '__critical__'}
                       size="xs"
-                      disabled={scanning}
+                      disabled={inputsDisabled}
                       data-testid="portscan-preset-critical"
                       onClick={() => applyPreset(criticalPorts)}
                     >
@@ -1037,7 +1435,7 @@ export const PortScanView: React.FC<Props> = ({
                           variant={selectedCategoryPreset ? 'secondary' : 'ghost'}
                           aria-pressed={Boolean(selectedCategoryPreset)}
                           size="xs"
-                          disabled={scanning}
+                          disabled={inputsDisabled}
                           className="aria-expanded:border-border"
                           data-testid="portscan-presets-dropdown-btn"
                         />
@@ -1134,9 +1532,19 @@ export const PortScanView: React.FC<Props> = ({
             <span>{t('portscan.budget_warning', { seconds: Math.ceil(worstCaseMs / 1000) })}</span>
           </div>
         )}
+
+        {enhanceErrorMessage && (
+          <Alert
+            variant="destructive"
+            className="rounded-lg py-2"
+            data-testid="portscan-enhance-error"
+          >
+            <AlertDescription className="text-xs">{enhanceErrorMessage}</AlertDescription>
+          </Alert>
+        )}
       </form>
 
-      {error && (
+      {mode === 'single' && error && (
         <div className="flex shrink-0 flex-col gap-2">
           <div className="relative">
             <ErrorFeedbackPanel error={error} compact className="rounded-lg" />
@@ -1159,9 +1567,9 @@ export const PortScanView: React.FC<Props> = ({
         </div>
       )}
 
-      {(scanning || historyLoading) && !result && <PortScanSkeleton />}
+      {mode === 'single' && (scanning || historyLoading) && !result && <PortScanSkeleton />}
 
-      {!scanning && !historyLoading && !result && !error && (
+      {mode === 'single' && !scanning && !historyLoading && !result && !error && (
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
           <EmptyState
             size="page"
@@ -1206,7 +1614,48 @@ export const PortScanView: React.FC<Props> = ({
         </div>
       )}
 
-      {result && (
+      {mode === 'cidr' && (
+        <>
+          {cidrActionError && (
+            <div className="shrink-0">
+              <ErrorFeedbackPanel error={cidrActionError} compact className="rounded-lg" />
+            </div>
+          )}
+          {cidrTasksError && (
+            <div className="flex shrink-0 flex-col gap-2">
+              <ErrorFeedbackPanel error={cidrTasksError} compact className="rounded-lg" />
+              {!offlineCachedMode && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => void reloadCidrTasks()}
+                    data-testid="portscan-cidr-tasks-retry-btn"
+                  >
+                    <HugeiconsIcon icon={RefreshIcon} size={12} strokeWidth={2} />
+                    <span>{t('common.retry')}</span>
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+          <PortScanCIDRPanel
+            tasks={cidrTasks}
+            selectedTaskId={effectiveCidrTaskId}
+            loading={cidrTasksLoading}
+            cancellingTaskId={cidrCancellingTaskId}
+            historyReport={cidrHistoryReport}
+            onSelectTask={handleSelectCidrTask}
+            onCancelTask={(taskId) => void handleCancelCidrTask(taskId)}
+            onClearHistoryReport={handleClearCidrHistoryReport}
+            offline={offlineCachedMode}
+            t={t}
+          />
+        </>
+      )}
+
+      {mode === 'single' && result && (
         <PortScanResultsPanel
           result={result}
           formTargetIp={targetIp}
@@ -1235,9 +1684,11 @@ export const PortScanView: React.FC<Props> = ({
         timeoutMs={timeoutMs}
         concurrency={concurrency}
         defaultConcurrency={defaultConcurrency}
+        enhanceInput={enhanceInput}
         disabled={inputsDisabled}
         onTimeoutChange={handleTimeoutChange}
         onConcurrencyChange={handleConcurrencyChange}
+        onEnhanceInputChange={setEnhanceInput}
         t={t}
       />
 
@@ -1246,6 +1697,16 @@ export const PortScanView: React.FC<Props> = ({
         onOpenChange={setCatalogDialogOpen}
         catalog={catalog}
         t={t}
+      />
+
+      <PortScanHistoryDialog
+        open={historyDialogOpen}
+        onOpenChange={setHistoryDialogOpen}
+        siteId={site.id}
+        onOpenEntry={(entry) => {
+          applyHistoryEntry(entry, { applyFormParams: true, persist: true });
+          setHistoryDialogOpen(false);
+        }}
       />
     </div>
   );

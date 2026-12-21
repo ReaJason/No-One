@@ -69,6 +69,9 @@ func runDotNetMatrixFullPluginsSuite(
 	t.Run("archive_pack", func(t *testing.T) {
 		assertDotNetMatrixArchivePack(t, ctx, env, actor, siteID, version)
 	})
+	t.Run("net_recon", func(t *testing.T) {
+		assertDotNetMatrixReconAllActions(t, ctx, env, actor, siteID)
+	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertDotNetMatrixPluginLifecycle(t, ctx, env, actor, siteID, expect.expectedPluginVariants)
 	})
@@ -1052,6 +1055,7 @@ func assertDotNetMatrixPluginLifecycle(
 		assets.PluginIDDBManager,
 		assets.PluginIDDBInspector,
 		assets.PluginIDArchivePack,
+		assets.PluginIDRecon,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)
@@ -1157,4 +1161,9 @@ func assertDotNetMatrixArchivePack(
 	}); err == nil || !strings.Contains(err.Error(), "already_exists") {
 		t.Fatalf("expected already_exists when overwrite=false, got err=%v", err)
 	}
+}
+
+func assertDotNetMatrixReconAllActions(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
+	t.Helper()
+	assertMatrixReconAllActions(t, ctx, env, actor, siteID)
 }

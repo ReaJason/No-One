@@ -48,6 +48,7 @@ var (
 		assets.PluginIDDBManager:    "net35-universal",
 		assets.PluginIDDBInspector:  "net35-universal",
 		assets.PluginIDArchivePack:  "net35-universal",
+		assets.PluginIDRecon:        "net35-universal",
 	}
 	dotnet8LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:  "net35-universal",
@@ -59,6 +60,7 @@ var (
 		assets.PluginIDDBManager:    "net8-universal",
 		assets.PluginIDDBInspector:  "net8-universal",
 		assets.PluginIDArchivePack:  "net8-universal",
+		assets.PluginIDRecon:        "net8-universal",
 	}
 )
 

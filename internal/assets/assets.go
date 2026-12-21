@@ -100,6 +100,16 @@ func PortScanPluginArtifact(runtime string) (payload []byte, entry string, err e
 	return res.Payload, res.Spec.Entry, nil
 }
 
+// ReconPluginArtifact returns the baseline universal net.recon v1.0.0 plugin bytes and optional entry class.
+// Callers with target OS/version context should use ResolvePluginArtifact instead.
+func ReconPluginArtifact(runtime string) (payload []byte, entry string, err error) {
+	res, err := ResolveBaselinePluginArtifact(PluginIDRecon, runtime)
+	if err != nil {
+		return nil, "", fmt.Errorf("unsupported runtime: %s", runtime)
+	}
+	return res.Payload, res.Spec.Entry, nil
+}
+
 // ProcNetPluginArtifact returns the baseline universal sys.proc_net v1.0.0 plugin bytes and optional entry class.
 // Callers with target OS/version context should use ResolvePluginArtifact instead.
 func ProcNetPluginArtifact(runtime string) (payload []byte, entry string, err error) {

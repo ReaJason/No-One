@@ -8,23 +8,32 @@ const aspPath = path.join(__dirname, '..', '..', '..', 'connectors', 'asp', 'NoO
 const diagPath = path.join(__dirname, '..', '..', '..', 'plugins', 'diag_sys_info', 'asp', 'diag_sys_info.asp.js');
 const portScanPath = path.join(__dirname, '..', '..', '..', 'plugins', 'port_scan', 'asp', 'port_scan.asp.js');
 const portScan58Path = path.join(__dirname, '..', '..', '..', 'plugins', 'port_scan', 'asp', 'port_scan_js58_win.asp.js');
+const reconPath = path.join(__dirname, '..', '..', '..', 'plugins', 'recon', 'asp', 'recon.asp.js');
+const recon58Path = path.join(__dirname, '..', '..', '..', 'plugins', 'recon', 'asp', 'recon_js58_win.asp.js');
 const procNetPath = path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net', 'asp', 'proc_net.asp.js');
 const procNet58Path = path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net', 'asp', 'proc_net_js58_win.asp.js');
 const httpRepPath = path.join(__dirname, '..', '..', '..', 'plugins', 'http_repeater', 'asp', 'http_repeater.asp.js');
 const dbManagerPath = path.join(__dirname, '..', '..', '..', 'plugins', 'db_manager', 'asp', 'db_manager.asp.js');
 const dbInspectorPath = path.join(__dirname, '..', '..', '..', 'plugins', 'db_inspector', 'asp', 'db_inspector.asp.js');
+const portScanCsPath = path.join(__dirname, '..', '..', '..', 'plugins', 'port_scan', 'dotnet', 'PortScanPlugin.cs');
+const reconCsPath = path.join(__dirname, '..', '..', '..', 'plugins', 'recon', 'dotnet', 'ReconPlugin.cs');
+const payloadDir = process.argv[4] || '';
 const source = fs.readFileSync(aspPath, 'utf8').match(/^<%@\s*Language="JScript"\s*%><%([\s\S]*)%>\s*$/)[1];
 const diagSource = fs.readFileSync(diagPath, 'utf8');
 const portScanSource = fs.readFileSync(portScanPath, 'utf8');
 const portScan58Source = fs.readFileSync(portScan58Path, 'utf8');
+const reconSource = fs.readFileSync(reconPath, 'utf8');
+const recon58Source = fs.readFileSync(recon58Path, 'utf8');
 const procNetSource = fs.readFileSync(procNetPath, 'utf8');
 const procNet58Source = fs.readFileSync(procNet58Path, 'utf8');
 const httpRepSource = fs.readFileSync(httpRepPath, 'utf8');
 const dbManagerSource = fs.readFileSync(dbManagerPath, 'utf8');
 const dbInspectorSource = fs.readFileSync(dbInspectorPath, 'utf8');
+const portScanCsSource = fs.readFileSync(portScanCsPath);
+const reconCsSource = fs.readFileSync(reconCsPath);
 for (const re of [/\blet\s+/, /\bconst\s+/, /=>/, /\bclass\s+/, /\bBuffer\b/, /\bUint8Array\b/, /\bObject\.keys\b/, /\bArray\.isArray\b/, /\brequire\s*\(/, /\bJSON\b/]) {
   if (re.test(source)) throw new Error('non-ES3 connector construct: ' + re);
-  for (const [label, code] of [['diag', diagSource], ['port_scan', portScanSource], ['port_scan_js58', portScan58Source], ['proc_net', procNetSource], ['proc_net_js58', procNet58Source], ['http_repeater', httpRepSource], ['db_manager', dbManagerSource], ['db_inspector', dbInspectorSource]]) {
+  for (const [label, code] of [['diag', diagSource], ['port_scan', portScanSource], ['port_scan_js58', portScan58Source], ['recon', reconSource], ['recon_js58', recon58Source], ['proc_net', procNetSource], ['proc_net_js58', procNet58Source], ['http_repeater', httpRepSource], ['db_manager', dbManagerSource], ['db_inspector', dbInspectorSource]]) {
     if (re.test(code)) throw new Error('non-ES3 ' + label + ' plugin construct: ' + re);
   }
 }
@@ -90,6 +99,43 @@ const host = makeHost(); vm.createContext(host); vm.runInContext(source, host, {
 const conn = new host.NoOneConnector(hex(v.keys.psk_hex), hex(v.keys.site_base_id_hex), 'process_mem');
 let counter = 0; const responses = {};
 function assert(ok, msg) { if (!ok) throw new Error(msg); }
+function decodeAspPayload(code, marker) {
+  const start = code.indexOf(marker);
+  assert(start >= 0, 'ASP payload marker missing: ' + marker);
+  const end = code.indexOf('].join("");', start);
+  assert(end > start, 'ASP payload terminator missing: ' + marker);
+  const parts = [];
+  const re = /"([A-Za-z0-9+/=]*)"/g;
+  let match;
+  const segment = code.slice(start, end);
+  while ((match = re.exec(segment)) !== null) parts.push(match[1]);
+  return Buffer.from(parts.join(''), 'base64');
+}
+const portScanPayload = decodeAspPayload(portScanSource, 'function psbPayload() {');
+const portScan58Payload = decodeAspPayload(portScan58Source, 'function psbPayload() {');
+const reconPayload = decodeAspPayload(reconSource, 'var reconCsB64 = [');
+const recon58Payload = decodeAspPayload(recon58Source, 'var reconCsB64 = [');
+assert(portScanPayload.equals(portScanCsSource), 'ASP port_scan payload drift from plugins/port_scan/dotnet/PortScanPlugin.cs');
+assert(portScan58Payload.equals(portScanCsSource), 'ASP JS58 port_scan payload drift from plugins/port_scan/dotnet/PortScanPlugin.cs');
+assert(reconPayload.equals(reconCsSource), 'ASP recon payload drift from plugins/recon/dotnet/ReconPlugin.cs');
+assert(recon58Payload.equals(reconCsSource), 'ASP JS58 recon payload drift from plugins/recon/dotnet/ReconPlugin.cs');
+if (payloadDir) {
+  fs.mkdirSync(payloadDir, { recursive: true });
+  fs.writeFileSync(path.join(payloadDir, 'PortScanPlugin.cs'), portScanPayload);
+  fs.writeFileSync(path.join(payloadDir, 'ReconPlugin.cs'), reconPayload);
+}
+for (const [label, code] of [['port_scan', portScanSource], ['port_scan_js58', portScan58Source]]) {
+  for (const field of ['h', 'op', 'gb', 'fp', 'ud', 'bt', 'bb', 'up', 'uh', 'ut', 'um', 'eh']) {
+    assert(code.indexOf('\\"' + field + '\\":') >= 0, label + ' missing bridge arg field ' + field);
+  }
+  assert(code.indexOf('psbCallBridge("_port_scan_enhance", psbArgs)') >= 0, label + ' missing enhance bridge call');
+  assert(code.indexOf('ctx.putBytes("u"') >= 0, label + ' missing responded UDP output');
+}
+for (const [label, code] of [['recon', reconSource], ['recon_js58', recon58Source]]) {
+  assert(code.indexOf('var reconArgKeys = ["a", "n", "rt", "s", "sp", "t", "ns", "c", "h", "p", "ph", "m"];') >= 0, label + ' missing recon arg key mapping');
+  assert(code.indexOf('reconCallBridge("", reconArgsText)') >= 0, label + ' missing recon bridge call');
+  assert(code.indexOf('ctx.put("result", reconBridge.map["result"] || "")') >= 0, label + ' missing recon result mapping');
+}
 function call(req, name) {
   counter++;
   const plain = host.nnepEncodeMap(req), trace = []; for (let i = 0; i < 16; i++) trace.push(counter + i);
@@ -128,11 +174,25 @@ assert(host.nnepGetStr(psData, 'ok') === '1' && host.nnepGetStr(psData, 'b') ===
 const psOpen = host.nnepGet(psData, 'o');
 assert(psOpen && psOpen.length === 4 && ((psOpen[0] << 8) | psOpen[1]) === 80 && ((psOpen[2] << 8) | psOpen[3]) === 6379, 'asp port_scan open ports mismatch');
 const unload2 = call({ op: 'plugin_unload', plugin_id: '*' }, 'unload_port_scan');
+const reconRes = call({ op: 'plugin_exec', plugin_id: 'net.recon', plugin_ver: '1.0.0', payload: host.nnepStringBytes(reconSource), sha256: host.nnepBin(host.nnepSha256(host.nnepStrToBytes(reconSource))), cache: true, args: { a: 'udp_probe', h: '127.0.0.1', p: 1, ph: '00ff', t: 200, m: 256 } }, 'recon_exec');
+const reconData = host.nnepGet(reconRes, 'data');
+assert(host.nnepGetStr(reconData, 'ok') === '0' && host.nnepGetStr(reconData, 'error_code') === 'com_unavailable', 'asp net.recon expected com_unavailable without Windows COM: ' + host.nnepGetStr(reconData, 'error_code'));
+const reconUnload = call({ op: 'plugin_unload', plugin_id: 'net.recon' }, 'recon_unload');
+assert(host.nnepGet(reconUnload, 'unloaded') === 1, 'asp net.recon unload failed');
 assert(host.nnepGet(unload2, 'unloaded') === 1, 'unload port_scan failed');
 const ps58Res = call({ op: 'plugin_exec', plugin_id: 'net.port_scan', plugin_ver: '1.0.0', payload: host.nnepStringBytes(portScan58Source), sha256: host.nnepBin(host.nnepSha256(host.nnepStrToBytes(portScan58Source))), cache: false, args: { ip: '127.0.0.1', p: packedAspPorts, t: 500, c: 8 } }, 'port_scan_js58_exec');
 const ps58Data = host.nnepGet(ps58Res, 'data');
 const ps58Open = host.nnepGet(ps58Data, 'o');
 assert(host.nnepGetStr(ps58Data, 'ok') === '1' && ps58Open && ps58Open.length === 4 && ((ps58Open[0] << 8) | ps58Open[1]) === 80 && ((ps58Open[2] << 8) | ps58Open[3]) === 6379, 'jscript58 port_scan mismatch');
+const psEnhRes = call({ op: 'plugin_exec', plugin_id: 'net.port_scan', plugin_ver: '1.0.0', payload: host.nnepStringBytes(portScanSource), sha256: host.nnepBin(host.nnepSha256(host.nnepStrToBytes(portScanSource))), cache: false, args: { ip: '127.0.0.1', p: packedAspPorts, t: 500, c: 8, gb: '1', fp: '1', ud: '1', bt: '500', bb: '512', up: packedAspPorts, uh: '6869', ut: '200', um: '512', eh: '2000' } }, 'port_scan_enhance_com_unavailable');
+const psEnhData = host.nnepGet(psEnhRes, 'data');
+assert(host.nnepGetStr(psEnhData, 'ok') === '0' && host.nnepGetStr(psEnhData, 'error_code') === 'com_unavailable', 'asp port_scan enhanced expected com_unavailable: ' + host.nnepGetStr(psEnhData, 'error_code'));
+const ps58EnhRes = call({ op: 'plugin_exec', plugin_id: 'net.port_scan', plugin_ver: '1.0.0', payload: host.nnepStringBytes(portScan58Source), sha256: host.nnepBin(host.nnepSha256(host.nnepStrToBytes(portScan58Source))), cache: false, args: { ip: '127.0.0.1', p: packedAspPorts, t: 500, c: 8, gb: '1', fp: '1', ud: '1', bt: '500', bb: '512', up: packedAspPorts, uh: '6869', ut: '200', um: '512', eh: '2000' } }, 'port_scan_js58_enhance_com_unavailable');
+const ps58EnhData = host.nnepGet(ps58EnhRes, 'data');
+assert(host.nnepGetStr(ps58EnhData, 'ok') === '0' && host.nnepGetStr(ps58EnhData, 'error_code') === 'com_unavailable', 'jscript58 port_scan enhanced expected com_unavailable: ' + host.nnepGetStr(ps58EnhData, 'error_code'));
+const recon58Res = call({ op: 'plugin_exec', plugin_id: 'net.recon', plugin_ver: '1.0.0', payload: host.nnepStringBytes(recon58Source), sha256: host.nnepBin(host.nnepSha256(host.nnepStrToBytes(recon58Source))), cache: false, args: { a: 'smb_probe', h: '127.0.0.1', p: 445, t: 200 } }, 'recon_js58_com_unavailable');
+const recon58Data = host.nnepGet(recon58Res, 'data');
+assert(host.nnepGetStr(recon58Data, 'ok') === '0' && host.nnepGetStr(recon58Data, 'error_code') === 'com_unavailable', 'jscript58 net.recon expected com_unavailable: ' + host.nnepGetStr(recon58Data, 'error_code'));
 const hrRes = call({ op: 'plugin_exec', plugin_id: 'net.http_repeater', plugin_ver: '1.0.0', payload: host.nnepStringBytes(httpRepSource), sha256: host.nnepBin(host.nnepSha256(host.nnepStrToBytes(httpRepSource))), cache: false, args: { m: 'PATCH', u: 'http://127.0.0.1:8080/api/echo', h: 'Content-Type: application/json\r\n', b: host.nnepStringBytes('{"hello":"asp"}'), t: 5000 } }, 'http_repeater_exec');
 const hrData = host.nnepGet(hrRes, 'data');
 assert(host.nnepGetStr(hrData, 'ok') === '1' && host.nnepGetStr(hrData, 'sc') === '200' && host.nnepGetStr(hrData, 'rh').indexOf('X-Echo-Method: PATCH') >= 0, 'asp http_repeater mismatch');
@@ -173,5 +233,5 @@ const eph = new ephHost.NoOneConnector(hex(v.keys.psk_hex), hex(v.keys.site_base
 assert(eph.cacheMode === 'ephemeral', 'ephemeral cache mode missing');
 if (!fs.existsSync(path.dirname(outPath))) fs.mkdirSync(path.dirname(outPath), { recursive: true });
 fs.writeFileSync(outPath, JSON.stringify({ runtime_name: 'Classic ASP JScript NNEP/2.0', responses }, null, 2));
-console.log('Verified Classic ASP real diagnostic plugin, nested NTLV args, sys.env_probe and cache lifecycle (' + Object.keys(responses).length + ' calls)');
+console.log('Verified Classic ASP real diagnostic plugin, nested NTLV args, sys.env_probe, ASP payload sync and cache lifecycle (' + Object.keys(responses).length + ' calls)');
 require('./verify_review_regressions.js');
