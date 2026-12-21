@@ -127,7 +127,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
-  const [selectedRows, setSelectedRows] = useState<Set<number>>(() => new Set());
+  const [selectedRowIds, setSelectedRowIds] = useState<Set<string>>(() => new Set());
   const [editingCell, setEditingCell] = useState<{
     key: string;
     rowKey?: string;
@@ -144,11 +144,53 @@ export const DatabaseDataGrid: React.FC<Props> = ({
 
   const canInteractEdit = editable && !editingDisabled;
 
-  // Reset row selection when dataset shape changes
+  const rowKeyCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (!rowKeys) return counts;
+    for (const rk of rowKeys) {
+      if (!rk) continue;
+      counts.set(rk, (counts.get(rk) ?? 0) + 1);
+    }
+    return counts;
+  }, [rowKeys]);
+
+  const hasUniqueRowKeys = useMemo(() => {
+    if (!rowKeys || rows.length === 0) return false;
+    return rows.every((_, idx) => {
+      const rk = rowKeys[idx];
+      return Boolean(rk) && rowKeyCounts.get(rk) === 1;
+    });
+  }, [rowKeyCounts, rowKeys, rows]);
+
+  const getRowSelectionId = useCallback(
+    (rIdx: number): string => {
+      if (hasUniqueRowKeys && rowKeys?.[rIdx]) {
+        return `rk:${rowKeys[rIdx]}`;
+      }
+      return `idx:${rIdx}`;
+    },
+    [hasUniqueRowKeys, rowKeys]
+  );
+
+  // Reset or prune row selection and inline editor when dataset changes after sort/filter/reload
   useEffect(() => {
-    setSelectedRows(new Set());
     setEditingCell(null);
-  }, [columns, tableName]);
+    if (hasUniqueRowKeys && rowKeys) {
+      const liveIds = new Set(rows.map((_, i) => `rk:${rowKeys[i]}`));
+      setSelectedRowIds((prev) => {
+        if (prev.size === 0) return prev;
+        let changed = false;
+        const next = new Set<string>();
+        for (const id of prev) {
+          if (liveIds.has(id)) next.add(id);
+          else changed = true;
+        }
+        return changed ? next : prev;
+      });
+    } else {
+      setSelectedRowIds(new Set());
+    }
+  }, [columns, hasUniqueRowKeys, rowKeys, rows, sortColumn, sortDirection, tableName]);
 
   // Close inline editor when editing is frozen (e.g. during batch commit)
   useEffect(() => {
@@ -194,16 +236,6 @@ export const DatabaseDataGrid: React.FC<Props> = ({
     }
     return map;
   }, [stagedMutations]);
-
-  const rowKeyCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    if (!rowKeys) return counts;
-    for (const rk of rowKeys) {
-      if (!rk) continue;
-      counts.set(rk, (counts.get(rk) ?? 0) + 1);
-    }
-    return counts;
-  }, [rowKeys]);
 
   const handleResizePointerDown = useCallback(
     (colName: string, e: React.PointerEvent<HTMLDivElement>) => {
@@ -288,11 +320,10 @@ export const DatabaseDataGrid: React.FC<Props> = ({
 
   const handleCopySelected = useCallback(
     (format: 'tsv' | 'json' | 'sql') => {
-      const targetIndices =
-        selectedRows.size > 0
-          ? Array.from(selectedRows).sort((a, b) => a - b)
-          : rows.map((_, i) => i);
-      const targetRows = targetIndices.map((idx) => rows[idx]).filter(Boolean);
+      const targetRows =
+        selectedRowIds.size > 0
+          ? rows.filter((_, idx) => selectedRowIds.has(getRowSelectionId(idx)))
+          : rows;
       if (targetRows.length === 0) return;
 
       let text = '';
@@ -307,7 +338,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
         pushToast(ok ? t('common.copied') : t('common.copy_failed'), ok ? 'success' : 'error');
       });
     },
-    [columns, database, engine, rows, schema, selectedRows, t, tableName]
+    [columns, database, engine, getRowSelectionId, rows, schema, selectedRowIds, t, tableName]
   );
 
   const renderCellContent = (val: DatabaseCellValue, col: DatabaseColumnMeta) => {
@@ -393,8 +424,12 @@ export const DatabaseDataGrid: React.FC<Props> = ({
     );
   }
 
-  const allSelected = rows.length > 0 && selectedRows.size === rows.length;
-  const someSelected = selectedRows.size > 0 && selectedRows.size < rows.length;
+  const selectedCount = rows.reduce(
+    (acc, _, idx) => (selectedRowIds.has(getRowSelectionId(idx)) ? acc + 1 : acc),
+    0
+  );
+  const allSelected = rows.length > 0 && selectedCount === rows.length;
+  const someSelected = selectedCount > 0 && selectedCount < rows.length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="db-data-grid">
@@ -412,9 +447,9 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                   indeterminate={someSelected}
                   onCheckedChange={(checked) => {
                     if (checked) {
-                      setSelectedRows(new Set(rows.map((_, i) => i)));
+                      setSelectedRowIds(new Set(rows.map((_, i) => getRowSelectionId(i))));
                     } else {
-                      setSelectedRows(new Set());
+                      setSelectedRowIds(new Set());
                     }
                   }}
                 />
@@ -632,7 +667,8 @@ export const DatabaseDataGrid: React.FC<Props> = ({
               const stagedUpdate = rowKey ? updatesByRowKey.get(rowKey) : undefined;
               const stagedDelete = rowKey ? deletesByRowKey.get(rowKey) : undefined;
               const isDeleted = Boolean(stagedDelete);
-              const isRowSelected = selectedRows.has(rIdx);
+              const selectionId = getRowSelectionId(rIdx);
+              const isRowSelected = selectedRowIds.has(selectionId);
               const isRowFocused =
                 selectedRowKey && rowKey ? selectedRowKey === rowKey : selectedRowIndex === rIdx;
               const isFailedRow = Boolean(
@@ -663,10 +699,10 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                       aria-label={t('db.select_row_aria', { row: rIdx + 1 })}
                       checked={isRowSelected}
                       onCheckedChange={(checked) => {
-                        setSelectedRows((prev) => {
+                        setSelectedRowIds((prev) => {
                           const next = new Set(prev);
-                          if (checked) next.add(rIdx);
-                          else next.delete(rIdx);
+                          if (checked) next.add(selectionId);
+                          else next.delete(selectionId);
                           return next;
                         });
                       }}
@@ -799,9 +835,9 @@ export const DatabaseDataGrid: React.FC<Props> = ({
         <div className="flex flex-wrap items-center gap-2 tabular-nums">
           <span>{t('db.rows_short', { count: rows.length })}</span>
           {elapsedMs !== undefined && <span>· {elapsedMs} ms</span>}
-          {selectedRows.size > 0 && (
+          {selectedCount > 0 && (
             <span className="text-primary">
-              · {t('db.selected_rows_count', { count: selectedRows.size })}
+              · {t('db.selected_rows_count', { count: selectedCount })}
             </span>
           )}
           {(truncated || budgetExhausted) && (

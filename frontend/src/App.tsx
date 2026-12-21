@@ -89,7 +89,12 @@ import {
   type SiteGroupTreeNode,
 } from '@/lib/siteGroups';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
-import { buildHubRouteUrl, parseHubRoute, type HubTab } from '@/lib/hubRoute';
+import {
+  buildHubRouteUrl,
+  parseHubRoute,
+  resolveSiteRouteFromLocation,
+  type HubTab,
+} from '@/lib/hubRoute';
 import { isSettingsTab, type SettingsTab } from '@/lib/settingsTabs';
 import {
   openSiteInNewTab,
@@ -183,14 +188,17 @@ function saveExpandedGroups(ids: Set<string>) {
 
 export type { HubTab };
 
-function parseSiteRoute(pathname: string): string | null {
-  const match = pathname.match(/^\/sites\/([^/]+)\/?$/);
-  if (!match) return null;
-  try {
-    return decodeURIComponent(match[1]);
-  } catch {
-    return match[1];
+function parseSiteRoute(pathname: string, search = '', hash = ''): string | null {
+  const resolved = resolveSiteRouteFromLocation(pathname, search, hash);
+  if (!resolved) return null;
+  if (resolved.canonicalUrl) {
+    try {
+      window.history.replaceState(null, '', resolved.canonicalUrl);
+    } catch {
+      // ignore history API errors
+    }
   }
+  return resolved.siteId;
 }
 
 function extractURLHost(raw?: string): string {
@@ -1694,6 +1702,11 @@ export default function App() {
     setSessionRevision((n) => n + 1);
   }, []);
 
+  const siteId = parseSiteRoute(
+    window.location.pathname,
+    window.location.search,
+    window.location.hash
+  );
   if (!hasSessionToken() || authError) {
     return (
       <SessionTokenGuide
@@ -1704,7 +1717,6 @@ export default function App() {
     );
   }
 
-  const siteId = parseSiteRoute(window.location.pathname);
   if (siteId) {
     return (
       <RouteErrorBoundary

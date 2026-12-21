@@ -87,3 +87,29 @@ test('reverts failed partial patches while preserving concurrent untouched secti
     updated_at: undefined,
   });
 });
+
+test('merges per-connection database.connection_contexts without losing other connections', () => {
+  const initial = mergeSiteWorkspacePreferences(
+    {},
+    {
+      database: {
+        active_connection_id: 'conn-pg',
+        connection_contexts: {
+          'conn-pg': { database: 'appdb', schema: 'public' },
+        },
+      },
+    }
+  );
+  const updated = mergeSiteWorkspacePreferences(initial, {
+    database: {
+      active_connection_id: 'conn-mysql',
+      connection_contexts: {
+        'conn-mysql': { database: 'shop', schema: '' },
+      },
+    },
+  });
+  assert.deepEqual(updated.database?.connection_contexts, {
+    'conn-pg': { database: 'appdb', schema: 'public' },
+    'conn-mysql': { database: 'shop', schema: '' },
+  });
+});

@@ -3,6 +3,16 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import { CheckmarkCircle02Icon, CodeIcon, Copy01Icon, UndoIcon } from '@hugeicons/core-free-icons';
 
 import { buildMutationPreviewSql } from '@/components/database/dbUtils';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -18,6 +28,7 @@ import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import { useTabActiveRef } from '@/hooks/useTabActive';
 import { useI18n } from '@/lib/i18n';
+import { isEditableKeyboardTarget } from '@/lib/keyboard';
 import type { DatabaseStagedMutation } from '@/types';
 
 const OPEN_MODAL_SELECTOR =
@@ -28,6 +39,7 @@ interface Props {
   database?: string;
   schema?: string;
   table: string;
+  columnTypes?: Record<string, string>;
   mutations: DatabaseStagedMutation[];
   submitting: boolean;
   disabled?: boolean;
@@ -40,6 +52,7 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
   database,
   schema,
   table,
+  columnTypes,
   mutations,
   submitting,
   disabled = false,
@@ -49,6 +62,7 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
   const { t } = useI18n();
   const isTabActiveRef = useTabActiveRef('database');
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
 
   const counts = useMemo(() => {
     let inserts = 0;
@@ -63,15 +77,24 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
   }, [mutations]);
 
   const previewSql = useMemo(
-    () => buildMutationPreviewSql(engine, database, schema, table, mutations),
-    [database, engine, mutations, schema, table]
+    () => buildMutationPreviewSql(engine, database, schema, table, mutations, columnTypes),
+    [columnTypes, database, engine, mutations, schema, table]
   );
 
-  // Cmd+S / Ctrl+S commits staged changes only when Database tab is active and no modal dialog is open
+  // Cmd+S / Ctrl+S commits staged changes only when Database tab is active, no modal is open, and focus is not inside an editable input
   useEffect(() => {
     if (mutations.length === 0 || disabled) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!isTabActiveRef.current || e.defaultPrevented || previewOpen) return;
+      if (
+        !isTabActiveRef.current ||
+        e.isComposing ||
+        e.defaultPrevented ||
+        previewOpen ||
+        discardConfirmOpen
+      ) {
+        return;
+      }
+      if (isEditableKeyboardTarget(e.target)) return;
       if (document.querySelector(OPEN_MODAL_SELECTOR)) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -82,7 +105,15 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [disabled, isTabActiveRef, mutations.length, onCommitAll, previewOpen, submitting]);
+  }, [
+    disabled,
+    discardConfirmOpen,
+    isTabActiveRef,
+    mutations.length,
+    onCommitAll,
+    previewOpen,
+    submitting,
+  ]);
 
   if (mutations.length === 0) return null;
 
@@ -146,7 +177,7 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
             variant="ghost"
             data-testid="db-staged-discard-btn"
             disabled={submitting}
-            onClick={onDiscardAll}
+            onClick={() => setDiscardConfirmOpen(true)}
           >
             <HugeiconsIcon icon={UndoIcon} strokeWidth={2} data-icon="inline-start" />
             {t('db.staged_discard')}
@@ -212,6 +243,30 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog open={discardConfirmOpen} onOpenChange={setDiscardConfirmOpen}>
+        <AlertDialogContent data-testid="db-staged-discard-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>{t('db.staged_discard_confirm_title')}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {t('db.staged_discard_confirm_desc', { count: mutations.length })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="db-staged-discard-confirm-btn"
+              onClick={() => {
+                setDiscardConfirmOpen(false);
+                onDiscardAll();
+              }}
+            >
+              {t('db.staged_discard')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 };

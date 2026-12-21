@@ -3193,7 +3193,7 @@ export const EN_MESSAGES = {
   'db.cap_cancel': 'Cancel',
   'db.cap_ddl': 'DDL',
   'db.cap_mutate': 'Row Edit',
-  'db.cap_readonly': 'Read-Only Session',
+  'db.cap_readonly': 'Supports Read-Only',
   'db.conn_dialog_new_title': 'New Database Connection',
   'db.conn_dialog_edit_title': 'Edit Database Connection',
   'db.conn_paste_title': 'Quick Import from URL / Connection String',
@@ -3326,6 +3326,32 @@ export const EN_MESSAGES = {
   'db.inspector_toast_imported': 'Imported and connected "{name}".',
   'db.inspector_toast_batch_imported': 'Imported {count} database connection(s).',
   'db.inspector_toast_batch_partial': 'Imported {imported} connection(s); {failed} failed.',
+  'db.tx_failed_commit_disabled':
+    'Transaction is aborted. Roll back before executing new statements.',
+  'db.toast_tx_commit_rolled_back':
+    'Transaction was rolled back because it was in a failed state.',
+  'db.toast_row_no_longer_present':
+    'Row is no longer present in the current result set; edit aborted.',
+  'db.batch_error_statement': 'Failed Statement #{index}',
+  'db.toast_query_cancel_unconfirmed':
+    'Cancellation was not confirmed by the database backend; the query may still be running.',
+  'db.reset_session': 'Reconnect / Reset Session',
+  'db.sidebar_catalog_error_title': 'Failed to load catalog',
+  'db.sidebar_connection_failed': 'Connection not established',
+  'db.struct_load_error_title': 'Failed to load table metadata',
+  'db.close_other_tabs': 'Close Other Tabs',
+  'db.close_all_tabs': 'Close All Tabs',
+  'db.tabs_actions_aria': 'Tab actions',
+  'db.toast_dirty_tabs_kept': 'Kept {count} tab(s) with unsaved staged changes.',
+  'db.staged_discard_confirm_title': 'Discard all staged changes?',
+  'db.staged_discard_confirm_desc':
+    'This will permanently discard {count} uncommitted row change(s) in this table tab.',
+  'db.conn_delete_confirm_title': 'Delete database connection?',
+  'db.conn_delete_confirm_desc':
+    'Permanently delete saved connection "{name}" from this site workspace? The remote database itself is not affected.',
+  'db.toast_export_cancelled': 'Export cancelled.',
+  'db.conn_invalid_port': 'Port must be an integer between 1 and 65535.',
+  'db.conn_invalid_timeout': 'Timeout must be a positive integer in milliseconds.',
 } as const;
 
 export type I18nKey = keyof typeof EN_MESSAGES;
@@ -6336,7 +6362,7 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'db.refresh_catalog': '刷新目录',
   'db.tx_auto_commit': '自动提交',
   'db.tx_in_progress': '事务中',
-  'db.tx_failed': '事务失败',
+  'db.tx_failed': '事务已中止',
   'db.tx_commit': '提交',
   'db.tx_rollback': '回滚',
   'db.mode_stateless': '无状态',
@@ -6483,7 +6509,7 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'db.cap_cancel': '并发取消',
   'db.cap_ddl': 'DDL 提取',
   'db.cap_mutate': '行内编辑',
-  'db.cap_readonly': '只读会话',
+  'db.cap_readonly': '支持只读模式',
   'db.conn_dialog_new_title': '新建数据库连接',
   'db.conn_dialog_edit_title': '编辑数据库连接',
   'db.conn_paste_title': '一键粘贴连接串 / URL 自动解析',
@@ -6615,6 +6641,27 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'db.inspector_toast_imported': '已导入并连接“{name}”。',
   'db.inspector_toast_batch_imported': '已导入 {count} 个数据库连接。',
   'db.inspector_toast_batch_partial': '已导入 {imported} 个连接，{failed} 个失败。',
+  'db.tx_failed_commit_disabled': '当前事务已中止，请先回滚后再继续操作。',
+  'db.toast_tx_commit_rolled_back': '事务因处于失败状态未能提交，已回滚。',
+  'db.toast_row_no_longer_present': '目标行已不在当前结果集中，已取消本次编辑。',
+  'db.batch_error_statement': '失败语句 #{index}',
+  'db.toast_query_cancel_unconfirmed': '数据库后端未确认取消成功，查询可能仍在执行。',
+  'db.reset_session': '重连 / 重置会话',
+  'db.sidebar_catalog_error_title': '加载对象目录失败',
+  'db.sidebar_connection_failed': '连接尚未建立',
+  'db.struct_load_error_title': '加载表结构元数据失败',
+  'db.close_other_tabs': '关闭其他标签页',
+  'db.close_all_tabs': '关闭全部标签页',
+  'db.tabs_actions_aria': '标签页操作',
+  'db.toast_dirty_tabs_kept': '已保留 {count} 个包含未提交变更的标签页。',
+  'db.staged_discard_confirm_title': '确认放弃全部暂存变更？',
+  'db.staged_discard_confirm_desc': '此操作将永久丢弃当前表标签页中的 {count} 处未提交行变更。',
+  'db.conn_delete_confirm_title': '确认删除数据库连接？',
+  'db.conn_delete_confirm_desc':
+    '将从当前站点工作区永久删除已保存的连接“{name}”。目标数据库本身不受影响。',
+  'db.toast_export_cancelled': '导出任务已取消。',
+  'db.conn_invalid_port': '端口必须为 1 到 65535 之间的整数。',
+  'db.conn_invalid_timeout': '超时时间必须为正整数（毫秒）。',
 };
 
 const MESSAGES: Record<LocaleMode, Record<I18nKey, string>> = {

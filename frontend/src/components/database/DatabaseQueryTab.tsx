@@ -9,7 +9,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, classifyError, formatErrorHint, type AppError } from '@/api';
+import { ApiError, api, classifyError, formatErrorHint, type AppError } from '@/api';
 import { DatabaseDataGrid, type SelectedGridCell } from '@/components/database/DatabaseDataGrid';
 import { DatabaseSqlEditor } from '@/components/database/DatabaseSqlEditor';
 import { findStatementAtCursor, splitSqlStatements } from '@/components/database/dbUtils';
@@ -48,7 +48,46 @@ const RECONNECTABLE_DB_ERROR_CODES = new Set([
   'session_not_found',
   'session_expired',
   'worker_affinity_lost',
+  'transaction_state_error',
 ]);
+
+const PG_ABORT_ON_ERROR_ENGINES = new Set(['postgresql', 'opengauss', 'gaussdb', 'kingbase']);
+
+function shouldMarkTransactionFailed(
+  err: unknown,
+  engine: string | undefined,
+  session: DatabaseSession | null
+): boolean {
+  if (!session || session.mode !== 'stateful' || session.transaction !== 'active') {
+    return false;
+  }
+  if (!(err instanceof ApiError)) return false;
+  if (err.sqlState === '25P02') return true;
+  if (
+    err.code === 'transaction_state_error' &&
+    !/another statement is currently executing|bound to database/i.test(err.message)
+  ) {
+    return true;
+  }
+  if (engine && PG_ABORT_ON_ERROR_ENGINES.has(engine)) {
+    if (
+      /another statement is currently executing|bound to database/i.test(err.message) ||
+      err.code === 'connect_failed' ||
+      err.code === 'connection_lost' ||
+      err.code === 'session_not_found' ||
+      err.code === 'session_expired' ||
+      err.code === 'worker_affinity_lost' ||
+      err.code === 'canceled' ||
+      err.code === 'cancelled'
+    ) {
+      return false;
+    }
+    return (
+      Boolean(err.sqlState) || (err.status >= 400 && err.status < 500) || err.code === 'exec_failed'
+    );
+  }
+  return false;
+}
 
 function normalizeDatabaseResults(res: DatabaseResult): DatabaseResult[] {
   return res.results && res.results.length > 0 ? res.results : [res];
@@ -75,6 +114,7 @@ interface Props {
   onRequestExport: (sql: string) => void;
   onSelectCell: (cell: SelectedGridCell | null) => void;
   onQueryExecuted: () => void;
+  onSessionUpdated?: (session: DatabaseSession) => void;
   onAuthOrDriverError?: (err: unknown) => void;
   onConnectionError?: (err: unknown) => void;
   onReconnectDatabase?: () => void;
@@ -101,6 +141,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   onRequestExport,
   onSelectCell,
   onQueryExecuted,
+  onSessionUpdated,
   onAuthOrDriverError,
   onConnectionError,
   onReconnectDatabase,
@@ -130,10 +171,32 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   const fetchAbortRef = useRef<AbortController | null>(null);
   const splitDragCleanupRef = useRef<(() => void) | null>(null);
   const runSeqRef = useRef(0);
-  const activeCursorIdRef = useRef<string | undefined>(undefined);
+  const openCursorIdsRef = useRef<Set<string>>(new Set());
+  const cursorOwnerRef = useRef<{ connId?: string; sessionId?: string }>({
+    connId: connection?.id,
+    sessionId: session?.session_id,
+  });
 
   const isConnectionBound = Boolean(
     connection && (!tabConnectionId || tabConnectionId === connection.id)
+  );
+
+  const closeTrackedCursors = useCallback(
+    (overrideOwner?: { connId?: string; sessionId?: string }) => {
+      const owner = overrideOwner ?? cursorOwnerRef.current;
+      const cursors = Array.from(openCursorIdsRef.current);
+      openCursorIdsRef.current.clear();
+      if (!owner.connId || cursors.length === 0) return;
+      for (const cursorId of cursors) {
+        void api
+          .closeDatabaseCursor(siteId, owner.connId, {
+            session_id: owner.sessionId,
+            cursor_id: cursorId,
+          })
+          .catch(() => {});
+      }
+    },
+    [siteId]
   );
 
   // Hydrate offline preview from history entry when opened from history
@@ -155,17 +218,33 @@ export const DatabaseQueryTab: React.FC<Props> = ({
     }
   }, [initialHistoryEntry]);
 
+  // Abort in-flight work and invalidate/close cursors whenever connection or session changes
+  useEffect(() => {
+    const prev = cursorOwnerRef.current;
+    if (prev.connId !== connection?.id || prev.sessionId !== session?.session_id) {
+      runSeqRef.current++;
+      abortRef.current?.abort();
+      fetchAbortRef.current?.abort();
+      closeTrackedCursors(prev);
+      cursorOwnerRef.current = { connId: connection?.id, sessionId: session?.session_id };
+      setRunState('idle');
+      setResults((cur) => cur.map((r) => ({ ...r, cursor_id: undefined, has_more: false })));
+    }
+  }, [closeTrackedCursors, connection?.id, session?.session_id]);
+
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
       fetchAbortRef.current?.abort();
       splitDragCleanupRef.current?.();
+      closeTrackedCursors();
     };
-  }, []);
+  }, [closeTrackedCursors]);
 
   const activeResult = results[activeResultIdx] ?? null;
 
   const isStateless = session?.mode === 'stateless';
+  const cancelUnsupported = capabilities?.cancel === false;
   const canCancel = Boolean(capabilities?.cancel && !isStateless);
 
   const executeStatements = useCallback(
@@ -201,10 +280,10 @@ export const DatabaseQueryTab: React.FC<Props> = ({
 
       abortRef.current?.abort();
       fetchAbortRef.current?.abort();
+      closeTrackedCursors();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       const seq = ++runSeqRef.current;
-      activeCursorIdRef.current = undefined;
       setRunState('running');
       setRunError(null);
 
@@ -236,17 +315,68 @@ export const DatabaseQueryTab: React.FC<Props> = ({
               ctrl.signal
             );
 
-        if (ctrl.signal.aborted || seq !== runSeqRef.current) return;
         const normalized = normalizeDatabaseResults(res.result);
+        if (ctrl.signal.aborted || seq !== runSeqRef.current) {
+          for (const item of normalized) {
+            if (item.cursor_id) {
+              void api
+                .closeDatabaseCursor(siteId, connection.id, {
+                  session_id: session?.session_id,
+                  cursor_id: item.cursor_id,
+                })
+                .catch(() => {});
+            }
+          }
+          return;
+        }
+
+        // Propagate backend session transaction state (none | active | failed)
+        let latestSession = res.result.session;
+        for (const item of normalized) {
+          if (item.session) latestSession = item.session;
+        }
+        const hasBatchError = normalized.some(
+          (item) => item.kind === 'error' || Boolean(item.error_code)
+        );
+        if (latestSession) {
+          if (
+            hasBatchError &&
+            latestSession.mode === 'stateful' &&
+            latestSession.transaction === 'active' &&
+            (normalized.some((item) => item.sql_state === '25P02') ||
+              PG_ABORT_ON_ERROR_ENGINES.has(connection.engine))
+          ) {
+            onSessionUpdated?.({ ...latestSession, transaction: 'failed' });
+          } else {
+            onSessionUpdated?.(latestSession);
+          }
+        } else if (
+          hasBatchError &&
+          session &&
+          session.mode === 'stateful' &&
+          session.transaction === 'active' &&
+          (normalized.some((item) => item.sql_state === '25P02') ||
+            PG_ABORT_ON_ERROR_ENGINES.has(connection.engine))
+        ) {
+          onSessionUpdated?.({ ...session, transaction: 'failed' });
+        }
+
         setResults(normalized);
         setExecutedSqlByResult(
           normalized.map((item, idx) => item.sql || plannedSpans[idx] || targetSql)
         );
         setActiveResultIdx(0);
-        activeCursorIdRef.current = normalized[0]?.cursor_id;
+        for (const item of normalized) {
+          if (item.cursor_id && item.has_more) {
+            openCursorIdsRef.current.add(item.cursor_id);
+          }
+        }
         onQueryExecuted();
       } catch (err) {
         if (ctrl.signal.aborted || seq !== runSeqRef.current) return;
+        if (shouldMarkTransactionFailed(err, connection.engine, session) && session) {
+          onSessionUpdated?.({ ...session, transaction: 'failed' });
+        }
         setRunError(classifyError(err, locale));
         onAuthOrDriverError?.(err);
         onConnectionError?.(err);
@@ -259,6 +389,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
     },
     [
       atomicBatch,
+      closeTrackedCursors,
       connection,
       cursorOffset,
       database,
@@ -269,17 +400,18 @@ export const DatabaseQueryTab: React.FC<Props> = ({
       onAuthOrDriverError,
       onConnectionError,
       onQueryExecuted,
+      onSessionUpdated,
       runState,
       schema,
       selectionRange.end,
       selectionRange.start,
-      session?.session_id,
+      session,
       siteId,
       sql,
     ]
   );
 
-  // Cancel state machine: 'idle' -> 'running' -> 'cancelling' -> 'idle', invalidating stale cursor_id
+  // Cancel state machine: 'idle' -> 'running' -> 'cancelling' -> 'idle', honest feedback based on cancel response
   const handleCancel = useCallback(async () => {
     if (!connection || runState !== 'running') return;
     setRunState('cancelling');
@@ -287,35 +419,39 @@ export const DatabaseQueryTab: React.FC<Props> = ({
     abortRef.current?.abort();
     fetchAbortRef.current?.abort();
 
-    // Invalidate any stale cursor_id from previous result sets
-    const staleCursor = activeCursorIdRef.current;
-    activeCursorIdRef.current = undefined;
+    // Invalidate and close any open cursors from previous result sets
+    closeTrackedCursors();
     setResults((prev) => prev.map((r) => ({ ...r, cursor_id: undefined, has_more: false })));
 
     try {
       if (canCancel) {
-        await api.cancelDatabaseQuery(siteId, connection.id, {
+        const cancelRes = await api.cancelDatabaseQuery(siteId, connection.id, {
           session_id: session?.session_id,
         });
+        if (cancelRes.cancelled === true) {
+          pushToast(t('db.toast_query_cancelled'), 'success');
+        } else {
+          pushToast(cancelRes.message || t('db.toast_query_cancel_unconfirmed'), 'error', 4800);
+        }
+      } else {
+        pushToast(t('db.toast_query_aborted_local'), 'info');
       }
-      if (staleCursor) {
-        await api
-          .closeDatabaseCursor(siteId, connection.id, {
-            session_id: session?.session_id,
-            cursor_id: staleCursor,
-          })
-          .catch(() => {});
-      }
-      pushToast(
-        canCancel ? t('db.toast_query_cancelled') : t('db.toast_query_aborted_local'),
-        'info'
-      );
     } catch (err) {
-      pushToast(formatErrorHint(err), 'error');
+      pushToast(formatErrorHint(err), 'error', 4800);
     } finally {
       setRunState('idle');
     }
-  }, [canCancel, connection, runState, session?.session_id, siteId, t]);
+  }, [canCancel, closeTrackedCursors, connection, runState, session?.session_id, siteId, t]);
+
+  const handleResetSession = useCallback(() => {
+    runSeqRef.current++;
+    abortRef.current?.abort();
+    fetchAbortRef.current?.abort();
+    closeTrackedCursors();
+    setResults((prev) => prev.map((r) => ({ ...r, cursor_id: undefined, has_more: false })));
+    setRunState('idle');
+    onReconnectDatabase?.();
+  }, [closeTrackedCursors, onReconnectDatabase]);
 
   const handleFetchMore = useCallback(async () => {
     if (
@@ -345,7 +481,23 @@ export const DatabaseQueryTab: React.FC<Props> = ({
         },
         ctrl.signal
       );
-      if (ctrl.signal.aborted || seq !== runSeqRef.current) return;
+      if (ctrl.signal.aborted || seq !== runSeqRef.current) {
+        if (res.result.cursor_id) {
+          void api
+            .closeDatabaseCursor(siteId, connection.id, {
+              session_id: session?.session_id,
+              cursor_id: res.result.cursor_id,
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      if (!res.result.has_more || res.result.cursor_id !== cursorId) {
+        openCursorIdsRef.current.delete(cursorId);
+      }
+      if (res.result.has_more && res.result.cursor_id) {
+        openCursorIdsRef.current.add(res.result.cursor_id);
+      }
       setResults((prev) =>
         prev.map((item, idx) => {
           if (idx !== targetIdx || item.cursor_id !== cursorId) return item;
@@ -360,9 +512,6 @@ export const DatabaseQueryTab: React.FC<Props> = ({
           };
         })
       );
-      if (targetIdx === 0 && activeCursorIdRef.current === cursorId) {
-        activeCursorIdRef.current = res.result.cursor_id;
-      }
     } catch (err) {
       if (ctrl.signal.aborted || seq !== runSeqRef.current) return;
       pushToast(formatErrorHint(err), 'error');
@@ -442,8 +591,29 @@ export const DatabaseQueryTab: React.FC<Props> = ({
     return hit?.text || sql.trim();
   }, [activeResultIdx, connection?.engine, cursorOffset, executedSqlByResult, sql]);
 
+  const activeExecutedSql = executedSqlByResult[activeResultIdx]?.trim() || '';
+
+  const activeResultError = useMemo<AppError | null>(() => {
+    if (!activeResult || (activeResult.kind !== 'error' && !activeResult.error_code)) {
+      return null;
+    }
+    return classifyError(
+      new ApiError(activeResult.error_code || 'exec_failed', activeResult.error_message || '', 0, {
+        sqlState: activeResult.sql_state,
+        vendorCode:
+          activeResult.vendor_code !== undefined ? String(activeResult.vendor_code) : undefined,
+      }),
+      locale
+    );
+  }, [activeResult, locale]);
+
   const showReconnectAction = Boolean(
     runError && RECONNECTABLE_DB_ERROR_CODES.has(runError.code) && onReconnectDatabase
+  );
+  const showBatchReconnectAction = Boolean(
+    activeResultError &&
+    RECONNECTABLE_DB_ERROR_CODES.has(activeResultError.code) &&
+    onReconnectDatabase
   );
 
   return (
@@ -492,27 +662,51 @@ export const DatabaseQueryTab: React.FC<Props> = ({
             </Button>
           )}
 
-          {runState !== 'idle' && (
-            <Button
-              type="button"
-              size="xs"
-              variant="destructive"
-              disabled={runState === 'cancelling'}
-              data-testid="db-query-cancel-btn"
-              onClick={() => void handleCancel()}
-            >
-              {runState === 'cancelling' ? (
-                <Spinner data-icon="inline-start" />
-              ) : (
-                <HugeiconsIcon icon={StopIcon} strokeWidth={2} data-icon="inline-start" />
-              )}
-              {runState === 'cancelling'
-                ? t('db.cancelling')
-                : canCancel
-                  ? t('common.cancel')
-                  : t('db.stop_waiting')}
-            </Button>
-          )}
+          {runState !== 'idle' &&
+            (canCancel ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="destructive"
+                disabled={runState === 'cancelling'}
+                data-testid="db-query-cancel-btn"
+                onClick={() => void handleCancel()}
+              >
+                {runState === 'cancelling' ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon icon={StopIcon} strokeWidth={2} data-icon="inline-start" />
+                )}
+                {runState === 'cancelling' ? t('db.cancelling') : t('common.cancel')}
+              </Button>
+            ) : cancelUnsupported && !isStateless && onReconnectDatabase ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-testid="db-query-reset-session-btn"
+                onClick={handleResetSession}
+              >
+                <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('db.reset_session')}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="xs"
+                variant="destructive"
+                disabled={runState === 'cancelling'}
+                data-testid="db-query-cancel-btn"
+                onClick={() => void handleCancel()}
+              >
+                {runState === 'cancelling' ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <HugeiconsIcon icon={StopIcon} strokeWidth={2} data-icon="inline-start" />
+                )}
+                {runState === 'cancelling' ? t('db.cancelling') : t('db.stop_waiting')}
+              </Button>
+            ))}
 
           {(isStateless || capabilities?.transactions_batch) && (
             <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
@@ -602,31 +796,37 @@ export const DatabaseQueryTab: React.FC<Props> = ({
             className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-muted/20 px-2 py-1"
             data-testid="db-query-result-tabs"
           >
-            {results.map((r, idx) => (
-              <button
-                key={idx}
-                type="button"
-                data-testid={`db-query-result-tab-${idx}`}
-                onClick={() => setActiveResultIdx(idx)}
-                className={cn(
-                  'inline-flex items-center gap-1 rounded-sm px-2 py-1 font-mono text-[11px] transition-colors',
-                  idx === activeResultIdx
-                    ? 'bg-background font-medium text-foreground shadow-xs ring-1 ring-border'
-                    : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                <span>{t('db.result_tab_label', { index: idx + 1 })}</span>
-                {r.error_code ? (
-                  <Badge variant="destructive" className="h-4 px-1 text-[9px]">
-                    <span>ERR</span>
-                  </Badge>
-                ) : r.kind === 'update' ? (
-                  <span className="text-[10px] text-status-ok">({r.affected_rows ?? 0})</span>
-                ) : (
-                  <span className="text-[10px] text-muted-foreground">({r.rows?.length ?? 0})</span>
-                )}
-              </button>
-            ))}
+            {results.map((r, idx) => {
+              const isResultErr = r.kind === 'error' || Boolean(r.error_code);
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  title={isResultErr ? r.error_message || r.error_code : undefined}
+                  data-testid={`db-query-result-tab-${idx}`}
+                  onClick={() => setActiveResultIdx(idx)}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-sm px-2 py-1 font-mono text-[11px] transition-colors',
+                    idx === activeResultIdx
+                      ? 'bg-background font-medium text-foreground shadow-xs ring-1 ring-border'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  <span>{t('db.result_tab_label', { index: idx + 1 })}</span>
+                  {isResultErr ? (
+                    <Badge variant="destructive" className="h-4 px-1 text-[9px]">
+                      <span>ERR</span>
+                    </Badge>
+                  ) : r.kind === 'update' ? (
+                    <span className="text-[10px] text-status-ok">({r.affected_rows ?? 0})</span>
+                  ) : (
+                    <span className="text-[10px] text-muted-foreground">
+                      ({r.rows?.length ?? 0})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         )}
 
@@ -658,6 +858,38 @@ export const DatabaseQueryTab: React.FC<Props> = ({
               description={t('db.query_empty_desc')}
             />
           </div>
+        ) : activeResultError ? (
+          <ScrollArea
+            className="min-h-0 flex-1"
+            viewportClassName="flex flex-col gap-3 p-4"
+            data-testid="db-query-batch-error"
+          >
+            <ErrorFeedbackPanel error={activeResultError} showTechnicalDetails />
+            {activeExecutedSql && (
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  {t('db.batch_error_statement', { index: activeResultIdx + 1 })}
+                </span>
+                <pre className="overflow-x-auto rounded-md border border-border bg-muted/30 p-3 font-mono text-xs text-foreground select-text">
+                  {activeExecutedSql}
+                </pre>
+              </div>
+            )}
+            {showBatchReconnectAction && (
+              <div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="db-query-reconnect-btn"
+                  onClick={onReconnectDatabase}
+                >
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                  {t('db.reconnect_database')}
+                </Button>
+              </div>
+            )}
+          </ScrollArea>
         ) : activeResult.kind === 'raw_text' ? (
           <ScrollArea
             as="pre"

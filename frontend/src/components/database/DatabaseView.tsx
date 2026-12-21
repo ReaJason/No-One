@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Add01Icon,
+  ArrowDown01Icon,
   Cancel01Icon,
   CodeIcon,
   FlashIcon,
+  PencilEdit01Icon,
   Radar01Icon,
   RefreshIcon,
   Table01Icon,
@@ -30,13 +32,16 @@ import { DatabaseSiteInspectorDialog } from '@/components/database/DatabaseSiteI
 import { DatabaseTableTab } from '@/components/database/DatabaseTableTab';
 import {
   discoverTargetDbEndpoints,
+  formatConnectionSummary,
   getEngineMeta,
   pickDefaultDatabase,
+  pickDefaultSchema,
   type DiscoveredDbEndpoint,
 } from '@/components/database/dbUtils';
 import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
+import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -47,12 +52,20 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Skeleton } from '@/components/ui/skeleton';
 import { pushToast } from '@/components/ui/toast';
 import type { SiteTransfersController } from '@/hooks/useSiteTransfers';
 import { useOnTabActiveChange, useTabActiveRef } from '@/hooks/useTabActive';
 import { useI18n } from '@/lib/i18n';
+import { isEditableKeyboardTarget } from '@/lib/keyboard';
 import type {
   DatabaseCapabilities,
   DatabaseCatalogItem,
@@ -91,7 +104,8 @@ interface Props {
 const DEFAULT_SIDEBAR_WIDTH = 248;
 const DEFAULT_INSPECTOR_WIDTH = 320;
 const EXPORT_POLL_INITIAL_MS = 1000;
-const EXPORT_POLL_MAX_MS = 5000;
+const EXPORT_POLL_MAX_MS = 2500;
+const MAX_OPEN_TABS = 24;
 const EMPTY_STAGED_MUTATIONS: DatabaseStagedMutation[] = [];
 const RECONNECTABLE_DB_ERROR_CODES = new Set([
   'connection_lost',
@@ -99,7 +113,35 @@ const RECONNECTABLE_DB_ERROR_CODES = new Set([
   'session_not_found',
   'session_expired',
   'worker_affinity_lost',
+  'transaction_state_error',
 ]);
+
+function appendTabWithCap(
+  prev: DatabaseWorkspaceTab[],
+  newTab: DatabaseWorkspaceTab,
+  dirtyIds: ReadonlySet<string>,
+  currentActiveId: string | null
+): DatabaseWorkspaceTab[] {
+  const next = [...prev, newTab];
+  while (next.length > MAX_OPEN_TABS) {
+    const unpinnedIdx = next.findIndex(
+      (tb) => tb.id !== newTab.id && tb.id !== currentActiveId && !tb.pinned && !dirtyIds.has(tb.id)
+    );
+    if (unpinnedIdx >= 0) {
+      next.splice(unpinnedIdx, 1);
+      continue;
+    }
+    const cleanIdx = next.findIndex(
+      (tb) => tb.id !== newTab.id && tb.id !== currentActiveId && !dirtyIds.has(tb.id)
+    );
+    if (cleanIdx >= 0) {
+      next.splice(cleanIdx, 1);
+      continue;
+    }
+    break;
+  }
+  return next;
+}
 
 export const DatabaseView: React.FC<Props> = ({
   site,
@@ -141,10 +183,23 @@ export const DatabaseView: React.FC<Props> = ({
 
   const [databases, setDatabases] = useState<string[]>([]);
   const [schemas, setSchemas] = useState<string[]>([]);
-  const [activeDatabase, setActiveDatabase] = useState(preferences?.selected_database ?? '');
-  const [activeSchema, setActiveSchema] = useState(preferences?.selected_schema ?? '');
+  const [activeDatabase, setActiveDatabase] = useState(() => {
+    const connId = preferences?.active_connection_id;
+    if (connId && preferences?.connection_contexts?.[connId]) {
+      return preferences.connection_contexts[connId].database ?? '';
+    }
+    return '';
+  });
+  const [activeSchema, setActiveSchema] = useState(() => {
+    const connId = preferences?.active_connection_id;
+    if (connId && preferences?.connection_contexts?.[connId]) {
+      return preferences.connection_contexts[connId].schema ?? '';
+    }
+    return '';
+  });
   const [objects, setObjects] = useState<DatabaseCatalogItem[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
+  const [catalogError, setCatalogError] = useState<AppError | null>(null);
 
   const [savedQueries, setSavedQueries] = useState<DatabaseSavedQuery[]>([]);
   const [history, setHistory] = useState<DatabaseHistoryEntry[]>([]);
@@ -207,7 +262,9 @@ export const DatabaseView: React.FC<Props> = ({
   const [inspection, setInspection] = useState<DatabaseInspectionResult | null>(null);
   const [inspectingDrivers, setInspectingDrivers] = useState(false);
 
-  // Race-condition protection refs for connection / catalog switches & cleanup
+  // Race-condition protection refs for initial load, connection / catalog switches & cleanup
+  const initialLoadAbortRef = useRef<AbortController | null>(null);
+  const initialLoadSeqRef = useRef(0);
   const connSwitchAbortRef = useRef<AbortController | null>(null);
   const connSwitchSeqRef = useRef(0);
   const catalogAbortRef = useRef<AbortController | null>(null);
@@ -217,8 +274,19 @@ export const DatabaseView: React.FC<Props> = ({
   const activeSessionRef = useRef<{ connId: string; sessionId: string; mode?: string } | null>(
     null
   );
+  const localConnectionContextsRef = useRef<Record<string, { database?: string; schema?: string }>>(
+    preferences?.connection_contexts ? { ...preferences.connection_contexts } : {}
+  );
   const mountedRef = useRef(true);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    if (!preferences?.connection_contexts) return;
+    localConnectionContextsRef.current = {
+      ...preferences.connection_contexts,
+      ...localConnectionContextsRef.current,
+    };
+  }, [preferences?.connection_contexts]);
 
   // Export backoff polling refs
   const exportPollTimerRef = useRef<number | null>(null);
@@ -292,6 +360,44 @@ export const DatabaseView: React.FC<Props> = ({
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
 
+  const getSavedConnectionContext = useCallback(
+    (connId: string): { database?: string; schema?: string } | undefined => {
+      const fromLocal = localConnectionContextsRef.current[connId];
+      if (fromLocal) return fromLocal;
+      if (connId === preferredConnIdRef.current) {
+        if (preferredDbRef.current || preferredSchemaRef.current) {
+          return {
+            database: preferredDbRef.current || undefined,
+            schema: preferredSchemaRef.current || undefined,
+          };
+        }
+      }
+      return undefined;
+    },
+    []
+  );
+
+  const persistConnectionContext = useCallback(
+    (connId: string, ctx: { database?: string; schema?: string }) => {
+      const normalized = {
+        database: ctx.database ?? '',
+        schema: ctx.schema ?? '',
+      };
+      const nextMap = {
+        ...localConnectionContextsRef.current,
+        [connId]: normalized,
+      };
+      localConnectionContextsRef.current = nextMap;
+      onUpdatePreferences?.({
+        active_connection_id: connId,
+        selected_database: normalized.database,
+        selected_schema: normalized.schema,
+        connection_contexts: nextMap,
+      });
+    },
+    [onUpdatePreferences]
+  );
+
   const closeActiveSessionIfStateful = useCallback(() => {
     const prev = activeSessionRef.current;
     activeSessionRef.current = null;
@@ -302,18 +408,28 @@ export const DatabaseView: React.FC<Props> = ({
     }
   }, [site.id]);
 
-  // Initial workspace data load (connections, saved queries, history, exports, procnet discovery)
+  // Initial workspace data load with AbortController + sequence guard
   const loadInitialData = useCallback(async () => {
+    initialLoadAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    initialLoadAbortRef.current = ctrl;
+    const seq = ++initialLoadSeqRef.current;
+
     setInitialLoading(true);
     setLoadError(null);
     try {
       const [connRes, savedRes, histRes, expRes, procRes] = await Promise.all([
-        api.listDatabaseConnections(site.id),
-        api.listDatabaseSavedQueries(site.id).catch(() => ({ queries: [] })),
-        api.listDatabaseHistory(site.id, { limit: 100 }).catch(() => ({ entries: [] })),
-        api.listDatabaseExports(site.id).catch(() => ({ jobs: [] })),
-        api.listSiteProcNetHistory(site.id, 1).catch(() => ({ entries: [] })),
+        api.listDatabaseConnections(site.id, ctrl.signal),
+        api
+          .listDatabaseSavedQueries(site.id, undefined, ctrl.signal)
+          .catch(() => ({ queries: [] })),
+        api
+          .listDatabaseHistory(site.id, { limit: 100 }, ctrl.signal)
+          .catch(() => ({ entries: [] })),
+        api.listDatabaseExports(site.id, ctrl.signal).catch(() => ({ jobs: [] })),
+        api.listSiteProcNetHistory(site.id, 1, ctrl.signal).catch(() => ({ entries: [] })),
       ]);
+      if (!mountedRef.current || ctrl.signal.aborted || seq !== initialLoadSeqRef.current) return;
       const conns = connRes.connections ?? [];
       setConnections(conns);
       setSavedQueries(savedRes.queries ?? []);
@@ -330,9 +446,12 @@ export const DatabaseView: React.FC<Props> = ({
           : (conns[0]?.id ?? null);
       setActiveConnId(resolvedConnId);
     } catch (err) {
+      if (!mountedRef.current || ctrl.signal.aborted || seq !== initialLoadSeqRef.current) return;
       setLoadError(classifyError(err, localeRef.current));
     } finally {
-      setInitialLoading(false);
+      if (mountedRef.current && seq === initialLoadSeqRef.current) {
+        setInitialLoading(false);
+      }
     }
   }, [site.id]);
 
@@ -341,6 +460,7 @@ export const DatabaseView: React.FC<Props> = ({
     void loadInitialData();
     return () => {
       mountedRef.current = false;
+      initialLoadAbortRef.current?.abort();
       connSwitchAbortRef.current?.abort();
       catalogAbortRef.current?.abort();
       dragCleanupRef.current?.();
@@ -366,11 +486,25 @@ export const DatabaseView: React.FC<Props> = ({
       setInspection(null);
       const curTab = tabsRef.current.find((tb) => tb.id === activeTabIdRef.current);
       if (curTab && curTab.connectionId !== existing.id) {
-        const nextTab = tabsRef.current.find((tb) => tb.connectionId === existing.id) ?? null;
+        const nextTab =
+          tabsRef.current.find((tb) => tb.connectionId === existing.id && tb.kind === 'query') ??
+          null;
         setActiveTabId(nextTab?.id ?? null);
       }
+      const savedCtx = getSavedConnectionContext(existing.id);
+      setActiveDatabase('');
+      setActiveSchema('');
+      setDatabases([]);
+      setSchemas([]);
+      setObjects([]);
+      setCatalogError(null);
+      setConnectionError(null);
       setActiveConnId(existing.id);
-      onUpdatePreferences?.({ active_connection_id: existing.id });
+      onUpdatePreferences?.({
+        active_connection_id: existing.id,
+        selected_database: savedCtx?.database ?? '',
+        selected_schema: savedCtx?.schema ?? '',
+      });
       return;
     }
     setEditingConn(null);
@@ -381,7 +515,7 @@ export const DatabaseView: React.FC<Props> = ({
       database: sqliteTarget.path,
     });
     setConnDialogOpen(true);
-  }, [connections, initialLoading, onUpdatePreferences, sqliteTarget]);
+  }, [connections, getSavedConnectionContext, initialLoading, onUpdatePreferences, sqliteTarget]);
 
   const refreshHistoryAndCache = useCallback(async () => {
     try {
@@ -482,14 +616,14 @@ export const DatabaseView: React.FC<Props> = ({
     }
   }, []);
 
-  // Load objects for selected (connection, database, schema) with AbortController + reqSeq
+  // Load schemas then objects for selected (connection, database, schema), validating schema against loaded schemas
   const loadObjectsForContext = useCallback(
     async (
       conn: DatabaseConnection,
       sessId: string | undefined,
       dbName: string,
       schemaName: string,
-      opts?: { refresh?: boolean; isStateful?: boolean }
+      opts?: { refresh?: boolean; isStateful?: boolean; flavor?: string; persistContext?: boolean }
     ) => {
       if (offlineCachedMode) return;
       catalogAbortRef.current?.abort();
@@ -498,95 +632,58 @@ export const DatabaseView: React.FC<Props> = ({
       const seq = ++catalogSeqRef.current;
       const refresh = opts?.refresh || undefined;
       setLoadingCatalog(true);
+      setCatalogError(null);
       try {
-        let schemaRes: { catalog: { schemas?: string[] } } | null = null;
-        let resolvedSchema = schemaName;
-        let objRes: {
-          catalog: {
-            objects?: DatabaseCatalogItem[];
-            tables?: DatabaseCatalogItem[];
-            views?: DatabaseCatalogItem[];
-            routines?: DatabaseCatalogItem[];
-          };
-        };
-
-        if (opts?.isStateful) {
-          // Stateful sessions reject concurrent queries on the same connection: run schemas then objects serially
-          schemaRes = await api
-            .loadDatabaseCatalog(
-              site.id,
-              conn.id,
-              { action: 'schemas', session_id: sessId, database: dbName || undefined, refresh },
-              ctrl.signal
-            )
-            .catch(() => null);
-          if (ctrl.signal.aborted || seq !== catalogSeqRef.current) return;
-          const nextSchemas = schemaRes?.catalog.schemas ?? [];
-          setSchemas(nextSchemas);
-          resolvedSchema =
-            schemaName ||
-            (nextSchemas.includes('public')
-              ? 'public'
-              : nextSchemas.length > 0
-                ? nextSchemas[0]
-                : '');
-          if (!schemaName && resolvedSchema) {
-            setActiveSchema(resolvedSchema);
-          }
-          objRes = await api.loadDatabaseCatalog(
+        const schemaRes = await api
+          .loadDatabaseCatalog(
             site.id,
             conn.id,
-            {
-              action: 'objects',
-              session_id: sessId,
-              database: dbName || undefined,
-              schema: resolvedSchema || undefined,
-              refresh,
-            },
+            { action: 'schemas', session_id: sessId, database: dbName || undefined, refresh },
             ctrl.signal
-          );
-        } else {
-          const [sRes, oRes] = await Promise.all([
-            api
-              .loadDatabaseCatalog(
-                site.id,
-                conn.id,
-                { action: 'schemas', session_id: sessId, database: dbName || undefined, refresh },
-                ctrl.signal
-              )
-              .catch(() => null),
-            api.loadDatabaseCatalog(
-              site.id,
-              conn.id,
-              {
-                action: 'objects',
-                session_id: sessId,
-                database: dbName || undefined,
-                schema: schemaName || undefined,
-                refresh,
-              },
-              ctrl.signal
-            ),
-          ]);
-          schemaRes = sRes;
-          objRes = oRes;
+          )
+          .catch((err) => {
+            if (ctrl.signal.aborted) throw err;
+            return null;
+          });
+        if (ctrl.signal.aborted || seq !== catalogSeqRef.current) return;
+
+        const nextSchemas = schemaRes?.catalog.schemas ?? [];
+        setSchemas(nextSchemas);
+
+        const resolvedSchema =
+          nextSchemas.length > 0
+            ? pickDefaultSchema({
+                engine: conn.engine,
+                schemas: nextSchemas,
+                preferredSchema: schemaName,
+                configuredSchema: conn.schema,
+                username: conn.username,
+                flavor: opts?.flavor ?? schemaRes?.catalog.flavor,
+                urlHint: conn.url_override || conn.connection_string_override,
+              })
+            : conn.engine === 'sqlite'
+              ? ''
+              : schemaName;
+
+        setActiveSchema(resolvedSchema);
+        if (opts?.persistContext || resolvedSchema !== schemaName) {
+          persistConnectionContext(conn.id, { database: dbName, schema: resolvedSchema });
         }
 
+        const objRes = await api.loadDatabaseCatalog(
+          site.id,
+          conn.id,
+          {
+            action: 'objects',
+            session_id: sessId,
+            database: dbName || undefined,
+            schema: resolvedSchema || undefined,
+            refresh,
+          },
+          ctrl.signal
+        );
         if (ctrl.signal.aborted || seq !== catalogSeqRef.current) return;
-        if (!opts?.isStateful) {
-          const nextSchemas = schemaRes?.catalog.schemas ?? [];
-          setSchemas(nextSchemas);
-          resolvedSchema =
-            schemaName ||
-            (nextSchemas.includes('public')
-              ? 'public'
-              : nextSchemas.length > 0
-                ? nextSchemas[0]
-                : '');
-          if (!schemaName && resolvedSchema) {
-            setActiveSchema(resolvedSchema);
-          }
-        }
+
         const mergedObjects: DatabaseCatalogItem[] = [
           ...(objRes.catalog.objects ?? []),
           ...(objRes.catalog.tables ?? []),
@@ -598,8 +695,10 @@ export const DatabaseView: React.FC<Props> = ({
           dedup.set(`${item.schema || ''}:${item.type}:${item.name}`, item);
         }
         setObjects(Array.from(dedup.values()));
+        setCatalogError(null);
       } catch (err) {
         if (ctrl.signal.aborted || seq !== catalogSeqRef.current) return;
+        setCatalogError(classifyError(err, localeRef.current));
         handleAuthOrDriverError(err);
         handleChildConnectionError(err);
       } finally {
@@ -608,7 +707,13 @@ export const DatabaseView: React.FC<Props> = ({
         }
       }
     },
-    [handleAuthOrDriverError, handleChildConnectionError, offlineCachedMode, site.id]
+    [
+      handleAuthOrDriverError,
+      handleChildConnectionError,
+      offlineCachedMode,
+      persistConnectionContext,
+      site.id,
+    ]
   );
 
   // Open session + fetch databases/objects whenever active connection or stateful DB changes
@@ -629,16 +734,26 @@ export const DatabaseView: React.FC<Props> = ({
       setServerEntry(null);
       setCapabilitiesEntry(null);
       setConnectionError(null);
+      setCatalogError(null);
       if (!opts?.preserveDatabases) {
         setDatabases([]);
       }
       setSchemas([]);
       setObjects([]);
+      setActiveDatabase(overrideDb ?? '');
+      setActiveSchema('');
 
       if (offlineCachedMode) return;
 
-      const requestedDb = overrideDb !== undefined ? overrideDb : conn.database || undefined;
-      const requestedSchema = overrideDb !== undefined ? undefined : conn.schema || undefined;
+      const savedCtx = getSavedConnectionContext(conn.id);
+      const requestedDb =
+        overrideDb !== undefined ? overrideDb : savedCtx?.database || conn.database || undefined;
+      const requestedSchema =
+        overrideDb !== undefined
+          ? undefined
+          : conn.engine === 'sqlite'
+            ? undefined
+            : savedCtx?.schema || conn.schema || undefined;
 
       setConnecting(true);
       try {
@@ -653,7 +768,7 @@ export const DatabaseView: React.FC<Props> = ({
           ctrl.signal
         );
 
-        const sess: DatabaseSession = res.result.session ?? {
+        let activeSess: DatabaseSession = res.result.session ?? {
           session_id: res.result.session_id,
           mode: res.result.mode ?? 'stateless',
           transaction: 'none',
@@ -661,22 +776,24 @@ export const DatabaseView: React.FC<Props> = ({
           database: requestedDb || conn.database,
           schema: requestedSchema,
         };
+        let activeServer = res.result.server ?? null;
+        let activeCaps = res.result.capabilities ?? null;
 
         if (ctrl.signal.aborted || seq !== connSwitchSeqRef.current) {
-          if (sess.session_id && sess.mode === 'stateful') {
+          if (activeSess.session_id && activeSess.mode === 'stateful') {
             void api
-              .closeDatabaseSession(site.id, conn.id, { session_id: sess.session_id })
+              .closeDatabaseSession(site.id, conn.id, { session_id: activeSess.session_id })
               .catch(() => {});
           }
           return;
         }
 
-        activeSessionRef.current = sess.session_id
-          ? { connId: conn.id, sessionId: sess.session_id, mode: sess.mode }
+        activeSessionRef.current = activeSess.session_id
+          ? { connId: conn.id, sessionId: activeSess.session_id, mode: activeSess.mode }
           : null;
-        setSessionEntry({ connId: conn.id, session: sess });
-        setServerEntry({ connId: conn.id, server: res.result.server ?? null });
-        setCapabilitiesEntry({ connId: conn.id, capabilities: res.result.capabilities ?? null });
+        setSessionEntry({ connId: conn.id, session: activeSess });
+        setServerEntry({ connId: conn.id, server: activeServer });
+        setCapabilitiesEntry({ connId: conn.id, capabilities: activeCaps });
 
         const dbRes = await api
           .loadDatabaseCatalog(
@@ -684,7 +801,7 @@ export const DatabaseView: React.FC<Props> = ({
             conn.id,
             {
               action: 'databases',
-              session_id: sess.session_id,
+              session_id: activeSess.session_id,
               refresh: opts?.refreshCatalog || undefined,
             },
             ctrl.signal
@@ -696,33 +813,80 @@ export const DatabaseView: React.FC<Props> = ({
         if (dbList.length > 0 || !opts?.preserveDatabases) {
           setDatabases(dbList);
         }
-        const preferredDbForConn =
-          conn.id === preferredConnIdRef.current ? preferredDbRef.current : undefined;
         const targetDb =
           overrideDb !== undefined
             ? overrideDb
             : pickDefaultDatabase(
                 conn.engine,
-                sess.database || conn.database,
+                activeSess.database || conn.database,
                 dbList,
-                preferredDbForConn
+                savedCtx?.database
               );
-        const preferredSchemaForConn =
-          overrideDb === undefined && conn.id === preferredConnIdRef.current
-            ? preferredSchemaRef.current
-            : undefined;
-        const targetSchema =
-          conn.engine === 'sqlite'
-            ? ''
-            : overrideDb !== undefined
-              ? ''
-              : conn.schema || preferredSchemaForConn || '';
-        setActiveDatabase(targetDb);
-        setActiveSchema(targetSchema);
 
-        await loadObjectsForContext(conn, sess.session_id, targetDb, targetSchema, {
+        // If a stateful session resolved to a different database than it was bound to, reopen cleanly to avoid 409 conflicts
+        if (
+          overrideDb === undefined &&
+          conn.engine !== 'sqlite' &&
+          activeSess.mode === 'stateful' &&
+          targetDb &&
+          targetDb !== (activeSess.database || '')
+        ) {
+          const prevSessionId = activeSess.session_id;
+          activeSessionRef.current = null;
+          if (prevSessionId) {
+            void api
+              .closeDatabaseSession(site.id, conn.id, { session_id: prevSessionId })
+              .catch(() => {});
+          }
+          const reopened = await api.openDatabaseSession(
+            site.id,
+            conn.id,
+            {
+              database: targetDb,
+              schema: requestedSchema || undefined,
+              read_only: conn.read_only,
+            },
+            ctrl.signal
+          );
+          const nextSess: DatabaseSession = reopened.result.session ?? {
+            session_id: reopened.result.session_id,
+            mode: reopened.result.mode ?? 'stateful',
+            transaction: 'none',
+            read_only: conn.read_only,
+            database: targetDb,
+            schema: requestedSchema,
+          };
+          if (ctrl.signal.aborted || seq !== connSwitchSeqRef.current) {
+            if (nextSess.session_id && nextSess.mode === 'stateful') {
+              void api
+                .closeDatabaseSession(site.id, conn.id, { session_id: nextSess.session_id })
+                .catch(() => {});
+            }
+            return;
+          }
+          activeSess = nextSess;
+          activeServer = reopened.result.server ?? activeServer;
+          activeCaps = reopened.result.capabilities ?? activeCaps;
+          activeSessionRef.current = activeSess.session_id
+            ? { connId: conn.id, sessionId: activeSess.session_id, mode: activeSess.mode }
+            : null;
+          setSessionEntry({ connId: conn.id, session: activeSess });
+          setServerEntry({ connId: conn.id, server: activeServer });
+          setCapabilitiesEntry({ connId: conn.id, capabilities: activeCaps });
+        }
+
+        const preferredSchemaForConn =
+          conn.engine === 'sqlite' || overrideDb !== undefined
+            ? ''
+            : savedCtx?.schema || conn.schema || '';
+        setActiveDatabase(targetDb);
+        setActiveSchema(preferredSchemaForConn);
+
+        await loadObjectsForContext(conn, activeSess.session_id, targetDb, preferredSchemaForConn, {
           refresh: opts?.refreshCatalog,
-          isStateful: sess.mode === 'stateful',
+          isStateful: activeSess.mode === 'stateful',
+          flavor: activeServer?.flavor,
+          persistContext: true,
         });
       } catch (err) {
         if (ctrl.signal.aborted || seq !== connSwitchSeqRef.current) return;
@@ -737,6 +901,7 @@ export const DatabaseView: React.FC<Props> = ({
     },
     [
       closeActiveSessionIfStateful,
+      getSavedConnectionContext,
       handleAuthOrDriverError,
       loadObjectsForContext,
       offlineCachedMode,
@@ -751,9 +916,12 @@ export const DatabaseView: React.FC<Props> = ({
       setServerEntry(null);
       setCapabilitiesEntry(null);
       setConnectionError(null);
+      setCatalogError(null);
       setDatabases([]);
       setSchemas([]);
       setObjects([]);
+      setActiveDatabase('');
+      setActiveSchema('');
       return;
     }
     void openConnectionSession(activeConnection);
@@ -766,15 +934,29 @@ export const DatabaseView: React.FC<Props> = ({
       setPendingInspectorEdit(null);
       setExportContext(null);
       setInspection(null);
+      setActiveDatabase('');
+      setActiveSchema('');
+      setDatabases([]);
+      setSchemas([]);
+      setObjects([]);
+      setCatalogError(null);
+      setConnectionError(null);
       const curTab = tabsRef.current.find((tb) => tb.id === activeTabIdRef.current);
       if (curTab && curTab.connectionId !== connId) {
-        const nextTab = tabsRef.current.find((tb) => tb.connectionId === connId) ?? null;
-        setActiveTabId(nextTab?.id ?? null);
+        // Never auto-activate stale table tabs from another connection before catalog verification
+        const nextQueryTab =
+          tabsRef.current.find((tb) => tb.connectionId === connId && tb.kind === 'query') ?? null;
+        setActiveTabId(nextQueryTab?.id ?? null);
       }
+      const savedCtx = getSavedConnectionContext(connId);
       setActiveConnId(connId);
-      onUpdatePreferences?.({ active_connection_id: connId });
+      onUpdatePreferences?.({
+        active_connection_id: connId,
+        selected_database: savedCtx?.database ?? '',
+        selected_schema: savedCtx?.schema ?? '',
+      });
     },
-    [activeConnId, onUpdatePreferences]
+    [activeConnId, getSavedConnectionContext, onUpdatePreferences]
   );
 
   const handleActivateTab = useCallback(
@@ -791,11 +973,23 @@ export const DatabaseView: React.FC<Props> = ({
         connections.some((c) => c.id === tb.connectionId)
       ) {
         setInspection(null);
+        setActiveDatabase('');
+        setActiveSchema('');
+        setDatabases([]);
+        setSchemas([]);
+        setObjects([]);
+        setCatalogError(null);
+        setConnectionError(null);
+        const savedCtx = getSavedConnectionContext(tb.connectionId);
         setActiveConnId(tb.connectionId);
-        onUpdatePreferences?.({ active_connection_id: tb.connectionId });
+        onUpdatePreferences?.({
+          active_connection_id: tb.connectionId,
+          selected_database: savedCtx?.database ?? '',
+          selected_schema: savedCtx?.schema ?? '',
+        });
       }
     },
-    [activeConnId, connections, onUpdatePreferences]
+    [activeConnId, connections, getSavedConnectionContext, onUpdatePreferences]
   );
 
   const handleSelectDatabase = useCallback(
@@ -805,21 +999,25 @@ export const DatabaseView: React.FC<Props> = ({
       setSelectedCell(null);
       setPendingInspectorEdit(null);
       setExportContext(null);
-      onUpdatePreferences?.({ selected_database: db, selected_schema: '' });
       if (!activeConnection) return;
-      if (session?.mode === 'stateful') {
+      persistConnectionContext(activeConnection.id, { database: db, schema: '' });
+      if (session?.mode === 'stateful' || connecting) {
         void openConnectionSession(activeConnection, db, { preserveDatabases: true });
       } else {
         void loadObjectsForContext(activeConnection, session?.session_id, db, '', {
           isStateful: false,
+          flavor: server?.flavor,
+          persistContext: true,
         });
       }
     },
     [
       activeConnection,
+      connecting,
       loadObjectsForContext,
-      onUpdatePreferences,
       openConnectionSession,
+      persistConnectionContext,
+      server?.flavor,
       session?.mode,
       session?.session_id,
     ]
@@ -828,10 +1026,12 @@ export const DatabaseView: React.FC<Props> = ({
   const handleSelectSchema = useCallback(
     (sc: string) => {
       setActiveSchema(sc);
-      onUpdatePreferences?.({ selected_schema: sc });
       if (activeConnection) {
+        persistConnectionContext(activeConnection.id, { database: activeDatabase, schema: sc });
         void loadObjectsForContext(activeConnection, session?.session_id, activeDatabase, sc, {
           isStateful: session?.mode === 'stateful',
+          flavor: server?.flavor,
+          persistContext: true,
         });
       }
     },
@@ -839,7 +1039,8 @@ export const DatabaseView: React.FC<Props> = ({
       activeConnection,
       activeDatabase,
       loadObjectsForContext,
-      onUpdatePreferences,
+      persistConnectionContext,
+      server?.flavor,
       session?.mode,
       session?.session_id,
     ]
@@ -922,7 +1123,7 @@ export const DatabaseView: React.FC<Props> = ({
             return next;
           }
         }
-        return [...prev, newTab];
+        return appendTabWithCap(prev, newTab, dirtyTabIds, activeTabIdRef.current);
       });
       setActiveTabId(newTab.id);
     },
@@ -954,12 +1155,24 @@ export const DatabaseView: React.FC<Props> = ({
       setSelectedCell(null);
       setPendingInspectorEdit(null);
       setExportContext(null);
-      setTabs((prev) => [...prev, tab]);
+      setTabs((prev) => appendTabWithCap(prev, tab, dirtyTabIds, activeTabIdRef.current));
       setActiveTabId(tab.id);
       if (connId && connId !== activeConnId && connections.some((c) => c.id === connId)) {
         setInspection(null);
+        setActiveDatabase('');
+        setActiveSchema('');
+        setDatabases([]);
+        setSchemas([]);
+        setObjects([]);
+        setCatalogError(null);
+        setConnectionError(null);
+        const savedCtx = getSavedConnectionContext(connId);
         setActiveConnId(connId);
-        onUpdatePreferences?.({ active_connection_id: connId });
+        onUpdatePreferences?.({
+          active_connection_id: connId,
+          selected_database: savedCtx?.database ?? '',
+          selected_schema: savedCtx?.schema ?? '',
+        });
       }
     },
     [
@@ -968,6 +1181,8 @@ export const DatabaseView: React.FC<Props> = ({
       activeDatabase,
       activeSchema,
       connections,
+      dirtyTabIds,
+      getSavedConnectionContext,
       onUpdatePreferences,
       t,
     ]
@@ -1027,6 +1242,67 @@ export const DatabaseView: React.FC<Props> = ({
     [commitCloseTab, dirtyTabIds]
   );
 
+  const handleCloseCleanTabs = useCallback(
+    (keepTabId?: string | null) => {
+      const currentTabs = tabsRef.current;
+      const toRemove = new Set<string>();
+      let keptDirtyCount = 0;
+      for (const tb of currentTabs) {
+        if (keepTabId && tb.id === keepTabId) continue;
+        if (dirtyTabIds.has(tb.id)) {
+          keptDirtyCount++;
+          continue;
+        }
+        toRemove.add(tb.id);
+      }
+      if (toRemove.size > 0) {
+        setTabs((prev) => {
+          const next = prev.filter((tb) => !toRemove.has(tb.id));
+          if (activeTabIdRef.current && toRemove.has(activeTabIdRef.current)) {
+            setActiveTabId(
+              keepTabId && next.some((tb) => tb.id === keepTabId)
+                ? keepTabId
+                : (next[0]?.id ?? null)
+            );
+            setSelectedCell(null);
+            setPendingInspectorEdit(null);
+            setExportContext(null);
+          }
+          return next;
+        });
+        setFailedMutationIdByTab((prev) => {
+          const copy = { ...prev };
+          for (const id of toRemove) delete copy[id];
+          return copy;
+        });
+        setTableEditableByTab((prev) => {
+          const copy = { ...prev };
+          for (const id of toRemove) delete copy[id];
+          return copy;
+        });
+      }
+      if (keptDirtyCount > 0) {
+        pushToast(t('db.toast_dirty_tabs_kept', { count: keptDirtyCount }), 'info');
+      }
+    },
+    [dirtyTabIds, t]
+  );
+
+  const handleSessionUpdated = useCallback((connId: string, nextSession: DatabaseSession) => {
+    if (!connId || connId !== activeConnIdRef.current) return;
+    setSessionEntry({ connId, session: nextSession });
+    if (nextSession.session_id) {
+      activeSessionRef.current = {
+        connId,
+        sessionId: nextSession.session_id,
+        mode: nextSession.mode,
+      };
+    }
+    if (nextSession.transaction !== 'failed') {
+      setConnectionError(null);
+    }
+  }, []);
+
   const handleTransactionOp = useCallback(
     async (op: 'begin' | 'commit' | 'rollback') => {
       if (!activeConnection || !session || txBusy || offlineCachedMode) return;
@@ -1047,14 +1323,32 @@ export const DatabaseView: React.FC<Props> = ({
         ) {
           return;
         }
-        setSessionEntry({ connId: targetConnId, session: res.session });
-        if (res.session.session_id) {
-          activeSessionRef.current = {
-            connId: targetConnId,
-            sessionId: res.session.session_id,
-            mode: res.session.mode,
-          };
+        if (res.session) {
+          setSessionEntry({ connId: targetConnId, session: res.session });
+          if (res.session.session_id) {
+            activeSessionRef.current = {
+              connId: targetConnId,
+              sessionId: res.session.session_id,
+              mode: res.session.mode,
+            };
+          }
         }
+        if (
+          op === 'commit' &&
+          (res.ok === false ||
+            res.committed === false ||
+            res.outcome === 'rolled_back' ||
+            Boolean(res.error_code) ||
+            res.session?.transaction === 'failed')
+        ) {
+          pushToast(res.error_message || t('db.toast_tx_commit_rolled_back'), 'error', 4800);
+          return;
+        }
+        if (res.ok === false || res.error_code) {
+          pushToast(res.error_message || formatErrorHint(res.error_code), 'error', 4500);
+          return;
+        }
+        setConnectionError(null);
         pushToast(
           op === 'begin'
             ? t('db.toast_tx_started')
@@ -1110,7 +1404,8 @@ export const DatabaseView: React.FC<Props> = ({
   // Workbench keyboard shortcuts: Cmd+P (Quick Jump), Cmd+B (Sidebar), Cmd+. (Inspector)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!isTabActiveRef.current) return;
+      if (!isTabActiveRef.current || e.isComposing || e.defaultPrevented) return;
+      if (isEditableKeyboardTarget(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (!mod || e.altKey || e.shiftKey) return;
       const k = e.key.toLowerCase();
@@ -1473,11 +1768,28 @@ export const DatabaseView: React.FC<Props> = ({
               <DatabaseSidebar
                 width={sidebarWidth}
                 loadingCatalog={loadingCatalog || connecting}
+                catalogError={catalogError}
+                connectionError={connectionError && !session ? connectionError : null}
                 objects={objects}
                 savedQueries={savedQueries}
                 history={history}
                 activeObjectName={activeTab?.kind === 'table' ? activeTab.table : undefined}
                 offlineCachedMode={offlineCachedMode}
+                onRetryCatalog={() => {
+                  if (activeConnection) {
+                    void loadObjectsForContext(
+                      activeConnection,
+                      session?.session_id,
+                      activeDatabase,
+                      activeSchema,
+                      {
+                        refresh: true,
+                        isStateful: session?.mode === 'stateful',
+                        flavor: server?.flavor,
+                      }
+                    );
+                  }
+                }}
                 onOpenObject={handleOpenObjectTab}
                 onNewQuery={() => handleOpenNewQueryTab('')}
                 onOpenSavedQuery={(q) => handleOpenNewQueryTab(q.sql_text, q.name, q.id)}
@@ -1590,7 +1902,101 @@ export const DatabaseView: React.FC<Props> = ({
               >
                 <HugeiconsIcon icon={Add01Icon} strokeWidth={2} />
               </Button>
+
+              {tabs.length > 0 && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={t('db.tabs_actions_aria')}
+                        data-testid="db-tabs-actions-btn"
+                        className="ml-auto shrink-0"
+                      />
+                    }
+                  >
+                    <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" data-testid="db-tabs-actions-menu">
+                    {activeTabId && tabs.length > 1 && (
+                      <DropdownMenuItem
+                        data-testid="db-close-other-tabs-btn"
+                        onClick={() => handleCloseCleanTabs(activeTabId)}
+                      >
+                        {t('db.close_other_tabs')}
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuItem
+                      data-testid="db-close-all-tabs-btn"
+                      onClick={() => handleCloseCleanTabs(null)}
+                    >
+                      {t('db.close_all_tabs')}
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
             </div>
+
+            {/* Persistent Connection Error Banner when no active session is open */}
+            {connectionError &&
+              !session &&
+              activeConnection &&
+              !connecting &&
+              !offlineCachedMode && (
+                <div
+                  className="flex shrink-0 flex-col gap-3 border-b border-border bg-background p-4"
+                  data-testid="db-connection-error-banner"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs">
+                      <Badge variant="secondary" className="h-5 px-2 font-mono text-[10px]">
+                        <span>{getEngineMeta(activeConnection.engine).shortLabel}</span>
+                      </Badge>
+                      <span className="font-medium text-foreground">{activeConnection.name}</span>
+                      <span className="font-mono text-muted-foreground">
+                        {formatConnectionSummary(activeConnection)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="default"
+                        data-testid="db-workspace-reconnect-btn"
+                        onClick={handleReconnectDatabase}
+                      >
+                        <HugeiconsIcon
+                          icon={RefreshIcon}
+                          strokeWidth={2}
+                          data-icon="inline-start"
+                        />
+                        {t('db.reconnect_database')}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="db-workspace-edit-conn-btn"
+                        onClick={() => {
+                          setEditingConn(activeConnection);
+                          setConnInitialDraft(null);
+                          setConnDialogOpen(true);
+                        }}
+                      >
+                        <HugeiconsIcon
+                          icon={PencilEdit01Icon}
+                          strokeWidth={2}
+                          data-icon="inline-start"
+                        />
+                        {t('db.edit_connection')}
+                      </Button>
+                    </div>
+                  </div>
+                  <ErrorFeedbackPanel error={connectionError} showTechnicalDetails />
+                </div>
+              )}
 
             {/* Active Tab Body */}
             <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -1762,6 +2168,11 @@ export const DatabaseView: React.FC<Props> = ({
                     }
                   }}
                   onQueryExecuted={() => void refreshHistoryAndCache()}
+                  onSessionUpdated={(nextSess) => {
+                    if (activeTabConnection) {
+                      handleSessionUpdated(activeTabConnection.id, nextSess);
+                    }
+                  }}
                   onAuthOrDriverError={handleAuthOrDriverError}
                   onConnectionError={handleChildConnectionError}
                   onReconnectDatabase={handleReconnectDatabase}
@@ -1881,14 +2292,28 @@ export const DatabaseView: React.FC<Props> = ({
             setPendingInspectorEdit(null);
             setExportContext(null);
             setInspection(null);
+            setActiveDatabase('');
+            setActiveSchema('');
+            setDatabases([]);
+            setSchemas([]);
+            setObjects([]);
+            setCatalogError(null);
+            setConnectionError(null);
             const curTab = tabsRef.current.find((tb) => tb.id === activeTabIdRef.current);
             if (curTab && curTab.connectionId !== saved.id) {
-              const nextTab = tabsRef.current.find((tb) => tb.connectionId === saved.id) ?? null;
+              const nextTab =
+                tabsRef.current.find((tb) => tb.connectionId === saved.id && tb.kind === 'query') ??
+                null;
               setActiveTabId(nextTab?.id ?? null);
             }
           }
+          const savedCtx = getSavedConnectionContext(saved.id);
           setActiveConnId(saved.id);
-          onUpdatePreferences?.({ active_connection_id: saved.id });
+          onUpdatePreferences?.({
+            active_connection_id: saved.id,
+            selected_database: savedCtx?.database ?? '',
+            selected_schema: savedCtx?.schema ?? '',
+          });
         }}
         onDeleted={(deletedId) => {
           if (activeSessionRef.current?.connId === deletedId) {

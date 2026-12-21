@@ -254,3 +254,56 @@ test('classifies database-specific error codes with bilingual titles, next steps
     }
   }
 });
+
+test('database SQL, object, capability, and exec errors never show remote shell or plugin generator copy', () => {
+  const dbCases: Array<{ err: ApiError; forbidden: RegExp }> = [
+    {
+      err: new ApiError('sql_syntax_error', 'syntax error at or near "FRM"', 400, {
+        sqlState: '42601',
+      }),
+      forbidden: /Request Failed|Command Execution|plugin generator/i,
+    },
+    {
+      err: new ApiError('object_not_found', 'relation "missing" does not exist', 404, {
+        sqlState: '42P01',
+      }),
+      forbidden: /Command Execution|plugin generator/i,
+    },
+    {
+      err: new ApiError('capability_unsupported', 'Feature not implemented: cancel.', 400, {
+        sqlState: '0A000',
+        vendorCode: '20000',
+      }),
+      forbidden: /plugin generator|selected plugin/i,
+    },
+    {
+      err: new ApiError('exec_failed', "SQLServerException: Incorrect syntax near 'FRM'.", 502, {
+        sqlState: 'S0001',
+        vendorCode: '102',
+      }),
+      forbidden: /Command Execution|working directory|system command/i,
+    },
+    {
+      err: new ApiError(
+        'exec_failed',
+        'SQLiteException: [SQLITE_NOTADB] File opened that is not a database file',
+        502,
+        { vendorCode: '26' }
+      ),
+      forbidden: /Command Execution|working directory|system command/i,
+    },
+  ];
+
+  for (const tc of dbCases) {
+    for (const locale of ['en', 'zh'] as const) {
+      const info = classifyError(tc.err, locale);
+      assert.doesNotMatch(info.title, tc.forbidden);
+      assert.doesNotMatch(info.summary, tc.forbidden);
+      assert.doesNotMatch(info.nextSteps.join(' '), tc.forbidden);
+    }
+  }
+
+  // Non-database shell exec_failed keeps command execution copy
+  const shellErr = new ApiError('exec_failed', 'exit status 127: command not found', 502);
+  assert.equal(classifyError(shellErr, 'en').title, 'Command Execution Failed');
+});

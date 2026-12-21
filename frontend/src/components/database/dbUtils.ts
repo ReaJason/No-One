@@ -192,13 +192,13 @@ export function pickDefaultDatabase(
   if (engine === 'sqlite') {
     return dbList[0] || 'main';
   }
+  const preferred = preferredDatabase?.trim();
+  if (preferred && (dbList.length === 0 || dbList.includes(preferred))) {
+    return preferred;
+  }
   const configured = configuredDatabase?.trim();
   if (configured && (dbList.length === 0 || dbList.includes(configured))) {
     return configured;
-  }
-  const preferred = preferredDatabase?.trim();
-  if (preferred && dbList.includes(preferred)) {
-    return preferred;
   }
   const family = getEngineMeta(engine).family;
   if (family === 'mysql') {
@@ -206,6 +206,68 @@ export function pickDefaultDatabase(
     if (userDb) return userDb;
   }
   return configured || dbList[0] || '';
+}
+
+function findSchemaMatch(schemas: string[], candidate: string | undefined): string | null {
+  const target = candidate?.trim();
+  if (!target) return null;
+  const exact = schemas.find((s) => s === target);
+  if (exact) return exact;
+  const lower = target.toLowerCase();
+  const ci = schemas.find((s) => s.toLowerCase() === lower);
+  return ci ?? null;
+}
+
+export function pickDefaultSchema(params: {
+  engine?: string;
+  schemas: string[];
+  preferredSchema?: string;
+  configuredSchema?: string;
+  username?: string;
+  flavor?: string;
+  urlHint?: string;
+}): string {
+  const { engine, schemas, preferredSchema, configuredSchema, username, flavor, urlHint } = params;
+  if (engine === 'sqlite') return '';
+  if (schemas.length === 0) return '';
+
+  const preferredMatch = findSchemaMatch(schemas, preferredSchema);
+  if (preferredMatch) return preferredMatch;
+
+  const configuredMatch = findSchemaMatch(schemas, configuredSchema);
+  if (configuredMatch) return configuredMatch;
+
+  const eng = (engine || '').toLowerCase();
+  const hint = `${flavor || ''} ${urlHint || ''}`.toLowerCase();
+
+  if (eng === 'postgresql' || eng === 'opengauss' || eng === 'gaussdb' || eng === 'kingbase') {
+    const pub = findSchemaMatch(schemas, 'public');
+    if (pub) return pub;
+  } else if (eng === 'sqlserver') {
+    const dbo = findSchemaMatch(schemas, 'dbo');
+    if (dbo) return dbo;
+  } else if (eng === 'oracle' || eng === 'dm') {
+    const userSchema = username?.trim().toUpperCase();
+    const userMatch = findSchemaMatch(schemas, userSchema);
+    if (userMatch) return userMatch;
+  } else if (eng === 'generic') {
+    if (hint.includes('derby')) {
+      const app = findSchemaMatch(schemas, 'APP');
+      if (app) return app;
+    }
+    if (hint.includes('h2') || hint.includes('hsqldb')) {
+      const pub = findSchemaMatch(schemas, 'PUBLIC');
+      if (pub) return pub;
+    }
+    const pubUpper = schemas.find((s) => s === 'PUBLIC');
+    if (pubUpper) return pubUpper;
+    const appUpper = schemas.find((s) => s === 'APP');
+    if (appUpper) return appUpper;
+    const pubLower = findSchemaMatch(schemas, 'public');
+    if (pubLower) return pubLower;
+  }
+
+  return schemas[0] || '';
 }
 
 export function formatConnectionSummary(conn: DatabaseConnectionConfig): string {
@@ -418,23 +480,36 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
       const qIdx = body.indexOf('?');
       const mainPart = qIdx >= 0 ? body.slice(0, qIdx) : body;
       const props = qIdx >= 0 ? parseQueryProps(body.slice(qIdx + 1)) : {};
+      const lowerKeyMap = new Map<string, string>();
+      for (const k of Object.keys(props)) {
+        lowerKeyMap.set(k.toLowerCase(), k);
+      }
+      const getPropCI = (...names: string[]): string => {
+        for (const n of names) {
+          const orig = lowerKeyMap.get(n.toLowerCase());
+          if (orig !== undefined && props[orig] !== undefined) return props[orig];
+        }
+        return '';
+      };
       const slashIdx = mainPart.indexOf('/');
       const authority = slashIdx >= 0 ? mainPart.slice(0, slashIdx) : mainPart;
       const dbPathPart = slashIdx >= 0 ? mainPart.slice(slashIdx + 1) : '';
       const firstAuthority = authority.split(',')[0] || authority;
       const [host, portStr] = firstAuthority.split(':');
-      const username = props.user || props.username || '';
-      const password = props.password || '';
+      const username = getPropCI('user', 'username');
+      const password = getPropCI('password');
       const cleanedProps = { ...props };
-      delete cleanedProps.user;
-      delete cleanedProps.username;
-      delete cleanedProps.password;
+      for (const removeKey of ['user', 'username', 'password']) {
+        const orig = lowerKeyMap.get(removeKey);
+        if (orig !== undefined) delete cleanedProps[orig];
+      }
+      const propPort = getPropCI('port');
       return {
         engine: 'dm',
-        host: host || props.host || '127.0.0.1',
-        port: portStr ? Number(portStr) : props.port ? Number(props.port) : 5236,
+        host: host || getPropCI('host') || '127.0.0.1',
+        port: portStr ? Number(portStr) : propPort ? Number(propPort) : 5236,
         database: dbPathPart || undefined,
-        schema: props.schema || props.SCHEMA || '',
+        schema: getPropCI('schema'),
         username,
         password,
         url_override: trimmed,
@@ -486,11 +561,20 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
   if (uriMatch) {
     const scheme = uriMatch[1].toLowerCase();
     if (scheme === 'sqlite') {
-      const pathVal = uriMatch[2].replace(/^\/(?=[A-Za-z]:)/, '');
+      const body = uriMatch[2];
+      const qIdx = body.indexOf('?');
+      const rawPath = qIdx >= 0 ? body.slice(0, qIdx) : body;
+      const props = qIdx >= 0 ? parseQueryProps(body.slice(qIdx + 1)) : undefined;
+      const pathVal = rawPath.replace(/^\/(?=[A-Za-z]:)/, '');
+      const normalizedPath =
+        pathVal === ':memory:' || /^[A-Za-z]:/.test(pathVal) || pathVal.startsWith('/')
+          ? pathVal
+          : `/${pathVal}`;
       return {
         engine: 'sqlite',
-        path: pathVal.startsWith('/') ? pathVal : `/${pathVal}`,
-        database: pathVal.startsWith('/') ? pathVal : `/${pathVal}`,
+        path: normalizedPath,
+        database: normalizedPath,
+        properties: props && Object.keys(props).length > 0 ? props : undefined,
       };
     }
     const engineMap: Record<string, DatabaseEngine> = {
@@ -646,19 +730,37 @@ function parseStandardUrl(
   try {
     const url = new URL(normalizeMultiHostUrl(syntheticHttpUrl));
     const props: Record<string, string> = {};
+    const lowerKeyMap = new Map<string, string>();
     url.searchParams.forEach((v, k) => {
       props[k] = v;
+      lowerKeyMap.set(k.toLowerCase(), k);
     });
-    const username = url.username ? decodeURIComponent(url.username) : props.user || '';
-    const password = url.password ? decodeURIComponent(url.password) : props.password || '';
+    const getCI = (...names: string[]): string => {
+      for (const n of names) {
+        const origKey = lowerKeyMap.get(n.toLowerCase());
+        if (origKey !== undefined && props[origKey] !== undefined) {
+          return props[origKey];
+        }
+      }
+      return '';
+    };
+    const deleteCI = (...names: string[]) => {
+      for (const n of names) {
+        const origKey = lowerKeyMap.get(n.toLowerCase());
+        if (origKey !== undefined) {
+          delete props[origKey];
+        }
+      }
+    };
+    const username = url.username ? decodeURIComponent(url.username) : getCI('user', 'username');
+    const password = url.password ? decodeURIComponent(url.password) : getCI('password');
     const database = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
     const defaultPort = getEngineMeta(engine).defaultPort;
     const port = url.port ? Number(url.port) : defaultPort;
-    const sslMode = props.sslMode || props.sslmode || '';
-    const schema = props.currentSchema || props.schema || '';
+    const sslMode = getCI('sslMode', 'sslmode');
+    const schema = getCI('currentSchema', 'schema');
 
-    delete props.user;
-    delete props.password;
+    deleteCI('user', 'username', 'password');
 
     return {
       engine,
@@ -725,6 +827,14 @@ export function qualifyTableName(
       : quoteIdentifier(table, engine);
   }
   if (family === 'sqlite') {
+    const trimmedSchema = schema?.trim();
+    if (
+      trimmedSchema &&
+      !/[\\/:]/.test(trimmedSchema) &&
+      !/\.(sqlite3?|db)$/i.test(trimmedSchema)
+    ) {
+      return `${quoteIdentifier(trimmedSchema, engine)}.${quoteIdentifier(table, engine)}`;
+    }
     if (
       database &&
       database !== 'main' &&
@@ -848,14 +958,81 @@ export function buildTableBrowseSql(params: {
   return `SELECT * FROM ${target}${whereSql}${orderSql} LIMIT ${limit}${offsetSql}`;
 }
 
+export function coerceTypedCellValue(
+  value: DatabaseCellValue,
+  columnKind?: string
+): DatabaseCellValue {
+  if (value === null || value === undefined || isBinaryCell(value)) {
+    return value;
+  }
+  if (typeof value === 'boolean' || typeof value === 'number') {
+    return value;
+  }
+  if (typeof value !== 'string' || !columnKind) {
+    return value;
+  }
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return value;
+  }
+  const kind = columnKind.toLowerCase();
+  if (kind === 'bool') {
+    const lower = trimmed.toLowerCase();
+    if (lower === 'true' || lower === 't' || lower === '1' || lower === 'yes' || lower === 'on') {
+      return true;
+    }
+    if (lower === 'false' || lower === 'f' || lower === '0' || lower === 'no' || lower === 'off') {
+      return false;
+    }
+    return value;
+  }
+  if (kind === 'int') {
+    if (/^[+-]?\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed)) {
+        return parsed;
+      }
+    }
+    return value;
+  }
+  if (kind === 'float' || kind === 'decimal') {
+    if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed)) {
+        return parsed;
+      }
+    }
+    return value;
+  }
+  return value;
+}
+
+export function coerceRecordByColumnTypes(
+  record: Record<string, DatabaseCellValue> | undefined,
+  columnTypes?: Record<string, string>
+): Record<string, DatabaseCellValue> | undefined {
+  if (!record) return undefined;
+  if (!columnTypes || Object.keys(columnTypes).length === 0) return record;
+  const out: Record<string, DatabaseCellValue> = {};
+  for (const [col, val] of Object.entries(record)) {
+    out[col] = coerceTypedCellValue(val, columnTypes[col]);
+  }
+  return out;
+}
+
 export function buildMutationPreviewSql(
   engine: string | undefined,
   database: string | undefined,
   schema: string | undefined,
   table: string,
-  mutations: DatabaseStagedMutation[]
+  mutations: DatabaseStagedMutation[],
+  columnTypes?: Record<string, string>
 ): string {
-  const target = qualifyTableName(engine, database, schema, table);
+  const family = getEngineMeta(engine).family;
+  const effectiveSchema = family === 'sqlite' && !schema && database === 'main' ? 'main' : schema;
+  const target = qualifyTableName(engine, database, effectiveSchema, table);
+  const literalFor = (col: string, val: DatabaseCellValue) =>
+    sqlLiteral(coerceTypedCellValue(val, columnTypes?.[col]), engine);
   const lines: string[] = ['BEGIN;'];
   for (const m of mutations) {
     if (m.op === 'insert') {
@@ -864,18 +1041,18 @@ export function buildMutationPreviewSql(
         lines.push(`INSERT INTO ${target} DEFAULT VALUES;`);
       } else {
         const cols = entries.map(([k]) => quoteIdentifier(k, engine)).join(', ');
-        const vals = entries.map(([, v]) => sqlLiteral(v, engine)).join(', ');
+        const vals = entries.map(([k, v]) => literalFor(k, v)).join(', ');
         lines.push(`INSERT INTO ${target} (${cols}) VALUES (${vals});`);
       }
     } else if (m.op === 'update') {
       const sets = Object.entries(m.values)
-        .map(([k, v]) => `${quoteIdentifier(k, engine)} = ${sqlLiteral(v, engine)}`)
+        .map(([k, v]) => `${quoteIdentifier(k, engine)} = ${literalFor(k, v)}`)
         .join(', ');
       const where = Object.entries(m.keys || {})
         .map(([k, v]) =>
           v === null
             ? `${quoteIdentifier(k, engine)} IS NULL`
-            : `${quoteIdentifier(k, engine)} = ${sqlLiteral(v, engine)}`
+            : `${quoteIdentifier(k, engine)} = ${literalFor(k, v)}`
         )
         .join(' AND ');
       lines.push(`UPDATE ${target} SET ${sets} WHERE ${where};`);
@@ -884,7 +1061,7 @@ export function buildMutationPreviewSql(
         .map(([k, v]) =>
           v === null
             ? `${quoteIdentifier(k, engine)} IS NULL`
-            : `${quoteIdentifier(k, engine)} = ${sqlLiteral(v, engine)}`
+            : `${quoteIdentifier(k, engine)} = ${literalFor(k, v)}`
         )
         .join(' AND ');
       lines.push(`DELETE FROM ${target} WHERE ${where};`);
@@ -902,6 +1079,27 @@ export interface SqlStatementSpan {
   endLine: number;
 }
 
+function isCreateTriggerHeader(headerTokens: string[]): boolean {
+  if (headerTokens[0] !== 'CREATE') return false;
+  if (headerTokens[1] === 'TRIGGER') return true;
+  if (
+    (headerTokens[1] === 'TEMP' || headerTokens[1] === 'TEMPORARY') &&
+    headerTokens[2] === 'TRIGGER'
+  ) {
+    return true;
+  }
+  if (headerTokens[1] === 'OR' && headerTokens[2] === 'REPLACE') {
+    if (headerTokens[3] === 'TRIGGER') return true;
+    if (
+      (headerTokens[3] === 'TEMP' || headerTokens[3] === 'TEMPORARY') &&
+      headerTokens[4] === 'TRIGGER'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function splitSqlStatements(sql: string, engine?: string): SqlStatementSpan[] {
   const spans: SqlStatementSpan[] = [];
   const len = sql.length;
@@ -916,6 +1114,9 @@ export function splitSqlStatements(sql: string, engine?: string): SqlStatementSp
   let inLineComment = false;
   let inBlockComment = false;
   let dollarTag: string | null = null;
+  let headerTokens: string[] = [];
+  let triggerBlockDepth = 0;
+  let prevNonSpaceChar = '';
 
   const lineAt = (offset: number): number => {
     let line = 1;
@@ -1030,24 +1231,28 @@ export function splitSqlStatements(sql: string, engine?: string): SqlStatementSp
     if (ch === "'") {
       inSingle = true;
       hasExecutableContent = true;
+      prevNonSpaceChar = ch;
       i++;
       continue;
     }
     if (ch === '"') {
       inDouble = true;
       hasExecutableContent = true;
+      prevNonSpaceChar = ch;
       i++;
       continue;
     }
     if (ch === '`') {
       inBacktick = true;
       hasExecutableContent = true;
+      prevNonSpaceChar = ch;
       i++;
       continue;
     }
     if (ch === '[') {
       inBracket = true;
       hasExecutableContent = true;
+      prevNonSpaceChar = ch;
       i++;
       continue;
     }
@@ -1056,19 +1261,52 @@ export function splitSqlStatements(sql: string, engine?: string): SqlStatementSp
       if (m) {
         dollarTag = m[0];
         hasExecutableContent = true;
+        prevNonSpaceChar = '$';
         i += dollarTag.length;
         continue;
       }
     }
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < len && /[A-Za-z0-9_$]/.test(sql[j])) j++;
+      const upper = sql.slice(i, j).toUpperCase();
+      hasExecutableContent = true;
+      if (prevNonSpaceChar !== '.') {
+        if (headerTokens.length < 5) {
+          headerTokens.push(upper);
+        }
+        if (triggerBlockDepth > 0) {
+          if (upper === 'BEGIN' || upper === 'CASE') {
+            triggerBlockDepth++;
+          } else if (upper === 'END') {
+            triggerBlockDepth = Math.max(0, triggerBlockDepth - 1);
+          }
+        } else if (upper === 'BEGIN' && isCreateTriggerHeader(headerTokens)) {
+          triggerBlockDepth = 1;
+        }
+      }
+      prevNonSpaceChar = sql[j - 1];
+      i = j;
+      continue;
+    }
     if (ch === ';') {
+      if (triggerBlockDepth > 0) {
+        prevNonSpaceChar = ch;
+        i++;
+        continue;
+      }
       pushSpan(stmtStart, i);
       stmtStart = i + 1;
       hasExecutableContent = false;
+      headerTokens = [];
+      triggerBlockDepth = 0;
+      prevNonSpaceChar = '';
       i++;
       continue;
     }
     if (!/\s/.test(ch)) {
       hasExecutableContent = true;
+      prevNonSpaceChar = ch;
     }
     i++;
   }

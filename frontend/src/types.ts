@@ -793,6 +793,7 @@ export interface SiteDatabasePreferences {
   active_connection_id?: string;
   selected_database?: string;
   selected_schema?: string;
+  connection_contexts?: Record<string, { database?: string; schema?: string }>;
   sidebar_open?: boolean;
   sidebar_width?: number;
   inspector_open?: boolean;
@@ -1776,7 +1777,7 @@ export interface DatabaseBinaryCell {
 export type DatabaseCellValue = string | number | boolean | null | DatabaseBinaryCell;
 
 export interface DatabaseResult {
-  kind?: 'rows' | 'update' | 'raw_text' | 'drivers' | 'empty';
+  kind?: 'rows' | 'update' | 'raw_text' | 'drivers' | 'empty' | 'error';
   sql?: string;
   server?: DatabaseServerInfo;
   session?: DatabaseSession;
@@ -1840,6 +1841,11 @@ export interface DatabaseTriggerMeta {
 
 export interface DatabaseCatalogResult {
   action?: string;
+  database?: string;
+  schema?: string;
+  table?: string;
+  flavor?: string;
+  items?: DatabaseCatalogItem[];
   databases?: string[];
   schemas?: string[];
   objects?: DatabaseCatalogItem[];
@@ -1850,9 +1856,13 @@ export interface DatabaseCatalogResult {
   columns?: DatabaseColumnMeta[];
   indexes?: DatabaseIndexMeta[];
   constraints?: DatabaseConstraintMeta[];
+  foreign_keys?: DatabaseConstraintMeta[];
   ddl?: string;
   server?: DatabaseServerInfo;
   capabilities?: DatabaseCapabilities;
+  source?: string;
+  cached?: boolean;
+  warnings?: string[];
 }
 
 export interface DatabaseMutationOp {
@@ -1861,6 +1871,7 @@ export interface DatabaseMutationOp {
   table: string;
   keys?: Record<string, DatabaseCellValue>;
   values?: Record<string, DatabaseCellValue>;
+  column_types?: Record<string, string>;
 }
 
 export interface DatabaseMutateResult {

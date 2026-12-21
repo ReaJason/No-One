@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { buildHubRouteUrl, parseHubRoute } from './hubRoute.ts';
+import { buildHubRouteUrl, parseHubRoute, resolveSiteRouteFromLocation } from './hubRoute.ts';
 
 test('parseHubRoute parses all sidebar tabs and falls back to home on invalid input', () => {
   assert.deepEqual(parseHubRoute(''), {
@@ -127,4 +127,27 @@ test('buildHubRouteUrl serializes canonical URLs and round-trips through parseHu
     const search = built.includes('?') ? built.slice(built.indexOf('?')) : '';
     assert.deepEqual(parseHubRoute(search), route);
   }
+});
+
+test('resolveSiteRouteFromLocation supports canonical /sites/:id and direct /?site=:id&tab=... links', () => {
+  assert.deepEqual(resolveSiteRouteFromLocation('/sites/site_123', '?tab=database', '#tok'), {
+    siteId: 'site_123',
+  });
+  assert.deepEqual(
+    resolveSiteRouteFromLocation(
+      '/',
+      '?site=site_29b2a9502c12b65f&tab=database',
+      '#noone-dev-token=abc'
+    ),
+    {
+      siteId: 'site_29b2a9502c12b65f',
+      canonicalUrl: '/sites/site_29b2a9502c12b65f?tab=database#noone-dev-token=abc',
+    }
+  );
+  assert.deepEqual(resolveSiteRouteFromLocation('/', '?site=site_abc', ''), {
+    siteId: 'site_abc',
+    canonicalUrl: '/sites/site_abc',
+  });
+  assert.equal(resolveSiteRouteFromLocation('/', '?tab=settings', ''), null);
+  assert.equal(resolveSiteRouteFromLocation('/', '?site=   ', ''), null);
 });

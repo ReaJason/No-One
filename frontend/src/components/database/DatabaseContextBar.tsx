@@ -121,8 +121,21 @@ export const DatabaseContextBar: React.FC<Props> = ({
   const engineMeta = activeConnection ? getEngineMeta(activeConnection.engine) : null;
   const isStateful = session?.mode === 'stateful';
   const canInteractiveTx = Boolean(capabilities?.transactions_interactive && isStateful);
-  const inTx = session?.transaction === 'active' || session?.transaction === 'failed';
+  const txFailed = session?.transaction === 'failed';
+  const inTx = session?.transaction === 'active' || txFailed;
   const isConnected = Boolean(session);
+  const effectiveDatabase =
+    databases.length > 0
+      ? databases.includes(activeDatabase)
+        ? activeDatabase
+        : databases[0]
+      : activeDatabase;
+  const effectiveSchema =
+    schemas.length > 0
+      ? schemas.includes(activeSchema)
+        ? activeSchema
+        : schemas[0]
+      : activeSchema;
 
   return (
     <div
@@ -282,7 +295,7 @@ export const DatabaseContextBar: React.FC<Props> = ({
                 size="sm"
                 aria-label={t('db.select_database')}
                 data-testid="db-database-select"
-                value={activeDatabase}
+                value={effectiveDatabase}
                 disabled={offlineCachedMode || connecting}
                 onChange={(e) => onSelectDatabase(e.target.value)}
                 className="w-36 [&_select]:h-7 [&_select]:py-0 [&_select]:text-xs"
@@ -311,7 +324,7 @@ export const DatabaseContextBar: React.FC<Props> = ({
                   size="sm"
                   aria-label={t('db.select_schema')}
                   data-testid="db-schema-select"
-                  value={activeSchema}
+                  value={effectiveSchema}
                   disabled={offlineCachedMode || connecting}
                   onChange={(e) => onSelectSchema(e.target.value)}
                   className="w-32 [&_select]:h-7 [&_select]:py-0 [&_select]:text-xs"
@@ -371,35 +384,43 @@ export const DatabaseContextBar: React.FC<Props> = ({
               inTx ? (
                 <>
                   <Badge
-                    variant={session.transaction === 'failed' ? 'destructive' : 'outline'}
-                    className="h-6 border-status-warn/50 bg-status-warn/10 px-2 font-mono text-[11px] text-status-warn"
+                    variant={txFailed ? 'destructive' : 'outline'}
+                    className={cn(
+                      'h-6 px-2 font-mono text-[11px]',
+                      txFailed
+                        ? 'border-destructive/50 bg-destructive/15 text-destructive'
+                        : 'border-status-warn/50 bg-status-warn/10 text-status-warn'
+                    )}
                     data-testid="db-tx-active-badge"
+                    data-tx-state={session.transaction}
                   >
-                    <span>
-                      {session.transaction === 'failed'
-                        ? t('db.tx_failed')
-                        : t('db.tx_in_progress')}
-                    </span>
+                    <span>{txFailed ? t('db.tx_failed') : t('db.tx_in_progress')}</span>
                   </Badge>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="default"
-                    data-testid="db-tx-commit-btn"
-                    disabled={txBusy || session.transaction === 'failed'}
-                    onClick={() => onTransactionOp('commit')}
+                  <TooltipLabel
+                    content={t('db.tx_failed_commit_disabled')}
+                    side="bottom"
+                    disabled={!txFailed}
                   >
-                    <HugeiconsIcon
-                      icon={CheckmarkCircle02Icon}
-                      strokeWidth={2}
-                      data-icon="inline-start"
-                    />
-                    {t('db.tx_commit')}
-                  </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="default"
+                      data-testid="db-tx-commit-btn"
+                      disabled={txBusy || txFailed}
+                      onClick={() => onTransactionOp('commit')}
+                    >
+                      <HugeiconsIcon
+                        icon={CheckmarkCircle02Icon}
+                        strokeWidth={2}
+                        data-icon="inline-start"
+                      />
+                      {t('db.tx_commit')}
+                    </Button>
+                  </TooltipLabel>
                   <Button
                     type="button"
                     size="xs"
-                    variant="outline"
+                    variant={txFailed ? 'destructive' : 'outline'}
                     data-testid="db-tx-rollback-btn"
                     disabled={txBusy}
                     onClick={() => onTransactionOp('rollback')}

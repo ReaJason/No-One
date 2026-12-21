@@ -1,7 +1,9 @@
 import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { Copy01Icon, Download01Icon, Key01Icon } from '@hugeicons/core-free-icons';
+import { Copy01Icon, Download01Icon, Key01Icon, RefreshIcon } from '@hugeicons/core-free-icons';
 
+import type { AppError } from '@/api';
+import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { MarkupCodeView } from '@/components/http-repeater/MarkupCodeView';
 import { Badge } from '@/components/ui/badge';
@@ -36,6 +38,8 @@ interface Props {
   constraints: DatabaseConstraintMeta[];
   triggers: DatabaseTriggerMeta[];
   ddl: string;
+  error?: AppError | null;
+  onRetry?: () => void;
 }
 
 export const DatabaseStructureView: React.FC<Props> = ({
@@ -47,8 +51,31 @@ export const DatabaseStructureView: React.FC<Props> = ({
   constraints,
   triggers,
   ddl,
+  error = null,
+  onRetry,
 }) => {
   const { t } = useI18n();
+
+  const renderErrorBanner = () =>
+    error ? (
+      <div className="flex flex-col gap-2" data-testid="db-structure-error">
+        <ErrorFeedbackPanel error={error} compact showTechnicalDetails />
+        {onRetry && (
+          <div>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="db-structure-retry-btn"
+              onClick={onRetry}
+            >
+              <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+              {t('common.retry')}
+            </Button>
+          </div>
+        )}
+      </div>
+    ) : null;
 
   if (loading) {
     return (
@@ -102,15 +129,16 @@ export const DatabaseStructureView: React.FC<Props> = ({
             </Button>
           </div>
         </div>
+        {renderErrorBanner()}
         {ddl ? (
           <MarkupCodeView source={ddl} mode="text" pretty={false} className="select-text" />
-        ) : (
+        ) : !error ? (
           <EmptyState
             size="card"
             icon={{ name: 'log', tone: 'neutral' }}
             title={t('db.ddl_unavailable')}
           />
-        )}
+        ) : null}
       </div>
     );
   }
@@ -121,6 +149,7 @@ export const DatabaseStructureView: React.FC<Props> = ({
       viewportClassName="flex flex-col gap-6 p-4 pr-6"
       data-testid="db-structure-view"
     >
+      {renderErrorBanner()}
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold text-foreground">{t('db.struct_columns')}</h3>

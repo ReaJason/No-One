@@ -1032,9 +1032,10 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     }),
-  listSiteProcNetHistory: (siteId: string, limit?: number) =>
+  listSiteProcNetHistory: (siteId: string, limit?: number, signal?: AbortSignal) =>
     req<{ entries: ProcNetHistoryEntry[] }>(
-      sitePath(siteId, `/procnet/history${limit ? `?limit=${limit}` : ''}`)
+      sitePath(siteId, `/procnet/history${limit ? `?limit=${limit}` : ''}`),
+      { signal }
     ),
   deleteSiteProcNetHistory: (siteId: string, entryId: string) =>
     req<{ ok: boolean }>(sitePath(siteId, `/procnet/history/${encodeURIComponent(entryId)}`), {
@@ -1233,6 +1234,7 @@ export const api = {
         | 'columns'
         | 'indexes'
         | 'constraints'
+        | 'foreign_keys'
         | 'triggers'
         | 'routines'
         | 'ddl';
@@ -1373,13 +1375,17 @@ export const api = {
       read_only?: boolean;
     }
   ) =>
-    req<{ session: DatabaseSession }>(
-      sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/transaction`),
-      {
-        method: 'POST',
-        body: JSON.stringify(body),
-      }
-    ),
+    req<{
+      ok?: boolean;
+      committed?: boolean;
+      outcome?: string;
+      error_code?: string;
+      error_message?: string;
+      session: DatabaseSession;
+    }>(sitePath(siteId, `/database/connections/${encodeURIComponent(connId)}/transaction`), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   inspectDatabaseDrivers: (
     siteId: string,
     body: {

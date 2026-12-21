@@ -189,6 +189,11 @@ test('Database Workbench E2E: connection wizard, catalog tabs, filtering, staged
   const siteId: string = (await (await createSitePromise).json()).site.id;
   await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
 
+  // Verify direct /?site=<id>&tab=database route canonicalizes to /sites/<id>?tab=database
+  await page.goto(`${baseURL}/?site=${siteId}&tab=database`);
+  await expect(page).toHaveURL(new RegExp(`/sites/${siteId}\\?tab=database$`));
+  await expect(page.getByTestId('database-view')).toBeVisible({ timeout: 20_000 });
+
   // 1. Open site workbench -> verify Database is in Core sidebar with shortcut 4 -> open via keyboard shortcut -> discover dialog + URI paste parse + plaintext password + SQLite test & save
   await page.goto(`${baseURL}/sites/${siteId}`);
   await expect(page.getByTestId('snapshot-detail-panel')).toBeVisible({ timeout: 20_000 });
@@ -401,6 +406,23 @@ test('Database Workbench E2E: connection wizard, catalog tabs, filtering, staged
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('db-staged-sql-preview-dialog')).toHaveCount(0);
 
+  // Verify Control+s inside an editable input does NOT commit staged mutations, and Discard All requires AlertDialog confirmation
+  await page.getByTestId('db-sidebar-filter-input').click();
+  await page.keyboard.press('Control+s');
+  await expect(page.getByTestId('db-staged-changes-bar')).toBeVisible();
+
+  await page.getByTestId('db-staged-discard-btn').click();
+  await expect(page.getByTestId('db-staged-discard-dialog')).toBeVisible();
+  await page.getByTestId('db-staged-discard-confirm-btn').click();
+  await expect(page.getByTestId('db-staged-changes-bar')).toHaveCount(0);
+
+  // Re-stage duplicate email edit to trigger UNIQUE constraint violation -> row highlighted & draft preserved
+  await bobEmailCell.dblclick();
+  await expect(page.getByTestId('db-grid-cell-editor')).toBeVisible();
+  await page.getByTestId('db-grid-cell-editor').fill('alice@example.com');
+  await page.getByTestId('db-grid-cell-editor').press('Enter');
+  await expect(page.getByTestId('db-staged-changes-bar')).toBeVisible();
+
   // Trigger UNIQUE constraint violation -> row highlighted & draft preserved
   expectedConflict409 = true;
   const conflictMutatePromise = page.waitForResponse(
@@ -585,6 +607,23 @@ test('Database Workbench E2E: connection wizard, catalog tabs, filtering, staged
   await page.getByTestId('db-conn-save-btn').click();
   await expect(page.getByTestId('db-connection-dialog')).toHaveCount(0);
   await expect(page.getByTestId('db-sidebar-object-audit_events')).toBeVisible({ timeout: 15_000 });
+
+  // Verify Delete Connection requires AlertDialog confirmation (clean up linked_audit connection)
+  await page.getByTestId('db-connection-switcher').click();
+  await expect(page.getByTestId('db-connection-menu')).toBeVisible();
+  await page
+    .locator('[data-testid^="db-connection-option-"]')
+    .filter({ hasText: 'linked_audit' })
+    .locator('[data-testid^="db-edit-connection-"]')
+    .click();
+  await expect(page.getByTestId('db-connection-dialog')).toBeVisible();
+  await page.getByTestId('db-conn-delete-btn').click();
+  await expect(page.getByTestId('db-conn-delete-dialog')).toBeVisible();
+  await page.getByTestId('db-conn-delete-confirm-btn').click();
+  await expect(page.getByTestId('db-connection-dialog')).toHaveCount(0);
+  await expect(page.getByTestId('db-connection-switcher')).toContainText('Primary Lab SQLite', {
+    timeout: 15_000,
+  });
 
   // 9. Zero horizontal overflow + bilingual i18n toggle + offline cachedMode read-only replay
   await assertNoHorizontalOverflow(page);

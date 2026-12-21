@@ -135,13 +135,11 @@ export function resolveCandidateSavedConnectionId(
   if (sessionId) {
     return sessionId;
   }
-  if (candidate.matched_connection_id) {
-    if (existingConnections.some((c) => c.id === candidate.matched_connection_id)) {
-      return candidate.matched_connection_id;
-    }
-    if (candidate.already_saved) {
-      return candidate.matched_connection_id;
-    }
+  if (
+    candidate.matched_connection_id &&
+    existingConnections.some((c) => c.id === candidate.matched_connection_id)
+  ) {
+    return candidate.matched_connection_id;
   }
   return null;
 }
@@ -152,14 +150,10 @@ export function isCandidateSaved(
   existingConnections: readonly DatabaseConnection[]
 ): boolean {
   if (sessionSavedByCandidateId.has(candidate.id)) return true;
-  if (candidate.already_saved) return true;
-  if (
-    candidate.matched_connection_id &&
-    existingConnections.some((c) => c.id === candidate.matched_connection_id)
-  ) {
-    return true;
+  if (candidate.matched_connection_id) {
+    return existingConnections.some((c) => c.id === candidate.matched_connection_id);
   }
-  return false;
+  return candidate.already_saved && existingConnections.length > 0;
 }
 
 export interface ScanRequestTracker {

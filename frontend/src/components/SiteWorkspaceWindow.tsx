@@ -103,6 +103,7 @@ import {
   useDocumentTitleWithNotifications,
 } from '@/components/ui/notifications';
 import { listCachedDirs } from '@/lib/fsCache';
+import { isEditableKeyboardTarget } from '@/lib/keyboard';
 import { useI18n, type TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { formatLocalDateTime, formatRelativeTime } from '@/lib/time';
@@ -356,13 +357,6 @@ function getRenderedWorkspaceTabs(runtime: Site['runtime'] | undefined): readonl
 }
 
 const SHORTCUT_HOLD_DELAY_MS = 800;
-
-function isEditableKeyboardTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  return target.isContentEditable || Boolean(target.closest('[contenteditable="true"]'));
-}
 
 function renderShortcutKeys(shortcut: string) {
   if (shortcut.startsWith('⌘') && shortcut.length > 1) {
@@ -1531,7 +1525,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       if (settingsOpen || hasBlockingModal()) return;
 
       if (e.key.toLowerCase() === 'i' && siteRef.current) {
-        if (!isMac && isEditableKeyboardTarget(e.target)) return;
+        if (isEditableKeyboardTarget(e.target)) return;
         e.preventDefault();
         setInspectorOpen((prev) => !prev);
         return;
@@ -1539,6 +1533,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
 
       if (gateActive) return;
       if (/^[1-9]$/.test(e.key)) {
+        if (isEditableKeyboardTarget(e.target)) return;
         const renderedTabs = getRenderedWorkspaceTabs(siteRef.current?.runtime);
         const targetTab = renderedTabs[Number(e.key) - 1];
         if (

@@ -27,7 +27,20 @@ export function mergeSiteWorkspacePreferences(
   current: SiteWorkspacePreferences,
   patch: SiteWorkspacePreferences
 ): SiteWorkspacePreferences {
-  const mergedDatabase = mergeSection<SiteDatabasePreferences>(current.database, patch.database);
+  let mergedDatabase = mergeSection<SiteDatabasePreferences>(current.database, patch.database);
+  if (
+    mergedDatabase &&
+    current.database?.connection_contexts &&
+    patch.database?.connection_contexts
+  ) {
+    mergedDatabase = {
+      ...mergedDatabase,
+      connection_contexts: {
+        ...current.database.connection_contexts,
+        ...patch.database.connection_contexts,
+      },
+    };
+  }
   return {
     site_id: patch.site_id ?? current.site_id,
     diagnostics: mergeSection<SiteDiagnosticsPreferences>(current.diagnostics, patch.diagnostics),

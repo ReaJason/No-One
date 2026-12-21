@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Add01Icon,
+  AlertCircleIcon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   Bookmark01Icon,
@@ -9,11 +10,13 @@ import {
   CodeIcon,
   Delete02Icon,
   EyeIcon,
+  RefreshIcon,
   Search01Icon,
   Table01Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
+import type { AppError } from '@/api';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -30,11 +33,14 @@ import type { DatabaseCatalogItem, DatabaseHistoryEntry, DatabaseSavedQuery } fr
 interface Props {
   width: number;
   loadingCatalog: boolean;
+  catalogError?: AppError | null;
+  connectionError?: AppError | null;
   objects: DatabaseCatalogItem[];
   savedQueries: DatabaseSavedQuery[];
   history: DatabaseHistoryEntry[];
   activeObjectName?: string;
   offlineCachedMode: boolean;
+  onRetryCatalog?: () => void;
   onOpenObject: (obj: DatabaseCatalogItem, pinned: boolean) => void;
   onNewQuery: () => void;
   onOpenSavedQuery: (query: DatabaseSavedQuery) => void;
@@ -47,11 +53,14 @@ interface Props {
 export const DatabaseSidebar: React.FC<Props> = ({
   width,
   loadingCatalog,
+  catalogError = null,
+  connectionError = null,
   objects,
   savedQueries,
   history,
   activeObjectName,
   offlineCachedMode,
+  onRetryCatalog,
   onOpenObject,
   onNewQuery,
   onOpenSavedQuery,
@@ -252,6 +261,55 @@ export const DatabaseSidebar: React.FC<Props> = ({
               <Skeleton className="h-6 w-5/6" />
               <Skeleton className="h-6 w-full" />
               <Skeleton className="h-6 w-4/5" />
+            </div>
+          ) : connectionError ? (
+            <div
+              className="flex flex-col gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-xs"
+              data-testid="db-sidebar-connection-error"
+            >
+              <div className="flex items-start gap-2 font-medium text-destructive">
+                <HugeiconsIcon
+                  icon={AlertCircleIcon}
+                  strokeWidth={2}
+                  className="size-3.5 shrink-0"
+                />
+                <span>{t('db.sidebar_connection_failed')}</span>
+              </div>
+              <p className="leading-relaxed text-muted-foreground">{connectionError.title}</p>
+            </div>
+          ) : catalogError ? (
+            <div
+              className="flex flex-col gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-xs"
+              data-testid="db-sidebar-catalog-error"
+            >
+              <div className="flex items-start gap-2 font-medium text-destructive">
+                <HugeiconsIcon
+                  icon={AlertCircleIcon}
+                  strokeWidth={2}
+                  className="size-3.5 shrink-0"
+                />
+                <span>{catalogError.title || t('db.sidebar_catalog_error_title')}</span>
+              </div>
+              <p className="leading-relaxed text-muted-foreground">{catalogError.summary}</p>
+              {catalogError.technicalDetail && (
+                <p className="break-all font-mono text-[10px] text-muted-foreground/90 select-text">
+                  {catalogError.technicalDetail}
+                </p>
+              )}
+              {onRetryCatalog && !offlineCachedMode && (
+                <div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-testid="db-sidebar-retry-catalog-btn"
+                    onClick={onRetryCatalog}
+                  >
+                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                    {t('common.retry')}
+                  </Button>
+                </div>
+              )}
             </div>
           ) : groupedObjects.tables.length === 0 &&
             groupedObjects.views.length === 0 &&

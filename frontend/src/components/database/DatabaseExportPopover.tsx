@@ -79,6 +79,7 @@ export const DatabaseExportPopover: React.FC<Props> = ({
     setBusyJobId(jobId);
     try {
       await api.cancelDatabaseExport(siteId, jobId);
+      pushToast(t('db.toast_export_cancelled'), 'success');
       onRefreshJobs();
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');

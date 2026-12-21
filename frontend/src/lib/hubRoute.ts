@@ -85,3 +85,37 @@ export function buildHubRouteUrl(
   const query = params.toString();
   return `${pathname}${query ? `?${query}` : ''}${hash}`;
 }
+
+export interface ResolvedSiteRoute {
+  siteId: string;
+  canonicalUrl?: string;
+}
+
+export function resolveSiteRouteFromLocation(
+  pathname: string,
+  search = '',
+  hash = ''
+): ResolvedSiteRoute | null {
+  const match = pathname.match(/^\/sites\/([^/]+)\/?$/);
+  if (match) {
+    try {
+      return { siteId: decodeURIComponent(match[1]) };
+    } catch {
+      return { siteId: match[1] };
+    }
+  }
+  if (pathname === '/' || pathname === '') {
+    const params = new URLSearchParams(search);
+    const rawSite = params.get('site')?.trim();
+    if (rawSite) {
+      params.delete('site');
+      const remaining = params.toString();
+      const nextSearch = remaining ? `?${remaining}` : '';
+      return {
+        siteId: rawSite,
+        canonicalUrl: `/sites/${encodeURIComponent(rawSite)}${nextSearch}${hash}`,
+      };
+    }
+  }
+  return null;
+}

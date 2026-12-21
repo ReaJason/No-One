@@ -131,6 +131,9 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
   const openRef = useRef(open);
   openRef.current = open;
   const mountedRef = useRef(true);
+  const siteIdRef = useRef(site.id);
+  siteIdRef.current = site.id;
+  const importGenRef = useRef(0);
   const localeRef = useRef(locale);
   localeRef.current = locale;
 
@@ -195,32 +198,49 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
   );
 
   const busy = scanning || importingAll || importingId !== null;
+  const importing = importingAll || importingId !== null;
+
+  const handleDialogOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && importing) return;
+    onOpenChange(nextOpen);
+  };
 
   const handleImportSingle = async (candidate: DiscoveredDatabaseCandidate) => {
     if (busy || offlineCachedMode) return;
+    const targetSiteId = site.id;
+    const gen = ++importGenRef.current;
     setImportingId(candidate.id);
+    let createdInFlight: DatabaseConnection | null = null;
     try {
       const batch = await importUnsavedCandidates({
         candidates: [candidate],
         existingConnections,
         sessionSavedByCandidateId,
         createConnection: async (input) => {
-          const res = await api.createDatabaseConnection(site.id, input);
+          const res = await api.createDatabaseConnection(targetSiteId, input);
+          createdInFlight = res.connection;
           return res.connection;
         },
-        shouldContinue: () => mountedRef.current && openRef.current,
+        shouldContinue: () => mountedRef.current && siteIdRef.current === targetSiteId,
       });
-      if (!mountedRef.current || !openRef.current) return;
-      if (batch.firstImported) {
-        setSessionSavedByCandidateId(batch.savedMap);
-        onConnectionCreated(batch.firstImported, true);
-        pushToast(t('db.inspector_toast_imported', { name: batch.firstImported.name }), 'success');
+      const created = batch.firstImported ?? createdInFlight;
+      if (created && mountedRef.current && siteIdRef.current === targetSiteId) {
+        setSessionSavedByCandidateId((prev) => {
+          const next = new Map(prev);
+          next.set(candidate.id, created.id);
+          return next;
+        });
+        onConnectionCreated(created, openRef.current);
+      }
+      if (!mountedRef.current || !openRef.current || gen !== importGenRef.current) return;
+      if (created) {
+        pushToast(t('db.inspector_toast_imported', { name: created.name }), 'success');
         onOpenChange(false);
       } else if (batch.failed[0]) {
         pushToast(formatErrorHint(batch.failed[0].error), 'error', 4500);
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && gen === importGenRef.current) {
         setImportingId(null);
       }
     }
@@ -228,6 +248,8 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
 
   const handleImportAllUnsaved = async () => {
     if (busy || offlineCachedMode || unsavedCandidates.length === 0) return;
+    const targetSiteId = site.id;
+    const gen = ++importGenRef.current;
     setImportingAll(true);
     try {
       const batch = await importUnsavedCandidates({
@@ -235,21 +257,24 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
         existingConnections,
         sessionSavedByCandidateId,
         createConnection: async (input) => {
-          const res = await api.createDatabaseConnection(site.id, input);
+          const res = await api.createDatabaseConnection(targetSiteId, input);
+          if (mountedRef.current && siteIdRef.current === targetSiteId) {
+            onConnectionCreated(res.connection, false);
+          }
           return res.connection;
         },
-        shouldContinue: () => mountedRef.current && openRef.current,
+        shouldContinue: () =>
+          mountedRef.current && openRef.current && siteIdRef.current === targetSiteId,
         onImportedEach: (candidate, created) => {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || siteIdRef.current !== targetSiteId) return;
           setSessionSavedByCandidateId((prev) => {
             const next = new Map(prev);
             next.set(candidate.id, created.id);
             return next;
           });
-          onConnectionCreated(created, false);
         },
       });
-      if (!mountedRef.current || !openRef.current) return;
+      if (!mountedRef.current || !openRef.current || gen !== importGenRef.current) return;
       if (batch.firstImported) {
         onSelectConnection(batch.firstImported.id);
       }
@@ -270,7 +295,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
         onOpenChange(false);
       }
     } finally {
-      if (mountedRef.current) {
+      if (mountedRef.current && gen === importGenRef.current) {
         setImportingAll(false);
       }
     }
@@ -281,7 +306,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
     .join(' · ');
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent
         className="flex max-h-[88vh] flex-col sm:max-w-3xl"
         data-testid="db-site-inspector-dialog"

@@ -197,11 +197,15 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   invalid_endpoint: 'invalid_config',
   invalid_headers: 'invalid_config',
   invalid_input: 'invalid_config',
+  invalid_argument: 'invalid_config',
   invalid_ip: 'invalid_config',
   invalid_ports: 'invalid_config',
   port_scan_failed: 'plugin_error',
   conflict: 'invalid_config',
   constraint_violation: 'invalid_config',
+  sql_syntax_error: 'invalid_config',
+  data_type_error: 'invalid_config',
+  object_not_found: 'invalid_config',
   transaction_state_error: 'invalid_config',
   transaction_conflict: 'invalid_config',
   traffic_profile_in_use: 'invalid_config',
@@ -1330,7 +1334,124 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
       ],
     },
   },
+  sql_syntax_error: {
+    en: {
+      title: 'SQL Syntax or Type Error',
+      summary:
+        'The database rejected the SQL statement due to a syntax error, type mismatch, or invalid expression.',
+      nextSteps: [
+        'Review the SQL syntax, dialect keywords, and column value types near the reported position.',
+        'Inspect Technical Details for the exact SQLSTATE and database error message.',
+      ],
+    },
+    zh: {
+      title: 'SQL 语法或类型错误',
+      summary: '数据库因语法错误、类型不匹配或无效表达式拒绝了该 SQL 语句。',
+      nextSteps: [
+        '检查报错位置附近的 SQL 语法、方言关键字及字段值类型。',
+        '展开技术详情查看具体的 SQLSTATE 与数据库原始报错信息。',
+      ],
+    },
+  },
+  data_type_error: {
+    en: {
+      title: 'Invalid Data Type or Value',
+      summary: 'One or more values could not be converted to the target column data type.',
+      nextSteps: [
+        'Verify boolean, numeric, date/time, and JSON values match the column definition.',
+        'Inspect Technical Details for the exact column name and SQLSTATE reported by the database.',
+      ],
+    },
+    zh: {
+      title: '数据类型或格式无效',
+      summary: '部分字段值无法转换为目标列的数据类型。',
+      nextSteps: [
+        '核对布尔值、数值、日期时间或 JSON 字段是否符合列定义要求。',
+        '展开技术详情查看数据库返回的具体列名与 SQLSTATE。',
+      ],
+    },
+  },
+  object_not_found: {
+    en: {
+      title: 'Database Object Not Found',
+      summary:
+        'The referenced table, view, schema, or column does not exist in the active database context.',
+      nextSteps: [
+        'Verify the active database and schema in the top context bar and refresh the catalog.',
+        'Check identifier spelling and case sensitivity for the target database dialect.',
+      ],
+    },
+    zh: {
+      title: '数据库对象不存在',
+      summary: '当前数据库上下文中不存在指定的表、视图、模式或列。',
+      nextSteps: [
+        '在顶部上下文栏核对当前数据库与模式，并刷新对象目录。',
+        '检查标识符拼写以及目标数据库方言的大小写规则。',
+      ],
+    },
+  },
+  capability_unsupported: {
+    en: {
+      title: 'Operation Unsupported by Database Driver',
+      summary:
+        'The active database engine, driver, or session mode does not support this operation.',
+      nextSteps: [
+        'Inspect Session Capabilities in the Diagnostics panel to verify supported features.',
+        'If cancelling an active query is unsupported, reconnect or reset the database session instead.',
+      ],
+    },
+    zh: {
+      title: '当前数据库驱动不支持该操作',
+      summary: '当前数据库引擎、驱动或会话模式不支持执行此操作。',
+      nextSteps: [
+        '在右侧「诊断」面板中查看当前后端支持的会话能力。',
+        '若驱动不支持取消运行中的查询，请改为重新连接或重置会话。',
+      ],
+    },
+  },
+  invalid_argument: {
+    en: {
+      title: 'Invalid Request Parameters',
+      summary: 'One or more request parameters or field values are missing or invalid.',
+      nextSteps: [
+        'Review the highlighted inputs or SQL parameters and correct invalid values before retrying.',
+      ],
+    },
+    zh: {
+      title: '请求参数无效',
+      summary: '一个或多个请求参数或字段值缺失或不符合格式要求。',
+      nextSteps: ['请核对并修正相关输入项或 SQL 参数后重试。'],
+    },
+  },
 };
+
+const DATABASE_EXEC_FAILED_COPY: { en: LocalizedCopy; zh: LocalizedCopy } = {
+  en: {
+    title: 'Database Query Execution Failed',
+    summary: 'The database returned an error while executing the statement.',
+    nextSteps: [
+      'Review the SQL statement, target database/schema, and column values for dialect or runtime errors.',
+      'Inspect Technical Details for the vendor error code, SQLSTATE, and driver message.',
+    ],
+  },
+  zh: {
+    title: '数据库语句执行失败',
+    summary: '数据库在执行该语句时返回了错误。',
+    nextSteps: [
+      '检查 SQL 语句、目标库/模式及字段值是否符合目标数据库方言要求。',
+      '展开技术详情查看数据库错误码、SQLSTATE 及驱动原始报错。',
+    ],
+  },
+};
+
+const DATABASE_EXEC_MSG_RE =
+  /sql|sqlite|jdbc|odbc|pdo|ora-\d+|mysql|postgres|sqlserver|hsqldb|derby|notadb|statement #\d+|syntax near|incomplete input|not a database|cannot commit|constraint|column "|relation "|table "/i;
+
+function isDatabaseExecFailure(extracted: ExtractedError): boolean {
+  if (extracted.code !== 'exec_failed') return false;
+  if (extracted.sqlState || extracted.vendorCode) return true;
+  return DATABASE_EXEC_MSG_RE.test(extracted.message);
+}
 
 function buildTechnicalDetail(
   code: string,
@@ -1359,7 +1480,9 @@ export function classifyError(input: ErrorInput, locale: LocaleMode): AppError {
   const extracted = extractError(input);
   const category = resolveCategory(extracted.code, extracted.message, extracted.status);
   const descriptor = CATEGORY_DESCRIPTORS[category];
-  const override = CODE_COPY_OVERRIDES[extracted.code];
+  const override = isDatabaseExecFailure(extracted)
+    ? DATABASE_EXEC_FAILED_COPY
+    : CODE_COPY_OVERRIDES[extracted.code];
   const localized = (override ?? descriptor)[locale];
 
   return {

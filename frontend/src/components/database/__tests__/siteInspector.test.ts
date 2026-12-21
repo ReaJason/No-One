@@ -230,3 +230,22 @@ test('importUnsavedCandidates stops immediately when dialog closes mid-batch', a
   assert.equal(res.imported.length, 0);
   assert.equal(res.firstImported, null);
 });
+
+test('isCandidateSaved and resolveCandidateSavedConnectionId reconcile deleted matched_connection_id against live connections', () => {
+  const staleCandidate = makeCandidate({
+    id: 'c-deleted',
+    already_saved: true,
+    matched_connection_id: 'conn-deleted',
+  });
+  const liveConnections = [makeConnection('conn-other', 'Other DB')];
+
+  assert.equal(isCandidateSaved(staleCandidate, new Map(), liveConnections), false);
+  assert.equal(resolveCandidateSavedConnectionId(staleCandidate, new Map(), liveConnections), null);
+
+  const presentConnections = [makeConnection('conn-deleted', 'Deleted DB')];
+  assert.equal(isCandidateSaved(staleCandidate, new Map(), presentConnections), true);
+  assert.equal(
+    resolveCandidateSavedConnectionId(staleCandidate, new Map(), presentConnections),
+    'conn-deleted'
+  );
+});

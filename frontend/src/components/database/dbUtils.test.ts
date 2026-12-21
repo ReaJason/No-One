@@ -5,6 +5,8 @@ import {
   buildMutationPreviewSql,
   buildTableBrowseSql,
   buildTableExportSql,
+  coerceRecordByColumnTypes,
+  coerceTypedCellValue,
   detectImageMimeFromBase64,
   discoverTargetDbEndpoints,
   findStatementAtCursor,
@@ -13,6 +15,7 @@ import {
   formatRowsAsTSV,
   parseConnectionString,
   pickDefaultDatabase,
+  pickDefaultSchema,
   serializeRowKey,
   splitSqlStatements,
   tokenizeSql,
@@ -350,4 +353,171 @@ test('parseConnectionString preserves URI query properties and handles sqlite/dm
   assert.equal(adoPg?.host, '10.1.2.3');
   assert.equal(adoPg?.port, 5432);
   assert.equal(adoPg?.database, 'metrics');
+
+  const sqliteQuery = parseConnectionString('sqlite:///tmp/app.db?mode=ro&cache=shared');
+  assert.equal(sqliteQuery?.engine, 'sqlite');
+  assert.equal(sqliteQuery?.path, '/tmp/app.db');
+  assert.equal(sqliteQuery?.database, '/tmp/app.db');
+  assert.equal(sqliteQuery?.properties?.mode, 'ro');
+  assert.equal(sqliteQuery?.properties?.cache, 'shared');
+
+  const upperJdbc = parseConnectionString(
+    'jdbc:postgresql://10.0.0.9:5432/appdb?USER=admin&PASSWORD=SecRet!1&SSLMODE=require&SCHEMA=analytics&ApplicationName=NoOne'
+  );
+  assert.equal(upperJdbc?.engine, 'postgresql');
+  assert.equal(upperJdbc?.username, 'admin');
+  assert.equal(upperJdbc?.password, 'SecRet!1');
+  assert.equal(upperJdbc?.ssl_mode, 'require');
+  assert.equal(upperJdbc?.schema, 'analytics');
+  assert.equal(upperJdbc?.properties?.ApplicationName, 'NoOne');
+  assert.equal(upperJdbc?.properties?.USER, undefined);
+  assert.equal(upperJdbc?.properties?.PASSWORD, undefined);
+});
+
+test('coerceTypedCellValue and buildMutationPreviewSql format typed literals and qualify SQLite main schema', () => {
+  assert.equal(coerceTypedCellValue('true', 'bool'), true);
+  assert.equal(coerceTypedCellValue('FALSE', 'bool'), false);
+  assert.equal(coerceTypedCellValue('1', 'bool'), true);
+  assert.equal(coerceTypedCellValue('0', 'bool'), false);
+  assert.equal(coerceTypedCellValue('not-a-bool', 'bool'), 'not-a-bool');
+
+  assert.equal(coerceTypedCellValue('42', 'int'), 42);
+  assert.equal(coerceTypedCellValue('-7', 'int'), -7);
+  assert.equal(coerceTypedCellValue('abc', 'int'), 'abc');
+
+  assert.equal(coerceTypedCellValue('19.5', 'float'), 19.5);
+  assert.equal(coerceTypedCellValue('123.45', 'decimal'), 123.45);
+  assert.equal(coerceTypedCellValue('NaN', 'float'), 'NaN');
+  assert.equal(coerceTypedCellValue(null, 'int'), null);
+
+  const colTypes = { id: 'int', active: 'bool', score: 'float', email: 'text' };
+  const coerced = coerceRecordByColumnTypes(
+    { id: '42', active: 'false', score: '98.5', email: 'a@b.com' },
+    colTypes
+  );
+  assert.deepEqual(coerced, { id: 42, active: false, score: 98.5, email: 'a@b.com' });
+
+  const pgPreview = buildMutationPreviewSql(
+    'postgresql',
+    'app',
+    'public',
+    'users',
+    [
+      {
+        id: 'm1',
+        op: 'update',
+        keys: { id: '42' },
+        values: { active: 'false', score: '98.5', email: 'a@b.com', note: null },
+      },
+      {
+        id: 'm2',
+        op: 'insert',
+        values: { id: '43', active: 'true', score: 'invalid_num' },
+      },
+    ],
+    colTypes
+  );
+  assert.match(
+    pgPreview,
+    /UPDATE "public"\."users" SET "active" = FALSE, "score" = 98\.5, "email" = 'a@b\.com', "note" = NULL WHERE "id" = 42;/
+  );
+  assert.match(
+    pgPreview,
+    /INSERT INTO "public"\."users" \("id", "active", "score"\) VALUES \(43, TRUE, 'invalid_num'\);/
+  );
+
+  const sqlitePreview = buildMutationPreviewSql(
+    'sqlite',
+    'main',
+    'main',
+    'qa_v2_sqlite_test',
+    [{ id: 'm3', op: 'delete', keys: { id: '7' }, values: {} }],
+    { id: 'int' }
+  );
+  assert.match(sqlitePreview, /DELETE FROM "main"\."qa_v2_sqlite_test" WHERE "id" = 7;/);
+});
+
+test('splitSqlStatements and findStatementAtCursor keep SQLite CREATE TRIGGER BEGIN...END intact', () => {
+  const script = [
+    'CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT);',
+    'CREATE TABLE log (msg TEXT);',
+    "CREATE TRIGGER trg_t AFTER INSERT ON t BEGIN INSERT INTO log VALUES (CASE WHEN new.v = 'END;' THEN 'quoted' ELSE new.end END); -- END; comment\n UPDATE t SET v = 'ok' WHERE id = new.id; END;",
+    "INSERT INTO t(v) VALUES ('a');",
+    'SELECT * FROM log;',
+  ].join('\n');
+
+  const spans = splitSqlStatements(script, 'sqlite');
+  assert.equal(spans.length, 5);
+  assert.equal(spans[0]?.text, 'CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)');
+  assert.equal(spans[1]?.text, 'CREATE TABLE log (msg TEXT)');
+  assert.match(spans[2]?.text || '', /^CREATE TRIGGER trg_t[\s\S]*END$/);
+  assert.equal(spans[3]?.text, "INSERT INTO t(v) VALUES ('a')");
+  assert.equal(spans[4]?.text, 'SELECT * FROM log');
+
+  // Cursor right before END; must resolve the entire trigger statement, not "END"
+  const endOffset = script.indexOf('END;', script.indexOf('UPDATE t'));
+  const hit = findStatementAtCursor(script, endOffset, 'sqlite');
+  assert.equal(hit?.text, spans[2]?.text);
+
+  // Temporary trigger variant
+  const tempScript =
+    'CREATE TEMPORARY TRIGGER trg_tmp BEFORE DELETE ON t BEGIN DELETE FROM log; END; SELECT 1;';
+  const tempSpans = splitSqlStatements(tempScript, 'sqlite');
+  assert.equal(tempSpans.length, 2);
+  assert.match(tempSpans[0]?.text || '', /^CREATE TEMPORARY TRIGGER trg_tmp.*END$/);
+  assert.equal(tempSpans[1]?.text, 'SELECT 1');
+});
+
+test('pickDefaultSchema validates against available schemas and falls back to engine defaults', () => {
+  assert.equal(
+    pickDefaultSchema({
+      engine: 'postgresql',
+      schemas: ['information_schema', 'public', 'app'],
+      preferredSchema: 'APP', // stale from Derby
+    }),
+    'app'
+  );
+  assert.equal(
+    pickDefaultSchema({
+      engine: 'postgresql',
+      schemas: ['information_schema', 'public'],
+      preferredSchema: 'SYSDBA', // stale from DM
+    }),
+    'public'
+  );
+  assert.equal(
+    pickDefaultSchema({
+      engine: 'sqlserver',
+      schemas: ['guest', 'dbo', 'sys'],
+      preferredSchema: 'public',
+    }),
+    'dbo'
+  );
+  assert.equal(
+    pickDefaultSchema({
+      engine: 'generic',
+      schemas: ['INFORMATION_SCHEMA', 'PUBLIC'],
+      preferredSchema: 'SYSDBA',
+      urlHint: 'jdbc:h2:mem:testdb',
+    }),
+    'PUBLIC'
+  );
+  assert.equal(
+    pickDefaultSchema({
+      engine: 'generic',
+      schemas: ['APP', 'NULLID', 'SYS'],
+      preferredSchema: 'PUBLIC',
+      urlHint: 'jdbc:derby:memory:testdb',
+    }),
+    'APP'
+  );
+  assert.equal(
+    pickDefaultSchema({
+      engine: 'oracle',
+      schemas: ['HR', 'SYSTEM', 'SYS'],
+      preferredSchema: 'dbo',
+      username: 'system',
+    }),
+    'SYSTEM'
+  );
 });
