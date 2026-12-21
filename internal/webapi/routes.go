@@ -171,6 +171,8 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodPost, Path: "/api/sites/{id}/plugins/unload", Category: "plugins", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"plugin.unload"}, Handler: s.handleUnloadSitePlugin},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/plugins/exec", Category: "plugins", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"plugin.exec"}, Handler: s.handleExecSitePlugin},
 
+		{Method: http.MethodGet, Path: "/api/database/engines", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListDatabaseEngines},
+		{Method: http.MethodGet, Path: "/api/sites/{id}/database/engines", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListSiteDatabaseEngines},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/database/connections", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListDatabaseConnections},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/database/connections", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"database.connection.create"}, Handler: s.handleCreateDatabaseConnection},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/database/connections/{connId}", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetDatabaseConnection},
@@ -180,7 +182,7 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodPost, Path: "/api/sites/{id}/database/connections/{connId}/open", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"database.open"}, Handler: s.handleOpenDatabaseSession},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/database/connections/{connId}/close", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"database.close"}, Handler: s.handleCloseDatabaseSession},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/database/connections/{connId}/catalog", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"database.catalog"}, Handler: s.handleLoadDatabaseCatalog},
-		{Method: http.MethodPost, Path: "/api/sites/{id}/database/connections/{connId}/query", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"database.query"}, Handler: s.handleQueryDatabase},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/database/connections/{connId}/query", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"database.query", "database.exec"}, Handler: s.handleQueryDatabase},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/database/connections/{connId}/execute", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"database.exec"}, Handler: s.handleExecuteDatabase},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/database/connections/{connId}/fetch", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"database.fetch"}, Handler: s.handleFetchDatabaseCursor},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/database/connections/{connId}/cursor/close", Category: "database", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleCloseDatabaseCursor},

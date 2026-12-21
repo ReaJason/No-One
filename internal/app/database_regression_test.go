@@ -424,3 +424,105 @@ func TestCheckDBConnectionAllowedRootsAllEnginesAndSQLGuard(t *testing.T) {
 		t.Fatalf("MCPExecuteDatabase VACUUM INTO err = %v, want path_outside_allowed_roots", err)
 	}
 }
+
+func TestDatabaseReadOnlyExecuteMutateAndAuditConsistency(t *testing.T) {
+	ctx := context.Background()
+	svc, err := Open(Options{WorkspaceDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	site, err := svc.CreateSite(ctx, CreateSiteInput{Name: "DB-RO-Audit-Site", Runtime: "nodejs"})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	// 1. Engine presets endpoint exposes runtime capabilities & updated Node default backend for GaussDB/Kingbase.
+	engines, err := svc.ListSiteDatabaseEngines(ctx, site.ID)
+	if err != nil {
+		t.Fatalf("ListSiteDatabaseEngines: %v", err)
+	}
+	foundKingbase := false
+	foundOracle := false
+	for _, eng := range engines {
+		if eng.ID == dbmanager.EngineKingbase {
+			foundKingbase = true
+			if eng.RuntimeSupport == nil || eng.RuntimeSupport.DefaultBackend != "pg_wire" {
+				t.Fatalf("kingbase runtime support = %+v, want default_backend=pg_wire", eng.RuntimeSupport)
+			}
+		}
+		if eng.ID == dbmanager.EngineOracle {
+			foundOracle = true
+			if eng.RuntimeSupport == nil || !eng.RuntimeSupport.RequiresCLIPath {
+				t.Fatalf("oracle nodejs runtime support = %+v, want requires_cli_path=true", eng.RuntimeSupport)
+			}
+		}
+	}
+	if !foundKingbase || !foundOracle {
+		t.Fatalf("missing expected engines: kingbase=%v oracle=%v", foundKingbase, foundOracle)
+	}
+
+	// 2. Read-only connection denies ExecuteDatabase, MCPExecuteDatabase, and MutateDatabaseRows with audit entries.
+	roConn, err := svc.CreateDatabaseConnection(ctx, AdminActor(), site.ID, dbmanager.ConnectionConfig{
+		Name: "ro-mssql", Engine: "mssql", Host: "127.0.0.1", Database: "corp", ReadOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateDatabaseConnection(alias mssql): %v", err)
+	}
+	if roConn.Engine != dbmanager.EngineSQLServer {
+		t.Fatalf("normalized engine = %q, want sqlserver", roConn.Engine)
+	}
+
+	if _, err := svc.ExecuteDatabase(ctx, AdminActor(), site.ID, roConn.ID, dbmanager.ExecuteRequest{
+		SQL: "SELECT 1; DELETE FROM users;",
+	}); err == nil {
+		t.Fatal("expected ExecuteDatabase to deny write statement on read-only connection")
+	} else if dbErr, ok := errors.AsType[*dbmanager.Error](err); !ok || dbErr.Code != dbmanager.CodeReadOnlyViolation {
+		t.Fatalf("ExecuteDatabase err = %v, want read_only_violation", err)
+	}
+
+	if _, err := svc.MCPExecuteDatabase(ctx, AdminActor(), site.ID, roConn.ID, dbmanager.ExecuteRequest{
+		SQL: "DROP TABLE users",
+	}, nil); err == nil {
+		t.Fatal("expected MCPExecuteDatabase to deny DDL on read-only connection")
+	} else if dbErr, ok := errors.AsType[*dbmanager.Error](err); !ok || dbErr.Code != dbmanager.CodeReadOnlyViolation {
+		t.Fatalf("MCPExecuteDatabase err = %v, want read_only_violation", err)
+	}
+
+	if _, err := svc.MutateDatabaseRows(ctx, AdminActor(), site.ID, roConn.ID, dbmanager.MutateRequest{
+		Table:      "users",
+		Operations: []dbmanager.MutateOperation{{Op: "delete", Keys: map[string]any{"id": 1}}},
+	}); err == nil {
+		t.Fatal("expected MutateDatabaseRows to deny mutations on read-only connection")
+	} else if dbErr, ok := errors.AsType[*dbmanager.Error](err); !ok || dbErr.Code != dbmanager.CodeReadOnlyViolation {
+		t.Fatalf("MutateDatabaseRows err = %v, want read_only_violation", err)
+	}
+
+	// 3. QueryDatabase on a read-only connection denies single write statement and logs HighRisk database.exec deny.
+	if _, err := svc.QueryDatabase(ctx, AdminActor(), site.ID, roConn.ID, dbmanager.QueryRequest{
+		SQL: "UPDATE users SET role='admin'",
+	}); err == nil {
+		t.Fatal("expected QueryDatabase to deny write statement on read-only connection")
+	} else if dbErr, ok := errors.AsType[*dbmanager.Error](err); !ok || dbErr.Code != dbmanager.CodeReadOnlyViolation {
+		t.Fatalf("QueryDatabase err = %v, want read_only_violation", err)
+	}
+
+	logs, err := svc.ListActivityFiltered(ctx, store.ActivityFilter{SiteID: site.ID, Limit: 20})
+	if err != nil {
+		t.Fatalf("ListActivityFiltered: %v", err)
+	}
+	foundExecDeny := false
+	foundMutateDeny := false
+	for _, entry := range logs {
+		if entry.Action == "database.exec" && entry.Decision == "deny" && entry.Details != nil && entry.Details.HighRisk {
+			foundExecDeny = true
+		}
+		if entry.Action == "database.mutate" && entry.Decision == "deny" && entry.Details != nil && entry.Details.HighRisk {
+			foundMutateDeny = true
+		}
+	}
+	if !foundExecDeny || !foundMutateDeny {
+		t.Fatalf("expected HighRisk deny audit logs for database.exec and database.mutate (exec=%v mutate=%v)", foundExecDeny, foundMutateDeny)
+	}
+}

@@ -1109,6 +1109,18 @@ func (s *Service) loadDatabaseCatalogInternal(ctx context.Context, actor Actor, 
 	return res, nil
 }
 
+func (s *Service) ListDatabaseEngines(runtime string) []dbmanager.EngineSpec {
+	return dbmanager.AllEnginesForRuntime(runtime)
+}
+
+func (s *Service) ListSiteDatabaseEngines(ctx context.Context, siteID string) ([]dbmanager.EngineSpec, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	return dbmanager.AllEnginesForRuntime(site.Runtime), nil
+}
+
 func (s *Service) QueryDatabase(ctx context.Context, actor Actor, siteID, connID string, req dbmanager.QueryRequest) (*dbmanager.QueryResult, error) {
 	return s.queryDatabaseInternal(ctx, actor, siteID, connID, req, nil, false)
 }
@@ -1144,8 +1156,9 @@ func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID
 		})
 		return nil, err
 	}
+	family := s.dbMgr.ResolveConnectionFamily(conn, req.SessionID)
 	if len(allowedRoots) > 0 && strings.TrimSpace(req.SQL) != "" {
-		if err := dbmanager.CheckSQLFileAccessAllowedRoots(dbmanager.FamilyForEngine(conn.Engine), req.SQL, nil, allowedRoots); err != nil {
+		if err := dbmanager.CheckSQLFileAccessAllowedRoots(family, req.SQL, nil, allowedRoots); err != nil {
 			s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 				Summary: "Database query file target outside allowed_roots",
 				Params:  map[string]any{"connection_id": connID, "sql": req.SQL},
@@ -1156,14 +1169,23 @@ func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID
 	}
 
 	var roClass dbmanager.ReadOnlyClassification
-	if (enforceReadOnly || req.ReadOnly) && strings.TrimSpace(req.SQL) != "" {
-		roClass = dbmanager.ClassifyReadOnly(dbmanager.FamilyForEngine(conn.Engine), req.SQL)
+	auditAction := "database.query"
+	auditHighRisk := false
+	if strings.TrimSpace(req.SQL) != "" {
+		roClass = dbmanager.ClassifyReadOnly(family, req.SQL)
+		if !roClass.Allowed {
+			auditAction = "database.exec"
+			auditHighRisk = true
+		}
+	}
+	if (enforceReadOnly || req.ReadOnly || conn.ReadOnly) && strings.TrimSpace(req.SQL) != "" {
 		if !roClass.Allowed {
 			roErr := dbmanager.NewError(dbmanager.CodeReadOnlyViolation, "read-only query rejected: "+roClass.Reason)
-			s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "deny", roErr.Code, &store.ActivityDetails{
-				Summary: "Read-only SQL classifier rejected statement",
-				Params:  map[string]any{"connection_id": connID, "sql": req.SQL},
-				Result:  dbErrorResultDetails(roErr),
+			s.logActivityWithDetails(ctx, actor, auditAction, siteID, connID, "deny", roErr.Code, &store.ActivityDetails{
+				Summary:  "Read-only SQL classifier rejected statement",
+				Params:   map[string]any{"connection_id": connID, "sql": req.SQL},
+				Result:   dbErrorResultDetails(roErr),
+				HighRisk: auditHighRisk,
 			})
 			return nil, roErr
 		}
@@ -1254,10 +1276,11 @@ func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID
 
 	res, err := s.dbMgr.Query(ctx, siteCtx, conn, req)
 	if err != nil {
-		s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "allow", errorCodeOf(err), &store.ActivityDetails{
-			Summary: "Database query returned error",
-			Params:  map[string]any{"connection_id": connID, "sql": req.SQL},
-			Result:  dbErrorResultDetails(err),
+		s.logActivityWithDetails(ctx, actor, auditAction, siteID, connID, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:  "Database query returned error",
+			Params:   map[string]any{"connection_id": connID, "sql": req.SQL},
+			Result:   dbErrorResultDetails(err),
+			HighRisk: auditHighRisk,
 		})
 		return nil, err
 	}
@@ -1270,10 +1293,15 @@ func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID
 			res.SessionID = ""
 		}
 	}
-	s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "allow", "ok", &store.ActivityDetails{
-		Summary: "Executed database query",
-		Params:  map[string]any{"connection_id": connID, "sql": req.SQL},
-		Result:  map[string]any{"row_count": res.RowCount, "elapsed_ms": res.ElapsedMS, "has_more": res.HasMore},
+	auditSummary := "Executed database query"
+	if auditHighRisk {
+		auditSummary = "Executed database write statement via query endpoint"
+	}
+	s.logActivityWithDetails(ctx, actor, auditAction, siteID, connID, "allow", "ok", &store.ActivityDetails{
+		Summary:  auditSummary,
+		Params:   map[string]any{"connection_id": connID, "sql": req.SQL},
+		Result:   map[string]any{"row_count": res.RowCount, "affected_rows": res.AffectedRows, "elapsed_ms": res.ElapsedMS, "has_more": res.HasMore},
+		HighRisk: auditHighRisk,
 	})
 	return res, nil
 }
@@ -1315,8 +1343,9 @@ func (s *Service) executeDatabaseInternal(ctx context.Context, actor Actor, site
 		})
 		return nil, err
 	}
+	family := s.dbMgr.ResolveConnectionFamily(conn, req.SessionID)
 	if len(allowedRoots) > 0 && (strings.TrimSpace(req.SQL) != "" || len(req.Statements) > 0) {
-		if err := dbmanager.CheckSQLFileAccessAllowedRoots(dbmanager.FamilyForEngine(conn.Engine), req.SQL, req.Statements, allowedRoots); err != nil {
+		if err := dbmanager.CheckSQLFileAccessAllowedRoots(family, req.SQL, req.Statements, allowedRoots); err != nil {
 			s.logActivityWithDetails(ctx, actor, "database.exec", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 				Summary:  "Database execute file target outside allowed_roots",
 				Params:   map[string]any{"connection_id": connID, "sql": req.SQL, "atomic": req.Atomic},
@@ -1324,6 +1353,37 @@ func (s *Service) executeDatabaseInternal(ctx context.Context, actor Actor, site
 				HighRisk: true,
 			})
 			return nil, err
+		}
+	}
+	if conn.ReadOnly {
+		stmts := req.Statements
+		if len(stmts) == 0 && strings.TrimSpace(req.SQL) != "" {
+			parsed, splitErr := dbmanager.SplitStatements(family, req.SQL)
+			if splitErr != nil {
+				s.logActivityWithDetails(ctx, actor, "database.exec", siteID, connID, "deny", errorCodeOf(splitErr), &store.ActivityDetails{
+					Summary:  "Read-only database execute statement split failed",
+					Params:   map[string]any{"connection_id": connID, "sql": req.SQL, "atomic": req.Atomic},
+					Result:   dbErrorResultDetails(splitErr),
+					HighRisk: true,
+				})
+				return nil, splitErr
+			}
+			for _, p := range parsed {
+				stmts = append(stmts, p.Text)
+			}
+		}
+		for idx, st := range stmts {
+			roClass := dbmanager.ClassifyReadOnly(family, st)
+			if !roClass.Allowed {
+				roErr := dbmanager.NewError(dbmanager.CodeReadOnlyViolation, fmt.Sprintf("read-only connection rejected statement %d: %s", idx+1, roClass.Reason))
+				s.logActivityWithDetails(ctx, actor, "database.exec", siteID, connID, "deny", roErr.Code, &store.ActivityDetails{
+					Summary:  "Read-only SQL classifier rejected execute statement",
+					Params:   map[string]any{"connection_id": connID, "sql": req.SQL, "atomic": req.Atomic},
+					Result:   dbErrorResultDetails(roErr),
+					HighRisk: true,
+				})
+				return nil, roErr
+			}
 		}
 	}
 	timeout := max(s.fileTimeout, time.Duration(req.TimeoutMS)*time.Millisecond+5*time.Second)
@@ -1462,6 +1522,16 @@ func (s *Service) MutateDatabaseRows(ctx context.Context, actor Actor, siteID, c
 			Params:  map[string]any{"connection_id": connID, "table": req.Table, "op_count": len(req.Operations), "preview_sql": true},
 		})
 		return res, mErr
+	}
+	if conn.ReadOnly {
+		roErr := dbmanager.NewError(dbmanager.CodeReadOnlyViolation, "read-only connection does not permit row mutations")
+		s.logActivityWithDetails(ctx, actor, "database.mutate", siteID, connID, "deny", roErr.Code, &store.ActivityDetails{
+			Summary:  "Read-only connection rejected structured row mutation",
+			Params:   map[string]any{"connection_id": connID, "table": req.Table, "op_count": len(req.Operations)},
+			Result:   dbErrorResultDetails(roErr),
+			HighRisk: true,
+		})
+		return nil, roErr
 	}
 	siteCtx, cleanup, err := s.buildDBSiteContext(ctx, siteID, s.fileTimeout)
 	if err != nil {

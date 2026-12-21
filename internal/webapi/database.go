@@ -25,6 +25,24 @@ func decodeJSONWithLimit(r *http.Request, limit int64, dst any) error {
 	return dec.Decode(dst)
 }
 
+func (s *Server) handleListDatabaseEngines(w http.ResponseWriter, r *http.Request) {
+	runtime := strings.TrimSpace(r.URL.Query().Get("runtime"))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"engines": s.app.ListDatabaseEngines(runtime),
+	})
+}
+
+func (s *Server) handleListSiteDatabaseEngines(w http.ResponseWriter, r *http.Request) {
+	engines, err := s.app.ListSiteDatabaseEngines(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"engines": engines,
+	})
+}
+
 func (s *Server) handleListDatabaseConnections(w http.ResponseWriter, r *http.Request) {
 	conns, err := s.app.ListDatabaseConnections(r.Context(), r.PathValue("id"))
 	if err != nil {
