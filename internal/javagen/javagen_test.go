@@ -1604,6 +1604,7 @@ func TestValidateOptionsSharedJSONContract(t *testing.T) {
 			Packer       string        `json:"packer"`
 			URLPattern   string        `json:"url_pattern"`
 			TrafficMatch *TrafficMatch `json:"traffic_match"`
+			Probe        *ProbeOptions `json:"probe"`
 			ExpectValid  bool          `json:"expect_valid"`
 			WantPacker   string        `json:"want_packer"`
 		} `json:"cases"`
@@ -1623,6 +1624,7 @@ func TestValidateOptionsSharedJSONContract(t *testing.T) {
 				Packer:       tc.Packer,
 				URLPattern:   tc.URLPattern,
 				TrafficMatch: tc.TrafficMatch,
+				Probe:        tc.Probe,
 			})
 			if tc.ExpectValid && err != nil {
 				t.Fatalf("ValidateOptions rejected valid contract case: %v", err)
@@ -1706,5 +1708,463 @@ func TestServerCatalogAcceptsSuo5ShellTypes(t *testing.T) {
 	response.Servers[0].Suo5ShellTypes = []string{" "}
 	if err := validateServerCatalog(response); err == nil {
 		t.Fatal("empty Suo5 shell type should be rejected")
+	}
+}
+
+func probeTestOptions() JavaOptions {
+	return JavaOptions{
+		Container:    "tomcat",
+		Component:    "filter",
+		TargetJDK:    8,
+		Packer:       "jsp",
+		TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "v"},
+	}
+}
+
+func TestValidateOptionsProbe(t *testing.T) {
+	withProbe := func(mutate func(*JavaOptions)) JavaOptions {
+		opts := probeTestOptions()
+		mutate(&opts)
+		return opts
+	}
+	cases := []struct {
+		name    string
+		opts    JavaOptions
+		wantErr bool
+		errPart string
+	}{
+		{
+			name: "disabled ignores invalid method and header",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: false, Method: "Sleep", RespHeaderName: "Bad Header"}
+			}),
+		},
+		{
+			name: "enabled defaults blank method to ResponseBody",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "   ", RespHeaderName: "Bad Header"}
+			}),
+		},
+		{
+			name: "ResponseBody ignores invalid header",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseBody", RespHeaderName: "Bad Header"}
+			}),
+		},
+		{
+			name: "ResponseHeader explicit token trimmed",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "  X-Probe-Result  "}
+			}),
+		},
+		{
+			name: "ResponseHeader blank header selects random",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "   "}
+			}),
+		},
+		{
+			name: "ResponseHeader accepts full token charset without length cap",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "!#$%&'*+.^_`|~0-9AZaz-" + strings.Repeat("X", 300)}
+			}),
+		},
+		{
+			name: "invalid method Sleep",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "Sleep"}
+			}),
+			wantErr: true, errPart: "probe.method",
+		},
+		{
+			name: "invalid method DNSLog",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "DNSLog"}
+			}),
+			wantErr: true, errPart: "probe.method",
+		},
+		{
+			name: "invalid method lowercase",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "responsebody"}
+			}),
+			wantErr: true, errPart: "probe.method",
+		},
+		{
+			name: "invalid header space",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "Bad Header"}
+			}),
+			wantErr: true, errPart: "probe.resp_header_name",
+		},
+		{
+			name: "invalid header colon",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X:Result"}
+			}),
+			wantErr: true, errPart: "probe.resp_header_name",
+		},
+		{
+			name: "invalid header CRLF",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-\r\nInjected"}
+			}),
+			wantErr: true, errPart: "probe.resp_header_name",
+		},
+		{
+			name: "invalid header non ASCII",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-结果"}
+			}),
+			wantErr: true, errPart: "probe.resp_header_name",
+		},
+		{
+			name: "invalid header tab",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X\tResult"}
+			}),
+			wantErr: true, errPart: "probe.resp_header_name",
+		},
+		{
+			name: "rejects spring_webflux container",
+			opts: JavaOptions{
+				Container: "spring_webflux", Component: "spring_webflux_filter", TargetJDK: 17, Packer: "class",
+				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "v"},
+				Probe:        &ProbeOptions{Enabled: true, Method: "ResponseBody"},
+			},
+			wantErr: true, errPart: "probe unsupported",
+		},
+		{
+			name: "rejects xxljob container",
+			opts: JavaOptions{
+				Container: "xxljob", Component: "xxljob_netty_handler", TargetJDK: 8, Packer: "class",
+				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "v"},
+				Probe:        &ProbeOptions{Enabled: true, Method: "ResponseBody"},
+			},
+			wantErr: true, errPart: "probe unsupported",
+		},
+		{
+			name: "rejects tomcat agent_filter_chain",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Component = "agent_filter_chain"
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseBody"}
+			}),
+			wantErr: true, errPart: "probe unsupported",
+		},
+		{
+			name: "rejects tomcat catalina_agent_context_valve",
+			opts: withProbe(func(o *JavaOptions) {
+				o.Component = "catalina_agent_context_valve"
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseBody"}
+			}),
+			wantErr: true, errPart: "probe unsupported",
+		},
+		{
+			name: "rejects spring_mvc agent servlet",
+			opts: JavaOptions{
+				Container: "spring_mvc", Component: "spring_agent_framework_servlet", TargetJDK: 17, Packer: "class",
+				TrafficMatch: &TrafficMatch{Mode: "header", Name: "X-Gate", Value: "v"},
+				Probe:        &ProbeOptions{Enabled: true, Method: "ResponseBody"},
+			},
+			wantErr: true, errPart: "probe unsupported",
+		},
+		{
+			name: "suo5 accepts valid probe without traffic match",
+			opts: JavaOptions{
+				Container: "tomcat", Component: "filter", TargetJDK: 8, Packer: "jsp",
+				ShellTool: "suo5", Suo5HeaderName: "X-Suo5-Gate", Suo5HeaderValue: "gate-token",
+				Probe: &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-Suo5-Probe"},
+			},
+		},
+		{
+			name: "suo5 rejects invalid probe method",
+			opts: JavaOptions{
+				Container: "tomcat", Component: "filter", TargetJDK: 8, Packer: "jsp",
+				ShellTool: "suo5", Probe: &ProbeOptions{Enabled: true, Method: "Sleep"},
+			},
+			wantErr: true, errPart: "probe.method",
+		},
+		{
+			name: "suo5 rejects spring_webflux probe",
+			opts: JavaOptions{
+				Container: "spring_webflux", Component: "spring_webflux_filter", TargetJDK: 17, Packer: "class",
+				ShellTool: "suo5", Probe: &ProbeOptions{Enabled: true, Method: "ResponseBody"},
+			},
+			wantErr: true, errPart: "probe unsupported",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateOptions(tc.opts)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ValidateOptions() err=%v, wantErr=%v", err, tc.wantErr)
+			}
+			if tc.wantErr {
+				if !errors.Is(err, ErrInvalidInput) {
+					t.Fatalf("expected ErrInvalidInput, got %v", err)
+				}
+				if tc.errPart != "" && !strings.Contains(err.Error(), tc.errPart) {
+					t.Fatalf("expected error containing %q, got %v", tc.errPart, err)
+				}
+			}
+		})
+	}
+}
+
+func probeMockResponse(t *testing.T, probe *ProbeResult) string {
+	t.Helper()
+	connSHA, err := expectedConnectorSHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := "probe-artifact"
+	sum := sha256.Sum256([]byte(content))
+	resp := Response{
+		SchemaVersion:   SchemaVersion,
+		Protocol:        ProtocolName,
+		ConnectorSHA256: connSHA,
+		Probe:           probe,
+		Artifacts: []Artifact{{
+			Filename:    "NoOne.jsp",
+			ContentType: "text/plain",
+			Encoding:    "utf8",
+			Content:     content,
+			SHA256:      hex.EncodeToString(sum[:]),
+		}},
+		DeployGuide:   "deploy",
+		RollbackGuide: "rollback",
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestGenerateProbeRequestNormalizationAndResponsePassThrough(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mock POSIX script test runs on unix")
+	}
+	cases := []struct {
+		name             string
+		mutate           func(*JavaOptions)
+		responseProbe    *ProbeResult
+		wantRequestProbe map[string]any
+		wantAbsentProbe  bool
+		wantShellTool    string
+		wantNoTraffic    bool
+		wantResponse     *ProbeResult
+	}{
+		{
+			name: "disabled omits probe from request",
+			mutate: func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: false, Method: "Sleep", RespHeaderName: "Bad Header"}
+			},
+			wantAbsentProbe: true,
+		},
+		{
+			name: "enabled default method and ignored header",
+			mutate: func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "  ", RespHeaderName: " Bad Header "}
+			},
+			responseProbe:    &ProbeResult{Enabled: true, Method: "ResponseBody"},
+			wantRequestProbe: map[string]any{"enabled": true, "method": "ResponseBody"},
+			wantResponse:     &ProbeResult{Enabled: true, Method: "ResponseBody"},
+		},
+		{
+			name: "ResponseHeader explicit header trimmed",
+			mutate: func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: " ResponseHeader ", RespHeaderName: "  X-Probe-Result  "}
+			},
+			responseProbe:    &ProbeResult{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-Probe-Result"},
+			wantRequestProbe: map[string]any{"enabled": true, "method": "ResponseHeader", "resp_header_name": "X-Probe-Result"},
+			wantResponse:     &ProbeResult{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-Probe-Result"},
+		},
+		{
+			name: "ResponseHeader blank header requests random",
+			mutate: func(o *JavaOptions) {
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "   "}
+			},
+			responseProbe:    &ProbeResult{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-Random"},
+			wantRequestProbe: map[string]any{"enabled": true, "method": "ResponseHeader"},
+			wantResponse:     &ProbeResult{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-Random"},
+		},
+		{
+			name: "suo5 preserves probe and omits traffic fields",
+			mutate: func(o *JavaOptions) {
+				o.ShellTool = "suo5"
+				o.Suo5HeaderName = "X-Suo5-Gate"
+				o.Suo5HeaderValue = "gate-token"
+				o.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-Suo5-Probe"}
+			},
+			responseProbe:    &ProbeResult{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-Suo5-Probe"},
+			wantRequestProbe: map[string]any{"enabled": true, "method": "ResponseHeader", "resp_header_name": "X-Suo5-Probe"},
+			wantShellTool:    "suo5",
+			wantNoTraffic:    true,
+			wantResponse:     &ProbeResult{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-Suo5-Probe"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			captureFile := filepath.Join(t.TempDir(), "request.json")
+			rawResp := probeMockResponse(t, tc.responseProbe)
+			setupMockJavagenDir(t,
+				"cat > '"+captureFile+"'\n"+
+					"printf '%s\\n' '"+rawResp+"'",
+			)
+			opts := probeTestOptions()
+			tc.mutate(&opts)
+			got, err := NewRunner().Generate(context.Background(), testPSK, opts)
+			if err != nil {
+				t.Fatalf("Generate failed: %v", err)
+			}
+			if tc.wantResponse == nil {
+				if got.Probe != nil {
+					t.Fatalf("expected nil probe response, got %+v", got.Probe)
+				}
+			} else if got.Probe == nil || *got.Probe != *tc.wantResponse {
+				t.Fatalf("probe response = %+v, want %+v", got.Probe, tc.wantResponse)
+			}
+			captured, err := os.ReadFile(captureFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sent map[string]any
+			if err := json.Unmarshal(captured, &sent); err != nil {
+				t.Fatalf("decode captured request: %v\n%s", err, string(captured))
+			}
+			probeValue, probePresent := sent["probe"]
+			if tc.wantAbsentProbe {
+				if probePresent {
+					t.Fatalf("expected probe to be omitted, got %v", probeValue)
+				}
+			} else {
+				if !probePresent {
+					t.Fatalf("expected probe in request, got %s", string(captured))
+				}
+				probeMap, ok := probeValue.(map[string]any)
+				if !ok {
+					t.Fatalf("probe is not an object: %T", probeValue)
+				}
+				if len(probeMap) != len(tc.wantRequestProbe) {
+					t.Fatalf("probe request = %v, want %v", probeMap, tc.wantRequestProbe)
+				}
+				for k, want := range tc.wantRequestProbe {
+					if probeMap[k] != want {
+						t.Fatalf("probe request[%q] = %v, want %v", k, probeMap[k], want)
+					}
+				}
+			}
+			if tc.wantShellTool != "" && sent["shell_tool"] != tc.wantShellTool {
+				t.Fatalf("shell_tool = %v, want %q", sent["shell_tool"], tc.wantShellTool)
+			}
+			if tc.wantNoTraffic {
+				if _, ok := sent["traffic_match"]; ok {
+					t.Fatalf("expected traffic_match omitted, got %v", sent["traffic_match"])
+				}
+				if _, ok := sent["traffic_profile"]; ok {
+					t.Fatalf("expected traffic_profile omitted, got %v", sent["traffic_profile"])
+				}
+			}
+		})
+	}
+}
+
+func TestGenerateValidatesProbeResponseIntegrity(t *testing.T) {
+	responseBody := &ProbeOptions{Enabled: true, Method: "ResponseBody"}
+	responseHeader := &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-Expected"}
+	responseHeaderRandom := &ProbeOptions{Enabled: true, Method: "ResponseHeader"}
+	cases := []struct {
+		name       string
+		probe      *ProbeOptions
+		respProbe  *ProbeResult
+		wantSubstr string
+	}{
+		{
+			name:       "disabled rejects unexpected probe result",
+			probe:      nil,
+			respProbe:  &ProbeResult{Enabled: true, Method: "ResponseBody"},
+			wantSubstr: "unexpected probe",
+		},
+		{
+			name:       "disabled rejects disabled probe object",
+			probe:      &ProbeOptions{Enabled: false},
+			respProbe:  &ProbeResult{Enabled: false, Method: "ResponseBody"},
+			wantSubstr: "unexpected probe",
+		},
+		{
+			name:       "enabled rejects missing probe result",
+			probe:      responseBody,
+			respProbe:  nil,
+			wantSubstr: "missing probe result",
+		},
+		{
+			name:       "enabled rejects disabled probe result",
+			probe:      responseBody,
+			respProbe:  &ProbeResult{Enabled: false, Method: "ResponseBody"},
+			wantSubstr: "missing probe result",
+		},
+		{
+			name:       "method mismatch",
+			probe:      responseBody,
+			respProbe:  &ProbeResult{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-Random"},
+			wantSubstr: "probe.method mismatch",
+		},
+		{
+			name:       "ResponseBody rejects resp_header_name",
+			probe:      responseBody,
+			respProbe:  &ProbeResult{Enabled: true, Method: "ResponseBody", RespHeaderName: "X-Should-Not-Exist"},
+			wantSubstr: "unexpected resp_header_name",
+		},
+		{
+			name:       "ResponseHeader explicit mismatch",
+			probe:      responseHeader,
+			respProbe:  &ProbeResult{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-Other"},
+			wantSubstr: "probe.resp_header_name mismatch",
+		},
+		{
+			name:       "ResponseHeader missing resolved random header",
+			probe:      responseHeaderRandom,
+			respProbe:  &ProbeResult{Enabled: true, Method: "ResponseHeader", RespHeaderName: "   "},
+			wantSubstr: "missing resolved resp_header_name",
+		},
+		{
+			name:       "ResponseHeader invalid resolved header",
+			probe:      responseHeaderRandom,
+			respProbe:  &ProbeResult{Enabled: true, Method: "ResponseHeader", RespHeaderName: "Bad Header"},
+			wantSubstr: "invalid resp_header_name",
+		},
+		{
+			name:       "ResponseHeader rejects ResponseBody result",
+			probe:      responseHeaderRandom,
+			respProbe:  &ProbeResult{Enabled: true, Method: "ResponseBody"},
+			wantSubstr: "probe.method mismatch",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rawResp := probeMockResponse(t, tc.respProbe)
+			setupMockJavagenDir(t, "cat >/dev/null\nprintf '%s\\n' '"+rawResp+"'")
+			opts := probeTestOptions()
+			opts.Probe = tc.probe
+			_, err := NewRunner().Generate(context.Background(), testPSK, opts)
+			if err == nil || !errors.Is(err, ErrIntegrity) || !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Fatalf("expected ErrIntegrity containing %q, got %v", tc.wantSubstr, err)
+			}
+		})
+	}
+}
+
+func TestGenerateProbeRandomHeaderAcceptsResolvedToken(t *testing.T) {
+	rawResp := probeMockResponse(t, &ProbeResult{Enabled: true, Method: "ResponseHeader", RespHeaderName: "X-QwErTy"})
+	setupMockJavagenDir(t, "cat >/dev/null\nprintf '%s\\n' '"+rawResp+"'")
+	opts := probeTestOptions()
+	opts.Probe = &ProbeOptions{Enabled: true, Method: "ResponseHeader", RespHeaderName: ""}
+	got, err := NewRunner().Generate(context.Background(), testPSK, opts)
+	if err != nil {
+		t.Fatalf("Generate failed: %v", err)
+	}
+	if got.Probe == nil || got.Probe.Method != "ResponseHeader" || got.Probe.RespHeaderName != "X-QwErTy" {
+		t.Fatalf("unexpected probe result: %+v", got.Probe)
 	}
 }

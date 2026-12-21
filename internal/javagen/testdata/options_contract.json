@@ -7,7 +7,11 @@
       "target_jdk": 8,
       "packer": "jsp",
       "url_pattern": "/*",
-      "traffic_match": { "mode": "header", "name": "X-NoOne-Gate", "value": "sync" },
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
       "expect_valid": true,
       "want_packer": "ClassLoaderJSP"
     },
@@ -18,7 +22,11 @@
       "target_jdk": 17,
       "packer": "base64",
       "url_pattern": "/*",
-      "traffic_match": { "mode": "header", "name": "X-NoOne-Gate", "value": "sync" },
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
       "expect_valid": true,
       "want_packer": "DefaultBase64"
     },
@@ -29,7 +37,9 @@
       "target_jdk": 8,
       "packer": "jsp",
       "url_pattern": "/*",
-      "traffic_match": { "mode": "none" },
+      "traffic_match": {
+        "mode": "none"
+      },
       "expect_valid": false
     },
     {
@@ -39,7 +49,9 @@
       "target_jdk": 17,
       "packer": "jsp",
       "url_pattern": "/*",
-      "traffic_match": { "mode": "none" },
+      "traffic_match": {
+        "mode": "none"
+      },
       "expect_valid": false
     },
     {
@@ -49,7 +61,11 @@
       "target_jdk": 8,
       "packer": "jsp",
       "url_pattern": "/*",
-      "traffic_match": { "mode": "header", "name": "X-Gate", "value": "1" },
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-Gate",
+        "value": "1"
+      },
       "expect_valid": false
     },
     {
@@ -59,7 +75,11 @@
       "target_jdk": 17,
       "packer": "jsp",
       "url_pattern": "/*",
-      "traffic_match": { "mode": "header", "name": "X-Gate", "value": "1" },
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-Gate",
+        "value": "1"
+      },
       "expect_valid": false
     },
     {
@@ -69,7 +89,9 @@
       "target_jdk": 8,
       "packer": "jsp",
       "url_pattern": "",
-      "traffic_match": { "mode": "none" },
+      "traffic_match": {
+        "mode": "none"
+      },
       "expect_valid": false
     },
     {
@@ -79,7 +101,9 @@
       "target_jdk": 17,
       "packer": "class",
       "url_pattern": "/noone-servlet",
-      "traffic_match": { "mode": "none" },
+      "traffic_match": {
+        "mode": "none"
+      },
       "expect_valid": true,
       "want_packer": "class"
     },
@@ -90,7 +114,11 @@
       "target_jdk": 8,
       "packer": "class",
       "url_pattern": "/ws",
-      "traffic_match": { "mode": "header", "name": "X-NoOne-Gate", "value": "sync" },
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
       "expect_valid": true,
       "want_packer": "class"
     },
@@ -101,7 +129,250 @@
       "target_jdk": 17,
       "packer": "class",
       "url_pattern": "/ws",
-      "traffic_match": { "mode": "none" },
+      "traffic_match": {
+        "mode": "none"
+      },
+      "expect_valid": false
+    },
+    {
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_disabled_ignores_invalid_values_valid",
+      "probe": {
+        "enabled": false,
+        "method": "Sleep",
+        "resp_header_name": "Bad Header"
+      },
+      "expect_valid": true
+    },
+    {
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_response_body_whitespace_method_default_valid",
+      "probe": {
+        "enabled": true,
+        "method": "   ",
+        "resp_header_name": "Bad Header"
+      },
+      "expect_valid": true
+    },
+    {
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_response_body_explicit_ignores_header_valid",
+      "probe": {
+        "enabled": true,
+        "method": "ResponseBody",
+        "resp_header_name": "Bad Header"
+      },
+      "expect_valid": true
+    },
+    {
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_response_header_explicit_token_valid",
+      "probe": {
+        "enabled": true,
+        "method": "ResponseHeader",
+        "resp_header_name": "  X-Probe-Result  "
+      },
+      "expect_valid": true
+    },
+    {
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_response_header_random_blank_valid",
+      "probe": {
+        "enabled": true,
+        "method": "ResponseHeader",
+        "resp_header_name": "   "
+      },
+      "expect_valid": true
+    },
+    {
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_response_header_invalid_token_rejected",
+      "probe": {
+        "enabled": true,
+        "method": "ResponseHeader",
+        "resp_header_name": "Bad Header"
+      },
+      "expect_valid": false
+    },
+    {
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_response_header_control_char_rejected",
+      "probe": {
+        "enabled": true,
+        "method": "ResponseHeader",
+        "resp_header_name": "X-\r\nInjected"
+      },
+      "expect_valid": false
+    },
+    {
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_invalid_method_sleep_rejected",
+      "probe": {
+        "enabled": true,
+        "method": "Sleep"
+      },
+      "expect_valid": false
+    },
+    {
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_invalid_method_dnslog_rejected",
+      "probe": {
+        "enabled": true,
+        "method": "DNSLog"
+      },
+      "expect_valid": false
+    },
+    {
+      "container": "tomcat",
+      "component": "filter",
+      "target_jdk": 8,
+      "packer": "jsp",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_invalid_method_case_sensitive_rejected",
+      "probe": {
+        "enabled": true,
+        "method": "responsebody"
+      },
+      "expect_valid": false
+    },
+    {
+      "container": "spring_webflux",
+      "component": "spring_webflux_filter",
+      "target_jdk": 17,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_spring_webflux_rejected",
+      "probe": {
+        "enabled": true,
+        "method": "ResponseBody"
+      },
+      "expect_valid": false
+    },
+    {
+      "container": "xxljob",
+      "component": "xxljob_netty_handler",
+      "target_jdk": 8,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_xxljob_rejected",
+      "probe": {
+        "enabled": true,
+        "method": "ResponseBody"
+      },
+      "expect_valid": false
+    },
+    {
+      "container": "tomcat",
+      "component": "agent_filter_chain",
+      "target_jdk": 8,
+      "packer": "class",
+      "url_pattern": "/*",
+      "traffic_match": {
+        "mode": "header",
+        "name": "X-NoOne-Gate",
+        "value": "sync"
+      },
+      "name": "probe_agent_component_rejected",
+      "probe": {
+        "enabled": true,
+        "method": "ResponseBody"
+      },
       "expect_valid": false
     }
   ]

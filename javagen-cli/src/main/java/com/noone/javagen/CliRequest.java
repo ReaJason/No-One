@@ -72,11 +72,25 @@ public class CliRequest {
     @SerializedName("traffic_profile")
     public TrafficProfile trafficProfile;
 
+    @SerializedName("probe")
+    public ProbeOptions probe;
+
     @SerializedName("psk_hex")
     public String pskHex;
 
     @SerializedName("site_base_id_hex")
     public String siteBaseIdHex;
+
+    public static class ProbeOptions {
+        @SerializedName("enabled")
+        public boolean enabled;
+
+        @SerializedName("method")
+        public String method;
+
+        @SerializedName("resp_header_name")
+        public String respHeaderName;
+    }
 
     public static class TrafficMatch {
         @SerializedName("mode")

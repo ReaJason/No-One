@@ -142,9 +142,261 @@ class CliGeneratorTest {
         assertEquals(52, (helper[6] & 0xff) << 8 | helper[7] & 0xff);
     }
 
+    @Test
+    void probeModeDefaultsOffAndWrapsInjectorForResponseBody() throws Exception {
+        System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
+        CliRequest disabled = baseRequest("tomcat", "filter", "class");
+        CliResponse disabledResp = Main.generate(disabled);
+        assertNull(disabledResp.probe);
+        assertFalse(disabledResp.deployGuide.contains("Probe Mode"));
+        String plainInjectorName = extractGuideClass(disabledResp.deployGuide, INJECTOR_CLASS_LINE);
+        assertFalse(plainInjectorName.endsWith("Wrapper"), plainInjectorName);
+        byte[] plainInjector = Base64.getDecoder().decode(disabledResp.artifacts.get(0).content);
+        assertEquals(plainInjectorName, className(plainInjector));
+
+        CliRequest bodyReq = baseRequest("tomcat", "filter", "class");
+        bodyReq.probe = probeOptions(true, "  ", "X-Ignored");
+        CliResponse bodyResp = Main.generate(bodyReq);
+        assertNotNull(bodyResp.probe);
+        assertTrue(bodyResp.probe.enabled);
+        assertEquals("ResponseBody", bodyResp.probe.method);
+        assertNull(bodyResp.probe.respHeaderName);
+        assertTrue(bodyResp.deployGuide.contains("Probe Mode: ResponseBody\n"), bodyResp.deployGuide);
+        assertFalse(bodyResp.deployGuide.toLowerCase(java.util.Locale.ROOT).contains("shell"));
+        String wrapperName = extractGuideClass(bodyResp.deployGuide, INJECTOR_CLASS_LINE);
+        String embeddedName = originalInjectorName(wrapperName);
+        byte[] wrapper = Base64.getDecoder().decode(bodyResp.artifacts.get(0).content);
+        assertEquals(wrapperName, className(wrapper));
+        assertEquals(wrapperName.substring(wrapperName.lastIndexOf('.') + 1) + ".class",
+                bodyResp.artifacts.get(0).filename);
+        assertEquals(52, ((wrapper[6] & 0xff) << 8) | (wrapper[7] & 0xff));
+        assertNotNull(findEmbeddedClass(wrapper, name -> name.equals(embeddedName)),
+                "probe wrapper must embed the original injector");
+        assertFalse(classContainsAscii(wrapper, "X-Ignored"),
+                "ResponseBody probe must not carry a response header name");
+
+        CliRequest nullMethodReq = baseRequest("tomcat", "filter", "class");
+        nullMethodReq.probe = probeOptions(true, null, null);
+        CliResponse nullMethodResp = Main.generate(nullMethodReq);
+        assertEquals("ResponseBody", nullMethodResp.probe.method);
+        assertNull(nullMethodResp.probe.respHeaderName);
+
+        CliRequest jspReq = baseRequest("tomcat", "filter", "jsp");
+        jspReq.probe = probeOptions(true, "ResponseBody", "");
+        CliResponse jspResp = Main.generate(jspReq);
+        String jspWrapperName = extractGuideClass(jspResp.deployGuide, INJECTOR_CLASS_LINE);
+        byte[] jspInjector = extractJspInjector(jspResp.artifacts.get(0).content);
+        assertEquals(jspWrapperName, className(jspInjector));
+        assertNotNull(findEmbeddedClass(jspInjector, name -> name.equals(originalInjectorName(jspWrapperName))),
+                "JSP probe artifact must embed the wrapped injector");
+    }
+
+    @Test
+    void probeResponseHeaderUsesExplicitAndRandomHeaderNames() throws Exception {
+        System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
+        CliRequest explicitReq = baseRequest("tomcat", "filter", "class");
+        explicitReq.probe = probeOptions(true, "ResponseHeader", "  X-Probe-Result  ");
+        CliResponse explicitResp = Main.generate(explicitReq);
+        assertNotNull(explicitResp.probe);
+        assertTrue(explicitResp.probe.enabled);
+        assertEquals("ResponseHeader", explicitResp.probe.method);
+        assertEquals("X-Probe-Result", explicitResp.probe.respHeaderName);
+        assertTrue(explicitResp.deployGuide.contains(
+                "Probe Mode: ResponseHeader (Header: X-Probe-Result)\n"), explicitResp.deployGuide);
+        String explicitWrapperName = extractGuideClass(explicitResp.deployGuide, INJECTOR_CLASS_LINE);
+        assertTrue(explicitWrapperName.endsWith("Wrapper"), explicitWrapperName);
+        byte[] explicitWrapper = Base64.getDecoder().decode(explicitResp.artifacts.get(0).content);
+        assertEquals(explicitWrapperName, className(explicitWrapper));
+        assertTrue(classContainsAscii(explicitWrapper, "X-Probe-Result"),
+                "ResponseHeader wrapper must embed the configured header name");
+        assertNotNull(findEmbeddedClass(explicitWrapper,
+                name -> name.equals(originalInjectorName(explicitWrapperName))));
+
+        CliRequest randomReq = baseRequest("jetty", "filter", "class");
+        randomReq.probe = probeOptions(true, "ResponseHeader", "   ");
+        CliResponse randomResp = Main.generate(randomReq);
+        assertNotNull(randomResp.probe);
+        assertEquals("ResponseHeader", randomResp.probe.method);
+        String randomHeader = randomResp.probe.respHeaderName;
+        assertNotNull(randomHeader);
+        assertTrue(randomHeader.startsWith("X-"), randomHeader);
+        assertTrue(randomHeader.matches("[!#$%&'*+.^_`|~0-9A-Za-z-]+"), randomHeader);
+        assertTrue(randomResp.deployGuide.contains(
+                "Probe Mode: ResponseHeader (Header: " + randomHeader + ")\n"), randomResp.deployGuide);
+        String randomWrapperName = extractGuideClass(randomResp.deployGuide, INJECTOR_CLASS_LINE);
+        byte[] randomWrapper = Base64.getDecoder().decode(randomResp.artifacts.get(0).content);
+        assertEquals(randomWrapperName, className(randomWrapper));
+        assertTrue(classContainsAscii(randomWrapper, randomHeader),
+                "random ResponseHeader wrapper must embed the resolved header name");
+        assertNotNull(findEmbeddedClass(randomWrapper,
+                name -> name.equals(originalInjectorName(randomWrapperName))));
+    }
+
+    @Test
+    void probeModeRejectsInvalidOptionsAndUnsupportedCombinations() {
+        System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
+        for (String badMethod : new String[]{"Sleep", "DNSLog", "responsebody", "ResponseHeaderBody"}) {
+            CliRequest req = baseRequest("tomcat", "filter", "class");
+            req.probe = probeOptions(true, badMethod, "X-Result");
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Main.generate(req));
+            assertTrue(ex.getMessage().contains("probe.method"), ex.getMessage());
+        }
+        for (String badHeader : new String[]{"Bad Header", "X:Result", "X-\r\nInjected", "X-结果", "X\tResult"}) {
+            CliRequest req = baseRequest("tomcat", "filter", "class");
+            req.probe = probeOptions(true, "ResponseHeader", badHeader);
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Main.generate(req));
+            assertTrue(ex.getMessage().contains("probe.resp_header_name"), ex.getMessage());
+        }
+
+        CliRequest bodyWithBadHeader = baseRequest("tomcat", "filter", "class");
+        bodyWithBadHeader.probe = probeOptions(true, "ResponseBody", "Bad Header");
+        CliResponse bodyResp = assertDoesNotThrow(() -> Main.generate(bodyWithBadHeader));
+        assertEquals("ResponseBody", bodyResp.probe.method);
+        assertNull(bodyResp.probe.respHeaderName);
+
+        CliRequest disabledInvalid = baseRequest("tomcat", "filter", "class");
+        disabledInvalid.probe = probeOptions(false, "Sleep", "Bad Header");
+        CliResponse disabledResp = assertDoesNotThrow(() -> Main.generate(disabledInvalid));
+        assertNull(disabledResp.probe);
+        assertFalse(disabledResp.deployGuide.contains("Probe Mode"));
+
+        for (String[] spec : new String[][]{
+                {"spring_webflux", "spring_webflux_filter"},
+                {"xxljob", "xxljob_netty_handler"},
+                {"tomcat", "agent_filter_chain"},
+                {"tomcat", "catalina_agent_context_valve"},
+                {"spring_mvc", "spring_agent_framework_servlet"},
+        }) {
+            CliRequest req = baseRequest(spec[0], spec[1], "class");
+            req.probe = probeOptions(true, "ResponseBody", "");
+            IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Main.generate(req));
+            assertTrue(ex.getMessage().contains("probe unsupported"), spec[0] + "/" + spec[1] + ": " + ex.getMessage());
+        }
+    }
+
+    @Test
+    void suo5ProbeModeReportsResolvedHeaderAndWrapsInjector() throws Exception {
+        System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
+        CliRequest req = baseRequest("tomcat", "filter", "class");
+        req.shellTool = "suo5";
+        req.trafficMatch = null;
+        req.trafficProfile = null;
+        req.suo5HeaderName = "X-Suo5-Gate";
+        req.suo5HeaderValue = "suo5-gate-token";
+        req.probe = probeOptions(true, "ResponseHeader", "X-Suo5-Probe");
+        CliResponse response = Main.generate(req);
+        assertNotNull(response.probe);
+        assertTrue(response.probe.enabled);
+        assertEquals("ResponseHeader", response.probe.method);
+        assertEquals("X-Suo5-Probe", response.probe.respHeaderName);
+        assertTrue(response.deployGuide.contains("Shell Tool: Suo5"), response.deployGuide);
+        assertTrue(response.deployGuide.contains("Traffic Gate: HTTP Header X-Suo5-Gate: suo5-gate-token"),
+                response.deployGuide);
+        assertTrue(response.deployGuide.contains(
+                "Probe Mode: ResponseHeader (Header: X-Suo5-Probe)\n"), response.deployGuide);
+        String wrapperName = extractGuideClass(response.deployGuide, INJECTOR_CLASS_LINE);
+        byte[] wrapper = Base64.getDecoder().decode(response.artifacts.get(0).content);
+        assertEquals(wrapperName, className(wrapper));
+        assertTrue(wrapperName.endsWith("Wrapper"), wrapperName);
+        assertNotNull(findEmbeddedClass(wrapper, name -> name.equals(originalInjectorName(wrapperName))));
+        assertTrue(classContainsAscii(wrapper, "X-Suo5-Probe"));
+
+        CliRequest bad = baseRequest("tomcat", "filter", "class");
+        bad.shellTool = "suo5";
+        bad.trafficMatch = null;
+        bad.trafficProfile = null;
+        bad.probe = probeOptions(true, "Sleep", null);
+        assertThrows(IllegalArgumentException.class, () -> Main.generate(bad));
+
+        CliRequest webflux = baseRequest("spring_webflux", "spring_webflux_filter", "class");
+        webflux.shellTool = "suo5";
+        webflux.trafficMatch = null;
+        webflux.trafficProfile = null;
+        webflux.probe = probeOptions(true, "ResponseBody", "");
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> Main.generate(webflux));
+        assertTrue(ex.getMessage().contains("probe unsupported"), ex.getMessage());
+    }
+
+    @Test
+    void libertyRawWebSocketProbeKeepsWrapperAndLibertyHelper() throws Exception {
+        System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
+        CliRequest req = baseRequest("websphere", "raw_websocket", "class");
+        req.urlPattern = "/ws";
+        req.serverVersion = "Open Liberty";
+        req.probe = probeOptions(true, "ResponseHeader", "X-Liberty-Probe");
+        CliResponse response = Main.generate(req);
+        assertNotNull(response.probe);
+        assertTrue(response.probe.enabled);
+        assertEquals("ResponseHeader", response.probe.method);
+        assertEquals("X-Liberty-Probe", response.probe.respHeaderName);
+        assertTrue(response.deployGuide.contains(
+                "Probe Mode: ResponseHeader (Header: X-Liberty-Probe)\n"), response.deployGuide);
+        assertFalse(response.deployGuide.toLowerCase(java.util.Locale.ROOT).contains("shell"));
+
+        String adapter = extractGuideClass(response.deployGuide, CONNECTOR_CLASS_LINE);
+        String wrapperName = extractGuideClass(response.deployGuide, INJECTOR_CLASS_LINE);
+        assertTrue(wrapperName.endsWith("Wrapper"), wrapperName);
+        byte[] wrapper = Base64.getDecoder().decode(response.artifacts.get(0).content);
+        assertEquals(wrapperName, className(wrapper));
+        assertTrue(classContainsAscii(wrapper, "X-Liberty-Probe"));
+        String originalName = originalInjectorName(wrapperName);
+        byte[] injector = findEmbeddedClass(wrapper, name -> name.equals(originalName));
+        assertNotNull(injector, "probe wrapper must embed the regenerated Liberty injector");
+        byte[] helper = extractEmbeddedHelper(injector);
+        assertNotNull(helper, "regenerated Liberty injector must embed its RawWsHelper");
+        assertEquals(adapter + "$RawWsHelper", className(helper));
+        java.util.Set<String> strings = classStringConstants(helper);
+        assertTrue(strings.contains("getHttpInboundConnection"));
+        assertTrue(strings.contains("com.ibm.ws.bytebuffer.internal.WsByteBufferPoolManagerImpl"));
+        assertTrue(strings.contains("com.ibm.wsspi.bytebuffer.WsByteBuffer"));
+        assertFalse(strings.contains("com.ibm.wsspi.buffermgmt.WsByteBuffer"));
+        assertEquals(52, ((helper[6] & 0xff) << 8) | (helper[7] & 0xff));
+    }
+
+    @Test
+    void libertyRawWebSocketObfuscatedShellWithProbeKeepsWrapperAndLibertyHelper() throws Exception {
+        System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
+        CliRequest req = baseRequest("websphere", "raw_websocket", "class");
+        req.urlPattern = "/ws";
+        req.serverVersion = "Open Liberty";
+        req.obfuscation = new CliRequest.ObfuscationOptions();
+        req.obfuscation.enabled = true;
+        req.obfuscationScope = "MEMSHELL";
+        req.probe = probeOptions(true, "ResponseBody", "");
+        CliResponse response = Main.generate(req);
+        assertNotNull(response.probe);
+        assertEquals("ResponseBody", response.probe.method);
+        assertNull(response.probe.respHeaderName);
+        assertTrue(response.deployGuide.contains("Probe Mode: ResponseBody\n"), response.deployGuide);
+        String adapter = extractGuideClass(response.deployGuide, CONNECTOR_CLASS_LINE);
+        String wrapperName = extractGuideClass(response.deployGuide, INJECTOR_CLASS_LINE);
+        assertTrue(wrapperName.endsWith("Wrapper"), wrapperName);
+        byte[] wrapper = Base64.getDecoder().decode(response.artifacts.get(0).content);
+        assertEquals(wrapperName, className(wrapper));
+        byte[] injector = findEmbeddedClass(wrapper,
+                name -> name.equals(originalInjectorName(wrapperName)));
+        assertNotNull(injector, "obfuscated probe wrapper must embed the regenerated Liberty injector");
+        byte[] helper = extractEmbeddedHelper(injector);
+        assertNotNull(helper, "obfuscated Liberty injector must embed its RawWsHelper");
+        assertEquals(adapter + "$RawWsHelper", className(helper));
+        java.util.Set<String> strings = classStringConstants(helper);
+        assertTrue(strings.contains("getHttpInboundConnection"));
+        assertTrue(strings.contains("com.ibm.ws.bytebuffer.internal.WsByteBufferPoolManagerImpl"));
+        assertTrue(strings.contains("com.ibm.wsspi.bytebuffer.WsByteBuffer"));
+        assertEquals(52, ((helper[6] & 0xff) << 8) | (helper[7] & 0xff));
+    }
+
     private static byte[] extractEmbeddedHelper(byte[] injector) {
+        return findEmbeddedClass(injector, name -> name.endsWith("$RawWsHelper"));
+    }
+
+    private static String className(byte[] classBytes) {
+        return new org.objectweb.asm.ClassReader(classBytes).getClassName().replace('/', '.');
+    }
+
+    private static byte[] findEmbeddedClass(byte[] containerClass, java.util.function.Predicate<String> matcher) {
         byte[][] found = new byte[1][];
-        new org.objectweb.asm.ClassReader(injector).accept(
+        new org.objectweb.asm.ClassReader(containerClass).accept(
                 new org.objectweb.asm.ClassVisitor(org.objectweb.asm.Opcodes.ASM9) {
                     @Override
                     public org.objectweb.asm.MethodVisitor visitMethod(int access, String name, String descriptor,
@@ -164,7 +416,7 @@ class CliGeneratorTest {
                                     }
                                     input.close();
                                     byte[] candidate = output.toByteArray();
-                                    if (new org.objectweb.asm.ClassReader(candidate).getClassName().endsWith("$RawWsHelper")) {
+                                    if (matcher.test(className(candidate))) {
                                         found[0] = candidate;
                                     }
                                 } catch (Throwable ignored) {
@@ -174,6 +426,35 @@ class CliGeneratorTest {
                     }
                 }, 0);
         return found[0];
+    }
+
+    private static byte[] extractJspInjector(String jspContent) {
+        Matcher payload = Pattern.compile("(?s)String base64Str = (.*?);\\s*byte\\[\\] bytecode")
+                .matcher(jspContent);
+        assertTrue(payload.find(), "JSP must embed its injector class bytes");
+        Matcher literal = Pattern.compile("\"([A-Za-z0-9+/=]*)\"")
+                .matcher(payload.group(1));
+        StringBuilder encoded = new StringBuilder();
+        while (literal.find()) encoded.append(literal.group(1));
+        assertTrue(encoded.length() > 0, "JSP injector Base64 literal missing");
+        return Base64.getDecoder().decode(encoded.toString());
+    }
+
+    private static boolean classContainsAscii(byte[] classBytes, String value) {
+        return new String(classBytes, StandardCharsets.ISO_8859_1).contains(value);
+    }
+
+    private static String originalInjectorName(String wrapperName) {
+        assertTrue(wrapperName.endsWith("Wrapper"), wrapperName);
+        return wrapperName.substring(0, wrapperName.length() - "Wrapper".length());
+    }
+
+    private static CliRequest.ProbeOptions probeOptions(boolean enabled, String method, String headerName) {
+        CliRequest.ProbeOptions options = new CliRequest.ProbeOptions();
+        options.enabled = enabled;
+        options.method = method;
+        options.respHeaderName = headerName;
+        return options;
     }
 
     private static java.util.Set<String> classStringConstants(byte[] classBytes) {
@@ -849,6 +1130,7 @@ class CliGeneratorTest {
         String packer;
         String url_pattern;
         CliRequest.TrafficMatch traffic_match;
+        CliRequest.ProbeOptions probe;
         boolean expect_valid;
         String want_packer;
     }
@@ -868,6 +1150,7 @@ class CliGeneratorTest {
             req.targetJdk = tc.target_jdk;
             req.urlPattern = tc.url_pattern;
             req.trafficMatch = tc.traffic_match;
+            req.probe = tc.probe;
             if (tc.expect_valid) {
                 CliResponse resp = assertDoesNotThrow(() -> Main.generate(req), "expected valid case: " + tc.name);
                 assertNotNull(resp);

@@ -34,6 +34,20 @@ type TrafficMatch struct {
 	Value string `json:"value,omitempty"` // expected value
 }
 
+// ProbeOptions configures the upstream Bytecode echo/probe wrapper mode.
+type ProbeOptions struct {
+	Enabled        bool   `json:"enabled"`
+	Method         string `json:"method,omitempty"`
+	RespHeaderName string `json:"resp_header_name,omitempty"`
+}
+
+// ProbeResult reports the resolved upstream probe mode returned by javagen-cli.
+type ProbeResult struct {
+	Enabled        bool   `json:"enabled"`
+	Method         string `json:"method,omitempty"`
+	RespHeaderName string `json:"resp_header_name,omitempty"`
+}
+
 // JavaOptions holds strongly-typed advanced Java generation options shared by UI, WebAPI, MCP, and CLI.
 type JavaOptions struct {
 	Container               string                  `json:"container"` // SDK server identifier normalized to lower case
@@ -57,6 +71,7 @@ type JavaOptions struct {
 	ClassName               string                  `json:"class_name,omitempty"`       // optional custom adapter FQCN override
 	TrafficMatch            *TrafficMatch           `json:"traffic_match,omitempty"`    // traffic gate configuration
 	TrafficProfile          *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+	Probe                   *ProbeOptions           `json:"probe,omitempty"`
 }
 
 // Request is the stdin JSON payload sent to javagen-cli.jar.
@@ -82,6 +97,7 @@ type Request struct {
 	ClassName               string                  `json:"class_name,omitempty"`
 	TrafficMatch            *TrafficMatch           `json:"traffic_match,omitempty"`
 	TrafficProfile          *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
+	Probe                   *ProbeOptions           `json:"probe,omitempty"`
 	PSKHex                  string                  `json:"psk_hex"`
 	SiteBaseIDHex           string                  `json:"site_base_id_hex"`
 }
@@ -101,14 +117,15 @@ type Artifact struct {
 
 // Response is the stdout JSON payload returned by javagen-cli.jar.
 type Response struct {
-	SchemaVersion      string     `json:"schema_version"`
-	Protocol           string     `json:"protocol"`
-	ConnectorSHA256    string     `json:"connector_sha256"`
-	TrafficProfileID   string     `json:"traffic_profile_id,omitempty"`
-	TrafficProfileHash string     `json:"traffic_profile_hash,omitempty"`
-	Artifacts          []Artifact `json:"artifacts"`
-	DeployGuide        string     `json:"deploy_guide"`
-	RollbackGuide      string     `json:"rollback_guide"`
+	SchemaVersion      string       `json:"schema_version"`
+	Protocol           string       `json:"protocol"`
+	ConnectorSHA256    string       `json:"connector_sha256"`
+	TrafficProfileID   string       `json:"traffic_profile_id,omitempty"`
+	TrafficProfileHash string       `json:"traffic_profile_hash,omitempty"`
+	Probe              *ProbeResult `json:"probe,omitempty"`
+	Artifacts          []Artifact   `json:"artifacts"`
+	DeployGuide        string       `json:"deploy_guide"`
+	RollbackGuide      string       `json:"rollback_guide"`
 }
 
 // PackerCategory groups selectable packer names in registry order.

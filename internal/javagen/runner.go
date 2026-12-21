@@ -39,6 +39,12 @@ const (
 
 var rePSKHex = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 var reSHA256Hex = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+
+const (
+	probeMethodResponseBody   = "ResponseBody"
+	probeMethodResponseHeader = "ResponseHeader"
+)
+
 var reClassName = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*(\.[A-Za-z_$][A-Za-z0-9_$]*)*$`)
 var rePackerName = regexp.MustCompile(`^[A-Za-z0-9]+$`)
 
@@ -337,6 +343,7 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 	if err := ValidateOptions(opts); err != nil {
 		return nil, err
 	}
+	probe := normalizeProbeOptions(opts.Probe)
 
 	expectedConnSHA, err := expectedConnectorSHA256()
 	if err != nil {
@@ -380,6 +387,7 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 		ClassName:               strings.TrimSpace(opts.ClassName),
 		TrafficMatch:            opts.TrafficMatch,
 		TrafficProfile:          opts.TrafficProfile,
+		Probe:                   probe,
 		PSKHex:                  pskHex,
 		SiteBaseIDHex:           siteBaseIDHex,
 	}
@@ -407,7 +415,7 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 		expectedProfileID = withHash.ID
 		expectedProfileHash = withHash.Hash
 	}
-	if err := validateResponse(&resp, expectedConnSHA, expectedProfileID, expectedProfileHash); err != nil {
+	if err := validateResponse(&resp, expectedConnSHA, expectedProfileID, expectedProfileHash, probe); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -466,6 +474,9 @@ func ValidateOptions(opts JavaOptions) error {
 		default:
 			return fmt.Errorf("%w: unsupported obfuscation_scope=%s", ErrInvalidInput, opts.ObfuscationScope)
 		}
+	}
+	if err := validateProbeOptions(c, comp, opts.Probe); err != nil {
+		return err
 	}
 	if validateTraffic && opts.TrafficProfile != nil {
 		if err := opts.TrafficProfile.Validate(); err != nil {
@@ -747,7 +758,87 @@ func trafficProfileHasNonBodyMatch(profile *traffic.TrafficProfile) bool {
 	return false
 }
 
-func validateResponse(resp *Response, expectedConnSHA, expectedProfileID, expectedProfileHash string) error {
+func validProbeHeaderToken(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if !traffic.IsHeaderTokenChar(value[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeProbeOptions(probe *ProbeOptions) *ProbeOptions {
+	if probe == nil || !probe.Enabled {
+		return nil
+	}
+	method := strings.TrimSpace(probe.Method)
+	if method == "" {
+		method = probeMethodResponseBody
+	}
+	normalized := &ProbeOptions{Enabled: true, Method: method}
+	if method == probeMethodResponseHeader {
+		normalized.RespHeaderName = strings.TrimSpace(probe.RespHeaderName)
+	}
+	return normalized
+}
+
+func validateProbeOptions(container, component string, probe *ProbeOptions) error {
+	if probe == nil || !probe.Enabled {
+		return nil
+	}
+	if container == "spring_webflux" || container == "xxljob" || strings.Contains(component, "agent") {
+		return fmt.Errorf("%w: unsupported_combination probe unsupported for container=%s component=%s", ErrInvalidInput, container, component)
+	}
+	method := strings.TrimSpace(probe.Method)
+	if method == "" {
+		method = probeMethodResponseBody
+	}
+	if method != probeMethodResponseBody && method != probeMethodResponseHeader {
+		return fmt.Errorf("%w: invalid probe.method: must be ResponseBody or ResponseHeader", ErrInvalidInput)
+	}
+	if method == probeMethodResponseHeader {
+		headerName := strings.TrimSpace(probe.RespHeaderName)
+		if headerName != "" && !validProbeHeaderToken(headerName) {
+			return fmt.Errorf("%w: invalid probe.resp_header_name: must be an HTTP header token", ErrInvalidInput)
+		}
+	}
+	return nil
+}
+
+func validateProbeResponse(actual *ProbeResult, expected *ProbeOptions) error {
+	if expected == nil {
+		if actual != nil {
+			return fmt.Errorf("%w: unexpected probe result in response with probe disabled", ErrIntegrity)
+		}
+		return nil
+	}
+	if actual == nil || !actual.Enabled {
+		return fmt.Errorf("%w: missing probe result in response", ErrIntegrity)
+	}
+	method := strings.TrimSpace(actual.Method)
+	if method != expected.Method {
+		return fmt.Errorf("%w: probe.method mismatch: got %q, want %q", ErrIntegrity, actual.Method, expected.Method)
+	}
+	headerName := strings.TrimSpace(actual.RespHeaderName)
+	if method == probeMethodResponseBody {
+		if headerName != "" {
+			return fmt.Errorf("%w: ResponseBody probe returned unexpected resp_header_name %q", ErrIntegrity, actual.RespHeaderName)
+		}
+		return nil
+	}
+	if headerName == "" {
+		return fmt.Errorf("%w: ResponseHeader probe missing resolved resp_header_name", ErrIntegrity)
+	}
+	if !validProbeHeaderToken(headerName) {
+		return fmt.Errorf("%w: ResponseHeader probe returned invalid resp_header_name %q", ErrIntegrity, actual.RespHeaderName)
+	}
+	if expected.RespHeaderName != "" && headerName != expected.RespHeaderName {
+		return fmt.Errorf("%w: probe.resp_header_name mismatch: got %q, want %q", ErrIntegrity, actual.RespHeaderName, expected.RespHeaderName)
+	}
+	return nil
+}
+
+func validateResponse(resp *Response, expectedConnSHA, expectedProfileID, expectedProfileHash string, expectedProbe *ProbeOptions) error {
 	if resp.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("%w: unexpected javagen schema_version: %q", ErrIntegrity, resp.SchemaVersion)
 	}
@@ -762,6 +853,9 @@ func validateResponse(resp *Response, expectedConnSHA, expectedProfileID, expect
 	}
 	if expectedProfileHash != "" && !strings.EqualFold(strings.TrimSpace(resp.TrafficProfileHash), expectedProfileHash) {
 		return fmt.Errorf("%w: traffic_profile_hash mismatch: got %s, want %s", ErrIntegrity, resp.TrafficProfileHash, expectedProfileHash)
+	}
+	if err := validateProbeResponse(resp.Probe, expectedProbe); err != nil {
+		return err
 	}
 	if len(resp.Artifacts) == 0 {
 		return fmt.Errorf("%w: javagen-cli returned no artifacts", ErrIntegrity)

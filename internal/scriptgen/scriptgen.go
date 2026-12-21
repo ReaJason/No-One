@@ -73,5 +73,6 @@ func generateWithTraffic(runtime, profile, pskHex string, tp *traffic.TrafficPro
 		ConnectionPatch: result.ConnectionPatch, Artifacts: result.Artifacts,
 		AvailableProfiles: ProfilesForRuntime(runtime), TrafficProfile: result.TrafficProfile,
 		TrafficProfileID: result.TrafficProfileID, TrafficProfileHash: result.TrafficProfileHash,
+		Probe: result.Probe,
 	}, nil
 }

@@ -21,14 +21,24 @@ func GenerateWithOptions(ctx context.Context, runtime, profile, pskHex string, j
 }
 
 func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOptions) (*GeneratedScript, error) {
-	trafficProfile := traffic.DefaultTrafficProfile()
-	if opts.TrafficProfile != nil {
-		withHash, err := opts.TrafficProfile.WithHash()
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+	shellTool, _ := javagen.NormalizeShellTool(opts.ShellTool)
+	isSuo5 := shellTool == "suo5"
+
+	var boundTrafficProfile *traffic.TrafficProfile
+	if !isSuo5 {
+		trafficProfile := traffic.DefaultTrafficProfile()
+		if opts.TrafficProfile != nil {
+			withHash, err := opts.TrafficProfile.WithHash()
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+			}
+			trafficProfile = withHash
+			opts.TrafficProfile = &trafficProfile
 		}
-		trafficProfile = withHash
-		opts.TrafficProfile = &trafficProfile
+		boundTrafficProfile = &trafficProfile
+	} else {
+		opts.TrafficProfile = nil
+		opts.TrafficMatch = nil
 	}
 	resp, err := javagen.DefaultRunner().Generate(ctx, pskHex, opts)
 	if err != nil {
@@ -51,7 +61,7 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 
 	primary := artifacts[0]
 	var patch *ConnectionPatch
-	if opts.TrafficMatch != nil {
+	if !isSuo5 && opts.TrafficMatch != nil {
 		mode := strings.ToLower(strings.TrimSpace(opts.TrafficMatch.Mode))
 		name := strings.TrimSpace(opts.TrafficMatch.Name)
 		val := strings.TrimSpace(opts.TrafficMatch.Value)
@@ -71,7 +81,7 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 			}
 		}
 	}
-	if opts.TrafficProfile != nil {
+	if !isSuo5 && opts.TrafficProfile != nil {
 		if patch == nil {
 			patch = &ConnectionPatch{}
 		}
@@ -112,6 +122,21 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 		return nil, err
 	}
 
+	var probe *ProbeResult
+	if resp.Probe != nil {
+		probe = &ProbeResult{
+			Enabled:        resp.Probe.Enabled,
+			Method:         resp.Probe.Method,
+			RespHeaderName: resp.Probe.RespHeaderName,
+		}
+	}
+
+	var trafficProfileID, trafficProfileHash string
+	if boundTrafficProfile != nil {
+		trafficProfileID = boundTrafficProfile.ID
+		trafficProfileHash = boundTrafficProfile.Hash
+	}
+
 	return &GeneratedScript{
 		Runtime:            "java",
 		Profile:            profileID,
@@ -126,8 +151,9 @@ func generateJavaCLI(ctx context.Context, pskHex string, opts javagen.JavaOption
 		Artifacts:          artifacts,
 		ConnectionPatch:    patch,
 		AvailableProfiles:  ProfilesForRuntime("java"),
-		TrafficProfile:     &trafficProfile,
-		TrafficProfileID:   trafficProfile.ID,
-		TrafficProfileHash: trafficProfile.Hash,
+		TrafficProfile:     boundTrafficProfile,
+		TrafficProfileID:   trafficProfileID,
+		TrafficProfileHash: trafficProfileHash,
+		Probe:              probe,
 	}, nil
 }

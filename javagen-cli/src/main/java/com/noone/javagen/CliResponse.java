@@ -31,6 +31,20 @@ public class CliResponse {
     @SerializedName("rollback_guide")
     public String rollbackGuide;
 
+    @SerializedName("probe")
+    public ProbeResult probe;
+
+    public static class ProbeResult {
+        @SerializedName("enabled")
+        public boolean enabled;
+
+        @SerializedName("method")
+        public String method;
+
+        @SerializedName("resp_header_name")
+        public String respHeaderName;
+    }
+
     public static class Artifact {
         @SerializedName("filename")
         public String filename;

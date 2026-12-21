@@ -35,6 +35,13 @@ type ConnectionPatch struct {
 	SuggestedQueryParams map[string]string `json:"suggested_query_params,omitempty"`
 }
 
+// ProbeResult describes the resolved upstream probe/echo mode for generated Java artifacts.
+type ProbeResult struct {
+	Enabled        bool   `json:"enabled"`
+	Method         string `json:"method,omitempty"`
+	RespHeaderName string `json:"resp_header_name,omitempty"`
+}
+
 // BuildResult holds the generated output and contract metadata for a BuildRequest.
 type BuildResult struct {
 	Runtime            string                  `json:"runtime"`
@@ -53,6 +60,7 @@ type BuildResult struct {
 	TrafficProfile     *traffic.TrafficProfile `json:"traffic_profile,omitempty"`
 	TrafficProfileID   string                  `json:"traffic_profile_id,omitempty"`
 	TrafficProfileHash string                  `json:"traffic_profile_hash,omitempty"`
+	Probe              *ProbeResult            `json:"probe,omitempty"`
 }
 
 // Generator is the control-plane interface implemented by internal/builder.

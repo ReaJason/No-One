@@ -8,4 +8,6 @@ type ScriptArtifact = builder.Artifact
 
 type ConnectionPatch = builder.ConnectionPatch
 
+type ProbeResult = builder.ProbeResult
+
 type GeneratedScript = builder.BuildResult
