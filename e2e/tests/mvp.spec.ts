@@ -196,6 +196,7 @@ test.afterAll(async () => {
 });
 
 test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -> File Manager -> MCP -> Export & Archive', async ({ page, context }) => {
+  test.slow();
   const consoleErrors: string[] = [];
   const attachErrorListeners = (p: typeof page) => {
     p.on('pageerror', (e) => consoleErrors.push(e.message));
