@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<web-app xmlns="@WEB_XML_NAMESPACE@"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="@WEB_XML_NAMESPACE@ @WEB_XML_SCHEMA@"
+         version="@WEB_XML_VERSION@"
+         metadata-complete="true">
+</web-app>

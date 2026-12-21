@@ -113,7 +113,13 @@ jobs:
       - name: Install Mono runtime and compiler (for .NET Framework 3.5 / Classic ASP.NET interop)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mono-devel
+          sudo apt-get install -y --no-install-recommends mono-devel maven
+
+      - name: Run Shiro real-dependency integration matrix
+        timeout-minutes: 15
+        run: |
+          CGO_ENABLED=0 go test -v -count=1 -timeout 15m ./tests/integration \
+            -run '^TestShiroKeyRealDependencyIntegration$'
 
       - name: Verify embedded connectors and plugins across 5 runtimes
         timeout-minutes: 25

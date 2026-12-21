@@ -585,7 +585,8 @@ func TestWebAPIPortScanHistoryFiltersAndExports(t *testing.T) {
 		decodeWebAPIJSON(t, rec, &payload)
 		return payload.Entries
 	}
-	today := time.Now().UTC().Format("2006-01-02")
+	todayUTC := time.Now().UTC().Format("2006-01-02")
+	todayOffset := time.Now().In(time.FixedZone("UTC+8", 8*60*60)).Format("2006-01-02")
 	filterCases := []struct {
 		name  string
 		query string
@@ -608,9 +609,9 @@ func TestWebAPIPortScanHistoryFiltersAndExports(t *testing.T) {
 		{"query id", "?q=" + enhancedID, []string{enhancedID}},
 		{"query task id", "?q=" + createdCIDR.ID, []string{cidrID}},
 		{"task id", "?task_id=" + createdCIDR.ID, []string{cidrID}},
-		{"from to same day", "?from=" + today + "&to=" + today, []string{enhancedID, failedID, cidrID}},
-		{"from offset", "?from=" + today + "T00:00:00%2B08:00&to=" + today + "T23:59:59%2B08:00", []string{enhancedID, failedID, cidrID}},
-		{"since until alias", "?since=" + today + "&until=" + today, []string{enhancedID, failedID, cidrID}},
+		{"from to same day", "?from=" + todayUTC + "&to=" + todayUTC, []string{enhancedID, failedID, cidrID}},
+		{"from offset", "?from=" + todayOffset + "T00:00:00%2B08:00&to=" + todayOffset + "T23:59:59%2B08:00", []string{enhancedID, failedID, cidrID}},
+		{"since until alias", "?since=" + todayUTC + "&until=" + todayUTC, []string{enhancedID, failedID, cidrID}},
 		{"future range", "?from=2099-01-01", []string{}},
 	}
 	for _, tc := range filterCases {

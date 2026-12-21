@@ -761,6 +761,39 @@ public final class PluginHarness extends ClassLoader {
             if (!"0".equals(String.valueOf(out.get("ok"))) || !"shiro_not_detected".equals(String.valueOf(out.get("error_code")))) {
                 throw new RuntimeException("java.shiro_key standalone JVM expected shiro_not_detected: " + out);
             }
+            if (out.get("error_message") == null || String.valueOf(out.get("error_message")).length() == 0) {
+                throw new RuntimeException("java.shiro_key missing aggregated path failures: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "set");
+            args.put("new_key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+            out = new java.util.LinkedHashMap();
+            if (!sk.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.shiro_key Base64 set Map ABI rejected");
+            if (!"0".equals(String.valueOf(out.get("ok"))) || !"shiro_not_detected".equals(String.valueOf(out.get("error_code")))) {
+                throw new RuntimeException("java.shiro_key standalone JVM accepted Base64 input but did not report shiro_not_detected: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "bogus");
+            out = new java.util.LinkedHashMap();
+            if (!sk.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.shiro_key invalid action Map ABI rejected");
+            if (!"0".equals(String.valueOf(out.get("ok"))) || !"invalid_action".equals(String.valueOf(out.get("error_code")))) {
+                throw new RuntimeException("java.shiro_key invalid action mismatch: " + out);
+            }
+            String[][] invalidKeys = new String[][]{
+                new String[]{"key", "AB=="},
+                new String[]{"new_key", "not-base64!"},
+                new String[]{"key", "AAAAAAAAAAAAAAAAAAAA"}
+            };
+            for (int ki = 0; ki < invalidKeys.length; ki++) {
+                args = new java.util.LinkedHashMap();
+                args.put("action", "set");
+                args.put(invalidKeys[ki][0], invalidKeys[ki][1]);
+                out = new java.util.LinkedHashMap();
+                if (!sk.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.shiro_key invalid key Map ABI rejected");
+                if (!"0".equals(String.valueOf(out.get("ok"))) || !"invalid_argument".equals(String.valueOf(out.get("error_code")))) {
+                    throw new RuntimeException("java.shiro_key invalid key input mismatch: " + out);
+                }
+            }
         }
         if (dbManagerPath != null) {
             Object db = loader.loadAnonymousPlugin(dbManagerPath);
