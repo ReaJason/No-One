@@ -190,6 +190,7 @@ build_all_dotnet() {
   build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPlugin.csproj" "HttpRepeaterPlugin" "" "$dist_dir/plugins/HttpRepeaterPlugin.dll"
   build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPlugin.csproj"       "DbManagerPlugin"    "" "$dist_dir/plugins/DbManagerPlugin.dll"
   build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPlugin.csproj"   "DbInspectorPlugin"  "" "$dist_dir/plugins/DbInspectorPlugin.dll"
+  build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPlugin.csproj"   "ArchivePackPlugin"  "" "$dist_dir/plugins/ArchivePackPlugin.dll"
 
   # 2b. .NET 8 OS-targeted modern business plugins
   build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix"    "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
@@ -202,6 +203,7 @@ build_all_dotnet() {
   build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.csproj" "HttpRepeaterPlugin_net8" "universal" "$dist_dir/plugins/HttpRepeaterPlugin_net8.dll"
   build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPluginModern.csproj" "DbManagerPlugin_net8" "universal" "$dist_dir/plugins/DbManagerPlugin_net8.dll"
   build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPluginModern.csproj" "DbInspectorPlugin_net8" "universal" "$dist_dir/plugins/DbInspectorPlugin_net8.dll"
+  build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPluginModern.csproj" "ArchivePackPlugin_net8" "universal" "$dist_dir/plugins/ArchivePackPlugin_net8.dll"
 
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux"   "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
@@ -260,6 +262,7 @@ elif command -v docker >/dev/null 2>&1; then
       build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPlugin.csproj" "HttpRepeaterPlugin" "" "$dist_dir/plugins/HttpRepeaterPlugin.dll"
       build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPlugin.csproj" "DbManagerPlugin" "" "$dist_dir/plugins/DbManagerPlugin.dll"
       build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPlugin.csproj" "DbInspectorPlugin" "" "$dist_dir/plugins/DbInspectorPlugin.dll"
+      build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPlugin.csproj" "ArchivePackPlugin" "" "$dist_dir/plugins/ArchivePackPlugin.dll"
 
       build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix" "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
       build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_win" "windows" "$dist_dir/plugins/FsManagerPlugin_net8_win.dll"
@@ -271,6 +274,7 @@ elif command -v docker >/dev/null 2>&1; then
       build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.csproj" "HttpRepeaterPlugin_net8" "universal" "$dist_dir/plugins/HttpRepeaterPlugin_net8.dll"
       build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPluginModern.csproj" "DbManagerPlugin_net8" "universal" "$dist_dir/plugins/DbManagerPlugin_net8.dll"
       build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPluginModern.csproj" "DbInspectorPlugin_net8" "universal" "$dist_dir/plugins/DbInspectorPlugin_net8.dll"
+      build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPluginModern.csproj" "ArchivePackPlugin_net8" "universal" "$dist_dir/plugins/ArchivePackPlugin_net8.dll"
 
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux" "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix" "unix" "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
@@ -352,7 +356,9 @@ for f in \
   plugins/db_manager/asp/db_manager.asp.js \
   plugins/db_inspector/php/db_inspector.php \
   plugins/db_inspector/node/db_inspector.js \
-  plugins/db_inspector/asp/db_inspector.asp.js
+  plugins/db_inspector/asp/db_inspector.asp.js \
+  plugins/archive_pack/php/archive_pack.php \
+  plugins/archive_pack/node/archive_pack.js
 do
   cp "$f" "$dist_dir/plugins/$(basename "$f")"
 done
