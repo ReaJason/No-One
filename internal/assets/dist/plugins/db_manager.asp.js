@@ -690,14 +690,52 @@ try {
     conn.ConnectionTimeout = Math.max(1, Math.ceil(connectTimeoutMs / 1000));
     conn.CommandTimeout = Math.max(1, Math.ceil(queryTimeoutMs / 1000));
     try { conn.CursorLocation = 2; } catch (clErr) {}
+    var roApplied = false;
+    var openWarnings = [];
     if (readOnly) {
-        try { conn.Mode = 1; } catch (modeErr) {}
+        try {
+            conn.Mode = 1;
+            roApplied = true;
+        } catch (modeErr) {
+            roApplied = false;
+            openWarnings.push("ADODB conn.Mode = 1 failed: " + String((modeErr && (modeErr.message || modeErr.description)) ? (modeErr.message || modeErr.description) : modeErr));
+        }
     }
 
     if (user.length > 0 && connStr.toLowerCase().indexOf("uid=") < 0 && connStr.toLowerCase().indexOf("user") < 0) {
         conn.Open(connStr, user, pass);
     } else {
         conn.Open(connStr);
+    }
+
+    if (readOnly) {
+        if (engine === "postgresql" || engine === "opengauss" || engine === "kingbase") {
+            try {
+                conn.Execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY");
+                roApplied = true;
+            } catch (roPgErr) {
+                roApplied = false;
+                openWarnings.push("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY failed: " + String((roPgErr && (roPgErr.message || roPgErr.description)) ? (roPgErr.message || roPgErr.description) : roPgErr));
+            }
+        } else if (engine === "mysql" || engine === "mariadb" || engine === "gaussdb_mysql") {
+            try {
+                conn.Execute("SET SESSION TRANSACTION READ ONLY");
+                roApplied = true;
+            } catch (roMyErr) {
+                roApplied = false;
+                openWarnings.push("SET SESSION TRANSACTION READ ONLY failed: " + String((roMyErr && (roMyErr.message || roMyErr.description)) ? (roMyErr.message || roMyErr.description) : roMyErr));
+            }
+        } else if (roApplied) {
+            try {
+                if (conn.Mode !== 1) {
+                    roApplied = false;
+                    openWarnings.push("ADODB provider did not honor read-only Mode=1");
+                }
+            } catch (chkModeErr) {}
+        }
+        if (!roApplied) {
+            baseCaps.read_only_session = false;
+        }
     }
 
     var dbmsName = engine || "ADODB";
@@ -716,7 +754,7 @@ try {
     var sessionInfo = {
         mode: "stateless",
         transaction: "none",
-        read_only: readOnly
+        read_only: roApplied
     };
 
     if (isList(afterList)) {
@@ -731,13 +769,17 @@ try {
 
     if (subAction === "open" || subAction === "test" || subAction === "ping") {
         try { conn.Close(); } catch (ce0) {}
-        return succeed({
+        var openPayload = {
             kind: "ok",
             server: serverInfo,
             session: sessionInfo,
             capabilities: baseCaps,
             elapsed_ms: new Date().getTime() - t0
-        });
+        };
+        if (openWarnings.length > 0) {
+            openPayload.warnings = openWarnings;
+        }
+        return succeed(openPayload);
     }
 
     function executeOne(sqlText, params) {
@@ -974,7 +1016,11 @@ try {
         }
         var results = [];
         var totalAff = 0;
-        var si, bnd, stAff;
+        var usedBatchBytes = 256;
+        var batchReserve = 384;
+        var batchTruncated = false;
+        var batchBudgetExhausted = false;
+        var si, bnd, stAff, itemBytes;
         for (si = 0; si < stList.length; si++) {
             var stmtSql = trimStr(valToStr(stList[si], ""));
             if (stmtSql.length === 0) { continue; }
@@ -1004,7 +1050,18 @@ try {
             if (typeof sr.affected_rows === "number" && sr.affected_rows > 0) {
                 totalAff += sr.affected_rows;
             }
-            results.push(sr);
+            if (sr.truncated) { batchTruncated = true; }
+            if (sr.budget_exhausted) { batchBudgetExhausted = true; }
+            if (!batchBudgetExhausted) {
+                itemBytes = utf8ByteLen(jsonEncode(sr)) + (results.length > 0 ? 1 : 0);
+                if (usedBatchBytes + itemBytes + batchReserve > byteBudget) {
+                    batchTruncated = true;
+                    batchBudgetExhausted = true;
+                } else {
+                    results.push(sr);
+                    usedBatchBytes += itemBytes;
+                }
+            }
         }
         currentBatchIdx = -1;
         if (inTrans) {
@@ -1012,7 +1069,7 @@ try {
             inTrans = false;
         }
         try { conn.Close(); } catch (ce1) {}
-        return succeed({
+        var batchOut = {
             kind: "batch",
             server: serverInfo,
             session: sessionInfo,
@@ -1020,7 +1077,10 @@ try {
             results: results,
             elapsed_ms: new Date().getTime() - t0,
             capabilities: baseCaps
-        });
+        };
+        if (batchTruncated) { batchOut.truncated = true; }
+        if (batchBudgetExhausted) { batchOut.budget_exhausted = true; }
+        return succeed(batchOut);
     }
 
     if (q.length === 0) {

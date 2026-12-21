@@ -318,6 +318,23 @@ return function ($action, $args) {
         return $s;
     };
 
+    $parsePort = function ($v) {
+        $s = trim((string) $v);
+        if ($s === '' || !preg_match('/^[0-9]+$/', $s)) return 0;
+        $p = (int) $s;
+        return ($p >= 1 && $p <= 65535) ? $p : 0;
+    };
+
+    $detectPdoDsnEngine = function ($v) {
+        $low = strtolower(trim((string) $v));
+        if (strpos($low, 'mysql:') === 0) return 'mysql';
+        if (strpos($low, 'pgsql:') === 0) return 'postgresql';
+        if (strpos($low, 'sqlsrv:') === 0) return 'sqlserver';
+        if (strpos($low, 'oci:') === 0) return 'oracle';
+        if (strpos($low, 'sqlite:') === 0) return 'sqlite';
+        return '';
+    };
+
     $candidates = array();
     $availableDrivers = array();
     $warnings = array();
@@ -369,7 +386,7 @@ return function ($action, $args) {
 
     // Helper: extract env/kv map into candidates
     $extractFromEnvMap = function ($kv, $sourceType, $detailPrefix, $conf) use (
-        &$candidates, $newCandidate, $looksLikeDbUrl, $normalizeEngine, $inferEngineFromPrefix, $isKnownDbPrefix, $MAX_CANDIDATES
+        &$candidates, $newCandidate, $looksLikeDbUrl, $normalizeEngine, $inferEngineFromPrefix, $isKnownDbPrefix, $parsePort, $detectPdoDsnEngine, $MAX_CANDIDATES
     ) {
         $groups = array();
         $suffixes = array(
@@ -431,8 +448,9 @@ return function ($action, $args) {
         foreach ($groups as $pfx => $g) {
             if (count($candidates) >= $MAX_CANDIDATES) break;
             $url = isset($g['JDBC_URL']) ? $g['JDBC_URL'] : (isset($g['URL']) ? $g['URL'] : (isset($g['URI']) ? $g['URI'] : (isset($g['DSN']) ? $g['DSN'] : '')));
+            $connStr = isset($g['CONNECTION_STRING']) ? $g['CONNECTION_STRING'] : (isset($g['CONNSTR']) ? $g['CONNSTR'] : '');
             $host = isset($g['HOST']) ? $g['HOST'] : (isset($g['HOSTNAME']) ? $g['HOSTNAME'] : (isset($g['SERVER']) ? $g['SERVER'] : ''));
-            $port = isset($g['PORT']) && is_numeric($g['PORT']) ? (int) $g['PORT'] : 0;
+            $port = isset($g['PORT']) ? $parsePort($g['PORT']) : 0;
             $db = isset($g['DATABASE']) ? $g['DATABASE'] : (isset($g['DB']) ? $g['DB'] : (isset($g['DBNAME']) ? $g['DBNAME'] : ''));
             $schema = isset($g['SCHEMA']) ? $g['SCHEMA'] : '';
             $path = isset($g['PATH']) ? $g['PATH'] : (isset($g['FILE']) ? $g['FILE'] : '');
@@ -440,16 +458,23 @@ return function ($action, $args) {
             $pass = isset($g['PASSWORD']) ? $g['PASSWORD'] : (isset($g['PASS']) ? $g['PASS'] : (isset($g['PWD']) ? $g['PWD'] : ''));
             $connType = isset($g['CONNECTION']) ? $g['CONNECTION'] : (isset($g['DRIVER']) ? $g['DRIVER'] : '');
 
-            $strong = ($url !== '') || ($path !== '') || ($host !== '' && ($isKnownDbPrefix($pfx) || $db !== '' || $user !== '' || $pass !== '' || $port > 0));
+            $pdoDsnEng = $detectPdoDsnEngine($connType);
+            if ($pdoDsnEng !== '') {
+                if ($connStr === '') $connStr = $connType;
+                if ($url === '') $url = $connType;
+            }
+
+            $strong = ($url !== '') || ($connStr !== '') || ($path !== '') || ($host !== '' && ($isKnownDbPrefix($pfx) || $db !== '' || $user !== '' || $pass !== '' || $port > 0));
             if (!$strong) continue;
 
             $keysStr = implode(',', array_slice(array_unique($g['__keys__']), 0, 8));
             $c = $newCandidate($sourceType, $detailPrefix . ($keysStr !== '' ? $keysStr : ($pfx . '_*')), $conf);
             $c['name_hint'] = strtolower($pfx);
-            $eng = $normalizeEngine($connType);
+            $eng = $pdoDsnEng !== '' ? $pdoDsnEng : $normalizeEngine($connType);
             if ($eng === '') $eng = $inferEngineFromPrefix($pfx);
             if ($eng !== '') $c['engine'] = $eng;
             $c['url'] = $url;
+            $c['connection_string'] = $connStr;
             $c['host'] = $host;
             $c['port'] = $port;
             $c['database'] = $db;
@@ -516,7 +541,7 @@ return function ($action, $args) {
         $iniHost = trim((string) @ini_get('mysqli.default_host'));
         $iniUser = trim((string) @ini_get('mysqli.default_user'));
         $iniPw = (string) @ini_get('mysqli.default_pw');
-        $iniPort = (int) @ini_get('mysqli.default_port');
+        $iniPort = $parsePort(@ini_get('mysqli.default_port'));
         if ($iniHost !== '' || $iniUser !== '' || $iniPw !== '') {
             $c = $newCandidate('framework_config', 'php.ini:mysqli.default_*', 'low');
             $c['engine'] = 'mysql';
@@ -549,7 +574,7 @@ return function ($action, $args) {
         $extractFromEnvMap($kv, 'config_file', $filePath . '#', 'high');
     };
 
-    $parseWpConfig = function ($text, $filePath) use (&$candidates, $newCandidate) {
+    $parseWpConfig = function ($text, $filePath) use (&$candidates, $newCandidate, $parsePort) {
         $defs = array();
         if (preg_match_all('/define\s*\(\s*[\'"](DB_[A-Z0-9_]+)[\'"]\s*,\s*[\'"]([^\'"]*)[\'"]\s*\)/i', $text, $m, PREG_SET_ORDER)) {
             foreach ($m as $row) {
@@ -562,7 +587,8 @@ return function ($action, $args) {
             if (strpos($host, ':') !== false) {
                 $hp = explode(':', $host, 2);
                 $host = $hp[0];
-                if (is_numeric($hp[1])) $port = (int) $hp[1];
+                $parsedPort = $parsePort($hp[1]);
+                if ($parsedPort > 0) $port = $parsedPort;
             }
             $c = $newCandidate('framework_config', $filePath, 'high');
             $c['engine'] = 'mysql';
@@ -576,7 +602,7 @@ return function ($action, $args) {
         }
     };
 
-    $parsePhpDbArray = function ($text, $filePath) use (&$candidates, $newCandidate, $normalizeEngine) {
+    $parsePhpDbArray = function ($text, $filePath) use (&$candidates, $newCandidate, $normalizeEngine, $parsePort) {
         $kv = array();
         $keys = array('driver', 'type', 'dbdriver', 'host', 'hostname', 'port', 'database', 'dbname', 'username', 'user', 'password', 'pass', 'pwd', 'dsn', 'url');
         foreach ($keys as $k) {
@@ -596,7 +622,7 @@ return function ($action, $args) {
         $c['engine'] = $normalizeEngine($engRaw);
         $c['name_hint'] = basename($filePath);
         $c['host'] = $host;
-        $c['port'] = isset($kv['port']) && is_numeric($kv['port']) ? (int) $kv['port'] : 0;
+        $c['port'] = isset($kv['port']) ? $parsePort($kv['port']) : 0;
         $c['database'] = $db;
         $c['username'] = isset($kv['username']) ? $kv['username'] : (isset($kv['user']) ? $kv['user'] : '');
         $c['password'] = isset($kv['password']) ? $kv['password'] : (isset($kv['pass']) ? $kv['pass'] : (isset($kv['pwd']) ? $kv['pwd'] : ''));
@@ -604,7 +630,7 @@ return function ($action, $args) {
         $candidates[] = $c;
     };
 
-    $parseYamlDb = function ($text, $filePath) use (&$candidates, $newCandidate, $looksLikeDbUrl, $unquote) {
+    $parseYamlDb = function ($text, $filePath) use (&$candidates, $newCandidate, $looksLikeDbUrl, $unquote, $parsePort) {
         $kv = array();
         $lines = preg_split('/\r?\n/', $text);
         if (!is_array($lines)) return;
@@ -626,7 +652,7 @@ return function ($action, $args) {
         $c['name_hint'] = basename($filePath);
         $c['url'] = $url;
         $c['host'] = $host;
-        $c['port'] = isset($kv['database_port']) && is_numeric($kv['database_port']) ? (int) $kv['database_port'] : (isset($kv['port']) && is_numeric($kv['port']) ? (int) $kv['port'] : 0);
+        $c['port'] = isset($kv['database_port']) ? $parsePort($kv['database_port']) : (isset($kv['port']) ? $parsePort($kv['port']) : 0);
         $c['database'] = isset($kv['database_name']) ? $kv['database_name'] : (isset($kv['dbname']) ? $kv['dbname'] : '');
         $c['username'] = isset($kv['database_user']) ? $kv['database_user'] : (isset($kv['user']) ? $kv['user'] : '');
         $c['password'] = isset($kv['database_password']) ? $kv['database_password'] : (isset($kv['password']) ? $kv['password'] : '');
@@ -636,9 +662,12 @@ return function ($action, $args) {
     $hasSqliteHeader = function ($path) {
         $fh = @fopen($path, 'rb');
         if (!$fh) return false;
-        $hdr = @fread($fh, 16);
+        $hdr = @fread($fh, 18);
         @fclose($fh);
-        return is_string($hdr) && strlen($hdr) === 16 && substr($hdr, 0, 15) === 'SQLite format 3' && ord($hdr[15]) === 0;
+        if (!is_string($hdr) || strlen($hdr) < 18) return false;
+        if (substr($hdr, 0, 15) !== 'SQLite format 3' || ord($hdr[15]) !== 0) return false;
+        $pageSize = (ord($hdr[16]) << 8) | ord($hdr[17]);
+        return $pageSize === 1 || ($pageSize >= 512 && ($pageSize & ($pageSize - 1)) === 0);
     };
 
     // 4. Filesystem scan (bounded, respecting roots)
@@ -672,6 +701,8 @@ return function ($action, $args) {
         }
 
         $scanned = 0;
+        $visitedEntries = 0;
+        $maxVisited = max($maxFiles * 16, 512);
         $visited = array();
         $inspectFile = function ($fp) use (
             &$scanned, &$candidates, $MAX_CONFIG_BYTES, $newCandidate, $hasSqliteHeader,
@@ -682,9 +713,8 @@ return function ($action, $args) {
             $normPath = str_replace('\\', '/', strtolower($fp));
 
             if (substr($low, -7) === '.sqlite' || substr($low, -8) === '.sqlite3' || substr($low, -3) === '.db') {
-                $magic = $hasSqliteHeader($fp);
-                if (!$magic && substr($low, -3) === '.db') return;
-                $c = $newCandidate('local_db_file', $fp, $magic ? 'high' : 'medium');
+                if (!$hasSqliteHeader($fp)) return;
+                $c = $newCandidate('local_db_file', $fp, 'high');
                 $c['engine'] = 'sqlite';
                 $c['name_hint'] = $base;
                 $c['path'] = $fp;
@@ -700,7 +730,7 @@ return function ($action, $args) {
 
             $sz = @filesize($fp);
             if ($sz === false || $sz <= 0 || $sz > $MAX_CONFIG_BYTES) return;
-            $text = @file_get_contents($fp);
+            $text = @file_get_contents($fp, false, null, 0, $MAX_CONFIG_BYTES);
             if (!is_string($text) || $text === '') return;
             $scanned++;
 
@@ -710,8 +740,9 @@ return function ($action, $args) {
             elseif ($isYaml) $parseYamlDb($text, $fp);
         };
 
-        $walkFs = function ($node, $depth) use (&$walkFs, &$scanned, &$visited, &$candidates, $maxFiles, $MAX_SCAN_DEPTH, $MAX_CANDIDATES, $inspectFile) {
-            if ($scanned >= $maxFiles || count($candidates) >= $MAX_CANDIDATES) return;
+        $walkFs = function ($node, $depth) use (&$walkFs, &$scanned, &$visitedEntries, &$visited, &$candidates, $maxFiles, $maxVisited, $MAX_SCAN_DEPTH, $MAX_CANDIDATES, $inspectFile) {
+            if ($scanned >= $maxFiles || $visitedEntries >= $maxVisited || count($candidates) >= $MAX_CANDIDATES) return;
+            $visitedEntries++;
             if (@is_file($node)) {
                 $inspectFile($node);
                 return;
@@ -730,19 +761,26 @@ return function ($action, $args) {
             $entries = @scandir($key);
             if (!is_array($entries)) return;
             foreach ($entries as $ent) {
-                if ($scanned >= $maxFiles || count($candidates) >= $MAX_CANDIDATES) break;
+                if ($scanned >= $maxFiles || $visitedEntries >= $maxVisited || count($candidates) >= $MAX_CANDIDATES) break;
                 if ($ent === '.' || $ent === '..') continue;
                 $child = $key . DIRECTORY_SEPARATOR . $ent;
+                if (@is_link($child)) {
+                    $visitedEntries++;
+                    continue;
+                }
                 if (@is_file($child)) {
+                    $visitedEntries++;
                     $inspectFile($child);
                 } elseif (@is_dir($child) && $depth < $MAX_SCAN_DEPTH) {
                     $walkFs($child, $depth + 1);
+                } else {
+                    $visitedEntries++;
                 }
             }
         };
 
         foreach ($scanRoots as $sr) {
-            if ($scanned >= $maxFiles || count($candidates) >= $MAX_CANDIDATES) break;
+            if ($scanned >= $maxFiles || $visitedEntries >= $maxVisited || count($candidates) >= $MAX_CANDIDATES) break;
             $walkFs($sr, 0);
         }
     } catch (Exception $ex) {
@@ -755,24 +793,49 @@ return function ($action, $args) {
     foreach ($candidates as $c) {
         if (count($finalCandidates) >= $MAX_CANDIDATES) break;
         if ($c['url'] !== '') {
-            $parsed = @parse_url($c['url']);
-            if (is_array($parsed)) {
-                if ($c['engine'] === '' && isset($parsed['scheme'])) {
-                    $c['engine'] = $normalizeEngine($parsed['scheme']);
+            $pdoEng = $detectPdoDsnEngine($c['url']);
+            if ($pdoEng !== '' && strpos($c['url'], '://') === false) {
+                if ($c['engine'] === '') $c['engine'] = $pdoEng;
+                if ($c['connection_string'] === '') $c['connection_string'] = $c['url'];
+                $colonPos = strpos($c['url'], ':');
+                $dsnBody = $colonPos !== false ? substr($c['url'], $colonPos + 1) : '';
+                if ($pdoEng === 'sqlite') {
+                    if ($c['path'] === '' && $dsnBody !== '') $c['path'] = $dsnBody;
+                } else {
+                    foreach (explode(';', $dsnBody) as $seg) {
+                        $eq = strpos($seg, '=');
+                        if ($eq === false || $eq <= 0) continue;
+                        $dk = strtolower(trim(substr($seg, 0, $eq)));
+                        $dv = trim(substr($seg, $eq + 1));
+                        if ($dv === '') continue;
+                        if (($dk === 'host' || $dk === 'server') && $c['host'] === '') $c['host'] = $dv;
+                        elseif ($dk === 'port' && $c['port'] <= 0) $c['port'] = $parsePort($dv);
+                        elseif (($dk === 'dbname' || $dk === 'database') && $c['database'] === '') $c['database'] = $dv;
+                        elseif (($dk === 'user' || $dk === 'uid') && $c['username'] === '') $c['username'] = $dv;
+                        elseif (($dk === 'password' || $dk === 'pwd') && $c['password'] === '') $c['password'] = $dv;
+                    }
                 }
-                if ($c['host'] === '' && isset($parsed['host'])) $c['host'] = (string) $parsed['host'];
-                if ($c['port'] <= 0 && isset($parsed['port'])) $c['port'] = (int) $parsed['port'];
-                if ($c['username'] === '' && isset($parsed['user'])) $c['username'] = rawurldecode((string) $parsed['user']);
-                if ($c['password'] === '' && isset($parsed['pass'])) $c['password'] = rawurldecode((string) $parsed['pass']);
-                if (isset($parsed['path']) && $parsed['path'] !== '') {
-                    if ($c['engine'] === 'sqlite') {
-                        if ($c['path'] === '') $c['path'] = (string) $parsed['path'];
-                    } elseif ($c['database'] === '') {
-                        $c['database'] = ltrim((string) $parsed['path'], '/');
+            } else {
+                $parsed = @parse_url($c['url']);
+                if (is_array($parsed)) {
+                    if ($c['engine'] === '' && isset($parsed['scheme'])) {
+                        $c['engine'] = $normalizeEngine($parsed['scheme']);
+                    }
+                    if ($c['host'] === '' && isset($parsed['host'])) $c['host'] = (string) $parsed['host'];
+                    if ($c['port'] <= 0 && isset($parsed['port'])) $c['port'] = $parsePort($parsed['port']);
+                    if ($c['username'] === '' && isset($parsed['user'])) $c['username'] = rawurldecode((string) $parsed['user']);
+                    if ($c['password'] === '' && isset($parsed['pass'])) $c['password'] = rawurldecode((string) $parsed['pass']);
+                    if (isset($parsed['path']) && $parsed['path'] !== '') {
+                        if ($c['engine'] === 'sqlite') {
+                            if ($c['path'] === '') $c['path'] = (string) $parsed['path'];
+                        } elseif ($c['database'] === '') {
+                            $c['database'] = ltrim((string) $parsed['path'], '/');
+                        }
                     }
                 }
             }
         }
+        $c['port'] = $parsePort($c['port']);
         if ($c['engine'] === '') $c['engine'] = 'generic';
 
         if (count($roots) > 0) {

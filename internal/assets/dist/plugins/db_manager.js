@@ -1530,8 +1530,18 @@ async function openMysqlConn(spec, deadline) {
   const conn = new MysqlWireConn(stream, spec);
   try {
     await conn.handshake(deadline);
+    let roActual = false;
+    let roCap = true;
+    const warnings = [];
     if (spec.readOnly) {
-      try { await conn.queryText('SET SESSION TRANSACTION READ ONLY', 0, 256, 4096, deadline); } catch (_) {}
+      try {
+        await conn.queryText('SET SESSION TRANSACTION READ ONLY', 0, 256, 4096, deadline);
+        roActual = true;
+      } catch (roErr) {
+        roActual = false;
+        roCap = false;
+        warnings.push('SET SESSION TRANSACTION READ ONLY failed: ' + (roErr && roErr.message ? roErr.message : String(roErr)));
+      }
     }
     for (let i = 0; i < spec.after.length; i++) {
       const stmt = spec.after[i].trim();
@@ -1541,6 +1551,8 @@ async function openMysqlConn(spec, deadline) {
     const isMaria = /mariadb/i.test(conn.serverVersion);
     return {
       conn,
+      readOnly: roActual,
+      warnings,
       server: {
         product: isMaria ? 'MariaDB' : 'MySQL',
         version: conn.serverVersion,
@@ -1555,7 +1567,7 @@ async function openMysqlConn(spec, deadline) {
         cancel: true,
         ddl_extract: true,
         binary_cells: true,
-        read_only_session: true,
+        read_only_session: roCap,
         structured_mutate: true,
         meta_fallback: false,
       },
@@ -2397,8 +2409,23 @@ async function openPgConn(spec, deadline) {
       const qSchema = '"' + spec.schema.replace(/"/g, '""') + '"';
       try { await conn.simpleQuery('SET search_path TO ' + qSchema, 0, 256, 4096, deadline); } catch (_) {}
     }
+    let roActual = false;
+    let roCap = true;
+    const warnings = [];
     if (spec.readOnly) {
-      try { await conn.simpleQuery('SET default_transaction_read_only = on', 0, 256, 4096, deadline); } catch (_) {}
+      try {
+        await conn.simpleQuery('SET default_transaction_read_only = on', 0, 256, 4096, deadline);
+        roActual = true;
+      } catch (roErr) {
+        try {
+          await conn.simpleQuery('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY', 0, 256, 4096, deadline);
+          roActual = true;
+        } catch (roErr2) {
+          roActual = false;
+          roCap = false;
+          warnings.push('read-only session setup failed: ' + (roErr2 && roErr2.message ? roErr2.message : String(roErr2)));
+        }
+      }
     }
     for (let i = 0; i < spec.after.length; i++) {
       const stmt = spec.after[i].trim();
@@ -2409,6 +2436,8 @@ async function openPgConn(spec, deadline) {
     const product = /opengauss/i.test(ver) ? 'openGauss' : (/kingbase/i.test(ver) ? 'KingbaseES' : 'PostgreSQL');
     return {
       conn,
+      readOnly: roActual,
+      warnings,
       server: {
         product,
         version: ver,
@@ -2423,7 +2452,7 @@ async function openPgConn(spec, deadline) {
         cancel: true,
         ddl_extract: true,
         binary_cells: true,
-        read_only_session: true,
+        read_only_session: roCap,
         structured_mutate: true,
         meta_fallback: false,
       },
@@ -2913,13 +2942,28 @@ function runSqliteCliSync(action, spec, args, t0) {
       for (const ln of (res.stdout || '').split(/\r?\n/)) {
         if (ln.startsWith('__NN_AFF__:')) affs.push(parseInt(ln.slice(11), 10) || 0);
       }
-      const results = st.map((_, idx) => ({
-        index: idx,
-        kind: 'update',
-        affected_rows: idx < affs.length ? affs[idx] : 0,
-      }));
-      const totalAff = results.reduce((acc, r) => acc + r.affected_rows, 0);
-      return packResult('stateless', '', {
+      const byteBudget = clamp(argInt(args, 'bb', DEFAULT_BYTE_BUDGET), 256, HARD_BYTE_BUDGET);
+      const results = [];
+      let totalAff = 0;
+      let usedBatchBytes = 256;
+      let batchTruncated = false;
+      let batchBudgetExhausted = false;
+      for (let idx = 0; idx < st.length; idx++) {
+        const aff = idx < affs.length ? affs[idx] : 0;
+        totalAff += aff;
+        const item = { index: idx, kind: 'update', affected_rows: aff };
+        if (!batchBudgetExhausted) {
+          const itemBytes = Buffer.byteLength(JSON.stringify(item), 'utf8') + (results.length > 0 ? 1 : 0);
+          if (usedBatchBytes + itemBytes + 384 > byteBudget) {
+            batchTruncated = true;
+            batchBudgetExhausted = true;
+          } else {
+            results.push(item);
+            usedBatchBytes += itemBytes;
+          }
+        }
+      }
+      const payload = {
         kind: 'batch',
         server,
         session: sessionInfo,
@@ -2927,7 +2971,10 @@ function runSqliteCliSync(action, spec, args, t0) {
         results,
         elapsed_ms: Date.now() - t0,
         capabilities,
-      });
+      };
+      if (batchTruncated) payload.truncated = true;
+      if (batchBudgetExhausted) payload.budget_exhausted = true;
+      return packResult('stateless', '', payload);
     }
 
     const q = argStr(args, 'q', '').trim();
@@ -3012,15 +3059,18 @@ function runOptionalCliSync(action, spec, args, t0) {
     structured_mutate: false,
     meta_fallback: false,
   };
-  const sessionInfo = { mode: 'stateless', transaction: 'none', read_only: spec.readOnly };
+  const sessionInfo = { mode: 'stateless', transaction: 'none', read_only: false };
+  const cliWarnings = spec.readOnly ? ['read-only session enforcement unsupported on CLI backend'] : [];
   if (action === 'open' || action === 'test' || action === 'ping') {
-    return packResult('stateless', '', {
+    const okPayload = {
       kind: 'ok',
       server,
       session: sessionInfo,
       capabilities,
       elapsed_ms: Date.now() - t0,
-    });
+    };
+    if (cliWarnings.length > 0) okPayload.warnings = cliWarnings;
+    return packResult('stateless', '', okPayload);
   }
   if (action !== 'query' && action !== 'exec') {
     return packError('stateless', '', 'capability_unsupported', 'action not supported in cli backend: ' + action);
@@ -3077,13 +3127,15 @@ async function runWireAction(action, spec, args, t0) {
       try {
         if (spec.backend === 'mysql_wire') await opened.conn.ping(deadline);
         else await opened.conn.simpleQuery('SELECT 1', 0, 256, 4096, deadline);
-        return packResult('stateful', '', {
+        const testPayload = {
           kind: 'ok',
           server: opened.server,
-          session: { mode: 'stateful', transaction: 'none', read_only: spec.readOnly },
+          session: { mode: 'stateful', transaction: 'none', read_only: Boolean(opened.readOnly) },
           capabilities: opened.capabilities,
           elapsed_ms: Date.now() - t0,
-        });
+        };
+        if (opened.warnings && opened.warnings.length > 0) testPayload.warnings = opened.warnings;
+        return packResult('stateful', '', testPayload);
       } finally {
         opened.conn.destroy();
       }
@@ -3104,20 +3156,22 @@ async function runWireAction(action, spec, args, t0) {
         server: opened.server,
         capabilities: opened.capabilities,
         txState: 'none',
-        readOnly: spec.readOnly,
+        readOnly: Boolean(opened.readOnly),
         busy: false,
         cursors: new Map(),
         lastUsed: Date.now(),
       };
       sessions.set(newSid, session);
       ensureSweepTimer();
-      return packResult('stateful', newSid, {
+      const openPayload = {
         kind: 'ok',
         server: session.server,
         session: { mode: 'stateful', transaction: 'none', read_only: session.readOnly },
         capabilities: session.capabilities,
         elapsed_ms: Date.now() - t0,
-      });
+      };
+      if (opened.warnings && opened.warnings.length > 0) openPayload.warnings = opened.warnings;
+      return packResult('stateful', newSid, openPayload);
     }
 
     // Actions requiring an existing session (or ephemeral connection for query/exec/ping without sid)
@@ -3182,7 +3236,7 @@ async function runWireAction(action, spec, args, t0) {
         server: opened.server,
         capabilities: opened.capabilities,
         txState: 'none',
-        readOnly: spec.readOnly,
+        readOnly: Boolean(opened.readOnly),
         busy: false,
         cursors: new Map(),
         lastUsed: Date.now(),
@@ -3400,19 +3454,36 @@ async function runWireAction(action, spec, args, t0) {
           const results = [];
           let totalAff = 0;
           let currentIdx = -1;
+          let usedBatchBytes = 256;
+          const batchReserve = 384;
+          let batchTruncated = false;
+          let batchBudgetExhausted = false;
           try {
             for (let i = 0; i < st.length; i++) {
               currentIdx = i;
+              const remBudget = batchBudgetExhausted ? 256 : Math.max(256, byteBudget - usedBatchBytes - batchReserve);
               const r = session.backend === 'mysql_wire'
-                ? await session.conn.queryText(st[i], maxRows, previewBytes, byteBudget, deadline)
-                : await session.conn.simpleQuery(st[i], maxRows, previewBytes, byteBudget, deadline);
+                ? await session.conn.queryText(st[i], maxRows, previewBytes, remBudget, deadline)
+                : await session.conn.simpleQuery(st[i], maxRows, previewBytes, remBudget, deadline);
               const aff = typeof r.affected_rows === 'number' ? r.affected_rows : (typeof r.row_count === 'number' ? r.row_count : 0);
               const b = i < stBounds.length ? stBounds[i] : null;
               if (b && ((b.minAff !== null && aff < b.minAff) || (b.maxAff !== null && aff > b.maxAff))) {
                 throw dbErr('constraint_violation', 'statement ' + i + ' affected rows ' + aff + ' outside expected bounds [' + (b.minAff !== null ? b.minAff : '-inf') + ', ' + (b.maxAff !== null ? b.maxAff : '+inf') + ']', '', '', { failedIndex: i });
               }
               totalAff += aff;
-              results.push(Object.assign({ index: i }, r));
+              if (r.truncated) batchTruncated = true;
+              if (r.budget_exhausted) batchBudgetExhausted = true;
+              if (!batchBudgetExhausted) {
+                const entry = Object.assign({ index: i }, r);
+                const itemBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') + (results.length > 0 ? 1 : 0);
+                if (usedBatchBytes + itemBytes + batchReserve > byteBudget) {
+                  batchTruncated = true;
+                  batchBudgetExhausted = true;
+                } else {
+                  results.push(entry);
+                  usedBatchBytes += itemBytes;
+                }
+              }
             }
             currentIdx = -1;
             if (startedTx) {
@@ -3440,7 +3511,7 @@ async function runWireAction(action, spec, args, t0) {
             throw batchErr;
           }
           if (session.backend === 'pg_wire') session.txState = session.conn.txStateName();
-          return packResult('stateful', session.id, {
+          const batchPayload = {
             kind: 'batch',
             server: session.server,
             session: { mode: 'stateful', transaction: session.txState, read_only: session.readOnly },
@@ -3448,7 +3519,10 @@ async function runWireAction(action, spec, args, t0) {
             results,
             elapsed_ms: Date.now() - t0,
             capabilities: session.capabilities,
-          });
+          };
+          if (batchTruncated) batchPayload.truncated = true;
+          if (batchBudgetExhausted) batchPayload.budget_exhausted = true;
+          return packResult('stateful', session.id, batchPayload);
         }
 
         const q = argStr(args, 'q', '').trim();
