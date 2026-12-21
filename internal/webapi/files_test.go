@@ -312,6 +312,8 @@ func TestFileArchivePackEndpointIntegration(t *testing.T) {
 
 	psk := generateTestPSK(t)
 	existingOutput := "/sandbox/already.zip"
+	lastArchivePassword := ""
+	lastArchiveLevel := ""
 	ts, _ := sessiontest.NewServer(t, psk, func(_ context.Context, req map[string]any) map[string]any {
 		if ntlv.ScalarString(req["op"]) != session.OpPluginExec {
 			return map[string]any{"status": "error", "error": "unexpected_op"}
@@ -322,6 +324,8 @@ func TestFileArchivePackEndpointIntegration(t *testing.T) {
 		args, _ := req["args"].(map[string]any)
 		output := ntlv.ScalarString(args["output"])
 		overwrite := ntlv.ScalarString(args["overwrite"])
+		lastArchivePassword = ntlv.ScalarString(args["password"])
+		lastArchiveLevel = ntlv.ScalarString(args["level"])
 		if output == existingOutput && overwrite != "1" {
 			return map[string]any{
 				"status":      "ok",
@@ -336,23 +340,29 @@ func TestFileArchivePackEndpointIntegration(t *testing.T) {
 				},
 			}
 		}
+		data := map[string]any{
+			"ok":          "1",
+			"archive":     output,
+			"format":      "zip",
+			"files":       "3",
+			"directories": "1",
+			"skipped":     "0",
+			"size":        "4096",
+			"sha256":      strings.Repeat("ab", 32),
+			"duration_ms": "15",
+		}
+		if lastArchivePassword != "" {
+			data["encrypted"] = "1"
+		} else {
+			data["encrypted"] = "0"
+		}
 		return map[string]any{
 			"status":      "ok",
 			"runtime":     "java",
 			"plugin_id":   "archive.pack",
 			"plugin_ver":  "1.0.0",
 			"duration_ms": int64(15),
-			"data": map[string]any{
-				"ok":          "1",
-				"archive":     output,
-				"format":      "zip",
-				"files":       "3",
-				"directories": "1",
-				"skipped":     "0",
-				"size":        "4096",
-				"sha256":      strings.Repeat("ab", 32),
-				"duration_ms": "15",
-			},
+			"data":        data,
 		}
 	})
 
@@ -409,6 +419,29 @@ func TestFileArchivePackEndpointIntegration(t *testing.T) {
 	}
 	if okResp.Archive != "/sandbox/bundle.zip" || okResp.Files != 3 || okResp.Directories != 1 || okResp.Size != 4096 {
 		t.Fatalf("unexpected archive response: %+v", okResp)
+	}
+	if okResp.Encrypted {
+		t.Fatalf("unexpected encrypted flag without password: %+v", okResp)
+	}
+	if lastArchiveLevel != "6" || lastArchivePassword != "" {
+		t.Fatalf("archive level/password args not forwarded: level=%q password=%q", lastArchiveLevel, lastArchivePassword)
+	}
+
+	secretRec := postArchive(javaSite.ID, map[string]any{
+		"paths":    []string{"/sandbox/a.txt", "/sandbox/dir"},
+		"output":   "/sandbox/secret.zip",
+		"level":    9,
+		"password": "p@ss-密码",
+	})
+	if secretRec.Code != http.StatusOK {
+		t.Fatalf("POST /files/archive encrypted = %d body=%s", secretRec.Code, secretRec.Body.String())
+	}
+	var secretResp app.FileArchiveResponse
+	if err := json.Unmarshal(secretRec.Body.Bytes(), &secretResp); err != nil {
+		t.Fatalf("decode encrypted archive response: %v", err)
+	}
+	if !secretResp.Encrypted || lastArchivePassword != "p@ss-密码" || lastArchiveLevel != "9" {
+		t.Fatalf("password/encrypted response missing: resp=%+v password=%q level=%q", secretResp, lastArchivePassword, lastArchiveLevel)
 	}
 
 	phpRec := postArchive(phpSite.ID, map[string]any{
