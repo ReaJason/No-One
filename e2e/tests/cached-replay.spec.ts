@@ -338,6 +338,7 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(offlinePage.getByTestId('plugins-cached-notice')).toBeVisible({ timeout: 15_000 });
     await expect(offlinePage.getByTestId('custom-plugin-custom.replay_echo')).toBeVisible();
     await expect(offlinePage.getByTestId('plugins-clear-cache-btn')).toHaveCount(0);
+    await offlinePage.getByTestId('custom-plugin-custom.replay_echo').click();
     await expect(offlinePage.getByTestId('plugin-execute-btn')).toBeDisabled();
     const offlinePluginHistory = offlinePage.getByTestId('plugins-action-history');
     await expect(offlinePluginHistory).toContainText('custom.replay_echo');

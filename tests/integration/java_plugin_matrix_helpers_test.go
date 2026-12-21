@@ -115,6 +115,9 @@ func runJavaMatrixFullPluginsSuite(
 	t.Run("db_inspector", func(t *testing.T) {
 		assertJavaMatrixDBInspector(t, ctx, env, actor, site.ID)
 	})
+	t.Run("net_recon", func(t *testing.T) {
+		assertJavaMatrixReconAllActions(t, ctx, env, actor, site.ID)
+	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertJavaMatrixPluginLifecycle(t, ctx, env, actor, site.ID, httpPort, target.expectedPluginVariants)
 	})
@@ -1531,6 +1534,7 @@ func assertJavaMatrixPluginLifecycle(
 		assets.PluginIDHttpRepeater,
 		assets.PluginIDJavaContainer,
 		assets.PluginIDArchivePack,
+		assets.PluginIDRecon,
 		assets.PluginIDEgressProbe,
 		assets.PluginIDMemoryDump,
 		assets.PluginIDBytecodeLoader,
@@ -1578,4 +1582,9 @@ func assertJavaMatrixPluginLifecycle(
 func isFSErrorCode(err error, wantCode string) bool {
 	var fe *fsmanager.Error
 	return errors.As(err, &fe) && fe.Code == wantCode
+}
+
+func assertJavaMatrixReconAllActions(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
+	t.Helper()
+	assertMatrixReconAllActions(t, ctx, env, actor, siteID)
 }

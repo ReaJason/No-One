@@ -1053,6 +1053,58 @@ export interface PortScanRequest {
   include_common_risk_ports?: boolean;
   timeout_ms?: number;
   concurrency?: number;
+  grab_banners?: boolean;
+  fingerprint?: boolean;
+  banner_timeout_ms?: number;
+  banner_max_bytes?: number;
+  udp_probe_ports?: number[];
+  udp_payload_hex?: string;
+  udp_payload_text?: string;
+  udp_timeout_ms?: number;
+  udp_max_bytes?: number;
+  enhanced_budget_ms?: number;
+}
+
+export interface PortScanCIDRRequest extends Omit<PortScanRequest, 'ip'> {
+  cidr: string;
+}
+
+export interface BannerCapture {
+  port: number;
+  banner: string;
+  raw_hex?: string;
+  bytes_read: number;
+  duration_ms: number;
+  error_code?: string;
+  error_message?: string;
+}
+
+export interface ServiceFingerprint {
+  port: number;
+  service: string;
+  product?: string;
+  version?: string;
+  confidence: string;
+  evidence?: string[];
+}
+
+export interface UDPProbeResult {
+  action?: string;
+  backend?: string;
+  host?: string;
+  port: number;
+  status: string;
+  sent_hex?: string;
+  sent_bytes: number;
+  response_hex?: string;
+  response_base64?: string;
+  response_text?: string;
+  response_bytes: number;
+  source?: string;
+  service?: string;
+  duration_ms: number;
+  error_code?: string;
+  error_message?: string;
 }
 
 export interface PortScanFinding {
@@ -1071,6 +1123,10 @@ export interface PortScanSummary {
   high_count: number;
   medium_count: number;
   info_count: number;
+  banner_count?: number;
+  fingerprint_count?: number;
+  udp_probe_count?: number;
+  udp_responded_count?: number;
 }
 
 export interface PortScanResponse {
@@ -1081,6 +1137,304 @@ export interface PortScanResponse {
   backend: string;
   duration_ms: number;
   truncated?: boolean;
+  enhanced?: boolean;
+  banners?: BannerCapture[];
+  fingerprints?: ServiceFingerprint[];
+  udp_probes?: UDPProbeResult[];
+  responded_udp_ports?: number[];
+}
+
+export type PortScanCIDRStatus =
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted';
+
+export interface PortScanCIDRHostResult {
+  host: string;
+  status: string;
+  open_ports?: number[];
+  open_count: number;
+  checked_count: number;
+  backend?: string;
+  duration_ms: number;
+  enhanced?: boolean;
+  banner_count?: number;
+  fingerprint_count?: number;
+  udp_probe_count?: number;
+  udp_responded_count?: number;
+  error_code?: string;
+  error_message?: string;
+  response?: PortScanResponse;
+}
+
+export interface PortScanCIDRReport {
+  task_id: string;
+  cidr: string;
+  network: string;
+  host_count: number;
+  completed_hosts: number;
+  failed_hosts: number;
+  open_host_count: number;
+  open_port_count: number;
+  checked_ports: number;
+  duration_ms: number;
+  enhanced: boolean;
+  banner_count: number;
+  fingerprint_count: number;
+  udp_probe_count: number;
+  udp_responded_count: number;
+  results: PortScanCIDRHostResult[];
+}
+
+export interface PortScanCIDRTask {
+  id: string;
+  site_id: string;
+  created_at: string;
+  updated_at: string;
+  finished_at?: string;
+  status: PortScanCIDRStatus;
+  cidr: string;
+  network?: string;
+  host_count: number;
+  completed_hosts: number;
+  total_ports: number;
+  checked_ports: number;
+  open_host_count: number;
+  open_port_count: number;
+  request?: PortScanCIDRRequest;
+  results?: PortScanCIDRHostResult[];
+  error_message?: string;
+  history_entry_id?: string;
+}
+
+export type PortScanReportResponse = PortScanResponse | PortScanCIDRReport;
+
+export type PortScanExportFormat = 'json' | 'csv' | 'html';
+
+export interface PortScanHistoryExportResult {
+  filename: string;
+  count: number;
+  format: PortScanExportFormat;
+  status: 'saved' | 'canceled';
+  path?: string;
+}
+
+export type ReconAction =
+  | 'dns_bulk'
+  | 'dns_query'
+  | 'udp_probe'
+  | 'smb_probe'
+  | 'netbios_probe'
+  | 'oxid_probe'
+  | 'ms17_probe';
+
+export interface ReconDNSQueryRequest {
+  name: string;
+  record_type?: string;
+  server?: string;
+  server_port?: number;
+  timeout_ms?: number;
+}
+
+export interface ReconDNSBulkRequest {
+  names: string[];
+  record_type?: string;
+  server?: string;
+  server_port?: number;
+  timeout_ms?: number;
+  concurrency?: number;
+}
+
+export interface ReconUDPProbeRequest {
+  host: string;
+  port: number;
+  payload_hex?: string;
+  payload_text?: string;
+  timeout_ms?: number;
+  max_bytes?: number;
+}
+
+export interface ReconHostPortRequest {
+  host: string;
+  port?: number;
+  timeout_ms?: number;
+}
+
+export interface DNSRecord {
+  name: string;
+  type: string;
+  class?: string;
+  ttl: number;
+  data: string;
+  raw_hex?: string;
+}
+
+export interface DNSQueryResult {
+  action: string;
+  backend?: string;
+  query: string;
+  record_type: string;
+  server: string;
+  server_port: number;
+  status: string;
+  rcode: number;
+  rcode_name: string;
+  answers: DNSRecord[];
+  authorities: DNSRecord[];
+  additionals: DNSRecord[];
+  truncated: boolean;
+  duration_ms: number;
+  raw_response_hex?: string;
+  error_code?: string;
+  error_message?: string;
+}
+
+export interface DNSBulkItem {
+  name: string;
+  status: string;
+  rcode?: number;
+  rcode_name?: string;
+  answers?: DNSRecord[];
+  error_code?: string;
+  error_message?: string;
+  duration_ms?: number;
+}
+
+export interface DNSBulkResult {
+  action: string;
+  backend?: string;
+  record_type: string;
+  server: string;
+  server_port: number;
+  total: number;
+  resolved: number;
+  failed: number;
+  duration_ms: number;
+  results: DNSBulkItem[];
+}
+
+export interface SMBProbeResult {
+  action: string;
+  backend?: string;
+  host: string;
+  port: number;
+  status: string;
+  smb_version?: string;
+  dialect?: string;
+  dialect_id?: number;
+  smb_status?: number;
+  smb_status_hex?: string;
+  signing_enabled: boolean;
+  signing_required: boolean;
+  server_guid?: string;
+  capabilities?: number;
+  max_transact_size?: number;
+  max_read_size?: number;
+  max_write_size?: number;
+  server_time?: string;
+  security_blob_hex?: string;
+  request_hex?: string;
+  response_hex?: string;
+  evidence?: string[];
+  duration_ms: number;
+  error_code?: string;
+  error_message?: string;
+}
+
+export interface NetBIOSName {
+  name: string;
+  suffix: number;
+  flags: number;
+  group: boolean;
+}
+
+export interface NetBIOSProbeResult {
+  action: string;
+  backend?: string;
+  host: string;
+  port: number;
+  status: string;
+  transaction_id?: number;
+  flags?: number;
+  name_count: number;
+  netbios_name?: string;
+  workgroup?: string;
+  names?: NetBIOSName[];
+  mac_address?: string;
+  statistics?: number[];
+  source_ip?: string;
+  request_hex?: string;
+  response_hex?: string;
+  evidence?: string[];
+  duration_ms: number;
+  error_code?: string;
+  error_message?: string;
+}
+
+export interface OXIDBinding {
+  protocol?: string;
+  network_address?: string;
+  port?: number;
+  annotation?: string;
+  raw_tower?: string;
+}
+
+export interface OXIDProbeResult {
+  action: string;
+  backend?: string;
+  host: string;
+  port: number;
+  status: string;
+  endpoint?: string;
+  interface_uuid?: string;
+  interface_version: string;
+  binding_ack_result: number;
+  binding_ack_reason?: string;
+  server_alive: boolean;
+  bindings?: OXIDBinding[];
+  security_bindings?: string[];
+  request_hex?: string;
+  response_hex?: string;
+  evidence?: string[];
+  duration_ms: number;
+  error_code?: string;
+  error_message?: string;
+}
+
+export interface MS17Frame {
+  step: string;
+  request_hex?: string;
+  response_hex?: string;
+  status: number;
+  status_hex?: string;
+  detail?: string;
+}
+
+export interface MS17ProbeResult {
+  action: string;
+  backend?: string;
+  host: string;
+  port: number;
+  status: string;
+  vulnerable: boolean;
+  access_denied: boolean;
+  nt_status: number;
+  nt_status_hex?: string;
+  nt_status_name?: string;
+  smb1_negotiated: boolean;
+  session_setup: boolean;
+  tree_connect: boolean;
+  pipe_probe_sent: boolean;
+  frames?: MS17Frame[];
+  request_hex?: string;
+  response_hex?: string;
+  evidence?: string[];
+  duration_ms: number;
+  error_code?: string;
+  error_message?: string;
 }
 
 export type ProcNetMode = 'all' | 'proc' | 'net';
@@ -1505,6 +1859,7 @@ export interface SiteCacheSummary {
   fs_transfers: number;
   cmd_history: number;
   port_scans: number;
+  port_scan_cidr_tasks?: number;
   proc_net: number;
   http_repeater: number;
   java_container: number;
@@ -1545,6 +1900,8 @@ export interface PortScanHistoryEntry {
   site_id: string;
   created_at: string;
   target_ip: string;
+  target_cidr?: string;
+  task_id?: string;
   ports_expr?: string;
   include_common: boolean;
   timeout_ms?: number;
@@ -1552,8 +1909,24 @@ export interface PortScanHistoryEntry {
   open_count: number;
   checked_count: number;
   duration_ms: number;
+  enhanced?: boolean;
+  banner_count?: number;
+  fingerprint_count?: number;
+  udp_probe_count?: number;
+  udp_responded_count?: number;
   error_message?: string;
-  response?: PortScanResponse;
+  response?: PortScanReportResponse;
+}
+
+export interface PortScanHistoryFilter {
+  limit?: number;
+  offset?: number;
+  query?: string;
+  status?: string;
+  mode?: string;
+  task_id?: string;
+  from?: string;
+  to?: string;
 }
 
 export interface ProcNetHistoryEntry {

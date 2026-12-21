@@ -37,6 +37,7 @@ import (
 	"noone/internal/portscan"
 	"noone/internal/privilege"
 	"noone/internal/procnet"
+	"noone/internal/recon"
 	"noone/internal/store"
 )
 
@@ -2511,6 +2512,19 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusBadGateway
 		}
 		writeErrCode(w, status, pse.Code, pse.Message)
+		return
+	}
+	if re, ok := errors.AsType[*recon.Error](err); ok {
+		status := http.StatusBadRequest
+		switch re.Code {
+		case "net_disabled", "com_unavailable", "unsupported_runtime":
+			status = http.StatusForbidden
+		case "timeout", "dns_timeout", "scan_timeout", "query_timeout":
+			status = http.StatusGatewayTimeout
+		case "resolve_failed", "dns_error", "scan_failed", "plugin_exec_failed":
+			status = http.StatusBadGateway
+		}
+		writeErrCode(w, status, re.Code, re.Message)
 		return
 	}
 	if pne, ok := errors.AsType[*procnet.Error](err); ok {

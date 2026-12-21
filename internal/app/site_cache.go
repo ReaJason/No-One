@@ -196,9 +196,32 @@ func (s *Service) recordFSFileWriteCache(siteID string, req fsmanager.WriteReque
 	}, synthetic)
 }
 
-func (s *Service) recordPortScanHistory(siteID string, req portscan.ScanRequest, normIP string, normTimeout, normConc int, resp *portscan.ScanResponse, scanErr error) {
+type portScanHistoryMeta struct {
+	TargetCIDR string
+	TaskID     string
+}
+
+func (s *Service) appendPortScanHistoryEntry(entry store.PortScanHistoryEntry) *store.PortScanHistoryEntry {
+	if entry.SiteID == "" {
+		return nil
+	}
+	if strings.TrimSpace(entry.ID) == "" {
+		entry.ID = newID("pscan")
+	}
+	if strings.TrimSpace(entry.CreatedAt) == "" {
+		entry.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	appended, err := s.store.AppendPortScanHistory(context.Background(), entry, store.DefaultPortScanHistoryLimit)
+	if err != nil {
+		log.Printf("recordPortScanHistory: persist history for site %s: %v", entry.SiteID, err)
+		return nil
+	}
+	return appended
+}
+
+func (s *Service) recordPortScanHistoryWithMeta(siteID string, req portscan.ScanRequest, normIP string, normTimeout, normConc int, resp *portscan.ScanResponse, scanErr error, meta portScanHistoryMeta) *store.PortScanHistoryEntry {
 	if siteID == "" {
-		return
+		return nil
 	}
 	targetIP := strings.TrimSpace(normIP)
 	if targetIP == "" {
@@ -209,28 +232,38 @@ func (s *Service) recordPortScanHistory(siteID string, req portscan.ScanRequest,
 		SiteID:        siteID,
 		CreatedAt:     time.Now().UTC().Format(time.RFC3339Nano),
 		TargetIP:      targetIP,
+		TargetCIDR:    strings.TrimSpace(meta.TargetCIDR),
+		TaskID:        strings.TrimSpace(meta.TaskID),
 		PortsExpr:     strings.TrimSpace(req.PortsExpr),
 		IncludeCommon: req.IncludeCommonRiskPorts,
 		TimeoutMS:     normTimeout,
 		Concurrency:   normConc,
+		Enhanced:      req.GrabBanners || req.Fingerprint || len(req.UDPProbePorts) > 0,
 	}
 	if resp != nil {
 		entry.TargetIP = resp.IP
 		entry.OpenCount = resp.Summary.OpenCount
 		entry.CheckedCount = resp.Summary.CheckedCount
 		entry.DurationMS = resp.DurationMS
+		entry.Enhanced = resp.Enhanced
+		entry.BannerCount = resp.Summary.BannerCount
+		entry.FingerprintCount = resp.Summary.FingerprintCount
+		entry.UDPProbeCount = resp.Summary.UDPProbeCount
+		entry.UDPRespondedCount = resp.Summary.UDPRespondedCount
 		raw, err := json.Marshal(resp)
 		if err != nil {
 			log.Printf("recordPortScanHistory: marshal response for site %s: %v", siteID, err)
-			return
+			return nil
 		}
 		entry.Response = raw
 	} else if scanErr != nil {
 		entry.ErrorMessage = scanErr.Error()
 	}
-	if _, err := s.store.AppendPortScanHistory(context.Background(), entry, store.DefaultPortScanHistoryLimit); err != nil {
-		log.Printf("recordPortScanHistory: persist history for site %s: %v", siteID, err)
-	}
+	return s.appendPortScanHistoryEntry(entry)
+}
+
+func (s *Service) recordPortScanHistory(siteID string, req portscan.ScanRequest, normIP string, normTimeout, normConc int, resp *portscan.ScanResponse, scanErr error) {
+	s.recordPortScanHistoryWithMeta(siteID, req, normIP, normTimeout, normConc, resp, scanErr, portScanHistoryMeta{})
 }
 
 func (s *Service) recordProcNetHistory(siteID, mode string, resp *procnet.SnapshotResponse, collectErr error) {

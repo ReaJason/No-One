@@ -88,6 +88,7 @@ compile_java_single "$javac8" "1.5" "plugins/diag_sys_info/java/DiagSysInfoPlugi
 compile_java_single "$javac8" "1.5" "plugins/fs_manager/java/FsManagerPlugin.java" "$dist_dir/plugins/FsManagerPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/cmd_exec/java/CmdExecPlugin.java" "$dist_dir/plugins/CmdExecPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/port_scan/java/PortScanPlugin.java" "$dist_dir/plugins/PortScanPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/recon/java/ReconPlugin.java" "$dist_dir/plugins/ReconPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/proc_net/java/ProcNetPlugin.java" "$dist_dir/plugins/ProcNetPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/http_repeater/java/HttpRepeaterPlugin.java" "$dist_dir/plugins/HttpRepeaterPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/db_manager/java/DbManagerPlugin.java" "$dist_dir/plugins/DbManagerPlugin.class"
@@ -186,6 +187,7 @@ build_all_dotnet() {
   build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPlugin.csproj"     "FsManagerPlugin"   "" "$dist_dir/plugins/FsManagerPlugin.dll"
   build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPlugin.csproj"         "CmdExecPlugin"     "" "$dist_dir/plugins/CmdExecPlugin.dll"
   build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPlugin.csproj"       "PortScanPlugin"    "" "$dist_dir/plugins/PortScanPlugin.dll"
+  build_dotnet_plugin "plugins/recon/dotnet/ReconPlugin.csproj"              "ReconPlugin"       "" "$dist_dir/plugins/ReconPlugin.dll"
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPlugin.csproj"         "ProcNetPlugin"     "" "$dist_dir/plugins/ProcNetPlugin.dll"
   build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPlugin.csproj" "HttpRepeaterPlugin" "" "$dist_dir/plugins/HttpRepeaterPlugin.dll"
   build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPlugin.csproj"       "DbManagerPlugin"    "" "$dist_dir/plugins/DbManagerPlugin.dll"
@@ -200,6 +202,7 @@ build_all_dotnet() {
   build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_win"  "windows" "$dist_dir/plugins/CmdExecPlugin_net8_win.dll"
 
   build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPluginModern.csproj" "PortScanPlugin_net8" "universal" "$dist_dir/plugins/PortScanPlugin_net8.dll"
+  build_dotnet_plugin "plugins/recon/dotnet/ReconPluginModern.csproj"       "ReconPlugin_net8"   "universal" "$dist_dir/plugins/ReconPlugin_net8.dll"
   build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.csproj" "HttpRepeaterPlugin_net8" "universal" "$dist_dir/plugins/HttpRepeaterPlugin_net8.dll"
   build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPluginModern.csproj" "DbManagerPlugin_net8" "universal" "$dist_dir/plugins/DbManagerPlugin_net8.dll"
   build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPluginModern.csproj" "DbInspectorPlugin_net8" "universal" "$dist_dir/plugins/DbInspectorPlugin_net8.dll"
@@ -258,6 +261,7 @@ elif command -v docker >/dev/null 2>&1; then
       build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPlugin.csproj" "FsManagerPlugin" "" "$dist_dir/plugins/FsManagerPlugin.dll"
       build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPlugin.csproj" "CmdExecPlugin" "" "$dist_dir/plugins/CmdExecPlugin.dll"
       build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPlugin.csproj" "PortScanPlugin" "" "$dist_dir/plugins/PortScanPlugin.dll"
+      build_dotnet_plugin "plugins/recon/dotnet/ReconPlugin.csproj" "ReconPlugin" "" "$dist_dir/plugins/ReconPlugin.dll"
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPlugin.csproj" "ProcNetPlugin" "" "$dist_dir/plugins/ProcNetPlugin.dll"
       build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPlugin.csproj" "HttpRepeaterPlugin" "" "$dist_dir/plugins/HttpRepeaterPlugin.dll"
       build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPlugin.csproj" "DbManagerPlugin" "" "$dist_dir/plugins/DbManagerPlugin.dll"
@@ -271,6 +275,7 @@ elif command -v docker >/dev/null 2>&1; then
       build_dotnet_plugin "plugins/cmd_exec/dotnet/CmdExecPluginModern.csproj" "CmdExecPlugin_net8_win" "windows" "$dist_dir/plugins/CmdExecPlugin_net8_win.dll"
 
       build_dotnet_plugin "plugins/port_scan/dotnet/PortScanPluginModern.csproj" "PortScanPlugin_net8" "universal" "$dist_dir/plugins/PortScanPlugin_net8.dll"
+      build_dotnet_plugin "plugins/recon/dotnet/ReconPluginModern.csproj" "ReconPlugin_net8" "universal" "$dist_dir/plugins/ReconPlugin_net8.dll"
       build_dotnet_plugin "plugins/http_repeater/dotnet/HttpRepeaterPluginModern.csproj" "HttpRepeaterPlugin_net8" "universal" "$dist_dir/plugins/HttpRepeaterPlugin_net8.dll"
       build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPluginModern.csproj" "DbManagerPlugin_net8" "universal" "$dist_dir/plugins/DbManagerPlugin_net8.dll"
       build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPluginModern.csproj" "DbInspectorPlugin_net8" "universal" "$dist_dir/plugins/DbInspectorPlugin_net8.dll"
@@ -338,6 +343,10 @@ for f in \
   plugins/port_scan/node/port_scan.js \
   plugins/port_scan/asp/port_scan.asp.js \
   plugins/port_scan/asp/port_scan_js58_win.asp.js \
+  plugins/recon/php/recon.php \
+  plugins/recon/node/recon.js \
+  plugins/recon/asp/recon.asp.js \
+  plugins/recon/asp/recon_js58_win.asp.js \
   plugins/proc_net/php/proc_net.php \
   plugins/proc_net/php/proc_net_php8_linux.php \
   plugins/proc_net/php/proc_net_php8_unix.php \

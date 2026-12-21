@@ -14,6 +14,10 @@ import { getRemoteBaseName } from './components/file-manager/pathUtils.ts';
 import { getCurrentLocale, type LocaleMode } from './lib/locale.ts';
 import { notifyOpsecResponse } from './lib/opsec.ts';
 import { saveBlobWithPicker, type SaveFileResult } from './lib/saveFile.ts';
+import {
+  buildPortScanHistoryQuery,
+  parseContentDispositionFilename,
+} from './lib/portScanHistory.ts';
 
 export const MAX_ASYNC_UPLOAD_BYTES = 512 * 1024 * 1024;
 import type {
@@ -49,6 +53,8 @@ import type {
   DatabaseSession,
   DatabaseSessionResult,
   DevBrowserSessionResult,
+  DNSBulkResult,
+  DNSQueryResult,
   DraftConnectionResult,
   DraftScriptPreview,
   ExportResult,
@@ -89,14 +95,22 @@ import type {
   MCPKeyConfig,
   MCPSitePermission,
   MCPStatus,
+  MS17ProbeResult,
+  NetBIOSProbeResult,
   OpenWindowResult,
   OpsecStatus,
+  OXIDProbeResult,
   ParseSiteShareLinksResponse,
   PluginExecResponse,
   PluginLoadResponse,
   PluginUnloadResponse,
+  PortScanCIDRRequest,
+  PortScanCIDRTask,
   PortScanCatalogResponse,
+  PortScanExportFormat,
   PortScanHistoryEntry,
+  PortScanHistoryExportResult,
+  PortScanHistoryFilter,
   PortScanPresetInput,
   PortScanRequest,
   PortScanResponse,
@@ -109,6 +123,10 @@ import type {
   ProcNetHistoryEntry,
   ProcNetRequest,
   ProcNetResponse,
+  ReconDNSBulkRequest,
+  ReconDNSQueryRequest,
+  ReconHostPortRequest,
+  ReconUDPProbeRequest,
   RuntimeType,
   Site,
   SiteCacheSummary,
@@ -118,10 +136,12 @@ import type {
   SitePluginsResponse,
   SiteTab,
   SiteWorkspacePreferences,
+  SMBProbeResult,
   Snapshot,
   TrafficProfile,
   TrafficProfilePreview,
   TransferDestination,
+  UDPProbeResult,
   WindowsStatus,
   WorkspaceInfo,
 } from './types';
@@ -1050,6 +1070,146 @@ export const api = {
     req<{ entries: PortScanHistoryEntry[] }>(
       sitePath(siteId, `/portscan/history${limit ? `?limit=${limit}` : ''}`)
     ),
+  listSitePortScanHistoryFiltered: (
+    siteId: string,
+    filter?: PortScanHistoryFilter,
+    signal?: AbortSignal
+  ) => {
+    const qs = buildPortScanHistoryQuery(filter);
+    return req<{ entries: PortScanHistoryEntry[] }>(
+      sitePath(siteId, `/portscan/history${qs ? `?${qs}` : ''}`),
+      { signal }
+    );
+  },
+  getSitePortScanHistoryEntry: (siteId: string, entryId: string, signal?: AbortSignal) =>
+    req<{ entry: PortScanHistoryEntry }>(
+      sitePath(siteId, `/portscan/history/${encodeURIComponent(entryId)}`),
+      { signal }
+    ),
+  startSitePortScanCIDR: (siteId: string, body: PortScanCIDRRequest, signal?: AbortSignal) =>
+    req<{ task: PortScanCIDRTask }>(sitePath(siteId, '/portscan/cidr'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  listSitePortScanCIDRTasks: (siteId: string, limit?: number, signal?: AbortSignal) =>
+    req<{ tasks: PortScanCIDRTask[] }>(
+      sitePath(siteId, `/portscan/cidr${limit ? `?limit=${limit}` : ''}`),
+      { signal }
+    ),
+  getSitePortScanCIDRTask: (siteId: string, taskId: string, signal?: AbortSignal) =>
+    req<{ task: PortScanCIDRTask }>(
+      sitePath(siteId, `/portscan/cidr/${encodeURIComponent(taskId)}`),
+      { signal }
+    ),
+  cancelSitePortScanCIDRTask: (siteId: string, taskId: string) =>
+    req<{ task: PortScanCIDRTask }>(
+      sitePath(siteId, `/portscan/cidr/${encodeURIComponent(taskId)}/cancel`),
+      { method: 'POST' }
+    ),
+  exportSitePortScanHistory: async (
+    siteId: string,
+    filter: PortScanHistoryFilter,
+    format: PortScanExportFormat
+  ): Promise<PortScanHistoryExportResult> => {
+    const params = new URLSearchParams(buildPortScanHistoryQuery(filter));
+    params.set('format', format);
+    const { blob, headers } = await reqBlobResponse(
+      sitePath(siteId, `/portscan/history/export?${params.toString()}`)
+    );
+    const filename = parseContentDispositionFilename(
+      headers.get('content-disposition'),
+      `portscan-history-${siteId}.${format}`
+    );
+    const parsedCount = Number(headers.get('x-export-count') || '0');
+    const count = Number.isFinite(parsedCount) ? parsedCount : 0;
+    const saved = await saveBlobWithPicker(
+      filename,
+      blob,
+      headers.get('content-type') || undefined
+    );
+    return {
+      filename,
+      count,
+      format,
+      status: saved.status,
+      ...(saved.status === 'saved' && saved.path ? { path: saved.path } : {}),
+    };
+  },
+  exportSitePortScanHistoryEntry: async (
+    siteId: string,
+    entryId: string,
+    format: PortScanExportFormat
+  ): Promise<PortScanHistoryExportResult> => {
+    const params = new URLSearchParams({ format });
+    const { blob, headers } = await reqBlobResponse(
+      sitePath(
+        siteId,
+        `/portscan/history/${encodeURIComponent(entryId)}/export?${params.toString()}`
+      )
+    );
+    const filename = parseContentDispositionFilename(
+      headers.get('content-disposition'),
+      `portscan-report-${entryId}.${format}`
+    );
+    const parsedCount = Number(headers.get('x-export-count') || '0');
+    const count = Number.isFinite(parsedCount) ? parsedCount : 0;
+    const saved = await saveBlobWithPicker(
+      filename,
+      blob,
+      headers.get('content-type') || undefined
+    );
+    return {
+      filename,
+      count,
+      format,
+      status: saved.status,
+      ...(saved.status === 'saved' && saved.path ? { path: saved.path } : {}),
+    };
+  },
+
+  reconDNSBulk: (siteId: string, body: ReconDNSBulkRequest, signal?: AbortSignal) =>
+    req<DNSBulkResult>(sitePath(siteId, '/recon/dns-bulk'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  reconDNSQuery: (siteId: string, body: ReconDNSQueryRequest, signal?: AbortSignal) =>
+    req<DNSQueryResult>(sitePath(siteId, '/recon/dns-query'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  reconUDPProbe: (siteId: string, body: ReconUDPProbeRequest, signal?: AbortSignal) =>
+    req<UDPProbeResult>(sitePath(siteId, '/recon/udp-probe'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  reconSMBProbe: (siteId: string, body: ReconHostPortRequest, signal?: AbortSignal) =>
+    req<SMBProbeResult>(sitePath(siteId, '/recon/smb-probe'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  reconNetBIOSProbe: (siteId: string, body: ReconHostPortRequest, signal?: AbortSignal) =>
+    req<NetBIOSProbeResult>(sitePath(siteId, '/recon/netbios-probe'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  reconOXIDProbe: (siteId: string, body: ReconHostPortRequest, signal?: AbortSignal) =>
+    req<OXIDProbeResult>(sitePath(siteId, '/recon/oxid-probe'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  reconMS17Probe: (siteId: string, body: ReconHostPortRequest, signal?: AbortSignal) =>
+    req<MS17ProbeResult>(sitePath(siteId, '/recon/ms17-probe'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
 
   collectSiteProcNet: (
     siteId: string,

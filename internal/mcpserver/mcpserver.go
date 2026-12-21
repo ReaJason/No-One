@@ -197,7 +197,6 @@ func (s *Server) Stop(ctx context.Context) error {
 }
 
 func (s *Server) Handler() http.Handler {
-	fullSrv := s.buildServer(s.Tools(), true)
 	newStreamHandler := func(srv *mcp.Server, jsonResponse bool) http.Handler {
 		return mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
 			return srv
@@ -207,8 +206,26 @@ func (s *Server) Handler() http.Handler {
 			PropagateRequestCancellation: true,
 		})
 	}
-	jsonHandler := newStreamHandler(fullSrv, true)
-	sseHandler := newStreamHandler(fullSrv, false)
+	type fullHandlers struct {
+		json http.Handler
+		sse  http.Handler
+	}
+	var fullMu sync.Mutex
+	fullByOpsec := map[bool]fullHandlers{}
+	fullHandlersFor := func(opsecEnabled bool) fullHandlers {
+		fullMu.Lock()
+		defer fullMu.Unlock()
+		if handlers, ok := fullByOpsec[opsecEnabled]; ok {
+			return handlers
+		}
+		fullSrv := s.buildServer(s.toolsForOpsec(opsecEnabled), opsecEnabled)
+		handlers := fullHandlers{
+			json: newStreamHandler(fullSrv, true),
+			sse:  newStreamHandler(fullSrv, false),
+		}
+		fullByOpsec[opsecEnabled] = handlers
+		return handlers
+	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := fmt.Sprintf("mcp_%d", time.Now().UnixNano())
@@ -283,11 +300,12 @@ func (s *Server) Handler() http.Handler {
 			newStreamHandler(scopedSrv, !useSSE).ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
+		handlers := fullHandlersFor(opsecEnabled)
 		if useSSE {
-			sseHandler.ServeHTTP(w, r.WithContext(ctx))
+			handlers.sse.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
-		jsonHandler.ServeHTTP(w, r.WithContext(ctx))
+		handlers.json.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -675,6 +693,13 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 		"check_connection",
 		"collect_snapshot",
 		"scan_risk_ports",
+		"dns_bulk",
+		"dns_query",
+		"udp_probe",
+		"smb_probe",
+		"netbios_probe",
+		"oxid_probe",
+		"ms17_probe",
 		"inspect_process_ports",
 		"send_http_request",
 		"list_snapshots",

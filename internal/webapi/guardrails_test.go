@@ -26,6 +26,7 @@ import (
 	"noone/internal/dbmanager"
 	"noone/internal/fsmanager"
 	"noone/internal/javagen"
+	"noone/internal/recon"
 	"noone/internal/store"
 	"noone/internal/webapi"
 )
@@ -287,6 +288,20 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/collect":                                    {http.MethodPost, "/api/sites/missing-site/collect", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/portscan":                                   {http.MethodPost, "/api/sites/missing-site/portscan", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/portscan/history":                            {http.MethodGet, "/api/sites/missing-site/portscan/history", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/portscan/history/export":                     {http.MethodGet, "/api/sites/missing-site/portscan/history/export", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/portscan/history/{entryId}":                  {http.MethodGet, "/api/sites/missing-site/portscan/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/portscan/history/{entryId}/export":           {http.MethodGet, "/api/sites/missing-site/portscan/history/missing-entry/export", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/portscan/cidr":                              {http.MethodPost, "/api/sites/missing-site/portscan/cidr", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/portscan/cidr":                               {http.MethodGet, "/api/sites/missing-site/portscan/cidr", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/portscan/cidr/{taskId}":                      {http.MethodGet, "/api/sites/missing-site/portscan/cidr/missing-task", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/portscan/cidr/{taskId}/cancel":              {http.MethodPost, "/api/sites/missing-site/portscan/cidr/missing-task/cancel", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/recon/dns-bulk":                             {http.MethodPost, "/api/sites/missing-site/recon/dns-bulk", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/recon/dns-query":                            {http.MethodPost, "/api/sites/missing-site/recon/dns-query", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/recon/udp-probe":                            {http.MethodPost, "/api/sites/missing-site/recon/udp-probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/recon/smb-probe":                            {http.MethodPost, "/api/sites/missing-site/recon/smb-probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/recon/netbios-probe":                        {http.MethodPost, "/api/sites/missing-site/recon/netbios-probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/recon/oxid-probe":                           {http.MethodPost, "/api/sites/missing-site/recon/oxid-probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/recon/ms17-probe":                           {http.MethodPost, "/api/sites/missing-site/recon/ms17-probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/portscan/presets":                                      {http.MethodPost, "/api/portscan/presets", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"PATCH /api/portscan/presets/{id}":                                {http.MethodPatch, "/api/portscan/presets/missing-preset", `{"name":"x","risk_level":"high","ports":[80]}`, "application/json", http.StatusNotFound, "not_found"},
 		"DELETE /api/portscan/presets/{id}":                               {http.MethodDelete, "/api/portscan/presets/missing-preset", "", "", http.StatusNotFound, "not_found"},
@@ -470,13 +485,15 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 	}
 
 	var (
-		groupID    string
-		profileID  string
-		siteID     string
-		shareLink  string
-		dbConnID   string
-		dbSavedQID string
-		dbExportID = "missing-export-job"
+		groupID        string
+		profileID      string
+		siteID         string
+		shareLink      string
+		dbConnID       string
+		dbSavedQID     string
+		dbExportID     = "missing-export-job"
+		cidrTaskID     string
+		historyEntryID string
 	)
 	shareFixture, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:     "AuditShareFixture",
@@ -758,6 +775,70 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/portscan": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/portscan", []byte(`{"ip":"127.0.0.1","ports":[22,80]}`), "application/json")
 		},
+		"POST /api/sites/{id}/portscan/cidr": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/portscan/cidr", []byte(`{"cidr":"127.0.0.1/32","ports":[1],"timeout_ms":20,"concurrency":1}`), "application/json")
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("POST /api/sites/{id}/portscan/cidr status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Task struct {
+					ID string `json:"id"`
+				} `json:"task"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			cidrTaskID = resp.Task.ID
+		},
+		"POST /api/sites/{id}/portscan/cidr/{taskId}/cancel": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/portscan/cidr/"+cidrTaskID+"/cancel", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/sites/{id}/portscan/cidr/{taskId}/cancel status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"GET /api/sites/{id}/portscan/history/export": func() {
+			rec := send(http.MethodGet, "/api/sites/"+siteID+"/portscan/history/export?format=json", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /api/sites/{id}/portscan/history/export status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"GET /api/sites/{id}/portscan/history/{entryId}/export": func() {
+			if historyEntryID == "" {
+				listRec := send(http.MethodGet, "/api/sites/"+siteID+"/portscan/history?limit=1", nil, "")
+				var listResp struct {
+					Entries []struct {
+						ID string `json:"id"`
+					} `json:"entries"`
+				}
+				_ = json.Unmarshal(listRec.Body.Bytes(), &listResp)
+				if len(listResp.Entries) > 0 {
+					historyEntryID = listResp.Entries[0].ID
+				}
+			}
+			rec := send(http.MethodGet, "/api/sites/"+siteID+"/portscan/history/"+historyEntryID+"/export?format=csv", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET /api/sites/{id}/portscan/history/{entryId}/export status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/sites/{id}/recon/dns-bulk": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/recon/dns-bulk", []byte(`{"names":["example.com"],"timeout_ms":100}`), "application/json")
+		},
+		"POST /api/sites/{id}/recon/dns-query": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/recon/dns-query", []byte(`{"name":"example.com","timeout_ms":100}`), "application/json")
+		},
+		"POST /api/sites/{id}/recon/udp-probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/recon/udp-probe", []byte(`{"host":"127.0.0.1","port":53,"timeout_ms":100}`), "application/json")
+		},
+		"POST /api/sites/{id}/recon/smb-probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/recon/smb-probe", []byte(`{"host":"127.0.0.1","port":445,"timeout_ms":100}`), "application/json")
+		},
+		"POST /api/sites/{id}/recon/netbios-probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/recon/netbios-probe", []byte(`{"host":"127.0.0.1","port":137,"timeout_ms":100}`), "application/json")
+		},
+		"POST /api/sites/{id}/recon/oxid-probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/recon/oxid-probe", []byte(`{"host":"127.0.0.1","port":135,"timeout_ms":100}`), "application/json")
+		},
+		"POST /api/sites/{id}/recon/ms17-probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/recon/ms17-probe", []byte(`{"host":"127.0.0.1","port":445,"timeout_ms":100}`), "application/json")
+		},
 		"POST /api/portscan/presets": func() {
 			rec := send(http.MethodPost, "/api/portscan/presets", []byte(`{"name":"Audit Preset","risk_level":"high","ports":[8443]}`), "application/json")
 			if rec.Code != http.StatusCreated {
@@ -1032,6 +1113,17 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"PUT /api/sites/{id}/privilege/preferences",
 		"POST /api/sites/{id}/portscan",
 		"POST /api/portscan/presets",
+		"POST /api/sites/{id}/portscan/cidr",
+		"POST /api/sites/{id}/portscan/cidr/{taskId}/cancel",
+		"POST /api/sites/{id}/recon/dns-bulk",
+		"POST /api/sites/{id}/recon/dns-query",
+		"POST /api/sites/{id}/recon/udp-probe",
+		"POST /api/sites/{id}/recon/smb-probe",
+		"POST /api/sites/{id}/recon/netbios-probe",
+		"POST /api/sites/{id}/recon/oxid-probe",
+		"POST /api/sites/{id}/recon/ms17-probe",
+		"GET /api/sites/{id}/portscan/history/export",
+		"GET /api/sites/{id}/portscan/history/{entryId}/export",
 		"PATCH /api/portscan/presets/{id}",
 		"DELETE /api/portscan/presets/{id}",
 		"POST /api/portscan/presets/reset",
@@ -1153,6 +1245,18 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 		{"store already running", store.ErrAlreadyRunning, http.StatusConflict, "already_running"},
 		{"store idempotency clash", store.ErrIdempotencyClash, http.StatusConflict, "idempotency_conflict"},
 		{"site archived", app.ErrSiteArchived, http.StatusConflict, "site_archived"},
+		{"recon net disabled", &recon.Error{Code: "net_disabled", Message: "disabled"}, http.StatusForbidden, "net_disabled"},
+		{"recon com unavailable", &recon.Error{Code: "com_unavailable", Message: "no com"}, http.StatusForbidden, "com_unavailable"},
+		{"recon unsupported runtime", &recon.Error{Code: "unsupported_runtime", Message: "no runtime"}, http.StatusForbidden, "unsupported_runtime"},
+		{"recon timeout", &recon.Error{Code: "timeout", Message: "timeout"}, http.StatusGatewayTimeout, "timeout"},
+		{"recon dns timeout", &recon.Error{Code: "dns_timeout", Message: "dns timeout"}, http.StatusGatewayTimeout, "dns_timeout"},
+		{"recon scan timeout", &recon.Error{Code: "scan_timeout", Message: "scan timeout"}, http.StatusGatewayTimeout, "scan_timeout"},
+		{"recon query timeout", &recon.Error{Code: "query_timeout", Message: "query timeout"}, http.StatusGatewayTimeout, "query_timeout"},
+		{"recon resolve failed", &recon.Error{Code: "resolve_failed", Message: "resolve failed"}, http.StatusBadGateway, "resolve_failed"},
+		{"recon dns error", &recon.Error{Code: "dns_error", Message: "dns error"}, http.StatusBadGateway, "dns_error"},
+		{"recon scan failed", &recon.Error{Code: "scan_failed", Message: "scan failed"}, http.StatusBadGateway, "scan_failed"},
+		{"recon plugin exec failed", &recon.Error{Code: "plugin_exec_failed", Message: "exec failed"}, http.StatusBadGateway, "plugin_exec_failed"},
+		{"recon invalid argument", &recon.Error{Code: "invalid_argument", Message: "bad arg"}, http.StatusBadRequest, "invalid_argument"},
 		{"mcp key not configured", app.ErrMCPKeyNotConfigured, http.StatusPreconditionFailed, "mcp_key_not_configured"},
 		{"credential missing", app.ErrCredentialMissing, http.StatusPreconditionFailed, "credential_missing"},
 		{"credential unbound", app.ErrCredentialUnbound, http.StatusPreconditionFailed, "credential_unbound"},

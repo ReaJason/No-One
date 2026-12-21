@@ -318,3 +318,666 @@ test('api.exportActivity and api.fileDownloadBrowser propagate save picker saved
   const savedDownload = await api.fileDownloadBrowser('s1', '/tmp/probe.txt');
   assert.deepEqual(savedDownload, { status: 'saved', path: '/tmp/exported.json' });
 });
+
+test('api port scan enhancement, CIDR, history export, recon actions, OPSEC headers and error mapping', async (t) => {
+  const { OPSEC_WARNING_EVENT } = await import('./lib/opsec.ts');
+  const scanResponse: import('./types.ts').PortScanResponse = {
+    ip: '127.0.0.1',
+    open_ports: [80, 1900],
+    findings: [
+      {
+        port: 80,
+        service: 'http',
+        category: 'web',
+        risk_level: 'high',
+        common_risk: true,
+      },
+    ],
+    summary: {
+      total_requested: 2,
+      checked_count: 2,
+      open_count: 2,
+      critical_count: 0,
+      high_count: 1,
+      medium_count: 0,
+      info_count: 0,
+      banner_count: 1,
+      fingerprint_count: 1,
+      udp_probe_count: 1,
+      udp_responded_count: 1,
+    },
+    backend: 'node',
+    duration_ms: 12,
+    enhanced: true,
+    banners: [
+      {
+        port: 80,
+        banner: 'Server: nginx/1.25.0',
+        raw_hex: '6e67696e782f312e3235',
+        bytes_read: 20,
+        duration_ms: 2,
+      },
+    ],
+    fingerprints: [
+      {
+        port: 80,
+        service: 'http',
+        product: 'nginx',
+        version: '1.25.0',
+        confidence: 'high',
+        evidence: ['Server header'],
+      },
+    ],
+    udp_probes: [
+      {
+        action: 'udp_probe',
+        backend: 'node',
+        host: '127.0.0.1',
+        port: 1900,
+        status: 'responded',
+        sent_hex: '70696e67',
+        sent_bytes: 4,
+        response_hex: '706f6e67',
+        response_bytes: 4,
+        response_text: 'pong',
+        source: 'udp',
+        service: 'ssdp',
+        duration_ms: 3,
+      },
+    ],
+    responded_udp_ports: [1900],
+  };
+  const cidrTask: import('./types.ts').PortScanCIDRTask = {
+    id: 'task/1',
+    site_id: 's1',
+    created_at: '2026-12-21T00:00:00Z',
+    updated_at: '2026-12-21T00:00:02Z',
+    finished_at: '2026-12-21T00:00:02Z',
+    status: 'completed',
+    cidr: '127.0.0.0/30',
+    network: '127.0.0.0/30',
+    host_count: 2,
+    completed_hosts: 2,
+    total_ports: 4,
+    checked_ports: 4,
+    open_host_count: 1,
+    open_port_count: 2,
+    request: {
+      cidr: '127.0.0.0/30',
+      ports: [80, 1900],
+      grab_banners: true,
+      fingerprint: true,
+      udp_probe_ports: [1900],
+    },
+    results: [
+      {
+        host: '127.0.0.1',
+        status: 'ok',
+        open_ports: [80, 1900],
+        open_count: 2,
+        checked_count: 2,
+        backend: 'node',
+        duration_ms: 12,
+        enhanced: true,
+        banner_count: 1,
+        fingerprint_count: 1,
+        udp_probe_count: 1,
+        udp_responded_count: 1,
+        response: scanResponse,
+      },
+    ],
+    history_entry_id: 'hist-1',
+  };
+  const historyEntry: import('./types.ts').PortScanHistoryEntry = {
+    id: 'hist 1',
+    site_id: 's1',
+    created_at: '2026-12-21T00:00:00Z',
+    target_ip: '127.0.0.1',
+    target_cidr: '127.0.0.0/30',
+    task_id: 'task/1',
+    ports_expr: '80,1900',
+    include_common: false,
+    timeout_ms: 500,
+    concurrency: 8,
+    open_count: 2,
+    checked_count: 2,
+    duration_ms: 12,
+    enhanced: true,
+    banner_count: 1,
+    fingerprint_count: 1,
+    udp_probe_count: 1,
+    udp_responded_count: 1,
+    response: scanResponse,
+  };
+  const dnsBulkResult: import('./types.ts').DNSBulkResult = {
+    action: 'dns_bulk',
+    backend: 'node',
+    record_type: 'A',
+    server: '127.0.0.1',
+    server_port: 53,
+    total: 2,
+    resolved: 1,
+    failed: 1,
+    duration_ms: 8,
+    results: [
+      {
+        name: 'alpha.recon.test',
+        status: 'ok',
+        rcode: 0,
+        rcode_name: 'NOERROR',
+        answers: [{ name: 'alpha.recon.test', type: 'A', ttl: 60, data: '10.20.30.40' }],
+        duration_ms: 2,
+      },
+      {
+        name: 'missing.recon.test',
+        status: 'nxdomain',
+        rcode: 3,
+        rcode_name: 'NXDOMAIN',
+        duration_ms: 3,
+      },
+    ],
+  };
+  const dnsQueryResult: import('./types.ts').DNSQueryResult = {
+    action: 'dns_query',
+    backend: 'node',
+    query: 'alpha.recon.test',
+    record_type: 'A',
+    server: '127.0.0.1',
+    server_port: 53,
+    status: 'noerror',
+    rcode: 0,
+    rcode_name: 'NOERROR',
+    answers: [{ name: 'alpha.recon.test', type: 'A', ttl: 60, data: '10.20.30.40' }],
+    authorities: [],
+    additionals: [],
+    truncated: false,
+    duration_ms: 2,
+  };
+  const udpResult: import('./types.ts').UDPProbeResult = {
+    action: 'udp_probe',
+    backend: 'node',
+    host: '127.0.0.1',
+    port: 53,
+    status: 'responded',
+    sent_hex: '68656c6c6f',
+    sent_bytes: 5,
+    response_hex: '6563686f3a68656c6c6f',
+    response_bytes: 10,
+    response_text: 'echo:hello',
+    source: 'udp',
+    service: 'echo',
+    duration_ms: 3,
+  };
+  const smbResult: import('./types.ts').SMBProbeResult = {
+    action: 'smb_probe',
+    backend: 'node',
+    host: '127.0.0.1',
+    port: 445,
+    status: 'ok',
+    smb_version: 'SMB 3.0.2',
+    dialect: 'SMB 3.0.2',
+    dialect_id: 770,
+    signing_enabled: true,
+    signing_required: false,
+    server_guid: '00112233-4455-6677-8899-aabbccddeeff',
+    duration_ms: 5,
+  };
+  const netbiosResult: import('./types.ts').NetBIOSProbeResult = {
+    action: 'netbios_probe',
+    backend: 'node',
+    host: '127.0.0.1',
+    port: 137,
+    status: 'ok',
+    name_count: 2,
+    netbios_name: 'RECON-FIXTURE',
+    workgroup: 'WORKGROUP',
+    names: [
+      { name: 'RECON-FIXTURE', suffix: 0, flags: 1024, group: false },
+      { name: 'WORKGROUP', suffix: 0, flags: 33792, group: true },
+    ],
+    mac_address: '02:11:22:33:44:55',
+    statistics: [0, 100, 200, 300, 400, 500],
+    duration_ms: 4,
+  };
+  const oxidResult: import('./types.ts').OXIDProbeResult = {
+    action: 'oxid_probe',
+    backend: 'node',
+    host: '127.0.0.1',
+    port: 135,
+    status: 'ok',
+    interface_uuid: '8a885d04-1ceb-11c9-9fe8-08002b104860',
+    interface_version: '2.0',
+    binding_ack_result: 0,
+    server_alive: true,
+    evidence: ['bind_ack'],
+    duration_ms: 6,
+  };
+  const ms17Result: import('./types.ts').MS17ProbeResult = {
+    action: 'ms17_probe',
+    backend: 'node',
+    host: '127.0.0.1',
+    port: 445,
+    status: 'vulnerable',
+    vulnerable: true,
+    access_denied: false,
+    nt_status: -1073740283,
+    nt_status_hex: '0xc0000205',
+    nt_status_name: 'STATUS_INSUFF_SERVER_RESOURCES',
+    smb1_negotiated: true,
+    session_setup: true,
+    tree_connect: true,
+    pipe_probe_sent: true,
+    duration_ms: 7,
+  };
+
+  const calls: Array<{
+    method: string;
+    path: string;
+    search: string;
+    token: string;
+    json: unknown;
+  }> = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      let parsedBody: unknown = null;
+      if (rawBody) {
+        try {
+          parsedBody = JSON.parse(rawBody);
+        } catch {
+          parsedBody = rawBody;
+        }
+      }
+      const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const tokenHeader = Object.entries(req.headers).find(([key]) =>
+        key.toLowerCase().endsWith('-token')
+      )?.[1];
+      calls.push({
+        method: req.method ?? '',
+        path: parsedUrl.pathname,
+        search: parsedUrl.search,
+        token: Array.isArray(tokenHeader) ? tokenHeader[0] : (tokenHeader ?? ''),
+        json: parsedBody,
+      });
+      const sendJson = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+        res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
+        res.end(JSON.stringify(body));
+      };
+      const path = parsedUrl.pathname;
+
+      if (path === '/api/desktop/save-file') {
+        const payload = parsedBody as { filename?: string };
+        sendJson(200, {
+          saved: true,
+          canceled: false,
+          path: `/tmp/${payload.filename ?? 'download.bin'}`,
+        });
+        return;
+      }
+      if (path.startsWith('/api/sites/s-err/recon/')) {
+        sendJson(422, {
+          error_code: 'invalid_host',
+          error_message: 'host is invalid',
+        });
+        return;
+      }
+      if (path === '/api/sites/s1/portscan' && req.method === 'POST') {
+        sendJson(200, scanResponse);
+        return;
+      }
+      if (path === '/api/sites/s1/portscan/history/export') {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Content-Disposition': 'attachment; filename="portscan-history-s1.json"',
+          'X-Export-Count': '3',
+        });
+        res.end('{"entries":[]}');
+        return;
+      }
+      if (path === '/api/sites/s1/portscan/history/hist%201/export') {
+        res.writeHead(200, {
+          'Content-Type': 'text/csv',
+          'Content-Disposition': 'attachment; filename="entry-report.csv"',
+          'X-Export-Count': '1',
+        });
+        res.end('port,service\n80,http\n');
+        return;
+      }
+      if (path === '/api/sites/s1/portscan/history/hist%201') {
+        sendJson(200, { entry: historyEntry });
+        return;
+      }
+      if (path === '/api/sites/s1/portscan/history') {
+        sendJson(200, { entries: [historyEntry] });
+        return;
+      }
+      if (path === '/api/sites/s1/portscan/cidr' && req.method === 'POST') {
+        sendJson(200, { task: { ...cidrTask, status: 'queued', results: [] } });
+        return;
+      }
+      if (path === '/api/sites/s1/portscan/cidr' && req.method === 'GET') {
+        sendJson(200, { tasks: [cidrTask] });
+        return;
+      }
+      if (path === '/api/sites/s1/portscan/cidr/task%2F1/cancel') {
+        sendJson(200, { task: { ...cidrTask, status: 'cancelled' } });
+        return;
+      }
+      if (path === '/api/sites/s1/portscan/cidr/task%2F1') {
+        sendJson(200, { task: cidrTask });
+        return;
+      }
+      if (path === '/api/sites/s1/recon/dns-bulk') {
+        sendJson(200, dnsBulkResult);
+        return;
+      }
+      if (path === '/api/sites/s1/recon/dns-query') {
+        sendJson(200, dnsQueryResult);
+        return;
+      }
+      if (path === '/api/sites/s1/recon/udp-probe') {
+        sendJson(200, udpResult);
+        return;
+      }
+      if (path === '/api/sites/s1/recon/smb-probe') {
+        sendJson(200, smbResult);
+        return;
+      }
+      if (path === '/api/sites/s1/recon/netbios-probe') {
+        sendJson(200, netbiosResult);
+        return;
+      }
+      if (path === '/api/sites/s1/recon/oxid-probe') {
+        sendJson(200, oxidResult, {
+          'X-NoOne-OPSEC': 'no-opsec',
+          'X-NoOne-OPSEC-Operation': 'net.oxid_probe',
+        });
+        return;
+      }
+      if (path === '/api/sites/s1/recon/ms17-probe') {
+        sendJson(200, ms17Result);
+        return;
+      }
+      sendJson(404, { error_code: 'not_found', error_message: 'not found' });
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  const apiBaseURL = `http://127.0.0.1:${port}`;
+
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const prevDocument = (globalThis as { document?: unknown }).document;
+  const fakeWindow = Object.assign(new EventTarget(), {
+    location: { hostname: '127.0.0.1', hash: '', pathname: '/', search: '' },
+    history: { replaceState: () => {} },
+    __NOONE__: { apiBaseURL, token: 'tok-net' },
+  });
+  Object.defineProperty(globalThis, 'window', {
+    value: fakeWindow,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    value: { querySelector: () => null },
+    configurable: true,
+    writable: true,
+  });
+  const opsecEvents: unknown[] = [];
+  fakeWindow.addEventListener(OPSEC_WARNING_EVENT, (event) => {
+    opsecEvents.push((event as CustomEvent).detail);
+  });
+
+  t.after(async () => {
+    if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else
+      Object.defineProperty(globalThis, 'window', {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+    if (prevDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else
+      Object.defineProperty(globalThis, 'document', {
+        value: prevDocument,
+        configurable: true,
+        writable: true,
+      });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  const enhancedRequest: import('./types.ts').PortScanRequest = {
+    ip: '127.0.0.1',
+    ports: [80, 1900],
+    include_common_risk_ports: false,
+    timeout_ms: 500,
+    concurrency: 8,
+    grab_banners: true,
+    fingerprint: true,
+    banner_timeout_ms: 200,
+    banner_max_bytes: 1024,
+    udp_probe_ports: [1900],
+    udp_payload_text: 'ping',
+    udp_timeout_ms: 300,
+    udp_max_bytes: 512,
+    enhanced_budget_ms: 3000,
+  };
+  const scanResult = await api.scanSitePorts('s1', enhancedRequest);
+  assert.deepEqual(scanResult, scanResponse);
+  const scanCall = calls.at(-1);
+  assert.equal(scanCall?.method, 'POST');
+  assert.equal(scanCall?.path, '/api/sites/s1/portscan');
+  assert.equal(scanCall?.token, 'tok-net');
+  assert.deepEqual(scanCall?.json, enhancedRequest);
+
+  const filtered = await api.listSitePortScanHistoryFiltered('s1', {
+    limit: 25,
+    offset: 5,
+    query: ' web ',
+    status: 'error',
+    mode: 'enhanced',
+    task_id: ' task/1 ',
+    from: '2026-12-01',
+    to: '2026-12-21T00:00:00Z',
+  });
+  assert.deepEqual(filtered, { entries: [historyEntry] });
+  const listCall = calls.at(-1);
+  assert.equal(listCall?.method, 'GET');
+  assert.equal(listCall?.path, '/api/sites/s1/portscan/history');
+  const listParams = new URLSearchParams(listCall?.search);
+  assert.equal(listParams.get('limit'), '25');
+  assert.equal(listParams.get('offset'), '5');
+  assert.equal(listParams.get('q'), 'web');
+  assert.equal(listParams.get('status'), 'error');
+  assert.equal(listParams.get('mode'), 'enhanced');
+  assert.equal(listParams.get('task_id'), 'task/1');
+  assert.equal(listParams.get('from'), '2026-12-01');
+  assert.equal(listParams.get('to'), '2026-12-21T00:00:00Z');
+
+  const entryDetail = await api.getSitePortScanHistoryEntry('s1', 'hist 1');
+  assert.deepEqual(entryDetail, { entry: historyEntry });
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/portscan/history/hist%201');
+
+  const cidrRequest: import('./types.ts').PortScanCIDRRequest = {
+    cidr: '127.0.0.0/30',
+    ports: [80, 1900],
+    timeout_ms: 500,
+    concurrency: 8,
+    grab_banners: true,
+    fingerprint: true,
+    udp_probe_ports: [1900],
+    udp_payload_hex: '70696e67',
+  };
+  const started = await api.startSitePortScanCIDR('s1', cidrRequest);
+  assert.equal(started.task.id, 'task/1');
+  assert.equal(started.task.status, 'queued');
+  assert.equal(calls.at(-1)?.method, 'POST');
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/portscan/cidr');
+  assert.deepEqual(calls.at(-1)?.json, cidrRequest);
+
+  const taskList = await api.listSitePortScanCIDRTasks('s1', 5);
+  assert.deepEqual(taskList, { tasks: [cidrTask] });
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/portscan/cidr');
+  assert.equal(calls.at(-1)?.search, '?limit=5');
+
+  const taskDetail = await api.getSitePortScanCIDRTask('s1', 'task/1');
+  assert.deepEqual(taskDetail, { task: cidrTask });
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/portscan/cidr/task%2F1');
+
+  const cancelled = await api.cancelSitePortScanCIDRTask('s1', 'task/1');
+  assert.equal(cancelled.task.status, 'cancelled');
+  assert.equal(calls.at(-1)?.method, 'POST');
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/portscan/cidr/task%2F1/cancel');
+
+  const historyExport = await api.exportSitePortScanHistory(
+    's1',
+    { query: 'web', status: 'error', mode: 'cidr', task_id: 'task/1' },
+    'json'
+  );
+  assert.deepEqual(historyExport, {
+    filename: 'portscan-history-s1.json',
+    count: 3,
+    format: 'json',
+    status: 'saved',
+    path: '/tmp/portscan-history-s1.json',
+  });
+  const exportCall = calls.find((call) => call.path === '/api/sites/s1/portscan/history/export');
+  assert.ok(exportCall);
+  const exportParams = new URLSearchParams(exportCall.search);
+  assert.equal(exportParams.get('format'), 'json');
+  assert.equal(exportParams.get('q'), 'web');
+  assert.equal(exportParams.get('status'), 'error');
+  assert.equal(exportParams.get('mode'), 'cidr');
+  assert.equal(exportParams.get('task_id'), 'task/1');
+  const historySaveCall = calls.find((call) => call.path === '/api/desktop/save-file');
+  assert.deepEqual(
+    {
+      filename: (historySaveCall?.json as { filename?: string } | undefined)?.filename,
+      encoding: (historySaveCall?.json as { encoding?: string } | undefined)?.encoding,
+      content: Buffer.from(
+        (historySaveCall?.json as { content?: string } | undefined)?.content ?? '',
+        'base64'
+      ).toString('utf8'),
+    },
+    {
+      filename: 'portscan-history-s1.json',
+      encoding: 'base64',
+      content: '{"entries":[]}',
+    }
+  );
+
+  const beforeEntryExportCalls = calls.length;
+  const entryExport = await api.exportSitePortScanHistoryEntry('s1', 'hist 1', 'csv');
+  assert.deepEqual(entryExport, {
+    filename: 'entry-report.csv',
+    count: 1,
+    format: 'csv',
+    status: 'saved',
+    path: '/tmp/entry-report.csv',
+  });
+  const entryExportCall = calls
+    .slice(beforeEntryExportCalls)
+    .find((call) => call.path === '/api/sites/s1/portscan/history/hist%201/export');
+  assert.ok(entryExportCall);
+  assert.equal(new URLSearchParams(entryExportCall.search).get('format'), 'csv');
+  const entrySaveCall = calls
+    .slice(beforeEntryExportCalls)
+    .find((call) => call.path === '/api/desktop/save-file');
+  assert.equal(
+    Buffer.from(
+      (entrySaveCall?.json as { content?: string } | undefined)?.content ?? '',
+      'base64'
+    ).toString('utf8'),
+    'port,service\n80,http\n'
+  );
+
+  const dnsBulkReq: import('./types.ts').ReconDNSBulkRequest = {
+    names: ['alpha.recon.test', 'missing.recon.test'],
+    record_type: 'A',
+    server: '127.0.0.1',
+    server_port: 53,
+    timeout_ms: 1500,
+    concurrency: 4,
+  };
+  assert.deepEqual(await api.reconDNSBulk('s1', dnsBulkReq), dnsBulkResult);
+  assert.equal(calls.at(-1)?.method, 'POST');
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/recon/dns-bulk');
+  assert.deepEqual(calls.at(-1)?.json, dnsBulkReq);
+
+  const dnsQueryReq: import('./types.ts').ReconDNSQueryRequest = {
+    name: 'alpha.recon.test',
+    record_type: 'A',
+    server: '127.0.0.1',
+    server_port: 53,
+    timeout_ms: 1500,
+  };
+  assert.deepEqual(await api.reconDNSQuery('s1', dnsQueryReq), dnsQueryResult);
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/recon/dns-query');
+  assert.deepEqual(calls.at(-1)?.json, dnsQueryReq);
+
+  const udpReq: import('./types.ts').ReconUDPProbeRequest = {
+    host: '127.0.0.1',
+    port: 53,
+    payload_text: 'hello',
+    timeout_ms: 500,
+    max_bytes: 1024,
+  };
+  assert.deepEqual(await api.reconUDPProbe('s1', udpReq), udpResult);
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/recon/udp-probe');
+  assert.deepEqual(calls.at(-1)?.json, udpReq);
+
+  const hostPortReq: import('./types.ts').ReconHostPortRequest = {
+    host: '127.0.0.1',
+    port: 445,
+    timeout_ms: 1000,
+  };
+  assert.deepEqual(await api.reconSMBProbe('s1', hostPortReq), smbResult);
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/recon/smb-probe');
+  assert.deepEqual(calls.at(-1)?.json, hostPortReq);
+
+  const netbiosReq: import('./types.ts').ReconHostPortRequest = {
+    host: '127.0.0.1',
+    port: 137,
+    timeout_ms: 1000,
+  };
+  assert.deepEqual(await api.reconNetBIOSProbe('s1', netbiosReq), netbiosResult);
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/recon/netbios-probe');
+  assert.deepEqual(calls.at(-1)?.json, netbiosReq);
+
+  assert.equal(opsecEvents.length, 0);
+  const oxidReq: import('./types.ts').ReconHostPortRequest = {
+    host: '127.0.0.1',
+    port: 135,
+    timeout_ms: 1000,
+  };
+  assert.deepEqual(await api.reconOXIDProbe('s1', oxidReq), oxidResult);
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/recon/oxid-probe');
+  assert.deepEqual(calls.at(-1)?.json, oxidReq);
+  assert.deepEqual(opsecEvents, [{ operation: 'net.oxid_probe' }]);
+
+  const ms17Req: import('./types.ts').ReconHostPortRequest = {
+    host: '127.0.0.1',
+    port: 445,
+    timeout_ms: 1000,
+  };
+  assert.deepEqual(await api.reconMS17Probe('s1', ms17Req), ms17Result);
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/recon/ms17-probe');
+  assert.deepEqual(calls.at(-1)?.json, ms17Req);
+  assert.equal(opsecEvents.length, 1);
+
+  await assert.rejects(
+    () => api.reconMS17Probe('s-err', ms17Req),
+    (err: unknown) => {
+      assert.ok(err instanceof ApiError);
+      assert.equal(err.code, 'invalid_host');
+      assert.equal(err.message, 'host is invalid');
+      assert.equal(err.status, 422);
+      return true;
+    }
+  );
+
+  assert.ok(calls.every((call) => call.token === 'tok-net'));
+  assert.ok(calls.every((call) => call.path.startsWith('/api/')));
+});

@@ -46,6 +46,16 @@ type ScanRequest struct {
 	IncludeCommonRiskPorts bool   `json:"include_common_risk_ports,omitempty"`
 	TimeoutMS              int    `json:"timeout_ms,omitempty"`
 	Concurrency            int    `json:"concurrency,omitempty"`
+	GrabBanners            bool   `json:"grab_banners,omitempty"`
+	Fingerprint            bool   `json:"fingerprint,omitempty"`
+	BannerTimeoutMS        int    `json:"banner_timeout_ms,omitempty"`
+	BannerMaxBytes         int    `json:"banner_max_bytes,omitempty"`
+	UDPProbePorts          []int  `json:"udp_probe_ports,omitempty"`
+	UDPPayloadHex          string `json:"udp_payload_hex,omitempty"`
+	UDPPayloadText         string `json:"udp_payload_text,omitempty"`
+	UDPTimeoutMS           int    `json:"udp_timeout_ms,omitempty"`
+	UDPMaxBytes            int    `json:"udp_max_bytes,omitempty"`
+	EnhancedBudgetMS       int    `json:"enhanced_budget_ms,omitempty"`
 }
 
 type PortFinding struct {
@@ -57,31 +67,51 @@ type PortFinding struct {
 }
 
 type ScanSummary struct {
-	TotalRequested int `json:"total_requested"`
-	CheckedCount   int `json:"checked_count"`
-	OpenCount      int `json:"open_count"`
-	CriticalCount  int `json:"critical_count"`
-	HighCount      int `json:"high_count"`
-	MediumCount    int `json:"medium_count"`
-	InfoCount      int `json:"info_count"`
+	TotalRequested    int `json:"total_requested"`
+	CheckedCount      int `json:"checked_count"`
+	OpenCount         int `json:"open_count"`
+	CriticalCount     int `json:"critical_count"`
+	HighCount         int `json:"high_count"`
+	MediumCount       int `json:"medium_count"`
+	InfoCount         int `json:"info_count"`
+	BannerCount       int `json:"banner_count,omitempty"`
+	FingerprintCount  int `json:"fingerprint_count,omitempty"`
+	UDPProbeCount     int `json:"udp_probe_count,omitempty"`
+	UDPRespondedCount int `json:"udp_responded_count,omitempty"`
 }
 
 type ScanResponse struct {
-	IP         string        `json:"ip"`
-	OpenPorts  []int         `json:"open_ports"`
-	Findings   []PortFinding `json:"findings"`
-	Summary    ScanSummary   `json:"summary"`
-	Backend    string        `json:"backend"`
-	DurationMS int64         `json:"duration_ms"`
-	Truncated  bool          `json:"truncated,omitempty"`
+	IP                string               `json:"ip"`
+	OpenPorts         []int                `json:"open_ports"`
+	Findings          []PortFinding        `json:"findings"`
+	Summary           ScanSummary          `json:"summary"`
+	Backend           string               `json:"backend"`
+	DurationMS        int64                `json:"duration_ms"`
+	Truncated         bool                 `json:"truncated,omitempty"`
+	Enhanced          bool                 `json:"enhanced,omitempty"`
+	Banners           []BannerCapture      `json:"banners,omitempty"`
+	Fingerprints      []ServiceFingerprint `json:"fingerprints,omitempty"`
+	UDPProbes         []UDPProbeResult     `json:"udp_probes,omitempty"`
+	RespondedUDPPorts []int                `json:"responded_udp_ports,omitempty"`
 }
 
 type NormalizedScan struct {
-	IP          string
-	Ports       []int
-	TimeoutMS   int
-	Concurrency int
-	DeadlineMS  int
+	IP               string
+	Ports            []int
+	TimeoutMS        int
+	Concurrency      int
+	DeadlineMS       int
+	Enhanced         bool
+	GrabBanners      bool
+	Fingerprint      bool
+	BannerTimeoutMS  int
+	BannerMaxBytes   int
+	UDPProbePorts    []int
+	UDPPayloadHex    string
+	UDPPayload       []byte
+	UDPTimeoutMS     int
+	UDPMaxBytes      int
+	EnhancedBudgetMS int
 }
 
 func ValidateTargetIP(raw string) (string, error) {
@@ -232,12 +262,27 @@ func NormalizeRequestWithCatalog(req ScanRequest, catalog []RiskPortSpec) (Norma
 	estDeadline := batches*timeoutMS + 2500
 	deadlineMS := min(max(DefaultDeadlineMS, estDeadline), MaxDeadlineMS)
 
+	enhanced, err := normalizeEnhancement(req)
+	if err != nil {
+		return NormalizedScan{}, err
+	}
 	return NormalizedScan{
-		IP:          ip,
-		Ports:       ports,
-		TimeoutMS:   timeoutMS,
-		Concurrency: conc,
-		DeadlineMS:  deadlineMS,
+		IP:               ip,
+		Ports:            ports,
+		TimeoutMS:        timeoutMS,
+		Concurrency:      conc,
+		DeadlineMS:       deadlineMS,
+		Enhanced:         enhanced.Enabled,
+		GrabBanners:      enhanced.GrabBanners,
+		Fingerprint:      enhanced.Fingerprint,
+		BannerTimeoutMS:  enhanced.BannerTimeoutMS,
+		BannerMaxBytes:   enhanced.BannerMaxBytes,
+		UDPProbePorts:    enhanced.UDPProbePorts,
+		UDPPayloadHex:    enhanced.UDPPayloadHex,
+		UDPPayload:       enhanced.UDPPayload,
+		UDPTimeoutMS:     enhanced.UDPTimeoutMS,
+		UDPMaxBytes:      enhanced.UDPMaxBytes,
+		EnhancedBudgetMS: enhanced.EnhancedBudgetMS,
 	}, nil
 }
 
@@ -418,6 +463,29 @@ func (c *Client) ScanWithCatalogContext(ctx context.Context, req ScanRequest, ca
 		"d":  int32(norm.DeadlineMS),
 	}
 	pluginTimeout := min(uint32(norm.DeadlineMS+4000), session.MaxTimeoutMS)
+	if norm.Enhanced {
+		budget := norm.EnhancedBudgetMS
+		if norm.DeadlineMS+budget > 26000 {
+			budget = max(MinEnhancedBudgetMS, 26000-norm.DeadlineMS)
+		}
+		args["eh"] = int32(budget)
+		if norm.GrabBanners {
+			args["gb"] = "1"
+			args["bt"] = int32(norm.BannerTimeoutMS)
+			args["bb"] = int32(norm.BannerMaxBytes)
+		}
+		if norm.Fingerprint {
+			args["fp"] = "1"
+		}
+		if len(norm.UDPProbePorts) > 0 {
+			args["ud"] = "1"
+			args["up"] = PackPorts(norm.UDPProbePorts)
+			args["uh"] = norm.UDPPayloadHex
+			args["ut"] = int32(norm.UDPTimeoutMS)
+			args["um"] = int32(norm.UDPMaxBytes)
+		}
+		pluginTimeout = min(uint32(norm.DeadlineMS+budget+2000), session.MaxTimeoutMS)
+	}
 
 	resp, err := c.pc.InvokePlugin(ctx, session.PluginExecRequest{
 		PluginID:  PluginID,
@@ -448,7 +516,13 @@ func (c *Client) ScanWithCatalogContext(ctx context.Context, req ScanRequest, ca
 	}
 	backend := ntlv.ScalarString(resp.Data["b"])
 
-	return BuildResponseWithCatalog(norm.IP, norm.Ports, openPorts, checked, backend, dur, catalog), nil
+	result := BuildResponseWithCatalog(norm.IP, norm.Ports, openPorts, checked, backend, dur, catalog)
+	if norm.Enhanced {
+		if err := applyEnhancedResponseData(result, resp.Data, norm); err != nil {
+			return nil, &Error{Code: "decode_failed", Message: err.Error()}
+		}
+	}
+	return result, nil
 }
 
 func decodeScanResponseData(data map[string]any, fallbackDurMS int64) ([]int, int, int64, error) {

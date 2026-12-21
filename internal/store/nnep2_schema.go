@@ -230,6 +230,12 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"ip":{"type":"string"},"ports":{"type":"array","items":{"type":"integer"}},"timeout_ms":{"type":"integer"}}}`,
 		},
 		{
+			PluginID: "net.recon", Version: "1.0.0",
+			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["dns_bulk","dns_query","udp_probe","smb_probe","netbios_probe","oxid_probe","ms17_probe"]},"host":{"type":"string"},"port":{"type":"integer"},"names":{"type":"array","items":{"type":"string"}},"record_type":{"type":"string"},"server":{"type":"string"},"timeout_ms":{"type":"integer"}}}`,
+		},
+		{
 			PluginID: "sys.proc_net", Version: "1.0.0",
 			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},

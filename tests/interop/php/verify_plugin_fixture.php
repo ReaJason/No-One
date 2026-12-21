@@ -39,6 +39,7 @@ $fs = file_get_contents($plugins . 'fs_manager/php/fs_manager.php');
 $cmd = file_get_contents($plugins . 'cmd_exec/php/cmd_exec.php');
 $diag = file_get_contents($plugins . 'diag_sys_info/php/diag_sys_info.php');
 $portScan = file_get_contents($plugins . 'port_scan/php/port_scan.php');
+$recon = file_get_contents($plugins . 'recon/php/recon.php');
 $dbManager = file_get_contents($plugins . 'db_manager/php/db_manager.php');
 $dbInspector = file_get_contents($plugins . 'db_inspector/php/db_inspector.php');
 $archivePack = file_get_contents($plugins . 'archive_pack/php/archive_pack.php');
@@ -114,6 +115,163 @@ $psRes = callPlugin($node, array('_name' => 'port_scan', 'op' => 'plugin_exec', 
 fclose($openSrv);
 assertPlugin($psRes['data']['ok'] === '1' && $psRes['data']['b'] === 'stream' && $psRes['data']['n'] === '2', 'net.port_scan status mismatch');
 assertPlugin(isset($psRes['data']['o']) && $psRes['data']['o']->data === pack('n', $openPort), 'net.port_scan open port mismatch');
+$reconBad = callPlugin($node, array('_name' => 'recon_bad_action', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($recon), 'sha256' => new NoOneBytes(hash('sha256', $recon, true)), 'cache' => true, 'args' => array('a' => 'bogus_action')), $now, $counter);
+assertPlugin($reconBad['data']['ok'] === '0' && $reconBad['data']['error_code'] === 'invalid_action', 'php net.recon invalid action mismatch');
+$udpSrv = stream_socket_server('tcp://127.0.0.1:0', $udpEn, $udpEs);
+$udpName = stream_socket_get_name($udpSrv, false);
+$closedUdpPort = (int) substr($udpName, strrpos($udpName, ':') + 1);
+fclose($udpSrv);
+$reconUdp = callPlugin($node, array('_name' => 'recon_udp_probe', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'udp_probe', 'h' => '127.0.0.1', 'p' => $closedUdpPort, 'ph' => '00ff', 't' => 200, 'm' => 256)), $now, $counter);
+assertPlugin($reconUdp['data']['ok'] === '1' && $reconUdp['data']['b'] === 'php', 'php net.recon udp_probe status mismatch');
+$reconUdpObj = json_decode($reconUdp['data']['result'], true);
+assertPlugin(is_array($reconUdpObj) && $reconUdpObj['action'] === 'udp_probe' && $reconUdpObj['sent_bytes'] === 2 && isset($reconUdpObj['status']), 'php net.recon udp_probe payload mismatch');
+
+$netFixturePath = getenv('NOONE_NET_FIXTURE_CONFIG');
+$netFixture = ($netFixturePath && is_file($netFixturePath)) ? json_decode(file_get_contents($netFixturePath), true) : null;
+if (is_array($netFixture)) {
+    $nfPackPorts = function ($ports) { $b = ''; foreach ($ports as $p) $b .= pack('n', $p); return $b; };
+    $nfUnpackPorts = function ($bytes) { $out = array(); $n = strlen($bytes); for ($i = 0; $i + 1 < $n; $i += 2) { $u = unpack('n', substr($bytes, $i, 2)); $out[] = $u[1]; } return $out; };
+    $nfBytes = function ($v) { if (is_object($v) && isset($v->data)) return $v->data; return is_string($v) ? $v : ''; };
+    $nfOpenPorts = array($netFixture['http_banner_port'], $netFixture['ssh_banner_port'], $netFixture['mysql_banner_port'], $netFixture['redis_banner_port']);
+    sort($nfOpenPorts);
+    $nfScanPorts = array_merge($nfOpenPorts, array($netFixture['closed_tcp_port']));
+    $nfPs = callPlugin($node, array('_name' => 'port_scan_enhanced', 'op' => 'plugin_exec', 'plugin_id' => 'net.port_scan', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($portScan), 'cache' => true, 'args' => array(
+        'ip' => $netFixture['host'], 'p' => new NoOneBytes($nfPackPorts($nfScanPorts)), 't' => '800', 'c' => '16', 'eh' => '5000',
+        'gb' => '1', 'fp' => '1', 'ud' => '1', 'bt' => '1000', 'bb' => '2048',
+        'up' => new NoOneBytes($nfPackPorts(array($netFixture['udp_echo_port'], $netFixture['udp_silent_port']))),
+        'uh' => '68656c6c6f', 'ut' => '300', 'um' => '4096',
+    )), $now, $counter);
+    assertPlugin($nfPs['data']['ok'] === '1', 'php enhanced scan failed: ' . json_encode($nfPs['data']));
+    assertPlugin($nfPs['data']['n'] === (string) count($nfScanPorts), 'php enhanced checked count mismatch');
+    assertPlugin($nfUnpackPorts($nfBytes($nfPs['data']['o'])) === $nfOpenPorts, 'php enhanced open ports mismatch: ' . bin2hex($nfBytes($nfPs['data']['o'])));
+    $nfBanners = json_decode($nfPs['data']['bn'], true);
+    $nfFps = json_decode($nfPs['data']['fp'], true);
+    $nfUdp = json_decode($nfPs['data']['ur'], true);
+    assertPlugin(is_array($nfBanners) && count($nfBanners) === 4, 'php enhanced banners mismatch: ' . $nfPs['data']['bn']);
+    assertPlugin(is_array($nfFps) && count($nfFps) === 4, 'php enhanced fingerprints mismatch: ' . $nfPs['data']['fp']);
+    assertPlugin(is_array($nfUdp) && count($nfUdp) === 2, 'php enhanced udp mismatch: ' . $nfPs['data']['ur']);
+    $nfExpectedFp = array(
+        $netFixture['http_banner_port'] => array('http', 'nginx', '1.25.0'),
+        $netFixture['ssh_banner_port'] => array('ssh', 'OpenSSH', '9.6p1'),
+        $netFixture['mysql_banner_port'] => array('mysql', 'MySQL', $netFixture['mysql_version']),
+        $netFixture['redis_banner_port'] => array('redis', 'Redis', '7.2.4'),
+    );
+    foreach ($nfBanners as $i => $b) {
+        assertPlugin($b['port'] === $nfOpenPorts[$i], 'php enhanced banner order mismatch');
+        assertPlugin(isset($b['banner']) && strlen($b['banner']) > 0 && isset($b['raw_hex']) && strlen($b['raw_hex']) > 0, 'php enhanced banner payload missing');
+        if ($b['port'] === $netFixture['http_banner_port']) assertPlugin(strpos($b['banner'], 'Server: nginx/1.25.0') !== false, 'php http banner mismatch');
+        if ($b['port'] === $netFixture['ssh_banner_port']) assertPlugin(strpos($b['banner'], 'SSH-2.0-OpenSSH_9.6p1') === 0, 'php ssh banner mismatch');
+        if ($b['port'] === $netFixture['mysql_banner_port']) assertPlugin(strpos($b['raw_hex'], bin2hex($netFixture['mysql_version'])) !== false, 'php mysql banner mismatch');
+        if ($b['port'] === $netFixture['redis_banner_port']) assertPlugin(strpos($b['banner'], 'redis_version:7.2.4') !== false, 'php redis banner mismatch');
+    }
+    foreach ($nfFps as $fp) {
+        assertPlugin(isset($nfExpectedFp[$fp['port']]), 'php unexpected fingerprint port');
+        $want = $nfExpectedFp[$fp['port']];
+        assertPlugin($fp['service'] === $want[0] && $fp['product'] === $want[1] && $fp['version'] === $want[2] && $fp['confidence'] === 'high', 'php enhanced fingerprint mismatch: ' . json_encode($fp));
+    }
+    $nfEcho = null; $nfSilent = null;
+    foreach ($nfUdp as $u) {
+        if ($u['port'] === $netFixture['udp_echo_port']) $nfEcho = $u;
+        if ($u['port'] === $netFixture['udp_silent_port']) $nfSilent = $u;
+    }
+    assertPlugin($nfEcho !== null && $nfSilent !== null, 'php enhanced udp results missing');
+    assertPlugin($nfEcho['status'] === 'responded' && $nfEcho['sent_hex'] === '68656c6c6f' && $nfEcho['response_hex'] === '6563686f3a68656c6c6f' && $nfEcho['response_bytes'] === 10 && $nfEcho['response_text'] === 'echo:hello', 'php enhanced udp echo mismatch: ' . json_encode($nfEcho));
+    assertPlugin($nfSilent['status'] === 'no_response' && $nfSilent['error_code'] === 'timeout', 'php enhanced udp silent mismatch: ' . json_encode($nfSilent));
+    assertPlugin($nfUnpackPorts($nfBytes($nfPs['data']['u'])) === array($netFixture['udp_echo_port']), 'php enhanced responded udp port mismatch');
+
+    $nfFpOnly = callPlugin($node, array('_name' => 'port_scan_fp_only', 'op' => 'plugin_exec', 'plugin_id' => 'net.port_scan', 'plugin_ver' => '1.0.0', 'args' => array(
+        'ip' => $netFixture['host'], 'p' => new NoOneBytes($nfPackPorts($nfOpenPorts)), 't' => '800', 'c' => '8', 'eh' => '3000',
+        'gb' => '0', 'fp' => '1', 'ud' => '0', 'bt' => '800', 'bb' => '2048',
+    )), $now, $counter);
+    assertPlugin($nfFpOnly['data']['ok'] === '1' && count(json_decode($nfFpOnly['data']['fp'], true)) === 4, 'php fp-only mismatch');
+    assertPlugin($nfFpOnly['data']['bn'] === '' || !isset($nfFpOnly['data']['bn']) || $nfFpOnly['data']['bn'] === '[]', 'php fp-only should omit banners');
+    $nfOff = callPlugin($node, array('_name' => 'port_scan_flags_off', 'op' => 'plugin_exec', 'plugin_id' => 'net.port_scan', 'plugin_ver' => '1.0.0', 'args' => array(
+        'ip' => $netFixture['host'], 'p' => new NoOneBytes($nfPackPorts($nfOpenPorts)), 't' => '800', 'c' => '8', 'eh' => '3000',
+        'gb' => 'true', 'fp' => 'yes', 'ud' => 'true',
+    )), $now, $counter);
+    assertPlugin($nfOff['data']['ok'] === '1' && (!isset($nfOff['data']['bn']) || $nfOff['data']['bn'] === '') && (!isset($nfOff['data']['fp']) || $nfOff['data']['fp'] === '') && (!isset($nfOff['data']['ur']) || $nfOff['data']['ur'] === ''), 'php flags not equal 1 must not enhance: ' . json_encode($nfOff['data']));
+    $nfEmpty = callPlugin($node, array('_name' => 'port_scan_udp_empty', 'op' => 'plugin_exec', 'plugin_id' => 'net.port_scan', 'plugin_ver' => '1.0.0', 'args' => array(
+        'ip' => $netFixture['host'], 'p' => new NoOneBytes($nfPackPorts(array($netFixture['closed_tcp_port']))), 't' => '500', 'c' => '4', 'eh' => '1500',
+        'gb' => '0', 'fp' => '0', 'ud' => '1', 'up' => new NoOneBytes($nfPackPorts(array($netFixture['udp_echo_port']))), 'uh' => '', 'ut' => '300', 'um' => '4096',
+    )), $now, $counter);
+    $nfEmptyUdp = json_decode($nfEmpty['data']['ur'], true);
+    assertPlugin($nfEmpty['data']['ok'] === '1' && $nfEmptyUdp[0]['sent_bytes'] === 0 && $nfEmptyUdp[0]['sent_hex'] === '' && $nfEmptyUdp[0]['status'] === 'responded' && $nfEmptyUdp[0]['response_hex'] === '6563686f3a', 'php empty udp payload mismatch: ' . $nfEmpty['data']['ur']);
+    $nfBadHex = callPlugin($node, array('_name' => 'port_scan_udp_badhex', 'op' => 'plugin_exec', 'plugin_id' => 'net.port_scan', 'plugin_ver' => '1.0.0', 'args' => array(
+        'ip' => $netFixture['host'], 'p' => new NoOneBytes($nfPackPorts(array($netFixture['closed_tcp_port']))), 't' => '500', 'c' => '4', 'eh' => '1500',
+        'gb' => '0', 'fp' => '0', 'ud' => '1', 'up' => new NoOneBytes($nfPackPorts(array($netFixture['udp_echo_port']))), 'uh' => 'zz', 'ut' => '300', 'um' => '4096',
+    )), $now, $counter);
+    assertPlugin($nfBadHex['data']['ok'] === '0' && $nfBadHex['data']['error_code'] === 'invalid_udp_payload', 'php invalid udp hex mismatch');
+    $nfLimit = callPlugin($node, array('_name' => 'port_scan_banner_limit', 'op' => 'plugin_exec', 'plugin_id' => 'net.port_scan', 'plugin_ver' => '1.0.0', 'args' => array(
+        'ip' => $netFixture['host'], 'p' => new NoOneBytes($nfPackPorts(array($netFixture['http_banner_port']))), 't' => '500', 'c' => '4', 'eh' => '1500',
+        'gb' => '1', 'fp' => '0', 'ud' => '0', 'bt' => '500', 'bb' => '64',
+    )), $now, $counter);
+    $nfLimitBanners = json_decode($nfLimit['data']['bn'], true);
+    assertPlugin($nfLimit['data']['ok'] === '1' && $nfLimitBanners[0]['bytes_read'] === 64 && strlen($nfLimitBanners[0]['raw_hex']) === 128, 'php banner max bytes mismatch: ' . $nfLimit['data']['bn']);
+
+    $nfDnsBase = array('s' => $netFixture['host'], 'sp' => (string) $netFixture['dns_port'], 't' => '2000');
+    $nfRecordChecks = array(
+        array('A', '10.20.30.40'), array('AAAA', '2001:db8::42'), array('CNAME', 'alias.recon.test'),
+        array('NS', 'ns1.recon.test'), array('PTR', 'host.recon.test'), array('MX', 'mail.recon.test'),
+        array('TXT', 'v=spf1 include:recon.test -all'), array('SOA', '2026122101'),
+        array('SRV', '443 service.recon.test'), array('CAA', 'letsencrypt.org'), array('ANY', '10.20.30.40'),
+    );
+    foreach ($nfRecordChecks as $rc) {
+        $resp = callPlugin($node, array('_name' => 'recon_dns_' . strtolower($rc[0]), 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array_merge($nfDnsBase, array('a' => 'dns_query', 'n' => $netFixture['dns_alpha_name'], 'rt' => $rc[0]))), $now, $counter);
+        assertPlugin($resp['data']['ok'] === '1' && $resp['data']['b'] === 'php', 'php recon dns ' . $rc[0] . ' failed: ' . json_encode($resp['data']));
+        $res = json_decode($resp['data']['result'], true);
+        assertPlugin($res['status'] === 'ok' && $res['rcode'] === 0 && count($res['answers']) >= 1, 'php dns ' . $rc[0] . ' result mismatch: ' . $resp['data']['result']);
+        $matched = false; foreach ($res['answers'] as $ans) { if (strpos($ans['data'], $rc[1]) !== false) $matched = true; }
+        assertPlugin($matched, 'php dns ' . $rc[0] . ' data mismatch');
+        if ($rc[0] === 'ANY') { assertPlugin(count($res['answers']) >= 4, 'php dns ANY answer count mismatch'); }
+    }
+    $truncResp = callPlugin($node, array('_name' => 'recon_dns_truncated', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array_merge($nfDnsBase, array('a' => 'dns_query', 'n' => $netFixture['dns_truncated_name'], 'rt' => 'A'))), $now, $counter);
+    $truncRes = json_decode($truncResp['data']['result'], true);
+    assertPlugin($truncRes['status'] === 'ok' && $truncRes['truncated'] === false && $truncRes['answers'][0]['data'] === '10.20.30.41', 'php dns tcp fallback mismatch: ' . $truncResp['data']['result']);
+    $missingResp = callPlugin($node, array('_name' => 'recon_dns_missing', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array_merge($nfDnsBase, array('a' => 'dns_query', 'n' => $netFixture['dns_missing_name'], 'rt' => 'A'))), $now, $counter);
+    $missingRes = json_decode($missingResp['data']['result'], true);
+    assertPlugin($missingRes['status'] === 'nxdomain' && $missingRes['rcode'] === 3 && count($missingRes['answers']) === 0, 'php dns nxdomain mismatch');
+    $failResp = callPlugin($node, array('_name' => 'recon_dns_fail', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array_merge($nfDnsBase, array('a' => 'dns_query', 'n' => $netFixture['dns_fail_name'], 'rt' => 'A'))), $now, $counter);
+    $failRes = json_decode($failResp['data']['result'], true);
+    assertPlugin($failRes['status'] === 'servfail' && $failRes['rcode'] === 2, 'php dns servfail mismatch');
+    $bulkResp = callPlugin($node, array('_name' => 'recon_dns_bulk_fixture', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array_merge($nfDnsBase, array('a' => 'dns_bulk', 'ns' => json_encode(array($netFixture['dns_alpha_name'], $netFixture['dns_beta_name'], $netFixture['dns_missing_name'])), 'rt' => 'A', 'c' => '4'))), $now, $counter);
+    $bulkRes = json_decode($bulkResp['data']['result'], true);
+    assertPlugin($bulkRes['total'] === 3 && $bulkRes['resolved'] === 2 && $bulkRes['failed'] === 1, 'php dns bulk counters mismatch: ' . $bulkResp['data']['result']);
+    $bulkByName = array(); foreach ($bulkRes['results'] as $item) $bulkByName[$item['name']] = $item;
+    assertPlugin($bulkByName[$netFixture['dns_alpha_name']]['status'] === 'ok' && $bulkByName[$netFixture['dns_alpha_name']]['answers'][0]['data'] === $netFixture['dns_alpha_ipv4'], 'php dns bulk alpha mismatch');
+    assertPlugin($bulkByName[$netFixture['dns_beta_name']]['status'] === 'ok' && $bulkByName[$netFixture['dns_beta_name']]['answers'][0]['data'] === $netFixture['dns_beta_ipv4'], 'php dns bulk beta mismatch');
+    assertPlugin($bulkByName[$netFixture['dns_missing_name']]['status'] === 'nxdomain', 'php dns bulk missing mismatch');
+    $udpEchoResp = callPlugin($node, array('_name' => 'recon_udp_echo', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'udp_probe', 'h' => $netFixture['host'], 'p' => $netFixture['udp_echo_port'], 'ph' => '68656c6c6f', 't' => '800', 'm' => '4096')), $now, $counter);
+    $udpEchoRes = json_decode($udpEchoResp['data']['result'], true);
+    assertPlugin($udpEchoRes['status'] === 'responded' && $udpEchoRes['response_hex'] === '6563686f3a68656c6c6f' && $udpEchoRes['response_text'] === 'echo:hello', 'php recon udp echo mismatch');
+    $udpEmptyResp = callPlugin($node, array('_name' => 'recon_udp_empty', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'udp_probe', 'h' => $netFixture['host'], 'p' => $netFixture['udp_echo_port'], 'ph' => '', 't' => '800', 'm' => '4096')), $now, $counter);
+    $udpEmptyRes = json_decode($udpEmptyResp['data']['result'], true);
+    assertPlugin($udpEmptyRes['status'] === 'responded' && $udpEmptyRes['sent_bytes'] === 0 && $udpEmptyRes['response_hex'] === '6563686f3a', 'php recon udp empty mismatch');
+    $udpSilentResp = callPlugin($node, array('_name' => 'recon_udp_silent', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'udp_probe', 'h' => $netFixture['host'], 'p' => $netFixture['udp_silent_port'], 'ph' => '68656c6c6f', 't' => '200', 'm' => '4096')), $now, $counter);
+    $udpSilentRes = json_decode($udpSilentResp['data']['result'], true);
+    assertPlugin($udpSilentRes['status'] === 'no_response' && $udpSilentRes['error_code'] === 'timeout', 'php recon udp silent mismatch');
+    $smbResp = callPlugin($node, array('_name' => 'recon_smb', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'smb_probe', 'h' => $netFixture['host'], 'p' => $netFixture['smb_port'], 't' => '2000')), $now, $counter);
+    $smbRes = json_decode($smbResp['data']['result'], true);
+    assertPlugin($smbRes['status'] === 'ok' && $smbRes['dialect'] === $netFixture['smb2_dialect'] && $smbRes['dialect_id'] === 0x0302 && $smbRes['signing_enabled'] === true && $smbRes['signing_required'] === false, 'php smb2 probe mismatch: ' . $smbResp['data']['result']);
+    assertPlugin(strtoupper($smbRes['server_guid']) === strtoupper($netFixture['smb2_server_guid']) && $smbRes['security_blob_hex'] === bin2hex($netFixture['smb2_security']), 'php smb2 metadata mismatch');
+    $smb1Resp = callPlugin($node, array('_name' => 'recon_smb1', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'smb_probe', 'h' => $netFixture['host'], 'p' => $netFixture['smb1_port'], 't' => '2000')), $now, $counter);
+    $smb1Res = json_decode($smb1Resp['data']['result'], true);
+    assertPlugin($smb1Res['status'] === 'ok' && $smb1Res['smb_version'] === 'SMB1' && $smb1Res['dialect'] === 'NT LM 0.12', 'php smb1 fallback mismatch');
+    $nbResp = callPlugin($node, array('_name' => 'recon_netbios', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'netbios_probe', 'h' => $netFixture['host'], 'p' => $netFixture['netbios_port'], 't' => '1500')), $now, $counter);
+    $nbRes = json_decode($nbResp['data']['result'], true);
+    assertPlugin($nbRes['status'] === 'ok' && $nbRes['netbios_name'] === $netFixture['netbios_name'] && $nbRes['workgroup'] === $netFixture['netbios_workgroup'] && $nbRes['mac_address'] === $netFixture['netbios_mac'] && $nbRes['name_count'] === 2, 'php netbios probe mismatch: ' . $nbResp['data']['result']);
+    $nbGroupOk = false; foreach ($nbRes['names'] as $nn) { if ($nn['name'] === $netFixture['netbios_workgroup'] && $nn['group'] === true && $nn['flags'] === 0x8400) $nbGroupOk = true; }
+    assertPlugin($nbGroupOk, 'php netbios group flags mismatch: ' . $nbResp['data']['result']);
+    $oxidResp = callPlugin($node, array('_name' => 'recon_oxid', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'oxid_probe', 'h' => $netFixture['host'], 'p' => $netFixture['oxid_port'], 't' => '2000')), $now, $counter);
+    $oxidRes = json_decode($oxidResp['data']['result'], true);
+    assertPlugin($oxidRes['status'] === 'ok' && $oxidRes['binding_ack_result'] === 0 && $oxidRes['server_alive'] === true && $oxidRes['endpoint'] === $netFixture['oxid_endpoint'], 'php oxid probe mismatch: ' . $oxidResp['data']['result']);
+    $ms17vResp = callPlugin($node, array('_name' => 'recon_ms17_vuln', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'ms17_probe', 'h' => $netFixture['host'], 'p' => $netFixture['ms17_vuln_port'], 't' => '4000')), $now, $counter);
+    $ms17vRes = json_decode($ms17vResp['data']['result'], true);
+    assertPlugin($ms17vRes['status'] === 'vulnerable' && $ms17vRes['vulnerable'] === true && $ms17vRes['access_denied'] === false && $ms17vRes['smb1_negotiated'] === true && $ms17vRes['session_setup'] === true && $ms17vRes['tree_connect'] === true && $ms17vRes['pipe_probe_sent'] === true, 'php ms17 vulnerable mismatch: ' . $ms17vResp['data']['result']);
+    $ms17pResp = callPlugin($node, array('_name' => 'recon_ms17_patched', 'op' => 'plugin_exec', 'plugin_id' => 'net.recon', 'plugin_ver' => '1.0.0', 'args' => array('a' => 'ms17_probe', 'h' => $netFixture['host'], 'p' => $netFixture['ms17_patched_port'], 't' => '4000')), $now, $counter);
+    $ms17pRes = json_decode($ms17pResp['data']['result'], true);
+    assertPlugin($ms17pRes['status'] === 'patched' && $ms17pRes['vulnerable'] === false && $ms17pRes['access_denied'] === true, 'php ms17 patched mismatch: ' . $ms17pResp['data']['result']);
+}
+callPlugin($node, array('_name' => 'recon_unload', 'op' => 'plugin_unload', 'plugin_id' => 'net.recon'), $now, $counter);
 $eph = new NoOneConnector(pack('H*', $k['psk_hex']), pack('H*', $k['site_base_id_hex']), 0, null, 'ephemeral');
 $inline = callPlugin($eph, array('_name' => 'inline_fs', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'payload' => new NoOneBytes($fs), 'cache' => false, 'args' => array('action' => 'read', 'path' => $path, 'offset' => 0, 'limit' => 64)), $now, $counter);
 assertPlugin($inline['cache_hit'] === '0' && $inline['data']['content']->data === $content, 'inline execution failed');

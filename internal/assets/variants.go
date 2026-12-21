@@ -14,6 +14,7 @@ const (
 	PluginIDFsManager      = "fs.manager"
 	PluginIDCmdExec        = "cmd.exec"
 	PluginIDPortScan       = "net.port_scan"
+	PluginIDRecon          = "net.recon"
 	PluginIDProcNet        = "sys.proc_net"
 	PluginIDHttpRepeater   = "net.http_repeater"
 	PluginIDJavaContainer  = "java.container"
@@ -229,6 +230,19 @@ var builtinPluginVariants = []PluginVariantSpec{
 
 	{VariantID: "asp-universal", PluginID: PluginIDPortScan, Runtime: "asp", DistPath: "dist/plugins/port_scan.asp.js", SourcePath: "plugins/port_scan/asp/port_scan.asp.js", Baseline: true},
 	{VariantID: "jscript58-windows", PluginID: PluginIDPortScan, Runtime: "asp", MinMajor: 5, MinMinor: 8, OSFamilies: []string{OSWindows}, DistPath: "dist/plugins/port_scan_js58_win.asp.js", SourcePath: "plugins/port_scan/asp/port_scan_js58_win.asp.js"},
+
+	// ==================== net.recon ====================
+	{VariantID: "java5-universal", PluginID: PluginIDRecon, Runtime: "java", DistPath: "dist/plugins/ReconPlugin.class", SourcePath: "plugins/recon/java/ReconPlugin.java", BytecodeMajor: 49, Baseline: true},
+
+	{VariantID: "net35-universal", PluginID: PluginIDRecon, Runtime: "dotnet", DistPath: "dist/plugins/ReconPlugin.dll", SourcePath: "plugins/recon/dotnet/ReconPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: PluginIDRecon, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/ReconPlugin_net8.dll", SourcePath: "plugins/recon/dotnet/ReconPlugin.cs", Entry: "NoOnePlugin"},
+
+	{VariantID: "php53-universal", PluginID: PluginIDRecon, Runtime: "php", DistPath: "dist/plugins/recon.php", SourcePath: "plugins/recon/php/recon.php", Baseline: true},
+
+	{VariantID: "node16-universal", PluginID: PluginIDRecon, Runtime: "nodejs", DistPath: "dist/plugins/recon.js", SourcePath: "plugins/recon/node/recon.js", Baseline: true},
+
+	{VariantID: "asp-universal", PluginID: PluginIDRecon, Runtime: "asp", DistPath: "dist/plugins/recon.asp.js", SourcePath: "plugins/recon/asp/recon.asp.js", Baseline: true},
+	{VariantID: "jscript58-windows", PluginID: PluginIDRecon, Runtime: "asp", MinMajor: 5, MinMinor: 8, OSFamilies: []string{OSWindows}, DistPath: "dist/plugins/recon_js58_win.asp.js", SourcePath: "plugins/recon/asp/recon_js58_win.asp.js"},
 
 	// ==================== sys.proc_net ====================
 	{VariantID: "java5-universal", PluginID: PluginIDProcNet, Runtime: "java", DistPath: "dist/plugins/ProcNetPlugin.class", SourcePath: "plugins/proc_net/java/ProcNetPlugin.java", BytecodeMajor: 49, Baseline: true},

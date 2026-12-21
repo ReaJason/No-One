@@ -1,0 +1,555 @@
+package recon
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/sessiontest"
+)
+
+func TestStringListJSONAndSplitNames(t *testing.T) {
+	var fromString StringList
+	if err := json.Unmarshal([]byte(`"a.example, b.example; c.example\nd.example\te.example"`), &fromString); err != nil {
+		t.Fatalf("unmarshal string: %v", err)
+	}
+	want := []string{"a.example", "b.example", "c.example", "d.example", "e.example"}
+	if len(fromString) != len(want) {
+		t.Fatalf("fromString = %v, want %v", fromString, want)
+	}
+	for i := range want {
+		if fromString[i] != want[i] {
+			t.Fatalf("fromString[%d] = %q, want %q", i, fromString[i], want[i])
+		}
+	}
+
+	var fromArray StringList
+	if err := json.Unmarshal([]byte(`["one.example","two.example"]`), &fromArray); err != nil {
+		t.Fatalf("unmarshal array: %v", err)
+	}
+	if len(fromArray) != 2 || fromArray[0] != "one.example" || fromArray[1] != "two.example" {
+		t.Fatalf("fromArray = %v", fromArray)
+	}
+
+	var empty StringList
+	if err := empty.UnmarshalJSON([]byte("")); err != nil || empty != nil {
+		t.Fatalf("direct empty unmarshal = %v err=%v", empty, err)
+	}
+	if err := json.Unmarshal([]byte("null"), &empty); err != nil || empty != nil {
+		t.Fatalf("unmarshal null = %v err=%v", empty, err)
+	}
+	var bad StringList
+	if err := json.Unmarshal([]byte(`123`), &bad); err == nil {
+		t.Fatal("expected non-string JSON error")
+	}
+	encoded, err := json.Marshal(StringList{"x.example", "y.example"})
+	if err != nil || string(encoded) != `["x.example","y.example"]` {
+		t.Fatalf("marshal = %s err=%v", encoded, err)
+	}
+	if got := SplitNames(" , ; a.example\tb.example\r\nc.example "); len(got) != 3 || got[2] != "c.example" {
+		t.Fatalf("SplitNames = %v", got)
+	}
+	if got := SplitNames(" ,;\t"); len(got) != 0 {
+		t.Fatalf("SplitNames blank = %v", got)
+	}
+}
+
+func assertCode(t *testing.T, err error, want string) {
+	t.Helper()
+	var rErr *Error
+	if !errors.As(err, &rErr) || rErr.Code != want {
+		t.Fatalf("err=%v, want code %q", err, want)
+	}
+}
+
+func TestNormalizeDNSQuery(t *testing.T) {
+	norm, err := NormalizeDNSQuery(DNSQueryRequest{Name: "  Example.COM. "})
+	if err != nil {
+		t.Fatalf("NormalizeDNSQuery: %v", err)
+	}
+	if norm.Name != "Example.COM" || norm.RecordType != "A" || norm.Server != "" ||
+		norm.ServerPort != DefaultDNSServerPort || norm.TimeoutMS != DefaultDNSTimeoutMS {
+		t.Fatalf("unexpected defaults: %+v", norm)
+	}
+
+	allTypes := []string{"a", "aaAA", "cname", "mx", "txt", "ns", "ptr", "srv", "caa", "soa", "any"}
+	for _, rt := range allTypes {
+		got, typeErr := NormalizeDNSQuery(DNSQueryRequest{Name: "example.com", RecordType: rt})
+		wantType := strings.ToUpper(rt)
+		if typeErr != nil || got.RecordType != wantType {
+			t.Fatalf("record type %q normalized=%+v err=%v", rt, got, typeErr)
+		}
+	}
+
+	clamped, err := NormalizeDNSQuery(DNSQueryRequest{
+		Name: "example.com", RecordType: "TXT", Server: " [2001:db8::53] ", ServerPort: 5353, TimeoutMS: 1,
+	})
+	if err != nil {
+		t.Fatalf("NormalizeDNSQuery clamp low: %v", err)
+	}
+	if clamped.Server != "2001:db8::53" || clamped.ServerPort != 5353 || clamped.TimeoutMS != MinDNSTimeoutMS {
+		t.Fatalf("unexpected low clamp: %+v", clamped)
+	}
+	high, err := NormalizeDNSQuery(DNSQueryRequest{Name: "_sip._tcp.example.com", TimeoutMS: 999999})
+	if err != nil || high.TimeoutMS != MaxDNSTimeoutMS {
+		t.Fatalf("high clamp = %+v err=%v", high, err)
+	}
+
+	invalid := []struct {
+		name string
+		req  DNSQueryRequest
+		code string
+	}{
+		{name: "empty name", req: DNSQueryRequest{Name: "  "}, code: "invalid_name"},
+		{name: "root dot", req: DNSQueryRequest{Name: "."}, code: "invalid_name"},
+		{name: "double trailing dot", req: DNSQueryRequest{Name: "example.com.."}, code: "invalid_name"},
+		{name: "empty label", req: DNSQueryRequest{Name: "a..example.com"}, code: "invalid_name"},
+		{name: "oversized name", req: DNSQueryRequest{Name: strings.Repeat("a", 60) + "." + strings.Repeat("b", 60) + "." + strings.Repeat("c", 60) + "." + strings.Repeat("d", 60) + "." + strings.Repeat("e", 20)}, code: "invalid_name"},
+		{name: "oversized label", req: DNSQueryRequest{Name: strings.Repeat("a", 64) + ".com"}, code: "invalid_name"},
+		{name: "control char", req: DNSQueryRequest{Name: "a\x01.example"}, code: "invalid_name"},
+		{name: "space inside", req: DNSQueryRequest{Name: "a b.example"}, code: "invalid_name"},
+		{name: "slash", req: DNSQueryRequest{Name: "a/b.example"}, code: "invalid_name"},
+		{name: "backslash", req: DNSQueryRequest{Name: `a\b.example`}, code: "invalid_name"},
+		{name: "question", req: DNSQueryRequest{Name: "a?b.example"}, code: "invalid_name"},
+		{name: "hash", req: DNSQueryRequest{Name: "a#b.example"}, code: "invalid_name"},
+		{name: "at", req: DNSQueryRequest{Name: "a@b.example"}, code: "invalid_name"},
+		{name: "colon", req: DNSQueryRequest{Name: "a:b.example"}, code: "invalid_name"},
+		{name: "invalid type", req: DNSQueryRequest{Name: "example.com", RecordType: "INVALID"}, code: "invalid_record_type"},
+		{name: "invalid server slash", req: DNSQueryRequest{Name: "example.com", Server: "1.1.1.1/x"}, code: "invalid_server"},
+		{name: "invalid server bracket only", req: DNSQueryRequest{Name: "example.com", Server: "[]"}, code: "invalid_server"},
+		{name: "invalid server oversized", req: DNSQueryRequest{Name: "example.com", Server: strings.Repeat("a", 254)}, code: "invalid_server"},
+		{name: "invalid port high", req: DNSQueryRequest{Name: "example.com", ServerPort: 65536}, code: "invalid_port"},
+		{name: "invalid port negative", req: DNSQueryRequest{Name: "example.com", ServerPort: -1}, code: "invalid_port"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NormalizeDNSQuery(tc.req)
+			assertCode(t, err, tc.code)
+		})
+	}
+}
+
+func TestNormalizeDNSBulk(t *testing.T) {
+	names := make([]string, MaxDNSBulkNames)
+	for i := range names {
+		names[i] = fmt.Sprintf("host-%03d.example", i)
+	}
+	norm, err := NormalizeDNSBulk(DNSBulkRequest{Names: StringList(names)})
+	if err != nil {
+		t.Fatalf("NormalizeDNSBulk max names: %v", err)
+	}
+	if len(norm.Names) != MaxDNSBulkNames || norm.RecordType != "A" || norm.ServerPort != 53 ||
+		norm.TimeoutMS != 3000 || norm.Concurrency != DefaultBulkConcurrency {
+		t.Fatalf("unexpected max bulk norm: %+v", norm)
+	}
+
+	dedup, err := NormalizeDNSBulk(DNSBulkRequest{
+		Names:       StringList{"A.example, b.example", "a.example", "B.EXAMPLE; c.example."},
+		RecordType:  "txt",
+		Server:      " 8.8.8.8 ",
+		ServerPort:  5353,
+		TimeoutMS:   50,
+		Concurrency: 999,
+	})
+	if err != nil {
+		t.Fatalf("NormalizeDNSBulk split: %v", err)
+	}
+	wantNames := []string{"A.example", "b.example", "c.example"}
+	if len(dedup.Names) != len(wantNames) || dedup.Names[0] != wantNames[0] || dedup.Names[1] != wantNames[1] || dedup.Names[2] != wantNames[2] {
+		t.Fatalf("names = %v, want %v", dedup.Names, wantNames)
+	}
+	if dedup.RecordType != "TXT" || dedup.Server != "8.8.8.8" || dedup.ServerPort != 5353 ||
+		dedup.TimeoutMS != MinDNSTimeoutMS || dedup.Concurrency != MaxBulkConcurrency {
+		t.Fatalf("unexpected dedup norm: %+v", dedup)
+	}
+	lowConc, err := NormalizeDNSBulk(DNSBulkRequest{Names: StringList{"a.example"}, TimeoutMS: 999999, Concurrency: -5})
+	if err != nil || lowConc.TimeoutMS != MaxDNSTimeoutMS || lowConc.Concurrency != 1 {
+		t.Fatalf("low conc = %+v err=%v", lowConc, err)
+	}
+
+	tooMany := append(append([]string(nil), names...), "extra.example")
+	_, err = NormalizeDNSBulk(DNSBulkRequest{Names: StringList(tooMany)})
+	assertCode(t, err, "too_many_names")
+
+	expandedTooMany := make([]string, 0, 200)
+	for i := range 129 {
+		expandedTooMany = append(expandedTooMany, fmt.Sprintf("a%d.example,b%d.example", i, i))
+	}
+	_, err = NormalizeDNSBulk(DNSBulkRequest{Names: StringList(expandedTooMany)})
+	assertCode(t, err, "too_many_names")
+
+	_, err = NormalizeDNSBulk(DNSBulkRequest{})
+	assertCode(t, err, "invalid_names")
+	_, err = NormalizeDNSBulk(DNSBulkRequest{Names: StringList{" , ", "  "}})
+	assertCode(t, err, "invalid_names")
+	_, err = NormalizeDNSBulk(DNSBulkRequest{Names: StringList{"good.example", "bad/name"}})
+	assertCode(t, err, "invalid_name")
+	_, err = NormalizeDNSBulk(DNSBulkRequest{Names: StringList{"good.example"}, RecordType: "BAD"})
+	assertCode(t, err, "invalid_record_type")
+	_, err = NormalizeDNSBulk(DNSBulkRequest{Names: StringList{"good.example"}, Server: "bad server"})
+	assertCode(t, err, "invalid_server")
+	_, err = NormalizeDNSBulk(DNSBulkRequest{Names: StringList{"good.example"}, ServerPort: 70000})
+	assertCode(t, err, "invalid_port")
+}
+
+func TestNormalizeUDPProbe(t *testing.T) {
+	norm, err := NormalizeUDPProbe(UDPProbeRequest{Host: " [::1] ", Port: 5353})
+	if err != nil {
+		t.Fatalf("NormalizeUDPProbe defaults: %v", err)
+	}
+	if norm.Host != "::1" || norm.Port != 5353 || norm.TimeoutMS != DefaultUDPTimeoutMS ||
+		norm.MaxBytes != DefaultUDPMaxBytes || len(norm.Payload) != 0 || norm.PayloadHex != "" {
+		t.Fatalf("unexpected defaults: %+v", norm)
+	}
+
+	hexNorm, err := NormalizeUDPProbe(UDPProbeRequest{
+		Host: "127.0.0.1", Port: 53, PayloadHex: " 50\t49\n4e\r\f\v47 ", TimeoutMS: 1, MaxBytes: 1,
+	})
+	if err != nil {
+		t.Fatalf("NormalizeUDPProbe hex: %v", err)
+	}
+	if hexNorm.PayloadHex != "50494e47" || !bytes.Equal(hexNorm.Payload, []byte("PING")) ||
+		hexNorm.TimeoutMS != MinUDPTimeoutMS || hexNorm.MaxBytes != MinUDPMaxBytes {
+		t.Fatalf("unexpected hex norm: %+v", hexNorm)
+	}
+	textNorm, err := NormalizeUDPProbe(UDPProbeRequest{Host: "example.internal", Port: 53, PayloadText: "   ", TimeoutMS: 999999, MaxBytes: 999999})
+	if err != nil {
+		t.Fatalf("NormalizeUDPProbe text: %v", err)
+	}
+	if textNorm.PayloadHex != "202020" || textNorm.TimeoutMS != MaxUDPTimeoutMS || textNorm.MaxBytes != MaxUDPMaxBytes {
+		t.Fatalf("unexpected text norm: %+v", textNorm)
+	}
+	whitespaceHexWithText, err := NormalizeUDPProbe(UDPProbeRequest{Host: "127.0.0.1", Port: 53, PayloadHex: " \t", PayloadText: "PING"})
+	if err != nil || whitespaceHexWithText.PayloadHex != "50494e47" {
+		t.Fatalf("whitespace-only hex with text = %+v err=%v", whitespaceHexWithText, err)
+	}
+	maxPayload, err := NormalizeUDPProbe(UDPProbeRequest{Host: "127.0.0.1", Port: 53, PayloadHex: strings.Repeat("ab", MaxUDPPayloadBytes)})
+	if err != nil || len(maxPayload.Payload) != MaxUDPPayloadBytes {
+		t.Fatalf("max payload = %d err=%v", len(maxPayload.Payload), err)
+	}
+
+	cases := []struct {
+		name string
+		req  UDPProbeRequest
+		code string
+	}{
+		{name: "blank host", req: UDPProbeRequest{Host: " ", Port: 53}, code: "invalid_host"},
+		{name: "host slash", req: UDPProbeRequest{Host: "a/b", Port: 53}, code: "invalid_host"},
+		{name: "host space", req: UDPProbeRequest{Host: "a b", Port: 53}, code: "invalid_host"},
+		{name: "host too long", req: UDPProbeRequest{Host: strings.Repeat("a", 254), Port: 53}, code: "invalid_host"},
+		{name: "port zero", req: UDPProbeRequest{Host: "127.0.0.1", Port: 0}, code: "invalid_port"},
+		{name: "port negative", req: UDPProbeRequest{Host: "127.0.0.1", Port: -1}, code: "invalid_port"},
+		{name: "port high", req: UDPProbeRequest{Host: "127.0.0.1", Port: 65536}, code: "invalid_port"},
+		{name: "odd hex", req: UDPProbeRequest{Host: "127.0.0.1", Port: 53, PayloadHex: "abc"}, code: "invalid_payload"},
+		{name: "bad hex", req: UDPProbeRequest{Host: "127.0.0.1", Port: 53, PayloadHex: "zz"}, code: "invalid_payload"},
+		{name: "hex and text", req: UDPProbeRequest{Host: "127.0.0.1", Port: 53, PayloadHex: "aa", PayloadText: "x"}, code: "invalid_payload"},
+		{name: "hex too large", req: UDPProbeRequest{Host: "127.0.0.1", Port: 53, PayloadHex: strings.Repeat("ab", MaxUDPPayloadBytes+1)}, code: "invalid_payload"},
+		{name: "text too large", req: UDPProbeRequest{Host: "127.0.0.1", Port: 53, PayloadText: strings.Repeat("a", MaxUDPPayloadBytes+1)}, code: "invalid_payload"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NormalizeUDPProbe(tc.req)
+			assertCode(t, err, tc.code)
+		})
+	}
+}
+
+func TestNormalizeHostPortProbesAndParsePortArg(t *testing.T) {
+	smb, err := NormalizeSMBProbe(HostPortRequest{Host: " fileserver "})
+	if err != nil || smb.Port != DefaultSMBPort || smb.TimeoutMS != DefaultSMBTimeout || smb.Host != "fileserver" {
+		t.Fatalf("SMB defaults = %+v err=%v", smb, err)
+	}
+	nb, err := NormalizeNetBIOSProbe(HostPortRequest{Host: "fileserver"})
+	if err != nil || nb.Port != DefaultNetBIOSPort || nb.TimeoutMS != DefaultNetBIOSTimeout {
+		t.Fatalf("NetBIOS defaults = %+v err=%v", nb, err)
+	}
+	oxid, err := NormalizeOXIDProbe(HostPortRequest{Host: "fileserver"})
+	if err != nil || oxid.Port != DefaultOXIDPort || oxid.TimeoutMS != DefaultOXIDTimeout {
+		t.Fatalf("OXID defaults = %+v err=%v", oxid, err)
+	}
+	ms17, err := NormalizeMS17Probe(HostPortRequest{Host: "[2001:db8::5]"})
+	if err != nil || ms17.Port != DefaultMS17Port || ms17.TimeoutMS != DefaultMS17Timeout || ms17.Host != "2001:db8::5" {
+		t.Fatalf("MS17 defaults = %+v err=%v", ms17, err)
+	}
+	clamped, err := NormalizeSMBProbe(HostPortRequest{Host: "fileserver", Port: 1445, TimeoutMS: 1})
+	if err != nil || clamped.Port != 1445 || clamped.TimeoutMS != MinProbeTimeout {
+		t.Fatalf("SMB clamp low = %+v err=%v", clamped, err)
+	}
+	high, err := NormalizeMS17Probe(HostPortRequest{Host: "fileserver", TimeoutMS: 999999})
+	if err != nil || high.TimeoutMS != MaxProbeTimeout {
+		t.Fatalf("MS17 clamp high = %+v err=%v", high, err)
+	}
+	_, err = NormalizeSMBProbe(HostPortRequest{})
+	assertCode(t, err, "invalid_host")
+	_, err = NormalizeSMBProbe(HostPortRequest{Host: "fileserver", Port: 65536})
+	assertCode(t, err, "invalid_port")
+	_, err = NormalizeOXIDProbe(HostPortRequest{Host: "bad host"})
+	assertCode(t, err, "invalid_host")
+
+	fallbackPort, err := ParsePortArg("   ", 445)
+	if err != nil || fallbackPort != 445 {
+		t.Fatalf("ParsePortArg fallback = %d err=%v", fallbackPort, err)
+	}
+	parsedPort, err := ParsePortArg(" 139 ", 445)
+	if err != nil || parsedPort != 139 {
+		t.Fatalf("ParsePortArg explicit = %d err=%v", parsedPort, err)
+	}
+	_, err = ParsePortArg("abc", 445)
+	assertCode(t, err, "invalid_port")
+	_, err = ParsePortArg("0", 445)
+	assertCode(t, err, "invalid_port")
+	_, err = ParsePortArg("65536", 445)
+	assertCode(t, err, "invalid_port")
+}
+
+func scalarInt(t *testing.T, args map[string]any, key string) int {
+	t.Helper()
+	raw := strings.TrimSpace(ntlv.ScalarString(args[key]))
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		t.Fatalf("arg %s=%q not integer: %v", key, raw, err)
+	}
+	return value
+}
+
+func TestClientAllActionsOverNNEP(t *testing.T) {
+	type captured struct {
+		action string
+		args   map[string]any
+	}
+	captures := make(chan captured, 16)
+	_, sess := sessiontest.NewServer(t, bytes.Repeat([]byte{0x58}, 32), func(_ context.Context, request map[string]any) map[string]any {
+		if ntlv.ScalarString(request["plugin_id"]) != PluginID || ntlv.ScalarString(request["plugin_ver"]) != PluginVer {
+			return map[string]any{"status": "error", "error_code": "unexpected_plugin"}
+		}
+		args, ok := request["args"].(map[string]any)
+		if !ok {
+			return map[string]any{"status": "error", "error_code": "invalid_args"}
+		}
+		action := ntlv.ScalarString(args["a"])
+		captures <- captured{action: action, args: args}
+		var result any
+		switch action {
+		case ActionDNSQuery:
+			result = map[string]any{"query": "example.com", "record_type": "AAAA", "server": "127.0.0.1", "server_port": 5353, "status": "noerror", "rcode": 0, "rcode_name": "NOERROR", "duration_ms": 4, "answers": []map[string]any{{"name": "example.com", "type": "AAAA", "ttl": 60, "data": "2001:db8::1"}}}
+		case ActionDNSBulk:
+			result = map[string]any{"record_type": "TXT", "server": "8.8.8.8", "server_port": 53, "total": 2, "resolved": 1, "failed": 1, "duration_ms": 15, "results": []map[string]any{}}
+		case ActionUDPProbe:
+			result = map[string]any{"port": 53, "status": "responded", "sent_bytes": 4, "response_bytes": 2, "response_hex": "0001", "source": "udp"}
+		case ActionSMBProbe:
+			result = map[string]any{"status": "ok", "smb_version": "SMB 3.1.1", "dialect": "3.1.1", "signing_required": true}
+		case ActionNetBIOS:
+			result = map[string]any{"status": "ok", "netbios_name": "FILESVR", "workgroup": "LAB", "name_count": 2}
+		case ActionOXIDProbe:
+			result = map[string]any{"status": "ok", "endpoint": "135", "server_alive": true}
+		case ActionMS17Probe:
+			result = map[string]any{"status": "vulnerable", "vulnerable": true, "pipe_probe_sent": true}
+		default:
+			return map[string]any{"status": "error", "error_code": "unknown_action"}
+		}
+		raw, _ := json.Marshal(result)
+		return map[string]any{
+			"status": "ok", "runtime": "nodejs", "cache_mode": "vm_context", "duration_ms": int64(8),
+			"data": map[string]any{"ok": "1", "result": string(raw), "b": "node", "ms": "11"},
+		}
+	})
+	cli := NewClient(sess, []byte("recon-plugin"), "recon.js")
+	ctx := context.Background()
+
+	dnsQuery, err := cli.DNSQuery(ctx, DNSQueryRequest{Name: "example.com", RecordType: "aaaa", Server: "[127.0.0.1]", ServerPort: 5353, TimeoutMS: 400})
+	if err != nil {
+		t.Fatalf("DNSQuery: %v", err)
+	}
+	call := <-captures
+	if call.action != ActionDNSQuery || ntlv.ScalarString(call.args["n"]) != "example.com" || ntlv.ScalarString(call.args["rt"]) != "AAAA" ||
+		ntlv.ScalarString(call.args["s"]) != "127.0.0.1" || scalarInt(t, call.args, "sp") != 5353 || scalarInt(t, call.args, "t") != 400 {
+		t.Fatalf("unexpected DNSQuery args: %#v", call.args)
+	}
+	if dnsQuery.Action != ActionDNSQuery || dnsQuery.Backend != "node" || len(dnsQuery.Answers) != 1 ||
+		dnsQuery.Authorities == nil || dnsQuery.Additionals == nil || dnsQuery.Answers[0].Data != "2001:db8::1" {
+		t.Fatalf("unexpected DNSQuery result: %+v", dnsQuery)
+	}
+
+	dnsBulk, err := cli.DNSBulk(ctx, DNSBulkRequest{Names: StringList{"a.example, b.example"}, RecordType: "txt", Server: "8.8.8.8", TimeoutMS: 500, Concurrency: 2})
+	if err != nil {
+		t.Fatalf("DNSBulk: %v", err)
+	}
+	call = <-captures
+	var sentNames []string
+	if jsonErr := json.Unmarshal([]byte(ntlv.ScalarString(call.args["ns"])), &sentNames); jsonErr != nil || len(sentNames) != 2 || sentNames[1] != "b.example" {
+		t.Fatalf("DNSBulk names arg = %q err=%v", ntlv.ScalarString(call.args["ns"]), jsonErr)
+	}
+	if ntlv.ScalarString(call.args["rt"]) != "TXT" || ntlv.ScalarString(call.args["s"]) != "8.8.8.8" ||
+		scalarInt(t, call.args, "sp") != 53 || scalarInt(t, call.args, "c") != 2 {
+		t.Fatalf("unexpected DNSBulk args: %#v", call.args)
+	}
+	if dnsBulk.Action != ActionDNSBulk || dnsBulk.Backend != "node" || dnsBulk.Results == nil {
+		t.Fatalf("unexpected DNSBulk result: %+v", dnsBulk)
+	}
+
+	udp, err := cli.UDPProbe(ctx, UDPProbeRequest{Host: "127.0.0.1", Port: 53, PayloadHex: "50 49 4e 47", TimeoutMS: 300, MaxBytes: 2048})
+	if err != nil {
+		t.Fatalf("UDPProbe: %v", err)
+	}
+	call = <-captures
+	if ntlv.ScalarString(call.args["h"]) != "127.0.0.1" || scalarInt(t, call.args, "p") != 53 ||
+		ntlv.ScalarString(call.args["ph"]) != "50494e47" || scalarInt(t, call.args, "t") != 300 || scalarInt(t, call.args, "m") != 2048 {
+		t.Fatalf("unexpected UDPProbe args: %#v", call.args)
+	}
+	if udp.Action != ActionUDPProbe || udp.Backend != "node" || udp.Host != "127.0.0.1" || udp.Port != 53 || udp.Status != "responded" {
+		t.Fatalf("unexpected UDPProbe result: %+v", udp)
+	}
+
+	smb, err := cli.SMBProbe(ctx, HostPortRequest{Host: "fileserver", TimeoutMS: 900})
+	if err != nil {
+		t.Fatalf("SMBProbe: %v", err)
+	}
+	call = <-captures
+	if call.action != ActionSMBProbe || ntlv.ScalarString(call.args["h"]) != "fileserver" ||
+		scalarInt(t, call.args, "p") != DefaultSMBPort || scalarInt(t, call.args, "t") != 900 {
+		t.Fatalf("unexpected SMBProbe args: %#v", call.args)
+	}
+	if smb.Action != ActionSMBProbe || smb.Backend != "node" || smb.Host != "fileserver" || smb.Port != DefaultSMBPort || smb.SMBVersion != "SMB 3.1.1" || !smb.SigningRequired {
+		t.Fatalf("unexpected SMBProbe result: %+v", smb)
+	}
+
+	nbios, err := cli.NetBIOSProbe(ctx, HostPortRequest{Host: "fileserver", Port: 1137})
+	if err != nil {
+		t.Fatalf("NetBIOSProbe: %v", err)
+	}
+	call = <-captures
+	if call.action != ActionNetBIOS || scalarInt(t, call.args, "p") != 1137 || scalarInt(t, call.args, "t") != DefaultNetBIOSTimeout {
+		t.Fatalf("unexpected NetBIOS args: %#v", call.args)
+	}
+	if nbios.Action != ActionNetBIOS || nbios.Backend != "node" || nbios.Host != "fileserver" || nbios.Port != 1137 || nbios.NetBIOSName != "FILESVR" {
+		t.Fatalf("unexpected NetBIOS result: %+v", nbios)
+	}
+
+	oxid, err := cli.OXIDProbe(ctx, HostPortRequest{Host: "fileserver", TimeoutMS: 1200})
+	if err != nil {
+		t.Fatalf("OXIDProbe: %v", err)
+	}
+	call = <-captures
+	if call.action != ActionOXIDProbe || scalarInt(t, call.args, "p") != DefaultOXIDPort || scalarInt(t, call.args, "t") != 1200 {
+		t.Fatalf("unexpected OXID args: %#v", call.args)
+	}
+	if oxid.Action != ActionOXIDProbe || oxid.Backend != "node" || oxid.Host != "fileserver" || oxid.Port != 135 || !oxid.ServerAlive {
+		t.Fatalf("unexpected OXID result: %+v", oxid)
+	}
+
+	ms17, err := cli.MS17Probe(ctx, HostPortRequest{Host: "fileserver", TimeoutMS: 1500})
+	if err != nil {
+		t.Fatalf("MS17Probe: %v", err)
+	}
+	call = <-captures
+	if call.action != ActionMS17Probe || scalarInt(t, call.args, "p") != DefaultMS17Port || scalarInt(t, call.args, "t") != 1500 {
+		t.Fatalf("unexpected MS17 args: %#v", call.args)
+	}
+	if ms17.Action != ActionMS17Probe || ms17.Backend != "node" || ms17.Host != "fileserver" || ms17.Port != 445 || !ms17.Vulnerable || !ms17.PipeProbeSent {
+		t.Fatalf("unexpected MS17 result: %+v", ms17)
+	}
+}
+
+func TestClientErrorMapping(t *testing.T) {
+	cases := []struct {
+		name     string
+		response map[string]any
+		wantCode string
+	}{
+		{
+			name:     "endpoint exec error",
+			response: map[string]any{"status": "error", "error_code": "plugin_timeout", "error_message": "timed out"},
+			wantCode: "plugin_timeout",
+		},
+		{
+			name: "plugin action error",
+			response: map[string]any{
+				"status": "ok", "runtime": "nodejs", "duration_ms": int64(1),
+				"data": map[string]any{"ok": "0", "error_code": "invalid_payload", "error_message": "bad"},
+			},
+			wantCode: "invalid_payload",
+		},
+		{
+			name: "plugin error default code per action",
+			response: map[string]any{
+				"status": "ok", "runtime": "nodejs", "duration_ms": int64(1),
+				"data": map[string]any{"ok": "0", "error_message": "failed"},
+			},
+			wantCode: ActionSMBProbe + "_failed",
+		},
+		{
+			name: "empty result",
+			response: map[string]any{
+				"status": "ok", "runtime": "nodejs", "duration_ms": int64(1),
+				"data": map[string]any{"ok": "1", "result": ""},
+			},
+			wantCode: "decode_failed",
+		},
+		{
+			name: "invalid json result",
+			response: map[string]any{
+				"status": "ok", "runtime": "nodejs", "duration_ms": int64(1),
+				"data": map[string]any{"ok": "1", "result": "{not json"},
+			},
+			wantCode: "decode_failed",
+		},
+		{
+			name: "json type mismatch result",
+			response: map[string]any{
+				"status": "ok", "runtime": "nodejs", "duration_ms": int64(1),
+				"data": map[string]any{"ok": "1", "result": "[]"},
+			},
+			wantCode: "decode_failed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, sess := sessiontest.NewServer(t, bytes.Repeat([]byte{0x59}, 32), func(_ context.Context, _ map[string]any) map[string]any {
+				return tc.response
+			})
+			cli := NewClient(sess, []byte("recon-plugin"), "")
+			_, err := cli.SMBProbe(context.Background(), HostPortRequest{Host: "fileserver"})
+			assertCode(t, err, tc.wantCode)
+		})
+	}
+}
+
+func TestClientRejectsInvalidInputBeforeInvoke(t *testing.T) {
+	var invocations atomic.Int32
+	_, sess := sessiontest.NewServer(t, bytes.Repeat([]byte{0x5a}, 32), func(_ context.Context, _ map[string]any) map[string]any {
+		invocations.Add(1)
+		return map[string]any{"status": "error", "error_code": "unexpected_invoke"}
+	})
+	cli := NewClient(sess, []byte("recon-plugin"), "")
+	ctx := context.Background()
+	if _, err := cli.DNSQuery(ctx, DNSQueryRequest{Name: "bad/name"}); err == nil {
+		t.Fatal("expected DNSQuery invalid name error")
+	} else {
+		assertCode(t, err, "invalid_name")
+	}
+	if _, err := cli.DNSBulk(ctx, DNSBulkRequest{}); err == nil {
+		t.Fatal("expected DNSBulk empty names error")
+	} else {
+		assertCode(t, err, "invalid_names")
+	}
+	if _, err := cli.UDPProbe(ctx, UDPProbeRequest{Host: "127.0.0.1", Port: 53, PayloadHex: "abc"}); err == nil {
+		t.Fatal("expected UDPProbe invalid payload error")
+	} else {
+		assertCode(t, err, "invalid_payload")
+	}
+	if _, err := cli.NetBIOSProbe(ctx, HostPortRequest{Host: "bad host"}); err == nil {
+		t.Fatal("expected NetBIOS invalid host error")
+	} else {
+		assertCode(t, err, "invalid_host")
+	}
+	if got := invocations.Load(); got != 0 {
+		t.Fatalf("invocations = %d, want 0", got)
+	}
+}

@@ -18,6 +18,8 @@ const (
 	DefaultFileTransferLimit         = 200
 	DefaultPortScanHistoryLimit      = 100
 	MaxPortScanHistoryLimit          = 300
+	DefaultPortScanCIDRTaskLimit     = 50
+	MaxPortScanCIDRTaskLimit         = 200
 	DefaultProcNetHistoryLimit       = 50
 	MaxProcNetHistoryLimit           = 200
 	DefaultJavaContainerHistoryLimit = 50
@@ -58,19 +60,37 @@ type FileTransferRecord struct {
 }
 
 type PortScanHistoryEntry struct {
-	ID            string          `json:"id"`
-	SiteID        string          `json:"site_id"`
-	CreatedAt     string          `json:"created_at"`
-	TargetIP      string          `json:"target_ip"`
-	PortsExpr     string          `json:"ports_expr,omitempty"`
-	IncludeCommon bool            `json:"include_common"`
-	TimeoutMS     int             `json:"timeout_ms,omitempty"`
-	Concurrency   int             `json:"concurrency,omitempty"`
-	OpenCount     int             `json:"open_count"`
-	CheckedCount  int             `json:"checked_count"`
-	DurationMS    int64           `json:"duration_ms"`
-	ErrorMessage  string          `json:"error_message,omitempty"`
-	Response      json.RawMessage `json:"response,omitempty"`
+	ID                string          `json:"id"`
+	SiteID            string          `json:"site_id"`
+	CreatedAt         string          `json:"created_at"`
+	TargetIP          string          `json:"target_ip"`
+	TargetCIDR        string          `json:"target_cidr,omitempty"`
+	TaskID            string          `json:"task_id,omitempty"`
+	PortsExpr         string          `json:"ports_expr,omitempty"`
+	IncludeCommon     bool            `json:"include_common"`
+	TimeoutMS         int             `json:"timeout_ms,omitempty"`
+	Concurrency       int             `json:"concurrency,omitempty"`
+	OpenCount         int             `json:"open_count"`
+	CheckedCount      int             `json:"checked_count"`
+	DurationMS        int64           `json:"duration_ms"`
+	Enhanced          bool            `json:"enhanced,omitempty"`
+	BannerCount       int             `json:"banner_count,omitempty"`
+	FingerprintCount  int             `json:"fingerprint_count,omitempty"`
+	UDPProbeCount     int             `json:"udp_probe_count,omitempty"`
+	UDPRespondedCount int             `json:"udp_responded_count,omitempty"`
+	ErrorMessage      string          `json:"error_message,omitempty"`
+	Response          json.RawMessage `json:"response,omitempty"`
+}
+
+type PortScanHistoryFilter struct {
+	Limit  int
+	Offset int
+	Query  string
+	Status string
+	Mode   string
+	TaskID string
+	From   string
+	To     string
 }
 
 type ProcNetHistoryEntry struct {
@@ -135,6 +155,7 @@ type SiteCacheSummary struct {
 	FSTransfers          int    `json:"fs_transfers"`
 	CmdHistory           int    `json:"cmd_history"`
 	PortScans            int    `json:"port_scans"`
+	PortScanCIDRTasks    int    `json:"port_scan_cidr_tasks"`
 	ProcNet              int    `json:"proc_net"`
 	HTTPRepeater         int    `json:"http_repeater"`
 	JavaContainer        int    `json:"java_container"`
@@ -218,6 +239,8 @@ func (s *Store) migrateSiteCacheTables() error {
 			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
 			created_at TEXT NOT NULL,
 			target_ip TEXT NOT NULL,
+			target_cidr TEXT NOT NULL DEFAULT '',
+			task_id TEXT NOT NULL DEFAULT '',
 			ports_expr TEXT NOT NULL DEFAULT '',
 			include_common INTEGER NOT NULL DEFAULT 1,
 			timeout_ms INTEGER NOT NULL DEFAULT 0,
@@ -225,11 +248,40 @@ func (s *Store) migrateSiteCacheTables() error {
 			open_count INTEGER NOT NULL DEFAULT 0,
 			checked_count INTEGER NOT NULL DEFAULT 0,
 			duration_ms INTEGER NOT NULL DEFAULT 0,
+			enhanced INTEGER NOT NULL DEFAULT 0,
+			banner_count INTEGER NOT NULL DEFAULT 0,
+			fingerprint_count INTEGER NOT NULL DEFAULT 0,
+			udp_probe_count INTEGER NOT NULL DEFAULT 0,
+			udp_responded_count INTEGER NOT NULL DEFAULT 0,
 			error_message TEXT NOT NULL DEFAULT '',
 			response_json TEXT NOT NULL DEFAULT ''
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_site_port_scan_history_site_created
 			ON site_port_scan_history(site_id, created_at DESC, id DESC);`,
+		`CREATE TABLE IF NOT EXISTS site_port_scan_cidr_tasks (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			finished_at TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT 'queued',
+			cidr TEXT NOT NULL,
+			network TEXT NOT NULL DEFAULT '',
+			host_count INTEGER NOT NULL DEFAULT 0,
+			completed_hosts INTEGER NOT NULL DEFAULT 0,
+			total_ports INTEGER NOT NULL DEFAULT 0,
+			checked_port_count INTEGER NOT NULL DEFAULT 0,
+			open_host_count INTEGER NOT NULL DEFAULT 0,
+			open_port_count INTEGER NOT NULL DEFAULT 0,
+			request_json TEXT NOT NULL DEFAULT '',
+			results_json TEXT NOT NULL DEFAULT '',
+			error_message TEXT NOT NULL DEFAULT '',
+			history_entry_id TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_port_scan_cidr_tasks_site_created
+			ON site_port_scan_cidr_tasks(site_id, created_at DESC, id DESC);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_port_scan_history_task
+			ON site_port_scan_history(site_id, task_id);`,
 		`CREATE TABLE IF NOT EXISTS site_proc_net_history (
 			id TEXT PRIMARY KEY,
 			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
@@ -290,6 +342,20 @@ func (s *Store) migrateSiteCacheTables() error {
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("migrate site cache tables failed on %q: %w", stmt[:min(48, len(stmt))], err)
+		}
+	}
+	portScanColumns := [][2]string{
+		{"target_cidr", `TEXT NOT NULL DEFAULT ''`},
+		{"task_id", `TEXT NOT NULL DEFAULT ''`},
+		{"enhanced", `INTEGER NOT NULL DEFAULT 0`},
+		{"banner_count", `INTEGER NOT NULL DEFAULT 0`},
+		{"fingerprint_count", `INTEGER NOT NULL DEFAULT 0`},
+		{"udp_probe_count", `INTEGER NOT NULL DEFAULT 0`},
+		{"udp_responded_count", `INTEGER NOT NULL DEFAULT 0`},
+	}
+	for _, col := range portScanColumns {
+		if err := s.ensureColumn("site_port_scan_history", col[0], col[1]); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -699,14 +765,20 @@ func (s *Store) AppendPortScanHistory(ctx context.Context, entry PortScanHistory
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	enhanced := 0
+	if entry.Enhanced {
+		enhanced = 1
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO site_port_scan_history
-		 (id, site_id, created_at, target_ip, ports_expr, include_common, timeout_ms, concurrency,
-		  open_count, checked_count, duration_ms, error_message, response_json)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.SiteID, entry.CreatedAt, entry.TargetIP, entry.PortsExpr, inc,
+		 (id, site_id, created_at, target_ip, target_cidr, task_id, ports_expr, include_common, timeout_ms, concurrency,
+		  open_count, checked_count, duration_ms, enhanced, banner_count, fingerprint_count,
+		  udp_probe_count, udp_responded_count, error_message, response_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.SiteID, entry.CreatedAt, entry.TargetIP, entry.TargetCIDR, entry.TaskID, entry.PortsExpr, inc,
 		entry.TimeoutMS, entry.Concurrency, entry.OpenCount, entry.CheckedCount,
-		entry.DurationMS, entry.ErrorMessage, string(entry.Response),
+		entry.DurationMS, enhanced, entry.BannerCount, entry.FingerprintCount,
+		entry.UDPProbeCount, entry.UDPRespondedCount, entry.ErrorMessage, string(entry.Response),
 	); err != nil {
 		return nil, err
 	}
@@ -731,48 +803,156 @@ func (s *Store) AppendPortScanHistory(ctx context.Context, entry PortScanHistory
 	return &entry, nil
 }
 
+const portScanHistorySelectColumns = `id, site_id, created_at, target_ip, target_cidr, task_id, ports_expr, include_common,
+	timeout_ms, concurrency, open_count, checked_count, duration_ms, enhanced, banner_count,
+	fingerprint_count, udp_probe_count, udp_responded_count, error_message, response_json`
+
+func scanPortScanHistoryRow(rows *sql.Rows) (PortScanHistoryEntry, error) {
+	var (
+		item     PortScanHistoryEntry
+		inc      int
+		enhanced int
+		respJSON string
+	)
+	if err := rows.Scan(
+		&item.ID, &item.SiteID, &item.CreatedAt, &item.TargetIP, &item.TargetCIDR, &item.TaskID,
+		&item.PortsExpr, &inc, &item.TimeoutMS, &item.Concurrency, &item.OpenCount,
+		&item.CheckedCount, &item.DurationMS, &enhanced, &item.BannerCount,
+		&item.FingerprintCount, &item.UDPProbeCount, &item.UDPRespondedCount,
+		&item.ErrorMessage, &respJSON,
+	); err != nil {
+		return PortScanHistoryEntry{}, err
+	}
+	item.IncludeCommon = inc != 0
+	item.Enhanced = enhanced != 0
+	if respJSON != "" {
+		if !json.Valid([]byte(respJSON)) {
+			return PortScanHistoryEntry{}, fmt.Errorf("invalid site_port_scan_history response_json for %s", item.ID)
+		}
+		item.Response = json.RawMessage(respJSON)
+	}
+	return item, nil
+}
+
 func (s *Store) ListPortScanHistory(ctx context.Context, siteID string, limit int) ([]PortScanHistoryEntry, error) {
 	if limit <= 0 || limit > MaxPortScanHistoryLimit {
 		limit = DefaultPortScanHistoryLimit
 	}
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, site_id, created_at, target_ip, ports_expr, include_common, timeout_ms, concurrency,
-		        open_count, checked_count, duration_ms, error_message, response_json
+	return s.ListPortScanHistoryFiltered(ctx, siteID, PortScanHistoryFilter{Limit: limit})
+}
+
+func (s *Store) ListPortScanHistoryFiltered(ctx context.Context, siteID string, filter PortScanHistoryFilter) ([]PortScanHistoryEntry, error) {
+	limit := filter.Limit
+	if limit <= 0 || limit > MaxPortScanHistoryLimit {
+		limit = DefaultPortScanHistoryLimit
+	}
+	offset := max(filter.Offset, 0)
+	var conds []string
+	args := []any{siteID}
+	conds = append(conds, "site_id = ?")
+	if q := strings.TrimSpace(filter.Query); q != "" {
+		like := "%" + q + "%"
+		conds = append(conds, "(id LIKE ? OR task_id LIKE ? OR target_ip LIKE ? OR target_cidr LIKE ? OR ports_expr LIKE ? OR error_message LIKE ?)")
+		args = append(args, like, like, like, like, like, like)
+	}
+	switch strings.ToLower(strings.TrimSpace(filter.Status)) {
+	case "success", "ok":
+		conds = append(conds, "TRIM(error_message) = ''")
+	case "error", "failed":
+		conds = append(conds, "TRIM(error_message) <> ''")
+	}
+	switch strings.ToLower(strings.TrimSpace(filter.Mode)) {
+	case "cidr", "task":
+		conds = append(conds, "(TRIM(target_cidr) <> '' OR TRIM(task_id) <> '')")
+	case "single", "host":
+		conds = append(conds, "TRIM(target_cidr) = '' AND TRIM(task_id) = ''")
+	case "enhanced":
+		conds = append(conds, "enhanced <> 0")
+	case "basic":
+		conds = append(conds, "enhanced = 0")
+	}
+	if taskID := strings.TrimSpace(filter.TaskID); taskID != "" {
+		conds = append(conds, "task_id = ?")
+		args = append(args, taskID)
+	}
+	if from := strings.TrimSpace(filter.From); from != "" {
+		conds = append(conds, "created_at >= ?")
+		args = append(args, normalizeSQLiteTimestamp(from))
+	}
+	if to := strings.TrimSpace(filter.To); to != "" {
+		conds = append(conds, "created_at <= ?")
+		args = append(args, normalizeSQLiteTimestamp(to))
+	}
+	query := `SELECT ` + portScanHistorySelectColumns + `
 		 FROM site_port_scan_history
-		 WHERE site_id = ?
+		 WHERE ` + strings.Join(conds, " AND ") + `
 		 ORDER BY created_at DESC, id DESC
-		 LIMIT ?`,
-		siteID, limit,
+		 LIMIT ? OFFSET ?`
+	args = append(args, limit, offset)
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PortScanHistoryEntry{}
+	for rows.Next() {
+		item, scanErr := scanPortScanHistoryRow(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetPortScanHistoryByTaskID(ctx context.Context, siteID, taskID string) (*PortScanHistoryEntry, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+portScanHistorySelectColumns+`
+		 FROM site_port_scan_history
+		 WHERE site_id = ? AND task_id = ?
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT 1`,
+		siteID, taskID,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-
-	out := []PortScanHistoryEntry{}
-	for rows.Next() {
-		var (
-			item     PortScanHistoryEntry
-			inc      int
-			respJSON string
-		)
-		if err := rows.Scan(
-			&item.ID, &item.SiteID, &item.CreatedAt, &item.TargetIP, &item.PortsExpr, &inc,
-			&item.TimeoutMS, &item.Concurrency, &item.OpenCount, &item.CheckedCount,
-			&item.DurationMS, &item.ErrorMessage, &respJSON,
-		); err != nil {
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
 			return nil, err
 		}
-		item.IncludeCommon = inc != 0
-		if respJSON != "" {
-			if !json.Valid([]byte(respJSON)) {
-				return nil, fmt.Errorf("invalid site_port_scan_history response_json for %s", item.ID)
-			}
-			item.Response = json.RawMessage(respJSON)
-		}
-		out = append(out, item)
+		return nil, ErrNotFound
 	}
-	return out, rows.Err()
+	item, err := scanPortScanHistoryRow(rows)
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+func (s *Store) GetPortScanHistory(ctx context.Context, siteID, entryID string) (*PortScanHistoryEntry, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+portScanHistorySelectColumns+`
+		 FROM site_port_scan_history
+		 WHERE site_id = ? AND id = ?`,
+		siteID, entryID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, ErrNotFound
+	}
+	item, err := scanPortScanHistoryRow(rows)
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
 }
 
 // ==================== ProcNet History ====================
@@ -1183,9 +1363,9 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 		tsDest *string
 	}
 	var (
-		snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, procTS, httpTS, javaContTS, plugSnapTS, plugActTS string
-		dbHistTS, dbSavedTS, dbExpTS                                                                    string
-		plugSnapCount                                                                                   int
+		snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, portCIDRTS, procTS, httpTS, javaContTS, plugSnapTS, plugActTS string
+		dbHistTS, dbSavedTS, dbExpTS                                                                                string
+		plugSnapCount                                                                                               int
 	)
 	queries := []countQuery{
 		{`SELECT COUNT(*), COALESCE(MAX(received_at), '') FROM snapshots WHERE site_id = ?`, &summary.Snapshots, &snapTS},
@@ -1194,6 +1374,7 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 		{`SELECT COUNT(*), COALESCE(MAX(updated_at), '') FROM site_file_transfers WHERE site_id = ?`, &summary.FSTransfers, &xferTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM cmd_exec_history WHERE site_id = ?`, &summary.CmdHistory, &cmdTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_port_scan_history WHERE site_id = ?`, &summary.PortScans, &portTS},
+		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_port_scan_cidr_tasks WHERE site_id = ?`, &summary.PortScanCIDRTasks, &portCIDRTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_proc_net_history WHERE site_id = ?`, &summary.ProcNet, &procTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM http_repeater_history WHERE site_id = ?`, &summary.HTTPRepeater, &httpTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_java_container_history WHERE site_id = ?`, &summary.JavaContainer, &javaContTS},
@@ -1211,11 +1392,11 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 	}
 	summary.PluginsSnapshot = plugSnapCount > 0
 	summary.TotalRecords = summary.Snapshots + summary.FSDirs + summary.FSFiles + summary.FSTransfers +
-		summary.CmdHistory + summary.PortScans + summary.ProcNet + summary.HTTPRepeater +
+		summary.CmdHistory + summary.PortScans + summary.PortScanCIDRTasks + summary.ProcNet + summary.HTTPRepeater +
 		summary.JavaContainer + plugSnapCount + summary.PluginActions +
 		summary.DatabaseHistory + summary.DatabaseSavedQueries + summary.DatabaseExports
 
-	for _, ts := range []string{snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, procTS, httpTS, javaContTS, plugSnapTS, plugActTS, dbHistTS, dbSavedTS, dbExpTS} {
+	for _, ts := range []string{snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, portCIDRTS, procTS, httpTS, javaContTS, plugSnapTS, plugActTS, dbHistTS, dbSavedTS, dbExpTS} {
 		if ts != "" && ts > summary.LatestAt {
 			summary.LatestAt = ts
 		}

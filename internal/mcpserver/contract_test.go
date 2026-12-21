@@ -38,6 +38,7 @@ func TestToolRegistryIntegrity(t *testing.T) {
 		"diagnostics":     true,
 		"diag_sys_info":   true,
 		"port_scan":       true,
+		"recon":           true,
 		"proc_net":        true,
 		"http_repeater":   true,
 		"java_container":  true,
@@ -388,6 +389,13 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"db_inspect":                {"site_id": siteID, "connection_id": "conn-1", "action": "objects"},
 		"db_query":                  {"site_id": siteID, "connection_id": "conn-1", "sql": "SELECT 1"},
 		"db_execute":                {"site_id": siteID, "connection_id": "conn-1", "sql": "DELETE FROM t WHERE id = 1"},
+		"dns_bulk":                  {"site_id": siteID, "names": []string{"example.com"}},
+		"dns_query":                 {"site_id": siteID, "name": "example.com"},
+		"udp_probe":                 {"site_id": siteID, "host": "127.0.0.1", "port": 53},
+		"smb_probe":                 {"site_id": siteID, "host": "127.0.0.1", "port": 445},
+		"netbios_probe":             {"site_id": siteID, "host": "127.0.0.1", "port": 137},
+		"oxid_probe":                {"site_id": siteID, "host": "127.0.0.1", "port": 135},
+		"ms17_probe":                {"site_id": siteID, "host": "127.0.0.1", "port": 445},
 	}
 
 	for _, spec := range specs {

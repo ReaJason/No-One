@@ -333,8 +333,51 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
   },
   {
     name: 'scan_risk_ports',
-    description: 'Scan target TCP ports from the managed site',
+    description:
+      'Scan target TCP ports or CIDR ranges with optional banner capture, fingerprinting, UDP probes, and exportable history',
     category: 'port_scan',
+    required_scope: 'port:scan',
+  },
+  {
+    name: 'dns_bulk',
+    description: 'Resolve multiple DNS names from the managed site',
+    category: 'recon',
+    required_scope: 'port:scan',
+  },
+  {
+    name: 'dns_query',
+    description: 'Query a specific DNS record type from the managed site',
+    category: 'recon',
+    required_scope: 'port:scan',
+  },
+  {
+    name: 'udp_probe',
+    description: 'Send a UDP datagram probe from the managed site',
+    category: 'recon',
+    required_scope: 'port:scan',
+  },
+  {
+    name: 'smb_probe',
+    description: 'Perform an SMB dialect negotiation probe from the managed site',
+    category: 'recon',
+    required_scope: 'port:scan',
+  },
+  {
+    name: 'netbios_probe',
+    description: 'Send a NetBIOS node status probe from the managed site',
+    category: 'recon',
+    required_scope: 'port:scan',
+  },
+  {
+    name: 'oxid_probe',
+    description: 'Request a DCOM OXID resolver response from the managed site',
+    category: 'recon',
+    required_scope: 'port:scan',
+  },
+  {
+    name: 'ms17_probe',
+    description: 'Inspect SMB named pipe state for MS17-010 exposure from the managed site',
+    category: 'recon',
     required_scope: 'port:scan',
   },
   {

@@ -29,12 +29,41 @@ work_dir="$repo_root/.interop-work"
 rm -rf "$work_dir"
 mkdir -p "$work_dir/test-plugins" "$work_dir/testdata" "$work_dir/java-harness" \
   "$work_dir/java-v1" "$work_dir/java-v2" "$work_dir/java-fault"
-trap 'rm -rf "$work_dir"' EXIT
+fixture_pid=""
+cleanup_interop() {
+  if [[ -n "$fixture_pid" ]]; then
+    kill "$fixture_pid" >/dev/null 2>&1 || true
+    wait "$fixture_pid" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$work_dir"
+}
+trap cleanup_interop EXIT
 
 export APP_ENV="lab-isolated"
 export TEST_DB_SECRET="super-secret-password-999"
 export NOONE_INTEROP_WORK_DIR="$work_dir"
 export NOONE_STRICT_INTEROP="1"
+export NOONE_NET_FIXTURE_CONFIG="$work_dir/net_fixture.json"
+
+"${GO_BIN:-go}" build -o "$work_dir/net-fixture" ./tests/interop/netfixturecmd
+"$work_dir/net-fixture" -config "$work_dir/net_fixture.json" >"$work_dir/net-fixture.log" 2>&1 &
+fixture_pid=$!
+for _ in $(seq 1 100); do
+  if [[ -s "$work_dir/net_fixture.json" ]]; then
+    break
+  fi
+  if ! kill -0 "$fixture_pid" >/dev/null 2>&1; then
+    cat "$work_dir/net-fixture.log" >&2 || true
+    echo 'Network fixture failed to start.' >&2
+    exit 1
+  fi
+  sleep 0.05
+done
+if [[ ! -s "$work_dir/net_fixture.json" ]]; then
+  cat "$work_dir/net-fixture.log" >&2 || true
+  echo 'Network fixture did not publish config.' >&2
+  exit 1
+fi
 
 go_interop_test() {
   "${GO_BIN:-go}" test -tags interop -v -count=1 "$@" ./tests/interop/...
@@ -80,7 +109,8 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
     internal/assets/dist/plugins/ShiroKeyPlugin.class \
     internal/assets/dist/plugins/DbManagerPlugin.class \
-    internal/assets/dist/plugins/DbInspectorPlugin.class
+    internal/assets/dist/plugins/DbInspectorPlugin.class \
+    internal/assets/dist/plugins/ReconPlugin.class
   "${jdk_bin}java" -cp "$work_dir/java-harness" JavaContainerSplitHarness \
     internal/assets/dist/plugins "$work_dir/jc-split-j8"
   java_os_suffix="unix"
@@ -100,7 +130,8 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
     internal/assets/dist/plugins/ShiroKeyPlugin.class \
     internal/assets/dist/plugins/DbManagerPlugin.class \
-    internal/assets/dist/plugins/DbInspectorPlugin.class
+    internal/assets/dist/plugins/DbInspectorPlugin.class \
+    internal/assets/dist/plugins/ReconPlugin.class
   "${jdk_bin}java" -cp "$work_dir/java-integration:internal/assets/dist" NNEP2IntegrationHarness \
     "$work_dir/testdata/vectors.json" "$work_dir/java-stream.bin" "$work_dir/testdata/java_stream_frames.hex"
 
@@ -122,7 +153,8 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
       internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
       internal/assets/dist/plugins/ShiroKeyPlugin.class \
       internal/assets/dist/plugins/DbManagerPlugin.class \
-      internal/assets/dist/plugins/DbInspectorPlugin.class
+      internal/assets/dist/plugins/DbInspectorPlugin.class \
+      internal/assets/dist/plugins/ReconPlugin.class
     "$modern_java" -cp "$work_dir/java-harness" JavaContainerSplitHarness \
       internal/assets/dist/plugins "$work_dir/jc-split-modern"
   fi
@@ -174,7 +206,8 @@ if command -v dotnet >/dev/null; then
     "internal/assets/dist/plugins/ProcNetPlugin_net8_${dotnet_os_suffix}.dll" internal/assets/dist/plugins/HttpRepeaterPlugin_net8.dll \
     internal/assets/dist/plugins/DbManagerPlugin.dll internal/assets/dist/plugins/DbManagerPlugin_net8.dll \
     internal/assets/dist/plugins/DbInspectorPlugin.dll internal/assets/dist/plugins/DbInspectorPlugin_net8.dll \
-    internal/assets/dist/plugins/ArchivePackPlugin.dll internal/assets/dist/plugins/ArchivePackPlugin_net8.dll
+    internal/assets/dist/plugins/ArchivePackPlugin.dll internal/assets/dist/plugins/ArchivePackPlugin_net8.dll \
+    internal/assets/dist/plugins/ReconPlugin.dll internal/assets/dist/plugins/ReconPlugin_net8.dll
   dotnet_harness tests/interop/dotnet/test/StageHarness.csproj \
     internal/assets/dist/NoOneConnector.dll internal/assets/dist/mux/NoOneMuxEngine.dll
   dotnet_harness tests/interop/dotnet/test/MuxHarness.csproj \
@@ -202,10 +235,38 @@ if command -v node >/dev/null; then
   node tests/interop/node/verify_transport_fixture.js
   node tests/interop/asp/verify_fixture.js "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_asp.json"
   go_interop_test -run '^TestVerifyASPInterop$'
-  node tests/interop/asp/verify_plugin_fixture.js "$work_dir/testdata/plugin_fixture_asp.json" "$work_dir/testdata/plugin_out_asp.json"
+  node tests/interop/asp/verify_plugin_fixture.js "$work_dir/testdata/plugin_fixture_asp.json" "$work_dir/testdata/plugin_out_asp.json" "$work_dir/asp-payloads"
   node tests/interop/asp/verify_review_regressions.js "$work_dir/testdata/vectors.json"
 else
   echo 'Node.js unavailable; skipped Node and Classic ASP harness execution.' >&2
+fi
+
+if command -v node >/dev/null && command -v dotnet >/dev/null; then
+  bridge_root="$work_dir/asp-bridge"
+  mkdir -p "$bridge_root/port" "$bridge_root/recon" "$bridge_root/cli"
+  dotnet build tests/interop/asp/BridgePlugin.csproj -c Release -nologo -v quiet \
+    -p:BridgePayloadSource="$work_dir/asp-payloads/PortScanPlugin.cs" \
+    -p:BridgeAssemblyName=AspPortScanBridge \
+    -p:BaseIntermediateOutputPath="$bridge_root/obj-port/" \
+    -p:BaseOutputPath="$bridge_root/bin-port/" \
+    -o "$bridge_root/port"
+  dotnet build tests/interop/asp/BridgePlugin.csproj -c Release -nologo -v quiet \
+    -p:BridgePayloadSource="$work_dir/asp-payloads/ReconPlugin.cs" \
+    -p:BridgeAssemblyName=AspReconBridge \
+    -p:BaseIntermediateOutputPath="$bridge_root/obj-recon/" \
+    -p:BaseOutputPath="$bridge_root/bin-recon/" \
+    -o "$bridge_root/recon"
+  dotnet build tests/interop/asp/BridgeCli.csproj -c Release -nologo -v quiet \
+    -p:BaseIntermediateOutputPath="$bridge_root/obj-cli/" \
+    -p:BaseOutputPath="$bridge_root/bin-cli/" \
+    -o "$bridge_root/cli"
+  node tests/interop/asp/verify_bridge_fixture.js \
+    "$bridge_root/port/AspPortScanBridge.dll" \
+    "$bridge_root/recon/AspReconBridge.dll" \
+    "$bridge_root/cli/BridgeCli.dll" \
+    "$work_dir/net_fixture.json"
+else
+  echo 'Classic ASP bridge fixture verification skipped (requires Node.js and .NET SDK).' >&2
 fi
 
 if [[ ${VERIFY_NODE16_DOCKER:-0} == 1 ]] && command -v docker >/dev/null; then
