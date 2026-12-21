@@ -1132,13 +1132,20 @@ export const DatabaseView: React.FC<Props> = ({
 
   const handleOpenNewQueryTab = useCallback(
     (
-      initialSql = '',
+      initialSql?: string,
       title?: string,
       savedQueryId?: string,
       historyEntry?: DatabaseHistoryEntry
     ) => {
       const connId =
         historyEntry?.connection_id || activeConnection?.id || connections[0]?.id || '';
+      const targetConn = connections.find((c) => c.id === connId) ?? activeConnection ?? null;
+      const effectiveSql =
+        initialSql !== undefined
+          ? initialSql
+          : targetConn
+            ? getEngineMeta(targetConn.engine).defaultSql
+            : '';
       const num = queryCounterRef.current++;
       const tab: DatabaseWorkspaceTab = {
         id: `qry-${Date.now()}-${num}`,
@@ -1148,7 +1155,7 @@ export const DatabaseView: React.FC<Props> = ({
         connectionId: connId,
         database: activeDatabase || undefined,
         schema: activeSchema || undefined,
-        sql: initialSql,
+        sql: effectiveSql,
         savedQueryId,
         initialHistoryEntry: historyEntry,
       };
@@ -1177,7 +1184,7 @@ export const DatabaseView: React.FC<Props> = ({
     },
     [
       activeConnId,
-      activeConnection?.id,
+      activeConnection,
       activeDatabase,
       activeSchema,
       connections,

@@ -1647,6 +1647,11 @@ export type DatabaseEngine =
 
 export type DatabaseDialectFamily = 'mysql' | 'postgresql' | 'oracle' | 'sqlite' | 'sqlserver';
 
+export interface DatabaseOracleOptions {
+  address_mode?: 'service' | 'sid';
+  login_mode?: 'normal' | 'sysdba' | 'sysoper';
+}
+
 export interface DatabaseJavaOptions {
   driver_class?: string;
   driver_libs?: string[];
@@ -1668,6 +1673,7 @@ export interface DatabaseDotNetOptions {
 export interface DatabaseNodeOptions {
   backend?: string;
   cli_path?: string;
+  cli_args?: string[];
   allow_public_key_retrieval?: boolean;
   tls_verify?: boolean;
 }
@@ -1678,9 +1684,51 @@ export interface DatabaseAspOptions {
   command_timeout_sec?: number;
 }
 
+export interface DatabaseSQLSnippet {
+  label: string;
+  sql: string;
+}
+
+export interface DatabaseRuntimeEngineSupport {
+  runtime: string;
+  supported: boolean;
+  backends?: string[];
+  default_backend?: string;
+  requires_cli_path?: boolean;
+  supports_ssl: boolean;
+  supports_ca_cert: boolean;
+  supports_oracle_mode?: boolean;
+  note?: string;
+}
+
+export interface DatabaseEnginePreset {
+  id: DatabaseEngine;
+  aliases?: string[];
+  display_name: string;
+  short_name?: string;
+  family: DatabaseDialectFamily;
+  file_based?: boolean;
+  default_host?: string;
+  default_port: number;
+  default_database?: string;
+  default_charset?: string;
+  default_connect_timeout_ms: number;
+  default_query_timeout_ms: number;
+  ssl_modes?: string[];
+  default_sql?: string;
+  common_sql?: DatabaseSQLSnippet[];
+  java_drivers?: string[];
+  dotnet_providers?: string[];
+  php_backends?: string[];
+  node_backends?: string[];
+  asp_providers?: string[];
+  runtime_support?: DatabaseRuntimeEngineSupport;
+}
+
 export interface DatabaseConnectionConfig {
   name: string;
   engine: DatabaseEngine;
+  dialect_family?: DatabaseDialectFamily;
   host?: string;
   port?: number;
   path?: string;
@@ -1698,6 +1746,7 @@ export interface DatabaseConnectionConfig {
   url_override?: string;
   connection_string_override?: string;
   properties?: Record<string, string>;
+  oracle?: DatabaseOracleOptions;
   java?: DatabaseJavaOptions;
   php?: DatabasePhpOptions;
   dotnet?: DatabaseDotNetOptions;

@@ -36,6 +36,7 @@ import type {
   DatabaseConnection,
   DatabaseConnectionInput,
   DatabaseEngine,
+  DatabaseEnginePreset,
   DatabaseExportFormat,
   DatabaseExportJob,
   DatabaseExportOptions,
@@ -1164,6 +1165,14 @@ export const api = {
     req<{ ok: boolean }>(`/api/mcp/permissions/${encodeURIComponent(siteId)}`, {
       method: 'DELETE',
     }),
+
+  listDatabaseEngines: (runtime?: string, signal?: AbortSignal) => {
+    const qs = runtime ? `?runtime=${encodeURIComponent(runtime)}` : '';
+    return req<{ engines: DatabaseEnginePreset[] }>(`/api/database/engines${qs}`, { signal });
+  },
+
+  listSiteDatabaseEngines: (siteId: string, signal?: AbortSignal) =>
+    req<{ engines: DatabaseEnginePreset[] }>(sitePath(siteId, '/database/engines'), { signal }),
 
   listDatabaseConnections: (siteId: string, signal?: AbortSignal) =>
     req<{ connections: DatabaseConnection[] }>(sitePath(siteId, '/database/connections'), {

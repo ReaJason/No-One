@@ -6,13 +6,20 @@ import type {
   DatabaseConnectionConfig,
   DatabaseDialectFamily,
   DatabaseEngine,
+  DatabaseEnginePreset,
   DatabaseFilterCondition,
+  DatabaseRuntimeEngineSupport,
+  DatabaseSQLSnippet,
   DatabaseStagedMutation,
   ProcNetResponse,
 } from '@/types';
 
+export const DEFAULT_DB_CONNECT_TIMEOUT_MS = 10000;
+export const DEFAULT_DB_QUERY_TIMEOUT_MS = 15000;
+
 export interface DatabaseEngineMeta {
   engine: DatabaseEngine;
+  aliases?: readonly string[];
   label: string;
   shortLabel: string;
   family: DatabaseDialectFamily;
@@ -20,65 +27,101 @@ export interface DatabaseEngineMeta {
   fileBased?: boolean;
   defaultHost?: string;
   defaultDatabase?: string;
+  defaultCharset: string;
+  defaultConnectTimeoutMs: number;
+  defaultQueryTimeoutMs: number;
   sslModes: readonly string[];
+  defaultSql: string;
+  commonSql?: readonly DatabaseSQLSnippet[];
+  runtimeSupport?: DatabaseRuntimeEngineSupport;
 }
 
 export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
   {
     engine: 'mysql',
+    aliases: ['mysql5', 'mysql8'],
     label: 'MySQL',
     shortLabel: 'MySQL',
     family: 'mysql',
     defaultPort: 3306,
     defaultHost: '127.0.0.1',
+    defaultCharset: 'utf8mb4',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['PREFERRED', 'DISABLED', 'REQUIRED', 'VERIFY_CA', 'VERIFY_IDENTITY'],
+    defaultSql: 'SELECT 1;',
   },
   {
     engine: 'mariadb',
+    aliases: ['maria'],
     label: 'MariaDB',
     shortLabel: 'MariaDB',
     family: 'mysql',
     defaultPort: 3306,
     defaultHost: '127.0.0.1',
+    defaultCharset: 'utf8mb4',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['PREFERRED', 'DISABLED', 'REQUIRED', 'VERIFY_CA', 'VERIFY_IDENTITY'],
+    defaultSql: 'SELECT 1;',
   },
   {
     engine: 'postgresql',
+    aliases: ['postgres', 'pgsql', 'pg'],
     label: 'PostgreSQL',
     shortLabel: 'PG',
     family: 'postgresql',
     defaultPort: 5432,
     defaultHost: '127.0.0.1',
     defaultDatabase: 'postgres',
+    defaultCharset: 'UTF8',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['prefer', 'disable', 'allow', 'require', 'verify-ca', 'verify-full'],
+    defaultSql: 'SELECT 1;',
   },
   {
     engine: 'sqlite',
+    aliases: ['sqlite3'],
     label: 'SQLite',
     shortLabel: 'SQLite',
     family: 'sqlite',
     defaultPort: 0,
     fileBased: true,
+    defaultCharset: 'UTF-8',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: [],
+    defaultSql: 'SELECT 1;',
   },
   {
     engine: 'oracle',
+    aliases: ['ora', 'oracle11', 'oracle12'],
     label: 'Oracle',
     shortLabel: 'Oracle',
     family: 'oracle',
     defaultPort: 1521,
     defaultHost: '127.0.0.1',
     defaultDatabase: 'ORCL',
-    sslModes: ['disable', 'require'],
+    defaultCharset: 'AL32UTF8',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
+    sslModes: ['disable'],
+    defaultSql: 'SELECT 1 FROM DUAL;',
   },
   {
     engine: 'dm',
+    aliases: ['dameng', 'dm7', 'dm8'],
     label: 'Dameng (DM)',
     shortLabel: 'DM',
     family: 'oracle',
     defaultPort: 5236,
     defaultHost: '127.0.0.1',
-    sslModes: ['disable', 'require'],
+    defaultCharset: 'UTF-8',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
+    sslModes: ['disable'],
+    defaultSql: 'SELECT 1 FROM DUAL;',
   },
   {
     engine: 'opengauss',
@@ -88,55 +131,84 @@ export const DATABASE_ENGINES: readonly DatabaseEngineMeta[] = [
     defaultPort: 5432,
     defaultHost: '127.0.0.1',
     defaultDatabase: 'postgres',
+    defaultCharset: 'UTF8',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['prefer', 'disable', 'require', 'verify-ca', 'verify-full'],
+    defaultSql: 'SELECT 1;',
   },
   {
     engine: 'gaussdb',
+    aliases: ['gauss'],
     label: 'Huawei GaussDB',
     shortLabel: 'GaussDB',
     family: 'postgresql',
     defaultPort: 8000,
     defaultHost: '127.0.0.1',
     defaultDatabase: 'postgres',
+    defaultCharset: 'UTF8',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['prefer', 'disable', 'require', 'verify-ca', 'verify-full'],
+    defaultSql: 'SELECT 1;',
   },
   {
     engine: 'gaussdb_mysql',
+    aliases: ['gaussdb-mysql', 'gaussdb_my'],
     label: 'GaussDB (MySQL)',
     shortLabel: 'Gauss-MySQL',
     family: 'mysql',
     defaultPort: 3306,
     defaultHost: '127.0.0.1',
+    defaultCharset: 'utf8mb4',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['PREFERRED', 'DISABLED', 'REQUIRED', 'VERIFY_CA', 'VERIFY_IDENTITY'],
+    defaultSql: 'SELECT 1;',
   },
   {
     engine: 'kingbase',
+    aliases: ['kingbase8', 'kingbasees'],
     label: 'KingbaseES',
     shortLabel: 'Kingbase',
     family: 'postgresql',
     defaultPort: 54321,
     defaultHost: '127.0.0.1',
     defaultDatabase: 'test',
+    defaultCharset: 'UTF8',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
     sslModes: ['prefer', 'disable', 'require', 'verify-ca', 'verify-full'],
+    defaultSql: 'SELECT 1;',
   },
   {
     engine: 'sqlserver',
+    aliases: ['mssql', 'sqlsrv', 'tsql'],
     label: 'SQL Server',
     shortLabel: 'MSSQL',
     family: 'sqlserver',
     defaultPort: 1433,
     defaultHost: '127.0.0.1',
     defaultDatabase: 'master',
-    sslModes: ['disable', 'require', 'trust'],
+    defaultCharset: 'UTF-8',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
+    sslModes: ['disable', 'trust', 'require', 'verify-full'],
+    defaultSql: 'SELECT 1;',
   },
   {
     engine: 'generic',
+    aliases: ['custom'],
     label: 'Generic / Custom',
     shortLabel: 'Custom',
     family: 'postgresql',
     defaultPort: 0,
     defaultHost: '127.0.0.1',
-    sslModes: ['disable', 'prefer', 'require'],
+    defaultCharset: 'UTF-8',
+    defaultConnectTimeoutMs: DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: DEFAULT_DB_QUERY_TIMEOUT_MS,
+    sslModes: ['disable', 'prefer', 'require', 'verify-ca', 'verify-full'],
+    defaultSql: 'SELECT 1;',
   },
 ];
 
@@ -144,11 +216,51 @@ const ENGINE_META_MAP = new Map<DatabaseEngine, DatabaseEngineMeta>(
   DATABASE_ENGINES.map((item) => [item.engine, item])
 );
 
-export function getEngineMeta(engine?: string): DatabaseEngineMeta {
-  if (engine && ENGINE_META_MAP.has(engine as DatabaseEngine)) {
-    return ENGINE_META_MAP.get(engine as DatabaseEngine)!;
+const ENGINE_ALIAS_MAP = new Map<string, DatabaseEngine>();
+for (const item of DATABASE_ENGINES) {
+  ENGINE_ALIAS_MAP.set(item.engine, item.engine);
+  for (const alias of item.aliases ?? []) {
+    ENGINE_ALIAS_MAP.set(alias.toLowerCase(), item.engine);
   }
-  return DATABASE_ENGINES[0];
+}
+
+export function normalizeDatabaseEngine(engine?: string): DatabaseEngine {
+  const key = (engine ?? '').trim().toLowerCase();
+  return ENGINE_ALIAS_MAP.get(key) ?? 'generic';
+}
+
+export function engineMetaFromPreset(preset: DatabaseEnginePreset): DatabaseEngineMeta {
+  const fallback = ENGINE_META_MAP.get(preset.id) ?? ENGINE_META_MAP.get('generic')!;
+  return {
+    engine: preset.id,
+    aliases: preset.aliases ?? fallback.aliases,
+    label: preset.display_name || fallback.label,
+    shortLabel: preset.short_name || fallback.shortLabel,
+    family: preset.family || fallback.family,
+    defaultPort: preset.default_port ?? fallback.defaultPort,
+    fileBased: preset.file_based ?? fallback.fileBased,
+    defaultHost: preset.default_host ?? fallback.defaultHost,
+    defaultDatabase: preset.default_database ?? fallback.defaultDatabase,
+    defaultCharset: preset.default_charset || fallback.defaultCharset,
+    defaultConnectTimeoutMs: preset.default_connect_timeout_ms || DEFAULT_DB_CONNECT_TIMEOUT_MS,
+    defaultQueryTimeoutMs: preset.default_query_timeout_ms || DEFAULT_DB_QUERY_TIMEOUT_MS,
+    sslModes: preset.ssl_modes ?? fallback.sslModes,
+    defaultSql: preset.default_sql || fallback.defaultSql,
+    commonSql: preset.common_sql,
+    runtimeSupport: preset.runtime_support,
+  };
+}
+
+export function getEngineMeta(
+  engine?: string,
+  presets?: readonly DatabaseEngineMeta[]
+): DatabaseEngineMeta {
+  const normalized = normalizeDatabaseEngine(engine);
+  if (presets && presets.length > 0) {
+    const found = presets.find((p) => p.engine === normalized);
+    if (found) return found;
+  }
+  return ENGINE_META_MAP.get(normalized) ?? ENGINE_META_MAP.get('generic')!;
 }
 
 export function isBinaryCell(value: unknown): value is DatabaseBinaryCell {
@@ -423,10 +535,27 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
             host: m[1],
             port: m[2] ? Number(m[2]) : 1521,
             database: m[3] || '',
+            oracle: { address_mode: 'service' },
             java: { oracle_address_mode: 'service' },
             properties: props,
           };
         }
+      } else if (/^\s*\(/i.test(main)) {
+        const hostMatch = main.match(/HOST\s*=\s*([^)\s]+)/i);
+        const portMatch = main.match(/PORT\s*=\s*(\d+)/i);
+        const svcMatch = main.match(/SERVICE_NAME\s*=\s*([^)\s]+)/i);
+        const sidMatch = main.match(/SID\s*=\s*([^)\s]+)/i);
+        const addrMode: 'service' | 'sid' = sidMatch && !svcMatch ? 'sid' : 'service';
+        return {
+          engine: 'oracle',
+          host: hostMatch?.[1] || '127.0.0.1',
+          port: portMatch ? Number(portMatch[1]) : 1521,
+          database: svcMatch?.[1] || sidMatch?.[1] || '',
+          oracle: { address_mode: addrMode },
+          java: { oracle_address_mode: addrMode },
+          url_override: trimmed,
+          properties: props,
+        };
       } else {
         const m = main.match(/^([^:]+):(\d+):(.+)$/);
         if (m) {
@@ -435,6 +564,7 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
             host: m[1],
             port: Number(m[2]),
             database: m[3],
+            oracle: { address_mode: 'sid' },
             java: { oracle_address_mode: 'sid' },
             properties: props,
           };
@@ -447,7 +577,48 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
       const parts = body.split(';');
       const hostPort = parts[0] || '';
       const [host, portStr] = hostPort.split(':');
-      const kv = parseSemicolonKV(parts.slice(1).join(';'));
+      const rawKv = parseSemicolonKVPreserveCase(parts.slice(1).join(';'));
+      const kv = rawKv.lower;
+      const enc = (kv.encrypt || '').toLowerCase();
+      const tsc = (kv.trustservercertificate || '').toLowerCase();
+      let sslMode = '';
+      let sslVerify: boolean | undefined;
+      if (enc === 'false' || enc === '0' || enc === 'no') {
+        sslMode = 'disable';
+        sslVerify = false;
+      } else if (
+        enc === 'true' ||
+        enc === '1' ||
+        enc === 'yes' ||
+        enc === 'mandatory' ||
+        enc === 'strict'
+      ) {
+        if (tsc === 'false' || tsc === '0' || tsc === 'no') {
+          sslMode = 'verify-full';
+          sslVerify = true;
+        } else if (tsc === 'true' || tsc === '1' || tsc === 'yes') {
+          sslMode = 'trust';
+          sslVerify = false;
+        } else {
+          sslMode = 'require';
+        }
+      }
+      const extraProps: Record<string, string> = {};
+      for (const [k, v] of Object.entries(rawKv.original)) {
+        const kl = k.toLowerCase();
+        if (
+          kl === 'databasename' ||
+          kl === 'database' ||
+          kl === 'user' ||
+          kl === 'username' ||
+          kl === 'password' ||
+          kl === 'encrypt' ||
+          kl === 'trustservercertificate'
+        ) {
+          continue;
+        }
+        extraProps[k] = v;
+      }
       return {
         engine: 'sqlserver',
         host: host || '127.0.0.1',
@@ -455,7 +626,9 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
         database: kv.databasename || kv.database || '',
         username: kv.user || kv.username || '',
         password: kv.password || '',
-        ssl_mode: kv.encrypt === 'true' ? 'require' : kv.encrypt === 'false' ? 'disable' : '',
+        ssl_mode: sslMode,
+        ssl_verify: sslVerify,
+        properties: Object.keys(extraProps).length > 0 ? extraProps : undefined,
       };
     }
 
@@ -535,7 +708,7 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
       };
       const jdbcDriverClassMap: Partial<Record<string, string>> = {
         kingbase8: 'com.kingbase8.Driver',
-        kingbase: 'com.kingbase8.Driver',
+        kingbase: 'com.kingbase.Driver',
         opengauss: 'org.opengauss.Driver',
         gaussdb: 'com.huawei.gaussdb.jdbc.Driver',
       };
@@ -596,13 +769,20 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
 
   // 3. ADO.NET / ODBC key=value; connection string
   if (trimmed.includes('=') && trimmed.includes(';')) {
-    const kv = parseSemicolonKV(trimmed);
+    const rawKv = parseSemicolonKVPreserveCase(trimmed);
+    const kv = rawKv.lower;
     const provider = (kv.provider || kv.driver || '').toLowerCase();
+    const rawDataSource = kv['data source'] || '';
+    const looksLikeOracleDS =
+      Boolean(kv['dba privilege']) ||
+      /^\/\/[^:/]+(?::\d+)?\/.+/i.test(rawDataSource) ||
+      /^[^:/\\]+:\d+\/[^/]+$/i.test(rawDataSource) ||
+      /^\s*\(\s*DESCRIPTION\s*=/i.test(rawDataSource);
     let engine: DatabaseEngine = 'sqlserver';
     if (provider.includes('sqlite')) engine = 'sqlite';
-    else if (provider.includes('mysql')) engine = 'mysql';
+    else if (provider.includes('mysql') || provider.includes('mariadb')) engine = 'mysql';
     else if (provider.includes('postgres') || provider.includes('npgsql')) engine = 'postgresql';
-    else if (provider.includes('ora')) engine = 'oracle';
+    else if (provider.includes('ora') || looksLikeOracleDS) engine = 'oracle';
     else if (provider.includes('dm')) engine = 'dm';
     else if (kv.host && kv.port === '5432') engine = 'postgresql';
     else if (kv.port === '3306') engine = 'mysql';
@@ -619,7 +799,48 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
     const rawServer = kv.server || kv.host || kv['data source'] || '';
     let host = rawServer;
     let port = kv.port ? Number(kv.port) : getEngineMeta(engine).defaultPort;
-    if (rawServer.includes(',')) {
+    let database = kv.database || kv['initial catalog'] || '';
+    let oracleAddressMode: 'service' | 'sid' | undefined;
+    let oracleLoginMode: 'normal' | 'sysdba' | 'sysoper' | undefined;
+    let connStrOverride: string | undefined;
+
+    if (engine === 'oracle') {
+      const cleanedDS = rawServer.replace(/^\/\//, '');
+      if (/^\s*\(\s*DESCRIPTION\s*=/i.test(rawServer)) {
+        const hostMatch = rawServer.match(/HOST\s*=\s*([^)\s]+)/i);
+        const portMatch = rawServer.match(/PORT\s*=\s*(\d+)/i);
+        const svcMatch = rawServer.match(/SERVICE_NAME\s*=\s*([^)\s]+)/i);
+        const sidMatch = rawServer.match(/SID\s*=\s*([^)\s]+)/i);
+        host = hostMatch?.[1] || '127.0.0.1';
+        port = portMatch ? Number(portMatch[1]) : 1521;
+        database = svcMatch?.[1] || sidMatch?.[1] || database;
+        oracleAddressMode = sidMatch && !svcMatch ? 'sid' : 'service';
+        connStrOverride = trimmed;
+      } else {
+        const slashIdx = cleanedDS.indexOf('/');
+        if (slashIdx > 0) {
+          const hp = cleanedDS.slice(0, slashIdx);
+          const svc = cleanedDS.slice(slashIdx + 1);
+          const [h, p] = hp.split(':');
+          host = h;
+          if (p && !Number.isNaN(Number(p))) port = Number(p);
+          if (svc) database = svc;
+          oracleAddressMode = 'service';
+        } else {
+          const sidMatch = cleanedDS.match(/^([^:]+):(\d+):(.+)$/);
+          if (sidMatch) {
+            host = sidMatch[1];
+            port = Number(sidMatch[2]);
+            database = sidMatch[3];
+            oracleAddressMode = 'sid';
+          }
+        }
+      }
+      const dbaPriv = (kv['dba privilege'] || '').toLowerCase();
+      if (dbaPriv === 'sysdba' || dbaPriv === 'sysoper') {
+        oracleLoginMode = dbaPriv;
+      }
+    } else if (rawServer.includes(',')) {
       const [h, p] = rawServer.split(',');
       host = h;
       if (p && !Number.isNaN(Number(p))) port = Number(p);
@@ -629,14 +850,82 @@ export function parseConnectionString(rawInput: string): Partial<DatabaseConnect
       if (p && !Number.isNaN(Number(p))) port = Number(p);
     }
 
+    let sslMode = kv['ssl mode'] || kv.sslmode || '';
+    let sslVerify: boolean | undefined;
+    if (!sslMode && kv.encrypt !== undefined) {
+      const enc = kv.encrypt.toLowerCase();
+      const tsc = (kv.trustservercertificate || kv['trust server certificate'] || '').toLowerCase();
+      if (enc === 'false' || enc === '0' || enc === 'no') {
+        sslMode = 'disable';
+        sslVerify = false;
+      } else if (enc === 'true' || enc === '1' || enc === 'yes' || enc === 'mandatory') {
+        if (tsc === 'false' || tsc === '0' || tsc === 'no') {
+          sslMode = 'verify-full';
+          sslVerify = true;
+        } else if (tsc === 'true' || tsc === '1' || tsc === 'yes') {
+          sslMode = 'trust';
+          sslVerify = false;
+        } else {
+          sslMode = 'require';
+        }
+      }
+    }
+
+    const caCertPath = kv['root certificate'] || kv.sslca || undefined;
+    const charset = kv.charset || undefined;
+    const extraProps: Record<string, string> = {};
+    const consumedKeys = new Set([
+      'provider',
+      'driver',
+      'server',
+      'host',
+      'port',
+      'data source',
+      'database',
+      'initial catalog',
+      'user id',
+      'uid',
+      'user',
+      'username',
+      'password',
+      'pwd',
+      'ssl mode',
+      'sslmode',
+      'encrypt',
+      'trustservercertificate',
+      'trust server certificate',
+      'root certificate',
+      'sslca',
+      'charset',
+      'dba privilege',
+    ]);
+    for (const [k, v] of Object.entries(rawKv.original)) {
+      if (!consumedKeys.has(k.toLowerCase())) {
+        extraProps[k] = v;
+      }
+    }
+
     return {
       engine,
       host: host || '127.0.0.1',
       port,
-      database: kv.database || kv['initial catalog'] || '',
+      database,
       username: kv['user id'] || kv.uid || kv.user || kv.username || '',
       password: kv.password || kv.pwd || '',
-      ssl_mode: kv['ssl mode'] || kv.sslmode || '',
+      charset,
+      ssl_mode: sslMode,
+      ssl_verify: sslVerify,
+      ca_cert_path: caCertPath,
+      connection_string_override: connStrOverride,
+      oracle:
+        oracleAddressMode || oracleLoginMode
+          ? { address_mode: oracleAddressMode, login_mode: oracleLoginMode }
+          : undefined,
+      java:
+        oracleAddressMode || oracleLoginMode
+          ? { oracle_address_mode: oracleAddressMode, oracle_login_mode: oracleLoginMode }
+          : undefined,
+      properties: Object.keys(extraProps).length > 0 ? extraProps : undefined,
     };
   }
 
@@ -757,10 +1046,48 @@ function parseStandardUrl(
     const database = decodeURIComponent(url.pathname.replace(/^\/+/, ''));
     const defaultPort = getEngineMeta(engine).defaultPort;
     const port = url.port ? Number(url.port) : defaultPort;
-    const sslMode = getCI('sslMode', 'sslmode');
+    let sslMode = getCI('sslMode', 'sslmode', 'ssl_mode');
+    let sslVerify: boolean | undefined;
+    const useSSL = getCI('useSSL').toLowerCase();
+    const requireSSL = getCI('requireSSL').toLowerCase();
+    const verifyServerCert = getCI('verifyServerCertificate').toLowerCase();
+    if (!sslMode && (engine === 'mysql' || engine === 'mariadb' || engine === 'gaussdb_mysql')) {
+      if (useSSL === 'false' || useSSL === '0') {
+        sslMode = 'DISABLED';
+      } else if (useSSL === 'true' || useSSL === '1') {
+        if (verifyServerCert === 'true' || verifyServerCert === '1') {
+          sslMode = 'VERIFY_IDENTITY';
+          sslVerify = true;
+        } else if (requireSSL === 'true' || requireSSL === '1') {
+          sslMode = 'REQUIRED';
+        } else {
+          sslMode = 'PREFERRED';
+        }
+      }
+    }
     const schema = getCI('currentSchema', 'schema');
+    const charset = getCI('characterEncoding', 'charset', 'client_encoding');
+    const caCertPath = getCI('sslrootcert', 'ca_cert_path', 'sslca');
 
-    deleteCI('user', 'username', 'password');
+    deleteCI(
+      'user',
+      'username',
+      'password',
+      'sslMode',
+      'sslmode',
+      'ssl_mode',
+      'useSSL',
+      'requireSSL',
+      'verifyServerCertificate',
+      'currentSchema',
+      'schema',
+      'characterEncoding',
+      'charset',
+      'client_encoding',
+      'sslrootcert',
+      'ca_cert_path',
+      'sslca'
+    );
 
     return {
       engine,
@@ -770,7 +1097,10 @@ function parseStandardUrl(
       schema: schema || undefined,
       username: username || undefined,
       password: password || undefined,
+      charset: charset || undefined,
       ssl_mode: sslMode || undefined,
+      ssl_verify: sslVerify,
+      ca_cert_path: caCertPath || undefined,
       properties: Object.keys(props).length > 0 ? props : undefined,
     };
   } catch {
@@ -787,19 +1117,25 @@ function parseQueryProps(query: string): Record<string, string> {
   return out;
 }
 
-function parseSemicolonKV(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
+function parseSemicolonKVPreserveCase(raw: string): {
+  lower: Record<string, string>;
+  original: Record<string, string>;
+} {
+  const lower: Record<string, string> = {};
+  const original: Record<string, string> = {};
   for (const part of raw.split(';')) {
     const idx = part.indexOf('=');
     if (idx <= 0) continue;
-    const key = part.slice(0, idx).trim().toLowerCase();
+    const keyOrig = part.slice(0, idx).trim();
     const val = part
       .slice(idx + 1)
       .trim()
       .replace(/^\{|\}$/g, '');
-    if (key) out[key] = val;
+    if (!keyOrig) continue;
+    lower[keyOrig.toLowerCase()] = val;
+    original[keyOrig] = val;
   }
-  return out;
+  return { lower, original };
 }
 
 export function quoteIdentifier(name: string, engine?: string): string {

@@ -13,6 +13,8 @@ import {
   formatRowsAsInsertSQL,
   formatRowsAsJSON,
   formatRowsAsTSV,
+  getEngineMeta,
+  normalizeDatabaseEngine,
   parseConnectionString,
   pickDefaultDatabase,
   pickDefaultSchema,
@@ -520,4 +522,76 @@ test('pickDefaultSchema validates against available schemas and falls back to en
     }),
     'SYSTEM'
   );
+});
+
+test('parseConnectionString preserves TLS verification, removes duplicate props, and parses Oracle/Kingbase accurately', () => {
+  const mssqlVerify = parseConnectionString(
+    'jdbc:sqlserver://10.0.0.5:1433;databaseName=corp;user=sa;password=pw;encrypt=true;trustServerCertificate=false;applicationName=audit'
+  );
+  assert.equal(mssqlVerify?.engine, 'sqlserver');
+  assert.equal(mssqlVerify?.ssl_mode, 'verify-full');
+  assert.equal(mssqlVerify?.ssl_verify, true);
+  assert.deepEqual(mssqlVerify?.properties, { applicationName: 'audit' });
+
+  const mssqlTrust = parseConnectionString(
+    'jdbc:sqlserver://10.0.0.5:1433;databaseName=corp;encrypt=true;trustServerCertificate=true'
+  );
+  assert.equal(mssqlTrust?.ssl_mode, 'trust');
+  assert.equal(mssqlTrust?.ssl_verify, false);
+
+  const mysqlNoSsl = parseConnectionString(
+    'jdbc:mysql://db.local:3306/app?useSSL=false&characterEncoding=utf8mb4&serverTimezone=UTC'
+  );
+  assert.equal(mysqlNoSsl?.ssl_mode, 'DISABLED');
+  assert.equal(mysqlNoSsl?.charset, 'utf8mb4');
+  assert.deepEqual(mysqlNoSsl?.properties, { serverTimezone: 'UTC' });
+
+  const pgClean = parseConnectionString(
+    'jdbc:postgresql://10.0.0.8:5432/prod?sslmode=verify-ca&currentSchema=app&sslrootcert=/etc/ca.pem&ApplicationName=NoOne'
+  );
+  assert.equal(pgClean?.ssl_mode, 'verify-ca');
+  assert.equal(pgClean?.schema, 'app');
+  assert.equal(pgClean?.ca_cert_path, '/etc/ca.pem');
+  assert.deepEqual(pgClean?.properties, { ApplicationName: 'NoOne' });
+
+  const kb = parseConnectionString('jdbc:kingbase://10.0.0.9:54321/test');
+  assert.equal(kb?.engine, 'kingbase');
+  assert.equal(kb?.java?.driver_class, 'com.kingbase.Driver');
+
+  const kb8 = parseConnectionString('jdbc:kingbase8://10.0.0.9:54321/test');
+  assert.equal(kb8?.java?.driver_class, 'com.kingbase8.Driver');
+
+  const oraAdo = parseConnectionString(
+    'Provider=OraOLEDB.Oracle;Data Source=//10.1.2.3:1521/ORCLPDB1;User ID=sys;Password=pw;DBA Privilege=SYSDBA;'
+  );
+  assert.equal(oraAdo?.engine, 'oracle');
+  assert.equal(oraAdo?.host, '10.1.2.3');
+  assert.equal(oraAdo?.port, 1521);
+  assert.equal(oraAdo?.database, 'ORCLPDB1');
+  assert.equal(oraAdo?.oracle?.address_mode, 'service');
+  assert.equal(oraAdo?.oracle?.login_mode, 'sysdba');
+
+  const oraDesc = parseConnectionString(
+    'jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=10.1.2.9)(PORT=1522))(CONNECT_DATA=(SID=XE)))'
+  );
+  assert.equal(oraDesc?.engine, 'oracle');
+  assert.equal(oraDesc?.host, '10.1.2.9');
+  assert.equal(oraDesc?.port, 1522);
+  assert.equal(oraDesc?.database, 'XE');
+  assert.equal(oraDesc?.oracle?.address_mode, 'sid');
+  assert.ok(oraDesc?.url_override?.includes('DESCRIPTION'));
+
+  const adoSql = parseConnectionString(
+    'Server=10.0.0.6,1433;Database=corp;User Id=sa;Password=pw;Encrypt=True;TrustServerCertificate=False;'
+  );
+  assert.equal(adoSql?.engine, 'sqlserver');
+  assert.equal(adoSql?.ssl_mode, 'verify-full');
+  assert.equal(adoSql?.ssl_verify, true);
+
+  // Unknown engine falls back to generic, aliases normalize accurately, and Oracle default SQL uses FROM DUAL.
+  assert.equal(getEngineMeta('unknown_engine').engine, 'generic');
+  assert.equal(normalizeDatabaseEngine('mssql'), 'sqlserver');
+  assert.equal(normalizeDatabaseEngine('postgres'), 'postgresql');
+  assert.equal(getEngineMeta('oracle').defaultSql, 'SELECT 1 FROM DUAL;');
+  assert.deepEqual([...getEngineMeta('oracle').sslModes], ['disable']);
 });

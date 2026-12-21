@@ -106,7 +106,7 @@ test('parseConnectionString parses DM, Kingbase, openGauss, and GaussDB JDBC URL
   const kb = parseConnectionString(kbUrl);
   assert.equal(kb?.engine, 'kingbase');
   assert.equal(kb?.url_override, kbUrl);
-  assert.equal(kb?.java?.driver_class, 'com.kingbase8.Driver');
+  assert.equal(kb?.java?.driver_class, 'com.kingbase.Driver');
 
   const ogUrl = 'jdbc:opengauss://10.10.0.11:26000/finance?user=og&password=ogSecret';
   const og = parseConnectionString(ogUrl);

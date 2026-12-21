@@ -15,8 +15,12 @@ import {
 import { api, classifyError, formatErrorHint, type AppError } from '@/api';
 import {
   DATABASE_ENGINES,
+  DEFAULT_DB_CONNECT_TIMEOUT_MS,
+  DEFAULT_DB_QUERY_TIMEOUT_MS,
+  engineMetaFromPreset,
   getEngineMeta,
   parseConnectionString,
+  type DatabaseEngineMeta,
   type DiscoveredDbEndpoint,
 } from '@/components/database/dbUtils';
 import { ErrorDetailsDisclosure } from '@/components/ErrorDetailsDisclosure';
@@ -51,6 +55,7 @@ import { useI18n } from '@/lib/i18n';
 import type {
   DatabaseConnection,
   DatabaseConnectionInput,
+  DatabaseDialectFamily,
   DatabaseEngine,
   DatabaseSessionResult,
   Site,
@@ -85,9 +90,14 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
 }) => {
   const { t, locale } = useI18n();
 
+  const [enginePresets, setEnginePresets] =
+    useState<readonly DatabaseEngineMeta[]>(DATABASE_ENGINES);
+  const enginePresetsRef = useRef<readonly DatabaseEngineMeta[]>(DATABASE_ENGINES);
+  enginePresetsRef.current = enginePresets;
   const [pasteRaw, setPasteRaw] = useState('');
   const [name, setName] = useState('');
   const [engine, setEngine] = useState<DatabaseEngine>('mysql');
+  const [dialectFamily, setDialectFamily] = useState<DatabaseDialectFamily | ''>('');
   const [host, setHost] = useState('127.0.0.1');
   const [port, setPort] = useState('3306');
   const [dbPath, setDbPath] = useState('');
@@ -97,10 +107,13 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const [password, setPassword] = useState('');
   const [charset, setCharset] = useState('utf8mb4');
   const [sslMode, setSslMode] = useState('');
+  const [sslVerify, setSslVerify] = useState(false);
+  const [caCertPath, setCaCertPath] = useState('');
   const [readOnly, setReadOnly] = useState(false);
-  const [connectTimeoutMs, setConnectTimeoutMs] = useState('10000');
-  const [queryTimeoutMs, setQueryTimeoutMs] = useState('30000');
+  const [connectTimeoutMs, setConnectTimeoutMs] = useState(String(DEFAULT_DB_CONNECT_TIMEOUT_MS));
+  const [queryTimeoutMs, setQueryTimeoutMs] = useState(String(DEFAULT_DB_QUERY_TIMEOUT_MS));
   const [urlOverride, setUrlOverride] = useState('');
+  const [propertiesText, setPropertiesText] = useState('');
   const [notes, setNotes] = useState('');
 
   // Runtime advanced fields
@@ -110,12 +123,18 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const [oracleAddressMode, setOracleAddressMode] = useState<'service' | 'sid'>('service');
   const [oracleLoginMode, setOracleLoginMode] = useState<'normal' | 'sysdba' | 'sysoper'>('normal');
   const [phpOdbcDsn, setPhpOdbcDsn] = useState('');
+  const [phpOdbcDriver, setPhpOdbcDriver] = useState('');
+  const [phpBackendOrder, setPhpBackendOrder] = useState('');
   const [dotnetProvider, setDotnetProvider] = useState('');
   const [dotnetPaths, setDotnetPaths] = useState('');
+  const [nodeBackend, setNodeBackend] = useState('');
   const [nodeCliPath, setNodeCliPath] = useState('');
+  const [nodeCliArgs, setNodeCliArgs] = useState('');
   const [nodeAllowPubKey, setNodeAllowPubKey] = useState(false);
+  const [nodeTlsVerify, setNodeTlsVerify] = useState<'auto' | 'true' | 'false'>('auto');
   const [aspProvider, setAspProvider] = useState('');
   const [aspConnStr, setAspConnStr] = useState('');
+  const [aspCommandTimeoutSec, setAspCommandTimeoutSec] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -125,9 +144,28 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const [testResult, setTestResult] = useState<DatabaseSessionResult | null>(null);
   const [testError, setTestError] = useState<AppError | null>(null);
   const [formError, setFormError] = useState('');
-  const [parsedProperties, setParsedProperties] = useState<Record<string, string> | undefined>(
-    undefined
-  );
+
+  const formatPropsText = (props?: Record<string, string>) => {
+    if (!props) return '';
+    return Object.entries(props)
+      .filter(([k]) => k.trim().length > 0)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n');
+  };
+
+  const parsePropsText = (raw: string): Record<string, string> | undefined => {
+    const out: Record<string, string> = {};
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      const val = trimmed.slice(eq + 1).trim();
+      if (key) out[key] = val;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
 
   // Monotonic dialog-session counter invalidating stale async responses across open/close cycles
   const dialogSeqRef = useRef(0);
@@ -142,6 +180,23 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!open || !site.id) return;
+    const ctrl = new AbortController();
+    api
+      .listSiteDatabaseEngines(site.id, ctrl.signal)
+      .then((res) => {
+        if (!mountedRef.current || ctrl.signal.aborted) return;
+        if (Array.isArray(res.engines) && res.engines.length > 0) {
+          setEnginePresets(res.engines.map(engineMetaFromPreset));
+        }
+      })
+      .catch(() => {
+        // Fallback silently to bundled DATABASE_ENGINES metadata when offline or in unit tests
+      });
+    return () => ctrl.abort();
+  }, [open, site.id]);
 
   useEffect(() => {
     dialogSeqRef.current++;
@@ -160,21 +215,35 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     setTestResult(null);
     setTestError(null);
     setFormError('');
-    setParsedProperties(undefined);
     const src = editing ?? initialDraft ?? null;
     const eng: DatabaseEngine = src?.engine ?? 'mysql';
-    const meta = getEngineMeta(eng);
+    const meta = getEngineMeta(eng, enginePresetsRef.current);
     const hasAdvancedValues = Boolean(
+      src?.dialect_family ||
+      src?.ssl_verify ||
+      src?.ca_cert_path ||
       src?.url_override ||
       src?.connection_string_override ||
+      (src?.properties && Object.keys(src.properties).length > 0) ||
+      src?.oracle?.address_mode ||
+      src?.oracle?.login_mode ||
       src?.java?.driver_class ||
       (src?.java?.driver_libs && src.java.driver_libs.length > 0) ||
+      src?.java?.oracle_address_mode ||
+      src?.java?.oracle_login_mode ||
       src?.php?.odbc_dsn ||
+      src?.php?.odbc_driver ||
+      (src?.php?.backend_order && src.php.backend_order.length > 0) ||
       src?.dotnet?.provider ||
       (src?.dotnet?.provider_paths && src.dotnet.provider_paths.length > 0) ||
+      src?.nodejs?.backend ||
       src?.nodejs?.cli_path ||
+      (src?.nodejs?.cli_args && src.nodejs.cli_args.length > 0) ||
+      src?.nodejs?.allow_public_key_retrieval ||
+      src?.nodejs?.tls_verify !== undefined ||
       src?.asp?.provider ||
-      src?.asp?.connection_string_override
+      src?.asp?.connection_string_override ||
+      src?.asp?.command_timeout_sec
     );
     setAdvancedOpen(hasAdvancedValues);
 
@@ -185,6 +254,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
 
     setName(src?.name ?? '');
     setEngine(eng);
+    setDialectFamily(src?.dialect_family ?? '');
     setHost(src?.host ?? meta.defaultHost ?? '127.0.0.1');
     setPort(
       src?.port !== undefined
@@ -198,25 +268,42 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     setSchema(src?.schema ?? '');
     setUsername(src?.username ?? '');
     setPassword(src?.password ?? '');
-    setCharset(src?.charset ?? (eng === 'mysql' || eng === 'mariadb' ? 'utf8mb4' : 'UTF-8'));
+    setCharset(src?.charset ?? meta.defaultCharset);
     setSslMode(src?.ssl_mode ?? meta.sslModes[0] ?? '');
+    setSslVerify(Boolean(src?.ssl_verify));
+    setCaCertPath(src?.ca_cert_path ?? '');
     setReadOnly(Boolean(src?.read_only));
-    setConnectTimeoutMs(String(src?.connect_timeout_ms ?? 10000));
-    setQueryTimeoutMs(String(src?.query_timeout_ms ?? 30000));
+    setConnectTimeoutMs(String(src?.connect_timeout_ms ?? meta.defaultConnectTimeoutMs));
+    setQueryTimeoutMs(String(src?.query_timeout_ms ?? meta.defaultQueryTimeoutMs));
     setUrlOverride(src?.url_override ?? src?.connection_string_override ?? '');
+    setPropertiesText(formatPropsText(src?.properties));
     setNotes(src?.notes ?? '');
 
     setJavaDriverClass(src?.java?.driver_class ?? '');
     setJavaDriverLibs((src?.java?.driver_libs ?? []).join('\n'));
-    setOracleAddressMode(src?.java?.oracle_address_mode ?? 'service');
-    setOracleLoginMode(src?.java?.oracle_login_mode ?? 'normal');
+    setOracleAddressMode(src?.oracle?.address_mode ?? src?.java?.oracle_address_mode ?? 'service');
+    setOracleLoginMode(src?.oracle?.login_mode ?? src?.java?.oracle_login_mode ?? 'normal');
     setPhpOdbcDsn(src?.php?.odbc_dsn ?? '');
+    setPhpOdbcDriver(src?.php?.odbc_driver ?? '');
+    setPhpBackendOrder((src?.php?.backend_order ?? []).join(', '));
     setDotnetProvider(src?.dotnet?.provider ?? '');
     setDotnetPaths((src?.dotnet?.provider_paths ?? []).join('\n'));
+    setNodeBackend(src?.nodejs?.backend ?? '');
     setNodeCliPath(src?.nodejs?.cli_path ?? '');
+    setNodeCliArgs((src?.nodejs?.cli_args ?? []).join(' '));
     setNodeAllowPubKey(Boolean(src?.nodejs?.allow_public_key_retrieval));
+    setNodeTlsVerify(
+      src?.nodejs?.tls_verify === true
+        ? 'true'
+        : src?.nodejs?.tls_verify === false
+          ? 'false'
+          : 'auto'
+    );
     setAspProvider(src?.asp?.provider ?? '');
     setAspConnStr(src?.asp?.connection_string_override ?? '');
+    setAspCommandTimeoutSec(
+      src?.asp?.command_timeout_sec ? String(src.asp.command_timeout_sec) : ''
+    );
 
     const seqRef = dialogSeqRef;
     return () => {
@@ -224,27 +311,28 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     };
   }, [editing, initialDraft, open]);
 
-  const engineMeta = getEngineMeta(engine);
+  const engineMeta = getEngineMeta(engine, enginePresets);
   const isSqlite = engine === 'sqlite';
 
   const handleEngineChange = (nextEngine: DatabaseEngine) => {
     const engineChanged = nextEngine !== engine;
+    const prevMeta = getEngineMeta(engine, enginePresets);
+    const meta = getEngineMeta(nextEngine, enginePresets);
     setEngine(nextEngine);
     if (engineChanged) {
-      setParsedProperties(undefined);
-    }
-    const meta = getEngineMeta(nextEngine);
-    if (!editing) {
       setPort(meta.defaultPort > 0 ? String(meta.defaultPort) : '');
       setSslMode(meta.sslModes[0] ?? '');
-      if (meta.defaultDatabase && !database) {
-        setDatabase(meta.defaultDatabase);
+      setCharset(meta.defaultCharset);
+      if (!database || (prevMeta.defaultDatabase && database === prevMeta.defaultDatabase)) {
+        setDatabase(meta.defaultDatabase ?? '');
       }
-      if (engineChanged) {
-        setUrlOverride('');
-        setJavaDriverClass('');
-        setJavaDriverLibs('');
+      if (nextEngine !== 'generic') {
+        setDialectFamily('');
       }
+      setUrlOverride('');
+      setPropertiesText('');
+      setJavaDriverClass('');
+      setJavaDriverLibs('');
     }
   };
 
@@ -255,10 +343,12 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
       return;
     }
     setFormError('');
-    setParsedProperties(undefined);
+    const targetEng = parsed.engine ?? engine;
+    const meta = getEngineMeta(targetEng, enginePresets);
     if (parsed.engine) {
       setEngine(parsed.engine);
     }
+    if (parsed.dialect_family !== undefined) setDialectFamily(parsed.dialect_family);
     if (parsed.host !== undefined) setHost(parsed.host);
     if (parsed.port !== undefined) setPort(String(parsed.port));
     if (parsed.path !== undefined) setDbPath(parsed.path);
@@ -266,7 +356,12 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     if (parsed.schema !== undefined) setSchema(parsed.schema);
     if (parsed.username !== undefined) setUsername(parsed.username);
     if (parsed.password !== undefined) setPassword(parsed.password);
+    if (parsed.charset !== undefined) setCharset(parsed.charset);
+    else if (parsed.engine) setCharset(meta.defaultCharset);
     if (parsed.ssl_mode !== undefined) setSslMode(parsed.ssl_mode);
+    else if (parsed.engine) setSslMode(meta.sslModes[0] ?? '');
+    if (parsed.ssl_verify !== undefined) setSslVerify(parsed.ssl_verify);
+    if (parsed.ca_cert_path !== undefined) setCaCertPath(parsed.ca_cert_path);
     if (parsed.url_override !== undefined) {
       overrideFieldRef.current = 'url_override';
       setUrlOverride(parsed.url_override);
@@ -279,14 +374,21 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     }
     setJavaDriverClass(parsed.java?.driver_class ?? '');
     setJavaDriverLibs((parsed.java?.driver_libs ?? []).join('\n'));
-    if (parsed.java?.oracle_address_mode) {
-      setOracleAddressMode(parsed.java.oracle_address_mode);
-    }
-    if (parsed.url_override || parsed.java?.driver_class || parsed.java?.driver_libs?.length) {
+    const nextOraAddr = parsed.oracle?.address_mode ?? parsed.java?.oracle_address_mode;
+    const nextOraLogin = parsed.oracle?.login_mode ?? parsed.java?.oracle_login_mode;
+    if (nextOraAddr) setOracleAddressMode(nextOraAddr);
+    if (nextOraLogin) setOracleLoginMode(nextOraLogin);
+    setPropertiesText(formatPropsText(parsed.properties));
+    if (
+      parsed.url_override ||
+      parsed.connection_string_override ||
+      parsed.ssl_verify ||
+      parsed.ca_cert_path ||
+      parsed.properties ||
+      parsed.java?.driver_class ||
+      parsed.java?.driver_libs?.length
+    ) {
       setAdvancedOpen(true);
-    }
-    if (parsed.properties) {
-      setParsedProperties(parsed.properties);
     }
     if (!name.trim()) {
       const labelHost = parsed.database || parsed.path || parsed.host || parsed.engine || 'db';
@@ -296,25 +398,36 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   };
 
   const handleApplyDiscovered = (ep: DiscoveredDbEndpoint) => {
+    const meta = getEngineMeta(ep.engine, enginePresets);
     setEngine(ep.engine);
     setHost(ep.host);
     setPort(String(ep.port));
+    setCharset(meta.defaultCharset);
+    setSslMode(meta.sslModes[0] ?? '');
+    if (meta.defaultDatabase && !database) {
+      setDatabase(meta.defaultDatabase);
+    }
     if (!name.trim()) {
       setName(`${ep.engine}-${ep.port}`);
     }
-    const meta = getEngineMeta(ep.engine);
-    setSslMode(meta.sslModes[0] ?? '');
   };
 
   const buildInputPayload = (): DatabaseConnectionInput => {
     const base = editing ?? initialDraft ?? null;
-    const engineChanged = Boolean(base?.engine && base.engine !== engine);
     const libs = javaDriverLibs
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
     const dnPaths = dotnetPaths
       .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const phpBackends = phpBackendOrder
+      .split(/[,\r\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const nodeArgs = nodeCliArgs
+      .split(/\s+/)
       .map((s) => s.trim())
       .filter(Boolean);
 
@@ -327,17 +440,22 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
         ? trimmedOverride || undefined
         : base?.connection_string_override;
 
-    const mergedProperties =
-      base?.properties || parsedProperties
-        ? { ...(engineChanged ? {} : base?.properties), ...parsedProperties }
+    const parsedProps = parsePropsText(propertiesText);
+
+    const nextOracle =
+      engine === 'oracle'
+        ? {
+            address_mode: oracleAddressMode,
+            login_mode: oracleLoginMode,
+          }
         : undefined;
 
     const nextJava =
       site.runtime === 'java' ||
-      engine === 'oracle' ||
-      Boolean(base?.java) ||
       Boolean(javaDriverClass.trim()) ||
-      libs.length > 0
+      libs.length > 0 ||
+      Boolean(base?.java?.driver_class) ||
+      Boolean(base?.java?.driver_libs?.length)
         ? {
             ...base?.java,
             driver_class: javaDriverClass.trim() || undefined,
@@ -348,15 +466,20 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
         : undefined;
 
     const nextPhp =
-      site.runtime === 'php' || base?.php
+      site.runtime === 'php' ||
+      phpBackends.length > 0 ||
+      Boolean(phpOdbcDsn.trim()) ||
+      Boolean(phpOdbcDriver.trim())
         ? {
             ...base?.php,
+            backend_order: phpBackends.length > 0 ? phpBackends : undefined,
             odbc_dsn: phpOdbcDsn.trim() || undefined,
+            odbc_driver: phpOdbcDriver.trim() || undefined,
           }
         : undefined;
 
     const nextDotnet =
-      site.runtime === 'dotnet' || base?.dotnet
+      site.runtime === 'dotnet' || Boolean(dotnetProvider.trim()) || dnPaths.length > 0
         ? {
             ...base?.dotnet,
             provider: dotnetProvider.trim() || undefined,
@@ -365,20 +488,39 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
         : undefined;
 
     const nextNodejs =
-      site.runtime === 'nodejs' || base?.nodejs
+      site.runtime === 'nodejs' ||
+      Boolean(nodeBackend.trim()) ||
+      Boolean(nodeCliPath.trim()) ||
+      nodeArgs.length > 0 ||
+      nodeAllowPubKey ||
+      nodeTlsVerify !== 'auto'
         ? {
             ...base?.nodejs,
+            backend: nodeBackend.trim() || undefined,
             cli_path: nodeCliPath.trim() || undefined,
+            cli_args: nodeArgs.length > 0 ? nodeArgs : undefined,
             allow_public_key_retrieval: nodeAllowPubKey || undefined,
+            tls_verify:
+              nodeTlsVerify === 'true' ? true : nodeTlsVerify === 'false' ? false : undefined,
           }
         : undefined;
 
+    const aspTimeoutNum = aspCommandTimeoutSec.trim()
+      ? Number(aspCommandTimeoutSec.trim())
+      : undefined;
     const nextAsp =
-      site.runtime === 'asp' || base?.asp
+      site.runtime === 'asp' ||
+      Boolean(aspProvider.trim()) ||
+      Boolean(aspConnStr.trim()) ||
+      (aspTimeoutNum !== undefined && aspTimeoutNum > 0)
         ? {
             ...base?.asp,
             provider: aspProvider.trim() || undefined,
             connection_string_override: aspConnStr.trim() || undefined,
+            command_timeout_sec:
+              aspTimeoutNum !== undefined && Number.isFinite(aspTimeoutNum) && aspTimeoutNum > 0
+                ? Math.floor(aspTimeoutNum)
+                : undefined,
           }
         : undefined;
 
@@ -390,6 +532,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     return {
       name: name.trim(),
       engine,
+      dialect_family: engine === 'generic' && dialectFamily ? dialectFamily : undefined,
       host: isSqlite ? undefined : host.trim(),
       port: isSqlite ? undefined : port.trim() ? Number(port.trim()) : undefined,
       path: isSqlite ? dbPath.trim() : undefined,
@@ -399,16 +542,16 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
       password: password || undefined,
       charset: charset.trim() || undefined,
       ssl_mode: sslMode || undefined,
-      ssl_verify: base?.ssl_verify,
-      ca_cert_path: base?.ca_cert_path,
+      ssl_verify: sslVerify || undefined,
+      ca_cert_path: caCertPath.trim() || undefined,
       read_only: readOnly,
-      connect_timeout_ms: Number(connectTimeoutMs) || 10000,
-      query_timeout_ms: Number(queryTimeoutMs) || 30000,
+      connect_timeout_ms: Number(connectTimeoutMs) || DEFAULT_DB_CONNECT_TIMEOUT_MS,
+      query_timeout_ms: Number(queryTimeoutMs) || DEFAULT_DB_QUERY_TIMEOUT_MS,
       url_override: nextUrlOverride,
       connection_string_override: nextConnStrOverride,
-      properties:
-        mergedProperties && Object.keys(mergedProperties).length > 0 ? mergedProperties : undefined,
+      properties: parsedProps,
       notes: notes.trim() || undefined,
+      oracle: cleanObj(nextOracle),
       java: cleanObj(nextJava),
       php: cleanObj(nextPhp),
       dotnet: cleanObj(nextDotnet),
@@ -691,7 +834,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                       onChange={(e) => handleEngineChange(e.target.value as DatabaseEngine)}
                       data-testid="db-conn-engine-select"
                     >
-                      {DATABASE_ENGINES.map((item) => (
+                      {enginePresets.map((item) => (
                         <NativeSelectOption key={item.engine} value={item.engine}>
                           {item.label}
                         </NativeSelectOption>
@@ -930,11 +1073,109 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                         value={urlOverride}
                         onChange={(e) => {
                           setUrlOverride(e.target.value);
-                          setParsedProperties(undefined);
                         }}
                         className="font-mono"
                       />
                     </Field>
+
+                    {engine === 'generic' && (
+                      <Field>
+                        <FieldLabel htmlFor="db-conn-dialect-family">
+                          {t('db.conn_dialect_family')}
+                        </FieldLabel>
+                        <NativeSelect
+                          id="db-conn-dialect-family"
+                          size="sm"
+                          value={dialectFamily}
+                          onChange={(e) =>
+                            setDialectFamily(e.target.value as DatabaseDialectFamily | '')
+                          }
+                        >
+                          <NativeSelectOption value="">
+                            {t('db.conn_dialect_family_auto')}
+                          </NativeSelectOption>
+                          <NativeSelectOption value="mysql">{'MySQL'}</NativeSelectOption>
+                          <NativeSelectOption value="postgresql">{'PostgreSQL'}</NativeSelectOption>
+                          <NativeSelectOption value="oracle">{'Oracle'}</NativeSelectOption>
+                          <NativeSelectOption value="sqlserver">{'SQL Server'}</NativeSelectOption>
+                          <NativeSelectOption value="sqlite">{'SQLite'}</NativeSelectOption>
+                        </NativeSelect>
+                      </Field>
+                    )}
+
+                    {!isSqlite && (
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <Field>
+                          <FieldLabel htmlFor="db-conn-ssl-verify">
+                            {t('db.conn_ssl_verify')}
+                          </FieldLabel>
+                          <div className="flex h-8 items-center gap-2">
+                            <Switch
+                              id="db-conn-ssl-verify"
+                              checked={sslVerify}
+                              onCheckedChange={setSslVerify}
+                            />
+                          </div>
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor="db-conn-ca-cert">
+                            {t('db.conn_ca_cert_path')}
+                          </FieldLabel>
+                          <Input
+                            id="db-conn-ca-cert"
+                            size="sm"
+                            type="text"
+                            autoComplete="off"
+                            value={caCertPath}
+                            onChange={(e) => setCaCertPath(e.target.value)}
+                            placeholder="/etc/ssl/certs/ca.pem"
+                            className="font-mono"
+                          />
+                        </Field>
+                      </div>
+                    )}
+
+                    {engine === 'oracle' && (
+                      <div className="grid grid-cols-2 gap-3">
+                        <Field>
+                          <FieldLabel htmlFor="db-conn-ora-addr">
+                            {t('db.conn_oracle_address_mode')}
+                          </FieldLabel>
+                          <NativeSelect
+                            id="db-conn-ora-addr"
+                            size="sm"
+                            value={oracleAddressMode}
+                            onChange={(e) =>
+                              setOracleAddressMode(e.target.value as 'service' | 'sid')
+                            }
+                          >
+                            <NativeSelectOption value="service">
+                              {t('db.oracle_addr_service')}
+                            </NativeSelectOption>
+                            <NativeSelectOption value="sid">SID</NativeSelectOption>
+                          </NativeSelect>
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor="db-conn-ora-role">
+                            {t('db.conn_oracle_login_mode')}
+                          </FieldLabel>
+                          <NativeSelect
+                            id="db-conn-ora-role"
+                            size="sm"
+                            value={oracleLoginMode}
+                            onChange={(e) =>
+                              setOracleLoginMode(e.target.value as 'normal' | 'sysdba' | 'sysoper')
+                            }
+                          >
+                            <NativeSelectOption value="normal">
+                              {t('db.oracle_role_normal')}
+                            </NativeSelectOption>
+                            <NativeSelectOption value="sysdba">SYSDBA</NativeSelectOption>
+                            <NativeSelectOption value="sysoper">SYSOPER</NativeSelectOption>
+                          </NativeSelect>
+                        </Field>
+                      </div>
+                    )}
 
                     {site.runtime === 'java' && (
                       <>
@@ -966,67 +1207,55 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             className="font-mono text-xs"
                           />
                         </Field>
-                        {engine === 'oracle' && (
-                          <div className="grid grid-cols-2 gap-3">
-                            <Field>
-                              <FieldLabel htmlFor="db-conn-ora-addr">
-                                {t('db.conn_oracle_address_mode')}
-                              </FieldLabel>
-                              <NativeSelect
-                                id="db-conn-ora-addr"
-                                size="sm"
-                                value={oracleAddressMode}
-                                onChange={(e) =>
-                                  setOracleAddressMode(e.target.value as 'service' | 'sid')
-                                }
-                              >
-                                <NativeSelectOption value="service">
-                                  {t('db.oracle_addr_service')}
-                                </NativeSelectOption>
-                                <NativeSelectOption value="sid">SID</NativeSelectOption>
-                              </NativeSelect>
-                            </Field>
-                            <Field>
-                              <FieldLabel htmlFor="db-conn-ora-role">
-                                {t('db.conn_oracle_login_mode')}
-                              </FieldLabel>
-                              <NativeSelect
-                                id="db-conn-ora-role"
-                                size="sm"
-                                value={oracleLoginMode}
-                                onChange={(e) =>
-                                  setOracleLoginMode(
-                                    e.target.value as 'normal' | 'sysdba' | 'sysoper'
-                                  )
-                                }
-                              >
-                                <NativeSelectOption value="normal">
-                                  {t('db.oracle_role_normal')}
-                                </NativeSelectOption>
-                                <NativeSelectOption value="sysdba">SYSDBA</NativeSelectOption>
-                                <NativeSelectOption value="sysoper">SYSOPER</NativeSelectOption>
-                              </NativeSelect>
-                            </Field>
-                          </div>
-                        )}
                       </>
                     )}
 
                     {site.runtime === 'php' && (
-                      <Field>
-                        <FieldLabel htmlFor="db-conn-php-dsn">
-                          {t('db.conn_php_odbc_dsn')}
-                        </FieldLabel>
-                        <Input
-                          id="db-conn-php-dsn"
-                          size="sm"
-                          type="text"
-                          autoComplete="off"
-                          value={phpOdbcDsn}
-                          onChange={(e) => setPhpOdbcDsn(e.target.value)}
-                          className="font-mono"
-                        />
-                      </Field>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <Field>
+                          <FieldLabel htmlFor="db-conn-php-dsn">
+                            {t('db.conn_php_odbc_dsn')}
+                          </FieldLabel>
+                          <Input
+                            id="db-conn-php-dsn"
+                            size="sm"
+                            type="text"
+                            autoComplete="off"
+                            value={phpOdbcDsn}
+                            onChange={(e) => setPhpOdbcDsn(e.target.value)}
+                            className="font-mono"
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor="db-conn-php-driver">
+                            {t('db.conn_php_odbc_driver')}
+                          </FieldLabel>
+                          <Input
+                            id="db-conn-php-driver"
+                            size="sm"
+                            type="text"
+                            autoComplete="off"
+                            value={phpOdbcDriver}
+                            onChange={(e) => setPhpOdbcDriver(e.target.value)}
+                            className="font-mono"
+                          />
+                        </Field>
+                        <Field className="sm:col-span-2">
+                          <FieldLabel htmlFor="db-conn-php-backends">
+                            {t('db.conn_php_backend_order')}
+                          </FieldLabel>
+                          <Input
+                            id="db-conn-php-backends"
+                            size="sm"
+                            type="text"
+                            autoComplete="off"
+                            value={phpBackendOrder}
+                            onChange={(e) => setPhpBackendOrder(e.target.value)}
+                            placeholder={t('db.conn_php_backend_order_placeholder')}
+                            className="font-mono"
+                          />
+                        </Field>
+                      </div>
                     )}
 
                     {site.runtime === 'dotnet' && (
@@ -1062,6 +1291,57 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
 
                     {site.runtime === 'nodejs' && (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {engineMeta.runtimeSupport?.requires_cli_path && (
+                          <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-[11px] text-status-warn sm:col-span-2">
+                            {t('db.conn_runtime_cli_hint')}
+                          </div>
+                        )}
+                        <Field>
+                          <FieldLabel htmlFor="db-conn-node-backend">
+                            {t('db.conn_node_backend')}
+                          </FieldLabel>
+                          <NativeSelect
+                            id="db-conn-node-backend"
+                            size="sm"
+                            value={nodeBackend}
+                            onChange={(e) => setNodeBackend(e.target.value)}
+                          >
+                            <NativeSelectOption value="">
+                              {t('db.conn_option_auto')}
+                            </NativeSelectOption>
+                            <NativeSelectOption value="mysql_wire">
+                              {'mysql_wire'}
+                            </NativeSelectOption>
+                            <NativeSelectOption value="pg_wire">{'pg_wire'}</NativeSelectOption>
+                            <NativeSelectOption value="sqlite_cli">
+                              {'sqlite_cli'}
+                            </NativeSelectOption>
+                            <NativeSelectOption value="cli">{'cli'}</NativeSelectOption>
+                          </NativeSelect>
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor="db-conn-node-tls-verify">
+                            {t('db.conn_node_tls_verify')}
+                          </FieldLabel>
+                          <NativeSelect
+                            id="db-conn-node-tls-verify"
+                            size="sm"
+                            value={nodeTlsVerify}
+                            onChange={(e) =>
+                              setNodeTlsVerify(e.target.value as 'auto' | 'true' | 'false')
+                            }
+                          >
+                            <NativeSelectOption value="auto">
+                              {t('db.conn_option_auto')}
+                            </NativeSelectOption>
+                            <NativeSelectOption value="true">
+                              {t('db.conn_option_enabled')}
+                            </NativeSelectOption>
+                            <NativeSelectOption value="false">
+                              {t('db.conn_option_disabled')}
+                            </NativeSelectOption>
+                          </NativeSelect>
+                        </Field>
                         <Field>
                           <FieldLabel htmlFor="db-conn-node-cli">
                             {t('db.conn_node_cli_path')}
@@ -1073,6 +1353,20 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             autoComplete="off"
                             value={nodeCliPath}
                             onChange={(e) => setNodeCliPath(e.target.value)}
+                            className="font-mono"
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor="db-conn-node-cli-args">
+                            {t('db.conn_node_cli_args')}
+                          </FieldLabel>
+                          <Input
+                            id="db-conn-node-cli-args"
+                            size="sm"
+                            type="text"
+                            autoComplete="off"
+                            value={nodeCliArgs}
+                            onChange={(e) => setNodeCliArgs(e.target.value)}
                             className="font-mono"
                           />
                         </Field>
@@ -1121,8 +1415,36 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             className="font-mono"
                           />
                         </Field>
+                        <Field>
+                          <FieldLabel htmlFor="db-conn-asp-timeout">
+                            {t('db.conn_asp_command_timeout')}
+                          </FieldLabel>
+                          <Input
+                            id="db-conn-asp-timeout"
+                            size="sm"
+                            type="text"
+                            autoComplete="off"
+                            value={aspCommandTimeoutSec}
+                            onChange={(e) => setAspCommandTimeoutSec(e.target.value)}
+                            className="font-mono"
+                          />
+                        </Field>
                       </>
                     )}
+
+                    <Field>
+                      <FieldLabel htmlFor="db-conn-properties">
+                        {t('db.conn_properties')}
+                      </FieldLabel>
+                      <Textarea
+                        id="db-conn-properties"
+                        rows={2}
+                        value={propertiesText}
+                        onChange={(e) => setPropertiesText(e.target.value)}
+                        placeholder={t('db.conn_properties_placeholder')}
+                        className="font-mono text-xs"
+                      />
+                    </Field>
 
                     <Field>
                       <FieldLabel htmlFor="db-conn-notes">{t('db.conn_notes')}</FieldLabel>
