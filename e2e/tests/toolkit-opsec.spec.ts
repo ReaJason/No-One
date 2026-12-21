@@ -52,7 +52,7 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
   let server: HeadlessServerHandle;
 
   test.beforeEach(async () => {
-    server = await startHeadlessServer('noone-toolkit-opsec-');
+    server = await startHeadlessServer('noone-toolkit-opsec-', { keepOpsecEnabled: true });
   });
 
   test.afterEach(async () => {
@@ -105,6 +105,10 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await hubPage.getByTestId('generator-pair-site-btn').click();
       await hubPage.getByTestId('create-site-name').fill('OPSEC Node Target');
       await hubPage.getByTestId('create-site-endpoint').fill(targetUrl);
+      await expect(hubPage.getByTestId('create-site-disable-opsec')).toBeVisible({
+        timeout: 15_000,
+      });
+      await expect(hubPage.getByTestId('create-site-disable-opsec')).not.toBeChecked();
       const createPromise = hubPage.waitForResponse(
         (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
       );
@@ -133,13 +137,146 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       expect(badHeader.opsec).toBeNull();
       await expect(sitePage.getByTestId('opsec-no-opsec-alert')).toHaveCount(0);
 
-      // Executed command emits X-NoOne-OPSEC and displays non-blocking alert in SiteWorkspaceWindow
+      const readOpsecEnabled = async (target: typeof hubPage) =>
+        await target.evaluate(async () => {
+          const token =
+            document.querySelector('meta[name="noone-token"]')?.getAttribute('content') || '';
+          const res = await fetch('/api/opsec', {
+            headers: token ? { 'X-NoOne-Token': token } : {},
+          });
+          return (await res.json()).enabled as boolean;
+        });
+
+      // OPSEC intercepts the first command before it reaches the target.
       const cmdInput = sitePage.getByTestId('terminal-cmd-input');
       await cmdInput.fill('echo opsec_live_check');
       await sitePage.getByTestId('terminal-run-btn').click();
+      const blocked = sitePage.getByTestId('terminal-opsec-blocked');
+      await expect(blocked).toBeVisible({ timeout: 15_000 });
+      await expect(blocked).toContainText('echo opsec_live_check');
+      await expect(sitePage.getByTestId('terminal-entry')).toHaveCount(1);
+      await expect(sitePage.getByTestId('opsec-no-opsec-alert')).toHaveCount(0);
+      expect(await readOpsecEnabled(hubPage)).toBe(true);
+
+      // The warning's Disable OPSEC button turns the workspace setting off and reruns the command.
+      const disableRespPromise = sitePage.waitForResponse(
+        (r) => r.url().endsWith('/api/opsec') && r.request().method() === 'PUT'
+      );
+      await sitePage.getByTestId('terminal-opsec-blocked-disable-btn').click();
+      expect((await disableRespPromise).ok()).toBeTruthy();
+      await expect(blocked).toHaveCount(0);
+      await expect(sitePage.getByTestId('terminal-opsec-warning')).toHaveCount(0);
+      await expect(sitePage.getByTestId('terminal-entry')).toHaveCount(2, { timeout: 15_000 });
+      await expect(sitePage.getByTestId('terminal-entry').nth(1)).toContainText('opsec_live_check');
+      expect(await readOpsecEnabled(hubPage)).toBe(false);
+
+      // In-process runtime code (archive.pack) handles common operations without cmd.exec.
+      const codeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-code-op-'));
+      fs.writeFileSync(path.join(codeRoot, 'sample.txt'), 'archive from target runtime code\n');
+      const zipPath = path.join(codeRoot, 'sample.zip');
+      const extractDir = path.join(codeRoot, 'extracted');
+      await sitePage.getByTestId('terminal-code-ops-trigger').click();
+      await sitePage.getByTestId('terminal-code-op-zip-compress').click();
+      await expect(sitePage.getByTestId('terminal-code-op-modal')).toBeVisible();
+      await sitePage.getByTestId('terminal-code-op-paths').fill(codeRoot);
+      await sitePage.getByTestId('terminal-code-op-output').fill(zipPath);
+      await sitePage.getByTestId('terminal-code-op-include-root').click();
+      await sitePage.getByTestId('terminal-code-op-submit').click();
+      await expect(sitePage.getByTestId('terminal-code-op-modal')).toHaveCount(0, {
+        timeout: 15_000,
+      });
+      expect(fs.existsSync(zipPath)).toBe(true);
+      expect(fs.readFileSync(zipPath).subarray(0, 2).toString()).toBe('PK');
+      await expect(sitePage.getByTestId('terminal-entry').last()).toContainText('archive.pack');
+
+      await sitePage.getByTestId('terminal-code-ops-trigger').click();
+      await sitePage.getByTestId('terminal-code-op-zip-extract').click();
+      await expect(sitePage.getByTestId('terminal-code-op-modal')).toBeVisible();
+      await sitePage.getByTestId('terminal-code-op-archive').fill(zipPath);
+      await sitePage.getByTestId('terminal-code-op-extract-output').fill(extractDir);
+      await sitePage.getByTestId('terminal-code-op-submit').click();
+      await expect(sitePage.getByTestId('terminal-code-op-modal')).toHaveCount(0, {
+        timeout: 15_000,
+      });
+      expect(fs.readFileSync(path.join(extractDir, 'sample.txt'), 'utf8')).toContain(
+        'archive from target runtime code'
+      );
+
+      // Custom shell path and command template persist as terminal preferences and reach cmd.exec.
+      await sitePage.getByTestId('terminal-options-trigger').click();
+      const shellPathInput = sitePage.getByTestId('terminal-shell-path-input');
+      await expect(shellPathInput).toBeVisible();
+      await shellPathInput.fill('/bin/bash');
+      await shellPathInput.press('Enter');
+      const commandTemplate = "printf 'NOONE_TEMPLATE_START\\n'; {{command}}; printf '\\nNOONE_TEMPLATE_END\\n'";
+      const templateInput = sitePage.getByTestId('terminal-command-template-input');
+      await templateInput.fill(commandTemplate);
+      await templateInput.press('Tab');
+      await sitePage.keyboard.press('Escape');
+      await expect(templateInput).toHaveCount(0);
+      await cmdInput.fill('echo shell=$0');
+      await sitePage.getByTestId('terminal-run-btn').click();
+      const lastEntry = sitePage.getByTestId('terminal-entry').last();
+      await expect(lastEntry).toContainText('shell=/bin/bash', { timeout: 15_000 });
+      await expect(lastEntry).toContainText('NOONE_TEMPLATE_START');
+      await expect(lastEntry).toContainText('NOONE_TEMPLATE_END');
+      await expect
+        .poll(async () =>
+          sitePage.evaluate(async (siteId) => {
+            const token =
+              document.querySelector('meta[name="noone-token"]')?.getAttribute('content') || '';
+            const res = await fetch(`/api/sites/${encodeURIComponent(siteId)}/preferences`, {
+              headers: token ? { 'X-NoOne-Token': token } : {},
+            });
+            return (await res.json()).preferences?.terminal?.shell_path ?? '';
+          }, createdSiteId)
+        )
+        .toBe('/bin/bash');
+      await expect
+        .poll(async () =>
+          sitePage.evaluate(async (siteId) => {
+            const token =
+              document.querySelector('meta[name="noone-token"]')?.getAttribute('content') || '';
+            const res = await fetch(`/api/sites/${encodeURIComponent(siteId)}/preferences`, {
+              headers: token ? { 'X-NoOne-Token': token } : {},
+            });
+            return (await res.json()).preferences?.terminal?.command_template ?? '';
+          }, createdSiteId)
+        )
+        .toBe(commandTemplate);
+
+      // Re-enabling OPSEC in Settings syncs to the open SiteWorkspaceWindow via BroadcastChannel.
+      await hubPage.goto(`${server.baseURL}/?tab=settings&settingsTab=opsec`);
+      await expect(hubPage.getByTestId('settings-pane-opsec')).toBeVisible();
+      await expect(hubPage.getByTestId('opsec-operation-net.procnet')).toBeVisible();
+      await expect(hubPage.getByTestId('opsec-operation-transport.upgrade')).toBeVisible();
+      const opsecDescriptions = await hubPage
+        .locator('[data-testid^="opsec-operation-"] p')
+        .allTextContents();
+      expect(opsecDescriptions.length).toBeGreaterThanOrEqual(19);
+      expect(opsecDescriptions.every((text) => text.trim().length > 0)).toBe(true);
+      expect(new Set(opsecDescriptions).size).toBe(opsecDescriptions.length);
+      await expect(hubPage.locator('[data-testid^="opsec-operation-"] [data-slot="badge"]')).toHaveCount(0);
+      await hubPage.getByTestId('opsec-mode-switch').click();
+      await expect(sitePage.getByTestId('terminal-opsec-warning')).toBeVisible({
+        timeout: 10_000,
+      });
+
+      // Non-command NO OPSEC operations stay warning-only: archive emits the compact top-center alert.
+      const zipPath2 = path.join(codeRoot, 'sample-again.zip');
+      await sitePage.getByTestId('terminal-code-ops-trigger').click();
+      await sitePage.getByTestId('terminal-code-op-zip-compress').click();
+      await expect(sitePage.getByTestId('terminal-code-op-modal')).toBeVisible();
+      await sitePage.getByTestId('terminal-code-op-paths').fill(codeRoot);
+      await sitePage.getByTestId('terminal-code-op-output').fill(zipPath2);
+      await sitePage.getByTestId('terminal-code-op-include-root').click();
+      await sitePage.getByTestId('terminal-code-op-submit').click();
+      await expect(sitePage.getByTestId('terminal-code-op-modal')).toHaveCount(0, {
+        timeout: 15_000,
+      });
       const opsecAlert = sitePage.getByTestId('opsec-no-opsec-alert');
       await expect(opsecAlert).toBeVisible({ timeout: 15_000 });
-      await expect(opsecAlert).toContainText(/child processes|子进程/i);
+      await expect(opsecAlert).toContainText(/file|文件/i);
       await expect
         .poll(async () => Math.round((await opsecAlert.boundingBox())?.y ?? 0))
         .toBe(60);
@@ -158,22 +295,16 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await sitePage.getByTestId('opsec-alert-dismiss').click();
       await expect(opsecAlert).toHaveCount(0);
 
-      // Toggling OPSEC off in Settings syncs to open SiteWorkspaceWindow via BroadcastChannel
-      await hubPage.goto(`${server.baseURL}/?tab=settings&settingsTab=opsec`);
-      await expect(hubPage.getByTestId('settings-pane-opsec')).toBeVisible();
-      await expect(hubPage.getByTestId('opsec-operation-net.procnet')).toBeVisible();
-      await expect(hubPage.getByTestId('opsec-operation-transport.upgrade')).toBeVisible();
-      const opsecDescriptions = await hubPage
-        .locator('[data-testid^="opsec-operation-"] p')
-        .allTextContents();
-      expect(opsecDescriptions.length).toBeGreaterThanOrEqual(19);
-      expect(opsecDescriptions.every((text) => text.trim().length > 0)).toBe(true);
-      expect(new Set(opsecDescriptions).size).toBe(opsecDescriptions.length);
-      await expect(hubPage.locator('[data-testid^="opsec-operation-"] [data-slot="badge"]')).toHaveCount(0);
-      await hubPage.getByTestId('opsec-mode-switch').click();
+      // The persistent banner button also disables OPSEC and syncs back to Settings.
+      await sitePage.getByTestId('terminal-opsec-disable-btn').click();
       await expect(sitePage.getByTestId('terminal-opsec-warning')).toHaveCount(0, {
         timeout: 10_000,
       });
+      expect(await readOpsecEnabled(hubPage)).toBe(false);
+      await expect(hubPage.getByTestId('opsec-mode-switch')).toHaveAttribute(
+        'aria-checked',
+        'false'
+      );
 
       // Audit log records settings.opsec.update
       await hubPage.getByTestId('nav-local').click();
@@ -184,6 +315,42 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       await context.close();
       await new Promise<void>((resolve) => targetServer.close(() => resolve()));
     }
+  });
+
+  test('CreateSiteModal checkbox disables OPSEC before creating a shell site', async ({ page }) => {
+    const consoleErrors: string[] = [];
+    page.on('pageerror', (e) => consoleErrors.push(e.message));
+    await page.goto(server.baseURL);
+    await openGenerator(page);
+    await selectWizardRuntime(page, 'nodejs');
+    const previewPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('builtin-generate-btn').click();
+    expect((await previewPromise).ok()).toBeTruthy();
+    await page.getByTestId('generator-pair-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await page.getByTestId('create-site-name').fill('OPSEC checkbox site');
+    await page.getByTestId('create-site-endpoint').fill('http://127.0.0.1:1/nnep');
+    const checkbox = page.getByTestId('create-site-disable-opsec');
+    await expect(checkbox).toBeVisible({ timeout: 15_000 });
+    await expect(checkbox).not.toBeChecked();
+    await checkbox.click();
+    await expect(checkbox).toBeChecked();
+    const createPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('create-site-submit').click();
+    expect((await createPromise).status()).toBe(201);
+    await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+    const enabled = await page.evaluate(async () => {
+      const token =
+        document.querySelector('meta[name="noone-token"]')?.getAttribute('content') || '';
+      const res = await fetch('/api/opsec', { headers: token ? { 'X-NoOne-Token': token } : {} });
+      return (await res.json()).enabled as boolean;
+    });
+    expect(enabled).toBe(false);
+    expect(consoleErrors).toEqual([]);
   });
 
   test('TrafficCustomizerPanel supports body, query, and header carriers with random padding toggle', async ({

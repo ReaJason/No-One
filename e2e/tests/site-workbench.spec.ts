@@ -392,7 +392,6 @@ http.createServer((req, res) => mw(req, res, () => {
     for (const builtinId of [
       'diag.sys_info',
       'fs.manager',
-      'archive.pack',
       'cmd.exec',
       'net.port_scan',
       'sys.proc_net',

@@ -108,6 +108,28 @@ export interface HeadlessServerHandle {
 export interface StartHeadlessServerOptions {
   workspaceDir?: string;
   keepWorkspaceOnStop?: boolean;
+  /**
+   * Dedicated OPSEC tests keep the default-on workspace setting. Other specs
+   * opt out after boot because command execution is intercepted by default.
+   */
+  keepOpsecEnabled?: boolean;
+}
+
+export async function setOpsecEnabledForTest(baseURL: string, enabled: boolean): Promise<void> {
+  const html = await (await fetch(baseURL)).text();
+  const token = html.match(/name="noone-token" content="([^"]+)"/)?.[1];
+  if (!token) throw new Error('headless server did not expose a session token');
+  const res = await fetch(`${baseURL}/api/opsec`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-NoOne-Token': token,
+    },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!res.ok) {
+    throw new Error(`set OPSEC enabled=${enabled} failed with HTTP ${res.status}: ${await res.text()}`);
+  }
 }
 
 export async function startHeadlessServer(
@@ -142,6 +164,9 @@ export async function startHeadlessServer(
 
   try {
     await waitForHTTPReady(`${baseURL}/api/workspace`, 15_000, () => proc.exitCode !== null);
+    if (options.keepOpsecEnabled !== true) {
+      await setOpsecEnabledForTest(baseURL, false);
+    }
   } catch (err) {
     await stopChildProcess(proc);
     if (ownsWorkspace && !options.keepWorkspaceOnStop) {
