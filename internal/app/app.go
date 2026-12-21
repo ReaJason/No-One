@@ -4055,8 +4055,8 @@ func (s *Service) FilePackArchive(ctx context.Context, actor Actor, siteID strin
 		})
 		return nil, err
 	}
-	if len([]rune(req.Password)) > 1024 {
-		err := fmt.Errorf("%w: password must not exceed 1024 characters", ErrInvalidInput)
+	if len(req.Password) > 1024 {
+		err := fmt.Errorf("%w: password must not exceed 1024 UTF-8 bytes", ErrInvalidInput)
 		s.logActivityWithDetails(ctx, actor, "file.archive", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Archive creation rejected due to invalid password",
 			Params:     params,
@@ -4300,6 +4300,7 @@ type ArchiveEntry struct {
 	Mode           int    `json:"mode"`
 	SymlinkTarget  string `json:"symlink_target,omitempty"`
 	UnsafeReason   string `json:"unsafe_reason,omitempty"`
+	Encrypted      bool   `json:"encrypted,omitempty"`
 }
 
 type FileListArchiveRequest struct {
@@ -4398,6 +4399,17 @@ func (s *Service) FileListArchive(ctx context.Context, actor Actor, siteID strin
 		err := fmt.Errorf("%w: unsupported archive format %q (supported: zip)", ErrInvalidInput, format)
 		s.logActivityWithDetails(ctx, actor, "file.archive.list", siteID, archive, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Archive listing rejected due to unsupported format",
+			Params:     params,
+			TargetPath: archive,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return nil, err
+	}
+	if len(req.Password) > 1024 {
+		err := fmt.Errorf("%w: password must not exceed 1024 UTF-8 bytes", ErrInvalidInput)
+		s.logActivityWithDetails(ctx, actor, "file.archive.list", siteID, archive, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive listing rejected due to invalid password",
 			Params:     params,
 			TargetPath: archive,
 			AuthScope:  authScope,
@@ -4639,6 +4651,18 @@ func (s *Service) FileExtractArchive(ctx context.Context, actor Actor, siteID st
 		err := fmt.Errorf("%w: unsupported archive format %q (supported: zip)", ErrInvalidInput, format)
 		s.logActivityWithDetails(ctx, actor, "file.archive.extract", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Archive extraction rejected due to unsupported format",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	if len(req.Password) > 1024 {
+		err := fmt.Errorf("%w: password must not exceed 1024 UTF-8 bytes", ErrInvalidInput)
+		s.logActivityWithDetails(ctx, actor, "file.archive.extract", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive extraction rejected due to invalid password",
 			Params:     params,
 			TargetPath: output,
 			AuthScope:  authScope,
@@ -5894,7 +5918,8 @@ func BuiltinPluginCategory(pluginID string) string {
 	switch strings.TrimSpace(pluginID) {
 	case assets.PluginIDMemoryDump,
 		assets.PluginIDBytecodeLoader,
-		assets.PluginIDShiroKey:
+		assets.PluginIDShiroKey,
+		assets.PluginIDArchivePack:
 		return PluginCategoryExtension
 	default:
 		return PluginCategoryBuiltin
@@ -5910,6 +5935,9 @@ type BuiltinPluginDescriptor struct {
 	Supported   bool   `json:"supported"`
 	SizeBytes   int    `json:"size_bytes"`
 	Loaded      bool   `json:"loaded"`
+	// ArgsSchema drives typed, conditional plugin forms and local argument
+	// validation. It is absent for legacy plugins that keep bespoke forms.
+	ArgsSchema []PluginArgDefinition `json:"args_schema,omitempty"`
 }
 
 type SitePluginsResponse struct {
@@ -6019,6 +6047,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 			Supported:   aerr == nil,
 			SizeBytes:   sizeBytes,
 			Loaded:      loadedSet[sp.id],
+			ArgsSchema:  pluginArgsSchemaFor(sp.id),
 		})
 	}
 
@@ -6298,6 +6327,30 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	if timeoutMS > maxAdvancedPluginExecTimeoutMS {
 		timeoutMS = maxAdvancedPluginExecTimeoutMS
 	}
+	normalizedArgs, normErr := normalizePluginArgs(pid, in.Args)
+	if normErr != nil {
+		denyParams := map[string]any{
+			"plugin_id":     pid,
+			"plugin_ver":    pluginVer,
+			"arg_keys":      sortedMapKeys(in.Args),
+			"payload_bytes": len(payload),
+			"cache":         effectiveCache,
+			"timeout_ms":    timeoutMS,
+			"arg_error":     normErr.Error(),
+		}
+		if bid != "" {
+			denyParams["builtin_id"] = bid
+		}
+		s.logActivityWithDetails(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(normErr), &store.ActivityDetails{
+			Summary:    "Plugin argument validation failed",
+			Params:     denyParams,
+			TargetPath: pid,
+			Result:     errorResultDetails(normErr),
+			HighRisk:   true,
+		})
+		return nil, normErr
+	}
+	in.Args = normalizedArgs
 	execParams := map[string]any{
 		"plugin_id":     pid,
 		"plugin_ver":    pluginVer,
@@ -6312,6 +6365,19 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	timeout := max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+6*time.Second)
 	call, err := s.newRemotePluginClient(ctx, siteID, timeout)
 	if err != nil {
+		trace.add("error", "error", "Failed to initialize remote plugin client", map[string]any{
+			"error_code":    errorCodeOf(err),
+			"error_message": err.Error(),
+		})
+		s.recordPluginActionHistory(siteID, "exec", pid, pluginVer, 0, map[string]any{
+			"plugin_id":  pid,
+			"plugin_ver": pluginVer,
+			"args":       in.Args,
+			"cache":      effectiveCache,
+			"timeout_ms": timeoutMS,
+			"run_id":     trace.runID,
+			"run_log":    trace.logs(),
+		}, nil, err)
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Plugin execution denied or failed",
 			Params:     execParams,
@@ -6331,6 +6397,22 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 			if errors.Is(err, assets.ErrUnsupportedRuntime) {
 				err = fmt.Errorf("%w: builtin %s not supported for runtime %s", ErrInvalidInput, bid, site.Runtime)
 			}
+			trace.add("error", "error", "Failed to resolve builtin plugin artifact", map[string]any{
+				"builtin_id":    bid,
+				"runtime":       site.Runtime,
+				"error_code":    errorCodeOf(err),
+				"error_message": err.Error(),
+			})
+			s.recordPluginActionHistory(site.ID, "exec", pid, pluginVer, 0, map[string]any{
+				"plugin_id":  pid,
+				"plugin_ver": pluginVer,
+				"builtin_id": bid,
+				"args":       in.Args,
+				"cache":      effectiveCache,
+				"timeout_ms": timeoutMS,
+				"run_id":     trace.runID,
+				"run_log":    trace.logs(),
+			}, nil, err)
 			s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{
 				Summary:    "Plugin execution failed to resolve builtin artifact",
 				Params:     execParams,

@@ -21,6 +21,7 @@ import { CustomPluginArgsForm } from '@/components/plugins/CustomPluginArgsForm'
 import { MemoryDumpForm } from '@/components/plugins/MemoryDumpForm';
 import { PluginActionHistoryList } from '@/components/plugins/PluginActionHistoryList';
 import { PluginExecutionResultCard } from '@/components/plugins/PluginExecutionResultCard';
+import { PluginSchemaForm } from '@/components/plugins/PluginSchemaForm';
 import { ShiroKeyForm } from '@/components/plugins/ShiroKeyForm';
 import {
   EXTENSION_PLUGIN_META,
@@ -415,6 +416,18 @@ export const PluginsView: React.FC<Props> = ({
             />
           );
         default:
+          if (selectedExtension.args_schema && selectedExtension.args_schema.length > 0) {
+            return (
+              <PluginSchemaForm
+                key={selectedExtension.plugin_id}
+                pluginId={selectedExtension.plugin_id}
+                schema={selectedExtension.args_schema}
+                disabled={formDisabled}
+                executing={isExecuting}
+                onExecute={handleExecutePlugin}
+              />
+            );
+          }
           return (
             <CustomPluginArgsForm
               key={selectedExtension.plugin_id}
