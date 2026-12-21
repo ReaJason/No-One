@@ -12,6 +12,7 @@ import {
   waitForHTTPReady,
   type HeadlessServerHandle,
 } from './helpers/server';
+import { expectFileInputVerticallyCentered } from './helpers/fileInputAssertions';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 test.describe('Comprehensive Site Cached Mode & Replay E2E', () => {
@@ -192,6 +193,8 @@ http.createServer((req, res) => mw(req, res, () => {
 
     await page.getByTestId('plugins-load-custom-btn').click();
     await expect(page.getByTestId('load-custom-plugin-modal')).toBeVisible();
+    const customPluginFileInput = page.locator('#custom-plugin-file');
+    await expectFileInputVerticallyCentered(customPluginFileInput, { maxCenterOffsetPx: 1.0 });
     const customPluginSource = [
       "'use strict';",
       'module.exports = {',
@@ -202,12 +205,13 @@ http.createServer((req, res) => mw(req, res, () => {
       '  },',
       '};',
     ].join('\n');
-    await page.locator('#custom-plugin-file').setInputFiles({
+    await customPluginFileInput.setInputFiles({
       name: 'replay_echo.js',
       mimeType: 'application/javascript',
       buffer: Buffer.from(customPluginSource, 'utf8'),
     });
     await expect(page.locator('#custom-plugin-id')).toHaveValue('custom.replay_echo');
+    await expectFileInputVerticallyCentered(customPluginFileInput, { maxCenterOffsetPx: 1.5 });
     await page.getByTestId('load-custom-plugin-submit').click();
     await expect(page.getByTestId('load-custom-plugin-modal')).toHaveCount(0, { timeout: 15_000 });
     await expect(page.getByTestId('custom-plugin-custom.replay_echo')).toBeVisible({

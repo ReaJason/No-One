@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import http from 'node:http';
 
+import { expectFileInputVerticallyCentered } from './helpers/fileInputAssertions';
 import {
   ensureAdvancedOptionsExpanded,
   openGenerator,
@@ -636,6 +637,12 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   ]) {
     await expect(javaPage.getByTestId(`extension-plugin-${extId}`)).toBeVisible();
   }
+
+  await javaPage.getByTestId('extension-plugin-java.bytecode').click();
+  await expect(javaPage.getByTestId('plugin-form-java.bytecode')).toBeVisible();
+  await expectFileInputVerticallyCentered(javaPage.getByTestId('plugin-bytecode-file'), {
+    maxCenterOffsetPx: 1.0,
+  });
 
   await javaPage.getByTestId('extension-plugin-java.memory_dump').click();
   await expect(javaPage.getByTestId('plugin-form-java.memory_dump')).toBeVisible();
