@@ -181,14 +181,21 @@ public final class DbInspectorPlugin {
             warnings.add("env/sysprop inspection: " + formatThrowable(t));
         }
 
+        int[] scannedCount = new int[]{0};
+        int maxVisited = maxFiles * 16;
+        if (maxVisited < 512) {
+            maxVisited = 512;
+        }
+        int[] visitedCount = new int[]{0};
+
         try {
-            inspectClasspathConfigs(loaders, roots, candidates, warnings);
+            inspectClasspathConfigs(loaders, roots, maxFiles, scannedCount, candidates, warnings);
         } catch (Throwable t) {
             warnings.add("classpath config inspection: " + formatThrowable(t));
         }
 
         try {
-            inspectFilesystem(roots, webappDirs, maxFiles, candidates, warnings);
+            inspectFilesystem(roots, webappDirs, maxFiles, maxVisited, scannedCount, visitedCount, candidates, warnings);
         } catch (Throwable t) {
             warnings.add("filesystem inspection: " + formatThrowable(t));
         }
@@ -398,7 +405,7 @@ public final class DbInspectorPlugin {
                     String key = u.toExternalForm();
                     if (seenUrls.containsKey(key)) continue;
                     seenUrls.put(key, Boolean.TRUE);
-                    String jarPath = extractPathFromUrl(u);
+                    String jarPath = extractJarOrRootFromServiceUrl(u);
                     BufferedReader br = null;
                     try {
                         br = new BufferedReader(new InputStreamReader(u.openStream(), "UTF-8"));
@@ -434,21 +441,45 @@ public final class DbInspectorPlugin {
                 try {
                     URL res = cl.getResource(resPath);
                     if (res != null) {
-                        recordDriver(seenDrivers, driverJarByClass, drv, extractPathFromUrl(res));
+                        recordDriver(seenDrivers, driverJarByClass, drv, extractJarOrClassRoot(res, drv));
                         break;
                     }
                 } catch (Throwable ignored) {}
             }
         }
 
+        // 4. Collapse legacy driver aliases when canonical driver is already discovered
+        collapseDriverAlias(seenDrivers, driverJarByClass, "org.hsqldb.jdbcDriver", "org.hsqldb.jdbc.JDBCDriver");
+        collapseDriverAlias(seenDrivers, driverJarByClass, "oracle.jdbc.driver.OracleDriver", "oracle.jdbc.OracleDriver");
+        collapseDriverAlias(seenDrivers, driverJarByClass, "org.apache.derby.jdbc.AutoloadedDriver", "org.apache.derby.jdbc.EmbeddedDriver");
+
         for (Iterator it = seenDrivers.values().iterator(); it.hasNext();) {
             availableDrivers.add(it.next());
+        }
+    }
+
+    private static void collapseDriverAlias(Map seenDrivers, Map driverJarByClass, String alias, String canonical) {
+        if (!seenDrivers.containsKey(alias) || !seenDrivers.containsKey(canonical)) {
+            return;
+        }
+        Map aliasMap = (Map) seenDrivers.remove(alias);
+        Map canonMap = (Map) seenDrivers.get(canonical);
+        if (canonMap != null && aliasMap != null) {
+            String canonJar = strVal(canonMap.get("jar_path"));
+            String aliasJar = strVal(aliasMap.get("jar_path"));
+            if (canonJar.length() == 0 && aliasJar.length() > 0) {
+                canonMap.put("jar_path", aliasJar);
+                driverJarByClass.put(canonical, aliasJar);
+            }
         }
     }
 
     private static void recordDriver(Map seenDrivers, Map driverJarByClass, String clsName, String jarPath) {
         if (clsName == null || clsName.trim().length() == 0) return;
         clsName = clsName.trim();
+        if ("com.mysql.fabric.jdbc.FabricMySQLDriver".equals(clsName)) {
+            return;
+        }
         Map existing = (Map) seenDrivers.get(clsName);
         if (existing != null) {
             String curJar = strVal(existing.get("jar_path"));
@@ -680,13 +711,6 @@ public final class DbInspectorPlugin {
                 return (Map) res;
             }
         } catch (Throwable ignored) {}
-        try {
-            Method m = ctx.getClass().getMethod("getBeansOfType", new Class[]{Class.class});
-            Object res = m.invoke(ctx, new Object[]{targetType});
-            if (res instanceof Map) {
-                return (Map) res;
-            }
-        } catch (Throwable ignored) {}
         return null;
     }
 
@@ -874,22 +898,29 @@ public final class DbInspectorPlugin {
     // ==================== JNDI Inspection ====================
 
     private static void inspectJndiDataSources(List candidates, List warnings) {
+        Object ic = null;
         try {
             Class icCls = Class.forName("javax.naming.InitialContext");
-            Object ic = icCls.newInstance();
+            ic = icCls.newInstance();
             IdentityHashMap seen = new IdentityHashMap();
             String[] roots = new String[]{"java:comp/env/jdbc", "java:comp/env", "jdbc", "java:/jdbc"};
             for (int i = 0; i < roots.length; i++) {
                 probeJndiContext(ic, roots[i], seen, candidates, 0);
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        } finally {
+            if (ic != null) {
+                invokeNoArg(ic, "close");
+            }
+        }
     }
 
     private static void probeJndiContext(Object ic, String prefix, IdentityHashMap seen, List candidates, int depth) {
         if (depth > 2) return;
+        Object ne = null;
         try {
             Method listBindings = ic.getClass().getMethod("listBindings", new Class[]{String.class});
-            Object ne = listBindings.invoke(ic, new Object[]{prefix});
+            ne = listBindings.invoke(ic, new Object[]{prefix});
             if (ne == null) return;
             Method hasMore = ne.getClass().getMethod("hasMore", new Class[0]);
             Method next = ne.getClass().getMethod("next", new Class[0]);
@@ -906,7 +937,12 @@ public final class DbInspectorPlugin {
                     probeJndiContext(ic, full, seen, candidates, depth + 1);
                 }
             }
-        } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {
+        } finally {
+            if (ne != null) {
+                invokeNoArg(ne, "close");
+            }
+        }
     }
 
     // ==================== Environment Variables & System Properties ====================
@@ -1113,16 +1149,16 @@ public final class DbInspectorPlugin {
 
     // ==================== Classpath & Filesystem Config Inspection ====================
 
-    private static void inspectClasspathConfigs(List loaders, List roots, List candidates, List warnings) {
+    private static void inspectClasspathConfigs(List loaders, List roots, int maxFiles, int[] scannedCount, List candidates, List warnings) {
         Map seenUrls = new HashMap();
-        for (int ci = 0; ci < CLASSPATH_CONFIGS.length; ci++) {
+        for (int ci = 0; ci < CLASSPATH_CONFIGS.length && scannedCount[0] < maxFiles; ci++) {
             String resName = CLASSPATH_CONFIGS[ci];
-            for (int li = 0; li < loaders.size(); li++) {
+            for (int li = 0; li < loaders.size() && scannedCount[0] < maxFiles; li++) {
                 ClassLoader cl = (ClassLoader) loaders.get(li);
                 if (cl == null) continue;
                 try {
                     Enumeration urls = cl.getResources(resName);
-                    while (urls != null && urls.hasMoreElements()) {
+                    while (urls != null && urls.hasMoreElements() && scannedCount[0] < maxFiles) {
                         URL u = (URL) urls.nextElement();
                         if (u == null) continue;
                         String uStr = u.toExternalForm();
@@ -1134,6 +1170,7 @@ public final class DbInspectorPlugin {
                                 continue;
                             }
                         }
+                        scannedCount[0]++;
                         String content = readStreamBounded(u.openStream(), MAX_CONFIG_FILE_BYTES);
                         if (content.length() == 0) continue;
                         String detail = fsPath.length() > 0 ? fsPath : ("classpath:" + resName);
@@ -1144,7 +1181,7 @@ public final class DbInspectorPlugin {
         }
     }
 
-    private static void inspectFilesystem(List roots, List webappDirs, int maxFiles, List candidates, List warnings) {
+    private static void inspectFilesystem(List roots, List webappDirs, int maxFiles, int maxVisited, int[] scannedCount, int[] visitedCount, List candidates, List warnings) {
         List scanRoots = new ArrayList();
         if (!roots.isEmpty()) {
             for (int i = 0; i < roots.size(); i++) {
@@ -1169,36 +1206,42 @@ public final class DbInspectorPlugin {
             if (tmpDir.length() > 0) {
                 File tf = new File(tmpDir);
                 if (tf.isDirectory()) {
-                    scanLocalDbFilesShallow(tf, candidates, maxFiles);
+                    scanLocalDbFilesShallow(tf, candidates, maxFiles, maxVisited, visitedCount);
                 }
             }
         }
 
-        int[] scannedCount = new int[]{0};
         Map visitedDirs = new HashMap();
-        for (int i = 0; i < scanRoots.size() && scannedCount[0] < maxFiles; i++) {
+        for (int i = 0; i < scanRoots.size() && scannedCount[0] < maxFiles && visitedCount[0] < maxVisited; i++) {
             File root = (File) scanRoots.get(i);
-            walkFsBounded(root, 0, maxFiles, scannedCount, visitedDirs, candidates);
+            walkFsBounded(root, 0, maxFiles, maxVisited, scannedCount, visitedCount, visitedDirs, candidates);
         }
     }
 
-    private static void scanLocalDbFilesShallow(File dir, List candidates, int maxFiles) {
+    private static void scanLocalDbFilesShallow(File dir, List candidates, int maxFiles, int maxVisited, int[] visitedCount) {
         File[] files = dir.listFiles();
         if (files == null) return;
         int checked = 0;
-        for (int i = 0; i < files.length && checked < maxFiles && candidates.size() < MAX_CANDIDATES; i++) {
+        for (int i = 0; i < files.length && checked < maxFiles && visitedCount[0] < maxVisited && candidates.size() < MAX_CANDIDATES; i++) {
+            visitedCount[0]++;
             File f = files[i];
-            if (f.isFile()) {
-                checked++;
-                maybeAddLocalDbFile(f, candidates);
+            if (f == null || !f.isFile()) {
+                continue;
             }
+            String low = f.getName().toLowerCase(Locale.ENGLISH);
+            if (!isLocalDbFilename(low)) {
+                continue;
+            }
+            checked++;
+            maybeAddLocalDbFile(f, candidates);
         }
     }
 
-    private static void walkFsBounded(File node, int depth, int maxFiles, int[] scannedCount, Map visitedDirs, List candidates) {
-        if (node == null || !node.exists() || scannedCount[0] >= maxFiles || candidates.size() >= MAX_CANDIDATES) {
+    private static void walkFsBounded(File node, int depth, int maxFiles, int maxVisited, int[] scannedCount, int[] visitedCount, Map visitedDirs, List candidates) {
+        if (node == null || !node.exists() || scannedCount[0] >= maxFiles || visitedCount[0] >= maxVisited || candidates.size() >= MAX_CANDIDATES) {
             return;
         }
+        visitedCount[0]++;
         if (node.isFile()) {
             inspectSingleFile(node, scannedCount, candidates);
             return;
@@ -1218,12 +1261,16 @@ public final class DbInspectorPlugin {
         }
         File[] children = node.listFiles();
         if (children == null) return;
-        for (int i = 0; i < children.length && scannedCount[0] < maxFiles && candidates.size() < MAX_CANDIDATES; i++) {
+        for (int i = 0; i < children.length && scannedCount[0] < maxFiles && visitedCount[0] < maxVisited && candidates.size() < MAX_CANDIDATES; i++) {
             File ch = children[i];
+            if (ch == null) continue;
             if (ch.isFile()) {
+                visitedCount[0]++;
                 inspectSingleFile(ch, scannedCount, candidates);
             } else if (ch.isDirectory() && depth < MAX_SCAN_DEPTH) {
-                walkFsBounded(ch, depth + 1, maxFiles, scannedCount, visitedDirs, candidates);
+                walkFsBounded(ch, depth + 1, maxFiles, maxVisited, scannedCount, visitedCount, visitedDirs, candidates);
+            } else {
+                visitedCount[0]++;
             }
         }
     }
@@ -1309,11 +1356,10 @@ public final class DbInspectorPlugin {
             candidates.add(cand);
             return;
         }
-        boolean hasSqliteHeader = checkSqliteHeader(f);
-        if (!hasSqliteHeader && low.endsWith(".db")) {
+        if (!checkSqliteHeader(f)) {
             return;
         }
-        Map cand = newCandidate("local_db_file", cp, hasSqliteHeader ? "high" : "medium");
+        Map cand = newCandidate("local_db_file", cp, "high");
         cand.put("engine", "sqlite");
         cand.put("name_hint", f.getName());
         cand.put("path", cp);
@@ -1323,15 +1369,23 @@ public final class DbInspectorPlugin {
     }
 
     private static boolean checkSqliteHeader(File f) {
-        if (!f.isFile() || f.length() < 16) return false;
+        if (f == null || !f.isFile() || f.length() < 18L) return false;
         FileInputStream fis = null;
         try {
             fis = new FileInputStream(f);
-            byte[] buf = new byte[16];
-            int n = fis.read(buf);
-            if (n < 16) return false;
+            byte[] buf = new byte[18];
+            int off = 0;
+            while (off < 18) {
+                int n = fis.read(buf, off, 18 - off);
+                if (n <= 0) return false;
+                off += n;
+            }
             String hdr = new String(buf, 0, 15, "US-ASCII");
-            return "SQLite format 3".equals(hdr) && buf[15] == 0;
+            if (!"SQLite format 3".equals(hdr) || buf[15] != 0) {
+                return false;
+            }
+            int pageSize = ((buf[16] & 0xFF) << 8) | (buf[17] & 0xFF);
+            return pageSize == 1 || (pageSize >= 512 && (pageSize & (pageSize - 1)) == 0);
         } catch (Throwable ignored) {
             return false;
         } finally {
@@ -1972,10 +2026,58 @@ public final class DbInspectorPlugin {
         if (className == null || className.length() == 0 || cl == null) return "";
         try {
             URL u = cl.getResource(className.replace('.', '/') + ".class");
-            return extractPathFromUrl(u);
+            return extractJarOrClassRoot(u, className);
         } catch (Throwable ignored) {
             return "";
         }
+    }
+
+    private static String extractJarOrClassRoot(URL u, String className) {
+        String p = extractPathFromUrl(u);
+        if (p.length() == 0) return "";
+        String low = p.toLowerCase(Locale.ENGLISH);
+        if (low.endsWith(".jar")) {
+            return p;
+        }
+        if (low.endsWith(".class") && className != null && className.length() > 0) {
+            String norm = p.replace('\\', '/');
+            String rel = "/" + className.replace('.', '/') + ".class";
+            if (norm.length() > rel.length() && norm.endsWith(rel)) {
+                String root = norm.substring(0, norm.length() - rel.length());
+                if (File.separatorChar == '\\') {
+                    root = root.replace('/', '\\');
+                }
+                File rf = new File(root);
+                if (rf.isDirectory()) {
+                    return canonicalPath(rf);
+                }
+            }
+            return "";
+        }
+        File f = new File(p);
+        return f.isDirectory() ? p : "";
+    }
+
+    private static String extractJarOrRootFromServiceUrl(URL u) {
+        String p = extractPathFromUrl(u);
+        if (p.length() == 0) return "";
+        String low = p.toLowerCase(Locale.ENGLISH);
+        if (low.endsWith(".jar")) {
+            return p;
+        }
+        String norm = p.replace('\\', '/');
+        String rel = "/META-INF/services/java.sql.Driver";
+        if (norm.length() > rel.length() && norm.endsWith(rel)) {
+            String root = norm.substring(0, norm.length() - rel.length());
+            if (File.separatorChar == '\\') {
+                root = root.replace('/', '\\');
+            }
+            File rf = new File(root);
+            if (rf.isDirectory()) {
+                return canonicalPath(rf);
+            }
+        }
+        return "";
     }
 
     private static String extractPathFromUrl(URL u) {

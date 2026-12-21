@@ -383,17 +383,33 @@ public sealed class NoOnePlugin
         }
 
         int scanned = 0;
+        int visitedEntries = 0;
+        int maxVisited = Math.Max(maxFiles * 16, 512);
         HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string r in scanRoots)
         {
-            if (scanned >= maxFiles || candidates.Count >= MaxCandidates) break;
-            WalkFs(r, 0, maxFiles, ref scanned, visited, candidates);
+            if (scanned >= maxFiles || visitedEntries >= maxVisited || candidates.Count >= MaxCandidates) break;
+            WalkFs(r, 0, maxFiles, maxVisited, ref scanned, ref visitedEntries, visited, candidates);
         }
     }
 
-    private static void WalkFs(string node, int depth, int maxFiles, ref int scanned, HashSet<string> visited, List<Candidate> candidates)
+    private static bool IsReparsePoint(string path)
     {
-        if (scanned >= maxFiles || candidates.Count >= MaxCandidates) return;
+        try
+        {
+            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static void WalkFs(string node, int depth, int maxFiles, int maxVisited, ref int scanned, ref int visitedEntries, HashSet<string> visited, List<Candidate> candidates)
+    {
+        if (scanned >= maxFiles || visitedEntries >= maxVisited || candidates.Count >= MaxCandidates) return;
+        if (IsReparsePoint(node)) return;
+        visitedEntries++;
         if (File.Exists(node))
         {
             InspectSingleFile(node, ref scanned, candidates);
@@ -410,7 +426,9 @@ public sealed class NoOnePlugin
         {
             foreach (string f in Directory.GetFiles(full))
             {
-                if (scanned >= maxFiles || candidates.Count >= MaxCandidates) break;
+                if (scanned >= maxFiles || visitedEntries >= maxVisited || candidates.Count >= MaxCandidates) break;
+                visitedEntries++;
+                if (IsReparsePoint(f)) continue;
                 InspectSingleFile(f, ref scanned, candidates);
             }
         }
@@ -422,8 +440,13 @@ public sealed class NoOnePlugin
             {
                 foreach (string d in Directory.GetDirectories(full))
                 {
-                    if (scanned >= maxFiles || candidates.Count >= MaxCandidates) break;
-                    WalkFs(d, depth + 1, maxFiles, ref scanned, visited, candidates);
+                    if (scanned >= maxFiles || visitedEntries >= maxVisited || candidates.Count >= MaxCandidates) break;
+                    if (IsReparsePoint(d))
+                    {
+                        visitedEntries++;
+                        continue;
+                    }
+                    WalkFs(d, depth + 1, maxFiles, maxVisited, ref scanned, ref visitedEntries, visited, candidates);
                 }
             }
             catch { }
@@ -437,9 +460,8 @@ public sealed class NoOnePlugin
 
         if (low.EndsWith(".sqlite") || low.EndsWith(".sqlite3") || low.EndsWith(".db"))
         {
-            bool magic = HasSqliteHeader(filePath);
-            if (!magic && low.EndsWith(".db")) return;
-            Candidate c = NewCandidate("local_db_file", filePath, magic ? "high" : "medium");
+            if (!HasSqliteHeader(filePath)) return;
+            Candidate c = NewCandidate("local_db_file", filePath, "high");
             c.Engine = "sqlite";
             c.NameHint = name;
             c.Path = filePath;
@@ -459,12 +481,39 @@ public sealed class NoOnePlugin
             FileInfo fi = new FileInfo(filePath);
             if (!fi.Exists || fi.Length <= 0 || fi.Length > MaxConfigBytes) return;
             scanned++;
-            string text = File.ReadAllText(filePath, Encoding.UTF8);
+            string text = ReadTextBounded(filePath, (int)MaxConfigBytes);
+            if (string.IsNullOrEmpty(text)) return;
             if (isAppSettings) ParseAppSettingsJson(text, filePath, candidates);
             else if (isXmlConfig) ParseDotNetXmlConfig(text, filePath, candidates);
             else if (isEnvFile) ParseDotEnvFile(text, filePath, candidates);
         }
         catch { }
+    }
+
+    private static string ReadTextBounded(string filePath, int maxBytes)
+    {
+        try
+        {
+            using (FileStream fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                byte[] buf = new byte[maxBytes];
+                int total = 0;
+                while (total < maxBytes)
+                {
+                    int n = fs.Read(buf, total, maxBytes - total);
+                    if (n <= 0) break;
+                    total += n;
+                }
+                if (total <= 0) return "";
+                int offset = 0;
+                if (total >= 3 && buf[0] == 0xEF && buf[1] == 0xBB && buf[2] == 0xBF) offset = 3;
+                return Encoding.UTF8.GetString(buf, offset, total - offset);
+            }
+        }
+        catch
+        {
+            return "";
+        }
     }
 
     private static void ParseAppSettingsJson(string text, string filePath, List<Candidate> candidates)
@@ -605,14 +654,84 @@ public sealed class NoOnePlugin
         if (string.IsNullOrEmpty(c.Engine)) c.Engine = "generic";
     }
 
+    private static List<string> SplitConnStringParts(string cs)
+    {
+        List<string> parts = new List<string>();
+        if (string.IsNullOrEmpty(cs)) return parts;
+        StringBuilder cur = new StringBuilder();
+        bool inSingle = false;
+        bool inDouble = false;
+        int braceDepth = 0;
+        for (int i = 0; i < cs.Length; i++)
+        {
+            char ch = cs[i];
+            if (inSingle)
+            {
+                cur.Append(ch);
+                if (ch == '\'')
+                {
+                    if (i + 1 < cs.Length && cs[i + 1] == '\'') cur.Append(cs[++i]);
+                    else inSingle = false;
+                }
+            }
+            else if (inDouble)
+            {
+                cur.Append(ch);
+                if (ch == '"')
+                {
+                    if (i + 1 < cs.Length && cs[i + 1] == '"') cur.Append(cs[++i]);
+                    else inDouble = false;
+                }
+            }
+            else if (braceDepth > 0)
+            {
+                cur.Append(ch);
+                if (ch == '{') braceDepth++;
+                else if (ch == '}') braceDepth--;
+            }
+            else
+            {
+                if (ch == ';')
+                {
+                    parts.Add(cur.ToString());
+                    cur.Length = 0;
+                }
+                else
+                {
+                    if (ch == '\'') inSingle = true;
+                    else if (ch == '"') inDouble = true;
+                    else if (ch == '{') braceDepth++;
+                    cur.Append(ch);
+                }
+            }
+        }
+        if (cur.Length > 0) parts.Add(cur.ToString());
+        return parts;
+    }
+
+    private static string UnquoteConnVal(string s)
+    {
+        string t = (s ?? "").Trim();
+        if (t.Length >= 2)
+        {
+            if (t[0] == '"' && t[t.Length - 1] == '"')
+                return t.Substring(1, t.Length - 2).Replace("\"\"", "\"");
+            if (t[0] == '\'' && t[t.Length - 1] == '\'')
+                return t.Substring(1, t.Length - 2).Replace("''", "'");
+            if (t[0] == '{' && t[t.Length - 1] == '}')
+                return t.Substring(1, t.Length - 2);
+        }
+        return t;
+    }
+
     private static void ParseConnStringIntoCandidate(string cs, Candidate c)
     {
-        foreach (string part in cs.Split(';'))
+        foreach (string part in SplitConnStringParts(cs))
         {
             int eq = part.IndexOf('=');
             if (eq <= 0) continue;
             string k = part.Substring(0, eq).Trim().ToLowerInvariant();
-            string v = Unquote(part.Substring(eq + 1).Trim());
+            string v = UnquoteConnVal(part.Substring(eq + 1));
             if (v.Length == 0) continue;
             if (k == "server" || k == "data source" || k == "host" || k == "addr" || k == "address")
             {
@@ -826,10 +945,18 @@ public sealed class NoOnePlugin
         {
             using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
-                if (fs.Length < 16) return false;
-                byte[] buf = new byte[16];
-                if (fs.Read(buf, 0, 16) < 16) return false;
-                return Encoding.ASCII.GetString(buf, 0, 15) == "SQLite format 3" && buf[15] == 0;
+                if (fs.Length < 18) return false;
+                byte[] buf = new byte[18];
+                int off = 0;
+                while (off < 18)
+                {
+                    int n = fs.Read(buf, off, 18 - off);
+                    if (n <= 0) return false;
+                    off += n;
+                }
+                if (Encoding.ASCII.GetString(buf, 0, 15) != "SQLite format 3" || buf[15] != 0) return false;
+                int pageSize = (buf[16] << 8) | buf[17];
+                return pageSize == 1 || (pageSize >= 512 && (pageSize & (pageSize - 1)) == 0);
             }
         }
         catch { return false; }

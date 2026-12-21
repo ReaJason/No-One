@@ -28,6 +28,7 @@ import java.sql.Time;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
@@ -38,6 +39,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
+import java.util.TimeZone;
+import java.util.WeakHashMap;
 import java.util.jar.Attributes;
 import java.util.jar.Manifest;
 import java.util.zip.GZIPOutputStream;
@@ -88,7 +91,9 @@ public final class DbManagerPlugin {
     private static final int SESS_ENGINE = 12;
     private static final int SESS_DRIVER = 13;
     private static final int SESS_LOADER = 14;
-    private static final int SESS_SIZE = 15;
+    private static final int SESS_TX_FAILED = 15;
+    private static final int SESS_CLOSING = 16;
+    private static final int SESS_SIZE = 17;
 
     private static final int CUR_ID = 0;
     private static final int CUR_STMT = 1;
@@ -114,7 +119,7 @@ public final class DbManagerPlugin {
     private static final Object STATE_LOCK = new Object();
     private static final Map SESSIONS = new LinkedHashMap();
     private static final Map LOADER_CACHE = new LinkedHashMap();
-    private static final Map DRIVER_CACHE = new HashMap();
+    private static final Map DRIVER_CACHE = new WeakHashMap();
     private static long sessionSeq = 0L;
     private static long cursorSeq = 0L;
 
@@ -349,11 +354,13 @@ public final class DbManagerPlugin {
         ClassLoader tccl = Thread.currentThread().getContextClassLoader();
         ClassLoader selfCl = DbManagerPlugin.class.getClassLoader();
         ClassLoader sysCl = ClassLoader.getSystemClassLoader();
+        List candidateInfos = new ArrayList();
+        Map loadedDriversMap = new HashMap();
         for (int i = 0; i < candidateNames.size(); i++) {
-            if (i > 0) {
-                sb.append(',');
-            }
             String drv = (String) candidateNames.get(i);
+            if (isIgnoredDriverClass(drv)) {
+                continue;
+            }
             int jarMaj = findDriverMajorInReports(jarReports, drv);
             boolean compat = jarMaj <= 0 || jarMaj <= jvmMajor;
             boolean loaded = false;
@@ -407,6 +414,26 @@ public final class DbManagerPlugin {
             if (jarPath.length() == 0 && "libs".equals(source)) {
                 jarPath = findDriverJarInReports(jarReports, drv);
             }
+            if (loaded) {
+                loadedDriversMap.put(drv, Boolean.TRUE);
+            }
+            candidateInfos.add(new Object[]{drv, Boolean.valueOf(loaded), source, Boolean.valueOf(compat), jarPath});
+        }
+        int emittedCands = 0;
+        for (int i = 0; i < candidateInfos.size(); i++) {
+            Object[] info = (Object[]) candidateInfos.get(i);
+            String drv = (String) info[0];
+            String canonical = canonicalDriverAlias(drv);
+            if (canonical != null && !drv.equals(explicitDriver) && loadedDriversMap.containsKey(canonical)) {
+                continue;
+            }
+            if (emittedCands++ > 0) {
+                sb.append(',');
+            }
+            boolean loaded = Boolean.TRUE.equals(info[1]);
+            String source = (String) info[2];
+            boolean compat = Boolean.TRUE.equals(info[3]);
+            String jarPath = (String) info[4];
             sb.append("{\"driver\":");
             appendJsonStr(sb, drv);
             sb.append(",\"loaded\":").append(loaded ? "true" : "false");
@@ -486,13 +513,13 @@ public final class DbManagerPlugin {
 
         String sid;
         Object[] sess = new Object[SESS_SIZE];
+        List expiredSessions;
+        Object[] evictedSession = null;
         synchronized (STATE_LOCK) {
-            evictIdleSessionsLocked();
+            expiredSessions = collectExpiredIdleSessionsLocked();
             if (SESSIONS.size() >= MAX_SESSIONS) {
-                Object[] evicted = evictOneSessionLocked();
-                if (evicted != null) {
-                    closeSessionResources(evicted);
-                } else {
+                evictedSession = evictOneSessionLocked();
+                if (evictedSession == null) {
                     quietCloseConn(conn);
                     emitError(out, nativeTypes, "exec_failed", "maximum active database sessions reached (" + MAX_SESSIONS + ")", null, null);
                     return;
@@ -515,7 +542,13 @@ public final class DbManagerPlugin {
             sess[SESS_ENGINE] = engine;
             sess[SESS_DRIVER] = driverClass;
             sess[SESS_LOADER] = usedLoader;
+            sess[SESS_TX_FAILED] = Boolean.FALSE;
+            sess[SESS_CLOSING] = Boolean.FALSE;
             SESSIONS.put(sid, sess);
+        }
+        closeSessionList(expiredSessions);
+        if (evictedSession != null) {
+            closeSessionResources(evictedSession);
         }
 
         StringBuilder sb = new StringBuilder(512);
@@ -610,18 +643,38 @@ public final class DbManagerPlugin {
                 }
                 conn.setAutoCommit(false);
                 sess[SESS_IN_TX] = Boolean.TRUE;
+                sess[SESS_TX_FAILED] = Boolean.FALSE;
             } else if ("commit".equals(op)) {
                 if (!inTx) {
                     emitError(out, nativeTypes, "transaction_state_error", "no active transaction to commit", null, null);
                     return;
                 }
                 closeAllSessionCursors(sess);
+                if (Boolean.TRUE.equals(sess[SESS_TX_FAILED])) {
+                    boolean cleaned = false;
+                    try {
+                        conn.rollback();
+                        cleaned = true;
+                    } catch (Throwable ignored) {}
+                    sess[SESS_IN_TX] = Boolean.FALSE;
+                    sess[SESS_TX_FAILED] = Boolean.FALSE;
+                    if (cleaned) {
+                        try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
+                        touchSession(sess);
+                    } else {
+                        removeAndCloseSession(sid);
+                    }
+                    emitError(out, nativeTypes, "transaction_state_error",
+                        "transaction was aborted by an earlier error and was rolled back", "25P02", null);
+                    return;
+                }
                 boolean committed = false;
                 try {
                     conn.commit();
                     committed = true;
                 } finally {
                     sess[SESS_IN_TX] = Boolean.FALSE;
+                    sess[SESS_TX_FAILED] = Boolean.FALSE;
                     if (committed) {
                         try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
                     } else {
@@ -649,6 +702,7 @@ public final class DbManagerPlugin {
                     rbOk = true;
                 } finally {
                     sess[SESS_IN_TX] = Boolean.FALSE;
+                    sess[SESS_TX_FAILED] = Boolean.FALSE;
                     if (rbOk) {
                         try { conn.setAutoCommit(true); } catch (Throwable ignored) {}
                     } else {
@@ -832,6 +886,7 @@ public final class DbManagerPlugin {
                 emitSuccess(out, nativeTypes, sid, sb.toString());
             }
         } catch (Throwable t) {
+            markTxFailedIfAborted(sess, t, false);
             boolean wasCancelled = sess != null && isSessionCancelled(sess);
             String code = wasCancelled ? "cancelled" : mapThrowableCode(t, false);
             emitError(out, nativeTypes, code, formatThrowable(t), extractSqlState(t), extractVendorCode(t));
@@ -1049,9 +1104,14 @@ public final class DbManagerPlugin {
                 emitSuccess(out, nativeTypes, sid, sb.toString());
             }
         } catch (Throwable t) {
+            boolean recovered = false;
             if (startedTempTx || sp != null) {
-                rollbackGuard(conn, sess, sid, startedTempTx, sp);
+                boolean rbOk = rollbackGuard(conn, sess, sid, startedTempTx, sp);
+                if (sp != null && rbOk) {
+                    recovered = true;
+                }
             }
+            markTxFailedIfAborted(sess, t, recovered);
             boolean wasCancelled = sess != null && isSessionCancelled(sess);
             String code = wasCancelled ? "cancelled" : mapThrowableCode(t, false);
             emitError(out, nativeTypes, code, formatThrowable(t), extractSqlState(t), extractVendorCode(t));
@@ -1087,6 +1147,9 @@ public final class DbManagerPlugin {
         resultsJson.append('[');
         long totalAffected = 0L;
         int usedBytes = 128;
+        int emittedResults = 0;
+        boolean batchTruncated = false;
+        boolean batchBudgetExhausted = false;
 
         try {
             if (needAtomic) {
@@ -1129,21 +1192,71 @@ public final class DbManagerPlugin {
                     boolean isRs = stmt.execute(sql);
                     List warnings = collectWarnings(stmt);
                     StringBuilder item = new StringBuilder(128);
-                    if (i > 0) {
-                        item.append(',');
-                    }
                     if (isRs) {
                         rs = stmt.getResultSet();
                         List cols = readColumnMeta(rs.getMetaData());
+                        if (batchBudgetExhausted) {
+                            long affCheck = 0L;
+                            if (stHasMin || stHasMax) {
+                                while (rs.next()) {
+                                    affCheck++;
+                                    if (!stHasMax && affCheck >= stMin) {
+                                        break;
+                                    }
+                                    if (stHasMax && affCheck > stMax) {
+                                        break;
+                                    }
+                                }
+                                if ((stHasMin && affCheck < stMin) || (stHasMax && affCheck > stMax)) {
+                                    rollbackGuard(conn, sess, sid, startedTempTx, batchSp);
+                                    startedTempTx = false;
+                                    batchSp = null;
+                                    emitErrorWithIndex(out, nativeTypes, "constraint_violation",
+                                        "statement #" + i + " affected rows " + affCheck + " outside expected bounds [" + (stHasMin ? String.valueOf(stMin) : "*") + ", " + (stHasMax ? String.valueOf(stMax) : "*") + "]",
+                                        null, null, i);
+                                    return;
+                                }
+                            }
+                            continue;
+                        }
                         int remBudget = byteBudget - usedBytes - TAIL_RESERVE_BYTES;
                         if (remBudget < MIN_BYTE_BUDGET) {
-                            remBudget = MIN_BYTE_BUDGET;
+                            batchTruncated = true;
+                            batchBudgetExhausted = true;
+                            if (stHasMin || stHasMax) {
+                                long affCheck = 0L;
+                                while (rs.next()) {
+                                    affCheck++;
+                                    if (!stHasMax && affCheck >= stMin) {
+                                        break;
+                                    }
+                                    if (stHasMax && affCheck > stMax) {
+                                        break;
+                                    }
+                                }
+                                if ((stHasMin && affCheck < stMin) || (stHasMax && affCheck > stMax)) {
+                                    rollbackGuard(conn, sess, sid, startedTempTx, batchSp);
+                                    startedTempTx = false;
+                                    batchSp = null;
+                                    emitErrorWithIndex(out, nativeTypes, "constraint_violation",
+                                        "statement #" + i + " affected rows " + affCheck + " outside expected bounds [" + (stHasMin ? String.valueOf(stMin) : "*") + ", " + (stHasMax ? String.valueOf(stMax) : "*") + "]",
+                                        null, null, i);
+                                    return;
+                                }
+                            }
+                            continue;
                         }
                         Object[] page = readResultSetPage(rs, cols, null, false, maxRows, remBudget, previewBytes);
                         List rows = (List) page[0];
                         boolean hasMore = ((Boolean) page[3]).booleanValue();
                         boolean truncated = ((Boolean) page[4]).booleanValue();
                         boolean budgetExhausted = ((Boolean) page[5]).booleanValue();
+                        if (truncated) {
+                            batchTruncated = true;
+                        }
+                        if (budgetExhausted) {
+                            batchBudgetExhausted = true;
+                        }
                         long affCheck = rows.size();
                         if ((stHasMin && affCheck < stMin) || (stHasMax && affCheck > stMax)) {
                             rollbackGuard(conn, sess, sid, startedTempTx, batchSp);
@@ -1182,6 +1295,9 @@ public final class DbManagerPlugin {
                             return;
                         }
                         totalAffected += aff;
+                        if (batchBudgetExhausted) {
+                            continue;
+                        }
                         item.append("{\"index\":").append(i).append(",\"ok\":true,\"kind\":\"update\",\"affected_rows\":")
                             .append(aff);
                         if (!warnings.isEmpty()) {
@@ -1191,37 +1307,63 @@ public final class DbManagerPlugin {
                         item.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - stStart).append('}');
                     }
                     String itemStr = item.toString();
-                    resultsJson.append(itemStr);
-                    usedBytes += utf8ByteLength(itemStr);
+                    int itemBytes = utf8ByteLength(itemStr) + (emittedResults > 0 ? 1 : 0);
+                    if (usedBytes + itemBytes + TAIL_RESERVE_BYTES > byteBudget) {
+                        batchTruncated = true;
+                        batchBudgetExhausted = true;
+                    } else {
+                        if (emittedResults > 0) {
+                            resultsJson.append(',');
+                        }
+                        resultsJson.append(itemStr);
+                        usedBytes += itemBytes;
+                        emittedResults++;
+                    }
                 } catch (Throwable stErr) {
                     if (needAtomic) {
-                        rollbackGuard(conn, sess, sid, startedTempTx, batchSp);
+                        boolean rbOk = rollbackGuard(conn, sess, sid, startedTempTx, batchSp);
+                        boolean recovered = (batchSp != null) && rbOk;
                         startedTempTx = false;
                         batchSp = null;
+                        markTxFailedIfAborted(sess, stErr, recovered);
                         boolean wasCancelled = sess != null && isSessionCancelled(sess);
                         String code = wasCancelled ? "cancelled" : mapThrowableCode(stErr, false);
                         emitErrorWithIndex(out, nativeTypes, code, "statement #" + i + ": " + formatThrowable(stErr),
                             extractSqlState(stErr), extractVendorCode(stErr), i);
                         return;
                     }
-                    if (i > 0) {
-                        resultsJson.append(',');
+                    markTxFailedIfAborted(sess, stErr, false);
+                    if (!batchBudgetExhausted) {
+                        StringBuilder errItem = new StringBuilder(128);
+                        errItem.append("{\"index\":").append(i).append(",\"ok\":false,\"kind\":\"error\",\"error_code\":");
+                        appendJsonStr(errItem, mapThrowableCode(stErr, false));
+                        errItem.append(",\"error_message\":");
+                        appendJsonStr(errItem, formatThrowable(stErr));
+                        String ss = extractSqlState(stErr);
+                        if (ss != null && ss.length() > 0) {
+                            errItem.append(",\"sql_state\":");
+                            appendJsonStr(errItem, ss);
+                        }
+                        String vc = extractVendorCode(stErr);
+                        if (vc != null && vc.length() > 0) {
+                            errItem.append(",\"vendor_code\":");
+                            appendJsonStr(errItem, vc);
+                        }
+                        errItem.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - stStart).append('}');
+                        String errStr = errItem.toString();
+                        int errBytes = utf8ByteLength(errStr) + (emittedResults > 0 ? 1 : 0);
+                        if (usedBytes + errBytes + TAIL_RESERVE_BYTES > byteBudget) {
+                            batchTruncated = true;
+                            batchBudgetExhausted = true;
+                        } else {
+                            if (emittedResults > 0) {
+                                resultsJson.append(',');
+                            }
+                            resultsJson.append(errStr);
+                            usedBytes += errBytes;
+                            emittedResults++;
+                        }
                     }
-                    resultsJson.append("{\"index\":").append(i).append(",\"ok\":false,\"kind\":\"error\",\"error_code\":");
-                    appendJsonStr(resultsJson, mapThrowableCode(stErr, false));
-                    resultsJson.append(",\"error_message\":");
-                    appendJsonStr(resultsJson, formatThrowable(stErr));
-                    String ss = extractSqlState(stErr);
-                    if (ss != null && ss.length() > 0) {
-                        resultsJson.append(",\"sql_state\":");
-                        appendJsonStr(resultsJson, ss);
-                    }
-                    String vc = extractVendorCode(stErr);
-                    if (vc != null && vc.length() > 0) {
-                        resultsJson.append(",\"vendor_code\":");
-                        appendJsonStr(resultsJson, vc);
-                    }
-                    resultsJson.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - stStart).append('}');
                 } finally {
                     quietCloseRs(rs);
                     quietCloseStmt(stmt);
@@ -1232,9 +1374,15 @@ public final class DbManagerPlugin {
             batchSp = null;
             resultsJson.append(']');
 
-            StringBuilder sb = new StringBuilder(resultsJson.length() + 192);
+            StringBuilder sb = new StringBuilder(resultsJson.length() + 256);
             sb.append("{\"kind\":\"batch\",\"affected_rows\":").append(totalAffected);
             sb.append(",\"results\":").append(resultsJson.toString());
+            if (batchTruncated) {
+                sb.append(",\"truncated\":true");
+            }
+            if (batchBudgetExhausted) {
+                sb.append(",\"budget_exhausted\":true");
+            }
             if (sess != null) {
                 sb.append(",\"session\":");
                 appendSessionJson(sb, sess);
@@ -1243,9 +1391,14 @@ public final class DbManagerPlugin {
             sb.append(",\"elapsed_ms\":").append(System.currentTimeMillis() - t0).append('}');
             emitSuccess(out, nativeTypes, sid, sb.toString());
         } catch (Throwable t) {
+            boolean recovered = false;
             if (startedTempTx || batchSp != null) {
-                rollbackGuard(conn, sess, sid, startedTempTx, batchSp);
+                boolean rbOk = rollbackGuard(conn, sess, sid, startedTempTx, batchSp);
+                if (batchSp != null && rbOk) {
+                    recovered = true;
+                }
             }
+            markTxFailedIfAborted(sess, t, recovered);
             emitError(out, nativeTypes, mapThrowableCode(t, false), formatThrowable(t), extractSqlState(t), extractVendorCode(t));
         }
     }
@@ -1352,12 +1505,15 @@ public final class DbManagerPlugin {
 
     private void handleMetaFallback(Map args, Map out, boolean nativeTypes) {
         long t0 = System.currentTimeMillis();
+        Map cat = argMap(args, "cat");
         String op = argStr(args, "op", "").trim().toLowerCase(Locale.ENGLISH);
+        if (op.length() == 0 && cat != null) {
+            op = argStr(cat, "action", "").trim().toLowerCase(Locale.ENGLISH);
+        }
         if (op.length() == 0) {
             emitError(out, nativeTypes, "invalid_argument", "op is required for meta_fallback", null, null);
             return;
         }
-        Map cat = argMap(args, "cat");
         String catalog = cat != null ? nullableArgStr(cat, "catalog") : null;
         String schema = cat != null ? nullableArgStr(cat, "schema") : null;
         String table = cat != null ? nullableArgStr(cat, "table") : null;
@@ -1414,14 +1570,49 @@ public final class DbManagerPlugin {
         ResultSet rs = null;
         try {
             DatabaseMetaData md = conn.getMetaData();
+            if ("columns".equals(op)) {
+                Object[] built = buildRichMetaColumns(md, catalog, schema, table, maxRows, byteBudget);
+                List cols = (List) built[0];
+                List rows = (List) built[1];
+                boolean hasMore = ((Boolean) built[2]).booleanValue();
+                boolean truncated = ((Boolean) built[3]).booleanValue();
+                boolean budgetExhausted = ((Boolean) built[4]).booleanValue();
+                String json = buildRowsJson("meta", server, sess, caps, cols, rows, hasMore, "",
+                    truncated, budgetExhausted, null, System.currentTimeMillis() - t0);
+                if (sess != null) {
+                    touchSession(sess);
+                }
+                emitSuccess(out, nativeTypes, sid, json);
+                return;
+            }
+            if ("constraints".equals(op)) {
+                if (table == null) {
+                    emitError(out, nativeTypes, "invalid_argument", "cat.table is required for constraints meta_fallback", null, null);
+                    return;
+                }
+                Object[] built = buildRichMetaConstraints(md, catalog, schema, table, maxRows, byteBudget);
+                List cols = (List) built[0];
+                List rows = (List) built[1];
+                boolean hasMore = ((Boolean) built[2]).booleanValue();
+                boolean truncated = ((Boolean) built[3]).booleanValue();
+                boolean budgetExhausted = ((Boolean) built[4]).booleanValue();
+                String json = buildRowsJson("meta", server, sess, caps, cols, rows, hasMore, "",
+                    truncated, budgetExhausted, null, System.currentTimeMillis() - t0);
+                if (sess != null) {
+                    touchSession(sess);
+                }
+                emitSuccess(out, nativeTypes, sid, json);
+                return;
+            }
+            boolean filterSchemasClientSide = false;
             if ("databases".equals(op)) {
                 rs = md.getCatalogs();
             } else if ("schemas".equals(op)) {
-                rs = invokeGetSchemas(md, catalog, schema);
+                Object[] schRes = invokeGetSchemas(md, catalog, schema);
+                rs = (ResultSet) schRes[0];
+                filterSchemasClientSide = Boolean.TRUE.equals(schRes[1]) && (catalog != null || schema != null);
             } else if ("tables".equals(op)) {
                 rs = md.getTables(catalog, schema, table != null ? table : "%", types);
-            } else if ("columns".equals(op)) {
-                rs = md.getColumns(catalog, schema, table != null ? table : "%", "%");
             } else if ("indexes".equals(op)) {
                 if (table == null) {
                     emitError(out, nativeTypes, "invalid_argument", "cat.table is required for indexes meta_fallback", null, null);
@@ -1440,7 +1631,12 @@ public final class DbManagerPlugin {
             }
 
             List cols = readColumnMeta(rs.getMetaData());
-            Object[] page = readResultSetPage(rs, cols, null, false, maxRows, byteBudget, previewBytes);
+            Object[] page;
+            if (filterSchemasClientSide) {
+                page = readFilteredSchemasPage(rs, cols, catalog, schema, maxRows, byteBudget, previewBytes);
+            } else {
+                page = readResultSetPage(rs, cols, null, false, maxRows, byteBudget, previewBytes);
+            }
             List rows = (List) page[0];
             boolean hasMore = ((Boolean) page[3]).booleanValue();
             boolean truncated = ((Boolean) page[4]).booleanValue();
@@ -1511,6 +1707,7 @@ public final class DbManagerPlugin {
 
         int connectTimeoutMs = clamp(argInt(c, "connect_timeout_ms", 10000), 500, MAX_TIMEOUT_MS);
         int loginTimeoutSec = (connectTimeoutMs + 999) / 1000;
+        applyConnectTimeoutProperties(props, engine, url, connectTimeoutMs, loginTimeoutSec);
 
         ClassLoader libsLoader = null;
         List serviceDrivers = new ArrayList();
@@ -1594,6 +1791,9 @@ public final class DbManagerPlugin {
 
         for (int i = 0; i < orderedDrivers.size(); i++) {
             String drvClass = (String) orderedDrivers.get(i);
+            if (isIgnoredDriverClass(drvClass) && !explicitDriver.equals(drvClass)) {
+                continue;
+            }
             Object[] loadedDrv = loadDriverInstance(drvClass, libsLoader, runtimeLoaders, rawLibs.isEmpty());
             if (loadedDrv[1] != null) {
                 Throwable lt = (Throwable) loadedDrv[1];
@@ -1617,23 +1817,34 @@ public final class DbManagerPlugin {
                 continue;
             }
             foundAnyDriver = true;
+            ClassLoader drvCl = (ClassLoader) loadedDrv[2];
             if (!explicitDriver.equals(drvClass)) {
                 boolean accepts = true;
+                ClassLoader prevAcceptCl = Thread.currentThread().getContextClassLoader();
                 try {
+                    if (drvCl != null) {
+                        try { Thread.currentThread().setContextClassLoader(drvCl); } catch (Throwable ignored) {}
+                    }
                     accepts = drv.acceptsURL(url);
                 } catch (Throwable ignored) {
                     accepts = true;
+                } finally {
+                    try { Thread.currentThread().setContextClassLoader(prevAcceptCl); } catch (Throwable ignored) {}
                 }
                 if (!accepts) {
                     continue;
                 }
             }
+            ClassLoader prevConnCl = Thread.currentThread().getContextClassLoader();
             try {
+                if (drvCl != null) {
+                    try { Thread.currentThread().setContextClassLoader(drvCl); } catch (Throwable ignored) {}
+                }
                 Connection candidateConn = drv.connect(url, props);
                 if (candidateConn != null) {
                     conn = candidateConn;
                     matchedDriverName = drvClass;
-                    matchedLoader = (ClassLoader) loadedDrv[2];
+                    matchedLoader = drvCl;
                     break;
                 }
             } catch (Throwable ct) {
@@ -1649,12 +1860,13 @@ public final class DbManagerPlugin {
                 if (explicitDriver.equals(drvClass)) {
                     break;
                 }
+            } finally {
+                try { Thread.currentThread().setContextClassLoader(prevConnCl); } catch (Throwable ignored) {}
             }
         }
 
         if (conn == null && connectFailure == null) {
             try {
-                try { DriverManager.setLoginTimeout(loginTimeoutSec); } catch (Throwable ignored) {}
                 conn = DriverManager.getConnection(url, props);
                 if (conn != null) {
                     foundAnyDriver = true;
@@ -1693,10 +1905,22 @@ public final class DbManagerPlugin {
 
         List warnings = new ArrayList();
         boolean roApplied = false;
+        boolean isSqliteRo = reqRo && "sqlite".equals(engine);
         if (reqRo) {
             try {
                 conn.setReadOnly(true);
-                roApplied = true;
+                boolean verified = true;
+                try {
+                    verified = conn.isReadOnly();
+                } catch (Throwable ignored) {
+                    verified = true;
+                }
+                if (verified || isSqliteRo) {
+                    roApplied = true;
+                } else {
+                    roApplied = false;
+                    warnings.add("setReadOnly(true) did not take effect: connection.isReadOnly() returned false");
+                }
             } catch (Throwable t) {
                 warnings.add("setReadOnly(true) unsupported: " + formatThrowable(t));
             }
@@ -1745,30 +1969,41 @@ public final class DbManagerPlugin {
         }
 
         Map caps = defaultCapabilities(supportsTx);
-        if (reqRo && !roApplied && !"sqlite".equals(engine)) {
+        if (reqRo && !roApplied && !isSqliteRo) {
             caps.put("read_only_session", Boolean.FALSE);
         }
+        String prodLow = safeMetaStr((String) server.get("product")).toLowerCase(Locale.ENGLISH);
+        String drvLow = matchedDriverName.toLowerCase(Locale.ENGLISH);
+        String urlLow = url.toLowerCase(Locale.ENGLISH);
+        if (prodLow.indexOf("derby") >= 0 || drvLow.indexOf("derby") >= 0 || urlLow.startsWith("jdbc:derby:")) {
+            caps.put("cancel", Boolean.FALSE);
+        }
 
-        return new Object[]{conn, server, caps, warnings, Boolean.valueOf(roApplied || (reqRo && "sqlite".equals(engine))), matchedDriverName, matchedLoader};
+        return new Object[]{conn, server, caps, warnings, Boolean.valueOf(roApplied || isSqliteRo), matchedDriverName, matchedLoader};
     }
 
     private static Object[] loadDriverInstance(String className, ClassLoader libsLoader, List runtimeLoaders, boolean preferContainer) {
         List loaders = new ArrayList();
+        ClassLoader tccl = null;
+        try { tccl = Thread.currentThread().getContextClassLoader(); } catch (Throwable ignored) {}
+        ClassLoader selfCl = DbManagerPlugin.class.getClassLoader();
+        ClassLoader sysCl = null;
+        try { sysCl = ClassLoader.getSystemClassLoader(); } catch (Throwable ignored) {}
+
         if (!preferContainer && libsLoader != null) {
+            addUniqueLoader(loaders, libsLoader);
+        }
+        addUniqueLoader(loaders, tccl);
+        addUniqueLoader(loaders, selfCl);
+        if (preferContainer && libsLoader != null) {
             addUniqueLoader(loaders, libsLoader);
         }
         if (runtimeLoaders != null) {
             for (int i = 0; i < runtimeLoaders.size(); i++) {
                 addUniqueLoader(loaders, (ClassLoader) runtimeLoaders.get(i));
             }
-        } else {
-            addUniqueLoader(loaders, Thread.currentThread().getContextClassLoader());
-            addUniqueLoader(loaders, DbManagerPlugin.class.getClassLoader());
-            addUniqueLoader(loaders, ClassLoader.getSystemClassLoader());
         }
-        if (preferContainer && libsLoader != null) {
-            addUniqueLoader(loaders, libsLoader);
-        }
+        addUniqueLoader(loaders, sysCl);
 
         Throwable firstErr = null;
         for (int i = 0; i < loaders.size(); i++) {
@@ -1776,21 +2011,28 @@ public final class DbManagerPlugin {
             if (cl == null) {
                 continue;
             }
-            String cacheKey = System.identityHashCode(cl) + ":" + className;
             synchronized (STATE_LOCK) {
-                Object cached = DRIVER_CACHE.get(cacheKey);
+                Map byClass = (Map) DRIVER_CACHE.get(cl);
+                Object cached = byClass != null ? byClass.get(className) : null;
                 if (cached instanceof Driver) {
                     return new Object[]{cached, null, cl};
                 }
             }
+            ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
             try {
+                try { Thread.currentThread().setContextClassLoader(cl); } catch (Throwable ignored) {}
                 Class cls = Class.forName(className, true, cl);
                 if (!Driver.class.isAssignableFrom(cls)) {
                     continue;
                 }
                 Driver drv = (Driver) cls.newInstance();
                 synchronized (STATE_LOCK) {
-                    DRIVER_CACHE.put(cacheKey, drv);
+                    Map byClass = (Map) DRIVER_CACHE.get(cl);
+                    if (byClass == null) {
+                        byClass = new HashMap();
+                        DRIVER_CACHE.put(cl, byClass);
+                    }
+                    byClass.put(className, drv);
                 }
                 return new Object[]{drv, null, cl};
             } catch (ClassNotFoundException cnfe) {
@@ -1799,6 +2041,8 @@ public final class DbManagerPlugin {
                 }
             } catch (Throwable t) {
                 return new Object[]{null, t, cl};
+            } finally {
+                try { Thread.currentThread().setContextClassLoader(prevTccl); } catch (Throwable ignored) {}
             }
         }
         return new Object[]{null, firstErr, null};
@@ -2111,7 +2355,13 @@ public final class DbManagerPlugin {
     }
 
     private static URLClassLoader getOrCreateClassLoader(List jarFiles) throws Exception {
+        ClassLoader parent = Thread.currentThread().getContextClassLoader();
+        if (parent == null) {
+            parent = DbManagerPlugin.class.getClassLoader();
+        }
         StringBuilder fp = new StringBuilder(256);
+        fp.append(System.identityHashCode(parent)).append(':')
+            .append(parent != null ? parent.getClass().getName() : "null").append('#');
         URL[] urls = new URL[jarFiles.size()];
         List paths = new ArrayList(jarFiles.size());
         for (int i = 0; i < jarFiles.size(); i++) {
@@ -2129,7 +2379,7 @@ public final class DbManagerPlugin {
         List evictedLoaders = null;
         synchronized (STATE_LOCK) {
             Object[] entry = (Object[]) LOADER_CACHE.get(key);
-            if (entry != null) {
+            if (entry != null && entry[2] == parent) {
                 return (URLClassLoader) entry[0];
             }
             while (LOADER_CACHE.size() >= MAX_LOADER_CACHE) {
@@ -2142,29 +2392,22 @@ public final class DbManagerPlugin {
                 it.remove();
                 if (oldEntry != null && oldEntry[0] instanceof URLClassLoader) {
                     URLClassLoader oldLoader = (URLClassLoader) oldEntry[0];
-                    if (evictedLoaders == null) {
-                        evictedLoaders = new ArrayList();
-                    }
-                    evictedLoaders.add(oldLoader);
-                    for (Iterator dit = DRIVER_CACHE.entrySet().iterator(); dit.hasNext();) {
-                        Map.Entry de = (Map.Entry) dit.next();
-                        Object dv = de.getValue();
-                        if (dv != null && dv.getClass().getClassLoader() == oldLoader) {
-                            dit.remove();
+                    DRIVER_CACHE.remove(oldLoader);
+                    if (!isLoaderReferencedByActiveSessionLocked(oldLoader)) {
+                        if (evictedLoaders == null) {
+                            evictedLoaders = new ArrayList();
                         }
+                        evictedLoaders.add(oldLoader);
                     }
                 }
             }
-            ClassLoader parent = Thread.currentThread().getContextClassLoader();
-            if (parent == null) {
-                parent = DbManagerPlugin.class.getClassLoader();
-            }
             ucl = new URLClassLoader(urls, parent);
-            LOADER_CACHE.put(key, new Object[]{ucl, paths});
+            LOADER_CACHE.put(key, new Object[]{ucl, paths, parent});
         }
         if (evictedLoaders != null) {
             for (int i = 0; i < evictedLoaders.size(); i++) {
                 URLClassLoader oldLoader = (URLClassLoader) evictedLoaders.get(i);
+                deregisterOwnedDrivers(oldLoader);
                 shutdownOwnedDriverThreads(oldLoader);
                 try {
                     Method closeMethod = URLClassLoader.class.getMethod("close", new Class[0]);
@@ -2174,6 +2417,40 @@ public final class DbManagerPlugin {
             }
         }
         return ucl;
+    }
+
+    private static boolean isLoaderReferencedByActiveSessionLocked(ClassLoader loader) {
+        if (loader == null) {
+            return false;
+        }
+        for (Iterator it = SESSIONS.values().iterator(); it.hasNext();) {
+            Object[] s = (Object[]) it.next();
+            if (s != null && s[SESS_LOADER] == loader) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void deregisterOwnedDrivers(ClassLoader loader) {
+        if (loader == null) {
+            return;
+        }
+        try {
+            List toDereg = new ArrayList();
+            Enumeration en = DriverManager.getDrivers();
+            while (en != null && en.hasMoreElements()) {
+                Object d = en.nextElement();
+                if (d instanceof Driver && d.getClass().getClassLoader() == loader) {
+                    toDereg.add(d);
+                }
+            }
+            for (int i = 0; i < toDereg.size(); i++) {
+                try {
+                    DriverManager.deregisterDriver((Driver) toDereg.get(i));
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static Map inspectJar(File jarFile, List extraClasses, int jvmMajor) {
@@ -2475,9 +2752,9 @@ public final class DbManagerPlugin {
                 }
             } else if ("timestamp".equals(kind)) {
                 String s = valToStr(val).trim();
-                String norm = normalizeTimestampStr(s);
                 try {
-                    ps.setTimestamp(idx, Timestamp.valueOf(norm));
+                    Timestamp ts = parseIsoTimestamp(s);
+                    ps.setTimestamp(idx, ts);
                 } catch (Throwable ignored) {
                     ps.setString(idx, s);
                 }
@@ -2499,16 +2776,80 @@ public final class DbManagerPlugin {
         }
     }
 
-    private static String normalizeTimestampStr(String raw) {
-        String s = raw.replace('T', ' ');
+    private static Timestamp parseIsoTimestamp(String raw) {
+        String s = raw.trim();
+        int tzIdx = -1;
         if (s.endsWith("Z") || s.endsWith("z")) {
-            s = s.substring(0, s.length() - 1);
+            tzIdx = s.length() - 1;
+        } else if (s.length() > 10) {
+            int plus = s.indexOf('+', 10);
+            int minus = s.lastIndexOf('-');
+            if (plus > 10) {
+                tzIdx = plus;
+            } else if (minus > 10) {
+                tzIdx = minus;
+            }
         }
-        int plus = s.indexOf('+', 10);
-        if (plus > 0) {
-            s = s.substring(0, plus);
+        if (tzIdx < 0) {
+            return Timestamp.valueOf(s.replace('T', ' ').trim());
         }
-        return s.trim();
+        String tzPart = s.substring(tzIdx).trim();
+        String dtPart = s.substring(0, tzIdx).replace('T', ' ').trim();
+        int tzOffsetMillis = 0;
+        if (!"Z".equalsIgnoreCase(tzPart)) {
+            int sign = tzPart.charAt(0) == '-' ? -1 : 1;
+            String rest = tzPart.substring(1);
+            int tzH = 0;
+            int tzM = 0;
+            int colon = rest.indexOf(':');
+            if (colon >= 0) {
+                tzH = Integer.parseInt(rest.substring(0, colon));
+                tzM = Integer.parseInt(rest.substring(colon + 1));
+            } else if (rest.length() >= 4) {
+                tzH = Integer.parseInt(rest.substring(0, 2));
+                tzM = Integer.parseInt(rest.substring(2, 4));
+            } else {
+                tzH = Integer.parseInt(rest);
+            }
+            tzOffsetMillis = sign * (tzH * 3600 + tzM * 60) * 1000;
+        }
+        int sp = dtPart.indexOf(' ');
+        if (sp <= 0) {
+            return Timestamp.valueOf(dtPart);
+        }
+        String datePart = dtPart.substring(0, sp).trim();
+        String timePart = dtPart.substring(sp + 1).trim();
+        int d1 = datePart.indexOf('-');
+        int d2 = datePart.indexOf('-', d1 + 1);
+        int year = Integer.parseInt(datePart.substring(0, d1));
+        int month = Integer.parseInt(datePart.substring(d1 + 1, d2));
+        int day = Integer.parseInt(datePart.substring(d2 + 1));
+        int nanos = 0;
+        int dot = timePart.indexOf('.');
+        String hms = dot >= 0 ? timePart.substring(0, dot) : timePart;
+        if (dot >= 0) {
+            String frac = timePart.substring(dot + 1);
+            if (frac.length() > 9) {
+                frac = frac.substring(0, 9);
+            }
+            while (frac.length() < 9) {
+                frac = frac + "0";
+            }
+            nanos = Integer.parseInt(frac);
+        }
+        int c1 = hms.indexOf(':');
+        int c2 = hms.indexOf(':', c1 + 1);
+        int hour = Integer.parseInt(hms.substring(0, c1));
+        int minute = Integer.parseInt(hms.substring(c1 + 1, c2 >= 0 ? c2 : hms.length()));
+        int second = c2 >= 0 ? Integer.parseInt(hms.substring(c2 + 1)) : 0;
+
+        Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        cal.clear();
+        cal.set(year, month - 1, day, hour, minute, second);
+        long utcMillis = cal.getTimeInMillis() - (long) tzOffsetMillis;
+        Timestamp ts = new Timestamp(utcMillis);
+        ts.setNanos(nanos);
+        return ts;
     }
 
     private static List readColumnMeta(ResultSetMetaData md) throws SQLException {
@@ -2756,8 +3097,9 @@ public final class DbManagerPlugin {
             return String.valueOf(raw);
         }
         if (jdbcType == Types.ARRAY) {
+            Array arr = null;
             try {
-                Array arr = rs.getArray(colIdx);
+                arr = rs.getArray(colIdx);
                 if (arr == null || rs.wasNull()) {
                     return null;
                 }
@@ -2765,6 +3107,8 @@ public final class DbManagerPlugin {
                 return clipTextCell(s, previewBytes);
             } catch (Throwable ignored) {
                 return readFallbackTextCell(rs, colIdx, previewBytes);
+            } finally {
+                quietFreeJdbcObject(arr);
             }
         }
         if (jdbcType == Types.TIMESTAMP || jdbcType == JDBC_TYPE_TIMESTAMP_TZ
@@ -2810,6 +3154,13 @@ public final class DbManagerPlugin {
         if (o instanceof Clob) {
             return readClobObject((Clob) o, previewBytes);
         }
+        if (o instanceof Array) {
+            try {
+                return clipTextCell(String.valueOf(o), previewBytes);
+            } finally {
+                quietFreeJdbcObject(o);
+            }
+        }
         return clipTextCell(String.valueOf(o), previewBytes);
     }
 
@@ -2844,9 +3195,9 @@ public final class DbManagerPlugin {
 
     private static Object readBlobObject(Blob blob, int previewBytes) {
         long totalLen = -1L;
-        try { totalLen = blob.length(); } catch (Throwable ignored) {}
         InputStream in = null;
         try {
+            try { totalLen = blob.length(); } catch (Throwable ignored) {}
             in = blob.getBinaryStream();
             if (in == null) {
                 return makeBinCell(new byte[0], 0L, false, previewBytes);
@@ -2856,6 +3207,7 @@ public final class DbManagerPlugin {
             return makeBinCell(new byte[0], totalLen < 0L ? 0L : totalLen, totalLen > 0L, previewBytes);
         } finally {
             quietCloseStream(in);
+            quietFreeJdbcObject(blob);
         }
     }
 
@@ -2929,6 +3281,18 @@ public final class DbManagerPlugin {
             return "";
         } finally {
             quietCloseReader(r);
+            quietFreeJdbcObject(clob);
+        }
+    }
+
+    private static void quietFreeJdbcObject(Object obj) {
+        if (obj == null) {
+            return;
+        }
+        try {
+            Method m = obj.getClass().getMethod("free", new Class[0]);
+            m.invoke(obj, new Object[0]);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -3133,15 +3497,619 @@ public final class DbManagerPlugin {
         sb.append(']');
     }
 
-    private static ResultSet invokeGetSchemas(DatabaseMetaData md, String catalog, String schemaPattern) throws SQLException {
+    private static Object[] invokeGetSchemas(DatabaseMetaData md, String catalog, String schemaPattern) throws SQLException {
         if (catalog != null || schemaPattern != null) {
             try {
                 Method m = DatabaseMetaData.class.getMethod("getSchemas", new Class[]{String.class, String.class});
-                return (ResultSet) m.invoke(md, new Object[]{catalog, schemaPattern});
+                return new Object[]{(ResultSet) m.invoke(md, new Object[]{catalog, schemaPattern}), Boolean.FALSE};
             } catch (Throwable ignored) {
             }
         }
-        return md.getSchemas();
+        return new Object[]{md.getSchemas(), Boolean.TRUE};
+    }
+
+    private static Object[] readFilteredSchemasPage(
+        ResultSet rs, List cols, String catalogFilter, String schemaPattern,
+        int maxRows, int byteBudget, int previewBytes
+    ) throws SQLException {
+        int schIdx = 0;
+        int catIdx = -1;
+        for (int i = 0; i < cols.size(); i++) {
+            Object[] c = (Object[]) cols.get(i);
+            String n = safeMetaStr((String) c[COL_NAME]).toUpperCase(Locale.ENGLISH);
+            if ("TABLE_SCHEM".equals(n)) {
+                schIdx = i;
+            } else if ("TABLE_CATALOG".equals(n) || "TABLE_CAT".equals(n)) {
+                catIdx = i;
+            }
+        }
+        List rows = new ArrayList();
+        boolean truncated = false;
+        boolean budgetExhausted = false;
+        boolean hasMore = false;
+        StringBuilder colHeaderBuf = new StringBuilder(256);
+        appendColumnsJson(colHeaderBuf, cols);
+        int usedBytes = utf8ByteLength(colHeaderBuf.toString()) + 160;
+        while (rs.next()) {
+            Object[] row = readCurrentRow(rs, cols, previewBytes);
+            String schVal = schIdx >= 0 && schIdx < row.length && row[schIdx] != null ? String.valueOf(row[schIdx]) : "";
+            String catVal = catIdx >= 0 && catIdx < row.length && row[catIdx] != null ? String.valueOf(row[catIdx]) : "";
+            if (schemaPattern != null && schemaPattern.length() > 0 && !matchesSqlLike(schVal, schemaPattern)) {
+                continue;
+            }
+            if (catalogFilter != null && catalogFilter.length() > 0 && catIdx >= 0 && catVal.length() > 0
+                && !catalogFilter.equalsIgnoreCase(catVal)) {
+                continue;
+            }
+            if (rows.size() >= maxRows) {
+                hasMore = true;
+                break;
+            }
+            int rowBytes = measureRowJsonUtf8Bytes(row) + (rows.isEmpty() ? 0 : 1);
+            if (usedBytes + rowBytes + TAIL_RESERVE_BYTES > byteBudget) {
+                truncated = true;
+                budgetExhausted = true;
+                hasMore = true;
+                break;
+            }
+            rows.add(row);
+            usedBytes += rowBytes;
+        }
+        return new Object[]{rows, null, Boolean.valueOf(!hasMore), Boolean.valueOf(hasMore), Boolean.valueOf(truncated), Boolean.valueOf(budgetExhausted)};
+    }
+
+    private static boolean matchesSqlLike(String text, String pattern) {
+        String s = text != null ? text.toLowerCase(Locale.ENGLISH) : "";
+        String p = pattern != null ? pattern.toLowerCase(Locale.ENGLISH) : "";
+        int si = 0;
+        int pi = 0;
+        int starPi = -1;
+        int starSi = 0;
+        while (si < s.length()) {
+            if (pi < p.length() && (p.charAt(pi) == '_' || p.charAt(pi) == s.charAt(si))) {
+                si++;
+                pi++;
+            } else if (pi < p.length() && p.charAt(pi) == '%') {
+                starPi = pi++;
+                starSi = si;
+            } else if (starPi >= 0) {
+                pi = starPi + 1;
+                si = ++starSi;
+            } else {
+                return false;
+            }
+        }
+        while (pi < p.length() && p.charAt(pi) == '%') {
+            pi++;
+        }
+        return pi == p.length();
+    }
+
+    private static Object[] makeMetaColDef(String name, String kind) {
+        Object[] col = new Object[COL_SIZE];
+        col[COL_NAME] = name;
+        col[COL_LABEL] = name;
+        col[COL_KIND] = kind;
+        col[COL_NATIVE] = "varchar";
+        col[COL_JDBC_TYPE] = new Integer(Types.VARCHAR);
+        col[COL_PRECISION] = new Integer(0);
+        col[COL_SCALE] = new Integer(0);
+        col[COL_NULLABLE] = Boolean.TRUE;
+        col[COL_SCHEMA] = "";
+        col[COL_TABLE] = "";
+        return col;
+    }
+
+    private static Object[] buildRichMetaColumns(
+        DatabaseMetaData md, String catalog, String schema, String table,
+        int maxRows, int byteBudget
+    ) throws SQLException {
+        Map pkCols = new HashMap();
+        if (table != null && table.length() > 0 && !"%".equals(table)) {
+            ResultSet pkRs = null;
+            try {
+                pkRs = md.getPrimaryKeys(catalog, schema, table);
+                while (pkRs != null && pkRs.next()) {
+                    String cn = safeMetaStr(pkRs.getString("COLUMN_NAME"));
+                    if (cn.length() > 0) {
+                        pkCols.put(cn.toLowerCase(Locale.ENGLISH), Boolean.TRUE);
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                quietCloseRs(pkRs);
+            }
+        }
+
+        List cols = new ArrayList(12);
+        cols.add(makeMetaColDef("name", "text"));
+        cols.add(makeMetaColDef("native_type", "text"));
+        cols.add(makeMetaColDef("nullable", "bool"));
+        cols.add(makeMetaColDef("primary_key", "bool"));
+        cols.add(makeMetaColDef("column_key", "text"));
+        cols.add(makeMetaColDef("default_value", "text"));
+        cols.add(makeMetaColDef("ordinal", "int"));
+        cols.add(makeMetaColDef("kind", "text"));
+        cols.add(makeMetaColDef("precision", "int"));
+        cols.add(makeMetaColDef("scale", "int"));
+        cols.add(makeMetaColDef("comment", "text"));
+        cols.add(makeMetaColDef("is_autoincrement", "text"));
+
+        List rows = new ArrayList();
+        boolean hasMore = false;
+        boolean truncated = false;
+        boolean budgetExhausted = false;
+        StringBuilder colHeaderBuf = new StringBuilder(256);
+        appendColumnsJson(colHeaderBuf, cols);
+        int usedBytes = utf8ByteLength(colHeaderBuf.toString()) + 160;
+
+        ResultSet rs = null;
+        try {
+            rs = md.getColumns(catalog, schema, table != null ? table : "%", "%");
+            int seq = 0;
+            while (rs != null && rs.next()) {
+                seq++;
+                String colName = safeMetaStr(rs.getString("COLUMN_NAME"));
+                int jdbcType = Types.OTHER;
+                try { jdbcType = rs.getInt("DATA_TYPE"); } catch (Throwable ignored) {}
+                String typeName = "";
+                try { typeName = safeMetaStr(rs.getString("TYPE_NAME")).trim(); } catch (Throwable ignored) {}
+                if (typeName.length() == 0 || isAllDigits(typeName)) {
+                    typeName = jdbcTypeToName(jdbcType);
+                }
+                int colSize = 0;
+                try { colSize = rs.getInt("COLUMN_SIZE"); } catch (Throwable ignored) {}
+                int decDigits = 0;
+                try { decDigits = rs.getInt("DECIMAL_DIGITS"); } catch (Throwable ignored) {}
+                String nativeType = formatMetaNativeType(typeName, colSize, decDigits);
+
+                boolean isPk = pkCols.containsKey(colName.toLowerCase(Locale.ENGLISH));
+                int nullableInt = DatabaseMetaData.columnNullableUnknown;
+                try { nullableInt = rs.getInt("NULLABLE"); } catch (Throwable ignored) {}
+                boolean nullable = (nullableInt != DatabaseMetaData.columnNoNulls) && !isPk;
+
+                String defVal = null;
+                try { defVal = rs.getString("COLUMN_DEF"); } catch (Throwable ignored) {}
+                int ordinal = seq;
+                try {
+                    int ord = rs.getInt("ORDINAL_POSITION");
+                    if (ord > 0) ordinal = ord;
+                } catch (Throwable ignored) {}
+                String remarks = "";
+                try { remarks = safeMetaStr(rs.getString("REMARKS")); } catch (Throwable ignored) {}
+                String autoInc = "";
+                try { autoInc = safeMetaStr(rs.getString("IS_AUTOINCREMENT")); } catch (Throwable ignored) {}
+                String kind = mapColumnKind(jdbcType, nativeType);
+
+                Object[] row = new Object[]{
+                    colName,
+                    nativeType,
+                    nullable ? "true" : "false",
+                    isPk ? "true" : "false",
+                    isPk ? "PRI" : "",
+                    defVal,
+                    String.valueOf(ordinal),
+                    kind,
+                    String.valueOf(colSize > 0 ? colSize : 0),
+                    String.valueOf(decDigits > 0 ? decDigits : 0),
+                    remarks,
+                    autoInc
+                };
+                if (rows.size() >= maxRows) {
+                    hasMore = true;
+                    break;
+                }
+                int rowBytes = measureRowJsonUtf8Bytes(row) + (rows.isEmpty() ? 0 : 1);
+                if (usedBytes + rowBytes + TAIL_RESERVE_BYTES > byteBudget) {
+                    truncated = true;
+                    budgetExhausted = true;
+                    hasMore = true;
+                    break;
+                }
+                rows.add(row);
+                usedBytes += rowBytes;
+            }
+        } finally {
+            quietCloseRs(rs);
+        }
+        return new Object[]{cols, rows, Boolean.valueOf(hasMore), Boolean.valueOf(truncated), Boolean.valueOf(budgetExhausted)};
+    }
+
+    private static String formatMetaNativeType(String typeName, int colSize, int decDigits) {
+        if (typeName == null) {
+            return "";
+        }
+        String trimmed = typeName.trim();
+        if (trimmed.indexOf('(') >= 0 || colSize <= 0 || colSize >= 100000) {
+            return trimmed;
+        }
+        String up = trimmed.toUpperCase(Locale.ENGLISH);
+        if ("VARCHAR".equals(up) || "NVARCHAR".equals(up) || "CHAR".equals(up) || "NCHAR".equals(up)
+            || "CHARACTER VARYING".equals(up) || "CHARACTER".equals(up)
+            || "VARBINARY".equals(up) || "BINARY".equals(up)
+            || "VARCHAR2".equals(up) || "NVARCHAR2".equals(up)) {
+            return trimmed + "(" + colSize + ")";
+        }
+        if ("DECIMAL".equals(up) || "NUMERIC".equals(up) || "NUMBER".equals(up)) {
+            if (decDigits > 0) {
+                return trimmed + "(" + colSize + "," + decDigits + ")";
+            }
+            return trimmed + "(" + colSize + ")";
+        }
+        return trimmed;
+    }
+
+    private static boolean isAllDigits(String s) {
+        if (s == null || s.length() == 0) {
+            return false;
+        }
+        int start = s.charAt(0) == '-' ? 1 : 0;
+        if (start >= s.length()) {
+            return false;
+        }
+        for (int i = start; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String jdbcTypeToName(int jdbcType) {
+        switch (jdbcType) {
+            case Types.BIT: return "BIT";
+            case Types.TINYINT: return "TINYINT";
+            case Types.SMALLINT: return "SMALLINT";
+            case Types.INTEGER: return "INTEGER";
+            case Types.BIGINT: return "BIGINT";
+            case Types.FLOAT: return "FLOAT";
+            case Types.REAL: return "REAL";
+            case Types.DOUBLE: return "DOUBLE";
+            case Types.NUMERIC: return "NUMERIC";
+            case Types.DECIMAL: return "DECIMAL";
+            case Types.CHAR: return "CHAR";
+            case Types.VARCHAR: return "VARCHAR";
+            case Types.LONGVARCHAR: return "TEXT";
+            case Types.DATE: return "DATE";
+            case Types.TIME: return "TIME";
+            case Types.TIMESTAMP: return "TIMESTAMP";
+            case Types.BINARY: return "BINARY";
+            case Types.VARBINARY: return "VARBINARY";
+            case Types.LONGVARBINARY: return "BLOB";
+            case Types.BLOB: return "BLOB";
+            case Types.CLOB: return "CLOB";
+            case Types.BOOLEAN: return "BOOLEAN";
+            case Types.ARRAY: return "ARRAY";
+            case JDBC_TYPE_NCHAR: return "NCHAR";
+            case JDBC_TYPE_NVARCHAR: return "NVARCHAR";
+            case JDBC_TYPE_LONGNVARCHAR: return "TEXT";
+            case JDBC_TYPE_NCLOB: return "NCLOB";
+            case JDBC_TYPE_SQLXML: return "XML";
+            case JDBC_TYPE_TIME_TZ: return "TIME WITH TIME ZONE";
+            case JDBC_TYPE_TIMESTAMP_TZ: return "TIMESTAMP WITH TIME ZONE";
+            default: return "OTHER";
+        }
+    }
+
+    private static Object[] buildRichMetaConstraints(
+        DatabaseMetaData md, String catalog, String schema, String table,
+        int maxRows, int byteBudget
+    ) throws SQLException {
+        List cols = new ArrayList(8);
+        cols.add(makeMetaColDef("name", "text"));
+        cols.add(makeMetaColDef("type", "text"));
+        cols.add(makeMetaColDef("columns", "text"));
+        cols.add(makeMetaColDef("ref_schema", "text"));
+        cols.add(makeMetaColDef("ref_table", "text"));
+        cols.add(makeMetaColDef("ref_columns", "text"));
+        cols.add(makeMetaColDef("on_update", "text"));
+        cols.add(makeMetaColDef("on_delete", "text"));
+
+        List allRows = new ArrayList();
+        String pkName = "";
+        String pkColSig = "";
+
+        // 1. PRIMARY KEY ordered by KEY_SEQ
+        ResultSet pkRs = null;
+        try {
+            pkRs = md.getPrimaryKeys(catalog, schema, table);
+            List pkEntries = new ArrayList();
+            while (pkRs != null && pkRs.next()) {
+                String cn = safeMetaStr(pkRs.getString("COLUMN_NAME"));
+                if (cn.length() == 0) continue;
+                int seq = 0;
+                try { seq = pkRs.getShort("KEY_SEQ"); } catch (Throwable ignored) {}
+                String pn = "";
+                try { pn = safeMetaStr(pkRs.getString("PK_NAME")); } catch (Throwable ignored) {}
+                if (pkName.length() == 0 && pn.length() > 0) {
+                    pkName = pn;
+                }
+                pkEntries.add(new Object[]{new Integer(seq), cn});
+            }
+            sortSeqPairs(pkEntries);
+            if (!pkEntries.isEmpty()) {
+                List pkColNames = new ArrayList(pkEntries.size());
+                List pkColLowers = new ArrayList(pkEntries.size());
+                for (int i = 0; i < pkEntries.size(); i++) {
+                    String cn = (String) ((Object[]) pkEntries.get(i))[1];
+                    pkColNames.add(cn);
+                    pkColLowers.add(cn.toLowerCase(Locale.ENGLISH));
+                }
+                if (pkName.length() == 0) {
+                    pkName = "PRIMARY";
+                }
+                pkColSig = joinCsv(pkColLowers);
+                allRows.add(new Object[]{pkName, "PRIMARY KEY", joinCsv(pkColNames), "", "", "", "", ""});
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            quietCloseRs(pkRs);
+        }
+
+        // 2. UNIQUE indexes grouped by INDEX_NAME (excluding PK index/columns)
+        ResultSet idxRs = null;
+        try {
+            idxRs = md.getIndexInfo(catalog, schema, table, true, true);
+            Map uniqueByName = new LinkedHashMap();
+            while (idxRs != null && idxRs.next()) {
+                short idxType = 0;
+                try { idxType = idxRs.getShort("TYPE"); } catch (Throwable ignored) {}
+                if (idxType == DatabaseMetaData.tableIndexStatistic) {
+                    continue;
+                }
+                boolean nonUnique = false;
+                try { nonUnique = idxRs.getBoolean("NON_UNIQUE"); } catch (Throwable ignored) {}
+                if (nonUnique) {
+                    continue;
+                }
+                String idxName = "";
+                try { idxName = safeMetaStr(idxRs.getString("INDEX_NAME")); } catch (Throwable ignored) {}
+                String colName = "";
+                try { colName = safeMetaStr(idxRs.getString("COLUMN_NAME")); } catch (Throwable ignored) {}
+                if (idxName.length() == 0 || colName.length() == 0) {
+                    continue;
+                }
+                int ord = 0;
+                try { ord = idxRs.getShort("ORDINAL_POSITION"); } catch (Throwable ignored) {}
+                List entries = (List) uniqueByName.get(idxName);
+                if (entries == null) {
+                    entries = new ArrayList();
+                    uniqueByName.put(idxName, entries);
+                }
+                entries.add(new Object[]{new Integer(ord), colName});
+            }
+            for (Iterator it = uniqueByName.entrySet().iterator(); it.hasNext();) {
+                Map.Entry e = (Map.Entry) it.next();
+                String idxName = (String) e.getKey();
+                List entries = (List) e.getValue();
+                sortSeqPairs(entries);
+                List colNames = new ArrayList(entries.size());
+                List colLowers = new ArrayList(entries.size());
+                for (int i = 0; i < entries.size(); i++) {
+                    String cn = (String) ((Object[]) entries.get(i))[1];
+                    colNames.add(cn);
+                    colLowers.add(cn.toLowerCase(Locale.ENGLISH));
+                }
+                String sig = joinCsv(colLowers);
+                if (pkName.length() > 0 && idxName.equalsIgnoreCase(pkName)) {
+                    continue;
+                }
+                String upName = idxName.toUpperCase(Locale.ENGLISH);
+                if ("PRIMARY".equals(upName) || upName.startsWith("PRIMARY_KEY") || upName.startsWith("SYS_IDX_PK_")) {
+                    continue;
+                }
+                if (pkColSig.length() > 0 && pkColSig.equals(sig)) {
+                    continue;
+                }
+                allRows.add(new Object[]{idxName, "UNIQUE", joinCsv(colNames), "", "", "", "", ""});
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            quietCloseRs(idxRs);
+        }
+
+        // 3. FOREIGN KEY from md.getImportedKeys
+        ResultSet fkRs = null;
+        try {
+            fkRs = md.getImportedKeys(catalog, schema, table);
+            Map fkByName = new LinkedHashMap();
+            int fkAnonSeq = 0;
+            while (fkRs != null && fkRs.next()) {
+                String fkName = "";
+                try { fkName = safeMetaStr(fkRs.getString("FK_NAME")); } catch (Throwable ignored) {}
+                String pkSchema = "";
+                try { pkSchema = safeMetaStr(fkRs.getString("PKTABLE_SCHEM")); } catch (Throwable ignored) {}
+                String pkTable = "";
+                try { pkTable = safeMetaStr(fkRs.getString("PKTABLE_NAME")); } catch (Throwable ignored) {}
+                String fkCol = "";
+                try { fkCol = safeMetaStr(fkRs.getString("FKCOLUMN_NAME")); } catch (Throwable ignored) {}
+                String pkCol = "";
+                try { pkCol = safeMetaStr(fkRs.getString("PKCOLUMN_NAME")); } catch (Throwable ignored) {}
+                int keySeq = 0;
+                try { keySeq = fkRs.getShort("KEY_SEQ"); } catch (Throwable ignored) {}
+                short updRule = DatabaseMetaData.importedKeyNoAction;
+                short delRule = DatabaseMetaData.importedKeyNoAction;
+                try { updRule = fkRs.getShort("UPDATE_RULE"); } catch (Throwable ignored) {}
+                try { delRule = fkRs.getShort("DELETE_RULE"); } catch (Throwable ignored) {}
+                if (fkName.length() == 0) {
+                    fkAnonSeq++;
+                    fkName = "fk_" + pkTable + "_" + fkAnonSeq;
+                }
+                Object[] fkInfo = (Object[]) fkByName.get(fkName);
+                if (fkInfo == null) {
+                    fkInfo = new Object[]{
+                        pkSchema, pkTable, fkRuleToString(updRule), fkRuleToString(delRule), new ArrayList()
+                    };
+                    fkByName.put(fkName, fkInfo);
+                }
+                List pairs = (List) fkInfo[4];
+                pairs.add(new Object[]{new Integer(keySeq), fkCol, pkCol});
+            }
+            for (Iterator it = fkByName.entrySet().iterator(); it.hasNext();) {
+                Map.Entry e = (Map.Entry) it.next();
+                String fkName = (String) e.getKey();
+                Object[] fkInfo = (Object[]) e.getValue();
+                List pairs = (List) fkInfo[4];
+                sortSeqPairs(pairs);
+                List fkCols = new ArrayList(pairs.size());
+                List refCols = new ArrayList(pairs.size());
+                for (int i = 0; i < pairs.size(); i++) {
+                    Object[] p = (Object[]) pairs.get(i);
+                    String fc = (String) p[1];
+                    String rc = (String) p[2];
+                    if (fc.length() > 0) fkCols.add(fc);
+                    if (rc.length() > 0) refCols.add(rc);
+                }
+                allRows.add(new Object[]{
+                    fkName, "FOREIGN KEY", joinCsv(fkCols),
+                    (String) fkInfo[0], (String) fkInfo[1], joinCsv(refCols),
+                    (String) fkInfo[2], (String) fkInfo[3]
+                });
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            quietCloseRs(fkRs);
+        }
+
+        List rows = new ArrayList();
+        boolean hasMore = false;
+        boolean truncated = false;
+        boolean budgetExhausted = false;
+        StringBuilder colHeaderBuf = new StringBuilder(256);
+        appendColumnsJson(colHeaderBuf, cols);
+        int usedBytes = utf8ByteLength(colHeaderBuf.toString()) + 160;
+        for (int i = 0; i < allRows.size(); i++) {
+            if (rows.size() >= maxRows) {
+                hasMore = true;
+                break;
+            }
+            Object[] row = (Object[]) allRows.get(i);
+            int rowBytes = measureRowJsonUtf8Bytes(row) + (rows.isEmpty() ? 0 : 1);
+            if (usedBytes + rowBytes + TAIL_RESERVE_BYTES > byteBudget) {
+                truncated = true;
+                budgetExhausted = true;
+                hasMore = true;
+                break;
+            }
+            rows.add(row);
+            usedBytes += rowBytes;
+        }
+        return new Object[]{cols, rows, Boolean.valueOf(hasMore), Boolean.valueOf(truncated), Boolean.valueOf(budgetExhausted)};
+    }
+
+    private static void sortSeqPairs(List list) {
+        for (int i = 1; i < list.size(); i++) {
+            Object[] key = (Object[]) list.get(i);
+            int keyVal = ((Integer) key[0]).intValue();
+            int j = i - 1;
+            while (j >= 0 && ((Integer) ((Object[]) list.get(j))[0]).intValue() > keyVal) {
+                list.set(j + 1, list.get(j));
+                j--;
+            }
+            list.set(j + 1, key);
+        }
+    }
+
+    private static String joinCsv(List items) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(items.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static String fkRuleToString(short rule) {
+        switch (rule) {
+            case DatabaseMetaData.importedKeyCascade: return "CASCADE";
+            case DatabaseMetaData.importedKeySetNull: return "SET NULL";
+            case DatabaseMetaData.importedKeySetDefault: return "SET DEFAULT";
+            case DatabaseMetaData.importedKeyRestrict: return "RESTRICT";
+            case DatabaseMetaData.importedKeyNoAction: return "NO ACTION";
+            default: return "";
+        }
+    }
+
+    private static void applyConnectTimeoutProperties(Properties props, String engine, String url, int connectTimeoutMs, int loginTimeoutSec) {
+        String eng = engine != null ? engine.toLowerCase(Locale.ENGLISH) : "";
+        String urlLow = url != null ? url.toLowerCase(Locale.ENGLISH) : "";
+        String msStr = String.valueOf(connectTimeoutMs);
+        String secStr = String.valueOf(loginTimeoutSec);
+        if ("postgresql".equals(eng) || "opengauss".equals(eng) || "kingbase".equals(eng) || "gaussdb".equals(eng)
+            || urlLow.startsWith("jdbc:postgresql:") || urlLow.startsWith("jdbc:opengauss:")
+            || urlLow.startsWith("jdbc:kingbase") || urlLow.startsWith("jdbc:gaussdb:")) {
+            if (!props.containsKey("connectTimeout")) {
+                props.setProperty("connectTimeout", secStr);
+            }
+            if (!props.containsKey("loginTimeout")) {
+                props.setProperty("loginTimeout", secStr);
+            }
+        } else if ("mysql".equals(eng) || "mariadb".equals(eng) || "gaussdb_mysql".equals(eng)
+            || urlLow.startsWith("jdbc:mysql:") || urlLow.startsWith("jdbc:mariadb:")) {
+            if (!props.containsKey("connectTimeout")) {
+                props.setProperty("connectTimeout", msStr);
+            }
+        } else if ("sqlserver".equals(eng) || urlLow.startsWith("jdbc:sqlserver:")) {
+            if (!props.containsKey("loginTimeout")) {
+                props.setProperty("loginTimeout", secStr);
+            }
+        } else if ("oracle".equals(eng) || urlLow.startsWith("jdbc:oracle:")) {
+            if (!props.containsKey("oracle.net.CONNECT_TIMEOUT")) {
+                props.setProperty("oracle.net.CONNECT_TIMEOUT", msStr);
+            }
+        } else if ("dm".equals(eng) || urlLow.startsWith("jdbc:dm:")) {
+            if (!props.containsKey("connectTimeout")) {
+                props.setProperty("connectTimeout", msStr);
+            }
+        }
+    }
+
+    private static boolean isIgnoredDriverClass(String cls) {
+        return "com.mysql.fabric.jdbc.FabricMySQLDriver".equals(cls);
+    }
+
+    private static String canonicalDriverAlias(String cls) {
+        if ("org.hsqldb.jdbcDriver".equals(cls)) {
+            return "org.hsqldb.jdbc.JDBCDriver";
+        }
+        if ("oracle.jdbc.driver.OracleDriver".equals(cls)) {
+            return "oracle.jdbc.OracleDriver";
+        }
+        if ("org.apache.derby.jdbc.AutoloadedDriver".equals(cls)) {
+            return "org.apache.derby.jdbc.EmbeddedDriver";
+        }
+        return null;
+    }
+
+    private static void markTxFailedIfAborted(Object[] sess, Throwable t, boolean savepointRecovered) {
+        if (sess == null || savepointRecovered) {
+            return;
+        }
+        if (!Boolean.TRUE.equals(sess[SESS_IN_TX])) {
+            return;
+        }
+        String ss = extractSqlState(t);
+        boolean abortState = "25P02".equals(ss) || "40001".equals(ss) || "40P01".equals(ss);
+        if (!abortState) {
+            String eng = sess[SESS_ENGINE] != null ? String.valueOf(sess[SESS_ENGINE]).toLowerCase(Locale.ENGLISH) : "";
+            String drv = sess[SESS_DRIVER] != null ? String.valueOf(sess[SESS_DRIVER]).toLowerCase(Locale.ENGLISH) : "";
+            Map server = (Map) sess[SESS_SERVER];
+            String prod = server != null && server.get("product") != null
+                ? String.valueOf(server.get("product")).toLowerCase(Locale.ENGLISH) : "";
+            if ("postgresql".equals(eng) || "opengauss".equals(eng) || "gaussdb".equals(eng) || "kingbase".equals(eng)
+                || drv.indexOf("postgresql") >= 0 || drv.indexOf("opengauss") >= 0 || drv.indexOf("kingbase") >= 0
+                || (drv.indexOf("gaussdb") >= 0 && drv.indexOf("mysql") < 0)
+                || prod.indexOf("postgresql") >= 0 || prod.indexOf("opengauss") >= 0 || prod.indexOf("kingbase") >= 0
+                || (prod.indexOf("gaussdb") >= 0 && prod.indexOf("mysql") < 0)) {
+                abortState = true;
+            }
+        }
+        if (abortState) {
+            synchronized (sess[SESS_LOCK]) {
+                sess[SESS_TX_FAILED] = Boolean.TRUE;
+            }
+        }
     }
 
     private static boolean checkConnectionAlive(Connection conn, int timeoutSec) {
@@ -3211,6 +4179,7 @@ public final class DbManagerPlugin {
     private static void poisonAndCloseConnection(Connection conn, Object[] sess, String sid) {
         if (sess != null) {
             sess[SESS_IN_TX] = Boolean.FALSE;
+            sess[SESS_TX_FAILED] = Boolean.FALSE;
         }
         if (sid != null && sid.length() > 0) {
             removeAndCloseSession(sid);
@@ -3250,14 +4219,17 @@ public final class DbManagerPlugin {
         if (sid == null || sid.length() == 0) {
             return null;
         }
+        List expiredList;
         Object[] expired = null;
         Object[] found = null;
         synchronized (STATE_LOCK) {
-            evictIdleSessionsLocked();
+            expiredList = collectExpiredIdleSessionsLocked();
             Object[] s = (Object[]) SESSIONS.get(sid);
             if (s != null) {
                 long last = ((Long) s[SESS_LAST_USED]).longValue();
-                if (System.currentTimeMillis() - last > SESSION_IDLE_MS && !Boolean.TRUE.equals(s[SESS_BUSY])) {
+                if (System.currentTimeMillis() - last > SESSION_IDLE_MS
+                    && !Boolean.TRUE.equals(s[SESS_BUSY])
+                    && !Boolean.TRUE.equals(s[SESS_IN_TX])) {
                     SESSIONS.remove(sid);
                     expired = s;
                 } else {
@@ -3265,6 +4237,7 @@ public final class DbManagerPlugin {
                 }
             }
         }
+        closeSessionList(expiredList);
         if (expired != null) {
             closeSessionResources(expired);
         }
@@ -3279,7 +4252,7 @@ public final class DbManagerPlugin {
 
     private static boolean acquireSessionBusy(Object[] sess) {
         synchronized (sess[SESS_LOCK]) {
-            if (Boolean.TRUE.equals(sess[SESS_BUSY])) {
+            if (Boolean.TRUE.equals(sess[SESS_BUSY]) || Boolean.TRUE.equals(sess[SESS_CLOSING])) {
                 return false;
             }
             sess[SESS_BUSY] = Boolean.TRUE;
@@ -3308,10 +4281,17 @@ public final class DbManagerPlugin {
     }
 
     private static void releaseSessionBusy(Object[] sess) {
+        boolean shouldClose = false;
         synchronized (sess[SESS_LOCK]) {
             sess[SESS_ACTIVE_STMT] = null;
             sess[SESS_BUSY] = Boolean.FALSE;
             sess[SESS_CANCELLED] = Boolean.FALSE;
+            if (Boolean.TRUE.equals(sess[SESS_CLOSING])) {
+                shouldClose = true;
+            }
+        }
+        if (shouldClose) {
+            closeSessionResources(sess);
         }
     }
 
@@ -3403,24 +4383,54 @@ public final class DbManagerPlugin {
         synchronized (STATE_LOCK) {
             sess = (Object[]) SESSIONS.remove(sid);
         }
-        if (sess != null) {
-            closeSessionResources(sess);
+        if (sess == null) {
+            return;
         }
+        boolean deferClose = false;
+        Statement active = null;
+        synchronized (sess[SESS_LOCK]) {
+            sess[SESS_CLOSING] = Boolean.TRUE;
+            if (Boolean.TRUE.equals(sess[SESS_BUSY])) {
+                sess[SESS_CANCELLED] = Boolean.TRUE;
+                active = (Statement) sess[SESS_ACTIVE_STMT];
+                deferClose = true;
+            }
+        }
+        if (deferClose) {
+            if (active != null) {
+                try { active.cancel(); } catch (Throwable ignored) {}
+            }
+            return;
+        }
+        closeSessionResources(sess);
     }
 
-    private static void evictIdleSessionsLocked() {
+    private static List collectExpiredIdleSessionsLocked() {
         long now = System.currentTimeMillis();
-        List expired = new ArrayList();
+        List expired = null;
         for (Iterator it = SESSIONS.entrySet().iterator(); it.hasNext();) {
             Map.Entry e = (Map.Entry) it.next();
             Object[] s = (Object[]) e.getValue();
-            if (!Boolean.TRUE.equals(s[SESS_BUSY]) && now - ((Long) s[SESS_LAST_USED]).longValue() > SESSION_IDLE_MS) {
+            if (!Boolean.TRUE.equals(s[SESS_BUSY])
+                && !Boolean.TRUE.equals(s[SESS_IN_TX])
+                && !Boolean.TRUE.equals(s[SESS_CLOSING])
+                && now - ((Long) s[SESS_LAST_USED]).longValue() > SESSION_IDLE_MS) {
+                if (expired == null) {
+                    expired = new ArrayList();
+                }
                 expired.add(s);
                 it.remove();
             }
         }
-        for (int i = 0; i < expired.size(); i++) {
-            closeSessionResources((Object[]) expired.get(i));
+        return expired;
+    }
+
+    private static void closeSessionList(List sessions) {
+        if (sessions == null) {
+            return;
+        }
+        for (int i = 0; i < sessions.size(); i++) {
+            closeSessionResources((Object[]) sessions.get(i));
         }
     }
 
@@ -3431,7 +4441,7 @@ public final class DbManagerPlugin {
         for (Iterator it = SESSIONS.entrySet().iterator(); it.hasNext();) {
             Map.Entry e = (Map.Entry) it.next();
             Object[] s = (Object[]) e.getValue();
-            if (Boolean.TRUE.equals(s[SESS_BUSY]) || Boolean.TRUE.equals(s[SESS_IN_TX])) {
+            if (Boolean.TRUE.equals(s[SESS_BUSY]) || Boolean.TRUE.equals(s[SESS_IN_TX]) || Boolean.TRUE.equals(s[SESS_CLOSING])) {
                 continue;
             }
             long lu = ((Long) s[SESS_LAST_USED]).longValue();
@@ -3454,19 +4464,25 @@ public final class DbManagerPlugin {
         }
         closeAllSessionCursors(sess);
         Statement active;
+        Connection conn;
+        boolean wasInTx;
         synchronized (sess[SESS_LOCK]) {
+            sess[SESS_CLOSING] = Boolean.TRUE;
             active = (Statement) sess[SESS_ACTIVE_STMT];
             sess[SESS_ACTIVE_STMT] = null;
+            conn = (Connection) sess[SESS_CONN];
+            sess[SESS_CONN] = null;
+            wasInTx = Boolean.TRUE.equals(sess[SESS_IN_TX]);
+            sess[SESS_IN_TX] = Boolean.FALSE;
+            sess[SESS_TX_FAILED] = Boolean.FALSE;
         }
         if (active != null) {
             try { active.cancel(); } catch (Throwable ignored) {}
             quietCloseStmt(active);
         }
-        Connection conn = (Connection) sess[SESS_CONN];
         if (conn != null) {
-            if (Boolean.TRUE.equals(sess[SESS_IN_TX])) {
+            if (wasInTx) {
                 try { conn.rollback(); } catch (Throwable ignored) {}
-                sess[SESS_IN_TX] = Boolean.FALSE;
             }
             quietCloseConn(conn);
         }
@@ -3494,6 +4510,7 @@ public final class DbManagerPlugin {
         }
         for (int i = 0; i < loadersToClose.size(); i++) {
             URLClassLoader ucl = (URLClassLoader) loadersToClose.get(i);
+            deregisterOwnedDrivers(ucl);
             shutdownOwnedDriverThreads(ucl);
             try {
                 Method closeMethod = URLClassLoader.class.getMethod("close", new Class[0]);
@@ -3558,9 +4575,11 @@ public final class DbManagerPlugin {
 
     private static void appendSessionJson(StringBuilder sb, Object[] sess) {
         boolean inTx = Boolean.TRUE.equals(sess[SESS_IN_TX]);
+        boolean txFailed = Boolean.TRUE.equals(sess[SESS_TX_FAILED]);
         boolean ro = Boolean.TRUE.equals(sess[SESS_RO]);
+        String txState = txFailed ? "failed" : (inTx ? "active" : "none");
         sb.append("{\"mode\":\"stateful\",\"transaction\":\"")
-            .append(inTx ? "active" : "none")
+            .append(txState)
             .append("\",\"read_only\":").append(ro ? "true" : "false").append('}');
     }
 
@@ -3722,6 +4741,18 @@ public final class DbManagerPlugin {
         String ss = extractSqlState(t);
         String vc = extractVendorCode(t);
         String msg = formatThrowable(t).toLowerCase(Locale.ENGLISH);
+        if ("25P02".equals(ss)) {
+            return "transaction_state_error";
+        }
+        if ("25006".equals(ss)) {
+            return "read_only_violation";
+        }
+        if ("HYT00".equals(ss) || "HYT01".equals(ss)) {
+            return "timeout";
+        }
+        if ("26".equals(vc) || msg.indexOf("sqlite_notadb") >= 0 || msg.indexOf("file is not a database") >= 0) {
+            return "connect_failed";
+        }
         if ("57014".equals(ss) || "1013".equals(vc) || "1317".equals(vc) || msg.indexOf("cancel") >= 0 && msg.indexOf("query") >= 0) {
             return "cancelled";
         }
@@ -3748,13 +4779,35 @@ public final class DbManagerPlugin {
             || msg.indexOf("no such table") >= 0 || msg.indexOf("doesn't exist") >= 0) {
             return "object_not_found";
         }
-        if (ss != null && ss.startsWith("42") || "1064".equals(vc) || msg.indexOf("syntax error") >= 0) {
+        if ("42804".equals(ss) || "42883".equals(ss) || "42846".equals(ss)
+            || (ss != null && ss.startsWith("22"))
+            || "1366".equals(vc) || msg.indexOf("incorrect integer value") >= 0) {
+            return "invalid_argument";
+        }
+        if ("42601".equals(ss) || "42X01".equals(ss) || "42581".equals(ss) || "42000".equals(ss)
+            || "90022".equals(ss) || "90022".equals(vc)
+            || ("S0001".equals(ss) && "102".equals(vc))
+            || ("102".equals(vc) && msg.indexOf("syntax") >= 0)
+            || "1064".equals(vc)
+            || (ss != null && ss.startsWith("42"))
+            || msg.indexOf("syntax error") >= 0 || msg.indexOf("incorrect syntax") >= 0
+            || hasSyntaxExceptionClass(t)) {
             return "sql_syntax_error";
         }
         if (msg.indexOf("timed out") >= 0 || msg.indexOf("timeout") >= 0) {
             return "timeout";
         }
         return connecting ? "connect_failed" : "exec_failed";
+    }
+
+    private static boolean hasSyntaxExceptionClass(Throwable t) {
+        for (Throwable cur = t; cur != null; cur = cur.getCause()) {
+            String cname = cur.getClass().getName();
+            if (cname.indexOf("SQLSyntaxErrorException") >= 0 || cname.indexOf("JdbcSQLSyntaxErrorException") >= 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String extractSqlState(Throwable t) {

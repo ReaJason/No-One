@@ -39,6 +39,18 @@ fi
 work_dir=$(mktemp -d /tmp/noone-build-assets.XXXXXX)
 trap 'rm -rf "$work_dir"' EXIT
 
+if ! command -v "$javac8" >/dev/null 2>&1 && [[ ! -x "$javac8" ]]; then
+  echo "JDK 8 javac ($javac8) not found. Set JDK8_HOME to a JDK 8 installation supporting -source 1.5 -target 1.5." >&2
+  exit 1
+fi
+probe_dir="$work_dir/javac8-probe"
+mkdir -p "$probe_dir"
+printf 'final class _NoOneProbe15 {}\n' > "$probe_dir/_NoOneProbe15.java"
+if ! "$javac8" -g:none -source 1.5 -target 1.5 -d "$probe_dir" "$probe_dir/_NoOneProbe15.java" >/dev/null 2>&1; then
+  echo "javac ($javac8) does not support -source 1.5 -target 1.5. Set JDK8_HOME to a JDK 8 installation." >&2
+  exit 1
+fi
+
 dist_dir="internal/assets/dist"
 rm -rf "$dist_dir/plugins"
 rm -rf "$dist_dir/priv"

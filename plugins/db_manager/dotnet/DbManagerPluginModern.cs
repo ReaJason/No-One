@@ -1088,6 +1088,9 @@ public sealed class NoOnePlugin
         resultsJson.Append('[');
         long totalAffected = 0L;
         int usedBytes = 128;
+        int emittedResults = 0;
+        bool batchTruncated = false;
+        bool batchBudgetExhausted = false;
 
         try
         {
@@ -1143,22 +1146,77 @@ public sealed class NoOnePlugin
                     if (sess != null) SetSessionActiveCommand(sess, cmd);
                     reader = ExecuteReaderSafe(cmd);
                     StringBuilder item = new StringBuilder(128);
-                    if (i > 0) item.Append(',');
                     if (reader.FieldCount > 0)
                     {
+                        if (batchBudgetExhausted)
+                        {
+                            long affCheck = 0L;
+                            if (stHasMin || stHasMax)
+                            {
+                                while (reader.Read())
+                                {
+                                    affCheck++;
+                                    if (!stHasMax && affCheck >= stMin) break;
+                                    if (stHasMax && affCheck > stMax) break;
+                                }
+                            }
+                            QuietCloseReader(reader);
+                            reader = null;
+                            if ((stHasMin && affCheck < stMin) || (stHasMax && affCheck > stMax))
+                            {
+                                RollbackGuard(tempTx, activeTx, batchSp, sess, sid);
+                                tempTx = null;
+                                batchSp = null;
+                                EmitErrorWithIndex(outMap, bin, "constraint_violation",
+                                    "statement #" + i.ToString(CultureInfo.InvariantCulture) + " " + FormatAffBoundsErr(affCheck, stHasMin, stMin, stHasMax, stMax),
+                                    null, null, i);
+                                return;
+                            }
+                            continue;
+                        }
                         List<ColMeta> cols = ReadColumnMeta(reader);
-                        int remBudget = Math.Max(MinByteBudget, byteBudget - usedBytes - TailReserveBytes);
+                        int remBudget = byteBudget - usedBytes - TailReserveBytes;
+                        if (remBudget < MinByteBudget)
+                        {
+                            batchTruncated = true;
+                            batchBudgetExhausted = true;
+                            long affCheck = 0L;
+                            if (stHasMin || stHasMax)
+                            {
+                                while (reader.Read())
+                                {
+                                    affCheck++;
+                                    if (!stHasMax && affCheck >= stMin) break;
+                                    if (stHasMax && affCheck > stMax) break;
+                                }
+                            }
+                            QuietCloseReader(reader);
+                            reader = null;
+                            if ((stHasMin && affCheck < stMin) || (stHasMax && affCheck > stMax))
+                            {
+                                RollbackGuard(tempTx, activeTx, batchSp, sess, sid);
+                                tempTx = null;
+                                batchSp = null;
+                                EmitErrorWithIndex(outMap, bin, "constraint_violation",
+                                    "statement #" + i.ToString(CultureInfo.InvariantCulture) + " " + FormatAffBoundsErr(affCheck, stHasMin, stMin, stHasMax, stMax),
+                                    null, null, i);
+                                return;
+                            }
+                            continue;
+                        }
                         PageResult page = ReadReaderPage(reader, cols, null, false, maxRows, remBudget, previewBytes);
                         QuietCloseReader(reader);
                         reader = null;
-                        long affCheck = page.Rows.Count;
-                        if ((stHasMin && affCheck < stMin) || (stHasMax && affCheck > stMax))
+                        if (page.Truncated) batchTruncated = true;
+                        if (page.BudgetExhausted) batchBudgetExhausted = true;
+                        long affCheck2 = page.Rows.Count;
+                        if ((stHasMin && affCheck2 < stMin) || (stHasMax && affCheck2 > stMax))
                         {
                             RollbackGuard(tempTx, activeTx, batchSp, sess, sid);
                             tempTx = null;
                             batchSp = null;
                             EmitErrorWithIndex(outMap, bin, "constraint_violation",
-                                "statement #" + i.ToString(CultureInfo.InvariantCulture) + " " + FormatAffBoundsErr(affCheck, stHasMin, stMin, stHasMax, stMax),
+                                "statement #" + i.ToString(CultureInfo.InvariantCulture) + " " + FormatAffBoundsErr(affCheck2, stHasMin, stMin, stHasMax, stMax),
                                 null, null, i);
                             return;
                         }
@@ -1189,14 +1247,29 @@ public sealed class NoOnePlugin
                             return;
                         }
                         totalAffected += aff;
+                        if (batchBudgetExhausted)
+                        {
+                            continue;
+                        }
                         item.Append("{\"index\":").Append(i.ToString(CultureInfo.InvariantCulture))
                             .Append(",\"ok\":true,\"kind\":\"update\",\"affected_rows\":")
                             .Append(aff.ToString(CultureInfo.InvariantCulture))
                             .Append(",\"elapsed_ms\":").Append((Environment.TickCount64 - stStart).ToString(CultureInfo.InvariantCulture)).Append('}');
                     }
                     string itemStr = item.ToString();
-                    resultsJson.Append(itemStr);
-                    usedBytes += Encoding.UTF8.GetByteCount(itemStr);
+                    int itemBytes = Encoding.UTF8.GetByteCount(itemStr) + (emittedResults > 0 ? 1 : 0);
+                    if (usedBytes + itemBytes + TailReserveBytes > byteBudget)
+                    {
+                        batchTruncated = true;
+                        batchBudgetExhausted = true;
+                    }
+                    else
+                    {
+                        if (emittedResults > 0) resultsJson.Append(',');
+                        resultsJson.Append(itemStr);
+                        usedBytes += itemBytes;
+                        emittedResults++;
+                    }
                 }
                 catch (Exception stErr)
                 {
@@ -1213,25 +1286,42 @@ public sealed class NoOnePlugin
                             ExtractSqlState(stErr), ExtractVendorCode(stErr), i);
                         return;
                     }
-                    if (i > 0) resultsJson.Append(',');
-                    resultsJson.Append("{\"index\":").Append(i.ToString(CultureInfo.InvariantCulture))
-                        .Append(",\"ok\":false,\"kind\":\"error\",\"error_code\":");
-                    AppendJsonStr(resultsJson, MapExceptionCode(stErr, false));
-                    resultsJson.Append(",\"error_message\":");
-                    AppendJsonStr(resultsJson, FormatException(stErr));
-                    string ss = ExtractSqlState(stErr);
-                    if (!string.IsNullOrEmpty(ss))
+                    if (!batchBudgetExhausted)
                     {
-                        resultsJson.Append(",\"sql_state\":");
-                        AppendJsonStr(resultsJson, ss);
+                        StringBuilder errItem = new StringBuilder(128);
+                        errItem.Append("{\"index\":").Append(i.ToString(CultureInfo.InvariantCulture))
+                            .Append(",\"ok\":false,\"kind\":\"error\",\"error_code\":");
+                        AppendJsonStr(errItem, MapExceptionCode(stErr, false));
+                        errItem.Append(",\"error_message\":");
+                        AppendJsonStr(errItem, FormatException(stErr));
+                        string ss = ExtractSqlState(stErr);
+                        if (!string.IsNullOrEmpty(ss))
+                        {
+                            errItem.Append(",\"sql_state\":");
+                            AppendJsonStr(errItem, ss);
+                        }
+                        string vc = ExtractVendorCode(stErr);
+                        if (!string.IsNullOrEmpty(vc))
+                        {
+                            errItem.Append(",\"vendor_code\":");
+                            AppendJsonStr(errItem, vc);
+                        }
+                        errItem.Append(",\"elapsed_ms\":").Append((Environment.TickCount64 - stStart).ToString(CultureInfo.InvariantCulture)).Append('}');
+                        string errStr = errItem.ToString();
+                        int errBytes = Encoding.UTF8.GetByteCount(errStr) + (emittedResults > 0 ? 1 : 0);
+                        if (usedBytes + errBytes + TailReserveBytes > byteBudget)
+                        {
+                            batchTruncated = true;
+                            batchBudgetExhausted = true;
+                        }
+                        else
+                        {
+                            if (emittedResults > 0) resultsJson.Append(',');
+                            resultsJson.Append(errStr);
+                            usedBytes += errBytes;
+                            emittedResults++;
+                        }
                     }
-                    string vc = ExtractVendorCode(stErr);
-                    if (!string.IsNullOrEmpty(vc))
-                    {
-                        resultsJson.Append(",\"vendor_code\":");
-                        AppendJsonStr(resultsJson, vc);
-                    }
-                    resultsJson.Append(",\"elapsed_ms\":").Append((Environment.TickCount64 - stStart).ToString(CultureInfo.InvariantCulture)).Append('}');
                 }
                 finally
                 {
@@ -1244,9 +1334,17 @@ public sealed class NoOnePlugin
             batchSp = null;
             resultsJson.Append(']');
 
-            StringBuilder sb = new StringBuilder(resultsJson.Length + 192);
+            StringBuilder sb = new StringBuilder(resultsJson.Length + 256);
             sb.Append("{\"kind\":\"batch\",\"affected_rows\":").Append(totalAffected.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"results\":").Append(resultsJson.ToString());
+            if (batchTruncated)
+            {
+                sb.Append(",\"truncated\":true");
+            }
+            if (batchBudgetExhausted)
+            {
+                sb.Append(",\"budget_exhausted\":true");
+            }
             if (sess != null)
             {
                 sb.Append(",\"session\":");

@@ -720,11 +720,32 @@ return function ($action, $args) {
         'cancel' => false,
         'ddl_extract' => true,
         'binary_cells' => true,
-        'read_only_session' => ($backend === 'sqlite3' || $family === 'mysql' || $family === 'postgresql'),
+        'read_only_session' => ($backend === 'sqlite3' || $backend === 'pdo_sqlite' || $family === 'mysql' || $family === 'postgresql'),
         'structured_mutate' => true,
         'meta_fallback' => false,
     );
-    $sessionInfo = array('mode' => 'stateless', 'transaction' => 'none', 'read_only' => $readOnly);
+    $sessionInfo = array('mode' => 'stateless', 'transaction' => 'none', 'read_only' => ($readOnly && !empty($capabilities['read_only_session'])));
+    $appendBatchResult = function (&$results, &$usedBytes, &$batchTruncated, &$batchBudgetExhausted, $item, $budget) {
+        if (!empty($item['truncated'])) {
+            $batchTruncated = true;
+        }
+        if (!empty($item['budget_exhausted'])) {
+            $batchBudgetExhausted = true;
+        }
+        if ($batchBudgetExhausted) {
+            $batchTruncated = true;
+            return;
+        }
+        $enc = json_encode($item);
+        $itemBytes = ($enc !== false ? strlen($enc) : 128) + (count($results) > 0 ? 1 : 0);
+        if ($usedBytes + $itemBytes + 384 > $budget) {
+            $batchTruncated = true;
+            $batchBudgetExhausted = true;
+            return;
+        }
+        $results[] = $item;
+        $usedBytes += $itemBytes;
+    };
 
     $buildPdoDsn = function () use ($backend, $dsn, $connstr, $host, $port, $database, $props, $propStr) {
         if ($dsn !== '') {
@@ -780,7 +801,7 @@ return function ($action, $args) {
         $backend, $engine, $family, $subAction, $buildPdoDsn, $user, $pass, $connectTimeoutMs, $queryTimeoutMs,
         $readOnly, $after, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8, $encodeBinaryCell,
-        $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $database
+        $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $database, $appendBatchResult
     ) {
         if ($backend === 'pdo_sqlite' && ($database === '' || $database === ':memory:')) {
             if ($database === '') {
@@ -830,10 +851,21 @@ return function ($action, $args) {
             'backend' => $backend,
         );
 
+        $openWarnings = array();
         if ($backend === 'pdo_sqlite') {
             @$pdo->exec('PRAGMA busy_timeout = ' . (int) $queryTimeoutMs);
             if ($readOnly) {
-                @$pdo->exec('PRAGMA query_only = ON');
+                try {
+                    if ($pdo->exec('PRAGMA query_only = ON') === false) {
+                        $sessionInfo['read_only'] = false;
+                        $capabilities['read_only_session'] = false;
+                        $openWarnings[] = 'PRAGMA query_only = ON failed; read-only not guaranteed';
+                    }
+                } catch (Exception $roErr) {
+                    $sessionInfo['read_only'] = false;
+                    $capabilities['read_only_session'] = false;
+                    $openWarnings[] = 'PRAGMA query_only = ON failed: ' . $roErr->getMessage();
+                }
             }
         } elseif ($family === 'postgresql') {
             try {
@@ -842,15 +874,33 @@ return function ($action, $args) {
             }
             if ($readOnly) {
                 try {
-                    $pdo->exec('SET default_transaction_read_only = on');
-                } catch (Exception $ignored) {
+                    if ($pdo->exec('SET default_transaction_read_only = on') === false) {
+                        $sessionInfo['read_only'] = false;
+                        $capabilities['read_only_session'] = false;
+                        $openWarnings[] = 'SET default_transaction_read_only = on failed; read-only not guaranteed';
+                    }
+                } catch (Exception $roErr) {
+                    $sessionInfo['read_only'] = false;
+                    $capabilities['read_only_session'] = false;
+                    $openWarnings[] = 'SET default_transaction_read_only = on failed: ' . $roErr->getMessage();
                 }
             }
         } elseif ($family === 'mysql' && $readOnly) {
             try {
-                $pdo->exec('SET SESSION TRANSACTION READ ONLY');
-            } catch (Exception $ignored) {
+                if ($pdo->exec('SET SESSION TRANSACTION READ ONLY') === false) {
+                    $sessionInfo['read_only'] = false;
+                    $capabilities['read_only_session'] = false;
+                    $openWarnings[] = 'SET SESSION TRANSACTION READ ONLY failed; read-only not guaranteed';
+                }
+            } catch (Exception $roErr) {
+                $sessionInfo['read_only'] = false;
+                $capabilities['read_only_session'] = false;
+                $openWarnings[] = 'SET SESSION TRANSACTION READ ONLY failed: ' . $roErr->getMessage();
             }
+        } elseif ($readOnly) {
+            $sessionInfo['read_only'] = false;
+            $capabilities['read_only_session'] = false;
+            $openWarnings[] = 'read-only session mode unsupported on backend ' . $backend;
         }
         foreach ($after as $asql) {
             $as = trim((string) $unwrapVal($asql));
@@ -864,13 +914,17 @@ return function ($action, $args) {
 
         if ($subAction === 'open' || $subAction === 'test' || $subAction === 'ping') {
             $pdo = null;
-            return $packResult(array(
+            $okPayload = array(
                 'kind' => 'ok',
                 'server' => $server,
                 'session' => $sessionInfo,
                 'capabilities' => $capabilities,
                 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
-            ));
+            );
+            if (count($openWarnings) > 0) {
+                $okPayload['warnings'] = $openWarnings;
+            }
+            return $packResult($okPayload);
         }
 
         $bindPdoParams = function ($stmt, $pList) use ($unwrapVal, $mapStr, $decodeParamBytes) {
@@ -1019,6 +1073,9 @@ return function ($action, $args) {
         if ($subAction === 'exec' && count($stList) > 0) {
             $results = array();
             $totalAff = 0;
+            $usedBatchBytes = 256;
+            $batchTruncated = false;
+            $batchBudgetExhausted = false;
             $inTx = $atomic || $hasStBounds;
             if ($inTx) {
                 if ($pdo->beginTransaction() === false) {
@@ -1063,7 +1120,7 @@ return function ($action, $args) {
                     if (isset($r['affected_rows'])) {
                         $totalAff += (int) $r['affected_rows'];
                     }
-                    $results[] = $r;
+                    $appendBatchResult($results, $usedBatchBytes, $batchTruncated, $batchBudgetExhausted, $r, $byteBudget);
                 }
                 $currentIdx = null;
                 if ($inTx && $pdo->inTransaction()) {
@@ -1094,7 +1151,7 @@ return function ($action, $args) {
                 return $packError($classifyError($msg, $ss, $vc), $msg, $ss, $vc, $currentIdx);
             }
             $pdo = null;
-            return $packResult(array(
+            $batchPayload = array(
                 'kind' => 'batch',
                 'server' => $server,
                 'session' => $sessionInfo,
@@ -1102,7 +1159,14 @@ return function ($action, $args) {
                 'results' => $results,
                 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
                 'capabilities' => $capabilities,
-            ));
+            );
+            if ($batchTruncated) {
+                $batchPayload['truncated'] = true;
+            }
+            if ($batchBudgetExhausted) {
+                $batchPayload['budget_exhausted'] = true;
+            }
+            return $packResult($batchPayload);
         }
 
         if ($q === '') {
@@ -1175,7 +1239,7 @@ return function ($action, $args) {
         $database, $readOnly, $queryTimeoutMs, $after, $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic,
         $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes, $t0, $capabilities, $sessionInfo,
         $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8, $encodeBinaryCell, $enforceBudgetOnRows,
-        $checkAffBounds, $packResult, $packError, $classifyError
+        $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
     ) {
         if ($database === '') {
             return $packError('invalid_argument', 'sqlite database path is required');
@@ -1374,6 +1438,9 @@ return function ($action, $args) {
             }
             $results = array();
             $totalAff = 0;
+            $usedBatchBytes = 256;
+            $batchTruncated = false;
+            $batchBudgetExhausted = false;
             $n = count($stList);
             for ($i = 0; $i < $n; $i++) {
                 $sql = trim((string) $unwrapVal($stList[$i]));
@@ -1401,7 +1468,7 @@ return function ($action, $args) {
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
-                $results[] = $item;
+                $appendBatchResult($results, $usedBatchBytes, $batchTruncated, $batchBudgetExhausted, $item, $byteBudget);
             }
             if ($inTx) {
                 if (!@$db->exec('COMMIT')) {
@@ -1413,7 +1480,7 @@ return function ($action, $args) {
                 }
             }
             $db->close();
-            return $packResult(array(
+            $batchPayload = array(
                 'kind' => 'batch',
                 'server' => $server,
                 'session' => $sessionInfo,
@@ -1421,7 +1488,14 @@ return function ($action, $args) {
                 'results' => $results,
                 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
                 'capabilities' => $capabilities,
-            ));
+            );
+            if ($batchTruncated) {
+                $batchPayload['truncated'] = true;
+            }
+            if ($batchBudgetExhausted) {
+                $batchPayload['budget_exhausted'] = true;
+            }
+            return $packResult($batchPayload);
         }
 
         if ($q === '') {
@@ -1474,7 +1548,7 @@ return function ($action, $args) {
         $host, $port, $database, $user, $pass, $props, $connectTimeoutMs, $queryTimeoutMs, $readOnly, $after,
         $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $propStr, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
-        $encodeBinaryCell, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError
+        $encodeBinaryCell, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
     ) {
         if (function_exists('mysqli_report')) {
             @mysqli_report(MYSQLI_REPORT_OFF);
@@ -1517,8 +1591,13 @@ return function ($action, $args) {
             'driver_version' => (string) phpversion('mysqli'),
             'backend' => 'mysqli',
         );
+        $openWarnings = array();
         if ($readOnly) {
-            @mysqli_query($mysqli, 'SET SESSION TRANSACTION READ ONLY');
+            if (@mysqli_query($mysqli, 'SET SESSION TRANSACTION READ ONLY') === false) {
+                $sessionInfo['read_only'] = false;
+                $capabilities['read_only_session'] = false;
+                $openWarnings[] = 'SET SESSION TRANSACTION READ ONLY failed: ' . (string) mysqli_error($mysqli);
+            }
         }
         foreach ($after as $asql) {
             $as = trim((string) $unwrapVal($asql));
@@ -1529,13 +1608,17 @@ return function ($action, $args) {
 
         if ($subAction === 'open' || $subAction === 'test' || $subAction === 'ping') {
             @mysqli_close($mysqli);
-            return $packResult(array(
+            $okPayload = array(
                 'kind' => 'ok',
                 'server' => $server,
                 'session' => $sessionInfo,
                 'capabilities' => $capabilities,
                 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
-            ));
+            );
+            if (count($openWarnings) > 0) {
+                $okPayload['warnings'] = $openWarnings;
+            }
+            return $packResult($okPayload);
         }
 
         $mapMysqliField = function ($f) {
@@ -1801,6 +1884,9 @@ return function ($action, $args) {
             }
             $results = array();
             $totalAff = 0;
+            $usedBatchBytes = 256;
+            $batchTruncated = false;
+            $batchBudgetExhausted = false;
             $n = count($stList);
             for ($i = 0; $i < $n; $i++) {
                 $sql = trim((string) $unwrapVal($stList[$i]));
@@ -1828,7 +1914,7 @@ return function ($action, $args) {
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
-                $results[] = $item;
+                $appendBatchResult($results, $usedBatchBytes, $batchTruncated, $batchBudgetExhausted, $item, $byteBudget);
             }
             if ($inTx) {
                 if (!@mysqli_query($mysqli, 'COMMIT')) {
@@ -1841,12 +1927,19 @@ return function ($action, $args) {
                 }
             }
             @mysqli_close($mysqli);
-            return $packResult(array(
+            $batchPayload = array(
                 'kind' => 'batch', 'server' => $server, 'session' => $sessionInfo,
                 'affected_rows' => $totalAff, 'results' => $results,
                 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
                 'capabilities' => $capabilities,
-            ));
+            );
+            if ($batchTruncated) {
+                $batchPayload['truncated'] = true;
+            }
+            if ($batchBudgetExhausted) {
+                $batchPayload['budget_exhausted'] = true;
+            }
+            return $packResult($batchPayload);
         }
 
         if ($q === '') {
@@ -1901,7 +1994,7 @@ return function ($action, $args) {
         $host, $port, $database, $schema, $user, $pass, $props, $connectTimeoutMs, $queryTimeoutMs, $readOnly, $after,
         $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $propStr, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
-        $encodeBinaryCell, $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError
+        $encodeBinaryCell, $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
     ) {
         $pgEsc = function ($v) {
             return "'" . str_replace(array('\\', "'"), array('\\\\', "\\'"), (string) $v) . "'";
@@ -1934,8 +2027,13 @@ return function ($action, $args) {
         if ($schema !== '') {
             @pg_query($conn, 'SET search_path TO "' . str_replace('"', '""', $schema) . '"');
         }
+        $openWarnings = array();
         if ($readOnly) {
-            @pg_query($conn, 'SET default_transaction_read_only = on');
+            if (@pg_query($conn, 'SET default_transaction_read_only = on') === false) {
+                $sessionInfo['read_only'] = false;
+                $capabilities['read_only_session'] = false;
+                $openWarnings[] = 'SET default_transaction_read_only = on failed: ' . (string) pg_last_error($conn);
+            }
         }
         foreach ($after as $asql) {
             $as = trim((string) $unwrapVal($asql));
@@ -1954,10 +2052,14 @@ return function ($action, $args) {
         );
         if ($subAction === 'open' || $subAction === 'test' || $subAction === 'ping') {
             @pg_close($conn);
-            return $packResult(array(
+            $okPayload = array(
                 'kind' => 'ok', 'server' => $server, 'session' => $sessionInfo,
                 'capabilities' => $capabilities, 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
-            ));
+            );
+            if (count($openWarnings) > 0) {
+                $okPayload['warnings'] = $openWarnings;
+            }
+            return $packResult($okPayload);
         }
 
         $execPgOne = function ($sql, $pList) use (
@@ -2067,6 +2169,9 @@ return function ($action, $args) {
             }
             $results = array();
             $totalAff = 0;
+            $usedBatchBytes = 256;
+            $batchTruncated = false;
+            $batchBudgetExhausted = false;
             $n = count($stList);
             for ($i = 0; $i < $n; $i++) {
                 $sql = trim((string) $unwrapVal($stList[$i]));
@@ -2094,7 +2199,7 @@ return function ($action, $args) {
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
-                $results[] = $item;
+                $appendBatchResult($results, $usedBatchBytes, $batchTruncated, $batchBudgetExhausted, $item, $byteBudget);
             }
             if ($inTx) {
                 if (@pg_query($conn, 'COMMIT') === false) {
@@ -2105,12 +2210,19 @@ return function ($action, $args) {
                 }
             }
             @pg_close($conn);
-            return $packResult(array(
+            $batchPayload = array(
                 'kind' => 'batch', 'server' => $server, 'session' => $sessionInfo,
                 'affected_rows' => $totalAff, 'results' => $results,
                 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
                 'capabilities' => $capabilities,
-            ));
+            );
+            if ($batchTruncated) {
+                $batchPayload['truncated'] = true;
+            }
+            if ($batchBudgetExhausted) {
+                $batchPayload['budget_exhausted'] = true;
+            }
+            return $packResult($batchPayload);
         }
 
         if ($q === '') {
@@ -2161,7 +2273,7 @@ return function ($action, $args) {
         $host, $port, $database, $user, $pass, $props, $dsn, $queryTimeoutMs, $after,
         $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $propStr, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
-        $encodeBinaryCell, $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError
+        $encodeBinaryCell, $mapKindByTypeName, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
     ) {
         $p = $port > 0 ? $port : 1521;
         $connStr = $dsn !== '' ? $dsn : ('//' . $host . ':' . $p . ($database !== '' ? ('/' . $database) : ''));
@@ -2321,6 +2433,9 @@ return function ($action, $args) {
             $inTx = $atomic || $hasStBounds;
             $results = array();
             $totalAff = 0;
+            $usedBatchBytes = 256;
+            $batchTruncated = false;
+            $batchBudgetExhausted = false;
             $n = count($stList);
             for ($i = 0; $i < $n; $i++) {
                 $sql = trim((string) $unwrapVal($stList[$i]));
@@ -2348,7 +2463,7 @@ return function ($action, $args) {
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
-                $results[] = $item;
+                $appendBatchResult($results, $usedBatchBytes, $batchTruncated, $batchBudgetExhausted, $item, $byteBudget);
             }
             if ($inTx) {
                 if (!@oci_commit($conn)) {
@@ -2361,12 +2476,19 @@ return function ($action, $args) {
                 }
             }
             @oci_close($conn);
-            return $packResult(array(
+            $batchPayload = array(
                 'kind' => 'batch', 'server' => $server, 'session' => $sessionInfo,
                 'affected_rows' => $totalAff, 'results' => $results,
                 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
                 'capabilities' => $capabilities,
-            ));
+            );
+            if ($batchTruncated) {
+                $batchPayload['truncated'] = true;
+            }
+            if ($batchBudgetExhausted) {
+                $batchPayload['budget_exhausted'] = true;
+            }
+            return $packResult($batchPayload);
         }
 
         if ($q === '') {
@@ -2412,7 +2534,7 @@ return function ($action, $args) {
         $host, $port, $database, $user, $pass, $props, $connectTimeoutMs, $queryTimeoutMs, $after,
         $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic, $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes,
         $t0, $capabilities, $sessionInfo, $propStr, $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8,
-        $encodeBinaryCell, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError
+        $encodeBinaryCell, $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
     ) {
         $srv = $port > 0 ? ($host . ',' . $port) : $host;
         $info = array(
@@ -2584,6 +2706,9 @@ return function ($action, $args) {
             }
             $results = array();
             $totalAff = 0;
+            $usedBatchBytes = 256;
+            $batchTruncated = false;
+            $batchBudgetExhausted = false;
             $n = count($stList);
             for ($i = 0; $i < $n; $i++) {
                 $sql = trim((string) $unwrapVal($stList[$i]));
@@ -2611,7 +2736,7 @@ return function ($action, $args) {
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
-                $results[] = $item;
+                $appendBatchResult($results, $usedBatchBytes, $batchTruncated, $batchBudgetExhausted, $item, $byteBudget);
             }
             if ($inTx) {
                 if (!@sqlsrv_commit($conn)) {
@@ -2626,12 +2751,19 @@ return function ($action, $args) {
                 }
             }
             @sqlsrv_close($conn);
-            return $packResult(array(
+            $batchPayload = array(
                 'kind' => 'batch', 'server' => $server, 'session' => $sessionInfo,
                 'affected_rows' => $totalAff, 'results' => $results,
                 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
                 'capabilities' => $capabilities,
-            ));
+            );
+            if ($batchTruncated) {
+                $batchPayload['truncated'] = true;
+            }
+            if ($batchBudgetExhausted) {
+                $batchPayload['budget_exhausted'] = true;
+            }
+            return $packResult($batchPayload);
         }
         if ($q === '') {
             @sqlsrv_close($conn);
@@ -2689,7 +2821,7 @@ return function ($action, $args) {
         $engine, $dsn, $connstr, $user, $pass, $after, $subAction, $q, $params, $stList, $hasStBounds, $checkStmtBound, $atomic,
         $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes, $t0, $capabilities, $sessionInfo,
         $unwrapVal, $mapStr, $decodeParamBytes, $truncateUtf8, $encodeBinaryCell, $mapKindByTypeName,
-        $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError
+        $enforceBudgetOnRows, $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
     ) {
         $cs = $connstr !== '' ? $connstr : $dsn;
         if (stripos($cs, 'odbc:') === 0) {
@@ -2833,6 +2965,9 @@ return function ($action, $args) {
             }
             $results = array();
             $totalAff = 0;
+            $usedBatchBytes = 256;
+            $batchTruncated = false;
+            $batchBudgetExhausted = false;
             $n = count($stList);
             for ($i = 0; $i < $n; $i++) {
                 $sql = trim((string) $unwrapVal($stList[$i]));
@@ -2860,7 +2995,7 @@ return function ($action, $args) {
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
-                $results[] = $item;
+                $appendBatchResult($results, $usedBatchBytes, $batchTruncated, $batchBudgetExhausted, $item, $byteBudget);
             }
             if ($inTx) {
                 if (!@odbc_commit($conn)) {
@@ -2872,12 +3007,19 @@ return function ($action, $args) {
                 }
             }
             @odbc_close($conn);
-            return $packResult(array(
+            $batchPayload = array(
                 'kind' => 'batch', 'server' => $server, 'session' => $sessionInfo,
                 'affected_rows' => $totalAff, 'results' => $results,
                 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
                 'capabilities' => $capabilities,
-            ));
+            );
+            if ($batchTruncated) {
+                $batchPayload['truncated'] = true;
+            }
+            if ($batchBudgetExhausted) {
+                $batchPayload['budget_exhausted'] = true;
+            }
+            return $packResult($batchPayload);
         }
         if ($q === '') {
             @odbc_close($conn);
@@ -2926,10 +3068,10 @@ return function ($action, $args) {
     };
 
     $runMysqlLegacy = function () use (
-        $host, $port, $database, $user, $pass, $after, $subAction, $q, $stList, $hasStBounds, $checkStmtBound, $atomic,
+        $host, $port, $database, $user, $pass, $readOnly, $after, $subAction, $q, $stList, $hasStBounds, $checkStmtBound, $atomic,
         $minAff, $maxAff, $maxRows, $byteBudget, $previewBytes, $t0, $capabilities, $sessionInfo,
         $unwrapVal, $truncateUtf8, $encodeBinaryCell, $mapKindByTypeName, $enforceBudgetOnRows,
-        $checkAffBounds, $packResult, $packError, $classifyError
+        $checkAffBounds, $packResult, $packError, $classifyError, $appendBatchResult
     ) {
         $addr = $port > 0 ? ($host . ':' . $port) : $host;
         $conn = @mysql_connect($addr, $user, $pass, true);
@@ -2954,6 +3096,14 @@ return function ($action, $args) {
             'driver_version' => (string) phpversion('mysql'),
             'backend' => 'mysql',
         );
+        $openWarnings = array();
+        if ($readOnly) {
+            if (@mysql_query('SET SESSION TRANSACTION READ ONLY', $conn) === false) {
+                $sessionInfo['read_only'] = false;
+                $capabilities['read_only_session'] = false;
+                $openWarnings[] = 'SET SESSION TRANSACTION READ ONLY failed: ' . (string) @mysql_error($conn);
+            }
+        }
         foreach ($after as $asql) {
             $as = trim((string) $unwrapVal($asql));
             if ($as !== '') {
@@ -2962,10 +3112,14 @@ return function ($action, $args) {
         }
         if ($subAction === 'open' || $subAction === 'test' || $subAction === 'ping') {
             @mysql_close($conn);
-            return $packResult(array(
+            $okPayload = array(
                 'kind' => 'ok', 'server' => $server, 'session' => $sessionInfo,
                 'capabilities' => $capabilities, 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
-            ));
+            );
+            if (count($openWarnings) > 0) {
+                $okPayload['warnings'] = $openWarnings;
+            }
+            return $packResult($okPayload);
         }
         $execLegacyOne = function ($sql) use (
             $conn, $maxRows, $byteBudget, $previewBytes, $truncateUtf8, $encodeBinaryCell, $mapKindByTypeName, $enforceBudgetOnRows, $classifyError
@@ -3050,6 +3204,9 @@ return function ($action, $args) {
             }
             $results = array();
             $totalAff = 0;
+            $usedBatchBytes = 256;
+            $batchTruncated = false;
+            $batchBudgetExhausted = false;
             $n = count($stList);
             for ($i = 0; $i < $n; $i++) {
                 $sql = trim((string) $unwrapVal($stList[$i]));
@@ -3077,7 +3234,7 @@ return function ($action, $args) {
                 if (isset($item['affected_rows'])) {
                     $totalAff += (int) $item['affected_rows'];
                 }
-                $results[] = $item;
+                $appendBatchResult($results, $usedBatchBytes, $batchTruncated, $batchBudgetExhausted, $item, $byteBudget);
             }
             if ($inTx) {
                 if (!@mysql_query('COMMIT', $conn)) {
@@ -3089,12 +3246,19 @@ return function ($action, $args) {
                 }
             }
             @mysql_close($conn);
-            return $packResult(array(
+            $batchPayload = array(
                 'kind' => 'batch', 'server' => $server, 'session' => $sessionInfo,
                 'affected_rows' => $totalAff, 'results' => $results,
                 'elapsed_ms' => (int) round((microtime(true) - $t0) * 1000),
                 'capabilities' => $capabilities,
-            ));
+            );
+            if ($batchTruncated) {
+                $batchPayload['truncated'] = true;
+            }
+            if ($batchBudgetExhausted) {
+                $batchPayload['budget_exhausted'] = true;
+            }
+            return $packResult($batchPayload);
         }
         if ($q === '') {
             @mysql_close($conn);

@@ -149,7 +149,25 @@ const KNOWN_DB_PREFIXES = new Set([
   'SQLSERVER', 'MSSQL', 'ORACLE', 'SQLITE', 'DM', 'DAMENG', 'KINGBASE', 'GAUSSDB', 'OPENGAUSS',
 ]);
 
-function extractFromEnvMap(kv, sourceType, detailPrefix, conf, candidates) {
+function parsePort(v) {
+  const s = String(v === null || v === undefined ? '' : v).trim();
+  if (!/^[0-9]+$/.test(s)) return 0;
+  const p = parseInt(s, 10);
+  return (p >= 1 && p <= 65535) ? p : 0;
+}
+
+function resolvePrismaFileUrl(v, baseDir) {
+  let raw = String(v || '').trim();
+  if (!raw.toLowerCase().startsWith('file:')) return '';
+  raw = raw.slice(5);
+  const q = raw.indexOf('?');
+  if (q >= 0) raw = raw.slice(0, q);
+  if (!raw) return '';
+  if (raw === ':memory:') return raw;
+  return path.isAbsolute(raw) ? raw : path.resolve(baseDir || process.cwd(), raw);
+}
+
+function extractFromEnvMap(kv, sourceType, detailPrefix, conf, candidates, baseDir) {
   const groups = new Map();
   const suffixes = [
     '_JDBC_URL', '_CONNECTION_STRING', '_CONNSTR', '_USERNAME', '_PASSWORD',
@@ -178,7 +196,21 @@ function extractFromEnvMap(kv, sourceType, detailPrefix, conf, candidates) {
       continue;
     }
 
-    if (looksLikeDbUrl(v) && !v.toLowerCase().startsWith('file:')) {
+    if (v.toLowerCase().startsWith('file:')) {
+      let matchedPfx = '';
+      for (const us of ['_JDBC_URL', '_CONNECTION_STRING', '_CONNSTR', '_URL', '_URI', '_DSN']) {
+        if (up.endsWith(us) && up.length > us.length) {
+          matchedPfx = up.slice(0, up.length - us.length);
+          break;
+        }
+      }
+      if (matchedPfx && (KNOWN_DB_PREFIXES.has(matchedPfx) || matchedPfx.includes('DB') || matchedPfx.includes('SQL') || matchedPfx.includes('PRISMA'))) {
+        putGroup(matchedPfx, 'URL', v, k);
+      }
+      continue;
+    }
+
+    if (looksLikeDbUrl(v)) {
       let matchedPfx = '';
       for (const us of ['_JDBC_URL', '_CONNECTION_STRING', '_CONNSTR', '_URL', '_URI', '_DSN']) {
         if (up.endsWith(us) && up.length > us.length) {
@@ -214,10 +246,10 @@ function extractFromEnvMap(kv, sourceType, detailPrefix, conf, candidates) {
     if (candidates.length >= MAX_CANDIDATES) break;
     const url = g.JDBC_URL || g.URL || g.URI || g.DSN || '';
     const host = g.HOST || g.HOSTNAME || g.SERVER || '';
-    const port = g.PORT ? (parseInt(g.PORT, 10) || 0) : 0;
+    const port = parsePort(g.PORT);
     const db = g.DATABASE || g.DB || g.DBNAME || '';
     const schema = g.SCHEMA || '';
-    const fpath = g.PATH || g.FILE || '';
+    let fpath = g.PATH || g.FILE || '';
     const user = g.USERNAME || g.USER || g.UID || '';
     const pass = g.PASSWORD || g.PASS || g.PWD || '';
 
@@ -227,7 +259,12 @@ function extractFromEnvMap(kv, sourceType, detailPrefix, conf, candidates) {
     const c = newCandidate(sourceType, detailPrefix + (g.__keys__.length ? g.__keys__.join(',') : (pfx + '_*')), conf);
     c.name_hint = pfx.toLowerCase();
     c.engine = normalizeEngine(g.DRIVER) || inferEngineFromPrefix(pfx);
-    c.url = url;
+    if (url && url.toLowerCase().startsWith('file:')) {
+      c.engine = 'sqlite';
+      if (!fpath) fpath = resolvePrismaFileUrl(url, baseDir);
+    } else {
+      c.url = url;
+    }
     c.host = host;
     c.port = port;
     c.database = db;
@@ -254,7 +291,7 @@ function inspectRequireCache(candidates) {
       const database = typeof cfg.database === 'string' ? cfg.database : '';
       const user = typeof cfg.user === 'string' ? cfg.user : (typeof cfg.username === 'string' ? cfg.username : '');
       const password = typeof cfg.password === 'string' ? cfg.password : '';
-      const port = typeof cfg.port === 'number' ? cfg.port : (typeof cfg.port === 'string' ? (parseInt(cfg.port, 10) || 0) : 0);
+      const port = parsePort(cfg.port);
       const connStr = typeof cfg.connectionString === 'string' ? cfg.connectionString : '';
       const dialect = typeof cfg.dialect === 'string' ? cfg.dialect : (typeof cfg.client === 'string' ? cfg.client : (typeof cfg.type === 'string' ? cfg.type : ''));
       if ((host && (database || user || password)) || (connStr && looksLikeDbUrl(connStr))) {
@@ -351,11 +388,35 @@ function hasSqliteHeader(fp) {
   let fd = -1;
   try {
     fd = fs.openSync(fp, 'r');
-    const buf = Buffer.alloc(16);
-    const n = fs.readSync(fd, buf, 0, 16, 0);
-    return n === 16 && buf.subarray(0, 15).toString('ascii') === 'SQLite format 3' && buf[15] === 0;
+    const buf = Buffer.alloc(18);
+    const n = fs.readSync(fd, buf, 0, 18, 0);
+    if (n < 18) return false;
+    if (buf.subarray(0, 15).toString('ascii') !== 'SQLite format 3' || buf[15] !== 0) return false;
+    const pageSize = (buf[16] << 8) | buf[17];
+    return pageSize === 1 || (pageSize >= 512 && (pageSize & (pageSize - 1)) === 0);
   } catch (_) {
     return false;
+  } finally {
+    if (fd >= 0) {
+      try { fs.closeSync(fd); } catch (_) {}
+    }
+  }
+}
+
+function readTextBounded(fp, maxBytes) {
+  let fd = -1;
+  try {
+    fd = fs.openSync(fp, 'r');
+    const buf = Buffer.allocUnsafe(maxBytes);
+    let total = 0;
+    while (total < maxBytes) {
+      const n = fs.readSync(fd, buf, total, maxBytes - total, total);
+      if (n <= 0) break;
+      total += n;
+    }
+    return total > 0 ? buf.subarray(0, total).toString('utf8') : '';
+  } catch (_) {
+    return '';
   } finally {
     if (fd >= 0) {
       try { fs.closeSync(fd); } catch (_) {}
@@ -379,7 +440,7 @@ function parseDotEnv(text, filePath, envAccum, candidates) {
       if (!envAccum[k]) envAccum[k] = v;
     }
   }
-  extractFromEnvMap(kv, 'config_file', filePath + '#', 'high', candidates);
+  extractFromEnvMap(kv, 'config_file', filePath + '#', 'high', candidates, path.dirname(filePath));
 }
 
 function parsePrismaSchema(text, filePath, envAccum, candidates) {
@@ -428,7 +489,7 @@ function parseJsonDbConfig(text, filePath, candidates) {
     const database = typeof node.database === 'string' ? node.database : (typeof node.dbname === 'string' ? node.dbname : '');
     const username = typeof node.username === 'string' ? node.username : (typeof node.user === 'string' ? node.user : '');
     const password = typeof node.password === 'string' ? node.password : '';
-    const port = typeof node.port === 'number' ? node.port : (typeof node.port === 'string' ? (parseInt(node.port, 10) || 0) : 0);
+    const port = parsePort(node.port);
     const engRaw = typeof node.dialect === 'string' ? node.dialect : (typeof node.type === 'string' ? node.type : (typeof node.client === 'string' ? node.client : ''));
     if ((url && looksLikeDbUrl(url)) || (host && (database || username || password || engRaw))) {
       const c = newCandidate('framework_config', prefix ? (filePath + '#' + prefix) : filePath, 'high');
@@ -466,8 +527,8 @@ function parseJsDbConfigStatic(text, filePath, candidates) {
   const password = getStr(['password', 'pass']);
   const client = getStr(['client', 'dialect', 'type']);
   const filename = getStr(['filename']);
-  const portM = /(?:["']?port["']?)\s*:\s*([0-9]{2,5})/i.exec(text);
-  const port = portM ? (parseInt(portM[1], 10) || 0) : 0;
+  const portM = /(?:["']?port["']?)\s*:\s*([0-9]{1,6})/i.exec(text);
+  const port = portM ? parsePort(portM[1]) : 0;
 
   if (!host && !filename) return;
   const c = newCandidate('framework_config', filePath, 'medium');
@@ -503,6 +564,8 @@ function inspectFilesystem(roots, maxFiles, candidates) {
   }
 
   let scanned = 0;
+  let visitedEntries = 0;
+  const maxVisited = Math.max(maxFiles * 16, 512);
   const visited = new Set();
   const envAccum = {};
   const deferredPrisma = [];
@@ -512,9 +575,8 @@ function inspectFilesystem(roots, maxFiles, candidates) {
     const low = base.toLowerCase();
 
     if (low.endsWith('.sqlite') || low.endsWith('.sqlite3') || low.endsWith('.db')) {
-      const magic = hasSqliteHeader(fp);
-      if (!magic && low.endsWith('.db')) return;
-      const c = newCandidate('local_db_file', fp, magic ? 'high' : 'medium');
+      if (!hasSqliteHeader(fp)) return;
+      const c = newCandidate('local_db_file', fp, 'high');
       c.engine = 'sqlite';
       c.name_hint = base;
       c.path = fp;
@@ -535,12 +597,8 @@ function inspectFilesystem(roots, maxFiles, candidates) {
       return;
     }
     if (!st.isFile() || st.size <= 0 || st.size > MAX_CONFIG_BYTES) return;
-    let text;
-    try {
-      text = fs.readFileSync(fp, 'utf8');
-    } catch (_) {
-      return;
-    }
+    const text = readTextBounded(fp, MAX_CONFIG_BYTES);
+    if (!text) return;
     scanned++;
 
     if (isEnv) parseDotEnv(text, fp, envAccum, candidates);
@@ -550,7 +608,8 @@ function inspectFilesystem(roots, maxFiles, candidates) {
   }
 
   function walk(node, depth) {
-    if (scanned >= maxFiles || candidates.length >= MAX_CANDIDATES) return;
+    if (scanned >= maxFiles || visitedEntries >= maxVisited || candidates.length >= MAX_CANDIDATES) return;
+    visitedEntries++;
     let st;
     try {
       st = fs.statSync(node);
@@ -577,21 +636,31 @@ function inspectFilesystem(roots, maxFiles, candidates) {
     } catch (_) {
       return;
     }
-    for (let i = 0; i < entries.length && scanned < maxFiles && candidates.length < MAX_CANDIDATES; i++) {
+    for (let i = 0; i < entries.length && scanned < maxFiles && visitedEntries < maxVisited && candidates.length < MAX_CANDIDATES; i++) {
       const child = path.join(real, entries[i]);
       let cst;
       try {
         cst = fs.lstatSync(child);
       } catch (_) {
+        visitedEntries++;
         continue;
       }
-      if (cst.isSymbolicLink()) continue;
-      if (cst.isFile()) inspectFile(child);
-      else if (cst.isDirectory() && depth < MAX_SCAN_DEPTH) walk(child, depth + 1);
+      if (cst.isSymbolicLink()) {
+        visitedEntries++;
+        continue;
+      }
+      if (cst.isFile()) {
+        visitedEntries++;
+        inspectFile(child);
+      } else if (cst.isDirectory() && depth < MAX_SCAN_DEPTH) {
+        walk(child, depth + 1);
+      } else {
+        visitedEntries++;
+      }
     }
   }
 
-  for (let i = 0; i < scanRoots.length && scanned < maxFiles; i++) {
+  for (let i = 0; i < scanRoots.length && scanned < maxFiles && visitedEntries < maxVisited; i++) {
     walk(scanRoots[i], 0);
   }
   for (let i = 0; i < deferredPrisma.length; i++) {
@@ -605,23 +674,30 @@ function enrichAndFilter(raw, roots) {
   for (let i = 0; i < raw.length && out.length < MAX_CANDIDATES; i++) {
     const c = raw[i];
     if (c.url) {
-      try {
-        const u = new URL(c.url.replace(/^jdbc:/i, ''));
-        const scheme = u.protocol.replace(':', '').toLowerCase();
-        if (!c.engine) c.engine = normalizeEngine(scheme);
-        if (!c.host && u.hostname) c.host = u.hostname;
-        if (!c.port && u.port) c.port = parseInt(u.port, 10) || 0;
-        if (!c.username && u.username) c.username = decodeURIComponent(u.username);
-        if (!c.password && u.password) c.password = decodeURIComponent(u.password);
-        if (u.pathname && u.pathname !== '/') {
-          if (c.engine === 'sqlite') {
-            if (!c.path) c.path = u.pathname;
-          } else if (!c.database) {
-            c.database = u.pathname.replace(/^\/+/, '');
+      if (c.url.toLowerCase().startsWith('file:')) {
+        c.engine = 'sqlite';
+        if (!c.path) c.path = resolvePrismaFileUrl(c.url, process.cwd());
+        c.url = '';
+      } else {
+        try {
+          const u = new URL(c.url.replace(/^jdbc:/i, ''));
+          const scheme = u.protocol.replace(':', '').toLowerCase();
+          if (!c.engine) c.engine = normalizeEngine(scheme);
+          if (!c.host && u.hostname) c.host = u.hostname;
+          if (!c.port && u.port) c.port = parsePort(u.port);
+          if (!c.username && u.username) c.username = decodeURIComponent(u.username);
+          if (!c.password && u.password) c.password = decodeURIComponent(u.password);
+          if (u.pathname && u.pathname !== '/') {
+            if (c.engine === 'sqlite') {
+              if (!c.path) c.path = u.pathname;
+            } else if (!c.database) {
+              c.database = u.pathname.replace(/^\/+/, '');
+            }
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     }
+    c.port = parsePort(c.port);
     if (!c.engine) c.engine = 'generic';
 
     if (roots.length > 0) {
@@ -694,7 +770,7 @@ module.exports = {
         warnings.push('driver discovery: ' + e.message);
       }
       try {
-        extractFromEnvMap(process.env, 'env_var', 'env:', 'high', candidates);
+        extractFromEnvMap(process.env, 'env_var', 'env:', 'high', candidates, process.cwd());
       } catch (e) {
         warnings.push('env inspection: ' + e.message);
       }

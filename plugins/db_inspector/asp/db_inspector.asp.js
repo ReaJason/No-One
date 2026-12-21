@@ -212,13 +212,78 @@ function inferEngineFromConnStr(cs) {
     return "generic";
 }
 
+function parsePort(v) {
+    var s = trimStr(v === null || typeof v === "undefined" ? "" : ("" + v));
+    if (!/^[0-9]+$/.test(s)) { return 0; }
+    var p = parseInt(s, 10);
+    return (p >= 1 && p <= 65535) ? p : 0;
+}
+
+function splitConnStrParts(cs) {
+    var s = "" + cs, parts = [], cur = "", inSingle = false, inDouble = false, braceDepth = 0, i, ch;
+    for (i = 0; i < s.length; i++) {
+        ch = s.charAt(i);
+        if (inSingle) {
+            cur += ch;
+            if (ch === "'") {
+                if (i + 1 < s.length && s.charAt(i + 1) === "'") {
+                    cur += s.charAt(++i);
+                } else {
+                    inSingle = false;
+                }
+            }
+        } else if (inDouble) {
+            cur += ch;
+            if (ch === '"') {
+                if (i + 1 < s.length && s.charAt(i + 1) === '"') {
+                    cur += s.charAt(++i);
+                } else {
+                    inDouble = false;
+                }
+            }
+        } else if (braceDepth > 0) {
+            cur += ch;
+            if (ch === "{") { braceDepth++; }
+            else if (ch === "}") { braceDepth--; }
+        } else {
+            if (ch === ";") {
+                parts.push(cur);
+                cur = "";
+            } else {
+                if (ch === "'") { inSingle = true; }
+                else if (ch === '"') { inDouble = true; }
+                else if (ch === "{") { braceDepth++; }
+                cur += ch;
+            }
+        }
+    }
+    if (cur.length > 0) { parts.push(cur); }
+    return parts;
+}
+
+function unquoteConnVal(s) {
+    var t = trimStr(s);
+    if (t.length >= 2) {
+        if (t.charAt(0) === '"' && t.charAt(t.length - 1) === '"') {
+            return t.substring(1, t.length - 1).replace(/""/g, '"');
+        }
+        if (t.charAt(0) === "'" && t.charAt(t.length - 1) === "'") {
+            return t.substring(1, t.length - 1).replace(/''/g, "'");
+        }
+        if (t.charAt(0) === "{" && t.charAt(t.length - 1) === "}") {
+            return t.substring(1, t.length - 1);
+        }
+    }
+    return t;
+}
+
 function parseConnStrFields(cs, c) {
-    var parts = ("" + cs).split(";"), i, eq, k, v, comma;
+    var parts = splitConnStrParts(cs), i, eq, k, v, comma;
     for (i = 0; i < parts.length; i++) {
         eq = parts[i].indexOf("=");
         if (eq <= 0) { continue; }
         k = trimStr(parts[i].substring(0, eq)).toLowerCase();
-        v = trimStr(parts[i].substring(eq + 1));
+        v = unquoteConnVal(parts[i].substring(eq + 1));
         if (v.length === 0) { continue; }
         if (k === "server" || k === "data source" || k === "host") {
             if (/\.(mdb|accdb|sqlite|sqlite3|db)$/i.test(v)) {
@@ -227,7 +292,7 @@ function parseConnStrFields(cs, c) {
                 comma = v.indexOf(",");
                 if (comma > 0) {
                     c.host = trimStr(v.substring(0, comma));
-                    if (c.port <= 0) { c.port = parseInt(trimStr(v.substring(comma + 1)), 10) || 0; }
+                    if (c.port <= 0) { c.port = parsePort(v.substring(comma + 1)); }
                 } else {
                     c.host = v;
                 }
@@ -235,7 +300,7 @@ function parseConnStrFields(cs, c) {
         } else if (k === "dbq") {
             if (c.path.length === 0) { c.path = v; }
         } else if (k === "port") {
-            if (c.port <= 0) { c.port = parseInt(v, 10) || 0; }
+            if (c.port <= 0) { c.port = parsePort(v); }
         } else if (k === "database" || k === "initial catalog") {
             if (c.database.length === 0) { c.database = v; }
         } else if (k === "uid" || k === "user id" || k === "user" || k === "username") {
@@ -244,6 +309,7 @@ function parseConnStrFields(cs, c) {
             if (c.password.length === 0) { c.password = v; }
         }
     }
+    c.port = parsePort(c.port);
     if (c.engine.length === 0) { c.engine = inferEngineFromConnStr(cs); }
 }
 
@@ -276,8 +342,9 @@ try {
     var warnings = [];
 
     // 1. Probe ADODB availability
+    var adoTest = null;
     try {
-        var adoTest = createCom("ADODB.Connection");
+        adoTest = createCom("ADODB.Connection");
         if (adoTest) {
             availableDrivers.push({
                 driver_class: "ADODB.Connection",
@@ -289,6 +356,8 @@ try {
         }
     } catch (eAdo) {
         warnings.push("adodb probe: " + eAdo.message);
+    } finally {
+        adoTest = null;
     }
 
     // 2. Application.Contents & Session.Contents
@@ -327,10 +396,12 @@ try {
     // 3. WScript.Shell Process Environment Variables
     var envVer = "JScript";
     var envOs = "Windows";
+    var sh = null;
+    var env = null;
     try {
-        var sh = createCom("WScript.Shell");
+        sh = createCom("WScript.Shell");
         if (sh) {
-            var env = sh.Environment("PROCESS");
+            env = sh.Environment("PROCESS");
             try {
                 var osVal = "";
                 if (typeof env === "function") { osVal = "" + env("OS"); }
@@ -357,11 +428,15 @@ try {
         }
     } catch (eEnv) {
         warnings.push("env inspection: " + eEnv.message);
+    } finally {
+        env = null;
+        sh = null;
     }
 
     // 4. Scripting.FileSystemObject bounded scan
+    var fso = null;
     try {
-        var fso = createCom("Scripting.FileSystemObject");
+        fso = createCom("Scripting.FileSystemObject");
         if (fso && typeof fso.FolderExists === "function") {
             var scanRoots = [];
             var ri;
@@ -381,19 +456,118 @@ try {
             }
 
             var scanned = 0;
+            var visitedEntries = 0;
+            var maxVisited = Math.max(maxFiles * 16, 512);
             var visitedDirs = {};
+
+            var isReparse = function (obj) {
+                try {
+                    return ((obj.Attributes & 1024) !== 0);
+                } catch (eAttr) {
+                    return false;
+                }
+            };
 
             var readTextSafe = function (filePath) {
                 var ts = null;
                 try {
                     ts = fso.OpenTextFile(filePath, 1, false);
-                    var txt = ts.ReadAll();
-                    ts.Close();
+                    var txt = ts.AtEndOfStream ? "" : ts.Read(MAX_CONFIG_BYTES);
                     return txt;
                 } catch (eRt) {
-                    try { if (ts) { ts.Close(); } } catch (eCl) {}
                     return "";
+                } finally {
+                    try { if (ts) { ts.Close(); } } catch (eCl) {}
+                    ts = null;
                 }
+            };
+
+            var hasSqliteHeaderAsp = function (filePath) {
+                var stm = null;
+                var ts = null;
+                var hdr = "";
+                try {
+                    stm = createCom("ADODB.Stream");
+                    if (stm) {
+                        stm.Type = 2;
+                        stm.Charset = "iso-8859-1";
+                        stm.Open();
+                        stm.LoadFromFile(filePath);
+                        hdr = "" + stm.ReadText(18);
+                    }
+                } catch (eStm) {
+                    hdr = "";
+                } finally {
+                    try { if (stm && stm.State === 1) { stm.Close(); } } catch (eSc) {}
+                    stm = null;
+                }
+                if (hdr.length < 18) {
+                    try {
+                        ts = fso.OpenTextFile(filePath, 1, false, 0);
+                        hdr = ts.AtEndOfStream ? "" : ("" + ts.Read(18));
+                    } catch (eTs) {
+                        hdr = "";
+                    } finally {
+                        try { if (ts) { ts.Close(); } } catch (eTc) {}
+                        ts = null;
+                    }
+                }
+                if (hdr.length < 18) { return false; }
+                if (hdr.substring(0, 15) !== "SQLite format 3" || (hdr.charCodeAt(15) & 0xFF) !== 0) {
+                    return false;
+                }
+                var pageSize = ((hdr.charCodeAt(16) & 0xFF) << 8) | (hdr.charCodeAt(17) & 0xFF);
+                return pageSize === 1 || (pageSize >= 512 && (pageSize & (pageSize - 1)) === 0);
+            };
+
+            var extractJsonObjectBodyAsp = function (txt, keyName) {
+                var len = txt.length, inStr = false, esc = false, strStart = -1, i, ch, tok, j, objStart, depth, oStr, oEsc, k, oc;
+                var keyLow = keyName.toLowerCase();
+                for (i = 0; i < len; i++) {
+                    ch = txt.charAt(i);
+                    if (inStr) {
+                        if (esc) { esc = false; }
+                        else if (ch === "\\") { esc = true; }
+                        else if (ch === '"') {
+                            inStr = false;
+                            tok = txt.substring(strStart, i);
+                            if (tok.toLowerCase() === keyLow) {
+                                j = i + 1;
+                                while (j < len && /\s/.test(txt.charAt(j))) { j++; }
+                                if (j < len && txt.charAt(j) === ":") {
+                                    j++;
+                                    while (j < len && /\s/.test(txt.charAt(j))) { j++; }
+                                    if (j < len && txt.charAt(j) === "{") {
+                                        objStart = j + 1;
+                                        depth = 1;
+                                        oStr = false;
+                                        oEsc = false;
+                                        for (k = objStart; k < len; k++) {
+                                            oc = txt.charAt(k);
+                                            if (oStr) {
+                                                if (oEsc) { oEsc = false; }
+                                                else if (oc === "\\") { oEsc = true; }
+                                                else if (oc === '"') { oStr = false; }
+                                            } else {
+                                                if (oc === '"') { oStr = true; }
+                                                else if (oc === "{") { depth++; }
+                                                else if (oc === "}") {
+                                                    depth--;
+                                                    if (depth === 0) { return txt.substring(objStart, k); }
+                                                }
+                                            }
+                                        }
+                                        return "";
+                                    }
+                                }
+                            }
+                        }
+                    } else if (ch === '"') {
+                        inStr = true;
+                        strStart = i + 1;
+                    }
+                }
+                return "";
             };
 
             var extractStringsFromAspText = function (txt, fp, st) {
@@ -411,23 +585,33 @@ try {
             };
 
             var inspectAspFile = function (fileObj) {
-                if (scanned >= maxFiles || candidates.length >= MAX_CANDIDATES) { return; }
+                if (scanned >= maxFiles || visitedEntries >= maxVisited || candidates.length >= MAX_CANDIDATES) { return; }
+                if (isReparse(fileObj)) { return; }
                 var fp = "" + fileObj.Path;
                 var name = ("" + fileObj.Name).toLowerCase();
 
-                if (/\.(mdb|accdb|sqlite|sqlite3)$/i.test(name)) {
+                if (/\.(sqlite|sqlite3|db)$/i.test(name)) {
+                    if (!hasSqliteHeaderAsp(fp)) { return; }
+                    var sc = newCandidate("local_db_file", fp, "high");
+                    sc.name_hint = "" + fileObj.Name;
+                    sc.path = fp;
+                    sc.engine = "sqlite";
+                    candidates.push(sc);
+                    return;
+                }
+
+                if (/\.(mdb|accdb)$/i.test(name)) {
                     var lc = newCandidate("local_db_file", fp, "high");
                     lc.name_hint = "" + fileObj.Name;
                     lc.path = fp;
-                    lc.engine = /\.sqlite3?$/i.test(name) ? "sqlite" : "generic";
-                    if (lc.engine === "generic") {
-                        lc.connection_string = "Provider=Microsoft.Jet.OLEDB.4.0;Data Source=" + fp + ";";
-                    }
+                    lc.engine = "generic";
+                    lc.connection_string = "Provider=Microsoft.Jet.OLEDB.4.0;Data Source=" + fp + ";";
                     candidates.push(lc);
                     return;
                 }
 
-                var isCfg = (name === "global.asa" || name === "web.config" || name === "conn.asp"
+                var isAppJson = (name === "appsettings.json" || (name.indexOf("appsettings.") === 0 && /\.json$/i.test(name)));
+                var isCfg = (isAppJson || name === "global.asa" || name === "web.config" || name === "conn.asp"
                     || name === "config.asp" || name === "db.asp" || name === ".env"
                     || name.indexOf(".env.") === 0 || /\.udl$/i.test(name));
                 if (!isCfg) { return; }
@@ -437,7 +621,22 @@ try {
                 var txt = readTextSafe(fp);
                 if (txt.length === 0) { return; }
 
-                if (/\.udl$/i.test(name)) {
+                if (isAppJson) {
+                    var csBody = extractJsonObjectBodyAsp(txt, "ConnectionStrings");
+                    if (csBody.length > 0) {
+                        var pairRe = /"((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"/g, pm, pk, pv, jc;
+                        while ((pm = pairRe.exec(csBody)) !== null) {
+                            if (candidates.length >= MAX_CANDIDATES) { break; }
+                            pk = pm[1].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+                            pv = pm[2].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+                            if (pv.length === 0) { continue; }
+                            jc = newCandidate("framework_config", fp + "#ConnectionStrings:" + pk, "high");
+                            jc.name_hint = pk;
+                            if (looksLikeDbUrl(pv)) { jc.url = pv; } else { jc.connection_string = pv; }
+                            candidates.push(jc);
+                        }
+                    }
+                } else if (/\.udl$/i.test(name)) {
                     var udlLines = txt.split(/\r?\n/), ui, ul;
                     for (ui = 0; ui < udlLines.length; ui++) {
                         ul = trimStr(udlLines[ui]);
@@ -454,33 +653,38 @@ try {
             };
 
             var walkFolder = function (folderPath, depth) {
-                if (scanned >= maxFiles || candidates.length >= MAX_CANDIDATES || depth > MAX_SCAN_DEPTH) { return; }
+                if (scanned >= maxFiles || visitedEntries >= maxVisited || candidates.length >= MAX_CANDIDATES || depth > MAX_SCAN_DEPTH) { return; }
+                visitedEntries++;
                 var key = normWinPath(folderPath);
                 if (visitedDirs[key]) { return; }
                 visitedDirs[key] = true;
 
                 try {
                     var folder = fso.GetFolder(folderPath);
+                    if (isReparse(folder)) { return; }
                     var fEnum = new Enumerator(folder.Files);
                     for (; !fEnum.atEnd(); fEnum.moveNext()) {
-                        if (scanned >= maxFiles || candidates.length >= MAX_CANDIDATES) { break; }
+                        if (scanned >= maxFiles || visitedEntries >= maxVisited || candidates.length >= MAX_CANDIDATES) { break; }
+                        visitedEntries++;
                         inspectAspFile(fEnum.item());
                     }
                     if (depth < MAX_SCAN_DEPTH) {
                         var dEnum = new Enumerator(folder.SubFolders);
                         for (; !dEnum.atEnd(); dEnum.moveNext()) {
-                            if (scanned >= maxFiles || candidates.length >= MAX_CANDIDATES) { break; }
+                            if (scanned >= maxFiles || visitedEntries >= maxVisited || candidates.length >= MAX_CANDIDATES) { break; }
                             var sub = dEnum.item();
+                            if (isReparse(sub)) { visitedEntries++; continue; }
                             var sn = ("" + sub.Name).toLowerCase();
-                            if (sn === ".git" || sn === "node_modules" || sn === "logs") { continue; }
+                            if (sn === ".git" || sn === "node_modules" || sn === "logs") { visitedEntries++; continue; }
                             walkFolder("" + sub.Path, depth + 1);
                         }
                     }
                 } catch (eWalk) {}
             };
 
-            for (ri = 0; ri < scanRoots.length; ri++) {
+            for (ri = 0; ri < scanRoots.length && scanned < maxFiles && visitedEntries < maxVisited; ri++) {
                 if (typeof fso.FileExists === "function" && fso.FileExists(scanRoots[ri])) {
+                    visitedEntries++;
                     inspectAspFile(fso.GetFile(scanRoots[ri]));
                 } else if (fso.FolderExists(scanRoots[ri])) {
                     walkFolder(scanRoots[ri], 0);
@@ -489,6 +693,8 @@ try {
         }
     } catch (eFs) {
         warnings.push("filesystem inspection: " + eFs.message);
+    } finally {
+        fso = null;
     }
 
     // 5. Enrich, filter by roots, deduplicate
