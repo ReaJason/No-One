@@ -274,10 +274,56 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
 
       await page.getByTestId('javagen-mode-advanced').click();
       await expect(page.getByTestId('javagen-shell-tool')).toBeVisible({ timeout: 15_000 });
-      await page.getByTestId('javagen-shell-tool').selectOption('suo5');
+      await expect(
+        page.getByTestId('create-site-script-panel').getByTestId('generator-pair-site-btn')
+      ).toBeVisible();
+      const rightHeaderBeforeSuo5 = await page
+        .getByTestId('generator-right-header')
+        .boundingBox();
+      const profileCardBeforeSuo5 = await page
+        .getByTestId('generator-profile-card')
+        .boundingBox();
+      const shellToolBeforeSuo5 = await page.getByTestId('javagen-shell-tool').boundingBox();
+      await page.getByTestId('javagen-shell-tool-suo5').click();
+      await expect(page.getByTestId('javagen-suo5-gate-section')).toBeVisible();
+      await expect(page.getByTestId('javagen-suo5-gate-toggle')).toHaveAttribute(
+        'aria-expanded',
+        'false'
+      );
+      await expect(page.getByTestId('javagen-suo5-gate-fields')).toHaveCount(0);
+      await expect(page.getByTestId('generator-profile-suo5-bypass')).toBeVisible();
+      const profileCardDuringSuo5 = await page
+        .getByTestId('generator-profile-suo5-bypass')
+        .boundingBox();
+      const shellToolDuringSuo5 = await page.getByTestId('javagen-shell-tool').boundingBox();
+      expect(
+        profileCardBeforeSuo5 &&
+          profileCardDuringSuo5 &&
+          shellToolBeforeSuo5 &&
+          shellToolDuringSuo5
+      ).toBeTruthy();
+      expect(
+        Math.abs(profileCardDuringSuo5!.height - profileCardBeforeSuo5!.height)
+      ).toBeLessThanOrEqual(1);
+      expect(Math.abs(shellToolDuringSuo5!.y - shellToolBeforeSuo5!.y)).toBeLessThanOrEqual(1);
+      await page.getByTestId('javagen-suo5-gate-toggle').click();
       await expect(page.getByTestId('javagen-suo5-gate-fields')).toBeVisible();
-      await page.getByTestId('javagen-shell-tool').selectOption('noone');
+      await expect(page.getByTestId('generator-profile-select')).toHaveCount(0);
+      await expect(page.getByTestId('generator-pair-site-btn')).toHaveCount(0);
+      await expect(page.getByTestId('generator-pair-site-action')).toHaveCount(0);
+      await expect(page.getByTestId('generator-suo5-external-badge')).toBeVisible();
+      const rightHeaderDuringSuo5 = await page
+        .getByTestId('generator-right-header')
+        .boundingBox();
+      expect(rightHeaderBeforeSuo5 && rightHeaderDuringSuo5).toBeTruthy();
+      expect(
+        Math.abs(rightHeaderDuringSuo5!.y - rightHeaderBeforeSuo5!.y)
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(rightHeaderDuringSuo5!.height - rightHeaderBeforeSuo5!.height)
+      ).toBeLessThanOrEqual(2);
 
+      // File-to-memory conversion while Suo5 is selected switches back to NoOne and restores Pair Target URL
       await page.getByTestId('generator-file-to-memory-btn').click();
       await expect(page.getByTestId('fs-file-to-memory-dialog')).toBeVisible();
       await page.getByTestId('file-to-memory-source').fill(jspScript);
@@ -290,6 +336,48 @@ test.describe('OPSEC, Traffic Customizer, Suo5 & File-to-Memory E2E', () => {
       expect(historyResp.ok()).toBeTruthy();
       await expect(page.getByTestId('fs-file-to-memory-dialog')).toBeHidden({ timeout: 20_000 });
       await expect(page.getByTestId('generator-history-toggle-btn')).toContainText('2');
+      await expect(page.getByTestId('javagen-shell-tool-noone')).toHaveAttribute(
+        'aria-checked',
+        'true'
+      );
+      await expect(page.getByTestId('generator-pair-site-btn')).toBeVisible();
+
+      // Suo5 generation hides Pair Target URL, omits NNEP contract hash, and marks Suo5 in history
+      await page.getByTestId('javagen-shell-tool-suo5').click();
+      await expect(page.getByTestId('javagen-suo5-gate-section')).toBeVisible();
+      await expect(page.getByTestId('javagen-suo5-gate-toggle')).toHaveAttribute(
+        'aria-expanded',
+        'false'
+      );
+      await expect(page.getByTestId('generator-pair-site-btn')).toHaveCount(0);
+      const suo5PreviewPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+      );
+      const suo5HistoryPromise = page.waitForResponse(
+        (r) => r.url().endsWith('/api/generator/history') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('javagen-generate-btn').click();
+      const suo5PreviewResp = await suo5PreviewPromise;
+      expect(suo5PreviewResp.ok()).toBeTruthy();
+      const suo5HistoryResp = await suo5HistoryPromise;
+      expect(suo5HistoryResp.ok()).toBeTruthy();
+      await expect(page.getByTestId('generator-history-toggle-btn')).toContainText('3');
+      await expect(page.getByTestId('generator-pair-site-btn')).toHaveCount(0);
+      await expect(page.getByTestId('script-suo5-badge')).toBeVisible();
+      await expect(page.getByTestId('script-contract-hash')).toHaveCount(0);
+      await page.getByTestId('generator-history-toggle-btn').click();
+      await expect(page.getByTestId('generator-history-panel')).toBeVisible();
+      const firstHistoryItem = page.locator('[data-testid^="generator-history-item-"]').first();
+      const firstHistoryTestId = await firstHistoryItem.getAttribute('data-testid');
+      expect(firstHistoryTestId).toBeTruthy();
+      const firstHistoryId = firstHistoryTestId!.replace('generator-history-item-', '');
+      await expect(page.getByTestId(`generator-history-suo5-${firstHistoryId}`)).toBeVisible();
+      await expect(page.getByTestId(`generator-history-pair-${firstHistoryId}`)).toHaveCount(0);
+      await expect(page.getByTestId(`generator-history-delete-${firstHistoryId}`)).toBeVisible();
+      await expect(page.locator('[data-testid^="generator-history-pair-"]').first()).toBeVisible();
+      await page.getByTestId('generator-history-close-btn').click();
+      await page.getByTestId('javagen-shell-tool-noone').click();
+      await expect(page.getByTestId('generator-pair-site-btn')).toBeVisible();
 
       // EditSiteModal (via ScriptPreviewPanel) must NOT expose Suo5 selector
       await page.getByTestId('generator-pair-site-btn').click();

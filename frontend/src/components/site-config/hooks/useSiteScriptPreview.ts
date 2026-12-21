@@ -9,6 +9,7 @@ import {
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
+import { javaProbeValidationErrorKey, normalizeJavaOptionsForRequest } from '@/lib/javaProbe';
 import {
   deriveJavaTrafficMatchFromConnection,
   isSameJavaTrafficMatch,
@@ -299,6 +300,10 @@ export function useSiteScriptPreview({
           javaOptions = javaOpts;
         }
       }
+      const requestJavaOptions = javaOptions
+        ? normalizeJavaOptionsForRequest(javaOptions)
+        : undefined;
+      const probeErrorKey = javaOptions ? javaProbeValidationErrorKey(javaOptions) : null;
       if (runtimeChanged && nextRt !== 'java') {
         setJavaGenMode('builtin');
         setGeneratedJavaOptsKey(null);
@@ -312,8 +317,9 @@ export function useSiteScriptPreview({
       setRuntime(nextRt);
       setScriptProfile(builtinProfile);
       onResetConnectionTest();
-      setError('');
+      setError(probeErrorKey ? t(probeErrorKey) : '');
       setScriptErrorRaw(null);
+      if (probeErrorKey) return;
       const seq = ++scriptSeqRef.current;
       setScriptLoading(true);
       try {
@@ -322,7 +328,7 @@ export function useSiteScriptPreview({
             localSite.id,
             nextRt,
             builtinProfile || undefined,
-            javaOptions,
+            requestJavaOptions,
             explicitTrafficProfile,
             explicitTrafficProfile ? targetTrafficId : undefined
           );
@@ -359,7 +365,7 @@ export function useSiteScriptPreview({
             draftIdToUse || undefined,
             undefined,
             builtinProfile || undefined,
-            javaOptions,
+            requestJavaOptions,
             targetTraffic,
             targetTrafficId
           );
@@ -441,10 +447,20 @@ export function useSiteScriptPreview({
     setRedeployRequiredFilename('');
     setRuntimeReexportNotice('');
     setError('');
+    const rawRotateJavaOpts =
+      runtime === 'java' && javaGenMode === 'advanced' ? javaOpts : undefined;
+    const rotateProbeErrorKey = rawRotateJavaOpts
+      ? javaProbeValidationErrorKey(rawRotateJavaOpts)
+      : null;
+    if (rotateProbeErrorKey) {
+      setError(t(rotateProbeErrorKey));
+      return;
+    }
+    const rotateJavaOpts = rawRotateJavaOpts
+      ? normalizeJavaOptionsForRequest(rawRotateJavaOpts)
+      : undefined;
     setRotatingKey(true);
     try {
-      const rotateJavaOpts =
-        runtime === 'java' && javaGenMode === 'advanced' ? javaOpts : undefined;
       const gen = await api.rotateKey(
         localSite.id,
         runtime !== localSite.runtime ? runtime : undefined,
@@ -458,8 +474,8 @@ export function useSiteScriptPreview({
         parsedTrafficProfile ? trafficProfileJSON : serializeTrafficProfile(gen.traffic_profile)
       );
       setGeneratedJavaOptsKey(
-        rotateJavaOpts
-          ? JSON.stringify([rotateJavaOpts, selectedTrafficProfileID, trafficProfileJSON])
+        rawRotateJavaOpts
+          ? JSON.stringify([rawRotateJavaOpts, selectedTrafficProfileID, trafficProfileJSON])
           : null
       );
       if (rotateJavaOpts) {

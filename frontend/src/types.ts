@@ -173,6 +173,19 @@ export type JavaComponent =
   | 'xxljob_netty_handler';
 export type JavaPacker = string;
 export type JavaTrafficMatchMode = 'header' | 'req_param' | 'none';
+export type JavaGenProbeMethod = 'ResponseBody' | 'ResponseHeader';
+
+export interface JavaGenProbeOptions {
+  enabled: boolean;
+  method?: JavaGenProbeMethod;
+  resp_header_name?: string;
+}
+
+export interface JavaGenProbeResult {
+  enabled: boolean;
+  method?: JavaGenProbeMethod;
+  resp_header_name?: string;
+}
 
 export interface JavaTrafficMatch {
   mode: JavaTrafficMatchMode;
@@ -201,6 +214,7 @@ export interface JavaGenOptions {
   class_name?: string;
   traffic_match?: JavaTrafficMatch;
   traffic_profile?: TrafficProfile;
+  probe?: JavaGenProbeOptions;
 }
 
 export interface JavaPackerCategory {
@@ -343,6 +357,7 @@ export interface GeneratedScript {
   traffic_profile?: TrafficProfile;
   traffic_profile_id?: string;
   traffic_profile_hash?: string;
+  probe?: JavaGenProbeResult;
   available_profiles?: ScriptProfile[];
 }
 
@@ -436,6 +451,7 @@ export interface GeneratorSessionSnapshot {
   generatedJavaOptsKey: string | null;
   draftState: { id: string; profileKey: string } | null;
   activeHistoryId: string | null;
+  outputTab?: 'result' | 'history';
   appliedProfileJumpNonce: number;
 }
 
@@ -600,6 +616,26 @@ export interface FsMkdirResponse {
 
 export interface FsRenameResponse {
   resolved_path: string;
+}
+
+export interface FsArchiveRequest {
+  paths: string[];
+  output: string;
+  format?: 'zip';
+  level?: number;
+  overwrite?: boolean;
+  include_root?: boolean;
+}
+
+export interface FsArchiveResponse {
+  archive: string;
+  format: string;
+  files: number;
+  directories: number;
+  skipped: number;
+  size: number;
+  sha256: string;
+  duration_ms: number;
 }
 
 export interface MCPToolInfo {
@@ -1032,6 +1068,7 @@ export interface CachedPluginInfo {
 export interface BuiltinPluginDescriptor {
   plugin_id: string;
   plugin_ver: string;
+  category?: 'builtin' | 'extension';
   variant?: string;
   description: string;
   supported: boolean;

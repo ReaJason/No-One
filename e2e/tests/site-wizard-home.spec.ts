@@ -301,8 +301,50 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
   await page.reload();
   await expect(page.getByTestId('generator-view')).toBeVisible();
   await expect(page.getByTestId('builtin-awaiting-artifact')).toBeVisible();
+  await expect(page.getByTestId('generator-output-tab-result')).toBeVisible();
+  await expect(page.getByTestId('generator-history-toggle-btn')).toContainText('1');
+  await expect(
+    page.getByTestId('create-site-script-panel').getByTestId('generator-pair-site-btn')
+  ).toBeVisible();
+  const rightHeaderLayout = await page.evaluate(() => {
+    const resultTab = document
+      .querySelector('[data-testid="generator-output-tab-result"]')
+      ?.getBoundingClientRect();
+    const historyTab = document
+      .querySelector('[data-testid="generator-history-toggle-btn"]')
+      ?.getBoundingClientRect();
+    const pairButton = document
+      .querySelector('[data-testid="generator-pair-site-btn"]')
+      ?.getBoundingClientRect();
+    const panel = document
+      .querySelector('[data-testid="create-site-script-panel"]')
+      ?.getBoundingClientRect();
+    if (!resultTab || !historyTab || !pairButton || !panel) return null;
+    return {
+      resultTop: resultTab.top,
+      historyTop: historyTab.top,
+      pairTop: pairButton.top,
+      pairRight: pairButton.right,
+      panelRight: panel.right,
+      panelTop: panel.top,
+    };
+  });
+  expect(rightHeaderLayout).not.toBeNull();
+  expect(Math.abs(rightHeaderLayout!.resultTop - rightHeaderLayout!.historyTop)).toBeLessThan(4);
+  expect(Math.abs(rightHeaderLayout!.pairTop - rightHeaderLayout!.resultTop)).toBeLessThan(8);
+  expect(rightHeaderLayout!.pairRight).toBeGreaterThanOrEqual(rightHeaderLayout!.panelRight - 2);
+  expect(rightHeaderLayout!.pairTop - rightHeaderLayout!.panelTop).toBeLessThan(40);
+
+  await page.getByTestId('generator-history-toggle-btn').click();
   await expect(page.getByTestId('generator-history-panel')).toBeVisible();
   await expect(page.getByTestId('generator-history-panel')).toContainText('noone-middleware.mjs');
+  const historyHeight = await page.evaluate(() => {
+    const history = document
+      .querySelector('[data-testid="generator-history-panel"]')
+      ?.getBoundingClientRect();
+    return history?.height ?? 0;
+  });
+  expect(historyHeight).toBeGreaterThanOrEqual(360);
   await page.locator('[data-testid^="generator-history-item-"]').first().click();
   await expect(page.getByTestId('wizard-runtime-card-nodejs')).toHaveAttribute(
     'aria-checked',
@@ -378,7 +420,10 @@ test('Standalone Generator, single-step CreateSiteModal pairing, onboarding hub 
   await page.getByTestId('generator-history-toggle-btn').click();
   await expect(page.getByTestId('generator-history-panel')).toBeVisible();
   await page.locator('[data-testid^="generator-history-delete-"]').first().click();
-  await expect(page.getByTestId('generator-history-toggle-btn')).toHaveCount(0);
+  await expect(page.getByTestId('generator-history-toggle-btn')).toContainText('0');
+  await expect(page.getByTestId('generator-history-empty')).toBeVisible();
+  await page.getByTestId('generator-output-tab-result').click();
+  await expect(page.getByTestId('generator-artifact-preview')).toBeVisible();
 
   // 3. Home Dashboard: KPI cards, embedded fleet table & inspector
   await page.getByTestId('nav-home').click();

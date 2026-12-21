@@ -18,6 +18,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
+import { normalizeJavaOptionsForRequest } from '@/lib/javaProbe';
 import type { DraftScriptPreview, GeneratedScript, JavaGenOptions } from '@/types';
 
 interface Props {
@@ -80,7 +81,7 @@ export const FileToMemoryDialog: React.FC<Props> = ({
       const res = await api.convertFileToMemory({
         runtime: 'java',
         source_script: source,
-        java_options: { ...javaOpts, shell_tool: 'noone' },
+        java_options: normalizeJavaOptionsForRequest({ ...javaOpts, shell_tool: 'noone' }),
         ...(profileId ? { traffic_profile_id: profileId } : {}),
       });
       onConverted(res.script, res);

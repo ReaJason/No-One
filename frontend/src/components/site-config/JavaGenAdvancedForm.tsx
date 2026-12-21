@@ -6,6 +6,7 @@ import {
   CheckmarkCircle02Icon,
   GhostIcon,
   InformationCircleIcon,
+  MessageSquareReplyIcon,
   PackageIcon,
   RefreshIcon,
   ShuffleIcon,
@@ -15,13 +16,14 @@ import {
 import { PackerSelector } from '@/components/site-config/PackerSelector';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
+import { Field, FieldDescription, FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { RadioGroup, RadioOption } from '@/components/ui/radio-group';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Separator } from '@/components/ui/separator';
 import { Spinner } from '@/components/ui/spinner';
+import { Switch } from '@/components/ui/switch';
 import {
   DisabledTooltipWrapper,
   TooltipGroup,
@@ -29,6 +31,13 @@ import {
   TruncatedTooltip,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
+import {
+  defaultJavaProbe,
+  isJavaProbeHeaderNameValid,
+  isJavaProbeUnsupported,
+  javaProbeValidationErrorKey,
+  normalizeJavaProbeState,
+} from '@/lib/javaProbe';
 import type {
   JavaComponent,
   JavaContainer,
@@ -317,6 +326,7 @@ export function defaultJavaOptions(): JavaGenOptions {
     obfuscation_scope: 'ALL',
     packer: 'DefaultBase64',
     shell_tool: 'noone',
+    probe: defaultJavaProbe(),
     url_pattern: '/*',
     traffic_match: {
       mode: 'header',
@@ -419,6 +429,7 @@ const RequiredMark: React.FC = () => (
 function countCustomizedBuildOptions(javaOpts: JavaGenOptions, autoClassName: boolean): number {
   const checks = [
     !autoClassName || Boolean(javaOpts.class_name || javaOpts.injector_helper_class_name),
+    Boolean(javaOpts.probe?.enabled),
     Boolean(javaOpts.obfuscation?.enabled),
     Boolean(javaOpts.debug),
     Boolean(javaOpts.by_pass_java_module),
@@ -597,6 +608,139 @@ const JavaGenTrafficGateSection: React.FC<{
   );
 };
 
+const JavaGenProbeSection: React.FC<{
+  javaOpts: JavaGenOptions;
+  onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
+}> = ({ javaOpts, onChangeOpts }) => {
+  const { t } = useI18n();
+  const probe = normalizeJavaProbeState(javaOpts.probe);
+  const probeEnabled = probe.enabled;
+  const probeMethod = probe.method || 'ResponseBody';
+  const probeUnsupported = isJavaProbeUnsupported(javaOpts.container, javaOpts.component);
+  const unsupportedActive = probeEnabled && probeUnsupported;
+  const headerInvalid =
+    probeEnabled &&
+    probeMethod === 'ResponseHeader' &&
+    !isJavaProbeHeaderNameValid(probe.resp_header_name);
+
+  return (
+    <div className="flex flex-col gap-3" data-testid="javagen-probe-section">
+      <div className="flex items-center justify-between gap-2">
+        <label
+          htmlFor="javagen-probe"
+          className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground select-none"
+        >
+          <HugeiconsIcon
+            icon={MessageSquareReplyIcon}
+            strokeWidth={2}
+            className="size-4 shrink-0 text-muted-foreground"
+          />
+          <span>{t('modal.javagen_probe')}</span>
+        </label>
+        <Switch
+          id="javagen-probe"
+          data-testid="javagen-probe-switch"
+          aria-label={t('modal.javagen_probe')}
+          checked={probeEnabled}
+          disabled={probeUnsupported && !probeEnabled}
+          onCheckedChange={(checked) => {
+            onChangeOpts((prev) => ({
+              ...prev,
+              probe: checked
+                ? { enabled: true, method: 'ResponseBody', resp_header_name: '' }
+                : defaultJavaProbe(),
+            }));
+          }}
+        />
+      </div>
+      {probeEnabled && (
+        <div
+          className="grid grid-cols-1 gap-3 pl-6 sm:grid-cols-2"
+          data-testid="javagen-probe-fields"
+        >
+          <Field>
+            <FieldLabel htmlFor="javagen-probe-method-select">
+              {t('modal.javagen_probe_method')}
+            </FieldLabel>
+            <NativeSelect
+              id="javagen-probe-method-select"
+              size="sm"
+              data-testid="javagen-probe-method"
+              className="w-full"
+              value={probeMethod}
+              onChange={(e) => {
+                const nextMethod =
+                  e.target.value === 'ResponseHeader' ? 'ResponseHeader' : 'ResponseBody';
+                onChangeOpts((prev) => {
+                  const prevProbe = normalizeJavaProbeState(prev.probe);
+                  return {
+                    ...prev,
+                    probe: {
+                      enabled: true,
+                      method: nextMethod,
+                      resp_header_name:
+                        nextMethod === 'ResponseHeader' ? prevProbe.resp_header_name : '',
+                    },
+                  };
+                });
+              }}
+            >
+              <NativeSelectOption value="ResponseBody">
+                {t('modal.javagen_probe_method_response_body')}
+              </NativeSelectOption>
+              <NativeSelectOption value="ResponseHeader">
+                {t('modal.javagen_probe_method_response_header')}
+              </NativeSelectOption>
+            </NativeSelect>
+          </Field>
+
+          {probeMethod === 'ResponseHeader' && (
+            <Field>
+              <FieldLabel htmlFor="javagen-probe-resp-header-name-input">
+                {t('modal.javagen_probe_resp_header_name')}
+              </FieldLabel>
+              <Input
+                id="javagen-probe-resp-header-name-input"
+                size="sm"
+                data-testid="javagen-probe-resp-header-name"
+                className="font-mono text-xs"
+                value={probe.resp_header_name || ''}
+                aria-invalid={headerInvalid || undefined}
+                onChange={(e) =>
+                  onChangeOpts((prev) => ({
+                    ...prev,
+                    probe: {
+                      enabled: true,
+                      method: 'ResponseHeader',
+                      resp_header_name: e.target.value,
+                    },
+                  }))
+                }
+                placeholder={t('modal.javagen_probe_resp_header_name_placeholder')}
+              />
+              {headerInvalid && (
+                <FieldError
+                  data-testid="javagen-probe-resp-header-name-error"
+                  errors={[{ message: t('modal.javagen_probe_resp_header_name_invalid') }]}
+                />
+              )}
+            </Field>
+          )}
+
+          {unsupportedActive && (
+            <div className="sm:col-span-2">
+              <FieldError
+                data-testid="javagen-probe-unsupported-error"
+                errors={[{ message: t('modal.javagen_probe_unsupported') }]}
+              />
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const JavaGenBuildOptionsSection: React.FC<{
   javaOpts: JavaGenOptions;
   onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
@@ -731,6 +875,8 @@ const JavaGenBuildOptionsSection: React.FC<{
             </div>
           </CheckboxRow>
 
+          <JavaGenProbeSection javaOpts={javaOpts} onChangeOpts={onChangeOpts} />
+
           <CheckboxRow
             id="javagen-obfuscation"
             testId="javagen-obfuscation-switch"
@@ -838,58 +984,114 @@ const JavaGenBuildOptionsSection: React.FC<{
   );
 };
 
-const JavaGenSuo5Fields: React.FC<{
+const JavaGenSuo5GateSection: React.FC<{
   javaOpts: JavaGenOptions;
   onChangeOpts: React.Dispatch<React.SetStateAction<JavaGenOptions>>;
 }> = ({ javaOpts, onChangeOpts }) => {
   const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const headerName = javaOpts.suo5_header_name?.trim() || 'User-Agent';
+  const headerValue = javaOpts.suo5_header_value?.trim();
+  const gateSummary = `${headerName} · ${headerValue || t('modal.javagen_suo5_gate_random')}`;
+
   return (
-    <div className="flex flex-col gap-3" data-testid="javagen-suo5-gate-fields">
-      <p className="text-[11px] leading-relaxed text-muted-foreground">
-        {t('modal.javagen_suo5_note')}
-      </p>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field>
-          <FieldLabel htmlFor="javagen-suo5-header-name-input">
-            {t('modal.javagen_suo5_header_name')}
-          </FieldLabel>
-          <Input
-            id="javagen-suo5-header-name-input"
-            size="sm"
-            data-testid="javagen-suo5-header-name"
-            className="font-mono text-xs"
-            value={javaOpts.suo5_header_name || ''}
-            onChange={(e) =>
-              onChangeOpts((prev) => ({
-                ...prev,
-                suo5_header_name: e.target.value || undefined,
-              }))
-            }
-            placeholder="User-Agent"
+    <div
+      className="overflow-hidden rounded-xl border border-border/80 bg-muted/15"
+      data-testid="javagen-suo5-gate-section"
+    >
+      <button
+        type="button"
+        data-testid="javagen-suo5-gate-toggle"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/40"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <HugeiconsIcon
+            icon={open ? ArrowDown01Icon : ArrowRight01Icon}
+            strokeWidth={2}
+            className="size-3.5 shrink-0 text-muted-foreground"
           />
-          <FieldDescription>{t('modal.javagen_suo5_header_name_hint')}</FieldDescription>
-        </Field>
-        <Field>
-          <FieldLabel htmlFor="javagen-suo5-header-value-input">
-            {t('modal.javagen_suo5_header_value')}
-          </FieldLabel>
-          <Input
-            id="javagen-suo5-header-value-input"
-            size="sm"
-            data-testid="javagen-suo5-header-value"
-            className="font-mono text-xs"
-            value={javaOpts.suo5_header_value || ''}
-            onChange={(e) =>
-              onChangeOpts((prev) => ({
-                ...prev,
-                suo5_header_value: e.target.value || undefined,
-              }))
-            }
-            placeholder={t('modal.javagen_suo5_header_value_placeholder')}
-          />
-          <FieldDescription>{t('modal.javagen_suo5_header_value_hint')}</FieldDescription>
-        </Field>
-      </div>
+          <span>{t('modal.javagen_suo5_gate_title')}</span>
+        </span>
+        <span
+          className="max-w-56 shrink-0 truncate font-mono text-[10px] font-normal text-muted-foreground"
+          data-testid="javagen-suo5-gate-badge"
+        >
+          {gateSummary}
+        </span>
+      </button>
+
+      {open && (
+        <div
+          className="flex flex-col gap-3 border-t border-border/70 p-4"
+          data-testid="javagen-suo5-gate-fields"
+        >
+          <FieldDescription id="javagen-suo5-gate-desc">
+            {t('modal.javagen_suo5_gate_desc')}
+          </FieldDescription>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="javagen-suo5-header-name-input">
+                {t('modal.javagen_suo5_header_name')}
+              </FieldLabel>
+              <Input
+                id="javagen-suo5-header-name-input"
+                size="sm"
+                data-testid="javagen-suo5-header-name"
+                className="font-mono text-xs"
+                value={javaOpts.suo5_header_name || ''}
+                onChange={(e) =>
+                  onChangeOpts((prev) => ({
+                    ...prev,
+                    suo5_header_name: e.target.value || undefined,
+                  }))
+                }
+                placeholder="User-Agent"
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="javagen-suo5-header-value-input">
+                {t('modal.javagen_suo5_header_value')}
+              </FieldLabel>
+              <div className="flex items-center gap-1">
+                <Input
+                  id="javagen-suo5-header-value-input"
+                  size="sm"
+                  data-testid="javagen-suo5-header-value"
+                  className="min-w-0 flex-1 font-mono text-xs"
+                  value={javaOpts.suo5_header_value || ''}
+                  onChange={(e) =>
+                    onChangeOpts((prev) => ({
+                      ...prev,
+                      suo5_header_value: e.target.value || undefined,
+                    }))
+                  }
+                  placeholder={t('modal.javagen_suo5_header_value_placeholder')}
+                />
+                <TooltipLabel content={t('modal.javagen_regen_suo5_value')} side="top">
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="outline"
+                    className="shrink-0"
+                    data-testid="javagen-regen-suo5-value-btn"
+                    aria-label={t('modal.javagen_regen_suo5_value')}
+                    onClick={() =>
+                      onChangeOpts((prev) => ({
+                        ...prev,
+                        suo5_header_value: randomGateToken(8),
+                      }))
+                    }
+                  >
+                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className="size-3.5" />
+                  </Button>
+                </TooltipLabel>
+              </div>
+            </Field>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -921,6 +1123,12 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
   const isStandalone = isStandaloneComponent(javaOpts.component);
   const isWebFlux =
     javaOpts.container === 'spring_webflux' || javaOpts.component === 'xxljob_netty_handler';
+  const probeInvalid =
+    javaProbeValidationErrorKey({
+      probe: normalizeJavaProbeState(javaOpts.probe),
+      container: javaOpts.container,
+      component: javaOpts.component,
+    }) !== null;
 
   const packerCategories = useMemo<JavaPackerCategory[]>(() => {
     const agentComponent = isAgentComponent(javaOpts.component);
@@ -993,32 +1201,44 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
     <div className="flex flex-col gap-3" data-testid="javagen-advanced-form">
       {allowSuo5 && (
         <Field>
-          <FieldLabel htmlFor="javagen-shell-tool-select">
-            {t('modal.javagen_shell_tool')}
-          </FieldLabel>
-          <NativeSelect
-            id="javagen-shell-tool-select"
-            size="sm"
+          <FieldLabel id="javagen-shell-tool-label">{t('modal.javagen_shell_tool')}</FieldLabel>
+          <RadioGroup
+            aria-labelledby="javagen-shell-tool-label"
             data-testid="javagen-shell-tool"
-            className="w-full"
             value={shellTool}
-            onChange={(e) =>
+            onValueChange={(val) =>
               onChangeOpts((prev) => ({
                 ...prev,
-                shell_tool: e.target.value === 'suo5' ? 'suo5' : 'noone',
+                shell_tool: val === 'suo5' ? 'suo5' : 'noone',
               }))
             }
+            className="grid grid-cols-1 gap-2 sm:grid-cols-2"
           >
-            <NativeSelectOption value="noone">
-              {t('modal.javagen_shell_tool_noone')}
-            </NativeSelectOption>
-            <NativeSelectOption value="suo5">Suo5</NativeSelectOption>
-          </NativeSelect>
-          <FieldDescription>
-            {isSuo5
-              ? t('modal.javagen_shell_tool_suo5_hint')
-              : t('modal.javagen_shell_tool_noone_hint')}
-          </FieldDescription>
+            <RadioOption
+              value="noone"
+              variant="compact-card"
+              testId="javagen-shell-tool-noone"
+              label={t('modal.javagen_shell_tool_noone')}
+              badge={
+                <span className="shrink-0 rounded-sm bg-primary/10 px-1 py-0 font-mono text-[10px] font-medium text-primary">
+                  NNEP/2.0
+                </span>
+              }
+              description={t('modal.javagen_shell_tool_noone_desc')}
+            />
+            <RadioOption
+              value="suo5"
+              variant="compact-card"
+              testId="javagen-shell-tool-suo5"
+              label={t('modal.javagen_shell_tool_suo5')}
+              badge={
+                <span className="shrink-0 rounded-sm bg-muted px-1 py-0 font-mono text-[10px] font-medium text-muted-foreground">
+                  {t('modal.javagen_shell_tool_suo5_badge')}
+                </span>
+              }
+              description={t('modal.javagen_shell_tool_suo5_desc')}
+            />
+          </RadioGroup>
         </Field>
       )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1157,7 +1377,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
 
       <div className="flex flex-col gap-2">
         {isSuo5 ? (
-          <JavaGenSuo5Fields javaOpts={javaOpts} onChangeOpts={onChangeOpts} />
+          <JavaGenSuo5GateSection javaOpts={javaOpts} onChangeOpts={onChangeOpts} />
         ) : (
           <JavaGenTrafficGateSection
             javaOpts={javaOpts}
@@ -1203,7 +1423,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
               variant={isDirty ? 'default' : 'outline'}
               data-testid="javagen-generate-btn"
               data-dirty={isDirty ? 'true' : 'false'}
-              disabled={scriptLoading || generateDisabled}
+              disabled={scriptLoading || generateDisabled || probeInvalid}
               onClick={onGenerate}
             >
               {scriptLoading ? (
@@ -1250,34 +1470,30 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-foreground">{t('modal.javagen_mode')}</span>
-        <div className="inline-flex shrink-0 items-center gap-1 rounded-md bg-muted/60 p-1">
-          <Button
-            type="button"
-            size="xs"
-            variant={javaGenMode === 'builtin' ? 'default' : 'ghost'}
-            aria-pressed={javaGenMode === 'builtin'}
-            data-testid="javagen-mode-builtin"
-            onClick={() => onChangeMode('builtin')}
-          >
+        <span id="javagen-mode-label" className="text-xs font-semibold text-foreground">
+          {t('modal.javagen_mode')}
+        </span>
+        <SegmentedControl
+          size="xs"
+          aria-labelledby="javagen-mode-label"
+          value={javaGenMode}
+          onValueChange={(next) => onChangeMode(next === 'advanced' ? 'advanced' : 'builtin')}
+        >
+          <SegmentedControlItem value="builtin" data-testid="javagen-mode-builtin">
             {t('modal.javagen_builtin')}
-          </Button>
+          </SegmentedControlItem>
           <DisabledTooltipWrapper
             reason={showJavaGenUnavailable ? t('modal.javagen_unavailable') : undefined}
           >
-            <Button
-              type="button"
-              size="xs"
-              variant={javaGenMode === 'advanced' ? 'default' : 'ghost'}
-              aria-pressed={javaGenMode === 'advanced'}
+            <SegmentedControlItem
+              value="advanced"
               data-testid="javagen-mode-advanced"
               disabled={javaGenStatusLoading || !javaGenAvailable}
-              onClick={() => onChangeMode('advanced')}
             >
               {t('modal.javagen_advanced')}
-            </Button>
+            </SegmentedControlItem>
           </DisabledTooltipWrapper>
-        </div>
+        </SegmentedControl>
       </div>
 
       {showJavaGenUnavailable && (

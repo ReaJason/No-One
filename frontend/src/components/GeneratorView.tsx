@@ -18,6 +18,7 @@ import { cn } from 'cn';
 
 import { api, classifyError, formatErrorHint } from '@/api';
 import { formatBytes } from '@/components/diagnostics/formatters';
+import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
 import { formatHexAsciiDump } from '@/components/file-manager/viewerUtils';
 import { GuideStepsBox } from '@/components/site-config/GuideStepsBox';
@@ -40,6 +41,7 @@ import { DisabledTooltipWrapper, TooltipLabel } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
+import { normalizeJavaOptionsForRequest, normalizeJavaOptionsForState } from '@/lib/javaProbe';
 import {
   DEFAULT_RUNTIME,
   getBuiltinProfiles,
@@ -92,6 +94,14 @@ function splitProfileLabel(raw: string): { title: string; file?: string } {
   const match = raw.match(/^(.*?)\s*\(([^()]+)\)\s*$/);
   if (!match) return { title: raw };
   return { title: match[1].trim(), file: match[2].trim() };
+}
+
+function isSuo5HistoryEntry(entry: GeneratorHistoryEntry): boolean {
+  return (
+    entry.runtime === 'java' &&
+    entry.mode === 'javagen' &&
+    entry.java_options?.shell_tool === 'suo5'
+  );
 }
 
 const HEX_PREVIEW_MAX_BYTES = 16384;
@@ -157,8 +167,8 @@ export const GeneratorView: React.FC<Props> = ({
   const [javaGenMode, setJavaGenMode] = useState<'builtin' | 'advanced'>(
     () => sessionSnapshot?.javaGenMode ?? 'builtin'
   );
-  const [javaOpts, setJavaOpts] = useState<JavaGenOptions>(
-    () => sessionSnapshot?.javaOpts ?? defaultJavaOptions()
+  const [javaOpts, setJavaOpts] = useState<JavaGenOptions>(() =>
+    normalizeJavaOptionsForState(sessionSnapshot?.javaOpts ?? defaultJavaOptions())
   );
 
   const [script, setScript] = useState<GeneratedScript | null>(
@@ -177,7 +187,9 @@ export const GeneratorView: React.FC<Props> = ({
     () => sessionSnapshot?.draftState ?? null
   );
   const [history, setHistory] = useState<GeneratorHistoryEntry[]>([]);
-  const [historyOpen, setHistoryOpen] = useState(false);
+  const [outputTab, setOutputTab] = useState<'result' | 'history'>(
+    () => sessionSnapshot?.outputTab ?? 'result'
+  );
   const [activeHistoryId, setActiveHistoryId] = useState<string | null>(
     () => sessionSnapshot?.activeHistoryId ?? null
   );
@@ -266,6 +278,7 @@ export const GeneratorView: React.FC<Props> = ({
       generatedJavaOptsKey,
       draftState,
       activeHistoryId,
+      outputTab,
       appliedProfileJumpNonce: appliedJumpNonceRef.current,
     });
   }, [
@@ -280,6 +293,7 @@ export const GeneratorView: React.FC<Props> = ({
     generatedJavaOptsKey,
     draftState,
     activeHistoryId,
+    outputTab,
     profileJumpNonce,
   ]);
 
@@ -399,22 +413,35 @@ export const GeneratorView: React.FC<Props> = ({
 
   const javaOptsKey = useMemo(
     () =>
-      JSON.stringify([
-        javaOpts,
-        selectedProfile?.id || '',
-        selectedProfile?.hash || '',
-        selectedProfile?.psk_hex || '',
-      ]),
+      javaOpts.shell_tool === 'suo5'
+        ? JSON.stringify([javaOpts])
+        : JSON.stringify([
+            javaOpts,
+            selectedProfile?.id || '',
+            selectedProfile?.hash || '',
+            selectedProfile?.psk_hex || '',
+          ]),
     [javaOpts, selectedProfile]
   );
 
   const isBuiltinDirty = generatedBuiltinKey === null || generatedBuiltinKey !== builtinKey;
   const isJavaOptsDirty = generatedJavaOptsKey === null || generatedJavaOptsKey !== javaOptsKey;
   const isAdvancedJava = runtime === 'java' && javaGenMode === 'advanced';
+  const isSuo5Tool = isAdvancedJava && javaOpts.shell_tool === 'suo5';
+  const showPairTargetAction = Boolean(onPairSite && selectedProfile && !isSuo5Tool);
   const isActiveDirty = isAdvancedJava ? isJavaOptsDirty : isBuiltinDirty;
   const awaitingGenerate = isAdvancedJava
     ? generatedJavaOptsKey === null
     : generatedBuiltinKey === null;
+
+  const activeHistoryEntry = useMemo(
+    () => (activeHistoryId ? history.find((item) => item.id === activeHistoryId) || null : null),
+    [activeHistoryId, history]
+  );
+  const scriptIsSuo5 = Boolean(
+    script &&
+    (activeHistoryEntry ? isSuo5HistoryEntry(activeHistoryEntry) : isSuo5Tool && !isActiveDirty)
+  );
 
   const runtimeMeta = getRuntimeMeta(runtime, t);
   const builtinProfiles = useMemo(() => getBuiltinProfiles(runtime), [runtime]);
@@ -513,7 +540,7 @@ export const GeneratorView: React.FC<Props> = ({
     draftState?.profileKey === currentProfileDraftKey ? draftState.id : undefined;
 
   const handleGenerate = useCallback(async () => {
-    if (!selectedProfile) {
+    if (!isSuo5Tool && !selectedProfile) {
       pushToast(t('gen.select_profile_hint'), 'error');
       return;
     }
@@ -524,22 +551,23 @@ export const GeneratorView: React.FC<Props> = ({
 
     setScriptLoading(true);
     setScriptErrorRaw(null);
+    setOutputTab('result');
     const activeBuiltin = scriptProfile || getDefaultBuiltinProfileId(runtime);
-    const activeJavaOpts = isAdvancedJava ? javaOpts : undefined;
+    const activeJavaOpts = isAdvancedJava ? normalizeJavaOptionsForRequest(javaOpts) : undefined;
 
     try {
       const res = await api.previewScript(
         runtime,
-        activeDraftId,
+        isSuo5Tool ? undefined : activeDraftId,
         ctrl.signal,
         isAdvancedJava ? undefined : activeBuiltin,
         activeJavaOpts,
         undefined,
-        selectedProfile.id
+        isSuo5Tool ? undefined : selectedProfile?.id
       );
       if (seq !== seqRef.current) return;
       setScript(res.script);
-      if (res.draft_id) {
+      if (!isSuo5Tool && res.draft_id) {
         setDraftState({ id: res.draft_id, profileKey: currentProfileDraftKey });
       }
       if (isAdvancedJava) {
@@ -547,7 +575,7 @@ export const GeneratorView: React.FC<Props> = ({
       } else {
         setGeneratedBuiltinKey(builtinKey);
       }
-      setHistoryOpen(false);
+      setOutputTab('result');
       try {
         const primaryArt = res.script.artifacts?.[0];
         const primaryIsBin = primaryArt?.encoding === 'base64';
@@ -561,22 +589,23 @@ export const GeneratorView: React.FC<Props> = ({
         const profileSummary = isAdvancedJava
           ? `${javaOpts.container}/${javaOpts.component}/${javaOpts.packer}`
           : activeBuiltin;
-        const contractHash =
-          res.script.traffic_profile_hash ||
-          res.script.traffic_profile?.hash ||
-          selectedProfile.hash ||
-          '';
+        const contractHash = isSuo5Tool
+          ? ''
+          : res.script.traffic_profile_hash ||
+            res.script.traffic_profile?.hash ||
+            selectedProfile?.hash ||
+            '';
         const saved = await api.appendGeneratorHistory({
           runtime,
           mode,
           profile_id: profileSummary,
-          traffic_profile_id: selectedProfile.id,
-          traffic_profile_name: selectedProfile.name,
+          traffic_profile_id: isSuo5Tool ? '' : selectedProfile?.id || '',
+          traffic_profile_name: isSuo5Tool ? '' : selectedProfile?.name || '',
           traffic_profile_hash: contractHash,
           filename: primaryArt?.filename || res.script.filename,
           sha256: primaryArt?.sha256 || res.script.sha256,
           byte_size: primaryBytes,
-          java_options: isAdvancedJava ? javaOpts : undefined,
+          java_options: activeJavaOpts,
           script: res.script,
         });
         if (seq === seqRef.current) {
@@ -610,6 +639,7 @@ export const GeneratorView: React.FC<Props> = ({
       }
     }
   }, [
+    isSuo5Tool,
     selectedProfile,
     activeDraftId,
     currentProfileDraftKey,
@@ -676,10 +706,12 @@ export const GeneratorView: React.FC<Props> = ({
       setScriptLoading(false);
       setScriptErrorRaw(null);
 
-      const matchedProfile = entry.traffic_profile_id
-        ? profiles.find((p) => p.id === entry.traffic_profile_id) || null
-        : null;
-      if (entry.traffic_profile_id && !matchedProfile && profiles.length > 0) {
+      const entryIsSuo5 = isSuo5HistoryEntry(entry);
+      const matchedProfile =
+        !entryIsSuo5 && entry.traffic_profile_id
+          ? profiles.find((p) => p.id === entry.traffic_profile_id) || null
+          : null;
+      if (!entryIsSuo5 && entry.traffic_profile_id && !matchedProfile && profiles.length > 0) {
         pushToast(
           t('gen.history_profile_missing', {
             name: entry.traffic_profile_name || entry.traffic_profile_id,
@@ -689,7 +721,7 @@ export const GeneratorView: React.FC<Props> = ({
       }
       const effectiveProfile = matchedProfile ?? selectedProfile;
       const nextIsAdvanced = entry.runtime === 'java' && entry.mode === 'javagen';
-      const nextJavaOpts = entry.java_options ?? javaOpts;
+      const nextJavaOpts = normalizeJavaOptionsForState(entry.java_options ?? javaOpts);
 
       prevDesiredProtocolRef.current =
         nextIsAdvanced && isRawWebSocketComponent(nextJavaOpts.component) ? 'ws' : 'http';
@@ -704,15 +736,17 @@ export const GeneratorView: React.FC<Props> = ({
       if (nextIsAdvanced) {
         setJavaGenMode('advanced');
         if (entry.java_options) {
-          setJavaOpts(entry.java_options);
+          setJavaOpts(nextJavaOpts);
         }
         setGeneratedJavaOptsKey(
-          JSON.stringify([
-            nextJavaOpts,
-            effectiveProfile?.id || '',
-            effectiveProfile?.hash || '',
-            effectiveProfile?.psk_hex || '',
-          ])
+          nextJavaOpts.shell_tool === 'suo5'
+            ? JSON.stringify([nextJavaOpts])
+            : JSON.stringify([
+                nextJavaOpts,
+                effectiveProfile?.id || '',
+                effectiveProfile?.hash || '',
+                effectiveProfile?.psk_hex || '',
+              ])
         );
         setGeneratedBuiltinKey(null);
       } else {
@@ -733,7 +767,7 @@ export const GeneratorView: React.FC<Props> = ({
 
       setScript(entry.script);
       setActiveHistoryId(entry.id);
-      setHistoryOpen(false);
+      setOutputTab('result');
     },
     [profiles, selectedProfile, javaOpts, t]
   );
@@ -773,12 +807,12 @@ export const GeneratorView: React.FC<Props> = ({
     [t]
   );
 
-  const renderHistoryPanel = (collapsible: boolean) => (
+  const renderHistoryPanel = () => (
     <div
-      className="flex shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-card"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card"
       data-testid="generator-history-panel"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-3 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <HugeiconsIcon
             icon={Activity01Icon}
@@ -790,27 +824,36 @@ export const GeneratorView: React.FC<Props> = ({
             {history.length}
           </span>
         </div>
-        {collapsible && (
+        {!awaitingGenerate && script && (
           <Button
             type="button"
             size="xs"
             variant="ghost"
             data-testid="generator-history-close-btn"
-            onClick={() => setHistoryOpen(false)}
+            onClick={() => setOutputTab('result')}
           >
-            {t('gen.history_close')}
+            {t('gen.history_back_to_result')}
           </Button>
         )}
       </div>
-      <p className="border-b border-border/50 px-3 py-1 text-[11px] text-muted-foreground">
+      <p className="shrink-0 border-b border-border/50 px-3 py-2 text-[11px] text-muted-foreground">
         {t('gen.history_desc')}
       </p>
-      <div className="flex max-h-64 flex-col divide-y divide-border/60 overflow-y-auto">
+      <ScrollArea
+        className="min-h-0 flex-1"
+        viewportClassName="flex flex-col divide-y divide-border/60"
+        padContent={false}
+      >
         {history.map((entry) => {
           const isCurrent =
             activeHistoryId === entry.id && !awaitingGenerate && !isActiveDirty && Boolean(script);
           const entryRuntimeLabel = getRuntimeMeta(entry.runtime, t).label;
-          const profileTitle = entry.traffic_profile_name || entry.traffic_profile_id || '';
+          const entryIsSuo5 = isSuo5HistoryEntry(entry);
+          const profileTitle = entryIsSuo5
+            ? ''
+            : entry.traffic_profile_name || entry.traffic_profile_id || '';
+          const suo5GateHeader = entry.java_options?.suo5_header_name?.trim() || 'User-Agent';
+          const canPairEntry = onPairSite && !entryIsSuo5;
           return (
             <div
               key={entry.id}
@@ -839,6 +882,14 @@ export const GeneratorView: React.FC<Props> = ({
                     {entryRuntimeLabel}
                     {entry.profile_id ? ` · ${entry.profile_id}` : ''}
                   </span>
+                  {entryIsSuo5 && (
+                    <span
+                      className="rounded-sm bg-status-info/15 px-2 py-0 font-mono text-[10px] font-medium text-status-info"
+                      data-testid={`generator-history-suo5-${entry.id}`}
+                    >
+                      Suo5
+                    </span>
+                  )}
                   {isCurrent && (
                     <span className="rounded-sm bg-status-ok/15 px-2 py-0 text-[10px] font-medium text-status-ok">
                       {t('gen.history_active')}
@@ -846,9 +897,15 @@ export const GeneratorView: React.FC<Props> = ({
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
-                  {profileTitle && <span className="truncate">{profileTitle}</span>}
-                  {entry.traffic_profile_hash && (
-                    <span>#{shortContractHash(entry.traffic_profile_hash)}</span>
+                  {entryIsSuo5 ? (
+                    <span>{t('gen.history_suo5_gate', { header: suo5GateHeader })}</span>
+                  ) : (
+                    <>
+                      {profileTitle && <span className="truncate">{profileTitle}</span>}
+                      {entry.traffic_profile_hash && (
+                        <span>#{shortContractHash(entry.traffic_profile_hash)}</span>
+                      )}
+                    </>
                   )}
                   {entry.byte_size > 0 && <span>{formatBytes(entry.byte_size)}</span>}
                   <TooltipLabel content={formatLocalDateTime(entry.created_at)} touchBehavior="tap">
@@ -858,7 +915,7 @@ export const GeneratorView: React.FC<Props> = ({
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
-                {onPairSite && (
+                {canPairEntry && (
                   <Button
                     type="button"
                     size="xs"
@@ -892,7 +949,7 @@ export const GeneratorView: React.FC<Props> = ({
             </div>
           );
         })}
-      </div>
+      </ScrollArea>
     </div>
   );
 
@@ -930,12 +987,12 @@ export const GeneratorView: React.FC<Props> = ({
         <div className="grid h-full min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(220px,45%)_minmax(0,1fr)] gap-4 overflow-hidden lg:grid-cols-[464px_minmax(0,1fr)] lg:grid-rows-1 lg:gap-6 xl:grid-cols-[504px_minmax(0,1fr)]">
           <div className="flex min-h-0 flex-col overflow-hidden border-b border-border/70 pb-3 lg:border-r lg:border-b-0 lg:pr-4 lg:pb-0">
             <div className="flex shrink-0 flex-col gap-1 border-b border-border/60 pb-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="flex items-center gap-2 font-heading text-xs font-semibold text-foreground">
+              <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 font-heading text-sm font-semibold text-foreground">
                   <HugeiconsIcon
                     icon={TestTube01Icon}
                     strokeWidth={2}
-                    className="size-4 shrink-0 text-muted-foreground"
+                    className="size-4 shrink-0 text-primary"
                   />
                   <ZhHeadingText>{t('nav.generator')}</ZhHeadingText>
                 </h2>
@@ -953,27 +1010,9 @@ export const GeneratorView: React.FC<Props> = ({
                       {t('gen.fileless_open')}
                     </Button>
                   )}
-                  {onPairSite && selectedProfile && (
-                    <Button
-                      type="button"
-                      size="xs"
-                      data-testid="generator-pair-site-btn"
-                      onClick={() =>
-                        onPairSite(
-                          runtime,
-                          selectedProfile.id,
-                          !isActiveDirty ? script?.connection_patch : undefined,
-                          selectedProfile
-                        )
-                      }
-                    >
-                      <HugeiconsIcon icon={Link01Icon} strokeWidth={2} data-icon="inline-start" />
-                      {t('gen.pair_site_btn')}
-                    </Button>
-                  )}
                 </div>
               </div>
-              <p className="text-[11px] text-muted-foreground">{t('gen.subtitle')}</p>
+              <p className="truncate text-[11px] text-muted-foreground">{t('gen.subtitle')}</p>
             </div>
 
             <ScrollArea
@@ -982,87 +1021,117 @@ export const GeneratorView: React.FC<Props> = ({
               viewportClassName="flex flex-col gap-3 pt-3 pr-3 pb-4"
               viewportProps={{ 'data-testid': 'generator-config-scroll' }}
             >
-              <section className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3">
-                <Field>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <FieldLabel
-                      htmlFor="generator-profile-select"
-                      className="font-semibold text-foreground"
-                    >
-                      {t('gen.profile_label')}
-                    </FieldLabel>
-                    {selectedProfile && (
-                      <div className="flex flex-wrap items-center gap-1 font-mono text-[10px] text-muted-foreground">
-                        <span className="rounded-sm bg-primary/10 px-1 py-0 font-medium text-primary">
-                          {effectiveTrafficProtocol(selectedProfile).toUpperCase()}
-                        </span>
-                        <span>
-                          {selectedProfile.request.method} · {selectedProfile.request.carrier.type}{' '}
-                          · {selectedProfile.request.encoding}
-                        </span>
-                        {selectedProfile.hash && (
-                          <span>#{shortContractHash(selectedProfile.hash)}</span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <NativeSelect
-                    id="generator-profile-select"
-                    size="sm"
-                    data-testid="generator-profile-select"
-                    className="w-full"
-                    value={selectedProfileId}
-                    onChange={(e) => {
-                      asmxRestoreRef.current = null;
-                      setSelectedProfileId(e.target.value);
-                    }}
-                  >
-                    {visibleProfiles.map((p) => (
-                      <NativeSelectOption key={p.id} value={p.id}>
-                        {p.name} ({effectiveTrafficProtocol(p).toUpperCase()})
-                      </NativeSelectOption>
-                    ))}
-                  </NativeSelect>
-                </Field>
-
-                {selectedProfile?.password && (
-                  <div className="flex min-h-7 items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-1 text-[11px]">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <HugeiconsIcon
-                        icon={Key01Icon}
-                        strokeWidth={2}
-                        className="size-3.5 shrink-0 text-primary"
-                      />
-                      <span className="shrink-0 text-muted-foreground">{t('gen.pw_badge')}:</span>
-                      <code
-                        data-testid="generator-profile-password"
-                        className="truncate font-mono text-foreground select-text"
+              <div className="grid">
+                <section
+                  aria-hidden={isSuo5Tool || undefined}
+                  inert={isSuo5Tool || undefined}
+                  data-testid={isSuo5Tool ? undefined : 'generator-profile-card'}
+                  className={cn(
+                    'col-start-1 row-start-1 flex flex-col gap-2 rounded-xl border border-border bg-card p-3',
+                    isSuo5Tool && 'pointer-events-none invisible select-none'
+                  )}
+                >
+                  <Field>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <FieldLabel
+                        htmlFor={isSuo5Tool ? undefined : 'generator-profile-select'}
+                        className="font-semibold text-foreground"
                       >
-                        {selectedProfile.password}
-                      </code>
+                        {t('gen.profile_label')}
+                      </FieldLabel>
+                      {selectedProfile && (
+                        <div className="flex flex-wrap items-center gap-1 font-mono text-[10px] text-muted-foreground">
+                          <span className="rounded-sm bg-primary/10 px-1 py-0 font-medium text-primary">
+                            {effectiveTrafficProtocol(selectedProfile).toUpperCase()}
+                          </span>
+                          <span>
+                            {selectedProfile.request.method} ·{' '}
+                            {selectedProfile.request.carrier.type} ·{' '}
+                            {selectedProfile.request.encoding}
+                          </span>
+                          {selectedProfile.hash && (
+                            <span>#{shortContractHash(selectedProfile.hash)}</span>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    <Button
-                      type="button"
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={t('common.copy')}
-                      onClick={() => {
-                        if (!selectedProfile.password) return;
-                        void copyText(selectedProfile.password).then((ok) => {
-                          if (ok) {
-                            pushToast(
-                              t('common.copied_item', { label: t('gen.pw_badge') }),
-                              'success'
-                            );
-                          }
-                        });
+                    <NativeSelect
+                      id={isSuo5Tool ? undefined : 'generator-profile-select'}
+                      size="sm"
+                      data-testid={isSuo5Tool ? undefined : 'generator-profile-select'}
+                      className="w-full"
+                      value={selectedProfileId}
+                      onChange={(e) => {
+                        asmxRestoreRef.current = null;
+                        setSelectedProfileId(e.target.value);
                       }}
                     >
-                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
-                    </Button>
-                  </div>
+                      {visibleProfiles.map((p) => (
+                        <NativeSelectOption key={p.id} value={p.id}>
+                          {p.name} ({effectiveTrafficProtocol(p).toUpperCase()})
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+                  </Field>
+
+                  {selectedProfile?.password && (
+                    <div className="flex min-h-7 items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-1 text-[11px]">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <HugeiconsIcon
+                          icon={Key01Icon}
+                          strokeWidth={2}
+                          className="size-3.5 shrink-0 text-primary"
+                        />
+                        <span className="shrink-0 text-muted-foreground">{t('gen.pw_badge')}:</span>
+                        <code
+                          data-testid={isSuo5Tool ? undefined : 'generator-profile-password'}
+                          className="truncate font-mono text-foreground select-text"
+                        >
+                          {selectedProfile.password}
+                        </code>
+                      </div>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={t('common.copy')}
+                        onClick={() => {
+                          if (!selectedProfile.password) return;
+                          void copyText(selectedProfile.password).then((ok) => {
+                            if (ok) {
+                              pushToast(
+                                t('common.copied_item', { label: t('gen.pw_badge') }),
+                                'success'
+                              );
+                            }
+                          });
+                        }}
+                      >
+                        <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                      </Button>
+                    </div>
+                  )}
+                </section>
+
+                {isSuo5Tool && (
+                  <section
+                    className="col-start-1 row-start-1 flex flex-col gap-2 rounded-xl border border-dashed border-border/80 bg-muted/20 p-3"
+                    data-testid="generator-profile-suo5-bypass"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-muted-foreground">
+                        {t('gen.profile_label')}
+                      </span>
+                      <span className="rounded-sm bg-muted px-2 py-0 font-mono text-[10px] font-medium text-muted-foreground">
+                        {t('gen.profile_suo5_bypass_badge')}
+                      </span>
+                    </div>
+                    <div className="flex flex-1 items-center rounded-md bg-muted/35 px-3 py-2 text-[11px] leading-relaxed text-muted-foreground">
+                      {t('gen.profile_suo5_bypass_desc')}
+                    </div>
+                  </section>
                 )}
-              </section>
+              </div>
 
               <section className="flex flex-col gap-1">
                 <h3 className="text-xs font-semibold text-foreground">{t('gen.runtime_label')}</h3>
@@ -1103,7 +1172,7 @@ export const GeneratorView: React.FC<Props> = ({
                     isDirty={isJavaOptsDirty}
                     hasGenerated={generatedJavaOptsKey !== null}
                     scriptLoading={scriptLoading}
-                    generateDisabled={!selectedProfile}
+                    generateDisabled={!isSuo5Tool && !selectedProfile}
                     onChangeMode={(mode) => {
                       if (mode === javaGenMode) return;
                       abortRef.current?.abort();
@@ -1176,62 +1245,134 @@ export const GeneratorView: React.FC<Props> = ({
             className="flex min-h-0 min-w-0 flex-col overflow-hidden"
             data-testid="create-site-script-panel"
           >
-            {scriptLoading && (
-              <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-border bg-card p-6 text-xs text-muted-foreground">
-                <Spinner />
-                <span>
-                  {isAdvancedJava
-                    ? t('modal.javagen_generating_artifact')
-                    : t('modal.generating_script', {
-                        filename: script?.filename || runtimeMeta.scriptFilename,
-                      })}
-                </span>
-              </div>
-            )}
-
-            {!scriptLoading && scriptError && !script && (
-              <div className="flex h-full min-h-0 flex-1 flex-col items-center justify-center rounded-xl border border-border bg-card p-6">
-                <FailedState
-                  size="card"
-                  className="px-0 py-1"
-                  error={scriptError}
-                  title={t('empty.script_failed')}
-                  onRetry={() => void handleGenerate()}
-                  retrying={scriptLoading}
-                />
-              </div>
-            )}
-
-            {!scriptLoading &&
-              !scriptError &&
-              awaitingGenerate &&
-              (history.length === 0 ? (
-                <div
-                  className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-muted/10 p-6 text-center text-xs text-muted-foreground"
-                  data-testid={
-                    isAdvancedJava ? 'javagen-awaiting-artifact' : 'builtin-awaiting-artifact'
-                  }
+            <div
+              className="flex shrink-0 flex-col gap-1 border-b border-border/60 pb-3"
+              data-testid="generator-right-header"
+            >
+              <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
+                <SegmentedControl
+                  size="xs"
+                  value={outputTab}
+                  onValueChange={(next) => setOutputTab(next === 'history' ? 'history' : 'result')}
                 >
-                  <div className="flex size-9 items-center justify-center rounded-lg border border-border/80 bg-card text-muted-foreground">
-                    <HugeiconsIcon icon={TestTube01Icon} strokeWidth={2} className="size-4" />
-                  </div>
-                  <span className="font-medium text-foreground">
-                    {t('wizard.builtin_pending_artifact_title')}
-                  </span>
-                  {selectedProfile && (
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {runtimeMeta.label} · {selectedProfile.name}
+                  <SegmentedControlItem value="result" data-testid="generator-output-tab-result">
+                    <HugeiconsIcon icon={CodeIcon} strokeWidth={2} className="size-3.5" />
+                    <span>{t('gen.result_tab')}</span>
+                    {!awaitingGenerate && script && (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'size-1.5 rounded-full',
+                          isActiveDirty ? 'bg-status-warn' : 'bg-status-ok'
+                        )}
+                      />
+                    )}
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="history" data-testid="generator-history-toggle-btn">
+                    <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} className="size-3.5" />
+                    <span>{t('gen.history_btn')}</span>
+                    <span className="rounded-sm bg-muted px-1 py-0 font-mono text-[10px] tabular-nums text-muted-foreground">
+                      {history.length}
                     </span>
-                  )}
-                </div>
-              ) : (
-                <ScrollArea
-                  className="min-h-0 flex-1"
-                  viewportClassName="flex flex-col gap-3 pr-3 pb-6"
-                  viewportProps={{ 'data-testid': 'generator-result-scroll' }}
-                >
+                  </SegmentedControlItem>
+                </SegmentedControl>
+
+                {showPairTargetAction && selectedProfile && onPairSite ? (
                   <div
-                    className="flex shrink-0 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-muted/10 p-6 text-center text-xs text-muted-foreground"
+                    className="flex shrink-0 items-center gap-2"
+                    data-testid="generator-pair-site-action"
+                  >
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-testid="generator-pair-site-btn"
+                      className={cn(
+                        !awaitingGenerate &&
+                          script &&
+                          !isActiveDirty &&
+                          'border-primary/40 bg-primary/5 text-primary hover:bg-primary/10 hover:text-primary'
+                      )}
+                      onClick={() =>
+                        onPairSite(
+                          runtime,
+                          selectedProfile.id,
+                          !isActiveDirty ? script?.connection_patch : undefined,
+                          selectedProfile
+                        )
+                      }
+                    >
+                      <HugeiconsIcon icon={Link01Icon} strokeWidth={2} data-icon="inline-start" />
+                      {t('gen.pair_site_btn')}
+                    </Button>
+                  </div>
+                ) : isSuo5Tool ? (
+                  <span
+                    data-testid="generator-suo5-external-badge"
+                    className="inline-flex h-6 shrink-0 items-center rounded-sm bg-muted px-2 font-mono text-[10px] font-medium text-muted-foreground"
+                  >
+                    {t('gen.suo5_external_badge')}
+                  </span>
+                ) : null}
+              </div>
+              <p className="truncate text-[11px] text-muted-foreground">
+                {isSuo5Tool
+                  ? t('gen.suo5_pairing_note')
+                  : selectedProfile
+                    ? !awaitingGenerate && script && !isActiveDirty && script.connection_patch
+                      ? t('gen.pair_context_with_gate', { profile: selectedProfile.name })
+                      : t('gen.pair_context_profile', { profile: selectedProfile.name })
+                    : t('gen.select_profile_hint')}
+              </p>
+            </div>
+
+            {outputTab === 'history' ? (
+              <div className="flex min-h-0 flex-1 flex-col pt-3 pb-4">
+                {history.length === 0 ? (
+                  <div className="flex min-h-0 flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/10 p-6">
+                    <EmptyState
+                      size="card"
+                      icon={{ name: 'log', tone: 'neutral' }}
+                      data-testid="generator-history-empty"
+                      title={t('gen.history_empty_title')}
+                      description={t('gen.history_empty_desc')}
+                    />
+                  </div>
+                ) : (
+                  renderHistoryPanel()
+                )}
+              </div>
+            ) : (
+              <>
+                {scriptLoading && (
+                  <div className="mt-3 mb-4 flex min-h-0 flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-border bg-card p-6 text-xs text-muted-foreground">
+                    <Spinner />
+                    <span>
+                      {isAdvancedJava
+                        ? t('modal.javagen_generating_artifact')
+                        : t('modal.generating_script', {
+                            filename: script?.filename || runtimeMeta.scriptFilename,
+                          })}
+                    </span>
+                  </div>
+                )}
+
+                {!scriptLoading && scriptError && !script && (
+                  <div className="mt-3 mb-4 flex min-h-0 flex-1 flex-col items-center justify-center rounded-xl border border-border bg-card p-6">
+                    <FailedState
+                      size="card"
+                      className="px-0 py-1"
+                      error={scriptError}
+                      title={t('empty.script_failed')}
+                      onRetry={() => void handleGenerate()}
+                      retrying={scriptLoading}
+                    />
+                  </div>
+                )}
+
+                {!scriptLoading && !scriptError && awaitingGenerate && (
+                  <div
+                    className="mt-3 mb-4 flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-muted/10 p-6 text-center text-xs text-muted-foreground"
                     data-testid={
                       isAdvancedJava ? 'javagen-awaiting-artifact' : 'builtin-awaiting-artifact'
                     }
@@ -1242,116 +1383,138 @@ export const GeneratorView: React.FC<Props> = ({
                     <span className="font-medium text-foreground">
                       {t('wizard.builtin_pending_artifact_title')}
                     </span>
-                    {selectedProfile && (
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {runtimeMeta.label} · {selectedProfile.name}
-                      </span>
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {isSuo5Tool
+                        ? `${runtimeMeta.label} · Suo5 · ${javaOpts.container}/${javaOpts.component}`
+                        : selectedProfile
+                          ? `${runtimeMeta.label} · ${selectedProfile.name}`
+                          : runtimeMeta.label}
+                    </span>
+                    {history.length > 0 && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="generator-awaiting-open-history-btn"
+                        onClick={() => setOutputTab('history')}
+                      >
+                        <HugeiconsIcon
+                          icon={Activity01Icon}
+                          strokeWidth={2}
+                          data-icon="inline-start"
+                        />
+                        {t('gen.open_history_count', { count: history.length })}
+                      </Button>
                     )}
                   </div>
-                  {renderHistoryPanel(false)}
-                </ScrollArea>
-              ))}
+                )}
 
-            {!scriptLoading && !awaitingGenerate && script && (
-              <>
-                <div
-                  className="flex shrink-0 flex-col gap-2 border-b border-border/70 pb-3"
-                  data-testid="generator-artifact-header"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <HugeiconsIcon
-                          icon={CodeIcon}
-                          strokeWidth={2}
-                          className="size-4 shrink-0 text-primary"
-                        />
-                        <span className="wrap-anywhere font-mono text-xs font-semibold text-foreground">
-                          {activeFilename}
-                        </span>
-                        {isActiveDirty ? (
-                          <span
-                            className="inline-flex items-center gap-1 rounded-sm bg-status-warn/15 px-2 py-0 text-[10px] font-medium text-status-warn"
-                            data-testid="script-artifact-stale-badge"
-                          >
-                            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3" />
-                            {t('wizard.script_artifact_stale')}
-                          </span>
-                        ) : (
-                          <span className="rounded-sm bg-status-ok/15 px-2 py-0 text-[10px] font-medium text-status-ok">
-                            {t('wizard.script_artifact_ready')}
-                          </span>
-                        )}
-                        {compiledHash && (
-                          <TooltipLabel
-                            content={`${t('tp.script_hash_label')}: ${compiledHash} · ${t('common.click_to_copy')}`}
-                            touchBehavior="tap"
-                          >
-                            <button
-                              type="button"
-                              data-testid="script-contract-hash"
-                              onClick={() => {
-                                void copyText(compiledHash).then((ok) => {
-                                  if (ok) {
-                                    pushToast(
-                                      t('common.copied_item', { label: t('tp.script_hash_label') }),
-                                      'success'
-                                    );
-                                  }
-                                });
-                              }}
-                              className="cursor-pointer whitespace-nowrap rounded-sm bg-primary/10 px-2 py-0 font-mono text-[10px] text-primary outline-none hover:bg-primary/15 focus-visible:ring-1 focus-visible:ring-ring/50"
-                            >
-                              {t('tp.script_hash_label')} {shortContractHash(compiledHash)}
-                            </button>
-                          </TooltipLabel>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
-                        <span>{runtimeMeta.label}</span>
-                        {artifactByteSize > 0 && (
-                          <span data-testid="script-artifact-size">
-                            {formatBytes(artifactByteSize)}
-                          </span>
-                        )}
-                        {activeSha256 && (
-                          <TooltipLabel content={`SHA-256 ${activeSha256}`} touchBehavior="tap">
-                            <span
-                              tabIndex={0}
-                              className="outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
-                              data-testid="script-artifact-sha256"
-                            >
-                              SHA-256 {activeSha256.slice(0, 16)}
-                            </span>
-                          </TooltipLabel>
-                        )}
-                      </div>
-                    </div>
-
-                    {(history.length > 0 || !isActiveDirty) && (
-                      <div className="flex shrink-0 items-center gap-2">
-                        {history.length > 0 && (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant={historyOpen ? 'secondary' : 'outline'}
-                            aria-pressed={historyOpen}
-                            data-testid="generator-history-toggle-btn"
-                            onClick={() => setHistoryOpen((v) => !v)}
-                          >
+                {!scriptLoading && !awaitingGenerate && script && (
+                  <>
+                    <div
+                      className="flex shrink-0 flex-col gap-2 border-b border-border/70 py-3"
+                      data-testid="generator-artifact-header"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <div className="flex flex-wrap items-center gap-2">
                             <HugeiconsIcon
-                              icon={Activity01Icon}
+                              icon={CodeIcon}
                               strokeWidth={2}
-                              data-icon="inline-start"
+                              className="size-4 shrink-0 text-primary"
                             />
-                            {t('gen.history_btn')}
-                            <span className="rounded-sm bg-muted px-1 py-0 font-mono text-[10px] tabular-nums text-muted-foreground">
-                              {history.length}
+                            <span className="wrap-anywhere font-mono text-xs font-semibold text-foreground">
+                              {activeFilename}
                             </span>
-                          </Button>
-                        )}
+                            {isActiveDirty ? (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-sm bg-status-warn/15 px-2 py-0 text-[10px] font-medium text-status-warn"
+                                data-testid="script-artifact-stale-badge"
+                              >
+                                <HugeiconsIcon
+                                  icon={Alert02Icon}
+                                  strokeWidth={2}
+                                  className="size-3"
+                                />
+                                {t('wizard.script_artifact_stale')}
+                              </span>
+                            ) : (
+                              <span className="rounded-sm bg-status-ok/15 px-2 py-0 text-[10px] font-medium text-status-ok">
+                                {t('wizard.script_artifact_ready')}
+                              </span>
+                            )}
+                            {scriptIsSuo5 ? (
+                              <span
+                                data-testid="script-suo5-badge"
+                                className="rounded-sm bg-status-info/15 px-2 py-0 font-mono text-[10px] font-medium text-status-info"
+                              >
+                                Suo5
+                              </span>
+                            ) : (
+                              compiledHash && (
+                                <TooltipLabel
+                                  content={`${t('tp.script_hash_label')}: ${compiledHash} · ${t('common.click_to_copy')}`}
+                                  touchBehavior="tap"
+                                >
+                                  <button
+                                    type="button"
+                                    data-testid="script-contract-hash"
+                                    onClick={() => {
+                                      void copyText(compiledHash).then((ok) => {
+                                        if (ok) {
+                                          pushToast(
+                                            t('common.copied_item', {
+                                              label: t('tp.script_hash_label'),
+                                            }),
+                                            'success'
+                                          );
+                                        }
+                                      });
+                                    }}
+                                    className="cursor-pointer whitespace-nowrap rounded-sm bg-primary/10 px-2 py-0 font-mono text-[10px] text-primary outline-none hover:bg-primary/15 focus-visible:ring-1 focus-visible:ring-ring/50"
+                                  >
+                                    {t('tp.script_hash_label')} {shortContractHash(compiledHash)}
+                                  </button>
+                                </TooltipLabel>
+                              )
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
+                            <span>{runtimeMeta.label}</span>
+                            {artifactByteSize > 0 && (
+                              <span data-testid="script-artifact-size">
+                                {formatBytes(artifactByteSize)}
+                              </span>
+                            )}
+                            {activeSha256 && (
+                              <TooltipLabel
+                                content={`SHA-256 ${activeSha256} · ${t('common.click_to_copy')}`}
+                                touchBehavior="tap"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void copyText(activeSha256).then((ok) => {
+                                      if (ok) {
+                                        pushToast(
+                                          t('common.copied_item', { label: 'SHA-256' }),
+                                          'success'
+                                        );
+                                      }
+                                    });
+                                  }}
+                                  className="cursor-pointer rounded-sm text-left outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
+                                  data-testid="script-artifact-sha256"
+                                >
+                                  SHA-256 {activeSha256.slice(0, 16)}
+                                </button>
+                              </TooltipLabel>
+                            )}
+                          </div>
+                        </div>
+
                         {!isActiveDirty && (
-                          <>
+                          <div className="flex shrink-0 items-center gap-2">
                             <DisabledTooltipWrapper
                               reason={isBinary ? t('wizard.copy_binary_disabled_hint') : undefined}
                             >
@@ -1386,281 +1549,301 @@ export const GeneratorView: React.FC<Props> = ({
                               />
                               {t('modal.download')}
                             </Button>
-                          </>
+                          </div>
                         )}
                       </div>
-                    )}
-                  </div>
 
-                  {scriptError && (
-                    <Alert variant="destructive">
-                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-                      <AlertDescription>{formatErrorHint(scriptErrorRaw)}</AlertDescription>
-                    </Alert>
-                  )}
+                      {scriptError && (
+                        <Alert variant="destructive">
+                          <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                          <AlertDescription>{formatErrorHint(scriptErrorRaw)}</AlertDescription>
+                        </Alert>
+                      )}
 
-                  {isActiveDirty && (
-                    <p className="text-[11px] text-status-warn">
-                      {t('wizard.script_artifact_stale_desc')}
-                    </p>
-                  )}
-                </div>
+                      {isActiveDirty && (
+                        <p className="text-[11px] text-status-warn">
+                          {t('wizard.script_artifact_stale_desc')}
+                        </p>
+                      )}
+                    </div>
 
-                <ScrollArea
-                  className="min-h-0 flex-1"
-                  viewportRef={resultScrollRef}
-                  viewportClassName="flex flex-col gap-4 pt-3 pr-3 pb-8"
-                  viewportProps={{ 'data-testid': 'generator-result-scroll' }}
-                >
-                  {historyOpen && history.length > 0 && renderHistoryPanel(true)}
-
-                  {!isActiveDirty && artifacts && artifacts.length > 1 && (
-                    <div
-                      className="flex shrink-0 flex-col gap-2"
-                      data-testid="generator-multi-artifacts"
+                    <ScrollArea
+                      className="min-h-0 flex-1"
+                      viewportRef={resultScrollRef}
+                      viewportClassName="flex flex-col gap-4 pt-3 pr-3 pb-8"
+                      viewportProps={{ 'data-testid': 'generator-result-scroll' }}
                     >
-                      {artifacts.map((art, idx) => {
-                        const selected = safeArtifactIndex === idx;
-                        const byteLen =
-                          art.encoding === 'base64'
-                            ? decodedBase64ByteLength(art.content)
-                            : new TextEncoder().encode(art.content).length;
-                        return (
+                      <div
+                        className={cn(
+                          'flex shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-card',
+                          isActiveDirty && 'opacity-75'
+                        )}
+                        data-testid="generator-artifact-preview"
+                      >
+                        {!isActiveDirty && artifacts && artifacts.length > 1 && (
                           <div
-                            key={`${art.filename}-${idx}`}
-                            role="button"
-                            tabIndex={0}
-                            aria-current={selected ? 'true' : undefined}
-                            onClick={() => setActiveArtifactIndex(idx)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                setActiveArtifactIndex(idx);
-                              }
-                            }}
-                            className={cn(
-                              'flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-                              selected
-                                ? 'border-primary bg-primary/5'
-                                : 'border-border/70 bg-card hover:bg-muted/30'
-                            )}
+                            className="flex flex-wrap items-center gap-2 border-b border-border/70 bg-muted/35 px-3 py-2"
+                            data-testid="generator-multi-artifacts"
                           >
-                            <div className="flex min-w-0 items-center gap-2 font-mono">
-                              <span className="truncate font-medium text-foreground">
-                                {art.filename}
-                              </span>
-                              {byteLen > 0 && (
-                                <span className="shrink-0 text-[11px] text-muted-foreground">
-                                  {formatBytes(byteLen)}
+                            {artifacts.map((art, idx) => {
+                              const selected = safeArtifactIndex === idx;
+                              const byteLen =
+                                art.encoding === 'base64'
+                                  ? decodedBase64ByteLength(art.content)
+                                  : new TextEncoder().encode(art.content).length;
+                              return (
+                                <div
+                                  key={`${art.filename}-${idx}`}
+                                  role="button"
+                                  tabIndex={0}
+                                  aria-current={selected ? 'true' : undefined}
+                                  onClick={() => setActiveArtifactIndex(idx)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      setActiveArtifactIndex(idx);
+                                    }
+                                  }}
+                                  className={cn(
+                                    'flex max-w-full cursor-pointer items-center gap-2 rounded-md border px-2 py-1 text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                                    selected
+                                      ? 'border-primary bg-background text-foreground shadow-xs'
+                                      : 'border-border/70 bg-card/60 text-muted-foreground hover:bg-card hover:text-foreground'
+                                  )}
+                                >
+                                  <span className="truncate font-mono font-medium">
+                                    {art.filename}
+                                  </span>
+                                  {byteLen > 0 && (
+                                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                                      {formatBytes(byteLen)}
+                                    </span>
+                                  )}
+                                  <TooltipLabel content={t('modal.download')} side="top">
+                                    <Button
+                                      type="button"
+                                      size="icon-xs"
+                                      variant="ghost"
+                                      aria-label={`${t('modal.download')} ${art.filename}`}
+                                      data-testid={`generator-download-artifact-${idx}`}
+                                      disabled={scriptLoading || downloading}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleDownloadArtifact(art);
+                                      }}
+                                    >
+                                      <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
+                                    </Button>
+                                  </TooltipLabel>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-3 py-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold text-foreground">
+                              {t('gen.artifact_title')}
+                            </span>
+                            <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                              {isBinary
+                                ? t('gen.artifact_binary_badge')
+                                : textPreviewMeta.linesCount > 1
+                                  ? t('gen.artifact_lines', { count: textPreviewMeta.linesCount })
+                                  : t('gen.artifact_chars', { count: textPreviewMeta.charsCount })}
+                            </span>
+                            {isBinary &&
+                              binaryViewMode === 'hex' &&
+                              binaryPreviewMeta?.truncated && (
+                                <span className="text-[11px] text-muted-foreground">
+                                  ·{' '}
+                                  {t('gen.hex_truncated_hint', {
+                                    shown: formatBytes(HEX_PREVIEW_MAX_BYTES),
+                                    total: formatBytes(binaryPreviewMeta.totalBytes),
+                                  })}
                                 </span>
                               )}
-                            </div>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              data-testid={`generator-download-artifact-${idx}`}
-                              disabled={scriptLoading || downloading}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleDownloadArtifact(art);
-                              }}
-                            >
-                              <HugeiconsIcon
-                                icon={Download01Icon}
-                                strokeWidth={2}
-                                data-icon="inline-start"
-                              />
-                              {t('modal.download')}
-                            </Button>
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
 
-                  <div
-                    className={cn(
-                      'flex shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-card',
-                      isActiveDirty && 'opacity-75'
-                    )}
-                    data-testid="generator-artifact-preview"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-3 py-2">
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        <span className="text-xs font-semibold text-foreground">
-                          {t('gen.artifact_title')}
-                        </span>
-                        <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-                          {isBinary
-                            ? t('gen.artifact_binary_badge')
-                            : textPreviewMeta.linesCount > 1
-                              ? t('gen.artifact_lines', { count: textPreviewMeta.linesCount })
-                              : t('gen.artifact_chars', { count: textPreviewMeta.charsCount })}
-                        </span>
-                        {isBinary && binaryViewMode === 'hex' && binaryPreviewMeta?.truncated && (
-                          <span className="text-[11px] text-muted-foreground">
-                            ·{' '}
-                            {t('gen.hex_truncated_hint', {
-                              shown: formatBytes(HEX_PREVIEW_MAX_BYTES),
-                              total: formatBytes(binaryPreviewMeta.totalBytes),
-                            })}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-2">
-                        {isBinary ? (
-                          <>
-                            <SegmentedControl
-                              size="xs"
-                              value={binaryViewMode}
-                              onValueChange={(next) =>
-                                setBinaryViewMode(next === 'base64' ? 'base64' : 'hex')
-                              }
-                            >
-                              <SegmentedControlItem
-                                value="hex"
-                                data-testid="generator-binary-view-hex"
-                              >
-                                {t('gen.view_hex')}
-                              </SegmentedControlItem>
-                              <SegmentedControlItem
-                                value="base64"
-                                data-testid="generator-binary-view-base64"
-                              >
-                                {t('gen.view_base64')}
-                              </SegmentedControlItem>
-                            </SegmentedControl>
-                            {binaryViewMode === 'base64' && (
+                          <div className="flex shrink-0 items-center gap-2">
+                            {isBinary ? (
+                              <>
+                                <SegmentedControl
+                                  size="xs"
+                                  value={binaryViewMode}
+                                  onValueChange={(next) =>
+                                    setBinaryViewMode(next === 'base64' ? 'base64' : 'hex')
+                                  }
+                                >
+                                  <SegmentedControlItem
+                                    value="hex"
+                                    data-testid="generator-binary-view-hex"
+                                  >
+                                    {t('gen.view_hex')}
+                                  </SegmentedControlItem>
+                                  <SegmentedControlItem
+                                    value="base64"
+                                    data-testid="generator-binary-view-base64"
+                                  >
+                                    {t('gen.view_base64')}
+                                  </SegmentedControlItem>
+                                </SegmentedControl>
+                                {binaryViewMode === 'base64' && (
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="outline"
+                                    data-testid="generator-copy-base64-btn"
+                                    onClick={() => void handleCopyBase64()}
+                                  >
+                                    <HugeiconsIcon
+                                      icon={Copy01Icon}
+                                      strokeWidth={2}
+                                      data-icon="inline-start"
+                                    />
+                                    {t('gen.copy_base64')}
+                                  </Button>
+                                )}
+                              </>
+                            ) : (
                               <Button
                                 type="button"
                                 size="xs"
-                                variant="outline"
-                                data-testid="generator-copy-base64-btn"
-                                onClick={() => void handleCopyBase64()}
+                                variant={effectiveWrap ? 'secondary' : 'ghost'}
+                                aria-pressed={effectiveWrap}
+                                data-testid="generator-toggle-wrap-btn"
+                                onClick={() =>
+                                  setWrapOverride((prev) => !(prev ?? textPreviewMeta.autoWrap))
+                                }
                               >
-                                <HugeiconsIcon
-                                  icon={Copy01Icon}
-                                  strokeWidth={2}
-                                  data-icon="inline-start"
-                                />
-                                {t('gen.copy_base64')}
+                                {t('gen.wrap_lines')}
                               </Button>
                             )}
-                          </>
-                        ) : (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant={effectiveWrap ? 'secondary' : 'ghost'}
-                            aria-pressed={effectiveWrap}
-                            data-testid="generator-toggle-wrap-btn"
-                            onClick={() =>
-                              setWrapOverride((prev) => !(prev ?? textPreviewMeta.autoWrap))
-                            }
+                          </div>
+                        </div>
+
+                        {isBinary ? (
+                          binaryViewMode === 'hex' ? (
+                            <ScrollArea
+                              as="pre"
+                              orientation="both"
+                              className={cn(
+                                'bg-muted/10',
+                                script.deploy_guide || script.rollback_guide
+                                  ? 'max-h-[42vh] min-h-40'
+                                  : 'max-h-[64vh] min-h-48'
+                              )}
+                              viewportClassName="p-3 font-mono text-[11px] leading-relaxed whitespace-pre text-foreground select-text"
+                              viewportProps={{ 'data-testid': 'generator-artifact-hex' }}
+                              padContent={false}
+                            >
+                              {binaryPreviewMeta?.hexDump || ''}
+                            </ScrollArea>
+                          ) : (
+                            <ScrollArea
+                              as="pre"
+                              orientation="vertical"
+                              className={cn(
+                                'bg-muted/10',
+                                script.deploy_guide || script.rollback_guide
+                                  ? 'max-h-[42vh] min-h-40'
+                                  : 'max-h-[64vh] min-h-48'
+                              )}
+                              viewportClassName="p-3 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-foreground select-text"
+                              viewportProps={{ 'data-testid': 'generator-artifact-base64' }}
+                              padContent={false}
+                            >
+                              {activeRawContent}
+                            </ScrollArea>
+                          )
+                        ) : effectiveWrap ? (
+                          <ScrollArea
+                            as="pre"
+                            orientation="vertical"
+                            className={cn(
+                              'bg-muted/10',
+                              script.deploy_guide || script.rollback_guide
+                                ? 'max-h-[42vh] min-h-40'
+                                : 'max-h-[64vh] min-h-48'
+                            )}
+                            viewportClassName="p-3 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-foreground select-text"
+                            viewportProps={{ 'data-testid': 'generator-artifact-code' }}
+                            padContent={false}
                           >
-                            {t('gen.wrap_lines')}
-                          </Button>
+                            {activeRawContent}
+                          </ScrollArea>
+                        ) : (
+                          <ScrollArea
+                            orientation="both"
+                            className={cn(
+                              'bg-muted/10',
+                              script.deploy_guide || script.rollback_guide
+                                ? 'max-h-[42vh] min-h-40'
+                                : 'max-h-[64vh] min-h-48'
+                            )}
+                            viewportClassName="flex items-start p-3 font-mono text-xs leading-relaxed"
+                            viewportProps={{ 'data-testid': 'generator-artifact-code' }}
+                            padContent={false}
+                          >
+                            <div
+                              aria-hidden="true"
+                              className="shrink-0 border-r border-border/50 pr-3 text-right whitespace-pre tabular-nums text-muted-foreground/60 select-none"
+                            >
+                              {textPreviewMeta.lineNumbersText}
+                            </div>
+                            <div className="min-w-0 flex-1 pl-3 whitespace-pre text-foreground select-text">
+                              {textPreviewMeta.displayCode}
+                            </div>
+                          </ScrollArea>
                         )}
                       </div>
-                    </div>
 
-                    {isBinary ? (
-                      binaryViewMode === 'hex' ? (
-                        <ScrollArea
-                          as="pre"
-                          orientation="both"
-                          className="max-h-[44vh] min-h-44 bg-muted/10"
-                          viewportClassName="p-3 font-mono text-[11px] leading-relaxed whitespace-pre text-foreground select-text"
-                          viewportProps={{ 'data-testid': 'generator-artifact-hex' }}
-                          padContent={false}
+                      {(script.deploy_guide || script.rollback_guide) && (
+                        <Tabs
+                          key={script.sha256}
+                          defaultValue={script.deploy_guide ? 'deploy' : 'rollback'}
+                          className="flex shrink-0 flex-col gap-0 overflow-hidden rounded-xl border border-border bg-card"
                         >
-                          {binaryPreviewMeta?.hexDump || ''}
-                        </ScrollArea>
-                      ) : (
-                        <ScrollArea
-                          as="pre"
-                          orientation="vertical"
-                          className="max-h-[44vh] min-h-44 bg-muted/10"
-                          viewportClassName="p-3 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-foreground select-text"
-                          viewportProps={{ 'data-testid': 'generator-artifact-base64' }}
-                          padContent={false}
-                        >
-                          {activeRawContent}
-                        </ScrollArea>
-                      )
-                    ) : effectiveWrap ? (
-                      <ScrollArea
-                        as="pre"
-                        orientation="vertical"
-                        className="max-h-[48vh] min-h-44 bg-muted/10"
-                        viewportClassName="p-3 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-foreground select-text"
-                        viewportProps={{ 'data-testid': 'generator-artifact-code' }}
-                        padContent={false}
-                      >
-                        {activeRawContent}
-                      </ScrollArea>
-                    ) : (
-                      <ScrollArea
-                        orientation="both"
-                        className="max-h-[48vh] min-h-48 bg-muted/10"
-                        viewportClassName="flex items-start p-3 font-mono text-xs leading-relaxed"
-                        viewportProps={{ 'data-testid': 'generator-artifact-code' }}
-                        padContent={false}
-                      >
-                        <div
-                          aria-hidden="true"
-                          className="shrink-0 border-r border-border/50 pr-3 text-right whitespace-pre tabular-nums text-muted-foreground/60 select-none"
-                        >
-                          {textPreviewMeta.lineNumbersText}
-                        </div>
-                        <div className="min-w-0 flex-1 pl-3 whitespace-pre text-foreground select-text">
-                          {textPreviewMeta.displayCode}
-                        </div>
-                      </ScrollArea>
-                    )}
-                  </div>
-
-                  {(script.deploy_guide || script.rollback_guide) && (
-                    <Tabs
-                      key={script.sha256}
-                      defaultValue={script.deploy_guide ? 'deploy' : 'rollback'}
-                      className="flex shrink-0 flex-col gap-2"
-                    >
-                      <TabsList className="w-fit" aria-label={t('modal.script_tabs_aria')}>
-                        {script.deploy_guide && (
-                          <TabsTrigger value="deploy" data-testid="wizard-tab-deploy">
-                            {t('modal.tab_deploy')}
-                          </TabsTrigger>
-                        )}
-                        {script.rollback_guide && (
-                          <TabsTrigger value="rollback" data-testid="wizard-tab-rollback">
-                            {t('modal.tab_rollback')}
-                          </TabsTrigger>
-                        )}
-                      </TabsList>
-                      {script.deploy_guide && (
-                        <TabsContent value="deploy" className="mt-0">
-                          <GuideStepsBox
-                            text={script.deploy_guide}
-                            testId="wizard-inline-deploy-guide"
-                            maxHeightClass="max-h-80"
-                          />
-                        </TabsContent>
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-muted/25 px-3 py-2">
+                            <TabsList className="w-fit" aria-label={t('modal.script_tabs_aria')}>
+                              {script.deploy_guide && (
+                                <TabsTrigger value="deploy" data-testid="wizard-tab-deploy">
+                                  {t('modal.tab_deploy')}
+                                </TabsTrigger>
+                              )}
+                              {script.rollback_guide && (
+                                <TabsTrigger value="rollback" data-testid="wizard-tab-rollback">
+                                  {t('modal.tab_rollback')}
+                                </TabsTrigger>
+                              )}
+                            </TabsList>
+                          </div>
+                          {script.deploy_guide && (
+                            <TabsContent value="deploy" className="mt-0">
+                              <GuideStepsBox
+                                text={script.deploy_guide}
+                                testId="wizard-inline-deploy-guide"
+                                maxHeightClass="max-h-none"
+                                className="rounded-none border-0 bg-transparent"
+                              />
+                            </TabsContent>
+                          )}
+                          {script.rollback_guide && (
+                            <TabsContent value="rollback" className="mt-0">
+                              <GuideStepsBox
+                                text={script.rollback_guide}
+                                testId="wizard-inline-rollback-guide"
+                                maxHeightClass="max-h-none"
+                                className="rounded-none border-0 bg-transparent"
+                              />
+                            </TabsContent>
+                          )}
+                        </Tabs>
                       )}
-                      {script.rollback_guide && (
-                        <TabsContent value="rollback" className="mt-0">
-                          <GuideStepsBox
-                            text={script.rollback_guide}
-                            testId="wizard-inline-rollback-guide"
-                            maxHeightClass="max-h-80"
-                          />
-                        </TabsContent>
-                      )}
-                    </Tabs>
-                  )}
-                </ScrollArea>
+                    </ScrollArea>
+                  </>
+                )}
               </>
             )}
           </section>
@@ -1672,11 +1855,23 @@ export const GeneratorView: React.FC<Props> = ({
         javaOpts={javaOpts}
         profileId={selectedProfileId || undefined}
         onConverted={(converted, preview) => {
+          const nextStateJavaOpts = normalizeJavaOptionsForState({
+            ...javaOpts,
+            shell_tool: 'noone',
+          });
           setScriptErrorRaw(null);
           setJavaGenMode('advanced');
+          setJavaOpts(nextStateJavaOpts);
           setScript(converted);
-          setGeneratedJavaOptsKey(javaOptsKey);
-          setHistoryOpen(false);
+          setGeneratedJavaOptsKey(
+            JSON.stringify([
+              nextStateJavaOpts,
+              selectedProfile?.id || '',
+              selectedProfile?.hash || '',
+              selectedProfile?.psk_hex || '',
+            ])
+          );
+          setOutputTab('result');
           const primaryArt = converted.artifacts?.[0];
           const primaryIsBin = primaryArt?.encoding === 'base64';
           const primaryRaw = primaryArt ? primaryArt.content : converted.content;
@@ -1705,7 +1900,8 @@ export const GeneratorView: React.FC<Props> = ({
               7000
             );
           }
-          const sanitizedJavaOpts: JavaGenOptions = { ...javaOpts, shell_tool: 'noone' };
+          const sanitizedJavaOpts: JavaGenOptions =
+            normalizeJavaOptionsForRequest(nextStateJavaOpts);
           void api
             .appendGeneratorHistory({
               runtime: 'java',

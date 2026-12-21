@@ -755,6 +755,332 @@ test.describe('Real build/javagen E2E', () => {
     expect(consoleErrors).toEqual([]);
   });
 
+  test('1e. 回显模式 E2E：开关/方式/响应头校验、请求规范化、产物回显元数据与不支持组合', async ({
+    page,
+  }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+    await page.goto(server.baseURL);
+    await openNewSiteJava(page);
+    await page.getByTestId('javagen-mode-advanced').click();
+    await expect(page.getByTestId('javagen-advanced-form')).toBeVisible();
+
+    const buildOptionsToggle = page.getByTestId('javagen-build-options-toggle');
+    const buildOptionsBadge = page.getByTestId('javagen-build-options-badge');
+    await expect(buildOptionsToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(buildOptionsBadge).toHaveText('Default');
+    await buildOptionsToggle.click();
+    await expect(page.getByTestId('javagen-build-options-content')).toBeVisible();
+
+    const probeSection = page.getByTestId('javagen-probe-section');
+    const probeSwitch = page.getByTestId('javagen-probe-switch');
+    const probeFields = page.getByTestId('javagen-probe-fields');
+    const probeMethod = page.getByTestId('javagen-probe-method');
+    const respHeaderInput = page.getByTestId('javagen-probe-resp-header-name');
+    const generateBtn = page.getByTestId('javagen-generate-btn');
+
+    await expect(probeSection).toBeVisible();
+    await expect(probeSection).toContainText('Probe Mode');
+    await expect(probeSwitch).toHaveAttribute('aria-checked', 'false');
+    await expect(probeSwitch).toBeEnabled();
+    await expect(probeFields).toHaveCount(0);
+    await expect(buildOptionsBadge).toHaveText('Default');
+
+    await probeSwitch.click();
+    await expect(probeSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect(probeFields).toBeVisible();
+    await expect(probeMethod).toHaveValue('ResponseBody');
+    await expect(respHeaderInput).toHaveCount(0);
+    await expect(buildOptionsBadge).toHaveText('1 customized');
+
+    const bodyPreviewPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await generateBtn.click();
+    const bodyPreviewResp = await bodyPreviewPromise;
+    expect(bodyPreviewResp.ok()).toBeTruthy();
+    const bodyPreviewReq = bodyPreviewResp.request().postDataJSON();
+    expect(bodyPreviewReq.java_options.probe).toEqual({
+      enabled: true,
+      method: 'ResponseBody',
+    });
+    expect('resp_header_name' in bodyPreviewReq.java_options.probe).toBe(false);
+    const bodyPreview = await bodyPreviewResp.json();
+    expect(bodyPreview.script.probe).toEqual({
+      enabled: true,
+      method: 'ResponseBody',
+    });
+    expect(bodyPreview.script.deploy_guide).toContain('Probe Mode: ResponseBody\n');
+    expect(bodyPreview.script.deploy_guide.toLowerCase()).not.toContain('shell');
+    await expect(page.getByTestId('wizard-inline-deploy-guide')).toContainText(
+      'Probe Mode: ResponseBody'
+    );
+
+    await probeMethod.selectOption('ResponseHeader');
+    await expect(respHeaderInput).toBeVisible();
+    await expect(respHeaderInput).toHaveAttribute(
+      'placeholder',
+      'e.g. X-Result; random when empty'
+    );
+    expect(await respHeaderInput.getAttribute('type')).not.toBe('password');
+    await expect(respHeaderInput).toHaveValue('');
+    await expect(buildOptionsBadge).toHaveText('1 customized');
+
+    const randomHeaderPreviewPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await generateBtn.click();
+    const randomHeaderResp = await randomHeaderPreviewPromise;
+    expect(randomHeaderResp.ok()).toBeTruthy();
+    const randomHeaderReq = randomHeaderResp.request().postDataJSON();
+    expect(randomHeaderReq.java_options.probe).toEqual({
+      enabled: true,
+      method: 'ResponseHeader',
+    });
+    expect('resp_header_name' in randomHeaderReq.java_options.probe).toBe(false);
+    const randomHeaderPreview = await randomHeaderResp.json();
+    expect(randomHeaderPreview.script.probe.enabled).toBe(true);
+    expect(randomHeaderPreview.script.probe.method).toBe('ResponseHeader');
+    const randomHeader = randomHeaderPreview.script.probe.resp_header_name as string;
+    expect(randomHeader).toMatch(/^X-[!#$%&'*+.^_`|~0-9A-Za-z-]+$/);
+    expect(randomHeaderPreview.script.deploy_guide).toContain(
+      `Probe Mode: ResponseHeader (Header: ${randomHeader})\n`
+    );
+    await expect(page.getByTestId('wizard-inline-deploy-guide')).toContainText(
+      `Probe Mode: ResponseHeader (Header: ${randomHeader})`
+    );
+
+    await respHeaderInput.fill('X Bad Header');
+    await expect(page.getByTestId('javagen-probe-resp-header-name-error')).toBeVisible();
+    await expect(page.getByTestId('javagen-probe-resp-header-name-error')).toContainText(
+      'Header name may only contain letters, digits and HTTP header token characters'
+    );
+    await expect(respHeaderInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(generateBtn).toBeDisabled();
+
+    await respHeaderInput.fill('   ');
+    await expect(page.getByTestId('javagen-probe-resp-header-name-error')).toHaveCount(0);
+    await expect(generateBtn).toBeEnabled();
+    await respHeaderInput.fill('  X-Result  ');
+    await expect(page.getByTestId('javagen-probe-resp-header-name-error')).toHaveCount(0);
+    await expect(generateBtn).toBeEnabled();
+
+    const explicitHeaderPreviewPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await generateBtn.click();
+    const explicitHeaderResp = await explicitHeaderPreviewPromise;
+    expect(explicitHeaderResp.ok()).toBeTruthy();
+    const explicitHeaderReq = explicitHeaderResp.request().postDataJSON();
+    expect(explicitHeaderReq.java_options.probe).toEqual({
+      enabled: true,
+      method: 'ResponseHeader',
+      resp_header_name: 'X-Result',
+    });
+    const explicitHeaderPreview = await explicitHeaderResp.json();
+    expect(explicitHeaderPreview.script.probe).toEqual({
+      enabled: true,
+      method: 'ResponseHeader',
+      resp_header_name: 'X-Result',
+    });
+    expect(explicitHeaderPreview.script.deploy_guide).toContain(
+      'Probe Mode: ResponseHeader (Header: X-Result)\n'
+    );
+    await expect(page.getByTestId('wizard-inline-deploy-guide')).toContainText(
+      'Probe Mode: ResponseHeader (Header: X-Result)'
+    );
+
+    await probeMethod.selectOption('ResponseBody');
+    await expect(respHeaderInput).toHaveCount(0);
+    await probeMethod.selectOption('ResponseHeader');
+    await expect(respHeaderInput).toHaveValue('');
+    await probeMethod.selectOption('ResponseBody');
+
+    await probeSwitch.click();
+    await expect(probeSwitch).toHaveAttribute('aria-checked', 'false');
+    await expect(probeFields).toHaveCount(0);
+    await expect(buildOptionsBadge).toHaveText('Default');
+
+    const disabledProbePreviewPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'
+    );
+    await generateBtn.click();
+    const disabledProbeResp = await disabledProbePreviewPromise;
+    expect(disabledProbeResp.ok()).toBeTruthy();
+    const disabledProbeReq = disabledProbeResp.request().postDataJSON();
+    expect(disabledProbeReq.java_options).toBeDefined();
+    expect('probe' in disabledProbeReq.java_options).toBe(false);
+    const disabledProbePreview = await disabledProbeResp.json();
+    expect(disabledProbePreview.script.probe).toBeUndefined();
+    expect(disabledProbePreview.script.deploy_guide).not.toContain('Probe Mode');
+    await expect(page.getByTestId('wizard-inline-deploy-guide')).not.toContainText('Probe Mode');
+
+    const containerSelect = page.getByTestId('javagen-container');
+    const componentSelect = page.getByTestId('javagen-component');
+
+    await containerSelect.selectOption('spring_webflux');
+    await expect(componentSelect).toHaveValue('spring_webflux_filter');
+    await expect(probeSwitch).toBeDisabled();
+    await expect(probeSwitch).toHaveAttribute('aria-checked', 'false');
+
+    await containerSelect.selectOption('xxljob');
+    await expect(componentSelect).toHaveValue('xxljob_netty_handler');
+    await expect(probeSwitch).toBeDisabled();
+
+    await containerSelect.selectOption('tomcat');
+    await componentSelect.selectOption('agent_filter_chain');
+    await expect(probeSwitch).toBeDisabled();
+    await componentSelect.selectOption('filter');
+    await expect(probeSwitch).toBeEnabled();
+
+    await probeSwitch.click();
+    await expect(probeSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect(probeFields).toBeVisible();
+    await containerSelect.selectOption('spring_webflux');
+    await expect(probeSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect(probeSwitch).toBeEnabled();
+    await expect(page.getByTestId('javagen-probe-unsupported-error')).toBeVisible();
+    await expect(page.getByTestId('javagen-probe-unsupported-error')).toContainText(
+      'Probe mode is not supported for this container or component.'
+    );
+    await expect(generateBtn).toBeDisabled();
+    await probeSwitch.click();
+    await expect(probeSwitch).toHaveAttribute('aria-checked', 'false');
+    await expect(probeFields).toHaveCount(0);
+    await expect(page.getByTestId('javagen-probe-unsupported-error')).toHaveCount(0);
+    await expect(probeSwitch).toBeDisabled();
+    await expect(generateBtn).toBeEnabled();
+
+    await containerSelect.selectOption('tomcat');
+    await expect(probeSwitch).toBeEnabled();
+    await probeSwitch.click();
+    await expect(probeSwitch).toHaveAttribute('aria-checked', 'true');
+    await componentSelect.selectOption('agent_filter_chain');
+    await expect(page.getByTestId('javagen-probe-unsupported-error')).toBeVisible();
+    await expect(generateBtn).toBeDisabled();
+    await expect(probeSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect(probeSwitch).toBeEnabled();
+    await probeSwitch.click();
+    await expect(page.getByTestId('javagen-probe-unsupported-error')).toHaveCount(0);
+    await expect(probeFields).toHaveCount(0);
+    await expect(probeSwitch).toBeDisabled();
+    await expect(generateBtn).toBeEnabled();
+
+    expect(consoleErrors).toEqual([]);
+  });
+
+  test('1f. 编辑站点回显模式与轮换密钥 E2E：非法响应头拦截、请求规范化、产物回显元数据', async ({
+    page,
+  }) => {
+    const consoleErrors = attachConsoleErrorCollector(page);
+    await page.goto(server.baseURL);
+    await openNewSiteJava(page);
+    await page.getByTestId('generator-pair-site-btn').click();
+    await expect(page.getByTestId('create-site-modal')).toBeVisible();
+    await page.getByTestId('create-site-name').fill('JavaGen Probe Edit Site');
+    const createPromise = page.waitForResponse(
+      (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('create-site-submit').click();
+    const createResp = await createPromise;
+    expect(createResp.status()).toBe(201);
+    const siteId: string = (await createResp.json()).site.id;
+
+    await page.getByTestId('nav-home').click();
+    await page.getByTestId(`site-actions-menu-${siteId}`).click();
+    const getSitePromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}`) && r.request().method() === 'GET'
+    );
+    await page.getByTestId(`edit-site-${siteId}`).click();
+    expect((await getSitePromise).ok()).toBeTruthy();
+    await expect(page.getByTestId('edit-site-modal')).toBeVisible();
+
+    await switchEditSiteTab(page, 'script');
+    await page.getByTestId('javagen-mode-advanced').click();
+    const buildOptionsToggle = page.getByTestId('javagen-build-options-toggle');
+    if ((await buildOptionsToggle.getAttribute('aria-expanded')) !== 'true') {
+      await buildOptionsToggle.click();
+    }
+    const probeSwitch = page.getByTestId('javagen-probe-switch');
+    await expect(probeSwitch).toBeEnabled();
+    await probeSwitch.click();
+    await expect(probeSwitch).toHaveAttribute('aria-checked', 'true');
+    await page.getByTestId('javagen-probe-method').selectOption('ResponseHeader');
+
+    const respHeaderInput = page.getByTestId('javagen-probe-resp-header-name');
+    const generateBtn = page.getByTestId('javagen-generate-btn');
+    await respHeaderInput.fill('X Bad Header');
+    await expect(page.getByTestId('javagen-probe-resp-header-name-error')).toBeVisible();
+    await expect(generateBtn).toBeDisabled();
+
+    let rotateRequestCount = 0;
+    page.on('request', (req) => {
+      if (req.url().endsWith(`/api/sites/${siteId}/rotate-key`)) rotateRequestCount += 1;
+    });
+    await page.getByTestId('rotate-key-btn').click();
+    await page.getByRole('button', { name: 'Confirm Key Rotation' }).click();
+    await expect(page.getByTestId('edit-site-modal')).toBeVisible();
+    await expect(
+      page.getByTestId('edit-site-modal').locator('[data-slot="alert"]').filter({
+        hasText: 'Header name may only contain letters, digits and HTTP header token characters',
+      })
+    ).toBeVisible();
+    expect(rotateRequestCount).toBe(0);
+
+    await respHeaderInput.fill('  X-Edit  ');
+    await expect(page.getByTestId('javagen-probe-resp-header-name-error')).toHaveCount(0);
+    await expect(generateBtn).toBeEnabled();
+    const editPreviewPromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}/script`) && r.request().method() === 'POST'
+    );
+    await generateBtn.click();
+    const editPreviewResp = await editPreviewPromise;
+    expect(editPreviewResp.ok()).toBeTruthy();
+    const editPreviewReq = editPreviewResp.request().postDataJSON();
+    expect(editPreviewReq.java_options.probe).toEqual({
+      enabled: true,
+      method: 'ResponseHeader',
+      resp_header_name: 'X-Edit',
+    });
+    const editPreviewData = await editPreviewResp.json();
+    expect(editPreviewData.probe).toEqual({
+      enabled: true,
+      method: 'ResponseHeader',
+      resp_header_name: 'X-Edit',
+    });
+    expect(editPreviewData.deploy_guide).toContain('Probe Mode: ResponseHeader (Header: X-Edit)\n');
+    await expect(page.getByTestId('deploy-guide-box')).toContainText(
+      'Probe Mode: ResponseHeader (Header: X-Edit)'
+    );
+
+    const rotatePromise = page.waitForResponse(
+      (r) => r.url().endsWith(`/api/sites/${siteId}/rotate-key`) && r.request().method() === 'POST'
+    );
+    await page.getByTestId('rotate-key-btn').click();
+    await page.getByRole('button', { name: 'Confirm Key Rotation' }).click();
+    const rotateResp = await rotatePromise;
+    expect(rotateResp.ok()).toBeTruthy();
+    const rotateReq = rotateResp.request().postDataJSON();
+    expect(rotateReq.java_options.probe).toEqual({
+      enabled: true,
+      method: 'ResponseHeader',
+      resp_header_name: 'X-Edit',
+    });
+    const rotateData = await rotateResp.json();
+    expect(rotateData.probe).toEqual({
+      enabled: true,
+      method: 'ResponseHeader',
+      resp_header_name: 'X-Edit',
+    });
+    expect(rotateData.deploy_guide).toContain('Probe Mode: ResponseHeader (Header: X-Edit)\n');
+    await expect(page.getByTestId('key-rotated-redeploy-banner')).toBeVisible();
+    await expect(page.getByTestId('deploy-guide-box')).toContainText(
+      'Probe Mode: ResponseHeader (Header: X-Edit)'
+    );
+    expect(rotateRequestCount).toBe(1);
+
+    expect(consoleErrors).toEqual([]);
+  });
+
   test('2. 表单联动与回归防线 E2E：Container/Component 联动、脏状态一致性、New/Custom PSK 重生成、切回 Builtin 不报错', async ({ page }) => {
     const consoleErrors = attachConsoleErrorCollector(page);
     await page.goto(server.baseURL);

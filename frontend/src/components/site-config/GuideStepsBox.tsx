@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { CheckmarkCircle02Icon, Copy01Icon } from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
 
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -125,7 +126,8 @@ export const GuideStepsBox: React.FC<{
   text: string;
   testId: string;
   maxHeightClass?: string;
-}> = ({ text, testId, maxHeightClass = 'max-h-[60vh]' }) => {
+  className?: string;
+}> = ({ text, testId, maxHeightClass = 'max-h-[60vh]', className }) => {
   const { t } = useI18n();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -160,7 +162,7 @@ export const GuideStepsBox: React.FC<{
   return (
     <ScrollArea
       orientation="both"
-      className={`rounded-xl border border-border/60 bg-muted/30 ${maxHeightClass}`}
+      className={cn('rounded-xl border border-border/60 bg-muted/30', maxHeightClass, className)}
       viewportClassName="flex flex-col gap-2 p-4 text-xs leading-relaxed text-foreground select-text"
       viewportProps={{ 'data-testid': testId }}
       padContent={false}
