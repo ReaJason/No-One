@@ -125,14 +125,6 @@ func (s *Server) handleListJavaContainerHistory(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
-func (s *Server) handleDeleteJavaContainerHistory(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.DeleteJavaContainerHistory(r.Context(), r.PathValue("id"), r.PathValue("entryId")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
 func (s *Server) handleGetSitePluginsCache(w http.ResponseWriter, r *http.Request) {
 	limit, ok := parsePositiveLimitParam(r, store.DefaultPluginHistoryLimit)
 	if !ok {
@@ -145,12 +137,4 @@ func (s *Server) handleGetSitePluginsCache(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
-}
-
-func (s *Server) handleClearSitePluginsCache(w http.ResponseWriter, r *http.Request) {
-	if err := s.app.ClearSitePluginsCache(r.Context(), r.PathValue("id")); err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }

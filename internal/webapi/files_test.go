@@ -2,6 +2,7 @@ package webapi_test
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,9 +16,11 @@ import (
 	"sync"
 	"testing"
 
+	"noone/internal/app"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
+	"noone/internal/comm/sessiontest"
 )
 
 func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
@@ -300,5 +303,147 @@ func TestFileUploadDownloadAndLimitsIntegration(t *testing.T) {
 		if !rr.IsBinary || rr.NextOffset != int64(wantLimit) || rr.BytesRead != wantLimit || len(rr.ContentHex) != wantLimit*2 {
 			t.Fatalf("limit=%d got is_binary=%v next_offset=%d bytes_read=%d hex_len=%d", wantLimit, rr.IsBinary, rr.NextOffset, rr.BytesRead, len(rr.ContentHex))
 		}
+	}
+}
+
+func TestFileArchivePackEndpointIntegration(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	h := srv.Handler()
+
+	psk := generateTestPSK(t)
+	existingOutput := "/sandbox/already.zip"
+	ts, _ := sessiontest.NewServer(t, psk, func(_ context.Context, req map[string]any) map[string]any {
+		if ntlv.ScalarString(req["op"]) != session.OpPluginExec {
+			return map[string]any{"status": "error", "error": "unexpected_op"}
+		}
+		if ntlv.ScalarString(req["plugin_id"]) != "archive.pack" {
+			return map[string]any{"status": "error", "error": "unexpected_plugin"}
+		}
+		args, _ := req["args"].(map[string]any)
+		output := ntlv.ScalarString(args["output"])
+		overwrite := ntlv.ScalarString(args["overwrite"])
+		if output == existingOutput && overwrite != "1" {
+			return map[string]any{
+				"status":      "ok",
+				"runtime":     "java",
+				"plugin_id":   "archive.pack",
+				"plugin_ver":  "1.0.0",
+				"duration_ms": int64(4),
+				"data": map[string]any{
+					"ok":            "0",
+					"error_code":    "output_exists",
+					"error_message": "output already exists: " + output,
+				},
+			}
+		}
+		return map[string]any{
+			"status":      "ok",
+			"runtime":     "java",
+			"plugin_id":   "archive.pack",
+			"plugin_ver":  "1.0.0",
+			"duration_ms": int64(15),
+			"data": map[string]any{
+				"ok":          "1",
+				"archive":     output,
+				"format":      "zip",
+				"files":       "3",
+				"directories": "1",
+				"skipped":     "0",
+				"size":        "4096",
+				"sha256":      strings.Repeat("ab", 32),
+				"duration_ms": "15",
+			},
+		}
+	})
+
+	javaSite, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+		Name:     "Archive-Java-Site",
+		Runtime:  "java",
+		Endpoint: ts.URL,
+		PSKHex:   hex.EncodeToString(psk),
+	})
+	if err != nil {
+		t.Fatalf("CreateSite java: %v", err)
+	}
+	phpSite, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+		Name:     "Archive-PHP-Site",
+		Runtime:  "php",
+		Endpoint: ts.URL,
+		PSKHex:   hex.EncodeToString(psk),
+	})
+	if err != nil {
+		t.Fatalf("CreateSite php: %v", err)
+	}
+	aspSite, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+		Name:     "Archive-ASP-Site",
+		Runtime:  "asp",
+		Endpoint: ts.URL,
+		PSKHex:   hex.EncodeToString(psk),
+	})
+	if err != nil {
+		t.Fatalf("CreateSite asp: %v", err)
+	}
+
+	postArchive := func(siteID string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:18760/api/sites/"+siteID+"/files/archive", bytes.NewReader(raw))
+		req.Header.Set("X-NoOne-Token", token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Success on Java and PHP sites
+	okRec := postArchive(javaSite.ID, map[string]any{
+		"paths":  []string{"/sandbox/a.txt", "/sandbox/dir"},
+		"output": "/sandbox/bundle.zip",
+		"level":  6,
+	})
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("POST /files/archive success = %d body=%s", okRec.Code, okRec.Body.String())
+	}
+	var okResp app.FileArchiveResponse
+	if err := json.Unmarshal(okRec.Body.Bytes(), &okResp); err != nil {
+		t.Fatalf("decode archive response: %v", err)
+	}
+	if okResp.Archive != "/sandbox/bundle.zip" || okResp.Files != 3 || okResp.Directories != 1 || okResp.Size != 4096 {
+		t.Fatalf("unexpected archive response: %+v", okResp)
+	}
+
+	phpRec := postArchive(phpSite.ID, map[string]any{
+		"paths":  []string{"/sandbox/a.txt"},
+		"output": "/sandbox/php_bundle.zip",
+	})
+	if phpRec.Code != http.StatusOK {
+		t.Fatalf("POST /files/archive php = %d body=%s", phpRec.Code, phpRec.Body.String())
+	}
+
+	// archive.pack from File Manager must NOT record into site_plugin_history
+	pluginCache, err := svc.GetSitePluginsCache(context.Background(), javaSite.ID, 50)
+	if err != nil {
+		t.Fatalf("GetSitePluginsCache: %v", err)
+	}
+	if len(pluginCache.History) != 0 {
+		t.Fatalf("expected file.archive not to write site_plugin_history, got %d entries", len(pluginCache.History))
+	}
+
+	// 2. output_exists maps to 409 already_exists
+	conflictRec := postArchive(javaSite.ID, map[string]any{
+		"paths":     []string{"/sandbox/a.txt"},
+		"output":    existingOutput,
+		"overwrite": false,
+	})
+	if conflictRec.Code != http.StatusConflict || !strings.Contains(conflictRec.Body.String(), `"already_exists"`) {
+		t.Fatalf("POST /files/archive conflict = %d body=%s", conflictRec.Code, conflictRec.Body.String())
+	}
+
+	// 3. Classic ASP site returns 403 unsupported_runtime
+	aspRec := postArchive(aspSite.ID, map[string]any{
+		"paths":  []string{"/sandbox/a.txt"},
+		"output": "/sandbox/bundle.zip",
+	})
+	if aspRec.Code != http.StatusForbidden || !strings.Contains(aspRec.Body.String(), `"unsupported_runtime"`) {
+		t.Fatalf("POST /files/archive asp = %d body=%s", aspRec.Code, aspRec.Body.String())
 	}
 }

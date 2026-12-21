@@ -1070,21 +1070,6 @@ func (s *Store) ListPluginActionHistory(ctx context.Context, siteID string, limi
 	return out, rows.Err()
 }
 
-func (s *Store) ClearSitePluginCache(ctx context.Context, siteID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM site_plugin_snapshots WHERE site_id = ?`, siteID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM site_plugin_history WHERE site_id = ?`, siteID); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 // ==================== Java Container History ====================
 
 func (s *Store) AppendJavaContainerHistory(ctx context.Context, entry JavaContainerHistoryEntry, maxPerSite int) (*JavaContainerHistoryEntry, error) {
@@ -1185,21 +1170,6 @@ func (s *Store) ListJavaContainerHistory(ctx context.Context, siteID string, lim
 		out = append(out, item)
 	}
 	return out, rows.Err()
-}
-
-func (s *Store) DeleteJavaContainerHistory(ctx context.Context, siteID, entryID string) error {
-	res, err := s.db.ExecContext(ctx,
-		`DELETE FROM site_java_container_history WHERE site_id = ? AND id = ?`,
-		siteID, entryID,
-	)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // ==================== Aggregated Cache Summary ====================

@@ -596,9 +596,4 @@ func TestSchema10To11MigrationPreservesLegacySitePSKAndDeleteHistoryErrNotFound(
 	if err != nil || gotB.PSKHex != sharedSiteBPSK || gotB.TrafficProfileHash != "hash-shared-v2" {
 		t.Fatalf("s-shared-b after metadata sync = %+v err=%v, want PSK %q", gotB, err, sharedSiteBPSK)
 	}
-
-	// DeleteJavaContainerHistory on missing entry returns store.ErrNotFound (not sql.ErrNoRows).
-	if err := reopened.DeleteJavaContainerHistory(ctx, "s-custom", "missing-entry"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("DeleteJavaContainerHistory missing = %v, want ErrNotFound", err)
-	}
 }

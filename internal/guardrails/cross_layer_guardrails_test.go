@@ -503,25 +503,30 @@ func validateHistoryAndFrontendBoundaries(storeMethods []string, routes []webapi
 		if strings.Contains(lower, "httprepeater") && strings.Contains(lower, "history") && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
 			violations = append(violations, fmt.Sprintf("store method %s violates append-only HTTP repeater history policy", name))
 		}
-		if (strings.Contains(lower, "generatorhistory") || strings.Contains(lower, "procnethistory") || strings.Contains(lower, "javacontainerhistory")) &&
+		if strings.Contains(lower, "javacontainer") && strings.Contains(lower, "history") && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
+			violations = append(violations, fmt.Sprintf("store method %s violates append-only Java container history policy", name))
+		}
+		if strings.Contains(lower, "plugin") && (strings.Contains(lower, "history") || strings.Contains(lower, "cache")) && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
+			violations = append(violations, fmt.Sprintf("store method %s violates append-only plugin history policy", name))
+		}
+		if (strings.Contains(lower, "generatorhistory") || strings.Contains(lower, "procnethistory")) &&
 			(strings.Contains(lower, "clear") || strings.Contains(lower, "purge") || strings.Contains(lower, "deleteall")) {
 			violations = append(violations, fmt.Sprintf("store method %s violates no-bulk-clear history policy", name))
 		}
 	}
 
 	allowedSingleDeleteHistories := map[string]bool{
-		"DELETE /api/generator/history/{entryId}":                 true,
-		"DELETE /api/sites/{id}/procnet/history/{entryId}":        true,
-		"DELETE /api/sites/{id}/java-container/history/{entryId}": true,
-		"DELETE /api/sites/{id}/database/history/{entryId}":       true,
-		"DELETE /api/sites/{id}/database/history":                 true,
+		"DELETE /api/generator/history/{entryId}":           true,
+		"DELETE /api/sites/{id}/procnet/history/{entryId}":  true,
+		"DELETE /api/sites/{id}/database/history/{entryId}": true,
+		"DELETE /api/sites/{id}/database/history":           true,
 	}
 	for _, rt := range routes {
 		if rt.Method != http.MethodDelete {
 			continue
 		}
 		pat := rt.Pattern()
-		if strings.Contains(rt.Path, "/history") && !allowedSingleDeleteHistories[pat] {
+		if (strings.Contains(rt.Path, "/history") || strings.Contains(rt.Path, "/plugins/cache")) && !allowedSingleDeleteHistories[pat] {
 			violations = append(violations, fmt.Sprintf("route %q violates history deletion boundary", pat))
 		}
 	}

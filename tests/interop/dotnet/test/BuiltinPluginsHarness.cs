@@ -237,6 +237,51 @@ public static class BuiltinPluginsHarness
                         return 36;
                     }
                 }
+                else if (path.IndexOf("ArchivePack", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    string subDir = Path.Combine(root, "pack_dir");
+                    Directory.CreateDirectory(subDir);
+                    File.WriteAllText(Path.Combine(subDir, "alpha.txt"), "dotnet-archive-alpha");
+                    string zipPath = Path.Combine(root, "bundle_" + Path.GetFileNameWithoutExtension(path) + ".zip");
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "action", "compress" },
+                        { "paths", subDir },
+                        { "output", zipPath },
+                        { "format", "zip" },
+                        { "level", "6" },
+                        { "overwrite", "0" },
+                        { "include_root", "1" },
+                        { "allowed_roots", root }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 37;
+                    if (!Equals(output["ok"], "1") || !File.Exists(zipPath))
+                    {
+                        Console.Error.WriteLine("archive.pack compress failed: " + (output.ContainsKey("error_message") ? output["error_message"] : "no_error"));
+                        return 38;
+                    }
+                    byte[] zipRaw = File.ReadAllBytes(zipPath);
+                    if (zipRaw.Length < 22 || zipRaw[0] != 0x50 || zipRaw[1] != 0x4B || zipRaw[2] != 0x03 || zipRaw[3] != 0x04)
+                    {
+                        Console.Error.WriteLine("archive.pack output is not a valid PKZIP archive");
+                        return 39;
+                    }
+                    string shaStr = output.ContainsKey("sha256") ? Convert.ToString(output["sha256"]) : "";
+                    if (shaStr.Length != 64 || !Equals(output["files"], "1"))
+                    {
+                        Console.Error.WriteLine("archive.pack metadata mismatch: sha256=" + shaStr + " files=" + (output.ContainsKey("files") ? output["files"] : "null"));
+                        return 40;
+                    }
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 41;
+                    if (!Equals(output["ok"], "0") || !Equals(output["error_code"], "output_exists"))
+                    {
+                        Console.Error.WriteLine("archive.pack overwrite=0 expected output_exists");
+                        return 42;
+                    }
+                    if (!plugin.Equals(new object[] { "close" })) return 43;
+                }
                 else
                 {
                     argsMap = new Dictionary<string, object> { { "cmd", "printf nested-dotnet" }, { "cwd", root }, { "timeout_ms", 5000 } };

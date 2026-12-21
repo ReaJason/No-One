@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/md5"
@@ -109,6 +110,9 @@ func runNodeFullPluginsSuite(
 	})
 	t.Run("db_inspector", func(t *testing.T) {
 		assertNodeMatrixDBInspector(t, ctx, env, actor, siteID)
+	})
+	t.Run("archive_pack", func(t *testing.T) {
+		assertNodeMatrixArchivePack(t, ctx, env, actor, siteID, target.version)
 	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertNodeMatrixPluginLifecycle(t, ctx, env, actor, siteID, target.expectedPluginVariants, openPort)
@@ -1185,6 +1189,7 @@ func assertNodeMatrixPluginLifecycle(
 		assets.PluginIDHttpRepeater,
 		assets.PluginIDDBManager,
 		assets.PluginIDDBInspector,
+		assets.PluginIDArchivePack,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)
@@ -1218,5 +1223,76 @@ func assertNodeMatrixPluginLifecycle(
 	})
 	if err != nil || !slices.Contains(res.OpenPorts, openPort) {
 		t.Fatalf("ScanPorts after unload+reload failed: res=%+v err=%v", res, err)
+	}
+}
+
+func assertNodeMatrixArchivePack(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	version string,
+) {
+	t.Helper()
+	safeVer := strings.NewReplacer(".", "-", "/", "-", ":", "-").Replace(version)
+	workDir := fmt.Sprintf("/tmp/noone-node-archive-%s-%d", safeVer, time.Now().UnixNano())
+	roots := []string{workDir}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = env.svc.FileDelete(cleanCtx, actor, siteID, fsmanager.DeleteRequest{Path: workDir, Recursive: true, AllowedRoots: roots})
+	})
+
+	if _, err := env.svc.FileMkdir(ctx, actor, siteID, fsmanager.MkdirRequest{Path: workDir + "/dir/sub", CreateParents: true, AllowedRoots: roots}); err != nil {
+		t.Fatalf("archive FileMkdir: %v", err)
+	}
+	for p, content := range map[string]string{
+		workDir + "/dir/a.txt":     "alpha-node",
+		workDir + "/dir/sub/b.txt": "beta-node",
+		workDir + "/single.txt":    "single-node",
+	} {
+		if _, err := env.svc.FileWrite(ctx, actor, siteID, fsmanager.WriteRequest{Path: p, Content: []byte(content), CreateParents: true, Overwrite: true, AllowedRoots: roots}); err != nil {
+			t.Fatalf("archive FileWrite(%s): %v", p, err)
+		}
+	}
+
+	output := workDir + "/bundle.zip"
+	resp, err := env.svc.FilePackArchive(ctx, actor, siteID, app.FileArchiveRequest{
+		Paths:        []string{workDir + "/dir", workDir + "/single.txt"},
+		Output:       output,
+		Overwrite:    true,
+		AllowedRoots: roots,
+	})
+	if err != nil {
+		t.Fatalf("FilePackArchive: %v", err)
+	}
+	if resp.Archive != output || resp.Files != 3 || resp.Size <= 0 || len(resp.SHA256) != 64 {
+		t.Fatalf("unexpected FilePackArchive response: %+v", resp)
+	}
+	readResp, err := env.svc.FileRead(ctx, actor, siteID, fsmanager.ReadRequest{Path: output, Mode: "bytes", Offset: 0, Limit: 1 << 20, AllowedRoots: roots})
+	if err != nil {
+		t.Fatalf("archive FileRead: %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(readResp.Content), int64(len(readResp.Content)))
+	if err != nil {
+		t.Fatalf("archive result is not a valid zip: %v", err)
+	}
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+	}
+	for _, want := range []string{"dir/a.txt", "dir/sub/b.txt", "single.txt"} {
+		if !names[want] {
+			t.Fatalf("archive missing entry %q in %v", want, names)
+		}
+	}
+	if _, err := env.svc.FilePackArchive(ctx, actor, siteID, app.FileArchiveRequest{
+		Paths:        []string{workDir + "/dir"},
+		Output:       output,
+		Overwrite:    false,
+		AllowedRoots: roots,
+	}); err == nil || !strings.Contains(err.Error(), "already_exists") {
+		t.Fatalf("expected already_exists when overwrite=false, got err=%v", err)
 	}
 }

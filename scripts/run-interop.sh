@@ -173,7 +173,8 @@ if command -v dotnet >/dev/null; then
     internal/assets/dist/plugins/FsManagerPlugin_net8_unix.dll internal/assets/dist/plugins/CmdExecPlugin_net8_unix.dll internal/assets/dist/plugins/PortScanPlugin_net8.dll \
     "internal/assets/dist/plugins/ProcNetPlugin_net8_${dotnet_os_suffix}.dll" internal/assets/dist/plugins/HttpRepeaterPlugin_net8.dll \
     internal/assets/dist/plugins/DbManagerPlugin.dll internal/assets/dist/plugins/DbManagerPlugin_net8.dll \
-    internal/assets/dist/plugins/DbInspectorPlugin.dll internal/assets/dist/plugins/DbInspectorPlugin_net8.dll
+    internal/assets/dist/plugins/DbInspectorPlugin.dll internal/assets/dist/plugins/DbInspectorPlugin_net8.dll \
+    internal/assets/dist/plugins/ArchivePackPlugin.dll internal/assets/dist/plugins/ArchivePackPlugin_net8.dll
   dotnet_harness tests/interop/dotnet/test/StageHarness.csproj \
     internal/assets/dist/NoOneConnector.dll internal/assets/dist/mux/NoOneMuxEngine.dll
   dotnet_harness tests/interop/dotnet/test/MuxHarness.csproj \

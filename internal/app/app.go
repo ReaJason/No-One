@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -3501,6 +3502,308 @@ func (s *Service) FileSetAttributes(ctx context.Context, actor Actor, siteID str
 	return resp, nil
 }
 
+type FileArchiveRequest struct {
+	Paths        []string `json:"paths"`
+	Output       string   `json:"output"`
+	Format       string   `json:"format,omitempty"`
+	Level        *int     `json:"level,omitempty"`
+	Overwrite    bool     `json:"overwrite,omitempty"`
+	IncludeRoot  *bool    `json:"include_root,omitempty"`
+	AllowedRoots []string `json:"-"`
+}
+
+type FileArchiveResponse struct {
+	Archive     string `json:"archive"`
+	Format      string `json:"format"`
+	Files       int    `json:"files"`
+	Directories int    `json:"directories"`
+	Skipped     int    `json:"skipped"`
+	Size        int64  `json:"size"`
+	SHA256      string `json:"sha256"`
+	DurationMS  int64  `json:"duration_ms"`
+}
+
+func (s *Service) FilePackArchive(ctx context.Context, actor Actor, siteID string, req FileArchiveRequest) (*FileArchiveResponse, error) {
+	cleanPaths := make([]string, 0, len(req.Paths))
+	for _, p := range req.Paths {
+		if cleaned := sanitizePath(p); cleaned != "" {
+			cleanPaths = append(cleanPaths, cleaned)
+		}
+	}
+	output := sanitizePath(req.Output)
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	if format == "" {
+		format = "zip"
+	}
+	level := 6
+	if req.Level != nil {
+		level = *req.Level
+	}
+	includeRoot := true
+	if req.IncludeRoot != nil {
+		includeRoot = *req.IncludeRoot
+	}
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeFileWrite, req.AllowedRoots)
+	params := map[string]any{
+		"paths":        cleanPaths,
+		"path_count":   len(cleanPaths),
+		"output":       output,
+		"format":       format,
+		"level":        level,
+		"overwrite":    req.Overwrite,
+		"include_root": includeRoot,
+	}
+	if len(cleanPaths) == 0 {
+		err := fmt.Errorf("%w: paths is required", ErrInvalidInput)
+		s.logActivityWithDetails(ctx, actor, "file.archive", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive creation rejected due to missing input paths",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	if output == "" {
+		err := fmt.Errorf("%w: output is required", ErrInvalidInput)
+		s.logActivityWithDetails(ctx, actor, "file.archive", siteID, "", "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Archive creation rejected due to missing output path",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
+	if format != "zip" {
+		err := fmt.Errorf("%w: unsupported archive format %q (supported: zip)", ErrInvalidInput, format)
+		s.logActivityWithDetails(ctx, actor, "file.archive", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive creation rejected due to unsupported format",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	if level < 0 || level > 9 {
+		err := fmt.Errorf("%w: compression level must be between 0 and 9", ErrInvalidInput)
+		s.logActivityWithDetails(ctx, actor, "file.archive", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive creation rejected due to invalid compression level",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	if len(req.AllowedRoots) > 0 {
+		for _, p := range cleanPaths {
+			if err := fsmanager.CheckAllowedRoots(p, req.AllowedRoots); err != nil {
+				s.logActivityWithDetails(ctx, actor, "file.archive", siteID, p, "deny", errorCodeOf(err), &store.ActivityDetails{
+					Summary:    "Archive creation rejected by allowed_roots boundary",
+					Params:     params,
+					TargetPath: p,
+					AuthScope:  authScope,
+					Result:     errorResultDetails(err),
+					HighRisk:   true,
+				})
+				return nil, err
+			}
+		}
+		if err := fsmanager.CheckAllowedRoots(output, req.AllowedRoots); err != nil {
+			s.logActivityWithDetails(ctx, actor, "file.archive", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Archive creation rejected by allowed_roots boundary",
+				Params:     params,
+				TargetPath: output,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(err),
+				HighRisk:   true,
+			})
+			return nil, err
+		}
+	}
+
+	timeout := max(s.fileTimeout, 66*time.Second)
+	call, err := s.newRemotePluginClient(ctx, siteID, timeout)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.archive", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive creation denied or failed",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	defer call.cancel()
+	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+
+	payload, entry, pluginVer, _, err := s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, assets.PluginIDArchivePack)
+	if err != nil {
+		if errors.Is(err, assets.ErrUnsupportedRuntime) {
+			fErr := &fsmanager.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("archive.pack plugin is not available for runtime %q", site.Runtime)}
+			s.logActivityWithDetails(ctx, actor, "file.archive", site.ID, output, "deny", fErr.Code, &store.ActivityDetails{
+				Summary:    "Archive creation unsupported on site runtime",
+				Params:     params,
+				TargetPath: output,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(fErr),
+				HighRisk:   true,
+			})
+			return nil, fErr
+		}
+		s.logActivityWithDetails(ctx, actor, "file.archive", site.ID, output, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive creation failed to resolve plugin artifact",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+
+	overwriteFlag := "0"
+	if req.Overwrite {
+		overwriteFlag = "1"
+	}
+	includeRootFlag := "0"
+	if includeRoot {
+		includeRootFlag = "1"
+	}
+	args := map[string]any{
+		"action":       []byte("compress"),
+		"paths":        []byte(strings.Join(cleanPaths, "\n")),
+		"output":       []byte(output),
+		"format":       []byte(format),
+		"level":        []byte(strconv.Itoa(level)),
+		"overwrite":    []byte(overwriteFlag),
+		"include_root": []byte(includeRootFlag),
+	}
+	if len(req.AllowedRoots) > 0 {
+		args["allowed_roots"] = []byte(strings.Join(req.AllowedRoots, "\n"))
+	}
+
+	resp, err := pc.InvokePlugin(reqCtx, session.PluginExecRequest{
+		PluginID:    assets.PluginIDArchivePack,
+		PluginVer:   pluginVer,
+		Payload:     payload,
+		ForceInline: false,
+		Entry:       entry,
+		Args:        args,
+		TimeoutMS:   builtinPluginExecDefaultTimeoutMS(assets.PluginIDArchivePack),
+	})
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, "file.archive", site.ID, output, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive creation failed",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
+	if !resp.OK {
+		pErr := &session.PluginError{Code: resp.ErrorCode, Detail: resp.ErrorMessage, Runtime: resp.Runtime}
+		s.logActivityWithDetails(ctx, actor, "file.archive", site.ID, output, "allow", errorCodeOf(pErr), &store.ActivityDetails{
+			Summary:    "Archive creation failed",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(pErr),
+			HighRisk:   true,
+		})
+		return nil, pErr
+	}
+	if ntlv.ScalarString(resp.Data["ok"]) != "1" {
+		code := strings.TrimSpace(ntlv.ScalarString(resp.Data["error_code"]))
+		if code == "output_exists" {
+			code = "already_exists"
+		}
+		if code == "" {
+			code = "io_error"
+		}
+		msg := strings.TrimSpace(ntlv.ScalarString(resp.Data["error_message"]))
+		if msg == "" {
+			msg = code
+		}
+		fErr := &fsmanager.Error{Code: code, Message: msg}
+		s.logActivityWithDetails(ctx, actor, "file.archive", site.ID, output, decisionForFileErr(fErr), fErr.Code, &store.ActivityDetails{
+			Summary:    "Archive creation failed",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(fErr),
+			HighRisk:   true,
+		})
+		return nil, fErr
+	}
+
+	archivePath := sanitizePath(ntlv.ScalarString(resp.Data["archive"]))
+	if archivePath == "" {
+		archivePath = output
+	}
+	if len(req.AllowedRoots) > 0 {
+		if err := fsmanager.CheckAllowedRoots(archivePath, req.AllowedRoots); err != nil {
+			s.logActivityWithDetails(ctx, actor, "file.archive", site.ID, archivePath, "deny", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Archive output path rejected by allowed_roots boundary",
+				Params:     params,
+				TargetPath: archivePath,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(err),
+				HighRisk:   true,
+			})
+			return nil, err
+		}
+	}
+	archiveFormat := strings.TrimSpace(ntlv.ScalarString(resp.Data["format"]))
+	if archiveFormat == "" {
+		archiveFormat = format
+	}
+	filesCount, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["files"])))
+	dirsCount, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["directories"])))
+	skippedCount, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(resp.Data["skipped"])))
+	sizeBytes, _ := strconv.ParseInt(strings.TrimSpace(ntlv.ScalarString(resp.Data["size"])), 10, 64)
+	durationMS, _ := strconv.ParseInt(strings.TrimSpace(ntlv.ScalarString(resp.Data["duration_ms"])), 10, 64)
+	if durationMS <= 0 {
+		durationMS = resp.DurationMS
+	}
+	out := &FileArchiveResponse{
+		Archive:     archivePath,
+		Format:      archiveFormat,
+		Files:       filesCount,
+		Directories: dirsCount,
+		Skipped:     skippedCount,
+		Size:        sizeBytes,
+		SHA256:      strings.TrimSpace(ntlv.ScalarString(resp.Data["sha256"])),
+		DurationMS:  durationMS,
+	}
+	s.logActivityWithDetails(ctx, actor, "file.archive", site.ID, archivePath, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Created remote archive",
+		Params:     params,
+		TargetPath: archivePath,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"archive":     out.Archive,
+			"format":      out.Format,
+			"files":       out.Files,
+			"directories": out.Directories,
+			"skipped":     out.Skipped,
+			"size":        out.Size,
+			"sha256":      out.SHA256,
+			"duration_ms": out.DurationMS,
+		},
+		HighRisk: true,
+	})
+	return out, nil
+}
+
 // ==================== Command Execution & Remote Plugin Manager ====================
 
 type remotePluginCall struct {
@@ -4391,9 +4694,27 @@ func (s *Service) AppendHTTPRepeaterHistory(ctx context.Context, siteID string, 
 	return s.store.AppendHTTPRepeaterHistory(ctx, entry, store.DefaultHTTPRepeaterHistoryLimit)
 }
 
+const (
+	PluginCategoryBuiltin   = "builtin"
+	PluginCategoryExtension = "extension"
+)
+
+func BuiltinPluginCategory(pluginID string) string {
+	switch strings.TrimSpace(pluginID) {
+	case assets.PluginIDEgressProbe,
+		assets.PluginIDMemoryDump,
+		assets.PluginIDBytecodeLoader,
+		assets.PluginIDShiroKey:
+		return PluginCategoryExtension
+	default:
+		return PluginCategoryBuiltin
+	}
+}
+
 type BuiltinPluginDescriptor struct {
 	PluginID    string `json:"plugin_id"`
 	PluginVer   string `json:"plugin_ver"`
+	Category    string `json:"category"`
 	Variant     string `json:"variant,omitempty"`
 	Description string `json:"description"`
 	Supported   bool   `json:"supported"`
@@ -4422,6 +4743,7 @@ type LoadSitePluginInput struct {
 }
 
 type ExecSitePluginInput struct {
+	BuiltinID     string            `json:"builtin_id,omitempty"`
 	PluginID      string            `json:"plugin_id"`
 	PluginVer     string            `json:"plugin_ver,omitempty"`
 	Entry         string            `json:"entry,omitempty"`
@@ -4478,7 +4800,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{procnet.PluginID, procnet.PluginVer, "Process list and network port collection with PID correlation and gzip transport across all 5 runtimes"},
 		{httprepeater.PluginID, httprepeater.PluginVer, "HTTP/HTTPS request builder and repeater executing from target host across all 5 runtimes"},
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
-		{assets.PluginIDArchivePack, "1.0.0", "Compress one or more target files or directories into a ZIP archive (Java)"},
+		{assets.PluginIDArchivePack, "1.0.0", "Compress one or more target files or directories into a ZIP archive across Java, PHP, .NET, and Node.js"},
 		{assets.PluginIDEgressProbe, "1.0.0", "Custom TCP, UDP, ICMP and DNS egress probes from the Java target (TCP/UDP/DNS use in-process sockets; ICMP spawns the system ping subprocess)"},
 		{assets.PluginIDMemoryDump, "1.0.0", "Dump the Java heap to an hprof file on the target host using HotSpotDiagnosticMXBean"},
 		{assets.PluginIDBytecodeLoader, "1.0.0", "Load supplied class bytecode and invoke a method, returning the result or exception"},
@@ -4501,6 +4823,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		builtins = append(builtins, BuiltinPluginDescriptor{
 			PluginID:    sp.id,
 			PluginVer:   sp.ver,
+			Category:    BuiltinPluginCategory(sp.id),
 			Variant:     variantID,
 			Description: sp.desc,
 			Supported:   aerr == nil,
@@ -4728,7 +5051,25 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 }
 
 func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string, in ExecSitePluginInput) (*ExecSitePluginResponse, error) {
+	bid := strings.TrimSpace(in.BuiltinID)
 	pid := strings.TrimSpace(in.PluginID)
+	if bid != "" {
+		if privilege.IsInternalPluginID(bid) {
+			err := internalPrivilegePluginError()
+			s.logActivity(ctx, actor, "plugin.exec", siteID, bid, "deny", err.Code)
+			return nil, err
+		}
+		if javacontainer.IsInternalPluginID(bid) {
+			err := fmt.Errorf("%w: internal java.container layer plugin cannot be executed directly", ErrInvalidInput)
+			s.logActivity(ctx, actor, "plugin.exec", siteID, bid, "deny", errorCodeOf(err))
+			return nil, err
+		}
+		if pid == "" {
+			pid = bid
+		} else if pid != bid {
+			return nil, fmt.Errorf("%w: plugin_id %q must match builtin_id %q", ErrInvalidInput, pid, bid)
+		}
+	}
 	if pid == "" {
 		return nil, fmt.Errorf("%w: plugin_id is required", ErrInvalidInput)
 	}
@@ -4743,29 +5084,40 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		return nil, err
 	}
 	var payload []byte
-	if rawB64 := strings.TrimSpace(in.PayloadBase64); rawB64 != "" {
-		var err error
-		payload, err = base64.StdEncoding.DecodeString(rawB64)
-		if err != nil {
-			return nil, fmt.Errorf("%w: invalid payload_base64", ErrInvalidInput)
+	if bid == "" {
+		if rawB64 := strings.TrimSpace(in.PayloadBase64); rawB64 != "" {
+			var err error
+			payload, err = base64.StdEncoding.DecodeString(rawB64)
+			if err != nil {
+				return nil, fmt.Errorf("%w: invalid payload_base64", ErrInvalidInput)
+			}
 		}
 	}
 	hasInlinePayload := len(payload) > 0
-	effectiveCache := in.Cache || !hasInlinePayload
-	execParams := map[string]any{
-		"plugin_id":     pid,
-		"plugin_ver":    strings.TrimSpace(in.PluginVer),
-		"arg_keys":      sortedMapKeys(in.Args),
-		"payload_bytes": len(payload),
-		"cache":         effectiveCache,
-		"timeout_ms":    in.TimeoutMS,
-	}
+	effectiveCache := bid != "" || in.Cache || !hasInlinePayload
+	pluginVer := strings.TrimSpace(in.PluginVer)
+	entry := strings.TrimSpace(in.Entry)
+	forceInline := hasInlinePayload && !in.Cache
 	timeoutMS := in.TimeoutMS
+	if timeoutMS == 0 && bid != "" {
+		timeoutMS = builtinPluginExecDefaultTimeoutMS(bid)
+	}
 	if timeoutMS == 0 {
 		timeoutMS = 10000
 	}
 	if timeoutMS > maxAdvancedPluginExecTimeoutMS {
 		timeoutMS = maxAdvancedPluginExecTimeoutMS
+	}
+	execParams := map[string]any{
+		"plugin_id":     pid,
+		"plugin_ver":    pluginVer,
+		"arg_keys":      sortedMapKeys(in.Args),
+		"payload_bytes": len(payload),
+		"cache":         effectiveCache,
+		"timeout_ms":    timeoutMS,
+	}
+	if bid != "" {
+		execParams["builtin_id"] = bid
 	}
 	timeout := max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+6*time.Second)
 	call, err := s.newRemotePluginClient(ctx, siteID, timeout)
@@ -4780,7 +5132,32 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		return nil, err
 	}
 	defer call.cancel()
-	reqCtx, site, pc := call.ctx, call.site, call.sess
+	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+
+	if bid != "" {
+		var variantID string
+		payload, entry, pluginVer, variantID, err = s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, bid)
+		if err != nil {
+			if errors.Is(err, assets.ErrUnsupportedRuntime) {
+				err = fmt.Errorf("%w: builtin %s not supported for runtime %s", ErrInvalidInput, bid, site.Runtime)
+			}
+			s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{
+				Summary:    "Plugin execution failed to resolve builtin artifact",
+				Params:     execParams,
+				TargetPath: pid,
+				Result:     errorResultDetails(err),
+				HighRisk:   true,
+			})
+			return nil, err
+		}
+		execParams["plugin_ver"] = pluginVer
+		execParams["payload_bytes"] = len(payload)
+		if variantID != "" {
+			execParams["variant"] = variantID
+		}
+		effectiveCache = true
+		forceInline = false
+	}
 
 	args := make(map[string]any, len(in.Args))
 	for k, v := range in.Args {
@@ -4791,24 +5168,27 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 
 	execReqRecord := map[string]any{
 		"plugin_id":  pid,
-		"plugin_ver": strings.TrimSpace(in.PluginVer),
+		"plugin_ver": pluginVer,
 		"args":       in.Args,
 		"cache":      effectiveCache,
 		"timeout_ms": timeoutMS,
 	}
+	if bid != "" {
+		execReqRecord["builtin_id"] = bid
+	}
 	execStarted := time.Now()
 	resp, err := pc.InvokePlugin(reqCtx, session.PluginExecRequest{
 		PluginID:    pid,
-		PluginVer:   strings.TrimSpace(in.PluginVer),
+		PluginVer:   pluginVer,
 		Payload:     payload,
-		ForceInline: hasInlinePayload && !in.Cache,
-		Entry:       strings.TrimSpace(in.Entry),
+		ForceInline: forceInline,
+		Entry:       entry,
 		Args:        args,
 		TimeoutMS:   timeoutMS,
 	})
 	execWallMS := time.Since(execStarted).Milliseconds()
 	if err != nil {
-		s.recordPluginActionHistory(site.ID, "exec", pid, strings.TrimSpace(in.PluginVer), execWallMS, execReqRecord, nil, err)
+		s.recordPluginActionHistory(site.ID, "exec", pid, pluginVer, execWallMS, execReqRecord, nil, err)
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Plugin execution failed",
 			Params:     execParams,
@@ -4821,7 +5201,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 
 	if !resp.OK {
 		err = &session.PluginError{Code: resp.ErrorCode, Detail: resp.ErrorMessage, Runtime: resp.Runtime}
-		s.recordPluginActionHistory(site.ID, "exec", pid, strings.TrimSpace(in.PluginVer), resp.DurationMS, execReqRecord, nil, err)
+		s.recordPluginActionHistory(site.ID, "exec", pid, pluginVer, resp.DurationMS, execReqRecord, nil, err)
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{Summary: "Plugin execution failed", Params: execParams, TargetPath: pid, Result: errorResultDetails(err), HighRisk: true})
 		return nil, err
 	}

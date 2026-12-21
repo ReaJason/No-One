@@ -406,6 +406,12 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'file:write',
   },
   {
+    name: 'file_archive',
+    description: 'Compress remote files or directories into a ZIP archive within allowed roots',
+    category: 'file_write',
+    required_scope: 'file:write',
+  },
+  {
     name: 'exec_command',
     description: 'Execute a shell command on the remote host',
     category: 'cmd_exec',

@@ -393,6 +393,52 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     assert.strictEqual(inspObj.runtime.language, 'nodejs');
     assert(inspJsonRaw.includes('interopPlainPass!'), 'node db.inspector omitted plaintext credential');
     assert.strictEqual(request({ op: 'plugin_unload', plugin_id: 'db.inspector' }).unloaded, 1);
+
+    const archivePayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'archive_pack', 'node', 'archive_pack.js'));
+    const packDir = path.join(temp, 'pack_src');
+    fs.mkdirSync(path.join(packDir, 'nested'), { recursive: true });
+    fs.writeFileSync(path.join(packDir, 'nested', 'hello.txt'), 'node-archive-pack-body', 'utf8');
+    const zipOut = path.join(temp, 'interop_bundle.zip');
+    const packRes = request({
+      op: 'plugin_exec',
+      plugin_id: 'archive.pack',
+      plugin_ver: '1.0.0',
+      payload: archivePayload,
+      cache: true,
+      args: {
+        action: 'compress',
+        paths: packDir,
+        output: zipOut,
+        format: 'zip',
+        level: '6',
+        overwrite: '0',
+        include_root: '1',
+        allowed_roots: temp,
+      },
+    });
+    assert.strictEqual(packRes.status, 'ok');
+    assert.strictEqual(packRes.data.ok, '1');
+    assert.strictEqual(packRes.data.files, '1');
+    const zipBytes = fs.readFileSync(zipOut);
+    assert(zipBytes.length > 22 && zipBytes[0] === 0x50 && zipBytes[1] === 0x4b && zipBytes[2] === 0x03 && zipBytes[3] === 0x04, 'node archive.pack output is not PKZIP');
+    assert(zipBytes.includes(Buffer.from('pack_src/nested/hello.txt')), 'node archive.pack missing entry name');
+    assert.strictEqual(packRes.data.sha256, crypto.createHash('sha256').update(zipBytes).digest('hex'), 'node archive.pack sha256 mismatch');
+    const packExistsRes = request({
+      op: 'plugin_exec',
+      plugin_id: 'archive.pack',
+      plugin_ver: '1.0.0',
+      args: {
+        action: 'compress',
+        paths: packDir,
+        output: zipOut,
+        overwrite: '0',
+        allowed_roots: temp,
+      },
+    });
+    assert.strictEqual(packExistsRes.status, 'ok');
+    assert.strictEqual(packExistsRes.data.ok, '0');
+    assert.strictEqual(packExistsRes.data.error_code, 'output_exists');
+    assert.strictEqual(request({ op: 'plugin_unload', plugin_id: 'archive.pack' }).unloaded, 1);
   } finally {
     await new Promise((resolve) => openSrv.close(resolve));
     fs.rmSync(temp, { recursive: true, force: true });

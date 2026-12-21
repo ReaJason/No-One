@@ -296,7 +296,6 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/java-container":                             {http.MethodPost, "/api/sites/missing-site/java-container", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-container/remove":                      {http.MethodPost, "/api/sites/missing-site/java-container/remove", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/java-container/history":                      {http.MethodGet, "/api/sites/missing-site/java-container/history", "", "", http.StatusNotFound, "not_found"},
-		"DELETE /api/sites/{id}/java-container/history/{entryId}":         {http.MethodDelete, "/api/sites/missing-site/java-container/history/missing-entry", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/cache/summary":                               {http.MethodGet, "/api/sites/missing-site/cache/summary", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/http-repeater":                              {http.MethodPost, "/api/sites/missing-site/http-repeater", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/http-repeater/preview":                      {http.MethodPost, "/api/sites/missing-site/http-repeater/preview", `{}`, "application/json", http.StatusNotFound, "not_found"},
@@ -316,6 +315,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/files/mkdir":                                {http.MethodPost, "/api/sites/missing-site/files/mkdir", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/files/rename":                               {http.MethodPost, "/api/sites/missing-site/files/rename", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/files/attributes":                           {http.MethodPost, "/api/sites/missing-site/files/attributes", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/files/archive":                              {http.MethodPost, "/api/sites/missing-site/files/archive", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/files/transfers":                             {http.MethodGet, "/api/sites/missing-site/files/transfers", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/files/transfers/{taskId}":                    {http.MethodGet, "/api/sites/missing-site/files/transfers/missing-task", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/files/transfers/upload":                     {http.MethodPost, "/api/sites/missing-site/files/transfers/upload", "", "", http.StatusNotFound, "not_found"},
@@ -334,7 +334,6 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"PUT /api/sites/{id}/privilege/preferences":                       {http.MethodPut, "/api/sites/missing-site/privilege/preferences", `{}`, "application/json", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/plugins":                                     {http.MethodGet, "/api/sites/missing-site/plugins", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/plugins/cache":                               {http.MethodGet, "/api/sites/missing-site/plugins/cache", "", "", http.StatusNotFound, "not_found"},
-		"DELETE /api/sites/{id}/plugins/cache":                            {http.MethodDelete, "/api/sites/missing-site/plugins/cache", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/plugins/load":                               {http.MethodPost, "/api/sites/missing-site/plugins/load", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/logs/tail":                                   {http.MethodGet, "/api/sites/missing-site/logs/tail", "", "", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/plugins/unload":                             {http.MethodPost, "/api/sites/missing-site/plugins/unload", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
@@ -711,6 +710,9 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/files/attributes": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/attributes", []byte(`{"path":"/tmp/a.txt","mode":420}`), "application/json")
 		},
+		"POST /api/sites/{id}/files/archive": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/archive", []byte(`{"paths":["/tmp/a.txt"],"output":"/tmp/a.zip"}`), "application/json")
+		},
 		"POST /api/sites/{id}/files/transfers/upload": func() {
 			body, ct := makeUploadBody()
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/files/transfers/upload", body, ct)
@@ -1001,6 +1003,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/files/mkdir",
 		"POST /api/sites/{id}/files/rename",
 		"POST /api/sites/{id}/files/attributes",
+		"POST /api/sites/{id}/files/archive",
 		"POST /api/sites/{id}/files/transfers/upload",
 		"POST /api/sites/{id}/files/transfers/download",
 		"POST /api/sites/{id}/files/transfers/{taskId}/cancel",

@@ -1672,6 +1672,24 @@ func (s *Server) handleFileSetAttributes(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleFileArchive(w http.ResponseWriter, r *http.Request) {
+	var body app.FileArchiveRequest
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	if len(body.Paths) == 0 || strings.TrimSpace(body.Output) == "" {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "paths and output are required")
+		return
+	}
+	resp, err := s.app.FilePackArchive(r.Context(), app.AdminActor(), r.PathValue("id"), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 // ==================== Command Terminal & Remote Plugin Manager ====================
 
 func (s *Server) handleCmdExec(w http.ResponseWriter, r *http.Request) {
@@ -2389,9 +2407,9 @@ func writeErr(w http.ResponseWriter, err error) {
 		switch fe.Code {
 		case "path_not_found":
 			status = http.StatusNotFound
-		case "permission_denied":
+		case "permission_denied", "unsupported_runtime":
 			status = http.StatusForbidden
-		case "already_exists", "dir_not_empty":
+		case "already_exists", "output_exists", "dir_not_empty":
 			status = http.StatusConflict
 		case "payload_too_large":
 			status = http.StatusRequestEntityTooLarge

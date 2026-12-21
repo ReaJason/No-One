@@ -17,6 +17,7 @@ var (
 		assets.PluginIDHttpRepeater: "node16-universal",
 		assets.PluginIDDBManager:    "node16-universal",
 		assets.PluginIDDBInspector:  "node16-universal",
+		assets.PluginIDArchivePack:  "node16-universal",
 	}
 	node20LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:  "node16-universal",
@@ -27,6 +28,7 @@ var (
 		assets.PluginIDHttpRepeater: "node16-universal",
 		assets.PluginIDDBManager:    "node16-universal",
 		assets.PluginIDDBInspector:  "node16-universal",
+		assets.PluginIDArchivePack:  "node16-universal",
 	}
 )
 

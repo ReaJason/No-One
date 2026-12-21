@@ -87,13 +87,6 @@ func (s *Service) ListJavaContainerHistory(ctx context.Context, siteID string, l
 	return s.store.ListJavaContainerHistory(ctx, siteID, limit)
 }
 
-func (s *Service) DeleteJavaContainerHistory(ctx context.Context, siteID, entryID string) error {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
-		return err
-	}
-	return s.store.DeleteJavaContainerHistory(ctx, siteID, entryID)
-}
-
 func (s *Service) GetSitePluginsCache(ctx context.Context, siteID string, limit int) (*SitePluginsCacheResponse, error) {
 	if _, err := s.store.GetSite(ctx, siteID); err != nil {
 		return nil, err
@@ -110,13 +103,6 @@ func (s *Service) GetSitePluginsCache(ctx context.Context, siteID string, limit 
 		Snapshot: snap,
 		History:  history,
 	}, nil
-}
-
-func (s *Service) ClearSitePluginsCache(ctx context.Context, siteID string) error {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
-		return err
-	}
-	return s.store.ClearSitePluginCache(ctx, siteID)
 }
 
 // ==================== Automatic Action Cache Recorders ====================

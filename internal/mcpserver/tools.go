@@ -187,7 +187,7 @@ type downloadScriptArgs struct {
 	SiteID           string                  `json:"site_id" jsonschema:"Target site ID"`
 	SaveAs           string                  `json:"save_as,omitempty" jsonschema:"Optional relative path inside workspace downloads/scripts directory (defaults to <site_id>/<filename>)"`
 	Profile          string                  `json:"profile,omitempty" jsonschema:"Optional deployment profile ID"`
-	JavaOptions      *javagen.JavaOptions    `json:"java_options,omitempty" jsonschema:"Optional advanced Java generation options (container, component, server_version, target_jdk, debug, by_pass_java_module, shrink, lambda_suffix, static_initialize, injector_helper_class_name, obfuscation, obfuscation_scope, packer, url_pattern, class_name, traffic_match, traffic_profile); components include javax and Jakarta variants (e.g. Filter/JakartaFilter, Valve/JakartaValve, Listener/JakartaListener, Servlet/JakartaServlet, Interceptor/JakartaInterceptor, ControllerHandler/JakartaControllerHandler, RawWebSocket/JakartaRawWebSocket), agent injectors, Jetty Customizer, and Spring WebFlux WebFilter/NettyHandler/HandlerMethod/HandlerFunction"`
+	JavaOptions      *javagen.JavaOptions    `json:"java_options,omitempty" jsonschema:"Optional advanced Java generation options (container, component, server_version, target_jdk, debug, by_pass_java_module, shrink, lambda_suffix, static_initialize, injector_helper_class_name, obfuscation, obfuscation_scope, packer, url_pattern, class_name, traffic_match, traffic_profile, probe ({enabled, method: ResponseBody|ResponseHeader, resp_header_name})); components include javax and Jakarta variants (e.g. Filter/JakartaFilter, Valve/JakartaValve, Listener/JakartaListener, Servlet/JakartaServlet, Interceptor/JakartaInterceptor, ControllerHandler/JakartaControllerHandler, RawWebSocket/JakartaRawWebSocket), agent injectors, Jetty Customizer, and Spring WebFlux WebFilter/NettyHandler/HandlerMethod/HandlerFunction"`
 	TrafficProfile   *traffic.TrafficProfile `json:"traffic_profile,omitempty" jsonschema:"Optional explicit target HTTP traffic profile for script compilation without mutating the site active profile"`
 	TrafficProfileID string                  `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
 	IncludeContent   bool                    `json:"include_content,omitempty" jsonschema:"If true, also include the full script text in the tool response (default false; script is always written to local_path)"`
@@ -364,6 +364,16 @@ type fileDeleteArgs struct {
 	SiteID    string `json:"site_id" jsonschema:"Target site ID (requires per-site file:write authorization)"`
 	Path      string `json:"path" jsonschema:"Remote file or directory path"`
 	Recursive bool   `json:"recursive,omitempty" jsonschema:"Recursively delete directory (default false)"`
+}
+
+type fileArchiveArgs struct {
+	SiteID      string   `json:"site_id" jsonschema:"Target site ID (requires per-site file:write authorization)"`
+	Paths       []string `json:"paths" jsonschema:"One or more remote file or directory paths to include in the archive"`
+	Output      string   `json:"output" jsonschema:"Destination remote .zip archive file path"`
+	Format      string   `json:"format,omitempty" jsonschema:"Archive format (default zip)"`
+	Level       *int     `json:"level,omitempty" jsonschema:"Compression level from 0 (store) to 9 (best compression), default 6"`
+	Overwrite   bool     `json:"overwrite,omitempty" jsonschema:"If true, overwrite an existing archive at output (default false)"`
+	IncludeRoot *bool    `json:"include_root,omitempty" jsonschema:"If true (default), preserve top-level directory names inside the archive"`
 }
 
 type execCommandArgs struct {
@@ -577,6 +587,9 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 				}
 				if dl.Script.ConnectionPatch != nil {
 					out["connection_patch"] = dl.Script.ConnectionPatch
+				}
+				if dl.Script.Probe != nil {
+					out["probe"] = dl.Script.Probe
 				}
 				if args.IncludeContent {
 					out["content"] = dl.Script.Content
@@ -1532,6 +1545,35 @@ func (s *Server) fileWriteTools() []ToolSpec {
 				resp, err := s.app.FileDelete(ctx, actor, args.SiteID, fsmanager.DeleteRequest{
 					Path:         args.Path,
 					Recursive:    args.Recursive,
+					AllowedRoots: roots,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"file_archive",
+			"Compress one or more remote files or directories into a ZIP archive within authorized roots (archive.pack plugin; denied by default unless file:write is authorized for this site in NoOne Desktop).",
+			"file_write",
+			app.ScopeFileWrite,
+			[]string{"file.archive", "mcp.file_archive"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args fileArchiveArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				roots, denied := s.authorizePluginTool(ctx, actor, "file_archive", args.SiteID, args.Output, app.ScopeFileWrite)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.FilePackArchive(ctx, actor, args.SiteID, app.FileArchiveRequest{
+					Paths:        args.Paths,
+					Output:       args.Output,
+					Format:       args.Format,
+					Level:        args.Level,
+					Overwrite:    args.Overwrite,
+					IncludeRoot:  args.IncludeRoot,
 					AllowedRoots: roots,
 				})
 				if err != nil {

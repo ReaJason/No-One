@@ -41,6 +41,7 @@ $diag = file_get_contents($plugins . 'diag_sys_info/php/diag_sys_info.php');
 $portScan = file_get_contents($plugins . 'port_scan/php/port_scan.php');
 $dbManager = file_get_contents($plugins . 'db_manager/php/db_manager.php');
 $dbInspector = file_get_contents($plugins . 'db_inspector/php/db_inspector.php');
+$archivePack = file_get_contents($plugins . 'archive_pack/php/archive_pack.php');
 $nested = array('options' => array('path' => $dir, 'page_size' => 10, 'sort' => 'name'), 'metadata' => array('tags' => array('nested', 'binary')));
 $list = callPlugin($node, array('_name' => 'fs_list', 'op' => 'plugin_exec', 'plugin_id' => 'fs.manager', 'plugin_ver' => '1.1.0', 'payload' => new NoOneBytes($fs), 'sha256' => new NoOneBytes(hash('sha256', $fs, true)), 'cache' => true, 'args' => array('action' => 'list', 'path' => $dir, 'page_size' => 10, 'options' => array('sort' => 'name'))), $now, $counter);
 $listedEntries = json_decode($list['data']['entries'], true);
@@ -218,6 +219,20 @@ if (isset($dbInsp['data']['rj'])) {
 assertPlugin(is_array($dbInspObj) && $dbInspObj['kind'] === 'site_db_inspection' && $dbInspObj['runtime']['language'] === 'php', 'php db.inspector payload mismatch');
 assertPlugin(strpos($dbInspRaw, 'interopPlainPass!') !== false, 'php db.inspector omitted plaintext credential');
 callPlugin($node, array('_name' => 'db_inspector_unload', 'op' => 'plugin_unload', 'plugin_id' => 'db.inspector'), $now, $counter);
+
+$packZip = $dir . '/php_interop_bundle.zip';
+$packRes = callPlugin($node, array('_name' => 'archive_pack', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'payload' => new NoOneBytes($archivePack), 'sha256' => new NoOneBytes(hash('sha256', $archivePack, true)), 'cache' => true, 'args' => array('action' => 'compress', 'paths' => $path, 'output' => $packZip, 'format' => 'zip', 'level' => '6', 'overwrite' => '0', 'include_root' => '1', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($packRes['data']['ok'] === '1', 'php archive.pack failed: ' . json_encode($packRes['data']));
+assertPlugin($packRes['data']['files'] === '1', 'php archive.pack file count mismatch');
+assertPlugin(file_exists($packZip), 'php archive.pack zip missing');
+$zipRaw = file_get_contents($packZip);
+assertPlugin(substr($zipRaw, 0, 4) === "PK\x03\x04", 'php archive.pack invalid PKZIP signature');
+assertPlugin(strpos($zipRaw, 'binary.dat') !== false, 'php archive.pack missing binary.dat entry');
+assertPlugin($packRes['data']['sha256'] === hash('sha256', $zipRaw), 'php archive.pack sha256 mismatch');
+$packDup = callPlugin($node, array('_name' => 'archive_pack_exists', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'compress', 'paths' => $path, 'output' => $packZip, 'overwrite' => '0', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($packDup['data']['ok'] === '0' && $packDup['data']['error_code'] === 'output_exists', 'php archive.pack overwrite=0 expected output_exists');
+callPlugin($node, array('_name' => 'archive_pack_unload', 'op' => 'plugin_unload', 'plugin_id' => 'archive.pack'), $now, $counter);
+@unlink($packZip);
 @unlink($envFile);
 unlink($path); rmdir($dir);
 file_put_contents($outPath, json_encode(array('runtime_name' => 'PHP ' . PHP_VERSION . ' (NNEP/2.0)', 'responses' => $responses)));

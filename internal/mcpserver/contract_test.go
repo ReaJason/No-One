@@ -372,6 +372,7 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"file_write":                {"site_id": siteID, "path": "/tmp/a.txt", "content": "x"},
 		"file_upload":               {"site_id": siteID, "path": "/tmp/a.txt", "content_base64": "aGk="},
 		"file_delete":               {"site_id": siteID, "path": "/tmp/a.txt"},
+		"file_archive":              {"site_id": siteID, "paths": []any{"/tmp/a.txt"}, "output": "/tmp/out.zip"},
 		"exec_command":              {"site_id": siteID, "cmd": "id"},
 		"get_site_privilege_status": {"site_id": siteID},
 		"elevate_site":              {"site_id": siteID},

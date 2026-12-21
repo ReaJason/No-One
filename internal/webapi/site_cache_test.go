@@ -129,6 +129,9 @@ func TestSiteCacheEndpointsAndHTTPRepeaterFullResponseReplay(t *testing.T) {
 		"/api/sites/" + site.ID + "/procnet/history",
 		"/api/sites/" + site.ID + "/http-repeater/history",
 		"/api/sites/" + site.ID + "/http-repeater/history/entry-id",
+		"/api/sites/" + site.ID + "/java-container/history",
+		"/api/sites/" + site.ID + "/java-container/history/entry-id",
+		"/api/sites/" + site.ID + "/plugins/cache",
 	} {
 		rec = doReq(http.MethodDelete, ep, nil)
 		if rec.Code != http.StatusNotFound {

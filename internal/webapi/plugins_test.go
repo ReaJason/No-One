@@ -666,3 +666,128 @@ func TestBuiltinPluginVariantSelectionAcrossRuntimes(t *testing.T) {
 		})
 	}
 }
+
+func TestPluginCategoriesAndBuiltinExecHistory(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	h := srv.Handler()
+
+	psk := generateTestPSK(t)
+	ts, _ := sessiontest.NewServer(t, psk, func(_ context.Context, req map[string]any) map[string]any {
+		switch ntlv.ScalarString(req["op"]) {
+		case session.OpPluginList:
+			return map[string]any{
+				"status":            "ok",
+				"runtime":           "java",
+				"cache_mode":        "classloader_lru",
+				"cache_count":       int64(0),
+				"cache_cap":         int64(16),
+				"cache_bytes":       int64(0),
+				"cache_max_bytes":   int64(1048576),
+				"max_payload_bytes": int64(262144),
+				"plugins":           "",
+			}
+		case session.OpPluginExec:
+			pid := ntlv.ScalarString(req["plugin_id"])
+			payload, _ := req["payload"].([]byte)
+			if len(payload) == 0 {
+				return map[string]any{"status": "error", "error_code": session.ErrCodePluginNotStaged, "error": "missing payload"}
+			}
+			args, _ := req["args"].(map[string]any)
+			return map[string]any{
+				"status":      "ok",
+				"runtime":     "java",
+				"plugin_id":   pid,
+				"plugin_ver":  ntlv.ScalarString(req["plugin_ver"]),
+				"cache_hit":   false,
+				"duration_ms": int64(12),
+				"data": map[string]any{
+					"ok":        "1",
+					"action":    ntlv.ScalarString(args["action"]),
+					"heap_used": "1048576",
+					"heap_max":  "67108864",
+					"vm_name":   "OpenJDK 64-Bit Server VM",
+				},
+			}
+		default:
+			return map[string]any{"status": "error", "error": "unknown_op"}
+		}
+	})
+
+	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+		Name:     "Java-Extension-Plugin-Site",
+		Runtime:  "java",
+		Endpoint: ts.URL,
+		PSKHex:   hex.EncodeToString(psk),
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	doReq := func(method, path string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		var rdr io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		}
+		req := httptest.NewRequest(method, "http://127.0.0.1:18760"+path, rdr)
+		req.Header.Set("X-NoOne-Token", token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	listRec := doReq(http.MethodGet, "/api/sites/"+site.ID+"/plugins", nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("GET /plugins = %d body=%s", listRec.Code, listRec.Body.String())
+	}
+	var listResp app.SitePluginsResponse
+	if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode SitePluginsResponse: %v", err)
+	}
+	catByID := make(map[string]string, len(listResp.Builtins))
+	for _, b := range listResp.Builtins {
+		catByID[b.PluginID] = b.Category
+	}
+	for _, extID := range []string{"net.egress_probe", "java.memory_dump", "java.shiro_key", "java.bytecode"} {
+		if catByID[extID] != app.PluginCategoryExtension {
+			t.Errorf("plugin %s category = %q, want %q", extID, catByID[extID], app.PluginCategoryExtension)
+		}
+	}
+	for _, builtinID := range []string{"diag.sys_info", "fs.manager", "archive.pack", "cmd.exec", "java.container", "db.manager", "db.inspector"} {
+		if catByID[builtinID] != app.PluginCategoryBuiltin {
+			t.Errorf("plugin %s category = %q, want %q", builtinID, catByID[builtinID], app.PluginCategoryBuiltin)
+		}
+	}
+
+	// Single-step builtin_id exec stages + executes and persists action history
+	execRec := doReq(http.MethodPost, "/api/sites/"+site.ID+"/plugins/exec", map[string]any{
+		"builtin_id": "java.memory_dump",
+		"args":       map[string]string{"action": "info"},
+	})
+	if execRec.Code != http.StatusOK {
+		t.Fatalf("POST /plugins/exec builtin_id = %d body=%s", execRec.Code, execRec.Body.String())
+	}
+	var execResp app.ExecSitePluginResponse
+	if err := json.Unmarshal(execRec.Body.Bytes(), &execResp); err != nil {
+		t.Fatalf("decode exec response: %v", err)
+	}
+	if execResp.PluginID != "java.memory_dump" || execResp.Result["ok"] != "1" || execResp.Result["heap_used"] != "1048576" {
+		t.Fatalf("unexpected exec response: %+v", execResp)
+	}
+
+	cacheRec := doReq(http.MethodGet, "/api/sites/"+site.ID+"/plugins/cache", nil)
+	if cacheRec.Code != http.StatusOK {
+		t.Fatalf("GET /plugins/cache = %d body=%s", cacheRec.Code, cacheRec.Body.String())
+	}
+	var cacheResp app.SitePluginsCacheResponse
+	if err := json.Unmarshal(cacheRec.Body.Bytes(), &cacheResp); err != nil {
+		t.Fatalf("decode cache response: %v", err)
+	}
+	if len(cacheResp.History) != 1 || cacheResp.History[0].PluginID != "java.memory_dump" || cacheResp.History[0].Action != "exec" {
+		t.Fatalf("unexpected plugin history: %+v", cacheResp.History)
+	}
+}

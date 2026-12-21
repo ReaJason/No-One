@@ -62,6 +62,7 @@ var (
 		assets.PluginIDHttpRepeater: "php53-universal",
 		assets.PluginIDDBManager:    "php53-universal",
 		assets.PluginIDDBInspector:  "php53-universal",
+		assets.PluginIDArchivePack:  "php53-universal",
 	}
 	php80LinuxPluginVariants = map[string]string{
 		assets.PluginIDDiagSysInfo:  "php53-universal",
@@ -72,6 +73,7 @@ var (
 		assets.PluginIDHttpRepeater: "php53-universal",
 		assets.PluginIDDBManager:    "php53-universal",
 		assets.PluginIDDBInspector:  "php53-universal",
+		assets.PluginIDArchivePack:  "php53-universal",
 	}
 )
 

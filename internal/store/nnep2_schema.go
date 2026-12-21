@@ -250,7 +250,7 @@ func (s *Store) seedBuiltinCapabilities() error {
 		{
 			PluginID: "archive.pack", Version: "1.0.0",
 			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
-			SupportedRuntimes: []string{"java"},
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["compress"]},"paths":{"type":"string","description":"Newline-separated input paths"},"output":{"type":"string"},"format":{"type":"string","enum":["zip"]},"level":{"type":"integer","minimum":0,"maximum":9},"overwrite":{"type":"string"},"include_root":{"type":"string"},"allowed_roots":{"type":"string"}}}`,
 		},
 		{

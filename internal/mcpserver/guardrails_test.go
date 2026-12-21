@@ -160,13 +160,14 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"send_http_request":         {"site_id": siteID, "url": "http://127.0.0.1:8080/health"},
 		"list_java_components":      {"site_id": siteID},
 		"remove_java_component":     {"site_id": siteID, "type": "filter", "context_path": "/", "name": "TestFilter"},
-		"run_target_toolkit":        {"site_id": siteID, "plugin_id": "archive.pack"},
+		"run_target_toolkit":        {"site_id": siteID, "plugin_id": "java.memory_dump"},
 		"file_list":                 {"site_id": siteID, "path": "/sandbox"},
 		"file_read":                 {"site_id": siteID, "path": "/sandbox/a.txt"},
 		"file_download":             {"site_id": siteID, "path": "/sandbox/a.txt"},
 		"file_write":                {"site_id": siteID, "path": "/sandbox/a.txt", "content": "hello"},
 		"file_upload":               {"site_id": siteID, "path": "/sandbox/a.txt", "content_base64": "aGVsbG8="},
 		"file_delete":               {"site_id": siteID, "path": "/sandbox/a.txt"},
+		"file_archive":              {"site_id": siteID, "paths": []any{"/sandbox/a.txt"}, "output": "/sandbox/out.zip"},
 		"exec_command":              {"site_id": siteID, "cmd": "id"},
 		"get_site_privilege_status": {"site_id": siteID},
 		"elevate_site":              {"site_id": siteID},
@@ -742,6 +743,8 @@ func TestMCPAllowedRootsAndDownloadSaveAsBoundaries(t *testing.T) {
 			{"file_write", map[string]any{"site_id": site.ID, "path": badPath, "content": "x"}},
 			{"file_upload", map[string]any{"site_id": site.ID, "path": badPath, "content_base64": "aGVsbG8="}},
 			{"file_delete", map[string]any{"site_id": site.ID, "path": badPath}},
+			{"file_archive", map[string]any{"site_id": site.ID, "paths": []any{badPath}, "output": "/sandbox/out.zip"}},
+			{"file_archive", map[string]any{"site_id": site.ID, "paths": []any{"/sandbox/allowed.txt"}, "output": badPath}},
 			{"file_download", map[string]any{"site_id": site.ID, "path": badPath}},
 		}
 		for _, tc := range calls {
@@ -937,7 +940,7 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		assets.PluginIDProcNet:        {"inspect_process_ports"},
 		assets.PluginIDHttpRepeater:   {"send_http_request"},
 		assets.PluginIDJavaContainer:  {"list_java_components", "remove_java_component"},
-		assets.PluginIDArchivePack:    {"run_target_toolkit"},
+		assets.PluginIDArchivePack:    {"file_archive"},
 		assets.PluginIDEgressProbe:    {"run_target_toolkit"},
 		assets.PluginIDMemoryDump:     {"run_target_toolkit"},
 		assets.PluginIDBytecodeLoader: {"run_target_toolkit"},
@@ -1247,8 +1250,8 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 41 {
-		t.Fatalf("total MCP tools = %d, want 41", got)
+	if got := len(mcpSrv.Tools()); got != 42 {
+		t.Fatalf("total MCP tools = %d, want 42", got)
 	}
 	if got := len(app.AllMCPPluginScopes()); got != 14 {
 		t.Fatalf("total MCP scopes = %d, want 14", got)
