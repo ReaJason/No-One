@@ -12,6 +12,7 @@ import {
   Database01Icon,
   Download01Icon,
   EraserIcon,
+  FolderArchiveIcon,
   Folder01Icon,
   FolderOpenIcon,
   HelpCircleIcon,
@@ -31,6 +32,11 @@ import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components
 import { TerminalWireframe } from '@/components/empty/EmptyWireframes';
 import { PrivilegeBar } from '@/components/PrivilegeBar';
 import { TerminalIdentitySelector } from '@/components/TerminalIdentitySelector';
+import {
+  CodeOperationsDialog,
+  type CodeOperationCompletion,
+  type TerminalCodeOperation,
+} from '@/components/terminal/CodeOperationsDialog';
 import {
   formatBackendLabel,
   formatEncodingLabel,
@@ -378,6 +384,7 @@ export const TerminalView: React.FC<Props> = ({
   );
   const [wrapLines, setWrapLines] = useState(() => preferences?.wrap_lines ?? false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [codeOperation, setCodeOperation] = useState<TerminalCodeOperation | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [privilegeRetryEntryId, setPrivilegeRetryEntryId] = useState<number | null>(null);
@@ -1049,6 +1056,30 @@ export const TerminalView: React.FC<Props> = ({
     } finally {
       setOpsecDisabling(false);
     }
+  }
+
+  function handleCodeOperationCompleted(completion: CodeOperationCompletion) {
+    const id = entryIdRef.current++;
+    setEntries((prev) => [
+      ...prev,
+      {
+        id,
+        cmd: completion.cmd,
+        cwdBefore: cwd,
+        cwdAfter: cwd || undefined,
+        timestamp: new Date().toLocaleTimeString(),
+        response: {
+          exit_code: 0,
+          stdout: completion.stdout,
+          stderr: '',
+          cwd,
+          backend: completion.backend,
+          duration_ms: completion.durationMs,
+          truncated: false,
+        },
+      },
+    ]);
+    setLiveAnnouncement(t('term.announce_exit', { code: 0 }));
   }
 
   async function runCommand(rawCmd?: string, identityOverride?: CommandIdentity) {
@@ -1867,6 +1898,41 @@ export const TerminalView: React.FC<Props> = ({
                 </button>
               </TooltipLabel>
             ))}
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-testid="terminal-code-ops-trigger"
+                  />
+                }
+              >
+                <HugeiconsIcon icon={FolderArchiveIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('term.code_ops')}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-80">
+                <div className="px-2 py-1 text-[11px] leading-relaxed text-muted-foreground">
+                  {t('term.code_ops_hint')}
+                </div>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  data-testid="terminal-code-op-zip-compress"
+                  onClick={() => setCodeOperation('zip-compress')}
+                >
+                  <HugeiconsIcon icon={FolderArchiveIcon} strokeWidth={2} />
+                  {t('term.code_op_zip_compress')}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  data-testid="terminal-code-op-zip-extract"
+                  onClick={() => setCodeOperation('zip-extract')}
+                >
+                  <HugeiconsIcon icon={FolderArchiveIcon} strokeWidth={2} />
+                  {t('term.code_op_zip_extract')}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         )}
 
@@ -2690,6 +2756,15 @@ export const TerminalView: React.FC<Props> = ({
           </Button>
         </form>
       </div>
+      <CodeOperationsDialog
+        site={site}
+        cwd={cwd}
+        operation={codeOperation}
+        onOpenChange={(open) => {
+          if (!open) setCodeOperation(null);
+        }}
+        onCompleted={handleCodeOperationCompleted}
+      />
     </div>
   );
 };

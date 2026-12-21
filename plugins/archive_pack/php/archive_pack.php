@@ -275,6 +275,58 @@ return function ($pluginAction, $args = array()) {
         return $errOut('unsupported_format', 'unsupported archive format: ' . $format);
     }
 
+    $crc32Table = array();
+    for ($tblI = 0; $tblI < 256; $tblI++) {
+        $tblC = $tblI;
+        for ($tblJ = 0; $tblJ < 8; $tblJ++) {
+            $tblC = (($tblC & 1) !== 0) ? (0xEDB88320 ^ ($tblC >> 1)) : ($tblC >> 1);
+        }
+        $crc32Table[$tblI] = $tblC & 0xFFFFFFFF;
+    }
+
+    // Traditional PKZIP (ZipCrypto) cipher, UTF-8 password bytes.
+    $createZipCrypto = function ($password) use ($crc32Table) {
+        $key0 = 0x12345678;
+        $key1 = 0x23456789;
+        $key2 = 0x34567890;
+        $update = function ($byte) use (&$key0, &$key1, &$key2, $crc32Table) {
+            $key0 = (($key0 >> 8) ^ $crc32Table[($key0 ^ $byte) & 0xFF]) & 0xFFFFFFFF;
+            $key1 = ((($key1 + ($key0 & 0xFF)) * 134775813) + 1) & 0xFFFFFFFF;
+            $key2 = (($key2 >> 8) ^ $crc32Table[($key2 ^ (($key1 >> 24) & 0xFF)) & 0xFF]) & 0xFFFFFFFF;
+        };
+        $plen = strlen($password);
+        for ($i = 0; $i < $plen; $i++) {
+            $update(ord($password[$i]));
+        }
+        return array(
+            'encrypt' => function ($data) use (&$key0, &$key1, &$key2, $update) {
+                $len = strlen($data);
+                $out = '';
+                for ($i = 0; $i < $len; $i++) {
+                    $byte = ord($data[$i]);
+                    $temp = ($key2 | 2) & 0xFFFF;
+                    $keyByte = (($temp * ($temp ^ 1)) >> 8) & 0xFF;
+                    $out .= chr($byte ^ $keyByte);
+                    $update($byte);
+                }
+                return $out;
+            },
+            'decrypt' => function ($data) use (&$key0, &$key1, &$key2, $update) {
+                $len = strlen($data);
+                $out = '';
+                for ($i = 0; $i < $len; $i++) {
+                    $byte = ord($data[$i]);
+                    $temp = ($key2 | 2) & 0xFFFF;
+                    $keyByte = (($temp * ($temp ^ 1)) >> 8) & 0xFF;
+                    $plain = $byte ^ $keyByte;
+                    $update($plain);
+                    $out .= chr($plain);
+                }
+                return $out;
+            },
+        );
+    };
+
     if ($action === 'list' || $action === 'extract') {
         $dosToUnix = function ($dosTime, $dosDate) {
             $year = (($dosDate >> 9) & 0x7F) + 1980;
@@ -357,7 +409,7 @@ return function ($pluginAction, $args = array()) {
             return $out;
         };
 
-        $readEntryPayload = function ($fh, $ent, $maxBytes) use ($readExact, $errOut) {
+        $readEntryPayload = function ($fh, $ent, $maxBytes, $password = null) use ($readExact, $errOut, $createZipCrypto) {
             if ($ent['comp_size'] === 0 && $ent['uncomp_size'] === 0) {
                 if ($ent['crc32_hex'] !== '00000000') {
                     return array('err' => $errOut('corrupt_archive', 'CRC-32 mismatch for ' . $ent['name']));
@@ -370,6 +422,21 @@ return function ($pluginAction, $args = array()) {
             $compData = $readExact($fh, $ent['data_offset'], $ent['comp_size']);
             if ($compData === false || strlen($compData) !== $ent['comp_size']) {
                 return array('err' => $errOut('corrupt_archive', 'truncated entry payload: ' . $ent['name']));
+            }
+            if (!empty($ent['encrypted'])) {
+                if ($password === null || $password === '') {
+                    return array('err' => $errOut('password_required', 'archive entry is encrypted; provide password: ' . $ent['name']));
+                }
+                if (strlen($compData) < 12) {
+                    return array('err' => $errOut('corrupt_archive', 'truncated ZipCrypto header: ' . $ent['name']));
+                }
+                $cryptoState = $createZipCrypto($password);
+                $encHeader = $cryptoState['decrypt'](substr($compData, 0, 12));
+                $checkByte = hexdec(substr($ent['crc32_hex'], 0, 2));
+                if (ord($encHeader[11]) !== $checkByte) {
+                    return array('err' => $errOut('invalid_password', 'incorrect archive password for ' . $ent['name']));
+                }
+                $compData = $cryptoState['decrypt'](substr($compData, 12));
             }
             if ($ent['method'] === 0) {
                 if (strlen($compData) !== $ent['uncomp_size']) {
@@ -422,7 +489,7 @@ return function ($pluginAction, $args = array()) {
             return array('data' => $raw);
         };
 
-        $parseZipArchive = function ($archiveCanon) use ($readExact, $dosToUnix, $isValidUtf8, $readEntryPayload, $errOut) {
+        $parseZipArchive = function ($archiveCanon, $password = null) use ($readExact, $dosToUnix, $isValidUtf8, $readEntryPayload, $errOut) {
             if (!@file_exists($archiveCanon)) {
                 return array('err' => $errOut('path_not_found', 'archive not found: ' . $archiveCanon));
             }
@@ -498,10 +565,6 @@ return function ($pluginAction, $args = array()) {
                     @fclose($fh);
                     return array('err' => $errOut('corrupt_archive', 'central directory entry extends past directory end'));
                 }
-                if (($hdr['flg'] & 0x01) !== 0) {
-                    @fclose($fh);
-                    return array('err' => $errOut('unsupported_format', 'encrypted ZIP entries are not supported'));
-                }
                 if ($hdr['mth'] !== 0 && $hdr['mth'] !== 8) {
                     @fclose($fh);
                     return array('err' => $errOut('unsupported_format', 'unsupported compression method: ' . $hdr['mth']));
@@ -553,13 +616,14 @@ return function ($pluginAction, $args = array()) {
                     'rel_path' => '',
                     'segments' => array(),
                     'unsafe_reason' => '',
+                    'encrypted' => (($hdr['flg'] & 0x01) !== 0),
                 );
 
                 if ($isSymlink) {
                     if ($ent['uncomp_size'] > 4096) {
                         $ent['unsafe_reason'] = 'symlink_escape: symlink target exceeds maximum length';
                     } else {
-                        $pl = $readEntryPayload($fh, $ent, 4096);
+                        $pl = $readEntryPayload($fh, $ent, 4096, $password);
                         if (isset($pl['err'])) {
                             @fclose($fh);
                             return array('err' => $pl['err']);
@@ -842,8 +906,13 @@ return function ($pluginAction, $args = array()) {
                 $pageSize = min(1000, (int) $pageSizeRaw);
             }
             $filter = strtolower(trim($argStr('filter', '')));
+            $listPassword = $argStr('password', '');
+            if (strlen($listPassword) > 1024) {
+                return $errOut('invalid_argument', 'password must not exceed 1024 characters');
+            }
+            $listPassword = ($listPassword === '') ? null : $listPassword;
 
-            $parsed = $parseZipArchive($archiveCanon);
+            $parsed = $parseZipArchive($archiveCanon, $listPassword);
             if (isset($parsed['err'])) return $parsed['err'];
             $entries = $parsed['entries'];
             $summary = $validateEntries($entries);
@@ -877,6 +946,7 @@ return function ($pluginAction, $args = array()) {
                     'mode' => $e['mode'],
                     'symlink_target' => $e['symlink_target'],
                     'unsafe_reason' => $e['unsafe_reason'],
+                    'encrypted' => !empty($e['encrypted']),
                 );
             }
             $encoded = json_encode($jsonItems);
@@ -904,6 +974,11 @@ return function ($pluginAction, $args = array()) {
         }
 
         // action === 'extract'
+        $extractPassword = $argStr('password', '');
+        if (strlen($extractPassword) > 1024) {
+            return $errOut('invalid_argument', 'password must not exceed 1024 characters');
+        }
+        $extractPassword = ($extractPassword === '') ? null : $extractPassword;
         $outputRaw = trim($argStr('output', ''));
         if ($outputRaw === '') {
             $outputRaw = trim($argStr('dest', ''));
@@ -948,7 +1023,7 @@ return function ($pluginAction, $args = array()) {
             return $errOut('not_a_directory', 'output path exists and is not a directory: ' . $outputAbs);
         }
 
-        $parsed = $parseZipArchive($archiveCanon);
+        $parsed = $parseZipArchive($archiveCanon, $extractPassword);
         if (isset($parsed['err'])) return $parsed['err'];
         $entries = $parsed['entries'];
         $summary = $validateEntries($entries);
@@ -1065,7 +1140,7 @@ return function ($pluginAction, $args = array()) {
                 return $errOut('io_error', 'failed to create parent directory: ' . $parentDir);
             }
             $rem = $maxTotalBytes - $bytesExtracted;
-            $pl = $readEntryPayload($fh, $ent, $rem);
+            $pl = $readEntryPayload($fh, $ent, $rem, $extractPassword);
             if (isset($pl['err'])) {
                 @fclose($fh);
                 return $pl['err'];
@@ -1140,6 +1215,12 @@ return function ($pluginAction, $args = array()) {
         return $errOut('invalid_argument', 'include_root must be 1, 0, true or false');
     }
     $includeRoot = ($includeRootFlag !== 0);
+
+    $zipPasswordRaw = $argStr('password', '');
+    if (strlen($zipPasswordRaw) > 1024) {
+        return $errOut('invalid_argument', 'password must not exceed 1024 characters');
+    }
+    $zipPassword = ($zipPasswordRaw === '') ? null : $zipPasswordRaw;
 
     $maxFiles = 200000;
     $maxFilesRaw = trim($argStr('max_files', ''));
@@ -1379,16 +1460,106 @@ return function ($pluginAction, $args = array()) {
             'uncomp_size' => 0,
             'ext_attr' => 0x10,
             'offset' => $localOffset,
+            'flags' => 0x0800,
         );
         $dirsCount++;
         return 1;
     };
 
+    $addEncryptedFileEntry = function ($filePath, $rawName) use (
+        &$fp, &$entries, &$seenNames, &$filesCount, &$skipped, &$offset, &$failCode, &$failMsg,
+        $maxFiles, $level, $sanitizeEntryPath, $dosDateTime, $writeAll, $zipPassword, $createZipCrypto
+    ) {
+        $entryName = $sanitizeEntryPath(rtrim($rawName, '/'));
+        if ($entryName === '' || isset($seenNames[$entryName])) {
+            $skipped++;
+            return true;
+        }
+        if ($filesCount + 1 > $maxFiles) {
+            $failCode = 'payload_too_large';
+            $failMsg = 'file count exceeds max_files limit (' . $maxFiles . ')';
+            return false;
+        }
+        $rawData = @file_get_contents($filePath);
+        if ($rawData === false) {
+            $skipped++;
+            return true;
+        }
+        $mtime = @filemtime($filePath);
+        $dt = $dosDateTime($mtime !== false ? $mtime : 0);
+        $method = 0;
+        $compData = $rawData;
+        if (strlen($rawData) > 0 && $level > 0) {
+            if (function_exists('gzdeflate')) {
+                $d = @gzdeflate($rawData, $level);
+                if ($d !== false) { $compData = $d; $method = 8; }
+            } elseif (function_exists('deflate_init') && function_exists('deflate_add') && defined('ZLIB_ENCODING_RAW')) {
+                $ctx = @deflate_init(ZLIB_ENCODING_RAW, array('level' => $level));
+                if ($ctx !== false) {
+                    $d = @deflate_add($ctx, $rawData, ZLIB_NO_FLUSH);
+                    $tail = @deflate_add($ctx, '', ZLIB_FINISH);
+                    if ($d !== false && $tail !== false) { $compData = $d . $tail; $method = 8; }
+                }
+            }
+        }
+        $crcRaw = strrev(hash('crc32b', $rawData, true));
+        $checkByte = ord($crcRaw[3]);
+        $modernRandomBytes = 'random_' . 'bytes';
+        if (function_exists($modernRandomBytes)) {
+            $encHeader = call_user_func($modernRandomBytes, 12);
+        } elseif (function_exists('openssl_random_pseudo_bytes')) {
+            $encHeader = openssl_random_pseudo_bytes(12);
+        } else {
+            $encHeader = '';
+            for ($ri = 0; $ri < 12; $ri++) $encHeader .= chr(mt_rand(0, 255));
+        }
+        $encHeader[11] = chr($checkByte);
+        $cryptoState = $createZipCrypto($zipPassword);
+        $encHeader = $cryptoState['encrypt']($encHeader);
+        $encData = $cryptoState['encrypt']($compData);
+        $compSize = strlen($encHeader) + strlen($encData);
+        $nameLen = strlen($entryName);
+        $localOffset = $offset;
+        $lfh = pack(
+            'Vvvvvv',
+            0x04034B50,
+            20,
+            0x0801,
+            $method,
+            $dt[0],
+            $dt[1]
+        ) . $crcRaw . pack('VVvv', $compSize, strlen($rawData), $nameLen, 0) . $entryName;
+        if (!$writeAll($fp, $lfh) || !$writeAll($fp, $encHeader) || ($encData !== '' && !$writeAll($fp, $encData))) {
+            $failCode = 'io_error';
+            $failMsg = 'failed writing encrypted file entry to archive';
+            return false;
+        }
+        $offset += strlen($lfh) + $compSize;
+        $seenNames[$entryName] = true;
+        $entries[] = array(
+            'name' => $entryName,
+            'method' => $method,
+            'dos_time' => $dt[0],
+            'dos_date' => $dt[1],
+            'crc_raw' => $crcRaw,
+            'comp_size' => $compSize,
+            'uncomp_size' => strlen($rawData),
+            'ext_attr' => 0,
+            'offset' => $localOffset,
+            'flags' => 0x0801,
+        );
+        $filesCount++;
+        return true;
+    };
+
     $addFileEntry = function ($filePath, $rawName) use (
         &$fp, &$entries, &$seenNames, &$filesCount, &$skipped, &$offset, &$failCode, &$failMsg,
         $maxFiles, $level, $canDeflateStream, $canGzDeflate,
-        $sanitizeEntryPath, $dosDateTime, $writeAll
+        $sanitizeEntryPath, $dosDateTime, $writeAll, $zipPassword, $addEncryptedFileEntry
     ) {
+        if ($zipPassword !== null) {
+            return $addEncryptedFileEntry($filePath, $rawName);
+        }
         $entryName = $sanitizeEntryPath(rtrim($rawName, '/'));
         if ($entryName === '' || isset($seenNames[$entryName])) {
             $skipped++;
@@ -1557,6 +1728,7 @@ return function ($pluginAction, $args = array()) {
             'uncomp_size' => $uncompSize,
             'ext_attr' => 0,
             'offset' => $localOffset,
+            'flags' => 0x0800,
         );
         $filesCount++;
         return true;
@@ -1655,7 +1827,7 @@ return function ($pluginAction, $args = array()) {
                 0x02014B50,
                 20,
                 20,
-                0x0800,
+                isset($ent['flags']) ? $ent['flags'] : 0x0800,
                 $ent['method'],
                 $ent['dos_time'],
                 $ent['dos_date']
@@ -1752,5 +1924,6 @@ return function ($pluginAction, $args = array()) {
         'size' => (string) $archiveSize,
         'sha256' => strtolower($digest),
         'duration_ms' => (string) $durationMs,
+        'encrypted' => ($zipPassword !== null) ? '1' : '0',
     );
 };

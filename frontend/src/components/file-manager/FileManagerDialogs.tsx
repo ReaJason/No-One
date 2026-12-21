@@ -3,6 +3,12 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import { AlertCircleIcon } from '@hugeicons/core-free-icons';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import {
+  ARCHIVE_PREFLIGHT_MESSAGE_KEYS,
+  analyzeArchivePlan,
+  hasBlockingArchiveIssue,
+  type ArchivePreflightIssue,
+} from '@/components/file-manager/archivePreflight';
 
 import {
   AlertDialog,
@@ -29,7 +35,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type I18nKey } from '@/lib/i18n';
 import type { FsEntry } from '@/types';
 
 export interface OverwriteConfirmState {
@@ -113,6 +119,8 @@ interface Props {
   onArchiveOutputChange: (val: string) => void;
   archiveLevel: number;
   onArchiveLevelChange: (val: number) => void;
+  archivePassword: string;
+  onArchivePasswordChange: (val: string) => void;
   archiveIncludeRoot: boolean;
   onArchiveIncludeRootChange: (val: boolean) => void;
   archiveOverwrite: boolean;
@@ -186,6 +194,8 @@ export const FileManagerDialogs: React.FC<Props> = ({
   onArchiveOutputChange,
   archiveLevel,
   onArchiveLevelChange,
+  archivePassword,
+  onArchivePasswordChange,
   archiveIncludeRoot,
   onArchiveIncludeRootChange,
   archiveOverwrite,
@@ -194,6 +204,22 @@ export const FileManagerDialogs: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
   const showBusySpinner = useDelayedLoading(busy);
+  const archivePlanIssues = React.useMemo(
+    () =>
+      analyzeArchivePlan(
+        archiveTargets.map((item) => item.path),
+        archiveOutput
+      ),
+    [archiveTargets, archiveOutput]
+  );
+  const archiveBlocking = hasBlockingArchiveIssue(archivePlanIssues);
+
+  function archiveIssueText(issue: ArchivePreflightIssue): string {
+    let params: Record<string, string | number> = { path: issue.paths[0] ?? '' };
+    if (issue.code === 'output_inside_source') params = { source: issue.paths[0] ?? '' };
+    if (issue.code === 'overlapping_sources') params = { paths: issue.paths.join(' ↔ ') };
+    return t(ARCHIVE_PREFLIGHT_MESSAGE_KEYS[issue.code] as I18nKey, params);
+  }
 
   return (
     <>
@@ -675,6 +701,25 @@ export const FileManagerDialogs: React.FC<Props> = ({
                 />
               </Field>
               <Field>
+                <FieldLabel htmlFor="fs-archive-password-input">
+                  {t('fm.archive_password')}
+                </FieldLabel>
+                <Input
+                  id="fs-archive-password-input"
+                  size="sm"
+                  type="text"
+                  autoComplete="off"
+                  className="font-mono"
+                  data-testid="fs-archive-password"
+                  value={archivePassword}
+                  onChange={(e) => onArchivePasswordChange(e.target.value)}
+                  placeholder={t('fm.archive_password_placeholder')}
+                />
+                <span className="text-[11px] leading-relaxed text-muted-foreground">
+                  {t('fm.archive_password_hint')}
+                </span>
+              </Field>
+              <Field>
                 <FieldLabel htmlFor="fs-archive-level-select">{t('fm.archive_level')}</FieldLabel>
                 <NativeSelect
                   id="fs-archive-level-select"
@@ -725,6 +770,22 @@ export const FileManagerDialogs: React.FC<Props> = ({
                   {t('fm.archive_overwrite')}
                 </FieldLabel>
               </Field>
+              {archivePlanIssues.length > 0 && (
+                <Alert
+                  variant={archiveBlocking ? 'destructive' : undefined}
+                  data-testid="fs-archive-preflight-alert"
+                >
+                  <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                  <AlertDescription>
+                    <div className="text-xs font-medium">{t('fm.archive_preflight_title')}</div>
+                    <ul className="list-disc ps-4 text-xs">
+                      {archivePlanIssues.map((issue, index) => (
+                        <li key={`${issue.code}-${index}`}>{archiveIssueText(issue)}</li>
+                      ))}
+                    </ul>
+                  </AlertDescription>
+                </Alert>
+              )}
             </FieldGroup>
             <DialogFooter>
               <Button
@@ -736,7 +797,12 @@ export const FileManagerDialogs: React.FC<Props> = ({
               >
                 {t('common.cancel')}
               </Button>
-              <Button type="submit" size="sm" data-testid="fs-archive-submit" disabled={busy}>
+              <Button
+                type="submit"
+                size="sm"
+                data-testid="fs-archive-submit"
+                disabled={busy || archiveBlocking}
+              >
                 {showBusySpinner && <Spinner data-icon="inline-start" />}
                 {t('fm.archive_submit')}
               </Button>

@@ -446,6 +446,7 @@ type fileArchiveArgs struct {
 	Output      string   `json:"output" jsonschema:"Destination remote .zip archive file path"`
 	Format      string   `json:"format,omitempty" jsonschema:"Archive format (default zip)"`
 	Level       *int     `json:"level,omitempty" jsonschema:"Compression level from 0 (store) to 9 (best compression), default 6"`
+	Password    string   `json:"password,omitempty" jsonschema:"Optional password for traditional PKZIP (ZipCrypto) encryption"`
 	Overwrite   bool     `json:"overwrite,omitempty" jsonschema:"If true, overwrite an existing archive at output (default false)"`
 	IncludeRoot *bool    `json:"include_root,omitempty" jsonschema:"If true (default), preserve top-level directory names inside the archive"`
 }
@@ -466,6 +467,7 @@ type fileArchiveListArgs struct {
 	Page     int    `json:"page,omitempty" jsonschema:"Page number (default 1)"`
 	PageSize int    `json:"page_size,omitempty" jsonschema:"Entries per page (default 200, max 1000)"`
 	Filter   string `json:"filter,omitempty" jsonschema:"Optional case-insensitive entry name substring filter"`
+	Password string `json:"password,omitempty" jsonschema:"Optional archive password when inspecting an encrypted ZIP"`
 }
 
 type fileArchiveExtractArgs struct {
@@ -476,6 +478,7 @@ type fileArchiveExtractArgs struct {
 	Overwrite     bool   `json:"overwrite,omitempty" jsonschema:"If true, overwrite existing destination files (default false)"`
 	MaxFiles      *int   `json:"max_files,omitempty" jsonschema:"Optional cap on extracted file/symlink entries (default 200000)"`
 	MaxTotalBytes *int64 `json:"max_total_bytes,omitempty" jsonschema:"Optional cap on total extracted bytes (default 536870912)"`
+	Password      string `json:"password,omitempty" jsonschema:"Optional password for traditional PKZIP (ZipCrypto) encrypted entries"`
 }
 
 type execCommandArgs struct {
@@ -1817,6 +1820,7 @@ func (s *Server) fileReadTools() []ToolSpec {
 					Page:         args.Page,
 					PageSize:     args.PageSize,
 					Filter:       args.Filter,
+					Password:     args.Password,
 					AllowedRoots: roots,
 				})
 				if err != nil {
@@ -1993,7 +1997,7 @@ func (s *Server) fileWriteTools() []ToolSpec {
 		),
 		newToolSpec(
 			"file_archive",
-			"Compress one or more remote files or directories into a ZIP archive within authorized roots (archive.pack plugin; denied by default unless file:write is authorized for this site in NoOne Desktop).",
+			"Compress one or more remote files or directories into a ZIP archive within authorized roots, with optional compression level and ZipCrypto password encryption (archive.pack plugin; denied by default unless file:write is authorized for this site in NoOne Desktop).",
 			"file_write",
 			app.ScopeFileWrite,
 			[]string{"file.archive", "mcp.file_archive"},
@@ -2010,6 +2014,7 @@ func (s *Server) fileWriteTools() []ToolSpec {
 					Output:       args.Output,
 					Format:       args.Format,
 					Level:        args.Level,
+					Password:     args.Password,
 					Overwrite:    args.Overwrite,
 					IncludeRoot:  args.IncludeRoot,
 					AllowedRoots: roots,
@@ -2050,7 +2055,7 @@ func (s *Server) fileWriteTools() []ToolSpec {
 		),
 		newToolSpec(
 			"file_archive_extract",
-			"Safely extract a remote ZIP archive into a target directory within authorized roots after validating against absolute paths, '..' traversal, symlink escapes, control characters, and case conflicts (archive.pack plugin; denied by default unless file:write is authorized for this site in NoOne Desktop).",
+			"Safely extract a remote ZIP archive into a target directory within authorized roots after validating against absolute paths, '..' traversal, symlink escapes, control characters, and case conflicts; pass password for ZipCrypto-encrypted entries (archive.pack plugin; denied by default unless file:write is authorized for this site in NoOne Desktop).",
 			"file_write",
 			app.ScopeFileWrite,
 			[]string{"file.archive.extract", "mcp.file_archive_extract"},
@@ -2069,6 +2074,7 @@ func (s *Server) fileWriteTools() []ToolSpec {
 					Overwrite:     args.Overwrite,
 					MaxFiles:      args.MaxFiles,
 					MaxTotalBytes: args.MaxTotalBytes,
+					Password:      args.Password,
 					AllowedRoots:  roots,
 				})
 				if err != nil {

@@ -3953,20 +3953,23 @@ type FileArchiveRequest struct {
 	Output       string   `json:"output"`
 	Format       string   `json:"format,omitempty"`
 	Level        *int     `json:"level,omitempty"`
+	Password     string   `json:"password,omitempty"`
 	Overwrite    bool     `json:"overwrite,omitempty"`
 	IncludeRoot  *bool    `json:"include_root,omitempty"`
 	AllowedRoots []string `json:"-"`
 }
 
 type FileArchiveResponse struct {
-	Archive     string `json:"archive"`
-	Format      string `json:"format"`
-	Files       int    `json:"files"`
-	Directories int    `json:"directories"`
-	Skipped     int    `json:"skipped"`
-	Size        int64  `json:"size"`
-	SHA256      string `json:"sha256"`
-	DurationMS  int64  `json:"duration_ms"`
+	Archive     string   `json:"archive"`
+	Format      string   `json:"format"`
+	Files       int      `json:"files"`
+	Directories int      `json:"directories"`
+	Skipped     int      `json:"skipped"`
+	Size        int64    `json:"size"`
+	SHA256      string   `json:"sha256"`
+	DurationMS  int64    `json:"duration_ms"`
+	Encrypted   bool     `json:"encrypted,omitempty"`
+	Warnings    []string `json:"warnings,omitempty"`
 }
 
 func (s *Service) FilePackArchive(ctx context.Context, actor Actor, siteID string, req FileArchiveRequest) (*FileArchiveResponse, error) {
@@ -3998,6 +4001,12 @@ func (s *Service) FilePackArchive(ctx context.Context, actor Actor, siteID strin
 		"level":        level,
 		"overwrite":    req.Overwrite,
 		"include_root": includeRoot,
+	}
+	if req.Password != "" {
+		params["password"] = req.Password
+		params["encrypted"] = true
+	} else {
+		params["encrypted"] = false
 	}
 	if len(cleanPaths) == 0 {
 		err := fmt.Errorf("%w: paths is required", ErrInvalidInput)
@@ -4046,6 +4055,18 @@ func (s *Service) FilePackArchive(ctx context.Context, actor Actor, siteID strin
 		})
 		return nil, err
 	}
+	if len([]rune(req.Password)) > 1024 {
+		err := fmt.Errorf("%w: password must not exceed 1024 characters", ErrInvalidInput)
+		s.logActivityWithDetails(ctx, actor, "file.archive", siteID, output, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    "Archive creation rejected due to invalid password",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   true,
+		})
+		return nil, err
+	}
 	if len(req.AllowedRoots) > 0 {
 		for _, p := range cleanPaths {
 			if err := fsmanager.CheckAllowedRoots(p, req.AllowedRoots); err != nil {
@@ -4071,6 +4092,19 @@ func (s *Service) FilePackArchive(ctx context.Context, actor Actor, siteID strin
 			})
 			return nil, err
 		}
+	}
+
+	archiveWarnings, planErr := archivePlanWarnings(cleanPaths, output)
+	if planErr != nil {
+		s.logActivityWithDetails(ctx, actor, "file.archive", siteID, output, "deny", errorCodeOf(planErr), &store.ActivityDetails{
+			Summary:    "Archive creation rejected by local cycle preflight",
+			Params:     params,
+			TargetPath: output,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(planErr),
+			HighRisk:   true,
+		})
+		return nil, planErr
 	}
 
 	timeout := max(s.fileTimeout, 66*time.Second)
@@ -4133,6 +4167,9 @@ func (s *Service) FilePackArchive(ctx context.Context, actor Actor, siteID strin
 	}
 	if len(req.AllowedRoots) > 0 {
 		args["allowed_roots"] = []byte(strings.Join(req.AllowedRoots, "\n"))
+	}
+	if req.Password != "" {
+		args["password"] = []byte(req.Password)
 	}
 
 	resp, err := pc.InvokePlugin(reqCtx, session.PluginExecRequest{
@@ -4229,6 +4266,8 @@ func (s *Service) FilePackArchive(ctx context.Context, actor Actor, siteID strin
 		Size:        sizeBytes,
 		SHA256:      strings.TrimSpace(ntlv.ScalarString(resp.Data["sha256"])),
 		DurationMS:  durationMS,
+		Encrypted:   strings.TrimSpace(ntlv.ScalarString(resp.Data["encrypted"])) == "1",
+		Warnings:    archiveWarnings,
 	}
 	s.logActivityWithDetails(ctx, actor, "file.archive", site.ID, archivePath, "allow", "ok", &store.ActivityDetails{
 		Summary:    "Created remote archive",
@@ -4269,6 +4308,7 @@ type FileListArchiveRequest struct {
 	Page         int      `json:"page,omitempty"`
 	PageSize     int      `json:"page_size,omitempty"`
 	Filter       string   `json:"filter,omitempty"`
+	Password     string   `json:"password,omitempty"`
 	AllowedRoots []string `json:"-"`
 }
 
@@ -4298,6 +4338,7 @@ type FileExtractArchiveRequest struct {
 	Overwrite     bool     `json:"overwrite,omitempty"`
 	MaxFiles      *int     `json:"max_files,omitempty"`
 	MaxTotalBytes *int64   `json:"max_total_bytes,omitempty"`
+	Password      string   `json:"password,omitempty"`
 	AllowedRoots  []string `json:"-"`
 }
 
@@ -4339,6 +4380,9 @@ func (s *Service) FileListArchive(ctx context.Context, actor Actor, siteID strin
 	}
 	if filter != "" {
 		params["filter"] = filter
+	}
+	if req.Password != "" {
+		params["password"] = req.Password
 	}
 	if archive == "" {
 		err := fmt.Errorf("%w: archive is required", ErrInvalidInput)
@@ -4421,6 +4465,9 @@ func (s *Service) FileListArchive(ctx context.Context, actor Actor, siteID strin
 	}
 	if filter != "" {
 		args["filter"] = []byte(filter)
+	}
+	if req.Password != "" {
+		args["password"] = []byte(req.Password)
 	}
 	if len(req.AllowedRoots) > 0 {
 		args["allowed_roots"] = []byte(strings.Join(req.AllowedRoots, "\n"))
@@ -4567,6 +4614,9 @@ func (s *Service) FileExtractArchive(ctx context.Context, actor Actor, siteID st
 		"format":    format,
 		"overwrite": req.Overwrite,
 	}
+	if req.Password != "" {
+		params["password"] = req.Password
+	}
 	if req.MaxFiles != nil {
 		params["max_files"] = *req.MaxFiles
 	}
@@ -4703,6 +4753,9 @@ func (s *Service) FileExtractArchive(ctx context.Context, actor Actor, siteID st
 	}
 	if req.MaxTotalBytes != nil {
 		args["max_total_bytes"] = []byte(strconv.FormatInt(*req.MaxTotalBytes, 10))
+	}
+	if req.Password != "" {
+		args["password"] = []byte(req.Password)
 	}
 	if len(req.AllowedRoots) > 0 {
 		args["allowed_roots"] = []byte(strings.Join(req.AllowedRoots, "\n"))

@@ -250,6 +250,7 @@ export function useFileManagerController(
   const [archiveTargets, setArchiveTargets] = useState<FsEntry[]>([]);
   const [archiveOutput, setArchiveOutput] = useState('');
   const [archiveLevel, setArchiveLevel] = useState(6);
+  const [archivePassword, setArchivePassword] = useState('');
   const [archiveIncludeRoot, setArchiveIncludeRoot] = useState(true);
   const [archiveOverwrite, setArchiveOverwrite] = useState(false);
   const [archiveError, setArchiveError] = useState('');
@@ -1710,6 +1711,7 @@ export function useFileManagerController(
     setArchiveTargets(targets);
     setArchiveOutput(joinRemotePath(baseDir, defaultName));
     setArchiveLevel(6);
+    setArchivePassword('');
     setArchiveIncludeRoot(true);
     setArchiveOverwrite(false);
     setArchiveError('');
@@ -1719,6 +1721,7 @@ export function useFileManagerController(
   function closeArchiveDialog() {
     setArchiveTargets([]);
     setArchiveError('');
+    setArchivePassword('');
     setArchiveFromBatch(false);
   }
 
@@ -1734,6 +1737,7 @@ export function useFileManagerController(
         output: trimmedOutput,
         format: 'zip',
         level: archiveLevel,
+        ...(archivePassword.length > 0 ? { password: archivePassword } : {}),
         include_root: archiveIncludeRoot,
         overwrite: archiveOverwrite,
       });
@@ -1989,6 +1993,8 @@ export function useFileManagerController(
     setArchiveOutput,
     archiveLevel,
     setArchiveLevel,
+    archivePassword,
+    setArchivePassword,
     archiveIncludeRoot,
     setArchiveIncludeRoot,
     archiveOverwrite,
