@@ -1676,6 +1676,20 @@ export interface PluginExecResponse {
   cache_hit: boolean;
   duration_ms: number;
   result: Record<string, string>;
+  run_id?: string;
+  status?: 'success' | 'error';
+  started_at?: string;
+  finished_at?: string;
+  logs?: PluginRunLogEntry[];
+}
+
+export interface PluginRunLogEntry {
+  seq: number;
+  at: string;
+  phase: string;
+  level: string;
+  message: string;
+  data?: Record<string, unknown>;
 }
 
 export interface OpenWindowResult {

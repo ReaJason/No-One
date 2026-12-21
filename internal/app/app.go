@@ -5972,12 +5972,17 @@ type ExecSitePluginInput struct {
 }
 
 type ExecSitePluginResponse struct {
-	Runtime    string            `json:"runtime"`
-	PluginID   string            `json:"plugin_id"`
-	PluginVer  string            `json:"plugin_ver"`
-	CacheHit   bool              `json:"cache_hit"`
-	DurationMS int64             `json:"duration_ms"`
-	Result     map[string]string `json:"result"`
+	Runtime    string              `json:"runtime"`
+	PluginID   string              `json:"plugin_id"`
+	PluginVer  string              `json:"plugin_ver"`
+	CacheHit   bool                `json:"cache_hit"`
+	DurationMS int64               `json:"duration_ms"`
+	Result     map[string]string   `json:"result"`
+	RunID      string              `json:"run_id,omitempty"`
+	Status     string              `json:"status,omitempty"`
+	StartedAt  string              `json:"started_at,omitempty"`
+	FinishedAt string              `json:"finished_at,omitempty"`
+	Logs       []PluginRunLogEntry `json:"logs,omitempty"`
 }
 
 func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID string) (*SitePluginsResponse, error) {
@@ -6327,8 +6332,20 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	if timeoutMS > maxAdvancedPluginExecTimeoutMS {
 		timeoutMS = maxAdvancedPluginExecTimeoutMS
 	}
+	trace := newPluginRunTrace()
+	trace.add("prepare", "info", "Preparing plugin invocation", map[string]any{
+		"plugin_id":     pid,
+		"plugin_ver":    pluginVer,
+		"arg_keys":      sortedMapKeys(in.Args),
+		"payload_bytes": len(payload),
+		"timeout_ms":    timeoutMS,
+	})
 	normalizedArgs, normErr := normalizePluginArgs(pid, in.Args)
 	if normErr != nil {
+		trace.add("error", "error", "Plugin arguments rejected", map[string]any{
+			"error_code":    errorCodeOf(normErr),
+			"error_message": normErr.Error(),
+		})
 		denyParams := map[string]any{
 			"plugin_id":     pid,
 			"plugin_ver":    pluginVer,
@@ -6341,6 +6358,13 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		if bid != "" {
 			denyParams["builtin_id"] = bid
 		}
+		s.recordPluginActionHistory(siteID, "exec", pid, pluginVer, 0, map[string]any{
+			"plugin_id":  pid,
+			"plugin_ver": pluginVer,
+			"args":       in.Args,
+			"run_id":     trace.runID,
+			"run_log":    trace.logs(),
+		}, nil, normErr)
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(normErr), &store.ActivityDetails{
 			Summary:    "Plugin argument validation failed",
 			Params:     denyParams,
@@ -6358,6 +6382,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		"payload_bytes": len(payload),
 		"cache":         effectiveCache,
 		"timeout_ms":    timeoutMS,
+		"run_id":        trace.runID,
 	}
 	if bid != "" {
 		execParams["builtin_id"] = bid
@@ -6429,6 +6454,13 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		}
 		effectiveCache = true
 		forceInline = false
+		trace.add("artifact", "info", "Plugin artifact ready", map[string]any{
+			"plugin_id":     pid,
+			"plugin_ver":    pluginVer,
+			"variant":       variantID,
+			"payload_bytes": len(payload),
+			"builtin_id":    bid,
+		})
 	}
 
 	args := make(map[string]any, len(in.Args))
@@ -6444,10 +6476,19 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		"args":       in.Args,
 		"cache":      effectiveCache,
 		"timeout_ms": timeoutMS,
+		"run_id":     trace.runID,
 	}
 	if bid != "" {
 		execReqRecord["builtin_id"] = bid
 	}
+	trace.add("dispatch", "info", "Sending plugin_exec request to target", map[string]any{
+		"plugin_id":  pid,
+		"plugin_ver": pluginVer,
+		"runtime":    site.Runtime,
+		"timeout_ms": timeoutMS,
+		"cache":      effectiveCache,
+		"arguments":  in.Args,
+	})
 	execStarted := time.Now()
 	resp, err := pc.InvokePlugin(reqCtx, session.PluginExecRequest{
 		PluginID:    pid,
@@ -6460,6 +6501,16 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	})
 	execWallMS := time.Since(execStarted).Milliseconds()
 	if err != nil {
+		trace.add("response", "error", "Target request failed", map[string]any{
+			"error_code":    errorCodeOf(err),
+			"error_message": err.Error(),
+			"duration_ms":   execWallMS,
+		})
+		trace.add("error", "error", "Plugin execution failed", map[string]any{
+			"error_code":    errorCodeOf(err),
+			"error_message": err.Error(),
+		})
+		execReqRecord["run_log"] = trace.logs()
 		s.recordPluginActionHistory(site.ID, "exec", pid, pluginVer, execWallMS, execReqRecord, nil, err)
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Plugin execution failed",
@@ -6473,6 +6524,18 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 
 	if !resp.OK {
 		err = &session.PluginError{Code: resp.ErrorCode, Detail: resp.ErrorMessage, Runtime: resp.Runtime}
+		trace.add("response", "error", "Target returned a plugin error", map[string]any{
+			"runtime":       resp.Runtime,
+			"error_code":    resp.ErrorCode,
+			"error_message": resp.ErrorMessage,
+			"duration_ms":   resp.DurationMS,
+			"cache_hit":     resp.CacheHit,
+		})
+		trace.add("error", "error", "Plugin execution failed", map[string]any{
+			"error_code":    resp.ErrorCode,
+			"error_message": resp.ErrorMessage,
+		})
+		execReqRecord["run_log"] = trace.logs()
 		s.recordPluginActionHistory(site.ID, "exec", pid, pluginVer, resp.DurationMS, execReqRecord, nil, err)
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{Summary: "Plugin execution failed", Params: execParams, TargetPath: pid, Result: errorResultDetails(err), HighRisk: true})
 		return nil, err
@@ -6489,6 +6552,16 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 			outMap[key] = string(raw)
 		}
 	}
+	trace.add("response", "success", "Received response from target", map[string]any{
+		"runtime":     resp.Runtime,
+		"cache_hit":   resp.CacheHit,
+		"duration_ms": resp.DurationMS,
+		"result_keys": sortedMapKeys(outMap),
+		"result":      outMap,
+	})
+	trace.add("complete", "success", "Plugin invocation completed", map[string]any{
+		"duration_ms": resp.DurationMS,
+	})
 	execOut := &ExecSitePluginResponse{
 		Runtime:    resp.Runtime,
 		PluginID:   resp.PluginID,
@@ -6496,6 +6569,11 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		CacheHit:   resp.CacheHit,
 		DurationMS: resp.DurationMS,
 		Result:     outMap,
+		RunID:      trace.runID,
+		Status:     "success",
+		StartedAt:  trace.startedAtText(),
+		FinishedAt: trace.finishedAtText(),
+		Logs:       trace.logs(),
 	}
 	s.recordPluginActionHistory(site.ID, "exec", resp.PluginID, resp.PluginVer, resp.DurationMS, execReqRecord, execOut, nil)
 	s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", "ok", &store.ActivityDetails{

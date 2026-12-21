@@ -4,6 +4,7 @@ import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
 import { extractPluginResultOk } from '@/components/plugins/pluginCatalog';
+import { PluginRunLogPanel, extractPluginRunLogs } from '@/components/plugins/PluginRunLogPanel';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
@@ -31,7 +32,8 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
   const effectiveError =
     item.error_message ||
     (!resultStatus.ok ? resultStatus.errorMessage || resultStatus.errorCode : '');
-  const hasDetails = Boolean(request || response || effectiveError);
+  const runLog = extractPluginRunLogs(item.response, item.request);
+  const hasDetails = Boolean(request || response || effectiveError || runLog.logs.length > 0);
 
   let actionLabel = t('plugins.history_action_exec');
   if (item.action === 'load') actionLabel = t('plugins.history_action_load');
@@ -121,6 +123,17 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
           </span>
         </span>
         <span className="flex shrink-0 items-center gap-3 font-mono text-[11px] text-muted-foreground">
+          <span
+            data-testid="plugins-history-status"
+            className={cn(
+              'hidden rounded-sm px-2 py-1 text-[10px] sm:inline',
+              effectiveError
+                ? 'bg-destructive/15 text-destructive'
+                : 'bg-status-ok/15 text-status-ok'
+            )}
+          >
+            {effectiveError ? t('plugins.runlog_status_error') : t('plugins.runlog_status_success')}
+          </span>
           <span className="tabular-nums">{item.duration_ms} ms</span>
           <time className="hidden tabular-nums lg:inline" dateTime={item.created_at}>
             {formatLocalDateTime(item.created_at)}
@@ -141,6 +154,16 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
           data-testid="plugins-history-details"
           className="grid gap-3 border-t border-border/70 bg-background/40 p-3 xl:grid-cols-2"
         >
+          {runLog.logs.length > 0 && (
+            <div className="xl:col-span-2">
+              <PluginRunLogPanel
+                logs={runLog.logs}
+                status={runLog.status}
+                runId={runLog.runId}
+                startedAt={runLog.startedAt}
+              />
+            </div>
+          )}
           {request && (
             <div className="flex min-w-0 flex-col gap-1">
               <span className="text-[11px] font-medium text-muted-foreground">
