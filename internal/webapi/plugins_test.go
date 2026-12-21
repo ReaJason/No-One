@@ -752,12 +752,12 @@ func TestPluginCategoriesAndBuiltinExecHistory(t *testing.T) {
 	for _, b := range listResp.Builtins {
 		catByID[b.PluginID] = b.Category
 	}
-	for _, extID := range []string{"java.memory_dump", "java.shiro_key", "java.bytecode"} {
+	for _, extID := range []string{"java.memory_dump", "java.shiro_key", "java.bytecode", "archive.pack"} {
 		if catByID[extID] != app.PluginCategoryExtension {
 			t.Errorf("plugin %s category = %q, want %q", extID, catByID[extID], app.PluginCategoryExtension)
 		}
 	}
-	for _, builtinID := range []string{"net.recon", "diag.sys_info", "fs.manager", "archive.pack", "cmd.exec", "java.container", "db.manager", "db.inspector"} {
+	for _, builtinID := range []string{"net.recon", "diag.sys_info", "fs.manager", "cmd.exec", "java.container", "db.manager", "db.inspector"} {
 		if catByID[builtinID] != app.PluginCategoryBuiltin {
 			t.Errorf("plugin %s category = %q, want %q", builtinID, catByID[builtinID], app.PluginCategoryBuiltin)
 		}
@@ -778,6 +778,35 @@ func TestPluginCategoriesAndBuiltinExecHistory(t *testing.T) {
 	if execResp.PluginID != "java.memory_dump" || execResp.Result["ok"] != "1" || execResp.Result["heap_used"] != "1048576" {
 		t.Fatalf("unexpected exec response: %+v", execResp)
 	}
+	if execResp.RunID == "" || execResp.Status != "success" || len(execResp.Logs) < 4 || execResp.StartedAt == "" || execResp.FinishedAt == "" {
+		t.Fatalf("missing run log observability fields: %+v", execResp)
+	}
+	phases := make([]string, 0, len(execResp.Logs))
+	for _, entry := range execResp.Logs {
+		phases = append(phases, entry.Phase)
+	}
+	for _, want := range []string{"prepare", "dispatch", "response", "complete"} {
+		found := false
+		for _, phase := range phases {
+			if phase == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("run log missing phase %q: %v", want, phases)
+		}
+	}
+	// The archive.pack extension exposes its typed/conditional args schema.
+	var archiveDesc *app.BuiltinPluginDescriptor
+	for i := range listResp.Builtins {
+		if listResp.Builtins[i].PluginID == "archive.pack" {
+			archiveDesc = &listResp.Builtins[i]
+		}
+	}
+	if archiveDesc == nil || len(archiveDesc.ArgsSchema) == 0 {
+		t.Fatalf("archive.pack args schema missing from descriptor: %+v", archiveDesc)
+	}
 
 	cacheRec := doReq(http.MethodGet, "/api/sites/"+site.ID+"/plugins/cache", nil)
 	if cacheRec.Code != http.StatusOK {
@@ -789,5 +818,30 @@ func TestPluginCategoriesAndBuiltinExecHistory(t *testing.T) {
 	}
 	if len(cacheResp.History) != 1 || cacheResp.History[0].PluginID != "java.memory_dump" || cacheResp.History[0].Action != "exec" {
 		t.Fatalf("unexpected plugin history: %+v", cacheResp.History)
+	}
+
+	// Typed schema validation rejects bad arguments locally (no remote plugin_exec),
+	// and still persists a run_log for the failed attempt.
+	badRec := doReq(http.MethodPost, "/api/sites/"+site.ID+"/plugins/exec", map[string]any{
+		"builtin_id": "archive.pack",
+		"args": map[string]string{
+			"action": "compress",
+			"paths":  "/tmp/one.txt",
+			"output": "/tmp/one.zip",
+			"level":  "99",
+		},
+	})
+	if badRec.Code != http.StatusBadRequest || !(strings.Contains(badRec.Body.String(), "level") && strings.Contains(badRec.Body.String(), "must be")) {
+		t.Fatalf("invalid archive args = %d body=%s", badRec.Code, badRec.Body.String())
+	}
+	cacheRec = doReq(http.MethodGet, "/api/sites/"+site.ID+"/plugins/cache", nil)
+	if err := json.Unmarshal(cacheRec.Body.Bytes(), &cacheResp); err != nil {
+		t.Fatalf("decode cache after invalid exec: %v", err)
+	}
+	if len(cacheResp.History) != 2 || cacheResp.History[0].PluginID != "archive.pack" || cacheResp.History[0].Action != "exec" {
+		t.Fatalf("failed exec history missing: %+v", cacheResp.History)
+	}
+	if !strings.Contains(string(cacheResp.History[0].Request), `"run_log"`) || !strings.Contains(string(cacheResp.History[0].Request), `"error"`) {
+		t.Fatalf("failed exec run_log missing: %s", cacheResp.History[0].Request)
 	}
 }
