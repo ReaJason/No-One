@@ -1,5 +1,6 @@
 import org.cyclonedx.gradle.CyclonedxDirectTask
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 buildscript {
     repositories {
@@ -40,6 +41,10 @@ repositories {
 
 dependencyLocking {
     lockAllConfigurations()
+}
+
+configurations.configureEach {
+    resolutionStrategy.cacheChangingModulesFor(0, TimeUnit.SECONDS)
 }
 
 configurations.testRuntimeClasspath {
@@ -336,6 +341,8 @@ val runtimeSbom by tasks.registering(CyclonedxDirectTask::class) {
     includeBuildEnvironment.set(false)
     includeLicenseText.set(true)
     jsonOutput.set(layout.buildDirectory.file("reports/sbom.json"))
+    inputs.files(configurations.runtimeClasspath)
+    outputs.cacheIf { false }
 }
 
 val connectorSource = file("../internal/assets/dist/NoOneConnector.class")
