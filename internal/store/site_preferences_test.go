@@ -36,11 +36,13 @@ func TestSiteWorkspacePreferencesMergeValidateAndCascade(t *testing.T) {
 
 	first, err := s.PatchSiteWorkspacePreferences(ctx, "site-pref-1", SiteWorkspacePreferences{
 		Terminal: &SiteTerminalPreferences{
-			Shell:     new("bash"),
-			Encoding:  new("gbk"),
-			TimeoutMS: new(25000),
-			WrapLines: new(true),
-			Cwd:       new("/var/www"),
+			Shell:           new("bash"),
+			ShellPath:       new("/bin/bash"),
+			CommandTemplate: new("{{command}} 2>&1"),
+			Encoding:        new("gbk"),
+			TimeoutMS:       new(25000),
+			WrapLines:       new(true),
+			Cwd:             new("/var/www"),
 		},
 		Diagnostics: &SiteDiagnosticsPreferences{
 			ActiveTab: new("env"),
@@ -49,7 +51,8 @@ func TestSiteWorkspacePreferencesMergeValidateAndCascade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PatchSiteWorkspacePreferences(first): %v", err)
 	}
-	if first.Terminal == nil || *first.Terminal.Shell != "bash" || *first.Terminal.Encoding != "gbk" ||
+	if first.Terminal == nil || *first.Terminal.Shell != "bash" || *first.Terminal.ShellPath != "/bin/bash" ||
+		*first.Terminal.CommandTemplate != "{{command}} 2>&1" || *first.Terminal.Encoding != "gbk" ||
 		*first.Terminal.TimeoutMS != 25000 || !*first.Terminal.WrapLines || *first.Terminal.Cwd != "/var/www" {
 		t.Fatalf("first terminal prefs = %+v", first.Terminal)
 	}
@@ -102,7 +105,8 @@ func TestSiteWorkspacePreferencesMergeValidateAndCascade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PatchSiteWorkspacePreferences(second): %v", err)
 	}
-	if second.Terminal == nil || *second.Terminal.Shell != "powershell" || *second.Terminal.Encoding != "gbk" ||
+	if second.Terminal == nil || *second.Terminal.Shell != "powershell" || *second.Terminal.ShellPath != "/bin/bash" ||
+		*second.Terminal.CommandTemplate != "{{command}} 2>&1" || *second.Terminal.Encoding != "gbk" ||
 		*second.Terminal.TimeoutMS != 25000 || !*second.Terminal.WrapLines || *second.Terminal.Cwd != "/var/www" {
 		t.Fatalf("merged terminal prefs = %+v", second.Terminal)
 	}
@@ -136,6 +140,16 @@ func TestSiteWorkspacePreferencesMergeValidateAndCascade(t *testing.T) {
 		Terminal: &SiteTerminalPreferences{Shell: new("zsh")},
 	}); err == nil {
 		t.Fatal("expected unsupported terminal.shell to fail validation")
+	}
+	if _, err := s.PatchSiteWorkspacePreferences(ctx, "site-pref-1", SiteWorkspacePreferences{
+		Terminal: &SiteTerminalPreferences{ShellPath: new("bin/bash")},
+	}); err == nil {
+		t.Fatal("expected relative terminal.shell_path to fail validation")
+	}
+	if _, err := s.PatchSiteWorkspacePreferences(ctx, "site-pref-1", SiteWorkspacePreferences{
+		Terminal: &SiteTerminalPreferences{CommandTemplate: new("echo no-placeholder")},
+	}); err == nil {
+		t.Fatal("expected terminal.command_template without placeholder to fail validation")
 	}
 	if _, err := s.PatchSiteWorkspacePreferences(ctx, "site-pref-1", SiteWorkspacePreferences{
 		PortScan: &SitePortScanPreferences{Concurrency: new(999)},

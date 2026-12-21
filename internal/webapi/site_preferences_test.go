@@ -45,7 +45,7 @@ func TestSitePreferencesRoundTripAndValidation(t *testing.T) {
 	}
 
 	put1 := send(http.MethodPut, "/api/sites/"+siteID+"/preferences", `{
-		"terminal": {"shell": "bash", "encoding": "gbk", "timeout_ms": 25000, "wrap_lines": true},
+		"terminal": {"shell": "bash", "shell_path": "/bin/bash", "command_template": "{{command}} 2>&1", "encoding": "gbk", "timeout_ms": 25000, "wrap_lines": true},
 		"files": {"tree_open": false, "sort_by": "size", "order": "desc", "page_size": 100}
 	}`)
 	if put1.Code != http.StatusOK {
@@ -71,7 +71,10 @@ func TestSitePreferencesRoundTripAndValidation(t *testing.T) {
 	if err := json.Unmarshal(getFinal.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode preferences: %v", err)
 	}
-	if resp.Preferences.Terminal == nil || *resp.Preferences.Terminal.Shell != "bash" || *resp.Preferences.Terminal.Encoding != "gbk" ||
+	if resp.Preferences.Terminal == nil || *resp.Preferences.Terminal.Shell != "bash" ||
+		*resp.Preferences.Terminal.ShellPath != "/bin/bash" ||
+		*resp.Preferences.Terminal.CommandTemplate != "{{command}} 2>&1" ||
+		*resp.Preferences.Terminal.Encoding != "gbk" ||
 		*resp.Preferences.Terminal.TimeoutMS != 25000 || !*resp.Preferences.Terminal.WrapLines {
 		t.Fatalf("unexpected terminal preferences: %+v", resp.Preferences.Terminal)
 	}
@@ -96,6 +99,10 @@ func TestSitePreferencesRoundTripAndValidation(t *testing.T) {
 	}
 	if errBody := decodeAPIError(t, badPut); errBody.ErrorCode != "invalid_input" {
 		t.Fatalf("invalid PUT error_code = %q, want invalid_input", errBody.ErrorCode)
+	}
+	badTemplate := send(http.MethodPut, "/api/sites/"+siteID+"/preferences", `{"terminal":{"command_template":"echo no-placeholder"}}`)
+	if badTemplate.Code != http.StatusBadRequest {
+		t.Fatalf("invalid command template PUT status = %d, want 400 (body=%s)", badTemplate.Code, badTemplate.Body.String())
 	}
 
 	// Missing site returns 404 not_found.

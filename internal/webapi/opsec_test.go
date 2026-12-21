@@ -61,11 +61,14 @@ func TestOpsecModeDefaultWarningsAndToggle(t *testing.T) {
 	}
 
 	rec = send(http.MethodPost, "/api/sites/missing-site/cmd/exec", `{"cmd":"id"}`)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("cmd exec missing-site valid json status = %d, body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cmd exec with OPSEC enabled status = %d, want 403 blocked, body=%s", rec.Code, rec.Body.String())
+	}
+	if errBody := decodeAPIError(t, rec); errBody.ErrorCode != "opsec_blocked" {
+		t.Fatalf("blocked cmd exec error_code = %q, want opsec_blocked", errBody.ErrorCode)
 	}
 	if rec.Header().Get(opsec.HeaderOpsec) != "" {
-		t.Fatalf("404 pre-execution response unexpectedly carried NO OPSEC header: %q/%q", rec.Header().Get(opsec.HeaderOpsec), rec.Header().Get(opsec.HeaderOpsecOperation))
+		t.Fatalf("blocked pre-execution response unexpectedly carried NO OPSEC header: %q/%q", rec.Header().Get(opsec.HeaderOpsec), rec.Header().Get(opsec.HeaderOpsecOperation))
 	}
 
 	// Test opsecResponseWriter via an actual executed NO OPSEC route (unreachable endpoint returns 502/500 after dispatch).
@@ -81,12 +84,25 @@ func TestOpsecModeDefaultWarningsAndToggle(t *testing.T) {
 	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil || created.Site.ID == "" {
 		t.Fatalf("decode created site: %v, body=%s", err, createRec.Body.String())
 	}
-	rec = send(http.MethodPost, "/api/sites/"+created.Site.ID+"/cmd/exec", `{"cmd":"id"}`)
-	if rec.Code == http.StatusBadRequest || rec.Code == http.StatusNotFound {
-		t.Fatalf("expected execution attempt status, got %d body=%s", rec.Code, rec.Body.String())
+	// A JSON body cannot opt out of the gate (EnforceOpsec is json:"-").
+	rec = send(http.MethodPost, "/api/sites/"+created.Site.ID+"/cmd/exec", `{"cmd":"id","EnforceOpsec":false}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("blocked cmd.exec status = %d, want 403 (body=%s)", rec.Code, rec.Body.String())
 	}
-	if rec.Header().Get(opsec.HeaderOpsec) != opsec.HeaderValueNoOpsec || rec.Header().Get(opsec.HeaderOpsecOperation) != opsec.OperationCommandExec {
-		t.Fatalf("executed cmd.exec status=%d warning headers = %q/%q", rec.Code, rec.Header().Get(opsec.HeaderOpsec), rec.Header().Get(opsec.HeaderOpsecOperation))
+	if errBody := decodeAPIError(t, rec); errBody.ErrorCode != "opsec_blocked" {
+		t.Fatalf("blocked cmd.exec error_code = %q, want opsec_blocked", errBody.ErrorCode)
+	}
+	if rec.Header().Get(opsec.HeaderOpsec) != "" {
+		t.Fatalf("blocked cmd.exec unexpectedly carried NO OPSEC header: %q/%q", rec.Header().Get(opsec.HeaderOpsec), rec.Header().Get(opsec.HeaderOpsecOperation))
+	}
+
+	// Other NO OPSEC operations remain warning-only (not intercepted) while OPSEC is on.
+	rec = send(http.MethodPost, "/api/sites/"+created.Site.ID+"/files/mkdir", `{"path":"/tmp/noone-opsec-test-dir"}`)
+	if rec.Code == http.StatusBadRequest || rec.Code == http.StatusNotFound || rec.Code == http.StatusForbidden {
+		t.Fatalf("expected remote mkdir attempt status, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(opsec.HeaderOpsec) != opsec.HeaderValueNoOpsec || rec.Header().Get(opsec.HeaderOpsecOperation) != opsec.OperationFileMkdir {
+		t.Fatalf("executed file.mkdir status=%d warning headers = %q/%q", rec.Code, rec.Header().Get(opsec.HeaderOpsec), rec.Header().Get(opsec.HeaderOpsecOperation))
 	}
 
 	rec = send(http.MethodGet, "/api/sites/"+created.Site.ID+"/files/list", "")
@@ -102,8 +118,21 @@ func TestOpsecModeDefaultWarningsAndToggle(t *testing.T) {
 		t.Fatalf("disable OPSEC response = %s (err=%v)", rec.Body.String(), err)
 	}
 	rec = send(http.MethodPost, "/api/sites/"+created.Site.ID+"/cmd/exec", `{"cmd":"id"}`)
+	if rec.Code == http.StatusForbidden {
+		t.Fatalf("OPSEC-disabled cmd.exec was still blocked: %s", rec.Body.String())
+	}
 	if rec.Header().Get(opsec.HeaderOpsec) != "" {
 		t.Fatalf("OPSEC-disabled response still carried NO OPSEC header: %q", rec.Header().Get(opsec.HeaderOpsec))
+	}
+
+	// Re-enabling OPSEC restores the command interception gate.
+	rec = send(http.MethodPut, "/api/opsec", `{"enabled":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("re-enable OPSEC status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	rec = send(http.MethodPost, "/api/sites/"+created.Site.ID+"/cmd/exec", `{"cmd":"id"}`)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("re-enabled OPSEC did not restore cmd.exec blocking: %d %s", rec.Code, rec.Body.String())
 	}
 
 	rec = send(http.MethodPut, "/api/opsec", `{}`)
