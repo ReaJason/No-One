@@ -7,7 +7,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1033,9 +1035,13 @@ func validatePreferredStreamMode(mode handshake.TransportMode) error {
 }
 
 func (s *endpointSession) buildStreamCarrier(mode handshake.TransportMode, epID [envelope.EndpointIDSize]byte, caps *handshake.EndpointCapabilities) (carrier.StreamCarrier, error) {
+	s.mu.Lock()
 	cfg := s.cfg
+	activeSuite := s.activeSuite
+	s.mu.Unlock()
 	cfg.EndpointID = epID
 	cfg.Stack = s.stack
+	cfg.PreferredSuites = prioritizeCipherSuite(cfg.PreferredSuites, activeSuite)
 	if caps != nil && len(caps.Capabilities.CipherSuites) > 0 {
 		suites := make([]envelope.CipherSuite, 0, len(caps.Capabilities.CipherSuites))
 		for _, b := range caps.Capabilities.CipherSuites {
@@ -1044,7 +1050,7 @@ func (s *endpointSession) buildStreamCarrier(mode handshake.TransportMode, epID 
 			}
 		}
 		if len(suites) > 0 {
-			cfg.PreferredSuites = suites
+			cfg.PreferredSuites = prioritizeCipherSuite(suites, activeSuite)
 		}
 	}
 	switch mode {
@@ -1057,6 +1063,23 @@ func (s *endpointSession) buildStreamCarrier(mode handshake.TransportMode, epID 
 	default:
 		return nil, fmt.Errorf("session: unsupported stream transport %q", mode)
 	}
+}
+
+func prioritizeCipherSuite(suites []envelope.CipherSuite, primary envelope.CipherSuite) []envelope.CipherSuite {
+	if !envelope.ValidCipherSuite(primary) {
+		return suites
+	}
+	if !slices.Contains(suites, primary) {
+		return suites
+	}
+	ordered := make([]envelope.CipherSuite, 0, len(suites)+1)
+	ordered = append(ordered, primary)
+	for _, suite := range suites {
+		if envelope.ValidCipherSuite(suite) && suite != primary {
+			ordered = append(ordered, suite)
+		}
+	}
+	return ordered
 }
 
 func (s *endpointSession) unaryRPC(ctx context.Context, payloadMap map[string]any) (envelope.Header, map[string]any, error) {
@@ -1241,7 +1264,14 @@ func isSuiteProbeRetryable(err error) bool {
 	if trErr, ok := errors.AsType[*carrier.TransportError](err); ok {
 		switch trErr.Code {
 		case carrier.ErrCodeProtocolError, carrier.ErrCodeHTTPStatus:
-			return trErr.HTTPStatus == 0 || trErr.HTTPStatus == 200 || trErr.HTTPStatus == 202
+			if trErr.HTTPStatus == 0 || trErr.HTTPStatus == http.StatusOK || trErr.HTTPStatus == http.StatusAccepted {
+				return true
+			}
+			// Tiered connectors reject frames of an unsupported cipher suite before
+			// authentication, so these HTTP statuses must continue suite probing.
+			return trErr.HTTPStatus == http.StatusBadRequest ||
+				trErr.HTTPStatus == http.StatusUnauthorized ||
+				trErr.HTTPStatus == http.StatusForbidden
 		default:
 			return false
 		}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"noone/internal/comm/envelope"
@@ -209,16 +210,12 @@ func DecodeResponse(raw []byte) (*EndpointCapabilities, error) {
 		ec.Capabilities.ReverseOutbound, _ = ntlv.GetBool(caps, "reverse_outbound")
 		ec.Capabilities.StreamStaged, _ = ntlv.GetBool(caps, "stream_staged")
 		ec.Capabilities.HostTrack, _ = ntlv.GetString(caps, "host_track")
-		if v, ok := ntlv.GetInt64(caps, "runtime_tier"); ok && v >= 0 && v <= 255 {
-			ec.Capabilities.RuntimeTier = uint8(v)
-		}
+		ec.Capabilities.RuntimeTier = decodeRuntimeTier(caps)
 		if v, ok := ntlv.GetInt64(caps, "runtime_flags"); ok && v >= 0 {
 			ec.Capabilities.RuntimeFlags = uint32(v)
 		}
 		ec.Capabilities.TunnelSupported, _ = ntlv.GetBool(caps, "tunnel_supported")
-		if suites, ok := ntlv.GetBytes(caps, "cipher_suites"); ok && len(suites) > 0 {
-			ec.Capabilities.CipherSuites = append([]uint8(nil), suites...)
-		}
+		ec.Capabilities.CipherSuites = decodeCipherSuites(caps)
 	}
 	if ec.Capabilities.LocalCacheStore == "" {
 		ec.Capabilities.LocalCacheStore = CacheNone
@@ -243,6 +240,63 @@ func DecodeResponse(raw []byte) (*EndpointCapabilities, error) {
 		ec.BuiltinAPIs = apis
 	}
 	return ec, nil
+}
+
+func decodeRuntimeTier(caps map[string]any) uint8 {
+	if v, ok := ntlv.GetInt64(caps, "runtime_tier"); ok && v >= 0 && v <= 255 {
+		return uint8(v)
+	}
+	raw, ok := ntlv.GetString(caps, "runtime_tier")
+	if !ok {
+		return 0
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "java5":
+		return RuntimeTierJava5
+	case "java8":
+		return RuntimeTierJava8
+	case "java11", "java11+":
+		return RuntimeTierJava11Plus
+	case "net35":
+		return RuntimeTierNet35
+	case "net45":
+		return RuntimeTierNet45
+	case "net8":
+		return RuntimeTierNet8
+	case "node16", "node16+":
+		return RuntimeTierNode16
+	default:
+		return 0
+	}
+}
+
+func decodeCipherSuites(caps map[string]any) []uint8 {
+	if suites, ok := ntlv.GetBytes(caps, "cipher_suites"); ok && len(suites) > 0 {
+		return append([]uint8(nil), suites...)
+	}
+	raw, ok := caps["cipher_suites"].([]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	out := make([]uint8, 0, len(raw))
+	for _, item := range raw {
+		var value int64
+		switch v := item.(type) {
+		case int32:
+			value = int64(v)
+		case int64:
+			value = v
+		case int:
+			value = int64(v)
+		default:
+			return nil
+		}
+		if value <= 0 || value > 255 {
+			return nil
+		}
+		out = append(out, uint8(value))
+	}
+	return out
 }
 
 // SessionOpenRequest is the initial NNEP/3.0 stateless frame payload for WS/gRPC session setup.

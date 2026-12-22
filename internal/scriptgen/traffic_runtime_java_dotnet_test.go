@@ -1027,6 +1027,7 @@ public final class JspHttpDuplexHarness {
 	var invalidACK atomic.Bool
 	var sseValidated atomic.Bool
 	var sseEvents atomic.Int32
+	var observedCaps *handshake.EndpointCapabilities
 	profileJSON := func(t *testing.T, data []byte) {
 		t.Helper()
 		if !json.Valid(data) {
@@ -1076,11 +1077,19 @@ public final class JspHttpDuplexHarness {
 			bridgeClass, _ := ntlv.GetString(control, "bridge_class")
 			muxSum := sha256.Sum256(muxPayload)
 			bridgeSum := sha256.Sum256(bridgePayload)
-			embeddedMux, err := os.ReadFile(filepath.Join("..", "assets", "dist", "mux", "NoOneMuxEngine.class"))
+			muxAsset := "NoOneMuxEngine.class"
+			bridgeAsset := "ServletStreamBridge.class"
+			if observedCaps != nil &&
+				observedCaps.Capabilities.RuntimeTier >= handshake.RuntimeTierJava8 &&
+				observedCaps.Capabilities.RuntimeTier <= handshake.RuntimeTierJava11Plus {
+				muxAsset = "NoOneMuxEngine_j8.class"
+				bridgeAsset = "ServletStreamBridge_j8.class"
+			}
+			embeddedMux, err := os.ReadFile(filepath.Join("..", "assets", "dist", "mux", muxAsset))
 			if err != nil {
 				t.Error(err)
 			}
-			embeddedBridge, err := os.ReadFile(filepath.Join("..", "assets", "dist", "mux", "ServletStreamBridge.class"))
+			embeddedBridge, err := os.ReadFile(filepath.Join("..", "assets", "dist", "mux", bridgeAsset))
 			if err != nil {
 				t.Error(err)
 			}
@@ -1233,6 +1242,10 @@ public final class JspHttpDuplexHarness {
 		TrafficProfile: &profile,
 		Timeout:        10 * time.Second,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	observedCaps, err = sess.Capabilities(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1597,4 +1598,217 @@ func TestEnsureStreamSessionAllowAutoStageAndCarrierCapacity(t *testing.T) {
 	if !errors.As(err, &se) || se.Code != carrier.ErrCodeCarrierCapacityTooSmall {
 		t.Fatalf("EnsureStreamSession(non-body RequireTunnel) err = %v, want %s", err, carrier.ErrCodeCarrierCapacityTooSmall)
 	}
+}
+
+func TestSessionHandshakeFallsBackAcrossTieredCipherSuites(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x7a}, envelope.KeySize)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{})
+
+	startTieredServer := func(t *testing.T, serverSuites []envelope.CipherSuite) (*httptest.Server, func() []envelope.CipherSuite) {
+		t.Helper()
+		var (
+			mu       sync.Mutex
+			attempts []envelope.CipherSuite
+		)
+		suiteBytes := make([]byte, len(serverSuites))
+		for i, suite := range serverSuites {
+			suiteBytes[i] = byte(suite)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			raw, readErr := io.ReadAll(r.Body)
+			if readErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			reqHdr, decodeErr := envelope.DecodeHeader(raw)
+			if decodeErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			attempts = append(attempts, reqHdr.CipherSuite)
+			mu.Unlock()
+			supported := slices.Contains(serverSuites, reqHdr.CipherSuite)
+			if !supported {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			hdr, plain, unpackErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
+				ExpectResponse: false,
+				NowUnix:        uint32(time.Now().Unix()),
+			})
+			if unpackErr != nil {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			var respPlain []byte
+			if hdr.Mode == envelope.ModeHandshake {
+				respPlain, unpackErr = handshake.EncodeResponse(&handshake.EndpointCapabilities{
+					Status:         "ok",
+					BootInstanceID: "tiered-boot",
+					Runtime:        handshake.RuntimeInfo{Language: "java", Version: "1.8.0_342", WorkerModel: "resident"},
+					Capabilities: handshake.Capabilities{
+						MemoryResident: true,
+						RuntimeTier:    handshake.RuntimeTierJava8,
+						CipherSuites:   suiteBytes,
+					},
+				})
+			} else {
+				if _, mapErr := ntlv.DecodeMap(plain); mapErr != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				respPlain, unpackErr = ntlv.EncodeMap(map[string]any{"status": "ok"})
+			}
+			if unpackErr != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			nonce, nonceErr := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+			if nonceErr != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			respWire, packErr := envelope.PackFrame(keys, envelope.Header{
+				Mode:        hdr.Mode,
+				Flags:       envelope.FlagResponse,
+				CipherSuite: hdr.CipherSuite,
+				EndpointID:  ep,
+				Nonce:       nonce,
+				TraceID:     hdr.TraceID,
+			}, respPlain)
+			if packErr != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(respWire)
+		}))
+		t.Cleanup(srv.Close)
+		return srv, func() []envelope.CipherSuite {
+			mu.Lock()
+			defer mu.Unlock()
+			return append([]envelope.CipherSuite(nil), attempts...)
+		}
+	}
+
+	cases := []struct {
+		name          string
+		serverSuites  []envelope.CipherSuite
+		clientRuntime string
+		clientFlags   uint32
+		wantSuite     envelope.CipherSuite
+		wantAttempts  int
+	}{
+		{
+			name:          "java8-gcm-only-falls-back-from-ctr-hmac",
+			serverSuites:  []envelope.CipherSuite{envelope.SuiteAES128GCM},
+			clientRuntime: "java",
+			clientFlags:   0,
+			wantSuite:     envelope.SuiteAES128GCM,
+			wantAttempts:  2,
+		},
+		{
+			name:          "java8-gcm-first-with-jdk8-flags",
+			serverSuites:  []envelope.CipherSuite{envelope.SuiteAES128GCM},
+			clientRuntime: "java",
+			clientFlags:   envelope.RuntimeFlagJDK8Plus,
+			wantSuite:     envelope.SuiteAES128GCM,
+			wantAttempts:  1,
+		},
+		{
+			name:          "java5-ctr-hmac-only-succeeds-first",
+			serverSuites:  []envelope.CipherSuite{envelope.SuiteAES128CTRHMACSHA256},
+			clientRuntime: "java",
+			clientFlags:   0,
+			wantSuite:     envelope.SuiteAES128CTRHMACSHA256,
+			wantAttempts:  1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, getAttempts := startTieredServer(t, tc.serverSuites)
+			mgr := NewManager()
+			defer mgr.Close()
+			sess, err := mgr.RegisterSite(SiteSpec{
+				SiteID:       "tiered-" + tc.name,
+				SiteBaseID:   base,
+				PSK:          psk,
+				Endpoint:     srv.URL,
+				Runtime:      tc.clientRuntime,
+				RuntimeFlags: tc.clientFlags,
+				Timeout:      5 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("RegisterSite: %v", err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			caps, err := sess.Handshake(ctx)
+			if err != nil {
+				t.Fatalf("Handshake: %v", err)
+			}
+			if caps.Runtime.Language != "java" || caps.Runtime.Version != "1.8.0_342" {
+				t.Fatalf("unexpected runtime capabilities: %+v", caps.Runtime)
+			}
+			if got := sess.ActiveCipherSuite(); got != tc.wantSuite {
+				t.Fatalf("ActiveCipherSuite = %s, want %s", got, tc.wantSuite)
+			}
+			attempts := getAttempts()
+			if len(attempts) != tc.wantAttempts {
+				t.Fatalf("handshake attempts = %v, want %d", attempts, tc.wantAttempts)
+			}
+			if attempts[len(attempts)-1] != tc.wantSuite {
+				t.Fatalf("last handshake suite = %s, want %s", attempts[len(attempts)-1], tc.wantSuite)
+			}
+			if _, err := sess.CallAPI(ctx, "sys.env_probe", nil); err != nil {
+				t.Fatalf("CallAPI after handshake: %v", err)
+			}
+			attempts = getAttempts()
+			if len(attempts) != tc.wantAttempts+1 || attempts[len(attempts)-1] != tc.wantSuite {
+				t.Fatalf("unary attempts = %v, want one additional %s", attempts, tc.wantSuite)
+			}
+		})
+	}
+
+	t.Run("wrong-psk-reports-authentication-rejection-after-all-candidates", func(t *testing.T) {
+		srv, getAttempts := startTieredServer(t, []envelope.CipherSuite{envelope.SuiteAES128GCM})
+		wrongPSK := bytes.Repeat([]byte{0x7b}, envelope.KeySize)
+		wrongBase, err := envelope.DefaultSiteBaseID(wrongPSK)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mgr := NewManager()
+		defer mgr.Close()
+		sess, err := mgr.RegisterSite(SiteSpec{
+			SiteID:     "tiered-wrong-psk",
+			SiteBaseID: wrongBase,
+			PSK:        wrongPSK,
+			Endpoint:   srv.URL,
+			Runtime:    "java",
+			Timeout:    5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("RegisterSite: %v", err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err = sess.Handshake(ctx)
+		var trErr *carrier.TransportError
+		if !errors.As(err, &trErr) || trErr.Code != carrier.TransportErrUnauthenticated || trErr.HTTPStatus != http.StatusForbidden {
+			t.Fatalf("Handshake error = %v, want unauthenticated_response with HTTP 403", err)
+		}
+		if attempts := getAttempts(); len(attempts) != 2 {
+			t.Fatalf("wrong PSK attempts = %v, want both CTR-HMAC and GCM probes", attempts)
+		}
+	})
 }

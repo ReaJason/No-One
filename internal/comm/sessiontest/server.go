@@ -44,6 +44,8 @@ type ServerOptions struct {
 	EnableTunnel     bool
 	EnableTLS        bool
 	RuntimeTier      uint8
+	RuntimeLanguage  string
+	RuntimeVersion   string
 	BootInstanceID   string
 	StreamStaged     bool
 	Handler          Handler
@@ -141,6 +143,14 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 	if bootID == "" {
 		bootID = "sessiontest-boot-1"
 	}
+	runtimeLanguage := opts.RuntimeLanguage
+	if runtimeLanguage == "" {
+		runtimeLanguage = "nodejs"
+	}
+	runtimeVersion := opts.RuntimeVersion
+	if runtimeVersion == "" {
+		runtimeVersion = "20.0.0"
+	}
 
 	fs := &FullServer{
 		Keys:         keys,
@@ -168,7 +178,7 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 		return &handshake.EndpointCapabilities{
 			Status:         "ok",
 			BootInstanceID: bid,
-			Runtime:        handshake.RuntimeInfo{Language: "nodejs", Version: "20.0.0", WorkerModel: "resident"},
+			Runtime:        handshake.RuntimeInfo{Language: runtimeLanguage, Version: runtimeVersion, WorkerModel: "resident"},
 			Capabilities: handshake.Capabilities{
 				MemoryResident:   true,
 				LocalCacheStore:  handshake.CacheVMContext,

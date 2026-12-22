@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"noone/internal/comm/envelope"
 	"noone/internal/comm/sessiontest"
 	"noone/internal/javagen"
 )
@@ -137,5 +140,77 @@ func TestRuntimesMatch(t *testing.T) {
 		if got := runtimesMatch(tc.expected, tc.reported); got != tc.want {
 			t.Errorf("runtimesMatch(%q, %q) = %v, want %v", tc.expected, tc.reported, got, tc.want)
 		}
+	}
+}
+
+func TestTieredJavaConnectorConnectionAndDraftProbeFallBackToGCMSuite(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	psk := bytes.Repeat([]byte{0x2b}, envelope.KeySize)
+	fs := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		PSK:              psk,
+		SupportedSuites:  []envelope.CipherSuite{envelope.SuiteAES128GCM},
+		RuntimeLanguage:  "java",
+		RuntimeVersion:   "1.8.0_342",
+		EnableHTTPDuplex: true,
+		StreamStaged:     true,
+		Handler: func(_ context.Context, _ map[string]any) map[string]any {
+			return map[string]any{"status": "ok"}
+		},
+	})
+	var rejected atomic.Int32
+	origHandler := fs.HTTPServer.Config.Handler
+	fs.HTTPServer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, readErr := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		if readErr == nil && (len(raw) < 2 || raw[2] != 0x3F) {
+			if hdr, decodeErr := envelope.DecodeHeader(raw); decodeErr == nil && hdr.CipherSuite != envelope.SuiteAES128GCM {
+				rejected.Add(1)
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+		}
+		origHandler.ServeHTTP(w, r)
+	})
+
+	site, err := svc.CreateSite(ctx, CreateSiteInput{
+		Name:     "tiered-java8",
+		Runtime:  "java",
+		Endpoint: fs.HTTPServer.URL,
+		PSKHex:   hex.EncodeToString(psk),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeReported, err := svc.CheckConnection(ctx, AdminActor(), site.ID)
+	if err != nil {
+		t.Fatalf("CheckConnection: %v", err)
+	}
+	if !strings.Contains(runtimeReported, "java 1.8.0_342") {
+		t.Fatalf("runtimeReported = %q, want java 1.8.0_342", runtimeReported)
+	}
+	afterCheck := rejected.Load()
+	if afterCheck == 0 {
+		t.Fatal("CheckConnection did not probe the rejected CTR-HMAC suite before GCM")
+	}
+	if _, err := svc.UpgradeSiteTransport(ctx, AdminActor(), site.ID, "http_duplex"); err != nil {
+		t.Fatalf("UpgradeSiteTransport after suite fallback: %v", err)
+	}
+	if _, err := svc.DowngradeSiteTransport(ctx, AdminActor(), site.ID); err != nil {
+		t.Fatalf("DowngradeSiteTransport: %v", err)
+	}
+	draft, err := svc.TestDraftConnection(ctx, DraftConnectionInput{
+		Runtime:  "java",
+		Endpoint: fs.HTTPServer.URL,
+		PSKHex:   hex.EncodeToString(psk),
+	})
+	if err != nil {
+		t.Fatalf("TestDraftConnection: %v", err)
+	}
+	if !draft.OK || !draft.RuntimeMatch || !strings.Contains(draft.RuntimeReported, "java 1.8.0_342") {
+		t.Fatalf("unexpected draft result: %+v", draft)
+	}
+	if rejected.Load() <= afterCheck {
+		t.Fatal("TestDraftConnection did not probe the rejected CTR-HMAC suite before GCM")
 	}
 }

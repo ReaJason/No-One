@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"noone/internal/comm/envelope"
+	"noone/internal/comm/ntlv"
 )
 
 func TestHandshakeEncodeDecodeAndIntersection(t *testing.T) {
@@ -119,5 +120,49 @@ func TestSessionOpenEncodeDecodeAndNegotiation(t *testing.T) {
 	resp, err := DecodeSessionOpenResponse(respBytes)
 	if err != nil || resp.Suite != suite || resp.ServerSalt != sSalt {
 		t.Fatalf("DecodeSessionOpenResponse: %+v %v", resp, err)
+	}
+}
+
+func TestDecodeResponseAcceptsConnectorCapabilityFormats(t *testing.T) {
+	cases := []struct {
+		name      string
+		tier      any
+		wantTier  uint8
+		wantSuite []uint8
+	}{
+		{name: "java5", tier: "java5", wantTier: RuntimeTierJava5, wantSuite: []uint8{2}},
+		{name: "java8", tier: "java8", wantTier: RuntimeTierJava8, wantSuite: []uint8{1}},
+		{name: "java11", tier: "java11+", wantTier: RuntimeTierJava11Plus, wantSuite: []uint8{1, 2}},
+		{name: "net8", tier: "net8", wantTier: RuntimeTierNet8, wantSuite: []uint8{1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			items := make([]any, len(tc.wantSuite))
+			for i, suite := range tc.wantSuite {
+				items[i] = int32(suite)
+			}
+			raw, err := ntlv.EncodeMap(map[string]any{
+				"status": "ok",
+				"capabilities": map[string]any{
+					"memory_resident": true,
+					"host_track":      "java_jsp",
+					"runtime_tier":    tc.tier,
+					"cipher_suites":   items,
+				},
+			})
+			if err != nil {
+				t.Fatalf("encode capabilities: %v", err)
+			}
+			caps, err := DecodeResponse(raw)
+			if err != nil {
+				t.Fatalf("DecodeResponse: %v", err)
+			}
+			if caps.Capabilities.RuntimeTier != tc.wantTier {
+				t.Fatalf("RuntimeTier = %d, want %d", caps.Capabilities.RuntimeTier, tc.wantTier)
+			}
+			if !reflect.DeepEqual(caps.Capabilities.CipherSuites, tc.wantSuite) {
+				t.Fatalf("CipherSuites = %v, want %v", caps.Capabilities.CipherSuites, tc.wantSuite)
+			}
+		})
 	}
 }
