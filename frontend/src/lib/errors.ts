@@ -234,7 +234,11 @@ const EXACT_CODE_CATEGORY: Record<string, ErrorCategory> = {
   output_exists: 'filesystem_error',
   unsafe_archive_entry: 'filesystem_error',
   corrupt_archive: 'filesystem_error',
+  password_required: 'filesystem_error',
+  invalid_password: 'filesystem_error',
   unsupported_format: 'invalid_config',
+  invalid_shell_path: 'invalid_config',
+  invalid_command_template: 'invalid_config',
   payload_too_large: 'filesystem_error',
   checksum_mismatch: 'filesystem_error',
   io_error: 'filesystem_error',
@@ -1010,17 +1014,69 @@ const CODE_COPY_OVERRIDES: Record<string, { en: LocalizedCopy; zh: LocalizedCopy
       nextSteps: ['确认目标文件为完整标准的 ZIP 归档。', '重新上传或重新生成归档后重试。'],
     },
   },
+  password_required: {
+    en: {
+      title: 'Archive Password Required',
+      summary: 'This ZIP archive contains encrypted entries and requires a password to extract.',
+      nextSteps: ['Enter the archive password and retry extraction.'],
+    },
+    zh: {
+      title: '需要输入归档密码',
+      summary: '该 ZIP 归档包含加密条目，需要提供密码后才能解压。',
+      nextSteps: ['填写归档密码后重新执行解压。'],
+    },
+  },
+  invalid_password: {
+    en: {
+      title: 'Incorrect Archive Password',
+      summary: 'The provided password failed ZipCrypto verification for one or more entries.',
+      nextSteps: ['Verify the archive password and retry extraction.'],
+    },
+    zh: {
+      title: '归档密码错误',
+      summary: '所提供的密码未通过 ZipCrypto 校验，无法解密归档条目。',
+      nextSteps: ['核对归档密码后重新尝试解压。'],
+    },
+  },
+  invalid_shell_path: {
+    en: {
+      title: 'Invalid Custom Shell Path',
+      summary:
+        'The custom shell path must be an absolute path without control characters and at most 1024 bytes.',
+      nextSteps: ['Update or clear the custom shell path in Terminal Options and retry.'],
+    },
+    zh: {
+      title: '自定义 Shell 路径无效',
+      summary: '自定义 Shell 路径必须为不含控制字符的绝对路径，且不超过 1024 字节。',
+      nextSteps: ['在终端选项中修正或清空自定义 Shell 路径后重试。'],
+    },
+  },
+  invalid_command_template: {
+    en: {
+      title: 'Invalid Command Template',
+      summary:
+        'The command template must contain {{command}} or {{cmd}} and not exceed 8192 bytes.',
+      nextSteps: ['Update or clear the command template in Terminal Options and retry.'],
+    },
+    zh: {
+      title: '命令执行模板无效',
+      summary: '命令执行模板必须包含 {{command}} 或 {{cmd}} 占位符，且不超过 8192 字节。',
+      nextSteps: ['在终端选项中修正或清空命令执行模板后重试。'],
+    },
+  },
   unsupported_format: {
     en: {
       title: 'Unsupported Archive Format',
       summary:
-        'The archive uses an unsupported format, compression method, encryption, or ZIP64 layout.',
-      nextSteps: ['Use a standard unencrypted ZIP archive with Store or Deflate compression.'],
+        'The archive uses an unsupported format, compression method, encryption scheme, or ZIP64 layout.',
+      nextSteps: [
+        'Use a standard ZIP archive with Store or Deflate compression (plain or traditional ZipCrypto).',
+      ],
     },
     zh: {
       title: '不支持的归档格式',
-      summary: '该归档使用了不支持的格式、压缩算法、加密方式或 ZIP64 结构。',
-      nextSteps: ['请使用标准的非加密 Store/Deflate ZIP 归档。'],
+      summary: '该归档使用了不支持的格式、压缩算法、加密方案或 ZIP64 结构。',
+      nextSteps: ['请使用标准的 Store/Deflate ZIP 归档（支持明文或传统 ZipCrypto 加密）。'],
     },
   },
   payload_too_large: {

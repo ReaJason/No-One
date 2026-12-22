@@ -499,6 +499,86 @@ foreach ($malCases as $tag => $entries) {
     assertPlugin(!is_dir($malOut) || count(scandir($malOut)) <= 2, 'php archive.pack mal extract wrote files for ' . $tag);
     @rmdir($malOut); @unlink($malZip);
 }
+
+// ZipCrypto round-trip (UTF-8 password), password_required / invalid_password, encrypted symlink list, and Bit-3 Data Descriptor
+$encPw = "p@ss-密码-php";
+$encZip = $dir . '/enc_php.zip';
+$encPack = callPlugin($node, array('_name' => 'archive_enc_pack', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'compress', 'paths' => $path, 'output' => $encZip, 'format' => 'zip', 'level' => '6', 'overwrite' => '1', 'password' => $encPw, 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($encPack['data']['ok'] === '1' && $encPack['data']['encrypted'] === '1', 'php archive.pack encrypted compress failed: ' . json_encode($encPack['data']));
+$encList = callPlugin($node, array('_name' => 'archive_enc_list', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'list', 'archive' => $encZip, 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($encList['data']['ok'] === '1' && strpos($encList['data']['entries_json'], '"encrypted":true') !== false, 'php archive.pack encrypted list missing encrypted flag');
+$encOut = $dir . '/enc_out_php';
+$encNoPw = callPlugin($node, array('_name' => 'archive_enc_nopw', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'extract', 'archive' => $encZip, 'output' => $encOut, 'overwrite' => '1', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($encNoPw['data']['ok'] === '0' && $encNoPw['data']['error_code'] === 'password_required', 'php archive.pack expected password_required');
+$encBadPw = callPlugin($node, array('_name' => 'archive_enc_badpw', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'extract', 'archive' => $encZip, 'output' => $encOut, 'overwrite' => '1', 'password' => 'wrong-pw', 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($encBadPw['data']['ok'] === '0' && $encBadPw['data']['error_code'] === 'invalid_password', 'php archive.pack expected invalid_password');
+$encOk = callPlugin($node, array('_name' => 'archive_enc_ok', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'extract', 'archive' => $encZip, 'output' => $encOut, 'overwrite' => '1', 'password' => $encPw, 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($encOk['data']['ok'] === '1', 'php archive.pack encrypted extract failed: ' . json_encode($encOk['data']));
+assertPlugin(file_get_contents($encOut . '/' . basename($path)) === file_get_contents($path), 'php archive.pack encrypted extracted content mismatch');
+@unlink($encOut . '/' . basename($path)); @rmdir($encOut); @unlink($encZip);
+
+$buildEncRawZipPhp = function ($name, $data, $mode, $password, $dataDescriptor) {
+    $crc = crc32($data); if ($crc < 0) $crc += 4294967296;
+    $crcHigh = ($crc >> 24) & 0xFF;
+    $dosTime = ((($crcHigh ^ 0x55) & 0xFF) << 8) | 0x21;
+    $checkByte = $dataDescriptor ? (($dosTime >> 8) & 0xFF) : $crcHigh;
+    $flags = $dataDescriptor ? 0x0809 : 0x0801;
+    $tbl = array();
+    $poly = (0xEDB8 << 16) | 0x8320;
+    for ($i = 0; $i < 256; $i++) {
+        $c = $i;
+        for ($k = 0; $k < 8; $k++) {
+            $sh = ($c >> 1) & 0x7FFFFFFF;
+            $c = (($c & 1) !== 0) ? ($poly ^ $sh) : $sh;
+        }
+        $tbl[$i] = $c;
+    }
+    $k0 = 0x12345678; $k1 = 0x23456789; $k2 = 0x34567890;
+    $upd = function ($b) use (&$k0, &$k1, &$k2, $tbl) {
+        $k0 = (($k0 >> 8) & 0x00FFFFFF) ^ $tbl[($k0 ^ $b) & 0xFF];
+        $sLo = ($k1 & 0xFFFF) + ($k0 & 0xFF);
+        $sHi = ((($k1 >> 16) & 0xFFFF) + ($sLo >> 16)) & 0xFFFF;
+        $sLo = $sLo & 0xFFFF;
+        $p0 = ($sLo & 0xFF) * 0x8405 + 1;
+        $p1 = (($sLo >> 8) & 0xFF) * 0x8405 + ($p0 >> 8);
+        $lo16 = ($p0 & 0xFF) | (($p1 & 0xFF) << 8);
+        $hi16 = ((($sHi & 1) << 15) + $sHi * 0x0405 + $sLo * 0x0808 + ($p1 >> 8)) & 0xFFFF;
+        $k1 = ($hi16 << 16) | $lo16;
+        $k2 = (($k2 >> 8) & 0x00FFFFFF) ^ $tbl[($k2 ^ (($k1 >> 24) & 0xFF)) & 0xFF];
+    };
+    for ($i = 0; $i < strlen($password); $i++) $upd(ord($password[$i]));
+    $plain = '';
+    for ($i = 0; $i < 11; $i++) $plain .= chr(($i * 19 + 7) & 0xFF);
+    $plain .= chr($checkByte) . $data;
+    $enc = '';
+    for ($i = 0; $i < strlen($plain); $i++) {
+        $p = ord($plain[$i]);
+        $t = ($k2 | 2) & 0xFFFF;
+        $tLo = $t & 0xFF; $tHi = ($t >> 8) & 0xFF;
+        $kb = (($tHi * ($tLo + ($tLo ^ 1))) + (($tLo * ($tLo ^ 1)) >> 8)) & 0xFF;
+        $enc .= chr($p ^ $kb);
+        $upd($p);
+    }
+    $body = pack('VvvvvvVVVvv', 0x04034b50, 20, $flags, 0, $dosTime, 0x0021, $dataDescriptor ? 0 : $crc, $dataDescriptor ? 0 : strlen($enc), $dataDescriptor ? 0 : strlen($data), strlen($name), 0) . $name . $enc;
+    if ($dataDescriptor) {
+        $body .= pack('VVVV', 0x08074b50, $crc, strlen($enc), strlen($data));
+    }
+    $cd = pack('VvvvvvvVVVvvvvvVV', 0x02014b50, (3 << 8) | 20, 20, $flags, 0, $dosTime, 0x0021, $crc, strlen($enc), strlen($data), strlen($name), 0, 0, 0, 0, ($mode << 16), 0) . $name;
+    return $body . $cd . pack('VvvvvVVv', 0x06054b50, 0, 0, 1, 1, strlen($cd), strlen($body), 0);
+};
+$encSymZip = $dir . '/enc_sym_php.zip';
+file_put_contents($encSymZip, $buildEncRawZipPhp('enc_link', 'target.txt', 0120777, 'sym-pw', false));
+$esList = callPlugin($node, array('_name' => 'archive_enc_sym_list', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'list', 'archive' => $encSymZip, 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($esList['data']['ok'] === '1' && $esList['data']['safe'] === '0' && strpos($esList['data']['entries_json'], 'encrypted_symlink') !== false, 'php archive.pack encrypted symlink list failed: ' . json_encode($esList['data']));
+@unlink($encSymZip);
+
+$bit3Zip = $dir . '/enc_bit3_php.zip';
+$bit3Out = $dir . '/enc_bit3_out_php';
+file_put_contents($bit3Zip, $buildEncRawZipPhp('bit3.txt', 'bit3-data-descriptor-payload', 0100644, $encPw, true));
+$b3Ext = callPlugin($node, array('_name' => 'archive_bit3_extract', 'op' => 'plugin_exec', 'plugin_id' => 'archive.pack', 'plugin_ver' => '1.0.0', 'args' => array('action' => 'extract', 'archive' => $bit3Zip, 'output' => $bit3Out, 'overwrite' => '1', 'password' => $encPw, 'allowed_roots' => $dir)), $now, $counter);
+assertPlugin($b3Ext['data']['ok'] === '1', 'php archive.pack bit3 extract failed: ' . json_encode($b3Ext['data']));
+assertPlugin(file_get_contents($bit3Out . '/bit3.txt') === 'bit3-data-descriptor-payload', 'php archive.pack bit3 content mismatch');
+@unlink($bit3Out . '/bit3.txt'); @rmdir($bit3Out); @unlink($bit3Zip);
 callPlugin($node, array('_name' => 'archive_pack_unload', 'op' => 'plugin_unload', 'plugin_id' => 'archive.pack'), $now, $counter);
 @unlink($packZip);
 @unlink($envFile);

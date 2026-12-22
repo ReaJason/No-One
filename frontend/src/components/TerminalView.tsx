@@ -1038,9 +1038,9 @@ export const TerminalView: React.FC<Props> = ({
     return '';
   }
 
-  async function disableOpsecAndResumePending() {
+  async function disableOpsec(resumePending: boolean) {
     if (opsecDisabling) return;
-    const pending = blockedCommand;
+    const pending = resumePending ? blockedCommand : null;
     setOpsecDisabling(true);
     try {
       const status = await api.setOpsecEnabled(false);
@@ -1050,6 +1050,8 @@ export const TerminalView: React.FC<Props> = ({
       if (pending) {
         setBlockedCommand(null);
         void runCommand(pending.cmd, pending.identity);
+      } else {
+        setBlockedCommand(null);
       }
     } catch (err) {
       pushToast(formatErrorHint(err), 'error', 4500);
@@ -1093,6 +1095,28 @@ export const TerminalView: React.FC<Props> = ({
       draftBeforeHistoryRef.current = '';
       handleClearScreen();
       return;
+    }
+
+    const isStandaloneCd =
+      cmd === 'cd' ||
+      (cmd.startsWith('cd ') &&
+        !cmd.includes('&&') &&
+        !cmd.includes('||') &&
+        !cmd.includes(';') &&
+        !cmd.includes('|') &&
+        !cmd.includes('\n'));
+    if (!isStandaloneCd) {
+      const nextShellErr = validateShellPathInput(shellPath);
+      const nextTplErr = validateCommandTemplateInput(commandTemplate);
+      if (nextShellErr !== 'ok' || nextTplErr !== 'ok') {
+        setShellPathError(nextShellErr);
+        setTemplateError(nextTplErr);
+        setOptionsOpen(true);
+        const msg =
+          nextShellErr !== 'ok' ? shellPathErrorText(nextShellErr) : templateErrorText(nextTplErr);
+        if (msg) pushToast(msg, 'error', 4500);
+        return;
+      }
     }
 
     const cwdBefore = cwd;
@@ -1814,7 +1838,7 @@ export const TerminalView: React.FC<Props> = ({
             variant="outline"
             data-testid="terminal-opsec-disable-btn"
             disabled={opsecDisabling}
-            onClick={() => void disableOpsecAndResumePending()}
+            onClick={() => void disableOpsec(false)}
           >
             {opsecDisabling && <Spinner data-icon="inline-start" />}
             {t('opsec.disable_button')}
@@ -1836,9 +1860,15 @@ export const TerminalView: React.FC<Props> = ({
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <span className="font-semibold">{t('opsec.blocked_title')}</span>
             <span className="text-muted-foreground">{t('opsec.blocked_desc')}</span>
-            <code className="block max-h-16 overflow-auto rounded-sm bg-muted/50 px-2 py-1 font-mono text-[11px] break-all whitespace-pre-wrap text-foreground select-text">
-              {blockedCommand.cmd}
-            </code>
+            <ScrollArea
+              variant="compact"
+              className="max-h-16 rounded-sm bg-muted/50"
+              viewportClassName="px-2 py-1"
+            >
+              <code className="block font-mono text-[11px] break-all whitespace-pre-wrap text-foreground select-text">
+                {blockedCommand.cmd}
+              </code>
+            </ScrollArea>
           </div>
           <Button
             type="button"
@@ -1846,7 +1876,7 @@ export const TerminalView: React.FC<Props> = ({
             variant="default"
             data-testid="terminal-opsec-blocked-disable-btn"
             disabled={opsecDisabling}
-            onClick={() => void disableOpsecAndResumePending()}
+            onClick={() => void disableOpsec(true)}
           >
             {opsecDisabling && <Spinner data-icon="inline-start" />}
             {t('opsec.disable_and_run_button')}
@@ -2017,7 +2047,9 @@ export const TerminalView: React.FC<Props> = ({
                     data-testid="terminal-options-trigger"
                     className={cn(
                       'font-mono text-[11px]',
-                      hasOptionOverrides && 'border-primary/50 bg-primary/8 text-primary'
+                      shellPathError !== 'ok' || templateError !== 'ok'
+                        ? 'border-destructive/60 bg-destructive/10 text-destructive'
+                        : hasOptionOverrides && 'border-primary/50 bg-primary/8 text-primary'
                     )}
                   />
                 }

@@ -285,10 +285,10 @@ function handleCompress(args) {
   const includeRoot = includeRootFlag !== 0;
 
   const password = argStr(args, 'password', '');
-  if (password.length > 1024) {
-    return errOut('invalid_argument', 'password must not exceed 1024 characters');
-  }
   const passwordBuf = password.length > 0 ? Buffer.from(password, 'utf8') : null;
+  if (passwordBuf && passwordBuf.length > 1024) {
+    return errOut('invalid_argument', 'password must not exceed 1024 UTF-8 bytes');
+  }
 
   let maxFiles = DEFAULT_MAX_FILES;
   const maxFilesRaw = argStr(args, 'max_files', '').trim();
@@ -1019,7 +1019,9 @@ function readEntryPayload(fd, entry, maxBytes, passwordBuf) {
     }
     const cryptoState = createZipCrypto(passwordBuf);
     const encryptionHeader = cryptoState.decryptBuffer(compBuf.subarray(0, 12));
-    const checkByte = (entry.crc32 >>> 24) & 0xff;
+    const checkByte = (entry.flags & 0x08) !== 0
+      ? ((entry.dosTime >>> 8) & 0xff)
+      : ((entry.crc32 >>> 24) & 0xff);
     if (encryptionHeader[11] !== checkByte) {
       return { err: errOut('invalid_password', 'incorrect archive password for ' + entry.name) };
     }
@@ -1053,7 +1055,7 @@ function readEntryPayload(fd, entry, maxBytes, passwordBuf) {
   return { data: raw };
 }
 
-function parseZipArchive(archivePath, passwordBuf) {
+function parseZipArchive(archivePath, passwordBuf, forList) {
   let st;
   try {
     st = fs.statSync(archivePath);
@@ -1193,6 +1195,8 @@ function parseZipArchive(archivePath, passwordBuf) {
         method,
         methodName: method === 8 ? 'deflate' : 'store',
         encrypted,
+        flags,
+        dosTime,
         mode,
         dataOffset,
         symlinkTarget: '',
@@ -1204,6 +1208,8 @@ function parseZipArchive(archivePath, passwordBuf) {
       if (isSymlink) {
         if (uncompSize > MAX_SYMLINK_TARGET_BYTES) {
           entry.unsafeReason = 'symlink_escape: symlink target exceeds maximum length';
+        } else if (forList && entry.encrypted && (!passwordBuf || passwordBuf.length === 0)) {
+          entry.unsafeReason = 'encrypted_symlink: password required to inspect symlink target';
         } else {
           const payload = readEntryPayload(fd, entry, MAX_SYMLINK_TARGET_BYTES, passwordBuf);
           if (payload.err) return { err: payload.err };
@@ -1474,8 +1480,8 @@ function handleList(args) {
   }
   const filter = argStr(args, 'filter', '').trim().toLowerCase();
   const password = argStr(args, 'password', '');
-  if (password.length > 1024) return errOut('invalid_argument', 'password must not exceed 1024 characters');
   const passwordBuf = password.length > 0 ? Buffer.from(password, 'utf8') : null;
+  if (passwordBuf && passwordBuf.length > 1024) return errOut('invalid_argument', 'password must not exceed 1024 UTF-8 bytes');
 
   const allowedNorm = resolveAllowedRoots(args);
   const restricted = allowedNorm.length > 0;
@@ -1485,7 +1491,7 @@ function handleList(args) {
     return errOut('permission_denied', 'archive path outside allowed_roots: ' + archiveRaw);
   }
 
-  const parsed = parseZipArchive(archiveCanon, passwordBuf);
+  const parsed = parseZipArchive(archiveCanon, passwordBuf, true);
   if (parsed.err) return parsed.err;
   const summary = validateZipEntries(parsed.entries);
 
@@ -1545,8 +1551,8 @@ function handleExtract(args) {
   if (overwriteFlag < 0) return errOut('invalid_argument', 'overwrite must be 1, 0, true or false');
   const overwrite = overwriteFlag === 1;
   const password = argStr(args, 'password', '');
-  if (password.length > 1024) return errOut('invalid_argument', 'password must not exceed 1024 characters');
   const passwordBuf = password.length > 0 ? Buffer.from(password, 'utf8') : null;
+  if (passwordBuf && passwordBuf.length > 1024) return errOut('invalid_argument', 'password must not exceed 1024 UTF-8 bytes');
 
   let maxFiles = DEFAULT_MAX_FILES;
   const maxFilesRaw = argStr(args, 'max_files', '').trim();
@@ -1588,7 +1594,7 @@ function handleExtract(args) {
     if (e && e.code !== 'ENOENT') return errOut('io_error', 'cannot inspect output path: ' + e.message);
   }
 
-  const parsed = parseZipArchive(archiveCanon, passwordBuf);
+  const parsed = parseZipArchive(archiveCanon, passwordBuf, false);
   if (parsed.err) return parsed.err;
   const summary = validateZipEntries(parsed.entries);
   if (summary.violationCount > 0) {

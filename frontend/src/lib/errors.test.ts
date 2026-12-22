@@ -307,3 +307,26 @@ test('database SQL, object, capability, and exec errors never show remote shell 
   const shellErr = new ApiError('exec_failed', 'exit status 127: command not found', 502);
   assert.equal(classifyError(shellErr, 'en').title, 'Command Execution Failed');
 });
+
+test('classifies archive password and terminal option validation errors cleanly', () => {
+  const cases: Array<{ code: string; status: number; wantCategory: ErrorCategory }> = [
+    { code: 'password_required', status: 422, wantCategory: 'filesystem_error' },
+    { code: 'invalid_password', status: 422, wantCategory: 'filesystem_error' },
+    { code: 'invalid_shell_path', status: 400, wantCategory: 'invalid_config' },
+    { code: 'invalid_command_template', status: 400, wantCategory: 'invalid_config' },
+  ];
+
+  for (const tc of cases) {
+    const err = new ApiError(tc.code, 'backend detail', tc.status);
+    for (const locale of ['en', 'zh'] as const) {
+      const info = classifyError(err, locale);
+      assert.equal(info.category, tc.wantCategory, `${tc.code} (${locale})`);
+      assert.notEqual(info.title, 'Request Failed', `${tc.code} (${locale}) generic en`);
+      assert.notEqual(info.title, '操作失败', `${tc.code} (${locale}) generic zh`);
+      assert.ok(info.summary.length > 0);
+      assert.ok(info.nextSteps.length > 0);
+      const formatted = formatErrorMessage(info, locale);
+      assert.ok(!formatted.includes(`[${tc.code}]`));
+    }
+  }
+});

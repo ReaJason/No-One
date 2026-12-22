@@ -408,19 +408,30 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
                         {entry.method || '-'}
                       </TableCell>
                       <TableCell>
-                        {unsafe ? (
-                          <Badge
-                            variant="destructive"
-                            className="h-auto whitespace-normal font-mono text-[11px]"
-                            data-testid="fs-archive-unsafe-reason"
-                          >
-                            {entry.unsafe_reason}
-                          </Badge>
-                        ) : (
-                          <Badge variant="secondary" className="font-mono text-[11px]">
-                            {t('fm.archive_status_safe')}
-                          </Badge>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1">
+                          {entry.encrypted && (
+                            <Badge
+                              variant="outline"
+                              className="font-mono text-[11px]"
+                              data-testid="fs-archive-entry-encrypted"
+                            >
+                              {t('fm.archive_status_encrypted')}
+                            </Badge>
+                          )}
+                          {unsafe ? (
+                            <Badge
+                              variant="destructive"
+                              className="h-auto whitespace-normal font-mono text-[11px]"
+                              data-testid="fs-archive-unsafe-reason"
+                            >
+                              {entry.unsafe_reason}
+                            </Badge>
+                          ) : (
+                            <Badge variant="secondary" className="font-mono text-[11px]">
+                              {t('fm.archive_status_safe')}
+                            </Badge>
+                          )}
+                        </div>
                       </TableCell>
                     </TableRow>
                   );

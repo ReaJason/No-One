@@ -4,6 +4,7 @@ import { AlertCircleIcon, CheckmarkCircle02Icon, Loading03Icon } from '@hugeicon
 import { cn } from 'cn';
 
 import { Badge } from '@/components/ui/badge';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import type { PluginRunLogEntry } from '@/types';
 
@@ -93,12 +94,18 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
                   <summary className="cursor-pointer select-none">
                     {t('plugins.runlog_data')}
                   </summary>
-                  <pre
-                    className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/40 p-2 font-mono text-[10px] text-foreground"
-                    data-testid="plugin-run-log-data"
+                  <ScrollArea
+                    variant="compact"
+                    className="mt-1 max-h-48 rounded-md bg-muted/40"
+                    viewportClassName="p-2"
                   >
-                    {JSON.stringify(entry.data, null, 2)}
-                  </pre>
+                    <pre
+                      className="whitespace-pre-wrap break-all font-mono text-[10px] text-foreground"
+                      data-testid="plugin-run-log-data"
+                    >
+                      {JSON.stringify(entry.data, null, 2)}
+                    </pre>
+                  </ScrollArea>
                 </details>
               )}
             </div>
