@@ -675,6 +675,7 @@ http.createServer((req, res) => mw(req, res, () => {
 
     const targetProcRow = page.getByTestId(`procnet-proc-row-${targetPid}`);
     const targetPortRow = page.getByTestId(`procnet-port-row-${nodePort}-${targetPid}`).first();
+    await page.getByTestId('procnet-proc-search').fill(String(targetPid));
     await expect(targetProcRow).toBeVisible({ timeout: 15_000 });
     await expect(targetPortRow).toBeVisible({ timeout: 15_000 });
     await expectNoOuterPageScrollbar(page);
@@ -937,11 +938,13 @@ http.createServer((req, res) => mw(req, res, () => {
     page.on('request', onReturnProcRequest);
     const returnHistoryPromise = page.waitForResponse(
       (r) =>
-        r.url().endsWith(`/api/sites/${siteId}/procnet/history`) && r.request().method() === 'GET'
+        new URL(r.url()).pathname === `/api/sites/${siteId}/procnet/history` &&
+        r.request().method() === 'GET'
     );
     await page.getByTestId('site-nav-procnet').click();
     await returnHistoryPromise;
     await expect(page.getByTestId('procnet-refresh-all-btn')).toBeVisible();
+    await page.getByTestId('procnet-proc-search').fill(String(targetPid));
     await expect(page.getByTestId(`procnet-proc-row-${targetPid}`)).toBeVisible();
     await flushBrowserTasks(page);
     page.off('request', onReturnProcRequest);
@@ -1025,6 +1028,7 @@ http.createServer((req, res) => mw(req, res, () => {
     // Re-open site ProcNet view -> custom danger tag highlights the target process row and filters cleanly
     await page.goto(`${server.baseURL}/sites/${siteId}?tab=procnet`);
     await expect(page.getByTestId('procnet-view')).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('procnet-proc-search').fill(String(targetPid));
     const reloadedProcRow = page.getByTestId(`procnet-proc-row-${targetPid}`);
     await expect(reloadedProcRow).toBeVisible({ timeout: 15_000 });
     await expect(reloadedProcRow).toHaveAttribute('data-tagged', 'danger');
@@ -1386,10 +1390,13 @@ http.createServer((req, res) => mw(req, res, () => {
       expect((await procNetPromise).ok()).toBeTruthy();
       const targetPid = targetProc.pid;
       expect(targetPid).toBeTruthy();
+      const procSearch = page.getByTestId('procnet-proc-search');
+      await procSearch.fill(String(targetPid));
       await expect(page.getByTestId(`procnet-proc-row-${targetPid}`)).toBeVisible({
         timeout: 15_000,
       });
       await page.getByTestId(`procnet-proc-link-${targetPid}`).click();
+      await procSearch.fill('');
       await expect(page.getByTestId('procnet-selected-proc-card')).toBeVisible();
 
       for (const vp of [
