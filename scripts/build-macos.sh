@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build macOS NoOne.app and DMG with platform-matching javagen/ injected into
-# NoOne.app/Contents/Resources/javagen/, signed via mygo/codesign, and verified.
+# Build macOS NoOne.app, DMG, and ZIP with platform-matching javagen/ injected into
+# NoOne.app/Contents/Resources/javagen/, signed and notarized when credentials are
+# configured, and verified.
 #
 # Usage:
 #   ./scripts/build-macos.sh [options]
@@ -16,18 +17,27 @@ set -euo pipefail
 #   --jre-root <dir>      Root of per-platform JREs <root>/<platform>/jre (default: build/jre)
 #   --build-jre           Run ./scripts/build-jre.sh for target darwin arch(s) before building
 #   --fetch-jmods         Pass --fetch-jmods when --build-jre is enabled
-#   --skip-dmg            Pass -skip-dmg to mygo build
+#   --skip-dmg            Pass -skip-dmg to mygo build and skip DMG verification/notarization
+#   --skip-zip            Skip creating and verifying the macOS app ZIP
 #   --skip-build-command  Pass -skip-build-command to mygo build
-#   --skip-notarize       Pass -skip-notarize to mygo build
+#   --skip-notarize       Skip Apple notarization and stapling even when credentials exist
 #   --without-javagen     Build macOS bundle without javagen/ (BuiltinProvider-only opt-in)
 #   -h, --help            Show this help
+#
+# Notarization credentials:
+#   API key:  APPLE_API_KEY_PATH (.p8 path) or APPLE_API_KEY_P8 (raw PEM or base64), plus
+#             APPLE_API_KEY_ID and APPLE_API_ISSUER
+#   Apple ID: APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, and APPLE_TEAM_ID
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/lib/packaging.sh
 source "$ROOT/scripts/lib/packaging.sh"
+APP_NAME="$(read_mygo_string_field "$ROOT" name "NoOne")"
+APP_SLUG="$(read_mygo_string_field "$ROOT" slug "noone")"
+APP_IDENTIFIER="$(read_mygo_string_field "$ROOT" identifier "io.noone.desktop")"
 
 usage() {
-  sed -n '4,24p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '/^# Usage:/,/^#   -h, --help/p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -47,6 +57,7 @@ JRE_ROOT="$ROOT/build/jre"
 BUILD_JRE=0
 FETCH_JMODS=0
 SKIP_DMG=0
+SKIP_ZIP=0
 SKIP_BUILD_COMMAND=0
 SKIP_NOTARIZE=0
 WITHOUT_JAVAGEN=0
@@ -89,6 +100,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_DMG=1
       shift
       ;;
+    --skip-zip)
+      SKIP_ZIP=1
+      shift
+      ;;
     --skip-build-command)
       SKIP_BUILD_COMMAND=1
       shift
@@ -112,6 +127,8 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+validate_release_version "$VERSION"
 
 ARCHS=()
 PLATFORMS=()
@@ -141,6 +158,8 @@ if [[ "${#ARCHS[@]}" -eq 0 ]]; then
 fi
 
 STAGED_RES_DIRS=()
+TEMP_AUTH_KEY=""
+TEMP_NOTARY_DIR=""
 cleanup() {
   local d parent
   for d in "${STAGED_RES_DIRS[@]+"${STAGED_RES_DIRS[@]}"}"; do
@@ -150,9 +169,132 @@ cleanup() {
       rmdir "$parent" 2>/dev/null || true
     fi
   done
+  if [[ -n "$TEMP_AUTH_KEY" ]]; then
+    rm -f "$TEMP_AUTH_KEY"
+  fi
+  if [[ -n "$TEMP_NOTARY_DIR" ]]; then
+    rm -rf "$TEMP_NOTARY_DIR"
+  fi
   rmdir "$ROOT/resources" 2>/dev/null || true
 }
 trap cleanup EXIT
+
+NOTARY_AUTH=()
+NOTARIZE_ENABLED=0
+
+prepare_notarization() {
+  local key_path api_present apple_present
+  api_present=0
+  if [[ -n "${APPLE_API_KEY_PATH:-}" || -n "${APPLE_API_KEY_P8:-}" || -n "${APPLE_API_KEY_ID:-}" || -n "${APPLE_API_ISSUER:-}" ]]; then
+    api_present=1
+  fi
+  apple_present=0
+  if [[ -n "${APPLE_ID:-}" || -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" || -n "${APPLE_TEAM_ID:-}" ]]; then
+    apple_present=1
+  fi
+
+  if [[ "$api_present" == "1" ]]; then
+    if [[ -z "${APPLE_API_KEY_ID:-}" || -z "${APPLE_API_ISSUER:-}" ]]; then
+      echo "API key notarization requires APPLE_API_KEY_ID and APPLE_API_ISSUER" >&2
+      return 1
+    fi
+    if [[ -n "${APPLE_API_KEY_PATH:-}" ]]; then
+      key_path="$APPLE_API_KEY_PATH"
+      if [[ ! -r "$key_path" ]]; then
+        echo "APPLE_API_KEY_PATH is not readable: $key_path" >&2
+        return 1
+      fi
+    else
+      if [[ -z "${APPLE_API_KEY_P8:-}" ]]; then
+        echo "API key notarization requires APPLE_API_KEY_PATH or APPLE_API_KEY_P8" >&2
+        return 1
+      fi
+      key_path="$(mktemp "${TMPDIR:-/tmp}/noone-notary-key-XXXXXX")"
+      TEMP_AUTH_KEY="$key_path"
+      if [[ "$APPLE_API_KEY_P8" == *"BEGIN "* ]]; then
+        printf '%s\n' "$APPLE_API_KEY_P8" > "$key_path"
+      else
+        if ! printf '%s' "$APPLE_API_KEY_P8" | python3 -I -c 'import base64,sys; data=b"".join(sys.stdin.buffer.read().split()); open(sys.argv[1],"wb").write(base64.b64decode(data + b"=" * (-len(data) % 4), validate=True))' "$key_path" 2>/dev/null; then
+          echo "APPLE_API_KEY_P8 is neither a PEM key nor valid base64" >&2
+          return 1
+        fi
+      fi
+      chmod 600 "$key_path"
+      if [[ ! -s "$key_path" ]]; then
+        echo "Prepared Apple API key file is empty" >&2
+        return 1
+      fi
+    fi
+    NOTARY_AUTH=(--key "$key_path" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+    NOTARIZE_ENABLED=1
+    return 0
+  fi
+
+  if [[ "$apple_present" == "1" ]]; then
+    if [[ -z "${APPLE_ID:-}" || -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" || -z "${APPLE_TEAM_ID:-}" ]]; then
+      echo "Apple ID notarization requires APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, and APPLE_TEAM_ID" >&2
+      return 1
+    fi
+    NOTARY_AUTH=(--apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "$APPLE_TEAM_ID")
+    NOTARIZE_ENABLED=1
+    return 0
+  fi
+
+  echo "==> WARNING: Apple notarization credentials are not configured; shipping signed but unnotarized artifacts"
+  NOTARIZE_ENABLED=0
+  return 0
+}
+
+notarize_target() {
+  local target="$1" output id status
+  echo "  -> Submitting $target to Apple notary service"
+  if ! output="$(xcrun notarytool submit "$target" "${NOTARY_AUTH[@]}" --wait --timeout 30m --output-format json)"; then
+    echo "Apple notarization submission failed for $target" >&2
+    return 1
+  fi
+  printf '%s\n' "$output"
+  id="$(printf '%s' "$output" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("id",""))' 2>/dev/null || true)"
+  status="$(printf '%s' "$output" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("status",""))' 2>/dev/null || true)"
+  if [[ "$status" != "Accepted" ]]; then
+    if [[ -n "$id" ]]; then
+      xcrun notarytool log "$id" "${NOTARY_AUTH[@]}" || true
+    fi
+    echo "Apple notarization finished with status: ${status:-unknown} for $target" >&2
+    return 1
+  fi
+  echo "  -> Apple notarization accepted: $target"
+}
+
+notarize_app_bundle() {
+  local app_dir="$1" zip_path
+  TEMP_NOTARY_DIR="$(mktemp -d "${TMPDIR:-/tmp}/noone-notarize-XXXXXX")"
+  zip_path="$TEMP_NOTARY_DIR/$(basename "$app_dir").zip"
+  ditto -c -k --keepParent "$app_dir" "$zip_path"
+  notarize_target "$zip_path"
+  rm -rf "$TEMP_NOTARY_DIR"
+  TEMP_NOTARY_DIR=""
+}
+
+staple_with_retry() {
+  local target="$1" attempt
+  for attempt in 1 2 3 4 5; do
+    if xcrun stapler staple "$target"; then
+      return 0
+    fi
+    echo "  -> staple $target failed (try $attempt), retrying in $((attempt * 20))s"
+    sleep $((attempt * 20))
+  done
+  echo "WARNING: $target is notarized but unstapled (Apple ticket service stayed unreachable)" >&2
+  return 1
+}
+
+if [[ "$SKIP_NOTARIZE" == "1" ]]; then
+  echo "==> Notarization skipped (--skip-notarize)"
+elif [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "==> Ad-hoc signing selected; skipping Apple notarization"
+else
+  prepare_notarization
+fi
 
 if [[ "$WITHOUT_JAVAGEN" == "1" ]]; then
   echo "==> WARNING: --without-javagen enabled; NoOne.app will only support BuiltinProvider"
@@ -186,15 +328,13 @@ MYGO_ARGS=(
   -o "$OUT_DIR"
   -version "$VERSION"
   -sign "$SIGN_IDENTITY"
+  -skip-notarize
 )
 if [[ "$SKIP_DMG" == "1" ]]; then
   MYGO_ARGS+=(-skip-dmg)
 fi
 if [[ "$SKIP_BUILD_COMMAND" == "1" ]]; then
   MYGO_ARGS+=(-skip-build-command)
-fi
-if [[ "$SKIP_NOTARIZE" == "1" ]]; then
-  MYGO_ARGS+=(-skip-notarize)
 fi
 
 echo "==> 3. Running go tool mygo build (${MYGO_PLATFORM_ARG}, sign=${SIGN_IDENTITY})"
@@ -203,16 +343,19 @@ echo "==> 3. Running go tool mygo build (${MYGO_PLATFORM_ARG}, sign=${SIGN_IDENT
   go tool mygo build "${MYGO_ARGS[@]}"
 )
 
-echo "==> 4. Verifying NoOne.app bundle contents, javagen injection, and code signatures"
+echo "==> 4. Verifying NoOne.app bundle, javagen injection, signatures, notarization, and ZIP"
 for arch in "${ARCHS[@]}"; do
   platform="darwin-${arch}"
-  app_dir="$OUT_DIR/${platform}/NoOne.app"
-  dmg_path="$OUT_DIR/${platform}/noone-${VERSION}-${arch}.dmg"
+  app_dir="$OUT_DIR/${platform}/${APP_NAME}.app"
+  dmg_path="$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-${arch}.dmg"
+  zip_path="$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-darwin-${arch}.zip"
 
   if [[ ! -d "$app_dir" ]]; then
     echo "Expected app bundle not found: $app_dir" >&2
     exit 1
   fi
+  verify_macos_app_bundle "$app_dir" "$VERSION" "$APP_IDENTIFIER"
+  echo "  -> Verified $platform bundle icon, version, identifier, and executable"
 
   if [[ "$WITHOUT_JAVAGEN" != "1" ]]; then
     bundled_javagen="$app_dir/Contents/Resources/javagen"
@@ -255,12 +398,68 @@ for arch in "${ARCHS[@]}"; do
       codesign --verify --verbose=2 "$dmg_path"
     fi
   fi
+
+  if [[ "$NOTARIZE_ENABLED" == "1" ]]; then
+    echo "  -> Notarizing and stapling $platform artifacts"
+    if [[ "$SKIP_DMG" != "1" ]]; then
+      notarize_target "$dmg_path"
+    else
+      notarize_app_bundle "$app_dir"
+    fi
+
+    STAPLED=1
+    if [[ "$SKIP_DMG" != "1" ]]; then
+      if ! staple_with_retry "$dmg_path"; then
+        STAPLED=0
+      fi
+    fi
+    if ! staple_with_retry "$app_dir"; then
+      STAPLED=0
+    fi
+
+    if [[ "$STAPLED" == "1" ]]; then
+      echo "  -> Verifying Gatekeeper assessment for $platform"
+      spctl --assess --type execute --verbose=2 "$app_dir"
+      if [[ "$SKIP_DMG" != "1" ]]; then
+        spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg_path"
+      fi
+    else
+      codesign --verify --deep --strict --verbose=2 "$app_dir"
+      if [[ "$SKIP_DMG" != "1" ]]; then
+        codesign --verify --strict --verbose=2 "$dmg_path"
+      fi
+    fi
+  fi
+
+  if [[ "$SKIP_ZIP" != "1" ]]; then
+    echo "  -> Creating macOS ZIP: $zip_path"
+    rm -f "$zip_path"
+    COPYFILE_DISABLE=1 ditto -c -k --keepParent "$app_dir" "$zip_path"
+    zip_entries=(
+      "${APP_NAME}.app/Contents/Info.plist"
+      "${APP_NAME}.app/Contents/MacOS/${APP_NAME}"
+      "${APP_NAME}.app/Contents/Resources/AppIcon.icns"
+    )
+    if [[ "$WITHOUT_JAVAGEN" != "1" ]]; then
+      zip_entries+=(
+        "${APP_NAME}.app/Contents/Resources/javagen/javagen-cli.jar"
+        "${APP_NAME}.app/Contents/Resources/javagen/manifest.json"
+        "${APP_NAME}.app/Contents/Resources/javagen/jre/bin/java"
+      )
+    fi
+    verify_zip_entries "$zip_path" "${zip_entries[@]}"
+    echo "  -> Verified $platform ZIP integrity and required entries"
+  fi
 done
 
 echo "==> macOS packaging & verification complete:"
 for arch in "${ARCHS[@]}"; do
-  ls -ldh "$OUT_DIR/darwin-${arch}/NoOne.app"
+  platform="darwin-${arch}"
+  ls -ldh "$OUT_DIR/${platform}/${APP_NAME}.app"
   if [[ "$SKIP_DMG" != "1" ]]; then
-    ls -lh "$OUT_DIR/darwin-${arch}/noone-${VERSION}-${arch}.dmg"
+    ls -lh "$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-${arch}.dmg"
+  fi
+  if [[ "$SKIP_ZIP" != "1" ]]; then
+    ls -lh "$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-darwin-${arch}.zip"
   fi
 done

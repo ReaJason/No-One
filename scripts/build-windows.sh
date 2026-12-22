@@ -16,6 +16,7 @@ set -euo pipefail
 #   --build-jre           Run ./scripts/build-jre.sh for windows-amd64 before building
 #   --fetch-jmods         Pass --fetch-jmods when --build-jre is enabled
 #   --installer           Also build the NSIS installer (omitted by default)
+#   --zip                 Package the desktop app folder as <slug>-<version>-windows-<arch>-desktop.zip
 #   --skip-build-command  Pass -skip-build-command to mygo build
 #   --without-javagen     Build without javagen/ (BuiltinProvider-only opt-in)
 #   -h, --help            Show this help
@@ -23,9 +24,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/lib/packaging.sh
 source "$ROOT/scripts/lib/packaging.sh"
+APP_NAME="$(read_mygo_string_field "$ROOT" name "noone")"
+APP_SLUG="$(read_mygo_string_field "$ROOT" slug "noone")"
+APP_EXE="${APP_NAME}.exe"
 
 usage() {
-  sed -n '4,21p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '4,22p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 ARCHS_CSV="amd64"
@@ -36,6 +40,7 @@ JRE_ROOT="$ROOT/build/jre"
 BUILD_JRE=0
 FETCH_JMODS=0
 BUILD_INSTALLER=0
+BUILD_ZIP=0
 SKIP_BUILD_COMMAND=0
 WITHOUT_JAVAGEN=0
 
@@ -71,6 +76,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --installer)
       BUILD_INSTALLER=1
+      shift
+      ;;
+    --zip)
+      BUILD_ZIP=1
       shift
       ;;
     --skip-build-command)
@@ -112,8 +121,10 @@ if [[ "${#ARCHS[@]}" -eq 0 ]]; then
   echo "No target Windows architectures specified." >&2
   exit 1
 fi
+validate_release_version "$VERSION"
 
 STAGED_RES_DIRS=()
+ZIP_STAGE=""
 cleanup() {
   local d parent
   for d in "${STAGED_RES_DIRS[@]+"${STAGED_RES_DIRS[@]}"}"; do
@@ -123,6 +134,9 @@ cleanup() {
       rmdir "$parent" 2>/dev/null || true
     fi
   done
+  if [[ -n "$ZIP_STAGE" ]]; then
+    rm -rf "$ZIP_STAGE"
+  fi
   rmdir "$ROOT/resources" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -173,15 +187,17 @@ echo "==> 3. Running go tool mygo build (${MYGO_PLATFORM_ARG})"
   go tool mygo build "${MYGO_ARGS[@]}"
 )
 
-echo "==> 4. Verifying Windows desktop app output and javagen injection"
+echo "==> 4. Verifying Windows desktop app output, javagen injection, installer, and archive"
 for i in "${!ARCHS[@]}"; do
   arch="${ARCHS[$i]}"
   platform="${PLATFORMS[$i]}"
-  exe_path="$OUT_DIR/${platform}/NoOne.exe"
+  exe_path="$OUT_DIR/${platform}/${APP_EXE}"
   if [[ ! -f "$exe_path" ]]; then
     echo "Expected Windows executable not found: $exe_path" >&2
     exit 1
   fi
+  verify_windows_pe_icon "$exe_path"
+  echo "  -> Verified $platform PE icon, manifest, and version resources in ${APP_EXE}"
   if [[ "$WITHOUT_JAVAGEN" != "1" ]]; then
     bundled_javagen="$OUT_DIR/${platform}/javagen"
     if [[ ! -d "$bundled_javagen" ]]; then
@@ -190,11 +206,57 @@ for i in "${!ARCHS[@]}"; do
     fi
     verify_javagen_payload "$bundled_javagen"
     verify_jre_platform "$platform" "$bundled_javagen/jre"
-    echo "  -> Verified $platform javagen/ next to NoOne.exe"
+    echo "  -> Verified $platform javagen/ next to ${APP_EXE}"
+  fi
+
+  installer_name="${APP_SLUG}-setup-${VERSION}-${arch}.exe"
+  if [[ "$BUILD_INSTALLER" == "1" ]]; then
+    installer_path="$OUT_DIR/${platform}/${installer_name}"
+    if [[ ! -s "$installer_path" ]]; then
+      echo "Expected Windows installer not found: $installer_path" >&2
+      echo "Install NSIS (makensis) or allow mygo to download NSIS, or omit --installer." >&2
+      exit 1
+    fi
+    if [[ "$(read_hex_bytes "$installer_path" 0 2)" != "4d5a" ]]; then
+      echo "Windows installer is not a PE executable: $installer_path" >&2
+      exit 1
+    fi
+    echo "  -> Verified $platform NSIS installer $installer_name"
+  fi
+
+  if [[ "$BUILD_ZIP" == "1" ]]; then
+    ZIP_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/noone-windows-zip-XXXXXX")"
+    zip_pkg="${APP_SLUG}-${VERSION}-${platform}-desktop"
+    zip_root="$ZIP_STAGE/$zip_pkg"
+    mkdir -p "$zip_root"
+    cp -R "$OUT_DIR/${platform}/." "$zip_root/"
+    rm -f "$zip_root/${installer_name}"
+    zip_path="$OUT_DIR/${zip_pkg}.zip"
+    create_zip_archive "$ZIP_STAGE" "$zip_pkg" "$zip_path"
+    zip_entries=("${zip_pkg}/${APP_EXE}")
+    if [[ "$WITHOUT_JAVAGEN" != "1" ]]; then
+      zip_entries+=(
+        "${zip_pkg}/javagen/javagen-cli.jar"
+        "${zip_pkg}/javagen/manifest.json"
+        "${zip_pkg}/javagen/jre/bin/java.exe"
+      )
+    fi
+    verify_zip_entries "$zip_path" "${zip_entries[@]}"
+    echo "  -> Created and verified $zip_path"
+    rm -rf "$ZIP_STAGE"
+    ZIP_STAGE=""
   fi
 done
 
 echo "==> Windows desktop build complete:"
-for platform in "${PLATFORMS[@]}"; do
-  ls -lh "$OUT_DIR/${platform}/NoOne.exe"
+for i in "${!ARCHS[@]}"; do
+  arch="${ARCHS[$i]}"
+  platform="${PLATFORMS[$i]}"
+  ls -lh "$OUT_DIR/${platform}/${APP_EXE}"
+  if [[ "$BUILD_INSTALLER" == "1" ]]; then
+    ls -lh "$OUT_DIR/${platform}/${APP_SLUG}-setup-${VERSION}-${arch}.exe"
+  fi
+  if [[ "$BUILD_ZIP" == "1" ]]; then
+    ls -lh "$OUT_DIR/${APP_SLUG}-${VERSION}-${platform}-desktop.zip"
+  fi
 done

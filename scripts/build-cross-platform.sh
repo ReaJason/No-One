@@ -7,6 +7,7 @@ set -euo pipefail
 # Each archive unpacks to:
 #   noone-<version>-<os>-<arch>/
 #     ├── noone (or noone.exe)      # zero-CGO binary with embedded React UI
+#     ├── noone.desktop / .png                  # Linux desktop entry and icon
 #     └── javagen/                  # sibling javagen runtime with MATCHING platform JRE
 #
 # Usage:
@@ -29,7 +30,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/lib/packaging.sh"
 
 usage() {
-  sed -n '4,26p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '4,27p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 PLATFORMS_CSV="${PLATFORMS:-$(printf '%s' "$NOONE_ALL_PLATFORMS" | tr ' ' ',')}"
@@ -106,41 +107,19 @@ if [[ "${#NORMALIZED_PLATFORMS[@]}" -eq 0 ]]; then
   echo "No target platforms specified." >&2
   exit 1
 fi
+validate_release_version "$VERSION"
 
 EMBED_DIR="$ROOT/internal/uiassets/dist"
 STAGE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/noone-release-stage-XXXXXX")"
+ACTIVE_SYSO=""
 
 cleanup() {
+  if [[ -n "$ACTIVE_SYSO" ]]; then
+    rm -f "$ACTIVE_SYSO"
+  fi
   rm -rf "$EMBED_DIR" "$STAGE_ROOT"
 }
 trap cleanup EXIT
-
-create_zip_archive() {
-  local stage_parent="$1"
-  local pkg_name="$2"
-  local out_zip="$3"
-  rm -f "$out_zip"
-  if command -v zip >/dev/null 2>&1; then
-    (cd "$stage_parent" && COPYFILE_DISABLE=1 zip -rq -X "$out_zip" "$pkg_name")
-  elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$stage_parent" "$pkg_name" "$out_zip" <<'PY'
-import os, sys, zipfile
-stage_parent, pkg_name, out_zip = sys.argv[1], sys.argv[2], sys.argv[3]
-src_root = os.path.join(stage_parent, pkg_name)
-with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-    for root, dirs, files in os.walk(src_root):
-        dirs.sort()
-        files.sort()
-        for f in files:
-            full = os.path.join(root, f)
-            rel = os.path.relpath(full, stage_parent)
-            zf.write(full, rel)
-PY
-  else
-    echo "Neither zip nor python3 found; cannot create $out_zip" >&2
-    return 1
-  fi
-}
 
 verify_archive_entries() {
   local archive="$1"
@@ -148,6 +127,8 @@ verify_archive_entries() {
   local bin_name="$3"
   local include_javagen="$4"
   local java_rel="$5"
+  shift 5
+  local extra_entries=("$@")
 
   local listing
   case "$archive" in
@@ -171,6 +152,13 @@ verify_archive_entries() {
     echo "Archive verification failed: missing ${pkg_name}/${bin_name} in $archive" >&2
     return 1
   fi
+  local extra
+  for extra in "${extra_entries[@]+"${extra_entries[@]}"}"; do
+    if ! printf '%s\n' "$listing" | grep -qx "$extra"; then
+      echo "Archive verification failed: missing $extra in $archive" >&2
+      return 1
+    fi
+  done
   if [[ "$include_javagen" == "1" ]]; then
     local req
     for req in \
@@ -250,14 +238,57 @@ for platform in "${NORMALIZED_PLATFORMS[@]}"; do
   mkdir -p "$pkg_dir"
 
   echo "  -> Compiling $goos/$goarch ($bin_name)"
+  syso_path=""
+  if [[ "$goos" == "windows" ]]; then
+    syso_path="$ROOT/cmd/noone-desktop/winres_windows_${goarch}.syso"
+    ACTIVE_SYSO="$syso_path"
+    rm -f "$syso_path"
+    echo "  -> Generating Windows resources for $goarch (9-size icon set, manifest, version)"
+    icons_dir="$STAGE_ROOT/windows-icons-${goarch}"
+    (
+      cd "$ROOT"
+      go run ./scripts/tools/packaging icons \
+        -config "$ROOT/mygo.json" \
+        -out-dir "$icons_dir"
+      go run ./scripts/tools/packaging windows-syso \
+        -config "$ROOT/mygo.json" \
+        -winres "$ROOT/packaging/windows/winres.json" \
+        -icons-dir "$icons_dir" \
+        -version "$VERSION" \
+        -arch "$goarch" \
+        -exe-name "$bin_name" \
+        -out "$syso_path"
+    )
+  fi
   (
     cd "$ROOT"
     CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
       go build -tags "nogui,embedui" -trimpath -ldflags="-s -w" \
       -o "$pkg_dir/$bin_name" ./cmd/noone-desktop
   )
+  if [[ -n "$syso_path" ]]; then
+    rm -f "$syso_path"
+    ACTIVE_SYSO=""
+  fi
   if [[ "$goos" != "windows" ]]; then
     chmod +x "$pkg_dir/$bin_name"
+  fi
+  if [[ "$goos" == "windows" ]]; then
+    verify_windows_pe_icon "$pkg_dir/$bin_name"
+    echo "  -> Verified Windows PE icon, manifest, and version resources in $bin_name"
+  fi
+  linux_app_name=""
+  if [[ "$goos" == "linux" ]]; then
+    linux_app_name="$bin_name"
+    (
+      cd "$ROOT"
+      go run ./scripts/tools/packaging linux-assets \
+        -config "$ROOT/mygo.json" \
+        -bin-name "$linux_app_name" \
+        -out-dir "$pkg_dir"
+    )
+    verify_png_file "$pkg_dir/$linux_app_name.png"
+    echo "  -> Staged Linux desktop entry and 512px icon ($linux_app_name.desktop, $linux_app_name.png)"
   fi
 
   include_javagen=1
@@ -278,7 +309,14 @@ for platform in "${NORMALIZED_PLATFORMS[@]}"; do
     COPYFILE_DISABLE=1 tar -czf "$archive_path" -C "$STAGE_ROOT" "$pkg_name"
   fi
 
-  verify_archive_entries "$archive_path" "$pkg_name" "$bin_name" "$include_javagen" "$java_rel"
+  verify_extra_entries=()
+  if [[ "$goos" == "linux" ]]; then
+    verify_extra_entries+=(
+      "${pkg_name}/${linux_app_name}.desktop"
+      "${pkg_name}/${linux_app_name}.png"
+    )
+  fi
+  verify_archive_entries "$archive_path" "$pkg_name" "$bin_name" "$include_javagen" "$java_rel" "${verify_extra_entries[@]+"${verify_extra_entries[@]}"}"
   BUILT_ARCHIVES+=("$archive_path")
   idx=$((idx + 1))
 done

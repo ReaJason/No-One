@@ -1,7 +1,11 @@
 {
   "name": "NoOne",
+  "slug": "noone",
   "identifier": "io.noone.desktop",
   "version": "0.1.0",
+  "copyright": "Copyright (c) 2026 ReaJason",
+  "publisher": "ReaJason",
+  "license": "MIT",
   "main": "./cmd/noone-desktop",
   "icon": "app_icon.png",
   "devUrl": "http://127.0.0.1:5173",
@@ -13,6 +17,19 @@
     "**/.DS_Store",
     "**/*.cache-key"
   ],
+  "windows": {
+    "displayName": "NoOne",
+    "installDirName": "noone"
+  },
+  "linux": {
+    "comment": "面向异构 Web 运行时的本地桌面管理平台。",
+    "categories": [
+      "Development",
+      "Utility"
+    ],
+    "webview": false,
+    "formats": []
+  },
   "macos": {
     "minimumSystemVersion": "13.0",
     "infoPlist": {

@@ -90,6 +90,36 @@ read_mygo_version() {
   printf '%s\n' "$ver"
 }
 
+read_mygo_string_field() {
+  local root="$1"
+  local key="$2"
+  local fallback="${3:-}"
+  local cfg="$root/mygo.json"
+  local value=""
+  if [[ -f "$cfg" ]]; then
+    if command -v python3 >/dev/null 2>&1; then
+      value="$(python3 -I - "$cfg" "$key" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as f:
+        obj = json.load(f)
+    v = obj.get(sys.argv[2], "")
+    if isinstance(v, str):
+        sys.stdout.write(v)
+except Exception:
+    pass
+PY
+)"
+    else
+      value="$(sed -nE "s/^[[:space:]]*\"${key}\"[[:space:]]*:[[:space:]]*\"([^\"]*)\".*/\1/p" "$cfg" | head -n 1)"
+    fi
+  fi
+  if [[ -z "$value" ]]; then
+    value="$fallback"
+  fi
+  printf '%s\n' "$value"
+}
+
 read_hex_bytes() {
   local file="$1"
   local offset="$2"
@@ -110,6 +140,147 @@ read_le32_dec() {
   b2="${hex:4:2}"
   b3="${hex:6:2}"
   printf '%d\n' "$(( 16#${b3}${b2}${b1}${b0} ))"
+}
+
+verify_png_file() {
+  local file="$1"
+  local magic
+  if [[ ! -f "$file" || ! -s "$file" ]]; then
+    echo "PNG file not found or empty: $file" >&2
+    return 1
+  fi
+  magic="$(read_hex_bytes "$file" 0 8)"
+  if [[ "$magic" != "89504e470d0a1a0a" ]]; then
+    echo "Invalid PNG header: $file" >&2
+    return 1
+  fi
+}
+
+verify_windows_pe_icon() {
+  local exe="$1"
+  local root abs
+  if [[ ! -f "$exe" ]]; then
+    echo "Windows executable not found: $exe" >&2
+    return 1
+  fi
+  root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+  abs="$(cd "$(dirname "$exe")" && pwd)/$(basename "$exe")"
+  if ! (cd "$root" && go run ./scripts/tools/packaging windows-verify "$abs"); then
+    echo "Windows PE resource verification failed: $exe" >&2
+    return 1
+  fi
+}
+
+validate_release_version() {
+  local version="$1"
+  if [[ ! "$version" =~ ^[0-9][0-9A-Za-z.+-]*$ ]]; then
+    echo "Invalid version string: '$version' (expected leading digit followed by letters, digits, ., +, or -)" >&2
+    return 1
+  fi
+}
+
+create_zip_archive() {
+  local stage_parent="$1"
+  local pkg_name="$2"
+  local out_zip="$3"
+  rm -f "$out_zip"
+  if command -v zip >/dev/null 2>&1; then
+    (cd "$stage_parent" && COPYFILE_DISABLE=1 zip -rq -X "$out_zip" "$pkg_name")
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I - "$stage_parent" "$pkg_name" "$out_zip" <<'PY'
+import os, sys, zipfile
+stage_parent, pkg_name, out_zip = sys.argv[1], sys.argv[2], sys.argv[3]
+src_root = os.path.join(stage_parent, pkg_name)
+with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for root, dirs, files in os.walk(src_root):
+        dirs.sort()
+        files.sort()
+        for f in files:
+            full = os.path.join(root, f)
+            rel = os.path.relpath(full, stage_parent)
+            zf.write(full, rel)
+PY
+  else
+    echo "Neither zip nor python3 found; cannot create $out_zip" >&2
+    return 1
+  fi
+}
+
+zip_list_entries() {
+  local archive="$1"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -tq "$archive" >/dev/null || return 1
+    unzip -Z1 "$archive"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -I - "$archive" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    if zf.testzip() is not None:
+        raise SystemExit(1)
+    print("\n".join(zf.namelist()))
+PY
+  else
+    echo "Neither unzip nor python3 found; cannot inspect $archive" >&2
+    return 1
+  fi
+}
+
+verify_zip_entries() {
+  local archive="$1"
+  shift
+  local listing
+  if ! listing="$(zip_list_entries "$archive")"; then
+    echo "ZIP archive integrity check failed: $archive" >&2
+    return 1
+  fi
+  local entry
+  for entry in "$@"; do
+    if ! printf '%s\n' "$listing" | grep -qx "$entry"; then
+      echo "ZIP verification failed: missing $entry in $archive" >&2
+      return 1
+    fi
+  done
+}
+
+verify_macos_app_bundle() {
+  local app_dir="$1"
+  local expected_version="$2"
+  local expected_identifier="$3"
+  local plist="$app_dir/Contents/Info.plist"
+  local icon="$app_dir/Contents/Resources/AppIcon.icns"
+  local icon_name bundle_version bundle_id executable
+  if [[ ! -s "$icon" ]]; then
+    echo "macOS bundle icon missing: $icon" >&2
+    return 1
+  fi
+  if [[ "$(read_hex_bytes "$icon" 0 4)" != "69636e73" ]]; then
+    echo "Invalid ICNS header: $icon" >&2
+    return 1
+  fi
+  if [[ ! -f "$plist" ]]; then
+    echo "macOS Info.plist missing: $plist" >&2
+    return 1
+  fi
+  icon_name="$(plutil -extract CFBundleIconFile raw -o - "$plist" 2>/dev/null || true)"
+  if [[ "$icon_name" != "AppIcon.icns" && "$icon_name" != "AppIcon" ]]; then
+    echo "macOS Info.plist CFBundleIconFile does not reference AppIcon.icns: ${icon_name:-<missing>}" >&2
+    return 1
+  fi
+  bundle_version="$(plutil -extract CFBundleShortVersionString raw -o - "$plist" 2>/dev/null || true)"
+  if [[ "$bundle_version" != "$expected_version" ]]; then
+    echo "macOS Info.plist CFBundleShortVersionString is '${bundle_version:-<missing>}', expected '$expected_version'" >&2
+    return 1
+  fi
+  bundle_id="$(plutil -extract CFBundleIdentifier raw -o - "$plist" 2>/dev/null || true)"
+  if [[ -n "$expected_identifier" && "$bundle_id" != "$expected_identifier" ]]; then
+    echo "macOS Info.plist CFBundleIdentifier is '${bundle_id:-<missing>}', expected '$expected_identifier'" >&2
+    return 1
+  fi
+  executable="$(plutil -extract CFBundleExecutable raw -o - "$plist" 2>/dev/null || true)"
+  if [[ -z "$executable" || ! -x "$app_dir/Contents/MacOS/$executable" ]]; then
+    echo "macOS bundle executable missing or not executable: ${executable:-<missing>}" >&2
+    return 1
+  fi
 }
 
 # verify_jre_platform <platform> <jre_dir>

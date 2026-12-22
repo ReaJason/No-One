@@ -1,13 +1,136 @@
 # 打包分发与验证靶场
 
-本参考仅记录低频发布、签名公证、共享靶场锁互斥与远程 Windows IIS 提权实验台的运行边界。
+本文记录跨平台打包元数据、本地构建脚本、签名公证凭据、GitHub Actions 流水线、共享靶场锁互斥与远程 Windows IIS 提权实验台的运行边界。
+
+## 打包元数据与素材
+
+`mygo.json` 集中维护应用元数据与平台配置：
+
+- 公共字段：`name`、`slug`、`identifier`、`version`、`copyright`、`publisher`、`license`、`icon`。当前 `icon` 指向仓库根目录的 `app_icon.png`（2048×2048 正方形 RGBA PNG）。
+- Windows：`windows.displayName`、`windows.installDirName`、`windows.certificate`、`windows.signCommand`、`windows.timestampUrl`、`windows.installerInclude`。
+- Linux：`linux.comment`、`linux.categories`、`linux.webview`（当前为 `false`）、`linux.formats`（当前为空数组，不生成 deb/rpm/PKGBUILD）、`linux.maintainer`、`linux.depends`。
+- macOS：`macos.minimumSystemVersion`、`macos.infoPlist`、`macos.icon`、`macos.entitlements`、`macos.helperEntitlements`、`macos.formats`、`macos.notarize`。
+
+`packaging/windows/winres.json` 是 Windows PE 资源声明模板，由 `scripts/tools/packaging` 在构建前渲染：
+
+- `RT_GROUP_ICON`：引用 9 个尺寸的 PNG（16、20、24、32、40、48、64、128、256）。
+- `RT_MANIFEST`：身份、描述、最低系统版本、执行级别、DPI 感知、长路径支持、Common Controls v6。
+- `RT_VERSION`：fixed 与 StringFileInfo 字段。
+- 模板 token：`@NAME@`、`@DISPLAY_NAME@`、`@IDENTIFIER@`、`@VERSION@`、`@PUBLISHER@`、`@COPYRIGHT@`、`@LICENSE@`、`@EXE_NAME@`；未知字段与未知资源类型会被严格解码拒绝。
+
+`scripts/tools/packaging` 为纯 Go 标准库命令行工具，离线运行：
+
+| 子命令 | 输入 | 输出与校验 |
+| --- | --- | --- |
+| `icons` | `mygo.json`、square master PNG | 生成 9 个尺寸的 `icon-<size>.png` |
+| `windows-syso` | 配置、`winres.json`、icons 目录、架构、版本、exe 文件名 | 生成含 `RT_ICON`、`RT_GROUP_ICON`、`RT_MANIFEST`、`RT_VERSION` 的 COFF `.syso` |
+| `windows-verify` | Windows PE 文件 | 校验资源树、PNG 合法性/正方形/最大 256、group 引用与 `bytesInRes`、必需 7 尺寸、manifest XML、版本资源固定签名 |
+| `linux-assets` | 配置、二进制文件名、输出目录 | 生成 `<bin>.desktop` 与 512×512 `<bin>.png` |
+
+## 构建脚本与产物
+
+`scripts/lib/packaging.sh` 提供平台归一化、版本校验、ZIP 创建与条目校验、macOS bundle 校验、JRE/JavaGen 载荷校验、PE 校验调用等共享函数。三个构建脚本都调用 `validate_release_version`，版本须以数字开头并仅包含字母、数字、`.`、`+`、`-`。
+
+### 离线五平台归档
+
+`./scripts/build-cross-platform.sh [options]` 生成零 CGO 的 `nogui,embedui` 单包：
+
+- Windows 构建前通过 `scripts/tools/packaging` 生成图标与 `.syso`，编译后校验 PE 资源并删除临时 `.syso`。
+- Linux 包内写入 `<bin>.desktop` 与 512×512 `<bin>.png`。
+- 输出目录默认 `build/releases`，文件名 `noone-<version>-<os>-<arch>.zip`（Windows）或 `.tar.gz`（Linux 与 macOS），并生成 `SHA256SUMS.txt`。
+- 启用 javagen 时，按目标平台注入匹配的 `javagen/` 与 `jre/`，归档校验会检查 `javagen-cli.jar`、`manifest.json` 与平台 Java 可执行文件；`--without-javagen` 生成 BuiltinProvider-only 包。
+
+### Windows 桌面应用
+
+`./scripts/build-windows.sh [options]` 通过 `go tool mygo build` 构建 WebView2 GUI 应用：
+
+- 资源生成与 PE 校验流程复用 `scripts/tools/packaging`；`--installer` 保留 mygo 的 NSIS 安装器，安装器生成需要 Windows 或本机 `makensis`，Windows runner 可自动下载固定版本 NSIS 3.13 并校验 SHA-256。
+- `--zip` 将桌面应用目录打包为 `<out>/<slug>-<version>-windows-<arch>-desktop.zip`，ZIP 内排除 setup 安装器并校验主程序与 javagen 必需条目。
+- 产物路径：`<out>/windows-<arch>/<name>.exe`、`<out>/windows-<arch>/<slug>-setup-<version>-<arch>.exe`（启用 `--installer`）、`<out>/<slug>-<version>-windows-<arch>-desktop.zip`（启用 `--zip`）。
+
+### macOS 应用、DMG 与 ZIP
+
+`./scripts/build-macos.sh [options]` 负责构建、校验、签名、公证、装订与打包：
+
+- 调用 mygo 时固定传入 `-skip-notarize`，公证、装订与 ZIP 由脚本统一执行。
+- 校验 `Info.plist` 版本/标识符/可执行文件、`AppIcon.icns`、javagen/JRE、`codesign --verify --deep --strict`、嵌套 JRE 的 `java`、`jspawnhelper`、`.dylib` 签名，以及本机 JVM 启动。
+- DMG 经 `hdiutil verify` 与签名校验；公证时提交 DMG（`--skip-dmg` 时先用 `ditto` 生成临时 ZIP 再提交），调用 `notarytool submit --wait --timeout 30m`，状态非 `Accepted` 时输出 `notarytool log` 并失败；装订 DMG 与 `.app` 按 5 次重试，全部成功时执行 `spctl` 评估，装订失败时回退 `codesign --verify`。
+- ZIP 在公证与装订之后通过 `ditto -c -k --keepParent` 生成并校验必需条目。
+- 产物路径：`<out>/darwin-<arch>/<name>.app`、`<out>/darwin-<arch>/<slug>-<version>-<arch>.dmg`、`<out>/darwin-<arch>/<slug>-<version>-darwin-<arch>.zip`。
+- 可用开关：`--sign <identity>`、`--skip-dmg`、`--skip-zip`、`--skip-notarize`、`--skip-build-command`、`--without-javagen`。
+
+## 签名与公证凭据
+
+所有证书、私钥、`.p12`、`.pfx`、`.p8` 与密码仅通过本机环境变量、系统钥匙串或 GitHub Actions Secrets 注入，不提交仓库；`.gitignore` 已忽略常见证书与私钥扩展名。
+
+| 平台 | 凭据 | 注入方式 | 行为 |
+| --- | --- | --- | --- |
+| macOS 签名（本机） | Developer ID Application 证书与私钥 | 导入登录钥匙串，设置 `MACOS_SIGN_IDENTITY` 或 `--sign` | 未提供身份时默认 `-` ad-hoc 签名并跳过公证 |
+| macOS 签名（CI） | `.p12`（证书与私钥）Base64、密码 | Secrets：`MAC_CERTIFICATE_P12`、`MAC_CERTIFICATE_PASSWORD` | 导入临时钥匙串并自动选择 `Developer ID Application` 身份；找不到身份则失败；任务结束删除临时钥匙串 |
+| macOS 公证（API Key） | App Store Connect API Key | Secrets：`APPLE_API_KEY_P8`（PEM 或 Base64）、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER`；本机也可用 `APPLE_API_KEY_PATH` | 三个变量齐全时启用 notarytool API Key 认证 |
+| macOS 公证（Apple ID） | Apple ID 应用专用密码 | Secrets/环境变量：`APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID` | API Key 未配置时使用；三个变量齐全才启用 |
+| Windows 签名（PFX） | `.pfx` 与密码 | 本机：`mygo.json` 的 `windows.certificate` + `MYGO_WINDOWS_CERTIFICATE_PASSWORD`；CI：Secrets `WINDOWS_CERTIFICATE_PFX`（Base64）与 `WINDOWS_CERTIFICATE_PASSWORD` | CI 将 PFX 解码到 `build/signing/windows-signing.pfx` 并在临时工作区写入 `windows.certificate`；mygo 签名 exe、安装器与卸载器，CI 随后校验 Authenticode 与时间戳 |
+| Windows 签名（外部工具） | 硬件令牌、云签名或自建签名机 | `mygo.json` 的 `windows.signCommand`（`%1` 代表待签文件路径），可选 `windows.timestampUrl` | 与 `windows.certificate` 互斥；适用于 signtool、Azure Trusted Signing、jsign 等外部流程 |
+
+缺失与不完整凭据的行为：
+
+- macOS 签名任务未配置 `MAC_CERTIFICATE_P12` 时输出警告，使用 `--sign - --skip-notarize` 生成 ad-hoc 应用。
+- 使用真实签名身份但未配置任何 Apple 公证凭据时，脚本输出警告，产出已签名未公证产物。
+- API Key 或 Apple ID 组内变量不完整时，脚本直接报错退出；`APPLE_API_KEY_P8` 既非 PEM 也非合法 Base64 时同样报错。
+- Windows 未配置 `WINDOWS_CERTIFICATE_PFX` 时输出警告，构建未签名的 exe 与安装器；配置了 PFX 且 `mygo.json` 同时存在 `windows.signCommand` 时准备步骤报错。
+- Windows 本机使用 `windows.certificate` 时由 mygo 在 Windows 上调用 `signtool`，非 Windows 上调用 `osslsigncode`；默认时间戳服务为 `http://timestamp.digicert.com`。
+
+当前不生成 macOS `.pkg`，因此不需要 Developer ID Installer 证书；启用 `macos.formats` 中的 pkg 后才需要该证书及对应 `macos.installerIdentity`。
+
+## GitHub Actions 流水线
+
+`.github/workflows/package.yml` 为可复用工作流（`workflow_call`）：
+
+- 输入：`version`、`include_javagen`、`artifact_prefix`、`retention_days`、`sign_artifacts`。
+- 可选 Secrets：macOS 签名/公证 Secrets 与 `WINDOWS_CERTIFICATE_PFX`、`WINDOWS_CERTIFICATE_PASSWORD`。
+- 任务：`javagen`（按需构建并上传 `javagen-payload`、`javagen-jres`）、`macos`（arm64/amd64 矩阵，调用 `build-macos.sh`，上传 DMG 与 ZIP）、`windows-desktop`（调用 `build-windows.sh --zip --installer`，上传桌面 ZIP 与 setup exe）、`cross-platform`（五平台归档与 Linux 启动冒烟）、`windows-archive-smoke`（Windows 离线归档启动与 HTTP 冒烟）。
+- 产物命名：`<prefix>-macos-darwin-<arch>`、`<prefix>-windows-desktop-amd64`、`<prefix>-cross-platform`；签名步骤受 `sign_artifacts` 控制，`false` 时始终 ad-hoc/未签名。
+
+调用方：
+
+- `.github/workflows/release.yml`：`prepare` 解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 传入 `artifact_prefix: release`、`retention_days: 7`、`sign_artifacts: true` 并 `secrets: inherit`；`publish` 仅在全部打包与冒烟任务成功后运行，下载 `release-*`，生成覆盖 `.dmg`、`.tar.gz`、`.zip`、`.exe` 的统一 `SHA256SUMS.txt`，执行构建来源证明（`actions/attest-build-provenance`），创建或更新 GitHub Release 并计算 Latest 标记。手动触发默认只构建与冒烟，`publish=true` 才发布。
+- `.github/workflows/build-artifacts.yml`：手动触发构建产物，版本默认读取 `mygo.json`，`sign_artifacts: false`，不传递 Secrets，产物保留 3 天，不发布 Release。
+
+当前发布范围限于 GitHub Release 资产与构建来源证明，未集成 Homebrew tap/formula、Scoop、winget、Nix、应用内更新源签名或 `SHA256SUMS` 分离签名。
+
+## 素材与凭据清单
+
+| 项目 | 形式与位置 | 用途 | 当前状态与缺失时行为 |
+| --- | --- | --- | --- |
+| 应用图标母图 | 仓库根目录 `app_icon.png`（正方形 PNG） | 生成 macOS ICNS、Windows 9 尺寸图标、Linux 512 图标 | 已提供，可继续构建 |
+| 公共与法律元数据 | `mygo.json`、`packaging/windows/winres.json` | 包标识、发布者、版权、许可证、Windows 版本信息、Linux 桌面项 | 已按当前仓库信息填充；发布前核对主体名称与许可证真实值 |
+| macOS 签名证书 | Base64 `.p12` 与密码，Secrets `MAC_CERTIFICATE_P12`、`MAC_CERTIFICATE_PASSWORD` | Developer ID 签名与公证前置条件 | 未提供时回退 ad-hoc |
+| macOS 公证凭据 | API Key `.p8` + Key ID + Issuer，或 Apple ID + 应用专用密码 + Team ID | Apple notarytool 公证与装订 | 未提供时产出已签名未公证产物；组内不完整时报错 |
+| Windows 签名证书 | Base64 `.pfx` 与密码，Secrets `WINDOWS_CERTIFICATE_PFX`、`WINDOWS_CERTIFICATE_PASSWORD` | Authenticode 签名 exe、安装器与卸载器 | 未提供时产出未签名产物 |
+| Windows 外部签名命令 | `windows.signCommand` 与可选 `windows.timestampUrl` | 硬件令牌/云签名/自建签名机 | 使用托管 runner 时保持未配置；使用外部签名时需自备签名工具与运行环境 |
+| NSIS 安装器素材 | `windows.installerInclude` 指向的 `.nsh`，以及脚本引用的 EULA/位图文件 | 自定义安装页面、许可协议、回调宏 | 未提供时使用 mygo 默认安装器模板 |
+| macOS DMG 与权限素材 | `macos.dmgTitle`、`macos.entitlements`、`macos.helperEntitlements`、`macos.icon` | 配置 DMG 卷名、entitlements、应用图标 | 默认无需额外文件；卷图标复用 `AppIcon.icns`，自定义 DMG 背景与布局需扩展 `scripts/build-macos.sh` |
+| macOS 26 原生图标 | Icon Composer `.icon`（需 Xcode 26 `actool`）或预编译 `Assets.car` 或分尺寸 `.icns` | 配置 `macos.icon` 使用系统图标格式 | 可选；当前 PNG 生成的 ICNS 满足构建与校验 |
+| Linux 扩展素材 | AppStream metainfo XML、MimeType/Actions/本地化桌面字段 | 发行版应用商店或桌面集成 | 当前生成固定桌面字段与 512 PNG；扩展字段需要修改 `scripts/tools/packaging/linux.go` 与配置 |
+| Linux 打包元数据 | `linux.maintainer`（`Name <email>`）、`linux.depends`、系统包描述与主页 | 启用 `linux.formats` 中 deb/rpm/PKGBUILD 时的包元数据 | 当前 `linux.formats` 为空，仅输出 tar.gz |
+| 应用内更新签名密钥 | `go tool mygo keygen` 生成的密钥对，私钥仅存 Secret/本机安全位置 | 启用 mygo `updates` 时签名更新包 | 当前未配置 `updates` |
+| 校验文件分离签名密钥 | 用于对 `SHA256SUMS` 生成 `.sig` 的私钥与公钥 | 离线校验发布资产 | 当前仅提供 `SHA256SUMS.txt` 与 GitHub 构建来源证明 |
+| 分发渠道凭据 | Homebrew tap、Scoop/winget 仓库 token 或 manifest 模板 | 自动更新第三方包索引 | 当前未集成；需要时再提供对应仓库与 token |
 
 ## 互斥与发布边界
 
 - **共享靶场锁与独立矩阵互斥**：`lab/runtime/.test.lock`（[`with_lab_lock.py`](../../scripts/with_lab_lock.py)）仅串行化共享四语言靶场的启停、沙箱原地清空（`find ... -mindepth 1` 保护 Docker bind-mount inode）、`just test-integration`（`NOONE_CONTAINER_MATRIX=0`）与串行 Playwright 套件。独立 Testcontainers 矩阵必须设置 `NOONE_CONTAINER_MATRIX=1` 且不得携带 `NOONE_LAB_LOCK_HELD=1`；无头隔离工作区 E2E 通过 [`playwright.headless.config.ts`](../../e2e/playwright.headless.config.ts) 无锁并行运行。
-- **发布签名与平台匹配**：macOS 在未配置 `MAC_CERTIFICATE_P12` 时回退 ad-hoc 签名；配置签名与 Apple 公证凭据后执行 Developer ID 签名、`notarytool` 公证与 `stapler` 装订。离线包仅允许打包与目标 OS/架构匹配的 `jlink` JRE。
+- **平台与运行时匹配**：离线包仅允许打包与目标 OS/架构匹配的 `jlink` JRE；macOS 公证、签名回退与 Windows Authenticode 行为遵循上文凭据规则。
+
+## 本地验证
+
+- `bash -n scripts/*.sh scripts/lib/*.sh`
+- `CGO_ENABLED=0 go vet ./scripts/tools/packaging`
+- `CGO_ENABLED=0 go test -count=1 ./scripts/tools/packaging`
+- `just check`（包含 `gofmt`、Go 单测含打包工具、`go vet`、golangci-lint、前端检查与构建）
+- 构建入口：`./scripts/build-cross-platform.sh --help`、`./scripts/build-windows.sh --help`、`./scripts/build-macos.sh --help`。
 
 ## Windows IIS 提权实验台
 
 - **凭据与隧道边界**：四台实验主机（Server 2012 R2 / 2016 / 2022 / 2025，每台 4 类独立应用池站点共 16 站点）的连接凭据仅来自 `local_win_env`（gitignored）或 `NOONE_WINDOWS_LAB_*` 环境变量，不写入实验清单。[`lab.py`](../../scripts/windows-lab/lab.py) 通过临时 askpass 与 SSH `-R` 回环反向转发下发文件，默认建立本地回环隧道（`--no-tunnel` 禁用）。
-- **状态恢复与崩溃验收**：完整 16 站点矩阵运行前须确认 Print Spooler 与 `AppXSvc` 状态并在结束后恢复至测试前状态；运行时间窗口内须校验应用程序日志 Event ID 1000（`w3wp.exe` / `dotnet.exe`）与系统日志 Event ID 5009 / 5011（WAS Provider）为空。定向单站点调试通过 `NOONE_WINDOWS_LAB_REQUIRE_FULL_MATRIX=0` 跳过覆盖断言。
+- **状态恢复与崩溃验收**：完整 16 站点矩阵运行前须确认 Print Spooler 与 AppXSvc 状态并在结束后恢复至测试前状态；运行时间窗口内须校验应用程序日志 Event ID 1000（`w3wp.exe` / `dotnet.exe`）与系统日志 Event ID 5009 / 5011（WAS Provider）为空。定向单站点调试通过 `NOONE_WINDOWS_LAB_REQUIRE_FULL_MATRIX=0` 跳过覆盖断言。

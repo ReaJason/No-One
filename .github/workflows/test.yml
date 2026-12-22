@@ -121,6 +121,11 @@ jobs:
         shell: bash
         run: bash -n scripts/*.sh scripts/lib/*.sh
 
+      - name: Packaging tool tests
+        if: runner.os == 'Linux' && matrix.part == ''
+        shell: bash
+        run: CGO_ENABLED=0 go test -count=1 ./scripts/tools/packaging
+
       - name: Go vet
         if: matrix.part == ''
         shell: bash

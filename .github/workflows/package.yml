@@ -1,0 +1,647 @@
+name: Package
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      include_javagen:
+        required: true
+        type: boolean
+      artifact_prefix:
+        required: true
+        type: string
+      retention_days:
+        required: false
+        type: number
+        default: 7
+      sign_artifacts:
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      MAC_CERTIFICATE_P12:
+        required: false
+      MAC_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_API_KEY_P8:
+        required: false
+      APPLE_API_KEY_ID:
+        required: false
+      APPLE_API_ISSUER:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+      WINDOWS_CERTIFICATE_PFX:
+        required: false
+      WINDOWS_CERTIFICATE_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  javagen:
+    name: javagen payload & 5-platform JREs
+    if: ${{ inputs.include_javagen }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Cache shared Gradle wrapper and dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: true
+
+      - name: Cache Temurin cross-platform jmods
+        uses: actions/cache@v4
+        with:
+          path: build/cache/jmods
+          key: jmods-jdk17-${{ hashFiles('scripts/build-jre.sh') }}
+          restore-keys: |
+            jmods-jdk17-
+
+      - name: Build and verify javagen payload
+        run: ./scripts/build-javagen.sh build/javagen
+
+      - name: Build 5-platform minimal jlink JREs
+        timeout-minutes: 25
+        run: ./scripts/build-jre.sh --all --fetch-jmods --javagen-dir build/javagen --out-root build/jre
+
+      - name: Upload javagen payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: javagen-payload
+          path: build/javagen
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload 5-platform JREs
+        uses: actions/upload-artifact@v4
+        with:
+          name: javagen-jres
+          path: build/jre
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    name: macos (${{ matrix.arch }})
+    needs: javagen
+    if: ${{ !cancelled() && (needs.javagen.result == 'success' || needs.javagen.result == 'skipped') }}
+    runs-on: macos-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, amd64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Download javagen payload
+        if: inputs.include_javagen
+        uses: actions/download-artifact@v4
+        with:
+          name: javagen-payload
+          path: build/javagen
+
+      - name: Download platform JREs
+        if: inputs.include_javagen
+        uses: actions/download-artifact@v4
+        with:
+          name: javagen-jres
+          path: build/jre
+
+      - name: Restore Unix executable permissions on downloaded JRE
+        if: inputs.include_javagen
+        run: |
+          chmod +x "build/jre/darwin-${{ matrix.arch }}/jre/bin/java"
+          if [ -f "build/jre/darwin-${{ matrix.arch }}/jre/lib/jspawnhelper" ]; then
+            chmod +x "build/jre/darwin-${{ matrix.arch }}/jre/lib/jspawnhelper"
+          fi
+
+      - name: Configure macOS signing
+        id: signing
+        env:
+          SIGN_ARTIFACTS: ${{ inputs.sign_artifacts }}
+          P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+        run: |
+          set -euo pipefail
+          if [ "$SIGN_ARTIFACTS" != "true" ]; then
+            echo "import_certificate=false" >> "$GITHUB_OUTPUT"
+            echo "notarize=false" >> "$GITHUB_OUTPUT"
+            echo "SIGN_IDENTITY=-" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          if [ -n "$P12" ]; then
+            echo "import_certificate=true" >> "$GITHUB_OUTPUT"
+            echo "notarize=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "import_certificate=false" >> "$GITHUB_OUTPUT"
+            echo "notarize=false" >> "$GITHUB_OUTPUT"
+            echo "SIGN_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "::warning::MAC_CERTIFICATE_P12 is not configured; building ad-hoc signed macOS bundle without notarization."
+          fi
+
+      - name: Import macOS signing certificate
+        if: steps.signing.outputs.import_certificate == 'true'
+        env:
+          CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/noone-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
+          CERT_PATH="$RUNNER_TEMP/certificate.p12"
+          trap 'rm -f "$CERT_PATH"' EXIT
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          printf '%s' "$CERTIFICATE_P12" | base64 --decode > "$CERT_PATH"
+          security import "$CERT_PATH" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
+          if [ -z "$IDENTITY" ]; then
+            echo "::error::No 'Developer ID Application' identity found in MAC_CERTIFICATE_P12"
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+            exit 1
+          fi
+          echo "Signing as: $IDENTITY"
+          echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Build, verify, sign, notarize, and package macOS app
+        timeout-minutes: 55
+        env:
+          VERSION: ${{ inputs.version }}
+          INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
+          NOTARIZE: ${{ steps.signing.outputs.notarize }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          args=(
+            --arch "${{ matrix.arch }}"
+            --version "$VERSION"
+            --sign "$SIGN_IDENTITY"
+          )
+          if [ "$NOTARIZE" != "true" ]; then
+            args+=(--skip-notarize)
+          fi
+          if [ "$INCLUDE_JAVAGEN" != "true" ]; then
+            args+=(--without-javagen)
+          fi
+          ./scripts/build-macos.sh "${args[@]}"
+
+      - name: Smoke-test host macOS bundle binary
+        if: matrix.arch == 'arm64'
+        run: |
+          set -euo pipefail
+          BIN="build/darwin-arm64/NoOne.app/Contents/MacOS/NoOne"
+          WS="$(mktemp -d)"
+          LOG="$RUNNER_TEMP/noone-macos-smoke.log"
+          "$BIN" -headless -workspace "$WS" -http-addr 127.0.0.1:18792 -mcp-auto-start=false >"$LOG" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$WS"' EXIT
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18792/api/workspace >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$READY" != "1" ]; then
+            cat "$LOG"
+            echo "::error::NoOne.app headless smoke check failed"
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18792/api/workspace | jq -e '.workspace_dir' >/dev/null
+
+      - name: Remove temporary signing keychain
+        if: always() && steps.signing.outputs.import_certificate == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/noone-signing.keychain-db" || true
+
+      - name: Upload macOS DMG and ZIP artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact_prefix }}-macos-darwin-${{ matrix.arch }}
+          path: |
+            build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-${{ matrix.arch }}.dmg
+            build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-darwin-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
+
+  windows-desktop:
+    name: windows desktop (amd64)
+    needs: javagen
+    if: ${{ !cancelled() && (needs.javagen.result == 'success' || needs.javagen.result == 'skipped') }}
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - name: Keep LF line endings on Windows
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Ensure python3 resolves for packaging scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! python3 -c "import sys; assert sys.version_info >= (3, 8)" >/dev/null 2>&1; then
+            PY_BIN="$(command -v python || true)"
+            if [ -z "$PY_BIN" ]; then
+              echo "::error::Neither working python3 nor python found"
+              exit 1
+            fi
+            SHIM_DIR="$RUNNER_TEMP/pyshim"
+            mkdir -p "$SHIM_DIR"
+            printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$PY_BIN" > "$SHIM_DIR/python3"
+            chmod +x "$SHIM_DIR/python3"
+            cygpath -w "$SHIM_DIR" >> "$GITHUB_PATH"
+          fi
+
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Download javagen payload
+        if: inputs.include_javagen
+        uses: actions/download-artifact@v4
+        with:
+          name: javagen-payload
+          path: build/javagen
+
+      - name: Download platform JREs
+        if: inputs.include_javagen
+        uses: actions/download-artifact@v4
+        with:
+          name: javagen-jres
+          path: build/jre
+
+      - name: Prepare Windows code signing
+        if: inputs.sign_artifacts
+        shell: bash
+        env:
+          PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+        run: |
+          set -euo pipefail
+          if [ -z "$PFX_BASE64" ]; then
+            echo "::warning::WINDOWS_CERTIFICATE_PFX is not configured; building unsigned Windows executable and installer."
+            exit 0
+          fi
+          mkdir -p build/signing
+          python3 -I - build/signing/windows-signing.pfx <<'PY'
+          import base64, os, sys
+          raw = ''.join(os.environ['PFX_BASE64'].split())
+          raw += '=' * (-len(raw) % 4)
+          try:
+              data = base64.b64decode(raw, validate=True)
+          except Exception as exc:
+              raise SystemExit(f'WINDOWS_CERTIFICATE_PFX is not valid base64: {exc}')
+          if not data:
+              raise SystemExit('WINDOWS_CERTIFICATE_PFX decoded to an empty file')
+          with open(sys.argv[1], 'wb') as handle:
+              handle.write(data)
+          PY
+          CONFIG_FILE="$(cygpath -w "$PWD/mygo.json")"
+          python3 -I - "$CONFIG_FILE" <<'PY'
+          import json, sys
+          config_path = sys.argv[1]
+          with open(config_path, encoding='utf-8') as handle:
+              config = json.load(handle)
+          windows = config.setdefault('windows', {})
+          if windows.get('signCommand'):
+              raise SystemExit('mygo.json sets windows.signCommand; clear it before using WINDOWS_CERTIFICATE_PFX')
+          windows['certificate'] = 'build/signing/windows-signing.pfx'
+          with open(config_path, 'w', encoding='utf-8') as handle:
+              json.dump(config, handle, ensure_ascii=False, indent=2)
+              handle.write('\n')
+          PY
+          echo "Windows signing certificate prepared."
+
+      - name: Build and verify Windows desktop app
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
+          MYGO_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          args=(
+            --arch amd64
+            --version "$VERSION"
+            --zip
+            --installer
+          )
+          if [ "$INCLUDE_JAVAGEN" != "true" ]; then
+            args+=(--without-javagen)
+          fi
+          ./scripts/build-windows.sh "${args[@]}"
+
+      - name: Verify Windows Authenticode signatures
+        if: inputs.sign_artifacts
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+          WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:WINDOWS_CERTIFICATE_PFX) {
+            Write-Output 'Windows signing certificate not configured; skipping Authenticode verification.'
+            exit 0
+          }
+          $files = @(
+            'build\windows-amd64\NoOne.exe',
+            "build\windows-amd64\noone-setup-$env:VERSION-amd64.exe"
+          )
+          foreach ($file in $files) {
+            $sig = Get-AuthenticodeSignature -FilePath $file
+            if ($sig.Status -ne 'Valid') {
+              throw "$file signature status: $($sig.Status) ($($sig.StatusMessage))"
+            }
+            if (-not $sig.TimeStamperCertificate) {
+              throw "$file has no timestamp certificate"
+            }
+            Write-Output "$file signed by $($sig.SignerCertificate.Subject)"
+          }
+
+      - name: Smoke-test Windows desktop binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $PWD 'build\windows-amd64\NoOne.exe'
+          $ws = Join-Path $env:RUNNER_TEMP 'noone-win-desktop-ws'
+          $logOut = Join-Path $env:RUNNER_TEMP 'noone-win-desktop.out.log'
+          $logErr = Join-Path $env:RUNNER_TEMP 'noone-win-desktop.err.log'
+          New-Item -ItemType Directory -Force -Path $ws | Out-Null
+
+          $proc = Start-Process -FilePath $exe `
+            -ArgumentList @('-headless', '-workspace', $ws, '-http-addr', '127.0.0.1:18794', '-mcp-auto-start=false') `
+            -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr
+
+          try {
+            $ready = $false
+            foreach ($i in 1..30) {
+              Start-Sleep -Milliseconds 500
+              if ($proc.HasExited) {
+                Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+                throw "NoOne.exe exited prematurely with code $($proc.ExitCode)"
+              }
+              try {
+                $resp = Invoke-RestMethod -Uri 'http://127.0.0.1:18794/api/workspace' -TimeoutSec 2
+                if ($resp.workspace_dir) {
+                  $ready = $true
+                  break
+                }
+              } catch {}
+            }
+            if (-not $ready) {
+              Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+              throw 'NoOne.exe never answered /api/workspace'
+            }
+            Write-Output 'Windows desktop smoke check passed'
+          } finally {
+            if (-not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Upload Windows desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact_prefix }}-windows-desktop-amd64
+          path: |
+            build/noone-${{ inputs.version }}-windows-amd64-desktop.zip
+            build/windows-amd64/noone-setup-${{ inputs.version }}-amd64.exe
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
+
+  cross-platform:
+    name: 5-platform offline archives
+    needs: javagen
+    if: ${{ !cancelled() && (needs.javagen.result == 'success' || needs.javagen.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Download javagen payload
+        if: inputs.include_javagen
+        uses: actions/download-artifact@v4
+        with:
+          name: javagen-payload
+          path: build/javagen
+
+      - name: Download 5-platform JREs
+        if: inputs.include_javagen
+        uses: actions/download-artifact@v4
+        with:
+          name: javagen-jres
+          path: build/jre
+
+      - name: Restore Unix executable permissions on downloaded JREs
+        if: inputs.include_javagen
+        run: |
+          for p in linux-amd64 linux-arm64 darwin-arm64 darwin-amd64; do
+            chmod +x "build/jre/$p/jre/bin/java"
+            if [ -f "build/jre/$p/jre/lib/jspawnhelper" ]; then
+              chmod +x "build/jre/$p/jre/lib/jspawnhelper"
+            fi
+          done
+
+      - name: Build 5-platform release archives
+        env:
+          VERSION: ${{ inputs.version }}
+          INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
+        run: |
+          set -euo pipefail
+          args=(--version "$VERSION")
+          if [ "$INCLUDE_JAVAGEN" != "true" ]; then
+            args+=(--without-javagen)
+          fi
+          ./scripts/build-cross-platform.sh "${args[@]}"
+
+      - name: Smoke-test Linux amd64 archive
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          WS="$(mktemp -d)"
+          LOG="$RUNNER_TEMP/noone-linux-smoke.log"
+          tar -xzf "build/releases/noone-${VERSION}-linux-amd64.tar.gz" -C "$STAGE"
+          BIN="$STAGE/noone-${VERSION}-linux-amd64/noone"
+          "$BIN" -headless -workspace "$WS" -http-addr 127.0.0.1:18793 -mcp-auto-start=false >"$LOG" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$STAGE" "$WS"' EXIT
+
+          READY=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18793/api/workspace >/dev/null 2>&1; then
+              READY=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$READY" != "1" ]; then
+            cat "$LOG"
+            echo "::error::Linux release archive failed smoke check"
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18793/ | grep -qi '<!doctype html>'
+          curl -fsS http://127.0.0.1:18793/api/workspace | jq -e '.workspace_dir' >/dev/null
+
+      - name: Upload 5-platform archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact_prefix }}-cross-platform
+          path: |
+            build/releases/noone-*.tar.gz
+            build/releases/noone-*.zip
+            build/releases/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention_days }}
+
+  windows-archive-smoke:
+    name: windows archive smoke test
+    needs: cross-platform
+    if: ${{ !cancelled() && needs.cross-platform.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download 5-platform archives
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_prefix }}-cross-platform
+          path: dist
+
+      - name: Launch Windows archive binary and check HTTP API
+        shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'noone-win-stage'
+          $ws = Join-Path $env:RUNNER_TEMP 'noone-win-ws'
+          $logOut = Join-Path $env:RUNNER_TEMP 'noone-win.out.log'
+          $logErr = Join-Path $env:RUNNER_TEMP 'noone-win.err.log'
+          New-Item -ItemType Directory -Force -Path $stage, $ws | Out-Null
+
+          Expand-Archive -Path "dist\noone-$env:VERSION-windows-amd64.zip" -DestinationPath $stage -Force
+          $exe = Join-Path $stage "noone-$env:VERSION-windows-amd64\noone.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+
+          $proc = Start-Process -FilePath $exe `
+            -ArgumentList @('-headless', '-workspace', $ws, '-http-addr', '127.0.0.1:18794', '-mcp-auto-start=false') `
+            -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr
+
+          try {
+            $ready = $false
+            foreach ($i in 1..30) {
+              Start-Sleep -Milliseconds 500
+              if ($proc.HasExited) {
+                Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+                throw "noone.exe exited prematurely with code $($proc.ExitCode)"
+              }
+              try {
+                $resp = Invoke-RestMethod -Uri 'http://127.0.0.1:18794/api/workspace' -TimeoutSec 2
+                if ($resp.workspace_dir) {
+                  $ready = $true
+                  break
+                }
+              } catch {}
+            }
+            if (-not $ready) {
+              Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+              throw 'noone.exe never answered /api/workspace'
+            }
+            $html = (Invoke-WebRequest -Uri 'http://127.0.0.1:18794/' -UseBasicParsing -TimeoutSec 5).Content
+            if ($html -notmatch '<!doctype html>') {
+              throw 'Embedded UI did not return expected HTML document'
+            }
+            Write-Output 'Windows archive smoke check passed'
+          } finally {
+            if (-not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+          }

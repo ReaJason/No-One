@@ -60,12 +60,12 @@ build-javagen *args:
 build-jre *args:
     ./scripts/build-jre.sh "$@"
 
-# 构建带 javagen 注入与签名校验的 macOS .app 与 DMG
+# 构建带 javagen 注入与签名校验的 macOS .app、DMG 与 ZIP
 [group('build')]
 build-macos *args:
     ./scripts/build-macos.sh "$@"
 
-# 构建 Windows 原生桌面应用（WebView2，GUI 子系统，支持 javagen 注入）
+# 构建 Windows 原生桌面应用（WebView2，GUI 子系统，支持 javagen 注入、安装器与 ZIP）
 [group('build')]
 build-windows *args:
     ./scripts/build-windows.sh "$@"
@@ -86,7 +86,7 @@ check-full: check test-race
 # 检查 Go 代码格式（gofmt）
 [group('check')]
 fmt-check:
-    @out="$(gofmt -l cmd internal tests)"; if [ -n "$out" ]; then echo "以下 Go 文件未格式化（可执行 gofmt -w cmd internal tests 修复）："; echo "$out"; exit 1; fi
+    @out="$(gofmt -l cmd internal scripts/tools tests)"; if [ -n "$out" ]; then echo "以下 Go 文件未格式化（可执行 gofmt -w cmd internal scripts/tools tests 修复）："; echo "$out"; exit 1; fi
 
 # 检查前端代码格式（oxfmt）
 [group('check')]
@@ -103,10 +103,10 @@ frontend-fmt:
 frontend-lint:
     pnpm --dir frontend run lint
 
-# 运行 Go 静态检查（默认 ./cmd/... ./internal/...，可传入自定义包路径）
+# 运行 Go 静态检查（默认 ./cmd/... ./internal/... ./scripts/tools/...，可传入自定义包路径）
 [group('check')]
 vet *args:
-    if [ $# -eq 0 ]; then go vet ./cmd/... ./internal/...; else go vet "$@"; fi
+    if [ $# -eq 0 ]; then go vet ./cmd/... ./internal/... ./scripts/tools/...; else go vet "$@"; fi
 
 # 编译集成测试并运行无 Docker 依赖的矩阵分组、门禁与超时预算测试
 [group('check')]
@@ -157,7 +157,7 @@ frontend-test:
 # 运行 Go 单元与架构护栏测试
 [group('test')]
 test *args:
-    CGO_ENABLED=0 go test "$@" ./cmd/... ./internal/...
+    CGO_ENABLED=0 go test "$@" ./cmd/... ./internal/... ./scripts/tools/...
 
 # 运行 Go 竞态检测测试
 [group('test')]

@@ -24,3 +24,14 @@ tests/integration/*_local_matrix_integration_test.go
 __pycache__/
 *.pyc
 .DS_Store
+
+cmd/*/winres_windows_*.syso
+*.p12
+*.pfx
+*.p8
+*.cer
+*.mobileprovision
+*.key
+*.pem
+*.jks
+*.keystore
