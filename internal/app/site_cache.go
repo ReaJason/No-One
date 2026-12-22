@@ -67,10 +67,17 @@ func (s *Service) ListPortScanHistory(ctx context.Context, siteID string, limit 
 }
 
 func (s *Service) ListProcNetHistory(ctx context.Context, siteID string, limit int) ([]store.ProcNetHistoryEntry, error) {
+	return s.QueryProcNetHistory(ctx, siteID, store.ProcNetHistoryQuery{
+		Limit:        limit,
+		ResponseMode: store.ProcNetHistoryResponseAll,
+	})
+}
+
+func (s *Service) QueryProcNetHistory(ctx context.Context, siteID string, q store.ProcNetHistoryQuery) ([]store.ProcNetHistoryEntry, error) {
 	if _, err := s.store.GetSite(ctx, siteID); err != nil {
 		return nil, err
 	}
-	return s.store.ListProcNetHistory(ctx, siteID, limit)
+	return s.store.QueryProcNetHistory(ctx, siteID, q)
 }
 
 func (s *Service) DeleteProcNetHistory(ctx context.Context, siteID, entryID string) error {
@@ -81,10 +88,17 @@ func (s *Service) DeleteProcNetHistory(ctx context.Context, siteID, entryID stri
 }
 
 func (s *Service) ListJavaContainerHistory(ctx context.Context, siteID string, limit int) ([]store.JavaContainerHistoryEntry, error) {
+	return s.QueryJavaContainerHistory(ctx, siteID, store.JavaContainerHistoryQuery{
+		Limit:        limit,
+		ResponseMode: store.JavaContainerHistoryResponseAll,
+	})
+}
+
+func (s *Service) QueryJavaContainerHistory(ctx context.Context, siteID string, q store.JavaContainerHistoryQuery) ([]store.JavaContainerHistoryEntry, error) {
 	if _, err := s.store.GetSite(ctx, siteID); err != nil {
 		return nil, err
 	}
-	return s.store.ListJavaContainerHistory(ctx, siteID, limit)
+	return s.store.QueryJavaContainerHistory(ctx, siteID, q)
 }
 
 func (s *Service) GetSitePluginsCache(ctx context.Context, siteID string, limit int) (*SitePluginsCacheResponse, error) {

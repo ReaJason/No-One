@@ -5881,10 +5881,17 @@ func (s *Service) SendHTTPRequest(ctx context.Context, actor Actor, siteID strin
 }
 
 func (s *Service) ListHTTPRepeaterHistory(ctx context.Context, siteID string, limit int) ([]store.HTTPRepeaterHistoryEntry, error) {
+	return s.QueryHTTPRepeaterHistory(ctx, siteID, store.HTTPRepeaterHistoryQuery{
+		Limit:        limit,
+		ResponseMode: store.HTTPRepeaterHistoryResponseAll,
+	})
+}
+
+func (s *Service) QueryHTTPRepeaterHistory(ctx context.Context, siteID string, q store.HTTPRepeaterHistoryQuery) ([]store.HTTPRepeaterHistoryEntry, error) {
 	if _, err := s.store.GetSite(ctx, siteID); err != nil {
 		return nil, err
 	}
-	return s.store.ListHTTPRepeaterHistory(ctx, siteID, limit)
+	return s.store.QueryHTTPRepeaterHistory(ctx, siteID, q)
 }
 
 func (s *Service) AppendHTTPRepeaterHistory(ctx context.Context, siteID string, entry store.HTTPRepeaterHistoryEntry) (*store.HTTPRepeaterHistoryEntry, error) {

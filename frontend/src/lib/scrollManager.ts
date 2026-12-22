@@ -145,6 +145,26 @@ function isWordChar(ch: string): boolean {
   return /[A-Za-z0-9_$]/.test(ch);
 }
 
+export function sampleSearchMatchIndices(
+  totalCount: number,
+  maxMatches: number,
+  currentIndex: number
+): number[] {
+  if (totalCount <= 0 || maxMatches <= 0) return [];
+  if (totalCount <= maxMatches) {
+    return Array.from({ length: totalCount }, (_, i) => i);
+  }
+  const indices: number[] = [];
+  for (let k = 0; k < maxMatches; k += 1) {
+    indices.push(Math.floor((k * totalCount) / maxMatches));
+  }
+  if (currentIndex >= 0 && currentIndex < totalCount && !indices.includes(currentIndex)) {
+    const slot = Math.min(maxMatches - 1, Math.floor((currentIndex * maxMatches) / totalCount));
+    indices[slot] = currentIndex;
+  }
+  return indices;
+}
+
 export function extractMatchSnippet(
   rawText: string,
   matchStart: number,

@@ -253,20 +253,33 @@ export const FileViewerPanel: React.FC<Props> = ({
     };
   }, [trimmedPreviewSearch, previewLines, activePreviewMatchIdx]);
 
+  const totalPreviewMatches = useMemo(() => {
+    if (!trimmedPreviewSearch || previewLines.length === 0) return 0;
+    const q = trimmedPreviewSearch.toLowerCase();
+    let count = 0;
+    for (const line of previewLines) {
+      const lower = line.text.toLowerCase();
+      let idx = lower.indexOf(q, 0);
+      while (idx >= 0) {
+        count += 1;
+        idx = lower.indexOf(q, idx + trimmedPreviewSearch.length);
+      }
+    }
+    return count;
+  }, [previewLines, trimmedPreviewSearch]);
+
   useEffect(() => {
     const vp = textScrollRef.current;
-    if (!vp || !trimmedPreviewSearch || previewScrollMatches.length === 0) return;
-    const clampedIdx = Math.max(
-      0,
-      Math.min(activePreviewMatchIdx, previewScrollMatches.length - 1)
-    );
+    if (!vp || !trimmedPreviewSearch || totalPreviewMatches === 0) return;
+    const clampedIdx = Math.max(0, Math.min(activePreviewMatchIdx, totalPreviewMatches - 1));
     const el = vp.querySelector<HTMLElement>(`mark[data-scroll-match-index="${clampedIdx}"]`);
     if (el) {
       scrollElementIntoViewport(vp, el, { targetFraction: 0.35, durationMs: 420 });
     }
-  }, [activePreviewMatchIdx, trimmedPreviewSearch, previewScrollMatches.length]);
+  }, [activePreviewMatchIdx, trimmedPreviewSearch, totalPreviewMatches]);
 
   const previewMatchCounter = { current: 0 };
+  const MAX_PREVIEW_HIGHLIGHT_MARKS = 800;
 
   function renderPreviewLineText(text: string): React.ReactNode {
     if (!trimmedPreviewSearch || !text) return text || ' ';
@@ -278,26 +291,29 @@ export const FileViewerPanel: React.FC<Props> = ({
     let idx = lower.indexOf(q, cursor);
     let keyIdx = 0;
     while (idx >= 0) {
-      if (idx > cursor) parts.push(text.slice(cursor, idx));
       const matchIdx = previewMatchCounter.current++;
-      const isCurrent = matchIdx === activePreviewMatchIdx;
-      parts.push(
-        <mark
-          key={keyIdx++}
-          data-scroll-match="true"
-          data-scroll-match-index={matchIdx}
-          data-current={isCurrent ? 'true' : undefined}
-          className={cn(
-            'rounded px-0 text-foreground',
-            isCurrent ? 'bg-primary/25 ring-1 ring-primary/60' : 'bg-status-warn/30'
-          )}
-        >
-          {text.slice(idx, idx + trimmedPreviewSearch.length)}
-        </mark>
-      );
-      cursor = idx + trimmedPreviewSearch.length;
-      idx = lower.indexOf(q, cursor);
+      if (matchIdx < MAX_PREVIEW_HIGHLIGHT_MARKS || matchIdx === activePreviewMatchIdx) {
+        if (idx > cursor) parts.push(text.slice(cursor, idx));
+        const isCurrent = matchIdx === activePreviewMatchIdx;
+        parts.push(
+          <mark
+            key={keyIdx++}
+            data-scroll-match="true"
+            data-scroll-match-index={matchIdx}
+            data-current={isCurrent ? 'true' : undefined}
+            className={cn(
+              'rounded px-0 text-foreground',
+              isCurrent ? 'bg-primary/25 ring-1 ring-primary/60' : 'bg-status-warn/30'
+            )}
+          >
+            {text.slice(idx, idx + trimmedPreviewSearch.length)}
+          </mark>
+        );
+        cursor = idx + trimmedPreviewSearch.length;
+      }
+      idx = lower.indexOf(q, idx + trimmedPreviewSearch.length);
     }
+    if (parts.length === 0) return text;
     if (cursor < text.length) parts.push(text.slice(cursor));
     return parts;
   }

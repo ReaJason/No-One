@@ -79,18 +79,35 @@ type PortScanHistoryEntry struct {
 	UDPProbeCount     int             `json:"udp_probe_count,omitempty"`
 	UDPRespondedCount int             `json:"udp_responded_count,omitempty"`
 	ErrorMessage      string          `json:"error_message,omitempty"`
+	HasResponse       bool            `json:"has_response"`
 	Response          json.RawMessage `json:"response,omitempty"`
 }
 
 type PortScanHistoryFilter struct {
-	Limit  int
-	Offset int
-	Query  string
-	Status string
-	Mode   string
-	TaskID string
-	From   string
-	To     string
+	Limit           int
+	Offset          int
+	Query           string
+	Status          string
+	Mode            string
+	TaskID          string
+	From            string
+	To              string
+	IncludeResponse string
+}
+
+type ProcNetHistoryResponseMode string
+
+const (
+	ProcNetHistoryResponseAll        ProcNetHistoryResponseMode = "all"
+	ProcNetHistoryResponseLatestPair ProcNetHistoryResponseMode = "latest_pair"
+	ProcNetHistoryResponseLatest     ProcNetHistoryResponseMode = "latest"
+	ProcNetHistoryResponseNone       ProcNetHistoryResponseMode = "none"
+)
+
+type ProcNetHistoryQuery struct {
+	Limit        int
+	EntryID      string
+	ResponseMode ProcNetHistoryResponseMode
 }
 
 type ProcNetHistoryEntry struct {
@@ -106,6 +123,7 @@ type ProcNetHistoryEntry struct {
 	EstablishedCount int             `json:"established_count"`
 	DurationMS       int64           `json:"duration_ms"`
 	ErrorMessage     string          `json:"error_message,omitempty"`
+	HasResponse      bool            `json:"has_response"`
 	Response         json.RawMessage `json:"response,omitempty"`
 }
 
@@ -128,6 +146,20 @@ type PluginActionHistoryEntry struct {
 	Response     json.RawMessage `json:"response,omitempty"`
 }
 
+type JavaContainerHistoryResponseMode string
+
+const (
+	JavaContainerHistoryResponseAll    JavaContainerHistoryResponseMode = "all"
+	JavaContainerHistoryResponseLatest JavaContainerHistoryResponseMode = "latest"
+	JavaContainerHistoryResponseNone   JavaContainerHistoryResponseMode = "none"
+)
+
+type JavaContainerHistoryQuery struct {
+	Limit        int
+	EntryID      string
+	ResponseMode JavaContainerHistoryResponseMode
+}
+
 type JavaContainerHistoryEntry struct {
 	ID              string          `json:"id"`
 	SiteID          string          `json:"site_id"`
@@ -144,6 +176,7 @@ type JavaContainerHistoryEntry struct {
 	SuspiciousCount int             `json:"suspicious_count"`
 	DurationMS      int64           `json:"duration_ms"`
 	ErrorMessage    string          `json:"error_message,omitempty"`
+	HasResponse     bool            `json:"has_response"`
 	Response        json.RawMessage `json:"response,omitempty"`
 }
 
@@ -809,6 +842,10 @@ const portScanHistorySelectColumns = `id, site_id, created_at, target_ip, target
 	timeout_ms, concurrency, open_count, checked_count, duration_ms, enhanced, banner_count,
 	fingerprint_count, udp_probe_count, udp_responded_count, error_message, response_json`
 
+const portScanHistoryMetaSelectColumns = `id, site_id, created_at, target_ip, target_cidr, task_id, ports_expr, include_common,
+	timeout_ms, concurrency, open_count, checked_count, duration_ms, enhanced, banner_count,
+	fingerprint_count, udp_probe_count, udp_responded_count, error_message, CASE WHEN response_json != '' THEN 1 ELSE 0 END`
+
 func scanPortScanHistoryRow(rows *sql.Rows) (PortScanHistoryEntry, error) {
 	var (
 		item     PortScanHistoryEntry
@@ -831,9 +868,50 @@ func scanPortScanHistoryRow(rows *sql.Rows) (PortScanHistoryEntry, error) {
 		if !json.Valid([]byte(respJSON)) {
 			return PortScanHistoryEntry{}, fmt.Errorf("invalid site_port_scan_history response_json for %s", item.ID)
 		}
+		item.HasResponse = true
 		item.Response = json.RawMessage(respJSON)
 	}
 	return item, nil
+}
+
+func scanPortScanHistoryMetaRow(rows *sql.Rows) (PortScanHistoryEntry, error) {
+	var (
+		item       PortScanHistoryEntry
+		inc        int
+		enhanced   int
+		hasRespInt int
+	)
+	if err := rows.Scan(
+		&item.ID, &item.SiteID, &item.CreatedAt, &item.TargetIP, &item.TargetCIDR, &item.TaskID,
+		&item.PortsExpr, &inc, &item.TimeoutMS, &item.Concurrency, &item.OpenCount,
+		&item.CheckedCount, &item.DurationMS, &enhanced, &item.BannerCount,
+		&item.FingerprintCount, &item.UDPProbeCount, &item.UDPRespondedCount,
+		&item.ErrorMessage, &hasRespInt,
+	); err != nil {
+		return PortScanHistoryEntry{}, err
+	}
+	item.IncludeCommon = inc != 0
+	item.Enhanced = enhanced != 0
+	item.HasResponse = hasRespInt != 0
+	return item, nil
+}
+
+func (s *Store) getPortScanHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
+	var respJSON string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT response_json FROM site_port_scan_history WHERE site_id = ? AND id = ? LIMIT 1`,
+		siteID, entryID,
+	).Scan(&respJSON)
+	if err != nil {
+		return nil, err
+	}
+	if respJSON == "" {
+		return nil, nil
+	}
+	if !json.Valid([]byte(respJSON)) {
+		return nil, fmt.Errorf("invalid site_port_scan_history response_json for %s", entryID)
+	}
+	return json.RawMessage(respJSON), nil
 }
 
 func (s *Store) ListPortScanHistory(ctx context.Context, siteID string, limit int) ([]PortScanHistoryEntry, error) {
@@ -885,7 +963,13 @@ func (s *Store) ListPortScanHistoryFiltered(ctx context.Context, siteID string, 
 		conds = append(conds, "created_at <= ?")
 		args = append(args, normalizeSQLiteTimestamp(to))
 	}
-	query := `SELECT ` + portScanHistorySelectColumns + `
+	includeMode := strings.ToLower(strings.TrimSpace(filter.IncludeResponse))
+	selectCols := portScanHistorySelectColumns
+	metaOnly := includeMode == "none" || includeMode == "latest"
+	if metaOnly {
+		selectCols = portScanHistoryMetaSelectColumns
+	}
+	query := `SELECT ` + selectCols + `
 		 FROM site_port_scan_history
 		 WHERE ` + strings.Join(conds, " AND ") + `
 		 ORDER BY created_at DESC, id DESC
@@ -898,13 +982,37 @@ func (s *Store) ListPortScanHistoryFiltered(ctx context.Context, siteID string, 
 	defer rows.Close()
 	out := []PortScanHistoryEntry{}
 	for rows.Next() {
-		item, scanErr := scanPortScanHistoryRow(rows)
+		var (
+			item    PortScanHistoryEntry
+			scanErr error
+		)
+		if metaOnly {
+			item, scanErr = scanPortScanHistoryMetaRow(rows)
+		} else {
+			item, scanErr = scanPortScanHistoryRow(rows)
+		}
 		if scanErr != nil {
 			return nil, scanErr
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if includeMode == "latest" {
+		for i := range out {
+			if !out[i].HasResponse {
+				continue
+			}
+			raw, rErr := s.getPortScanHistoryResponseJSON(ctx, siteID, out[i].ID)
+			if rErr != nil {
+				return nil, rErr
+			}
+			out[i].Response = raw
+			break
+		}
+	}
+	return out, nil
 }
 
 func (s *Store) GetPortScanHistoryByTaskID(ctx context.Context, siteID, taskID string) (*PortScanHistoryEntry, error) {
@@ -1050,11 +1158,143 @@ func (s *Store) ListProcNetHistory(ctx context.Context, siteID string, limit int
 			if !json.Valid([]byte(respJSON)) {
 				return nil, fmt.Errorf("invalid site_proc_net_history response_json for %s", item.ID)
 			}
+			item.HasResponse = true
 			item.Response = json.RawMessage(respJSON)
 		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) QueryProcNetHistory(ctx context.Context, siteID string, q ProcNetHistoryQuery) ([]ProcNetHistoryEntry, error) {
+	entryID := strings.TrimSpace(q.EntryID)
+	if entryID != "" {
+		return s.getProcNetHistoryByID(ctx, siteID, entryID)
+	}
+	switch q.ResponseMode {
+	case "", ProcNetHistoryResponseAll:
+		return s.ListProcNetHistory(ctx, siteID, q.Limit)
+	case ProcNetHistoryResponseNone:
+		return s.listProcNetHistoryMetas(ctx, siteID, q.Limit)
+	case ProcNetHistoryResponseLatest, ProcNetHistoryResponseLatestPair:
+		entries, err := s.listProcNetHistoryMetas(ctx, siteID, q.Limit)
+		if err != nil {
+			return nil, err
+		}
+		want := 1
+		if q.ResponseMode == ProcNetHistoryResponseLatestPair {
+			want = 2
+		}
+		loaded := 0
+		for i := range entries {
+			if !entries[i].HasResponse {
+				continue
+			}
+			raw, rErr := s.getProcNetHistoryResponseJSON(ctx, siteID, entries[i].ID)
+			if rErr != nil {
+				return nil, rErr
+			}
+			entries[i].Response = raw
+			loaded++
+			if loaded >= want {
+				break
+			}
+		}
+		return entries, nil
+	default:
+		return nil, fmt.Errorf("unsupported procnet history response mode %q", q.ResponseMode)
+	}
+}
+
+func (s *Store) getProcNetHistoryByID(ctx context.Context, siteID, entryID string) ([]ProcNetHistoryEntry, error) {
+	var (
+		item     ProcNetHistoryEntry
+		respJSON string
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, site_id, created_at, mode, os_name, backend, process_count, port_count,
+		        listening_count, established_count, duration_ms, error_message, response_json
+		 FROM site_proc_net_history
+		 WHERE site_id = ? AND id = ?
+		 LIMIT 1`,
+		siteID, entryID,
+	).Scan(
+		&item.ID, &item.SiteID, &item.CreatedAt, &item.Mode, &item.OSName, &item.Backend,
+		&item.ProcessCount, &item.PortCount, &item.ListeningCount, &item.EstablishedCount,
+		&item.DurationMS, &item.ErrorMessage, &respJSON,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if respJSON != "" {
+		if !json.Valid([]byte(respJSON)) {
+			return nil, fmt.Errorf("invalid site_proc_net_history response_json for %s", item.ID)
+		}
+		item.HasResponse = true
+		item.Response = json.RawMessage(respJSON)
+	}
+	return []ProcNetHistoryEntry{item}, nil
+}
+
+func (s *Store) listProcNetHistoryMetas(ctx context.Context, siteID string, limit int) ([]ProcNetHistoryEntry, error) {
+	if limit <= 0 || limit > MaxProcNetHistoryLimit {
+		limit = DefaultProcNetHistoryLimit
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, site_id, created_at, mode, os_name, backend, process_count, port_count,
+		        listening_count, established_count, duration_ms, error_message, CASE WHEN response_json != '' THEN 1 ELSE 0 END
+		 FROM site_proc_net_history
+		 WHERE site_id = ?
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT ?`,
+		siteID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []ProcNetHistoryEntry{}
+	for rows.Next() {
+		var (
+			item       ProcNetHistoryEntry
+			hasRespInt int
+		)
+		if err := rows.Scan(
+			&item.ID, &item.SiteID, &item.CreatedAt, &item.Mode, &item.OSName, &item.Backend,
+			&item.ProcessCount, &item.PortCount, &item.ListeningCount, &item.EstablishedCount,
+			&item.DurationMS, &item.ErrorMessage, &hasRespInt,
+		); err != nil {
+			return nil, err
+		}
+		item.HasResponse = hasRespInt != 0
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) getProcNetHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
+	var respJSON string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT response_json
+		 FROM site_proc_net_history
+		 WHERE site_id = ? AND id = ?
+		 LIMIT 1`,
+		siteID, entryID,
+	).Scan(&respJSON)
+	if err != nil {
+		return nil, err
+	}
+	if respJSON == "" {
+		return nil, nil
+	}
+	if !json.Valid([]byte(respJSON)) {
+		return nil, fmt.Errorf("invalid site_proc_net_history response_json for %s", entryID)
+	}
+	return json.RawMessage(respJSON), nil
 }
 
 func (s *Store) GetLatestSuccessfulProcNetHistory(ctx context.Context, siteID string) (*ProcNetHistoryEntry, error) {
@@ -1084,6 +1324,7 @@ func (s *Store) GetLatestSuccessfulProcNetHistory(ctx context.Context, siteID st
 	if !json.Valid([]byte(respJSON)) {
 		return nil, fmt.Errorf("invalid site_proc_net_history response_json for %s", item.ID)
 	}
+	item.HasResponse = true
 	item.Response = json.RawMessage(respJSON)
 	return &item, nil
 }
@@ -1347,11 +1588,137 @@ func (s *Store) ListJavaContainerHistory(ctx context.Context, siteID string, lim
 			if !json.Valid([]byte(respJSON)) {
 				return nil, fmt.Errorf("invalid site_java_container_history response_json for %s", item.ID)
 			}
+			item.HasResponse = true
 			item.Response = json.RawMessage(respJSON)
 		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) QueryJavaContainerHistory(ctx context.Context, siteID string, q JavaContainerHistoryQuery) ([]JavaContainerHistoryEntry, error) {
+	entryID := strings.TrimSpace(q.EntryID)
+	if entryID != "" {
+		return s.getJavaContainerHistoryByID(ctx, siteID, entryID)
+	}
+	switch q.ResponseMode {
+	case "", JavaContainerHistoryResponseAll:
+		return s.ListJavaContainerHistory(ctx, siteID, q.Limit)
+	case JavaContainerHistoryResponseNone:
+		return s.listJavaContainerHistoryMetas(ctx, siteID, q.Limit)
+	case JavaContainerHistoryResponseLatest:
+		entries, err := s.listJavaContainerHistoryMetas(ctx, siteID, q.Limit)
+		if err != nil {
+			return nil, err
+		}
+		for i := range entries {
+			if !entries[i].HasResponse {
+				continue
+			}
+			raw, rErr := s.getJavaContainerHistoryResponseJSON(ctx, siteID, entries[i].ID)
+			if rErr != nil {
+				return nil, rErr
+			}
+			entries[i].Response = raw
+			break
+		}
+		return entries, nil
+	default:
+		return nil, fmt.Errorf("unsupported java container history response mode %q", q.ResponseMode)
+	}
+}
+
+func (s *Store) getJavaContainerHistoryByID(ctx context.Context, siteID, entryID string) ([]JavaContainerHistoryEntry, error) {
+	var (
+		item     JavaContainerHistoryEntry
+		respJSON string
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, site_id, created_at, action, target_summary, container_type, server_info,
+		        total_count, servlet_count, filter_count, listener_count, valve_count, suspicious_count,
+		        duration_ms, error_message, response_json
+		 FROM site_java_container_history
+		 WHERE site_id = ? AND id = ?
+		 LIMIT 1`,
+		siteID, entryID,
+	).Scan(
+		&item.ID, &item.SiteID, &item.CreatedAt, &item.Action, &item.TargetSummary, &item.ContainerType, &item.ServerInfo,
+		&item.TotalCount, &item.ServletCount, &item.FilterCount, &item.ListenerCount, &item.ValveCount, &item.SuspiciousCount,
+		&item.DurationMS, &item.ErrorMessage, &respJSON,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if respJSON != "" {
+		if !json.Valid([]byte(respJSON)) {
+			return nil, fmt.Errorf("invalid site_java_container_history response_json for %s", item.ID)
+		}
+		item.HasResponse = true
+		item.Response = json.RawMessage(respJSON)
+	}
+	return []JavaContainerHistoryEntry{item}, nil
+}
+
+func (s *Store) listJavaContainerHistoryMetas(ctx context.Context, siteID string, limit int) ([]JavaContainerHistoryEntry, error) {
+	if limit <= 0 || limit > MaxJavaContainerHistoryLimit {
+		limit = DefaultJavaContainerHistoryLimit
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, site_id, created_at, action, target_summary, container_type, server_info,
+		        total_count, servlet_count, filter_count, listener_count, valve_count, suspicious_count,
+		        duration_ms, error_message, CASE WHEN response_json != '' THEN 1 ELSE 0 END
+		 FROM site_java_container_history
+		 WHERE site_id = ?
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT ?`,
+		siteID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []JavaContainerHistoryEntry{}
+	for rows.Next() {
+		var (
+			item       JavaContainerHistoryEntry
+			hasRespInt int
+		)
+		if err := rows.Scan(
+			&item.ID, &item.SiteID, &item.CreatedAt, &item.Action, &item.TargetSummary, &item.ContainerType, &item.ServerInfo,
+			&item.TotalCount, &item.ServletCount, &item.FilterCount, &item.ListenerCount, &item.ValveCount, &item.SuspiciousCount,
+			&item.DurationMS, &item.ErrorMessage, &hasRespInt,
+		); err != nil {
+			return nil, err
+		}
+		item.HasResponse = hasRespInt != 0
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) getJavaContainerHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
+	var respJSON string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT response_json
+		 FROM site_java_container_history
+		 WHERE site_id = ? AND id = ?
+		 LIMIT 1`,
+		siteID, entryID,
+	).Scan(&respJSON)
+	if err != nil {
+		return nil, err
+	}
+	if respJSON == "" {
+		return nil, nil
+	}
+	if !json.Valid([]byte(respJSON)) {
+		return nil, fmt.Errorf("invalid site_java_container_history response_json for %s", entryID)
+	}
+	return json.RawMessage(respJSON), nil
 }
 
 // ==================== Aggregated Cache Summary ====================

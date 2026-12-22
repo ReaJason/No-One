@@ -77,6 +77,8 @@ const JSON_KIND_CLASS: Record<JsonToken['kind'], string> = {
   punct: 'text-muted-foreground',
 };
 
+const MAX_HIGHLIGHT_MARKS = 800;
+
 function renderHighlightedText(
   text: string,
   query: string,
@@ -92,26 +94,29 @@ function renderHighlightedText(
   let idx = lower.indexOf(q, cursor);
   let keyIdx = 0;
   while (idx >= 0) {
-    if (idx > cursor) parts.push(text.slice(cursor, idx));
     const matchIdx = counter.current++;
-    const isCurrent = matchIdx === activeIndex;
-    parts.push(
-      <mark
-        key={keyIdx++}
-        data-scroll-match="true"
-        data-scroll-match-index={matchIdx}
-        data-current={isCurrent ? 'true' : undefined}
-        className={cn(
-          'rounded px-0 text-foreground',
-          isCurrent ? 'bg-primary/25 ring-1 ring-primary/60' : 'bg-status-warn/30'
-        )}
-      >
-        {text.slice(idx, idx + query.length)}
-      </mark>
-    );
-    cursor = idx + query.length;
-    idx = lower.indexOf(q, cursor);
+    if (matchIdx < MAX_HIGHLIGHT_MARKS || matchIdx === activeIndex) {
+      if (idx > cursor) parts.push(text.slice(cursor, idx));
+      const isCurrent = matchIdx === activeIndex;
+      parts.push(
+        <mark
+          key={keyIdx++}
+          data-scroll-match="true"
+          data-scroll-match-index={matchIdx}
+          data-current={isCurrent ? 'true' : undefined}
+          className={cn(
+            'rounded px-0 text-foreground',
+            isCurrent ? 'bg-primary/25 ring-1 ring-primary/60' : 'bg-status-warn/30'
+          )}
+        >
+          {text.slice(idx, idx + query.length)}
+        </mark>
+      );
+      cursor = idx + query.length;
+    }
+    idx = lower.indexOf(q, idx + query.length);
   }
+  if (parts.length === 0) return text;
   if (cursor < text.length) parts.push(text.slice(cursor));
   return parts;
 }

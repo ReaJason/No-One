@@ -83,6 +83,7 @@ export interface RepeaterHistoryEntry {
   errorCode?: string;
   errorMessage?: string;
   draft: RepeaterDraft;
+  hasResponse?: boolean;
   response?: HttpRepeaterSendResponse;
   memoryOnly?: boolean;
 }

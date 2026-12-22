@@ -1,4 +1,10 @@
 import type { I18nKey } from '@/lib/i18n';
+import { clamp, extractMatchSnippet } from './scrollManager.ts';
+export {
+  computeVirtualRowLayout,
+  type VirtualRowLayout,
+  type VirtualRowLayoutParams,
+} from './virtualTable.ts';
 import type {
   JavaContainerComponent,
   JavaContainerComponentType,
@@ -292,4 +298,210 @@ export function isOrderedPipelineComponent(type: JavaContainerComponentType): bo
     type === 'webflux_filter' ||
     type === 'netty_handler'
   );
+}
+
+export function shortClassName(fqcn: string): string {
+  const idx = fqcn.lastIndexOf('.');
+  return idx >= 0 ? fqcn.slice(idx + 1) : fqcn;
+}
+
+export function shortCodeSource(src?: string): string {
+  if (!src) return '';
+  const cleaned = src.replace(/\/+$/, '');
+  const idx = cleaned.lastIndexOf('/');
+  return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
+}
+
+export interface ListenerInterfaceChip {
+  full: string;
+  short: string;
+}
+
+export interface IndexedJavaContainerComponent {
+  comp: JavaContainerComponent;
+  displayClass: string;
+  groupLabel: string;
+  displayName: string;
+  originMeta: string;
+  shortListenerInterfaces: ReadonlyArray<ListenerInterfaceChip>;
+  valveScopeLabel: string;
+  visibleAnomalies: ReadonlyArray<string>;
+  previewText: string;
+  previewTextLower: string;
+  extraSearchText: string;
+  extraSearchTextLower: string;
+  searchHaystack: string;
+}
+
+const EMPTY_LISTENER_CHIPS: ReadonlyArray<ListenerInterfaceChip> = [];
+const EMPTY_STRING_LIST: ReadonlyArray<string> = [];
+
+export function indexJavaContainerComponents(
+  components: ReadonlyArray<JavaContainerComponent>
+): IndexedJavaContainerComponent[] {
+  return components.map((comp) => {
+    const displayClass = comp.instance_class || comp.class_name;
+    const groupLabel = comp.scope !== 'context' ? comp.scope : comp.context_path || '/';
+    const displayName = comp.name || shortClassName(displayClass);
+    const originMeta =
+      comp.class_loader || comp.code_source
+        ? `${shortClassName(comp.class_loader || '')}${
+            comp.code_source ? ` · ${shortCodeSource(comp.code_source)}` : ''
+          }`
+        : '';
+    const shortListenerInterfaces =
+      comp.type === 'listener' && (comp.interfaces?.length ?? 0) > 0
+        ? (comp.interfaces ?? []).slice(0, 2).map((iface) => ({
+            full: iface,
+            short: shortClassName(iface),
+          }))
+        : EMPTY_LISTENER_CHIPS;
+    const valveScopeLabel = comp.type === 'valve' ? `${comp.scope}:${comp.context_path}` : '';
+    const visibleAnomalies =
+      comp.anomaly_reasons && comp.anomaly_reasons.length > 0
+        ? comp.anomaly_reasons.filter((r) => r !== 'no_class_on_disk')
+        : EMPTY_STRING_LIST;
+
+    const previewParts: string[] = [groupLabel, displayName, displayClass];
+    if (comp.url_patterns?.length) {
+      previewParts.push(...comp.url_patterns);
+    }
+    if (comp.servlet_names?.length) {
+      for (const sn of comp.servlet_names) {
+        previewParts.push(`servlet:${sn}`);
+      }
+    }
+    for (const chip of shortListenerInterfaces) {
+      previewParts.push(chip.short);
+    }
+    if (valveScopeLabel) {
+      previewParts.push(valveScopeLabel);
+    }
+    if (originMeta) {
+      previewParts.push(originMeta);
+    }
+    const previewText = previewParts.filter(Boolean).join(' ');
+    const previewTextLower = previewText.toLowerCase();
+
+    const extraParts: string[] = [
+      comp.name,
+      comp.class_name,
+      comp.instance_class ?? '',
+      comp.context_path,
+      comp.scope,
+      comp.class_loader ?? '',
+      comp.code_source ?? '',
+      comp.class_sha256 ?? '',
+      ...(comp.url_patterns ?? []),
+      ...(comp.servlet_names ?? []),
+      ...(comp.interfaces ?? []),
+      ...(comp.anomaly_reasons ?? []),
+    ];
+    const extraSearchText = extraParts.filter(Boolean).join(' ');
+    const extraSearchTextLower = extraSearchText.toLowerCase();
+
+    return {
+      comp,
+      displayClass,
+      groupLabel,
+      displayName,
+      originMeta,
+      shortListenerInterfaces,
+      valveScopeLabel,
+      visibleAnomalies,
+      previewText,
+      previewTextLower,
+      extraSearchText,
+      extraSearchTextLower,
+      searchHaystack: `${previewTextLower} ${extraSearchTextLower}`,
+    };
+  });
+}
+
+export function filterIndexedJavaContainerComponents(
+  items: ReadonlyArray<IndexedJavaContainerComponent>,
+  typeFilter: JavaContainerTypeFilter,
+  suspiciousOnly: boolean,
+  searchNeedle: string
+): ReadonlyArray<IndexedJavaContainerComponent> {
+  const needle = searchNeedle.trim().toLowerCase();
+  if (typeFilter === 'all' && !suspiciousOnly && !needle) {
+    return items;
+  }
+  return items.filter((item) => {
+    if (typeFilter !== 'all' && item.comp.type !== typeFilter) return false;
+    if (suspiciousOnly && !item.comp.suspicious) return false;
+    if (!needle) return true;
+    return item.searchHaystack.includes(needle);
+  });
+}
+
+export interface JavaContainerSearchMatchSpec {
+  id: string;
+  rowIndex: number;
+  ratio: number;
+  before: string;
+  match: string;
+  after: string;
+  cutStart: boolean;
+  cutEnd: boolean;
+  tag: string;
+}
+
+export interface BuildJavaContainerSearchMatchSpecsParams {
+  items: ReadonlyArray<IndexedJavaContainerComponent>;
+  searchNeedle: string;
+  offsets: Float64Array;
+  totalScrollHeight: number;
+  headerHeight: number;
+  maxTicks: number;
+}
+
+export function buildJavaContainerSearchMatchSpecs(
+  params: BuildJavaContainerSearchMatchSpecsParams
+): JavaContainerSearchMatchSpec[] {
+  const { items, searchNeedle, offsets, totalScrollHeight, headerHeight, maxTicks } = params;
+  const trimmed = searchNeedle.trim();
+  if (!trimmed || items.length === 0 || maxTicks <= 0) {
+    return [];
+  }
+
+  const lowerNeedle = trimmed.toLowerCase();
+  const safeTotalHeight = Math.max(1, totalScrollHeight);
+  const tickCount = Math.min(items.length, maxTicks);
+  const specs: JavaContainerSearchMatchSpec[] = [];
+
+  for (let tickIdx = 0; tickIdx < tickCount; tickIdx += 1) {
+    const rowIndex =
+      items.length <= maxTicks ? tickIdx : Math.floor((tickIdx * items.length) / tickCount);
+    const item = items[rowIndex];
+    const rowTop = offsets[rowIndex] ?? 0;
+    const rowBottom = offsets[rowIndex + 1] ?? rowTop;
+    const rowHeight = Math.max(1, rowBottom - rowTop);
+    const absTop = headerHeight + rowTop + rowHeight / 2;
+    const ratio = clamp(absTop / safeTotalHeight, 0, 1);
+
+    let sourceText = item.previewText;
+    let matchStart = item.previewTextLower.indexOf(lowerNeedle);
+    if (matchStart < 0) {
+      sourceText = item.extraSearchText;
+      matchStart = item.extraSearchTextLower.indexOf(lowerNeedle);
+    }
+    const safeStart = matchStart >= 0 ? matchStart : 0;
+    const snippet = extractMatchSnippet(sourceText, safeStart, trimmed.length, 30, 44);
+
+    specs.push({
+      id: `match-${rowIndex}`,
+      rowIndex,
+      ratio,
+      before: snippet.before,
+      match: snippet.match || trimmed,
+      after: snippet.after,
+      cutStart: snippet.cutStart,
+      cutEnd: snippet.cutEnd,
+      tag: item.groupLabel,
+    });
+  }
+
+  return specs;
 }

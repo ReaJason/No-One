@@ -33,8 +33,9 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
+import { useVirtualTableRows } from '@/hooks/useVirtualTableRows';
 import { copyText } from '@/lib/clipboard';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type TranslateFn } from '@/lib/i18n';
 import type { DatabaseCellValue, DatabaseColumnMeta, DatabaseStagedMutation } from '@/types';
 
 export interface SelectedGridCell {
@@ -92,6 +93,256 @@ const DEFAULT_COL_WIDTH = 160;
 const MIN_COL_WIDTH = 72;
 const MAX_COL_WIDTH = 560;
 
+function renderCellContent(
+  val: DatabaseCellValue,
+  col: DatabaseColumnMeta,
+  t: TranslateFn
+): React.ReactNode {
+  if (val === null || val === undefined) {
+    return (
+      <span
+        data-cell-kind="null"
+        className="inline-flex items-center rounded-sm bg-muted/80 px-1 font-mono text-[10px] italic text-muted-foreground"
+      >
+        NULL
+      </span>
+    );
+  }
+  if (isBinaryCell(val)) {
+    const imgMime = detectImageMimeFromBase64(val.$bin);
+    return (
+      <span
+        data-cell-kind="binary"
+        className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/50 px-1 font-mono text-[10px] text-foreground"
+      >
+        {imgMime && (
+          <HugeiconsIcon icon={Image01Icon} strokeWidth={2} className="size-3 text-primary" />
+        )}
+        <span>{t('db.cell_blob_size', { size: formatBytes(val.size) })}</span>
+        {val.truncated && <span className="text-status-warn">*</span>}
+      </span>
+    );
+  }
+  const strVal = String(val);
+  if (strVal === '') {
+    return (
+      <span className="font-mono text-[10px] italic text-muted-foreground/70">
+        {t('db.cell_empty_string')}
+      </span>
+    );
+  }
+  if (col.kind === 'bool') {
+    const truthy = strVal === 'true' || strVal === '1' || strVal === 't';
+    return (
+      <Badge
+        variant="outline"
+        className={cn(
+          'h-4 px-1 font-mono text-[10px]',
+          truthy ? 'border-status-ok/50 text-status-ok' : 'text-muted-foreground'
+        )}
+      >
+        <span>{strVal}</span>
+      </Badge>
+    );
+  }
+  return (
+    <span
+      data-cell-kind={col.kind || 'text'}
+      className="block truncate font-mono text-xs text-foreground select-text"
+    >
+      {strVal.replace(/\r?\n/g, ' ↵ ')}
+    </span>
+  );
+}
+
+interface DatabaseGridRowProps {
+  rIdx: number;
+  row: DatabaseCellValue[];
+  rowKey: string;
+  selectionId: string;
+  columns: DatabaseColumnMeta[];
+  columnCellStyles: readonly React.CSSProperties[];
+  editable: boolean;
+  editingDisabled: boolean;
+  canInteractEdit: boolean;
+  isRowSelected: boolean;
+  isRowFocused: boolean;
+  focusedColumnIndex: number | null;
+  isDeleted: boolean;
+  isFailedRow: boolean;
+  stagedUpdate?: DatabaseStagedMutation;
+  editingColName: string | null;
+  editingDraft: string;
+  failedRowRef: React.RefObject<HTMLTableRowElement | null>;
+  onToggleRowSelect: (selectionId: string, checked: boolean) => void;
+  onToggleDeleteRow?: (rowKey: string, rowIndex: number) => void;
+  onSelectDataCell: (
+    rIdx: number,
+    row: DatabaseCellValue[],
+    rowKey: string,
+    cIdx: number,
+    col: DatabaseColumnMeta,
+    effectiveVal: DatabaseCellValue
+  ) => void;
+  onStartRowEdit: (
+    editKey: string,
+    rowKey: string,
+    rIdx: number,
+    colName: string,
+    initialDraft: string
+  ) => void;
+  onEditDraftChange: (draft: string) => void;
+  onCommitInlineEdit: (nextVal: DatabaseCellValue, force?: boolean) => void;
+  onCancelInlineEdit: () => void;
+  t: TranslateFn;
+}
+
+const DatabaseGridRow = React.memo(function DatabaseGridRow({
+  rIdx,
+  row,
+  rowKey,
+  selectionId,
+  columns,
+  columnCellStyles,
+  editable,
+  editingDisabled,
+  canInteractEdit,
+  isRowSelected,
+  isRowFocused,
+  focusedColumnIndex,
+  isDeleted,
+  isFailedRow,
+  stagedUpdate,
+  editingColName,
+  editingDraft,
+  failedRowRef,
+  onToggleRowSelect,
+  onToggleDeleteRow,
+  onSelectDataCell,
+  onStartRowEdit,
+  onEditDraftChange,
+  onCommitInlineEdit,
+  onCancelInlineEdit,
+  t,
+}: DatabaseGridRowProps) {
+  return (
+    <tr
+      ref={isFailedRow ? failedRowRef : undefined}
+      data-vrow-id={selectionId}
+      data-testid={`db-grid-row-${rIdx}`}
+      className={cn(
+        'transition-colors hover:bg-muted/40',
+        isRowSelected && 'bg-primary/5',
+        isRowFocused && 'bg-accent/50',
+        isDeleted && 'bg-destructive/10 line-through opacity-75',
+        isFailedRow && 'bg-destructive/20 ring-1 ring-inset ring-destructive'
+      )}
+    >
+      <td className="border-r border-border/60 px-2 py-1 text-center font-mono text-[10px] tabular-nums text-muted-foreground">
+        {rIdx + 1}
+        {stagedUpdate ? '*' : ''}
+      </td>
+      <td className="border-r border-border/60 px-2 py-1 text-center">
+        <Checkbox
+          aria-label={t('db.select_row_aria', { row: rIdx + 1 })}
+          checked={isRowSelected}
+          onCheckedChange={(checked) => onToggleRowSelect(selectionId, checked)}
+        />
+      </td>
+      {editable && (
+        <td className="border-r border-border/60 px-1 py-1 text-center">
+          <Button
+            type="button"
+            size="icon-xs"
+            variant={isDeleted ? 'secondary' : 'ghost'}
+            disabled={editingDisabled || !rowKey}
+            aria-label={isDeleted ? t('db.undo_delete_row') : t('db.mark_delete_row')}
+            data-testid={`db-grid-delete-row-${rIdx}`}
+            onClick={() => {
+              if (rowKey) onToggleDeleteRow?.(rowKey, rIdx);
+            }}
+          >
+            <HugeiconsIcon
+              icon={isDeleted ? UndoIcon : Delete02Icon}
+              strokeWidth={2}
+              className={isDeleted ? 'text-foreground' : 'text-destructive/80'}
+            />
+          </Button>
+        </td>
+      )}
+      {columns.map((col, cIdx) => {
+        const baseVal = row[cIdx] ?? null;
+        const isCellModified = Boolean(stagedUpdate && col.name in stagedUpdate.values);
+        const effectiveVal = isCellModified ? stagedUpdate!.values[col.name] : baseVal;
+        const editKey = rowKey ? `row:${rowKey}:${col.name}` : `row:${rIdx}:${col.name}`;
+        const isEditing = editingColName === col.name;
+        const isCellFocused = focusedColumnIndex === cIdx;
+
+        return (
+          <td
+            key={col.name}
+            data-testid={`db-grid-cell-${rIdx}-${col.name}`}
+            style={columnCellStyles[cIdx]}
+            className={cn(
+              'border-r border-border/60 px-2 py-1 align-middle',
+              isCellModified && 'bg-status-warn/15',
+              isCellFocused && 'ring-1 ring-inset ring-primary'
+            )}
+            onClick={() => onSelectDataCell(rIdx, row, rowKey, cIdx, col, effectiveVal)}
+            onDoubleClick={() => {
+              if (!canInteractEdit || !rowKey || isDeleted || isBinaryCell(effectiveVal)) {
+                return;
+              }
+              onStartRowEdit(
+                editKey,
+                rowKey,
+                rIdx,
+                col.name,
+                effectiveVal === null ? '' : String(effectiveVal)
+              );
+            }}
+          >
+            {isEditing ? (
+              <div className="flex items-center gap-1">
+                <Input
+                  size="sm"
+                  autoFocus
+                  value={editingDraft}
+                  onChange={(e) => onEditDraftChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      onCommitInlineEdit(editingDraft);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      onCancelInlineEdit();
+                    }
+                  }}
+                  onBlur={() => onCommitInlineEdit(editingDraft)}
+                  className="h-6 px-1 font-mono text-xs"
+                  data-testid="db-grid-cell-editor"
+                />
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onCommitInlineEdit(null, effectiveVal !== null);
+                  }}
+                  className="shrink-0 rounded border border-border px-1 font-mono text-[10px] text-muted-foreground hover:text-foreground"
+                >
+                  NULL
+                </button>
+              </div>
+            ) : (
+              renderCellContent(effectiveVal, col, t)
+            )}
+          </td>
+        );
+      })}
+    </tr>
+  );
+});
+
 export const DatabaseDataGrid: React.FC<Props> = ({
   tabId,
   columns,
@@ -139,8 +390,11 @@ export const DatabaseDataGrid: React.FC<Props> = ({
   } | null>(null);
   const [fetchingMore, setFetchingMore] = useState(false);
   const fetchingMoreRef = useRef(false);
+  const gridRootRef = useRef<HTMLDivElement | null>(null);
   const failedRowRef = useRef<HTMLTableRowElement | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const editingCellRef = useRef(editingCell);
+  editingCellRef.current = editingCell;
 
   const canInteractEdit = editable && !editingDisabled;
 
@@ -205,13 +459,6 @@ export const DatabaseDataGrid: React.FC<Props> = ({
     };
   }, []);
 
-  // Scroll failed staged mutation row into view on constraint conflict
-  useEffect(() => {
-    if (failedMutationId && failedRowRef.current) {
-      failedRowRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    }
-  }, [failedMutationId]);
-
   const insertDrafts = useMemo(
     () => stagedMutations.filter((m) => m.op === 'insert'),
     [stagedMutations]
@@ -237,18 +484,79 @@ export const DatabaseDataGrid: React.FC<Props> = ({
     return map;
   }, [stagedMutations]);
 
+  const gridResetKey = `${tabId ?? ''}:${tableName}:${sortColumn ?? ''}:${sortDirection}`;
+  const {
+    viewportCallbackRef: gridViewportRef,
+    tbodyRef: gridTbodyRef,
+    virtualLayout: gridVirtualLayout,
+    scrollToRowIndex: scrollToGridRow,
+  } = useVirtualTableRows({
+    items: rows,
+    getItemId: (_, idx) => getRowSelectionId(idx),
+    estimatedRowHeight: 34,
+    overscan: 16,
+    headerHeight: 44,
+    defaultViewportHeight: 520,
+    resetKey: gridResetKey,
+  });
+
+  const visibleRows = useMemo(
+    () => rows.slice(gridVirtualLayout.startIndex, gridVirtualLayout.endIndex),
+    [gridVirtualLayout.endIndex, gridVirtualLayout.startIndex, rows]
+  );
+
+  // Scroll failed staged mutation row into view on constraint conflict
+  useEffect(() => {
+    if (!failedMutationId) return;
+    if (rowKeys) {
+      const failedIdx = rows.findIndex((_, idx) => {
+        const rk = rowKeys[idx];
+        if (!rk) return false;
+        const upd = updatesByRowKey.get(rk);
+        const del = deletesByRowKey.get(rk);
+        return upd?.id === failedMutationId || del?.id === failedMutationId;
+      });
+      if (failedIdx >= 0) {
+        scrollToGridRow(failedIdx, { align: 'center', flush: true });
+      }
+    }
+    if (failedRowRef.current) {
+      failedRowRef.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  }, [deletesByRowKey, failedMutationId, rowKeys, rows, scrollToGridRow, updatesByRowKey]);
+
+  const colWidthVars = useMemo((): React.CSSProperties => {
+    const style: Record<string, string> = {};
+    columns.forEach((col, cIdx) => {
+      style[`--db-col-${cIdx}`] = `${colWidths[col.name] ?? DEFAULT_COL_WIDTH}px`;
+    });
+    return style;
+  }, [colWidths, columns]);
+
+  const columnCellStyles = useMemo(
+    () =>
+      columns.map((_, cIdx): React.CSSProperties => {
+        const refVar = `var(--db-col-${cIdx})`;
+        return { width: refVar, minWidth: refVar, maxWidth: refVar };
+      }),
+    [columns]
+  );
+
   const handleResizePointerDown = useCallback(
-    (colName: string, e: React.PointerEvent<HTMLDivElement>) => {
+    (colName: string, colIdx: number, e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
       e.stopPropagation();
       resizeCleanupRef.current?.();
       const startX = e.clientX;
       const startW = colWidths[colName] ?? DEFAULT_COL_WIDTH;
+      let latestW = startW;
       let finished = false;
       const onMove = (moveEv: PointerEvent) => {
         const delta = moveEv.clientX - startX;
         const nextW = Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, startW + delta));
-        setColWidths((prev) => ({ ...prev, [colName]: nextW }));
+        latestW = nextW;
+        // Update CSS variable directly during drag to avoid React re-renders per pointer frame.
+        gridRootRef.current?.style.setProperty(`--db-col-${colIdx}`, `${nextW}px`);
       };
       const cleanup = () => {
         if (finished) return;
@@ -259,6 +567,9 @@ export const DatabaseDataGrid: React.FC<Props> = ({
         window.removeEventListener('blur', cleanup);
         if (resizeCleanupRef.current === cleanup) {
           resizeCleanupRef.current = null;
+        }
+        if (latestW !== startW) {
+          setColWidths((prev) => ({ ...prev, [colName]: latestW }));
         }
       };
       resizeCleanupRef.current = cleanup;
@@ -299,24 +610,78 @@ export const DatabaseDataGrid: React.FC<Props> = ({
 
   const commitInlineEdit = useCallback(
     (nextVal: DatabaseCellValue, force = false) => {
-      if (!editingCell) return;
+      const current = editingCellRef.current;
+      if (!current) return;
       if (!canInteractEdit) {
         setEditingCell(null);
         return;
       }
-      if (!force && !editingCell.dirty) {
+      if (!force && !current.dirty) {
         setEditingCell(null);
         return;
       }
-      if (editingCell.mutationId) {
-        onStageInsertEdit?.(editingCell.mutationId, editingCell.colName, nextVal);
-      } else if (editingCell.rowKey && editingCell.rowIndex !== undefined) {
-        onStageCellEdit?.(editingCell.rowKey, editingCell.rowIndex, editingCell.colName, nextVal);
+      if (current.mutationId) {
+        onStageInsertEdit?.(current.mutationId, current.colName, nextVal);
+      } else if (current.rowKey && current.rowIndex !== undefined) {
+        onStageCellEdit?.(current.rowKey, current.rowIndex, current.colName, nextVal);
       }
       setEditingCell(null);
     },
-    [canInteractEdit, editingCell, onStageCellEdit, onStageInsertEdit]
+    [canInteractEdit, onStageCellEdit, onStageInsertEdit]
   );
+
+  const handleToggleRowSelect = useCallback((selectionId: string, checked: boolean) => {
+    setSelectedRowIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(selectionId);
+      else next.delete(selectionId);
+      return next;
+    });
+  }, []);
+
+  const handleSelectDataCell = useCallback(
+    (
+      rIdx: number,
+      row: DatabaseCellValue[],
+      rowKey: string,
+      cIdx: number,
+      col: DatabaseColumnMeta,
+      effectiveVal: DatabaseCellValue
+    ) => {
+      onSelectCell?.({
+        tabId,
+        rowKey: rowKey || undefined,
+        rowIndex: rIdx,
+        columnIndex: cIdx,
+        column: col,
+        value: effectiveVal,
+        row: buildRowRecord(row, rowKey),
+      });
+    },
+    [buildRowRecord, onSelectCell, tabId]
+  );
+
+  const handleStartRowEdit = useCallback(
+    (editKey: string, rowKey: string, rIdx: number, colName: string, initialDraft: string) => {
+      setEditingCell({
+        key: editKey,
+        rowKey,
+        rowIndex: rIdx,
+        colName,
+        draft: initialDraft,
+        dirty: false,
+      });
+    },
+    []
+  );
+
+  const handleEditDraftChange = useCallback((nextDraft: string) => {
+    setEditingCell((prev) => (prev ? { ...prev, draft: nextDraft, dirty: true } : null));
+  }, []);
+
+  const handleCancelInlineEdit = useCallback(() => {
+    setEditingCell(null);
+  }, []);
 
   const handleCopySelected = useCallback(
     (format: 'tsv' | 'json' | 'sql') => {
@@ -340,64 +705,6 @@ export const DatabaseDataGrid: React.FC<Props> = ({
     },
     [columns, database, engine, getRowSelectionId, rows, schema, selectedRowIds, t, tableName]
   );
-
-  const renderCellContent = (val: DatabaseCellValue, col: DatabaseColumnMeta) => {
-    if (val === null || val === undefined) {
-      return (
-        <span
-          data-cell-kind="null"
-          className="inline-flex items-center rounded-sm bg-muted/80 px-1 font-mono text-[10px] italic text-muted-foreground"
-        >
-          NULL
-        </span>
-      );
-    }
-    if (isBinaryCell(val)) {
-      const imgMime = detectImageMimeFromBase64(val.$bin);
-      return (
-        <span
-          data-cell-kind="binary"
-          className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/50 px-1 font-mono text-[10px] text-foreground"
-        >
-          {imgMime && (
-            <HugeiconsIcon icon={Image01Icon} strokeWidth={2} className="size-3 text-primary" />
-          )}
-          <span>{t('db.cell_blob_size', { size: formatBytes(val.size) })}</span>
-          {val.truncated && <span className="text-status-warn">*</span>}
-        </span>
-      );
-    }
-    const strVal = String(val);
-    if (strVal === '') {
-      return (
-        <span className="font-mono text-[10px] italic text-muted-foreground/70">
-          {t('db.cell_empty_string')}
-        </span>
-      );
-    }
-    if (col.kind === 'bool') {
-      const truthy = strVal === 'true' || strVal === '1' || strVal === 't';
-      return (
-        <Badge
-          variant="outline"
-          className={cn(
-            'h-4 px-1 font-mono text-[10px]',
-            truthy ? 'border-status-ok/50 text-status-ok' : 'text-muted-foreground'
-          )}
-        >
-          <span>{strVal}</span>
-        </Badge>
-      );
-    }
-    return (
-      <span
-        data-cell-kind={col.kind || 'text'}
-        className="block truncate font-mono text-xs text-foreground select-text"
-      >
-        {strVal.replace(/\r?\n/g, ' ↵ ')}
-      </span>
-    );
-  };
 
   if (loading && rows.length === 0) {
     return (
@@ -431,10 +738,30 @@ export const DatabaseDataGrid: React.FC<Props> = ({
   const allSelected = rows.length > 0 && selectedCount === rows.length;
   const someSelected = selectedCount > 0 && selectedCount < rows.length;
 
+  const totalColCount = (editable ? 3 : 2) + columns.length;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="db-data-grid">
-      <ScrollArea orientation="both" className="min-h-0 flex-1" viewportClassName="pb-4 pr-4">
-        <table className="w-max min-w-full border-collapse text-left text-xs">
+    <div
+      ref={gridRootRef}
+      style={colWidthVars}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      data-testid="db-data-grid"
+    >
+      <ScrollArea
+        orientation="both"
+        className="min-h-0 flex-1"
+        viewportRef={gridViewportRef}
+        viewportClassName="pb-4 pr-4"
+      >
+        <table className="w-max min-w-full table-fixed border-collapse text-left text-xs">
+          <colgroup>
+            <col className="w-10" />
+            <col className="w-8" />
+            {editable && <col className="w-9" />}
+            {columns.map((col, cIdx) => (
+              <col key={col.name} style={columnCellStyles[cIdx]} />
+            ))}
+          </colgroup>
           <thead className="sticky top-0 z-10 border-b border-border bg-muted/85 backdrop-blur-xs">
             <tr>
               <th className="w-10 border-r border-border/60 px-2 py-2 text-center font-mono text-[10px] text-muted-foreground">
@@ -459,13 +786,12 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                   {t('db.col_op')}
                 </th>
               )}
-              {columns.map((col) => {
-                const width = colWidths[col.name] ?? DEFAULT_COL_WIDTH;
+              {columns.map((col, cIdx) => {
                 const isSorted = sortColumn === col.name;
                 return (
                   <th
                     key={col.name}
-                    style={{ width, minWidth: width, maxWidth: width }}
+                    style={columnCellStyles[cIdx]}
                     className="relative border-r border-border/60 px-2 py-1 font-normal select-none"
                   >
                     <button
@@ -510,7 +836,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                     <div
                       role="separator"
                       aria-orientation="vertical"
-                      onPointerDown={(e) => handleResizePointerDown(col.name, e)}
+                      onPointerDown={(e) => handleResizePointerDown(col.name, cIdx, e)}
                       className="absolute top-0 right-0 bottom-0 w-1 cursor-col-resize hover:bg-primary/50"
                     />
                   </th>
@@ -519,7 +845,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
             </tr>
           </thead>
 
-          <tbody className="divide-y divide-border/60">
+          <tbody ref={gridTbodyRef} className="divide-y divide-border/60">
             {insertDrafts.map((draft, dIdx) => {
               const isFailed = draft.id === failedMutationId;
               return (
@@ -551,7 +877,6 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                     </td>
                   )}
                   {columns.map((col, cIdx) => {
-                    const width = colWidths[col.name] ?? DEFAULT_COL_WIDTH;
                     const hasExplicitValue = col.name in draft.values;
                     const cellVal = hasExplicitValue ? (draft.values[col.name] ?? null) : null;
                     const editKey = `ins:${draft.id}:${col.name}`;
@@ -567,7 +892,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                     return (
                       <td
                         key={col.name}
-                        style={{ width, minWidth: width, maxWidth: width }}
+                        style={columnCellStyles[cIdx]}
                         className="border-r border-border/60 px-2 py-1 align-middle"
                         onClick={() =>
                           onSelectCell?.({
@@ -638,7 +963,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                             </button>
                           </div>
                         ) : hasExplicitValue ? (
-                          renderCellContent(cellVal, col)
+                          renderCellContent(cellVal, col, t)
                         ) : (
                           <span
                             data-cell-kind="default"
@@ -660,7 +985,16 @@ export const DatabaseDataGrid: React.FC<Props> = ({
               );
             })}
 
-            {rows.map((row, rIdx) => {
+            {gridVirtualLayout.topSpacerHeight > 0 && (
+              <tr aria-hidden="true" className="border-0">
+                <td
+                  colSpan={totalColCount}
+                  style={{ height: gridVirtualLayout.topSpacerHeight, padding: 0 }}
+                />
+              </tr>
+            )}
+            {visibleRows.map((row, offset) => {
+              const rIdx = gridVirtualLayout.startIndex + offset;
               const rowKey = rowKeys?.[rIdx] ?? '';
               const trKey =
                 rowKey && (rowKeyCounts.get(rowKey) ?? 0) === 1 ? rowKey : `${rowKey}:${rIdx}`;
@@ -676,154 +1010,49 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                 ((stagedUpdate && stagedUpdate.id === failedMutationId) ||
                   (stagedDelete && stagedDelete.id === failedMutationId))
               );
+              const isEditingThisRow =
+                editingCell !== null && !editingCell.mutationId && editingCell.rowIndex === rIdx;
 
               return (
-                <tr
+                <DatabaseGridRow
                   key={trKey}
-                  ref={isFailedRow ? failedRowRef : undefined}
-                  data-testid={`db-grid-row-${rIdx}`}
-                  className={cn(
-                    'transition-colors hover:bg-muted/40',
-                    isRowSelected && 'bg-primary/5',
-                    isRowFocused && 'bg-accent/50',
-                    isDeleted && 'bg-destructive/10 line-through opacity-75',
-                    isFailedRow && 'bg-destructive/20 ring-1 ring-inset ring-destructive'
-                  )}
-                >
-                  <td className="border-r border-border/60 px-2 py-1 text-center font-mono text-[10px] tabular-nums text-muted-foreground">
-                    {rIdx + 1}
-                    {stagedUpdate ? '*' : ''}
-                  </td>
-                  <td className="border-r border-border/60 px-2 py-1 text-center">
-                    <Checkbox
-                      aria-label={t('db.select_row_aria', { row: rIdx + 1 })}
-                      checked={isRowSelected}
-                      onCheckedChange={(checked) => {
-                        setSelectedRowIds((prev) => {
-                          const next = new Set(prev);
-                          if (checked) next.add(selectionId);
-                          else next.delete(selectionId);
-                          return next;
-                        });
-                      }}
-                    />
-                  </td>
-                  {editable && (
-                    <td className="border-r border-border/60 px-1 py-1 text-center">
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant={isDeleted ? 'secondary' : 'ghost'}
-                        disabled={editingDisabled || !rowKey}
-                        aria-label={isDeleted ? t('db.undo_delete_row') : t('db.mark_delete_row')}
-                        data-testid={`db-grid-delete-row-${rIdx}`}
-                        onClick={() => {
-                          if (rowKey) onToggleDeleteRow?.(rowKey, rIdx);
-                        }}
-                      >
-                        <HugeiconsIcon
-                          icon={isDeleted ? UndoIcon : Delete02Icon}
-                          strokeWidth={2}
-                          className={isDeleted ? 'text-foreground' : 'text-destructive/80'}
-                        />
-                      </Button>
-                    </td>
-                  )}
-                  {columns.map((col, cIdx) => {
-                    const width = colWidths[col.name] ?? DEFAULT_COL_WIDTH;
-                    const baseVal = row[cIdx] ?? null;
-                    const isCellModified = Boolean(stagedUpdate && col.name in stagedUpdate.values);
-                    const effectiveVal = isCellModified ? stagedUpdate!.values[col.name] : baseVal;
-                    const editKey = rowKey
-                      ? `row:${rowKey}:${col.name}`
-                      : `row:${rIdx}:${col.name}`;
-                    const isEditing = editingCell?.key === editKey;
-                    const isCellFocused = isRowFocused && selectedColumnIndex === cIdx;
-
-                    return (
-                      <td
-                        key={col.name}
-                        data-testid={`db-grid-cell-${rIdx}-${col.name}`}
-                        style={{ width, minWidth: width, maxWidth: width }}
-                        className={cn(
-                          'border-r border-border/60 px-2 py-1 align-middle',
-                          isCellModified && 'bg-status-warn/15',
-                          isCellFocused && 'ring-1 ring-inset ring-primary'
-                        )}
-                        onClick={() =>
-                          onSelectCell?.({
-                            tabId,
-                            rowKey: rowKey || undefined,
-                            rowIndex: rIdx,
-                            columnIndex: cIdx,
-                            column: col,
-                            value: effectiveVal,
-                            row: buildRowRecord(row, rowKey),
-                          })
-                        }
-                        onDoubleClick={() => {
-                          if (
-                            !canInteractEdit ||
-                            !rowKey ||
-                            isDeleted ||
-                            isBinaryCell(effectiveVal)
-                          ) {
-                            return;
-                          }
-                          setEditingCell({
-                            key: editKey,
-                            rowKey,
-                            rowIndex: rIdx,
-                            colName: col.name,
-                            draft: effectiveVal === null ? '' : String(effectiveVal),
-                            dirty: false,
-                          });
-                        }}
-                      >
-                        {isEditing ? (
-                          <div className="flex items-center gap-1">
-                            <Input
-                              size="sm"
-                              autoFocus
-                              value={editingCell.draft}
-                              onChange={(e) =>
-                                setEditingCell((prev) =>
-                                  prev ? { ...prev, draft: e.target.value, dirty: true } : null
-                                )
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  commitInlineEdit(editingCell.draft);
-                                } else if (e.key === 'Escape') {
-                                  e.preventDefault();
-                                  setEditingCell(null);
-                                }
-                              }}
-                              onBlur={() => commitInlineEdit(editingCell.draft)}
-                              className="h-6 px-1 font-mono text-xs"
-                              data-testid="db-grid-cell-editor"
-                            />
-                            <button
-                              type="button"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                commitInlineEdit(null, effectiveVal !== null);
-                              }}
-                              className="shrink-0 rounded border border-border px-1 font-mono text-[10px] text-muted-foreground hover:text-foreground"
-                            >
-                              NULL
-                            </button>
-                          </div>
-                        ) : (
-                          renderCellContent(effectiveVal, col)
-                        )}
-                      </td>
-                    );
-                  })}
-                </tr>
+                  rIdx={rIdx}
+                  row={row}
+                  rowKey={rowKey}
+                  selectionId={selectionId}
+                  columns={columns}
+                  columnCellStyles={columnCellStyles}
+                  editable={editable}
+                  editingDisabled={editingDisabled}
+                  canInteractEdit={canInteractEdit}
+                  isRowSelected={isRowSelected}
+                  isRowFocused={isRowFocused}
+                  focusedColumnIndex={isRowFocused ? selectedColumnIndex : null}
+                  isDeleted={isDeleted}
+                  isFailedRow={isFailedRow}
+                  stagedUpdate={stagedUpdate}
+                  editingColName={isEditingThisRow ? editingCell.colName : null}
+                  editingDraft={isEditingThisRow ? editingCell.draft : ''}
+                  failedRowRef={failedRowRef}
+                  onToggleRowSelect={handleToggleRowSelect}
+                  onToggleDeleteRow={onToggleDeleteRow}
+                  onSelectDataCell={handleSelectDataCell}
+                  onStartRowEdit={handleStartRowEdit}
+                  onEditDraftChange={handleEditDraftChange}
+                  onCommitInlineEdit={commitInlineEdit}
+                  onCancelInlineEdit={handleCancelInlineEdit}
+                  t={t}
+                />
               );
             })}
+            {gridVirtualLayout.bottomSpacerHeight > 0 && (
+              <tr aria-hidden="true" className="border-0">
+                <td
+                  colSpan={totalColCount}
+                  style={{ height: gridVirtualLayout.bottomSpacerHeight, padding: 0 }}
+                />
+              </tr>
+            )}
           </tbody>
         </table>
       </ScrollArea>

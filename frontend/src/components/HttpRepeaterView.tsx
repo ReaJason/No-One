@@ -177,6 +177,7 @@ function recordToHistoryEntry(rec: HttpRepeaterHistoryRecord): RepeaterHistoryEn
     errorCode: rec.error_code,
     errorMessage: rec.error_message,
     draft,
+    hasResponse: rec.has_response ?? Boolean(rec.response),
     response: rec.response,
   };
 }
@@ -408,6 +409,9 @@ export const HttpRepeaterView: React.FC<Props> = ({
   const [response, setResponse] = useState<HttpRepeaterSendResponse | null>(null);
   const [errorRaw, setErrorRaw] = useState<unknown>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const historyResponsesRef = useRef<Map<string, HttpRepeaterSendResponse>>(new Map());
+  const historyFetchAbortRef = useRef<AbortController | null>(null);
+  const historyApplySeqRef = useRef(0);
   const [requestSplitPct, setRequestSplitPct] = useState<number>(readStoredRepeaterSplitPct);
   const [resizingSplit, setResizingSplit] = useState(false);
   const rightWorkspaceRef = useRef<HTMLDivElement | null>(null);
@@ -474,11 +478,26 @@ export const HttpRepeaterView: React.FC<Props> = ({
     persistSplitPct(DEFAULT_REPEATER_SPLIT_PCT);
   }, [persistSplitPct]);
 
+  const applyResolvedResponse = useCallback((resolved: HttpRepeaterSendResponse) => {
+    setResponse(resolved);
+    setErrorRaw(null);
+    setRawSide(
+      resolved.decompressed && resolved.decoded_raw_response ? 'decoded_response' : 'response'
+    );
+    const detected = detectResponseFormat(resolved.content_type || '', resolved.body_text || '');
+    if (detected === 'json') setBodyRenderMode('tree');
+    else if (detected === 'xml' || detected === 'html') setBodyRenderMode('pretty');
+    else setBodyRenderMode('source');
+  }, []);
+
   const applyHistoryEntry = useCallback(
     (entry: RepeaterHistoryEntry, showToast = false) => {
       const active = abortRef.current;
       abortRef.current = null;
       active?.abort();
+      historyFetchAbortRef.current?.abort();
+      historyFetchAbortRef.current = null;
+      const applySeq = ++historyApplySeqRef.current;
       setSending(false);
       setActiveHistoryId(entry.id);
       setDraft({
@@ -489,21 +508,44 @@ export const HttpRepeaterView: React.FC<Props> = ({
         formData: entry.draft.formData.map((f) => ({ ...f, id: f.id || nextRowId('fd') })),
         auth: { ...entry.draft.auth },
       });
-      if (entry.response) {
-        setResponse(entry.response);
+      const cached = historyResponsesRef.current.get(entry.id) ?? entry.response;
+      if (cached) {
+        historyResponsesRef.current.set(entry.id, cached);
+        applyResolvedResponse(cached);
+      } else if (entry.hasResponse) {
+        setResponse(null);
         setErrorRaw(null);
-        setRawSide(
-          entry.response.decompressed && entry.response.decoded_raw_response
-            ? 'decoded_response'
-            : 'response'
-        );
-        const detected = detectResponseFormat(
-          entry.response.content_type || '',
-          entry.response.body_text || ''
-        );
-        if (detected === 'json') setBodyRenderMode('tree');
-        else if (detected === 'xml' || detected === 'html') setBodyRenderMode('pretty');
-        else setBodyRenderMode('source');
+        const ctrl = new AbortController();
+        historyFetchAbortRef.current = ctrl;
+        void api
+          .listSiteHttpRepeaterHistory(site.id, { entryId: entry.id }, ctrl.signal)
+          .then((res) => {
+            if (
+              historyFetchAbortRef.current !== ctrl ||
+              ctrl.signal.aborted ||
+              historyApplySeqRef.current !== applySeq
+            ) {
+              return;
+            }
+            historyFetchAbortRef.current = null;
+            const fetchedResp = res.entries?.[0]?.response;
+            if (fetchedResp) {
+              historyResponsesRef.current.set(entry.id, fetchedResp);
+              applyResolvedResponse(fetchedResp);
+            } else if (entry.errorCode || entry.errorMessage) {
+              setResponse(null);
+              setErrorRaw({
+                code: entry.errorCode || 'http_repeater_failed',
+                message: entry.errorMessage || entry.errorCode || 'Request failed',
+              });
+            }
+          })
+          .catch((err) => {
+            if (historyFetchAbortRef.current !== ctrl || ctrl.signal.aborted) return;
+            historyFetchAbortRef.current = null;
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            setErrorRaw(err);
+          });
       } else if (entry.errorCode || entry.errorMessage) {
         setResponse(null);
         setErrorRaw({
@@ -518,7 +560,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
         pushToast(t('repeater.history_restored'), 'info');
       }
     },
-    [t]
+    [applyResolvedResponse, site.id, t]
   );
 
   useEffect(() => {
@@ -527,15 +569,27 @@ export const HttpRepeaterView: React.FC<Props> = ({
     loadedHistorySiteIdRef.current = site.id;
     setHistoryLoaded(false);
     if (switchedSite) {
+      historyFetchAbortRef.current?.abort();
+      historyFetchAbortRef.current = null;
+      historyApplySeqRef.current++;
+      historyResponsesRef.current.clear();
       historyRef.current = [];
       setHistory([]);
       setActiveHistoryId('');
     }
     void (async () => {
       try {
-        const res = await api.listSiteHttpRepeaterHistory(site.id);
+        const res = await api.listSiteHttpRepeaterHistory(site.id, {
+          limit: 50,
+          includeResponse: offlineCachedMode ? 'latest' : 'none',
+        });
         if (!active) return;
         const entries = (res.entries || []).map(recordToHistoryEntry);
+        for (const item of entries) {
+          if (item.response) {
+            historyResponsesRef.current.set(item.id, item.response);
+          }
+        }
         const currentEntries = historyRef.current;
         const merged = [
           ...currentEntries,
@@ -595,6 +649,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      historyFetchAbortRef.current?.abort();
     };
   }, []);
 
@@ -760,6 +815,10 @@ export const HttpRepeaterView: React.FC<Props> = ({
           response: entry.response,
         });
         const mapped = recordToHistoryEntry(saved.entry);
+        const cachedResp = mapped.response ?? entry.response;
+        if (cachedResp) {
+          historyResponsesRef.current.set(mapped.id, cachedResp);
+        }
         const next = [mapped, ...historyRef.current.filter((item) => item.id !== mapped.id)].slice(
           0,
           50
@@ -791,6 +850,9 @@ export const HttpRepeaterView: React.FC<Props> = ({
     }
 
     abortRef.current?.abort();
+    historyFetchAbortRef.current?.abort();
+    historyFetchAbortRef.current = null;
+    historyApplySeqRef.current++;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setSending(true);

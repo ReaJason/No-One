@@ -5,8 +5,6 @@ import {
   ArrowDown01Icon,
   ArrowUp01Icon,
   Cancel01Icon,
-  CheckmarkCircle02Icon,
-  Copy01Icon,
   CpuIcon,
   Link01Icon,
   NetworkIcon,
@@ -22,6 +20,7 @@ import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
 import { HostRecognitionPopover } from '@/components/proc-net/HostRecognitionPopover';
+import { ProcNetProcessRow, type ProcRowItem } from '@/components/proc-net/ProcNetProcessRow';
 import {
   SelectedProcessInspector,
   type InspectorHistoryBackEntry,
@@ -68,18 +67,14 @@ import { ToolPageHeader } from '@/components/ui/tool-page-header';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useTabActiveRef } from '@/hooks/useTabActive';
+import { useVirtualTableRows } from '@/hooks/useVirtualTableRows';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
 import {
   KEY_SIGNATURE_CATEGORIES,
   analyzeProcessList,
   formatProcessHeuristic,
-  highestHeuristicSeverity,
-  isImportantSignatureCategory,
   localizedCategoryLabel,
-  localizedSignatureDesc,
-  localizedSignatureName,
-  localizedSignatureVendor,
   type ProcessIdentification,
 } from '@/lib/processSignatures';
 import {
@@ -88,7 +83,6 @@ import {
   matchProcessTagDetails,
   processTagBadgeClass,
   processTagDotClass,
-  processTagRowAccentClass,
   type ProcessTagMatchDetail,
   type ProcessTagRule,
 } from '@/lib/processTagRules';
@@ -99,10 +93,13 @@ import type {
   ProcessEntry,
   ProcNetHistoryEntry,
   ProcNetMode,
+  ProcNetResponse,
   ProcNetSummary,
   Site,
   SiteProcNetPreferences,
 } from '@/types';
+
+const EMPTY_PROC_TAGS: readonly ProcessTagRule[] = [];
 
 interface Props {
   site: Site;
@@ -616,12 +613,24 @@ export const ProcNetView: React.FC<Props> = ({
 
   const historySeqRef = useRef(0);
   const viewVersionRef = useRef(0);
+  const historyResponsesRef = useRef<Map<string, ProcNetResponse>>(new Map());
+  const historyFetchAbortRef = useRef<AbortController | null>(null);
+  const [historyResponses, setHistoryResponses] = useState<ReadonlyMap<string, ProcNetResponse>>(
+    () => new Map()
+  );
 
-  const applyHistoryEntry = useCallback(
-    (entry: ProcNetHistoryEntry, resetUnknownFilter = true) => {
-      viewVersionRef.current++;
-      setSelectedHistoryId(entry.id);
-      const nextProcesses = entry.response?.processes ?? [];
+  const cacheHistoryResponse = useCallback((entryId: string, resp: ProcNetResponse) => {
+    historyResponsesRef.current.set(entryId, resp);
+    setHistoryResponses(new Map(historyResponsesRef.current));
+  }, []);
+
+  const applyResolvedHistorySnapshot = useCallback(
+    (
+      entry: ProcNetHistoryEntry,
+      resolvedResponse: ProcNetResponse | undefined,
+      resetUnknownFilter: boolean
+    ) => {
+      const nextProcesses = resolvedResponse?.processes ?? [];
       const { selectedPid: nextSelectedPid, resetLinkedFilters } = resolveSelectedPidForSnapshot(
         selectedPidRef.current,
         rawProcessesRef.current,
@@ -642,15 +651,15 @@ export const ProcNetView: React.FC<Props> = ({
         setOnlyUnknownPidPorts(false);
       }
       setScrollTarget(null);
-      if (entry.response) {
+      if (resolvedResponse) {
         setRawProcesses(nextProcesses);
-        setRawPorts(entry.response.ports ?? []);
+        setRawPorts(resolvedResponse.ports ?? []);
         setMeta({
-          os: entry.response.os || entry.os_name || '',
-          backend: entry.response.backend || entry.backend || '',
-          durationMs: entry.response.duration_ms ?? entry.duration_ms,
-          truncated: Boolean(entry.response.truncated),
-          warnings: entry.response.warnings ?? [],
+          os: resolvedResponse.os || entry.os_name || '',
+          backend: resolvedResponse.backend || entry.backend || '',
+          durationMs: resolvedResponse.duration_ms ?? entry.duration_ms,
+          truncated: Boolean(resolvedResponse.truncated),
+          warnings: resolvedResponse.warnings ?? [],
         });
         setErrorRaw(null);
       } else {
@@ -663,14 +672,76 @@ export const ProcNetView: React.FC<Props> = ({
     [setOnlyUnknownPidPorts]
   );
 
+  const applyHistoryEntry = useCallback(
+    (entry: ProcNetHistoryEntry, resetUnknownFilter = true) => {
+      historyFetchAbortRef.current?.abort();
+      historyFetchAbortRef.current = null;
+      const applyVersion = ++viewVersionRef.current;
+      setSelectedHistoryId(entry.id);
+      const cached = historyResponsesRef.current.get(entry.id) ?? entry.response;
+      if (cached) {
+        if (!historyResponsesRef.current.has(entry.id)) {
+          cacheHistoryResponse(entry.id, cached);
+        }
+        applyResolvedHistorySnapshot(entry, cached, resetUnknownFilter);
+        return;
+      }
+      if (entry.has_response !== false && !entry.error_message) {
+        const ctrl = new AbortController();
+        historyFetchAbortRef.current = ctrl;
+        void api
+          .listSiteProcNetHistory(site.id, { entryId: entry.id }, ctrl.signal)
+          .then((res) => {
+            if (
+              historyFetchAbortRef.current !== ctrl ||
+              ctrl.signal.aborted ||
+              viewVersionRef.current !== applyVersion
+            ) {
+              return;
+            }
+            historyFetchAbortRef.current = null;
+            const fetched = res.entries?.[0];
+            if (fetched?.response) {
+              cacheHistoryResponse(entry.id, fetched.response);
+              applyResolvedHistorySnapshot(fetched, fetched.response, resetUnknownFilter);
+            } else {
+              applyResolvedHistorySnapshot(fetched ?? entry, undefined, resetUnknownFilter);
+            }
+          })
+          .catch((err) => {
+            if (historyFetchAbortRef.current !== ctrl || ctrl.signal.aborted) return;
+            historyFetchAbortRef.current = null;
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            setErrorRaw(err);
+          });
+        return;
+      }
+      applyResolvedHistorySnapshot(entry, undefined, resetUnknownFilter);
+    },
+    [applyResolvedHistorySnapshot, cacheHistoryResponse, site.id]
+  );
+
   const loadHistory = useCallback(
-    async (selectLatest = false): Promise<ProcNetHistoryEntry[] | null> => {
+    async (
+      selectLatest = false,
+      includeResponse: 'latest_pair' | 'none' = 'latest_pair'
+    ): Promise<ProcNetHistoryEntry[] | null> => {
       const seq = ++historySeqRef.current;
       const viewVersionAtStart = viewVersionRef.current;
       try {
-        const res = await api.listSiteProcNetHistory(site.id);
+        const res = await api.listSiteProcNetHistory(site.id, { includeResponse });
         if (seq !== historySeqRef.current) return null;
         const list = res.entries ?? [];
+        let cacheUpdated = false;
+        for (const item of list) {
+          if (item.response) {
+            historyResponsesRef.current.set(item.id, item.response);
+            cacheUpdated = true;
+          }
+        }
+        if (cacheUpdated) {
+          setHistoryResponses(new Map(historyResponsesRef.current));
+        }
         setHistory(list);
         if (selectLatest && list.length > 0 && viewVersionRef.current === viewVersionAtStart) {
           applyHistoryEntry(list[0], false);
@@ -713,8 +784,11 @@ export const ProcNetView: React.FC<Props> = ({
           truncated: Boolean(resp.truncated),
           warnings: resp.warnings ?? [],
         }));
-        void loadHistory(false).then((list) => {
+        void loadHistory(false, mode === 'all' ? 'none' : 'latest_pair').then((list) => {
           if (list?.[0] && viewVersionRef.current === collectViewVersion) {
+            if (mode === 'all') {
+              cacheHistoryResponse(list[0].id, resp);
+            }
             setSelectedHistoryId(list[0].id);
           }
         });
@@ -750,7 +824,7 @@ export const ProcNetView: React.FC<Props> = ({
         if (abortRef.current !== ctrl || ctrl.signal.aborted) return;
         if (err instanceof DOMException && err.name === 'AbortError') return;
         setErrorRaw(err);
-        void loadHistory(false);
+        void loadHistory(false, 'none');
       } finally {
         if (abortRef.current === ctrl) {
           abortRef.current = null;
@@ -758,7 +832,7 @@ export const ProcNetView: React.FC<Props> = ({
         }
       }
     },
-    [loadHistory, offlineCachedMode, site.id]
+    [cacheHistoryResponse, loadHistory, offlineCachedMode, site.id]
   );
 
   useEffect(() => {
@@ -768,6 +842,10 @@ export const ProcNetView: React.FC<Props> = ({
     seqRef.current++;
     versionRef.current++;
     const initialViewVersion = versionRef.current;
+    historyFetchAbortRef.current?.abort();
+    historyFetchAbortRef.current = null;
+    historyResponsesRef.current.clear();
+    setHistoryResponses(new Map());
     setHistory([]);
     setSelectedHistoryId('');
     setHistoryLoading(true);
@@ -775,7 +853,7 @@ export const ProcNetView: React.FC<Props> = ({
       setHistoryLoading(false);
       return;
     }
-    void loadHistory(true).then((list) => {
+    void loadHistory(true, 'latest_pair').then((list) => {
       if (cancelled || list === null) return;
       if (
         !offlineCachedMode &&
@@ -791,6 +869,8 @@ export const ProcNetView: React.FC<Props> = ({
       seqRef.current++;
       versionRef.current++;
       abortRef.current?.abort();
+      historyFetchAbortRef.current?.abort();
+      historyFetchAbortRef.current = null;
     };
   }, [isArchived, loadHistory, offlineCachedMode, runCollect]);
 
@@ -855,22 +935,52 @@ export const ProcNetView: React.FC<Props> = ({
       : 0;
     const startIdx = currentIdx >= 0 ? currentIdx + 1 : 1;
     for (let i = startIdx; i < history.length; i++) {
-      if (history[i].response) return history[i];
+      if (history[i].has_response || history[i].response) return history[i];
     }
     return null;
   }, [history, selectedHistoryId]);
 
+  const previousHistoryResponse = useMemo(() => {
+    if (!previousHistoryEntry) return undefined;
+    return historyResponses.get(previousHistoryEntry.id) ?? previousHistoryEntry.response;
+  }, [historyResponses, previousHistoryEntry]);
+
+  useEffect(() => {
+    if (!compareWithPrevious || !previousHistoryEntry || previousHistoryResponse) return;
+    const ctrl = new AbortController();
+    const targetId = previousHistoryEntry.id;
+    void api
+      .listSiteProcNetHistory(site.id, { entryId: targetId }, ctrl.signal)
+      .then((res) => {
+        if (ctrl.signal.aborted) return;
+        const fetched = res.entries?.[0];
+        if (fetched?.response) {
+          cacheHistoryResponse(targetId, fetched.response);
+        }
+      })
+      .catch(() => {
+        // non-blocking compare fetch
+      });
+    return () => ctrl.abort();
+  }, [
+    cacheHistoryResponse,
+    compareWithPrevious,
+    previousHistoryEntry,
+    previousHistoryResponse,
+    site.id,
+  ]);
+
   const effectiveCompareWithPrevious = compareWithPrevious && Boolean(previousHistoryEntry);
 
   const snapshotDiff = useMemo(() => {
-    if (!effectiveCompareWithPrevious || !previousHistoryEntry?.response) return null;
+    if (!effectiveCompareWithPrevious || !previousHistoryResponse) return null;
     return computeSnapshotDiff(
       processes,
       ports,
-      previousHistoryEntry.response.processes ?? [],
-      previousHistoryEntry.response.ports ?? []
+      previousHistoryResponse.processes ?? [],
+      previousHistoryResponse.ports ?? []
     );
-  }, [effectiveCompareWithPrevious, ports, previousHistoryEntry, processes]);
+  }, [effectiveCompareWithPrevious, ports, previousHistoryResponse, processes]);
 
   const diffScopedBaseProcesses = useMemo(() => {
     if (snapshotDiff && diffOnlyChanges) {
@@ -1075,10 +1185,7 @@ export const ProcNetView: React.FC<Props> = ({
     };
   }, [compiledTagRules, meta?.os, selectedExitedProc]);
 
-  const procTableItems = useMemo(() => {
-    type ProcRowItem =
-      | { kind: 'active'; rowKey: string; proc: ProcessEntry }
-      | { kind: 'exited'; rowKey: string; proc: ProcessEntry };
+  const procTableItems = useMemo((): ProcRowItem[] => {
     if (!snapshotDiff || visibleExitedProcesses.length === 0) {
       return filteredProcesses.map((proc): ProcRowItem => ({
         kind: 'active',
@@ -1100,6 +1207,35 @@ export const ProcNetView: React.FC<Props> = ({
     }));
     return [...added, ...exited, ...rest];
   }, [filteredProcesses, snapshotDiff, visibleExitedProcesses]);
+
+  const procTableItemsRef = useRef<ProcRowItem[]>(procTableItems);
+  procTableItemsRef.current = procTableItems;
+
+  const procVirtualResetKey = `${site.id}:${selectedHistoryId}:${procQuery}:${onlyWithPorts}:${effectiveOnlyAnomalous}:${activeSelectedTagId ?? ''}:${filterProcByLinked}:${diffOnlyChanges}:${procSortKey}:${procSortDir}`;
+  const {
+    viewportCallbackRef: procViewportCallbackRef,
+    tbodyRef: procTbodyRef,
+    virtualLayout: procVirtualLayout,
+    scrollToRowIndex: scrollToProcRow,
+  } = useVirtualTableRows({
+    items: procTableItems,
+    getItemId: (item) => item.rowKey,
+    estimatedRowHeight: 48,
+    overscan: 14,
+    headerHeight: 40,
+    defaultViewportHeight: 520,
+    resetKey: procVirtualResetKey,
+  });
+
+  const visibleProcTableItems = useMemo(
+    () => procTableItems.slice(procVirtualLayout.startIndex, procVirtualLayout.endIndex),
+    [procTableItems, procVirtualLayout.endIndex, procVirtualLayout.startIndex]
+  );
+
+  const registerProcRowRef = useCallback((rowKey: string, el: HTMLTableRowElement | null) => {
+    if (el) procRowRefs.current.set(rowKey, el);
+    else procRowRefs.current.delete(rowKey);
+  }, []);
 
   const selectedLineage = useMemo(
     () =>
@@ -1125,16 +1261,23 @@ export const ProcNetView: React.FC<Props> = ({
     let raf2 = 0;
     const raf1 = window.requestAnimationFrame(() => {
       raf2 = window.requestAnimationFrame(() => {
-        procRowRefs.current
-          .get(`a:${selectedPid}`)
-          ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        const key = `a:${selectedPid}`;
+        const existingEl = procRowRefs.current.get(key);
+        if (existingEl) {
+          existingEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
+        const idx = procTableItemsRef.current.findIndex((item) => item.rowKey === key);
+        if (idx >= 0) {
+          scrollToProcRow(idx, { align: 'center', flush: true });
+        }
       });
     });
     return () => {
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
     };
-  }, [selectedPid]);
+  }, [scrollToProcRow, selectedPid]);
 
   useEffect(() => {
     if (selectedPid === null) return;
@@ -1151,8 +1294,14 @@ export const ProcNetView: React.FC<Props> = ({
     const raf1 = window.requestAnimationFrame(() => {
       raf2 = window.requestAnimationFrame(() => {
         if (scrollTarget.pane === 'proc' || scrollTarget.pane === 'both') {
-          const el = procRowRefs.current.get(`a:${scrollTarget.pid}`);
-          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          const key = `a:${scrollTarget.pid}`;
+          const idx = procTableItemsRef.current.findIndex((item) => item.rowKey === key);
+          if (idx >= 0) {
+            scrollToProcRow(idx, { align: 'center', flush: true });
+          } else {
+            const el = procRowRefs.current.get(key);
+            el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
         }
         if (scrollTarget.pane === 'port' || scrollTarget.pane === 'both') {
           const idx = filteredPorts.findIndex((pt) => pt.pid === scrollTarget.pid);
@@ -1173,7 +1322,7 @@ export const ProcNetView: React.FC<Props> = ({
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
     };
-  }, [filteredPorts, filteredProcesses, safePortPage, scrollTarget]);
+  }, [filteredPorts, filteredProcesses, safePortPage, scrollTarget, scrollToProcRow]);
 
   const handleSelectProcess = useCallback(
     (pid: number, forceJumpToPorts = false) => {
@@ -1419,6 +1568,37 @@ export const ProcNetView: React.FC<Props> = ({
       pushToast(t('procnet.toast_copied_command', { pid: proc.pid }), 'success');
     },
     [t]
+  );
+
+  const handleProcRowKeyNav = useCallback(
+    (ev: React.KeyboardEvent<HTMLTableRowElement>, rowIdx: number, item: ProcRowItem) => {
+      if (ev.target !== ev.currentTarget) return;
+      if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        if (item.kind === 'active') handleSelectProcess(item.proc.pid);
+        else handleSelectExitedProcess(item.proc);
+        return;
+      }
+      const items = procTableItemsRef.current;
+      const nextIdx = nextTableRowIndex(rowIdx, ev.key, items.length);
+      if (nextIdx !== null && nextIdx !== rowIdx) {
+        ev.preventDefault();
+        const nextKey = items[nextIdx].rowKey;
+        setFocusedProcRowKey(nextKey);
+        if (!procRowRefs.current.has(nextKey)) {
+          scrollToProcRow(nextIdx, { align: 'center', flush: true });
+        }
+        procRowRefs.current.get(nextKey)?.focus();
+      }
+    },
+    [handleSelectExitedProcess, handleSelectProcess, scrollToProcRow]
+  );
+
+  const handleCopyCommandSync = useCallback(
+    (proc: ProcessEntry) => {
+      void handleCopyCommand(proc);
+    },
+    [handleCopyCommand]
   );
 
   if (isArchived && !offlineCachedMode) {
@@ -2072,6 +2252,7 @@ export const ProcNetView: React.FC<Props> = ({
                 <ScrollArea
                   orientation="both"
                   className="min-h-0 flex-1"
+                  viewportRef={procViewportCallbackRef}
                   viewportClassName="pr-4 pb-4"
                   viewportProps={{ 'data-testid': 'procnet-proc-scroll' }}
                 >
@@ -2105,7 +2286,17 @@ export const ProcNetView: React.FC<Props> = ({
                       }
                     />
                   ) : (
-                    <Table role="grid" containerClassName="overflow-visible">
+                    <Table
+                      role="grid"
+                      className="min-w-[480px] table-fixed"
+                      containerClassName="overflow-visible"
+                    >
+                      <colgroup>
+                        <col className="w-20" />
+                        <col />
+                        <col className="w-28" />
+                        <col className="w-24" />
+                      </colgroup>
                       <TableHeader className="sticky top-0 z-10 bg-card shadow-[0_1px_0_var(--border)]">
                         <TableRow>
                           <TableHead
@@ -2209,340 +2400,60 @@ export const ProcNetView: React.FC<Props> = ({
                           </TableHead>
                         </TableRow>
                       </TableHeader>
-                      <TableBody>
-                        {procTableItems.map((item, rowIdx) => {
+                      <TableBody ref={procTbodyRef}>
+                        {procVirtualLayout.topSpacerHeight > 0 && (
+                          <tr aria-hidden="true" className="border-0">
+                            <td
+                              colSpan={4}
+                              style={{ height: procVirtualLayout.topSpacerHeight, padding: 0 }}
+                            />
+                          </tr>
+                        )}
+                        {visibleProcTableItems.map((item, offset) => {
+                          const rowIdx = procVirtualLayout.startIndex + offset;
                           const { proc, rowKey } = item;
-                          const handleRowKeyNav = (
-                            ev: React.KeyboardEvent<HTMLTableRowElement>
-                          ) => {
-                            if (ev.target !== ev.currentTarget) return;
-                            if (ev.key === 'Enter' || ev.key === ' ') {
-                              ev.preventDefault();
-                              if (item.kind === 'active') handleSelectProcess(proc.pid);
-                              else handleSelectExitedProcess(proc);
-                              return;
-                            }
-                            const nextIdx = nextTableRowIndex(
-                              rowIdx,
-                              ev.key,
-                              procTableItems.length
-                            );
-                            if (nextIdx !== null && nextIdx !== rowIdx) {
-                              ev.preventDefault();
-                              const nextKey = procTableItems[nextIdx].rowKey;
-                              setFocusedProcRowKey(nextKey);
-                              procRowRefs.current.get(nextKey)?.focus();
-                            }
-                          };
-
-                          if (item.kind === 'exited') {
-                            const isExitedSelected =
-                              selectedExitedProc?.pid === proc.pid &&
-                              selectedExitedProc?.name === proc.name;
-                            const exitedCommand = proc.command?.trim() || '';
-                            const isCopied = copiedPid === proc.pid;
-                            return (
-                              <TableRow
-                                key={rowKey}
-                                ref={(el) => {
-                                  if (el) procRowRefs.current.set(rowKey, el);
-                                  else procRowRefs.current.delete(rowKey);
-                                }}
-                                tabIndex={rovingProcRowKey === rowKey ? 0 : -1}
-                                aria-selected={isExitedSelected}
-                                onFocus={() => setFocusedProcRowKey(rowKey)}
-                                onClick={() => handleSelectExitedProcess(proc)}
-                                onKeyDown={handleRowKeyNav}
-                                data-testid={`procnet-proc-diff-exited-${proc.pid}`}
-                                className={cn(
-                                  'cursor-pointer bg-destructive/[0.04] text-muted-foreground transition-colors hover:bg-destructive/[0.08] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-                                  isExitedSelected && 'bg-primary/12 text-foreground'
-                                )}
-                              >
-                                <TableCell
-                                  role="gridcell"
-                                  className="font-mono text-xs line-through tabular-nums"
-                                >
-                                  {proc.pid}
-                                </TableCell>
-                                <TableCell role="gridcell" className="max-w-[340px]">
-                                  <div className="flex flex-wrap items-center gap-1">
-                                    <span className="truncate text-xs line-through">
-                                      {proc.name || '-'}
-                                    </span>
-                                    <Badge
-                                      variant="outline"
-                                      className="h-5 shrink-0 border-destructive/35 bg-destructive/10 px-2 py-0 font-mono text-[11px] leading-none font-medium text-red-800 dark:text-red-300"
-                                    >
-                                      {t('procnet.diff_badge_exited')}
-                                    </Badge>
-                                  </div>
-                                  {exitedCommand && exitedCommand !== proc.name && (
-                                    <div className="mt-1 inline-flex max-w-full items-center gap-1">
-                                      <div
-                                        className="min-w-0 truncate font-mono text-[11px] line-through"
-                                        title={exitedCommand}
-                                      >
-                                        {exitedCommand}
-                                      </div>
-                                      <TooltipLabel content={t('procnet.copy_command')}>
-                                        <button
-                                          type="button"
-                                          aria-label={t('procnet.copy_command')}
-                                          className={cn(
-                                            'shrink-0 rounded p-1 text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground',
-                                            isCopied && 'text-status-ok hover:text-status-ok'
-                                          )}
-                                          onClick={(ev) => {
-                                            ev.stopPropagation();
-                                            void handleCopyCommand(proc);
-                                          }}
-                                        >
-                                          <HugeiconsIcon
-                                            icon={isCopied ? CheckmarkCircle02Icon : Copy01Icon}
-                                            strokeWidth={2}
-                                            className="size-3"
-                                          />
-                                        </button>
-                                      </TooltipLabel>
-                                    </div>
-                                  )}
-                                </TableCell>
-                                <TableCell
-                                  role="gridcell"
-                                  className="max-w-[112px] truncate font-mono text-[11px]"
-                                  title={proc.user || undefined}
-                                >
-                                  {proc.user || '-'}
-                                </TableCell>
-                                <TableCell
-                                  role="gridcell"
-                                  className="text-right font-mono text-[11px]"
-                                >
-                                  -
-                                </TableCell>
-                              </TableRow>
-                            );
-                          }
-
-                          const isSelected = selectedPid === proc.pid;
-                          const procTags = tagsByPid.get(proc.pid) ?? [];
-                          const ident = identByPid.get(proc.pid);
-                          const heuristicSeverity = ident
-                            ? highestHeuristicSeverity(ident.heuristics)
-                            : null;
-                          const rowAccent = isSelected
-                            ? ''
-                            : processTagRowAccentClass(procTags, heuristicSeverity);
-                          const rowTaggedTone =
-                            procTags[0]?.tone ??
-                            (heuristicSeverity === 'high'
-                              ? 'danger'
-                              : heuristicSeverity === 'warn'
-                                ? 'warn'
-                                : undefined);
-                          const identifiedSoftware =
-                            ident?.signature && isImportantSignatureCategory(ident.signature.cat)
-                              ? {
-                                  name: localizedSignatureName(ident.signature, locale),
-                                  vendor: localizedSignatureVendor(ident.signature, locale),
-                                  desc: localizedSignatureDesc(ident.signature, locale),
-                                }
-                              : null;
-                          const heuristicSummary =
-                            ident && ident.heuristics.length > 0
-                              ? ident.heuristics
-                                  .map((flag) => formatProcessHeuristic(flag, t))
-                                  .join(' · ')
-                              : '';
-                          const fullCommand = proc.command?.trim() || '';
-                          const hasSeparateCommand = Boolean(
-                            fullCommand && fullCommand !== proc.name
-                          );
-                          const isCopied = copiedPid === proc.pid;
-                          const copyCommandButton = fullCommand ? (
-                            <TooltipLabel content={t('procnet.copy_command')}>
-                              <button
-                                type="button"
-                                aria-label={t('procnet.copy_command')}
-                                data-testid={`procnet-copy-cmd-${proc.pid}`}
-                                className={cn(
-                                  'shrink-0 rounded p-1 text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground',
-                                  isCopied && 'text-status-ok hover:text-status-ok'
-                                )}
-                                onClick={(ev) => {
-                                  ev.stopPropagation();
-                                  void handleCopyCommand(proc);
-                                }}
-                              >
-                                <HugeiconsIcon
-                                  icon={isCopied ? CheckmarkCircle02Icon : Copy01Icon}
-                                  strokeWidth={2}
-                                  className="size-3"
-                                />
-                              </button>
-                            </TooltipLabel>
-                          ) : null;
+                          const isSelected =
+                            item.kind === 'active'
+                              ? selectedPid === proc.pid
+                              : selectedExitedProc?.pid === proc.pid &&
+                                selectedExitedProc?.name === proc.name;
                           return (
-                            <TableRow
+                            <ProcNetProcessRow
                               key={rowKey}
-                              ref={(el) => {
-                                if (el) procRowRefs.current.set(rowKey, el);
-                                else procRowRefs.current.delete(rowKey);
-                              }}
-                              tabIndex={rovingProcRowKey === rowKey ? 0 : -1}
-                              aria-selected={isSelected}
-                              onFocus={() => setFocusedProcRowKey(rowKey)}
-                              onClick={() => handleSelectProcess(proc.pid)}
-                              onKeyDown={handleRowKeyNav}
-                              data-testid={`procnet-proc-row-${proc.pid}`}
-                              data-selected={isSelected ? 'true' : 'false'}
-                              data-tagged={rowTaggedTone}
-                              className={cn(
-                                'cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
-                                rowAccent,
-                                isSelected && 'bg-primary/12 hover:bg-primary/15'
-                              )}
-                            >
-                              <TableCell
-                                role="gridcell"
-                                className="font-mono text-xs font-semibold tabular-nums text-foreground"
-                              >
-                                {proc.pid}
-                              </TableCell>
-                              <TableCell role="gridcell" className="max-w-[340px]">
-                                <div className="flex flex-wrap items-center gap-1">
-                                  <div className="min-w-0 truncate text-xs font-medium text-foreground">
-                                    {proc.name || '-'}
-                                  </div>
-                                  {snapshotDiff?.addedProcessPids.has(proc.pid) && (
-                                    <Badge
-                                      variant="outline"
-                                      data-testid={`procnet-proc-diff-new-${proc.pid}`}
-                                      className="h-5 shrink-0 border-status-ok/35 bg-status-ok/10 px-2 py-0 font-mono text-[11px] leading-none font-medium text-emerald-800 dark:text-emerald-300"
-                                    >
-                                      {t('procnet.diff_badge_new')}
-                                    </Badge>
-                                  )}
-                                  {heuristicSeverity && (
-                                    <TooltipLabel content={heuristicSummary}>
-                                      <Badge
-                                        variant="outline"
-                                        data-testid={`procnet-proc-heuristic-${proc.pid}`}
-                                        className={cn(
-                                          'h-5 shrink-0 gap-1 px-2 py-0 text-[11px] leading-none font-medium',
-                                          processTagBadgeClass(
-                                            heuristicSeverity === 'high' ? 'danger' : 'warn'
-                                          )
-                                        )}
-                                      >
-                                        <HugeiconsIcon
-                                          icon={Alert02Icon}
-                                          size={11}
-                                          strokeWidth={2}
-                                          className="shrink-0"
-                                        />
-                                        <span>
-                                          {heuristicSeverity === 'high'
-                                            ? t('procnet.heuristic_badge_high')
-                                            : t('procnet.heuristic_badge_warn')}
-                                        </span>
-                                      </Badge>
-                                    </TooltipLabel>
-                                  )}
-                                  {procTags.map((tag) => (
-                                    <Badge
-                                      key={tag.id}
-                                      variant="outline"
-                                      data-testid={`procnet-proc-tag-${proc.pid}-${tag.id}`}
-                                      className={cn(
-                                        'h-5 max-w-full shrink-0 gap-1 px-2 py-0 text-[11px] leading-none font-medium',
-                                        processTagBadgeClass(tag.tone)
-                                      )}
-                                    >
-                                      <span
-                                        className={cn(
-                                          'size-1.5 shrink-0 rounded-full',
-                                          processTagDotClass(tag.tone)
-                                        )}
-                                      />
-                                      <span className="truncate">
-                                        {formatProcessTagRuleLabel(tag, t)}
-                                      </span>
-                                    </Badge>
-                                  ))}
-                                  {!hasSeparateCommand && copyCommandButton}
-                                </div>
-                                {identifiedSoftware && (
-                                  <div
-                                    className={cn(
-                                      'mt-1 truncate text-[11px]',
-                                      rowAccent ? 'text-foreground/75' : 'text-muted-foreground'
-                                    )}
-                                    title={`${identifiedSoftware.name} (${identifiedSoftware.vendor}) — ${identifiedSoftware.desc}`}
-                                    data-testid={`procnet-proc-software-${proc.pid}`}
-                                  >
-                                    {identifiedSoftware.name}
-                                    {identifiedSoftware.vendor &&
-                                    identifiedSoftware.vendor !== identifiedSoftware.name
-                                      ? ` · ${identifiedSoftware.vendor}`
-                                      : ''}
-                                  </div>
-                                )}
-                                {hasSeparateCommand && (
-                                  <div className="mt-1 inline-flex max-w-full items-center gap-1">
-                                    <div
-                                      className={cn(
-                                        'min-w-0 truncate font-mono text-[11px]',
-                                        rowAccent ? 'text-foreground/75' : 'text-muted-foreground'
-                                      )}
-                                      title={fullCommand}
-                                    >
-                                      {fullCommand}
-                                    </div>
-                                    {copyCommandButton}
-                                  </div>
-                                )}
-                              </TableCell>
-                              <TableCell
-                                role="gridcell"
-                                className={cn(
-                                  'max-w-[112px] truncate font-mono text-[11px]',
-                                  rowAccent ? 'text-foreground/75' : 'text-muted-foreground'
-                                )}
-                                title={proc.user || undefined}
-                              >
-                                {proc.user || '-'}
-                              </TableCell>
-                              <TableCell role="gridcell" className="text-right">
-                                {proc.port_count > 0 ? (
-                                  <button
-                                    type="button"
-                                    title={t('procnet.jump_to_ports', { count: proc.port_count })}
-                                    data-testid={`procnet-proc-link-${proc.pid}`}
-                                    onClick={(ev) => {
-                                      ev.stopPropagation();
-                                      handleSelectProcess(proc.pid, true);
-                                    }}
-                                    className={cn(
-                                      'inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] leading-none transition-colors',
-                                      isSelected
-                                        ? 'border-primary bg-primary text-primary-foreground'
-                                        : 'border-primary/30 bg-primary/10 text-sky-800 hover:bg-primary/20 dark:text-sky-300'
-                                    )}
-                                  >
-                                    <HugeiconsIcon icon={Link01Icon} size={11} strokeWidth={2} />
-                                    <span>{proc.port_count}</span>
-                                  </button>
-                                ) : (
-                                  <span className="font-mono text-[11px] text-muted-foreground/50">
-                                    -
-                                  </span>
-                                )}
-                              </TableCell>
-                            </TableRow>
+                              item={item}
+                              rowIndex={rowIdx}
+                              isSelected={isSelected}
+                              isFocused={rovingProcRowKey === rowKey}
+                              isCopied={copiedPid === proc.pid}
+                              isAdded={
+                                item.kind === 'active' &&
+                                Boolean(snapshotDiff?.addedProcessPids.has(proc.pid))
+                              }
+                              ident={item.kind === 'active' ? identByPid.get(proc.pid) : undefined}
+                              procTags={
+                                item.kind === 'active'
+                                  ? (tagsByPid.get(proc.pid) ?? EMPTY_PROC_TAGS)
+                                  : EMPTY_PROC_TAGS
+                              }
+                              locale={locale}
+                              t={t}
+                              registerRowRef={registerProcRowRef}
+                              onFocusRow={setFocusedProcRowKey}
+                              onSelectActive={handleSelectProcess}
+                              onSelectExited={handleSelectExitedProcess}
+                              onCopyCommand={handleCopyCommandSync}
+                              onRowKeyDown={handleProcRowKeyNav}
+                            />
                           );
                         })}
+                        {procVirtualLayout.bottomSpacerHeight > 0 && (
+                          <tr aria-hidden="true" className="border-0">
+                            <td
+                              colSpan={4}
+                              style={{ height: procVirtualLayout.bottomSpacerHeight, padding: 0 }}
+                            />
+                          </tr>
+                        )}
                       </TableBody>
                     </Table>
                   )}

@@ -975,9 +975,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const gateActive = gateState === 'probing' || gateState === 'failed';
   const cachedSiteId = site?.id;
   const localCachedDirCount = useMemo(() => {
-    if (!cachedSiteId || !gateState || !tab) return 0;
+    if (!cachedSiteId || !gateState || gateState === 'connected') return 0;
     return listCachedDirs(cachedSiteId).length;
-  }, [cachedSiteId, gateState, tab]);
+  }, [cachedSiteId, gateState]);
   const cachedFilesTotalCount =
     Math.max(cacheSummary?.fs_dirs ?? 0, localCachedDirCount) + (cacheSummary?.fs_files ?? 0);
   const totalCachedRecords =

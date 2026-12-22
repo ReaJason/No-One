@@ -4,12 +4,27 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
 
 const DefaultHTTPRepeaterHistoryLimit = 50
+
+type HTTPRepeaterHistoryResponseMode string
+
+const (
+	HTTPRepeaterHistoryResponseAll    HTTPRepeaterHistoryResponseMode = "all"
+	HTTPRepeaterHistoryResponseLatest HTTPRepeaterHistoryResponseMode = "latest"
+	HTTPRepeaterHistoryResponseNone   HTTPRepeaterHistoryResponseMode = "none"
+)
+
+type HTTPRepeaterHistoryQuery struct {
+	Limit        int
+	EntryID      string
+	ResponseMode HTTPRepeaterHistoryResponseMode
+}
 
 type HTTPRepeaterHistoryEntry struct {
 	ID           string          `json:"id"`
@@ -24,6 +39,7 @@ type HTTPRepeaterHistoryEntry struct {
 	ErrorCode    string          `json:"error_code,omitempty"`
 	ErrorMessage string          `json:"error_message,omitempty"`
 	Draft        json.RawMessage `json:"draft"`
+	HasResponse  bool            `json:"has_response"`
 	Response     json.RawMessage `json:"response,omitempty"`
 }
 
@@ -80,11 +96,171 @@ func (s *Store) ListHTTPRepeaterHistory(ctx context.Context, siteID string, limi
 			if !json.Valid([]byte(responseJSON)) {
 				return nil, fmt.Errorf("invalid http_repeater_history response_json for entry %s", item.ID)
 			}
+			item.HasResponse = true
 			item.Response = json.RawMessage(responseJSON)
 		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+func (s *Store) QueryHTTPRepeaterHistory(ctx context.Context, siteID string, q HTTPRepeaterHistoryQuery) ([]HTTPRepeaterHistoryEntry, error) {
+	entryID := strings.TrimSpace(q.EntryID)
+	if entryID != "" {
+		return s.getHTTPRepeaterHistoryByID(ctx, siteID, entryID)
+	}
+	switch q.ResponseMode {
+	case "", HTTPRepeaterHistoryResponseAll:
+		return s.ListHTTPRepeaterHistory(ctx, siteID, q.Limit)
+	case HTTPRepeaterHistoryResponseNone:
+		return s.listHTTPRepeaterHistoryMetas(ctx, siteID, q.Limit)
+	case HTTPRepeaterHistoryResponseLatest:
+		entries, err := s.listHTTPRepeaterHistoryMetas(ctx, siteID, q.Limit)
+		if err != nil {
+			return nil, err
+		}
+		for i := range entries {
+			if !entries[i].HasResponse {
+				continue
+			}
+			raw, rErr := s.getHTTPRepeaterHistoryResponseJSON(ctx, siteID, entries[i].ID)
+			if rErr != nil {
+				return nil, rErr
+			}
+			entries[i].Response = raw
+			break
+		}
+		return entries, nil
+	default:
+		return nil, fmt.Errorf("unsupported http repeater history response mode %q", q.ResponseMode)
+	}
+}
+
+func (s *Store) getHTTPRepeaterHistoryByID(ctx context.Context, siteID, entryID string) ([]HTTPRepeaterHistoryEntry, error) {
+	var (
+		item         HTTPRepeaterHistoryEntry
+		statusCode   sql.NullInt64
+		durationMS   sql.NullInt64
+		bodySize     sql.NullInt64
+		draftJSON    string
+		responseJSON string
+	)
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, site_id, created_at, method, url, status_code, status_text, duration_ms, body_size, error_code, error_message, draft_json, response_json
+		 FROM http_repeater_history
+		 WHERE site_id = ? AND id = ?
+		 LIMIT 1`,
+		siteID, entryID,
+	).Scan(
+		&item.ID, &item.SiteID, &item.CreatedAt, &item.Method, &item.URL,
+		&statusCode, &item.StatusText, &durationMS, &bodySize, &item.ErrorCode, &item.ErrorMessage, &draftJSON, &responseJSON,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if statusCode.Valid {
+		v := int(statusCode.Int64)
+		item.StatusCode = &v
+	}
+	if durationMS.Valid {
+		v := durationMS.Int64
+		item.DurationMS = &v
+	}
+	if bodySize.Valid {
+		v := int(bodySize.Int64)
+		item.BodySize = &v
+	}
+	if !json.Valid([]byte(draftJSON)) {
+		return nil, fmt.Errorf("invalid http_repeater_history draft_json for entry %s", item.ID)
+	}
+	item.Draft = json.RawMessage(draftJSON)
+	if responseJSON != "" {
+		if !json.Valid([]byte(responseJSON)) {
+			return nil, fmt.Errorf("invalid http_repeater_history response_json for entry %s", item.ID)
+		}
+		item.HasResponse = true
+		item.Response = json.RawMessage(responseJSON)
+	}
+	return []HTTPRepeaterHistoryEntry{item}, nil
+}
+
+func (s *Store) listHTTPRepeaterHistoryMetas(ctx context.Context, siteID string, limit int) ([]HTTPRepeaterHistoryEntry, error) {
+	if limit <= 0 || limit > 200 {
+		limit = DefaultHTTPRepeaterHistoryLimit
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, site_id, created_at, method, url, status_code, status_text, duration_ms, body_size, error_code, error_message, draft_json, CASE WHEN response_json != '' THEN 1 ELSE 0 END
+		 FROM http_repeater_history
+		 WHERE site_id = ?
+		 ORDER BY created_at DESC, id DESC
+		 LIMIT ?`,
+		siteID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []HTTPRepeaterHistoryEntry{}
+	for rows.Next() {
+		var (
+			item       HTTPRepeaterHistoryEntry
+			statusCode sql.NullInt64
+			durationMS sql.NullInt64
+			bodySize   sql.NullInt64
+			draftJSON  string
+			hasRespInt int
+		)
+		if err := rows.Scan(
+			&item.ID, &item.SiteID, &item.CreatedAt, &item.Method, &item.URL,
+			&statusCode, &item.StatusText, &durationMS, &bodySize, &item.ErrorCode, &item.ErrorMessage, &draftJSON, &hasRespInt,
+		); err != nil {
+			return nil, err
+		}
+		if statusCode.Valid {
+			v := int(statusCode.Int64)
+			item.StatusCode = &v
+		}
+		if durationMS.Valid {
+			v := durationMS.Int64
+			item.DurationMS = &v
+		}
+		if bodySize.Valid {
+			v := int(bodySize.Int64)
+			item.BodySize = &v
+		}
+		if !json.Valid([]byte(draftJSON)) {
+			return nil, fmt.Errorf("invalid http_repeater_history draft_json for entry %s", item.ID)
+		}
+		item.Draft = json.RawMessage(draftJSON)
+		item.HasResponse = hasRespInt != 0
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) getHTTPRepeaterHistoryResponseJSON(ctx context.Context, siteID, entryID string) (json.RawMessage, error) {
+	var responseJSON string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT response_json
+		 FROM http_repeater_history
+		 WHERE site_id = ? AND id = ?
+		 LIMIT 1`,
+		siteID, entryID,
+	).Scan(&responseJSON)
+	if err != nil {
+		return nil, err
+	}
+	if responseJSON == "" {
+		return nil, nil
+	}
+	if !json.Valid([]byte(responseJSON)) {
+		return nil, fmt.Errorf("invalid http_repeater_history response_json for entry %s", entryID)
+	}
+	return json.RawMessage(responseJSON), nil
 }
 
 func (s *Store) AppendHTTPRepeaterHistory(ctx context.Context, entry HTTPRepeaterHistoryEntry, maxPerSite int) (*HTTPRepeaterHistoryEntry, error) {

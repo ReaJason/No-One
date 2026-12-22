@@ -1887,6 +1887,7 @@ export interface HttpRepeaterHistoryRecord {
   error_code?: string;
   error_message?: string;
   draft: unknown;
+  has_response?: boolean;
   response?: HttpRepeaterSendResponse;
 }
 
@@ -1991,6 +1992,7 @@ export interface JavaContainerHistoryEntry {
   suspicious_count: number;
   duration_ms: number;
   error_message?: string;
+  has_response?: boolean;
   response?: JavaContainerSnapshotResponse;
 }
 
@@ -2068,6 +2070,7 @@ export interface PortScanHistoryEntry {
   udp_probe_count?: number;
   udp_responded_count?: number;
   error_message?: string;
+  has_response?: boolean;
   response?: PortScanReportResponse;
 }
 
@@ -2080,6 +2083,7 @@ export interface PortScanHistoryFilter {
   task_id?: string;
   from?: string;
   to?: string;
+  include_response?: 'all' | 'latest' | 'none';
 }
 
 export interface ProcNetHistoryEntry {
@@ -2095,6 +2099,7 @@ export interface ProcNetHistoryEntry {
   established_count: number;
   duration_ms: number;
   error_message?: string;
+  has_response?: boolean;
   response?: ProcNetResponse;
 }
 

@@ -18,6 +18,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { useVirtualTableRows } from '@/hooks/useVirtualTableRows';
 import type { I18nKey, TranslateFn } from '@/lib/i18n';
 import {
   computeCIDRProgressPercent,
@@ -34,6 +35,7 @@ import type {
   PortScanCIDRTask,
   PortScanHistoryEntry,
 } from '@/types';
+import { LazyRawJsonDetails } from './LazyRawJsonDetails';
 import { PortScanResponseDetail } from './PortScanResponseDetail';
 
 export const CIDR_TASK_STATUS_LABEL_KEY: Record<PortScanCIDRStatus, I18nKey> = {
@@ -78,6 +80,66 @@ const DetailRow: React.FC<{ label: string; value: string; tone?: 'destructive' }
   </div>
 );
 
+interface PortScanCIDRHostRowProps {
+  item: PortScanCIDRHostResult;
+  isSelected: boolean;
+  showEnhanced: boolean;
+  onSelectHost: (host: string) => void;
+  t: TranslateFn;
+}
+
+const PortScanCIDRHostRow = React.memo(function PortScanCIDRHostRow({
+  item,
+  isSelected,
+  showEnhanced,
+  onSelectHost,
+  t,
+}: PortScanCIDRHostRowProps) {
+  const isOk = item.status === 'ok';
+  return (
+    <TableRow data-vrow-id={item.host} className={isSelected ? 'bg-muted/50' : undefined}>
+      <TableCell className="truncate font-mono text-xs">
+        <button
+          type="button"
+          aria-pressed={isSelected}
+          data-testid={`portscan-cidr-host-${item.host}`}
+          onClick={() => onSelectHost(item.host)}
+          className="rounded-sm font-mono text-xs font-medium text-primary outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring/50"
+        >
+          {item.host}
+        </button>
+      </TableCell>
+      <TableCell>
+        <Badge variant={isOk ? 'secondary' : 'destructive'} className="text-[11px]">
+          {isOk ? t('portscan.cidr_host_status_ok') : t('portscan.cidr_host_status_error')}
+        </Badge>
+      </TableCell>
+      <TableCell align="end" className="font-mono tabular-nums">
+        {item.open_count}
+      </TableCell>
+      <TableCell align="end" className="font-mono tabular-nums">
+        {item.checked_count}
+      </TableCell>
+      {showEnhanced && (
+        <>
+          <TableCell align="end" className="font-mono tabular-nums">
+            {item.banner_count ?? 0}
+          </TableCell>
+          <TableCell align="end" className="font-mono tabular-nums">
+            {item.fingerprint_count ?? 0}
+          </TableCell>
+          <TableCell align="end" className="font-mono tabular-nums">
+            {item.udp_probe_count ?? 0}
+          </TableCell>
+        </>
+      )}
+      <TableCell align="end" className="font-mono tabular-nums text-muted-foreground">
+        {`${item.duration_ms} ms`}
+      </TableCell>
+    </TableRow>
+  );
+});
+
 interface CIDRReportBodyProps {
   summary: PortScanCIDRSummary;
   results: readonly PortScanCIDRHostResult[];
@@ -120,6 +182,27 @@ export const CIDRReportBody: React.FC<CIDRReportBodyProps> = ({
           total: summary.totalPorts,
         })
       : String(summary.checkedPorts);
+
+  const {
+    viewportCallbackRef: hostViewportRef,
+    tbodyRef: hostTbodyRef,
+    virtualLayout: hostVirtualLayout,
+  } = useVirtualTableRows({
+    items: results,
+    getItemId: (item) => item.host,
+    estimatedRowHeight: 38,
+    overscan: 16,
+    headerHeight: 40,
+    defaultViewportHeight: 224,
+    resetKey: summary.network,
+  });
+
+  const visibleHostResults = useMemo(
+    () => results.slice(hostVirtualLayout.startIndex, hostVirtualLayout.endIndex),
+    [hostVirtualLayout.endIndex, hostVirtualLayout.startIndex, results]
+  );
+
+  const hostColCount = showEnhanced ? 8 : 5;
 
   return (
     <div className="@container flex flex-col gap-3" data-testid="portscan-cidr-report">
@@ -189,10 +272,28 @@ export const CIDRReportBody: React.FC<CIDRReportBodyProps> = ({
           <ScrollArea
             orientation="both"
             className="max-h-56 rounded-md border border-border"
+            viewportRef={hostViewportRef}
             viewportClassName="pe-4 pb-4"
             viewportProps={{ 'data-testid': 'portscan-cidr-host-scroll' }}
           >
-            <Table containerClassName="overflow-visible">
+            <Table
+              className={cn(showEnhanced ? 'min-w-[680px]' : 'min-w-[460px]', 'table-fixed')}
+              containerClassName="overflow-visible"
+            >
+              <colgroup>
+                <col />
+                <col className="w-24" />
+                <col className="w-20" />
+                <col className="w-24" />
+                {showEnhanced && (
+                  <>
+                    <col className="w-20" />
+                    <col className="w-20" />
+                    <col className="w-20" />
+                  </>
+                )}
+                <col className="w-24" />
+              </colgroup>
               <TableHeader className="sticky top-0 z-10 bg-card">
                 <TableRow>
                   <TableHead>{t('portscan.cidr_col_host')}</TableHead>
@@ -221,58 +322,33 @@ export const CIDRReportBody: React.FC<CIDRReportBodyProps> = ({
                   </TableHead>
                 </TableRow>
               </TableHeader>
-              <TableBody>
-                {results.map((item) => {
-                  const isSelected = item.host === effectiveHost;
-                  const isOk = item.status === 'ok';
-                  return (
-                    <TableRow key={item.host} className={isSelected ? 'bg-muted/50' : undefined}>
-                      <TableCell className="font-mono text-xs">
-                        <button
-                          type="button"
-                          aria-pressed={isSelected}
-                          data-testid={`portscan-cidr-host-${item.host}`}
-                          onClick={() => setSelectedHost(item.host)}
-                          className="rounded-sm font-mono text-xs font-medium text-primary outline-none hover:underline focus-visible:ring-1 focus-visible:ring-ring/50"
-                        >
-                          {item.host}
-                        </button>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={isOk ? 'secondary' : 'destructive'} className="text-[11px]">
-                          {isOk
-                            ? t('portscan.cidr_host_status_ok')
-                            : t('portscan.cidr_host_status_error')}
-                        </Badge>
-                      </TableCell>
-                      <TableCell align="end" className="font-mono tabular-nums">
-                        {item.open_count}
-                      </TableCell>
-                      <TableCell align="end" className="font-mono tabular-nums">
-                        {item.checked_count}
-                      </TableCell>
-                      {showEnhanced && (
-                        <>
-                          <TableCell align="end" className="font-mono tabular-nums">
-                            {item.banner_count ?? 0}
-                          </TableCell>
-                          <TableCell align="end" className="font-mono tabular-nums">
-                            {item.fingerprint_count ?? 0}
-                          </TableCell>
-                          <TableCell align="end" className="font-mono tabular-nums">
-                            {item.udp_probe_count ?? 0}
-                          </TableCell>
-                        </>
-                      )}
-                      <TableCell
-                        align="end"
-                        className="font-mono tabular-nums text-muted-foreground"
-                      >
-                        {`${item.duration_ms} ms`}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
+              <TableBody ref={hostTbodyRef}>
+                {hostVirtualLayout.topSpacerHeight > 0 && (
+                  <tr aria-hidden="true" className="border-0">
+                    <td
+                      colSpan={hostColCount}
+                      style={{ height: hostVirtualLayout.topSpacerHeight, padding: 0 }}
+                    />
+                  </tr>
+                )}
+                {visibleHostResults.map((item) => (
+                  <PortScanCIDRHostRow
+                    key={item.host}
+                    item={item}
+                    isSelected={item.host === effectiveHost}
+                    showEnhanced={showEnhanced}
+                    onSelectHost={setSelectedHost}
+                    t={t}
+                  />
+                ))}
+                {hostVirtualLayout.bottomSpacerHeight > 0 && (
+                  <tr aria-hidden="true" className="border-0">
+                    <td
+                      colSpan={hostColCount}
+                      style={{ height: hostVirtualLayout.bottomSpacerHeight, padding: 0 }}
+                    />
+                  </tr>
+                )}
               </TableBody>
             </Table>
           </ScrollArea>
@@ -358,22 +434,11 @@ export const CIDRReportBody: React.FC<CIDRReportBodyProps> = ({
       )}
 
       {rawReport && (
-        <details
-          className="rounded-md border border-border bg-muted/20 p-2"
-          data-testid="portscan-cidr-raw"
-        >
-          <summary className="cursor-pointer text-xs text-muted-foreground">
-            {t('portscan.raw_json')}
-          </summary>
-          <ScrollArea
-            as="pre"
-            className="mt-2 max-h-56"
-            viewportClassName="pr-4 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text"
-            padContent={false}
-          >
-            {JSON.stringify(rawReport, null, 2)}
-          </ScrollArea>
-        </details>
+        <LazyRawJsonDetails
+          data={rawReport}
+          label={t('portscan.raw_json')}
+          testId="portscan-cidr-raw"
+        />
       )}
     </div>
   );

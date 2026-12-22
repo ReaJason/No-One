@@ -16,6 +16,7 @@ import {
 import type { TranslateFn } from '@/lib/i18n';
 import type { PortScanResponse } from '@/types';
 import { CATEGORY_LABEL_KEY, RiskLevelBadge } from './portScanUi';
+import { LazyRawJsonDetails } from './LazyRawJsonDetails';
 import { PortScanEnhancedSections } from './PortScanEnhancedSections';
 
 interface Props {
@@ -159,22 +160,11 @@ export const PortScanResponseDetail: React.FC<Props> = ({ response, t, className
 
       <PortScanEnhancedSections result={response} t={t} />
 
-      <details
-        className="rounded-md border border-border bg-muted/20 p-2"
-        data-testid="portscan-response-raw"
-      >
-        <summary className="cursor-pointer text-xs text-muted-foreground">
-          {t('portscan.raw_json')}
-        </summary>
-        <ScrollArea
-          as="pre"
-          className="mt-2 max-h-56"
-          viewportClassName="pr-4 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text"
-          padContent={false}
-        >
-          {JSON.stringify(response, null, 2)}
-        </ScrollArea>
-      </details>
+      <LazyRawJsonDetails
+        data={response}
+        label={t('portscan.raw_json')}
+        testId="portscan-response-raw"
+      />
     </div>
   );
 };

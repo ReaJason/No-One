@@ -23,6 +23,7 @@ import {
   isCoarsePointer,
   isForcedColors,
   prefersReducedMotion,
+  sampleSearchMatchIndices,
   scrollScheduler,
   stepThumbLength,
   subscribeSystemScrollbarMode,
@@ -1231,21 +1232,27 @@ export function scrollDocumentToElement(target: HTMLElement | null, topOffsetPx 
   );
 }
 
+const DEFAULT_MAX_COLLECTED_SEARCH_MATCHES = 120;
+
 export function collectDomSearchMatches(
   viewport: HTMLElement | null,
   selector: string,
   currentIndex: number,
   onSelectIndex: (index: number, el: HTMLElement) => void,
-  resolveTag?: (el: HTMLElement) => string | undefined
+  resolveTag?: (el: HTMLElement) => string | undefined,
+  maxMatches = DEFAULT_MAX_COLLECTED_SEARCH_MATCHES
 ): ScrollSearchMatch[] {
   if (!viewport) return [];
-  const marks = Array.from(viewport.querySelectorAll<HTMLElement>(selector));
+  const marks = viewport.querySelectorAll<HTMLElement>(selector);
   if (marks.length === 0) return [];
+  const sampledIndices = sampleSearchMatchIndices(marks.length, maxMatches, currentIndex);
+  if (sampledIndices.length === 0) return [];
   const vRect = viewport.getBoundingClientRect();
   const zoom = getEffectiveCssZoom();
   const totalHeight = Math.max(1, viewport.scrollHeight);
 
-  return marks.map((markEl, idx) => {
+  return sampledIndices.map((markIndex) => {
+    const markEl = marks[markIndex];
     const mRect = markEl.getBoundingClientRect();
     const absTop = (mRect.top - vRect.top) / zoom + viewport.scrollTop + mRect.height / (2 * zoom);
     const ratio = clamp(absTop / totalHeight, 0, 1);
@@ -1272,7 +1279,7 @@ export function collectDomSearchMatches(
     const snippet = extractMatchSnippet(blockText, matchStart, matchText.length, 30, 44);
 
     return {
-      id: `match-${idx}`,
+      id: `match-${markIndex}`,
       ratio,
       before: snippet.before,
       match: snippet.match || matchText,
@@ -1280,13 +1287,13 @@ export function collectDomSearchMatches(
       cutStart: snippet.cutStart,
       cutEnd: snippet.cutEnd,
       tag: resolveTag?.(markEl),
-      current: idx === currentIndex,
+      current: markIndex === currentIndex,
       onSelect: () => {
         scrollElementIntoViewport(viewport, markEl, {
           targetFraction: 0.35,
           durationMs: MATCH_SCROLL_DURATION_MS,
         });
-        onSelectIndex(idx, markEl);
+        onSelectIndex(markIndex, markEl);
       },
     };
   });

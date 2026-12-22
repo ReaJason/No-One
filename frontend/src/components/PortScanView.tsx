@@ -91,6 +91,7 @@ import type {
   PortScanCIDRReport,
   PortScanCIDRTask,
   PortScanHistoryEntry,
+  PortScanReportResponse,
   PortScanResponse,
   RiskPortPreset,
   RiskPortSpec,
@@ -270,6 +271,9 @@ export const PortScanView: React.FC<Props> = ({
 
   const abortRef = useRef<AbortController | null>(null);
   const cidrStartAbortRef = useRef<AbortController | null>(null);
+  const historyResponsesRef = useRef<Map<string, PortScanReportResponse>>(new Map());
+  const historyFetchAbortRef = useRef<AbortController | null>(null);
+  const historyApplySeqRef = useRef(0);
   const siteIdRef = useRef(site.id);
   siteIdRef.current = site.id;
   const hasActiveCidrTaskRef = useRef(false);
@@ -280,12 +284,45 @@ export const PortScanView: React.FC<Props> = ({
     [errorRaw, locale]
   );
 
+  const applyResolvedHistoryResponse = useCallback(
+    (entry: PortScanHistoryEntry, response: PortScanReportResponse | undefined) => {
+      const isCidrEntry = isHistoryCIDREntry(entry);
+      if (response && isPortScanCIDRReport(response)) {
+        setCidrHistoryReport({ report: response, entry });
+        setSelectedCidrTaskId('');
+        setResult(null);
+        setErrorRaw(null);
+        setCidrActionErrorRaw(null);
+        return;
+      }
+      setCidrHistoryReport(null);
+      if (isCidrEntry) {
+        setResult(null);
+        setErrorRaw(entry.error_message || 'port_scan_failed');
+        setCidrActionErrorRaw(entry.error_message || 'port_scan_failed');
+        return;
+      }
+      setCidrActionErrorRaw(null);
+      if (response && isPortScanResponse(response)) {
+        setResult(response);
+        setErrorRaw(null);
+      } else {
+        setResult(null);
+        setErrorRaw(entry.error_message || 'port_scan_failed');
+      }
+    },
+    []
+  );
+
   const applyHistoryEntry = useCallback(
     (
       entry: PortScanHistoryEntry,
       options: { applyFormParams?: boolean; persist?: boolean } = {}
     ) => {
       const { applyFormParams = true, persist = false } = options;
+      historyFetchAbortRef.current?.abort();
+      historyFetchAbortRef.current = null;
+      const applySeq = ++historyApplySeqRef.current;
       const isCidrEntry = isHistoryCIDREntry(entry);
       setSelectedHistoryId(entry.id);
       setActiveView(isCidrEntry ? 'cidr' : 'single');
@@ -322,39 +359,59 @@ export const PortScanView: React.FC<Props> = ({
           queuePreferencesPatch(patch, true);
         }
       }
-      const response = entry.response;
-      if (response && isPortScanCIDRReport(response)) {
-        setCidrHistoryReport({ report: response, entry });
-        setSelectedCidrTaskId('');
-        setResult(null);
-        setErrorRaw(null);
-        setCidrActionErrorRaw(null);
+      const cached = historyResponsesRef.current.get(entry.id) ?? entry.response;
+      if (cached) {
+        historyResponsesRef.current.set(entry.id, cached);
+        applyResolvedHistoryResponse(entry, cached);
         return;
       }
-      setCidrHistoryReport(null);
-      if (isCidrEntry) {
-        setResult(null);
-        setErrorRaw(entry.error_message || 'port_scan_failed');
-        setCidrActionErrorRaw(entry.error_message || 'port_scan_failed');
+      if (entry.has_response !== false && !entry.error_message) {
+        const ctrl = new AbortController();
+        historyFetchAbortRef.current = ctrl;
+        void api
+          .getSitePortScanHistoryEntry(site.id, entry.id, ctrl.signal)
+          .then((res) => {
+            if (
+              historyFetchAbortRef.current !== ctrl ||
+              ctrl.signal.aborted ||
+              historyApplySeqRef.current !== applySeq
+            ) {
+              return;
+            }
+            historyFetchAbortRef.current = null;
+            const fetched = res.entry;
+            if (fetched?.response) {
+              historyResponsesRef.current.set(entry.id, fetched.response);
+            }
+            applyResolvedHistoryResponse(fetched ?? entry, fetched?.response);
+          })
+          .catch((err) => {
+            if (historyFetchAbortRef.current !== ctrl || ctrl.signal.aborted) return;
+            historyFetchAbortRef.current = null;
+            if (err instanceof DOMException && err.name === 'AbortError') return;
+            setErrorRaw(err);
+          });
         return;
       }
-      setCidrActionErrorRaw(null);
-      if (response && isPortScanResponse(response)) {
-        setResult(response);
-        setErrorRaw(null);
-      } else {
-        setResult(null);
-        setErrorRaw(entry.error_message || 'port_scan_failed');
-      }
+      applyResolvedHistoryResponse(entry, undefined);
     },
-    [queuePreferencesPatch]
+    [applyResolvedHistoryResponse, queuePreferencesPatch, site.id]
   );
 
   const loadHistory = useCallback(
-    async (autoSelectLatest = false) => {
+    async (autoSelectLatest = false, prefetchedLatest?: PortScanReportResponse) => {
       try {
-        const res = await api.listSitePortScanHistory(site.id);
+        const includeResponse = prefetchedLatest ? 'none' : autoSelectLatest ? 'latest' : 'none';
+        const res = await api.listSitePortScanHistory(site.id, { includeResponse });
         const list = res.entries ?? [];
+        for (const item of list) {
+          if (item.response) {
+            historyResponsesRef.current.set(item.id, item.response);
+          }
+        }
+        if (prefetchedLatest && list[0]) {
+          historyResponsesRef.current.set(list[0].id, prefetchedLatest);
+        }
         setHistory(list);
         if (autoSelectLatest && list.length > 0 && !hasActiveCidrTaskRef.current) {
           applyHistoryEntry(list[0], {
@@ -374,6 +431,10 @@ export const PortScanView: React.FC<Props> = ({
   useEffect(() => {
     cidrStartAbortRef.current?.abort();
     cidrStartAbortRef.current = null;
+    historyFetchAbortRef.current?.abort();
+    historyFetchAbortRef.current = null;
+    historyApplySeqRef.current++;
+    historyResponsesRef.current.clear();
     initialCidrViewSyncedRef.current = false;
     setHistory([]);
     setSelectedHistoryId('');
@@ -486,6 +547,7 @@ export const PortScanView: React.FC<Props> = ({
     return () => {
       abortRef.current?.abort();
       cidrStartAbortRef.current?.abort();
+      historyFetchAbortRef.current?.abort();
     };
   }, []);
 
@@ -736,6 +798,9 @@ export const PortScanView: React.FC<Props> = ({
     persistFormPreferences(trimmedIp);
 
     abortRef.current?.abort();
+    historyFetchAbortRef.current?.abort();
+    historyFetchAbortRef.current = null;
+    historyApplySeqRef.current++;
     const ctrl = new AbortController();
     abortRef.current = ctrl;
 
@@ -771,7 +836,7 @@ export const PortScanView: React.FC<Props> = ({
         ctrl.signal
       );
       setResult(resp);
-      void loadHistory(true);
+      void loadHistory(true, resp);
       const doneMsg = t('portscan.toast_done', {
         ip: resp.ip,
         open: resp.summary.open_count,

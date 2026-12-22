@@ -1,4 +1,13 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { flushSync } from 'react-dom';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
@@ -30,11 +39,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import {
-  ScrollArea,
-  collectDomSearchMatches,
-  type ScrollSearchMatch,
-} from '@/components/ui/scroll-area';
+import { ScrollArea, type ScrollSearchMatch } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
 import {
   Table,
@@ -46,18 +51,30 @@ import {
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
-import { useI18n, type I18nKey } from '@/lib/i18n';
+import { useI18n, type I18nKey, type TranslateFn } from '@/lib/i18n';
 import {
   buildJavaContainerKpis,
+  buildJavaContainerSearchMatchSpecs,
   buildVisibleComponentTypes,
   componentMatchesEndpointPath,
+  computeVirtualRowLayout,
+  filterIndexedJavaContainerComponents,
+  indexJavaContainerComponents,
   isOrderedPipelineComponent,
   typeBadgeVariant,
+  type IndexedJavaContainerComponent,
   type JavaContainerTypeFilter,
 } from '@/lib/javaContainerHelpers';
+import {
+  animateScrollTo,
+  clamp,
+  prefersReducedMotion,
+  type ScrollAnimationHandle,
+} from '@/lib/scrollManager';
 import { formatLocalDateTime } from '@/lib/time';
 import type {
   JavaContainerComponent,
+  JavaContainerContextInfo,
   JavaContainerHistoryEntry,
   JavaContainerSnapshotResponse,
   JavaContainerSummary,
@@ -85,6 +102,16 @@ const EMPTY_SUMMARY: JavaContainerSummary = {
   suspicious_count: 0,
 };
 
+const EMPTY_SEARCH_MATCHES: ScrollSearchMatch[] = [];
+const ESTIMATED_ROW_HEIGHT = 58;
+const VIRTUAL_OVERSCAN = 12;
+const TABLE_HEADER_HEIGHT = 40;
+const TABLE_BOTTOM_PADDING = 16;
+const DEFAULT_VIEWPORT_HEIGHT = 560;
+const MAX_SCROLL_SEARCH_MATCHES = 120;
+const MATCH_SCROLL_DURATION_MS = 420;
+const FLUSH_SCROLL_JUMP_THRESHOLD = ESTIMATED_ROW_HEIGHT * VIRTUAL_OVERSCAN * 0.6;
+
 const REASON_KEY_MAP: Record<string, I18nKey> = {
   no_class_on_disk: 'jc.reason_no_class_on_disk',
   missing_code_source: 'jc.reason_missing_code_source',
@@ -94,18 +121,6 @@ const REASON_KEY_MAP: Record<string, I18nKey> = {
   bytecode_hook_agent: 'jc.reason_bytecode_hook_agent',
   wildcard_intercept: 'jc.reason_wildcard_intercept',
 };
-
-function shortClassName(fqcn: string): string {
-  const idx = fqcn.lastIndexOf('.');
-  return idx >= 0 ? fqcn.slice(idx + 1) : fqcn;
-}
-
-function shortCodeSource(src?: string): string {
-  if (!src) return '';
-  const cleaned = src.replace(/\/+$/, '');
-  const idx = cleaned.lastIndexOf('/');
-  return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
-}
 
 function renderHighlightedText(text: string, needle: string, groupTag: string): React.ReactNode {
   if (!needle || !text) return text;
@@ -165,28 +180,61 @@ export function JavaContainerView({
   const [removeTarget, setRemoveTarget] = useState<JavaContainerComponent | null>(null);
   const [removing, setRemoving] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
-  const [searchMatches, setSearchMatches] = useState<ScrollSearchMatch[]>([]);
+
+  const [tableViewportEl, setTableViewportEl] = useState<HTMLElement | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(DEFAULT_VIEWPORT_HEIGHT);
+  const [measuredHeights, setMeasuredHeights] = useState<ReadonlyMap<string, number>>(
+    () => new Map()
+  );
 
   const abortRef = useRef<AbortController | null>(null);
+  const historyFetchAbortRef = useRef<AbortController | null>(null);
+  const historyResponsesRef = useRef<Map<string, JavaContainerSnapshotResponse>>(new Map());
   const tableViewportRef = useRef<HTMLElement | null>(null);
-  const loadHistoryRef = useRef<() => Promise<JavaContainerHistoryEntry[]>>(async () => []);
+  const tbodyRef = useRef<HTMLTableSectionElement | null>(null);
+  const measuredHeightsRef = useRef<Map<string, number>>(new Map());
+  const committedScrollTopRef = useRef(0);
+  const lastViewportWidthRef = useRef(0);
+  const matchScrollAnimRef = useRef<ScrollAnimationHandle | null>(null);
 
-  const loadHistory = useCallback(async () => {
-    try {
-      const res = await api.listJavaContainerHistory(site.id, 50);
-      const entries = res.entries ?? [];
-      setHistory(entries);
-      return entries;
-    } catch {
-      return [] as JavaContainerHistoryEntry[];
-    }
-  }, [site.id]);
+  const handleTableViewportRef = useCallback((el: HTMLElement | null) => {
+    tableViewportRef.current = el;
+    setTableViewportEl(el);
+  }, []);
+
+  const loadHistory = useCallback(
+    async (includeResponse: 'latest' | 'none', signal?: AbortSignal) => {
+      try {
+        const res = await api.listJavaContainerHistory(
+          site.id,
+          { limit: 50, includeResponse },
+          signal
+        );
+        if (signal?.aborted) return [] as JavaContainerHistoryEntry[];
+        const entries = res.entries ?? [];
+        for (const item of entries) {
+          if (item.response) {
+            historyResponsesRef.current.set(item.id, item.response);
+          }
+        }
+        setHistory(entries);
+        return entries;
+      } catch {
+        return [] as JavaContainerHistoryEntry[];
+      }
+    },
+    [site.id]
+  );
+
+  const loadHistoryRef = useRef(loadHistory);
   loadHistoryRef.current = loadHistory;
 
   const handleScan = useCallback(
     async (overrideCtx?: string) => {
       if (offlineCachedMode) return;
       abortRef.current?.abort();
+      historyFetchAbortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
       setLoading(true);
@@ -197,8 +245,10 @@ export function JavaContainerView({
         if (ctrl.signal.aborted) return;
         setSnapshot(res);
         setActiveHistoryId('');
-        const entries = await loadHistory();
-        if (entries.length > 0 && entries[0].response) {
+        const entries = await loadHistory('none', ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        if (entries.length > 0 && (entries[0].has_response || Boolean(entries[0].response))) {
+          historyResponsesRef.current.set(entries[0].id, res);
           setActiveHistoryId(entries[0].id);
         }
         onCacheSummaryChange?.();
@@ -211,19 +261,22 @@ export function JavaContainerView({
     },
     [contextFilter, loadHistory, locale, offlineCachedMode, onCacheSummaryChange, site.id]
   );
+
   useEffect(() => {
     let active = true;
+    const ctrl = new AbortController();
+    historyFetchAbortRef.current?.abort();
+    historyResponsesRef.current.clear();
     setSnapshot(null);
     setHistory([]);
     setActiveHistoryId('');
     setErrorInfo(null);
     setHistoryLoaded(false);
     void (async () => {
-      // Load only local history here. Container traversal must always be an
-      // explicit operator action (the Scan button); changing the context
-      // dropdown filters the loaded snapshot locally.
-      const entries = await loadHistoryRef.current();
-      if (!active) return;
+      // Load only local history metadata plus the latest snapshot response here.
+      // Container traversal must always remain an explicit operator action.
+      const entries = await loadHistoryRef.current('latest', ctrl.signal);
+      if (!active || ctrl.signal.aborted) return;
       setHistoryLoaded(true);
       const latestWithResp = entries.find((item) => Boolean(item.response));
       if (latestWithResp?.response) {
@@ -233,7 +286,9 @@ export function JavaContainerView({
     })();
     return () => {
       active = false;
+      ctrl.abort();
       abortRef.current?.abort();
+      historyFetchAbortRef.current?.abort();
     };
   }, [site.id, offlineCachedMode]);
 
@@ -241,12 +296,36 @@ export function JavaContainerView({
     (entryId: string) => {
       setActiveHistoryId(entryId);
       const found = history.find((item) => item.id === entryId);
-      if (found?.response) {
-        setSnapshot(found.response);
+      const cached = historyResponsesRef.current.get(entryId) ?? found?.response;
+      if (cached) {
+        historyFetchAbortRef.current?.abort();
+        setSnapshot(cached);
         setErrorInfo(null);
+        return;
       }
+      if (found && found.has_response === false) {
+        return;
+      }
+      historyFetchAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      historyFetchAbortRef.current = ctrl;
+      void (async () => {
+        try {
+          const res = await api.listJavaContainerHistory(site.id, { entryId }, ctrl.signal);
+          if (ctrl.signal.aborted) return;
+          const loaded = res.entries?.[0];
+          if (loaded?.response) {
+            historyResponsesRef.current.set(entryId, loaded.response);
+            setSnapshot(loaded.response);
+            setErrorInfo(null);
+          }
+        } catch (err) {
+          if (ctrl.signal.aborted) return;
+          setErrorInfo(classifyError(err, locale));
+        }
+      })();
     },
-    [history]
+    [history, locale, site.id]
   );
 
   const handleConfirmRemove = useCallback(async () => {
@@ -275,8 +354,9 @@ export function JavaContainerView({
         3500
       );
       setRemoveTarget(null);
-      const entries = await loadHistory();
-      if (entries.length > 0 && entries[0].response) {
+      const entries = await loadHistory('none');
+      if (entries.length > 0 && (entries[0].has_response || Boolean(entries[0].response))) {
+        historyResponsesRef.current.set(entries[0].id, res);
         setActiveHistoryId(entries[0].id);
       }
       onCacheSummaryChange?.();
@@ -309,72 +389,229 @@ export function JavaContainerView({
     [t]
   );
 
-  const filteredComponents = useMemo(() => {
-    const items = snapshot?.components ?? [];
-    const needle = search.trim().toLowerCase();
-    return items.filter((comp) => {
-      if (typeFilter !== 'all' && comp.type !== typeFilter) return false;
-      if (suspiciousOnly && !comp.suspicious) return false;
-      if (!needle) return true;
-      const hay = [
-        comp.name,
-        comp.class_name,
-        comp.instance_class ?? '',
-        comp.context_path,
-        comp.scope,
-        comp.class_loader ?? '',
-        comp.code_source ?? '',
-        comp.class_sha256 ?? '',
-        ...(comp.url_patterns ?? []),
-        ...(comp.servlet_names ?? []),
-        ...(comp.interfaces ?? []),
-        ...(comp.anomaly_reasons ?? []),
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(needle);
-    });
-  }, [search, snapshot, suspiciousOnly, typeFilter]);
+  const handleSelectRow = useCallback((id: string) => {
+    setSelectedId(id);
+  }, []);
+
+  const handleRequestRemove = useCallback((comp: JavaContainerComponent) => {
+    setRemoveTarget(comp);
+  }, []);
+
+  const indexedComponents = useMemo(
+    () => indexJavaContainerComponents(snapshot?.components ?? []),
+    [snapshot]
+  );
+
+  const componentById = useMemo(() => {
+    const map = new Map<string, JavaContainerComponent>();
+    for (const item of indexedComponents) {
+      map.set(item.comp.id, item.comp);
+    }
+    return map;
+  }, [indexedComponents]);
 
   const searchTrimmed = search.trim();
 
+  const filteredItems = useMemo(
+    () =>
+      filterIndexedJavaContainerComponents(
+        indexedComponents,
+        typeFilter,
+        suspiciousOnly,
+        searchTrimmed
+      ),
+    [indexedComponents, searchTrimmed, suspiciousOnly, typeFilter]
+  );
+
+  const visibleContexts = useMemo(
+    () => (snapshot?.contexts ?? []).filter((ctx) => !contextFilter || ctx.path === contextFilter),
+    [contextFilter, snapshot]
+  );
+
+  useEffect(() => {
+    measuredHeightsRef.current.clear();
+    setMeasuredHeights(new Map());
+  }, [snapshot]);
+
   useEffect(() => {
     setActiveMatchIdx(0);
+    if (tableViewportRef.current) {
+      tableViewportRef.current.scrollTop = 0;
+    }
+    committedScrollTopRef.current = 0;
+    setScrollTop(0);
   }, [contextFilter, searchTrimmed, snapshot, suspiciousOnly, typeFilter]);
 
   useEffect(() => {
-    const vp = tableViewportRef.current;
-    if (!vp || !searchTrimmed || filteredComponents.length === 0) {
-      setSearchMatches([]);
-      return;
+    const el = tableViewportEl;
+    if (!el) return;
+
+    const initialH = el.clientHeight;
+    const initialW = el.clientWidth;
+    if (initialH > 0) {
+      setViewportHeight((prev) => (Math.abs(prev - initialH) > 1 ? initialH : prev));
     }
-    const collect = () => {
-      const next = collectDomSearchMatches(
-        vp,
-        'mark[data-jc-scroll-match="true"]',
-        activeMatchIdx,
-        (idx) => setActiveMatchIdx(idx),
-        (el) => el.getAttribute('data-jc-match-tag') ?? undefined
-      );
-      setSearchMatches(next);
+    if (initialW > 0) {
+      lastViewportWidthRef.current = initialW;
+    }
+
+    let rafId = 0;
+    const onScroll = () => {
+      const nextTop = el.scrollTop;
+      // Commit large jumps (such as scrollbar thumb dragging) synchronously so
+      // target rows mount before ScrollArea resolves data-scroll-group labels.
+      if (Math.abs(nextTop - committedScrollTopRef.current) > FLUSH_SCROLL_JUMP_THRESHOLD) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        committedScrollTopRef.current = nextTop;
+        flushSync(() => {
+          setScrollTop(nextTop);
+        });
+        return;
+      }
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const latestTop = el.scrollTop;
+        committedScrollTopRef.current = latestTop;
+        setScrollTop(latestTop);
+      });
     };
-    const rafId = requestAnimationFrame(collect);
+
+    el.addEventListener('scroll', onScroll, { passive: true });
+
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(collect);
-      ro.observe(vp);
-      if (vp.firstElementChild) ro.observe(vp.firstElementChild);
+      ro = new ResizeObserver(() => {
+        const nextH = el.clientHeight;
+        const nextW = el.clientWidth;
+        // Preserve last valid dimensions while KeepAliveTabPanel hides this tab.
+        if (nextH > 0) {
+          setViewportHeight((prev) => (Math.abs(prev - nextH) > 1 ? nextH : prev));
+        }
+        if (nextW > 0) {
+          if (
+            lastViewportWidthRef.current > 0 &&
+            Math.abs(nextW - lastViewportWidthRef.current) > 4
+          ) {
+            measuredHeightsRef.current.clear();
+            setMeasuredHeights(new Map());
+          }
+          lastViewportWidthRef.current = nextW;
+        }
+      });
+      ro.observe(el);
     }
-    return () => {
-      cancelAnimationFrame(rafId);
-      ro?.disconnect();
-    };
-  }, [activeMatchIdx, filteredComponents, searchTrimmed]);
 
-  const selectedComp = useMemo(() => {
-    if (!selectedId) return null;
-    return snapshot?.components.find((c) => c.id === selectedId) ?? null;
-  }, [selectedId, snapshot]);
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      if (rafId) cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      matchScrollAnimRef.current?.cancel();
+      matchScrollAnimRef.current = null;
+    };
+  }, [tableViewportEl]);
+
+  const virtualLayout = useMemo(
+    () =>
+      computeVirtualRowLayout({
+        count: filteredItems.length,
+        getRowHeight: (index) =>
+          measuredHeights.get(filteredItems[index].comp.id) ?? ESTIMATED_ROW_HEIGHT,
+        scrollTop,
+        viewportHeight,
+        overscan: VIRTUAL_OVERSCAN,
+        headerHeight: TABLE_HEADER_HEIGHT,
+      }),
+    [filteredItems, measuredHeights, scrollTop, viewportHeight]
+  );
+
+  useLayoutEffect(() => {
+    const tbody = tbodyRef.current;
+    if (!tbody || filteredItems.length === 0) return;
+    const rows = tbody.querySelectorAll<HTMLTableRowElement>('tr[data-jc-row-id]');
+    let totalDelta = 0;
+    for (const rowEl of rows) {
+      const id = rowEl.dataset.jcRowId;
+      if (!id) continue;
+      const h = rowEl.offsetHeight;
+      // Ignore zero-height measurements while KeepAliveTabPanel skips layout.
+      if (h <= 0) continue;
+      const prev = measuredHeightsRef.current.get(id);
+      if (prev === undefined || Math.abs(prev - h) > 1) {
+        measuredHeightsRef.current.set(id, h);
+        totalDelta += Math.abs((prev ?? ESTIMATED_ROW_HEIGHT) - h);
+      }
+    }
+    if (totalDelta > 2) {
+      setMeasuredHeights(new Map(measuredHeightsRef.current));
+    }
+  }, [filteredItems, measuredHeights, virtualLayout.startIndex, virtualLayout.endIndex]);
+
+  const totalScrollHeight = Math.max(
+    viewportHeight,
+    TABLE_HEADER_HEIGHT + virtualLayout.totalBodyHeight + TABLE_BOTTOM_PADDING
+  );
+
+  const searchMatchSpecs = useMemo(
+    () =>
+      buildJavaContainerSearchMatchSpecs({
+        items: filteredItems,
+        searchNeedle: searchTrimmed,
+        offsets: virtualLayout.offsets,
+        totalScrollHeight,
+        headerHeight: TABLE_HEADER_HEIGHT,
+        maxTicks: MAX_SCROLL_SEARCH_MATCHES,
+      }),
+    [filteredItems, searchTrimmed, totalScrollHeight, virtualLayout.offsets]
+  );
+
+  const searchMatches = useMemo<ScrollSearchMatch[]>(() => {
+    if (searchMatchSpecs.length === 0) return EMPTY_SEARCH_MATCHES;
+    return searchMatchSpecs.map((spec, idx) => ({
+      id: spec.id,
+      ratio: spec.ratio,
+      before: spec.before,
+      match: spec.match,
+      after: spec.after,
+      cutStart: spec.cutStart,
+      cutEnd: spec.cutEnd,
+      tag: spec.tag,
+      current: idx === activeMatchIdx,
+      onSelect: () => {
+        const vp = tableViewportRef.current;
+        if (vp) {
+          const rowTop = virtualLayout.offsets[spec.rowIndex] ?? 0;
+          const desiredOffset = vp.clientHeight * 0.35;
+          const maxScroll = Math.max(0, vp.scrollHeight - vp.clientHeight);
+          const targetTop = clamp(TABLE_HEADER_HEIGHT + rowTop - desiredOffset, 0, maxScroll);
+          matchScrollAnimRef.current?.cancel();
+          matchScrollAnimRef.current = animateScrollTo(
+            () => vp.scrollTop,
+            (value) => {
+              vp.scrollTop = value;
+            },
+            targetTop,
+            MATCH_SCROLL_DURATION_MS,
+            prefersReducedMotion()
+          );
+        }
+        setActiveMatchIdx(idx);
+      },
+    }));
+  }, [activeMatchIdx, searchMatchSpecs, virtualLayout.offsets]);
+
+  const renderedItems = useMemo(
+    () => filteredItems.slice(virtualLayout.startIndex, virtualLayout.endIndex),
+    [filteredItems, virtualLayout.endIndex, virtualLayout.startIndex]
+  );
+
+  const selectedComp = useMemo(
+    () => (selectedId ? (componentById.get(selectedId) ?? null) : null),
+    [componentById, selectedId]
+  );
 
   const summary = snapshot?.summary ?? EMPTY_SUMMARY;
 
@@ -388,7 +625,8 @@ export function JavaContainerView({
     ? componentMatchesEndpointPath(removeTarget, site.endpoint)
     : false;
 
-  const hasFilters = typeFilter !== 'all' || suspiciousOnly || search.trim().length > 0;
+  const hasFilters = typeFilter !== 'all' || suspiciousOnly || searchTrimmed.length > 0;
+  const removeGloballyDisabled = offlineCachedMode || removing;
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
@@ -552,104 +790,7 @@ export function JavaContainerView({
       </div>
 
       {snapshot && snapshot.contexts.length > 0 && (
-        <ScrollArea
-          className="max-h-72 shrink-0 border-b border-border bg-card"
-          viewportClassName="flex flex-col gap-2 px-4 py-3"
-          data-testid="java-container-context-details"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-foreground">
-              {t('jc.context_details_title')}
-            </span>
-            <span className="text-[11px] text-muted-foreground">
-              {t('jc.contexts_count', {
-                count: snapshot.contexts.filter(
-                  (ctx) => !contextFilter || ctx.path === contextFilter
-                ).length,
-              })}
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
-            {snapshot.contexts
-              .filter((ctx) => !contextFilter || ctx.path === contextFilter)
-              .map((ctx) => (
-                <div
-                  key={ctx.path}
-                  className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/20 p-2"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-xs font-semibold text-foreground">
-                      {ctx.path}
-                    </span>
-                    {ctx.state && <Badge variant="outline">{ctx.state}</Badge>}
-                    {(ctx.effective_major_version ?? 0) > 0 && (
-                      <Badge variant="secondary">
-                        {`Servlet ${ctx.effective_major_version}.${ctx.effective_minor_version ?? 0}`}
-                      </Badge>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 gap-1 text-xs text-muted-foreground sm:grid-cols-2">
-                    <span className="break-all">
-                      {`${t('jc.ctx_doc_base')}: ${ctx.doc_base || '-'}`}
-                    </span>
-                    <span className="break-all">
-                      {`${t('jc.ctx_display_name')}: ${ctx.display_name || '-'}`}
-                    </span>
-                  </div>
-                  {(ctx.welcome_files?.length ?? 0) > 0 && (
-                    <div className="flex flex-wrap items-center gap-1">
-                      <span className="text-[11px] text-muted-foreground">
-                        {t('jc.ctx_welcome_files')}:
-                      </span>
-                      {(ctx.welcome_files ?? []).map((name) => (
-                        <Badge key={name} variant="outline" className="font-mono text-[11px]">
-                          {name}
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
-                  {ctx.init_params && Object.keys(ctx.init_params).length > 0 && (
-                    <details className="rounded border border-border/60 bg-background/60 px-2 py-1">
-                      <summary className="cursor-pointer text-[11px] font-medium text-foreground">
-                        {`${t('jc.ctx_init_params')} (${Object.keys(ctx.init_params).length})`}
-                      </summary>
-                      <ScrollArea
-                        className="max-h-28"
-                        viewportClassName="flex flex-col gap-1 pt-1 pr-4 font-mono text-[11px]"
-                      >
-                        {Object.entries(ctx.init_params).map(([key, value]) => (
-                          <div key={key} className="break-all">
-                            <span className="font-semibold text-foreground">{key}</span>
-                            <span className="text-muted-foreground"> = </span>
-                            <span className="text-foreground">{value}</span>
-                          </div>
-                        ))}
-                      </ScrollArea>
-                    </details>
-                  )}
-                  {ctx.attributes && Object.keys(ctx.attributes).length > 0 && (
-                    <details className="rounded border border-border/60 bg-background/60 px-2 py-1">
-                      <summary className="cursor-pointer text-[11px] font-medium text-foreground">
-                        {`${t('jc.ctx_attributes')} (${Object.keys(ctx.attributes).length})`}
-                      </summary>
-                      <ScrollArea
-                        className="max-h-28"
-                        viewportClassName="flex flex-col gap-1 pt-1 pr-4 font-mono text-[11px]"
-                      >
-                        {Object.entries(ctx.attributes).map(([key, value]) => (
-                          <div key={key} className="break-all">
-                            <span className="font-semibold text-foreground">{key}</span>
-                            <span className="text-muted-foreground"> = </span>
-                            <span className="text-foreground">{value}</span>
-                          </div>
-                        ))}
-                      </ScrollArea>
-                    </details>
-                  )}
-                </div>
-              ))}
-          </div>
-        </ScrollArea>
+        <ContextDetailsStrip contexts={visibleContexts} t={t} />
       )}
 
       {errorInfo && (
@@ -716,7 +857,7 @@ export function JavaContainerView({
                 description={t('jc.no_components_in_snapshot')}
               />
             </ScrollArea>
-          ) : filteredComponents.length === 0 && snapshot ? (
+          ) : filteredItems.length === 0 && snapshot ? (
             <ScrollArea
               className="min-h-0 flex-1"
               viewportClassName="flex min-h-full items-center justify-center p-6"
@@ -746,13 +887,20 @@ export function JavaContainerView({
             <ScrollArea
               orientation="both"
               className="min-h-0 flex-1"
-              viewportRef={tableViewportRef}
+              viewportRef={handleTableViewportRef}
               viewportClassName="pr-4 pb-4"
               viewportProps={{ 'data-testid': 'java-container-table-scroll' }}
               searchMatches={searchMatches}
               groupSelector="tr[data-scroll-group]"
             >
-              <Table containerClassName="overflow-visible">
+              <Table className="min-w-[640px] table-fixed" containerClassName="overflow-visible">
+                <colgroup>
+                  <col style={{ width: '156px' }} />
+                  <col style={{ width: 'calc((100% - 312px) * 0.44)' }} />
+                  <col style={{ width: 'calc((100% - 312px) * 0.28)' }} />
+                  <col style={{ width: 'calc((100% - 312px) * 0.28)' }} />
+                  <col style={{ width: '156px' }} />
+                </colgroup>
                 <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
                   <TableRow>
                     <TableHead>{t('jc.col_type')}</TableHead>
@@ -762,190 +910,32 @@ export function JavaContainerView({
                     <TableHead align="end">{t('jc.col_actions')}</TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableBody>
-                  {filteredComponents.map((comp) => {
-                    const active = selectedId === comp.id;
-                    const displayClass = comp.instance_class || comp.class_name;
-                    const groupLabel =
-                      comp.scope !== 'context' ? comp.scope : comp.context_path || '/';
-                    const displayName = comp.name || shortClassName(displayClass);
-                    const originMeta = `${shortClassName(comp.class_loader || '')}${
-                      comp.code_source ? ` · ${shortCodeSource(comp.code_source)}` : ''
-                    }`;
-                    return (
-                      <TableRow
-                        key={comp.id}
-                        data-testid={`java-container-row-${comp.type}-${comp.name}`}
-                        data-scroll-group={groupLabel}
-                        data-scroll-match-context="true"
-                        className={cn(
-                          'cursor-pointer',
-                          active && 'bg-accent/50',
-                          comp.suspicious && 'bg-destructive/5'
-                        )}
-                        onClick={() => setSelectedId(comp.id)}
-                      >
-                        <TableCell className="whitespace-nowrap align-top">
-                          <div className="flex flex-col items-start gap-1">
-                            <Badge variant={typeBadgeVariant(comp.type)}>
-                              {comp.type}
-                              {isOrderedPipelineComponent(comp.type) ? ` #${comp.order}` : ''}
-                            </Badge>
-                            <span className="font-mono text-xs text-muted-foreground">
-                              {renderHighlightedText(groupLabel, searchTrimmed, groupLabel)}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell className="align-top">
-                          <div className="flex min-w-0 flex-col gap-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-mono text-xs font-semibold text-foreground">
-                                {renderHighlightedText(displayName, searchTrimmed, groupLabel)}
-                              </span>
-                              {comp.is_basic && (
-                                <Badge variant="outline">{t('jc.basic_valve')}</Badge>
-                              )}
-                              {comp.active_endpoint && (
-                                <Badge variant="secondary">{t('jc.active_endpoint')}</Badge>
-                              )}
-                            </div>
-                            <span className="break-all font-mono text-xs text-muted-foreground">
-                              {renderHighlightedText(displayClass, searchTrimmed, groupLabel)}
-                            </span>
-                          </div>
-                        </TableCell>
-                        <TableCell className="align-top">
-                          <div className="flex flex-wrap gap-1">
-                            {(comp.url_patterns ?? []).map((pat) => (
-                              <Badge
-                                key={pat}
-                                variant="outline"
-                                className="max-w-64 font-mono text-xs"
-                                title={pat}
-                              >
-                                <span className="truncate">
-                                  {renderHighlightedText(pat, searchTrimmed, groupLabel)}
-                                </span>
-                              </Badge>
-                            ))}
-                            {(comp.servlet_names ?? []).map((sn) => {
-                              const label = `servlet:${sn}`;
-                              return (
-                                <Badge
-                                  key={sn}
-                                  variant="secondary"
-                                  className="max-w-64 font-mono text-xs"
-                                  title={sn}
-                                >
-                                  <span className="truncate">
-                                    {renderHighlightedText(label, searchTrimmed, groupLabel)}
-                                  </span>
-                                </Badge>
-                              );
-                            })}
-                            {comp.type === 'listener' &&
-                              (comp.interfaces ?? []).slice(0, 2).map((iface) => {
-                                const shortIface = shortClassName(iface);
-                                return (
-                                  <Badge
-                                    key={iface}
-                                    variant="outline"
-                                    className="max-w-64 font-mono text-xs"
-                                    title={iface}
-                                  >
-                                    <span className="truncate">
-                                      {renderHighlightedText(shortIface, searchTrimmed, groupLabel)}
-                                    </span>
-                                  </Badge>
-                                );
-                              })}
-                            {comp.type === 'valve' && (
-                              <Badge
-                                variant="outline"
-                                className="max-w-64 font-mono text-xs"
-                                title={`${comp.scope}:${comp.context_path}`}
-                              >
-                                <span className="truncate">
-                                  {renderHighlightedText(
-                                    `${comp.scope}:${comp.context_path}`,
-                                    searchTrimmed,
-                                    groupLabel
-                                  )}
-                                </span>
-                              </Badge>
-                            )}
-                          </div>
-                        </TableCell>
-                        <TableCell className="align-top">
-                          <div className="flex flex-col items-start gap-1">
-                            <div className="flex flex-wrap items-center gap-1">
-                              {comp.class_on_disk ? (
-                                <Badge variant="outline" className="gap-1 text-xs">
-                                  <HugeiconsIcon
-                                    icon={CheckmarkCircle02Icon}
-                                    strokeWidth={2}
-                                    className="size-3 text-status-ok"
-                                  />
-                                  {t('jc.on_disk')}
-                                </Badge>
-                              ) : (
-                                <Badge variant="destructive" className="gap-1 text-xs">
-                                  <HugeiconsIcon
-                                    icon={Alert02Icon}
-                                    strokeWidth={2}
-                                    className="size-3"
-                                  />
-                                  {t('jc.in_memory')}
-                                </Badge>
-                              )}
-                              {(comp.anomaly_reasons ?? [])
-                                .filter((r) => r !== 'no_class_on_disk')
-                                .map((reason) => (
-                                  <Badge key={reason} variant="destructive" className="text-xs">
-                                    {REASON_KEY_MAP[reason] ? t(REASON_KEY_MAP[reason]) : reason}
-                                  </Badge>
-                                ))}
-                            </div>
-                            {(comp.class_loader || comp.code_source) && (
-                              <span className="max-w-64 truncate font-mono text-xs text-muted-foreground">
-                                {renderHighlightedText(originMeta, searchTrimmed, groupLabel)}
-                              </span>
-                            )}
-                          </div>
-                        </TableCell>
-                        <TableCell
-                          align="end"
-                          className="whitespace-nowrap align-top"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="flex items-center justify-end gap-1">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => setSelectedId(comp.id)}
-                            >
-                              {t('jc.inspect')}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={offlineCachedMode || removing || comp.is_basic}
-                              title={comp.is_basic ? t('jc.basic_valve_tooltip') : undefined}
-                              data-testid={`java-container-remove-${comp.type}-${comp.name}`}
-                              onClick={() => setRemoveTarget(comp)}
-                            >
-                              <HugeiconsIcon
-                                icon={Delete02Icon}
-                                strokeWidth={2}
-                                data-icon="inline-start"
-                              />
-                              {t('jc.remove')}
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
+                <TableBody ref={tbodyRef}>
+                  {virtualLayout.topSpacerHeight > 0 && (
+                    <tr aria-hidden="true" style={{ height: `${virtualLayout.topSpacerHeight}px` }}>
+                      <td colSpan={5} className="border-0 p-0" />
+                    </tr>
+                  )}
+                  {renderedItems.map((item) => (
+                    <JavaContainerTableRow
+                      key={item.comp.id}
+                      item={item}
+                      active={selectedId === item.comp.id}
+                      searchNeedle={searchTrimmed}
+                      removeDisabled={removeGloballyDisabled || item.comp.is_basic}
+                      t={t}
+                      onSelect={handleSelectRow}
+                      onRequestRemove={handleRequestRemove}
+                    />
+                  ))}
+                  {virtualLayout.bottomSpacerHeight > 0 && (
+                    <tr
+                      aria-hidden="true"
+                      style={{ height: `${virtualLayout.bottomSpacerHeight}px` }}
+                    >
+                      <td colSpan={5} className="border-0 p-0" />
+                    </tr>
+                  )}
                 </TableBody>
               </Table>
             </ScrollArea>
@@ -1171,6 +1161,289 @@ export function JavaContainerView({
     </div>
   );
 }
+
+const LazyContextMapDetails = memo(function LazyContextMapDetails({
+  title,
+  entries,
+}: {
+  title: string;
+  entries: ReadonlyArray<[string, string]>;
+}) {
+  const [open, setOpen] = useState(false);
+  if (entries.length === 0) return null;
+  return (
+    <details
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+      className="rounded border border-border/60 bg-background/60 px-2 py-1"
+    >
+      <summary className="cursor-pointer text-[11px] font-medium text-foreground">
+        {`${title} (${entries.length})`}
+      </summary>
+      {open && (
+        <ScrollArea
+          className="max-h-28"
+          viewportClassName="flex flex-col gap-1 pt-1 pr-4 font-mono text-[11px]"
+        >
+          {entries.map(([key, value]) => (
+            <div key={key} className="break-all">
+              <span className="font-semibold text-foreground">{key}</span>
+              <span className="text-muted-foreground"> = </span>
+              <span className="text-foreground">{value}</span>
+            </div>
+          ))}
+        </ScrollArea>
+      )}
+    </details>
+  );
+});
+
+const ContextDetailsStrip = memo(function ContextDetailsStrip({
+  contexts,
+  t,
+}: {
+  contexts: ReadonlyArray<JavaContainerContextInfo>;
+  t: TranslateFn;
+}) {
+  return (
+    <ScrollArea
+      className="max-h-72 shrink-0 border-b border-border bg-card"
+      viewportClassName="flex flex-col gap-2 px-4 py-3"
+      data-testid="java-container-context-details"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs font-semibold text-foreground">
+          {t('jc.context_details_title')}
+        </span>
+        <span className="text-[11px] text-muted-foreground">
+          {t('jc.contexts_count', { count: contexts.length })}
+        </span>
+      </div>
+      <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+        {contexts.map((ctx) => {
+          const initEntries = ctx.init_params ? Object.entries(ctx.init_params) : [];
+          const attrEntries = ctx.attributes ? Object.entries(ctx.attributes) : [];
+          return (
+            <div
+              key={ctx.path}
+              className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/20 p-2"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-xs font-semibold text-foreground">{ctx.path}</span>
+                {ctx.state && <Badge variant="outline">{ctx.state}</Badge>}
+                {(ctx.effective_major_version ?? 0) > 0 && (
+                  <Badge variant="secondary">
+                    {`Servlet ${ctx.effective_major_version}.${ctx.effective_minor_version ?? 0}`}
+                  </Badge>
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-1 text-xs text-muted-foreground sm:grid-cols-2">
+                <span className="break-all">
+                  {`${t('jc.ctx_doc_base')}: ${ctx.doc_base || '-'}`}
+                </span>
+                <span className="break-all">
+                  {`${t('jc.ctx_display_name')}: ${ctx.display_name || '-'}`}
+                </span>
+              </div>
+              {(ctx.welcome_files?.length ?? 0) > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-[11px] text-muted-foreground">
+                    {t('jc.ctx_welcome_files')}:
+                  </span>
+                  {(ctx.welcome_files ?? []).map((name) => (
+                    <Badge key={name} variant="outline" className="font-mono text-[11px]">
+                      {name}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+              <LazyContextMapDetails title={t('jc.ctx_init_params')} entries={initEntries} />
+              <LazyContextMapDetails title={t('jc.ctx_attributes')} entries={attrEntries} />
+            </div>
+          );
+        })}
+      </div>
+    </ScrollArea>
+  );
+});
+
+const JavaContainerTableRow = memo(function JavaContainerTableRow({
+  item,
+  active,
+  searchNeedle,
+  removeDisabled,
+  t,
+  onSelect,
+  onRequestRemove,
+}: {
+  item: IndexedJavaContainerComponent;
+  active: boolean;
+  searchNeedle: string;
+  removeDisabled: boolean;
+  t: TranslateFn;
+  onSelect: (id: string) => void;
+  onRequestRemove: (comp: JavaContainerComponent) => void;
+}) {
+  const {
+    comp,
+    displayClass,
+    groupLabel,
+    displayName,
+    originMeta,
+    shortListenerInterfaces,
+    valveScopeLabel,
+    visibleAnomalies,
+  } = item;
+
+  return (
+    <TableRow
+      data-jc-row-id={comp.id}
+      data-testid={`java-container-row-${comp.type}-${comp.name}`}
+      data-scroll-group={groupLabel}
+      data-scroll-match-context="true"
+      className={cn(
+        'cursor-pointer',
+        active && 'bg-accent/50',
+        comp.suspicious && 'bg-destructive/5'
+      )}
+      onClick={() => onSelect(comp.id)}
+    >
+      <TableCell className="whitespace-nowrap align-top">
+        <div className="flex min-w-0 flex-col items-start gap-1">
+          <Badge variant={typeBadgeVariant(comp.type)}>
+            {comp.type}
+            {isOrderedPipelineComponent(comp.type) ? ` #${comp.order}` : ''}
+          </Badge>
+          <span
+            className="max-w-full truncate font-mono text-xs text-muted-foreground"
+            title={groupLabel}
+          >
+            {renderHighlightedText(groupLabel, searchNeedle, groupLabel)}
+          </span>
+        </div>
+      </TableCell>
+      <TableCell className="align-top">
+        <div className="flex min-w-0 flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="break-all font-mono text-xs font-semibold text-foreground">
+              {renderHighlightedText(displayName, searchNeedle, groupLabel)}
+            </span>
+            {comp.is_basic && <Badge variant="outline">{t('jc.basic_valve')}</Badge>}
+            {comp.active_endpoint && <Badge variant="secondary">{t('jc.active_endpoint')}</Badge>}
+          </div>
+          <span className="break-all font-mono text-xs text-muted-foreground">
+            {renderHighlightedText(displayClass, searchNeedle, groupLabel)}
+          </span>
+        </div>
+      </TableCell>
+      <TableCell className="align-top">
+        <div className="flex flex-wrap gap-1">
+          {(comp.url_patterns ?? []).map((pat) => (
+            <Badge key={pat} variant="outline" className="max-w-full font-mono text-xs" title={pat}>
+              <span className="truncate">
+                {renderHighlightedText(pat, searchNeedle, groupLabel)}
+              </span>
+            </Badge>
+          ))}
+          {(comp.servlet_names ?? []).map((sn) => {
+            const label = `servlet:${sn}`;
+            return (
+              <Badge
+                key={sn}
+                variant="secondary"
+                className="max-w-full font-mono text-xs"
+                title={sn}
+              >
+                <span className="truncate">
+                  {renderHighlightedText(label, searchNeedle, groupLabel)}
+                </span>
+              </Badge>
+            );
+          })}
+          {shortListenerInterfaces.map((chip) => (
+            <Badge
+              key={chip.full}
+              variant="outline"
+              className="max-w-full font-mono text-xs"
+              title={chip.full}
+            >
+              <span className="truncate">
+                {renderHighlightedText(chip.short, searchNeedle, groupLabel)}
+              </span>
+            </Badge>
+          ))}
+          {valveScopeLabel && (
+            <Badge
+              variant="outline"
+              className="max-w-full font-mono text-xs"
+              title={valveScopeLabel}
+            >
+              <span className="truncate">
+                {renderHighlightedText(valveScopeLabel, searchNeedle, groupLabel)}
+              </span>
+            </Badge>
+          )}
+        </div>
+      </TableCell>
+      <TableCell className="align-top">
+        <div className="flex min-w-0 flex-col items-start gap-1">
+          <div className="flex flex-wrap items-center gap-1">
+            {comp.class_on_disk ? (
+              <Badge variant="outline" className="gap-1 text-xs">
+                <HugeiconsIcon
+                  icon={CheckmarkCircle02Icon}
+                  strokeWidth={2}
+                  className="size-3 text-status-ok"
+                />
+                {t('jc.on_disk')}
+              </Badge>
+            ) : (
+              <Badge variant="destructive" className="gap-1 text-xs">
+                <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3" />
+                {t('jc.in_memory')}
+              </Badge>
+            )}
+            {visibleAnomalies.map((reason) => (
+              <Badge key={reason} variant="destructive" className="text-xs">
+                {REASON_KEY_MAP[reason] ? t(REASON_KEY_MAP[reason]) : reason}
+              </Badge>
+            ))}
+          </div>
+          {originMeta && (
+            <span
+              className="max-w-full truncate font-mono text-xs text-muted-foreground"
+              title={originMeta}
+            >
+              {renderHighlightedText(originMeta, searchNeedle, groupLabel)}
+            </span>
+          )}
+        </div>
+      </TableCell>
+      <TableCell
+        align="end"
+        className="whitespace-nowrap align-top"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-end gap-1">
+          <Button size="sm" variant="ghost" onClick={() => onSelect(comp.id)}>
+            {t('jc.inspect')}
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={removeDisabled}
+            title={comp.is_basic ? t('jc.basic_valve_tooltip') : undefined}
+            data-testid={`java-container-remove-${comp.type}-${comp.name}`}
+            onClick={() => onRequestRemove(comp)}
+          >
+            <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+            {t('jc.remove')}
+          </Button>
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+});
 
 function DetailRow({
   label,

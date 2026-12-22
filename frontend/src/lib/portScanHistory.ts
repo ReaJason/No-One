@@ -29,6 +29,7 @@ export function buildPortScanHistoryQuery(filter: PortScanHistoryFilter = {}): s
   if (from) params.set('from', from);
   const to = filter.to?.trim();
   if (to) params.set('to', to);
+  if (filter.include_response) params.set('include_response', filter.include_response);
   return params.toString();
 }
 

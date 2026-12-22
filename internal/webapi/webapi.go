@@ -2102,7 +2102,24 @@ func (s *Server) handleListHTTPRepeaterHistory(w http.ResponseWriter, r *http.Re
 		}
 		limit = v
 	}
-	entries, err := s.app.ListHTTPRepeaterHistory(r.Context(), r.PathValue("id"), limit)
+	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
+	var mode store.HTTPRepeaterHistoryResponseMode
+	switch rawMode {
+	case "", string(store.HTTPRepeaterHistoryResponseAll):
+		mode = store.HTTPRepeaterHistoryResponseAll
+	case string(store.HTTPRepeaterHistoryResponseLatest):
+		mode = store.HTTPRepeaterHistoryResponseLatest
+	case string(store.HTTPRepeaterHistoryResponseNone):
+		mode = store.HTTPRepeaterHistoryResponseNone
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest, none")
+		return
+	}
+	entries, err := s.app.QueryHTTPRepeaterHistory(r.Context(), r.PathValue("id"), store.HTTPRepeaterHistoryQuery{
+		Limit:        limit,
+		EntryID:      strings.TrimSpace(r.URL.Query().Get("entry_id")),
+		ResponseMode: mode,
+	})
 	if err != nil {
 		writeErr(w, err)
 		return

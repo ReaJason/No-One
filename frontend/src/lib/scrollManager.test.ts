@@ -8,6 +8,7 @@ import {
   computeThumbOffset,
   extractMatchSnippet,
   extractSentencePreview,
+  sampleSearchMatchIndices,
   stepThumbLength,
 } from './scrollManager.ts';
 
@@ -100,4 +101,15 @@ test('computeHoverCardTop centers on mark and clamps within viewport', () => {
   assert.equal(computeHoverCardTop(300, 100, 800, 12), 250);
   assert.equal(computeHoverCardTop(20, 100, 800, 12), 12);
   assert.equal(computeHoverCardTop(790, 100, 800, 12), 688);
+});
+
+test('sampleSearchMatchIndices returns all indices under cap and evenly samples with currentIndex preserved', () => {
+  assert.deepEqual(sampleSearchMatchIndices(0, 120, 0), []);
+  assert.deepEqual(sampleSearchMatchIndices(5, 120, 2), [0, 1, 2, 3, 4]);
+
+  const sampled = sampleSearchMatchIndices(5000, 120, 1337);
+  assert.equal(sampled.length, 120);
+  assert.equal(sampled[0], 0);
+  assert.ok(sampled.includes(1337));
+  assert.ok(sampled[sampled.length - 1] >= 4900);
 });

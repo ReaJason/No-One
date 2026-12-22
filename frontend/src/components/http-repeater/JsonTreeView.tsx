@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { ArrowDown01Icon, ArrowRight01Icon, Copy01Icon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
@@ -40,7 +40,7 @@ interface NodeProps {
   onCopy: (text: string) => void;
 }
 
-const JsonTreeNode: React.FC<NodeProps> = ({
+const JsonTreeNode: React.FC<NodeProps> = memo(function JsonTreeNode({
   name,
   value,
   path,
@@ -49,7 +49,7 @@ const JsonTreeNode: React.FC<NodeProps> = ({
   searchLower,
   copyLabel,
   onCopy,
-}) => {
+}: NodeProps) {
   const [override, setOverride] = useState<JsonTreeNodeOverride | null>(null);
 
   const isArray = Array.isArray(value);
@@ -219,7 +219,7 @@ const JsonTreeNode: React.FC<NodeProps> = ({
       )}
     </div>
   );
-};
+});
 
 export const JsonTreeView: React.FC<JsonTreeViewProps> = ({
   data,
@@ -247,6 +247,7 @@ export const JsonTreeView: React.FC<JsonTreeViewProps> = ({
     }
 
     const collect = () => {
+      const totalMatches = vp.querySelectorAll('[data-scroll-match="true"]').length;
       const next = collectDomSearchMatches(
         vp,
         '[data-scroll-match="true"]',
@@ -255,7 +256,7 @@ export const JsonTreeView: React.FC<JsonTreeViewProps> = ({
         (el) => el.getAttribute('data-scroll-match-path') ?? undefined
       );
       setScrollMatches(next);
-      onMatchCountChange?.(next.length);
+      onMatchCountChange?.(totalMatches);
     };
 
     const rafId = requestAnimationFrame(collect);

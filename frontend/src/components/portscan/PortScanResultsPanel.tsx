@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
@@ -28,6 +28,7 @@ import {
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
 import { TooltipLabel } from '@/components/ui/tooltip';
+import { useVirtualTableRows } from '@/hooks/useVirtualTableRows';
 import { copyText } from '@/lib/clipboard';
 import type { TranslateFn } from '@/lib/i18n';
 import {
@@ -88,6 +89,92 @@ function isLocalResultIp(ip: string, localTargetSet: ReadonlySet<string>): boole
   }
   return localTargetSet.has(normalized);
 }
+
+interface PortScanFindingRowProps {
+  finding: PortScanFinding;
+  resultIp: string;
+  presetById: ReadonlyMap<string, RiskPortPreset>;
+  canInspectProcNet: boolean;
+  onCopyText: (value: string) => void;
+  onInspectPortInProcNet?: (port: number) => void;
+  onOpenPortInHttpRepeater?: (url: string) => void;
+  t: TranslateFn;
+}
+
+const PortScanFindingRow = React.memo(function PortScanFindingRow({
+  finding,
+  resultIp,
+  presetById,
+  canInspectProcNet,
+  onCopyText,
+  onInspectPortInProcNet,
+  onOpenPortInHttpRepeater,
+  t,
+}: PortScanFindingRowProps) {
+  const hostPort = formatHostPort(resultIp, finding.port);
+  const httpUrl = buildHttpUrlForPort(resultIp, finding.port);
+
+  return (
+    <TableRow data-vrow-id={String(finding.port)} data-testid={`portscan-finding-${finding.port}`}>
+      <TableCell align="end" className="font-mono font-semibold tabular-nums text-foreground">
+        {finding.port}
+      </TableCell>
+      <TableCell className="truncate font-medium text-foreground">
+        {resolveServiceLabel(finding.service, t)}
+      </TableCell>
+      <TableCell className="truncate text-xs text-muted-foreground">
+        {resolveCategoryLabel(finding.category, presetById, t)}
+      </TableCell>
+      <TableCell>
+        <RiskLevelBadge level={finding.risk_level} t={t} />
+      </TableCell>
+      <TableCell className="truncate text-xs text-muted-foreground">
+        {finding.common_risk ? t('portscan.source_common') : t('portscan.source_custom')}
+      </TableCell>
+      <TableCell align="end">
+        <div className="inline-flex items-center justify-end gap-1">
+          <TooltipLabel content={t('portscan.action_copy_host_port', { target: hostPort })}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t('portscan.action_copy_host_port', { target: hostPort })}
+              onClick={() => onCopyText(hostPort)}
+            >
+              <HugeiconsIcon icon={Copy01Icon} size={13} strokeWidth={2} />
+            </Button>
+          </TooltipLabel>
+          {canInspectProcNet && onInspectPortInProcNet && (
+            <TooltipLabel content={t('portscan.action_inspect_procnet', { port: finding.port })}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('portscan.action_inspect_procnet', { port: finding.port })}
+                onClick={() => onInspectPortInProcNet(finding.port)}
+              >
+                <HugeiconsIcon icon={NetworkIcon} size={13} strokeWidth={2} />
+              </Button>
+            </TooltipLabel>
+          )}
+          {onOpenPortInHttpRepeater && (
+            <TooltipLabel content={t('portscan.action_open_repeater', { url: httpUrl })}>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('portscan.action_open_repeater', { url: httpUrl })}
+                onClick={() => onOpenPortInHttpRepeater(httpUrl)}
+              >
+                <HugeiconsIcon icon={Globe02Icon} size={13} strokeWidth={2} />
+              </Button>
+            </TooltipLabel>
+          )}
+        </div>
+      </TableCell>
+    </TableRow>
+  );
+});
 
 export const PortScanResultsPanel: React.FC<Props> = ({
   result,
@@ -165,14 +252,44 @@ export const PortScanResultsPanel: React.FC<Props> = ({
     setRiskFilter((prev) => (prev === level ? 'all' : level));
   };
 
-  const handleCopyText = async (value: string) => {
-    const ok = await copyText(value);
-    if (!ok) {
-      pushToast(t('portscan.toast_copy_failed'), 'error');
-      return;
-    }
-    pushToast(t('portscan.toast_copied_single', { target: value }), 'success');
-  };
+  const handleCopyText = useCallback(
+    async (value: string) => {
+      const ok = await copyText(value);
+      if (!ok) {
+        pushToast(t('portscan.toast_copy_failed'), 'error');
+        return;
+      }
+      pushToast(t('portscan.toast_copied_single', { target: value }), 'success');
+    },
+    [t]
+  );
+
+  const handleCopyTextSync = useCallback(
+    (value: string) => {
+      void handleCopyText(value);
+    },
+    [handleCopyText]
+  );
+
+  const findingsResetKey = `${result.ip}:${riskFilter}:${searchQuery}:${sortKey}:${sortDir}`;
+  const {
+    viewportCallbackRef: findingsViewportRef,
+    tbodyRef: findingsTbodyRef,
+    virtualLayout: findingsVirtualLayout,
+  } = useVirtualTableRows({
+    items: filteredFindings,
+    getItemId: (item) => String(item.port),
+    estimatedRowHeight: 40,
+    overscan: 16,
+    headerHeight: 40,
+    defaultViewportHeight: 460,
+    resetKey: findingsResetKey,
+  });
+
+  const visibleFindings = useMemo(
+    () => filteredFindings.slice(findingsVirtualLayout.startIndex, findingsVirtualLayout.endIndex),
+    [filteredFindings, findingsVirtualLayout.endIndex, findingsVirtualLayout.startIndex]
+  );
 
   const hasActiveFilter = riskFilter !== 'all' || searchQuery.trim().length > 0;
   const dimmed = scanning || staleDueToError;
@@ -499,10 +616,19 @@ export const PortScanResultsPanel: React.FC<Props> = ({
             <ScrollArea
               orientation="both"
               className="min-h-0 flex-1"
+              viewportRef={findingsViewportRef}
               viewportClassName="pe-4 pb-4"
               viewportProps={{ 'data-testid': 'portscan-results-scroll' }}
             >
-              <Table containerClassName="overflow-visible">
+              <Table className="min-w-[600px] table-fixed" containerClassName="overflow-visible">
+                <colgroup>
+                  <col className="w-24" />
+                  <col />
+                  <col />
+                  <col className="w-28" />
+                  <col className="w-32" />
+                  {showActionsCol && <col className="w-28" />}
+                </colgroup>
                 <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
                     <TableHead
@@ -570,88 +696,36 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                     )}
                   </TableRow>
                 </TableHeader>
-                <TableBody>
-                  {filteredFindings.map((finding) => {
-                    const hostPort = formatHostPort(result.ip, finding.port);
-                    const httpUrl = buildHttpUrlForPort(result.ip, finding.port);
-                    return (
-                      <TableRow key={finding.port} data-testid={`portscan-finding-${finding.port}`}>
-                        <TableCell
-                          align="end"
-                          className="font-mono font-semibold tabular-nums text-foreground"
-                        >
-                          {finding.port}
-                        </TableCell>
-                        <TableCell className="font-medium text-foreground">
-                          {resolveServiceLabel(finding.service, t)}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {resolveCategoryLabel(finding.category, presetById, t)}
-                        </TableCell>
-                        <TableCell>
-                          <RiskLevelBadge level={finding.risk_level} t={t} />
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {finding.common_risk
-                            ? t('portscan.source_common')
-                            : t('portscan.source_custom')}
-                        </TableCell>
-                        <TableCell align="end">
-                          <div className="inline-flex items-center justify-end gap-1">
-                            <TooltipLabel
-                              content={t('portscan.action_copy_host_port', { target: hostPort })}
-                            >
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label={t('portscan.action_copy_host_port', {
-                                  target: hostPort,
-                                })}
-                                onClick={() => void handleCopyText(hostPort)}
-                              >
-                                <HugeiconsIcon icon={Copy01Icon} size={13} strokeWidth={2} />
-                              </Button>
-                            </TooltipLabel>
-                            {canInspectProcNet && onInspectPortInProcNet && (
-                              <TooltipLabel
-                                content={t('portscan.action_inspect_procnet', {
-                                  port: finding.port,
-                                })}
-                              >
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  aria-label={t('portscan.action_inspect_procnet', {
-                                    port: finding.port,
-                                  })}
-                                  onClick={() => onInspectPortInProcNet(finding.port)}
-                                >
-                                  <HugeiconsIcon icon={NetworkIcon} size={13} strokeWidth={2} />
-                                </Button>
-                              </TooltipLabel>
-                            )}
-                            {onOpenPortInHttpRepeater && (
-                              <TooltipLabel
-                                content={t('portscan.action_open_repeater', { url: httpUrl })}
-                              >
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  aria-label={t('portscan.action_open_repeater', { url: httpUrl })}
-                                  onClick={() => onOpenPortInHttpRepeater(httpUrl)}
-                                >
-                                  <HugeiconsIcon icon={Globe02Icon} size={13} strokeWidth={2} />
-                                </Button>
-                              </TooltipLabel>
-                            )}
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
+                <TableBody ref={findingsTbodyRef}>
+                  {findingsVirtualLayout.topSpacerHeight > 0 && (
+                    <tr aria-hidden="true" className="border-0">
+                      <td
+                        colSpan={showActionsCol ? 6 : 5}
+                        style={{ height: findingsVirtualLayout.topSpacerHeight, padding: 0 }}
+                      />
+                    </tr>
+                  )}
+                  {visibleFindings.map((finding) => (
+                    <PortScanFindingRow
+                      key={finding.port}
+                      finding={finding}
+                      resultIp={result.ip}
+                      presetById={presetById}
+                      canInspectProcNet={canInspectProcNet}
+                      onCopyText={handleCopyTextSync}
+                      onInspectPortInProcNet={onInspectPortInProcNet}
+                      onOpenPortInHttpRepeater={onOpenPortInHttpRepeater}
+                      t={t}
+                    />
+                  ))}
+                  {findingsVirtualLayout.bottomSpacerHeight > 0 && (
+                    <tr aria-hidden="true" className="border-0">
+                      <td
+                        colSpan={showActionsCol ? 6 : 5}
+                        style={{ height: findingsVirtualLayout.bottomSpacerHeight, padding: 0 }}
+                      />
+                    </tr>
+                  )}
                 </TableBody>
               </Table>
             </ScrollArea>

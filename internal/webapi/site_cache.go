@@ -95,7 +95,26 @@ func (s *Server) handleListProcNetHistory(w http.ResponseWriter, r *http.Request
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
 		return
 	}
-	entries, err := s.app.ListProcNetHistory(r.Context(), r.PathValue("id"), limit)
+	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
+	var mode store.ProcNetHistoryResponseMode
+	switch rawMode {
+	case "", string(store.ProcNetHistoryResponseAll):
+		mode = store.ProcNetHistoryResponseAll
+	case string(store.ProcNetHistoryResponseLatestPair):
+		mode = store.ProcNetHistoryResponseLatestPair
+	case string(store.ProcNetHistoryResponseLatest):
+		mode = store.ProcNetHistoryResponseLatest
+	case string(store.ProcNetHistoryResponseNone):
+		mode = store.ProcNetHistoryResponseNone
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest_pair, latest, none")
+		return
+	}
+	entries, err := s.app.QueryProcNetHistory(r.Context(), r.PathValue("id"), store.ProcNetHistoryQuery{
+		Limit:        limit,
+		EntryID:      strings.TrimSpace(r.URL.Query().Get("entry_id")),
+		ResponseMode: mode,
+	})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -117,7 +136,24 @@ func (s *Server) handleListJavaContainerHistory(w http.ResponseWriter, r *http.R
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
 		return
 	}
-	entries, err := s.app.ListJavaContainerHistory(r.Context(), r.PathValue("id"), limit)
+	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
+	var mode store.JavaContainerHistoryResponseMode
+	switch rawMode {
+	case "", string(store.JavaContainerHistoryResponseAll):
+		mode = store.JavaContainerHistoryResponseAll
+	case string(store.JavaContainerHistoryResponseLatest):
+		mode = store.JavaContainerHistoryResponseLatest
+	case string(store.JavaContainerHistoryResponseNone):
+		mode = store.JavaContainerHistoryResponseNone
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest, none")
+		return
+	}
+	entries, err := s.app.QueryJavaContainerHistory(r.Context(), r.PathValue("id"), store.JavaContainerHistoryQuery{
+		Limit:        limit,
+		EntryID:      strings.TrimSpace(r.URL.Query().Get("entry_id")),
+		ResponseMode: mode,
+	})
 	if err != nil {
 		writeErr(w, err)
 		return

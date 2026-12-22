@@ -85,15 +85,22 @@ func parsePortScanHistoryFilter(r *http.Request) (store.PortScanHistoryFilter, e
 	if queryText == "" {
 		queryText = strings.TrimSpace(q.Get("query"))
 	}
+	includeResponse := strings.ToLower(strings.TrimSpace(q.Get("include_response")))
+	switch includeResponse {
+	case "", "all", "latest", "none":
+	default:
+		return store.PortScanHistoryFilter{}, fmt.Errorf("include_response must be one of all, latest, none")
+	}
 	return store.PortScanHistoryFilter{
-		Limit:  limit,
-		Offset: offset,
-		Query:  queryText,
-		Status: status,
-		Mode:   mode,
-		TaskID: strings.TrimSpace(q.Get("task_id")),
-		From:   normFrom,
-		To:     normTo,
+		Limit:           limit,
+		Offset:          offset,
+		Query:           queryText,
+		Status:          status,
+		Mode:            mode,
+		TaskID:          strings.TrimSpace(q.Get("task_id")),
+		From:            normFrom,
+		To:              normTo,
+		IncludeResponse: includeResponse,
 	}, nil
 }
 
@@ -154,6 +161,7 @@ func (s *Server) handleExportPortScanHistory(w http.ResponseWriter, r *http.Requ
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
 		return
 	}
+	filter.IncludeResponse = "all"
 	out, err := s.app.ExportPortScanHistory(r.Context(), siteID, filter, r.URL.Query().Get("format"))
 	s.writePortScanHistoryExport(w, r, siteID, "", out, err)
 }

@@ -40,6 +40,7 @@ import { summarizePortScanCIDRReport } from '@/lib/portScanCIDR';
 import { formatLocalDateTime } from '@/lib/time';
 import type { PortScanExportFormat, PortScanHistoryEntry, PortScanHistoryFilter } from '@/types';
 import { CIDRReportBody } from './PortScanCIDRPanel';
+import { LazyRawJsonDetails } from './LazyRawJsonDetails';
 import { PortScanResponseDetail } from './PortScanResponseDetail';
 
 const EXPORT_FORMATS: readonly PortScanExportFormat[] = ['json', 'csv', 'html'];
@@ -172,7 +173,11 @@ const PortScanHistoryDialogBody: React.FC<BodyProps> = ({ siteId, onOpenEntry, o
     setListLoading(true);
     setListErrorRaw(null);
     api
-      .listSitePortScanHistoryFiltered(siteId, applied, ctrl.signal)
+      .listSitePortScanHistoryFiltered(
+        siteId,
+        { ...applied, include_response: 'none' },
+        ctrl.signal
+      )
       .then((res) => {
         if (ctrl.signal.aborted) return;
         const list = res.entries ?? [];
@@ -823,22 +828,11 @@ const PortScanHistoryDialogBody: React.FC<BodyProps> = ({ siteId, onOpenEntry, o
                 <span className="text-[11px] text-muted-foreground">{t('common.no_data')}</span>
               )}
 
-              <details
-                className="rounded-md border border-border bg-muted/20 p-2"
-                data-testid="portscan-history-raw"
-              >
-                <summary className="cursor-pointer text-xs text-muted-foreground">
-                  {t('portscan.raw_json')}
-                </summary>
-                <ScrollArea
-                  as="pre"
-                  className="mt-2 max-h-56"
-                  viewportClassName="pr-4 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text"
-                  padContent={false}
-                >
-                  {JSON.stringify(detailEntry, null, 2)}
-                </ScrollArea>
-              </details>
+              <LazyRawJsonDetails
+                data={detailEntry}
+                label={t('portscan.raw_json')}
+                testId="portscan-history-raw"
+              />
             </ScrollArea>
           )}
         </div>

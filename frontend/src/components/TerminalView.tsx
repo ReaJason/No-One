@@ -1353,9 +1353,12 @@ export const TerminalView: React.FC<Props> = ({
     }
   }
 
+  const MAX_TERMINAL_HIGHLIGHT_MARKS = 600;
+  const terminalHighlightCounter = { current: 0 };
+
   function highlightTerminalText(text: string, query: string): React.ReactNode {
     const trimmed = query.trim();
-    if (!trimmed) return text;
+    if (!trimmed || terminalHighlightCounter.current >= MAX_TERMINAL_HIGHLIGHT_MARKS) return text;
     const lower = text.toLowerCase();
     const q = trimmed.toLowerCase();
     if (!lower.includes(q)) return text;
@@ -1363,8 +1366,9 @@ export const TerminalView: React.FC<Props> = ({
     let cursor = 0;
     let idx = lower.indexOf(q, cursor);
     let keyIdx = 0;
-    while (idx >= 0) {
+    while (idx >= 0 && terminalHighlightCounter.current < MAX_TERMINAL_HIGHLIGHT_MARKS) {
       if (idx > cursor) parts.push(text.slice(cursor, idx));
+      terminalHighlightCounter.current += 1;
       parts.push(
         <mark
           key={keyIdx++}
@@ -1377,6 +1381,7 @@ export const TerminalView: React.FC<Props> = ({
       cursor = idx + trimmed.length;
       idx = lower.indexOf(q, cursor);
     }
+    if (parts.length === 0) return text;
     if (cursor < text.length) parts.push(text.slice(cursor));
     return parts;
   }

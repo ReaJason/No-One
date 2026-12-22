@@ -1208,10 +1208,29 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     }),
-  listSitePortScanHistory: (siteId: string, limit?: number) =>
-    req<{ entries: PortScanHistoryEntry[] }>(
-      sitePath(siteId, `/portscan/history${limit ? `?limit=${limit}` : ''}`)
-    ),
+  listSitePortScanHistory: (
+    siteId: string,
+    options?:
+      | number
+      | {
+          limit?: number;
+          includeResponse?: 'all' | 'latest' | 'none';
+        },
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams();
+    if (typeof options === 'number') {
+      if (options > 0) params.set('limit', String(options));
+    } else if (options) {
+      if (options.limit && options.limit > 0) params.set('limit', String(options.limit));
+      if (options.includeResponse) params.set('include_response', options.includeResponse);
+    }
+    const qs = params.toString();
+    return req<{ entries: PortScanHistoryEntry[] }>(
+      sitePath(siteId, `/portscan/history${qs ? `?${qs}` : ''}`),
+      signal ? { signal } : undefined
+    );
+  },
   listSitePortScanHistoryFiltered: (
     siteId: string,
     filter?: PortScanHistoryFilter,
@@ -1375,11 +1394,31 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     }),
-  listSiteProcNetHistory: (siteId: string, limit?: number, signal?: AbortSignal) =>
-    req<{ entries: ProcNetHistoryEntry[] }>(
-      sitePath(siteId, `/procnet/history${limit ? `?limit=${limit}` : ''}`),
-      { signal }
-    ),
+  listSiteProcNetHistory: (
+    siteId: string,
+    options?:
+      | number
+      | {
+          limit?: number;
+          entryId?: string;
+          includeResponse?: 'all' | 'latest_pair' | 'latest' | 'none';
+        },
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams();
+    if (typeof options === 'number') {
+      if (options > 0) params.set('limit', String(options));
+    } else if (options) {
+      if (options.limit && options.limit > 0) params.set('limit', String(options.limit));
+      if (options.entryId) params.set('entry_id', options.entryId);
+      if (options.includeResponse) params.set('include_response', options.includeResponse);
+    }
+    const qs = params.toString();
+    return req<{ entries: ProcNetHistoryEntry[] }>(
+      sitePath(siteId, `/procnet/history${qs ? `?${qs}` : ''}`),
+      signal ? { signal } : undefined
+    );
+  },
   deleteSiteProcNetHistory: (siteId: string, entryId: string) =>
     req<{ ok: boolean }>(sitePath(siteId, `/procnet/history/${encodeURIComponent(entryId)}`), {
       method: 'DELETE',
@@ -1396,10 +1435,31 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  listJavaContainerHistory: (siteId: string, limit?: number) =>
-    req<{ entries: JavaContainerHistoryEntry[] }>(
-      sitePath(siteId, `/java-container/history${limit ? `?limit=${limit}` : ''}`)
-    ),
+  listJavaContainerHistory: (
+    siteId: string,
+    options?:
+      | number
+      | {
+          limit?: number;
+          entryId?: string;
+          includeResponse?: 'all' | 'latest' | 'none';
+        },
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams();
+    if (typeof options === 'number') {
+      if (options > 0) params.set('limit', String(options));
+    } else if (options) {
+      if (options.limit && options.limit > 0) params.set('limit', String(options.limit));
+      if (options.entryId) params.set('entry_id', options.entryId);
+      if (options.includeResponse) params.set('include_response', options.includeResponse);
+    }
+    const qs = params.toString();
+    return req<{ entries: JavaContainerHistoryEntry[] }>(
+      sitePath(siteId, `/java-container/history${qs ? `?${qs}` : ''}`),
+      signal ? { signal } : undefined
+    );
+  },
 
   sendSiteHttpRequest: (siteId: string, body: HttpRepeaterSendRequest, signal?: AbortSignal) =>
     req<HttpRepeaterSendResponse>(sitePath(siteId, '/http-repeater'), {
@@ -1413,10 +1473,37 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     }),
-  listSiteHttpRepeaterHistory: (siteId: string, limit = 50) =>
-    req<{ entries: HttpRepeaterHistoryRecord[] }>(
-      sitePath(siteId, `/http-repeater/history?limit=${limit}`)
-    ),
+  listSiteHttpRepeaterHistory: (
+    siteId: string,
+    options?:
+      | number
+      | {
+          limit?: number;
+          entryId?: string;
+          includeResponse?: 'all' | 'latest' | 'none';
+        },
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams();
+    if (typeof options === 'number') {
+      if (options > 0) params.set('limit', String(options));
+    } else if (options) {
+      if (options.limit && options.limit > 0) {
+        params.set('limit', String(options.limit));
+      } else if (!options.entryId) {
+        params.set('limit', '50');
+      }
+      if (options.entryId) params.set('entry_id', options.entryId);
+      if (options.includeResponse) params.set('include_response', options.includeResponse);
+    } else {
+      params.set('limit', '50');
+    }
+    const qs = params.toString();
+    return req<{ entries: HttpRepeaterHistoryRecord[] }>(
+      sitePath(siteId, `/http-repeater/history${qs ? `?${qs}` : ''}`),
+      signal ? { signal } : undefined
+    );
+  },
   appendSiteHttpRepeaterHistory: (
     siteId: string,
     body: Omit<HttpRepeaterHistoryRecord, 'id' | 'site_id' | 'created_at'> & { id?: string }
