@@ -544,6 +544,9 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
 
     // Chunked download to workspace downloads via GUI button
     await sitePage.getByTestId(`fs-save-dl-e2e_upload_${rt}.bin`).click();
+    await expect(sitePage.getByTestId('toast-container')).toContainText(
+      `downloads/e2e_upload_${rt}.bin`
+    );
     await expect(sitePage.getByTestId('toast-container')).toContainText(bigSha.slice(0, 16));
 
     // Delete created file via confirmation modal
