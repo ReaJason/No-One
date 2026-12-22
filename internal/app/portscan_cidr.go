@@ -235,11 +235,10 @@ func (s *Service) StartPortScanCIDRTask(ctx context.Context, actor Actor, siteID
 	if closed {
 		cancel()
 		close(rt.done)
-		finalized, report, finalizeErr := s.finalizePortScanCIDRTask(*created, canonical, len(hosts), []PortScanCIDRHostResult{}, store.PortScanCIDRStatusInterrupted, "interrupted by service shutdown", 0)
+		finalized, _, finalizeErr := s.finalizePortScanCIDRTaskRecorded(*created, canonical, len(hosts), []PortScanCIDRHostResult{}, store.PortScanCIDRStatusInterrupted, "interrupted by service shutdown", 0, actor)
 		if finalizeErr != nil {
 			log.Printf("StartPortScanCIDRTask: finalize interrupted task %s: %v", created.ID, finalizeErr)
 		}
-		s.logPortScanCIDRFinalizedActivity(actor, finalized, report, "", 0)
 		return &finalized, nil
 	}
 	go s.runPortScanCIDRTask(rt, *created)
@@ -327,7 +326,7 @@ func (s *Service) CancelPortScanCIDRTask(ctx context.Context, actor Actor, siteI
 		}
 		elapsed := portScanCIDRStoredDuration(results)
 		var finalizeErr error
-		taskValue, _, finalizeErr := s.finalizePortScanCIDRTask(*task, template, hostCount, results, store.PortScanCIDRStatusCancelled, "cancelled by request", elapsed)
+		taskValue, _, finalizeErr := s.finalizePortScanCIDRTaskRecorded(*task, template, hostCount, results, store.PortScanCIDRStatusCancelled, "cancelled by request", elapsed, actor)
 		if finalizeErr != nil {
 			return fail("allow", "CIDR port scan cancellation failed", finalizeErr)
 		}
@@ -419,19 +418,7 @@ func (s *Service) runPortScanCIDRTask(rt *portScanCIDRTaskRuntime, task store.Po
 			}
 		}
 	}
-	firstErrorCode := ""
-	firstErrorMessage := ""
-	for _, item := range results {
-		if item.Status != "ok" {
-			if firstErrorCode == "" {
-				firstErrorCode = item.ErrorCode
-			}
-			if firstErrorMessage == "" {
-				firstErrorMessage = item.ErrorMessage
-			}
-			break
-		}
-	}
+	_, firstErrorMessage := firstCIDRHostError(results)
 	status := store.PortScanCIDRStatusCompleted
 	errorMessage := ""
 	switch {
@@ -447,16 +434,12 @@ func (s *Service) runPortScanCIDRTask(rt *portScanCIDRTaskRuntime, task store.Po
 		if errorMessage == "" {
 			errorMessage = "all hosts failed"
 		}
-		if firstErrorCode == "" {
-			firstErrorCode = "scan_failed"
-		}
 	}
 	elapsed := time.Since(started)
-	finalized, report, finalizeErr := s.finalizePortScanCIDRTask(task, rt.template, len(rt.hosts), results, status, errorMessage, elapsed)
+	_, _, finalizeErr := s.finalizePortScanCIDRTaskRecorded(task, rt.template, len(rt.hosts), results, status, errorMessage, elapsed, rt.actor)
 	if finalizeErr != nil {
 		log.Printf("runPortScanCIDRTask: finalize task %s: %v", task.ID, finalizeErr)
 	}
-	s.logPortScanCIDRFinalizedActivity(rt.actor, finalized, report, firstErrorCode, elapsed)
 }
 
 func firstCIDRHostError(results []PortScanCIDRHostResult) (string, string) {
@@ -468,7 +451,7 @@ func firstCIDRHostError(results []PortScanCIDRHostResult) (string, string) {
 	return "", ""
 }
 
-func (s *Service) logPortScanCIDRFinalizedActivity(actor Actor, task store.PortScanCIDRTask, report PortScanCIDRReport, firstErrorCode string, elapsed time.Duration) {
+func (s *Service) buildPortScanCIDRFinalizedActivity(actor Actor, task store.PortScanCIDRTask, report PortScanCIDRReport, firstErrorCode string, elapsed time.Duration) store.ActivityEntry {
 	resultCode := "ok"
 	if task.Status != store.PortScanCIDRStatusCompleted {
 		resultCode = task.Status
@@ -476,7 +459,7 @@ func (s *Service) logPortScanCIDRFinalizedActivity(actor Actor, task store.PortS
 	if firstErrorCode == "" && task.Status == store.PortScanCIDRStatusFailed {
 		firstErrorCode = "scan_failed"
 	}
-	s.logActivityWithDetails(context.Background(), actor, opsec.OperationPortScan, task.SiteID, task.CIDR, "allow", resultCode, &store.ActivityDetails{
+	return s.buildActivityEntry(actor, opsec.OperationPortScan, task.SiteID, task.CIDR, "allow", resultCode, &store.ActivityDetails{
 		Summary: fmt.Sprintf("CIDR port scan task %s %s (%d/%d hosts, %d open ports)", task.ID, task.Status, report.CompletedHosts, report.HostCount, report.OpenPortCount),
 		Params: map[string]any{
 			"task_id":       task.ID,
@@ -580,6 +563,14 @@ func isPortScanCIDRTerminalStatus(status string) bool {
 }
 
 func (s *Service) finalizePortScanCIDRTask(task store.PortScanCIDRTask, template PortScanCIDRRequest, hostCount int, results []PortScanCIDRHostResult, status, errorMessage string, elapsed time.Duration) (store.PortScanCIDRTask, PortScanCIDRReport, error) {
+	return s.finalizePortScanCIDRTaskInternal(task, template, hostCount, results, status, errorMessage, elapsed, nil)
+}
+
+func (s *Service) finalizePortScanCIDRTaskRecorded(task store.PortScanCIDRTask, template PortScanCIDRRequest, hostCount int, results []PortScanCIDRHostResult, status, errorMessage string, elapsed time.Duration, actor Actor) (store.PortScanCIDRTask, PortScanCIDRReport, error) {
+	return s.finalizePortScanCIDRTaskInternal(task, template, hostCount, results, status, errorMessage, elapsed, &actor)
+}
+
+func (s *Service) finalizePortScanCIDRTaskInternal(task store.PortScanCIDRTask, template PortScanCIDRRequest, hostCount int, results []PortScanCIDRHostResult, status, errorMessage string, elapsed time.Duration, activityActor *Actor) (store.PortScanCIDRTask, PortScanCIDRReport, error) {
 	s.cidrFinalMu.Lock()
 	defer s.cidrFinalMu.Unlock()
 
@@ -664,7 +655,14 @@ func (s *Service) finalizePortScanCIDRTask(task store.PortScanCIDRTask, template
 	task.Results = resultsRaw
 	task.FinishedAt = finishedAt
 	task.UpdatedAt = finishedAt
-	updateErr := s.store.UpdatePortScanCIDRTask(context.Background(), task)
+	var updateErr error
+	if activityActor != nil {
+		firstErrorCode, _ := firstCIDRHostError(results)
+		act := s.buildPortScanCIDRFinalizedActivity(*activityActor, task, report, firstErrorCode, elapsed)
+		updateErr = s.store.UpdatePortScanCIDRTaskWithActivity(context.Background(), task, act)
+	} else {
+		updateErr = s.store.UpdatePortScanCIDRTask(context.Background(), task)
+	}
 	return task, report, updateErr
 }
 
@@ -685,12 +683,10 @@ func (s *Service) finalizeRecoveredPortScanCIDRTask(task store.PortScanCIDRTask)
 		errorMessage = "interrupted by service restart"
 	}
 	elapsed := portScanCIDRStoredDuration(results)
-	firstErrorCode, _ := firstCIDRHostError(results)
-	finalized, report, err := s.finalizePortScanCIDRTask(task, template, hostCount, results, status, errorMessage, elapsed)
+	_, _, err := s.finalizePortScanCIDRTaskRecorded(task, template, hostCount, results, status, errorMessage, elapsed, Actor{Type: "admin", RequestID: newID("req")})
 	if err != nil {
 		log.Printf("finalizeRecoveredPortScanCIDRTask: task %s: %v", task.ID, err)
 	}
-	s.logPortScanCIDRFinalizedActivity(Actor{Type: "admin", RequestID: newID("req")}, finalized, report, firstErrorCode, elapsed)
 }
 
 func (s *Service) recoverPortScanCIDRTaskHistories(ctx context.Context, recovered []store.PortScanCIDRTask) {

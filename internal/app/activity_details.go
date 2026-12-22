@@ -117,7 +117,7 @@ func (s *Service) buildActivityAuthScope(ctx context.Context, actor Actor, siteI
 	return nil
 }
 
-func (s *Service) logActivityWithDetails(ctx context.Context, actor Actor, action, siteID, targetPath, decision, resultCode string, details *store.ActivityDetails) {
+func (s *Service) buildActivityEntry(actor Actor, action, siteID, targetPath, decision, resultCode string, details *store.ActivityDetails) store.ActivityEntry {
 	actType := actor.Type
 	if actType != "mcp" {
 		actType = "admin"
@@ -130,7 +130,7 @@ func (s *Service) logActivityWithDetails(ctx context.Context, actor Actor, actio
 			details.HighRisk = true
 		}
 	}
-	_ = s.store.AppendActivity(detachedContext(ctx), store.ActivityEntry{
+	return store.ActivityEntry{
 		ID:           newID("act"),
 		CreatedAt:    nowRFC3339(),
 		ActorType:    actType,
@@ -142,7 +142,11 @@ func (s *Service) logActivityWithDetails(ctx context.Context, actor Actor, actio
 		Decision:     decision,
 		ResultCode:   resultCode,
 		Details:      details,
-	})
+	}
+}
+
+func (s *Service) logActivityWithDetails(ctx context.Context, actor Actor, action, siteID, targetPath, decision, resultCode string, details *store.ActivityDetails) {
+	_ = s.store.AppendActivity(detachedContext(ctx), s.buildActivityEntry(actor, action, siteID, targetPath, decision, resultCode, details))
 }
 
 func (s *Service) LogMCPDeniedWithDetails(ctx context.Context, clientID, reqID, action, siteID, path, code string, details *store.ActivityDetails) {

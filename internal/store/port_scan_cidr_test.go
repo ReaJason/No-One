@@ -350,3 +350,69 @@ func TestPortScanHistoryStorePrunesOldestEntries(t *testing.T) {
 		t.Fatalf("empty task id lookup = %+v err=%v", latest, err)
 	}
 }
+
+func TestUpdatePortScanCIDRTaskWithActivityIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	s, site := openPortScanStoreTest(t)
+	created, err := s.CreatePortScanCIDRTask(ctx, PortScanCIDRTask{
+		ID:        "task-atomic",
+		SiteID:    site.ID,
+		Status:    PortScanCIDRStatusRunning,
+		CIDR:      "127.0.0.1/32",
+		Network:   "127.0.0.1/32",
+		HostCount: 1,
+	}, 10)
+	if err != nil {
+		t.Fatalf("CreatePortScanCIDRTask: %v", err)
+	}
+	if _, err := s.db.Exec(`
+		CREATE TRIGGER fail_causal_audit_insert
+		BEFORE INSERT ON causal_audit_logs
+		BEGIN
+			SELECT RAISE(ABORT, 'simulated causal audit failure');
+		END;
+	`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	updated := *created
+	updated.Status = PortScanCIDRStatusFailed
+	updated.ErrorMessage = "all hosts failed"
+	updated.FinishedAt = "2026-01-02T00:00:00Z"
+	updated.UpdatedAt = updated.FinishedAt
+	act := ActivityEntry{
+		ID:           "act-cidr-final",
+		CreatedAt:    "2026-01-02T00:00:00Z",
+		ActorType:    "admin",
+		RequestID:    "req-cidr-final",
+		Action:       "net.port_scan",
+		TargetSiteID: site.ID,
+		TargetPath:   "127.0.0.1/32",
+		Decision:     "allow",
+		ResultCode:   PortScanCIDRStatusFailed,
+	}
+	if err := s.UpdatePortScanCIDRTaskWithActivity(ctx, updated, act); err == nil {
+		t.Fatal("expected transactional update to fail when causal audit insert fails")
+	}
+	stored, err := s.GetPortScanCIDRTask(ctx, site.ID, created.ID)
+	if err != nil || stored.Status != PortScanCIDRStatusRunning {
+		t.Fatalf("task changed after rollback: %+v err=%v", stored, err)
+	}
+	var activityCount int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM activity_log`).Scan(&activityCount); err != nil || activityCount != 0 {
+		t.Fatalf("activity count after rollback = %d err=%v", activityCount, err)
+	}
+	if _, err := s.db.Exec(`DROP TRIGGER fail_causal_audit_insert`); err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+	if err := s.UpdatePortScanCIDRTaskWithActivity(ctx, updated, act); err != nil {
+		t.Fatalf("UpdatePortScanCIDRTaskWithActivity: %v", err)
+	}
+	stored, err = s.GetPortScanCIDRTask(ctx, site.ID, created.ID)
+	if err != nil || stored.Status != PortScanCIDRStatusFailed || stored.ErrorMessage != "all hosts failed" {
+		t.Fatalf("updated task = %+v err=%v", stored, err)
+	}
+	activities, err := s.ListActivityFiltered(ctx, ActivityFilter{SiteID: site.ID, Action: "net.port_scan", Limit: 10})
+	if err != nil || len(activities) != 1 || activities[0].ID != act.ID || activities[0].ResultCode != PortScanCIDRStatusFailed {
+		t.Fatalf("final activity = %+v err=%v", activities, err)
+	}
+}

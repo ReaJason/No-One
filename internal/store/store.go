@@ -2643,21 +2643,14 @@ func normalizeSQLiteTimestamp(raw string) string {
 	return raw
 }
 
-func (s *Store) AppendActivity(ctx context.Context, act ActivityEntry) error {
+func appendActivityTx(ctx context.Context, tx *sql.Tx, act ActivityEntry) error {
 	createdAt := normalizeSQLiteTimestamp(act.CreatedAt)
 	detailsJSON := marshalActivityDetails(act.Details)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	_, err = tx.ExecContext(ctx,
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO activity_log (id, created_at, actor_type, client_id, request_id, action, target_site_id, target_path, decision, result_code, details_json)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		act.ID, createdAt, act.ActorType, act.ClientID, act.RequestID, act.Action, act.TargetSiteID, act.TargetPath, act.Decision, act.ResultCode, detailsJSON,
-	)
-	if err != nil {
+	); err != nil {
 		return err
 	}
 	if _, err := appendCausalAuditTx(ctx, tx, CausalAuditEntry{
@@ -2674,6 +2667,19 @@ func (s *Store) AppendActivity(ctx context.Context, act ActivityEntry) error {
 		ResultCode:   act.ResultCode,
 		DetailsJSON:  detailsJSON,
 	}); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *Store) AppendActivity(ctx context.Context, act ActivityEntry) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if err := appendActivityTx(ctx, tx, act); err != nil {
 		return err
 	}
 	return tx.Commit()

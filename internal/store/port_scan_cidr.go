@@ -115,15 +115,23 @@ func (s *Store) CreatePortScanCIDRTask(ctx context.Context, task PortScanCIDRTas
 	return &task, nil
 }
 
-func (s *Store) UpdatePortScanCIDRTask(ctx context.Context, task PortScanCIDRTask) error {
+type sqlExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func preparePortScanCIDRTaskUpdate(task PortScanCIDRTask) (PortScanCIDRTask, error) {
 	if err := validatePortScanCIDRTask(task); err != nil {
-		return err
+		return task, err
 	}
 	if strings.TrimSpace(task.UpdatedAt) == "" {
 		task.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	task.UpdatedAt = normalizeSQLiteTimestamp(task.UpdatedAt)
-	res, err := s.db.ExecContext(ctx,
+	return task, nil
+}
+
+func updatePortScanCIDRTask(ctx context.Context, execer sqlExecer, task PortScanCIDRTask) error {
+	res, err := execer.ExecContext(ctx,
 		`UPDATE site_port_scan_cidr_tasks
 		 SET updated_at = ?, finished_at = ?, status = ?, network = ?,
 		     host_count = ?, completed_hosts = ?, total_ports = ?, checked_port_count = ?,
@@ -146,6 +154,33 @@ func (s *Store) UpdatePortScanCIDRTask(ctx context.Context, task PortScanCIDRTas
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (s *Store) UpdatePortScanCIDRTask(ctx context.Context, task PortScanCIDRTask) error {
+	prepared, err := preparePortScanCIDRTaskUpdate(task)
+	if err != nil {
+		return err
+	}
+	return updatePortScanCIDRTask(ctx, s.db, prepared)
+}
+
+func (s *Store) UpdatePortScanCIDRTaskWithActivity(ctx context.Context, task PortScanCIDRTask, act ActivityEntry) error {
+	prepared, err := preparePortScanCIDRTaskUpdate(task)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := updatePortScanCIDRTask(ctx, tx, prepared); err != nil {
+		return err
+	}
+	if err := appendActivityTx(ctx, tx, act); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func scanPortScanCIDRTask(scanner interface{ Scan(...any) error }) (PortScanCIDRTask, error) {
