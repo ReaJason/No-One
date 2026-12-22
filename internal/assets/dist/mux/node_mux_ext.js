@@ -552,8 +552,8 @@ function mapErrnoToTunnelCode(err) {
   return ERR_CONNECT_FAILED;
 }
 
-async function handleUnaryFrame(wire, nowUnixSec) {
-  const hdr = streamUnpack(wire, nowUnixSec);
+async function handleUnaryFrame(wire, nowUnixSec, unpacked) {
+  const hdr = unpacked || streamUnpack(wire, nowUnixSec);
   if (!hdr) return null;
   if (hdr.mode === MODE_KEEPALIVE) {
     return hdr.plain.length === 0 ? streamPack(MODE_KEEPALIVE, 0, hdr.suite, streamNonce(), hdr.traceID, Buffer.alloc(0)) : null;
@@ -768,10 +768,10 @@ class MuxSession {
     return this.transport.waitDrain();
   }
 
-  feed(wire, now) {
+  feed(wire, now, unpacked) {
     if (this.closed) return false;
     if (!this.stateful) {
-      return this._handleSessionOpen(wire, now);
+      return this._handleSessionOpen(unpacked || streamUnpack(wire, now));
     }
     const frame = this._unpackStateful(wire);
     if (!frame) {
@@ -809,8 +809,7 @@ class MuxSession {
     return false;
   }
 
-  _handleSessionOpen(wire, now) {
-    const hdr = streamUnpack(wire, now);
+  _handleSessionOpen(hdr) {
     if (!hdr || hdr.mode !== MODE_HANDSHAKE) {
       this.close();
       return false;
@@ -1936,6 +1935,48 @@ function authenticateUpgrade(req) {
   return handshake && number(handshake.ver, 0) === PROTOCOL_VER ? hdr : null;
 }
 
+function handleUpgradedWebSocket(transport) {
+  let firstFrame = true;
+  let unaryQueue = Promise.resolve();
+  const enqueueUnary = (frame, now, hdr) => {
+    unaryQueue = unaryQueue.then(async () => {
+      if (transport.closed) return;
+      const response = await handleUnaryFrame(frame, now, hdr);
+      if (!response) {
+        transport.close();
+        return;
+      }
+      if (!transport.closed) transport.write(response);
+    }).catch(() => transport.close());
+  };
+  transport.onFrame = (frame) => {
+    const now = Math.floor(Date.now() / 1000);
+    if (!firstFrame) {
+      enqueueUnary(frame, now, null);
+      return;
+    }
+    firstFrame = false;
+    const hdr = streamUnpack(frame, now);
+    if (!hdr) {
+      transport.close();
+      return;
+    }
+    if (hdr.mode === MODE_HANDSHAKE) {
+      const req = streamDecode(hdr.plain);
+      if (req && text(req.op) === 'session_open') {
+        const session = openMux(crypto.randomBytes(16).toString('hex'), transport);
+        if (!session) {
+          transport.close();
+          return;
+        }
+        session.feed(null, now, hdr);
+        return;
+      }
+    }
+    enqueueUnary(frame, now, hdr);
+  };
+}
+
 function upgrade(req, socket, head) {
   if (!owner.websocketUpgrade || req.method !== 'GET' || text(req.headers.upgrade).toLowerCase() !== 'websocket') return false;
   const connectionTokens = text(req.headers.connection).split(',').map((token) => token.trim().toLowerCase());
@@ -1946,13 +1987,8 @@ function upgrade(req, socket, head) {
   const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
   const transport = new WebSocketTransport(socket);
-  const session = openMux(crypto.randomBytes(16).toString('hex'), transport);
-  if (!session) {
-    transport.close();
-    return false;
-  }
+  handleUpgradedWebSocket(transport);
   socket.on('data', (chunk) => transport.push(chunk));
-  transport.onFrame = (frame) => session.feed(frame, Math.floor(Date.now() / 1000));
   if (head && head.length) transport.push(head);
   return true;
 }

@@ -989,6 +989,7 @@ const server = http.createServer((req, res) => mw(req, res, () => {
   res.writeHead(200, { 'Content-Type': 'text/plain' });
   res.end('ok');
 }));
+mw.install(server);
 server.listen(${wsPort}, '127.0.0.1');
 `,
         'utf8'
@@ -1001,7 +1002,12 @@ server.listen(${wsPort}, '127.0.0.1');
       await page.getByTestId('create-site-name').fill('Workbench Native WS');
       await page.getByTestId('create-site-endpoint').fill(wsEndpoint);
       await page.getByTestId('create-site-test-btn').click();
-      await expect(page.getByTestId('create-site-test-result')).toBeVisible({ timeout: 15_000 });
+      await expect(page.getByTestId('create-site-test-result')).toContainText(
+        'Handshake succeeded',
+        {
+          timeout: 15_000,
+        }
+      );
 
       const createPromise = page.waitForResponse(
         (r) => r.url().endsWith('/api/sites') && r.request().method() === 'POST'

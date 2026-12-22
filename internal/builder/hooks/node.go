@@ -269,6 +269,32 @@ try{body=await nnBody(req);}catch(_){}
 		QuoteJSString(respSuffix),
 		respHeaders.String(),
 		tp.Response.StatusCode)
+	installUpgradeGate := ""
+	if tp.EffectiveProtocol() == traffic.ProtocolWS {
+		helpers.WriteString(`function nnGuardUpgrade(server){
+if(server.__nnGuard)return;
+server.__nnGuard=true;
+const initial=server.rawListeners('upgrade').map((fn)=>({once:typeof fn.listener==='function',fn:fn.listener||fn}));
+server.removeAllListeners('upgrade');
+const gate=(req,socket,head)=>{
+if(req.headers['x-nnep-upgrade']!==undefined&&(!connector||!connector.streamBridge)){
+if(!socket.destroyed)socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+return;
+}
+const dynamic=server.rawListeners('upgrade').filter((fn)=>fn!==gate);
+for(const raw of dynamic){
+if(typeof raw.listener==='function'){server.removeListener('upgrade',raw);raw.listener.call(server,req,socket,head);}else raw.call(server,req,socket,head);
+}
+for(const item of initial.slice()){
+if(item.once){const index=initial.indexOf(item);if(index>=0)initial.splice(index,1);}
+item.fn.call(server,req,socket,head);
+}
+};
+server.on('upgrade',gate);
+}
+`)
+		installUpgradeGate = "nnGuardUpgrade(server);\n"
+	}
 
 	content := preamble + fmt.Sprintf(`
 const maxWire=%d,NOONE_PSK_HEX=%s,baseID=%s,installed=new WeakSet(),bound=new WeakSet(),now=()=>Date.now()/1000|0;
@@ -336,6 +362,7 @@ nooneMiddleware.install=function install(server,next){
 if(!server||typeof server.on!=='function')throw new TypeError('server is required');
 if(installed.has(server))return server;
 installed.add(server);hostServer=server;nnBind(server);
+%s
 if(connector)connector.attachServer(server);
 const previous=server.listeners('request');
 for(const listener of previous)server.removeListener('request',listener);
@@ -343,7 +370,7 @@ server.on('request',nnWrap(next,previous,server));return server;
 };
 `, traffic.MaxWireFrameBytes, QuoteJSString(pskHex), QuoteJSString(siteBaseIDHex),
 		QuoteJSString(tp.Request.Method), tp.Response.FallbackStatus, QuoteJSString(tp.Response.FallbackContentType), QuoteJSString(tp.Response.FallbackBody),
-		helpers.String(), carrierCall, replayStmt, decodeExpr, duplexFmt, replayStmt,
+		helpers.String(), carrierCall, replayStmt, decodeExpr, duplexFmt, replayStmt, installUpgradeGate,
 	) + nodeBootstrapTemplate + footer
 
 	return &BuildResult{

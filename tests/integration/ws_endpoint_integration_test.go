@@ -69,128 +69,31 @@ func startRawWSIntegrationEndpoint(t *testing.T, pskHex, gateHeader, gateValue s
 	epID := envelope.MakeEndpointID(baseID, [envelope.WorkerSubIDSize]byte{0, 0, 0, 11})
 	var staged atomic.Bool
 
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/ws" || r.Header.Get(gateHeader) != gateValue {
-			http.NotFound(w, r)
-			return
+	buildCapabilities := func() *handshake.EndpointCapabilities {
+		return &handshake.EndpointCapabilities{
+			Status:         "ok",
+			BootInstanceID: "integration-raw-ws",
+			Runtime:        handshake.RuntimeInfo{Language: "java", Version: "17.0.0", WorkerModel: "resident"},
+			Capabilities: handshake.Capabilities{
+				MemoryResident:   true,
+				LocalCacheStore:  handshake.CacheCollectibleLoader,
+				WebSocketUpgrade: true,
+				StreamStaged:     staged.Load(),
+				HostTrack:        "java_raw_ws",
+			},
+			BuiltinAPIs: []string{"sys.env_probe"},
 		}
-		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-			if r.Header.Get(carrier.UpgradeAuthHeader) == "" || !staged.Load() {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			conn, err := websocket.Accept(w, r, nil)
-			if err != nil {
-				return
-			}
-			defer conn.Close(websocket.StatusNormalClosure, "done")
-			tr := &integrationWSFrameTransport{conn: conn}
-			firstWire, err := tr.ReadFrame(r.Context())
-			if err != nil {
-				return
-			}
-			hsHdr, hsPlain, err := envelope.UnpackFrame(keys, firstWire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
-			if err != nil || hsHdr.Mode != envelope.ModeHandshake {
-				return
-			}
-			hsReq, err := ntlv.DecodeMap(hsPlain)
-			if err != nil {
-				return
-			}
-			cSaltRaw, _ := ntlv.GetBytes(hsReq, "client_salt")
-			if len(cSaltRaw) != envelope.SessionSaltSize {
-				return
-			}
-			var clientSalt, serverSalt [envelope.SessionSaltSize]byte
-			copy(clientSalt[:], cSaltRaw)
-			if _, err := rand.Read(serverSalt[:]); err != nil {
-				return
-			}
-			suite := hsHdr.CipherSuite
-			if !envelope.ValidCipherSuite(suite) {
-				suite = envelope.DefaultCipherSuite
-			}
-			sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, suite, clientSalt, serverSalt)
-			if err != nil {
-				return
-			}
-			hsRespPlain, err := ntlv.EncodeMap(map[string]any{
-				"status":      "ok",
-				"suite":       int32(suite),
-				"server_salt": serverSalt[:],
-			})
-			if err != nil {
-				return
-			}
-			hsNonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
-			if err != nil {
-				return
-			}
-			hsRespWire, err := envelope.PackFrame(keys, envelope.Header{
-				Mode:        envelope.ModeHandshake,
-				Flags:       envelope.FlagResponse,
-				CipherSuite: suite,
-				EndpointID:  epID,
-				Nonce:       hsNonce,
-				TraceID:     hsHdr.TraceID,
-			}, hsRespPlain)
-			if err != nil || tr.WriteFrame(r.Context(), hsRespWire) != nil {
-				return
-			}
-			sessCodec, err := envelope.NewSessionCodec(sessKeys, false)
-			if err != nil {
-				return
-			}
-			srvMux, err := mux.NewSession(tr, mux.Config{
-				Role:  mux.RoleServer,
-				Codec: sessCodec,
-				UnaryHandler: func(ctx context.Context, reqMap map[string]any) (map[string]any, uint8, error) {
-					return map[string]any{
-						"status":           "ok",
-						"boot_instance_id": "integration-raw-ws",
-					}, 0, nil
-				},
-			})
-			if err != nil {
-				return
-			}
-			defer srvMux.Close()
-			srvMux.Wait()
-			return
-		}
+	}
 
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			http.Error(w, "read error", http.StatusBadRequest)
-			return
-		}
-		hdr, plain, err := envelope.UnpackFrame(keys, body, envelope.UnpackOptions{
-			NowUnix: uint32(time.Now().Unix()),
-		})
-		if err != nil {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
+	handleStatelessFrame := func(hdr envelope.Header, plain []byte) ([]byte, error) {
 		var respPlain []byte
+		var err error
 		if hdr.Mode == envelope.ModeHandshake {
-			respPlain, err = handshake.EncodeResponse(&handshake.EndpointCapabilities{
-				Status:         "ok",
-				BootInstanceID: "integration-raw-ws",
-				Runtime:        handshake.RuntimeInfo{Language: "java", Version: "17.0.0", WorkerModel: "resident"},
-				Capabilities: handshake.Capabilities{
-					MemoryResident:   true,
-					LocalCacheStore:  handshake.CacheCollectibleLoader,
-					WebSocketUpgrade: true,
-					StreamStaged:     staged.Load(),
-					HostTrack:        "java_raw_ws",
-				},
-				BuiltinAPIs: []string{"sys.env_probe"},
-			})
+			respPlain, err = handshake.EncodeResponse(buildCapabilities())
 		} else {
-			reqMap, decErr := ntlv.DecodeMap(plain)
-			if decErr != nil {
-				http.Error(w, "bad ntlv", http.StatusBadRequest)
-				return
+			reqMap, decodeErr := ntlv.DecodeMap(plain)
+			if decodeErr != nil {
+				return nil, decodeErr
 			}
 			op, _ := ntlv.GetString(reqMap, "op")
 			switch op {
@@ -224,15 +127,13 @@ func startRawWSIntegrationEndpoint(t *testing.T, pskHex, gateHeader, gateValue s
 			}
 		}
 		if err != nil {
-			http.Error(w, "encode error", http.StatusInternalServerError)
-			return
+			return nil, err
 		}
 		nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 		if err != nil {
-			http.Error(w, "nonce error", http.StatusInternalServerError)
-			return
+			return nil, err
 		}
-		respWire, err := envelope.PackFrame(keys, envelope.Header{
+		return envelope.PackFrame(keys, envelope.Header{
 			Mode:        hdr.Mode,
 			Flags:       envelope.FlagResponse,
 			CipherSuite: hdr.CipherSuite,
@@ -240,8 +141,114 @@ func startRawWSIntegrationEndpoint(t *testing.T, pskHex, gateHeader, gateValue s
 			Nonce:       nonce,
 			TraceID:     hdr.TraceID,
 		}, respPlain)
+	}
+
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/ws" || r.Header.Get(gateHeader) != gateValue {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			if r.Header.Get(carrier.UpgradeAuthHeader) == "" || !staged.Load() {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close(websocket.StatusNormalClosure, "done")
+			tr := &integrationWSFrameTransport{conn: conn}
+			for {
+				firstWire, err := tr.ReadFrame(r.Context())
+				if err != nil {
+					return
+				}
+				hdr, plain, err := envelope.UnpackFrame(keys, firstWire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})
+				if err != nil {
+					return
+				}
+				if hdr.Mode == envelope.ModeHandshake {
+					if hsReq, sErr := handshake.DecodeSessionOpenRequest(plain); sErr == nil {
+						var serverSalt [envelope.SessionSaltSize]byte
+						if _, err := rand.Read(serverSalt[:]); err != nil {
+							return
+						}
+						suite := hdr.CipherSuite
+						if !envelope.ValidCipherSuite(suite) {
+							suite = envelope.DefaultCipherSuite
+						}
+						sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, suite, hsReq.ClientSalt, serverSalt)
+						if err != nil {
+							return
+						}
+						hsRespPlain, err := ntlv.EncodeMap(map[string]any{
+							"status":      "ok",
+							"suite":       int32(suite),
+							"server_salt": serverSalt[:],
+						})
+						if err != nil {
+							return
+						}
+						hsNonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+						if err != nil {
+							return
+						}
+						hsRespWire, err := envelope.PackFrame(keys, envelope.Header{
+							Mode:        envelope.ModeHandshake,
+							Flags:       envelope.FlagResponse,
+							CipherSuite: suite,
+							EndpointID:  epID,
+							Nonce:       hsNonce,
+							TraceID:     hdr.TraceID,
+						}, hsRespPlain)
+						if err != nil || tr.WriteFrame(r.Context(), hsRespWire) != nil {
+							return
+						}
+						sessCodec, err := envelope.NewSessionCodec(sessKeys, false)
+						if err != nil {
+							return
+						}
+						srvMux, err := mux.NewSession(tr, mux.Config{
+							Role:  mux.RoleServer,
+							Codec: sessCodec,
+							UnaryHandler: func(ctx context.Context, reqMap map[string]any) (map[string]any, uint8, error) {
+								return map[string]any{
+									"status":           "ok",
+									"boot_instance_id": "integration-raw-ws",
+								}, 0, nil
+							},
+						})
+						if err != nil {
+							return
+						}
+						srvMux.Wait()
+						srvMux.Close()
+						return
+					}
+				}
+				respWire, err := handleStatelessFrame(hdr, plain)
+				if err != nil || tr.WriteFrame(r.Context(), respWire) != nil {
+					return
+				}
+			}
+		}
+
+		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			http.Error(w, "pack error", http.StatusInternalServerError)
+			http.Error(w, "read error", http.StatusBadRequest)
+			return
+		}
+		hdr, plain, err := envelope.UnpackFrame(keys, body, envelope.UnpackOptions{
+			NowUnix: uint32(time.Now().Unix()),
+		})
+		if err != nil {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		respWire, err := handleStatelessFrame(hdr, plain)
+		if err != nil {
+			http.Error(w, "response error", http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")

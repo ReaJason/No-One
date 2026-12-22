@@ -27,7 +27,9 @@ import (
 	"github.com/coder/websocket"
 	"golang.org/x/net/http2"
 
+	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
+	"noone/internal/comm/session"
 	"noone/internal/comm/traffic"
 )
 
@@ -257,6 +259,105 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 	body, _ := io.ReadAll(resp.Body)
 	if string(body) != "ok:0" {
 		t.Fatalf("body=%q want ok:0 (upgrade listener must not be attached before transport_stage)", body)
+	}
+}
+
+func TestNodeGeneratedWSProfileFallsBackToHTTPAndAutoUpgrades(t *testing.T) {
+	for _, moduleType := range []string{"cjs", "esm"} {
+		t.Run(moduleType, func(t *testing.T) {
+			profile := hookBuiltinTrafficProfileForTest(t, "nnep-ws-channel-v1")
+			filename, _ := generateNodeHostWithProfile(t, moduleType, profile)
+			loader := fmt.Sprintf(`const { createRequire } = await import('node:module'); const middleware = createRequire(import.meta.url)(%q);`, filename)
+			if moduleType == "esm" {
+				loader = fmt.Sprintf(`const middleware = (await import(%q)).default;`, nodeESMImportURL(filename))
+			}
+			endpoint, stderr := startNodeServer(t, fmt.Sprintf(`
+import http from 'node:http';
+%s
+const server = http.createServer((req, res) => { res.writeHead(200); res.end('ok'); });
+middleware.install(server);
+server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + server.address().port + '/'));
+`, loader))
+			wsEndpoint := "ws" + strings.TrimPrefix(endpoint, "http")
+
+			psk, err := hex.DecodeString(nodeTestPSKHex)
+			if err != nil {
+				t.Fatal(err)
+			}
+			baseID := nnep3DefaultSiteBaseID(psk)
+			mgr := session.NewManager()
+			defer mgr.Close()
+			sess, err := mgr.RegisterSite(session.SiteSpec{
+				SiteID:         "node-ws-profile",
+				SiteBaseID:     baseID,
+				PSK:            psk,
+				Endpoint:       wsEndpoint,
+				TrafficProfile: &profile,
+				Timeout:        8 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("RegisterSite: %v", err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			conn, resp, err := websocket.Dial(ctx, wsEndpoint, &websocket.DialOptions{
+				HTTPHeader: http.Header{"X-Nnep-Upgrade": []string{"pending"}},
+			})
+			if err == nil {
+				_ = conn.Close(websocket.StatusNormalClosure, "")
+				t.Fatalf("pre-stage websocket upgrade unexpectedly succeeded; stderr=%s", stderr)
+			}
+			if resp == nil || resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("pre-stage websocket upgrade status=%v err=%v stderr=%s", resp, err, stderr)
+			}
+
+			if _, err := sess.Handshake(ctx); err != nil {
+				t.Fatalf("Handshake over HTTP fallback: %v stderr=%s", err, stderr)
+			}
+			mode, err := sess.UpgradeTransport(ctx, handshake.TransportWebSocket)
+			if err != nil {
+				t.Fatalf("UpgradeTransport(websocket): %v stderr=%s", err, stderr)
+			}
+			if mode != handshake.TransportWebSocket || sess.ActiveTransport() != handshake.TransportWebSocket {
+				t.Fatalf("active transport = %s (mode=%s), want websocket", sess.ActiveTransport(), mode)
+			}
+			result, err := sess.CallAPI(ctx, "sys.env_probe", nil)
+			if err != nil {
+				t.Fatalf("CallAPI over websocket: %v stderr=%s", err, stderr)
+			}
+			if result["runtime"] == nil {
+				t.Fatalf("sys.env_probe response missing runtime: %v", result)
+			}
+			mgr.Close()
+
+			nextMgr := session.NewManager()
+			defer nextMgr.Close()
+			nextSess, err := nextMgr.RegisterSite(session.SiteSpec{
+				SiteID:         "node-ws-profile-staged",
+				SiteBaseID:     baseID,
+				PSK:            psk,
+				Endpoint:       wsEndpoint,
+				TrafficProfile: &profile,
+				Timeout:        8 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("RegisterSite after staging: %v", err)
+			}
+			if _, err := nextSess.Handshake(ctx); err != nil {
+				t.Fatalf("Handshake over staged WebSocket: %v stderr=%s", err, stderr)
+			}
+			if _, err := nextSess.UpgradeTransport(ctx, handshake.TransportWebSocket); err != nil {
+				t.Fatalf("UpgradeTransport after staged Handshake: %v stderr=%s", err, stderr)
+			}
+			result, err = nextSess.CallAPI(ctx, "sys.env_probe", nil)
+			if err != nil {
+				t.Fatalf("CallAPI over second websocket session: %v stderr=%s", err, stderr)
+			}
+			if result["runtime"] == nil {
+				t.Fatalf("second sys.env_probe response missing runtime: %v", result)
+			}
+		})
 	}
 }
 
