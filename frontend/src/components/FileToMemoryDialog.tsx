@@ -139,7 +139,7 @@ export const FileToMemoryDialog: React.FC<Props> = ({
               <Textarea
                 id="file-to-memory-source"
                 data-testid="file-to-memory-source"
-                className="min-h-56 font-mono text-xs leading-relaxed"
+                className="field-sizing-fixed min-h-0 flex-1 resize-none overflow-y-auto font-mono text-xs leading-relaxed"
                 spellCheck={false}
                 value={source}
                 onChange={(e) => {
