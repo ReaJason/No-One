@@ -874,7 +874,6 @@ export const GeneratorView: React.FC<Props> = ({
       <ScrollArea
         className="min-h-0 flex-1"
         viewportClassName="flex flex-col divide-y divide-border/60"
-        padContent={false}
       >
         {history.map((entry) => {
           const isCurrent =
@@ -1050,7 +1049,7 @@ export const GeneratorView: React.FC<Props> = ({
             <ScrollArea
               className="min-h-0 flex-1"
               viewportRef={configScrollRef}
-              viewportClassName="flex flex-col gap-3 pt-3 pr-3 pb-4"
+              viewportClassName="flex flex-col gap-3 pt-3 pr-4 pb-4"
               viewportProps={{ 'data-testid': 'generator-config-scroll' }}
             >
               <div className="grid">
@@ -1679,7 +1678,7 @@ export const GeneratorView: React.FC<Props> = ({
                     <ScrollArea
                       className="min-h-0 flex-1"
                       viewportRef={resultScrollRef}
-                      viewportClassName="flex flex-col gap-4 pt-3 pr-3 pb-8"
+                      viewportClassName="flex flex-col gap-4 pt-3 pr-4 pb-8"
                       viewportProps={{ 'data-testid': 'generator-result-scroll' }}
                     >
                       <div
@@ -1843,7 +1842,7 @@ export const GeneratorView: React.FC<Props> = ({
                                   ? 'max-h-[42vh] min-h-40'
                                   : 'max-h-[64vh] min-h-48'
                               )}
-                              viewportClassName="p-3 font-mono text-[11px] leading-relaxed whitespace-pre text-foreground select-text"
+                              viewportClassName="p-3 pr-4 pb-4 font-mono text-[11px] leading-relaxed whitespace-pre text-foreground select-text"
                               viewportProps={{ 'data-testid': 'generator-artifact-hex' }}
                               padContent={false}
                             >
@@ -1859,7 +1858,7 @@ export const GeneratorView: React.FC<Props> = ({
                                   ? 'max-h-[42vh] min-h-40'
                                   : 'max-h-[64vh] min-h-48'
                               )}
-                              viewportClassName="p-3 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-foreground select-text"
+                              viewportClassName="p-3 pr-4 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-foreground select-text"
                               viewportProps={{ 'data-testid': 'generator-artifact-base64' }}
                               padContent={false}
                             >
@@ -1876,7 +1875,7 @@ export const GeneratorView: React.FC<Props> = ({
                                 ? 'max-h-[42vh] min-h-40'
                                 : 'max-h-[64vh] min-h-48'
                             )}
-                            viewportClassName="p-3 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-foreground select-text"
+                            viewportClassName="p-3 pr-4 font-mono text-xs leading-relaxed break-all whitespace-pre-wrap text-foreground select-text"
                             viewportProps={{ 'data-testid': 'generator-artifact-code' }}
                             padContent={false}
                           >
@@ -1891,7 +1890,7 @@ export const GeneratorView: React.FC<Props> = ({
                                 ? 'max-h-[42vh] min-h-40'
                                 : 'max-h-[64vh] min-h-48'
                             )}
-                            viewportClassName="flex items-start p-3 font-mono text-xs leading-relaxed"
+                            viewportClassName="flex items-start p-3 pr-4 pb-4 font-mono text-xs leading-relaxed"
                             viewportProps={{ 'data-testid': 'generator-artifact-code' }}
                             padContent={false}
                           >

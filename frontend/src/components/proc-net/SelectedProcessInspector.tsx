@@ -19,6 +19,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { PropertyItem, PropertyList } from '@/components/ui/property-list';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import type { LocaleMode, TranslateFn } from '@/lib/i18n';
 import {
@@ -126,7 +127,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
     startHeight: number;
     target: HTMLDivElement;
   } | null>(null);
-  const bodyScrollRef = useRef<HTMLDivElement | null>(null);
+  const bodyScrollRef = useRef<HTMLElement | null>(null);
   const [canScrollDown, setCanScrollDown] = useState(false);
 
   const syncScrollCue = useCallback(() => {
@@ -483,10 +484,11 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
       )}
 
       <div className="relative min-h-0 flex-1">
-        <div
-          ref={bodyScrollRef}
-          onScroll={syncScrollCue}
-          className="flex h-full flex-col gap-2 overflow-y-auto px-3 py-2"
+        <ScrollArea
+          className="h-full"
+          viewportRef={bodyScrollRef}
+          viewportProps={{ onScroll: syncScrollCue }}
+          viewportClassName="flex flex-col gap-2 py-2 pr-4 pl-3"
         >
           {(hasHeuristics || highSignalRuleMatches.length > 0) && (
             <div className="flex flex-col gap-2">
@@ -706,7 +708,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
               )}
             </div>
           )}
-        </div>
+        </ScrollArea>
 
         {canScrollDown && (
           <div

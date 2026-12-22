@@ -548,7 +548,10 @@ const PortScanHistoryDialogBody: React.FC<BodyProps> = ({ siteId, onOpenEntry, o
           </div>
 
           {listError ? (
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto">
+            <ScrollArea
+              className="min-h-0 flex-1"
+              viewportClassName="flex flex-col gap-2 pe-4 pb-2"
+            >
               <ErrorFeedbackPanel error={listError} compact />
               <div className="flex justify-end">
                 <Button
@@ -562,7 +565,7 @@ const PortScanHistoryDialogBody: React.FC<BodyProps> = ({ siteId, onOpenEntry, o
                   <span>{t('common.retry')}</span>
                 </Button>
               </div>
-            </div>
+            </ScrollArea>
           ) : listLoading && entries.length === 0 ? (
             <div className="flex min-h-0 flex-1 items-center justify-center">
               <Spinner className="size-5" />
@@ -579,7 +582,7 @@ const PortScanHistoryDialogBody: React.FC<BodyProps> = ({ siteId, onOpenEntry, o
           ) : (
             <ScrollArea
               className="min-h-0 flex-1"
-              viewportClassName="flex flex-col gap-1 pe-2 pb-2"
+              viewportClassName="flex flex-col gap-1 pe-4 pb-2"
               viewportProps={{ 'data-testid': 'portscan-history-list-scroll' }}
             >
               {entries.map((item) => {
@@ -685,7 +688,10 @@ const PortScanHistoryDialogBody: React.FC<BodyProps> = ({ siteId, onOpenEntry, o
               />
             </div>
           ) : detailError ? (
-            <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto">
+            <ScrollArea
+              className="min-h-0 flex-1"
+              viewportClassName="flex flex-col gap-2 pe-4 pb-2"
+            >
               <ErrorFeedbackPanel error={detailError} compact />
               <div className="flex justify-end">
                 <Button
@@ -699,7 +705,7 @@ const PortScanHistoryDialogBody: React.FC<BodyProps> = ({ siteId, onOpenEntry, o
                   <span>{t('common.retry')}</span>
                 </Button>
               </div>
-            </div>
+            </ScrollArea>
           ) : detailLoading || !detailEntry ? (
             <div className="flex min-h-0 flex-1 items-center justify-center">
               <Spinner className="size-5" />
@@ -707,7 +713,7 @@ const PortScanHistoryDialogBody: React.FC<BodyProps> = ({ siteId, onOpenEntry, o
           ) : (
             <ScrollArea
               className="min-h-0 flex-1"
-              viewportClassName="flex flex-col gap-2 pe-2 pb-2"
+              viewportClassName="flex flex-col gap-2 pe-4 pb-2"
               viewportProps={{ 'data-testid': 'portscan-history-detail-scroll' }}
             >
               <div
@@ -824,9 +830,14 @@ const PortScanHistoryDialogBody: React.FC<BodyProps> = ({ siteId, onOpenEntry, o
                 <summary className="cursor-pointer text-xs text-muted-foreground">
                   {t('portscan.raw_json')}
                 </summary>
-                <pre className="mt-2 max-h-56 overflow-auto font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text">
+                <ScrollArea
+                  as="pre"
+                  className="mt-2 max-h-56"
+                  viewportClassName="pr-4 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text"
+                  padContent={false}
+                >
                   {JSON.stringify(detailEntry, null, 2)}
-                </pre>
+                </ScrollArea>
               </details>
             </ScrollArea>
           )}

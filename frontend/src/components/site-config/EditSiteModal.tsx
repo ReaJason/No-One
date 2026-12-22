@@ -199,7 +199,12 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
             onValueChange={(val) => setActiveTab(val as EditSiteTab)}
             className="flex min-h-0 flex-1 flex-col gap-0"
           >
-            <div className="min-w-0 shrink-0 overflow-x-auto border-b border-border bg-muted/20 px-6 py-2">
+            <ScrollArea
+              orientation="horizontal"
+              variant="compact"
+              className="min-w-0 shrink-0 border-b border-border bg-muted/20"
+              viewportClassName="px-6 py-2"
+            >
               <TabsList aria-label={t('edit_site.tabs_aria')}>
                 <TabsTrigger value="connection" data-testid="edit-site-tab-connection">
                   {t('edit_site.tab_connection')}
@@ -217,7 +222,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   {t('edit_site.tab_maintenance')}
                 </TabsTrigger>
               </TabsList>
-            </div>
+            </ScrollArea>
 
             <ScrollArea className="min-h-0 flex-1" viewportClassName="px-6 py-4" padContent={false}>
               <TabsContent value="connection" className="mt-0 flex flex-col gap-6">

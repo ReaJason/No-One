@@ -2072,7 +2072,7 @@ export const ProcNetView: React.FC<Props> = ({
                 <ScrollArea
                   orientation="both"
                   className="min-h-0 flex-1"
-                  viewportClassName="pr-2 pb-2"
+                  viewportClassName="pr-4 pb-4"
                   viewportProps={{ 'data-testid': 'procnet-proc-scroll' }}
                 >
                   {filteredProcesses.length === 0 && visibleExitedProcesses.length === 0 ? (
@@ -2722,7 +2722,7 @@ export const ProcNetView: React.FC<Props> = ({
                 <ScrollArea
                   orientation="both"
                   className="min-h-0 flex-1"
-                  viewportClassName="pr-2 pb-2"
+                  viewportClassName="pr-4 pb-4"
                   viewportProps={{ 'data-testid': 'procnet-port-scroll' }}
                 >
                   {filteredPorts.length === 0 && visibleExitedPorts.length === 0 ? (

@@ -252,7 +252,7 @@ export const DatabaseSidebar: React.FC<Props> = ({
         </InputGroup>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1" viewportClassName="flex flex-col gap-3 p-2 pr-3">
+      <ScrollArea className="min-h-0 flex-1" viewportClassName="flex flex-col gap-3 p-2 pr-4">
         {pane === 'objects' ? (
           loadingCatalog ? (
             <div className="flex flex-col gap-2 p-1" data-testid="db-sidebar-loading">

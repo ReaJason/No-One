@@ -186,7 +186,7 @@ export const DatabaseExportPopover: React.FC<Props> = ({
             {t('db.export_jobs_empty')}
           </div>
         ) : (
-          <ScrollArea className="max-h-64" viewportClassName="pr-2">
+          <ScrollArea className="max-h-64" variant="menu">
             <HairlineList>
               {jobs.map((job) => {
                 const isActive = job.status === 'queued' || job.status === 'running';

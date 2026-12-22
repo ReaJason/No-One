@@ -19,10 +19,7 @@ function Table({
 
   if (!managesHorizontalScroll) {
     return (
-      <div
-        data-slot="table-container"
-        className={cn('relative w-full overflow-x-auto', containerClassName)}
-      >
+      <div data-slot="table-container" className={cn('relative w-full', containerClassName)}>
         <table
           data-slot="table"
           className={cn('w-full caption-bottom text-xs', className)}

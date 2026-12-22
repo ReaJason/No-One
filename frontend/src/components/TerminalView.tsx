@@ -755,7 +755,7 @@ export const TerminalView: React.FC<Props> = ({
           preview,
           tag: tag || undefined,
           onSelect: () => {
-            scrollElementIntoViewport(viewport, cardEl, { topOffsetPx: 16, durationMs: 320 });
+            scrollElementIntoViewport(viewport, cardEl, { topOffsetPx: 24, durationMs: 320 });
           },
         };
       });
@@ -1566,7 +1566,7 @@ export const TerminalView: React.FC<Props> = ({
                 orientation="both"
                 className="max-h-80"
                 viewportClassName={cn(
-                  'noone-log-text pr-4 pb-3 leading-relaxed text-foreground',
+                  'noone-log-text pr-4 pb-4 leading-relaxed text-foreground',
                   outputWrapClass
                 )}
                 viewportProps={{ 'data-terminal-match-tag': 'stdout' }}
@@ -1581,7 +1581,7 @@ export const TerminalView: React.FC<Props> = ({
                 orientation="both"
                 className="max-h-60 rounded-sm bg-destructive/8"
                 viewportClassName={cn(
-                  'noone-log-text p-2 pr-4 pb-3 leading-relaxed text-destructive',
+                  'noone-log-text p-2 pr-4 pb-4 leading-relaxed text-destructive',
                   outputWrapClass
                 )}
                 viewportProps={{ 'data-terminal-match-tag': 'stderr' }}

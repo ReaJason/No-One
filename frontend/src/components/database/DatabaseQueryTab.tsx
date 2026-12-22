@@ -792,8 +792,11 @@ export const DatabaseQueryTab: React.FC<Props> = ({
       {/* Bottom Pane: Multi-statement Results */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
         {results.length > 1 && (
-          <div
-            className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-muted/20 px-2 py-1"
+          <ScrollArea
+            orientation="horizontal"
+            variant="compact"
+            className="shrink-0 border-b border-border bg-muted/20"
+            viewportClassName="flex items-center gap-1 px-2 py-1"
             data-testid="db-query-result-tabs"
           >
             {results.map((r, idx) => {
@@ -827,7 +830,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
                 </button>
               );
             })}
-          </div>
+          </ScrollArea>
         )}
 
         {runError ? (
@@ -870,9 +873,15 @@ export const DatabaseQueryTab: React.FC<Props> = ({
                 <span className="text-[11px] font-medium text-muted-foreground">
                   {t('db.batch_error_statement', { index: activeResultIdx + 1 })}
                 </span>
-                <pre className="overflow-x-auto rounded-md border border-border bg-muted/30 p-3 font-mono text-xs text-foreground select-text">
+                <ScrollArea
+                  as="pre"
+                  orientation="horizontal"
+                  className="rounded-md border border-border bg-muted/30"
+                  viewportClassName="p-3 pb-4 font-mono text-xs text-foreground select-text"
+                  padContent={false}
+                >
                   {activeExecutedSql}
-                </pre>
+                </ScrollArea>
               </div>
             )}
             {showBatchReconnectAction && (

@@ -99,7 +99,7 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
         </DialogHeader>
         <ScrollArea
           className="min-h-0 flex-1"
-          viewportClassName="flex flex-col gap-3 pe-2 pb-2"
+          viewportClassName="flex flex-col gap-3 pe-4 pb-2"
           viewportProps={{ 'data-testid': 'portscan-options-scroll' }}
         >
           <div className="flex flex-col gap-4 py-1">

@@ -119,7 +119,7 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
         </div>
       </div>
 
-      <ScrollArea className="max-h-[34rem]" viewportClassName="pe-3 pb-2">
+      <ScrollArea className="max-h-[34rem]" viewportClassName="pe-4 pb-2">
         <Table containerClassName="overflow-visible" className="table-fixed">
           <TableBody>
             {filteredEntries.map(([k, v]) => (

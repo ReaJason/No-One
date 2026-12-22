@@ -201,7 +201,7 @@ export const DatabaseQuickJumpDialog: React.FC<Props> = ({
         <ScrollArea
           className="max-h-72"
           viewportRef={listRef}
-          viewportClassName="flex flex-col gap-1 pr-3"
+          viewportClassName="flex flex-col gap-1 pr-4"
         >
           {items.length === 0 ? (
             <EmptyState

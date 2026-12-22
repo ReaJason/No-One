@@ -16,6 +16,7 @@ import { cn } from 'cn';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { PropertyItem, PropertyList } from '@/components/ui/property-list';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
 import { Spinner } from '@/components/ui/spinner';
 import { TooltipLabel } from '@/components/ui/tooltip';
@@ -353,11 +354,11 @@ export function ConnectionInspectorPopover({
 
           <Separator />
 
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <ScrollArea className="min-h-0 flex-1" variant="menu" padContent={false}>
             {inspectorError && (
               <>
                 <div
-                  className="flex items-start gap-2 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                  className="flex items-start gap-2 bg-destructive/10 py-2 pr-4 pl-3 text-xs text-destructive"
                   role="alert"
                   data-testid="site-inspector-error"
                 >
@@ -393,7 +394,7 @@ export function ConnectionInspectorPopover({
               </>
             )}
 
-            <div className="flex flex-col gap-3 px-3 py-3 text-xs">
+            <div className="flex flex-col gap-3 py-3 pr-4 pl-3 text-xs">
               <div className="text-xs font-medium text-foreground">{t('ws.section_target')}</div>
 
               <PropertyList className="grid-cols-2 gap-x-4">
@@ -717,7 +718,7 @@ export function ConnectionInspectorPopover({
                 </div>
               )}
             </div>
-          </div>
+          </ScrollArea>
 
           {showFooter && (
             <>

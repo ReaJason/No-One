@@ -443,20 +443,25 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                 </div>
               )}
               {imageUrl && binaryMode === 'image' ? (
-                <div className="flex flex-1 items-center justify-center overflow-auto rounded-md border border-border bg-muted/30 p-3">
+                <ScrollArea
+                  orientation="both"
+                  className="min-h-0 flex-1 rounded-md border border-border bg-muted/30"
+                  viewportClassName="flex min-h-full items-center justify-center p-4"
+                  padContent={false}
+                >
                   <img
                     src={imageUrl}
                     alt={selectedCell.column.name}
                     className="max-h-72 max-w-full object-contain"
                     data-testid="db-inspector-image-preview"
                   />
-                </div>
+                </ScrollArea>
               ) : (
                 <ScrollArea
                   as="pre"
                   orientation="both"
                   className="min-h-0 flex-1 rounded-md border border-border bg-muted/20"
-                  viewportClassName="p-2 pr-3 pb-3 font-mono text-[11px] leading-relaxed text-foreground"
+                  viewportClassName="p-2 pr-4 pb-4 font-mono text-[11px] leading-relaxed text-foreground"
                   padContent={false}
                 >
                   {hexDump}

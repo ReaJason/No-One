@@ -189,7 +189,7 @@ export const CIDRReportBody: React.FC<CIDRReportBodyProps> = ({
           <ScrollArea
             orientation="both"
             className="max-h-56 rounded-md border border-border"
-            viewportClassName="pe-3 pb-2"
+            viewportClassName="pe-4 pb-4"
             viewportProps={{ 'data-testid': 'portscan-cidr-host-scroll' }}
           >
             <Table containerClassName="overflow-visible">
@@ -365,9 +365,14 @@ export const CIDRReportBody: React.FC<CIDRReportBodyProps> = ({
           <summary className="cursor-pointer text-xs text-muted-foreground">
             {t('portscan.raw_json')}
           </summary>
-          <pre className="mt-2 max-h-56 overflow-auto font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text">
+          <ScrollArea
+            as="pre"
+            className="mt-2 max-h-56"
+            viewportClassName="pr-4 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text"
+            padContent={false}
+          >
             {JSON.stringify(rawReport, null, 2)}
-          </pre>
+          </ScrollArea>
         </details>
       )}
     </div>
@@ -433,7 +438,7 @@ export const PortScanCIDRPanel: React.FC<PortScanCIDRPanelProps> = ({
         </div>
         <ScrollArea
           className="min-h-0 flex-1"
-          viewportClassName="flex flex-col gap-2 pe-3 pb-3"
+          viewportClassName="flex flex-col gap-2 pe-4 pb-3"
           viewportProps={{ 'data-testid': 'portscan-cidr-history-scroll' }}
         >
           <CIDRReportBody
@@ -563,7 +568,7 @@ export const PortScanCIDRPanel: React.FC<PortScanCIDRPanelProps> = ({
           </div>
           <ScrollArea
             className="min-h-0 flex-1"
-            viewportClassName="flex flex-col gap-2 pe-3 pb-3"
+            viewportClassName="flex flex-col gap-2 pe-4 pb-3"
             viewportProps={{ 'data-testid': 'portscan-cidr-scroll' }}
           >
             <CIDRReportBody

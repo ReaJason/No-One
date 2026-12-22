@@ -119,7 +119,8 @@ export const HostRecognitionPopover: React.FC<HostRecognitionPopoverProps> = ({
 
             <ScrollArea
               className="max-h-64"
-              viewportClassName="grid grid-cols-1 gap-2 pr-2 sm:grid-cols-2"
+              variant="menu"
+              viewportClassName="grid grid-cols-1 gap-2 sm:grid-cols-2"
               viewportProps={{ 'data-testid': 'procnet-profile-details' }}
             >
               {activeKeyFindingCategories.map((cat) => {

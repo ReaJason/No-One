@@ -190,7 +190,7 @@ export const SnapshotDiffPanel = memo(function SnapshotDiffPanel({
           return <EmptyState size="row" title={t('diag.diff_none')} />;
         }
         return (
-          <ScrollArea orientation="both" className="max-h-72" viewportClassName="pe-3 pb-2">
+          <ScrollArea orientation="both" className="max-h-72" viewportClassName="pe-4 pb-4">
             <Table containerClassName="overflow-visible" className="table-fixed">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">

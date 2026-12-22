@@ -994,7 +994,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
               className="min-h-0 flex-1"
               viewportRef={listScrollRef}
               groupSelector="[data-scroll-group]"
-              viewportClassName="flex flex-col gap-4 pt-3 pr-3 pb-6"
+              viewportClassName="flex flex-col gap-4 pt-3 pr-4 pb-6"
               viewportProps={{ 'data-testid': 'tp-library-scroll' }}
             >
               {visibleCategories.map((category) => {

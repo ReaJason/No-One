@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { cn } from 'cn';
 
 import {
@@ -6,6 +6,7 @@ import {
   tokenizeSql,
   type SqlTokenKind,
 } from '@/components/database/dbUtils';
+import { ScrollBarOverlay } from '@/components/ui/scroll-area';
 import { useI18n } from '@/lib/i18n';
 
 interface Props {
@@ -42,8 +43,14 @@ export const DatabaseSqlEditor: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [textareaEl, setTextareaEl] = useState<HTMLTextAreaElement | null>(null);
   const preRef = useRef<HTMLPreElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
+
+  const bindTextareaRef = useCallback((node: HTMLTextAreaElement | null) => {
+    textareaRef.current = node;
+    setTextareaEl(node);
+  }, []);
 
   const tokens = useMemo(() => tokenizeSql(value), [value]);
   const lineCount = useMemo(() => Math.max(1, value.split('\n').length), [value]);
@@ -110,7 +117,7 @@ export const DatabaseSqlEditor: React.FC<Props> = ({
       <div
         ref={gutterRef}
         aria-hidden="true"
-        className="w-12 shrink-0 overflow-hidden border-r border-border/70 bg-muted/20 py-3 pr-2 text-right text-[11px] tabular-nums text-muted-foreground/70 select-none"
+        className="w-12 shrink-0 overflow-hidden border-r border-border/70 bg-muted/20 pt-3 pr-2 pb-4 text-right text-[11px] tabular-nums text-muted-foreground/70 select-none"
       >
         {Array.from({ length: lineCount }, (_, idx) => {
           const lineNum = idx + 1;
@@ -135,11 +142,11 @@ export const DatabaseSqlEditor: React.FC<Props> = ({
       </div>
 
       {/* Synced dual-layer syntax highlight + transparent textarea */}
-      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div className="noone-scroll-host relative min-h-0 min-w-0 flex-1 overflow-hidden">
         <pre
           ref={preRef}
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre p-3 font-mono"
+          className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre p-3 pr-4 pb-4 font-mono"
           style={{
             fontSize: `${fontSize}px`,
             lineHeight: `${lineHeightPx}px`,
@@ -155,7 +162,7 @@ export const DatabaseSqlEditor: React.FC<Props> = ({
         </pre>
 
         <textarea
-          ref={textareaRef}
+          ref={bindTextareaRef}
           value={value}
           readOnly={readOnly}
           spellCheck={false}
@@ -174,13 +181,14 @@ export const DatabaseSqlEditor: React.FC<Props> = ({
           onKeyUp={handleSelectEvent}
           onSelect={handleSelectEvent}
           onKeyDown={handleKeyDown}
-          className="absolute inset-0 h-full w-full resize-none overflow-auto bg-transparent p-3 font-mono text-transparent caret-foreground outline-none selection:bg-primary/25 placeholder:text-muted-foreground/60"
+          className="noone-scroll-viewport absolute inset-0 h-full w-full resize-none overflow-auto bg-transparent p-3 pr-4 pb-4 font-mono text-transparent caret-foreground outline-none selection:bg-primary/25 placeholder:text-muted-foreground/60"
           style={{
             fontSize: `${fontSize}px`,
             lineHeight: `${lineHeightPx}px`,
             tabSize: 2,
           }}
         />
+        <ScrollBarOverlay targetElement={textareaEl} orientation="both" />
       </div>
     </div>
   );

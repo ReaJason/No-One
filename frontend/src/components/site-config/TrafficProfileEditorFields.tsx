@@ -663,7 +663,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     as="pre"
                     orientation="both"
                     className="max-h-60 rounded-md border border-border/60 bg-muted/15"
-                    viewportClassName="p-3 font-mono text-xs leading-relaxed text-foreground"
+                    viewportClassName="p-3 pr-4 pb-4 font-mono text-xs leading-relaxed text-foreground"
                     viewportProps={{ 'data-testid': 'traffic-preview-request' }}
                     padContent={false}
                   >
@@ -698,7 +698,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     as="pre"
                     orientation="both"
                     className="max-h-60 rounded-md border border-border/60 bg-muted/15"
-                    viewportClassName="p-3 font-mono text-xs leading-relaxed text-foreground"
+                    viewportClassName="p-3 pr-4 pb-4 font-mono text-xs leading-relaxed text-foreground"
                     viewportProps={{ 'data-testid': 'traffic-preview-response' }}
                     padContent={false}
                   >

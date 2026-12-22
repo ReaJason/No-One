@@ -579,7 +579,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
                       as="pre"
                       orientation="both"
                       className="max-h-40 rounded-md bg-background"
-                      viewportClassName="p-2 font-mono text-[10px] text-foreground"
+                      viewportClassName="p-2 pr-4 pb-4 font-mono text-[10px] text-foreground"
                       viewportProps={{ 'data-testid': 'traffic-preview-request' }}
                       padContent={false}
                     >
@@ -594,7 +594,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
                       as="pre"
                       orientation="both"
                       className="max-h-40 rounded-md bg-background"
-                      viewportClassName="p-2 font-mono text-[10px] text-foreground"
+                      viewportClassName="p-2 pr-4 pb-4 font-mono text-[10px] text-foreground"
                       viewportProps={{ 'data-testid': 'traffic-preview-response' }}
                       padContent={false}
                     >

@@ -367,3 +367,167 @@ func TestFrontendBadgeNoClippingGuardrail(t *testing.T) {
 		t.Errorf("frontend/src/components/PluginsView.tsx must not lock action badge to w-12 with px-2 (clips Invoke/Unload labels)")
 	}
 }
+
+func extractJSXAttrValue(tagRaw, attrName string) (string, bool) {
+	prefix := attrName + "="
+	idx := strings.Index(tagRaw, prefix)
+	if idx < 0 {
+		return "", false
+	}
+	pos := idx + len(prefix)
+	if pos >= len(tagRaw) {
+		return "", false
+	}
+	switch tagRaw[pos] {
+	case '"', '\'':
+		quote := tagRaw[pos]
+		end := strings.IndexByte(tagRaw[pos+1:], quote)
+		if end < 0 {
+			return "", false
+		}
+		return tagRaw[pos+1 : pos+1+end], true
+	case '{':
+		depth := 0
+		var quote byte
+		for j := pos; j < len(tagRaw); j++ {
+			ch := tagRaw[j]
+			if quote != 0 {
+				if ch == '\\' && j+1 < len(tagRaw) {
+					j++
+					continue
+				}
+				if ch == quote {
+					quote = 0
+				}
+				continue
+			}
+			switch ch {
+			case '"', '\'', '`':
+				quote = ch
+			case '{':
+				depth++
+			case '}':
+				depth--
+				if depth == 0 {
+					return tagRaw[pos+1 : j], true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+func stripJSXOpeningTagsPreservingNewlines(src, tagName string) string {
+	tags := extractJSXOpeningTags(src, tagName)
+	if len(tags) == 0 {
+		return src
+	}
+	out := src
+	for _, tag := range tags {
+		idx := strings.Index(out, tag.raw)
+		if idx < 0 {
+			continue
+		}
+		newlines := strings.Repeat("\n", strings.Count(tag.raw, "\n"))
+		out = out[:idx] + newlines + out[idx+len(tag.raw):]
+	}
+	return out
+}
+
+func TestFrontendThinOverlayScrollbarGuardrail(t *testing.T) {
+	root := repoRoot(t)
+
+	allowedRawOverflowFiles := map[string]bool{
+		"frontend/src/components/ui/scroll-area.tsx":             true,
+		"frontend/src/components/ui/table.tsx":                   true,
+		"frontend/src/components/ui/combobox.tsx":                true,
+		"frontend/src/components/ui/dropdown-menu.tsx":           true,
+		"frontend/src/components/ui/sidebar.tsx":                 true,
+		"frontend/src/components/ui/textarea.tsx":                true,
+		"frontend/src/components/database/DatabaseSqlEditor.tsx": true,
+	}
+
+	for rel := range allowedRawOverflowFiles {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		src := string(raw)
+		if !strings.Contains(src, "noone-scroll-viewport") {
+			t.Errorf("%s is allowlisted for overflow-* classes but does not apply noone-scroll-viewport", rel)
+		}
+		if !strings.Contains(src, "ScrollBarOverlay") &&
+			!strings.Contains(src, "StickyHorizontalScrollBar") &&
+			!strings.Contains(src, "SingleAxisBar") {
+			t.Errorf("%s is allowlisted for overflow-* classes but does not mount a custom scrollbar overlay", rel)
+		}
+	}
+
+	reRawOverflow := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])overflow-(?:[xy]-)?(?:auto|scroll)(?:[^A-Za-z0-9_-]|$)`)
+	reSmallPadRight := regexp.MustCompile(`(?:^|[^A-Za-z0-9_:-])p[re]-[0-3](?:[^A-Za-z0-9_-]|$)`)
+	reSmallPadBottom := regexp.MustCompile(`(?:^|[^A-Za-z0-9_:-])pb-[0-3](?:[^A-Za-z0-9_-]|$)`)
+	reSmallPadAllOrX := regexp.MustCompile(`(?:^|[^A-Za-z0-9_:-])(?:p|px)-[0-3](?:[^A-Za-z0-9_-]|$)`)
+	reSmallPadAllOrY := regexp.MustCompile(`(?:^|[^A-Za-z0-9_:-])(?:p|py)-[0-3](?:[^A-Za-z0-9_-]|$)`)
+	reSafePadRight := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(?:[a-z]+:)?(?:p|px|pr|pe)-(?:4|6|8)(?:[^A-Za-z0-9_-]|$)`)
+	reSafePadBottom := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(?:[a-z]+:)?(?:p|py|pb)-(?:4|6|8)(?:[^A-Za-z0-9_-]|$)`)
+
+	srcDir := filepath.Join(root, "frontend", "src")
+	if err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".tsx") {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		relSlash := filepath.ToSlash(rel)
+		src := string(raw)
+
+		if !allowedRawOverflowFiles[relSlash] {
+			sanitized := stripJSXOpeningTagsPreservingNewlines(src, "Textarea")
+			lines := strings.Split(sanitized, "\n")
+			for idx, line := range lines {
+				if m := reRawOverflow.FindString(line); m != "" {
+					t.Errorf("%s:%d uses raw native scroll class %q; use <ScrollArea> or <ScrollBarOverlay> with noone-scroll-viewport", relSlash, idx+1, strings.TrimSpace(m))
+				}
+			}
+		}
+
+		for _, tag := range extractJSXOpeningTags(src, "ScrollArea") {
+			if strings.Contains(tag.raw, `variant="compact"`) || strings.Contains(tag.raw, `variant="menu"`) {
+				continue
+			}
+			vp, _ := extractJSXAttrValue(tag.raw, "viewportClassName")
+			if strings.Contains(vp, "items-center") && strings.Contains(vp, "justify-center") {
+				continue
+			}
+
+			hasY := !strings.Contains(tag.raw, `orientation="horizontal"`)
+			hasX := strings.Contains(tag.raw, `orientation="horizontal"`) || strings.Contains(tag.raw, `orientation="both"`)
+			padDisabled := strings.Contains(tag.raw, `padContent={false}`)
+
+			if hasY {
+				if reSmallPadRight.MatchString(vp) ||
+					(reSmallPadAllOrX.MatchString(vp) && !reSafePadRight.MatchString(vp)) {
+					t.Errorf("%s:%d <ScrollArea> viewportClassName=%q reduces vertical scrollbar hit-zone clearance below 16px (use pr-4/pe-4/p-4)", relSlash, tag.line, vp)
+				}
+				if padDisabled && !reSafePadRight.MatchString(vp) {
+					t.Errorf("%s:%d <ScrollArea padContent={false}> lacks >=16px right padding in viewportClassName=%q", relSlash, tag.line, vp)
+				}
+			}
+			if hasX {
+				if reSmallPadBottom.MatchString(vp) ||
+					(reSmallPadAllOrY.MatchString(vp) && !reSafePadBottom.MatchString(vp)) {
+					t.Errorf("%s:%d <ScrollArea> viewportClassName=%q reduces horizontal scrollbar hit-zone clearance below 16px (use pb-4/p-4)", relSlash, tag.line, vp)
+				}
+				if padDisabled && !reSafePadBottom.MatchString(vp) {
+					t.Errorf("%s:%d <ScrollArea padContent={false}> lacks >=16px bottom padding in viewportClassName=%q", relSlash, tag.line, vp)
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk frontend/src for scrollbar guardrails: %v", err)
+	}
+}

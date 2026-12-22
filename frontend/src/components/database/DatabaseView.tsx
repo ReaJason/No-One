@@ -60,6 +60,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { pushToast } from '@/components/ui/toast';
 import type { SiteTransfersController } from '@/hooks/useSiteTransfers';
@@ -1841,9 +1842,12 @@ export const DatabaseView: React.FC<Props> = ({
           {/* Center Multi-Tab Main Canvas */}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {/* Workspace Tab Strip */}
-            <div
+            <ScrollArea
+              orientation="horizontal"
+              variant="compact"
               data-testid="db-tab-strip"
-              className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-muted/20 px-2"
+              className="h-9 shrink-0 border-b border-border bg-muted/20"
+              viewportClassName="flex h-full items-center gap-1 px-2"
             >
               {tabs.map((tb) => {
                 const isActive = tb.id === activeTabId;
@@ -1944,7 +1948,7 @@ export const DatabaseView: React.FC<Props> = ({
                   </DropdownMenuContent>
                 </DropdownMenu>
               )}
-            </div>
+            </ScrollArea>
 
             {/* Persistent Connection Error Banner when no active session is open */}
             {connectionError &&

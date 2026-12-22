@@ -346,10 +346,10 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
         <ScrollArea
           orientation="both"
           className="min-h-0 flex-1 rounded-lg border border-border"
-          padContent={false}
+          viewportClassName="pr-4 pb-4"
         >
-          <Table data-testid="fs-archive-entries-table">
-            <TableHeader>
+          <Table data-testid="fs-archive-entries-table" containerClassName="overflow-visible">
+            <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
               <TableRow>
                 <TableHead>{t('fm.archive_col_entry')}</TableHead>
                 <TableHead className="w-20">{t('fm.archive_col_type')}</TableHead>

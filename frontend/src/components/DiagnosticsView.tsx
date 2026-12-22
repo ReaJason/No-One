@@ -979,7 +979,7 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
       </div>
 
       <div className="flex flex-col gap-2">
-        <ScrollArea className="max-h-60" viewportClassName="pe-3 pb-2">
+        <ScrollArea className="max-h-60" viewportClassName="pe-4 pb-2">
           {rows.length > 0 ? (
             <Table containerClassName="overflow-visible" className="table-fixed">
               <TableBody>
@@ -1112,7 +1112,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
       </div>
 
       <div className="flex flex-col gap-3">
-        <ScrollArea className="max-h-56" viewportClassName="flex flex-col gap-3 pe-3">
+        <ScrollArea className="max-h-56" viewportClassName="flex flex-col gap-3 pe-4">
           {processed.length > 0 ? (
             processed.map((m) => {
               const level = getUsageThresholdLevel(m.pct);
@@ -2486,7 +2486,7 @@ export const DiagnosticsView: React.FC<Props> = ({
                   as="pre"
                   orientation="both"
                   className="max-h-40 rounded-md bg-muted/35"
-                  viewportClassName="px-3 py-2 pe-4 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground select-text"
+                  viewportClassName="px-3 pt-2 pe-4 pb-4 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground select-text"
                   viewportProps={{ 'data-testid': 'ai-summary-box' }}
                   padContent={false}
                 >

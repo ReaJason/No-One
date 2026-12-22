@@ -499,7 +499,7 @@ export const PortScanResultsPanel: React.FC<Props> = ({
             <ScrollArea
               orientation="both"
               className="min-h-0 flex-1"
-              viewportClassName="pe-4 pb-3"
+              viewportClassName="pe-4 pb-4"
               viewportProps={{ 'data-testid': 'portscan-results-scroll' }}
             >
               <Table containerClassName="overflow-visible">

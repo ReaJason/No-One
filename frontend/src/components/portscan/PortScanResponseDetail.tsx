@@ -111,7 +111,7 @@ export const PortScanResponseDetail: React.FC<Props> = ({ response, t, className
           <ScrollArea
             orientation="both"
             className="max-h-56 rounded-md border border-border"
-            viewportClassName="pe-3 pb-2"
+            viewportClassName="pe-4 pb-4"
             viewportProps={{ 'data-testid': 'portscan-response-findings-scroll' }}
           >
             <Table containerClassName="overflow-visible">
@@ -166,9 +166,14 @@ export const PortScanResponseDetail: React.FC<Props> = ({ response, t, className
         <summary className="cursor-pointer text-xs text-muted-foreground">
           {t('portscan.raw_json')}
         </summary>
-        <pre className="mt-2 max-h-56 overflow-auto font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text">
+        <ScrollArea
+          as="pre"
+          className="mt-2 max-h-56"
+          viewportClassName="pr-4 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text"
+          padContent={false}
+        >
           {JSON.stringify(response, null, 2)}
-        </pre>
+        </ScrollArea>
       </details>
     </div>
   );

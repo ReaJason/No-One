@@ -23,9 +23,14 @@ const MetaRow: React.FC<{ label: string; value: string }> = ({ label, value }) =
 const PlainTextBlock: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div className="flex flex-col gap-1">
     <span className="text-[11px] text-muted-foreground">{label}</span>
-    <pre className="max-h-32 overflow-auto rounded-sm border border-border bg-muted/40 p-2 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text">
+    <ScrollArea
+      as="pre"
+      className="max-h-32 rounded-sm border border-border bg-muted/40"
+      viewportClassName="p-2 pr-4 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text"
+      padContent={false}
+    >
       {value}
-    </pre>
+    </ScrollArea>
   </div>
 );
 
@@ -67,7 +72,7 @@ export const PortScanEnhancedSections: React.FC<Props> = ({ result, t, className
         <ScrollArea
           orientation="both"
           className="max-h-48 rounded-md border border-border bg-muted/20"
-          viewportClassName="flex flex-col gap-3 p-3"
+          viewportClassName="flex flex-col gap-3 p-3 pr-4 pb-4"
           padContent={false}
           viewportProps={{ 'data-testid': 'portscan-enhanced-scroll' }}
         >
