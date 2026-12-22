@@ -10,6 +10,6 @@
     "test:javagen": "playwright test tests/javagen.spec.ts"
   },
   "devDependencies": {
-    "@playwright/test": "^1.56.0"
+    "@playwright/test": "^1.66.1"
   }
 }
