@@ -409,6 +409,65 @@ public static class BuiltinPluginsHarness
                             return 61;
                         }
                     }
+
+                    // ZipCrypto round-trip (UTF-8 password), password_required / invalid_password, encrypted symlink list, and Bit-3 Data Descriptor
+                    string encPw = "p@ss-密码-dotnet";
+                    string encZip = Path.Combine(root, "enc_" + Path.GetFileNameWithoutExtension(path) + ".zip");
+                    output = new Dictionary<string, object>();
+                    var encPack = new Dictionary<string, object> { { "action", "compress" }, { "paths", subDir }, { "output", encZip }, { "level", "6" }, { "overwrite", "1" }, { "password", encPw }, { "allowed_roots", root } };
+                    if (!plugin.Equals(new object[] { "exec", encPack, output }) || !Equals(output["ok"], "1") || !Equals(output["encrypted"], "1"))
+                    {
+                        Console.Error.WriteLine("archive.pack encrypted compress failed");
+                        return 62;
+                    }
+                    output = new Dictionary<string, object>();
+                    var encList = new Dictionary<string, object> { { "action", "list" }, { "archive", encZip }, { "allowed_roots", root } };
+                    if (!plugin.Equals(new object[] { "exec", encList, output }) || !Equals(output["ok"], "1") || (output["entries_json"] as string ?? "").IndexOf("\"encrypted\":true", StringComparison.Ordinal) < 0)
+                    {
+                        Console.Error.WriteLine("archive.pack encrypted list missing encrypted flag");
+                        return 63;
+                    }
+                    string encOut = Path.Combine(root, "enc_out_" + Path.GetFileNameWithoutExtension(path));
+                    output = new Dictionary<string, object>();
+                    var encExt = new Dictionary<string, object> { { "action", "extract" }, { "archive", encZip }, { "output", encOut }, { "overwrite", "1" }, { "allowed_roots", root } };
+                    if (!plugin.Equals(new object[] { "exec", encExt, output }) || !Equals(output["ok"], "0") || !Equals(output["error_code"], "password_required"))
+                    {
+                        Console.Error.WriteLine("archive.pack encrypted extract expected password_required");
+                        return 64;
+                    }
+                    encExt["password"] = "wrong-pw";
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", encExt, output }) || !Equals(output["ok"], "0") || !Equals(output["error_code"], "invalid_password"))
+                    {
+                        Console.Error.WriteLine("archive.pack encrypted extract expected invalid_password");
+                        return 65;
+                    }
+                    encExt["password"] = encPw;
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", encExt, output }) || !Equals(output["ok"], "1") || File.ReadAllText(Path.Combine(encOut, "pack_dir", "alpha.txt"), Encoding.UTF8) != "dotnet-archive-alpha")
+                    {
+                        Console.Error.WriteLine("archive.pack encrypted extract failed: " + (output.ContainsKey("error_message") ? output["error_message"] : "content_mismatch"));
+                        return 66;
+                    }
+                    string encSymZip = Path.Combine(root, "enc_sym_" + Path.GetFileNameWithoutExtension(path) + ".zip");
+                    File.WriteAllBytes(encSymZip, BuildEncryptedRawZip("enc_link", "target.txt", 0xA1FF, "sym-pw", false));
+                    output = new Dictionary<string, object>();
+                    var esList = new Dictionary<string, object> { { "action", "list" }, { "archive", encSymZip }, { "allowed_roots", root } };
+                    if (!plugin.Equals(new object[] { "exec", esList, output }) || !Equals(output["ok"], "1") || !Equals(output["safe"], "0") || (output["entries_json"] as string ?? "").IndexOf("encrypted_symlink", StringComparison.Ordinal) < 0)
+                    {
+                        Console.Error.WriteLine("archive.pack encrypted symlink list failed");
+                        return 67;
+                    }
+                    string bit3Zip = Path.Combine(root, "enc_bit3_" + Path.GetFileNameWithoutExtension(path) + ".zip");
+                    string bit3Out = Path.Combine(root, "enc_bit3_out_" + Path.GetFileNameWithoutExtension(path));
+                    File.WriteAllBytes(bit3Zip, BuildEncryptedRawZip("bit3.txt", "bit3-data-descriptor-payload", 0x81A4, encPw, true));
+                    output = new Dictionary<string, object>();
+                    var b3Ext = new Dictionary<string, object> { { "action", "extract" }, { "archive", bit3Zip }, { "output", bit3Out }, { "overwrite", "1" }, { "password", encPw }, { "allowed_roots", root } };
+                    if (!plugin.Equals(new object[] { "exec", b3Ext, output }) || !Equals(output["ok"], "1") || File.ReadAllText(Path.Combine(bit3Out, "bit3.txt"), Encoding.UTF8) != "bit3-data-descriptor-payload")
+                    {
+                        Console.Error.WriteLine("archive.pack bit3 extract failed: " + (output.ContainsKey("error_message") ? output["error_message"] : "content_mismatch"));
+                        return 68;
+                    }
                     if (!plugin.Equals(new object[] { "close" })) return 43;
                 }
                 else
@@ -970,6 +1029,101 @@ public static class BuiltinPluginsHarness
             return dStr;
         }
         return "";
+    }
+
+    private static byte[] BuildEncryptedRawZip(string entryName, string payloadStr, int mode, string password, bool dataDescriptor)
+    {
+        byte[] name = Encoding.UTF8.GetBytes(entryName);
+        byte[] plain = Encoding.UTF8.GetBytes(payloadStr);
+        byte[] pw = Encoding.UTF8.GetBytes(password);
+        uint crc = ComputeCrc32(plain);
+        byte crcHigh = (byte)((crc >> 24) & 0xFFU);
+        ushort dosTime = (ushort)((((crcHigh ^ 0x55) & 0xFF) << 8) | 0x21);
+        byte checkByte = dataDescriptor ? (byte)((dosTime >> 8) & 0xFF) : crcHigh;
+        ushort flags = dataDescriptor ? (ushort)0x0809 : (ushort)0x0801;
+
+        uint[] tbl = new uint[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            uint c = i;
+            for (int k = 0; k < 8; k++) c = ((c & 1U) != 0) ? (0xEDB88320U ^ (c >> 1)) : (c >> 1);
+            tbl[i] = c;
+        }
+        uint k0 = 0x12345678U, k1 = 0x23456789U, k2 = 0x34567890U;
+        for (int i = 0; i < pw.Length; i++)
+        {
+            k0 = tbl[(k0 ^ pw[i]) & 0xFFU] ^ (k0 >> 8);
+            k1 = unchecked((k1 + (k0 & 0xFFU)) * 134775813U + 1U);
+            k2 = tbl[(k2 ^ (k1 >> 24)) & 0xFFU] ^ (k2 >> 8);
+        }
+        byte[] enc = new byte[12 + plain.Length];
+        for (int i = 0; i < enc.Length; i++)
+        {
+            byte p = i < 11 ? (byte)((i * 19 + 7) & 0xFF) : (i == 11 ? checkByte : plain[i - 12]);
+            uint tmp = (k2 | 2U) & 0xFFFFU;
+            byte kb = (byte)(unchecked(tmp * (tmp ^ 1U)) >> 8);
+            enc[i] = (byte)(p ^ kb);
+            k0 = tbl[(k0 ^ p) & 0xFFU] ^ (k0 >> 8);
+            k1 = unchecked((k1 + (k0 & 0xFFU)) * 134775813U + 1U);
+            k2 = tbl[(k2 ^ (k1 >> 24)) & 0xFFU] ^ (k2 >> 8);
+        }
+
+        var body = new MemoryStream();
+        var cd = new MemoryStream();
+        WriteU32(body, 0x04034b50u);
+        WriteU16(body, 20);
+        WriteU16(body, flags);
+        WriteU16(body, 0);
+        WriteU16(body, dosTime);
+        WriteU16(body, 0x0021);
+        WriteU32(body, dataDescriptor ? 0u : crc);
+        WriteU32(body, dataDescriptor ? 0u : (uint)enc.Length);
+        WriteU32(body, dataDescriptor ? 0u : (uint)plain.Length);
+        WriteU16(body, (ushort)name.Length);
+        WriteU16(body, 0);
+        body.Write(name, 0, name.Length);
+        body.Write(enc, 0, enc.Length);
+        if (dataDescriptor)
+        {
+            WriteU32(body, 0x08074b50u);
+            WriteU32(body, crc);
+            WriteU32(body, (uint)enc.Length);
+            WriteU32(body, (uint)plain.Length);
+        }
+
+        WriteU32(cd, 0x02014b50u);
+        WriteU16(cd, (3 << 8) | 20);
+        WriteU16(cd, 20);
+        WriteU16(cd, flags);
+        WriteU16(cd, 0);
+        WriteU16(cd, dosTime);
+        WriteU16(cd, 0x0021);
+        WriteU32(cd, crc);
+        WriteU32(cd, (uint)enc.Length);
+        WriteU32(cd, (uint)plain.Length);
+        WriteU16(cd, (ushort)name.Length);
+        WriteU16(cd, 0);
+        WriteU16(cd, 0);
+        WriteU16(cd, 0);
+        WriteU16(cd, 0);
+        WriteU32(cd, (uint)(mode << 16));
+        WriteU32(cd, 0u);
+        cd.Write(name, 0, name.Length);
+
+        var outMs = new MemoryStream();
+        byte[] bodyBytes = body.ToArray();
+        byte[] cdBytes = cd.ToArray();
+        outMs.Write(bodyBytes, 0, bodyBytes.Length);
+        outMs.Write(cdBytes, 0, cdBytes.Length);
+        WriteU32(outMs, 0x06054b50u);
+        WriteU16(outMs, 0);
+        WriteU16(outMs, 0);
+        WriteU16(outMs, 1);
+        WriteU16(outMs, 1);
+        WriteU32(outMs, (uint)cdBytes.Length);
+        WriteU32(outMs, (uint)bodyBytes.Length);
+        WriteU16(outMs, 0);
+        return outMs.ToArray();
     }
 
     private static byte[] BuildRawZip(List<Tuple<string, string, int>> entries)

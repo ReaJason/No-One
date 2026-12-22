@@ -17,6 +17,7 @@ public sealed class NoOnePlugin
     private const long DefaultMaxTotalBytes = 512L * 1024L * 1024L;
     private const int MaxSymlinkTargetBytes = 4096;
     private const int CopyBufferSize = 65536;
+    private const int StreamChunkSize = 32768;
     private static readonly bool IsWindows = (Path.DirectorySeparatorChar == '\\');
     private static readonly uint[] Crc32Table = BuildCrc32Table();
 
@@ -38,6 +39,8 @@ public sealed class NoOnePlugin
         public string[] Segments;
         public string UnsafeReason;
         public bool Encrypted;
+        public ushort Flags;
+        public ushort DosTime;
     }
 
     private sealed class BoundedReadStream : Stream
@@ -112,6 +115,9 @@ public sealed class NoOnePlugin
         public string FailCode;
         public string FailMsg;
         public byte[] PasswordBytes;
+#if !NET8_0_OR_GREATER
+        public RandomNumberGenerator Rng;
+#endif
     }
 
     private sealed class ZipCryptoState
@@ -138,28 +144,109 @@ public sealed class NoOnePlugin
             return (byte)(unchecked(temp * (temp ^ 1U)) >> 8);
         }
 
-        public byte[] Encrypt(byte[] data)
+        public void EncryptInPlace(byte[] data, int offset, int count)
         {
-            byte[] output = new byte[data.Length];
-            for (int i = 0; i < data.Length; i++)
+            int end = offset + count;
+            for (int i = offset; i < end; i++)
             {
                 byte plain = data[i];
-                output[i] = (byte)(plain ^ KeyByte());
+                data[i] = (byte)(plain ^ KeyByte());
                 UpdateKeys(plain);
             }
-            return output;
         }
 
-        public byte[] Decrypt(byte[] data)
+        public void DecryptInPlace(byte[] data, int offset, int count)
         {
-            byte[] output = new byte[data.Length];
-            for (int i = 0; i < data.Length; i++)
+            int end = offset + count;
+            for (int i = offset; i < end; i++)
             {
                 byte plain = (byte)(data[i] ^ KeyByte());
                 UpdateKeys(plain);
-                output[i] = plain;
+                data[i] = plain;
             }
-            return output;
+        }
+    }
+
+    private sealed class ZipCryptoWriteStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly ZipCryptoState _crypto;
+        private readonly byte[] _scratch = new byte[StreamChunkSize];
+
+        public ZipCryptoWriteStream(Stream inner, ZipCryptoState crypto)
+        {
+            _inner = inner;
+            _crypto = crypto;
+        }
+
+        public override bool CanRead { get { return false; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return true; } }
+        public override long Length { get { throw new NotSupportedException(); } }
+        public override long Position
+        {
+            get { throw new NotSupportedException(); }
+            set { throw new NotSupportedException(); }
+        }
+        public override void Flush() { _inner.Flush(); }
+        public override int Read(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+        public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            int pos = offset;
+            int rem = count;
+            while (rem > 0)
+            {
+                int chunk = rem < _scratch.Length ? rem : _scratch.Length;
+                Buffer.BlockCopy(buffer, pos, _scratch, 0, chunk);
+                _crypto.EncryptInPlace(_scratch, 0, chunk);
+                _inner.Write(_scratch, 0, chunk);
+                pos += chunk;
+                rem -= chunk;
+            }
+        }
+    }
+
+    private sealed class ZipCryptoReadStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly ZipCryptoState _crypto;
+        private long _remaining;
+
+        public ZipCryptoReadStream(Stream inner, long length, ZipCryptoState crypto)
+        {
+            _inner = inner;
+            _remaining = length;
+            _crypto = crypto;
+        }
+
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return false; } }
+        public override bool CanWrite { get { return false; } }
+        public override long Length { get { throw new NotSupportedException(); } }
+        public override long Position
+        {
+            get { throw new NotSupportedException(); }
+            set { throw new NotSupportedException(); }
+        }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (_remaining <= 0L) return 0;
+            int toRead = (int)Math.Min((long)count, _remaining);
+            int n = _inner.Read(buffer, offset, toRead);
+            if (n > 0)
+            {
+                _crypto.DecryptInPlace(buffer, offset, n);
+                _remaining -= n;
+            }
+            return n;
         }
     }
 
@@ -304,12 +391,12 @@ public sealed class NoOnePlugin
         bool includeRoot = (includeRootFlag != 0);
 
         string passwordText = ArgStr(args, "password", "");
-        if (passwordText.Length > 1024)
+        byte[] passwordBytes = passwordText.Length == 0 ? null : Encoding.UTF8.GetBytes(passwordText);
+        if (passwordBytes != null && passwordBytes.Length > 1024)
         {
-            SetErr(objOut, binOut, "invalid_argument", "password must not exceed 1024 characters");
+            SetErr(objOut, binOut, "invalid_argument", "password must not exceed 1024 UTF-8 bytes");
             return;
         }
-        byte[] passwordBytes = passwordText.Length == 0 ? null : Encoding.UTF8.GetBytes(passwordText);
 
         long maxFiles = DefaultMaxFiles;
         string maxFilesRaw = ArgStr(args, "max_files", "").Trim();
@@ -553,10 +640,11 @@ public sealed class NoOnePlugin
         long skipped = 0L;
         long size = 0L;
         string digest = null;
+        PackState st = null;
 
         try
         {
-            PackState st = new PackState();
+            st = new PackState();
             st.OutStream = outStream;
             st.Entries = new List<ZipEntryRecord>();
             st.SeenNames = new Dictionary<string, bool>(StringComparer.Ordinal);
@@ -567,6 +655,12 @@ public sealed class NoOnePlugin
             st.MaxFiles = maxFiles;
             st.SkippedCount = skippedRoots;
             st.PasswordBytes = passwordBytes;
+#if !NET8_0_OR_GREATER
+            if (passwordBytes != null && passwordBytes.Length > 0)
+            {
+                st.Rng = RandomNumberGenerator.Create();
+            }
+#endif
 
             bool ok = true;
             int activeCount = activeRoots.Count;
@@ -648,6 +742,16 @@ public sealed class NoOnePlugin
         }
         finally
         {
+#if !NET8_0_OR_GREATER
+            if (st != null && st.Rng != null)
+            {
+                IDisposable rngDisp = ((object)st.Rng) as IDisposable;
+                if (rngDisp != null)
+                {
+                    try { rngDisp.Dispose(); } catch { }
+                }
+            }
+#endif
             if (outStream != null)
             {
                 try { outStream.Close(); } catch { }
@@ -719,12 +823,12 @@ public sealed class NoOnePlugin
         }
         string filter = ArgStr(args, "filter", "").Trim().ToLowerInvariant();
         string passwordText = ArgStr(args, "password", "");
-        if (passwordText.Length > 1024)
+        byte[] passwordBytes = passwordText.Length == 0 ? null : Encoding.UTF8.GetBytes(passwordText);
+        if (passwordBytes != null && passwordBytes.Length > 1024)
         {
-            SetErr(objOut, binOut, "invalid_argument", "password must not exceed 1024 characters");
+            SetErr(objOut, binOut, "invalid_argument", "password must not exceed 1024 UTF-8 bytes");
             return;
         }
-        byte[] passwordBytes = passwordText.Length == 0 ? null : Encoding.UTF8.GetBytes(passwordText);
 
         List<string> allowedNorm;
         if (!TryParseAllowedRootsNorm(args, objOut, binOut, out allowedNorm)) return;
@@ -745,7 +849,7 @@ public sealed class NoOnePlugin
 
         List<ParsedZipEntry> entries;
         long fileSize;
-        if (!TryParseZipArchive(archiveFull, objOut, binOut, passwordBytes, out entries, out fileSize)) return;
+        if (!TryParseZipArchive(archiveFull, objOut, binOut, passwordBytes, true, out entries, out fileSize)) return;
 
         long filesCount, dirsCount, symlinksCount, totalUncomp, violations;
         string firstViolation;
@@ -854,12 +958,12 @@ public sealed class NoOnePlugin
         }
 
         string passwordText = ArgStr(args, "password", "");
-        if (passwordText.Length > 1024)
+        byte[] passwordBytes = passwordText.Length == 0 ? null : Encoding.UTF8.GetBytes(passwordText);
+        if (passwordBytes != null && passwordBytes.Length > 1024)
         {
-            SetErr(objOut, binOut, "invalid_argument", "password must not exceed 1024 characters");
+            SetErr(objOut, binOut, "invalid_argument", "password must not exceed 1024 UTF-8 bytes");
             return;
         }
-        byte[] passwordBytes = passwordText.Length == 0 ? null : Encoding.UTF8.GetBytes(passwordText);
         long maxFiles = DefaultMaxFiles;
         string maxFilesRaw = ArgStr(args, "max_files", "").Trim();
         if (maxFilesRaw.Length > 0)
@@ -921,7 +1025,7 @@ public sealed class NoOnePlugin
 
         List<ParsedZipEntry> entries;
         long fileSize;
-        if (!TryParseZipArchive(archiveFull, objOut, binOut, passwordBytes, out entries, out fileSize)) return;
+        if (!TryParseZipArchive(archiveFull, objOut, binOut, passwordBytes, false, out entries, out fileSize)) return;
 
         long filesCount, dirsCount, symlinksCount, totalUncomp, violations;
         string firstViolation;
@@ -1148,6 +1252,7 @@ public sealed class NoOnePlugin
         Dictionary<string, object> objOut,
         Dictionary<string, byte[]> binOut,
         byte[] passwordBytes,
+        bool forList,
         out List<ParsedZipEntry> entries,
         out long fileSize)
     {
@@ -1324,12 +1429,18 @@ public sealed class NoOnePlugin
                     ent.Segments = new string[0];
                     ent.UnsafeReason = "";
                     ent.Encrypted = (flags & 0x01) != 0;
+                    ent.Flags = flags;
+                    ent.DosTime = dosTime;
 
                     if (isSym)
                     {
                         if (ent.UncompSize > MaxSymlinkTargetBytes)
                         {
                             ent.UnsafeReason = "symlink_escape: symlink target exceeds maximum length";
+                        }
+                        else if (forList && ent.Encrypted && (passwordBytes == null || passwordBytes.Length == 0))
+                        {
+                            ent.UnsafeReason = "encrypted_symlink: password required to inspect symlink target";
                         }
                         else
                         {
@@ -1640,33 +1751,25 @@ public sealed class NoOnePlugin
                 SetErr(objOut, binOut, "corrupt_archive", "truncated ZipCrypto header: " + ent.Name);
                 return false;
             }
-            if (ent.CompSize > 2147483647L)
-            {
-                SetErr(objOut, binOut, "payload_too_large", "encrypted entry is too large: " + ent.Name);
-                return false;
-            }
             fs.Seek(ent.DataOffset, SeekOrigin.Begin);
-            byte[] encrypted = new byte[(int)ent.CompSize];
-            if (ReadExact(fs, encrypted, 0, encrypted.Length) != encrypted.Length)
+            byte[] header = new byte[12];
+            if (ReadExact(fs, header, 0, 12) != 12)
             {
-                SetErr(objOut, binOut, "corrupt_archive", "truncated encrypted entry: " + ent.Name);
+                SetErr(objOut, binOut, "corrupt_archive", "truncated ZipCrypto header: " + ent.Name);
                 return false;
             }
             ZipCryptoState crypto = new ZipCryptoState(passwordBytes);
-            byte[] header = new byte[12];
-            Buffer.BlockCopy(encrypted, 0, header, 0, 12);
-            byte[] plainHeader = crypto.Decrypt(header);
-            byte expectedCheck = (byte)((ent.Crc32 >> 24) & 0xFFU);
-            if (plainHeader[11] != expectedCheck)
+            crypto.DecryptInPlace(header, 0, 12);
+            byte expectedCheck = ((ent.Flags & 0x08) != 0)
+                ? (byte)((ent.DosTime >> 8) & 0xFF)
+                : (byte)((ent.Crc32 >> 24) & 0xFFU);
+            if (header[11] != expectedCheck)
             {
                 SetErr(objOut, binOut, "invalid_password", "incorrect archive password for " + ent.Name);
                 return false;
             }
-            byte[] payload = new byte[encrypted.Length - 12];
-            if (payload.Length > 0) Buffer.BlockCopy(encrypted, 12, payload, 0, payload.Length);
-            byte[] decryptedData = crypto.Decrypt(payload);
-            compDataSize = decryptedData.Length;
-            source = new MemoryStream(decryptedData, false);
+            compDataSize = ent.CompSize - 12L;
+            source = new ZipCryptoReadStream(fs, compDataSize, crypto);
         }
         else
         {
@@ -1980,55 +2083,133 @@ public sealed class NoOnePlugin
             st.FailMsg = "file count exceeds max_files limit (" + st.MaxFiles.ToString(CultureInfo.InvariantCulture) + ")";
             return false;
         }
-        byte[] rawData;
-        try { rawData = File.ReadAllBytes(filePath); }
-        catch { st.SkippedCount++; return true; }
-        DateTime mtime = DateTime.UtcNow;
-        try { mtime = File.GetLastWriteTime(filePath); } catch { }
-        ushort dosTime;
-        ushort dosDate;
-        ToDosDateTime(mtime, out dosTime, out dosDate);
-        ushort method = 0;
-        byte[] compData = rawData;
-        if (rawData.Length > 0 && st.Level > 0)
+        if (st.Entries.Count >= 0xFFFF)
         {
-            MemoryStream compressed = new MemoryStream();
-            using (DeflateStream ds = CreateDeflateStream(compressed, st.Level))
-            {
-                ds.Write(rawData, 0, rawData.Length);
-            }
-            compData = compressed.ToArray();
-            method = 8;
+            st.FailCode = "payload_too_large";
+            st.FailMsg = "archive exceeds ZIP32 entry limit (65535)";
+            return false;
         }
-        uint crc = UpdateCrc32(0U, rawData, rawData.Length);
-        byte[] encryptionHeader = new byte[12];
-        RNGCryptoServiceProvider rng = new RNGCryptoServiceProvider();
-        rng.GetBytes(encryptionHeader);
-        encryptionHeader[11] = (byte)((crc >> 24) & 0xFFU);
-        ZipCryptoState crypto = new ZipCryptoState(st.PasswordBytes);
-        byte[] encryptedHeader = crypto.Encrypt(encryptionHeader);
-        byte[] encryptedData = crypto.Encrypt(compData);
-        byte[] nameBytes = Encoding.UTF8.GetBytes(entryName);
-        uint localOffset = (uint)st.OutStream.Position;
-        uint compSize = (uint)(encryptedHeader.Length + encryptedData.Length);
-        WriteLocalHeader(st.OutStream, 0x0801, method, dosTime, dosDate, crc, compSize, (uint)rawData.Length, nameBytes);
-        st.OutStream.Write(encryptedHeader, 0, encryptedHeader.Length);
-        if (encryptedData.Length > 0) st.OutStream.Write(encryptedData, 0, encryptedData.Length);
-        ZipEntryRecord rec = new ZipEntryRecord();
-        rec.NameBytes = nameBytes;
-        rec.Method = method;
-        rec.DosTime = dosTime;
-        rec.DosDate = dosDate;
-        rec.Crc32 = crc;
-        rec.CompSize = compSize;
-        rec.UncompSize = (uint)rawData.Length;
-        rec.ExtAttr = 0U;
-        rec.LocalOffset = localOffset;
-        rec.Flags = 0x0801;
-        st.SeenNames[entryName] = true;
-        st.Entries.Add(rec);
-        st.FilesCount++;
-        return true;
+        FileStream inFs = null;
+        try
+        {
+            inFs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        }
+        catch
+        {
+            st.SkippedCount++;
+            return true;
+        }
+        try
+        {
+            // Pass 1: stream CRC32 and exact uncompressed length before emitting ZipCrypto header.
+            byte[] chunkBuf = new byte[StreamChunkSize];
+            uint crc = 0U;
+            long uncompLong = 0L;
+            int n;
+            while ((n = inFs.Read(chunkBuf, 0, chunkBuf.Length)) > 0)
+            {
+                crc = UpdateCrc32(crc, chunkBuf, n);
+                uncompLong += n;
+                if (uncompLong > 0xFFFFFFFFL)
+                {
+                    st.FailCode = "payload_too_large";
+                    st.FailMsg = "file exceeds ZIP32 4GiB limit: " + entryName;
+                    return false;
+                }
+            }
+            if (st.OutStream.Position > 0xFFFFFFFFL)
+            {
+                st.FailCode = "payload_too_large";
+                st.FailMsg = "archive exceeds ZIP32 4GiB limit";
+                return false;
+            }
+            DateTime mtime = DateTime.UtcNow;
+            try { mtime = File.GetLastWriteTime(filePath); } catch { }
+            ushort dosTime;
+            ushort dosDate;
+            ToDosDateTime(mtime, out dosTime, out dosDate);
+            ushort method = (st.Level > 0 && uncompLong > 0L) ? (ushort)8 : (ushort)0;
+            byte[] nameBytes = Encoding.UTF8.GetBytes(entryName);
+            uint localOffset = (uint)st.OutStream.Position;
+            uint uncompSize = (uint)uncompLong;
+
+            WriteLocalHeader(st.OutStream, 0x0801, method, dosTime, dosDate, crc, 0U, uncompSize, nameBytes);
+            long dataStart = st.OutStream.Position;
+
+            byte[] encryptionHeader = new byte[12];
+#if NET8_0_OR_GREATER
+            RandomNumberGenerator.Fill(encryptionHeader);
+#else
+            (st.Rng ?? RandomNumberGenerator.Create()).GetBytes(encryptionHeader);
+#endif
+            encryptionHeader[11] = (byte)((crc >> 24) & 0xFFU);
+            ZipCryptoState crypto = new ZipCryptoState(st.PasswordBytes);
+            crypto.EncryptInPlace(encryptionHeader, 0, 12);
+            st.OutStream.Write(encryptionHeader, 0, 12);
+
+            // Pass 2: stream-compress and encrypt into output without buffering the whole file.
+            inFs.Seek(0L, SeekOrigin.Begin);
+            long actualUncomp = 0L;
+            ZipCryptoWriteStream cryptoOut = new ZipCryptoWriteStream(st.OutStream, crypto);
+            if (method == 8)
+            {
+                using (DeflateStream ds = CreateDeflateStream(cryptoOut, st.Level))
+                {
+                    while ((n = inFs.Read(chunkBuf, 0, chunkBuf.Length)) > 0)
+                    {
+                        ds.Write(chunkBuf, 0, n);
+                        actualUncomp += n;
+                    }
+                }
+            }
+            else
+            {
+                while ((n = inFs.Read(chunkBuf, 0, chunkBuf.Length)) > 0)
+                {
+                    cryptoOut.Write(chunkBuf, 0, n);
+                    actualUncomp += n;
+                }
+            }
+            if (actualUncomp != uncompLong)
+            {
+                st.FailCode = "io_error";
+                st.FailMsg = "file changed size while archiving: " + entryName;
+                return false;
+            }
+
+            long dataEnd = st.OutStream.Position;
+            long compLong = dataEnd - dataStart;
+            if (compLong > 0xFFFFFFFFL)
+            {
+                st.FailCode = "payload_too_large";
+                st.FailMsg = "encrypted entry exceeds ZIP32 4GiB limit: " + entryName;
+                return false;
+            }
+            uint compSize = (uint)compLong;
+            st.OutStream.Seek((long)localOffset + 18L, SeekOrigin.Begin);
+            WriteUInt32(st.OutStream, compSize);
+            st.OutStream.Seek(dataEnd, SeekOrigin.Begin);
+
+            ZipEntryRecord rec = new ZipEntryRecord();
+            rec.NameBytes = nameBytes;
+            rec.Method = method;
+            rec.DosTime = dosTime;
+            rec.DosDate = dosDate;
+            rec.Crc32 = crc;
+            rec.CompSize = compSize;
+            rec.UncompSize = uncompSize;
+            rec.ExtAttr = 0U;
+            rec.LocalOffset = localOffset;
+            rec.Flags = 0x0801;
+            st.SeenNames[entryName] = true;
+            st.Entries.Add(rec);
+            st.FilesCount++;
+            return true;
+        }
+        finally
+        {
+            inFs.Close();
+        }
     }
 
     private static bool AddFileEntry(string filePath, string rawName, PackState st)

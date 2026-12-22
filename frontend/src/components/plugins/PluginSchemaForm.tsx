@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { AlertCircleIcon, PlayIcon } from '@hugeicons/core-free-icons';
 
-import type { PluginFormSubmitPayload } from '@/components/plugins/EgressProbeForm';
+import type { PluginFormSubmitPayload } from '@/components/plugins/pluginForm';
 import {
   collectPluginArgValues,
   getVisiblePluginArgFields,

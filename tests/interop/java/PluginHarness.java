@@ -696,6 +696,95 @@ public final class PluginHarness extends ClassLoader {
                 deleteTree(malOut);
                 malZip.delete();
             }
+
+            // ZipCrypto round-trip (UTF-8 password), password_required / invalid_password, encrypted symlink list, and Bit-3 Data Descriptor
+            String encPw = "p@ss-密码-java";
+            java.io.File encZip = new java.io.File(parentDir, "enc-java.zip");
+            args = new java.util.LinkedHashMap();
+            args.put("action", "compress");
+            args.put("paths", tempPath);
+            args.put("output", encZip.getAbsolutePath());
+            args.put("level", "6");
+            args.put("overwrite", "1");
+            args.put("password", encPw);
+            args.put("allowed_roots", root);
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out}) || !"1".equals(asStr(out.get("ok"))) || !"1".equals(asStr(out.get("encrypted")))) {
+                throw new RuntimeException("archive.pack encrypted compress failed: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "list");
+            args.put("archive", encZip.getAbsolutePath());
+            args.put("allowed_roots", root);
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out}) || !"1".equals(asStr(out.get("ok"))) || asStr(out.get("entries_json")).indexOf("\"encrypted\":true") < 0) {
+                throw new RuntimeException("archive.pack encrypted list missing encrypted flag: " + out);
+            }
+            java.io.File encOut = new java.io.File(parentDir, "enc-out-java");
+            args = new java.util.LinkedHashMap();
+            args.put("action", "extract");
+            args.put("archive", encZip.getAbsolutePath());
+            args.put("output", encOut.getAbsolutePath());
+            args.put("overwrite", "1");
+            args.put("allowed_roots", root);
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out}) || !"0".equals(asStr(out.get("ok"))) || !"password_required".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("archive.pack encrypted extract expected password_required: " + out);
+            }
+            args.put("password", "wrong-pw");
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out}) || !"0".equals(asStr(out.get("ok"))) || !"invalid_password".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("archive.pack encrypted extract expected invalid_password: " + out);
+            }
+            args.put("password", encPw);
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out}) || !"1".equals(asStr(out.get("ok")))) {
+                throw new RuntimeException("archive.pack encrypted extract with password failed: " + out);
+            }
+            byte[] encExtracted = readAllBytes(new java.io.File(encOut, new java.io.File(tempPath).getName()).getAbsolutePath());
+            if (!java.util.Arrays.equals(encExtracted, readAllBytes(tempPath))) {
+                throw new RuntimeException("archive.pack encrypted extracted content mismatch");
+            }
+            deleteTree(encOut);
+            encZip.delete();
+
+            // Encrypted symlink: passwordless list returns ok=1, safe=0 instead of failing with password_required
+            java.io.File encSymZip = new java.io.File(parentDir, "enc-sym-java.zip");
+            java.io.FileOutputStream esfos = new java.io.FileOutputStream(encSymZip);
+            esfos.write(buildEncryptedRawZip("enc_link", "target.txt", 0120777, "sym-pw", false));
+            esfos.close();
+            args = new java.util.LinkedHashMap();
+            args.put("action", "list");
+            args.put("archive", encSymZip.getAbsolutePath());
+            args.put("allowed_roots", root);
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out}) || !"1".equals(asStr(out.get("ok"))) || !"0".equals(asStr(out.get("safe"))) || asStr(out.get("entries_json")).indexOf("encrypted_symlink") < 0) {
+                throw new RuntimeException("archive.pack encrypted symlink list failed: " + out);
+            }
+            encSymZip.delete();
+
+            // Bit-3 Data Descriptor ZipCrypto archive (checkByte uses dosTime >> 8)
+            java.io.File bit3Zip = new java.io.File(parentDir, "enc-bit3-java.zip");
+            java.io.FileOutputStream b3fos = new java.io.FileOutputStream(bit3Zip);
+            b3fos.write(buildEncryptedRawZip("bit3.txt", "bit3-data-descriptor-payload", 0100644, encPw, true));
+            b3fos.close();
+            java.io.File bit3Out = new java.io.File(parentDir, "enc-bit3-out-java");
+            args = new java.util.LinkedHashMap();
+            args.put("action", "extract");
+            args.put("archive", bit3Zip.getAbsolutePath());
+            args.put("output", bit3Out.getAbsolutePath());
+            args.put("overwrite", "1");
+            args.put("password", encPw);
+            args.put("allowed_roots", root);
+            out = new java.util.LinkedHashMap();
+            if (!ap.equals(new Object[]{"exec", args, out}) || !"1".equals(asStr(out.get("ok")))) {
+                throw new RuntimeException("archive.pack bit3 extract failed: " + out);
+            }
+            if (!"bit3-data-descriptor-payload".equals(new String(readAllBytes(new java.io.File(bit3Out, "bit3.txt").getAbsolutePath()), "UTF-8"))) {
+                throw new RuntimeException("archive.pack bit3 content mismatch");
+            }
+            deleteTree(bit3Out);
+            bit3Zip.delete();
             new java.io.File(zipOut).delete();
 
             Object md = loader.loadAnonymousPlugin(toolkitPaths[1]);
@@ -1577,6 +1666,108 @@ public final class PluginHarness extends ClassLoader {
         out.write((int) ((v >>> 8) & 0xFF));
         out.write((int) ((v >>> 16) & 0xFF));
         out.write((int) ((v >>> 24) & 0xFF));
+    }
+
+    private static byte[] buildEncryptedRawZip(String entryName, String payloadStr, int mode, String password, boolean dataDescriptor) throws Exception {
+        byte[] name = entryName.getBytes("UTF-8");
+        byte[] plain = payloadStr.getBytes("UTF-8");
+        byte[] pw = password.getBytes("UTF-8");
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(plain);
+        long crcVal = crc.getValue() & 0xFFFFFFFFL;
+        int crcHigh = (int) ((crcVal >>> 24) & 0xFFL);
+        int dosTime = (((crcHigh ^ 0x55) & 0xFF) << 8) | 0x21;
+        int checkByte = dataDescriptor ? ((dosTime >>> 8) & 0xFF) : crcHigh;
+        int flags = dataDescriptor ? 0x0809 : 0x0801;
+
+        long[] tbl = new long[256];
+        for (int i = 0; i < 256; i++) {
+            long c = i;
+            for (int k = 0; k < 8; k++) c = ((c & 1L) != 0L) ? (0xEDB88320L ^ (c >>> 1)) : (c >>> 1);
+            tbl[i] = c & 0xFFFFFFFFL;
+        }
+        long k0 = 0x12345678L, k1 = 0x23456789L, k2 = 0x34567890L;
+        for (int i = 0; i < pw.length; i++) {
+            int b = pw[i] & 0xFF;
+            k0 = ((k0 >>> 8) ^ tbl[(int) ((k0 ^ b) & 0xFFL)]) & 0xFFFFFFFFL;
+            k1 = (((k1 + (k0 & 0xFFL)) * 134775813L) + 1L) & 0xFFFFFFFFL;
+            k2 = ((k2 >>> 8) ^ tbl[(int) ((k2 ^ ((k1 >>> 24) & 0xFFL)) & 0xFFL)]) & 0xFFFFFFFFL;
+        }
+        byte[] enc = new byte[12 + plain.length];
+        for (int i = 0; i < 12; i++) {
+            int p = (i == 11) ? checkByte : ((i * 19 + 7) & 0xFF);
+            long tmp = (k2 | 2L) & 0xFFFFL;
+            int kb = (int) (((tmp * (tmp ^ 1L)) >>> 8) & 0xFFL);
+            enc[i] = (byte) (p ^ kb);
+            k0 = ((k0 >>> 8) ^ tbl[(int) ((k0 ^ p) & 0xFFL)]) & 0xFFFFFFFFL;
+            k1 = (((k1 + (k0 & 0xFFL)) * 134775813L) + 1L) & 0xFFFFFFFFL;
+            k2 = ((k2 >>> 8) ^ tbl[(int) ((k2 ^ ((k1 >>> 24) & 0xFFL)) & 0xFFL)]) & 0xFFFFFFFFL;
+        }
+        for (int i = 0; i < plain.length; i++) {
+            int p = plain[i] & 0xFF;
+            long tmp = (k2 | 2L) & 0xFFFFL;
+            int kb = (int) (((tmp * (tmp ^ 1L)) >>> 8) & 0xFFL);
+            enc[12 + i] = (byte) (p ^ kb);
+            k0 = ((k0 >>> 8) ^ tbl[(int) ((k0 ^ p) & 0xFFL)]) & 0xFFFFFFFFL;
+            k1 = (((k1 + (k0 & 0xFFL)) * 134775813L) + 1L) & 0xFFFFFFFFL;
+            k2 = ((k2 >>> 8) ^ tbl[(int) ((k2 ^ ((k1 >>> 24) & 0xFFL)) & 0xFFL)]) & 0xFFFFFFFFL;
+        }
+
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        ByteArrayOutputStream cd = new ByteArrayOutputStream();
+        putU32(body, 0x04034b50L);
+        putU16(body, 20);
+        putU16(body, flags);
+        putU16(body, 0);
+        putU16(body, dosTime);
+        putU16(body, 0x0021);
+        putU32(body, dataDescriptor ? 0L : crcVal);
+        putU32(body, dataDescriptor ? 0L : (long) enc.length);
+        putU32(body, dataDescriptor ? 0L : (long) plain.length);
+        putU16(body, name.length);
+        putU16(body, 0);
+        body.write(name);
+        body.write(enc);
+        if (dataDescriptor) {
+            putU32(body, 0x08074b50L);
+            putU32(body, crcVal);
+            putU32(body, enc.length);
+            putU32(body, plain.length);
+        }
+
+        putU32(cd, 0x02014b50L);
+        putU16(cd, (3 << 8) | 20);
+        putU16(cd, 20);
+        putU16(cd, flags);
+        putU16(cd, 0);
+        putU16(cd, dosTime);
+        putU16(cd, 0x0021);
+        putU32(cd, crcVal);
+        putU32(cd, enc.length);
+        putU32(cd, plain.length);
+        putU16(cd, name.length);
+        putU16(cd, 0);
+        putU16(cd, 0);
+        putU16(cd, 0);
+        putU16(cd, 0);
+        putU32(cd, ((long) mode) << 16);
+        putU32(cd, 0L);
+        cd.write(name);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] bodyBytes = body.toByteArray();
+        byte[] cdBytes = cd.toByteArray();
+        out.write(bodyBytes);
+        out.write(cdBytes);
+        putU32(out, 0x06054b50L);
+        putU16(out, 0);
+        putU16(out, 0);
+        putU16(out, 1);
+        putU16(out, 1);
+        putU32(out, cdBytes.length);
+        putU32(out, bodyBytes.length);
+        putU16(out, 0);
+        return out.toByteArray();
     }
 
     private static byte[] buildRawZip(Object[][] entries) throws Exception {

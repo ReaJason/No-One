@@ -15,7 +15,7 @@
 | `minimum` / `maximum` / `step` / `integer` | `number` 范围、步长和整数约束 |
 | `visible_when[]` | 依赖其他参数的条件显示规则 |
 
-`visible_when` 的每一项包含 `key`、可选的 `equals` 与 `not_equals`；同一项内为“或”，多个项之间为“且”。前端只收集当前可见字段；控制面 `normalizePluginArgs` 同样按当前值执行默认值、必填、选项、布尔和数字范围校验，因此 MCP/直调 WebAPI 也不能绕过 schema。当前 `archive.pack` 是首个使用该 schema 的插件，`action` 在 `compress / list / extract` 之间切换时分别显示源路径/输出/等级/密码，或归档路径/分页字段。
+`visible_when` 的每一项包含 `key`、可选的 `equals` 与 `not_equals`；同一项内为“或”，多个项之间为“且”。前端只收集当前可见字段；控制面 `normalizePluginArgs` 同样按当前可见字段应用默认值并移除隐藏字段，再执行必填、选项、布尔、数字范围与密码 UTF-8 字节长度（<= 1024 字节）校验，同时保留 `allowed_roots` / `format` 等非 schema 扩展键，因此 MCP/直调 WebAPI 也不能绕过 schema。当前 `archive.pack` 是首个使用该 schema 的插件，`action` 在 `compress / list / extract` 之间切换时分别显示源路径/输出/等级/密码/覆盖，或归档路径/分页字段，或归档路径/输出/密码/覆盖/解压上限字段。
 
 定义在控制面单点维护（`PluginArgDefinition` / `pluginArgsSchemaFor`），前端只读服务端描述，不在表单中重复类型规则。新增插件时只需为 `pluginArgsSchemaFor` 增加 schema；专用文件上传等交互仍可保留 bespoke 表单覆盖。
 
@@ -38,4 +38,4 @@
 
 ### 加密实现兼容性
 
-四个运行时（Java / PHP / .NET / Node.js）均实现传统 PKZIP ZipCrypto 的加密与解密（12 字节加密头、CRC 校验、明文 UTF-8 密码）；目录条目不加密。Java 以单个 `.class` 兼容 Java 5 基线，PHP 保持 PHP 5.3 语法基线（随机字节调用做运行时能力探测），.NET 同时覆盖 net35 与 net8 变体。
+四个运行时（Java / PHP / .NET / Node.js）均实现传统 PKZIP ZipCrypto 的加密与解密（12 字节加密头、同时兼容常规 CRC32 高字节与 Bit-3 Data Descriptor DOS Time 高字节校验、明文 UTF-8 密码且长度限制统一为 <= 1024 UTF-8 字节）；目录条目不加密。无密码执行 `list` 遇到加密符号链接时仅标记该条目为不安全，不阻断整个归档列举。Java 与 .NET 加密写入与解密均采用 32 KiB 流式读写（Java 保持单个 `.class` 兼容 Java 5 基线，无明文落盘），PHP 保持 PHP 5.3 语法基线并采用无 32 位溢出的分半整数运算，.NET 同时覆盖 net35 与 net8 变体。

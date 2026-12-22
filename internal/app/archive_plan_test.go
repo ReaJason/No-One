@@ -49,3 +49,26 @@ func TestArchivePlanWarningsCleanPlanIsQuiet(t *testing.T) {
 		t.Fatalf("clean plans should not warn: warnings=%v err=%v", warnings, err)
 	}
 }
+
+func TestArchivePlanWarningsWindowsDriveRootAndUNC(t *testing.T) {
+	warnings, err := archivePlanWarnings([]string{`C:\..`}, `c:/out.zip`)
+	if err != nil {
+		t.Fatalf("unexpected error for Windows drive root: %v", err)
+	}
+	if len(warnings) == 0 || !strings.Contains(strings.Join(warnings, "\n"), "self-inclusion") {
+		t.Fatalf("expected self-inclusion warning for C:\\.. -> c:/out.zip, got %v", warnings)
+	}
+
+	warnings, err = archivePlanWarnings([]string{`\\Server\Share\Dir`}, `//server/share/dir/out.zip`)
+	if err != nil {
+		t.Fatalf("unexpected error for UNC self-inclusion: %v", err)
+	}
+	if len(warnings) == 0 || !strings.Contains(strings.Join(warnings, "\n"), "self-inclusion") {
+		t.Fatalf("expected UNC self-inclusion warning, got %v", warnings)
+	}
+
+	_, err = archivePlanWarnings([]string{`\\Server\Share\a.zip`}, `//server/share/sub/../A.ZIP`)
+	if err == nil || !strings.Contains(err.Error(), "must not equal") {
+		t.Fatalf("expected UNC output==source error, got %v", err)
+	}
+}

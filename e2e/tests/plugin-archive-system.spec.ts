@@ -156,6 +156,20 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
     expect(zipCheck.names).toContain('a.txt');
     expect(zipCheck.names).toContain('dir/sub/b.bin');
 
+    // Plugins Workbench: switch to action=extract and verify password & overwrite fields decrypt the archive.
+    const workbenchExtractDir = path.join(rootDir, 'workbench-extracted');
+    await page.getByTestId('plugin-schema-input-action').selectOption('extract');
+    await expect(page.getByTestId('plugin-schema-field-password')).toBeVisible();
+    await expect(page.getByTestId('plugin-schema-field-overwrite')).toBeVisible();
+    await page.getByTestId('plugin-schema-input-archive').fill(archivePath);
+    await page.getByTestId('plugin-schema-input-output').fill(workbenchExtractDir);
+    await page.getByTestId('plugin-schema-input-password').fill(password);
+    await page.getByTestId('plugin-execute-btn').click();
+    await expect(page.getByTestId('plugin-run-log-status')).toHaveText('Success', { timeout: 20_000 });
+    expect(fs.readFileSync(path.join(workbenchExtractDir, 'a.txt'), 'utf8')).toBe(
+      'alpha payload for archive system\n'
+    );
+
     // The run log is also persisted in plugin action history and visible after reload.
     await page.reload();
     await page.getByTestId('site-nav-plugins').click();
@@ -197,5 +211,18 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
     // The output file is excluded from the archive instead of recursively including itself.
     expect(nestedCheck.names).not.toContain(path.join('dir', 'inside.zip'));
     expect(nestedCheck.names).toContain('dir/sub/b.bin');
+
+    // File Manager Archive Inspector: inspect encrypted archive, verify Encrypted badge, and extract with password.
+    await page.getByTestId('fs-inspect-archive-protected-bundle.zip').click();
+    await expect(page.getByTestId('fs-archive-inspector-modal')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('fs-archive-entry-encrypted').first()).toBeVisible({ timeout: 15_000 });
+    const inspectorExtractDir = path.join(resolvedRoot, 'inspector-extracted');
+    await page.getByTestId('fs-archive-extract-output').fill(inspectorExtractDir);
+    await page.getByTestId('fs-archive-extract-password').fill(password);
+    await page.getByTestId('fs-archive-extract-submit').click();
+    await expect(page.getByTestId('fs-archive-inspector-modal')).toHaveCount(0, { timeout: 20_000 });
+    expect(fs.readFileSync(path.join(inspectorExtractDir, 'a.txt'), 'utf8')).toBe(
+      'alpha payload for archive system\n'
+    );
   });
 });

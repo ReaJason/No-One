@@ -276,50 +276,80 @@ return function ($pluginAction, $args = array()) {
     }
 
     $crc32Table = array();
+    $crc32Poly = (0xEDB8 << 16) | 0x8320;
     for ($tblI = 0; $tblI < 256; $tblI++) {
         $tblC = $tblI;
         for ($tblJ = 0; $tblJ < 8; $tblJ++) {
-            $tblC = (($tblC & 1) !== 0) ? (0xEDB88320 ^ ($tblC >> 1)) : ($tblC >> 1);
+            $shifted = ($tblC >> 1) & 0x7FFFFFFF;
+            $tblC = (($tblC & 1) !== 0) ? ($crc32Poly ^ $shifted) : $shifted;
         }
-        $crc32Table[$tblI] = $tblC & 0xFFFFFFFF;
+        $crc32Table[$tblI] = $tblC;
     }
 
     // Traditional PKZIP (ZipCrypto) cipher, UTF-8 password bytes.
+    // Arithmetic avoids 32-bit signed overflow so 32-bit and 64-bit PHP stay bit-identical.
     $createZipCrypto = function ($password) use ($crc32Table) {
         $key0 = 0x12345678;
         $key1 = 0x23456789;
         $key2 = 0x34567890;
-        $update = function ($byte) use (&$key0, &$key1, &$key2, $crc32Table) {
-            $key0 = (($key0 >> 8) ^ $crc32Table[($key0 ^ $byte) & 0xFF]) & 0xFFFFFFFF;
-            $key1 = ((($key1 + ($key0 & 0xFF)) * 134775813) + 1) & 0xFFFFFFFF;
-            $key2 = (($key2 >> 8) ^ $crc32Table[($key2 ^ (($key1 >> 24) & 0xFF)) & 0xFF]) & 0xFFFFFFFF;
-        };
         $plen = strlen($password);
         for ($i = 0; $i < $plen; $i++) {
-            $update(ord($password[$i]));
+            $b = ord($password[$i]);
+            $key0 = (($key0 >> 8) & 0x00FFFFFF) ^ $crc32Table[($key0 ^ $b) & 0xFF];
+            $sLo = ($key1 & 0xFFFF) + ($key0 & 0xFF);
+            $sHi = ((($key1 >> 16) & 0xFFFF) + ($sLo >> 16)) & 0xFFFF;
+            $sLo = $sLo & 0xFFFF;
+            $p0 = ($sLo & 0xFF) * 0x8405 + 1;
+            $p1 = (($sLo >> 8) & 0xFF) * 0x8405 + ($p0 >> 8);
+            $lo16 = ($p0 & 0xFF) | (($p1 & 0xFF) << 8);
+            $hi16 = ((($sHi & 1) << 15) + $sHi * 0x0405 + $sLo * 0x0808 + ($p1 >> 8)) & 0xFFFF;
+            $key1 = ($hi16 << 16) | $lo16;
+            $key2 = (($key2 >> 8) & 0x00FFFFFF) ^ $crc32Table[($key2 ^ (($key1 >> 24) & 0xFF)) & 0xFF];
         }
         return array(
-            'encrypt' => function ($data) use (&$key0, &$key1, &$key2, $update) {
+            'encrypt' => function ($data) use (&$key0, &$key1, &$key2, $crc32Table) {
                 $len = strlen($data);
                 $out = '';
                 for ($i = 0; $i < $len; $i++) {
                     $byte = ord($data[$i]);
                     $temp = ($key2 | 2) & 0xFFFF;
-                    $keyByte = (($temp * ($temp ^ 1)) >> 8) & 0xFF;
+                    $tLo = $temp & 0xFF;
+                    $tHi = ($temp >> 8) & 0xFF;
+                    $keyByte = (($tHi * ($tLo + ($tLo ^ 1))) + (($tLo * ($tLo ^ 1)) >> 8)) & 0xFF;
                     $out .= chr($byte ^ $keyByte);
-                    $update($byte);
+                    $key0 = (($key0 >> 8) & 0x00FFFFFF) ^ $crc32Table[($key0 ^ $byte) & 0xFF];
+                    $sLo = ($key1 & 0xFFFF) + ($key0 & 0xFF);
+                    $sHi = ((($key1 >> 16) & 0xFFFF) + ($sLo >> 16)) & 0xFFFF;
+                    $sLo = $sLo & 0xFFFF;
+                    $p0 = ($sLo & 0xFF) * 0x8405 + 1;
+                    $p1 = (($sLo >> 8) & 0xFF) * 0x8405 + ($p0 >> 8);
+                    $lo16 = ($p0 & 0xFF) | (($p1 & 0xFF) << 8);
+                    $hi16 = ((($sHi & 1) << 15) + $sHi * 0x0405 + $sLo * 0x0808 + ($p1 >> 8)) & 0xFFFF;
+                    $key1 = ($hi16 << 16) | $lo16;
+                    $key2 = (($key2 >> 8) & 0x00FFFFFF) ^ $crc32Table[($key2 ^ (($key1 >> 24) & 0xFF)) & 0xFF];
                 }
                 return $out;
             },
-            'decrypt' => function ($data) use (&$key0, &$key1, &$key2, $update) {
+            'decrypt' => function ($data) use (&$key0, &$key1, &$key2, $crc32Table) {
                 $len = strlen($data);
                 $out = '';
                 for ($i = 0; $i < $len; $i++) {
                     $byte = ord($data[$i]);
                     $temp = ($key2 | 2) & 0xFFFF;
-                    $keyByte = (($temp * ($temp ^ 1)) >> 8) & 0xFF;
+                    $tLo = $temp & 0xFF;
+                    $tHi = ($temp >> 8) & 0xFF;
+                    $keyByte = (($tHi * ($tLo + ($tLo ^ 1))) + (($tLo * ($tLo ^ 1)) >> 8)) & 0xFF;
                     $plain = $byte ^ $keyByte;
-                    $update($plain);
+                    $key0 = (($key0 >> 8) & 0x00FFFFFF) ^ $crc32Table[($key0 ^ $plain) & 0xFF];
+                    $sLo = ($key1 & 0xFFFF) + ($key0 & 0xFF);
+                    $sHi = ((($key1 >> 16) & 0xFFFF) + ($sLo >> 16)) & 0xFFFF;
+                    $sLo = $sLo & 0xFFFF;
+                    $p0 = ($sLo & 0xFF) * 0x8405 + 1;
+                    $p1 = (($sLo >> 8) & 0xFF) * 0x8405 + ($p0 >> 8);
+                    $lo16 = ($p0 & 0xFF) | (($p1 & 0xFF) << 8);
+                    $hi16 = ((($sHi & 1) << 15) + $sHi * 0x0405 + $sLo * 0x0808 + ($p1 >> 8)) & 0xFFFF;
+                    $key1 = ($hi16 << 16) | $lo16;
+                    $key2 = (($key2 >> 8) & 0x00FFFFFF) ^ $crc32Table[($key2 ^ (($key1 >> 24) & 0xFF)) & 0xFF];
                     $out .= chr($plain);
                 }
                 return $out;
@@ -432,7 +462,9 @@ return function ($pluginAction, $args = array()) {
                 }
                 $cryptoState = $createZipCrypto($password);
                 $encHeader = $cryptoState['decrypt'](substr($compData, 0, 12));
-                $checkByte = hexdec(substr($ent['crc32_hex'], 0, 2));
+                $checkByte = (isset($ent['flags']) && (($ent['flags'] & 0x08) !== 0))
+                    ? (($ent['dos_time'] >> 8) & 0xFF)
+                    : hexdec(substr($ent['crc32_hex'], 0, 2));
                 if (ord($encHeader[11]) !== $checkByte) {
                     return array('err' => $errOut('invalid_password', 'incorrect archive password for ' . $ent['name']));
                 }
@@ -489,7 +521,7 @@ return function ($pluginAction, $args = array()) {
             return array('data' => $raw);
         };
 
-        $parseZipArchive = function ($archiveCanon, $password = null) use ($readExact, $dosToUnix, $isValidUtf8, $readEntryPayload, $errOut) {
+        $parseZipArchive = function ($archiveCanon, $password = null, $forList = false) use ($readExact, $dosToUnix, $isValidUtf8, $readEntryPayload, $errOut) {
             if (!@file_exists($archiveCanon)) {
                 return array('err' => $errOut('path_not_found', 'archive not found: ' . $archiveCanon));
             }
@@ -617,11 +649,15 @@ return function ($pluginAction, $args = array()) {
                     'segments' => array(),
                     'unsafe_reason' => '',
                     'encrypted' => (($hdr['flg'] & 0x01) !== 0),
+                    'flags' => (int) $hdr['flg'],
+                    'dos_time' => (int) $hdr['tm'],
                 );
 
                 if ($isSymlink) {
                     if ($ent['uncomp_size'] > 4096) {
                         $ent['unsafe_reason'] = 'symlink_escape: symlink target exceeds maximum length';
+                    } elseif ($forList && $ent['encrypted'] && ($password === null || $password === '')) {
+                        $ent['unsafe_reason'] = 'encrypted_symlink: password required to inspect symlink target';
                     } else {
                         $pl = $readEntryPayload($fh, $ent, 4096, $password);
                         if (isset($pl['err'])) {
@@ -908,11 +944,11 @@ return function ($pluginAction, $args = array()) {
             $filter = strtolower(trim($argStr('filter', '')));
             $listPassword = $argStr('password', '');
             if (strlen($listPassword) > 1024) {
-                return $errOut('invalid_argument', 'password must not exceed 1024 characters');
+                return $errOut('invalid_argument', 'password must not exceed 1024 UTF-8 bytes');
             }
             $listPassword = ($listPassword === '') ? null : $listPassword;
 
-            $parsed = $parseZipArchive($archiveCanon, $listPassword);
+            $parsed = $parseZipArchive($archiveCanon, $listPassword, true);
             if (isset($parsed['err'])) return $parsed['err'];
             $entries = $parsed['entries'];
             $summary = $validateEntries($entries);
@@ -976,7 +1012,7 @@ return function ($pluginAction, $args = array()) {
         // action === 'extract'
         $extractPassword = $argStr('password', '');
         if (strlen($extractPassword) > 1024) {
-            return $errOut('invalid_argument', 'password must not exceed 1024 characters');
+            return $errOut('invalid_argument', 'password must not exceed 1024 UTF-8 bytes');
         }
         $extractPassword = ($extractPassword === '') ? null : $extractPassword;
         $outputRaw = trim($argStr('output', ''));
@@ -1023,7 +1059,7 @@ return function ($pluginAction, $args = array()) {
             return $errOut('not_a_directory', 'output path exists and is not a directory: ' . $outputAbs);
         }
 
-        $parsed = $parseZipArchive($archiveCanon, $extractPassword);
+        $parsed = $parseZipArchive($archiveCanon, $extractPassword, false);
         if (isset($parsed['err'])) return $parsed['err'];
         $entries = $parsed['entries'];
         $summary = $validateEntries($entries);
@@ -1218,7 +1254,7 @@ return function ($pluginAction, $args = array()) {
 
     $zipPasswordRaw = $argStr('password', '');
     if (strlen($zipPasswordRaw) > 1024) {
-        return $errOut('invalid_argument', 'password must not exceed 1024 characters');
+        return $errOut('invalid_argument', 'password must not exceed 1024 UTF-8 bytes');
     }
     $zipPassword = ($zipPasswordRaw === '') ? null : $zipPasswordRaw;
 

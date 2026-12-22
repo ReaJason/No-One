@@ -89,8 +89,8 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
     [paths]
   );
   const compressPlanIssues = useMemo(
-    () => (operation === 'zip-compress' ? analyzeArchivePlan(compressPaths, output) : []),
-    [compressPaths, operation, output]
+    () => (operation === 'zip-compress' ? analyzeArchivePlan(compressPaths, output, cwd) : []),
+    [compressPaths, cwd, operation, output]
   );
   const compressBlocking = hasBlockingArchiveIssue(compressPlanIssues);
 

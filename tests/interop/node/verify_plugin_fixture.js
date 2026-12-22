@@ -868,6 +868,96 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
       assert.strictEqual(me.data.error_code, 'unsafe_archive_entry', `mal extract code ${tag}`);
       assert(!fs.existsSync(malOut) || fs.readdirSync(malOut).length === 0, `mal extract wrote files ${tag}`);
     }
+
+    // ZipCrypto round-trip (UTF-8 password), password_required / invalid_password, encrypted symlink list, and Bit-3 Data Descriptor
+    const encPw = 'p@ss-密码-node';
+    const encZip = path.join(temp, 'enc_node.zip');
+    const encPack = request({ op: 'plugin_exec', plugin_id: 'archive.pack', plugin_ver: '1.0.0', args: { action: 'compress', paths: packDir, output: encZip, level: '6', overwrite: '1', password: encPw, allowed_roots: temp } });
+    assert.strictEqual(encPack.data.ok, '1', 'node encrypted compress');
+    assert.strictEqual(encPack.data.encrypted, '1', 'node encrypted flag');
+    const encList = request({ op: 'plugin_exec', plugin_id: 'archive.pack', plugin_ver: '1.0.0', args: { action: 'list', archive: encZip, allowed_roots: temp } });
+    assert.strictEqual(encList.data.ok, '1', 'node encrypted list');
+    assert(encList.data.entries_json.includes('"encrypted":true'), 'node encrypted list missing encrypted flag');
+    const encOut = path.join(temp, 'enc_out_node');
+    const encNoPw = request({ op: 'plugin_exec', plugin_id: 'archive.pack', plugin_ver: '1.0.0', args: { action: 'extract', archive: encZip, output: encOut, overwrite: '1', allowed_roots: temp } });
+    assert.strictEqual(encNoPw.data.ok, '0');
+    assert.strictEqual(encNoPw.data.error_code, 'password_required');
+    const encBadPw = request({ op: 'plugin_exec', plugin_id: 'archive.pack', plugin_ver: '1.0.0', args: { action: 'extract', archive: encZip, output: encOut, overwrite: '1', password: 'wrong-pw', allowed_roots: temp } });
+    assert.strictEqual(encBadPw.data.ok, '0');
+    assert.strictEqual(encBadPw.data.error_code, 'invalid_password');
+    const encOk = request({ op: 'plugin_exec', plugin_id: 'archive.pack', plugin_ver: '1.0.0', args: { action: 'extract', archive: encZip, output: encOut, overwrite: '1', password: encPw, allowed_roots: temp } });
+    assert.strictEqual(encOk.data.ok, '1', 'node encrypted extract');
+    assert.strictEqual(fs.readFileSync(path.join(encOut, 'pack_src', 'nested', 'hello.txt'), 'utf8'), 'node-archive-pack-body');
+
+    function buildEncryptedRawZipNode(entryName, payloadStr, mode, password, dataDescriptor) {
+      const name = Buffer.from(entryName, 'utf8');
+      const plain = Buffer.from(payloadStr, 'utf8');
+      const pw = Buffer.from(password, 'utf8');
+      const tbl = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        tbl[i] = c >>> 0;
+      }
+      let crc = 0xffffffff;
+      for (let i = 0; i < plain.length; i++) crc = tbl[(crc ^ plain[i]) & 0xff] ^ (crc >>> 8);
+      crc = (crc ^ 0xffffffff) >>> 0;
+      const crcHigh = (crc >>> 24) & 0xff;
+      const dosTime = (((crcHigh ^ 0x55) & 0xff) << 8) | 0x21;
+      const checkByte = dataDescriptor ? ((dosTime >>> 8) & 0xff) : crcHigh;
+      const flags = dataDescriptor ? 0x0809 : 0x0801;
+      let k0 = 0x12345678, k1 = 0x23456789, k2 = 0x34567890;
+      const upd = (b) => {
+        k0 = (tbl[(k0 ^ b) & 0xff] ^ (k0 >>> 8)) >>> 0;
+        k1 = (Math.imul((k1 + (k0 & 0xff)) >>> 0, 134775813) + 1) >>> 0;
+        k2 = (tbl[(k2 ^ ((k1 >>> 24) & 0xff)) & 0xff] ^ (k2 >>> 8)) >>> 0;
+      };
+      for (let i = 0; i < pw.length; i++) upd(pw[i]);
+      const enc = Buffer.alloc(12 + plain.length);
+      for (let i = 0; i < enc.length; i++) {
+        const p = i < 11 ? ((i * 19 + 7) & 0xff) : (i === 11 ? checkByte : plain[i - 12]);
+        const tmp = (k2 | 2) & 0xffff;
+        const kb = (Math.imul(tmp, tmp ^ 1) >>> 8) & 0xff;
+        enc[i] = p ^ kb;
+        upd(p);
+      }
+      const lfh = Buffer.alloc(30);
+      lfh.writeUInt32LE(0x04034b50, 0); lfh.writeUInt16LE(20, 4); lfh.writeUInt16LE(flags, 6);
+      lfh.writeUInt16LE(0, 8); lfh.writeUInt16LE(dosTime, 10); lfh.writeUInt16LE(0x0021, 12);
+      lfh.writeUInt32LE(dataDescriptor ? 0 : crc, 14);
+      lfh.writeUInt32LE(dataDescriptor ? 0 : enc.length, 18);
+      lfh.writeUInt32LE(dataDescriptor ? 0 : plain.length, 22);
+      lfh.writeUInt16LE(name.length, 26); lfh.writeUInt16LE(0, 28);
+      const dd = dataDescriptor ? Buffer.alloc(16) : Buffer.alloc(0);
+      if (dataDescriptor) {
+        dd.writeUInt32LE(0x08074b50, 0); dd.writeUInt32LE(crc, 4);
+        dd.writeUInt32LE(enc.length, 8); dd.writeUInt32LE(plain.length, 12);
+      }
+      const body = Buffer.concat([lfh, name, enc, dd]);
+      const cd = Buffer.alloc(46);
+      cd.writeUInt32LE(0x02014b50, 0); cd.writeUInt16LE((3 << 8) | 20, 4); cd.writeUInt16LE(20, 6);
+      cd.writeUInt16LE(flags, 8); cd.writeUInt16LE(0, 10); cd.writeUInt16LE(dosTime, 12); cd.writeUInt16LE(0x0021, 14);
+      cd.writeUInt32LE(crc, 16); cd.writeUInt32LE(enc.length, 20); cd.writeUInt32LE(plain.length, 24);
+      cd.writeUInt16LE(name.length, 28); cd.writeUInt32LE((mode << 16) >>> 0, 38); cd.writeUInt32LE(0, 42);
+      const cdBuf = Buffer.concat([cd, name]);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(1, 8); eocd.writeUInt16LE(1, 10);
+      eocd.writeUInt32LE(cdBuf.length, 12); eocd.writeUInt32LE(body.length, 16);
+      return Buffer.concat([body, cdBuf, eocd]);
+    }
+    const encSymZip = path.join(temp, 'enc_sym_node.zip');
+    fs.writeFileSync(encSymZip, buildEncryptedRawZipNode('enc_link', 'target.txt', 0o120777, 'sym-pw', false));
+    const esList = request({ op: 'plugin_exec', plugin_id: 'archive.pack', plugin_ver: '1.0.0', args: { action: 'list', archive: encSymZip, allowed_roots: temp } });
+    assert.strictEqual(esList.data.ok, '1', 'node encrypted symlink list');
+    assert.strictEqual(esList.data.safe, '0', 'node encrypted symlink safe=0');
+    assert(esList.data.entries_json.includes('encrypted_symlink'), 'node encrypted symlink unsafe_reason');
+
+    const bit3Zip = path.join(temp, 'enc_bit3_node.zip');
+    const bit3Out = path.join(temp, 'enc_bit3_out_node');
+    fs.writeFileSync(bit3Zip, buildEncryptedRawZipNode('bit3.txt', 'bit3-data-descriptor-payload', 0o100644, encPw, true));
+    const b3Ext = request({ op: 'plugin_exec', plugin_id: 'archive.pack', plugin_ver: '1.0.0', args: { action: 'extract', archive: bit3Zip, output: bit3Out, overwrite: '1', password: encPw, allowed_roots: temp } });
+    assert.strictEqual(b3Ext.data.ok, '1', 'node bit3 extract');
+    assert.strictEqual(fs.readFileSync(path.join(bit3Out, 'bit3.txt'), 'utf8'), 'bit3-data-descriptor-payload');
     assert.strictEqual(request({ op: 'plugin_unload', plugin_id: 'archive.pack' }).unloaded, 1);
   } finally {
     await new Promise((resolve) => openSrv.close(resolve));

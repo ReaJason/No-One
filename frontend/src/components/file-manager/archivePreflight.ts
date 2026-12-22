@@ -10,14 +10,36 @@ export interface ArchivePreflightIssue {
   blocking: boolean;
 }
 
-function isWindowsArchivePath(rawPath: string): boolean {
+function isWindowsDrivePath(rawPath: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(rawPath) || /^[A-Za-z]:$/.test(rawPath);
 }
 
-function normalizeArchivePath(rawPath: string): string {
+function isWindowsUncPath(rawPath: string): boolean {
+  return /^(\\\\|\/\/)[^\\/]+[\\/][^\\/]+/.test(rawPath);
+}
+
+function isAbsoluteArchivePath(rawPath: string): boolean {
+  return (
+    isWindowsDrivePath(rawPath) ||
+    isWindowsUncPath(rawPath) ||
+    rawPath.startsWith('/') ||
+    rawPath.startsWith('\\')
+  );
+}
+
+function joinWithBaseDir(rawPath: string, baseDir?: string): string {
   const trimmed = rawPath.trim();
-  if (!trimmed) return '/';
-  if (isWindowsArchivePath(trimmed)) {
+  const base = (baseDir ?? '').trim();
+  if (!trimmed || !base || isAbsoluteArchivePath(trimmed)) return trimmed;
+  const sep = isWindowsDrivePath(base) || isWindowsUncPath(base) ? '\\' : '/';
+  const cleanedBase = base.replace(/[\\/]+$/, '');
+  return `${cleanedBase}${sep}${trimmed}`;
+}
+
+function normalizeArchivePath(rawPath: string, baseDir?: string): string {
+  const trimmed = joinWithBaseDir(rawPath, baseDir);
+  if (!trimmed) return '';
+  if (isWindowsDrivePath(trimmed)) {
     const unified = trimmed.replace(/\//g, '\\').replace(/\\+/g, '\\');
     const drive = unified.slice(0, 2).toUpperCase();
     const parts = unified
@@ -31,30 +53,56 @@ function normalizeArchivePath(rawPath: string): string {
     }
     return stack.length > 0 ? `${drive}\\${stack.join('\\')}` : `${drive}\\`;
   }
-  const parts = trimmed.replace(/\\/g, '/').split('/');
+  if (isWindowsUncPath(trimmed)) {
+    const unified = trimmed.replace(/\//g, '\\').replace(/^\\+/, '');
+    const segments = unified.split('\\').filter(Boolean);
+    const host = segments[0] ?? '';
+    const share = segments[1] ?? '';
+    const stack: string[] = [];
+    for (const part of segments.slice(2)) {
+      if (!part || part === '.') continue;
+      if (part === '..') stack.pop();
+      else stack.push(part);
+    }
+    return stack.length > 0
+      ? `\\\\${host}\\${share}\\${stack.join('\\')}`
+      : `\\\\${host}\\${share}`;
+  }
+  const unified = trimmed.replace(/\\/g, '/');
+  const isAbs = unified.startsWith('/');
+  const parts = unified.split('/');
   const stack: string[] = [];
   for (const part of parts) {
     if (!part || part === '.') continue;
-    if (part === '..') stack.pop();
-    else stack.push(part);
+    if (part === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') stack.pop();
+      else if (!isAbs) stack.push('..');
+    } else {
+      stack.push(part);
+    }
   }
-  return stack.length > 0 ? `/${stack.join('/')}` : '/';
+  if (isAbs) {
+    return stack.length > 0 ? `/${stack.join('/')}` : '/';
+  }
+  return stack.join('/');
 }
 
-function archivePathKey(rawPath: string): string {
-  const normalized = normalizeArchivePath(rawPath);
-  return isWindowsArchivePath(normalized) ? normalized.toLowerCase() : normalized;
+function archivePathKey(rawPath: string, baseDir?: string): string {
+  const normalized = normalizeArchivePath(rawPath, baseDir);
+  if (isWindowsDrivePath(normalized) || isWindowsUncPath(normalized)) {
+    return normalized.toLowerCase();
+  }
+  return normalized;
 }
 
-function isRemoteAncestor(parent: string, child: string): boolean {
-  if (!parent || !child || parent === child) return false;
-  const normalized = normalizeArchivePath(parent);
-  if (normalized === '/') return normalizeArchivePath(child).startsWith('/');
-  if (/^[A-Za-z]:\\$/.test(normalized)) {
-    return child.toLowerCase().startsWith(normalized.toLowerCase());
+function isRemoteAncestor(parent: string, child: string, baseDir?: string): boolean {
+  const parentKey = archivePathKey(parent, baseDir);
+  const childKey = archivePathKey(child, baseDir);
+  if (!parentKey || !childKey || parentKey === childKey) return false;
+  if (parentKey === '/') return childKey.startsWith('/');
+  if (/^[a-z]:\\$/.test(parentKey)) {
+    return childKey.startsWith(parentKey);
   }
-  const parentKey = archivePathKey(parent);
-  const childKey = archivePathKey(child);
   const separator = parentKey.includes('\\') ? '\\' : '/';
   return childKey.startsWith(`${parentKey}${separator}`);
 }
@@ -65,14 +113,19 @@ function isRemoteAncestor(parent: string, child: string): boolean {
  * files, but these checks catch the common self-inclusion/overlap mistakes
  * without a round trip.
  */
-export function analyzeArchivePlan(paths: string[], output: string): ArchivePreflightIssue[] {
+export function analyzeArchivePlan(
+  paths: string[],
+  output: string,
+  baseDir?: string
+): ArchivePreflightIssue[] {
   const issues: ArchivePreflightIssue[] = [];
   const cleanPaths = paths.map((item) => item.trim()).filter(Boolean);
   const trimmedOutput = output.trim();
-  const outputKey = trimmedOutput ? archivePathKey(trimmedOutput) : '';
+  const outputKey = trimmedOutput ? archivePathKey(trimmedOutput, baseDir) : '';
   const seen = new Map<string, string>();
   for (const path of cleanPaths) {
-    const key = archivePathKey(path);
+    const key = archivePathKey(path, baseDir);
+    if (!key) continue;
     if (seen.has(key)) {
       issues.push({
         code: 'duplicate_sources',
@@ -86,10 +139,10 @@ export function analyzeArchivePlan(paths: string[], output: string): ArchivePref
   const uniquePaths = [...seen.values()];
   if (outputKey) {
     for (const path of uniquePaths) {
-      const sourceKey = archivePathKey(path);
+      const sourceKey = archivePathKey(path, baseDir);
       if (sourceKey === outputKey) {
         issues.push({ code: 'output_same_source', paths: [path, trimmedOutput], blocking: true });
-      } else if (isRemoteAncestor(path, trimmedOutput)) {
+      } else if (isRemoteAncestor(path, trimmedOutput, baseDir)) {
         issues.push({
           code: 'output_inside_source',
           paths: [path, trimmedOutput],
@@ -101,8 +154,8 @@ export function analyzeArchivePlan(paths: string[], output: string): ArchivePref
   for (let i = 0; i < uniquePaths.length; i += 1) {
     for (let j = i + 1; j < uniquePaths.length; j += 1) {
       if (
-        isRemoteAncestor(uniquePaths[i], uniquePaths[j]) ||
-        isRemoteAncestor(uniquePaths[j], uniquePaths[i])
+        isRemoteAncestor(uniquePaths[i], uniquePaths[j], baseDir) ||
+        isRemoteAncestor(uniquePaths[j], uniquePaths[i], baseDir)
       ) {
         issues.push({
           code: 'overlapping_sources',

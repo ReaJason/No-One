@@ -554,11 +554,11 @@ func TestFileCopyAndArchiveListExtractEndpointsIntegration(t *testing.T) {
 							"page":                     "1",
 							"page_size":                "200",
 							"has_more":                 "0",
-							"entries":                  entriesJSON,
+							"entries_json":             entriesJSON,
 						},
 					}
 				}
-				entriesJSON := `[{"name":"app/readme.txt","type":"file","size":12,"compressed_size":12,"mtime":1700000000,"crc32":"12345678","method":"store","mode":420}]`
+				entriesJSON := `[{"name":"app/readme.txt","type":"file","size":12,"compressed_size":12,"mtime":1700000000,"crc32":"12345678","method":"store","mode":420,"encrypted":true}]`
 				return map[string]any{
 					"status":      "ok",
 					"runtime":     "java",
@@ -581,7 +581,7 @@ func TestFileCopyAndArchiveListExtractEndpointsIntegration(t *testing.T) {
 						"page":                     "1",
 						"page_size":                "200",
 						"has_more":                 "0",
-						"entries":                  entriesJSON,
+						"entries_json":             entriesJSON,
 					},
 				}
 			}
@@ -655,7 +655,7 @@ func TestFileCopyAndArchiveListExtractEndpointsIntegration(t *testing.T) {
 
 	// 2. Archive list (safe & unsafe)
 	listOK := postJSON("/files/archive/list", map[string]any{"archive": "/sandbox/good.zip"})
-	if listOK.Code != http.StatusOK || !strings.Contains(listOK.Body.String(), `"safe":true`) {
+	if listOK.Code != http.StatusOK || !strings.Contains(listOK.Body.String(), `"safe":true`) || !strings.Contains(listOK.Body.String(), `"encrypted":true`) {
 		t.Fatalf("POST /files/archive/list ok = %d body=%s", listOK.Code, listOK.Body.String())
 	}
 	listEvil := postJSON("/files/archive/list", map[string]any{"archive": "/sandbox/evil.zip"})
@@ -671,5 +671,16 @@ func TestFileCopyAndArchiveListExtractEndpointsIntegration(t *testing.T) {
 	extEvil := postJSON("/files/archive/extract", map[string]any{"archive": "/sandbox/evil.zip", "output": "/sandbox/out"})
 	if extEvil.Code != http.StatusUnprocessableEntity || !strings.Contains(extEvil.Body.String(), `"unsafe_archive_entry"`) {
 		t.Fatalf("POST /files/archive/extract evil = %d body=%s", extEvil.Code, extEvil.Body.String())
+	}
+
+	// 4. UTF-8 byte password length guard (>1024 bytes rejected on list & extract)
+	tooLongPassword := strings.Repeat("密", 342) // 1026 UTF-8 bytes, 342 runes
+	listBadPw := postJSON("/files/archive/list", map[string]any{"archive": "/sandbox/good.zip", "password": tooLongPassword})
+	if listBadPw.Code != http.StatusBadRequest {
+		t.Fatalf("POST /files/archive/list long utf8 password = %d body=%s", listBadPw.Code, listBadPw.Body.String())
+	}
+	extBadPw := postJSON("/files/archive/extract", map[string]any{"archive": "/sandbox/good.zip", "output": "/sandbox/out", "password": tooLongPassword})
+	if extBadPw.Code != http.StatusBadRequest {
+		t.Fatalf("POST /files/archive/extract long utf8 password = %d body=%s", extBadPw.Code, extBadPw.Body.String())
 	}
 }

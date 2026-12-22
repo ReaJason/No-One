@@ -54,17 +54,33 @@ func normalizeArchivePlanPath(raw string) string {
 	if p == "" {
 		return ""
 	}
-	win := len(p) >= 2 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':'
-	if !win && strings.HasPrefix(p, `\\`) {
-		win = true
+	if len(p) >= 2 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':' {
+		drive := strings.ToLower(p[:2])
+		rest := strings.ReplaceAll(p[2:], `\`, "/")
+		cleaned := path.Clean("/" + rest)
+		return drive + strings.ToLower(cleaned)
+	}
+	if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "//") {
+		unified := strings.ReplaceAll(p, `\`, "/")
+		trimmed := strings.TrimLeft(unified, "/")
+		parts := strings.Split(trimmed, "/")
+		if len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
+			root := "//" + strings.ToLower(parts[0]) + "/" + strings.ToLower(parts[1])
+			rest := ""
+			if len(parts) > 2 {
+				rest = strings.Join(parts[2:], "/")
+			}
+			cleaned := path.Clean("/" + rest)
+			if cleaned == "/" {
+				return root
+			}
+			return root + strings.ToLower(cleaned)
+		}
 	}
 	p = strings.ReplaceAll(p, `\`, "/")
 	p = path.Clean(p)
 	if p == "." {
 		return ""
-	}
-	if win {
-		return strings.ToLower(p)
 	}
 	return p
 }
@@ -73,11 +89,8 @@ func archivePathIsAncestor(parent, child string) bool {
 	if parent == "" || child == "" || parent == child {
 		return false
 	}
-	if parent == "/" {
-		return strings.HasPrefix(child, "/")
-	}
-	if strings.HasSuffix(parent, ":") {
-		return strings.HasPrefix(child, parent+"/")
+	if strings.HasSuffix(parent, "/") {
+		return strings.HasPrefix(child, parent)
 	}
 	return strings.HasPrefix(child, parent+"/")
 }

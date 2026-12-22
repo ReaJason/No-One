@@ -18,14 +18,13 @@ function descriptor(plugin_id: string, overrides: Partial<BuiltinPluginDescripto
   } satisfies BuiltinPluginDescriptor;
 }
 
-test('extension plugin left catalog includes memory dump, bytecode and Shiro key before and after loading', () => {
+test('extension plugin left catalog includes memory dump, bytecode, Shiro key and archive pack before and after loading', () => {
   const builtins = [
     descriptor('cmd.exec', { category: 'builtin', loaded: true }),
-    descriptor('net.egress_probe'),
+    descriptor('net.recon', { category: 'builtin', loaded: true }),
     descriptor('java.memory_dump'),
     descriptor('java.shiro_key'),
     descriptor('java.bytecode'),
-    descriptor('net.recon'),
     descriptor('archive.pack'),
     descriptor('java.unknown_extension'),
   ];
@@ -36,15 +35,14 @@ test('extension plugin left catalog includes memory dump, bytecode and Shiro key
 
   const before = getExtensionPlugins(response).map((item) => item.plugin_id);
   assert.deepEqual(before, [
-    'net.egress_probe',
     'java.memory_dump',
     'java.shiro_key',
     'java.bytecode',
-    'net.recon',
     'archive.pack',
     'java.unknown_extension',
   ]);
   assert.equal(before.includes('cmd.exec'), false);
+  assert.equal(before.includes('net.recon'), false);
 
   // Loading a plugin flips only `loaded`; the left catalog must not lose it.
   const loaded = {

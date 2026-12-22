@@ -105,7 +105,7 @@ func archivePackArgsSchema() []PluginArgDefinition {
 			Label:       "plugins.schema.archive_password",
 			Description: "plugins.schema.archive_password_desc",
 			Placeholder: "plugins.schema.archive_password_placeholder",
-			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"compress"}}},
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"compress", "extract"}}},
 		},
 		{
 			Key:         "include_root",
@@ -115,10 +115,11 @@ func archivePackArgsSchema() []PluginArgDefinition {
 			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"compress"}}},
 		},
 		{
-			Key:     "overwrite",
-			Type:    PluginArgTypeBoolean,
-			Label:   "plugins.schema.archive_overwrite",
-			Default: "0",
+			Key:         "overwrite",
+			Type:        PluginArgTypeBoolean,
+			Label:       "plugins.schema.archive_overwrite",
+			Default:     "0",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"compress", "extract"}}},
 		},
 		{
 			Key:         "max_files",
@@ -244,19 +245,28 @@ func normalizePluginArgs(pluginID string, args map[string]string) (map[string]st
 	normalized := make(map[string]string, len(args)+len(schema))
 	maps.Copy(normalized, args)
 	for _, field := range schema {
-		if _, ok := normalized[field.Key]; !ok && field.Default != "" {
+		if len(field.VisibleWhen) > 0 {
+			continue
+		}
+		if strings.TrimSpace(normalized[field.Key]) == "" && field.Default != "" {
 			normalized[field.Key] = field.Default
 		}
 	}
 	for _, field := range schema {
 		if !pluginArgFieldVisible(field, normalized) {
+			delete(normalized, field.Key)
 			continue
 		}
 		value := strings.TrimSpace(normalized[field.Key])
+		if value == "" && field.Default != "" {
+			value = field.Default
+			normalized[field.Key] = value
+		}
 		if value == "" {
 			if field.Required {
 				return nil, fmt.Errorf("%w: plugin argument %q is required", ErrInvalidInput, field.Key)
 			}
+			delete(normalized, field.Key)
 			continue
 		}
 		switch field.Type {
@@ -292,6 +302,9 @@ func normalizePluginArgs(pluginID string, args map[string]string) (map[string]st
 			}
 			normalized[field.Key] = value
 		case PluginArgTypeString, PluginArgTypeTextarea:
+			if pluginID == assets.PluginIDArchivePack && field.Key == "password" && len(value) > 1024 {
+				return nil, fmt.Errorf("%w: password must not exceed 1024 UTF-8 bytes", ErrInvalidInput)
+			}
 			normalized[field.Key] = value
 		}
 	}

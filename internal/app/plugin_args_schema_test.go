@@ -54,8 +54,13 @@ func TestNormalizePluginArgsAppliesConditionsDefaultsAndTypedValidation(t *testi
 	}
 
 	listArgs, err := normalizePluginArgs(assets.PluginIDArchivePack, map[string]string{
-		"action":  "LIST",
-		"archive": "/tmp/a.zip",
+		"action":        "LIST",
+		"archive":       "/tmp/a.zip",
+		"level":         "9",
+		"overwrite":     "1",
+		"password":      "stale-secret",
+		"allowed_roots": "/tmp",
+		"format":        "zip",
 	})
 	if err != nil {
 		t.Fatalf("conditional list args rejected: %v", err)
@@ -63,9 +68,44 @@ func TestNormalizePluginArgsAppliesConditionsDefaultsAndTypedValidation(t *testi
 	if listArgs["action"] != "list" || listArgs["page"] != "1" || listArgs["page_size"] != "200" {
 		t.Fatalf("list defaults missing: %+v", listArgs)
 	}
-	// paths is only required for compress and must not be required for list.
-	if _, exists := listArgs["paths"]; exists {
-		t.Fatalf("hidden field should not gain a value: %+v", listArgs)
+	for _, hidden := range []string{"paths", "output", "level", "password", "include_root", "overwrite", "max_files", "max_total_bytes"} {
+		if _, exists := listArgs[hidden]; exists {
+			t.Fatalf("hidden field %q should be omitted for list: %+v", hidden, listArgs)
+		}
+	}
+	if listArgs["allowed_roots"] != "/tmp" || listArgs["format"] != "zip" {
+		t.Fatalf("non-schema extension keys must be preserved: %+v", listArgs)
+	}
+
+	extractArgs, err := normalizePluginArgs(assets.PluginIDArchivePack, map[string]string{
+		"action":   "extract",
+		"archive":  "/tmp/a.zip",
+		"output":   "/tmp/out",
+		"password": "s3cret-密码",
+		"level":    "9",
+	})
+	if err != nil {
+		t.Fatalf("extract args with password rejected: %v", err)
+	}
+	if extractArgs["password"] != "s3cret-密码" || extractArgs["overwrite"] != "0" || extractArgs["max_total_bytes"] != "536870912" {
+		t.Fatalf("extract args missing password or defaults: %+v", extractArgs)
+	}
+	for _, hidden := range []string{"paths", "level", "include_root", "page", "page_size"} {
+		if _, exists := extractArgs[hidden]; exists {
+			t.Fatalf("hidden field %q should be omitted for extract: %+v", hidden, extractArgs)
+		}
+	}
+
+	emptyLevelArgs, err := normalizePluginArgs(assets.PluginIDArchivePack, map[string]string{
+		"paths":  "/tmp/a.txt",
+		"output": "/tmp/a.zip",
+		"level":  "  ",
+	})
+	if err != nil {
+		t.Fatalf("empty level should fall back to default: %v", err)
+	}
+	if emptyLevelArgs["level"] != "6" || emptyLevelArgs["action"] != "compress" {
+		t.Fatalf("empty level did not apply schema default: %+v", emptyLevelArgs)
 	}
 }
 
@@ -82,6 +122,7 @@ func TestNormalizePluginArgsRejectsInvalidTypedValues(t *testing.T) {
 		{"fraction integer", map[string]string{"paths": "/a", "output": "/a.zip", "level": "2.5"}, "must be an integer"},
 		{"bad boolean", map[string]string{"paths": "/a", "output": "/a.zip", "include_root": "maybe"}, "must be a boolean"},
 		{"missing archive for extract", map[string]string{"action": "extract", "output": "/tmp/out"}, `argument "archive" is required`},
+		{"password exceeds 1024 utf8 bytes", map[string]string{"paths": "/a", "output": "/a.zip", "password": strings.Repeat("密", 342)}, "1024 UTF-8 bytes"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
