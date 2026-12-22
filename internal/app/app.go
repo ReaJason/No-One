@@ -340,7 +340,7 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return javacontainer.PluginVer, nil
 	case assets.PluginIDArchivePack:
 		return ArchivePackPluginVer, nil
-	case assets.PluginIDEgressProbe, assets.PluginIDMemoryDump, assets.PluginIDBytecodeLoader, assets.PluginIDShiroKey:
+	case assets.PluginIDMemoryDump, assets.PluginIDBytecodeLoader, assets.PluginIDShiroKey:
 		return "1.0.0", nil
 	case privilege.PluginID:
 		return privilege.PluginVer, nil
@@ -5799,11 +5799,9 @@ const (
 
 func BuiltinPluginCategory(pluginID string) string {
 	switch strings.TrimSpace(pluginID) {
-	case assets.PluginIDEgressProbe,
-		assets.PluginIDMemoryDump,
+	case assets.PluginIDMemoryDump,
 		assets.PluginIDBytecodeLoader,
-		assets.PluginIDShiroKey,
-		recon.PluginID:
+		assets.PluginIDShiroKey:
 		return PluginCategoryExtension
 	default:
 		return PluginCategoryBuiltin
@@ -5896,12 +5894,11 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{fsmanager.PluginID, fsmanager.PluginVer, "Remote directory listing, chunked upload/download, text/binary read & write"},
 		{cmdexec.PluginID, cmdexec.PluginVer, "Remote command execution with working directory tracking and timeout enforcement"},
 		{portscan.PluginID, portscan.PluginVer, "High-concurrency TCP risk port detection with compact binary wire encoding across all 5 runtimes"},
-		{recon.PluginID, recon.PluginVer, "Unified DNS resolution, UDP probing, and SMB, NetBIOS, OXID, and MS17 protocol probes across all 5 runtimes"},
+		{recon.PluginID, recon.PluginVer, "Unified DNS resolution (UDP/TCP or system resolver), TCP/UDP/ICMP probes, and SMB, NetBIOS, OXID, and MS17 protocol probes across all 5 runtimes"},
 		{procnet.PluginID, procnet.PluginVer, "Process list and network port collection with PID correlation and gzip transport across all 5 runtimes"},
 		{httprepeater.PluginID, httprepeater.PluginVer, "HTTP/HTTPS request builder and repeater executing from target host across all 5 runtimes"},
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
 		{assets.PluginIDArchivePack, ArchivePackPluginVer, "Compress, list, and safely extract ZIP archives across Java, PHP, .NET, and Node.js"},
-		{assets.PluginIDEgressProbe, "1.0.0", "Custom TCP, UDP, ICMP and DNS egress probes from the Java target (TCP/UDP/DNS use in-process sockets; ICMP spawns the system ping subprocess)"},
 		{assets.PluginIDMemoryDump, "1.0.0", "Dump the Java heap to an hprof file on the target host using HotSpotDiagnosticMXBean"},
 		{assets.PluginIDBytecodeLoader, "1.0.0", "Load supplied class bytecode and invoke a method, returning the result or exception"},
 		{assets.PluginIDShiroKey, "1.0.0", "Read the live Apache Shiro rememberMe cipher key from memory and optionally replace it"},
@@ -6353,8 +6350,6 @@ func builtinPluginExecDefaultTimeoutMS(pluginID string) uint32 {
 	switch pluginID {
 	case assets.PluginIDArchivePack:
 		return 60000
-	case assets.PluginIDEgressProbe:
-		return 20000
 	case assets.PluginIDMemoryDump:
 		return 180000
 	case assets.PluginIDBytecodeLoader:

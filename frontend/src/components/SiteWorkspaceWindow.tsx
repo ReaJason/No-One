@@ -163,6 +163,7 @@ const loadHttpRepeaterView = () => import('@/components/HttpRepeaterView');
 const loadJavaContainerView = () => import('@/components/JavaContainerView');
 const loadPluginsView = () => import('@/components/PluginsView');
 const loadDatabaseView = () => import('@/components/database/DatabaseView');
+const loadReconView = () => import('@/components/ReconView');
 
 const FileManagerView = lazy(() =>
   loadFileManagerView().then((module) => ({ default: module.FileManagerView }))
@@ -185,6 +186,7 @@ const PluginsView = lazy(() =>
 const DatabaseView = lazy(() =>
   loadDatabaseView().then((module) => ({ default: module.DatabaseView }))
 );
+const ReconView = lazy(() => loadReconView().then((module) => ({ default: module.ReconView })));
 
 const KeepAliveTabPanel = memo(
   function KeepAliveTabPanel({
@@ -313,7 +315,8 @@ function parseInitialRoute(): InitialSiteRoute | null {
     raw === 'http_repeater' ||
     raw === 'container' ||
     raw === 'plugins' ||
-    raw === 'database'
+    raw === 'database' ||
+    raw === 'recon'
   ) {
     return { tab: raw, filesView: 'browser', mode };
   }
@@ -938,7 +941,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         detail?.tab === 'http_repeater' ||
         detail?.tab === 'container' ||
         detail?.tab === 'plugins' ||
-        detail?.tab === 'database'
+        detail?.tab === 'database' ||
+        detail?.tab === 'recon'
       ) {
         switchTab(detail.tab);
       }
@@ -1029,6 +1033,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         ...(isJavaRuntime ? [loadJavaContainerView()] : []),
         loadPluginsView(),
         loadDatabaseView(),
+        loadReconView(),
       ]);
     };
     const w = window as Window & {
@@ -1253,6 +1258,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     container: t('nav.container'),
     plugins: t('nav.plugins'),
     database: t('nav.database'),
+    recon: t('nav.recon'),
   };
 
   const siteHasDrift = hasTrafficProfileDrift(site);
@@ -1535,6 +1541,14 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       }
 
       if (gateActive) return;
+      if (e.key.toLowerCase() === 'r') {
+        if (isEditableKeyboardTarget(e.target)) return;
+        if (!canUseSiteTab(siteRef.current, 'recon', gateStateRef.current === 'cached')) return;
+        e.preventDefault();
+        setInspectorOpen(false);
+        switchTab('recon');
+        return;
+      }
       if (/^[1-9]$/.test(e.key)) {
         if (isEditableKeyboardTarget(e.target)) return;
         const renderedTabs = getRenderedWorkspaceTabs(siteRef.current?.runtime);
@@ -1631,6 +1645,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const containerMounted = mountedTabs.has('container');
   const pluginsMounted = mountedTabs.has('plugins');
   const databaseMounted = mountedTabs.has('database');
+  const reconMounted = mountedTabs.has('recon');
 
   const handleUpdateDiagnosticsPreferences = useCallback(
     (patch: SiteDiagnosticsPreferences) => {
@@ -2028,6 +2043,34 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     transfers,
   ]);
 
+  const reconPanelNode = useMemo(() => {
+    if (!site || !reconMounted) return null;
+    return (
+      <RouteErrorBoundary resetKey={`${site.id}:recon`} onGoHome={handleGoHomeDiagnostics}>
+        <Suspense fallback={<WorkspaceViewLoading />}>
+          <ReconView
+            key={site.id}
+            site={site}
+            offlineCachedMode={cachedMode}
+            onOpenSettings={handleOpenSettings}
+            onBackToDiagnostics={handleBackToDiagnostics}
+            onReconnect={handleReconnect}
+            reconnecting={reconnecting}
+          />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    handleBackToDiagnostics,
+    handleGoHomeDiagnostics,
+    handleOpenSettings,
+    handleReconnect,
+    reconMounted,
+    reconnecting,
+    site,
+  ]);
+
   return (
     <SidebarProvider>
       <MobileSidebarAutoClose watchKey={`${tab}:${filesSubView}`} />
@@ -2334,6 +2377,29 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       {cacheSummary?.http_repeater}
                     </SidebarMenuBadge>
                   )}
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    isActive={!gateActive && tab === 'recon'}
+                    aria-current={!gateActive && tab === 'recon' ? 'page' : undefined}
+                    aria-keyshortcuts={`${ariaModKey}+R`}
+                    disabled={!liveToolsEnabled}
+                    tooltip={
+                      cachedMode
+                        ? t('ws.cached_tool_tooltip')
+                        : liveToolsEnabled
+                          ? {
+                              children: renderShortcutTooltip(t('nav.recon'), `${modKeyLabel}R`),
+                            }
+                          : t('recon.offline')
+                    }
+                    data-testid="site-nav-recon"
+                    onClick={() => switchTab('recon')}
+                  >
+                    <HugeiconsIcon icon={Radar01Icon} strokeWidth={2} />
+                    <span>{t('nav.recon')}</span>
+                    {renderSidebarKbd(`${modKeyLabel}R`, liveToolsEnabled)}
+                  </SidebarMenuButton>
                 </SidebarMenuItem>
                 {site?.runtime === 'java' && (
                   <SidebarMenuItem>
@@ -2997,6 +3063,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     {databasePanelNode && (
                       <KeepAliveTabPanel active={tab === 'database'} viewportLocked={true}>
                         {databasePanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+
+                    {reconPanelNode && (
+                      <KeepAliveTabPanel active={tab === 'recon'} viewportLocked={false}>
+                        {reconPanelNode}
                       </KeepAliveTabPanel>
                     )}
                   </div>

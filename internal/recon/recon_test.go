@@ -122,6 +122,9 @@ func TestNormalizeDNSQuery(t *testing.T) {
 		{name: "at", req: DNSQueryRequest{Name: "a@b.example"}, code: "invalid_name"},
 		{name: "colon", req: DNSQueryRequest{Name: "a:b.example"}, code: "invalid_name"},
 		{name: "invalid type", req: DNSQueryRequest{Name: "example.com", RecordType: "INVALID"}, code: "invalid_record_type"},
+		{name: "invalid resolver mode", req: DNSQueryRequest{Name: "example.com", ResolverMode: "native"}, code: "invalid_resolver_mode"},
+		{name: "system resolver server conflict", req: DNSQueryRequest{Name: "example.com", ResolverMode: ResolverModeSystem, Server: "8.8.8.8"}, code: "invalid_resolver_mode"},
+		{name: "system resolver port conflict", req: DNSQueryRequest{Name: "example.com", ResolverMode: ResolverModeSystem, ServerPort: 53}, code: "invalid_resolver_mode"},
 		{name: "invalid server slash", req: DNSQueryRequest{Name: "example.com", Server: "1.1.1.1/x"}, code: "invalid_server"},
 		{name: "invalid server bracket only", req: DNSQueryRequest{Name: "example.com", Server: "[]"}, code: "invalid_server"},
 		{name: "invalid server oversized", req: DNSQueryRequest{Name: "example.com", Server: strings.Repeat("a", 254)}, code: "invalid_server"},
@@ -197,6 +200,85 @@ func TestNormalizeDNSBulk(t *testing.T) {
 	assertCode(t, err, "invalid_server")
 	_, err = NormalizeDNSBulk(DNSBulkRequest{Names: StringList{"good.example"}, ServerPort: 70000})
 	assertCode(t, err, "invalid_port")
+	_, err = NormalizeDNSBulk(DNSBulkRequest{Names: StringList{"good.example"}, ResolverMode: ResolverModeSystem, Server: "8.8.8.8"})
+	assertCode(t, err, "invalid_resolver_mode")
+	_, err = NormalizeDNSBulk(DNSBulkRequest{Names: StringList{"good.example"}, ResolverMode: ResolverModeSystem, ServerPort: 5353})
+	assertCode(t, err, "invalid_resolver_mode")
+}
+
+func TestNormalizeSystemResolverAndUDPExpectation(t *testing.T) {
+	query, err := NormalizeDNSQuery(DNSQueryRequest{Name: "example.com", ResolverMode: " SYSTEM "})
+	if err != nil {
+		t.Fatalf("NormalizeDNSQuery system: %v", err)
+	}
+	if query.ResolverMode != ResolverModeSystem || query.Server != "" || query.ServerPort != 0 ||
+		query.TimeoutMS != DefaultDNSTimeoutMS {
+		t.Fatalf("unexpected system DNS query normalization: %+v", query)
+	}
+
+	bulk, err := NormalizeDNSBulk(DNSBulkRequest{
+		Names: StringList{"example.com"}, ResolverMode: "system", ServerPort: 0,
+	})
+	if err != nil {
+		t.Fatalf("NormalizeDNSBulk system: %v", err)
+	}
+	if bulk.ResolverMode != ResolverModeSystem || bulk.Server != "" || bulk.ServerPort != 0 {
+		t.Fatalf("unexpected system DNS bulk normalization: %+v", bulk)
+	}
+
+	expectFalse := false
+	udp, err := NormalizeUDPProbe(UDPProbeRequest{
+		Host: "127.0.0.1", Port: 53, PayloadHex: "68 69", ExpectResponse: &expectFalse,
+	})
+	if err != nil {
+		t.Fatalf("NormalizeUDPProbe expect_response=false: %v", err)
+	}
+	if udp.ExpectResponse || udp.PayloadHex != "6869" {
+		t.Fatalf("unexpected UDP fire-and-forget normalization: %+v", udp)
+	}
+
+	defaultUDP, err := NormalizeUDPProbe(UDPProbeRequest{Host: "127.0.0.1", Port: 53})
+	if err != nil || !defaultUDP.ExpectResponse {
+		t.Fatalf("UDP default expect_response = %v err=%v", defaultUDP.ExpectResponse, err)
+	}
+}
+
+func TestNormalizeTCPAndICMPProbe(t *testing.T) {
+	tcp, err := NormalizeTCPProbe(TCPProbeRequest{Host: " [::1] ", Port: 443})
+	if err != nil {
+		t.Fatalf("NormalizeTCPProbe defaults: %v", err)
+	}
+	if tcp.Host != "::1" || tcp.Port != 443 || tcp.TimeoutMS != DefaultTCPTimeoutMS ||
+		tcp.MaxBytes != DefaultTCPMaxBytes || !tcp.ReadResponse {
+		t.Fatalf("unexpected TCP defaults: %+v", tcp)
+	}
+
+	readFalse := false
+	tcp, err = NormalizeTCPProbe(TCPProbeRequest{
+		Host: "127.0.0.1", Port: 80, PayloadHex: "50 49 4e 47", ReadResponse: &readFalse,
+		TimeoutMS: 1, MaxBytes: 1,
+	})
+	if err != nil {
+		t.Fatalf("NormalizeTCPProbe explicit: %v", err)
+	}
+	if tcp.ReadResponse || tcp.PayloadHex != "50494e47" || tcp.TimeoutMS != MinTCPTimeoutMS ||
+		tcp.MaxBytes != MinTCPMaxBytes {
+		t.Fatalf("unexpected TCP normalization: %+v", tcp)
+	}
+	_, err = NormalizeTCPProbe(TCPProbeRequest{Host: "127.0.0.1", Port: 80, PayloadText: strings.Repeat("a", MaxTCPPayloadBytes+1)})
+	assertCode(t, err, "invalid_payload")
+	_, err = NormalizeTCPProbe(TCPProbeRequest{Host: "127.0.0.1"})
+	assertCode(t, err, "invalid_port")
+
+	icmp, err := NormalizeICMPProbe(ICMPProbeRequest{Host: " [10.0.0.1] ", TimeoutMS: 999999})
+	if err != nil {
+		t.Fatalf("NormalizeICMPProbe: %v", err)
+	}
+	if icmp.Host != "10.0.0.1" || icmp.TimeoutMS != MaxICMPTimeoutMS {
+		t.Fatalf("unexpected ICMP normalization: %+v", icmp)
+	}
+	_, err = NormalizeICMPProbe(ICMPProbeRequest{})
+	assertCode(t, err, "invalid_host")
 }
 
 func TestNormalizeUDPProbe(t *testing.T) {
@@ -338,11 +420,41 @@ func TestClientAllActionsOverNNEP(t *testing.T) {
 		var result any
 		switch action {
 		case ActionDNSQuery:
-			result = map[string]any{"query": "example.com", "record_type": "AAAA", "server": "127.0.0.1", "server_port": 5353, "status": "noerror", "rcode": 0, "rcode_name": "NOERROR", "duration_ms": 4, "answers": []map[string]any{{"name": "example.com", "type": "AAAA", "ttl": 60, "data": "2001:db8::1"}}}
+			dnsResult := map[string]any{"query": "example.com", "record_type": "AAAA", "server": "127.0.0.1", "server_port": 5353, "status": "noerror", "rcode": 0, "rcode_name": "NOERROR", "duration_ms": 4, "answers": []map[string]any{{"name": "example.com", "type": "AAAA", "ttl": 60, "data": "2001:db8::1"}}}
+			if ntlv.ScalarString(args["rm"]) == ResolverModeSystem {
+				dnsResult["server"] = ""
+				dnsResult["server_port"] = 0
+				dnsResult["method"] = "system_resolver"
+				dnsResult["addresses"] = []string{"2001:db8::1"}
+				dnsResult["address_count"] = 1
+			}
+			result = dnsResult
 		case ActionDNSBulk:
-			result = map[string]any{"record_type": "TXT", "server": "8.8.8.8", "server_port": 53, "total": 2, "resolved": 1, "failed": 1, "duration_ms": 15, "results": []map[string]any{}}
+			result = map[string]any{"record_type": "TXT", "resolver_mode": ntlv.ScalarString(args["rm"]), "server": "8.8.8.8", "server_port": 53, "total": 2, "resolved": 1, "failed": 1, "duration_ms": 15, "results": []map[string]any{}}
+		case ActionTCPProbe:
+			result = map[string]any{
+				"status": "connected", "reachable": true, "connected": true, "latency_ms": 2,
+				"local_address": "127.0.0.1:40000", "sent_hex": "50494e47", "sent_bytes": 4,
+				"response_hex": "504f4e47", "response_base64": "UE9ORw==", "response_text": "PONG",
+				"response_bytes": 4, "response_truncated": false, "duration_ms": 5,
+			}
+		case ActionICMPProbe:
+			result = map[string]any{
+				"status": "reachable", "reachable": true, "method": "system_ping",
+				"output": "Reply from 10.0.0.1", "output_truncated": false, "exit_code": 0,
+				"latency_ms": 1, "duration_ms": 3,
+			}
 		case ActionUDPProbe:
-			result = map[string]any{"port": 53, "status": "responded", "sent_bytes": 4, "response_bytes": 2, "response_hex": "0001", "source": "udp"}
+			status := "responded"
+			if ntlv.ScalarString(args["er"]) == "0" {
+				status = "sent"
+			}
+			udpResult := map[string]any{"port": 53, "status": status, "sent_bytes": 4, "source": "udp"}
+			if status == "responded" {
+				udpResult["response_bytes"] = 2
+				udpResult["response_hex"] = "0001"
+			}
+			result = udpResult
 		case ActionSMBProbe:
 			result = map[string]any{"status": "ok", "smb_version": "SMB 3.1.1", "dialect": "3.1.1", "signing_required": true}
 		case ActionNetBIOS:
@@ -369,12 +481,29 @@ func TestClientAllActionsOverNNEP(t *testing.T) {
 	}
 	call := <-captures
 	if call.action != ActionDNSQuery || ntlv.ScalarString(call.args["n"]) != "example.com" || ntlv.ScalarString(call.args["rt"]) != "AAAA" ||
+		ntlv.ScalarString(call.args["rm"]) != ResolverModeDNS ||
 		ntlv.ScalarString(call.args["s"]) != "127.0.0.1" || scalarInt(t, call.args, "sp") != 5353 || scalarInt(t, call.args, "t") != 400 {
 		t.Fatalf("unexpected DNSQuery args: %#v", call.args)
 	}
 	if dnsQuery.Action != ActionDNSQuery || dnsQuery.Backend != "node" || len(dnsQuery.Answers) != 1 ||
-		dnsQuery.Authorities == nil || dnsQuery.Additionals == nil || dnsQuery.Answers[0].Data != "2001:db8::1" {
+		dnsQuery.ResolverMode != ResolverModeDNS || dnsQuery.Authorities == nil ||
+		dnsQuery.Additionals == nil || dnsQuery.Answers[0].Data != "2001:db8::1" {
 		t.Fatalf("unexpected DNSQuery result: %+v", dnsQuery)
+	}
+
+	systemQuery, err := cli.DNSQuery(ctx, DNSQueryRequest{Name: "example.com", ResolverMode: ResolverModeSystem, TimeoutMS: 250})
+	if err != nil {
+		t.Fatalf("system DNSQuery: %v", err)
+	}
+	call = <-captures
+	if ntlv.ScalarString(call.args["rm"]) != ResolverModeSystem || ntlv.ScalarString(call.args["s"]) != "" ||
+		scalarInt(t, call.args, "sp") != 0 {
+		t.Fatalf("unexpected system DNSQuery args: %#v", call.args)
+	}
+	if systemQuery.ResolverMode != ResolverModeSystem || systemQuery.Method != "system_resolver" ||
+		systemQuery.Server != "" || systemQuery.ServerPort != 0 || systemQuery.AddressCount != 1 ||
+		len(systemQuery.Addresses) != 1 || systemQuery.Addresses[0] != "2001:db8::1" {
+		t.Fatalf("unexpected system DNSQuery result: %+v", systemQuery)
 	}
 
 	dnsBulk, err := cli.DNSBulk(ctx, DNSBulkRequest{Names: StringList{"a.example, b.example"}, RecordType: "txt", Server: "8.8.8.8", TimeoutMS: 500, Concurrency: 2})
@@ -386,7 +515,8 @@ func TestClientAllActionsOverNNEP(t *testing.T) {
 	if jsonErr := json.Unmarshal([]byte(ntlv.ScalarString(call.args["ns"])), &sentNames); jsonErr != nil || len(sentNames) != 2 || sentNames[1] != "b.example" {
 		t.Fatalf("DNSBulk names arg = %q err=%v", ntlv.ScalarString(call.args["ns"]), jsonErr)
 	}
-	if ntlv.ScalarString(call.args["rt"]) != "TXT" || ntlv.ScalarString(call.args["s"]) != "8.8.8.8" ||
+	if ntlv.ScalarString(call.args["rt"]) != "TXT" || ntlv.ScalarString(call.args["rm"]) != ResolverModeDNS ||
+		ntlv.ScalarString(call.args["s"]) != "8.8.8.8" ||
 		scalarInt(t, call.args, "sp") != 53 || scalarInt(t, call.args, "c") != 2 {
 		t.Fatalf("unexpected DNSBulk args: %#v", call.args)
 	}
@@ -400,11 +530,63 @@ func TestClientAllActionsOverNNEP(t *testing.T) {
 	}
 	call = <-captures
 	if ntlv.ScalarString(call.args["h"]) != "127.0.0.1" || scalarInt(t, call.args, "p") != 53 ||
-		ntlv.ScalarString(call.args["ph"]) != "50494e47" || scalarInt(t, call.args, "t") != 300 || scalarInt(t, call.args, "m") != 2048 {
+		ntlv.ScalarString(call.args["ph"]) != "50494e47" || ntlv.ScalarString(call.args["er"]) != "1" ||
+		scalarInt(t, call.args, "t") != 300 || scalarInt(t, call.args, "m") != 2048 {
 		t.Fatalf("unexpected UDPProbe args: %#v", call.args)
 	}
-	if udp.Action != ActionUDPProbe || udp.Backend != "node" || udp.Host != "127.0.0.1" || udp.Port != 53 || udp.Status != "responded" {
+	if udp.Action != ActionUDPProbe || udp.Backend != "node" || udp.Host != "127.0.0.1" || udp.Port != 53 ||
+		udp.Status != "responded" || !udp.ExpectResponse || !udp.ResponseReceived {
 		t.Fatalf("unexpected UDPProbe result: %+v", udp)
+	}
+
+	expectFalse := false
+	fireAndForget, err := cli.UDPProbe(ctx, UDPProbeRequest{
+		Host: "127.0.0.1", Port: 53, PayloadHex: "50494e47", ExpectResponse: &expectFalse,
+	})
+	if err != nil {
+		t.Fatalf("fire-and-forget UDPProbe: %v", err)
+	}
+	call = <-captures
+	if ntlv.ScalarString(call.args["er"]) != "0" {
+		t.Fatalf("fire-and-forget UDPProbe args: %#v", call.args)
+	}
+	if fireAndForget.Status != "sent" || fireAndForget.ExpectResponse || fireAndForget.ResponseReceived ||
+		fireAndForget.ResponseBytes != 0 {
+		t.Fatalf("unexpected fire-and-forget UDPProbe result: %+v", fireAndForget)
+	}
+
+	tcp, err := cli.TCPProbe(ctx, TCPProbeRequest{
+		Host: "example.com", Port: 8443, PayloadText: "PING", TimeoutMS: 500, MaxBytes: 1024,
+	})
+	if err != nil {
+		t.Fatalf("TCPProbe: %v", err)
+	}
+	call = <-captures
+	if call.action != ActionTCPProbe || ntlv.ScalarString(call.args["h"]) != "example.com" ||
+		scalarInt(t, call.args, "p") != 8443 || ntlv.ScalarString(call.args["ph"]) != "50494e47" ||
+		ntlv.ScalarString(call.args["rr"]) != "1" || scalarInt(t, call.args, "t") != 500 ||
+		scalarInt(t, call.args, "m") != 1024 {
+		t.Fatalf("unexpected TCPProbe args: %#v", call.args)
+	}
+	if tcp.Action != ActionTCPProbe || tcp.Backend != "node" || tcp.Host != "example.com" ||
+		tcp.Port != 8443 || tcp.Status != "connected" || !tcp.Reachable || !tcp.Connected ||
+		!tcp.ReadResponse || tcp.ResponseText != "PONG" || tcp.ResponseBytes != 4 {
+		t.Fatalf("unexpected TCPProbe result: %+v", tcp)
+	}
+
+	icmp, err := cli.ICMPProbe(ctx, ICMPProbeRequest{Host: "10.0.0.1", TimeoutMS: 700})
+	if err != nil {
+		t.Fatalf("ICMPProbe: %v", err)
+	}
+	call = <-captures
+	if call.action != ActionICMPProbe || ntlv.ScalarString(call.args["h"]) != "10.0.0.1" ||
+		scalarInt(t, call.args, "t") != 700 {
+		t.Fatalf("unexpected ICMPProbe args: %#v", call.args)
+	}
+	if icmp.Action != ActionICMPProbe || icmp.Backend != "node" || icmp.Host != "10.0.0.1" ||
+		icmp.Status != "reachable" || !icmp.Reachable || icmp.Method != "system_ping" ||
+		icmp.ExitCode == nil || *icmp.ExitCode != 0 {
+		t.Fatalf("unexpected ICMPProbe result: %+v", icmp)
 	}
 
 	smb, err := cli.SMBProbe(ctx, HostPortRequest{Host: "fileserver", TimeoutMS: 900})

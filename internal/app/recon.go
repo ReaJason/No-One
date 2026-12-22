@@ -82,19 +82,20 @@ func invokeReconOperation[T any](
 func (s *Service) ReconDNSBulk(ctx context.Context, actor Actor, siteID string, req recon.DNSBulkRequest) (*recon.DNSBulkResult, error) {
 	norm, err := recon.NormalizeDNSBulk(req)
 	if err != nil {
-		params := map[string]any{"record_type": req.RecordType, "server": req.Server, "server_port": req.ServerPort, "timeout_ms": req.TimeoutMS, "concurrency": req.Concurrency}
+		params := map[string]any{"record_type": req.RecordType, "resolver_mode": req.ResolverMode, "server": req.Server, "server_port": req.ServerPort, "timeout_ms": req.TimeoutMS, "concurrency": req.Concurrency}
 		authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopePortScan, nil)
 		logReconRejected(ctx, s, actor, siteID, opsec.OperationDNSBulk, "", params, authScope, err)
 		return nil, err
 	}
 	params := map[string]any{
-		"names":       norm.Names,
-		"name_count":  len(norm.Names),
-		"record_type": norm.RecordType,
-		"server":      norm.Server,
-		"server_port": norm.ServerPort,
-		"timeout_ms":  norm.TimeoutMS,
-		"concurrency": norm.Concurrency,
+		"names":         norm.Names,
+		"name_count":    len(norm.Names),
+		"record_type":   norm.RecordType,
+		"resolver_mode": norm.ResolverMode,
+		"server":        norm.Server,
+		"server_port":   norm.ServerPort,
+		"timeout_ms":    norm.TimeoutMS,
+		"concurrency":   norm.Concurrency,
 	}
 	target := norm.Names[0]
 	batches := (len(norm.Names) + norm.Concurrency - 1) / norm.Concurrency
@@ -102,15 +103,20 @@ func (s *Service) ReconDNSBulk(ctx context.Context, actor Actor, siteID string, 
 	return invokeReconOperation(ctx, s, actor, siteID, opsec.OperationDNSBulk, target, params, reconCallTimeout(s.fileTimeout, budget), func(callCtx context.Context, cli *recon.Client) (*recon.DNSBulkResult, error) {
 		return cli.DNSBulk(callCtx, req)
 	}, func(out *recon.DNSBulkResult) (string, map[string]any) {
-		return fmt.Sprintf("Resolved %d of %d %s names via %s", out.Resolved, out.Total, out.RecordType, out.Server), map[string]any{
-			"record_type": out.RecordType,
-			"server":      out.Server,
-			"server_port": out.ServerPort,
-			"total":       out.Total,
-			"resolved":    out.Resolved,
-			"failed":      out.Failed,
-			"duration_ms": out.DurationMS,
-			"backend":     out.Backend,
+		via := out.Server
+		if out.ResolverMode == recon.ResolverModeSystem || via == "" {
+			via = "system resolver"
+		}
+		return fmt.Sprintf("Resolved %d of %d %s names via %s", out.Resolved, out.Total, out.RecordType, via), map[string]any{
+			"record_type":   out.RecordType,
+			"resolver_mode": out.ResolverMode,
+			"server":        out.Server,
+			"server_port":   out.ServerPort,
+			"total":         out.Total,
+			"resolved":      out.Resolved,
+			"failed":        out.Failed,
+			"duration_ms":   out.DurationMS,
+			"backend":       out.Backend,
 		}
 	})
 }
@@ -118,32 +124,36 @@ func (s *Service) ReconDNSBulk(ctx context.Context, actor Actor, siteID string, 
 func (s *Service) ReconDNSQuery(ctx context.Context, actor Actor, siteID string, req recon.DNSQueryRequest) (*recon.DNSQueryResult, error) {
 	norm, err := recon.NormalizeDNSQuery(req)
 	if err != nil {
-		params := map[string]any{"name": req.Name, "record_type": req.RecordType, "server": req.Server, "server_port": req.ServerPort, "timeout_ms": req.TimeoutMS}
+		params := map[string]any{"name": req.Name, "record_type": req.RecordType, "resolver_mode": req.ResolverMode, "server": req.Server, "server_port": req.ServerPort, "timeout_ms": req.TimeoutMS}
 		authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopePortScan, nil)
 		logReconRejected(ctx, s, actor, siteID, opsec.OperationDNSQuery, req.Name, params, authScope, err)
 		return nil, err
 	}
 	params := map[string]any{
-		"name":        norm.Name,
-		"record_type": norm.RecordType,
-		"server":      norm.Server,
-		"server_port": norm.ServerPort,
-		"timeout_ms":  norm.TimeoutMS,
+		"name":          norm.Name,
+		"record_type":   norm.RecordType,
+		"resolver_mode": norm.ResolverMode,
+		"server":        norm.Server,
+		"server_port":   norm.ServerPort,
+		"timeout_ms":    norm.TimeoutMS,
 	}
 	return invokeReconOperation(ctx, s, actor, siteID, opsec.OperationDNSQuery, norm.Name, params, reconCallTimeout(s.fileTimeout, norm.TimeoutMS+2000), func(callCtx context.Context, cli *recon.Client) (*recon.DNSQueryResult, error) {
 		return cli.DNSQuery(callCtx, req)
 	}, func(out *recon.DNSQueryResult) (string, map[string]any) {
 		return fmt.Sprintf("Queried %s %s (%s, %d answers)", out.Query, out.RecordType, out.Status, len(out.Answers)), map[string]any{
-			"record_type":  out.RecordType,
-			"server":       out.Server,
-			"server_port":  out.ServerPort,
-			"status":       out.Status,
-			"rcode":        out.RCode,
-			"rcode_name":   out.RCodeName,
-			"answer_count": len(out.Answers),
-			"truncated":    out.Truncated,
-			"duration_ms":  out.DurationMS,
-			"backend":      out.Backend,
+			"record_type":   out.RecordType,
+			"resolver_mode": out.ResolverMode,
+			"method":        out.Method,
+			"server":        out.Server,
+			"server_port":   out.ServerPort,
+			"status":        out.Status,
+			"rcode":         out.RCode,
+			"rcode_name":    out.RCodeName,
+			"answer_count":  len(out.Answers),
+			"address_count": out.AddressCount,
+			"truncated":     out.Truncated,
+			"duration_ms":   out.DurationMS,
+			"backend":       out.Backend,
 		}
 	})
 }
@@ -151,32 +161,102 @@ func (s *Service) ReconDNSQuery(ctx context.Context, actor Actor, siteID string,
 func (s *Service) ReconUDPProbe(ctx context.Context, actor Actor, siteID string, req recon.UDPProbeRequest) (*recon.UDPProbeResult, error) {
 	norm, err := recon.NormalizeUDPProbe(req)
 	if err != nil {
-		params := map[string]any{"host": req.Host, "port": req.Port, "payload_hex": req.PayloadHex, "timeout_ms": req.TimeoutMS, "max_bytes": req.MaxBytes}
+		params := map[string]any{"host": req.Host, "port": req.Port, "payload_hex": req.PayloadHex, "expect_response": req.ExpectResponse, "timeout_ms": req.TimeoutMS, "max_bytes": req.MaxBytes}
 		authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopePortScan, nil)
 		logReconRejected(ctx, s, actor, siteID, opsec.OperationUDPProbe, req.Host, params, authScope, err)
 		return nil, err
 	}
 	params := map[string]any{
-		"host":        norm.Host,
-		"port":        norm.Port,
-		"payload_hex": norm.PayloadHex,
-		"payload_len": len(norm.Payload),
-		"timeout_ms":  norm.TimeoutMS,
-		"max_bytes":   norm.MaxBytes,
+		"host":            norm.Host,
+		"port":            norm.Port,
+		"payload_hex":     norm.PayloadHex,
+		"payload_len":     len(norm.Payload),
+		"expect_response": norm.ExpectResponse,
+		"timeout_ms":      norm.TimeoutMS,
+		"max_bytes":       norm.MaxBytes,
 	}
 	return invokeReconOperation(ctx, s, actor, siteID, opsec.OperationUDPProbe, norm.Host, params, reconCallTimeout(s.fileTimeout, norm.TimeoutMS+1000), func(callCtx context.Context, cli *recon.Client) (*recon.UDPProbeResult, error) {
 		return cli.UDPProbe(callCtx, req)
 	}, func(out *recon.UDPProbeResult) (string, map[string]any) {
 		return fmt.Sprintf("UDP probe %s:%d %s", out.Host, out.Port, out.Status), map[string]any{
-			"host":           out.Host,
-			"port":           out.Port,
-			"status":         out.Status,
-			"service":        out.Service,
-			"source":         out.Source,
-			"sent_bytes":     out.SentBytes,
-			"response_bytes": out.ResponseBytes,
-			"duration_ms":    out.DurationMS,
-			"backend":        out.Backend,
+			"host":              out.Host,
+			"port":              out.Port,
+			"status":            out.Status,
+			"expect_response":   out.ExpectResponse,
+			"response_received": out.ResponseReceived,
+			"service":           out.Service,
+			"source":            out.Source,
+			"sent_bytes":        out.SentBytes,
+			"response_bytes":    out.ResponseBytes,
+			"duration_ms":       out.DurationMS,
+			"backend":           out.Backend,
+		}
+	})
+}
+
+func (s *Service) ReconTCPProbe(ctx context.Context, actor Actor, siteID string, req recon.TCPProbeRequest) (*recon.TCPProbeResult, error) {
+	norm, err := recon.NormalizeTCPProbe(req)
+	if err != nil {
+		readResponse := true
+		if req.ReadResponse != nil {
+			readResponse = *req.ReadResponse
+		}
+		params := map[string]any{"host": req.Host, "port": req.Port, "payload_hex": req.PayloadHex, "read_response": readResponse, "timeout_ms": req.TimeoutMS, "max_bytes": req.MaxBytes}
+		authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopePortScan, nil)
+		logReconRejected(ctx, s, actor, siteID, opsec.OperationTCPProbe, req.Host, params, authScope, err)
+		return nil, err
+	}
+	params := map[string]any{
+		"host":          norm.Host,
+		"port":          norm.Port,
+		"payload_hex":   norm.PayloadHex,
+		"payload_len":   len(norm.Payload),
+		"read_response": norm.ReadResponse,
+		"timeout_ms":    norm.TimeoutMS,
+		"max_bytes":     norm.MaxBytes,
+	}
+	return invokeReconOperation(ctx, s, actor, siteID, opsec.OperationTCPProbe, norm.Host, params, reconCallTimeout(s.fileTimeout, norm.TimeoutMS+1500), func(callCtx context.Context, cli *recon.Client) (*recon.TCPProbeResult, error) {
+		return cli.TCPProbe(callCtx, req)
+	}, func(out *recon.TCPProbeResult) (string, map[string]any) {
+		return fmt.Sprintf("TCP probe %s:%d %s", out.Host, out.Port, out.Status), map[string]any{
+			"host":               out.Host,
+			"port":               out.Port,
+			"status":             out.Status,
+			"reachable":          out.Reachable,
+			"connected":          out.Connected,
+			"latency_ms":         out.LatencyMS,
+			"local_address":      out.LocalAddress,
+			"sent_bytes":         out.SentBytes,
+			"read_response":      out.ReadResponse,
+			"response_bytes":     out.ResponseBytes,
+			"response_truncated": out.ResponseTruncated,
+			"duration_ms":        out.DurationMS,
+			"backend":            out.Backend,
+		}
+	})
+}
+
+func (s *Service) ReconICMPProbe(ctx context.Context, actor Actor, siteID string, req recon.ICMPProbeRequest) (*recon.ICMPProbeResult, error) {
+	norm, err := recon.NormalizeICMPProbe(req)
+	if err != nil {
+		params := map[string]any{"host": req.Host, "timeout_ms": req.TimeoutMS}
+		authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopePortScan, nil)
+		logReconRejected(ctx, s, actor, siteID, opsec.OperationICMPProbe, req.Host, params, authScope, err)
+		return nil, err
+	}
+	params := map[string]any{"host": norm.Host, "timeout_ms": norm.TimeoutMS}
+	return invokeReconOperation(ctx, s, actor, siteID, opsec.OperationICMPProbe, norm.Host, params, reconCallTimeout(s.fileTimeout, norm.TimeoutMS+3000), func(callCtx context.Context, cli *recon.Client) (*recon.ICMPProbeResult, error) {
+		return cli.ICMPProbe(callCtx, req)
+	}, func(out *recon.ICMPProbeResult) (string, map[string]any) {
+		return fmt.Sprintf("ICMP probe %s %s", out.Host, out.Status), map[string]any{
+			"host":             out.Host,
+			"status":           out.Status,
+			"reachable":        out.Reachable,
+			"method":           out.Method,
+			"output_truncated": out.OutputTruncated,
+			"latency_ms":       out.LatencyMS,
+			"duration_ms":      out.DurationMS,
+			"backend":          out.Backend,
 		}
 	})
 }

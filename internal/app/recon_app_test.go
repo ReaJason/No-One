@@ -57,11 +57,11 @@ func psAppReconRawData(data map[string]any) map[string]any {
 	return psAppReconSessionData(data)
 }
 
-func TestAppReconSevenOperationsSuccessAndActivity(t *testing.T) {
+func TestAppReconNineOperationsSuccessAndActivity(t *testing.T) {
 	ctx := context.Background()
 	svc := openPSAppService(t)
 	var mu sync.Mutex
-	captured := make([]map[string]any, 0, 8)
+	captured := make([]map[string]any, 0, 12)
 	handler := newPSAppReconHandler(func(_ context.Context, action string, args map[string]any) map[string]any {
 		copied := make(map[string]any, len(args))
 		maps.Copy(copied, args)
@@ -71,7 +71,7 @@ func TestAppReconSevenOperationsSuccessAndActivity(t *testing.T) {
 		switch action {
 		case recon.ActionDNSBulk:
 			return psAppReconPluginOK(map[string]any{
-				"record_type": "AAAA", "server": "10.0.0.53", "server_port": 5353,
+				"record_type": "AAAA", "resolver_mode": "dns", "server": "10.0.0.53", "server_port": 5353,
 				"total": 2, "resolved": 1, "failed": 1, "duration_ms": 12,
 				"results": []map[string]any{
 					{"name": "Example.COM", "status": "ok", "answers": []map[string]any{{"name": "Example.COM", "type": "AAAA", "ttl": 60, "data": "2001:db8::1"}}},
@@ -80,10 +80,23 @@ func TestAppReconSevenOperationsSuccessAndActivity(t *testing.T) {
 			}, "net", "12")
 		case recon.ActionDNSQuery:
 			return psAppReconPluginOK(map[string]any{
-				"query": "www.example.com", "record_type": "MX", "server": "8.8.8.8", "server_port": 53,
+				"query": "www.example.com", "record_type": "MX", "resolver_mode": "dns",
+				"server": "8.8.8.8", "server_port": 53,
 				"status": "noerror", "rcode": 0, "rcode_name": "NOERROR", "truncated": false, "duration_ms": 8,
 				"answers": []map[string]any{{"name": "www.example.com", "type": "MX", "class": "IN", "ttl": 300, "data": "10 mail.example.com"}},
 			}, "net", "8")
+		case recon.ActionTCPProbe:
+			return psAppReconPluginOK(map[string]any{
+				"status": "connected", "reachable": true, "connected": true, "latency_ms": 3,
+				"local_address": "127.0.0.1:40000", "sent_bytes": 4, "response_bytes": 6,
+				"response_text": "PONG\n", "response_truncated": false, "duration_ms": 6,
+			}, "net", "6")
+		case recon.ActionICMPProbe:
+			return psAppReconPluginOK(map[string]any{
+				"status": "reachable", "reachable": true, "method": "system_ping",
+				"output": "Reply from 127.0.0.1", "output_truncated": false, "exit_code": 0,
+				"latency_ms": 2, "duration_ms": 4,
+			}, "net", "4")
 		case recon.ActionUDPProbe:
 			return psAppReconPluginOK(map[string]any{
 				"port": 5353, "status": "responded", "sent_bytes": 4, "sent_hex": "50494e47",
@@ -147,6 +160,29 @@ func TestAppReconSevenOperationsSuccessAndActivity(t *testing.T) {
 		t.Fatalf("unexpected DNSQuery result: %+v", query)
 	}
 
+	tcp, err := svc.ReconTCPProbe(ctx, actor, site.ID, recon.TCPProbeRequest{
+		Host: " [127.0.0.1] ", Port: 5353, PayloadText: "PING", TimeoutMS: 50, MaxBytes: 10,
+	})
+	if err != nil {
+		t.Fatalf("ReconTCPProbe: %v", err)
+	}
+	if tcp.Action != recon.ActionTCPProbe || tcp.Backend != "net" || tcp.Host != "127.0.0.1" ||
+		tcp.Port != 5353 || tcp.Status != "connected" || !tcp.Reachable || !tcp.Connected ||
+		tcp.LatencyMS != 3 || tcp.LocalAddress != "127.0.0.1:40000" || tcp.SentBytes != 4 ||
+		!tcp.ReadResponse || tcp.ResponseBytes != 6 || tcp.ResponseText != "PONG\n" || tcp.ResponseTruncated {
+		t.Fatalf("unexpected TCPProbe result: %+v", tcp)
+	}
+
+	icmp, err := svc.ReconICMPProbe(ctx, actor, site.ID, recon.ICMPProbeRequest{Host: " [127.0.0.1] ", TimeoutMS: 50})
+	if err != nil {
+		t.Fatalf("ReconICMPProbe: %v", err)
+	}
+	if icmp.Action != recon.ActionICMPProbe || icmp.Backend != "net" || icmp.Host != "127.0.0.1" ||
+		icmp.Status != "reachable" || !icmp.Reachable || icmp.Method != "system_ping" ||
+		icmp.OutputTruncated || icmp.ExitCode == nil || *icmp.ExitCode != 0 || icmp.LatencyMS != 2 {
+		t.Fatalf("unexpected ICMPProbe result: %+v", icmp)
+	}
+
 	udp, err := svc.ReconUDPProbe(ctx, actor, site.ID, recon.UDPProbeRequest{
 		Host: " [127.0.0.1] ", Port: 5353, PayloadText: "PING", TimeoutMS: 50, MaxBytes: 10,
 	})
@@ -155,7 +191,7 @@ func TestAppReconSevenOperationsSuccessAndActivity(t *testing.T) {
 	}
 	if udp.Action != recon.ActionUDPProbe || udp.Backend != "net" || udp.Host != "127.0.0.1" || udp.Port != 5353 ||
 		udp.Status != "responded" || udp.SentBytes != 4 || udp.ResponseBytes != 6 || udp.ResponseText != "PONG\n" ||
-		udp.Source != "udp" || udp.Service != "echo" {
+		!udp.ExpectResponse || !udp.ResponseReceived || udp.Source != "udp" || udp.Service != "echo" {
 		t.Fatalf("unexpected UDPProbe result: %+v", udp)
 	}
 
@@ -202,13 +238,15 @@ func TestAppReconSevenOperationsSuccessAndActivity(t *testing.T) {
 	mu.Lock()
 	argsList := append([]map[string]any(nil), captured...)
 	mu.Unlock()
-	if len(argsList) != 7 {
-		t.Fatalf("captured plugin invocations = %d, want 7", len(argsList))
+	if len(argsList) != 9 {
+		t.Fatalf("captured plugin invocations = %d, want 9", len(argsList))
 	}
 	wantArgs := []map[string]any{
-		{"a": "dns_bulk", "ns": `["Example.COM","api.example.com"]`, "rt": "AAAA", "s": "10.0.0.53", "sp": "5353", "t": "100", "c": "8"},
-		{"a": "dns_query", "n": "www.example.com", "rt": "MX", "s": "8.8.8.8", "sp": "53", "t": "10000"},
-		{"a": "udp_probe", "h": "127.0.0.1", "p": "5353", "ph": "50494e47", "t": "100", "m": "64"},
+		{"a": "dns_bulk", "ns": `["Example.COM","api.example.com"]`, "rt": "AAAA", "rm": "dns", "s": "10.0.0.53", "sp": "5353", "t": "100", "c": "8"},
+		{"a": "dns_query", "n": "www.example.com", "rt": "MX", "rm": "dns", "s": "8.8.8.8", "sp": "53", "t": "10000"},
+		{"a": "tcp_probe", "h": "127.0.0.1", "p": "5353", "ph": "50494e47", "rr": "1", "t": "100", "m": "64"},
+		{"a": "icmp_probe", "h": "127.0.0.1", "t": "100"},
+		{"a": "udp_probe", "h": "127.0.0.1", "p": "5353", "ph": "50494e47", "er": "1", "t": "100", "m": "64"},
 		{"a": "smb_probe", "h": "127.0.0.1", "p": "445", "t": "3000"},
 		{"a": "netbios_probe", "h": "127.0.0.1", "p": "137", "t": "200"},
 		{"a": "oxid_probe", "h": "127.0.0.1", "p": "135", "t": "5000"},
@@ -232,11 +270,15 @@ func TestAppReconSevenOperationsSuccessAndActivity(t *testing.T) {
 		result     map[string]any
 	}{
 		{opsec.OperationDNSBulk, "Example.COM", "Resolved 1 of 2 AAAA names via 10.0.0.53", "name_count", float64(2),
-			map[string]any{"record_type": "AAAA", "server": "10.0.0.53", "server_port": float64(5353), "total": float64(2), "resolved": float64(1), "failed": float64(1), "duration_ms": float64(12), "backend": "net"}},
+			map[string]any{"record_type": "AAAA", "resolver_mode": "dns", "server": "10.0.0.53", "server_port": float64(5353), "total": float64(2), "resolved": float64(1), "failed": float64(1), "duration_ms": float64(12), "backend": "net"}},
 		{opsec.OperationDNSQuery, "www.example.com", "Queried www.example.com MX (noerror, 1 answers)", "record_type", "MX",
-			map[string]any{"record_type": "MX", "server": "8.8.8.8", "server_port": float64(53), "status": "noerror", "rcode": float64(0), "rcode_name": "NOERROR", "answer_count": float64(1), "truncated": false, "duration_ms": float64(8), "backend": "net"}},
+			map[string]any{"record_type": "MX", "resolver_mode": "dns", "server": "8.8.8.8", "server_port": float64(53), "status": "noerror", "rcode": float64(0), "rcode_name": "NOERROR", "answer_count": float64(1), "truncated": false, "duration_ms": float64(8), "backend": "net"}},
+		{opsec.OperationTCPProbe, "127.0.0.1", "TCP probe 127.0.0.1:5353 connected", "port", float64(5353),
+			map[string]any{"host": "127.0.0.1", "port": float64(5353), "status": "connected", "reachable": true, "connected": true, "latency_ms": float64(3), "sent_bytes": float64(4), "read_response": true, "response_bytes": float64(6), "response_truncated": false, "duration_ms": float64(6), "backend": "net"}},
+		{opsec.OperationICMPProbe, "127.0.0.1", "ICMP probe 127.0.0.1 reachable", "timeout_ms", float64(100),
+			map[string]any{"host": "127.0.0.1", "status": "reachable", "reachable": true, "method": "system_ping", "output_truncated": false, "latency_ms": float64(2), "duration_ms": float64(4), "backend": "net"}},
 		{opsec.OperationUDPProbe, "127.0.0.1", "UDP probe 127.0.0.1:5353 responded", "payload_hex", "50494e47",
-			map[string]any{"host": "127.0.0.1", "port": float64(5353), "status": "responded", "service": "echo", "source": "udp", "sent_bytes": float64(4), "response_bytes": float64(6), "duration_ms": float64(5), "backend": "net"}},
+			map[string]any{"host": "127.0.0.1", "port": float64(5353), "status": "responded", "expect_response": true, "response_received": true, "service": "echo", "source": "udp", "sent_bytes": float64(4), "response_bytes": float64(6), "duration_ms": float64(5), "backend": "net"}},
 		{opsec.OperationSMBProbe, "127.0.0.1", "SMB probe 127.0.0.1:445 ok (SMB 3.1.1)", "port", float64(445),
 			map[string]any{"host": "127.0.0.1", "port": float64(445), "status": "ok", "smb_version": "SMB 3.1.1", "dialect": "3.1.1", "smb_status_hex": "00000000", "signing_required": true, "signing_enabled": true, "duration_ms": float64(15), "backend": "net"}},
 		{opsec.OperationNetBIOSProbe, "127.0.0.1", "NetBIOS probe 127.0.0.1:137 ok (2 names)", "port", float64(137),
@@ -272,12 +314,13 @@ func TestAppReconSevenOperationsSuccessAndActivity(t *testing.T) {
 			}
 		}
 	}
-	if totalActivities != 7 {
-		t.Fatalf("total recon allow activities = %d, want 7", totalActivities)
+	if totalActivities != 9 {
+		t.Fatalf("total recon allow activities = %d, want 9", totalActivities)
 	}
 	dnsBulkItems := findPSAppActivities(t, svc, store.ActivityFilter{SiteID: site.ID, Action: opsec.OperationDNSBulk, Decision: "allow", Limit: 10})
 	if !reflect.DeepEqual(dnsBulkItems[0].Details.Params["names"], []any{"Example.COM", "api.example.com"}) ||
 		dnsBulkItems[0].Details.Params["record_type"] != "AAAA" ||
+		dnsBulkItems[0].Details.Params["resolver_mode"] != "dns" ||
 		dnsBulkItems[0].Details.Params["server"] != "10.0.0.53" ||
 		dnsBulkItems[0].Details.Params["timeout_ms"] != float64(100) ||
 		dnsBulkItems[0].Details.Params["concurrency"] != float64(8) {
@@ -286,8 +329,98 @@ func TestAppReconSevenOperationsSuccessAndActivity(t *testing.T) {
 	udpItems := findPSAppActivities(t, svc, store.ActivityFilter{SiteID: site.ID, Action: opsec.OperationUDPProbe, Decision: "allow", Limit: 10})
 	if udpItems[0].Details.Params["host"] != "127.0.0.1" || udpItems[0].Details.Params["port"] != float64(5353) ||
 		udpItems[0].Details.Params["payload_len"] != float64(4) || udpItems[0].Details.Params["timeout_ms"] != float64(100) ||
-		udpItems[0].Details.Params["max_bytes"] != float64(64) {
+		udpItems[0].Details.Params["max_bytes"] != float64(64) || udpItems[0].Details.Params["expect_response"] != true {
 		t.Fatalf("unexpected UDPProbe activity params: %#v", udpItems[0].Details.Params)
+	}
+}
+
+func TestAppReconSystemResolverAndFireAndForgetUDP(t *testing.T) {
+	ctx := context.Background()
+	svc := openPSAppService(t)
+	var mu sync.Mutex
+	captured := make([]map[string]any, 0, 2)
+	handler := newPSAppReconHandler(func(_ context.Context, action string, args map[string]any) map[string]any {
+		copied := make(map[string]any, len(args))
+		maps.Copy(copied, args)
+		mu.Lock()
+		captured = append(captured, copied)
+		mu.Unlock()
+		switch action {
+		case recon.ActionDNSQuery:
+			return psAppReconPluginOK(map[string]any{
+				"query": "system.example", "record_type": "A", "resolver_mode": "system",
+				"method": "system_resolver", "server": "", "server_port": 0,
+				"status": "noerror", "rcode": 0, "rcode_name": "NOERROR", "truncated": false,
+				"addresses": []string{"192.0.2.10"}, "address_count": 1, "duration_ms": 2,
+				"answers": []map[string]any{{"name": "system.example", "type": "A", "ttl": 30, "data": "192.0.2.10"}},
+			}, "net", "2")
+		case recon.ActionUDPProbe:
+			return psAppReconPluginOK(map[string]any{
+				"port": 53, "status": "sent", "sent_bytes": 2, "sent_hex": "6869",
+				"response_bytes": 0, "duration_ms": 1,
+			}, "net", "1")
+		default:
+			return map[string]any{"status": "error", "error_code": "unexpected_action", "error_message": action}
+		}
+	})
+	site := createPSAppSite(t, svc, "nodejs", handler)
+	actor := AdminActor()
+
+	query, err := svc.ReconDNSQuery(ctx, actor, site.ID, recon.DNSQueryRequest{
+		Name: "system.example", ResolverMode: recon.ResolverModeSystem, TimeoutMS: 250,
+	})
+	if err != nil {
+		t.Fatalf("system ReconDNSQuery: %v", err)
+	}
+	if query.ResolverMode != recon.ResolverModeSystem || query.Method != "system_resolver" ||
+		query.Server != "" || query.ServerPort != 0 || query.AddressCount != 1 ||
+		len(query.Addresses) != 1 || query.Addresses[0] != "192.0.2.10" {
+		t.Fatalf("unexpected system DNS result: %+v", query)
+	}
+
+	expectFalse := false
+	udp, err := svc.ReconUDPProbe(ctx, actor, site.ID, recon.UDPProbeRequest{
+		Host: "127.0.0.1", Port: 53, PayloadHex: "6869", ExpectResponse: &expectFalse,
+	})
+	if err != nil {
+		t.Fatalf("fire-and-forget ReconUDPProbe: %v", err)
+	}
+	if udp.Status != "sent" || udp.ExpectResponse || udp.ResponseReceived ||
+		udp.SentBytes != 2 || udp.ResponseBytes != 0 {
+		t.Fatalf("unexpected fire-and-forget UDP result: %+v", udp)
+	}
+
+	mu.Lock()
+	argsList := append([]map[string]any(nil), captured...)
+	mu.Unlock()
+	if len(argsList) != 2 {
+		t.Fatalf("captured plugin invocations = %d, want 2", len(argsList))
+	}
+	if ntlv.ScalarString(argsList[0]["rm"]) != recon.ResolverModeSystem ||
+		ntlv.ScalarString(argsList[0]["s"]) != "" || ntlv.ScalarString(argsList[0]["sp"]) != "0" ||
+		ntlv.ScalarString(argsList[1]["er"]) != "0" {
+		t.Fatalf("unexpected enhanced recon args: %#v", argsList)
+	}
+
+	queryItems := findPSAppActivities(t, svc, store.ActivityFilter{
+		SiteID: site.ID, Action: opsec.OperationDNSQuery, Decision: "allow", Limit: 10,
+	})
+	if len(queryItems) != 1 || queryItems[0].Details == nil ||
+		queryItems[0].Details.Summary != "Queried system.example A (noerror, 1 answers)" ||
+		queryItems[0].Details.Result["resolver_mode"] != "system" ||
+		queryItems[0].Details.Result["method"] != "system_resolver" ||
+		queryItems[0].Details.Result["address_count"] != float64(1) {
+		t.Fatalf("unexpected system DNS activity: %+v", queryItems)
+	}
+	udpItems := findPSAppActivities(t, svc, store.ActivityFilter{
+		SiteID: site.ID, Action: opsec.OperationUDPProbe, Decision: "allow", Limit: 10,
+	})
+	if len(udpItems) != 1 || udpItems[0].Details == nil ||
+		udpItems[0].Details.Summary != "UDP probe 127.0.0.1:53 sent" ||
+		udpItems[0].Details.Params["expect_response"] != false ||
+		udpItems[0].Details.Result["expect_response"] != false ||
+		udpItems[0].Details.Result["response_received"] != false {
+		t.Fatalf("unexpected fire-and-forget UDP activity: %+v", udpItems)
 	}
 }
 
@@ -358,6 +491,15 @@ func TestAppReconValidationRejectsWithoutPluginCall(t *testing.T) {
 			},
 		},
 		{
+			"bulk system resolver conflict", opsec.OperationDNSBulk, "invalid_resolver_mode",
+			func() error {
+				_, err := svc.ReconDNSBulk(ctx, actor, site.ID, recon.DNSBulkRequest{
+					Names: recon.StringList{"a.example"}, ResolverMode: recon.ResolverModeSystem, Server: "8.8.8.8",
+				})
+				return err
+			},
+		},
+		{
 			"bulk too many names", opsec.OperationDNSBulk, "too_many_names",
 			func() error {
 				_, err := svc.ReconDNSBulk(ctx, actor, site.ID, recon.DNSBulkRequest{Names: tooManyNames})
@@ -407,6 +549,15 @@ func TestAppReconValidationRejectsWithoutPluginCall(t *testing.T) {
 			},
 		},
 		{
+			"query system resolver conflict", opsec.OperationDNSQuery, "invalid_resolver_mode",
+			func() error {
+				_, err := svc.ReconDNSQuery(ctx, actor, site.ID, recon.DNSQueryRequest{
+					Name: "a.example", ResolverMode: recon.ResolverModeSystem, ServerPort: 53,
+				})
+				return err
+			},
+		},
+		{
 			"udp empty host", opsec.OperationUDPProbe, "invalid_host",
 			func() error {
 				_, err := svc.ReconUDPProbe(ctx, actor, site.ID, recon.UDPProbeRequest{Port: 53})
@@ -445,6 +596,36 @@ func TestAppReconValidationRejectsWithoutPluginCall(t *testing.T) {
 			"udp oversized payload", opsec.OperationUDPProbe, "invalid_payload",
 			func() error {
 				_, err := svc.ReconUDPProbe(ctx, actor, site.ID, recon.UDPProbeRequest{Host: "127.0.0.1", Port: 53, PayloadText: strings.Repeat("A", recon.MaxUDPPayloadBytes+1)})
+				return err
+			},
+		},
+		{
+			"tcp empty host", opsec.OperationTCPProbe, "invalid_host",
+			func() error {
+				_, err := svc.ReconTCPProbe(ctx, actor, site.ID, recon.TCPProbeRequest{Port: 80})
+				return err
+			},
+		},
+		{
+			"tcp invalid port", opsec.OperationTCPProbe, "invalid_port",
+			func() error {
+				_, err := svc.ReconTCPProbe(ctx, actor, site.ID, recon.TCPProbeRequest{Host: "127.0.0.1", Port: 70000})
+				return err
+			},
+		},
+		{
+			"tcp mixed payload", opsec.OperationTCPProbe, "invalid_payload",
+			func() error {
+				_, err := svc.ReconTCPProbe(ctx, actor, site.ID, recon.TCPProbeRequest{
+					Host: "127.0.0.1", Port: 80, PayloadHex: "00", PayloadText: "x",
+				})
+				return err
+			},
+		},
+		{
+			"icmp empty host", opsec.OperationICMPProbe, "invalid_host",
+			func() error {
+				_, err := svc.ReconICMPProbe(ctx, actor, site.ID, recon.ICMPProbeRequest{})
 				return err
 			},
 		},
@@ -553,6 +734,10 @@ func TestAppReconPluginFailuresAndActivity(t *testing.T) {
 			return psAppReconRawData(map[string]any{"ok": "0", "error_code": "bulk_failed", "error_message": "bulk resolver error"})
 		case recon.ActionDNSQuery:
 			return psAppReconRawData(map[string]any{"ok": "1", "result": "", "b": "net", "ms": "5"})
+		case recon.ActionTCPProbe:
+			return psAppReconRawData(map[string]any{"ok": "0", "error_code": "connection_refused", "error_message": "connection refused"})
+		case recon.ActionICMPProbe:
+			return psAppReconRawData(map[string]any{"ok": "0", "error_code": "ping_failed", "error_message": "ping unavailable"})
 		case recon.ActionUDPProbe:
 			return psAppReconRawData(map[string]any{"ok": "1", "result": "{not-json", "b": "net", "ms": "5"})
 		case recon.ActionSMBProbe:
@@ -582,6 +767,14 @@ func TestAppReconPluginFailuresAndActivity(t *testing.T) {
 		}},
 		{opsec.OperationDNSQuery, "decode_failed", "recon plugin returned an empty result payload", func() error {
 			_, err := svc.ReconDNSQuery(ctx, actor, site.ID, recon.DNSQueryRequest{Name: "a.example"})
+			return err
+		}},
+		{opsec.OperationTCPProbe, "connection_refused", "connection refused", func() error {
+			_, err := svc.ReconTCPProbe(ctx, actor, site.ID, recon.TCPProbeRequest{Host: "127.0.0.1", Port: 80})
+			return err
+		}},
+		{opsec.OperationICMPProbe, "ping_failed", "ping unavailable", func() error {
+			_, err := svc.ReconICMPProbe(ctx, actor, site.ID, recon.ICMPProbeRequest{Host: "127.0.0.1"})
 			return err
 		}},
 		{opsec.OperationUDPProbe, "decode_failed", "recon plugin result is not valid JSON", func() error {
@@ -669,6 +862,14 @@ func TestAppReconUnsupportedRuntimeAndMissingSite(t *testing.T) {
 		}},
 		{opsec.OperationDNSQuery, func() error {
 			_, err := svc.ReconDNSQuery(ctx, actor, site.ID, recon.DNSQueryRequest{Name: "a.example"})
+			return err
+		}},
+		{opsec.OperationTCPProbe, func() error {
+			_, err := svc.ReconTCPProbe(ctx, actor, site.ID, recon.TCPProbeRequest{Host: "127.0.0.1", Port: 80})
+			return err
+		}},
+		{opsec.OperationICMPProbe, func() error {
+			_, err := svc.ReconICMPProbe(ctx, actor, site.ID, recon.ICMPProbeRequest{Host: "127.0.0.1"})
 			return err
 		}},
 		{opsec.OperationUDPProbe, func() error {

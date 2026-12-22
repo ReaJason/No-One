@@ -145,6 +145,17 @@ export const SiteInspectorSheet: React.FC<Props> = ({
           : undefined,
     },
     {
+      id: 'recon',
+      label: t('sites.inspector_tool_recon'),
+      icon: Radar01Icon,
+      disabled: !readyForLiveTools,
+      disabledReason: site.archived_at
+        ? t('ws.fm_archived')
+        : !readyForLiveTools
+          ? t('ws.fm_need_connect')
+          : undefined,
+    },
+    {
       id: 'procnet',
       label: t('sites.inspector_tool_procnet'),
       icon: CpuIcon,

@@ -804,6 +804,7 @@ export type SiteTab =
   | 'files'
   | 'terminal'
   | 'portscan'
+  | 'recon'
   | 'procnet'
   | 'http_repeater'
   | 'container'
@@ -1121,6 +1122,8 @@ export interface UDPProbeResult {
   host?: string;
   port: number;
   status: string;
+  expect_response?: boolean;
+  response_received?: boolean;
   sent_hex?: string;
   sent_bytes: number;
   response_hex?: string;
@@ -1253,14 +1256,19 @@ export type ReconAction =
   | 'dns_bulk'
   | 'dns_query'
   | 'udp_probe'
+  | 'tcp_probe'
+  | 'icmp_probe'
   | 'smb_probe'
   | 'netbios_probe'
   | 'oxid_probe'
   | 'ms17_probe';
 
+export type ReconResolverMode = 'dns' | 'system';
+
 export interface ReconDNSQueryRequest {
   name: string;
   record_type?: string;
+  resolver_mode?: ReconResolverMode;
   server?: string;
   server_port?: number;
   timeout_ms?: number;
@@ -1269,6 +1277,7 @@ export interface ReconDNSQueryRequest {
 export interface ReconDNSBulkRequest {
   names: string[];
   record_type?: string;
+  resolver_mode?: ReconResolverMode;
   server?: string;
   server_port?: number;
   timeout_ms?: number;
@@ -1280,8 +1289,24 @@ export interface ReconUDPProbeRequest {
   port: number;
   payload_hex?: string;
   payload_text?: string;
+  expect_response?: boolean;
   timeout_ms?: number;
   max_bytes?: number;
+}
+
+export interface ReconTCPProbeRequest {
+  host: string;
+  port: number;
+  payload_hex?: string;
+  payload_text?: string;
+  read_response?: boolean;
+  timeout_ms?: number;
+  max_bytes?: number;
+}
+
+export interface ReconICMPProbeRequest {
+  host: string;
+  timeout_ms?: number;
 }
 
 export interface ReconHostPortRequest {
@@ -1304,12 +1329,16 @@ export interface DNSQueryResult {
   backend?: string;
   query: string;
   record_type: string;
+  resolver_mode?: ReconResolverMode;
+  method?: string;
   server: string;
   server_port: number;
   status: string;
   rcode: number;
   rcode_name: string;
   answers: DNSRecord[];
+  addresses?: string[];
+  address_count?: number;
   authorities: DNSRecord[];
   additionals: DNSRecord[];
   truncated: boolean;
@@ -1325,6 +1354,8 @@ export interface DNSBulkItem {
   rcode?: number;
   rcode_name?: string;
   answers?: DNSRecord[];
+  addresses?: string[];
+  address_count?: number;
   error_code?: string;
   error_message?: string;
   duration_ms?: number;
@@ -1334,6 +1365,8 @@ export interface DNSBulkResult {
   action: string;
   backend?: string;
   record_type: string;
+  resolver_mode?: ReconResolverMode;
+  method?: string;
   server: string;
   server_port: number;
   total: number;
@@ -1341,6 +1374,45 @@ export interface DNSBulkResult {
   failed: number;
   duration_ms: number;
   results: DNSBulkItem[];
+}
+
+export interface TCPProbeResult {
+  action?: string;
+  backend?: string;
+  host?: string;
+  port: number;
+  status: string;
+  reachable: boolean;
+  connected: boolean;
+  latency_ms: number;
+  local_address?: string;
+  sent_hex?: string;
+  sent_bytes: number;
+  read_response: boolean;
+  response_hex?: string;
+  response_base64?: string;
+  response_text?: string;
+  response_bytes: number;
+  response_truncated: boolean;
+  duration_ms: number;
+  error_code?: string;
+  error_message?: string;
+}
+
+export interface ICMPProbeResult {
+  action?: string;
+  backend?: string;
+  host?: string;
+  status: string;
+  reachable: boolean;
+  method?: string;
+  output?: string;
+  output_truncated: boolean;
+  exit_code?: number;
+  latency_ms: number;
+  duration_ms: number;
+  error_code?: string;
+  error_message?: string;
 }
 
 export interface SMBProbeResult {

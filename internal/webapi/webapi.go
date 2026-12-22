@@ -482,9 +482,9 @@ func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
 	_ = decodeOptionalJSON(r, &body)
 	tab := strings.TrimSpace(body.Tab)
 	switch tab {
-	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "procnet", "http_repeater", "container", "plugins", "database":
+	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "recon", "procnet", "http_repeater", "container", "plugins", "database":
 	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, procnet, http_repeater, container, plugins, or database")
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, recon, procnet, http_repeater, container, plugins, or database")
 		return
 	}
 	mode := strings.TrimSpace(body.Mode)
@@ -2588,11 +2588,13 @@ func writeErr(w http.ResponseWriter, err error) {
 	if re, ok := errors.AsType[*recon.Error](err); ok {
 		status := http.StatusBadRequest
 		switch re.Code {
-		case "net_disabled", "com_unavailable", "unsupported_runtime":
+		case "net_disabled", "com_unavailable", "unsupported_runtime", "permission_denied":
 			status = http.StatusForbidden
-		case "timeout", "dns_timeout", "scan_timeout", "query_timeout":
+		case "timeout", "dns_timeout", "scan_timeout", "query_timeout", "read_timeout":
 			status = http.StatusGatewayTimeout
-		case "resolve_failed", "dns_error", "scan_failed", "plugin_exec_failed":
+		case "resolve_failed", "dns_error", "scan_failed", "plugin_exec_failed",
+			"connect_failed", "connection_refused", "no_route", "unreachable",
+			"probe_failed", "read_failed", "write_failed", "socket_error", "ping_failed":
 			status = http.StatusBadGateway
 		}
 		writeErrCode(w, status, re.Code, re.Message)

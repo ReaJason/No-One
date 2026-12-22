@@ -17,14 +17,13 @@ export const BUILTIN_SIDEBAR_PLUGIN_IDS = new Set<string>([
   'sys.proc_net',
   'net.http_repeater',
   'java.container',
+  'net.recon',
 ]);
 
 export const EXTENSION_PLUGIN_IDS = [
-  'net.egress_probe',
   'java.memory_dump',
   'java.shiro_key',
   'java.bytecode',
-  'net.recon',
 ] as const;
 
 export type ExtensionPluginId = (typeof EXTENSION_PLUGIN_IDS)[number];
@@ -37,12 +36,6 @@ export interface ExtensionPluginMeta {
 }
 
 export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMeta> = {
-  'net.egress_probe': {
-    id: 'net.egress_probe',
-    titleKey: 'plugins.ext_egress_name',
-    descKey: 'plugins.ext_egress_desc',
-    defaultTimeoutMS: 20000,
-  },
   'java.memory_dump': {
     id: 'java.memory_dump',
     titleKey: 'plugins.ext_memdump_name',
@@ -60,12 +53,6 @@ export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMet
     titleKey: 'plugins.ext_bytecode_name',
     descKey: 'plugins.ext_bytecode_desc',
     defaultTimeoutMS: 30000,
-  },
-  'net.recon': {
-    id: 'net.recon',
-    titleKey: 'plugins.ext_recon_name',
-    descKey: 'plugins.ext_recon_desc',
-    defaultTimeoutMS: 60000,
   },
 };
 

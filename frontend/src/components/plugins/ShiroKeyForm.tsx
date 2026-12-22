@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { PlayIcon, RefreshIcon } from '@hugeicons/core-free-icons';
 
-import type { PluginFormSubmitPayload } from '@/components/plugins/EgressProbeForm';
+import type { PluginFormSubmitPayload } from '@/components/plugins/pluginForm';
 import { Button } from '@/components/ui/button';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';

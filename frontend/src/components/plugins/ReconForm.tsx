@@ -4,6 +4,7 @@ import { PlayIcon } from '@hugeicons/core-free-icons';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
@@ -15,19 +16,29 @@ import {
   MAX_DNS_BULK_CONCURRENCY,
   MAX_DNS_BULK_NAMES,
   MAX_DNS_TIMEOUT_MS,
+  MAX_ICMP_TIMEOUT_MS,
   MAX_PROBE_TIMEOUT_MS,
+  MAX_TCP_MAX_BYTES,
+  MAX_TCP_PAYLOAD_BYTES,
+  MAX_TCP_TIMEOUT_MS,
   MAX_UDP_MAX_BYTES,
   MAX_UDP_PAYLOAD_BYTES,
   MAX_UDP_TIMEOUT_MS,
   MIN_DNS_TIMEOUT_MS,
+  MIN_ICMP_TIMEOUT_MS,
   MIN_PROBE_TIMEOUT_MS,
+  MIN_TCP_MAX_BYTES,
+  MIN_TCP_TIMEOUT_MS,
   MIN_UDP_MAX_BYTES,
   MIN_UDP_TIMEOUT_MS,
   PROBE_DEFAULTS,
+  RECON_RESOLVER_MODES,
   RECON_RECORD_TYPES,
   buildDNSBulkRequest,
   buildDNSQueryRequest,
   buildHostPortProbeRequest,
+  buildICMPProbeRequest,
+  buildTCPProbeRequest,
   buildUDPProbeRequest,
   type HostProbeAction,
   type ReconBuildErrorCode,
@@ -37,6 +48,8 @@ import type {
   ReconDNSBulkRequest,
   ReconDNSQueryRequest,
   ReconHostPortRequest,
+  ReconICMPProbeRequest,
+  ReconTCPProbeRequest,
   ReconUDPProbeRequest,
 } from '@/types';
 import { RECON_ACTION_LABEL_KEY, RECON_ACTION_ORDER, RECON_BUILD_ERROR_KEY } from './reconUi';
@@ -44,6 +57,8 @@ import { RECON_ACTION_LABEL_KEY, RECON_ACTION_ORDER, RECON_BUILD_ERROR_KEY } fro
 export type ReconFormSubmitPayload =
   | { action: 'dns_bulk'; request: ReconDNSBulkRequest }
   | { action: 'dns_query'; request: ReconDNSQueryRequest }
+  | { action: 'tcp_probe'; request: ReconTCPProbeRequest }
+  | { action: 'icmp_probe'; request: ReconICMPProbeRequest }
   | { action: 'udp_probe'; request: ReconUDPProbeRequest }
   | { action: HostProbeAction; request: ReconHostPortRequest };
 
@@ -54,6 +69,7 @@ interface Props {
 }
 
 type UDPPayloadMode = 'none' | 'hex' | 'text';
+type TCPPayloadMode = 'none' | 'hex' | 'text';
 
 interface FormErrorState {
   code: ReconBuildErrorCode;
@@ -72,16 +88,30 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
   const [bulkNamesText, setBulkNamesText] = useState('localhost');
   const [dnsName, setDnsName] = useState('localhost');
   const [recordType, setRecordType] = useState('A');
+  const [resolverMode, setResolverMode] = useState('dns');
   const [server, setServer] = useState('');
   const [serverPort, setServerPort] = useState('53');
   const [dnsTimeoutMs, setDnsTimeoutMs] = useState('3000');
   const [concurrency, setConcurrency] = useState('8');
+
+  const [tcpHost, setTcpHost] = useState('127.0.0.1');
+  const [tcpPort, setTcpPort] = useState('80');
+  const [tcpPayloadMode, setTcpPayloadMode] = useState<TCPPayloadMode>('none');
+  const [tcpPayloadHex, setTcpPayloadHex] = useState('');
+  const [tcpPayloadText, setTcpPayloadText] = useState('');
+  const [tcpReadResponse, setTcpReadResponse] = useState(true);
+  const [tcpTimeoutMs, setTcpTimeoutMs] = useState('3000');
+  const [tcpMaxBytes, setTcpMaxBytes] = useState('8192');
+
+  const [icmpHost, setIcmpHost] = useState('127.0.0.1');
+  const [icmpTimeoutMs, setIcmpTimeoutMs] = useState('3000');
 
   const [udpHost, setUdpHost] = useState('127.0.0.1');
   const [udpPort, setUdpPort] = useState('53');
   const [payloadMode, setPayloadMode] = useState<UDPPayloadMode>('none');
   const [payloadHex, setPayloadHex] = useState('');
   const [payloadText, setPayloadText] = useState('');
+  const [expectResponse, setExpectResponse] = useState(true);
   const [udpTimeoutMs, setUdpTimeoutMs] = useState('1500');
   const [udpMaxBytes, setUdpMaxBytes] = useState('4096');
 
@@ -94,6 +124,14 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
     setFormError(null);
   }
 
+  function handleResolverModeChange(next: string) {
+    setResolverMode(next);
+    if (next === 'system') {
+      setServer('');
+      setServerPort('');
+    }
+  }
+
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setFormError(null);
@@ -102,6 +140,7 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
       const built = buildDNSBulkRequest({
         namesText: bulkNamesText,
         recordType,
+        resolverMode,
         server,
         serverPort,
         timeoutMs: dnsTimeoutMs,
@@ -118,6 +157,7 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
       const built = buildDNSQueryRequest({
         name: dnsName,
         recordType,
+        resolverMode,
         server,
         serverPort,
         timeoutMs: dnsTimeoutMs,
@@ -129,6 +169,36 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
       onExecute({ action: 'dns_query', request: built.request });
       return;
     }
+    if (action === 'tcp_probe') {
+      const built = buildTCPProbeRequest({
+        host: tcpHost,
+        port: tcpPort,
+        payloadMode: tcpPayloadMode,
+        payloadHex: tcpPayloadHex,
+        payloadText: tcpPayloadText,
+        readResponse: tcpReadResponse,
+        timeoutMs: tcpTimeoutMs,
+        maxBytes: tcpMaxBytes,
+      });
+      if (!built.ok) {
+        setFormError({ code: built.errorCode, detail: built.detail });
+        return;
+      }
+      onExecute({ action: 'tcp_probe', request: built.request });
+      return;
+    }
+    if (action === 'icmp_probe') {
+      const built = buildICMPProbeRequest({
+        host: icmpHost,
+        timeoutMs: icmpTimeoutMs,
+      });
+      if (!built.ok) {
+        setFormError({ code: built.errorCode, detail: built.detail });
+        return;
+      }
+      onExecute({ action: 'icmp_probe', request: built.request });
+      return;
+    }
     if (action === 'udp_probe') {
       const built = buildUDPProbeRequest({
         host: udpHost,
@@ -136,6 +206,7 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
         payloadMode,
         payloadHex,
         payloadText,
+        expectResponse,
         timeoutMs: udpTimeoutMs,
         maxBytes: udpMaxBytes,
       });
@@ -225,6 +296,27 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
               </Field>
             )}
 
+            <Field>
+              <FieldLabel htmlFor="recon-resolver-mode">
+                {t('plugins.recon_resolver_mode')}
+              </FieldLabel>
+              <NativeSelect
+                id="recon-resolver-mode"
+                size="sm"
+                data-testid="plugin-recon-resolver-mode"
+                value={resolverMode}
+                onChange={(e) => handleResolverModeChange(e.target.value)}
+                disabled={disabled || executing}
+              >
+                {RECON_RESOLVER_MODES.map((item) => (
+                  <NativeSelectOption key={item} value={item}>
+                    {t(`plugins.recon_resolver_mode_${item}`)}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <FieldDescription>{t('plugins.recon_resolver_mode_hint')}</FieldDescription>
+            </Field>
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               <Field>
                 <FieldLabel htmlFor="recon-record-type">
@@ -255,7 +347,7 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
                   value={server}
                   onChange={(e) => setServer(e.target.value)}
                   placeholder={t('plugins.recon_server_placeholder')}
-                  disabled={disabled || executing}
+                  disabled={disabled || executing || resolverMode === 'system'}
                 />
               </Field>
               <Field>
@@ -272,7 +364,7 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
                   data-testid="plugin-recon-server-port"
                   value={serverPort}
                   onChange={(e) => setServerPort(e.target.value)}
-                  disabled={disabled || executing}
+                  disabled={disabled || executing || resolverMode === 'system'}
                 />
               </Field>
             </div>
@@ -417,6 +509,19 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
               </Field>
             )}
 
+            <Field orientation="horizontal">
+              <Checkbox
+                id="recon-udp-expect-response"
+                data-testid="plugin-recon-udp-expect-response"
+                checked={expectResponse}
+                onCheckedChange={(checked) => setExpectResponse(checked)}
+                disabled={disabled || executing}
+              />
+              <FieldLabel htmlFor="recon-udp-expect-response" className="font-normal">
+                {t('plugins.recon_expect_response')}
+              </FieldLabel>
+            </Field>
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="recon-udp-timeout">{t('plugins.recon_timeout_ms')}</FieldLabel>
@@ -457,6 +562,192 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
                 </FieldDescription>
               </Field>
             </div>
+          </>
+        )}
+
+        {action === 'tcp_probe' && (
+          <>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="recon-tcp-host">{t('plugins.recon_host')}</FieldLabel>
+                <Input
+                  id="recon-tcp-host"
+                  size="sm"
+                  className="font-mono"
+                  data-testid="plugin-recon-tcp-host"
+                  value={tcpHost}
+                  onChange={(e) => setTcpHost(e.target.value)}
+                  placeholder="127.0.0.1"
+                  disabled={disabled || executing}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="recon-tcp-port">{t('plugins.recon_port')}</FieldLabel>
+                <Input
+                  id="recon-tcp-port"
+                  size="sm"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  className="font-mono"
+                  data-testid="plugin-recon-tcp-port"
+                  value={tcpPort}
+                  onChange={(e) => setTcpPort(e.target.value)}
+                  disabled={disabled || executing}
+                />
+              </Field>
+            </div>
+
+            <Field>
+              <FieldLabel>{t('plugins.recon_payload_mode')}</FieldLabel>
+              <SegmentedControl
+                size="sm"
+                value={tcpPayloadMode}
+                onValueChange={(v) => setTcpPayloadMode(v)}
+                data-testid="plugin-recon-tcp-payload-mode"
+              >
+                <SegmentedControlItem value="none" disabled={disabled || executing}>
+                  {t('plugins.recon_payload_none')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="hex" disabled={disabled || executing}>
+                  {t('plugins.recon_payload_hex')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="text" disabled={disabled || executing}>
+                  {t('plugins.recon_payload_text')}
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </Field>
+
+            {tcpPayloadMode === 'hex' && (
+              <Field>
+                <FieldLabel htmlFor="recon-tcp-payload-hex">
+                  {t('plugins.recon_payload_hex_value')}
+                </FieldLabel>
+                <Textarea
+                  id="recon-tcp-payload-hex"
+                  className="min-h-16 font-mono text-xs"
+                  data-testid="plugin-recon-tcp-payload-hex"
+                  value={tcpPayloadHex}
+                  onChange={(e) => setTcpPayloadHex(e.target.value)}
+                  placeholder="0000000000000000"
+                  disabled={disabled || executing}
+                />
+                <FieldDescription>
+                  {t('plugins.recon_payload_hint', { max: MAX_TCP_PAYLOAD_BYTES })}
+                </FieldDescription>
+              </Field>
+            )}
+
+            {tcpPayloadMode === 'text' && (
+              <Field>
+                <FieldLabel htmlFor="recon-tcp-payload-text">
+                  {t('plugins.recon_payload_text_value')}
+                </FieldLabel>
+                <Textarea
+                  id="recon-tcp-payload-text"
+                  className="min-h-16 font-mono text-xs"
+                  data-testid="plugin-recon-tcp-payload-text"
+                  value={tcpPayloadText}
+                  onChange={(e) => setTcpPayloadText(e.target.value)}
+                  disabled={disabled || executing}
+                />
+                <FieldDescription>
+                  {t('plugins.recon_payload_hint', { max: MAX_TCP_PAYLOAD_BYTES })}
+                </FieldDescription>
+              </Field>
+            )}
+
+            <Field orientation="horizontal">
+              <Checkbox
+                id="recon-tcp-read-response"
+                data-testid="plugin-recon-tcp-read-response"
+                checked={tcpReadResponse}
+                onCheckedChange={(checked) => setTcpReadResponse(checked)}
+                disabled={disabled || executing}
+              />
+              <FieldLabel htmlFor="recon-tcp-read-response" className="font-normal">
+                {t('plugins.recon_read_response')}
+              </FieldLabel>
+            </Field>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="recon-tcp-timeout">{t('plugins.recon_timeout_ms')}</FieldLabel>
+                <Input
+                  id="recon-tcp-timeout"
+                  size="sm"
+                  type="number"
+                  min={MIN_TCP_TIMEOUT_MS}
+                  max={MAX_TCP_TIMEOUT_MS}
+                  className="font-mono"
+                  data-testid="plugin-recon-tcp-timeout"
+                  value={tcpTimeoutMs}
+                  onChange={(e) => setTcpTimeoutMs(e.target.value)}
+                  disabled={disabled || executing}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="recon-tcp-max-bytes">
+                  {t('plugins.recon_max_bytes')}
+                </FieldLabel>
+                <Input
+                  id="recon-tcp-max-bytes"
+                  size="sm"
+                  type="number"
+                  min={MIN_TCP_MAX_BYTES}
+                  max={MAX_TCP_MAX_BYTES}
+                  className="font-mono"
+                  data-testid="plugin-recon-tcp-max-bytes"
+                  value={tcpMaxBytes}
+                  onChange={(e) => setTcpMaxBytes(e.target.value)}
+                  disabled={disabled || executing}
+                />
+                <FieldDescription>
+                  {t('plugins.recon_range_hint', {
+                    min: MIN_TCP_MAX_BYTES,
+                    max: MAX_TCP_MAX_BYTES,
+                  })}
+                </FieldDescription>
+              </Field>
+            </div>
+          </>
+        )}
+
+        {action === 'icmp_probe' && (
+          <>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="recon-icmp-host">{t('plugins.recon_host')}</FieldLabel>
+                <Input
+                  id="recon-icmp-host"
+                  size="sm"
+                  className="font-mono"
+                  data-testid="plugin-recon-icmp-host"
+                  value={icmpHost}
+                  onChange={(e) => setIcmpHost(e.target.value)}
+                  placeholder="127.0.0.1"
+                  disabled={disabled || executing}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="recon-icmp-timeout">
+                  {t('plugins.recon_timeout_ms')}
+                </FieldLabel>
+                <Input
+                  id="recon-icmp-timeout"
+                  size="sm"
+                  type="number"
+                  min={MIN_ICMP_TIMEOUT_MS}
+                  max={MAX_ICMP_TIMEOUT_MS}
+                  className="font-mono"
+                  data-testid="plugin-recon-icmp-timeout"
+                  value={icmpTimeoutMs}
+                  onChange={(e) => setIcmpTimeoutMs(e.target.value)}
+                  disabled={disabled || executing}
+                />
+              </Field>
+            </div>
+            <FieldDescription>{t('plugins.recon_icmp_hint')}</FieldDescription>
           </>
         )}
 

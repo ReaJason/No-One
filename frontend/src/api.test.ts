@@ -453,6 +453,8 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
     action: 'dns_bulk',
     backend: 'node',
     record_type: 'A',
+    resolver_mode: 'dns',
+    method: 'dns_udp',
     server: '127.0.0.1',
     server_port: 53,
     total: 2,
@@ -466,6 +468,8 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
         rcode: 0,
         rcode_name: 'NOERROR',
         answers: [{ name: 'alpha.recon.test', type: 'A', ttl: 60, data: '10.20.30.40' }],
+        addresses: ['10.20.30.40'],
+        address_count: 1,
         duration_ms: 2,
       },
       {
@@ -482,12 +486,16 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
     backend: 'node',
     query: 'alpha.recon.test',
     record_type: 'A',
-    server: '127.0.0.1',
-    server_port: 53,
+    resolver_mode: 'system',
+    method: 'system_resolver',
+    server: '',
+    server_port: 0,
     status: 'noerror',
     rcode: 0,
     rcode_name: 'NOERROR',
-    answers: [{ name: 'alpha.recon.test', type: 'A', ttl: 60, data: '10.20.30.40' }],
+    answers: [],
+    addresses: ['10.20.30.40'],
+    address_count: 1,
     authorities: [],
     additionals: [],
     truncated: false,
@@ -499,6 +507,8 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
     host: '127.0.0.1',
     port: 53,
     status: 'responded',
+    expect_response: true,
+    response_received: true,
     sent_hex: '68656c6c6f',
     sent_bytes: 5,
     response_hex: '6563686f3a68656c6c6f',
@@ -506,6 +516,38 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
     response_text: 'echo:hello',
     source: 'udp',
     service: 'echo',
+    duration_ms: 3,
+  };
+  const tcpResult: import('./types.ts').TCPProbeResult = {
+    action: 'tcp_probe',
+    backend: 'node',
+    host: '127.0.0.1',
+    port: 8080,
+    status: 'responded',
+    reachable: true,
+    connected: true,
+    latency_ms: 4,
+    local_address: '127.0.0.1:54321',
+    sent_hex: '68656c6c6f',
+    sent_bytes: 5,
+    read_response: true,
+    response_hex: '706f6e67',
+    response_text: 'pong',
+    response_bytes: 4,
+    response_truncated: false,
+    duration_ms: 5,
+  };
+  const icmpResult: import('./types.ts').ICMPProbeResult = {
+    action: 'icmp_probe',
+    backend: 'node',
+    host: '127.0.0.1',
+    status: 'reachable',
+    reachable: true,
+    method: 'system_ping',
+    output: '1 packets transmitted, 1 packets received',
+    output_truncated: false,
+    exit_code: 0,
+    latency_ms: 1,
     duration_ms: 3,
   };
   const smbResult: import('./types.ts').SMBProbeResult = {
@@ -679,6 +721,20 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
       }
       if (path === '/api/sites/s1/recon/udp-probe') {
         sendJson(200, udpResult);
+        return;
+      }
+      if (path === '/api/sites/s1/recon/tcp-probe') {
+        sendJson(200, tcpResult, {
+          'X-NoOne-OPSEC': 'no-opsec',
+          'X-NoOne-OPSEC-Operation': 'net.tcp_probe',
+        });
+        return;
+      }
+      if (path === '/api/sites/s1/recon/icmp-probe') {
+        sendJson(200, icmpResult, {
+          'X-NoOne-OPSEC': 'no-opsec',
+          'X-NoOne-OPSEC-Operation': 'net.icmp_probe',
+        });
         return;
       }
       if (path === '/api/sites/s1/recon/smb-probe') {
@@ -896,6 +952,7 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
   const dnsBulkReq: import('./types.ts').ReconDNSBulkRequest = {
     names: ['alpha.recon.test', 'missing.recon.test'],
     record_type: 'A',
+    resolver_mode: 'dns',
     server: '127.0.0.1',
     server_port: 53,
     timeout_ms: 1500,
@@ -909,8 +966,7 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
   const dnsQueryReq: import('./types.ts').ReconDNSQueryRequest = {
     name: 'alpha.recon.test',
     record_type: 'A',
-    server: '127.0.0.1',
-    server_port: 53,
+    resolver_mode: 'system',
     timeout_ms: 1500,
   };
   assert.deepEqual(await api.reconDNSQuery('s1', dnsQueryReq), dnsQueryResult);
@@ -921,6 +977,7 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
     host: '127.0.0.1',
     port: 53,
     payload_text: 'hello',
+    expect_response: true,
     timeout_ms: 500,
     max_bytes: 1024,
   };
@@ -966,6 +1023,32 @@ test('api port scan enhancement, CIDR, history export, recon actions, OPSEC head
   assert.equal(calls.at(-1)?.path, '/api/sites/s1/recon/ms17-probe');
   assert.deepEqual(calls.at(-1)?.json, ms17Req);
   assert.equal(opsecEvents.length, 1);
+
+  const tcpReq: import('./types.ts').ReconTCPProbeRequest = {
+    host: '127.0.0.1',
+    port: 8080,
+    payload_text: 'hello',
+    read_response: true,
+    timeout_ms: 1000,
+    max_bytes: 1024,
+  };
+  assert.deepEqual(await api.reconTCPProbe('s1', tcpReq), tcpResult);
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/recon/tcp-probe');
+  assert.deepEqual(calls.at(-1)?.json, tcpReq);
+  assert.deepEqual(opsecEvents, [{ operation: 'net.oxid_probe' }, { operation: 'net.tcp_probe' }]);
+
+  const icmpReq: import('./types.ts').ReconICMPProbeRequest = {
+    host: '127.0.0.1',
+    timeout_ms: 1000,
+  };
+  assert.deepEqual(await api.reconICMPProbe('s1', icmpReq), icmpResult);
+  assert.equal(calls.at(-1)?.path, '/api/sites/s1/recon/icmp-probe');
+  assert.deepEqual(calls.at(-1)?.json, icmpReq);
+  assert.deepEqual(opsecEvents, [
+    { operation: 'net.oxid_probe' },
+    { operation: 'net.tcp_probe' },
+    { operation: 'net.icmp_probe' },
+  ]);
 
   await assert.rejects(
     () => api.reconMS17Probe('s-err', ms17Req),

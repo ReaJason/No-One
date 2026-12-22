@@ -727,6 +727,7 @@ public static class BuiltinPluginsHarness
         NetFixture f = NetFixture.Load();
         if (f == null) return;
         int dnsPort = f.Int("dns_port");
+        int httpPort = f.Int("http_banner_port");
         int udpEchoPort = f.Int("udp_echo_port");
         int udpSilentPort = f.Int("udp_silent_port");
         int smbPort = f.Int("smb_port");
@@ -817,6 +818,23 @@ public static class BuiltinPluginsHarness
         Require(byName.ContainsKey(beta) && Equals(JStr(byName[beta], "status"), "ok") && HasAnswerData(byName[beta].GetProperty("answers"), betaIp), "bulk beta mismatch " + bulk.ToString());
         Require(byName.ContainsKey(missing) && Equals(JStr(byName[missing], "status"), "nxdomain"), "bulk missing mismatch " + bulk.ToString());
 
+        JsonElement systemDns = CallReconFixture(plugin, new Dictionary<string, object>
+        {
+            { "a", "dns_query" }, { "n", "localhost" }, { "rt", "A" }, { "rm", "system" }, { "t", "1000" }
+        });
+        Require(Equals(JStr(systemDns, "resolver_mode"), "system") && Equals(JStr(systemDns, "method"), "system_resolver"), "dns system mode mismatch " + systemDns.ToString());
+        Require(Equals(JStr(systemDns, "server"), "") && JInt(systemDns, "server_port") == 0 && Equals(JStr(systemDns, "status"), "ok"), "dns system metadata mismatch " + systemDns.ToString());
+        JsonElement systemAddresses = systemDns.GetProperty("addresses");
+        Require(systemAddresses.GetArrayLength() > 0 && JInt(systemDns, "address_count") == systemAddresses.GetArrayLength(), "dns system addresses mismatch " + systemDns.ToString());
+        JsonElement systemBulk = CallReconFixture(plugin, new Dictionary<string, object>
+        {
+            { "a", "dns_bulk" }, { "ns", "[\"localhost\"]" }, { "rt", "A" }, { "rm", "system" }, { "c", "1" }, { "t", "1000" }
+        });
+        Require(Equals(JStr(systemBulk, "resolver_mode"), "system") && Equals(JStr(systemBulk, "method"), "system_resolver"), "dns bulk system mode mismatch " + systemBulk.ToString());
+        Require(Equals(JStr(systemBulk, "server"), "") && JInt(systemBulk, "server_port") == 0, "dns bulk system metadata mismatch " + systemBulk.ToString());
+        JsonElement systemBulkItems = systemBulk.GetProperty("results");
+        Require(JInt(systemBulk, "total") == 1 && JInt(systemBulk, "resolved") == 1 && systemBulkItems.GetArrayLength() == 1 && JInt(systemBulkItems[0], "address_count") > 0, "dns bulk system result mismatch " + systemBulk.ToString());
+
         JsonElement udpEcho = CallReconFixture(plugin, new Dictionary<string, object>
         {
             { "a", "udp_probe" }, { "h", f.Host }, { "p", udpEchoPort.ToString() }, { "ph", "68656c6c6f" }, { "t", "800" }, { "m", "4096" }
@@ -836,6 +854,23 @@ public static class BuiltinPluginsHarness
             { "a", "udp_probe" }, { "h", f.Host }, { "p", udpSilentPort.ToString() }, { "ph", "68656c6c6f" }, { "t", "200" }, { "m", "4096" }
         });
         Require(Equals(JStr(udpSilent, "status"), "no_response") && Equals(JStr(udpSilent, "error_code"), "timeout"), "udp silent mismatch " + udpSilent.ToString());
+        JsonElement udpSent = CallReconFixture(plugin, new Dictionary<string, object>
+        {
+            { "a", "udp_probe" }, { "h", f.Host }, { "p", udpEchoPort.ToString() }, { "ph", "68656c6c6f" }, { "er", "0" }, { "t", "800" }, { "m", "4096" }
+        });
+        Require(Equals(JStr(udpSent, "status"), "sent") && !JBool(udpSent, "expect_response") && !JBool(udpSent, "response_received") && JInt(udpSent, "response_bytes") == 0, "udp fire-and-forget mismatch " + udpSent.ToString());
+        JsonElement tcp = CallReconFixture(plugin, new Dictionary<string, object>
+        {
+            { "a", "tcp_probe" }, { "h", f.Host }, { "p", httpPort.ToString() }, { "t", "2000" }, { "m", "4096" }
+        });
+        Require(Equals(JStr(tcp, "status"), "connected") && JBool(tcp, "reachable") && JBool(tcp, "connected") && JBool(tcp, "read_response"), "tcp connection mismatch " + tcp.ToString());
+        Require(JStr(tcp, "response_text").Contains("HTTP/1.1 200 OK"), "tcp response mismatch " + tcp.ToString());
+        JsonElement icmp = CallReconFixture(plugin, new Dictionary<string, object>
+        {
+            { "a", "icmp_probe" }, { "h", "127.0.0.1" }, { "t", "1000" }
+        });
+        Require(Equals(JStr(icmp, "action"), "icmp_probe") && Equals(JStr(icmp, "host"), "127.0.0.1") && (icmp.GetProperty("reachable").ValueKind == JsonValueKind.True || icmp.GetProperty("reachable").ValueKind == JsonValueKind.False), "icmp result mismatch " + icmp.ToString());
+        Require(JStr(icmp, "status").Length > 0 && JStr(icmp, "method").Length > 0 && !JBool(icmp, "output_truncated"), "icmp metadata mismatch " + icmp.ToString());
 
         Dictionary<string, object> smbArgs = new Dictionary<string, object>
         {

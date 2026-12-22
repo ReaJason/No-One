@@ -13,7 +13,6 @@ import { cn } from 'cn';
 import { formatBytes } from '@/components/diagnostics/formatters';
 import { extractParentDirectory, extractPluginResultOk } from '@/components/plugins/pluginCatalog';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { pushToast } from '@/components/ui/toast';
@@ -95,57 +94,6 @@ export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPat
             {status.errorMessage || t('plugins.ext_result_failed')}
           </AlertDescription>
         </Alert>
-      );
-    }
-
-    if (response.plugin_id === 'net.egress_probe') {
-      const reachable = data.reachable === '1';
-      return (
-        <div className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={reachable ? 'default' : 'destructive'}>
-              {reachable ? t('plugins.ext_egress_reachable') : t('plugins.ext_egress_unreachable')}
-            </Badge>
-            {data.protocol && (
-              <Badge variant="outline" className="font-mono uppercase">
-                {data.protocol}
-              </Badge>
-            )}
-            {data.rtt_ms && (
-              <span className="font-mono text-xs text-muted-foreground">{data.rtt_ms} ms</span>
-            )}
-          </div>
-          <div className="flex flex-col">
-            {data.host && <KeyValueRow label={t('plugins.ext_egress_host')} value={data.host} />}
-            {data.port && <KeyValueRow label={t('plugins.ext_egress_port')} value={data.port} />}
-            {data.name && (
-              <KeyValueRow label={t('plugins.ext_egress_dns_name')} value={data.name} />
-            )}
-            {data.server && (
-              <KeyValueRow label={t('plugins.ext_egress_dns_server')} value={data.server} />
-            )}
-            {data.answers && (
-              <KeyValueRow
-                label={t('plugins.ext_egress_answers')}
-                value={data.answers}
-                onCopy={() => void handleCopy(data.answers)}
-              />
-            )}
-            {data.method && (
-              <KeyValueRow label={t('plugins.ext_egress_method')} value={data.method} />
-            )}
-            {data.response && (
-              <KeyValueRow
-                label={t('plugins.ext_egress_response')}
-                value={data.response}
-                onCopy={() => void handleCopy(data.response)}
-              />
-            )}
-            {data.detail && (
-              <KeyValueRow label={t('plugins.ext_egress_detail')} value={data.detail} />
-            )}
-          </div>
-        </div>
       );
     }
 

@@ -180,12 +180,12 @@ public final class PluginHarness extends ClassLoader {
             String procNetPath = args.length >= 8 ? args[7] : null;
             String httpRepPath = args.length >= 9 ? args[8] : null;
             String javaContainerPath = args.length >= 10 ? args[9] : null;
-            String[] toolkitPaths = args.length >= 15
-                ? new String[]{args[10], args[11], args[12], args[13], args[14]}
+            String[] toolkitPaths = args.length >= 14
+                ? new String[]{args[10], args[11], args[12], args[13]}
                 : null;
-            String dbManagerPath = args.length >= 16 ? args[15] : null;
-            String dbInspectorPath = args.length >= 17 ? args[16] : null;
-            String reconPath = args.length >= 18 ? args[17] : null;
+            String dbManagerPath = args.length >= 15 ? args[14] : null;
+            String dbInspectorPath = args.length >= 16 ? args[15] : null;
+            String reconPath = args.length >= 17 ? args[16] : null;
             verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths, dbManagerPath, dbInspectorPath, reconPath);
         }
     }
@@ -698,24 +698,7 @@ public final class PluginHarness extends ClassLoader {
             }
             new java.io.File(zipOut).delete();
 
-            java.net.ServerSocket epSrv = new java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"));
-            try {
-                Object ep = loader.loadAnonymousPlugin(toolkitPaths[1]);
-                args = new java.util.LinkedHashMap();
-                args.put("protocol", "tcp");
-                args.put("host", "127.0.0.1");
-                args.put("port", String.valueOf(epSrv.getLocalPort()));
-                args.put("timeout_ms", "1500");
-                out = new java.util.LinkedHashMap();
-                if (!ep.equals(new Object[]{"exec", args, out})) throw new RuntimeException("net.egress_probe Map ABI rejected");
-                if (!"1".equals(String.valueOf(out.get("ok"))) || !"1".equals(String.valueOf(out.get("reachable")))) {
-                    throw new RuntimeException("net.egress_probe TCP check failed: " + out);
-                }
-            } finally {
-                epSrv.close();
-            }
-
-            Object md = loader.loadAnonymousPlugin(toolkitPaths[2]);
+            Object md = loader.loadAnonymousPlugin(toolkitPaths[1]);
             args = new java.util.LinkedHashMap();
             args.put("action", "info");
             out = new java.util.LinkedHashMap();
@@ -733,7 +716,7 @@ public final class PluginHarness extends ClassLoader {
                 throw new RuntimeException("java.memory_dump allowed_roots deny mismatch: " + out);
             }
 
-            Object bl = loader.loadAnonymousPlugin(toolkitPaths[3]);
+            Object bl = loader.loadAnonymousPlugin(toolkitPaths[2]);
             args = new java.util.LinkedHashMap();
             args.put("action", "invoke");
             out = new java.util.LinkedHashMap();
@@ -742,7 +725,7 @@ public final class PluginHarness extends ClassLoader {
                 throw new RuntimeException("java.bytecode missing bytes should return structured error: " + out);
             }
 
-            Object sk = loader.loadAnonymousPlugin(toolkitPaths[4]);
+            Object sk = loader.loadAnonymousPlugin(toolkitPaths[3]);
             args = new java.util.LinkedHashMap();
             args.put("action", "show");
             out = new java.util.LinkedHashMap();
@@ -1172,6 +1155,7 @@ public final class PluginHarness extends ClassLoader {
         if (cfg == null) return;
         String host = cfgStr(cfg, "host");
         int dnsPort = cfgInt(cfg, "dns_port");
+        int httpPort = cfgInt(cfg, "http_banner_port");
         int udpEchoPort = cfgInt(cfg, "udp_echo_port");
         int udpSilentPort = cfgInt(cfg, "udp_silent_port");
         int smbPort = cfgInt(cfg, "smb_port");
@@ -1280,6 +1264,31 @@ public final class PluginHarness extends ClassLoader {
         checkPlugin(bItem != null && "ok".equals(bItem.get("status")) && hasAnswerData((List) bItem.get("answers"), betaIp), "java bulk beta mismatch: " + bulk);
         checkPlugin(mItem != null && "nxdomain".equals(mItem.get("status")), "java bulk missing mismatch: " + bulk);
 
+        Map systemDnsArgs = pluginArgs();
+        systemDnsArgs.put("a", "dns_query");
+        systemDnsArgs.put("n", "localhost");
+        systemDnsArgs.put("rt", "A");
+        systemDnsArgs.put("rm", "system");
+        systemDnsArgs.put("t", "1000");
+        Map systemDns = callReconFixture(recon, systemDnsArgs);
+        checkPlugin("system".equals(systemDns.get("resolver_mode")) && "system_resolver".equals(systemDns.get("method")), "java dns system mode mismatch: " + systemDns);
+        checkPlugin("".equals(systemDns.get("server")) && ((Number) systemDns.get("server_port")).intValue() == 0 && "ok".equals(systemDns.get("status")), "java dns system metadata mismatch: " + systemDns);
+        List systemAddresses = (List) systemDns.get("addresses");
+        checkPlugin(systemAddresses != null && systemAddresses.size() > 0 && ((Number) systemDns.get("address_count")).intValue() == systemAddresses.size(), "java dns system addresses mismatch: " + systemDns);
+
+        Map systemBulkArgs = pluginArgs();
+        systemBulkArgs.put("a", "dns_bulk");
+        systemBulkArgs.put("ns", "[\"localhost\"]");
+        systemBulkArgs.put("rt", "A");
+        systemBulkArgs.put("rm", "system");
+        systemBulkArgs.put("c", "1");
+        systemBulkArgs.put("t", "1000");
+        Map systemBulk = callReconFixture(recon, systemBulkArgs);
+        checkPlugin("system".equals(systemBulk.get("resolver_mode")) && "system_resolver".equals(systemBulk.get("method")), "java dns bulk system mode mismatch: " + systemBulk);
+        checkPlugin("".equals(systemBulk.get("server")) && ((Number) systemBulk.get("server_port")).intValue() == 0, "java dns bulk system metadata mismatch: " + systemBulk);
+        List systemBulkItems = (List) systemBulk.get("results");
+        checkPlugin(((Number) systemBulk.get("total")).intValue() == 1 && ((Number) systemBulk.get("resolved")).intValue() == 1 && systemBulkItems != null && ((Number) ((Map) systemBulkItems.get(0)).get("address_count")).intValue() > 0, "java dns bulk system result mismatch: " + systemBulk);
+
         Map udpEchoArgs = pluginArgs();
         udpEchoArgs.put("a", "udp_probe");
         udpEchoArgs.put("h", host);
@@ -1308,6 +1317,29 @@ public final class PluginHarness extends ClassLoader {
         udpSilentArgs.put("m", "4096");
         Map udpSilent = callReconFixture(recon, udpSilentArgs);
         checkPlugin("no_response".equals(udpSilent.get("status")) && "timeout".equals(udpSilent.get("error_code")), "java udp silent mismatch: " + udpSilent);
+
+        Map udpSentArgs = new java.util.LinkedHashMap(udpEchoArgs);
+        udpSentArgs.put("er", "0");
+        Map udpSent = callReconFixture(recon, udpSentArgs);
+        checkPlugin("sent".equals(udpSent.get("status")) && Boolean.FALSE.equals(udpSent.get("expect_response")) && Boolean.FALSE.equals(udpSent.get("response_received")) && ((Number) udpSent.get("response_bytes")).intValue() == 0, "java udp fire-and-forget mismatch: " + udpSent);
+
+        Map tcpArgs = pluginArgs();
+        tcpArgs.put("a", "tcp_probe");
+        tcpArgs.put("h", host);
+        tcpArgs.put("p", String.valueOf(httpPort));
+        tcpArgs.put("t", "2000");
+        tcpArgs.put("m", "4096");
+        Map tcp = callReconFixture(recon, tcpArgs);
+        checkPlugin("connected".equals(tcp.get("status")) && Boolean.TRUE.equals(tcp.get("reachable")) && Boolean.TRUE.equals(tcp.get("connected")) && Boolean.TRUE.equals(tcp.get("read_response")), "java tcp connection mismatch: " + tcp);
+        checkPlugin(String.valueOf(tcp.get("response_text")).contains("HTTP/1.1 200 OK"), "java tcp response mismatch: " + tcp);
+
+        Map icmpArgs = pluginArgs();
+        icmpArgs.put("a", "icmp_probe");
+        icmpArgs.put("h", "127.0.0.1");
+        icmpArgs.put("t", "1000");
+        Map icmp = callReconFixture(recon, icmpArgs);
+        checkPlugin("icmp_probe".equals(icmp.get("action")) && "127.0.0.1".equals(icmp.get("host")) && (icmp.get("reachable") instanceof Boolean), "java icmp result mismatch: " + icmp);
+        checkPlugin(String.valueOf(icmp.get("status")).length() > 0 && String.valueOf(icmp.get("method")).length() > 0 && Boolean.FALSE.equals(icmp.get("output_truncated")), "java icmp metadata mismatch: " + icmp);
 
         Map smbArgs = pluginArgs();
         smbArgs.put("a", "smb_probe");

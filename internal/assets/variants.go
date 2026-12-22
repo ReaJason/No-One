@@ -19,7 +19,6 @@ const (
 	PluginIDHttpRepeater   = "net.http_repeater"
 	PluginIDJavaContainer  = "java.container"
 	PluginIDArchivePack    = "archive.pack"
-	PluginIDEgressProbe    = "net.egress_probe"
 	PluginIDMemoryDump     = "java.memory_dump"
 	PluginIDBytecodeLoader = "java.bytecode"
 	PluginIDShiroKey       = "java.shiro_key"
@@ -312,7 +311,6 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "node16-universal", PluginID: PluginIDArchivePack, Runtime: "nodejs", DistPath: "dist/plugins/archive_pack.js", SourcePath: "plugins/archive_pack/node/archive_pack.js", Baseline: true},
 
 	// ==================== advanced target toolkit (Java) ====================
-	{VariantID: "java5-universal", PluginID: PluginIDEgressProbe, Runtime: "java", DistPath: "dist/plugins/EgressProbePlugin.class", SourcePath: "plugins/egress_probe/java/EgressProbePlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "java5-universal", PluginID: PluginIDMemoryDump, Runtime: "java", DistPath: "dist/plugins/MemoryDumpPlugin.class", SourcePath: "plugins/memory_dump/java/MemoryDumpPlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "java5-universal", PluginID: PluginIDBytecodeLoader, Runtime: "java", DistPath: "dist/plugins/BytecodeLoaderPlugin.class", SourcePath: "plugins/bytecode_loader/java/BytecodeLoaderPlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "java5-universal", PluginID: PluginIDShiroKey, Runtime: "java", DistPath: "dist/plugins/ShiroKeyPlugin.class", SourcePath: "plugins/shiro_key/java/ShiroKeyPlugin.java", BytecodeMajor: 49, Baseline: true},

@@ -104,7 +104,6 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/HttpRepeaterPlugin.class \
     internal/assets/dist/plugins/JavaContainerProbePlugin.class \
     internal/assets/dist/plugins/ArchivePackPlugin.class \
-    internal/assets/dist/plugins/EgressProbePlugin.class \
     internal/assets/dist/plugins/MemoryDumpPlugin.class \
     internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
     internal/assets/dist/plugins/ShiroKeyPlugin.class \
@@ -125,7 +124,6 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/HttpRepeaterPlugin_j8.class \
     internal/assets/dist/plugins/JavaContainerProbePlugin.class \
     internal/assets/dist/plugins/ArchivePackPlugin.class \
-    internal/assets/dist/plugins/EgressProbePlugin.class \
     internal/assets/dist/plugins/MemoryDumpPlugin.class \
     internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
     internal/assets/dist/plugins/ShiroKeyPlugin.class \
@@ -148,7 +146,6 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
       internal/assets/dist/plugins/HttpRepeaterPlugin_j8.class \
       internal/assets/dist/plugins/JavaContainerProbePlugin.class \
       internal/assets/dist/plugins/ArchivePackPlugin.class \
-      internal/assets/dist/plugins/EgressProbePlugin.class \
       internal/assets/dist/plugins/MemoryDumpPlugin.class \
       internal/assets/dist/plugins/BytecodeLoaderPlugin.class \
       internal/assets/dist/plugins/ShiroKeyPlugin.class \

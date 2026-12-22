@@ -20,10 +20,12 @@ import type {
   DNSBulkResult,
   DNSQueryResult,
   DNSRecord,
+  ICMPProbeResult,
   MS17ProbeResult,
   NetBIOSProbeResult,
   OXIDProbeResult,
   SMBProbeResult,
+  TCPProbeResult,
   UDPProbeResult,
 } from '@/types';
 import { RECON_ACTION_LABEL_KEY } from './reconUi';
@@ -31,6 +33,8 @@ import { RECON_ACTION_LABEL_KEY } from './reconUi';
 export type ReconResultState =
   | { action: 'dns_bulk'; response: DNSBulkResult }
   | { action: 'dns_query'; response: DNSQueryResult }
+  | { action: 'tcp_probe'; response: TCPProbeResult }
+  | { action: 'icmp_probe'; response: ICMPProbeResult }
   | { action: 'udp_probe'; response: UDPProbeResult }
   | { action: 'smb_probe'; response: SMBProbeResult }
   | { action: 'netbios_probe'; response: NetBIOSProbeResult }
@@ -143,10 +147,8 @@ const RecordsTable: React.FC<{ records: DNSRecord[] }> = ({ records }) => {
     <ScrollArea
       orientation="both"
       className="max-h-56 rounded-md border border-border bg-background/40"
-      viewportClassName="min-w-max"
-      padContent={false}
     >
-      <table className="w-full border-collapse text-left text-[11px]">
+      <table className="w-full min-w-max border-collapse text-left text-[11px]">
         <thead>
           <tr className="border-b border-border bg-muted/40 font-medium text-muted-foreground">
             <th className="px-2 py-2">{t('plugins.recon_field_name')}</th>
@@ -236,17 +238,23 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
           <div className="flex flex-col">
             {renderKV(t('plugins.recon_field_query'), result.query)}
             {renderKV(t('plugins.recon_record_type'), result.record_type)}
+            {renderKV(t('plugins.recon_field_resolver_mode'), result.resolver_mode)}
+            {renderKV(t('plugins.recon_field_method'), result.method)}
             {renderKV(t('plugins.recon_server'), result.server)}
             {renderKV(t('plugins.recon_server_port'), result.server_port)}
             {renderKV(t('plugins.recon_field_status'), result.status)}
             {renderKV(t('plugins.recon_field_rcode'), result.rcode)}
             {renderKV(t('plugins.recon_field_rcode_name'), result.rcode_name)}
             {renderKV(t('plugins.recon_field_truncated'), result.truncated)}
+            {renderKV(t('plugins.recon_field_address_count'), result.address_count)}
             {renderKV(t('plugins.recon_field_duration'), `${result.duration_ms} ms`)}
           </div>
         </Section>
         <Section title={t('plugins.recon_section_answers')}>
           <RecordsTable records={result.answers} />
+        </Section>
+        <Section title={t('plugins.recon_field_addresses')}>
+          <StringList items={result.addresses} />
         </Section>
         <Section title={t('plugins.recon_section_authorities')}>
           <RecordsTable records={result.authorities} />
@@ -269,6 +277,8 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
         <Section>
           <div className="flex flex-col">
             {renderKV(t('plugins.recon_record_type'), result.record_type)}
+            {renderKV(t('plugins.recon_field_resolver_mode'), result.resolver_mode)}
+            {renderKV(t('plugins.recon_field_method'), result.method)}
             {renderKV(t('plugins.recon_server'), result.server)}
             {renderKV(t('plugins.recon_server_port'), result.server_port)}
             {renderKV(t('plugins.recon_field_total'), result.total)}
@@ -298,6 +308,7 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
                 <div className="flex flex-col">
                   {renderKV(t('plugins.recon_field_rcode'), item.rcode)}
                   {renderKV(t('plugins.recon_field_rcode_name'), item.rcode_name)}
+                  {renderKV(t('plugins.recon_field_address_count'), item.address_count)}
                   {renderKV(
                     t('plugins.recon_field_duration'),
                     item.duration_ms !== undefined ? `${item.duration_ms} ms` : undefined
@@ -305,6 +316,11 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
                   {renderKV(t('plugins.recon_field_error_code'), item.error_code)}
                   {renderKV(t('plugins.recon_field_error_message'), item.error_message)}
                 </div>
+                {item.addresses && item.addresses.length > 0 && (
+                  <Section title={t('plugins.recon_field_addresses')}>
+                    <StringList items={item.addresses} />
+                  </Section>
+                )}
                 {item.answers && item.answers.length > 0 && <RecordsTable records={item.answers} />}
               </div>
             ))}
@@ -322,6 +338,8 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
             {renderKV(t('plugins.recon_host'), result.host)}
             {renderKV(t('plugins.recon_port'), result.port)}
             {renderKV(t('plugins.recon_field_status'), result.status)}
+            {renderKV(t('plugins.recon_field_expect_response'), result.expect_response)}
+            {renderKV(t('plugins.recon_field_response_received'), result.response_received)}
             {renderKV(t('plugins.recon_field_service'), result.service)}
             {renderKV(t('plugins.recon_field_source'), result.source)}
             {renderKV(t('plugins.recon_field_sent_bytes'), result.sent_bytes)}
@@ -351,6 +369,77 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
         <BlobBlock
           label={t('plugins.recon_field_response_text')}
           value={result.response_text}
+          onCopy={(text) => void handleCopy(text)}
+        />
+      </>
+    );
+  }
+
+  function renderTCP(result: TCPProbeResult) {
+    return (
+      <>
+        <Section>
+          <div className="flex flex-col">
+            {renderKV(t('plugins.recon_host'), result.host)}
+            {renderKV(t('plugins.recon_port'), result.port)}
+            {renderKV(t('plugins.recon_field_status'), result.status)}
+            {renderKV(t('plugins.recon_field_reachable'), result.reachable)}
+            {renderKV(t('plugins.recon_field_connected'), result.connected)}
+            {renderKV(t('plugins.recon_field_latency'), `${result.latency_ms} ms`)}
+            {renderKV(t('plugins.recon_field_local_address'), result.local_address)}
+            {renderKV(t('plugins.recon_field_sent_bytes'), result.sent_bytes)}
+            {renderKV(t('plugins.recon_field_read_response'), result.read_response)}
+            {renderKV(t('plugins.recon_field_response_bytes'), result.response_bytes)}
+            {renderKV(t('plugins.recon_field_response_truncated'), result.response_truncated)}
+            {renderKV(t('plugins.recon_field_duration'), `${result.duration_ms} ms`)}
+            {renderKV(t('plugins.recon_field_error_code'), result.error_code)}
+            {renderKV(t('plugins.recon_field_error_message'), result.error_message)}
+          </div>
+        </Section>
+        <BlobBlock
+          label={t('plugins.recon_field_sent_hex')}
+          value={result.sent_hex}
+          onCopy={(text) => void handleCopy(text)}
+        />
+        <BlobBlock
+          label={t('plugins.recon_field_response_hex')}
+          value={result.response_hex}
+          onCopy={(text) => void handleCopy(text)}
+        />
+        <BlobBlock
+          label={t('plugins.recon_field_response_base64')}
+          value={result.response_base64}
+          onCopy={(text) => void handleCopy(text)}
+        />
+        <BlobBlock
+          label={t('plugins.recon_field_response_text')}
+          value={result.response_text}
+          onCopy={(text) => void handleCopy(text)}
+        />
+      </>
+    );
+  }
+
+  function renderICMP(result: ICMPProbeResult) {
+    return (
+      <>
+        <Section>
+          <div className="flex flex-col">
+            {renderKV(t('plugins.recon_host'), result.host)}
+            {renderKV(t('plugins.recon_field_status'), result.status)}
+            {renderKV(t('plugins.recon_field_reachable'), result.reachable)}
+            {renderKV(t('plugins.recon_field_method'), result.method)}
+            {renderKV(t('plugins.recon_field_exit_code'), result.exit_code)}
+            {renderKV(t('plugins.recon_field_latency'), `${result.latency_ms} ms`)}
+            {renderKV(t('plugins.recon_field_output_truncated'), result.output_truncated)}
+            {renderKV(t('plugins.recon_field_duration'), `${result.duration_ms} ms`)}
+            {renderKV(t('plugins.recon_field_error_code'), result.error_code)}
+            {renderKV(t('plugins.recon_field_error_message'), result.error_message)}
+          </div>
+        </Section>
+        <BlobBlock
+          label={t('plugins.recon_field_output')}
+          value={result.output}
           onCopy={(text) => void handleCopy(text)}
         />
       </>
@@ -439,10 +528,8 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
             <ScrollArea
               orientation="both"
               className="max-h-56 rounded-md border border-border bg-background/40"
-              viewportClassName="min-w-max"
-              padContent={false}
             >
-              <table className="w-full border-collapse text-left text-[11px]">
+              <table className="w-full min-w-max border-collapse text-left text-[11px]">
                 <thead>
                   <tr className="border-b border-border bg-muted/40 font-medium text-muted-foreground">
                     <th className="px-2 py-2">{t('plugins.recon_field_name')}</th>
@@ -524,10 +611,8 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
             <ScrollArea
               orientation="both"
               className="max-h-56 rounded-md border border-border bg-background/40"
-              viewportClassName="min-w-max"
-              padContent={false}
             >
-              <table className="w-full border-collapse text-left text-[11px]">
+              <table className="w-full min-w-max border-collapse text-left text-[11px]">
                 <thead>
                   <tr className="border-b border-border bg-muted/40 font-medium text-muted-foreground">
                     <th className="px-2 py-2">{t('plugins.recon_field_protocol')}</th>
@@ -657,6 +742,10 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
         return renderDNSBulk(state.response);
       case 'dns_query':
         return renderDNSQuery(state.response);
+      case 'tcp_probe':
+        return renderTCP(state.response);
+      case 'icmp_probe':
+        return renderICMP(state.response);
       case 'udp_probe':
         return renderUDP(state.response);
       case 'smb_probe':

@@ -97,9 +97,6 @@ func runJavaMatrixFullPluginsSuite(
 	t.Run("archive_pack", func(t *testing.T) {
 		assertJavaMatrixArchivePack(t, ctx, env, actor, site.ID)
 	})
-	t.Run("net_egress_probe", func(t *testing.T) {
-		assertJavaMatrixEgressProbe(t, ctx, env, actor, site.ID)
-	})
 	t.Run("java_memory_dump", func(t *testing.T) {
 		assertJavaMatrixMemoryDump(t, ctx, env, actor, site.ID)
 	})
@@ -1364,41 +1361,6 @@ func assertJavaMatrixArchivePack(t *testing.T, ctx context.Context, env *testEnv
 	}
 }
 
-func assertJavaMatrixEgressProbe(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
-	t.Helper()
-	resp, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{
-		"protocol": "tcp", "host": "127.0.0.1", "port": "1", "timeout_ms": "500",
-	}, 20000)
-	if err != nil {
-		t.Fatalf("ExecBuiltinPlugin(net.egress_probe tcp): %v", err)
-	}
-	if resp.Result["ok"] != "1" || resp.Result["reachable"] == "" {
-		t.Fatalf("egress tcp probe missing result fields: %+v", resp.Result)
-	}
-	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{
-		"protocol": "udp", "host": "127.0.0.1", "port": "1", "timeout_ms": "300", "expect_response": "0",
-	}, 20000)
-	if err != nil || resp.Result["ok"] != "1" {
-		t.Fatalf("egress udp probe failed: resp=%+v err=%v", resp, err)
-	}
-	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{
-		"protocol": "icmp", "host": "127.0.0.1", "timeout_ms": "1000",
-	}, 20000)
-	if err != nil || resp.Result["ok"] != "1" || resp.Result["reachable"] == "" {
-		t.Fatalf("egress icmp probe failed: resp=%+v err=%v", resp, err)
-	}
-	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{
-		"protocol": "dns", "name": "localhost", "qtype": "A", "timeout_ms": "2000",
-	}, 20000)
-	if err != nil || resp.Result["ok"] != "1" || resp.Result["reachable"] != "1" {
-		t.Fatalf("egress dns system resolver probe failed: resp=%+v err=%v", resp, err)
-	}
-	resp, err = env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDEgressProbe, map[string]string{"protocol": "bogus", "host": "127.0.0.1"}, 20000)
-	if err != nil || resp == nil || resp.Result["ok"] != "0" || resp.Result["error_code"] != "invalid_argument" {
-		t.Fatalf("egress invalid protocol expected invalid_argument, got resp=%+v err=%v", resp, err)
-	}
-}
-
 func assertJavaMatrixMemoryDump(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
 	t.Helper()
 	path := fmt.Sprintf("/tmp/noone-heap-%d.hprof", time.Now().UnixNano())
@@ -1535,7 +1497,6 @@ func assertJavaMatrixPluginLifecycle(
 		assets.PluginIDJavaContainer,
 		assets.PluginIDArchivePack,
 		assets.PluginIDRecon,
-		assets.PluginIDEgressProbe,
 		assets.PluginIDMemoryDump,
 		assets.PluginIDBytecodeLoader,
 		assets.PluginIDShiroKey,

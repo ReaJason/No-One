@@ -479,6 +479,13 @@ function runReconChecks(source, label) {
   assert(bulkByName[fixture.dns_alpha_name].status === 'ok' && bulkByName[fixture.dns_alpha_name].answers.some(ans => ans.data === fixture.dns_alpha_ipv4), label + ' dns bulk alpha mismatch');
   assert(bulkByName[fixture.dns_beta_name].status === 'ok' && bulkByName[fixture.dns_beta_name].answers.some(ans => ans.data === fixture.dns_beta_ipv4), label + ' dns bulk beta mismatch');
   assert(bulkByName[fixture.dns_missing_name].status === 'nxdomain', label + ' dns bulk missing mismatch');
+  const systemDns = callRecon(runner, { a: 'dns_query', n: 'localhost', rt: 'A', rm: 'system', t: '1000' });
+  assert(systemDns.resolver_mode === 'system' && systemDns.method === 'system_resolver', label + ' dns system mode mismatch: ' + JSON.stringify(systemDns));
+  assert(systemDns.server === '' && systemDns.server_port === 0 && systemDns.status === 'ok', label + ' dns system resolver metadata mismatch: ' + JSON.stringify(systemDns));
+  assert(Array.isArray(systemDns.addresses) && systemDns.addresses.length > 0 && systemDns.address_count === systemDns.addresses.length, label + ' dns system addresses mismatch: ' + JSON.stringify(systemDns));
+  const systemBulk = callRecon(runner, { a: 'dns_bulk', ns: JSON.stringify(['localhost']), rt: 'A', rm: 'system', c: '1', t: '1000' });
+  assert(systemBulk.resolver_mode === 'system' && systemBulk.method === 'system_resolver' && systemBulk.server === '' && systemBulk.server_port === 0, label + ' dns bulk system metadata mismatch: ' + JSON.stringify(systemBulk));
+  assert(systemBulk.total === 1 && systemBulk.resolved === 1 && systemBulk.results[0].address_count > 0, label + ' dns bulk system result mismatch: ' + JSON.stringify(systemBulk));
 
   const udpEcho = callRecon(runner, { a: 'udp_probe', h: fixtureHost, p: String(fixture.udp_echo_port), ph: '68656c6c6f', t: '800', m: '4096' });
   assert(udpEcho.status === 'responded' && udpEcho.response_hex === '6563686f3a68656c6c6f' && udpEcho.response_text === 'echo:hello', label + ' udp probe echo mismatch ' + JSON.stringify(udpEcho));
@@ -486,6 +493,16 @@ function runReconChecks(source, label) {
   assert(udpEmpty.status === 'responded' && udpEmpty.sent_bytes === 0 && udpEmpty.response_hex === '6563686f3a', label + ' udp probe empty mismatch ' + JSON.stringify(udpEmpty));
   const udpSilent = callRecon(runner, { a: 'udp_probe', h: fixtureHost, p: String(fixture.udp_silent_port), ph: '68656c6c6f', t: '200', m: '4096' });
   assert(udpSilent.status === 'no_response' && udpSilent.error_code === 'timeout', label + ' udp probe silent mismatch ' + JSON.stringify(udpSilent));
+  const udpSent = callRecon(runner, { a: 'udp_probe', h: fixtureHost, p: String(fixture.udp_echo_port), ph: '68656c6c6f', er: '0', t: '800', m: '4096' });
+  assert(udpSent.status === 'sent' && udpSent.expect_response === false && udpSent.response_received === false && udpSent.response_bytes === 0, label + ' udp probe fire-and-forget mismatch ' + JSON.stringify(udpSent));
+
+  const tcp = callRecon(runner, { a: 'tcp_probe', h: fixtureHost, p: String(fixture.http_banner_port), t: '2000', m: '4096' });
+  assert(tcp.status === 'connected' && tcp.reachable === true && tcp.connected === true && tcp.read_response === true, label + ' tcp probe connection mismatch ' + JSON.stringify(tcp));
+  assert(typeof tcp.response_text === 'string' && tcp.response_text.indexOf('HTTP/1.1 200 OK') >= 0, label + ' tcp probe response mismatch ' + JSON.stringify(tcp));
+
+  const icmp = callRecon(runner, { a: 'icmp_probe', h: '127.0.0.1', t: '1000' });
+  assert(icmp.action === 'icmp_probe' && icmp.host === '127.0.0.1' && typeof icmp.reachable === 'boolean', label + ' icmp probe result mismatch ' + JSON.stringify(icmp));
+  assert(typeof icmp.status === 'string' && icmp.status.length > 0 && typeof icmp.method === 'string' && icmp.method.length > 0 && icmp.output_truncated === false, label + ' icmp probe metadata mismatch ' + JSON.stringify(icmp));
 
   const smb = callRecon(runner, { a: 'smb_probe', h: fixtureHost, p: String(fixture.smb_port), t: '2000' });
   assert(smb.status === 'ok' && smb.dialect === fixture.smb2_dialect && smb.dialect_id === 0x0302, label + ' smb2 dialect mismatch ' + JSON.stringify(smb));
@@ -598,4 +615,4 @@ const reconEnhanceUdpOffMap = parseBridgeLines(reconEnhanceUdpOff.stdout);
 assert(reconEnhanceUdpOffMap.ok === '1', 'recon bridge udp-disabled scan failed: ' + reconEnhanceUdpOff.stdout);
 assert(JSON.parse(reconEnhanceUdpOffMap.bn).length === 1 && JSON.parse(reconEnhanceUdpOffMap.fp).length === 0 && JSON.parse(reconEnhanceUdpOffMap.ur).length === 0 && reconEnhanceUdpOffMap.u === '', 'recon bridge udp-disabled output mismatch: ' + reconEnhanceUdpOff.stdout);
 
-console.log('Verified Classic ASP JScript bridge args, real C# bridges, fixture port_scan enhanced protocols and 7 net.recon actions (' + (portScanScripts.length + 1) + ' port_scan variants, ' + reconScripts.length + ' recon variants)');
+console.log('Verified Classic ASP JScript bridge args, real C# bridges, fixture port_scan enhanced protocols and 9 net.recon actions (' + (portScanScripts.length + 1) + ' port_scan variants, ' + reconScripts.length + ' recon variants)');

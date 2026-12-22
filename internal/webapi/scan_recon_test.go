@@ -172,6 +172,18 @@ func webAPIReconSuccessHandler(action string) map[string]any {
 			"status": "noerror", "rcode": 0, "rcode_name": "NOERROR", "truncated": false, "duration_ms": 3,
 			"answers": []map[string]any{{"name": "a.example", "type": "A", "ttl": 30, "data": "192.0.2.1"}},
 		}
+	case recon.ActionTCPProbe:
+		result = map[string]any{
+			"status": "connected", "reachable": true, "connected": true, "latency_ms": 2,
+			"local_address": "127.0.0.1:40000", "sent_bytes": 4, "response_bytes": 4,
+			"response_text": "PONG", "response_truncated": false, "duration_ms": 4,
+		}
+	case recon.ActionICMPProbe:
+		result = map[string]any{
+			"status": "reachable", "reachable": true, "method": "system_ping",
+			"output": "Reply from 127.0.0.1", "output_truncated": false, "exit_code": 0,
+			"latency_ms": 1, "duration_ms": 2,
+		}
 	case recon.ActionUDPProbe:
 		result = map[string]any{
 			"port": 53, "status": "responded", "sent_bytes": 4, "response_bytes": 4,
@@ -856,7 +868,7 @@ func TestWebAPIPortScanHistoryFiltersAndExports(t *testing.T) {
 	}
 }
 
-func TestWebAPIReconSevenEndpointsOpsHeadersAndErrors(t *testing.T) {
+func TestWebAPIReconNineEndpointsOpsHeadersAndErrors(t *testing.T) {
 	srv, svc, token := newTestServer(t)
 	h := srv.Handler()
 	var mu sync.Mutex
@@ -885,6 +897,14 @@ func TestWebAPIReconSevenEndpointsOpsHeadersAndErrors(t *testing.T) {
 		{
 			"dns query", "/recon/dns-query", `{"name":"a.example","record_type":"A"}`,
 			recon.ActionDNSQuery, opsec.OperationDNSQuery, "status", "noerror",
+		},
+		{
+			"tcp probe", "/recon/tcp-probe", `{"host":"127.0.0.1","port":80,"payload_text":"PING"}`,
+			recon.ActionTCPProbe, opsec.OperationTCPProbe, "status", "connected",
+		},
+		{
+			"icmp probe", "/recon/icmp-probe", `{"host":"127.0.0.1","timeout_ms":500}`,
+			recon.ActionICMPProbe, opsec.OperationICMPProbe, "status", "reachable",
 		},
 		{
 			"udp probe", "/recon/udp-probe", `{"host":"127.0.0.1","port":53,"payload_text":"PING"}`,
@@ -949,6 +969,10 @@ func TestWebAPIReconSevenEndpointsOpsHeadersAndErrors(t *testing.T) {
 		{"/recon/dns-bulk", `{"names":["a.example"],"record_type":"BOGUS"}`, "invalid_record_type"},
 		{"/recon/dns-query", `{"name":""}`, "invalid_name"},
 		{"/recon/dns-query", `{"name":"a.example","server":"bad server"}`, "invalid_server"},
+		{"/recon/dns-query", `{"name":"a.example","resolver_mode":"system","server":"8.8.8.8"}`, "invalid_resolver_mode"},
+		{"/recon/tcp-probe", `{"host":"127.0.0.1"}`, "invalid_port"},
+		{"/recon/tcp-probe", `{"host":"127.0.0.1","port":80,"payload_hex":"zz"}`, "invalid_payload"},
+		{"/recon/icmp-probe", `{}`, "invalid_host"},
 		{"/recon/udp-probe", `{"host":"127.0.0.1"}`, "invalid_port"},
 		{"/recon/udp-probe", `{"host":"127.0.0.1","port":53,"payload_hex":"zz"}`, "invalid_payload"},
 		{"/recon/smb-probe", `{}`, "invalid_host"},
@@ -1000,6 +1024,16 @@ func TestWebAPIReconSevenEndpointsOpsHeadersAndErrors(t *testing.T) {
 				"status": "ok", "runtime": "nodejs", "cache_mode": "vm_context", "duration_ms": int64(5),
 				"data": map[string]any{"ok": "0", "error_code": "query_timeout", "error_message": "query timed out"},
 			}
+		case recon.ActionTCPProbe:
+			return map[string]any{
+				"status": "ok", "runtime": "nodejs", "cache_mode": "vm_context", "duration_ms": int64(5),
+				"data": map[string]any{"ok": "0", "error_code": "connection_refused", "error_message": "connection refused"},
+			}
+		case recon.ActionICMPProbe:
+			return map[string]any{
+				"status": "ok", "runtime": "nodejs", "cache_mode": "vm_context", "duration_ms": int64(5),
+				"data": map[string]any{"ok": "0", "error_code": "ping_failed", "error_message": "ping failed"},
+			}
 		case recon.ActionUDPProbe:
 			return map[string]any{
 				"status": "ok", "runtime": "nodejs", "cache_mode": "vm_context", "duration_ms": int64(5),
@@ -1039,6 +1073,8 @@ func TestWebAPIReconSevenEndpointsOpsHeadersAndErrors(t *testing.T) {
 	}{
 		{"/recon/dns-bulk", `{"names":["a.example"]}`, http.StatusBadGateway, "plugin_exec_failed", opsec.OperationDNSBulk},
 		{"/recon/dns-query", `{"name":"a.example"}`, http.StatusGatewayTimeout, "query_timeout", opsec.OperationDNSQuery},
+		{"/recon/tcp-probe", `{"host":"127.0.0.1","port":80}`, http.StatusBadGateway, "connection_refused", opsec.OperationTCPProbe},
+		{"/recon/icmp-probe", `{"host":"127.0.0.1"}`, http.StatusBadGateway, "ping_failed", opsec.OperationICMPProbe},
 		{"/recon/udp-probe", `{"host":"127.0.0.1","port":53}`, http.StatusBadGateway, "dns_error", opsec.OperationUDPProbe},
 		{"/recon/smb-probe", `{"host":"127.0.0.1","timeout_ms":500}`, http.StatusGatewayTimeout, "timeout", opsec.OperationSMBProbe},
 		{"/recon/netbios-probe", `{"host":"127.0.0.1","timeout_ms":500}`, http.StatusBadGateway, "scan_failed", opsec.OperationNetBIOSProbe},

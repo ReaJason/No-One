@@ -1,5 +1,6 @@
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.FileReader;
 import java.io.BufferedReader;
 import java.io.InputStream;
@@ -9,8 +10,10 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.NoRouteToHostException;
 import java.net.PortUnreachableException;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.text.SimpleDateFormat;
@@ -19,12 +22,17 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.Hashtable;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.TimeZone;
 
 public final class ReconPlugin {
     private static final Random RND = new Random();
+    private static final int MAX_SYSTEM_ADDRESSES = 64;
+    private static final int MAX_TCP_PAYLOAD_BYTES = 1048576;
+    private static final int MAX_PING_OUTPUT_CHARS = 2000;
+    private static final int PING_CAPTURE_BYTES = 16384;
     private static final String[] QTYPE_NAMES = {"A","NS","CNAME","SOA","PTR","MX","TXT","AAAA","SRV","ANY","TYPE252","TYPE253","TYPE254","TYPE255","TYPE256","CAA"};
     private static final int[] QTYPE_IDS = {1,2,5,6,12,15,16,28,33,255,257};
     private static final String[] QTYPE_LABELS = {"A","NS","CNAME","SOA","PTR","MX","TXT","AAAA","SRV","ANY","CAA"};
@@ -54,6 +62,8 @@ public final class ReconPlugin {
             if ("dns_query".equals(action)) resultJson = handleDnsQuery(args);
             else if ("dns_bulk".equals(action)) resultJson = handleDnsBulk(args);
             else if ("udp_probe".equals(action)) resultJson = handleUdpProbe(args);
+            else if ("tcp_probe".equals(action)) resultJson = handleTcpProbe(args);
+            else if ("icmp_probe".equals(action)) resultJson = handleIcmpProbe(args);
             else if ("smb_probe".equals(action)) resultJson = handleSmbProbe(args);
             else if ("netbios_probe".equals(action)) resultJson = handleNetbiosProbe(args);
             else if ("oxid_probe".equals(action)) resultJson = handleOxidProbe(args);
@@ -79,20 +89,34 @@ public final class ReconPlugin {
 
     private static String handleDnsQuery(Map args) {
         String name = argStr(args, "n", "").trim();
-        String rt = argStr(args, "rt", "A").trim().toUpperCase();
+        String rt = argStr(args, "rt", "A").trim().toUpperCase(Locale.ENGLISH);
+        String mode = argStr(args, "rm", "dns").trim().toLowerCase(Locale.ENGLISH);
         String server = argStr(args, "s", "").trim();
-        int port = argInt(args, "sp", 53);
+        String spRaw = argStr(args, "sp", "").trim();
         int timeout = Math.max(100, argInt(args, "t", 3000));
         if (name.length() == 0) return "ERR:invalid_name|DNS name is required";
+        if (!"dns".equals(mode) && !"system".equals(mode)) {
+            return "ERR:invalid_resolver_mode|resolver_mode must be dns or system";
+        }
+        int port;
+        if ("system".equals(mode)) {
+            port = spRaw.length() == 0 ? 0 : argInt(args, "sp", -1);
+            if (server.length() > 0 || port != 0) {
+                return "ERR:invalid_resolver_mode|server and server_port cannot be set when resolver_mode is system";
+            }
+        } else {
+            port = spRaw.length() == 0 ? 53 : argInt(args, "sp", 53);
+        }
         long t0 = nowMs();
-        Map r = dnsQueryCore(name, rt, server, port, timeout);
+        Map r = dnsQueryCore(name, rt, server, port, timeout, mode);
         if ("net_disabled".equals(r.get("errorCode"))) return "ERR:net_disabled|" + r.get("errorMessage");
         return dnsResultJson(r, t0);
     }
 
     private static Map newDnsResult() {
         Map m = new HashMap();
-        m.put("query", ""); m.put("recordType", "A"); m.put("server", ""); m.put("serverPort", Integer.valueOf(53));
+        m.put("query", ""); m.put("recordType", "A"); m.put("resolverMode", "dns"); m.put("method", "dns_udp");
+        m.put("server", ""); m.put("serverPort", Integer.valueOf(53));
         m.put("status", "error"); m.put("rcode", Integer.valueOf(0)); m.put("truncated", Boolean.FALSE);
         m.put("durationMs", Integer.valueOf(0)); m.put("rawHex", ""); m.put("errorCode", ""); m.put("errorMessage", "");
         m.put("rcodeName", ""); m.put("answers", new ArrayList()); m.put("authorities", new ArrayList()); m.put("additionals", new ArrayList());
@@ -117,12 +141,18 @@ public final class ReconPlugin {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"action\":\"dns_query\",\"query\":"); jstr(sb, dnsStr(r, "query"));
         sb.append(",\"record_type\":"); jstr(sb, dnsStr(r, "recordType"));
+        sb.append(",\"resolver_mode\":"); jstr(sb, dnsStr(r, "resolverMode"));
+        sb.append(",\"method\":"); jstr(sb, dnsStr(r, "method"));
         sb.append(",\"server\":"); jstr(sb, dnsStr(r, "server"));
         sb.append(",\"server_port\":").append(dnsInt(r, "serverPort"));
         sb.append(",\"status\":"); jstr(sb, dnsStr(r, "status"));
         sb.append(",\"rcode\":").append(dnsInt(r, "rcode"));
         sb.append(",\"rcode_name\":"); jstr(sb, dnsStr(r, "rcodeName"));
         sb.append(",\"answers\":"); recordList(sb, (List) r.get("answers"));
+        if (r.get("addresses") instanceof List) {
+            sb.append(",\"addresses\":"); stringListJson(sb, (List) r.get("addresses"));
+            sb.append(",\"address_count\":").append(dnsInt(r, "addressCount"));
+        }
         sb.append(",\"authorities\":"); recordList(sb, (List) r.get("authorities"));
         sb.append(",\"additionals\":"); recordList(sb, (List) r.get("additionals"));
         sb.append(",\"truncated\":").append(dnsBool(r, "truncated") ? "true" : "false");
@@ -152,6 +182,17 @@ public final class ReconPlugin {
                 jstr(sb, rec[5]);
             }
             sb.append("}");
+        }
+        sb.append("]");
+    }
+
+    private static void stringListJson(StringBuilder sb, List list) {
+        sb.append("[");
+        if (list != null) {
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) sb.append(',');
+                jstr(sb, String.valueOf(list.get(i)));
+            }
         }
         sb.append("]");
     }
@@ -444,7 +485,60 @@ public final class ReconPlugin {
         }
     }
 
-    private static Map dnsQueryCore(String name, String rt, String serverRaw, int port, int timeoutMs) {
+    private static Map dnsSystemCore(String name, String rt, int timeoutMs) {
+        long t0 = nowMs();
+        Map result = newDnsResult();
+        String rtype = rt.toUpperCase(Locale.ENGLISH);
+        String qname = name;
+        while (qname.endsWith(".")) qname = qname.substring(0, qname.length() - 1);
+        List addresses = new ArrayList();
+        result.put("query", qname);
+        result.put("recordType", rtype);
+        result.put("resolverMode", "system");
+        result.put("method", "system_resolver");
+        result.put("server", "");
+        result.put("serverPort", Integer.valueOf(0));
+        result.put("addresses", addresses);
+        result.put("addressCount", Integer.valueOf(0));
+        try {
+            InetAddress[] found = InetAddress.getAllByName(qname);
+            if (found != null) {
+                for (int i = 0; i < found.length && addresses.size() < MAX_SYSTEM_ADDRESSES; i++) {
+                    if (found[i] == null) continue;
+                    String addr = found[i].getHostAddress();
+                    if (addr == null) continue;
+                    addr = cap(addr, 200);
+                    if (addr.length() == 0 || addresses.contains(addr)) continue;
+                    addresses.add(addr);
+                }
+            }
+            result.put("addressCount", Integer.valueOf(addresses.size()));
+            if (addresses.isEmpty()) {
+                result.put("errorCode", "resolve_failed");
+                result.put("errorMessage", "resolver returned no addresses for " + cap(qname, 200));
+            } else {
+                result.put("status", "ok");
+                result.put("rcode", Integer.valueOf(0));
+                result.put("rcodeName", "NOERROR");
+                List answers = (List) result.get("answers");
+                for (int i = 0; i < addresses.size(); i++) {
+                    String addr = (String) addresses.get(i);
+                    String type = addr.indexOf(':') >= 0 ? "AAAA" : "A";
+                    answers.add(new String[] { qname, type, "IN", "0", addr });
+                }
+            }
+        } catch (Throwable t) {
+            result.put("addresses", new ArrayList());
+            result.put("addressCount", Integer.valueOf(0));
+            result.put("errorCode", "resolve_failed");
+            result.put("errorMessage", describe(t));
+        }
+        result.put("durationMs", Integer.valueOf((int) (nowMs() - t0)));
+        return result;
+    }
+
+    private static Map dnsQueryCore(String name, String rt, String serverRaw, int port, int timeoutMs, String resolverMode) {
+        if ("system".equals(resolverMode)) return dnsSystemCore(name, rt, timeoutMs);
         long t0 = nowMs();
         Map result = newDnsResult();
         String server = serverRaw.length() > 0 ? serverRaw : serverDefault();
@@ -456,7 +550,7 @@ public final class ReconPlugin {
         int id = RND.nextInt(65536);
         byte[] query = buildDnsQuery(id, qname, qtype);
         byte[] resp = null;
-        Map udp = udpExchange(server, port, query, timeoutMs);
+        Map udp = udpExchange(server, port, query, timeoutMs, true);
         String ustatus = dnsStr(udp, "status");
         if ("no_response".equals(ustatus)) {
             result.put("status", "timeout"); result.put("errorCode", "dns_timeout"); result.put("errorMessage", "DNS query timed out");
@@ -516,16 +610,32 @@ public final class ReconPlugin {
         String raw = argStr(args, "ns", "[]");
         List names = parseJsonStringArray(raw);
         if (names == null) return "ERR:invalid_names|names must be a JSON array";
-        String rt = argStr(args, "rt", "A").trim().toUpperCase();
-        String server = argStr(args, "s", "").trim();
-        if (server.length() == 0) server = serverDefault();
-        int port = argInt(args, "sp", 53);
+        String rt = argStr(args, "rt", "A").trim().toUpperCase(Locale.ENGLISH);
+        String mode = argStr(args, "rm", "dns").trim().toLowerCase(Locale.ENGLISH);
+        if (!"dns".equals(mode) && !"system".equals(mode)) {
+            return "ERR:invalid_resolver_mode|resolver_mode must be dns or system";
+        }
+        String serverRaw = argStr(args, "s", "").trim();
+        String spRaw = argStr(args, "sp", "").trim();
+        String server;
+        int port;
+        if ("system".equals(mode)) {
+            port = spRaw.length() == 0 ? 0 : argInt(args, "sp", -1);
+            if (serverRaw.length() > 0 || port != 0) {
+                return "ERR:invalid_resolver_mode|server and server_port cannot be set when resolver_mode is system";
+            }
+            server = "";
+            port = 0;
+        } else {
+            server = serverRaw.length() == 0 ? serverDefault() : serverRaw;
+            port = spRaw.length() == 0 ? 53 : argInt(args, "sp", 53);
+        }
         int timeout = Math.max(100, argInt(args, "t", 3000));
         StringBuilder items = new StringBuilder();
         int resolved = 0;
         for (int i = 0; i < names.size(); i++) {
             String name = (String) names.get(i);
-            Map q = dnsQueryCore(name, rt, server, port, timeout);
+            Map q = dnsQueryCore(name, rt, server, port, timeout, mode);
             if ("net_disabled".equals(q.get("errorCode"))) return "ERR:net_disabled|" + q.get("errorMessage");
             if ("ok".equals(q.get("status"))) resolved++;
             if (i > 0) items.append(',');
@@ -535,6 +645,10 @@ public final class ReconPlugin {
             items.append(",\"rcode\":").append(dnsInt(q, "rcode"));
             items.append(",\"rcode_name\":"); jstr(items, dnsStr(q, "rcodeName"));
             items.append(",\"answers\":"); recordList(items, (List) q.get("answers"));
+            if ("system".equals(mode)) {
+                items.append(",\"addresses\":"); stringListJson(items, (List) q.get("addresses"));
+                items.append(",\"address_count\":").append(dnsInt(q, "addressCount"));
+            }
             items.append(",\"duration_ms\":").append(dnsInt(q, "durationMs"));
             if (dnsStr(q, "errorCode").length() > 0) { items.append(",\"error_code\":"); jstr(items, dnsStr(q, "errorCode")); }
             if (dnsStr(q, "errorMessage").length() > 0) { items.append(",\"error_message\":"); jstr(items, dnsStr(q, "errorMessage")); }
@@ -542,6 +656,8 @@ public final class ReconPlugin {
         }
         StringBuilder sb = new StringBuilder();
         sb.append("{\"action\":\"dns_bulk\",\"record_type\":"); jstr(sb, rt);
+        sb.append(",\"resolver_mode\":"); jstr(sb, mode);
+        sb.append(",\"method\":"); jstr(sb, "system".equals(mode) ? "system_resolver" : "dns_udp");
         sb.append(",\"server\":"); jstr(sb, server);
         sb.append(",\"server_port\":").append(port);
         sb.append(",\"total\":").append(names.size());
@@ -600,7 +716,7 @@ public final class ReconPlugin {
         return m;
     }
 
-    private static Map udpExchange(String host, int port, byte[] payload, int timeoutMs) {
+    private static Map udpExchange(String host, int port, byte[] payload, int timeoutMs, boolean expectResponse) {
         Map out = newUdpOutcome();
         DatagramSocket sock = null;
         try {
@@ -612,6 +728,10 @@ public final class ReconPlugin {
             } else {
                 sock.connect(addr, port);
                 sock.send(new DatagramPacket(payload, payload.length));
+            }
+            if (!expectResponse) {
+                out.put("status", "sent");
+                return out;
             }
             byte[] buf = new byte[65536];
             DatagramPacket recv = new DatagramPacket(buf, buf.length);
@@ -626,8 +746,12 @@ public final class ReconPlugin {
         } catch (Throwable t) {
             out.put("status", "error");
             String msg = String.valueOf(t.getMessage());
-            out.put("errorCode", msg.toLowerCase().indexOf("permission") >= 0 ? "net_disabled" : "udp_error");
-            out.put("errorMessage", t.getClass().getSimpleName() + ": " + msg);
+            String low = msg.toLowerCase(Locale.ENGLISH);
+            String code = "udp_error";
+            if (t instanceof UnknownHostException) code = "resolve_failed";
+            else if (low.indexOf("permission") >= 0) code = "net_disabled";
+            out.put("errorCode", code);
+            out.put("errorMessage", describe(t));
         } finally { if (sock != null) try { sock.close(); } catch (Throwable ignored) {} }
         return out;
     }
@@ -636,6 +760,7 @@ public final class ReconPlugin {
         String host = argStr(args, "h", "").trim();
         int port = argInt(args, "p", 0);
         String ph = argStr(args, "ph", "").trim();
+        boolean expectResponse = argBool(args, "er", true);
         int timeout = Math.max(50, argInt(args, "t", 1500));
         int maxBytes = Math.max(64, Math.min(65536, argInt(args, "m", 4096)));
         if (host.length() == 0) return "ERR:invalid_host|host is required";
@@ -644,13 +769,15 @@ public final class ReconPlugin {
         try { payload = ph.length() == 0 ? new byte[0] : hexDecode(ph); }
         catch (Throwable t) { return "ERR:invalid_payload|payload hex is invalid"; }
         long t0 = nowMs();
-        Map u = udpExchange(host, port, payload, timeout);
+        Map u = udpExchange(host, port, payload, timeout, expectResponse);
         String ustatus = dnsStr(u, "status");
         if ("error".equals(ustatus) && "net_disabled".equals(dnsStr(u, "errorCode"))) return "ERR:net_disabled|" + dnsStr(u, "errorMessage");
         StringBuilder sb = new StringBuilder();
         sb.append("{\"action\":\"udp_probe\",\"host\":"); jstr(sb, host);
         sb.append(",\"port\":").append(port);
         sb.append(",\"status\":"); jstr(sb, ustatus);
+        sb.append(",\"expect_response\":").append(expectResponse ? "true" : "false");
+        sb.append(",\"response_received\":").append("responded".equals(ustatus) ? "true" : "false");
         sb.append(",\"sent_hex\":"); jstr(sb, hex(payload));
         sb.append(",\"sent_bytes\":").append(payload.length);
         if ("responded".equals(ustatus)) {
@@ -663,18 +790,461 @@ public final class ReconPlugin {
             sb.append(",\"response_text\":"); jstr(sb, text);
             sb.append(",\"response_bytes\":").append(data.length);
             if (dnsStr(u, "source").length() > 0) { sb.append(",\"source\":"); jstr(sb, dnsStr(u, "source")); }
+        } else if ("sent".equals(ustatus)) {
+            sb.append(",\"response_hex\":\"\",\"response_base64\":\"\",\"response_text\":\"\",\"response_bytes\":0");
         } else if ("no_response".equals(ustatus)) {
-            sb.append(",\"response_bytes\":0");
+            sb.append(",\"response_hex\":\"\",\"response_base64\":\"\",\"response_text\":\"\",\"response_bytes\":0");
             sb.append(",\"error_code\":\"timeout\",\"error_message\":");
             jstr(sb, dnsStr(u, "errorMessage"));
         } else {
-            sb.append(",\"response_bytes\":0");
+            sb.append(",\"response_hex\":\"\",\"response_base64\":\"\",\"response_text\":\"\",\"response_bytes\":0");
             sb.append(",\"error_code\":"); jstr(sb, dnsStr(u, "errorCode"));
             sb.append(",\"error_message\":"); jstr(sb, dnsStr(u, "errorMessage"));
         }
         sb.append(",\"service\":"); jstr(sb, udpService(port));
         sb.append(",\"duration_ms\":").append(nowMs() - t0).append("}");
         return sb.toString();
+    }
+
+    private static String handleTcpProbe(Map args) {
+        String host = argStr(args, "h", "").trim();
+        int port = argInt(args, "p", 0);
+        String ph = argStr(args, "ph", "");
+        boolean readResponse = argBool(args, "rr", true);
+        int timeoutMs = Math.max(100, Math.min(15000, argInt(args, "t", 3000)));
+        int maxBytes = Math.max(64, Math.min(65536, argInt(args, "m", 8192)));
+        if (host.length() == 0) return "ERR:invalid_host|host is required";
+        if (port < 1 || port > 65535) return "ERR:invalid_port|port is required";
+        byte[] payload;
+        try { payload = ph.length() == 0 ? new byte[0] : hexDecode(ph); }
+        catch (Throwable t) { return "ERR:invalid_payload|payload hex is invalid"; }
+        if (payload.length > MAX_TCP_PAYLOAD_BYTES) {
+            return "ERR:invalid_payload|payload exceeds maximum (" + MAX_TCP_PAYLOAD_BYTES + " bytes)";
+        }
+        long t0 = nowMs();
+        long deadline = t0 + (long) timeoutMs;
+        String status = "error";
+        boolean reachable = false;
+        boolean connected = false;
+        long latency = 0;
+        String localAddress = "";
+        String errCode = "";
+        String errMsg = "";
+        byte[] response = new byte[0];
+        boolean responseTruncated = false;
+        Socket sock = new Socket();
+        try {
+            try {
+                InetAddress addr = InetAddress.getByName(host);
+                sock.connect(new InetSocketAddress(addr, port), timeoutMs);
+                connected = true;
+            } catch (Throwable t) {
+                status = tcpFailureStatus(t);
+                errCode = tcpFailureCode(t);
+                errMsg = describe(t);
+                latency = nowMs() - t0;
+            }
+            if (connected) {
+                status = "connected";
+                reachable = true;
+                latency = nowMs() - t0;
+                try {
+                    InetAddress la = sock.getLocalAddress();
+                    int lp = sock.getLocalPort();
+                    if (la != null && lp > 0) {
+                        String addrText = la.getHostAddress();
+                        if (addrText != null && addrText.length() > 0) localAddress = addrText + ":" + lp;
+                    }
+                } catch (Throwable ignored) {}
+                boolean writeOk = true;
+                if (payload.length > 0) {
+                    try {
+                        OutputStream os = sock.getOutputStream();
+                        os.write(payload);
+                        os.flush();
+                    } catch (Throwable wt) {
+                        writeOk = false;
+                        errCode = "write_failed";
+                        errMsg = describe(wt);
+                    }
+                }
+                if (writeOk && readResponse) {
+                    long remaining = deadline - nowMs();
+                    if (remaining <= 0) {
+                        errCode = "read_timeout";
+                        errMsg = "timed out waiting for response after " + timeoutMs + " ms";
+                    } else {
+                        Object[] readResult = readTcpResponse(sock, maxBytes, deadline, timeoutMs);
+                        response = (byte[]) readResult[0];
+                        responseTruncated = ((Boolean) readResult[1]).booleanValue();
+                        String rc = (String) readResult[2];
+                        String rm = (String) readResult[3];
+                        if (rc.length() > 0) {
+                            errCode = rc;
+                            errMsg = rm;
+                        }
+                    }
+                }
+            }
+        } finally {
+            closeQuietly(sock);
+        }
+        long duration = nowMs() - t0;
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"action\":\"tcp_probe\",\"host\":"); jstr(sb, host);
+        sb.append(",\"port\":").append(port);
+        sb.append(",\"status\":"); jstr(sb, status);
+        sb.append(",\"reachable\":").append(reachable ? "true" : "false");
+        sb.append(",\"connected\":").append(connected ? "true" : "false");
+        sb.append(",\"latency_ms\":").append(latency);
+        sb.append(",\"local_address\":"); jstr(sb, localAddress);
+        sb.append(",\"sent_hex\":"); jstr(sb, hex(payload));
+        sb.append(",\"sent_bytes\":").append(payload.length);
+        sb.append(",\"read_response\":").append(readResponse ? "true" : "false");
+        sb.append(",\"response_hex\":"); jstr(sb, hex(response));
+        sb.append(",\"response_base64\":"); jstr(sb, base64(response));
+        sb.append(",\"response_text\":"); jstr(sb, decodeUtf8(response));
+        sb.append(",\"response_bytes\":").append(response.length);
+        sb.append(",\"response_truncated\":").append(responseTruncated ? "true" : "false");
+        sb.append(",\"duration_ms\":").append(duration);
+        if (errCode.length() > 0) { sb.append(",\"error_code\":"); jstr(sb, errCode); }
+        if (errMsg.length() > 0) { sb.append(",\"error_message\":"); jstr(sb, errMsg); }
+        sb.append("}");
+        return sb.toString();
+    }
+
+    private static Object[] readTcpResponse(Socket sock, int maxBytes, long deadlineMs, int timeoutMs) {
+        ByteArrayOutputStream collected = new ByteArrayOutputStream();
+        boolean truncated = false;
+        String errCode = "";
+        String errMsg = "";
+        try {
+            InputStream in = sock.getInputStream();
+            byte[] buf = new byte[4096];
+            while (collected.size() < maxBytes) {
+                long rem = deadlineMs - nowMs();
+                if (rem <= 0) {
+                    if (collected.size() == 0) {
+                        errCode = "read_timeout";
+                        errMsg = "timed out waiting for response after " + timeoutMs + " ms";
+                    }
+                    break;
+                }
+                sock.setSoTimeout((int) Math.max(1L, Math.min(rem, 60000L)));
+                int want = Math.min(buf.length, maxBytes - collected.size());
+                int r;
+                try {
+                    r = in.read(buf, 0, want);
+                } catch (SocketTimeoutException ste) {
+                    if (collected.size() == 0) {
+                        errCode = "read_timeout";
+                        errMsg = "timed out waiting for response after " + timeoutMs + " ms";
+                    }
+                    break;
+                } catch (Throwable rt) {
+                    errCode = "read_failed";
+                    errMsg = describe(rt);
+                    break;
+                }
+                if (r <= 0) break;
+                collected.write(buf, 0, r);
+                if (collected.size() >= maxBytes) {
+                    truncated = true;
+                    break;
+                }
+            }
+        } catch (Throwable t) {
+            errCode = "read_failed";
+            errMsg = describe(t);
+        }
+        return new Object[] { collected.toByteArray(), Boolean.valueOf(truncated), errCode, errMsg };
+    }
+
+    private static String handleIcmpProbe(Map args) {
+        String host = argStr(args, "h", "").trim();
+        int timeoutMs = Math.max(100, Math.min(15000, argInt(args, "t", 3000)));
+        if (host.length() == 0) return "ERR:invalid_host|host is required";
+        long t0 = nowMs();
+        String osLow = System.getProperty("os.name", "").toLowerCase(Locale.ENGLISH);
+        int seconds = (timeoutMs + 999) / 1000;
+        if (seconds < 1) seconds = 1;
+        String[] cmd;
+        if (osLow.indexOf("windows") >= 0) {
+            cmd = new String[] { "ping", "-n", "1", "-w", String.valueOf(timeoutMs), host };
+        } else if (osLow.indexOf("mac") >= 0 || osLow.indexOf("darwin") >= 0 || osLow.indexOf("bsd") >= 0) {
+            cmd = new String[] { "ping", "-c", "1", "-t", String.valueOf(seconds), host };
+        } else {
+            cmd = new String[] { "ping", "-c", "1", "-W", String.valueOf(seconds), host };
+        }
+        Process proc = null;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        int exit = Integer.MIN_VALUE;
+        boolean haveExit = false;
+        boolean timedOut = false;
+        boolean started = false;
+        boolean pingFailed = false;
+        String pingErr = "";
+        try {
+            try {
+                ProcessBuilder pb = new ProcessBuilder(cmd);
+                pb.redirectErrorStream(true);
+                proc = pb.start();
+                started = true;
+                try { proc.getOutputStream().close(); } catch (Throwable ignored) {}
+                InputStream pin = proc.getInputStream();
+                long deadline = System.currentTimeMillis() + timeoutMs;
+                while (true) {
+                    try { drainAvailable(pin, captured, PING_CAPTURE_BYTES); } catch (Throwable ignored) {}
+                    try {
+                        exit = proc.exitValue();
+                        haveExit = true;
+                        break;
+                    } catch (IllegalThreadStateException running) {}
+                    if (System.currentTimeMillis() >= deadline) {
+                        timedOut = true;
+                        break;
+                    }
+                    try { Thread.sleep(15L); } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        timedOut = true;
+                        break;
+                    }
+                }
+                if (timedOut) {
+                    try { proc.destroy(); } catch (Throwable ignored) {}
+                    long until = System.currentTimeMillis() + 400L;
+                    while (System.currentTimeMillis() < until) {
+                        try { drainAvailable(pin, captured, PING_CAPTURE_BYTES); } catch (Throwable ignored) {}
+                        try {
+                            proc.exitValue();
+                            break;
+                        } catch (IllegalThreadStateException running) {}
+                        try { Thread.sleep(10L); } catch (InterruptedException ie2) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                    try { drainAvailable(pin, captured, PING_CAPTURE_BYTES); } catch (Throwable ignored) {}
+                } else {
+                    drainAfterExit(pin, captured, PING_CAPTURE_BYTES);
+                }
+            } catch (Throwable t) {
+                if (started) {
+                    pingFailed = true;
+                    pingErr = describe(t);
+                }
+            }
+            if (!started) {
+                return icmpFallbackJson(host, timeoutMs, t0);
+            }
+            if (pingFailed) {
+                long elapsed = nowMs() - t0;
+                return icmpJson(host, "error", false, "system_ping", "", false, -1, false, elapsed, elapsed, "ping_failed", pingErr);
+            }
+            byte[] raw = captured.toByteArray();
+            String output = decodeUtf8(raw).trim();
+            boolean outputTruncated = false;
+            if (output.length() > MAX_PING_OUTPUT_CHARS) {
+                output = output.substring(0, MAX_PING_OUTPUT_CHARS);
+                outputTruncated = true;
+            }
+            String lower = output.toLowerCase(Locale.ENGLISH);
+            long elapsed = nowMs() - t0;
+            if (!timedOut && pingSucceeded(exit, lower)) {
+                return icmpJson(host, "reachable", true, "system_ping", output, outputTruncated,
+                    exit, haveExit && !timedOut, elapsed, elapsed, "", "");
+            }
+            if (timedOut) {
+                return icmpJson(host, "timeout", false, "system_ping", output, outputTruncated,
+                    exit, false, elapsed, elapsed, "timeout", "ping did not complete within " + timeoutMs + " ms");
+            }
+            if (pingOutputResolveFailure(lower) || hostUnresolvable(host)) {
+                String msg = output.length() > 0 ? cap(output, 400) : "host could not be resolved";
+                return icmpJson(host, "resolve_failed", false, "system_ping", output, outputTruncated,
+                    exit, haveExit, elapsed, elapsed, "resolve_failed", msg);
+            }
+            String msg = output.length() > 0 ? cap(output, 400) : (haveExit ? "ping exit code " + exit : "ping failed");
+            return icmpJson(host, "unreachable", false, "system_ping", output, outputTruncated,
+                exit, haveExit, elapsed, elapsed, "unreachable", msg);
+        } finally {
+            cleanupProcess(proc);
+        }
+    }
+
+    private static String icmpFallbackJson(String host, int timeoutMs, long overallT0) {
+        long fbStart = nowMs();
+        String method = "inetaddress_isreachable";
+        InetAddress addr;
+        try {
+            addr = InetAddress.getByName(host);
+        } catch (Throwable t) {
+            long elapsed = nowMs() - fbStart;
+            return icmpJson(host, "resolve_failed", false, method, "", false, -1, false, elapsed, nowMs() - overallT0,
+                "resolve_failed", describe(t));
+        }
+        boolean reached = false;
+        Throwable err = null;
+        try {
+            reached = addr.isReachable(timeoutMs);
+        } catch (Throwable t) {
+            err = t;
+        }
+        long latency = nowMs() - fbStart;
+        long duration = nowMs() - overallT0;
+        if (reached) {
+            return icmpJson(host, "reachable", true, method, "", false, -1, false, latency, duration, "", "");
+        }
+        if (err != null) {
+            return icmpJson(host, "error", false, method, cap(describe(err), MAX_PING_OUTPUT_CHARS), false,
+                -1, false, latency, duration, "probe_failed", describe(err));
+        }
+        return icmpJson(host, "unreachable", false, method, "", false, -1, false, latency, duration,
+            "unreachable", "host did not respond to isReachable within " + timeoutMs + " ms");
+    }
+
+    private static String icmpJson(String host, String status, boolean reachable, String method,
+                                   String output, boolean outputTruncated, int exitCode, boolean includeExit,
+                                   long latencyMs, long durationMs, String errCode, String errMsg) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"action\":\"icmp_probe\",\"host\":"); jstr(sb, host);
+        sb.append(",\"status\":"); jstr(sb, status);
+        sb.append(",\"reachable\":").append(reachable ? "true" : "false");
+        sb.append(",\"method\":"); jstr(sb, method);
+        sb.append(",\"output\":"); jstr(sb, output);
+        sb.append(",\"output_truncated\":").append(outputTruncated ? "true" : "false");
+        if (includeExit) { sb.append(",\"exit_code\":").append(exitCode); }
+        sb.append(",\"latency_ms\":").append(latencyMs);
+        sb.append(",\"duration_ms\":").append(durationMs);
+        if (errCode.length() > 0) { sb.append(",\"error_code\":"); jstr(sb, errCode); }
+        if (errMsg.length() > 0) { sb.append(",\"error_message\":"); jstr(sb, errMsg); }
+        sb.append("}");
+        return sb.toString();
+    }
+
+    private static void drainAvailable(InputStream in, ByteArrayOutputStream sink, int capBytes) throws IOException {
+        byte[] buf = new byte[1024];
+        while (in.available() > 0) {
+            int n = in.read(buf);
+            if (n < 0) break;
+            int room = capBytes - sink.size();
+            if (room > 0) sink.write(buf, 0, n < room ? n : room);
+        }
+    }
+
+    private static void drainAfterExit(InputStream in, ByteArrayOutputStream sink, int capBytes) {
+        byte[] buf = new byte[1024];
+        long until = System.currentTimeMillis() + 500L;
+        int idle = 0;
+        while (System.currentTimeMillis() < until && idle < 3) {
+            try {
+                if (in.available() > 0) {
+                    int n = in.read(buf);
+                    if (n < 0) break;
+                    int room = capBytes - sink.size();
+                    if (room > 0) sink.write(buf, 0, n < room ? n : room);
+                    idle = 0;
+                } else {
+                    idle++;
+                    try { Thread.sleep(10L); } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            } catch (Throwable t) {
+                break;
+            }
+        }
+    }
+
+    private static void cleanupProcess(Process proc) {
+        if (proc == null) return;
+        try { proc.destroy(); } catch (Throwable ignored) {}
+        long until = System.currentTimeMillis() + 250L;
+        boolean exited = false;
+        while (System.currentTimeMillis() < until) {
+            try {
+                proc.exitValue();
+                exited = true;
+                break;
+            } catch (IllegalThreadStateException running) {}
+            try { Thread.sleep(10L); } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        if (!exited) {
+            try { proc.destroy(); } catch (Throwable ignored) {}
+        }
+        try { proc.getOutputStream().close(); } catch (Throwable ignored) {}
+        try { proc.getInputStream().close(); } catch (Throwable ignored) {}
+        try { proc.getErrorStream().close(); } catch (Throwable ignored) {}
+    }
+
+    private static boolean pingSucceeded(int exit, String lowerOutput) {
+        if (lowerOutput.indexOf("ttl=") >= 0 || lowerOutput.indexOf("bytes from") >= 0) return true;
+        if (exit == 0) {
+            if (lowerOutput.indexOf("unreachable") >= 0) return false;
+            if (lowerOutput.indexOf("100% packet loss") >= 0) return false;
+            if (lowerOutput.indexOf("100% loss") >= 0) return false;
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean pingOutputResolveFailure(String lowerOutput) {
+        return lowerOutput.indexOf("unknown host") >= 0
+                || lowerOutput.indexOf("cannot resolve") >= 0
+                || lowerOutput.indexOf("name or service not known") >= 0
+                || lowerOutput.indexOf("nodename nor servname") >= 0
+                || lowerOutput.indexOf("could not find host") >= 0
+                || lowerOutput.indexOf("no such host") >= 0
+                || lowerOutput.indexOf("temporary failure in name resolution") >= 0
+                || lowerOutput.indexOf("unable to resolve") >= 0
+                || lowerOutput.indexOf("bad address") >= 0;
+    }
+
+    private static boolean hostUnresolvable(String host) {
+        try {
+            InetAddress.getByName(host);
+            return false;
+        } catch (UnknownHostException uhe) {
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String tcpFailureKind(Throwable t) {
+        if (t instanceof SocketTimeoutException) return "timeout";
+        if (t instanceof UnknownHostException) return "resolve_failed";
+        if (t instanceof SecurityException) return "permission_denied";
+        if (t instanceof NoRouteToHostException) return "no_route";
+        String low = "";
+        try { low = String.valueOf(t.getMessage()).toLowerCase(Locale.ENGLISH); } catch (Throwable ignored) {}
+        if (low.indexOf("timed out") >= 0 || low.indexOf("timeout") >= 0) return "timeout";
+        if (low.indexOf("unknown host") >= 0 || low.indexOf("name or service not known") >= 0
+                || low.indexOf("nodename nor servname") >= 0 || low.indexOf("no such host") >= 0
+                || low.indexOf("temporary failure in name resolution") >= 0) return "resolve_failed";
+        if (t instanceof ConnectException || low.indexOf("refused") >= 0) return "refused";
+        if (low.indexOf("permission denied") >= 0 || low.indexOf("operation not permitted") >= 0) return "permission_denied";
+        if (low.indexOf("no route") >= 0 || low.indexOf("network is unreachable") >= 0
+                || low.indexOf("host is down") >= 0 || low.indexOf("network is down") >= 0) return "no_route";
+        if (t instanceof SocketException) return "connect_failed";
+        return "connect_failed";
+    }
+
+    private static String tcpFailureStatus(Throwable t) {
+        String kind = tcpFailureKind(t);
+        if ("refused".equals(kind)) return "refused";
+        if ("timeout".equals(kind)) return "timeout";
+        if ("resolve_failed".equals(kind)) return "resolve_failed";
+        return "error";
+    }
+
+    private static String tcpFailureCode(Throwable t) {
+        String kind = tcpFailureKind(t);
+        if ("refused".equals(kind)) return "connection_refused";
+        return kind;
     }
 
     private static String udpService(int port) {
@@ -960,7 +1530,7 @@ public final class ReconPlugin {
         int timeout = Math.max(100, Math.min(15000, argInt(args, "t", 2500)));
         int tid = RND.nextInt(65536);
         byte[] query = buildNbstatQuery(tid);
-        Map u = udpExchange(host, port, query, timeout);
+        Map u = udpExchange(host, port, query, timeout, true);
         String ustatus = dnsStr(u, "status");
         if ("error".equals(ustatus) && "net_disabled".equals(dnsStr(u, "errorCode"))) return "ERR:net_disabled|" + dnsStr(u, "errorMessage");
         StringBuilder sb = new StringBuilder();
@@ -1660,6 +2230,38 @@ public final class ReconPlugin {
         String s = argStr(args, key, "").trim();
         if (s.length() == 0) return def;
         try { return Integer.parseInt(s); } catch (Throwable ignored) { return def; }
+    }
+
+    private static boolean argBool(Map args, String key, boolean def) {
+        Object v = args.get(key);
+        if (v instanceof Boolean) return ((Boolean) v).booleanValue();
+        String s = argStr(args, key, "").trim().toLowerCase(Locale.ENGLISH);
+        if (s.length() == 0) return def;
+        if ("1".equals(s) || "true".equals(s) || "yes".equals(s) || "on".equals(s)) return true;
+        if ("0".equals(s) || "false".equals(s) || "no".equals(s) || "off".equals(s)) return false;
+        return def;
+    }
+
+    private static String cap(String s, int maxChars) {
+        if (s == null) return "";
+        if (maxChars < 0) maxChars = 0;
+        if (s.length() <= maxChars) return s;
+        return s.substring(0, maxChars);
+    }
+
+    private static String describe(Throwable t) {
+        if (t == null) return "unknown error";
+        String name = t.getClass().getSimpleName();
+        if (name == null || name.length() == 0) name = t.getClass().getName();
+        String msg = null;
+        try { msg = t.getMessage(); } catch (Throwable ignored) {}
+        if (msg == null || msg.length() == 0) return cap(name, 500);
+        return cap(name + ": " + msg, 500);
+    }
+
+    private static String decodeUtf8(byte[] data) {
+        if (data == null || data.length == 0) return "";
+        try { return new String(data, "UTF-8"); } catch (Throwable t) { return new String(data); }
     }
 
     private static void putStr(Map out, boolean nativeTypes, String key, String val) {

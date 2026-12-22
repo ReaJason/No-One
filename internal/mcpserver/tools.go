@@ -265,32 +265,52 @@ type scanRiskPortsArgs struct {
 }
 
 type reconDNSBulkArgs struct {
-	SiteID      string   `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
-	Names       []string `json:"names" jsonschema:"DNS names to resolve in bulk (1-256 entries)"`
-	RecordType  string   `json:"record_type,omitempty" jsonschema:"DNS record type: A (default), AAAA, CNAME, MX, TXT, NS, PTR, SRV, CAA, SOA, or ANY"`
-	Server      string   `json:"server,omitempty" jsonschema:"Optional DNS resolver IP or host; empty uses the target host resolver"`
-	ServerPort  int      `json:"server_port,omitempty" jsonschema:"DNS resolver port (default 53)"`
-	TimeoutMS   int      `json:"timeout_ms,omitempty" jsonschema:"Per-name DNS timeout in milliseconds (100-10000, default 3000)"`
-	Concurrency int      `json:"concurrency,omitempty" jsonschema:"Concurrent DNS query count (1-32, default 8)"`
+	SiteID       string   `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
+	Names        []string `json:"names" jsonschema:"DNS names to resolve in bulk (1-256 entries)"`
+	RecordType   string   `json:"record_type,omitempty" jsonschema:"DNS record type: A (default), AAAA, CNAME, MX, TXT, NS, PTR, SRV, CAA, SOA, or ANY"`
+	ResolverMode string   `json:"resolver_mode,omitempty" jsonschema:"DNS resolution mode: dns (default, query server over UDP/TCP) or system (target OS system resolver; omit server and server_port)"`
+	Server       string   `json:"server,omitempty" jsonschema:"Optional DNS resolver IP or host; empty uses the target host resolver in dns mode"`
+	ServerPort   int      `json:"server_port,omitempty" jsonschema:"DNS resolver port (default 53, dns mode only)"`
+	TimeoutMS    int      `json:"timeout_ms,omitempty" jsonschema:"Per-name DNS timeout in milliseconds (100-10000, default 3000)"`
+	Concurrency  int      `json:"concurrency,omitempty" jsonschema:"Concurrent DNS query count (1-32, default 8)"`
 }
 
 type reconDNSQueryArgs struct {
-	SiteID     string `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
-	Name       string `json:"name" jsonschema:"DNS name to query"`
-	RecordType string `json:"record_type,omitempty" jsonschema:"DNS record type: A (default), AAAA, CNAME, MX, TXT, NS, PTR, SRV, CAA, SOA, or ANY"`
-	Server     string `json:"server,omitempty" jsonschema:"Optional DNS resolver IP or host; empty uses the target host resolver"`
-	ServerPort int    `json:"server_port,omitempty" jsonschema:"DNS resolver port (default 53)"`
-	TimeoutMS  int    `json:"timeout_ms,omitempty" jsonschema:"DNS query timeout in milliseconds (100-10000, default 3000)"`
+	SiteID       string `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
+	Name         string `json:"name" jsonschema:"DNS name to query"`
+	RecordType   string `json:"record_type,omitempty" jsonschema:"DNS record type: A (default), AAAA, CNAME, MX, TXT, NS, PTR, SRV, CAA, SOA, or ANY"`
+	ResolverMode string `json:"resolver_mode,omitempty" jsonschema:"DNS resolution mode: dns (default, query server over UDP/TCP) or system (target OS system resolver; omit server and server_port)"`
+	Server       string `json:"server,omitempty" jsonschema:"Optional DNS resolver IP or host; empty uses the target host resolver in dns mode"`
+	ServerPort   int    `json:"server_port,omitempty" jsonschema:"DNS resolver port (default 53, dns mode only)"`
+	TimeoutMS    int    `json:"timeout_ms,omitempty" jsonschema:"DNS query timeout in milliseconds (100-10000, default 3000)"`
+}
+
+type reconTCPProbeArgs struct {
+	SiteID       string `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
+	Host         string `json:"host" jsonschema:"Target host or IP address for the TCP probe"`
+	Port         int    `json:"port" jsonschema:"Target TCP port (1-65535)"`
+	PayloadHex   string `json:"payload_hex,omitempty" jsonschema:"Optional hexadecimal TCP payload, mutually exclusive with payload_text"`
+	PayloadText  string `json:"payload_text,omitempty" jsonschema:"Optional UTF-8 TCP payload, mutually exclusive with payload_hex"`
+	ReadResponse *bool  `json:"read_response,omitempty" jsonschema:"Whether to read a TCP response after connecting and sending the payload (default true)"`
+	TimeoutMS    int    `json:"timeout_ms,omitempty" jsonschema:"Connect and read timeout in milliseconds (100-15000, default 3000)"`
+	MaxBytes     int    `json:"max_bytes,omitempty" jsonschema:"Maximum response bytes to capture (64-65536, default 8192)"`
+}
+
+type reconICMPProbeArgs struct {
+	SiteID    string `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
+	Host      string `json:"host" jsonschema:"Target host or IP address for the ICMP echo probe"`
+	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"Probe timeout in milliseconds (100-15000, default 3000)"`
 }
 
 type reconUDPProbeArgs struct {
-	SiteID      string `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
-	Host        string `json:"host" jsonschema:"Target host or IP address for the UDP datagram"`
-	Port        int    `json:"port" jsonschema:"Target UDP port (1-65535)"`
-	PayloadHex  string `json:"payload_hex,omitempty" jsonschema:"Optional hexadecimal UDP payload, mutually exclusive with payload_text"`
-	PayloadText string `json:"payload_text,omitempty" jsonschema:"Optional UTF-8 UDP payload, mutually exclusive with payload_hex"`
-	TimeoutMS   int    `json:"timeout_ms,omitempty" jsonschema:"Response timeout in milliseconds (100-10000, default 1500)"`
-	MaxBytes    int    `json:"max_bytes,omitempty" jsonschema:"Maximum response bytes to capture (64-65536, default 4096)"`
+	SiteID         string `json:"site_id" jsonschema:"Target site ID (requires per-site port:scan authorization)"`
+	Host           string `json:"host" jsonschema:"Target host or IP address for the UDP datagram"`
+	Port           int    `json:"port" jsonschema:"Target UDP port (1-65535)"`
+	PayloadHex     string `json:"payload_hex,omitempty" jsonschema:"Optional hexadecimal UDP payload, mutually exclusive with payload_text"`
+	PayloadText    string `json:"payload_text,omitempty" jsonschema:"Optional UTF-8 UDP payload, mutually exclusive with payload_hex"`
+	ExpectResponse *bool  `json:"expect_response,omitempty" jsonschema:"Whether to wait for a UDP response (default true); false returns status sent after transmitting the datagram"`
+	TimeoutMS      int    `json:"timeout_ms,omitempty" jsonschema:"Response timeout in milliseconds (100-10000, default 1500)"`
+	MaxBytes       int    `json:"max_bytes,omitempty" jsonschema:"Maximum response bytes to capture (64-65536, default 4096)"`
 }
 
 type reconHostPortProbeArgs struct {
@@ -1155,12 +1175,13 @@ func (s *Server) reconTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				resp, err := s.app.ReconDNSBulk(ctx, actor, args.SiteID, recon.DNSBulkRequest{
-					Names:       recon.StringList(args.Names),
-					RecordType:  args.RecordType,
-					Server:      args.Server,
-					ServerPort:  args.ServerPort,
-					TimeoutMS:   args.TimeoutMS,
-					Concurrency: args.Concurrency,
+					Names:        recon.StringList(args.Names),
+					RecordType:   args.RecordType,
+					ResolverMode: args.ResolverMode,
+					Server:       args.Server,
+					ServerPort:   args.ServerPort,
+					TimeoutMS:    args.TimeoutMS,
+					Concurrency:  args.Concurrency,
 				})
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {
@@ -1185,11 +1206,69 @@ func (s *Server) reconTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				resp, err := s.app.ReconDNSQuery(ctx, actor, args.SiteID, recon.DNSQueryRequest{
-					Name:       args.Name,
-					RecordType: args.RecordType,
-					Server:     args.Server,
-					ServerPort: args.ServerPort,
-					TimeoutMS:  args.TimeoutMS,
+					Name:         args.Name,
+					RecordType:   args.RecordType,
+					ResolverMode: args.ResolverMode,
+					Server:       args.Server,
+					ServerPort:   args.ServerPort,
+					TimeoutMS:    args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"tcp_probe",
+			"Open a TCP connection to a target host and port from a site, optionally send a payload and capture response bytes via the net.recon plugin (requires per-site port:scan authorization).",
+			"recon",
+			app.ScopePortScan,
+			[]string{"net.tcp_probe", "mcp.tcp_probe"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args reconTCPProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "tcp_probe", args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ReconTCPProbe(ctx, actor, args.SiteID, recon.TCPProbeRequest{
+					Host:         args.Host,
+					Port:         args.Port,
+					PayloadHex:   args.PayloadHex,
+					PayloadText:  args.PayloadText,
+					ReadResponse: args.ReadResponse,
+					TimeoutMS:    args.TimeoutMS,
+					MaxBytes:     args.MaxBytes,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"icmp_probe",
+			"Probe host reachability from a site using the system ping command or runtime fallback via the net.recon plugin (requires per-site port:scan authorization).",
+			"recon",
+			app.ScopePortScan,
+			[]string{"net.icmp_probe", "mcp.icmp_probe"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args reconICMPProbeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "icmp_probe", args.SiteID, strings.TrimSpace(args.Host), app.ScopePortScan); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ReconICMPProbe(ctx, actor, args.SiteID, recon.ICMPProbeRequest{
+					Host:      args.Host,
+					TimeoutMS: args.TimeoutMS,
 				})
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {
@@ -1202,7 +1281,7 @@ func (s *Server) reconTools() []ToolSpec {
 		),
 		newToolSpec(
 			"udp_probe",
-			"Send a UDP datagram to a target port from a site and capture the response bytes via the net.recon plugin (requires per-site port:scan authorization).",
+			"Send a UDP datagram to a target port from a site, optionally wait for and capture response bytes via the net.recon plugin (requires per-site port:scan authorization).",
 			"recon",
 			app.ScopePortScan,
 			[]string{"net.udp_probe", "mcp.udp_probe"},
@@ -1214,12 +1293,13 @@ func (s *Server) reconTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				resp, err := s.app.ReconUDPProbe(ctx, actor, args.SiteID, recon.UDPProbeRequest{
-					Host:        args.Host,
-					Port:        args.Port,
-					PayloadHex:  args.PayloadHex,
-					PayloadText: args.PayloadText,
-					TimeoutMS:   args.TimeoutMS,
-					MaxBytes:    args.MaxBytes,
+					Host:           args.Host,
+					Port:           args.Port,
+					PayloadHex:     args.PayloadHex,
+					PayloadText:    args.PayloadText,
+					ExpectResponse: args.ExpectResponse,
+					TimeoutMS:      args.TimeoutMS,
+					MaxBytes:       args.MaxBytes,
 				})
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {
@@ -1478,14 +1558,13 @@ func (s *Server) javaContainerTools() []ToolSpec {
 
 type runTargetToolkitArgs struct {
 	SiteID    string            `json:"site_id" jsonschema:"Target Java site ID (requires per-site plugin:manage authorization)"`
-	PluginID  string            `json:"plugin_id" jsonschema:"Toolkit plugin: archive.pack, net.egress_probe, java.memory_dump, java.bytecode, or java.shiro_key"`
+	PluginID  string            `json:"plugin_id" jsonschema:"Toolkit plugin: archive.pack, java.memory_dump, java.bytecode, or java.shiro_key"`
 	Args      map[string]string `json:"args,omitempty" jsonschema:"Plugin-specific string arguments; see the plugin documentation and default argument templates in the Plugins view"`
 	TimeoutMS uint32            `json:"timeout_ms,omitempty" jsonschema:"Optional timeout in milliseconds (defaults per plugin, up to the normal session maximum)"`
 }
 
 var targetToolkitPluginIDs = map[string]bool{
 	assets.PluginIDArchivePack:    true,
-	assets.PluginIDEgressProbe:    true,
 	assets.PluginIDMemoryDump:     true,
 	assets.PluginIDBytecodeLoader: true,
 	assets.PluginIDShiroKey:       true,
@@ -1599,10 +1678,10 @@ func (s *Server) targetToolkitTools() []ToolSpec {
 	return []ToolSpec{
 		newToolSpec(
 			"run_target_toolkit",
-			"Run an advanced Java target toolkit plugin in one authorized call: archive.pack (zip one or more target paths), net.egress_probe (TCP/UDP/DNS in-process sockets; icmp spawns the system ping subprocess), java.memory_dump (heap dump to hprof), java.bytecode (load supplied class bytes and invoke a method, returning the result), or java.shiro_key (read or replace the live Shiro rememberMe cipher key). Requires per-site plugin:manage authorization.",
+			"Run an advanced Java target toolkit plugin in one authorized call: archive.pack (zip one or more target paths), java.memory_dump (heap dump to hprof), java.bytecode (load supplied class bytes and invoke a method, returning the result), or java.shiro_key (read or replace the live Shiro rememberMe cipher key). Requires per-site plugin:manage authorization.",
 			"target_toolkit",
 			app.ScopePluginManage,
-			[]string{"archive.pack.compress", "net.egress_probe.send", "java.memory_dump.dump", "java.bytecode.invoke", "java.shiro_key.show", "java.shiro_key.set", "mcp.run_target_toolkit"},
+			[]string{"archive.pack.compress", "java.memory_dump.dump", "java.bytecode.invoke", "java.shiro_key.show", "java.shiro_key.set", "mcp.run_target_toolkit"},
 			func(ctx context.Context, req *mcp.CallToolRequest, args runTargetToolkitArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()

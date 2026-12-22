@@ -576,6 +576,10 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     'aria-keyshortcuts',
     /(Meta|Control)\+4/
   );
+  await expect(phpPage.getByTestId('site-nav-recon')).toHaveAttribute(
+    'aria-keyshortcuts',
+    /(Meta|Control)\+R/
+  );
   await expect(phpPage.getByTestId('site-nav-container')).toHaveCount(0);
   await expect(phpPage.getByTestId('site-nav-plugins')).toHaveAttribute(
     'aria-keyshortcuts',
@@ -585,6 +589,10 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await expect(javaPage.getByTestId('site-nav-database')).toHaveAttribute(
     'aria-keyshortcuts',
     /(Meta|Control)\+4/
+  );
+  await expect(javaPage.getByTestId('site-nav-recon')).toHaveAttribute(
+    'aria-keyshortcuts',
+    /(Meta|Control)\+R/
   );
   await expect(javaPage.getByTestId('site-nav-container')).toBeVisible();
   await expect(javaPage.getByTestId('site-nav-container')).toHaveAttribute(
@@ -631,12 +639,14 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     await expect(javaPage.getByTestId('plugins-view')).not.toContainText(builtinId);
   }
   for (const extId of [
-    'net.egress_probe',
     'java.memory_dump',
     'java.shiro_key',
     'java.bytecode',
   ]) {
     await expect(javaPage.getByTestId(`extension-plugin-${extId}`)).toBeVisible();
+  }
+  for (const removedId of ['net.egress_probe', 'net.recon']) {
+    await expect(javaPage.getByTestId(`extension-plugin-${removedId}`)).toHaveCount(0);
   }
 
   await javaPage.getByTestId('extension-plugin-java.bytecode').click();
@@ -647,22 +657,30 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
 
   await javaPage.getByTestId('extension-plugin-java.memory_dump').click();
   await expect(javaPage.getByTestId('plugin-form-java.memory_dump')).toBeVisible();
-  await javaPage.getByTestId('plugin-execute-btn').click();
+  await javaPage
+    .getByTestId('plugin-form-java.memory_dump')
+    .getByTestId('plugin-execute-btn')
+    .click();
   await expect(javaPage.getByTestId('plugin-exec-result-card')).toBeVisible({ timeout: 20_000 });
   await expect(javaPage.getByTestId('plugin-exec-result-card')).toContainText(/VM|OpenJDK/);
 
-  await javaPage.getByTestId('extension-plugin-net.egress_probe').click();
-  await expect(javaPage.getByTestId('plugin-form-net.egress_probe')).toBeVisible();
-  await javaPage.getByTestId('plugin-egress-port').fill('8080');
-  await javaPage.getByTestId('plugin-execute-btn').click();
-  await expect(javaPage.getByTestId('plugin-exec-result-card')).toContainText('Reachable', {
-    timeout: 20_000,
-  });
-
   await javaPage.getByTestId('plugins-history-scope-all').click();
   await expect(javaPage.getByTestId('plugins-action-history')).toContainText('java.memory_dump');
-  await expect(javaPage.getByTestId('plugins-action-history')).toContainText('net.egress_probe');
   await expect(javaPage.getByTestId('plugins-clear-cache-btn')).toHaveCount(0);
+
+  await javaPage
+    .keyboard.press(process.platform === 'darwin' ? 'Meta+R' : 'Control+R');
+  await expect(javaPage.getByTestId('recon-view')).toBeVisible({ timeout: 15_000 });
+  await javaPage.getByTestId('plugin-recon-action').selectOption('tcp_probe');
+  await javaPage.getByTestId('plugin-recon-tcp-host').fill('127.0.0.1');
+  await javaPage.getByTestId('plugin-recon-tcp-port').fill('8080');
+  await javaPage.getByTestId('plugin-recon-tcp-read-response').click();
+  await javaPage
+    .getByTestId('plugin-form-net.recon')
+    .getByTestId('plugin-execute-btn')
+    .click();
+  await expect(javaPage.getByTestId('recon-result-card')).toBeVisible({ timeout: 20_000 });
+  await expect(javaPage.getByTestId('recon-result-card')).toContainText('connected');
 
   await phpPage.close();
   await javaPage.close();

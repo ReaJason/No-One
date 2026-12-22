@@ -85,6 +85,7 @@ import type {
   HttpRepeaterPreviewResponse,
   HttpRepeaterSendRequest,
   HttpRepeaterSendResponse,
+  ICMPProbeResult,
   ImportSiteShareInput,
   ImportSiteShareResponse,
   IssuedMCPKey,
@@ -127,6 +128,8 @@ import type {
   ReconDNSBulkRequest,
   ReconDNSQueryRequest,
   ReconHostPortRequest,
+  ReconICMPProbeRequest,
+  ReconTCPProbeRequest,
   ReconUDPProbeRequest,
   RuntimeType,
   Site,
@@ -141,6 +144,7 @@ import type {
   SiteWorkspacePreferences,
   SMBProbeResult,
   Snapshot,
+  TCPProbeResult,
   TrafficProfile,
   TrafficProfilePreview,
   TransferDestination,
@@ -1320,6 +1324,18 @@ export const api = {
     }),
   reconUDPProbe: (siteId: string, body: ReconUDPProbeRequest, signal?: AbortSignal) =>
     req<UDPProbeResult>(sitePath(siteId, '/recon/udp-probe'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  reconTCPProbe: (siteId: string, body: ReconTCPProbeRequest, signal?: AbortSignal) =>
+    req<TCPProbeResult>(sitePath(siteId, '/recon/tcp-probe'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  reconICMPProbe: (siteId: string, body: ReconICMPProbeRequest, signal?: AbortSignal) =>
+    req<ICMPProbeResult>(sitePath(siteId, '/recon/icmp-probe'), {
       method: 'POST',
       body: JSON.stringify(body),
       signal,

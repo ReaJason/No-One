@@ -50,15 +50,6 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
       summary = resultStatus.errorCode
         ? `[${resultStatus.errorCode}] ${resultStatus.errorMessage || ''}`.trim()
         : resultStatus.errorMessage || t('plugins.ext_result_failed');
-    } else if (item.plugin_id === 'net.egress_probe' && rawResult.protocol) {
-      const stateLabel =
-        rawResult.reachable === '1'
-          ? t('plugins.ext_egress_reachable')
-          : t('plugins.ext_egress_unreachable');
-      const target = rawResult.host
-        ? `${rawResult.host}${rawResult.port ? `:${rawResult.port}` : ''}`
-        : rawResult.name || '';
-      summary = `${rawResult.protocol.toUpperCase()} ${target} · ${stateLabel}`.trim();
     } else if (item.plugin_id === 'java.memory_dump' && rawResult.path) {
       summary = rawResult.path;
     } else if (item.plugin_id === 'java.shiro_key' && rawResult.key_base64) {

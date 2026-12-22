@@ -4,6 +4,7 @@ const net = require('net');
 const dgram = require('dgram');
 const dns = require('dns');
 const crypto = require('crypto');
+const childProcess = require('child_process');
 
 const PLUGIN_ID = 'net.recon';
 const PLUGIN_VERSION = '1.0.0';
@@ -30,6 +31,16 @@ function argInt(args, key, def) {
   const s = argStr(args, key, '').trim();
   const n = parseInt(s, 10);
   return Number.isFinite(n) ? n : def;
+}
+
+function argBool(args, key, def) {
+  const v = args && args[key];
+  if (typeof v === 'boolean') return v;
+  const s = argStr(args, key, '').trim().toLowerCase();
+  if (!s) return def;
+  if (s === '1' || s === 'true' || s === 'yes' || s === 'on') return true;
+  if (s === '0' || s === 'false' || s === 'no' || s === 'off') return false;
+  return def;
 }
 
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
@@ -130,6 +141,7 @@ class Conn {
     this.sock = sock;
     this.buf = Buffer.alloc(0);
     this.waiters = [];
+    this.readers = [];
     this.closed = false;
     this.err = null;
     sock.on('data', (d) => { this.buf = Buffer.concat([this.buf, d]); this.pump(); });
@@ -153,6 +165,20 @@ class Conn {
         break;
       }
     }
+    for (let i = 0; i < this.readers.length;) {
+      const r = this.readers[i];
+      if (this.buf.length >= r.max) {
+        this.readers.splice(i, 1);
+        clearTimeout(r.timer);
+        r.settle({ data: this.buf.slice(0, r.max), truncated: true, reason: 'max' });
+      } else if (this.closed) {
+        this.readers.splice(i, 1);
+        clearTimeout(r.timer);
+        r.settle({ data: this.buf.slice(0, r.max), truncated: false, reason: this.err ? 'error' : 'closed', err: this.err });
+      } else {
+        i++;
+      }
+    }
   }
   readExact(n, timeoutMs) {
     return new Promise((resolve, reject) => {
@@ -164,6 +190,22 @@ class Conn {
         reject(Object.assign(new Error('read timeout'), { code: 'ETIMEDOUT' }));
       }, Math.max(1, timeoutMs));
       this.waiters.push(w);
+      this.pump();
+    });
+  }
+  readUpTo(maxBytes, timeoutMs) {
+    return new Promise((resolve) => {
+      const r = { max: maxBytes, timer: null, settle: null };
+      r.settle = (value) => {
+        const idx = this.readers.indexOf(r);
+        if (idx >= 0) this.readers.splice(idx, 1);
+        clearTimeout(r.timer);
+        resolve(value);
+      };
+      r.timer = setTimeout(() => {
+        r.settle({ data: this.buf.slice(0, r.max), truncated: false, reason: 'timeout', err: null });
+      }, Math.max(1, timeoutMs));
+      this.readers.push(r);
       this.pump();
     });
   }
@@ -451,16 +493,88 @@ async function dnsTCPExchange(server, port, query, timeoutMs) {
   }
 }
 
-async function dnsQueryCore(name, recordType, serverRaw, port, timeoutMs) {
+async function dnsSystemCore(name, recordType, timeoutMs) {
+  const t0 = Date.now();
+  const rt = (recordType || 'A').toUpperCase();
+  const queryName = normalizeName(name);
+  const result = {
+    action: 'dns_query', query: queryName, record_type: rt, resolver_mode: 'system', method: 'system_resolver',
+    server: '', server_port: 0, status: 'error', rcode: 0, rcode_name: '', answers: [], addresses: [], address_count: 0,
+    authorities: [], additionals: [], truncated: false, duration_ms: 0,
+  };
+  const outcome = await new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ timeout: true });
+    }, Math.max(1, timeoutMs));
+    try {
+      dns.lookup(queryName, { all: true }, (err, addresses) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (err) resolve({ err });
+        else resolve({ addresses: Array.isArray(addresses) ? addresses : [] });
+      });
+    } catch (err) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ err });
+    }
+  });
+  if (outcome.timeout) {
+    result.error_code = 'resolve_failed';
+    result.error_message = `system resolver timed out after ${timeoutMs} ms`;
+    result.duration_ms = Date.now() - t0;
+    return result;
+  }
+  if (outcome.err) {
+    result.error_code = 'resolve_failed';
+    result.error_message = outcome.err && outcome.err.message ? outcome.err.message : String(outcome.err);
+    result.duration_ms = Date.now() - t0;
+    return result;
+  }
+  const seen = new Set();
+  const addresses = [];
+  for (const entry of outcome.addresses) {
+    if (!entry || !entry.address || addresses.length >= 64) continue;
+    const address = String(entry.address);
+    if (seen.has(address)) continue;
+    seen.add(address);
+    addresses.push(address);
+  }
+  result.addresses = addresses;
+  result.address_count = addresses.length;
+  if (!addresses.length) {
+    result.error_code = 'resolve_failed';
+    result.error_message = `resolver returned no addresses for ${queryName}`;
+    result.duration_ms = Date.now() - t0;
+    return result;
+  }
+  result.status = 'ok';
+  result.rcode = 0;
+  result.rcode_name = 'NOERROR';
+  result.answers = addresses.map((address) => ({
+    name: queryName, type: address.indexOf(':') >= 0 ? 'AAAA' : 'A', class: 'IN', ttl: 0, data: address,
+  }));
+  result.duration_ms = Date.now() - t0;
+  return result;
+}
+
+async function dnsQueryCore(name, recordType, serverRaw, port, timeoutMs, resolverMode) {
+  const mode = resolverMode === 'system' ? 'system' : 'dns';
+  if (mode === 'system') return dnsSystemCore(name, recordType, timeoutMs);
   const t0 = Date.now();
   const server = serverRaw || serverDefault();
   const rt = (recordType || 'A').toUpperCase();
   const qtype = QTYPES[rt] || 1;
   const queryName = normalizeName(name);
   const result = {
-    action: 'dns_query', query: queryName, record_type: rt, server, server_port: port,
-    status: 'error', rcode: 0, rcode_name: '', answers: [], authorities: [], additionals: [],
-    truncated: false, duration_ms: 0,
+    action: 'dns_query', query: queryName, record_type: rt, resolver_mode: 'dns', method: 'dns_udp',
+    server, server_port: port, status: 'error', rcode: 0, rcode_name: '', answers: [], authorities: [],
+    additionals: [], truncated: false, duration_ms: 0,
   };
   const id = crypto.randomBytes(2).readUInt16BE(0);
   const query = buildDNSQuery(id, queryName, qtype);
@@ -520,11 +634,15 @@ async function dnsQueryCore(name, recordType, serverRaw, port, timeoutMs) {
 async function handleDNSQuery(args) {
   const name = argStr(args, 'n', '').trim();
   const rt = argStr(args, 'rt', 'A').trim().toUpperCase();
+  const mode = argStr(args, 'rm', 'dns').trim().toLowerCase();
   const server = argStr(args, 's', '').trim();
-  const port = argInt(args, 'sp', 53);
+  const spRaw = argStr(args, 'sp', '').trim();
+  const port = mode === 'system' ? (spRaw === '' ? 0 : argInt(args, 'sp', -1)) : (spRaw === '' ? 53 : argInt(args, 'sp', 53));
   const timeoutMs = Math.max(100, argInt(args, 't', 3000));
   if (!name) return { ok: false, error_code: 'invalid_name', error_message: 'DNS name is required' };
-  const result = await dnsQueryCore(name, rt, server, port, timeoutMs);
+  if (mode !== 'dns' && mode !== 'system') return { ok: false, error_code: 'invalid_resolver_mode', error_message: 'resolver_mode must be dns or system' };
+  if (mode === 'system' && (server !== '' || port !== 0)) return { ok: false, error_code: 'invalid_resolver_mode', error_message: 'server and server_port cannot be set when resolver_mode is system' };
+  const result = await dnsQueryCore(name, rt, mode === 'system' ? '' : server, mode === 'system' ? 0 : port, timeoutMs, mode);
   return { ok: true, result };
 }
 
@@ -539,9 +657,14 @@ async function handleDNSBulk(args) {
     return { ok: false, error_code: 'invalid_names', error_message: 'names must be a JSON array', result: null };
   }
   const rt = argStr(args, 'rt', 'A').trim().toUpperCase();
+  const mode = argStr(args, 'rm', 'dns').trim().toLowerCase();
+  if (mode !== 'dns' && mode !== 'system') return { ok: false, error_code: 'invalid_resolver_mode', error_message: 'resolver_mode must be dns or system' };
   const serverRaw = argStr(args, 's', '').trim();
-  const server = serverRaw || serverDefault();
-  const port = argInt(args, 'sp', 53);
+  const spRaw = argStr(args, 'sp', '').trim();
+  const systemPort = spRaw === '' ? 0 : argInt(args, 'sp', -1);
+  if (mode === 'system' && (serverRaw !== '' || systemPort !== 0)) return { ok: false, error_code: 'invalid_resolver_mode', error_message: 'server and server_port cannot be set when resolver_mode is system' };
+  const server = mode === 'system' ? '' : (serverRaw || serverDefault());
+  const port = mode === 'system' ? 0 : (spRaw === '' ? 53 : argInt(args, 'sp', 53));
   const timeoutMs = Math.max(100, argInt(args, 't', 3000));
   const concurrency = Math.max(1, Math.min(32, argInt(args, 'c', 8)));
   const results = new Array(names.length);
@@ -550,7 +673,7 @@ async function handleDNSBulk(args) {
     while (true) {
       const idx = next++;
       if (idx >= names.length) break;
-      const q = await dnsQueryCore(names[idx], rt, server, port, timeoutMs);
+      const q = await dnsQueryCore(names[idx], rt, server, port, timeoutMs, mode);
       results[idx] = {
         name: names[idx],
         status: q.status,
@@ -559,6 +682,10 @@ async function handleDNSBulk(args) {
         answers: q.answers,
         duration_ms: q.duration_ms,
       };
+      if (mode === 'system') {
+        results[idx].addresses = q.addresses || [];
+        results[idx].address_count = q.address_count || 0;
+      }
       if (q.error_code) results[idx].error_code = q.error_code;
       if (q.error_message) results[idx].error_message = q.error_message;
     }
@@ -570,17 +697,18 @@ async function handleDNSBulk(args) {
   return {
     ok: true,
     result: {
-      action: 'dns_bulk', record_type: rt, server, server_port: port,
+      action: 'dns_bulk', record_type: rt, resolver_mode: mode, method: mode === 'system' ? 'system_resolver' : 'dns_udp',
+      server, server_port: port,
       total, resolved, failed: total - resolved, duration_ms: Date.now() - t0, results,
     },
   };
 }
 
-async function udpExchangeCore(host, port, payload, timeoutMs, maxBytes) {
+async function udpExchangeCore(host, port, payload, timeoutMs, maxBytes, expectResponse) {
   const t0 = Date.now();
   const sent = Buffer.from(payload || []);
   const out = {
-    host, port, status: 'error',
+    host, port, status: 'error', expect_response: expectResponse !== false, response_received: false,
     sent_hex: hex(sent), sent_bytes: sent.length,
     response_hex: '', response_base64: '', response_text: '', response_bytes: 0,
     service: UDP_SERVICES[port] || '', duration_ms: 0,
@@ -599,6 +727,14 @@ async function udpExchangeCore(host, port, payload, timeoutMs, maxBytes) {
   }
   const socket = dgram.createSocket(lookup.family === 6 ? 'udp6' : 'udp4');
   try {
+    if (out.expect_response === false) {
+      await new Promise((resolve, reject) => {
+        socket.send(sent, port, lookup.address, (err) => err ? reject(err) : resolve());
+      });
+      out.status = 'sent';
+      out.duration_ms = Date.now() - t0;
+      return out;
+    }
     const res = await new Promise((resolve, reject) => {
       let done = false;
       const finish = (fn, val) => {
@@ -621,6 +757,7 @@ async function udpExchangeCore(host, port, payload, timeoutMs, maxBytes) {
     } else {
       const data = res.data;
       out.status = 'responded';
+      out.response_received = true;
       out.response_hex = hex(data);
       out.response_base64 = data.toString('base64');
       out.response_text = textOf(data);
@@ -643,6 +780,7 @@ async function handleUDPProbe(args) {
   const host = argStr(args, 'h', '').trim();
   const port = argInt(args, 'p', 0);
   const payloadHex = argStr(args, 'ph', '');
+  const expectResponse = argBool(args, 'er', true);
   const timeoutMs = Math.max(50, argInt(args, 't', 1500));
   const maxBytes = Math.max(64, Math.min(65536, argInt(args, 'm', 4096)));
   if (!host) return { ok: false, error_code: 'invalid_host', error_message: 'host is required' };
@@ -650,7 +788,7 @@ async function handleUDPProbe(args) {
   const decodedPayload = decodeStrictHexPayload(payloadHex);
   if (!decodedPayload.ok) return { ok: false, error_code: 'invalid_payload', error_message: 'payload hex is invalid' };
   const payload = decodedPayload.payload;
-  const result = await udpExchangeCore(host, port, payload, timeoutMs, maxBytes);
+  const result = await udpExchangeCore(host, port, payload, timeoutMs, maxBytes, expectResponse);
   result.action = 'udp_probe';
   return { ok: true, result };
 }
@@ -1464,6 +1602,299 @@ async function handleMS17Probe(args) {
   return { ok: true, result };
 }
 
+function clampInt(value, low, high) {
+  if (value < low) return low;
+  if (value > high) return high;
+  return value;
+}
+
+function tcpConnectFailure(err) {
+  const code = err && err.code ? String(err.code) : '';
+  const message = err && err.message ? err.message : String(err);
+  if (code === 'ECONNREFUSED') return { status: 'refused', error_code: 'connection_refused', error_message: message };
+  if (code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT') return { status: 'timeout', error_code: 'timeout', error_message: message };
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || code === 'EAI_NONAME' || code === 'EAI_FAIL' || code === 'EAI_NODATA') {
+    return { status: 'resolve_failed', error_code: 'resolve_failed', error_message: message };
+  }
+  if (code === 'EACCES' || code === 'EPERM') return { status: 'error', error_code: 'permission_denied', error_message: message };
+  if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH' || code === 'ENETDOWN' || code === 'EHOSTDOWN') {
+    return { status: 'error', error_code: 'no_route', error_message: message };
+  }
+  return { status: 'error', error_code: 'connect_failed', error_message: message };
+}
+
+async function handleTCPProbe(args) {
+  const host = argStr(args, 'h', '').trim();
+  const port = argInt(args, 'p', 0);
+  const payloadHex = argStr(args, 'ph', '');
+  const readResponse = argBool(args, 'rr', true);
+  const timeoutMs = clampInt(argInt(args, 't', 3000), 100, 15000);
+  const maxBytes = clampInt(argInt(args, 'm', 8192), 64, 65536);
+  if (!host) return { ok: false, error_code: 'invalid_host', error_message: 'host is required' };
+  if (port < 1 || port > 65535) return { ok: false, error_code: 'invalid_port', error_message: 'port is required' };
+  const decoded = decodeStrictHexPayload(payloadHex);
+  if (!decoded.ok) return { ok: false, error_code: 'invalid_payload', error_message: 'payload hex is invalid' };
+  const payload = decoded.payload;
+  if (payload.length > 1048576) return { ok: false, error_code: 'invalid_payload', error_message: 'payload exceeds maximum (1048576 bytes)' };
+  const t0 = Date.now();
+  const result = {
+    action: 'tcp_probe', host, port, status: 'error', reachable: false, connected: false,
+    latency_ms: 0, local_address: '', sent_hex: hex(payload), sent_bytes: payload.length, read_response: readResponse,
+    response_hex: '', response_base64: '', response_text: '', response_bytes: 0, response_truncated: false, duration_ms: 0,
+  };
+  let sock;
+  let conn;
+  try {
+    const connected = await connectTCP(host, port, timeoutMs);
+    sock = connected.sock;
+    conn = connected.conn;
+  } catch (err) {
+    const failure = tcpConnectFailure(err);
+    result.status = failure.status;
+    result.error_code = failure.error_code;
+    result.error_message = failure.error_message;
+    result.latency_ms = Date.now() - t0;
+    result.duration_ms = Date.now() - t0;
+    return { ok: true, result };
+  }
+  result.status = 'connected';
+  result.reachable = true;
+  result.connected = true;
+  result.latency_ms = Date.now() - t0;
+  try {
+    const localAddr = sock.localAddress ? String(sock.localAddress) : '';
+    const localPort = sock.localPort ? Number(sock.localPort) : 0;
+    if (localAddr && localPort > 0) result.local_address = `${localAddr}:${localPort}`;
+  } catch (_) {}
+  try {
+    if (payload.length > 0) {
+      try {
+        await new Promise((resolve, reject) => {
+          sock.write(payload, (err) => err ? reject(err) : resolve());
+        });
+      } catch (err) {
+        result.error_code = 'write_failed';
+        result.error_message = err && err.message ? err.message : String(err);
+        result.duration_ms = Date.now() - t0;
+        return { ok: true, result };
+      }
+    }
+    if (readResponse) {
+      const remaining = timeoutMs - (Date.now() - t0);
+      if (remaining <= 0) {
+        result.error_code = 'read_timeout';
+        result.error_message = `timed out waiting for response after ${timeoutMs} ms`;
+      } else {
+        const readResult = await conn.readUpTo(maxBytes, remaining);
+        const data = readResult.data || Buffer.alloc(0);
+        result.response_hex = hex(data);
+        result.response_base64 = data.toString('base64');
+        result.response_text = textOf(data);
+        result.response_bytes = data.length;
+        result.response_truncated = !!readResult.truncated;
+        if (readResult.reason === 'timeout') {
+          if (data.length === 0) {
+            result.error_code = 'read_timeout';
+            result.error_message = `timed out waiting for response after ${timeoutMs} ms`;
+          }
+        } else if (readResult.reason === 'error') {
+          result.error_code = 'read_failed';
+          result.error_message = readResult.err && readResult.err.message ? readResult.err.message : String(readResult.err || 'read failed');
+        }
+      }
+    }
+  } finally {
+    if (conn) conn.close();
+  }
+  result.duration_ms = Date.now() - t0;
+  return { ok: true, result };
+}
+
+function runPingCommand(cmd, args, timeoutMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timedOut = false;
+    let capture = Buffer.alloc(0);
+    let timer = null;
+    let graceTimer = null;
+    let child = null;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (graceTimer) clearTimeout(graceTimer);
+      resolve(value);
+    };
+    const append = (chunk) => {
+      if (!chunk || capture.length >= 16384) return;
+      const room = 16384 - capture.length;
+      capture = Buffer.concat([capture, Buffer.from(chunk).slice(0, room)]);
+    };
+    try {
+      child = childProcess.spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    } catch (err) {
+      resolve({ spawnError: err });
+      return;
+    }
+    if (child.stdout) child.stdout.on('data', append);
+    if (child.stderr) child.stderr.on('data', append);
+    timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill(); } catch (_) {}
+      graceTimer = setTimeout(() => {
+        finish({ exitCode: null, output: capture.toString('utf8'), timedOut: true });
+      }, 350);
+    }, Math.max(1, timeoutMs));
+    child.once('error', (err) => {
+      if (timedOut) return;
+      finish({ spawnError: err });
+    });
+    child.once('close', (code) => {
+      finish({ exitCode: typeof code === 'number' ? code : null, output: capture.toString('utf8'), timedOut });
+    });
+  });
+}
+
+function pingSucceeded(exitCode, lowerOutput) {
+  if (lowerOutput.indexOf('ttl=') >= 0 || lowerOutput.indexOf('bytes from') >= 0) return true;
+  if (exitCode === 0) {
+    if (lowerOutput.indexOf('unreachable') >= 0) return false;
+    if (lowerOutput.indexOf('100% packet loss') >= 0) return false;
+    if (lowerOutput.indexOf('100% loss') >= 0) return false;
+    return true;
+  }
+  return false;
+}
+
+function pingResolveFailure(lowerOutput) {
+  const markers = [
+    'unknown host', 'cannot resolve', 'name or service not known', 'nodename nor servname',
+    'could not find host', 'no such host', 'temporary failure in name resolution',
+    'unable to resolve', 'bad address',
+  ];
+  return markers.some((marker) => lowerOutput.indexOf(marker) >= 0);
+}
+
+function pingCommandUnavailable(outcome) {
+  if (outcome.spawnError) {
+    const code = outcome.spawnError.code ? String(outcome.spawnError.code) : '';
+    return code === 'ENOENT';
+  }
+  if (outcome.exitCode === 127) return true;
+  if (process.platform === 'win32' && outcome.exitCode === 9009) return true;
+  const lower = String(outcome.output || '').toLowerCase();
+  if (lower.indexOf('ttl=') >= 0 || lower.indexOf('bytes from') >= 0) return false;
+  if (lower.indexOf('not recognized') >= 0 || lower.indexOf('command not found') >= 0 || lower.indexOf('no such file or directory') >= 0) return true;
+  return /(^|[^a-z])ping(\.exe)?:\s*not found/.test(lower) || lower.indexOf('ping not found') >= 0;
+}
+
+function hostResolveFails(host) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(false);
+    }, 1000);
+    dns.lookup(host, (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(!!err);
+    });
+  });
+}
+
+async function icmpTcpEchoFallback(host, timeoutMs, overallT0) {
+  const started = Date.now();
+  const remaining = Math.max(1, timeoutMs - (Date.now() - overallT0));
+  const result = {
+    action: 'icmp_probe', host, status: 'unreachable', reachable: false, method: 'tcp_echo',
+    output: '', output_truncated: false, latency_ms: 0, duration_ms: 0,
+  };
+  try {
+    const connected = await connectTCP(host, 7, remaining);
+    connected.conn.close();
+    result.status = 'reachable';
+    result.reachable = true;
+    result.latency_ms = Date.now() - started;
+  } catch (err) {
+    result.latency_ms = Date.now() - started;
+    const failure = tcpConnectFailure(err);
+    if (failure.status === 'resolve_failed') {
+      result.status = 'resolve_failed';
+      result.error_code = 'resolve_failed';
+      result.error_message = failure.error_message;
+    } else if (failure.status === 'timeout') {
+      result.status = 'timeout';
+      result.error_code = 'timeout';
+      result.error_message = failure.error_message;
+    } else {
+      result.status = 'unreachable';
+      result.error_code = 'unreachable';
+      result.error_message = failure.error_message;
+    }
+  }
+  result.duration_ms = Date.now() - overallT0;
+  return result;
+}
+
+async function handleICMPProbe(args) {
+  const host = argStr(args, 'h', '').trim();
+  const timeoutMs = clampInt(argInt(args, 't', 3000), 100, 15000);
+  if (!host) return { ok: false, error_code: 'invalid_host', error_message: 'host is required' };
+  const t0 = Date.now();
+  const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+  const platform = process.platform;
+  let pingArgs;
+  if (platform === 'win32') {
+    pingArgs = ['-n', '1', '-w', String(timeoutMs), host];
+  } else if (platform === 'darwin' || platform === 'freebsd' || platform === 'openbsd' || platform === 'netbsd') {
+    pingArgs = ['-c', '1', '-t', String(seconds), host];
+  } else {
+    pingArgs = ['-c', '1', '-W', String(seconds), host];
+  }
+  const outcome = await runPingCommand('ping', pingArgs, timeoutMs);
+  if (pingCommandUnavailable(outcome)) {
+    const fallback = await icmpTcpEchoFallback(host, timeoutMs, t0);
+    return { ok: true, result: fallback };
+  }
+  let output = String(outcome.output || '').trim();
+  let outputTruncated = false;
+  if (output.length > 2000) {
+    output = output.slice(0, 2000);
+    outputTruncated = true;
+  }
+  const lower = output.toLowerCase();
+  const latency = Date.now() - t0;
+  const result = {
+    action: 'icmp_probe', host, status: 'unreachable', reachable: false, method: 'system_ping',
+    output, output_truncated: outputTruncated, latency_ms: latency, duration_ms: latency,
+  };
+  if (!outcome.timedOut && outcome.exitCode !== null && outcome.exitCode !== undefined) result.exit_code = outcome.exitCode;
+  if (!outcome.timedOut && pingSucceeded(outcome.exitCode, lower)) {
+    result.status = 'reachable';
+    result.reachable = true;
+    return { ok: true, result };
+  }
+  if (outcome.timedOut) {
+    result.status = 'timeout';
+    result.error_code = 'timeout';
+    result.error_message = `ping did not complete within ${timeoutMs} ms`;
+    return { ok: true, result };
+  }
+  if (pingResolveFailure(lower) || await hostResolveFails(host)) {
+    result.status = 'resolve_failed';
+    result.error_code = 'resolve_failed';
+    result.error_message = output.length > 0 ? output.slice(0, 400) : 'host could not be resolved';
+    return { ok: true, result };
+  }
+  result.status = 'unreachable';
+  result.error_code = 'unreachable';
+  result.error_message = output.length > 0 ? output.slice(0, 400) : `ping exit code ${outcome.exitCode}`;
+  return { ok: true, result };
+}
+
 module.exports = {
   async exec(args) {
     const t0 = Date.now();
@@ -1474,6 +1905,8 @@ module.exports = {
         case 'dns_query': out = await handleDNSQuery(args); break;
         case 'dns_bulk': out = await handleDNSBulk(args); break;
         case 'udp_probe': out = await handleUDPProbe(args); break;
+        case 'tcp_probe': out = await handleTCPProbe(args); break;
+        case 'icmp_probe': out = await handleICMPProbe(args); break;
         case 'smb_probe': out = await handleSMBProbe(args); break;
         case 'netbios_probe': out = await handleNetBIOSProbe(args); break;
         case 'oxid_probe': out = await handleOXIDProbe(args); break;

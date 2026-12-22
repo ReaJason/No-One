@@ -299,6 +299,8 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/portscan/cidr/{taskId}/cancel":              {http.MethodPost, "/api/sites/missing-site/portscan/cidr/missing-task/cancel", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/recon/dns-bulk":                             {http.MethodPost, "/api/sites/missing-site/recon/dns-bulk", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/recon/dns-query":                            {http.MethodPost, "/api/sites/missing-site/recon/dns-query", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/recon/tcp-probe":                            {http.MethodPost, "/api/sites/missing-site/recon/tcp-probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/recon/icmp-probe":                           {http.MethodPost, "/api/sites/missing-site/recon/icmp-probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/recon/udp-probe":                            {http.MethodPost, "/api/sites/missing-site/recon/udp-probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/recon/smb-probe":                            {http.MethodPost, "/api/sites/missing-site/recon/smb-probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/recon/netbios-probe":                        {http.MethodPost, "/api/sites/missing-site/recon/netbios-probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
@@ -847,6 +849,12 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/recon/dns-query": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/recon/dns-query", []byte(`{"name":"example.com","timeout_ms":100}`), "application/json")
 		},
+		"POST /api/sites/{id}/recon/tcp-probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/recon/tcp-probe", []byte(`{"host":"127.0.0.1","port":80,"timeout_ms":100}`), "application/json")
+		},
+		"POST /api/sites/{id}/recon/icmp-probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/recon/icmp-probe", []byte(`{"host":"127.0.0.1","timeout_ms":100}`), "application/json")
+		},
 		"POST /api/sites/{id}/recon/udp-probe": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/recon/udp-probe", []byte(`{"host":"127.0.0.1","port":53,"timeout_ms":100}`), "application/json")
 		},
@@ -1195,6 +1203,8 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/portscan/cidr/{taskId}/cancel",
 		"POST /api/sites/{id}/recon/dns-bulk",
 		"POST /api/sites/{id}/recon/dns-query",
+		"POST /api/sites/{id}/recon/tcp-probe",
+		"POST /api/sites/{id}/recon/icmp-probe",
 		"POST /api/sites/{id}/recon/udp-probe",
 		"POST /api/sites/{id}/recon/smb-probe",
 		"POST /api/sites/{id}/recon/netbios-probe",
@@ -1334,14 +1344,25 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 		{"recon net disabled", &recon.Error{Code: "net_disabled", Message: "disabled"}, http.StatusForbidden, "net_disabled"},
 		{"recon com unavailable", &recon.Error{Code: "com_unavailable", Message: "no com"}, http.StatusForbidden, "com_unavailable"},
 		{"recon unsupported runtime", &recon.Error{Code: "unsupported_runtime", Message: "no runtime"}, http.StatusForbidden, "unsupported_runtime"},
+		{"recon permission denied", &recon.Error{Code: "permission_denied", Message: "denied"}, http.StatusForbidden, "permission_denied"},
 		{"recon timeout", &recon.Error{Code: "timeout", Message: "timeout"}, http.StatusGatewayTimeout, "timeout"},
 		{"recon dns timeout", &recon.Error{Code: "dns_timeout", Message: "dns timeout"}, http.StatusGatewayTimeout, "dns_timeout"},
 		{"recon scan timeout", &recon.Error{Code: "scan_timeout", Message: "scan timeout"}, http.StatusGatewayTimeout, "scan_timeout"},
 		{"recon query timeout", &recon.Error{Code: "query_timeout", Message: "query timeout"}, http.StatusGatewayTimeout, "query_timeout"},
+		{"recon read timeout", &recon.Error{Code: "read_timeout", Message: "read timeout"}, http.StatusGatewayTimeout, "read_timeout"},
 		{"recon resolve failed", &recon.Error{Code: "resolve_failed", Message: "resolve failed"}, http.StatusBadGateway, "resolve_failed"},
 		{"recon dns error", &recon.Error{Code: "dns_error", Message: "dns error"}, http.StatusBadGateway, "dns_error"},
 		{"recon scan failed", &recon.Error{Code: "scan_failed", Message: "scan failed"}, http.StatusBadGateway, "scan_failed"},
 		{"recon plugin exec failed", &recon.Error{Code: "plugin_exec_failed", Message: "exec failed"}, http.StatusBadGateway, "plugin_exec_failed"},
+		{"recon connect failed", &recon.Error{Code: "connect_failed", Message: "connect failed"}, http.StatusBadGateway, "connect_failed"},
+		{"recon connection refused", &recon.Error{Code: "connection_refused", Message: "refused"}, http.StatusBadGateway, "connection_refused"},
+		{"recon no route", &recon.Error{Code: "no_route", Message: "no route"}, http.StatusBadGateway, "no_route"},
+		{"recon unreachable", &recon.Error{Code: "unreachable", Message: "unreachable"}, http.StatusBadGateway, "unreachable"},
+		{"recon probe failed", &recon.Error{Code: "probe_failed", Message: "probe failed"}, http.StatusBadGateway, "probe_failed"},
+		{"recon read failed", &recon.Error{Code: "read_failed", Message: "read failed"}, http.StatusBadGateway, "read_failed"},
+		{"recon write failed", &recon.Error{Code: "write_failed", Message: "write failed"}, http.StatusBadGateway, "write_failed"},
+		{"recon socket error", &recon.Error{Code: "socket_error", Message: "socket error"}, http.StatusBadGateway, "socket_error"},
+		{"recon ping failed", &recon.Error{Code: "ping_failed", Message: "ping failed"}, http.StatusBadGateway, "ping_failed"},
 		{"recon invalid argument", &recon.Error{Code: "invalid_argument", Message: "bad arg"}, http.StatusBadRequest, "invalid_argument"},
 		{"mcp key not configured", app.ErrMCPKeyNotConfigured, http.StatusPreconditionFailed, "mcp_key_not_configured"},
 		{"credential missing", app.ErrCredentialMissing, http.StatusPreconditionFailed, "credential_missing"},

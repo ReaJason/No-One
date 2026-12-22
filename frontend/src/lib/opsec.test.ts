@@ -27,4 +27,8 @@ test('OPSEC label and warning key maps cover identical operation IDs without dup
   const warningKeys = Object.values(OPSEC_OPERATION_WARNING_KEYS);
   assert.equal(new Set(labelKeys).size, labelKeys.length);
   assert.equal(new Set(warningKeys).size, warningKeys.length);
+  assert.equal(OPSEC_OPERATION_LABEL_KEYS['net.tcp_probe'], 'opsec.op_net_tcp_probe');
+  assert.equal(OPSEC_OPERATION_LABEL_KEYS['net.icmp_probe'], 'opsec.op_net_icmp_probe');
+  assert.equal(OPSEC_OPERATION_WARNING_KEYS['net.tcp_probe'], 'opsec.op_net_tcp_probe_desc');
+  assert.equal(OPSEC_OPERATION_WARNING_KEYS['net.icmp_probe'], 'opsec.op_net_icmp_probe_desc');
 });

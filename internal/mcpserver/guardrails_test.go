@@ -185,6 +185,8 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"db_execute":                {"site_id": siteID, "connection_id": "conn-1", "sql": "DELETE FROM t WHERE id = 1"},
 		"dns_bulk":                  {"site_id": siteID, "names": []string{"example.com"}},
 		"dns_query":                 {"site_id": siteID, "name": "example.com"},
+		"tcp_probe":                 {"site_id": siteID, "host": "127.0.0.1", "port": 443},
+		"icmp_probe":                {"site_id": siteID, "host": "127.0.0.1"},
 		"udp_probe":                 {"site_id": siteID, "host": "127.0.0.1", "port": 53},
 		"smb_probe":                 {"site_id": siteID, "host": "127.0.0.1", "port": 445},
 		"netbios_probe":             {"site_id": siteID, "host": "127.0.0.1", "port": 137},
@@ -952,12 +954,11 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		assets.PluginIDFsManager:      {"file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete", "file_copy"},
 		assets.PluginIDCmdExec:        {"exec_command"},
 		assets.PluginIDPortScan:       {"scan_risk_ports"},
-		assets.PluginIDRecon:          {"dns_bulk", "dns_query", "udp_probe", "smb_probe", "netbios_probe", "oxid_probe", "ms17_probe"},
+		assets.PluginIDRecon:          {"dns_bulk", "dns_query", "tcp_probe", "icmp_probe", "udp_probe", "smb_probe", "netbios_probe", "oxid_probe", "ms17_probe"},
 		assets.PluginIDProcNet:        {"inspect_process_ports"},
 		assets.PluginIDHttpRepeater:   {"send_http_request"},
 		assets.PluginIDJavaContainer:  {"list_java_components", "remove_java_component"},
 		assets.PluginIDArchivePack:    {"file_archive", "file_archive_list", "file_archive_extract"},
-		assets.PluginIDEgressProbe:    {"run_target_toolkit"},
 		assets.PluginIDMemoryDump:     {"run_target_toolkit"},
 		assets.PluginIDBytecodeLoader: {"run_target_toolkit"},
 		assets.PluginIDShiroKey:       {"run_target_toolkit"},
@@ -1266,8 +1267,8 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 52 {
-		t.Fatalf("total MCP tools = %d, want 52", got)
+	if got := len(mcpSrv.Tools()); got != 54 {
+		t.Fatalf("total MCP tools = %d, want 54", got)
 	}
 	if got := len(app.AllMCPPluginScopes()); got != 14 {
 		t.Fatalf("total MCP scopes = %d, want 14", got)

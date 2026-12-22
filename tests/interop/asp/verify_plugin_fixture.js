@@ -132,7 +132,7 @@ for (const [label, code] of [['port_scan', portScanSource], ['port_scan_js58', p
   assert(code.indexOf('ctx.putBytes("u"') >= 0, label + ' missing responded UDP output');
 }
 for (const [label, code] of [['recon', reconSource], ['recon_js58', recon58Source]]) {
-  assert(code.indexOf('var reconArgKeys = ["a", "n", "rt", "s", "sp", "t", "ns", "c", "h", "p", "ph", "m"];') >= 0, label + ' missing recon arg key mapping');
+  assert(code.indexOf('var reconArgKeys = ["a", "n", "rt", "s", "sp", "t", "ns", "c", "h", "p", "ph", "m", "rr", "er", "rm"];') >= 0, label + ' missing recon arg key mapping');
   assert(code.indexOf('reconCallBridge("", reconArgsText)') >= 0, label + ' missing recon bridge call');
   assert(code.indexOf('ctx.put("result", reconBridge.map["result"] || "")') >= 0, label + ' missing recon result mapping');
 }

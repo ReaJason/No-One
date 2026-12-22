@@ -12,6 +12,39 @@ function recon_arg_int($args, $key, $def) {
     if (!preg_match('/^-?\d+$/', $s)) return $def;
     return intval($s, 10);
 }
+function recon_arg_bool($args, $key, $def) {
+    $s = strtolower(trim(recon_arg_str($args, $key, '')));
+    if ($s === '') return $def;
+    if ($s === '1' || $s === 'true' || $s === 'yes' || $s === 'on') return true;
+    if ($s === '0' || $s === 'false' || $s === 'no' || $s === 'off') return false;
+    return $def;
+}
+function recon_clamp_int($v, $lo, $hi) {
+    if ($v < $lo) return $lo;
+    if ($v > $hi) return $hi;
+    return $v;
+}
+function recon_utf8_safe($s) {
+    if ($s === '' || recon_valid_utf8($s)) return $s;
+    if (function_exists('iconv')) {
+        $c = @iconv('GBK', 'UTF-8//IGNORE', $s);
+        if ($c !== false && $c !== '' && recon_valid_utf8($c)) return $c;
+        $c = @iconv('ISO-8859-1', 'UTF-8//IGNORE', $s);
+        if ($c !== false && $c !== '' && recon_valid_utf8($c)) return $c;
+    }
+    return preg_replace('/[\x80-\xFF]/', '', $s);
+}
+function recon_truncate_chars($s, $max) {
+    if ($s === '') return $s;
+    if (function_exists('mb_substr') && function_exists('mb_strlen')) {
+        if (mb_strlen($s, 'UTF-8') > $max) return mb_substr($s, 0, $max, 'UTF-8');
+        return $s;
+    }
+    if (strlen($s) <= $max) return $s;
+    $cut = substr($s, 0, $max);
+    while ($cut !== '' && !recon_valid_utf8($cut)) $cut = substr($cut, 0, -1);
+    return $cut;
+}
 function recon_hex($s) { return bin2hex($s); }
 function recon_strip_hex_whitespace($s) {
     $cleaned = preg_replace('/[ \t\r\n\f\v]+/', '', $s);
@@ -112,7 +145,7 @@ function recon_read_netbios_frame($fp, $deadline_ms, &$frame, &$err_code, &$err_
         return true;
     }
 }
-function recon_udp_exchange($host, $port, $payload, $timeout_ms) {
+function recon_udp_exchange($host, $port, $payload, $timeout_ms, $expect_response = true) {
     $out = array('status' => 'error', 'data' => '', 'source' => '', 'error_code' => '', 'error_message' => '');
     if (!function_exists('stream_socket_client') || !function_exists('stream_socket_recvfrom')) {
         $out['error_code'] = 'net_disabled'; $out['error_message'] = 'UDP socket functions are disabled'; return $out;
@@ -129,6 +162,11 @@ function recon_udp_exchange($host, $port, $payload, $timeout_ms) {
     if ($w === false) {
         @fclose($fp);
         $out['error_code'] = 'udp_error'; $out['error_message'] = 'UDP send failed'; return $out;
+    }
+    if (!$expect_response) {
+        @fclose($fp);
+        $out['status'] = 'sent';
+        return $out;
     }
     $deadline = recon_now_ms() + $timeout_ms;
     $data = '';
@@ -320,14 +358,90 @@ function recon_dns_tcp_query($server, $port, $query, $timeout_ms) {
     if ($st !== '') throw new Exception('DNS TCP response body read ' . $st);
     return $body;
 }
-function recon_dns_query_core($name, $record_type, $server_raw, $port, $timeout_ms) {
+function recon_system_resolve($name) {
+    $addresses = array();
+    $seen = array();
+    if (function_exists('socket_addrinfo_lookup')) {
+        $infos = @socket_addrinfo_lookup($name, null, array());
+        if (is_array($infos)) {
+            foreach ($infos as $info) {
+                $ex = @socket_addrinfo_explain($info);
+                if (!is_array($ex) || !isset($ex['ai_addr']) || !is_array($ex['ai_addr'])) continue;
+                $addr = '';
+                if (isset($ex['ai_addr']['sin_addr']) && is_string($ex['ai_addr']['sin_addr'])) $addr = $ex['ai_addr']['sin_addr'];
+                elseif (isset($ex['ai_addr']['sin6_addr']) && is_string($ex['ai_addr']['sin6_addr'])) $addr = $ex['ai_addr']['sin6_addr'];
+                if ($addr === '' || isset($seen[$addr]) || count($addresses) >= 64) continue;
+                $seen[$addr] = true;
+                $addresses[] = $addr;
+            }
+        }
+    }
+    if (!count($addresses)) {
+        $v4 = @gethostbynamel($name);
+        if (is_array($v4)) {
+            foreach ($v4 as $addr) {
+                $addr = is_string($addr) ? trim($addr) : '';
+                if ($addr === '' || isset($seen[$addr]) || count($addresses) >= 64) continue;
+                $seen[$addr] = true;
+                $addresses[] = $addr;
+            }
+        }
+    }
+    if (!count($addresses) && function_exists('dns_get_record')) {
+        $v6 = @dns_get_record($name, DNS_AAAA);
+        if (is_array($v6)) {
+            foreach ($v6 as $rec) {
+                $addr = (is_array($rec) && isset($rec['ipv6']) && is_string($rec['ipv6'])) ? trim($rec['ipv6']) : '';
+                if ($addr === '' || isset($seen[$addr]) || count($addresses) >= 64) continue;
+                $seen[$addr] = true;
+                $addresses[] = $addr;
+            }
+        }
+    }
+    if (!count($addresses)) return array(array(), 'resolver returned no addresses for ' . substr($name, 0, 200));
+    return array($addresses, '');
+}
+function recon_dns_system_core($name, $record_type, $timeout_ms) {
+    $t0 = recon_now_ms();
+    $rt = strtoupper($record_type);
+    $qname = rtrim($name, '.');
+    $result = array('action' => 'dns_query', 'query' => $qname, 'record_type' => $rt, 'resolver_mode' => 'system',
+        'method' => 'system_resolver', 'server' => '', 'server_port' => 0, 'status' => 'error', 'rcode' => 0,
+        'rcode_name' => '', 'answers' => array(), 'addresses' => array(), 'address_count' => 0,
+        'authorities' => array(), 'additionals' => array(), 'truncated' => false, 'duration_ms' => 0);
+    $resolved = recon_system_resolve($qname);
+    $addresses = $resolved[0];
+    $err = $resolved[1];
+    if (!count($addresses)) {
+        $result['error_code'] = 'resolve_failed';
+        $result['error_message'] = $err;
+        $result['duration_ms'] = recon_now_ms() - $t0;
+        return $result;
+    }
+    $answers = array();
+    foreach ($addresses as $addr) {
+        $answers[] = array('name' => $qname, 'type' => (strpos($addr, ':') !== false ? 'AAAA' : 'A'), 'class' => 'IN', 'ttl' => 0, 'data' => $addr);
+    }
+    $result['status'] = 'ok';
+    $result['rcode'] = 0;
+    $result['rcode_name'] = 'NOERROR';
+    $result['addresses'] = $addresses;
+    $result['address_count'] = count($addresses);
+    $result['answers'] = $answers;
+    $result['duration_ms'] = recon_now_ms() - $t0;
+    return $result;
+}
+function recon_dns_query_core($name, $record_type, $server_raw, $port, $timeout_ms, $resolver_mode = 'dns') {
+    if ($resolver_mode === 'system') return recon_dns_system_core($name, $record_type, $timeout_ms);
+
     $t0 = recon_now_ms();
     $server = $server_raw !== '' ? $server_raw : recon_server_default();
     $rt = strtoupper($record_type);
     $qt = $GLOBALS['recon_qt'];
     $qtype = isset($qt[$rt]) ? $qt[$rt] : 1;
     $qname = rtrim($name, '.');
-    $result = array('action' => 'dns_query', 'query' => $qname, 'record_type' => $rt, 'server' => $server, 'server_port' => $port,
+    $result = array('action' => 'dns_query', 'query' => $qname, 'record_type' => $rt, 'resolver_mode' => 'dns',
+        'method' => 'dns_udp', 'server' => $server, 'server_port' => $port,
         'status' => 'error', 'rcode' => 0, 'rcode_name' => '', 'answers' => array(), 'authorities' => array(), 'additionals' => array(),
         'truncated' => false, 'duration_ms' => 0);
     $id = mt_rand(0, 65535);
@@ -375,11 +489,20 @@ function recon_dns_query_core($name, $record_type, $server_raw, $port, $timeout_
 function recon_handle_dns_query($args) {
     $name = trim(recon_arg_str($args, 'n', ''));
     $rt = strtoupper(trim(recon_arg_str($args, 'rt', 'A')));
+    $mode = strtolower(trim(recon_arg_str($args, 'rm', 'dns')));
     $server = trim(recon_arg_str($args, 's', ''));
-    $port = recon_arg_int($args, 'sp', 53);
+    $sp_raw = trim(recon_arg_str($args, 'sp', ''));
     $timeout = max(100, recon_arg_int($args, 't', 3000));
     if ($name === '') return array('ok' => false, 'error_code' => 'invalid_name', 'error_message' => 'DNS name is required');
-    $result = recon_dns_query_core($name, $rt, $server, $port, $timeout);
+    if ($mode !== 'dns' && $mode !== 'system') return array('ok' => false, 'error_code' => 'invalid_resolver_mode', 'error_message' => 'resolver_mode must be dns or system');
+    if ($mode === 'system') {
+        $port = $sp_raw === '' ? 0 : recon_arg_int($args, 'sp', -1);
+        if ($server !== '' || $port !== 0) return array('ok' => false, 'error_code' => 'invalid_resolver_mode', 'error_message' => 'server and server_port cannot be set when resolver_mode is system');
+        $result = recon_dns_query_core($name, $rt, '', 0, $timeout, 'system');
+    } else {
+        $port = $sp_raw === '' ? 53 : recon_arg_int($args, 'sp', 53);
+        $result = recon_dns_query_core($name, $rt, $server, $port, $timeout, 'dns');
+    }
     if (isset($result['error_code']) && $result['error_code'] === 'net_disabled') return array('ok' => false, 'error_code' => 'net_disabled', 'error_message' => $result['error_message']);
     return array('ok' => true, 'result' => $result);
 }
@@ -391,29 +514,45 @@ function recon_handle_dns_bulk($args) {
     $names = array();
     foreach ($decoded as $x) $names[] = strval($x);
     $rt = strtoupper(trim(recon_arg_str($args, 'rt', 'A')));
-    $server = trim(recon_arg_str($args, 's', ''));
-    if ($server === '') $server = recon_server_default();
-    $port = recon_arg_int($args, 'sp', 53);
+    $mode = strtolower(trim(recon_arg_str($args, 'rm', 'dns')));
+    if ($mode !== 'dns' && $mode !== 'system') return array('ok' => false, 'error_code' => 'invalid_resolver_mode', 'error_message' => 'resolver_mode must be dns or system');
+    $server_raw = trim(recon_arg_str($args, 's', ''));
+    $sp_raw = trim(recon_arg_str($args, 'sp', ''));
+    if ($mode === 'system') {
+        $port = $sp_raw === '' ? 0 : recon_arg_int($args, 'sp', -1);
+        if ($server_raw !== '' || $port !== 0) return array('ok' => false, 'error_code' => 'invalid_resolver_mode', 'error_message' => 'server and server_port cannot be set when resolver_mode is system');
+        $server = '';
+        $port = 0;
+    } else {
+        $server = $server_raw === '' ? recon_server_default() : $server_raw;
+        $port = $sp_raw === '' ? 53 : recon_arg_int($args, 'sp', 53);
+    }
     $timeout = max(100, recon_arg_int($args, 't', 3000));
     $results = array();
     $resolved = 0;
     foreach ($names as $name) {
-        $q = recon_dns_query_core($name, $rt, $server, $port, $timeout);
+        $q = recon_dns_query_core($name, $rt, $server, $port, $timeout, $mode);
         if (isset($q['error_code']) && $q['error_code'] === 'net_disabled') return array('ok' => false, 'error_code' => 'net_disabled', 'error_message' => $q['error_message']);
         $item = array('name' => $name, 'status' => $q['status'], 'rcode' => $q['rcode'], 'rcode_name' => $q['rcode_name'], 'answers' => $q['answers'], 'duration_ms' => $q['duration_ms']);
+        if ($mode === 'system') {
+            $item['addresses'] = isset($q['addresses']) ? $q['addresses'] : array();
+            $item['address_count'] = isset($q['address_count']) ? $q['address_count'] : 0;
+        }
         if (isset($q['error_code'])) $item['error_code'] = $q['error_code'];
         if (isset($q['error_message'])) $item['error_message'] = $q['error_message'];
         if ($q['status'] === 'ok') $resolved++;
         $results[] = $item;
     }
     $total = count($names);
-    return array('ok' => true, 'result' => array('action' => 'dns_bulk', 'record_type' => $rt, 'server' => $server, 'server_port' => $port,
+    return array('ok' => true, 'result' => array('action' => 'dns_bulk', 'record_type' => $rt, 'resolver_mode' => $mode,
+        'method' => ($mode === 'system' ? 'system_resolver' : 'dns_udp'), 'server' => $server, 'server_port' => $port,
         'total' => $total, 'resolved' => $resolved, 'failed' => $total - $resolved, 'duration_ms' => recon_now_ms() - $t0, 'results' => $results));
 }
 function recon_handle_udp_probe($args) {
     $host = trim(recon_arg_str($args, 'h', ''));
     $port = recon_arg_int($args, 'p', 0);
     $payload_hex = recon_strip_hex_whitespace(recon_arg_str($args, 'ph', ''));
+    $expect_response = recon_arg_bool($args, 'er', true);
     $timeout = max(50, recon_arg_int($args, 't', 1500));
     $max_bytes = max(64, min(65536, recon_arg_int($args, 'm', 4096)));
     if ($host === '') return array('ok' => false, 'error_code' => 'invalid_host', 'error_message' => 'host is required');
@@ -425,25 +564,323 @@ function recon_handle_udp_probe($args) {
     }
     $t0 = recon_now_ms();
     $services = $GLOBALS['recon_udp_services'];
-    $u = recon_udp_exchange($host, $port, $payload, $timeout);
+    $u = recon_udp_exchange($host, $port, $payload, $timeout, $expect_response);
     if ($u['status'] === 'error' && $u['error_code'] === 'net_disabled') return array('ok' => false, 'error_code' => 'net_disabled', 'error_message' => $u['error_message']);
     $res = array('action' => 'udp_probe', 'host' => $host, 'port' => $port, 'status' => $u['status'],
+        'expect_response' => $expect_response, 'response_received' => false,
         'sent_hex' => bin2hex($payload), 'sent_bytes' => strlen($payload),
         'response_hex' => '', 'response_base64' => '', 'response_text' => '', 'response_bytes' => 0,
         'service' => isset($services[$port]) ? $services[$port] : '', 'duration_ms' => 0);
     if ($u['status'] === 'responded') {
         $data = substr($u['data'], 0, $max_bytes);
+        $res['response_received'] = true;
         $res['response_hex'] = bin2hex($data);
         $res['response_base64'] = base64_encode($data);
         $res['response_text'] = recon_text($data);
         $res['response_bytes'] = strlen($data);
         if ($u['source'] !== '') $res['source'] = $u['source'];
+    } elseif ($u['status'] === 'sent') {
     } elseif ($u['status'] === 'no_response') {
         $res['error_code'] = 'timeout'; $res['error_message'] = $u['error_message'];
     } else {
         $res['status'] = 'error'; $res['error_code'] = $u['error_code']; $res['error_message'] = $u['error_message'];
     }
     $res['duration_ms'] = recon_now_ms() - $t0;
+    return array('ok' => true, 'result' => $res);
+}
+function recon_write_all($fp, $data, $deadline_ms, &$err_code, &$err_msg) {
+    $err_code = ''; $err_msg = '';
+    $len = strlen($data); $written = 0;
+    while ($written < $len) {
+        $rem = $deadline_ms - recon_now_ms();
+        if ($rem <= 0) { $err_code = 'write_failed'; $err_msg = 'write timed out'; return false; }
+        $r = array(); $w = array($fp); $e = array();
+        $n = @stream_select($r, $w, $e, intval($rem / 1000), ($rem % 1000) * 1000);
+        if ($n === false) { $err_code = 'write_failed'; $err_msg = 'write select failed'; return false; }
+        if ($n === 0) { $err_code = 'write_failed'; $err_msg = 'write timed out'; return false; }
+        $chunk = @fwrite($fp, substr($data, $written));
+        if ($chunk === false) { $err_code = 'write_failed'; $err_msg = 'write failed'; return false; }
+        if ($chunk === 0) {
+            if (feof($fp)) { $err_code = 'write_failed'; $err_msg = 'connection closed during write'; return false; }
+            continue;
+        }
+        $written += $chunk;
+    }
+    return true;
+}
+function recon_read_until($fp, $max_bytes, $deadline_ms, &$buf, &$truncated, &$err_code, &$err_msg) {
+    $buf = ''; $truncated = false; $err_code = ''; $err_msg = '';
+    while (strlen($buf) < $max_bytes) {
+        $rem = $deadline_ms - recon_now_ms();
+        if ($rem <= 0) {
+            if ($buf !== '') break;
+            $err_code = 'read_timeout'; $err_msg = 'timed out waiting for response';
+            return false;
+        }
+        $r = array($fp); $w = array(); $e = array();
+        $n = @stream_select($r, $w, $e, intval($rem / 1000), ($rem % 1000) * 1000);
+        if ($n === false) { $err_code = 'read_failed'; $err_msg = 'read select failed'; return false; }
+        if ($n === 0) {
+            if (feof($fp) || $buf !== '') break;
+            $err_code = 'read_timeout'; $err_msg = 'timed out waiting for response';
+            return false;
+        }
+        $chunk = @fread($fp, $max_bytes - strlen($buf));
+        if ($chunk === false) { $err_code = 'read_failed'; $err_msg = 'read failed'; return false; }
+        if ($chunk === '') {
+            if (feof($fp)) break;
+            continue;
+        }
+        $buf .= $chunk;
+    }
+    if (strlen($buf) >= $max_bytes) $truncated = true;
+    return true;
+}
+function recon_tcp_connect_failure($code, $msg) {
+    if ($code === 'refused') return array('refused', 'connection_refused', $msg);
+    $lower = strtolower($msg);
+    if (strpos($lower, 'timed out') !== false || strpos($lower, 'timeout') !== false) return array('timeout', 'timeout', $msg);
+    if (strpos($lower, 'getaddrinfo') !== false || strpos($lower, 'unknown host') !== false
+        || strpos($lower, 'name or service not known') !== false || strpos($lower, 'nodename nor servname') !== false
+        || strpos($lower, 'no such host') !== false || strpos($lower, 'php_network_getaddresses') !== false) {
+        return array('resolve_failed', 'resolve_failed', $msg);
+    }
+    if (strpos($lower, 'permission denied') !== false || strpos($lower, 'operation not permitted') !== false) return array('error', 'permission_denied', $msg);
+    if (strpos($lower, 'no route') !== false || strpos($lower, 'network is unreachable') !== false || strpos($lower, 'host is unreachable') !== false) {
+        return array('error', 'no_route', $msg);
+    }
+    return array('error', 'connect_failed', $msg);
+}
+function recon_handle_tcp_probe($args) {
+    $host = trim(recon_arg_str($args, 'h', ''));
+    $port = recon_arg_int($args, 'p', 0);
+    $payload_hex = recon_strip_hex_whitespace(recon_arg_str($args, 'ph', ''));
+    $read_response = recon_arg_bool($args, 'rr', true);
+    $timeout = recon_clamp_int(recon_arg_int($args, 't', 3000), 100, 15000);
+    $max_bytes = recon_clamp_int(recon_arg_int($args, 'm', 8192), 64, 65536);
+    if ($host === '') return array('ok' => false, 'error_code' => 'invalid_host', 'error_message' => 'host is required');
+    if ($port < 1 || $port > 65535) return array('ok' => false, 'error_code' => 'invalid_port', 'error_message' => 'port is required');
+    $payload = '';
+    if ($payload_hex !== '') {
+        if (!preg_match('/^[0-9a-fA-F]*$/', $payload_hex) || (strlen($payload_hex) % 2) !== 0) {
+            return array('ok' => false, 'error_code' => 'invalid_payload', 'error_message' => 'payload hex is invalid');
+        }
+        $payload = pack('H*', $payload_hex);
+    }
+    if (strlen($payload) > 1048576) return array('ok' => false, 'error_code' => 'invalid_payload', 'error_message' => 'payload exceeds maximum (1048576 bytes)');
+    $t0 = recon_now_ms();
+    $res = array('action' => 'tcp_probe', 'host' => $host, 'port' => $port, 'status' => 'error',
+        'reachable' => false, 'connected' => false, 'latency_ms' => 0, 'local_address' => '',
+        'sent_hex' => bin2hex($payload), 'sent_bytes' => strlen($payload), 'read_response' => $read_response,
+        'response_hex' => '', 'response_base64' => '', 'response_text' => '', 'response_bytes' => 0,
+        'response_truncated' => false, 'duration_ms' => 0);
+    $conn = recon_connect_tcp($host, $port, $timeout);
+    if ($conn[0] === false) {
+        $failure = recon_tcp_connect_failure($conn[1], $conn[2]);
+        $res['status'] = $failure[0];
+        $res['error_code'] = $failure[1];
+        $res['error_message'] = $failure[2];
+        $elapsed = recon_now_ms() - $t0;
+        $res['latency_ms'] = $elapsed; $res['duration_ms'] = $elapsed;
+        return array('ok' => true, 'result' => $res);
+    }
+    $fp = $conn[0];
+    $res['status'] = 'connected'; $res['reachable'] = true; $res['connected'] = true;
+    $res['latency_ms'] = recon_now_ms() - $t0;
+    $local = @stream_socket_get_name($fp, false);
+    if (is_string($local) && $local !== '') $res['local_address'] = $local;
+    $deadline = $t0 + $timeout;
+    if (strlen($payload) > 0) {
+        $werr = ''; $wmsg = '';
+        if (!recon_write_all($fp, $payload, $deadline, $werr, $wmsg)) {
+            $res['error_code'] = 'write_failed';
+            $res['error_message'] = $wmsg !== '' ? $wmsg : 'write failed';
+            @fclose($fp);
+            $res['duration_ms'] = recon_now_ms() - $t0;
+            return array('ok' => true, 'result' => $res);
+        }
+    }
+    if ($read_response) {
+        $buf = ''; $truncated = false; $rerr = ''; $rmsg = '';
+        $ok = recon_read_until($fp, $max_bytes, $deadline, $buf, $truncated, $rerr, $rmsg);
+        $res['response_hex'] = bin2hex($buf);
+        $res['response_base64'] = base64_encode($buf);
+        $res['response_text'] = recon_text($buf);
+        $res['response_bytes'] = strlen($buf);
+        $res['response_truncated'] = $truncated;
+        if (!$ok) {
+            $res['error_code'] = $rerr;
+            if ($rerr === 'read_timeout') $res['error_message'] = 'timed out waiting for response after ' . $timeout . ' ms';
+            else $res['error_message'] = $rmsg !== '' ? $rmsg : 'read failed';
+        }
+    }
+    @fclose($fp);
+    $res['duration_ms'] = recon_now_ms() - $t0;
+    return array('ok' => true, 'result' => $res);
+}
+function recon_ping_append(&$capture, $chunk, $cap) {
+    if ($chunk === false || $chunk === '' || strlen($capture) >= $cap) return;
+    $room = $cap - strlen($capture);
+    $capture .= strlen($chunk) <= $room ? $chunk : substr($chunk, 0, $room);
+}
+function recon_ping_succeeded($exit_code, $lower) {
+    if (strpos($lower, 'ttl=') !== false || strpos($lower, 'bytes from') !== false) return true;
+    if ($exit_code === 0) {
+        if (strpos($lower, 'unreachable') !== false) return false;
+        if (strpos($lower, '100% packet loss') !== false) return false;
+        if (strpos($lower, '100% loss') !== false) return false;
+        return true;
+    }
+    return false;
+}
+function recon_ping_resolve_failure($lower) {
+    $markers = array('unknown host', 'cannot resolve', 'name or service not known', 'nodename nor servname',
+        'could not find host', 'no such host', 'temporary failure in name resolution', 'unable to resolve', 'bad address');
+    foreach ($markers as $m) if (strpos($lower, $m) !== false) return true;
+    return false;
+}
+function recon_ping_unavailable($spawn_failed, $exit_code, $output) {
+    if ($spawn_failed) return true;
+    if ($exit_code === 127) return true;
+    if (stripos(PHP_OS, 'WIN') === 0 && $exit_code === 9009) return true;
+    $lower = strtolower($output);
+    if (strpos($lower, 'ttl=') !== false || strpos($lower, 'bytes from') !== false) return false;
+    if (strpos($lower, 'not recognized') !== false || strpos($lower, 'command not found') !== false
+        || strpos($lower, 'no such file or directory') !== false) return true;
+    if (preg_match('/(^|[^a-z])ping(\.exe)?:\s*not found/', $lower)) return true;
+    return strpos($lower, 'ping not found') !== false;
+}
+function recon_host_unresolvable($host) {
+    if (filter_var($host, FILTER_VALIDATE_IP) !== false) return false;
+    $resolved = recon_system_resolve($host);
+    return !count($resolved[0]);
+}
+function recon_run_ping($host, $timeout_ms) {
+    $out = array('spawn_failed' => false, 'timed_out' => false, 'exit_code' => null, 'output' => '');
+    if (!function_exists('proc_open')) { $out['spawn_failed'] = true; return $out; }
+    $sysname = strtolower(php_uname('s') . ' ' . PHP_OS);
+    $seconds = max(1, intval(ceil($timeout_ms / 1000.0)));
+    if (stripos(PHP_OS, 'WIN') === 0 || strpos($sysname, 'windows') !== false || strpos($sysname, 'mingw') !== false) {
+        $cmd = 'ping -n 1 -w ' . $timeout_ms . ' ' . escapeshellarg($host);
+    } elseif (strpos($sysname, 'darwin') !== false || strpos($sysname, 'freebsd') !== false
+        || strpos($sysname, 'openbsd') !== false || strpos($sysname, 'netbsd') !== false
+        || strpos($sysname, 'bsd') !== false) {
+        $cmd = 'ping -c 1 -t ' . $seconds . ' ' . escapeshellarg($host);
+    } else {
+        $cmd = 'ping -c 1 -W ' . $seconds . ' ' . escapeshellarg($host);
+    }
+    $descriptors = array(0 => array('pipe', 'r'), 1 => array('pipe', 'w'), 2 => array('pipe', 'w'));
+    $pipes = array();
+    $proc = @proc_open($cmd, $descriptors, $pipes);
+    if (!is_resource($proc)) { $out['spawn_failed'] = true; return $out; }
+    @fclose($pipes[0]);
+    @stream_set_blocking($pipes[1], false);
+    @stream_set_blocking($pipes[2], false);
+    $capture = '';
+    $deadline = recon_now_ms() + $timeout_ms;
+    $exit_code = null;
+    $timed_out = false;
+    while (true) {
+        foreach (array(1, 2) as $idx) {
+            if (!isset($pipes[$idx]) || !is_resource($pipes[$idx])) continue;
+            $chunk = @fread($pipes[$idx], 8192);
+            if ($chunk !== false) recon_ping_append($capture, $chunk, 16384);
+        }
+        $status = @proc_get_status($proc);
+        if (!is_array($status) || empty($status['running'])) {
+            if (is_array($status) && isset($status['exitcode']) && $status['exitcode'] >= 0) $exit_code = intval($status['exitcode']);
+            break;
+        }
+        if (recon_now_ms() >= $deadline) {
+            $timed_out = true;
+            @proc_terminate($proc);
+            break;
+        }
+        usleep(15000);
+    }
+    $drain_until = recon_now_ms() + ($timed_out ? 300 : 100);
+    $idle = 0;
+    while (recon_now_ms() < $drain_until && $idle < 3) {
+        $got = false;
+        foreach (array(1, 2) as $idx) {
+            if (!isset($pipes[$idx]) || !is_resource($pipes[$idx])) continue;
+            $chunk = @fread($pipes[$idx], 8192);
+            if ($chunk !== false && $chunk !== '') { recon_ping_append($capture, $chunk, 16384); $got = true; }
+        }
+        if ($got) $idle = 0; else { $idle++; usleep(10000); }
+    }
+    if ($timed_out) {
+        $status = @proc_get_status($proc);
+        if (is_array($status) && !empty($status['running'])) @proc_terminate($proc, 9);
+    }
+    foreach ($pipes as $pipe) if (is_resource($pipe)) @fclose($pipe);
+    $close_code = @proc_close($proc);
+    if (!$timed_out && $exit_code === null && is_int($close_code) && $close_code >= 0) $exit_code = $close_code;
+    $out['timed_out'] = $timed_out;
+    $out['exit_code'] = $exit_code;
+    $out['output'] = $capture;
+    return $out;
+}
+function recon_icmp_tcp_fallback($host, $timeout_ms, $overall_t0) {
+    $started = recon_now_ms();
+    $remaining = max(1, $timeout_ms - (recon_now_ms() - $overall_t0));
+    $res = array('action' => 'icmp_probe', 'host' => $host, 'status' => 'unreachable', 'reachable' => false,
+        'method' => 'tcp_echo', 'output' => '', 'output_truncated' => false, 'latency_ms' => 0, 'duration_ms' => 0);
+    $conn = recon_connect_tcp($host, 7, $remaining);
+    if ($conn[0] !== false) {
+        @fclose($conn[0]);
+        $res['status'] = 'reachable'; $res['reachable'] = true;
+        $res['latency_ms'] = recon_now_ms() - $started;
+    } else {
+        $res['latency_ms'] = recon_now_ms() - $started;
+        $failure = recon_tcp_connect_failure($conn[1], $conn[2]);
+        if ($failure[0] === 'resolve_failed') {
+            $res['status'] = 'resolve_failed'; $res['error_code'] = 'resolve_failed'; $res['error_message'] = $failure[2];
+        } elseif ($failure[0] === 'timeout') {
+            $res['status'] = 'timeout'; $res['error_code'] = 'timeout'; $res['error_message'] = $failure[2];
+        } else {
+            $res['status'] = 'unreachable'; $res['error_code'] = 'unreachable'; $res['error_message'] = $failure[2];
+        }
+    }
+    $res['duration_ms'] = recon_now_ms() - $overall_t0;
+    return $res;
+}
+function recon_handle_icmp_probe($args) {
+    $host = trim(recon_arg_str($args, 'h', ''));
+    $timeout = recon_clamp_int(recon_arg_int($args, 't', 3000), 100, 15000);
+    if ($host === '') return array('ok' => false, 'error_code' => 'invalid_host', 'error_message' => 'host is required');
+    $t0 = recon_now_ms();
+    $ping = recon_run_ping($host, $timeout);
+    if (recon_ping_unavailable($ping['spawn_failed'], $ping['exit_code'], $ping['output'])) {
+        return array('ok' => true, 'result' => recon_icmp_tcp_fallback($host, $timeout, $t0));
+    }
+    $output = recon_utf8_safe(trim($ping['output']));
+    $truncated = false;
+    if (function_exists('mb_strlen')) {
+        if (mb_strlen($output, 'UTF-8') > 2000) { $output = recon_truncate_chars($output, 2000); $truncated = true; }
+    } elseif (strlen($output) > 2000) { $output = recon_truncate_chars($output, 2000); $truncated = true; }
+    $lower = strtolower($output);
+    $latency = recon_now_ms() - $t0;
+    $res = array('action' => 'icmp_probe', 'host' => $host, 'status' => 'unreachable', 'reachable' => false,
+        'method' => 'system_ping', 'output' => $output, 'output_truncated' => $truncated,
+        'latency_ms' => $latency, 'duration_ms' => $latency);
+    if (!$ping['timed_out'] && $ping['exit_code'] !== null) $res['exit_code'] = $ping['exit_code'];
+    if (!$ping['timed_out'] && recon_ping_succeeded($ping['exit_code'], $lower)) {
+        $res['status'] = 'reachable'; $res['reachable'] = true;
+        return array('ok' => true, 'result' => $res);
+    }
+    if ($ping['timed_out']) {
+        $res['status'] = 'timeout'; $res['error_code'] = 'timeout';
+        $res['error_message'] = 'ping did not complete within ' . $timeout . ' ms';
+        return array('ok' => true, 'result' => $res);
+    }
+    if (recon_ping_resolve_failure($lower) || recon_host_unresolvable($host)) {
+        $res['status'] = 'resolve_failed'; $res['error_code'] = 'resolve_failed';
+        $res['error_message'] = $output !== '' ? recon_truncate_chars($output, 400) : 'host could not be resolved';
+        return array('ok' => true, 'result' => $res);
+    }
+    $res['status'] = 'unreachable'; $res['error_code'] = 'unreachable';
+    $res['error_message'] = $output !== '' ? recon_truncate_chars($output, 400) : ('ping exit code ' . strval($ping['exit_code']));
     return array('ok' => true, 'result' => $res);
 }
 function recon_format_guid($b) {
@@ -1086,6 +1523,8 @@ function recon_main($action, $args) {
     if ($action === 'dns_query') $out = recon_handle_dns_query($args);
     elseif ($action === 'dns_bulk') $out = recon_handle_dns_bulk($args);
     elseif ($action === 'udp_probe') $out = recon_handle_udp_probe($args);
+    elseif ($action === 'tcp_probe') $out = recon_handle_tcp_probe($args);
+    elseif ($action === 'icmp_probe') $out = recon_handle_icmp_probe($args);
     elseif ($action === 'smb_probe') $out = recon_handle_smb_probe($args);
     elseif ($action === 'netbios_probe') $out = recon_handle_netbios_probe($args);
     elseif ($action === 'oxid_probe') $out = recon_handle_oxid_probe($args);

@@ -99,6 +99,39 @@ func clampInt(value, low, high int) int {
 	return value
 }
 
+func normalizeResolverMode(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "", ResolverModeDNS:
+		return ResolverModeDNS, nil
+	case ResolverModeSystem:
+		return ResolverModeSystem, nil
+	default:
+		return "", &Error{Code: "invalid_resolver_mode", Message: "resolver_mode must be dns or system"}
+	}
+}
+
+func normalizeDNSResolver(mode, rawServer string, rawPort int) (string, int, error) {
+	if mode == ResolverModeSystem {
+		if strings.TrimSpace(rawServer) != "" || rawPort != 0 {
+			return "", 0, &Error{Code: "invalid_resolver_mode", Message: "server and server_port cannot be set when resolver_mode is system"}
+		}
+		return "", 0, nil
+	}
+	server, err := validateQueryServer(rawServer)
+	if err != nil {
+		return "", 0, err
+	}
+	port := rawPort
+	if port == 0 {
+		port = DefaultDNSServerPort
+	}
+	if err := validatePort(port); err != nil {
+		return "", 0, err
+	}
+	return server, port, nil
+}
+
 func NormalizeDNSQuery(req DNSQueryRequest) (NormalizedDNSQuery, error) {
 	name, err := validateDNSName(req.Name)
 	if err != nil {
@@ -108,15 +141,12 @@ func NormalizeDNSQuery(req DNSQueryRequest) (NormalizedDNSQuery, error) {
 	if err != nil {
 		return NormalizedDNSQuery{}, err
 	}
-	server, err := validateQueryServer(req.Server)
+	mode, err := normalizeResolverMode(req.ResolverMode)
 	if err != nil {
 		return NormalizedDNSQuery{}, err
 	}
-	port := req.ServerPort
-	if port == 0 {
-		port = DefaultDNSServerPort
-	}
-	if err := validatePort(port); err != nil {
+	server, port, err := normalizeDNSResolver(mode, req.Server, req.ServerPort)
+	if err != nil {
 		return NormalizedDNSQuery{}, err
 	}
 	timeout := req.TimeoutMS
@@ -124,7 +154,7 @@ func NormalizeDNSQuery(req DNSQueryRequest) (NormalizedDNSQuery, error) {
 		timeout = DefaultDNSTimeoutMS
 	}
 	timeout = clampInt(timeout, MinDNSTimeoutMS, MaxDNSTimeoutMS)
-	return NormalizedDNSQuery{Name: name, RecordType: recordType, Server: server, ServerPort: port, TimeoutMS: timeout}, nil
+	return NormalizedDNSQuery{Name: name, RecordType: recordType, ResolverMode: mode, Server: server, ServerPort: port, TimeoutMS: timeout}, nil
 }
 
 func NormalizeDNSBulk(req DNSBulkRequest) (NormalizedDNSBulk, error) {
@@ -132,15 +162,12 @@ func NormalizeDNSBulk(req DNSBulkRequest) (NormalizedDNSBulk, error) {
 	if err != nil {
 		return NormalizedDNSBulk{}, err
 	}
-	server, err := validateQueryServer(req.Server)
+	mode, err := normalizeResolverMode(req.ResolverMode)
 	if err != nil {
 		return NormalizedDNSBulk{}, err
 	}
-	port := req.ServerPort
-	if port == 0 {
-		port = DefaultDNSServerPort
-	}
-	if err := validatePort(port); err != nil {
+	server, port, err := normalizeDNSResolver(mode, req.Server, req.ServerPort)
+	if err != nil {
 		return NormalizedDNSBulk{}, err
 	}
 	timeout := req.TimeoutMS
@@ -182,9 +209,32 @@ func NormalizeDNSBulk(req DNSBulkRequest) (NormalizedDNSBulk, error) {
 		return NormalizedDNSBulk{}, &Error{Code: "invalid_names", Message: "at least one DNS name is required"}
 	}
 	return NormalizedDNSBulk{
-		Names: names, RecordType: recordType, Server: server, ServerPort: port,
+		Names: names, RecordType: recordType, ResolverMode: mode, Server: server, ServerPort: port,
 		TimeoutMS: timeout, Concurrency: conc,
 	}, nil
+}
+
+func normalizePayload(payloadHexRaw, payloadText string, maxBytes int) ([]byte, string, error) {
+	payloadHex := stripHexWhitespace(payloadHexRaw)
+	if payloadHex != "" && payloadText != "" {
+		return nil, "", &Error{Code: "invalid_payload", Message: "payload_hex and payload_text are mutually exclusive"}
+	}
+	var payload []byte
+	if payloadHex != "" {
+		decoded, decodeErr := hex.DecodeString(payloadHex)
+		if decodeErr != nil {
+			return nil, "", &Error{Code: "invalid_payload", Message: "payload_hex must be valid hexadecimal"}
+		}
+		payload = decoded
+		payloadHex = hex.EncodeToString(payload)
+	} else if payloadText != "" {
+		payload = []byte(payloadText)
+		payloadHex = hex.EncodeToString(payload)
+	}
+	if len(payload) > maxBytes {
+		return nil, "", &Error{Code: "invalid_payload", Message: fmt.Sprintf("payload exceeds maximum (%d bytes)", maxBytes)}
+	}
+	return payload, payloadHex, nil
 }
 
 func NormalizeUDPProbe(req UDPProbeRequest) (NormalizedUDPProbe, error) {
@@ -195,25 +245,9 @@ func NormalizeUDPProbe(req UDPProbeRequest) (NormalizedUDPProbe, error) {
 	if err := validatePort(req.Port); err != nil {
 		return NormalizedUDPProbe{}, err
 	}
-	payloadHex := stripHexWhitespace(req.PayloadHex)
-	payloadText := req.PayloadText
-	if payloadHex != "" && payloadText != "" {
-		return NormalizedUDPProbe{}, &Error{Code: "invalid_payload", Message: "payload_hex and payload_text are mutually exclusive"}
-	}
-	var payload []byte
-	if payloadHex != "" {
-		decoded, decodeErr := hex.DecodeString(payloadHex)
-		if decodeErr != nil {
-			return NormalizedUDPProbe{}, &Error{Code: "invalid_payload", Message: "payload_hex must be valid hexadecimal"}
-		}
-		payload = decoded
-		payloadHex = hex.EncodeToString(payload)
-	} else if payloadText != "" {
-		payload = []byte(payloadText)
-		payloadHex = hex.EncodeToString(payload)
-	}
-	if len(payload) > MaxUDPPayloadBytes {
-		return NormalizedUDPProbe{}, &Error{Code: "invalid_payload", Message: fmt.Sprintf("payload exceeds maximum (%d bytes)", MaxUDPPayloadBytes)}
+	payload, payloadHex, err := normalizePayload(req.PayloadHex, req.PayloadText, MaxUDPPayloadBytes)
+	if err != nil {
+		return NormalizedUDPProbe{}, err
 	}
 	timeout := req.TimeoutMS
 	if timeout == 0 {
@@ -225,7 +259,59 @@ func NormalizeUDPProbe(req UDPProbeRequest) (NormalizedUDPProbe, error) {
 		maxBytes = DefaultUDPMaxBytes
 	}
 	maxBytes = clampInt(maxBytes, MinUDPMaxBytes, MaxUDPMaxBytes)
-	return NormalizedUDPProbe{Host: host, Port: req.Port, Payload: payload, PayloadHex: payloadHex, TimeoutMS: timeout, MaxBytes: maxBytes}, nil
+	expectResponse := true
+	if req.ExpectResponse != nil {
+		expectResponse = *req.ExpectResponse
+	}
+	return NormalizedUDPProbe{
+		Host: host, Port: req.Port, Payload: payload, PayloadHex: payloadHex,
+		ExpectResponse: expectResponse, TimeoutMS: timeout, MaxBytes: maxBytes,
+	}, nil
+}
+
+func NormalizeTCPProbe(req TCPProbeRequest) (NormalizedTCPProbe, error) {
+	host, err := validateHost(req.Host)
+	if err != nil {
+		return NormalizedTCPProbe{}, err
+	}
+	if err := validatePort(req.Port); err != nil {
+		return NormalizedTCPProbe{}, err
+	}
+	payload, payloadHex, err := normalizePayload(req.PayloadHex, req.PayloadText, MaxTCPPayloadBytes)
+	if err != nil {
+		return NormalizedTCPProbe{}, err
+	}
+	timeout := req.TimeoutMS
+	if timeout == 0 {
+		timeout = DefaultTCPTimeoutMS
+	}
+	timeout = clampInt(timeout, MinTCPTimeoutMS, MaxTCPTimeoutMS)
+	maxBytes := req.MaxBytes
+	if maxBytes == 0 {
+		maxBytes = DefaultTCPMaxBytes
+	}
+	maxBytes = clampInt(maxBytes, MinTCPMaxBytes, MaxTCPMaxBytes)
+	readResponse := true
+	if req.ReadResponse != nil {
+		readResponse = *req.ReadResponse
+	}
+	return NormalizedTCPProbe{
+		Host: host, Port: req.Port, Payload: payload, PayloadHex: payloadHex,
+		ReadResponse: readResponse, TimeoutMS: timeout, MaxBytes: maxBytes,
+	}, nil
+}
+
+func NormalizeICMPProbe(req ICMPProbeRequest) (NormalizedICMPProbe, error) {
+	host, err := validateHost(req.Host)
+	if err != nil {
+		return NormalizedICMPProbe{}, err
+	}
+	timeout := req.TimeoutMS
+	if timeout == 0 {
+		timeout = DefaultICMPTimeoutMS
+	}
+	timeout = clampInt(timeout, MinICMPTimeoutMS, MaxICMPTimeoutMS)
+	return NormalizedICMPProbe{Host: host, TimeoutMS: timeout}, nil
 }
 
 func normalizeProbe(req HostPortRequest, defaultPort, defaultTimeout int) (NormalizedProbe, error) {

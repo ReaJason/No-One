@@ -391,6 +391,8 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"db_execute":                {"site_id": siteID, "connection_id": "conn-1", "sql": "DELETE FROM t WHERE id = 1"},
 		"dns_bulk":                  {"site_id": siteID, "names": []string{"example.com"}},
 		"dns_query":                 {"site_id": siteID, "name": "example.com"},
+		"tcp_probe":                 {"site_id": siteID, "host": "127.0.0.1", "port": 443},
+		"icmp_probe":                {"site_id": siteID, "host": "127.0.0.1"},
 		"udp_probe":                 {"site_id": siteID, "host": "127.0.0.1", "port": 53},
 		"smb_probe":                 {"site_id": siteID, "host": "127.0.0.1", "port": 445},
 		"netbios_probe":             {"site_id": siteID, "host": "127.0.0.1", "port": 137},

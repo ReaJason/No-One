@@ -351,6 +351,19 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'port:scan',
   },
   {
+    name: 'tcp_probe',
+    description:
+      'Connect to a TCP endpoint and optionally exchange a payload from the managed site',
+    category: 'recon',
+    required_scope: 'port:scan',
+  },
+  {
+    name: 'icmp_probe',
+    description: 'Send an ICMP echo request from the managed site',
+    category: 'recon',
+    required_scope: 'port:scan',
+  },
+  {
     name: 'udp_probe',
     description: 'Send a UDP datagram probe from the managed site',
     category: 'recon',
@@ -408,7 +421,7 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
   {
     name: 'run_target_toolkit',
     description:
-      'Run archive.pack, net.egress_probe, java.memory_dump, java.bytecode, or java.shiro_key on a Java target',
+      'Run archive.pack, java.memory_dump, java.bytecode, or java.shiro_key on a Java target',
     category: 'target_toolkit',
     required_scope: 'plugin:manage',
   },

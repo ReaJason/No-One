@@ -36,6 +36,13 @@ func pluginTimeoutMS(timeoutMS int) uint32 {
 	return uint32(min(max(timeoutMS+2000, 3000), 30000))
 }
 
+func boolArg(value bool) string {
+	if value {
+		return "1"
+	}
+	return "0"
+}
+
 func (c *Client) invoke(ctx context.Context, action string, args map[string]any, timeoutMS int, out any) (execMeta, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -93,6 +100,7 @@ func (c *Client) DNSQuery(ctx context.Context, req DNSQueryRequest) (*DNSQueryRe
 		"a":  ActionDNSQuery,
 		"n":  norm.Name,
 		"rt": norm.RecordType,
+		"rm": norm.ResolverMode,
 		"s":  norm.Server,
 		"sp": int32(norm.ServerPort),
 		"t":  int32(norm.TimeoutMS),
@@ -106,6 +114,10 @@ func (c *Client) DNSQuery(ctx context.Context, req DNSQueryRequest) (*DNSQueryRe
 	if result.Backend == "" {
 		result.Backend = meta.backend
 	}
+	result.ResolverMode = norm.ResolverMode
+	if norm.ResolverMode == ResolverModeSystem && result.Method == "" {
+		result.Method = "system_resolver"
+	}
 	if result.Answers == nil {
 		result.Answers = []DNSRecord{}
 	}
@@ -114,6 +126,12 @@ func (c *Client) DNSQuery(ctx context.Context, req DNSQueryRequest) (*DNSQueryRe
 	}
 	if result.Additionals == nil {
 		result.Additionals = []DNSRecord{}
+	}
+	if result.Addresses == nil && norm.ResolverMode == ResolverModeSystem {
+		result.Addresses = []string{}
+	}
+	if result.AddressCount == 0 && len(result.Addresses) > 0 {
+		result.AddressCount = len(result.Addresses)
 	}
 	return &result, nil
 }
@@ -131,6 +149,7 @@ func (c *Client) DNSBulk(ctx context.Context, req DNSBulkRequest) (*DNSBulkResul
 		"a":  ActionDNSBulk,
 		"ns": string(namesRaw),
 		"rt": norm.RecordType,
+		"rm": norm.ResolverMode,
 		"s":  norm.Server,
 		"sp": int32(norm.ServerPort),
 		"t":  int32(norm.TimeoutMS),
@@ -145,6 +164,12 @@ func (c *Client) DNSBulk(ctx context.Context, req DNSBulkRequest) (*DNSBulkResul
 	result.Action = ActionDNSBulk
 	if result.Backend == "" {
 		result.Backend = meta.backend
+	}
+	result.ResolverMode = norm.ResolverMode
+	if norm.ResolverMode == ResolverModeSystem {
+		result.Method = "system_resolver"
+		result.Server = ""
+		result.ServerPort = 0
 	}
 	if result.Results == nil {
 		result.Results = []DNSBulkItem{}
@@ -162,6 +187,7 @@ func (c *Client) UDPProbe(ctx context.Context, req UDPProbeRequest) (*UDPProbeRe
 		"h":  norm.Host,
 		"p":  int32(norm.Port),
 		"ph": norm.PayloadHex,
+		"er": boolArg(norm.ExpectResponse),
 		"t":  int32(norm.TimeoutMS),
 		"m":  int32(norm.MaxBytes),
 	}
@@ -179,6 +205,71 @@ func (c *Client) UDPProbe(ctx context.Context, req UDPProbeRequest) (*UDPProbeRe
 	}
 	if result.Port == 0 {
 		result.Port = norm.Port
+	}
+	result.ExpectResponse = norm.ExpectResponse
+	switch result.Status {
+	case "sent":
+		result.ResponseReceived = false
+	case "responded":
+		result.ResponseReceived = true
+	}
+	return &result, nil
+}
+
+func (c *Client) TCPProbe(ctx context.Context, req TCPProbeRequest) (*TCPProbeResult, error) {
+	norm, err := NormalizeTCPProbe(req)
+	if err != nil {
+		return nil, err
+	}
+	args := map[string]any{
+		"a":  ActionTCPProbe,
+		"h":  norm.Host,
+		"p":  int32(norm.Port),
+		"ph": norm.PayloadHex,
+		"rr": boolArg(norm.ReadResponse),
+		"t":  int32(norm.TimeoutMS),
+		"m":  int32(norm.MaxBytes),
+	}
+	var result TCPProbeResult
+	meta, err := c.invoke(ctx, ActionTCPProbe, args, norm.TimeoutMS+500, &result)
+	if err != nil {
+		return nil, err
+	}
+	result.Action = ActionTCPProbe
+	if result.Backend == "" {
+		result.Backend = meta.backend
+	}
+	if result.Host == "" {
+		result.Host = norm.Host
+	}
+	if result.Port == 0 {
+		result.Port = norm.Port
+	}
+	result.ReadResponse = norm.ReadResponse
+	return &result, nil
+}
+
+func (c *Client) ICMPProbe(ctx context.Context, req ICMPProbeRequest) (*ICMPProbeResult, error) {
+	norm, err := NormalizeICMPProbe(req)
+	if err != nil {
+		return nil, err
+	}
+	args := map[string]any{
+		"a": ActionICMPProbe,
+		"h": norm.Host,
+		"t": int32(norm.TimeoutMS),
+	}
+	var result ICMPProbeResult
+	meta, err := c.invoke(ctx, ActionICMPProbe, args, norm.TimeoutMS+1500, &result)
+	if err != nil {
+		return nil, err
+	}
+	result.Action = ActionICMPProbe
+	if result.Backend == "" {
+		result.Backend = meta.backend
+	}
+	if result.Host == "" {
+		result.Host = norm.Host
 	}
 	return &result, nil
 }

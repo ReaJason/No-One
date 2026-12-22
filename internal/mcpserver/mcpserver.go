@@ -704,6 +704,8 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 		"scan_risk_ports",
 		"dns_bulk",
 		"dns_query",
+		"tcp_probe",
+		"icmp_probe",
 		"udp_probe",
 		"smb_probe",
 		"netbios_probe",

@@ -62,6 +62,8 @@ public sealed class NoOnePlugin
             if (action == "dns_query") { WriteOk(objOut, binOut, action, HandleDnsQuery(args)); return; }
             if (action == "dns_bulk") { WriteOk(objOut, binOut, action, HandleDnsBulk(args)); return; }
             if (action == "udp_probe") { WriteOk(objOut, binOut, action, HandleUdpProbe(args)); return; }
+            if (action == "tcp_probe") { WriteOk(objOut, binOut, action, HandleTcpProbe(args)); return; }
+            if (action == "icmp_probe") { WriteOk(objOut, binOut, action, HandleIcmpProbe(args)); return; }
             if (action == "smb_probe") { WriteOk(objOut, binOut, action, HandleSmbProbe(args)); return; }
             if (action == "netbios_probe") { WriteOk(objOut, binOut, action, HandleNetbiosProbe(args)); return; }
             if (action == "oxid_probe") { WriteOk(objOut, binOut, action, HandleOxidProbe(args)); return; }
@@ -110,6 +112,53 @@ public sealed class NoOnePlugin
         public ClosedErr(string msg) : base(msg) { }
     }
 
+    private class PingCapture
+    {
+        private readonly object sync = new object();
+        private readonly StringBuilder text = new StringBuilder();
+        private readonly int maxChars;
+        public PingCapture(int maxChars) { this.maxChars = maxChars; }
+        public void Append(char[] buf, int count)
+        {
+            lock (sync)
+            {
+                if (text.Length >= maxChars) return;
+                int room = maxChars - text.Length;
+                if (count > room) count = room;
+                if (count > 0) text.Append(buf, 0, count);
+            }
+        }
+        public string GetText()
+        {
+            lock (sync) { return text.ToString(); }
+        }
+    }
+
+    private class PingPipeReader
+    {
+        private readonly StreamReader reader;
+        private readonly PingCapture capture;
+        public PingPipeReader(StreamReader reader, PingCapture capture)
+        {
+            this.reader = reader;
+            this.capture = capture;
+        }
+        public void Pump()
+        {
+            try
+            {
+                char[] buf = new char[1024];
+                while (true)
+                {
+                    int n = reader.Read(buf, 0, buf.Length);
+                    if (n <= 0) break;
+                    capture.Append(buf, n);
+                }
+            }
+            catch (Exception) { }
+        }
+    }
+
     private class UdpOutcome
     {
         public string Status = "error";
@@ -123,6 +172,8 @@ public sealed class NoOnePlugin
     {
         public string Query = "";
         public string RecordType = "A";
+        public string ResolverMode = "dns";
+        public string Method = "dns_udp";
         public string Server = "";
         public int ServerPort = 53;
         public string Status = "error";
@@ -133,6 +184,8 @@ public sealed class NoOnePlugin
         public string ErrorCode = "";
         public string ErrorMessage = "";
         public List<string[]> Answers = new List<string[]>();
+        public List<string> Addresses = new List<string>();
+        public int AddressCount = 0;
         public List<string[]> Authorities = new List<string[]>();
         public List<string[]> Additionals = new List<string[]>();
 
@@ -141,12 +194,24 @@ public sealed class NoOnePlugin
             StringBuilder sb = new StringBuilder();
             sb.Append("{\"action\":\"dns_query\",\"query\":"); Json.Str(sb, Query);
             sb.Append(",\"record_type\":"); Json.Str(sb, RecordType);
+            sb.Append(",\"resolver_mode\":"); Json.Str(sb, ResolverMode);
+            sb.Append(",\"method\":"); Json.Str(sb, Method);
             sb.Append(",\"server\":"); Json.Str(sb, Server);
             sb.Append(",\"server_port\":").Append(ServerPort);
             sb.Append(",\"status\":"); Json.Str(sb, Status);
             sb.Append(",\"rcode\":").Append(Rcode);
             sb.Append(",\"rcode_name\":"); Json.Str(sb, RcodeName);
             sb.Append(",\"answers\":"); WriteRecords(sb, Answers);
+            if (ResolverMode == "system")
+            {
+                sb.Append(",\"addresses\":[");
+                for (int i = 0; i < Addresses.Count; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    Json.Str(sb, Addresses[i]);
+                }
+                sb.Append("],\"address_count\":").Append(AddressCount);
+            }
             sb.Append(",\"authorities\":"); WriteRecords(sb, Authorities);
             sb.Append(",\"additionals\":"); WriteRecords(sb, Additionals);
             sb.Append(",\"truncated\":").Append(Truncated ? "true" : "false");
@@ -549,20 +614,31 @@ public sealed class NoOnePlugin
         }
     }
 
-    private static UdpOutcome UdpExchange(string host, int port, byte[] payload, int timeoutMs)
+    private static UdpOutcome UdpExchange(string host, int port, byte[] payload, int timeoutMs, bool expectResponse)
     {
         UdpOutcome outCome = new UdpOutcome();
         UdpClient client = null;
         try
         {
-            IPAddress[] addrs = Dns.GetHostAddresses(host);
-            if (addrs.Length == 0) { outCome.ErrorCode = "resolve_failed"; outCome.ErrorMessage = "host did not resolve"; return outCome; }
+            IPAddress[] addrs;
+            try { addrs = Dns.GetHostAddresses(host); }
+            catch (Exception ex)
+            {
+                outCome.Status = "error"; outCome.ErrorCode = "resolve_failed"; outCome.ErrorMessage = ex.Message;
+                return outCome;
+            }
+            if (addrs.Length == 0) { outCome.Status = "error"; outCome.ErrorCode = "resolve_failed"; outCome.ErrorMessage = "host did not resolve"; return outCome; }
             IPAddress addr = addrs[0];
             client = new UdpClient(addr.AddressFamily);
             client.Client.SendTimeout = timeoutMs;
             client.Client.ReceiveTimeout = timeoutMs;
             client.Connect(addr, port);
             client.Send(payload, payload.Length);
+            if (!expectResponse)
+            {
+                outCome.Status = "sent";
+                return outCome;
+            }
             IPEndPoint remote = new IPEndPoint(addr.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
             byte[] data = client.Receive(ref remote);
             outCome.Data = data;
@@ -596,8 +672,63 @@ public sealed class NoOnePlugin
         return outCome;
     }
 
-    private static DnsOutcome DnsQueryCore(string name, string recordType, string serverRaw, int port, int timeoutMs)
+    private static DnsOutcome DnsSystemCore(string name, string recordType)
     {
+        DnsOutcome result = new DnsOutcome();
+        string rt = (recordType == null ? "A" : recordType).ToUpperInvariant();
+        string qname = name;
+        while (qname.EndsWith(".")) qname = qname.Substring(0, qname.Length - 1);
+        result.Query = qname;
+        result.RecordType = rt;
+        result.ResolverMode = "system";
+        result.Method = "system_resolver";
+        result.Server = "";
+        result.ServerPort = 0;
+        try
+        {
+            IPAddress[] found = Dns.GetHostAddresses(qname);
+            if (found != null)
+            {
+                for (int i = 0; i < found.Length && result.Addresses.Count < 64; i++)
+                {
+                    if (found[i] == null) continue;
+                    string addr = Cap(found[i].ToString(), 200);
+                    if (addr.Length == 0 || result.Addresses.Contains(addr)) continue;
+                    result.Addresses.Add(addr);
+                }
+            }
+            result.AddressCount = result.Addresses.Count;
+            if (result.Addresses.Count == 0)
+            {
+                result.ErrorCode = "resolve_failed";
+                result.ErrorMessage = "resolver returned no addresses for " + Cap(qname, 200);
+            }
+            else
+            {
+                result.Status = "ok";
+                result.Rcode = 0;
+                result.RcodeName = "NOERROR";
+                for (int i = 0; i < result.Addresses.Count; i++)
+                {
+                    string addr = result.Addresses[i];
+                    string type = addr.IndexOf(':') >= 0 ? "AAAA" : "A";
+                    result.Answers.Add(new string[] { qname, type, "IN", "0", addr });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            result.Addresses.Clear();
+            result.AddressCount = 0;
+            result.ErrorCode = "resolve_failed";
+            result.ErrorMessage = Cap(ex.Message.Length > 0 ? ex.Message : ex.GetType().Name, 500);
+        }
+        return result;
+    }
+
+    private static DnsOutcome DnsQueryCore(string name, string recordType, string serverRaw, int port, int timeoutMs, string resolverMode)
+    {
+        if (resolverMode == "system") return DnsSystemCore(name, recordType);
         Stopwatch sw = Stopwatch.StartNew();
         DnsOutcome result = new DnsOutcome();
         string server = serverRaw.Length > 0 ? serverRaw : ServerDefault();
@@ -609,7 +740,7 @@ public sealed class NoOnePlugin
         int id = Rnd.Next(0, 65536);
         byte[] query = BuildDnsQuery(id, qname, qtype);
         byte[] resp = null;
-        UdpOutcome udp = UdpExchange(server, port, query, timeoutMs);
+        UdpOutcome udp = UdpExchange(server, port, query, timeoutMs, true);
         if (udp.Status == "no_response")
         {
             result.Status = "timeout"; result.ErrorCode = "dns_timeout"; result.ErrorMessage = "DNS query timed out";
@@ -783,12 +914,24 @@ public sealed class NoOnePlugin
     {
         string name = ArgStr(args, "n", "").Trim();
         string rt = ArgStr(args, "rt", "A").Trim().ToUpperInvariant();
+        string mode = ArgStr(args, "rm", "dns").Trim().ToLowerInvariant();
         string server = ArgStr(args, "s", "").Trim();
-        int port = ArgInt(args, "sp", 53);
+        string spRaw = ArgStr(args, "sp", "").Trim();
         int timeout = Math.Max(100, ArgInt(args, "t", 3000));
         if (name.Length == 0) throw new ReconErr("invalid_name", "DNS name is required");
+        if (mode != "dns" && mode != "system") throw new ReconErr("invalid_resolver_mode", "resolver_mode must be dns or system");
+        int port;
+        if (mode == "system")
+        {
+            port = spRaw.Length == 0 ? 0 : ArgInt(args, "sp", -1);
+            if (server.Length > 0 || port != 0) throw new ReconErr("invalid_resolver_mode", "server and server_port cannot be set when resolver_mode is system");
+        }
+        else
+        {
+            port = spRaw.Length == 0 ? 53 : ArgInt(args, "sp", 53);
+        }
         Stopwatch sw = Stopwatch.StartNew();
-        DnsOutcome r = DnsQueryCore(name, rt, server, port, timeout);
+        DnsOutcome r = DnsQueryCore(name, rt, server, port, timeout, mode);
         if (r.ErrorCode == "net_disabled") throw new ReconErr("net_disabled", r.ErrorMessage);
         return r.ToJson(sw.ElapsedMilliseconds);
     }
@@ -850,9 +993,24 @@ public sealed class NoOnePlugin
         List<string> names = ParseJsonStringArray(raw);
         if (names == null) throw new ReconErr("invalid_names", "names must be a JSON array");
         string rt = ArgStr(args, "rt", "A").Trim().ToUpperInvariant();
-        string server = ArgStr(args, "s", "").Trim();
-        if (server.Length == 0) server = ServerDefault();
-        int port = ArgInt(args, "sp", 53);
+        string mode = ArgStr(args, "rm", "dns").Trim().ToLowerInvariant();
+        if (mode != "dns" && mode != "system") throw new ReconErr("invalid_resolver_mode", "resolver_mode must be dns or system");
+        string serverRaw = ArgStr(args, "s", "").Trim();
+        string spRaw = ArgStr(args, "sp", "").Trim();
+        string server;
+        int port;
+        if (mode == "system")
+        {
+            port = spRaw.Length == 0 ? 0 : ArgInt(args, "sp", -1);
+            if (serverRaw.Length > 0 || port != 0) throw new ReconErr("invalid_resolver_mode", "server and server_port cannot be set when resolver_mode is system");
+            server = "";
+            port = 0;
+        }
+        else
+        {
+            server = serverRaw.Length == 0 ? ServerDefault() : serverRaw;
+            port = spRaw.Length == 0 ? 53 : ArgInt(args, "sp", 53);
+        }
         int timeout = Math.Max(100, ArgInt(args, "t", 3000));
         StringBuilder items = new StringBuilder();
         int resolved = 0;
@@ -860,7 +1018,7 @@ public sealed class NoOnePlugin
         {
             string name = names[i];
             Stopwatch itemSw = Stopwatch.StartNew();
-            DnsOutcome q = DnsQueryCore(name, rt, server, port, timeout);
+            DnsOutcome q = DnsQueryCore(name, rt, server, port, timeout, mode);
             if (q.ErrorCode == "net_disabled") throw new ReconErr("net_disabled", q.ErrorMessage);
             if (q.Status == "ok") resolved++;
             if (i > 0) items.Append(',');
@@ -869,6 +1027,16 @@ public sealed class NoOnePlugin
             items.Append(",\"rcode\":").Append(q.Rcode);
             items.Append(",\"rcode_name\":"); Json.Str(items, q.RcodeName);
             items.Append(",\"answers\":"); WriteRecords(items, q.Answers);
+            if (mode == "system")
+            {
+                items.Append(",\"addresses\":[");
+                for (int ai = 0; ai < q.Addresses.Count; ai++)
+                {
+                    if (ai > 0) items.Append(',');
+                    Json.Str(items, q.Addresses[ai]);
+                }
+                items.Append("],\"address_count\":").Append(q.AddressCount);
+            }
             items.Append(",\"duration_ms\":").Append(itemSw.ElapsedMilliseconds);
             if (q.ErrorCode.Length > 0) { items.Append(",\"error_code\":"); Json.Str(items, q.ErrorCode); }
             if (q.ErrorMessage.Length > 0) { items.Append(",\"error_message\":"); Json.Str(items, q.ErrorMessage); }
@@ -876,6 +1044,8 @@ public sealed class NoOnePlugin
         }
         StringBuilder sb = new StringBuilder();
         sb.Append("{\"action\":\"dns_bulk\",\"record_type\":"); Json.Str(sb, rt);
+        sb.Append(",\"resolver_mode\":"); Json.Str(sb, mode);
+        sb.Append(",\"method\":"); Json.Str(sb, mode == "system" ? "system_resolver" : "dns_udp");
         sb.Append(",\"server\":"); Json.Str(sb, server);
         sb.Append(",\"server_port\":").Append(port);
         sb.Append(",\"total\":").Append(names.Count);
@@ -915,6 +1085,7 @@ public sealed class NoOnePlugin
         string host = ArgStr(args, "h", "").Trim();
         int port = ArgInt(args, "p", 0);
         string ph = ArgStr(args, "ph", "").Trim();
+        bool expectResponse = ArgBool(args, "er", true);
         int timeout = Math.Max(50, ArgInt(args, "t", 1500));
         int maxBytes = Math.Max(64, Math.Min(65536, ArgInt(args, "m", 4096)));
         if (host.Length == 0) throw new ReconErr("invalid_host", "host is required");
@@ -923,12 +1094,14 @@ public sealed class NoOnePlugin
         try { payload = ph.Length == 0 ? new byte[0] : HexDecode(ph); }
         catch (Exception) { throw new ReconErr("invalid_payload", "payload hex is invalid"); }
         Stopwatch sw = Stopwatch.StartNew();
-        UdpOutcome u = UdpExchange(host, port, payload, timeout);
+        UdpOutcome u = UdpExchange(host, port, payload, timeout, expectResponse);
         if (u.Status == "error" && u.ErrorCode == "net_disabled") throw new ReconErr("net_disabled", u.ErrorMessage);
         StringBuilder sb = new StringBuilder();
         sb.Append("{\"action\":\"udp_probe\",\"host\":"); Json.Str(sb, host);
         sb.Append(",\"port\":").Append(port);
         sb.Append(",\"status\":"); Json.Str(sb, u.Status);
+        sb.Append(",\"expect_response\":").Append(expectResponse ? "true" : "false");
+        sb.Append(",\"response_received\":").Append(u.Status == "responded" ? "true" : "false");
         sb.Append(",\"sent_hex\":"); Json.Str(sb, Hex(payload));
         sb.Append(",\"sent_bytes\":").Append(payload.Length);
         if (u.Status == "responded")
@@ -940,17 +1113,542 @@ public sealed class NoOnePlugin
             sb.Append(",\"response_bytes\":").Append(data.Length);
             if (u.Source.Length > 0) { sb.Append(",\"source\":"); Json.Str(sb, u.Source); }
         }
+        else if (u.Status == "sent")
+        {
+            sb.Append(",\"response_hex\":\"\",\"response_base64\":\"\",\"response_text\":\"\",\"response_bytes\":0");
+        }
         else if (u.Status == "no_response")
         {
-            sb.Append(",\"response_bytes\":0,\"error_code\":\"timeout\",\"error_message\":"); Json.Str(sb, u.ErrorMessage);
+            sb.Append(",\"response_hex\":\"\",\"response_base64\":\"\",\"response_text\":\"\",\"response_bytes\":0,\"error_code\":\"timeout\",\"error_message\":"); Json.Str(sb, u.ErrorMessage);
         }
         else
         {
-            sb.Append(",\"response_bytes\":0,\"error_code\":"); Json.Str(sb, u.ErrorCode);
+            sb.Append(",\"response_hex\":\"\",\"response_base64\":\"\",\"response_text\":\"\",\"response_bytes\":0,\"error_code\":"); Json.Str(sb, u.ErrorCode);
             sb.Append(",\"error_message\":"); Json.Str(sb, u.ErrorMessage);
         }
         sb.Append(",\"service\":"); Json.Str(sb, UdpService(port));
         sb.Append(",\"duration_ms\":").Append(sw.ElapsedMilliseconds).Append("}");
+        return sb.ToString();
+    }
+
+
+    private static Socket ConnectTcpProbe(string host, int port, int timeoutMs, out string kind, out string message)
+    {
+        kind = "connect_failed";
+        message = "";
+        IPAddress[] addrs;
+        try { addrs = Dns.GetHostAddresses(host); }
+        catch (Exception ex)
+        {
+            kind = "resolve_failed";
+            message = ex.Message;
+            return null;
+        }
+        if (addrs == null || addrs.Length == 0)
+        {
+            kind = "resolve_failed";
+            message = "host did not resolve";
+            return null;
+        }
+        long deadline = NowMs() + timeoutMs;
+        for (int i = 0; i < addrs.Length; i++)
+        {
+            IPAddress addr = addrs[i];
+            if (addr == null) continue;
+            int rem = (int)(deadline - NowMs());
+            if (rem <= 0)
+            {
+                kind = "timeout";
+                message = "connect timed out";
+                return null;
+            }
+            Socket sock = null;
+            try
+            {
+                sock = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                IAsyncResult ar = sock.BeginConnect(addr, port, null, null);
+                if (!ar.AsyncWaitHandle.WaitOne(rem, false))
+                {
+                    try { sock.Close(); } catch (Exception) { }
+                    kind = "timeout";
+                    message = "connect timed out";
+                    return null;
+                }
+                sock.EndConnect(ar);
+                sock.NoDelay = true;
+                return sock;
+            }
+            catch (SocketException se)
+            {
+                try { if (sock != null) sock.Close(); } catch (Exception) { }
+                message = se.Message;
+                if (se.SocketErrorCode == SocketError.ConnectionRefused) { kind = "refused"; }
+                else if (se.SocketErrorCode == SocketError.TimedOut) { kind = "timeout"; }
+                else if (se.SocketErrorCode == SocketError.AccessDenied) { kind = "permission_denied"; }
+                else if (se.SocketErrorCode == SocketError.NetworkUnreachable
+                    || se.SocketErrorCode == SocketError.HostUnreachable
+                    || se.SocketErrorCode == SocketError.HostDown
+                    || se.SocketErrorCode == SocketError.NetworkDown) { kind = "no_route"; }
+                else { kind = "connect_failed"; }
+            }
+            catch (System.Security.SecurityException ex)
+            {
+                try { if (sock != null) sock.Close(); } catch (Exception) { }
+                kind = "permission_denied";
+                message = ex.Message;
+            }
+            catch (Exception ex)
+            {
+                try { if (sock != null) sock.Close(); } catch (Exception) { }
+                kind = "connect_failed";
+                message = ex.Message;
+            }
+        }
+        return null;
+    }
+
+    private static byte[] ReadTcpResponse(Socket sock, int maxBytes, long deadlineMs, int timeoutMs,
+                                          out bool truncated, out string errCode, out string errMsg)
+    {
+        truncated = false;
+        errCode = "";
+        errMsg = "";
+        MemoryStream collected = new MemoryStream();
+        try
+        {
+            byte[] buf = new byte[Math.Min(4096, maxBytes)];
+            while (collected.Length < maxBytes)
+            {
+                int rem = (int)(deadlineMs - NowMs());
+                if (rem <= 0)
+                {
+                    if (collected.Length == 0)
+                    {
+                        errCode = "read_timeout";
+                        errMsg = "timed out waiting for response after " + timeoutMs + " ms";
+                    }
+                    break;
+                }
+                sock.ReceiveTimeout = Math.Max(1, Math.Min(rem, 60000));
+                int want = (int)Math.Min(buf.Length, maxBytes - (int)collected.Length);
+                int r;
+                try { r = sock.Receive(buf, 0, want, SocketFlags.None); }
+                catch (SocketException se)
+                {
+                    if (se.SocketErrorCode == SocketError.TimedOut)
+                    {
+                        if (collected.Length == 0)
+                        {
+                            errCode = "read_timeout";
+                            errMsg = "timed out waiting for response after " + timeoutMs + " ms";
+                        }
+                    }
+                    else
+                    {
+                        errCode = "read_failed";
+                        errMsg = Cap(se.Message, 500);
+                    }
+                    break;
+                }
+                if (r <= 0) break;
+                collected.Write(buf, 0, r);
+                if (collected.Length >= maxBytes)
+                {
+                    truncated = true;
+                    break;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            errCode = "read_failed";
+            errMsg = Cap(ex.Message, 500);
+        }
+        return collected.ToArray();
+    }
+
+    private static string HandleTcpProbe(Dictionary<string, byte[]> args)
+    {
+        string host = ArgStr(args, "h", "").Trim();
+        int port = ArgInt(args, "p", 0);
+        string ph = ArgStr(args, "ph", "");
+        bool readResponse = ArgBool(args, "rr", true);
+        int timeoutMs = Math.Max(100, Math.Min(15000, ArgInt(args, "t", 3000)));
+        int maxBytes = Math.Max(64, Math.Min(65536, ArgInt(args, "m", 8192)));
+        if (host.Length == 0) throw new ReconErr("invalid_host", "host is required");
+        if (port < 1 || port > 65535) throw new ReconErr("invalid_port", "port is required");
+        byte[] payload;
+        try { payload = ph.Length == 0 ? new byte[0] : HexDecode(ph); }
+        catch (Exception) { throw new ReconErr("invalid_payload", "payload hex is invalid"); }
+        if (payload.Length > 1048576) throw new ReconErr("invalid_payload", "payload exceeds maximum (1048576 bytes)");
+        Stopwatch sw = Stopwatch.StartNew();
+        long deadline = NowMs() + timeoutMs;
+        string status = "error";
+        bool reachable = false;
+        bool connected = false;
+        long latencyMs = 0;
+        string localAddress = "";
+        string errCode = "";
+        string errMsg = "";
+        byte[] response = new byte[0];
+        bool responseTruncated = false;
+        Socket sock = null;
+        try
+        {
+            string kind;
+            string message;
+            sock = ConnectTcpProbe(host, port, timeoutMs, out kind, out message);
+            if (sock == null)
+            {
+                if (kind == "refused") status = "refused";
+                else if (kind == "timeout") status = "timeout";
+                else if (kind == "resolve_failed") status = "resolve_failed";
+                else status = "error";
+                errCode = kind == "refused" ? "connection_refused" : kind;
+                errMsg = Cap(message, 500);
+                latencyMs = sw.ElapsedMilliseconds;
+            }
+            else
+            {
+                connected = true;
+                reachable = true;
+                status = "connected";
+                latencyMs = sw.ElapsedMilliseconds;
+                try
+                {
+                    IPEndPoint localEp = sock.LocalEndPoint as IPEndPoint;
+                    if (localEp != null && localEp.Port > 0)
+                        localAddress = localEp.Address.ToString() + ":" + localEp.Port.ToString(CultureInfo.InvariantCulture);
+                }
+                catch (Exception) { }
+                bool writeOk = true;
+                if (payload.Length > 0)
+                {
+                    try
+                    {
+                        sock.SendTimeout = timeoutMs;
+                        sock.Send(payload);
+                    }
+                    catch (Exception wt)
+                    {
+                        writeOk = false;
+                        errCode = "write_failed";
+                        errMsg = Cap(wt.Message, 500);
+                    }
+                }
+                if (writeOk && readResponse)
+                {
+                    long remaining = deadline - NowMs();
+                    if (remaining <= 0)
+                    {
+                        errCode = "read_timeout";
+                        errMsg = "timed out waiting for response after " + timeoutMs + " ms";
+                    }
+                    else
+                    {
+                        bool truncated;
+                        string rc;
+                        string rm;
+                        response = ReadTcpResponse(sock, maxBytes, deadline, timeoutMs, out truncated, out rc, out rm);
+                        responseTruncated = truncated;
+                        if (rc.Length > 0)
+                        {
+                            errCode = rc;
+                            errMsg = rm;
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (sock != null) try { sock.Close(); } catch (Exception) { }
+        }
+        long durationMs = sw.ElapsedMilliseconds;
+        StringBuilder sb = new StringBuilder();
+        sb.Append("{\"action\":\"tcp_probe\",\"host\":"); Json.Str(sb, host);
+        sb.Append(",\"port\":").Append(port);
+        sb.Append(",\"status\":"); Json.Str(sb, status);
+        sb.Append(",\"reachable\":").Append(reachable ? "true" : "false");
+        sb.Append(",\"connected\":").Append(connected ? "true" : "false");
+        sb.Append(",\"latency_ms\":").Append(latencyMs);
+        sb.Append(",\"local_address\":"); Json.Str(sb, localAddress);
+        sb.Append(",\"sent_hex\":"); Json.Str(sb, Hex(payload));
+        sb.Append(",\"sent_bytes\":").Append(payload.Length);
+        sb.Append(",\"read_response\":").Append(readResponse ? "true" : "false");
+        sb.Append(",\"response_hex\":"); Json.Str(sb, Hex(response));
+        sb.Append(",\"response_base64\":"); Json.Str(sb, Convert.ToBase64String(response));
+        sb.Append(",\"response_text\":"); Json.Str(sb, Encoding.UTF8.GetString(response));
+        sb.Append(",\"response_bytes\":").Append(response.Length);
+        sb.Append(",\"response_truncated\":").Append(responseTruncated ? "true" : "false");
+        sb.Append(",\"duration_ms\":").Append(durationMs);
+        if (errCode.Length > 0) { sb.Append(",\"error_code\":"); Json.Str(sb, errCode); }
+        if (errMsg.Length > 0) { sb.Append(",\"error_message\":"); Json.Str(sb, errMsg); }
+        sb.Append("}");
+        return sb.ToString();
+    }
+
+    private static bool IsDarwinPlatform()
+    {
+        if (Path.DirectorySeparatorChar == '\\') return false;
+        string ostype = Environment.GetEnvironmentVariable("OSTYPE");
+        if (!string.IsNullOrEmpty(ostype) && ostype.ToLowerInvariant().IndexOf("darwin") >= 0) return true;
+        try { return File.Exists("/usr/bin/sw_vers"); } catch (Exception) { return false; }
+    }
+
+    private static string QuotePingHost(string host)
+    {
+        if (host.IndexOf(' ') < 0 && host.IndexOf('\t') < 0 && host.IndexOf('"') < 0) return host;
+        return "\"" + host.Replace("\"", "\\\"") + "\"";
+    }
+
+    private static string HandleIcmpProbe(Dictionary<string, byte[]> args)
+    {
+        string host = ArgStr(args, "h", "").Trim();
+        int timeoutMs = Math.Max(100, Math.Min(15000, ArgInt(args, "t", 3000)));
+        if (host.Length == 0) throw new ReconErr("invalid_host", "host is required");
+        long t0 = NowMs();
+        bool isWindows = Path.DirectorySeparatorChar == '\\';
+        int seconds = (timeoutMs + 999) / 1000;
+        if (seconds < 1) seconds = 1;
+        string pingArgs;
+        if (isWindows) pingArgs = "-n 1 -w " + timeoutMs.ToString(CultureInfo.InvariantCulture) + " " + QuotePingHost(host);
+        else if (IsDarwinPlatform()) pingArgs = "-c 1 -t " + seconds.ToString(CultureInfo.InvariantCulture) + " " + QuotePingHost(host);
+        else pingArgs = "-c 1 -W " + seconds.ToString(CultureInfo.InvariantCulture) + " " + QuotePingHost(host);
+
+        Process proc = null;
+        Thread tOut = null;
+        Thread tErr = null;
+        PingCapture capture = new PingCapture(16384);
+        bool started = false;
+        bool timedOut = false;
+        bool haveExit = false;
+        int exitCode = -1;
+        bool pingFailed = false;
+        string pingFailedMsg = "";
+        try
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = "ping";
+                psi.Arguments = pingArgs;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardInput = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                proc = new Process();
+                proc.StartInfo = psi;
+                proc.Start();
+                started = true;
+                try { proc.StandardInput.Close(); } catch (Exception) { }
+                PingPipeReader outReader = new PingPipeReader(proc.StandardOutput, capture);
+                PingPipeReader errReader = new PingPipeReader(proc.StandardError, capture);
+                tOut = new Thread(new ThreadStart(outReader.Pump));
+                tErr = new Thread(new ThreadStart(errReader.Pump));
+                tOut.IsBackground = true;
+                tErr.IsBackground = true;
+                tOut.Start();
+                tErr.Start();
+                bool exited = proc.WaitForExit(timeoutMs);
+                if (!exited)
+                {
+                    timedOut = true;
+                    try { proc.Kill(); } catch (Exception) { }
+                    try { proc.WaitForExit(350); } catch (Exception) { }
+                }
+                else
+                {
+                    try { exitCode = proc.ExitCode; haveExit = true; } catch (Exception) { }
+                }
+                if (tOut != null) { try { tOut.Join(600); } catch (Exception) { } }
+                if (tErr != null) { try { tErr.Join(600); } catch (Exception) { } }
+            }
+            catch (Exception ex)
+            {
+                if (started)
+                {
+                    pingFailed = true;
+                    pingFailedMsg = Cap(ex.Message.Length > 0 ? ex.Message : ex.GetType().Name, 500);
+                }
+            }
+            if (!started)
+            {
+                return IcmpDotNetPingFallback(host, timeoutMs, t0);
+            }
+            string output = capture.GetText().Trim();
+            bool outputTruncated = false;
+            if (output.Length > 2000)
+            {
+                output = output.Substring(0, 2000);
+                outputTruncated = true;
+            }
+            string lower = output.ToLowerInvariant();
+            if (!pingFailed && !timedOut && PingCommandUnavailable(true, timedOut, haveExit, exitCode, lower))
+            {
+                return IcmpDotNetPingFallback(host, timeoutMs, t0);
+            }
+            long elapsed = NowMs() - t0;
+            if (pingFailed)
+            {
+                return IcmpJson(host, "error", false, "system_ping", "", false, -1, false, elapsed, elapsed, "ping_failed", pingFailedMsg);
+            }
+            if (!timedOut && PingResponseSucceeded(haveExit, exitCode, lower))
+            {
+                return IcmpJson(host, "reachable", true, "system_ping", output, outputTruncated,
+                    exitCode, haveExit && !timedOut, elapsed, elapsed, "", "");
+            }
+            if (timedOut)
+            {
+                return IcmpJson(host, "timeout", false, "system_ping", output, outputTruncated,
+                    exitCode, false, elapsed, elapsed, "timeout", "ping did not complete within " + timeoutMs + " ms");
+            }
+            if (PingResolveFailure(lower) || HostUnresolvable(host))
+            {
+                string msg = output.Length > 0 ? Cap(output, 400) : "host could not be resolved";
+                return IcmpJson(host, "resolve_failed", false, "system_ping", output, outputTruncated,
+                    exitCode, haveExit, elapsed, elapsed, "resolve_failed", msg);
+            }
+            string failMsg = output.Length > 0 ? Cap(output, 400) : (haveExit ? "ping exit code " + exitCode.ToString(CultureInfo.InvariantCulture) : "ping failed");
+            return IcmpJson(host, "unreachable", false, "system_ping", output, outputTruncated,
+                exitCode, haveExit, elapsed, elapsed, "unreachable", failMsg);
+        }
+        finally
+        {
+            if (proc != null)
+            {
+                try { if (!proc.HasExited) proc.Kill(); } catch (Exception) { }
+                try { proc.Close(); } catch (Exception) { }
+            }
+        }
+    }
+
+    private static bool PingCommandUnavailable(bool started, bool timedOut, bool haveExit, int exitCode, string lower)
+    {
+        if (!started) return true;
+        if (timedOut) return false;
+        if (haveExit && exitCode == 127) return true;
+        if (haveExit && Path.DirectorySeparatorChar == '\\' && exitCode == 9009) return true;
+        if (lower.IndexOf("ttl=") >= 0 || lower.IndexOf("bytes from") >= 0) return false;
+        if (lower.IndexOf("not recognized") >= 0 || lower.IndexOf("command not found") >= 0
+            || lower.IndexOf("no such file or directory") >= 0) return true;
+        if (lower.IndexOf("ping: not found") >= 0 || lower.IndexOf("ping.exe: not found") >= 0
+            || lower.IndexOf("ping not found") >= 0) return true;
+        return false;
+    }
+
+    private static bool PingResponseSucceeded(bool haveExit, int exitCode, string lower)
+    {
+        if (lower.IndexOf("ttl=") >= 0 || lower.IndexOf("bytes from") >= 0) return true;
+        if (haveExit && exitCode == 0)
+        {
+            if (lower.IndexOf("unreachable") >= 0) return false;
+            if (lower.IndexOf("100% packet loss") >= 0) return false;
+            if (lower.IndexOf("100% loss") >= 0) return false;
+            return true;
+        }
+        return false;
+    }
+
+    private static bool PingResolveFailure(string lower)
+    {
+        if (lower == null) return false;
+        string[] markers = new string[]
+        {
+            "unknown host", "cannot resolve", "name or service not known", "nodename nor servname",
+            "could not find host", "no such host", "temporary failure in name resolution",
+            "unable to resolve", "bad address"
+        };
+        for (int i = 0; i < markers.Length; i++)
+        {
+            if (lower.IndexOf(markers[i]) >= 0) return true;
+        }
+        return false;
+    }
+
+    private static bool HostUnresolvable(string host)
+    {
+        try
+        {
+            IPAddress[] addrs = Dns.GetHostAddresses(host);
+            return addrs == null || addrs.Length == 0;
+        }
+        catch (Exception) { return true; }
+    }
+
+    private static string IcmpDotNetPingFallback(string host, int timeoutMs, long overallT0)
+    {
+        long fbStart = NowMs();
+        string method = "dotnet_ping";
+        try
+        {
+            using (System.Net.NetworkInformation.Ping ping = new System.Net.NetworkInformation.Ping())
+            {
+                System.Net.NetworkInformation.PingReply reply = ping.Send(host, timeoutMs);
+                long latency = NowMs() - fbStart;
+                long duration = NowMs() - overallT0;
+                if (reply != null && reply.Status == System.Net.NetworkInformation.IPStatus.Success)
+                {
+                    return IcmpJson(host, "reachable", true, method, "", false, 0, false, latency, duration, "", "");
+                }
+                if (reply != null && reply.Status == System.Net.NetworkInformation.IPStatus.TimedOut)
+                {
+                    return IcmpJson(host, "timeout", false, method, "", false, 0, false, latency, duration,
+                        "timeout", "ping did not complete within " + timeoutMs + " ms");
+                }
+                string st = reply != null ? reply.Status.ToString() : "no reply";
+                return IcmpJson(host, "unreachable", false, method, "", false, 0, false, latency, duration,
+                    "unreachable", "ping status " + st);
+            }
+        }
+        catch (Exception ex)
+        {
+            long latency = NowMs() - fbStart;
+            long duration = NowMs() - overallT0;
+            string low = ex.Message == null ? "" : ex.Message.ToLowerInvariant();
+            bool resolveFail = PingResolveFailure(low);
+            Exception cur = ex;
+            while (cur != null && !resolveFail)
+            {
+                SocketException se = cur as SocketException;
+                if (se != null && (se.SocketErrorCode == SocketError.HostNotFound || se.SocketErrorCode == SocketError.NoData)) resolveFail = true;
+                string curMsg = cur.Message == null ? "" : cur.Message.ToLowerInvariant();
+                if (PingResolveFailure(curMsg)) resolveFail = true;
+                cur = cur.InnerException;
+            }
+            if (resolveFail)
+            {
+                string msg = ex.Message.Length > 0 ? Cap(ex.Message, 500) : "host could not be resolved";
+                return IcmpJson(host, "resolve_failed", false, method, "", false, 0, false, latency, duration, "resolve_failed", msg);
+            }
+            if (low.IndexOf("timed out") >= 0 || low.IndexOf("timeout") >= 0)
+            {
+                return IcmpJson(host, "timeout", false, method, "", false, 0, false, latency, duration,
+                    "timeout", "ping did not complete within " + timeoutMs + " ms");
+            }
+            string errText = Cap(ex.Message.Length > 0 ? ex.Message : ex.GetType().Name, 500);
+            return IcmpJson(host, "error", false, method, "", false, 0, false, latency, duration, "probe_failed", errText);
+        }
+    }
+
+    private static string IcmpJson(string host, string status, bool reachable, string method,
+                                   string output, bool outputTruncated, int exitCode, bool includeExit,
+                                   long latencyMs, long durationMs, string errCode, string errMsg)
+    {
+        StringBuilder sb = new StringBuilder();
+        sb.Append("{\"action\":\"icmp_probe\",\"host\":"); Json.Str(sb, host);
+        sb.Append(",\"status\":"); Json.Str(sb, status);
+        sb.Append(",\"reachable\":").Append(reachable ? "true" : "false");
+        sb.Append(",\"method\":"); Json.Str(sb, method);
+        sb.Append(",\"output\":"); Json.Str(sb, output);
+        sb.Append(",\"output_truncated\":").Append(outputTruncated ? "true" : "false");
+        if (includeExit) sb.Append(",\"exit_code\":").Append(exitCode);
+        sb.Append(",\"latency_ms\":").Append(latencyMs);
+        sb.Append(",\"duration_ms\":").Append(durationMs);
+        if (errCode.Length > 0) { sb.Append(",\"error_code\":"); Json.Str(sb, errCode); }
+        if (errMsg.Length > 0) { sb.Append(",\"error_message\":"); Json.Str(sb, errMsg); }
+        sb.Append("}");
         return sb.ToString();
     }
 
@@ -1232,7 +1930,7 @@ public sealed class NoOnePlugin
         int timeout = Math.Max(100, Math.Min(15000, ArgInt(args, "t", 2500)));
         int tid = Rnd.Next(0, 65536);
         byte[] query = BuildNbstatQuery(tid);
-        UdpOutcome u = UdpExchange(host, port, query, timeout);
+        UdpOutcome u = UdpExchange(host, port, query, timeout, true);
         if (u.Status == "error" && u.ErrorCode == "net_disabled") throw new ReconErr("net_disabled", u.ErrorMessage);
         StringBuilder sb = new StringBuilder();
         sb.Append("{\"action\":\"netbios_probe\",\"host\":"); Json.Str(sb, host);
@@ -1815,6 +2513,8 @@ public sealed class NoOnePlugin
             if (act == "dns_query") result = HandleDnsQuery(args);
             else if (act == "dns_bulk") result = HandleDnsBulk(args);
             else if (act == "udp_probe") result = HandleUdpProbe(args);
+            else if (act == "tcp_probe") result = HandleTcpProbe(args);
+            else if (act == "icmp_probe") result = HandleIcmpProbe(args);
             else if (act == "smb_probe") result = HandleSmbProbe(args);
             else if (act == "netbios_probe") result = HandleNetbiosProbe(args);
             else if (act == "oxid_probe") result = HandleOxidProbe(args);
@@ -2331,7 +3031,7 @@ public sealed class NoOnePlugin
                 }
                 int timeout = (int)Math.Max(50, Math.Min(udpTimeout, rem));
                 Stopwatch usw = Stopwatch.StartNew();
-                UdpOutcome u = UdpExchange(host, port, udpPayload, timeout);
+                UdpOutcome u = UdpExchange(host, port, udpPayload, timeout, true);
                 if (u.Status == "responded") respondedUdp.Add(port);
                 if (ur.Length > 0) ur.Append(',');
                 ur.Append(PortScanUdpJson(host, port, udpPayload, u, usw.ElapsedMilliseconds, udpMaxBytes));
@@ -2367,6 +3067,23 @@ public sealed class NoOnePlugin
         int v;
         if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out v)) return v;
         return def;
+    }
+
+    private static bool ArgBool(Dictionary<string, byte[]> args, string key, bool def)
+    {
+        string s = ArgStr(args, key, "").Trim().ToLowerInvariant();
+        if (s.Length == 0) return def;
+        if (s == "1" || s == "true" || s == "yes" || s == "on") return true;
+        if (s == "0" || s == "false" || s == "no" || s == "off") return false;
+        return def;
+    }
+
+    private static string Cap(string s, int maxChars)
+    {
+        if (s == null) return "";
+        if (maxChars < 0) maxChars = 0;
+        if (s.Length <= maxChars) return s;
+        return s.Substring(0, maxChars);
     }
 
     private static void PutStr(Dictionary<string, object> objOut, Dictionary<string, byte[]> binOut, string key, string val)

@@ -10,6 +10,7 @@ import {
   Home01Icon,
   McpServerIcon,
   PuzzleIcon,
+  Radar01Icon,
   Route01Icon,
   Search01Icon,
   Settings01Icon,
@@ -302,6 +303,21 @@ export const QuickSwitcher: React.FC<Props> = ({
                         )}
                         {canFiles && (
                           <>
+                            <TooltipLabel content={t('quick.open_recon')}>
+                              <button
+                                type="button"
+                                aria-label={t('quick.open_recon')}
+                                data-testid={`quick-open-recon-${st.id}`}
+                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
+                                onClick={() => selectSite(st, 'recon')}
+                              >
+                                <HugeiconsIcon
+                                  icon={Radar01Icon}
+                                  strokeWidth={2}
+                                  className="size-3.5"
+                                />
+                              </button>
+                            </TooltipLabel>
                             <TooltipLabel content={t('quick.open_database')}>
                               <button
                                 type="button"

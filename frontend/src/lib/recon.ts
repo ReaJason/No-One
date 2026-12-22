@@ -2,6 +2,9 @@ import type {
   ReconDNSBulkRequest,
   ReconDNSQueryRequest,
   ReconHostPortRequest,
+  ReconICMPProbeRequest,
+  ReconResolverMode,
+  ReconTCPProbeRequest,
   ReconUDPProbeRequest,
 } from '@/types';
 
@@ -21,6 +24,8 @@ export const RECON_RECORD_TYPES = [
 
 export type ReconRecordType = (typeof RECON_RECORD_TYPES)[number];
 
+export const RECON_RESOLVER_MODES = ['dns', 'system'] as const;
+
 export const DEFAULT_DNS_SERVER_PORT = 53;
 export const DEFAULT_DNS_TIMEOUT_MS = 3000;
 export const MIN_DNS_TIMEOUT_MS = 100;
@@ -28,6 +33,18 @@ export const MAX_DNS_TIMEOUT_MS = 10000;
 export const MAX_DNS_BULK_NAMES = 256;
 export const DEFAULT_DNS_BULK_CONCURRENCY = 8;
 export const MAX_DNS_BULK_CONCURRENCY = 32;
+
+export const DEFAULT_TCP_TIMEOUT_MS = 3000;
+export const MIN_TCP_TIMEOUT_MS = 100;
+export const MAX_TCP_TIMEOUT_MS = 15000;
+export const MAX_TCP_PAYLOAD_BYTES = 1048576;
+export const DEFAULT_TCP_MAX_BYTES = 8192;
+export const MIN_TCP_MAX_BYTES = 64;
+export const MAX_TCP_MAX_BYTES = 65536;
+
+export const DEFAULT_ICMP_TIMEOUT_MS = 3000;
+export const MIN_ICMP_TIMEOUT_MS = 100;
+export const MAX_ICMP_TIMEOUT_MS = 15000;
 
 export const DEFAULT_UDP_TIMEOUT_MS = 1500;
 export const MIN_UDP_TIMEOUT_MS = 100;
@@ -55,6 +72,7 @@ export type ReconBuildErrorCode =
   | 'too_many_names'
   | 'invalid_record_type'
   | 'invalid_server'
+  | 'invalid_resolver_mode'
   | 'invalid_host'
   | 'invalid_port'
   | 'invalid_payload'
@@ -70,6 +88,7 @@ export type ReconBuildResult<T> =
 export interface DNSQueryFormInput {
   name: string;
   recordType: string;
+  resolverMode: string;
   server: string;
   serverPort: string;
   timeoutMs: string;
@@ -78,6 +97,7 @@ export interface DNSQueryFormInput {
 export interface DNSBulkFormInput {
   namesText: string;
   recordType: string;
+  resolverMode: string;
   server: string;
   serverPort: string;
   timeoutMs: string;
@@ -90,8 +110,25 @@ export interface UDPProbeFormInput {
   payloadMode: 'none' | 'hex' | 'text';
   payloadHex: string;
   payloadText: string;
+  expectResponse: boolean;
   timeoutMs: string;
   maxBytes: string;
+}
+
+export interface TCPProbeFormInput {
+  host: string;
+  port: string;
+  payloadMode: 'none' | 'hex' | 'text';
+  payloadHex: string;
+  payloadText: string;
+  readResponse: boolean;
+  timeoutMs: string;
+  maxBytes: string;
+}
+
+export interface ICMPProbeFormInput {
+  host: string;
+  timeoutMs: string;
 }
 
 export interface HostProbeFormInput {
@@ -152,6 +189,17 @@ export function normalizeReconServer(
     return { ok: false, errorCode: 'invalid_server' };
   }
   return { ok: true, server: trimmed };
+}
+
+export function normalizeResolverMode(
+  raw: string
+):
+  | { ok: true; resolverMode: ReconResolverMode }
+  | { ok: false; errorCode: 'invalid_resolver_mode' } {
+  const value = raw.trim().toLowerCase();
+  if (!value || value === 'dns') return { ok: true, resolverMode: 'dns' };
+  if (value === 'system') return { ok: true, resolverMode: 'system' };
+  return { ok: false, errorCode: 'invalid_resolver_mode' };
 }
 
 export function normalizeReconHost(
@@ -239,10 +287,8 @@ export function buildDNSQueryRequest(
   if (!name.ok) return { ok: false, errorCode: name.errorCode };
   const recordType = normalizeRecordType(input.recordType);
   if (!recordType.ok) return { ok: false, errorCode: recordType.errorCode };
-  const server = normalizeReconServer(input.server);
-  if (!server.ok) return { ok: false, errorCode: server.errorCode };
-  const port = parsePortInput(input.serverPort, DEFAULT_DNS_SERVER_PORT);
-  if (!port.ok) return { ok: false, errorCode: port.errorCode };
+  const resolverMode = normalizeResolverMode(input.resolverMode);
+  if (!resolverMode.ok) return { ok: false, errorCode: resolverMode.errorCode };
   const timeout = parseClampedInteger(
     input.timeoutMs,
     DEFAULT_DNS_TIMEOUT_MS,
@@ -253,10 +299,17 @@ export function buildDNSQueryRequest(
   const request: ReconDNSQueryRequest = {
     name: name.name,
     record_type: recordType.recordType,
-    server_port: port.port,
+    resolver_mode: resolverMode.resolverMode,
     timeout_ms: timeout,
   };
-  if (server.server) request.server = server.server;
+  if (resolverMode.resolverMode === 'dns') {
+    const server = normalizeReconServer(input.server);
+    if (!server.ok) return { ok: false, errorCode: server.errorCode };
+    const port = parsePortInput(input.serverPort, DEFAULT_DNS_SERVER_PORT);
+    if (!port.ok) return { ok: false, errorCode: port.errorCode };
+    request.server_port = port.port;
+    if (server.server) request.server = server.server;
+  }
   return { ok: true, request };
 }
 
@@ -270,10 +323,8 @@ export function buildDNSBulkRequest(
   }
   const recordType = normalizeRecordType(input.recordType);
   if (!recordType.ok) return { ok: false, errorCode: recordType.errorCode };
-  const server = normalizeReconServer(input.server);
-  if (!server.ok) return { ok: false, errorCode: server.errorCode };
-  const port = parsePortInput(input.serverPort, DEFAULT_DNS_SERVER_PORT);
-  if (!port.ok) return { ok: false, errorCode: port.errorCode };
+  const resolverMode = normalizeResolverMode(input.resolverMode);
+  if (!resolverMode.ok) return { ok: false, errorCode: resolverMode.errorCode };
   const timeout = parseClampedInteger(
     input.timeoutMs,
     DEFAULT_DNS_TIMEOUT_MS,
@@ -308,11 +359,18 @@ export function buildDNSBulkRequest(
   const request: ReconDNSBulkRequest = {
     names,
     record_type: recordType.recordType,
-    server_port: port.port,
+    resolver_mode: resolverMode.resolverMode,
     timeout_ms: timeout,
     concurrency,
   };
-  if (server.server) request.server = server.server;
+  if (resolverMode.resolverMode === 'dns') {
+    const server = normalizeReconServer(input.server);
+    if (!server.ok) return { ok: false, errorCode: server.errorCode };
+    const port = parsePortInput(input.serverPort, DEFAULT_DNS_SERVER_PORT);
+    if (!port.ok) return { ok: false, errorCode: port.errorCode };
+    request.server_port = port.port;
+    if (server.server) request.server = server.server;
+  }
   return { ok: true, request };
 }
 
@@ -358,12 +416,81 @@ export function buildUDPProbeRequest(
   const request: ReconUDPProbeRequest = {
     host: host.host,
     port: port.port,
+    expect_response: input.expectResponse,
     timeout_ms: timeout,
     max_bytes: maxBytes,
   };
   if (payloadHex !== undefined) request.payload_hex = payloadHex;
   if (payloadText !== undefined) request.payload_text = payloadText;
   return { ok: true, request };
+}
+
+export function buildTCPProbeRequest(
+  input: TCPProbeFormInput
+): ReconBuildResult<ReconTCPProbeRequest> {
+  const host = normalizeReconHost(input.host);
+  if (!host.ok) return { ok: false, errorCode: host.errorCode };
+  const port = parsePortInput(input.port);
+  if (!port.ok) return { ok: false, errorCode: port.errorCode };
+
+  let payloadHex: string | undefined;
+  let payloadText: string | undefined;
+  if (input.payloadMode === 'hex' && input.payloadHex.trim() !== '') {
+    const decoded = decodeReconHexPayload(input.payloadHex);
+    if (!decoded.ok) return { ok: false, errorCode: 'invalid_payload' };
+    if (decoded.byteLength > MAX_TCP_PAYLOAD_BYTES) {
+      return { ok: false, errorCode: 'invalid_payload' };
+    }
+    payloadHex = decoded.normalizedHex;
+  } else if (input.payloadMode === 'text' && input.payloadText !== '') {
+    if (utf8ByteLength(input.payloadText) > MAX_TCP_PAYLOAD_BYTES) {
+      return { ok: false, errorCode: 'invalid_payload' };
+    }
+    payloadText = input.payloadText;
+  }
+
+  const timeout = parseClampedInteger(
+    input.timeoutMs,
+    DEFAULT_TCP_TIMEOUT_MS,
+    MIN_TCP_TIMEOUT_MS,
+    MAX_TCP_TIMEOUT_MS
+  );
+  if (timeout === null) return { ok: false, errorCode: 'invalid_timeout' };
+  const maxBytes = parseClampedInteger(
+    input.maxBytes,
+    DEFAULT_TCP_MAX_BYTES,
+    MIN_TCP_MAX_BYTES,
+    MAX_TCP_MAX_BYTES
+  );
+  if (maxBytes === null) return { ok: false, errorCode: 'invalid_max_bytes' };
+  const request: ReconTCPProbeRequest = {
+    host: host.host,
+    port: port.port,
+    read_response: input.readResponse,
+    timeout_ms: timeout,
+    max_bytes: maxBytes,
+  };
+  if (payloadHex !== undefined) request.payload_hex = payloadHex;
+  if (payloadText !== undefined) request.payload_text = payloadText;
+  return { ok: true, request };
+}
+
+export function buildICMPProbeRequest(
+  input: ICMPProbeFormInput
+): ReconBuildResult<ReconICMPProbeRequest> {
+  const host = normalizeReconHost(input.host);
+  if (!host.ok) return { ok: false, errorCode: host.errorCode };
+  const timeout = parseClampedInteger(
+    input.timeoutMs,
+    DEFAULT_ICMP_TIMEOUT_MS,
+    MIN_ICMP_TIMEOUT_MS,
+    MAX_ICMP_TIMEOUT_MS
+  );
+  if (timeout === null) return { ok: false, errorCode: 'invalid_timeout' };
+  return {
+    ok: true,
+    request: { host: host.host, timeout_ms: timeout },
+  };
 }
 
 export function buildHostPortProbeRequest(

@@ -24,6 +24,8 @@ const (
 	OperationPortScan           = "net.port_scan"
 	OperationDNSBulk            = "net.dns_bulk"
 	OperationDNSQuery           = "net.dns_query"
+	OperationTCPProbe           = "net.tcp_probe"
+	OperationICMPProbe          = "net.icmp_probe"
 	OperationUDPProbe           = "net.udp_probe"
 	OperationSMBProbe           = "net.smb_probe"
 	OperationNetBIOSProbe       = "net.netbios_probe"
@@ -64,6 +66,8 @@ var catalog = []Operation{
 	{ID: OperationPortScan, Title: "Risk port scan", Warning: "Initiates concurrent outbound TCP connection probes from the target; connection bursts are observable in firewall logs and IDS.", NoOpsec: true},
 	{ID: OperationDNSBulk, Title: "Bulk DNS resolution", Warning: "Sends DNS queries for multiple names from the target host; generates resolver traffic and upstream query logs.", NoOpsec: true},
 	{ID: OperationDNSQuery, Title: "DNS record query", Warning: "Sends a targeted DNS record query from the target host; produces resolver lookups and authoritative server query logs.", NoOpsec: true},
+	{ID: OperationTCPProbe, Title: "TCP connect probe", Warning: "Opens a TCP connection from the target host and optionally sends payload bytes and reads a response; produces connection and service logs.", NoOpsec: true},
+	{ID: OperationICMPProbe, Title: "ICMP echo probe", Warning: "Sends ICMP echo requests from the target host via system ping or a runtime fallback; creates egress ICMP traffic and may spawn a ping subprocess.", NoOpsec: true},
 	{ID: OperationUDPProbe, Title: "UDP datagram probe", Warning: "Transmits UDP datagrams to a target port from the target host; creates egress datagrams recorded by firewall and IDS sensors.", NoOpsec: true},
 	{ID: OperationSMBProbe, Title: "SMB negotiation probe", Warning: "Opens a TCP connection and performs an SMB dialect negotiation on the target host; produces service connection and SMB negotiation logs.", NoOpsec: true},
 	{ID: OperationNetBIOSProbe, Title: "NetBIOS node status probe", Warning: "Sends a NetBIOS node status request over UDP from the target host; generates egress datagrams and NBNS query records.", NoOpsec: true},
@@ -78,7 +82,7 @@ var catalog = []Operation{
 	{ID: OperationPrivilegeUnelev, Title: "Privilege restore", Warning: "Releases the cached elevated Windows token in the target privilege runtime and restores execution to the original process identity.", NoOpsec: true},
 	{ID: OperationPluginLoad, Title: "Plugin load", Warning: "Stages plugin bytecode, assembly, or script payload into target process memory and runtime classloader/cache slots.", NoOpsec: true},
 	{ID: OperationPluginUnload, Title: "Plugin unload", Warning: "Evicts loaded plugin instances from target runtime memory slots via control-plane NNEP traffic.", NoOpsec: true},
-	{ID: OperationPluginExec, Title: "Plugin execution", Warning: "Invokes a target-side plugin action (such as ZIP archiving, egress probing, heap dump, custom bytecode loading, or Shiro key mutation).", NoOpsec: true},
+	{ID: OperationPluginExec, Title: "Plugin execution", Warning: "Invokes a target-side plugin action (such as ZIP archiving, heap dump, custom bytecode loading, or Shiro key mutation).", NoOpsec: true},
 	{ID: OperationDatabaseQuery, Title: "Database query", Warning: "Opens outbound database connections or reads target database files from the target runtime; leaves database session, authentication, and query audit logs.", NoOpsec: true},
 	{ID: OperationDatabaseExec, Title: "Database mutation", Warning: "Executes write SQL, DDL, transactions, or row mutations against a target-reachable database; alters remote database state and records transaction/query logs.", NoOpsec: true},
 	{ID: OperationTunnelPolicyManage, Title: "Tunnel policy management", Warning: "Changes outbound tunnel policy or global tunnel settings for site-proxy routing.", NoOpsec: true},
@@ -111,6 +115,8 @@ var routeOperations = map[string]string{
 	"POST /api/sites/{id}/portscan/cidr/{taskId}/cancel":             OperationPortScan,
 	"POST /api/sites/{id}/recon/dns-bulk":                            OperationDNSBulk,
 	"POST /api/sites/{id}/recon/dns-query":                           OperationDNSQuery,
+	"POST /api/sites/{id}/recon/tcp-probe":                           OperationTCPProbe,
+	"POST /api/sites/{id}/recon/icmp-probe":                          OperationICMPProbe,
 	"POST /api/sites/{id}/recon/udp-probe":                           OperationUDPProbe,
 	"POST /api/sites/{id}/recon/smb-probe":                           OperationSMBProbe,
 	"POST /api/sites/{id}/recon/netbios-probe":                       OperationNetBIOSProbe,
@@ -158,6 +164,8 @@ var toolOperations = map[string]string{
 	"scan_risk_ports":        OperationPortScan,
 	"dns_bulk":               OperationDNSBulk,
 	"dns_query":              OperationDNSQuery,
+	"tcp_probe":              OperationTCPProbe,
+	"icmp_probe":             OperationICMPProbe,
 	"udp_probe":              OperationUDPProbe,
 	"smb_probe":              OperationSMBProbe,
 	"netbios_probe":          OperationNetBIOSProbe,

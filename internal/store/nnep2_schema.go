@@ -233,7 +233,7 @@ func (s *Store) seedBuiltinCapabilities() error {
 			PluginID: "net.recon", Version: "1.0.0",
 			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs", "asp"},
-			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["dns_bulk","dns_query","udp_probe","smb_probe","netbios_probe","oxid_probe","ms17_probe"]},"host":{"type":"string"},"port":{"type":"integer"},"names":{"type":"array","items":{"type":"string"}},"record_type":{"type":"string"},"server":{"type":"string"},"timeout_ms":{"type":"integer"}}}`,
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["tcp_probe","icmp_probe","dns_bulk","dns_query","udp_probe","smb_probe","netbios_probe","oxid_probe","ms17_probe"]},"host":{"type":"string"},"port":{"type":"integer"},"payload_hex":{"type":"string"},"payload_text":{"type":"string"},"read_response":{"type":"boolean"},"expect_response":{"type":"boolean"},"max_bytes":{"type":"integer"},"names":{"type":"array","items":{"type":"string"}},"record_type":{"type":"string"},"resolver_mode":{"type":"string","enum":["dns","system"]},"server":{"type":"string"},"server_port":{"type":"integer"},"timeout_ms":{"type":"integer"}}}`,
 		},
 		{
 			PluginID: "sys.proc_net", Version: "1.0.0",
@@ -258,12 +258,6 @@ func (s *Store) seedBuiltinCapabilities() error {
 			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["compress","list","extract"]},"archive":{"type":"string"},"paths":{"type":"string","description":"Newline-separated input paths"},"output":{"type":"string"},"format":{"type":"string","enum":["zip"]},"level":{"type":"integer","minimum":0,"maximum":9},"overwrite":{"type":"string"},"include_root":{"type":"string"},"page":{"type":"integer","minimum":1},"page_size":{"type":"integer","minimum":1,"maximum":1000},"filter":{"type":"string"},"max_files":{"type":"integer","minimum":0},"max_total_bytes":{"type":"integer","minimum":0},"allowed_roots":{"type":"string"}}}`,
-		},
-		{
-			PluginID: "net.egress_probe", Version: "1.0.0",
-			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
-			SupportedRuntimes: []string{"java"},
-			AIToolSchemaJSON:  `{"type":"object","properties":{"protocol":{"type":"string","enum":["tcp","udp","icmp","dns"]},"host":{"type":"string"},"port":{"type":"integer"},"timeout_ms":{"type":"integer"},"payload":{"type":"string"},"payload_hex":{"type":"string"},"read_response":{"type":"string"},"expect_response":{"type":"string"},"server":{"type":"string"},"name":{"type":"string"},"qtype":{"type":"string"}}}`,
 		},
 		{
 			PluginID: "java.memory_dump", Version: "1.0.0",

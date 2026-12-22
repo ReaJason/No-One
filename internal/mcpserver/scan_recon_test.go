@@ -160,6 +160,7 @@ func mcpReconPluginResponse(t *testing.T, action string, args map[string]any) ma
 			t.Fatalf("decode bulk names arg: %v", err)
 		}
 		recordType := ntlv.ScalarString(args["rt"])
+		resolverMode := ntlv.ScalarString(args["rm"])
 		server := ntlv.ScalarString(args["s"])
 		serverPort := mcpAtoi(t, ntlv.ScalarString(args["sp"]))
 		items := make([]map[string]any, 0, len(names))
@@ -173,24 +174,31 @@ func mcpReconPluginResponse(t *testing.T, action string, args map[string]any) ma
 				"duration_ms": int64(2),
 			})
 		}
-		result = map[string]any{
-			"record_type": recordType,
-			"server":      server,
-			"server_port": serverPort,
-			"total":       len(names),
-			"resolved":    len(names),
-			"failed":      0,
-			"duration_ms": int64(4),
-			"results":     items,
+		payload := map[string]any{
+			"record_type":   recordType,
+			"resolver_mode": resolverMode,
+			"server":        server,
+			"server_port":   serverPort,
+			"total":         len(names),
+			"resolved":      len(names),
+			"failed":        0,
+			"duration_ms":   int64(4),
+			"results":       items,
 		}
+		if resolverMode == recon.ResolverModeSystem {
+			payload["method"] = "system_resolver"
+		}
+		result = payload
 	case recon.ActionDNSQuery:
 		name := ntlv.ScalarString(args["n"])
 		recordType := ntlv.ScalarString(args["rt"])
+		resolverMode := ntlv.ScalarString(args["rm"])
 		server := ntlv.ScalarString(args["s"])
 		serverPort := mcpAtoi(t, ntlv.ScalarString(args["sp"]))
-		result = map[string]any{
+		payload := map[string]any{
 			"query":            name,
 			"record_type":      recordType,
+			"resolver_mode":    resolverMode,
 			"server":           server,
 			"server_port":      serverPort,
 			"status":           "noerror",
@@ -201,24 +209,78 @@ func mcpReconPluginResponse(t *testing.T, action string, args map[string]any) ma
 			"answers":          []map[string]any{{"name": name, "type": recordType, "class": "IN", "ttl": 60, "data": "192.0.2.1"}},
 			"raw_response_hex": "0010",
 		}
+		if resolverMode == recon.ResolverModeSystem {
+			payload["method"] = "system_resolver"
+			payload["addresses"] = []string{"192.0.2.1"}
+			payload["address_count"] = 1
+		}
+		result = payload
+	case recon.ActionTCPProbe:
+		payloadHex := ntlv.ScalarString(args["ph"])
+		payloadBytes, decodeErr := hex.DecodeString(payloadHex)
+		if decodeErr != nil {
+			t.Fatalf("decode TCP payload hex %q: %v", payloadHex, decodeErr)
+		}
+		payload := map[string]any{
+			"status":             "connected",
+			"reachable":          true,
+			"connected":          true,
+			"latency_ms":         int64(1),
+			"local_address":      "127.0.0.1:40000",
+			"sent_hex":           payloadHex,
+			"sent_bytes":         len(payloadBytes),
+			"response_hex":       "504f4e47",
+			"response_base64":    "UE9ORw==",
+			"response_text":      "PONG",
+			"response_bytes":     4,
+			"response_truncated": false,
+			"duration_ms":        int64(2),
+		}
+		if ntlv.ScalarString(args["rr"]) != "1" {
+			payload["response_hex"] = ""
+			payload["response_base64"] = ""
+			payload["response_text"] = ""
+			payload["response_bytes"] = 0
+		}
+		result = payload
+	case recon.ActionICMPProbe:
+		result = map[string]any{
+			"status":           "reachable",
+			"reachable":        true,
+			"method":           "system_ping",
+			"output":           "Reply from 10.0.0.24: bytes=32 time=1ms",
+			"output_truncated": false,
+			"exit_code":        0,
+			"latency_ms":       int64(1),
+			"duration_ms":      int64(2),
+		}
 	case recon.ActionUDPProbe:
 		payloadHex := ntlv.ScalarString(args["ph"])
 		payloadBytes, decodeErr := hex.DecodeString(payloadHex)
 		if decodeErr != nil {
 			t.Fatalf("decode UDP payload hex %q: %v", payloadHex, decodeErr)
 		}
-		result = map[string]any{
-			"status":          "responded",
-			"sent_hex":        payloadHex,
-			"sent_bytes":      len(payloadBytes),
-			"response_hex":    "504f4e47",
-			"response_base64": "UE9ORw==",
-			"response_text":   "PONG",
-			"response_bytes":  4,
-			"source":          "udp",
-			"service":         "echo",
-			"duration_ms":     int64(2),
+		status := "responded"
+		if ntlv.ScalarString(args["er"]) == "0" {
+			status = "sent"
 		}
+		payload := map[string]any{
+			"status":      status,
+			"sent_hex":    payloadHex,
+			"sent_bytes":  len(payloadBytes),
+			"source":      "udp",
+			"service":     "echo",
+			"duration_ms": int64(2),
+		}
+		if status == "responded" {
+			payload["response_hex"] = "504f4e47"
+			payload["response_base64"] = "UE9ORw=="
+			payload["response_text"] = "PONG"
+			payload["response_bytes"] = 4
+		} else {
+			payload["response_bytes"] = 0
+		}
+		result = payload
 	case recon.ActionSMBProbe:
 		result = map[string]any{
 			"status":            "ok",
@@ -440,6 +502,8 @@ func TestMCPReconAndPortScanToolsSchemaOpsAndExecution(t *testing.T) {
 		"scan_risk_ports": opsec.OperationPortScan,
 		"dns_bulk":        opsec.OperationDNSBulk,
 		"dns_query":       opsec.OperationDNSQuery,
+		"tcp_probe":       opsec.OperationTCPProbe,
+		"icmp_probe":      opsec.OperationICMPProbe,
 		"udp_probe":       opsec.OperationUDPProbe,
 		"smb_probe":       opsec.OperationSMBProbe,
 		"netbios_probe":   opsec.OperationNetBIOSProbe,
@@ -495,9 +559,11 @@ func TestMCPReconAndPortScanToolsSchemaOpsAndExecution(t *testing.T) {
 		}
 	}
 	expectedSchemaProps := map[string][]string{
-		"dns_bulk":      {"site_id", "names", "record_type", "server", "server_port", "timeout_ms", "concurrency"},
-		"dns_query":     {"site_id", "name", "record_type", "server", "server_port", "timeout_ms"},
-		"udp_probe":     {"site_id", "host", "port", "payload_hex", "payload_text", "timeout_ms", "max_bytes"},
+		"dns_bulk":      {"site_id", "names", "record_type", "resolver_mode", "server", "server_port", "timeout_ms", "concurrency"},
+		"dns_query":     {"site_id", "name", "record_type", "resolver_mode", "server", "server_port", "timeout_ms"},
+		"tcp_probe":     {"site_id", "host", "port", "payload_hex", "payload_text", "read_response", "timeout_ms", "max_bytes"},
+		"icmp_probe":    {"site_id", "host", "timeout_ms"},
+		"udp_probe":     {"site_id", "host", "port", "payload_hex", "payload_text", "expect_response", "timeout_ms", "max_bytes"},
 		"smb_probe":     {"site_id", "host", "port", "timeout_ms"},
 		"netbios_probe": {"site_id", "host", "port", "timeout_ms"},
 		"oxid_probe":    {"site_id", "host", "port", "timeout_ms"},
@@ -642,6 +708,7 @@ func TestMCPReconAndPortScanToolsSchemaOpsAndExecution(t *testing.T) {
 				"a":  "dns_bulk",
 				"ns": `["Example.COM","api.example.com"]`,
 				"rt": "AAAA",
+				"rm": "dns",
 				"s":  "10.0.0.53",
 				"sp": "5353",
 				"t":  "100",
@@ -653,7 +720,8 @@ func TestMCPReconAndPortScanToolsSchemaOpsAndExecution(t *testing.T) {
 					t.Fatalf("decode dns_bulk result: %v", err)
 				}
 				if result.Action != recon.ActionDNSBulk || result.Backend != "net" || result.RecordType != "AAAA" ||
-					result.Server != "10.0.0.53" || result.ServerPort != 5353 || result.Total != 2 ||
+					result.ResolverMode != recon.ResolverModeDNS || result.Server != "10.0.0.53" ||
+					result.ServerPort != 5353 || result.Total != 2 ||
 					result.Resolved != 2 || result.Failed != 0 || len(result.Results) != 2 {
 					t.Fatalf("unexpected dns_bulk result: %+v", result)
 				}
@@ -676,6 +744,7 @@ func TestMCPReconAndPortScanToolsSchemaOpsAndExecution(t *testing.T) {
 				"a":  "dns_query",
 				"n":  "www.example.com",
 				"rt": "MX",
+				"rm": "dns",
 				"s":  "8.8.8.8",
 				"sp": "53",
 				"t":  "10000",
@@ -686,7 +755,8 @@ func TestMCPReconAndPortScanToolsSchemaOpsAndExecution(t *testing.T) {
 					t.Fatalf("decode dns_query result: %v", err)
 				}
 				if result.Action != recon.ActionDNSQuery || result.Backend != "net" || result.Query != "www.example.com" ||
-					result.RecordType != "MX" || result.Server != "8.8.8.8" || result.ServerPort != 53 ||
+					result.RecordType != "MX" || result.ResolverMode != recon.ResolverModeDNS ||
+					result.Server != "8.8.8.8" || result.ServerPort != 53 ||
 					result.Status != "noerror" || len(result.Answers) != 1 ||
 					result.Authorities == nil || len(result.Authorities) != 0 ||
 					result.Additionals == nil || len(result.Additionals) != 0 {
@@ -695,6 +765,95 @@ func TestMCPReconAndPortScanToolsSchemaOpsAndExecution(t *testing.T) {
 				if result.Answers[0].Name != "www.example.com" || result.Answers[0].Type != "MX" ||
 					result.Answers[0].Data != "192.0.2.1" {
 					t.Fatalf("unexpected dns_query answers: %+v", result.Answers)
+				}
+			},
+		},
+		{
+			tool: "dns_query",
+			args: map[string]any{
+				"site_id":       site.ID,
+				"name":          "system.example.com",
+				"resolver_mode": "system",
+				"timeout_ms":    250,
+			},
+			wantFlatArgs: map[string]string{
+				"a":  "dns_query",
+				"n":  "system.example.com",
+				"rt": "A",
+				"rm": "system",
+				"s":  "",
+				"sp": "0",
+				"t":  "250",
+			},
+			check: func(t *testing.T, text string) {
+				var result recon.DNSQueryResult
+				if err := json.Unmarshal([]byte(text), &result); err != nil {
+					t.Fatalf("decode system dns_query result: %v", err)
+				}
+				if result.ResolverMode != recon.ResolverModeSystem || result.Method != "system_resolver" ||
+					result.Server != "" || result.ServerPort != 0 || len(result.Addresses) != 1 ||
+					result.AddressCount != 1 || result.Addresses[0] != "192.0.2.1" {
+					t.Fatalf("unexpected system dns_query result: %+v", result)
+				}
+			},
+		},
+		{
+			tool: "tcp_probe",
+			args: map[string]any{
+				"site_id":       site.ID,
+				"host":          " [10.0.0.25] ",
+				"port":          443,
+				"payload_hex":   "16 03 01",
+				"read_response": true,
+				"timeout_ms":    50,
+				"max_bytes":     10,
+			},
+			wantFlatArgs: map[string]string{
+				"a":  "tcp_probe",
+				"h":  "10.0.0.25",
+				"p":  "443",
+				"ph": "160301",
+				"rr": "1",
+				"t":  "100",
+				"m":  "64",
+			},
+			check: func(t *testing.T, text string) {
+				var result recon.TCPProbeResult
+				if err := json.Unmarshal([]byte(text), &result); err != nil {
+					t.Fatalf("decode tcp_probe result: %v", err)
+				}
+				if result.Action != recon.ActionTCPProbe || result.Backend != "net" || result.Host != "10.0.0.25" ||
+					result.Port != 443 || result.Status != "connected" || !result.Reachable || !result.Connected ||
+					result.LatencyMS != 1 || result.LocalAddress != "127.0.0.1:40000" ||
+					result.SentHex != "160301" || result.SentBytes != 3 || !result.ReadResponse ||
+					result.ResponseHex != "504f4e47" || result.ResponseBase64 != "UE9ORw==" ||
+					result.ResponseText != "PONG" || result.ResponseBytes != 4 || result.ResponseTruncated {
+					t.Fatalf("unexpected tcp_probe result: %+v", result)
+				}
+			},
+		},
+		{
+			tool: "icmp_probe",
+			args: map[string]any{
+				"site_id":    site.ID,
+				"host":       " [10.0.0.24] ",
+				"timeout_ms": 50,
+			},
+			wantFlatArgs: map[string]string{
+				"a": "icmp_probe",
+				"h": "10.0.0.24",
+				"t": "100",
+			},
+			check: func(t *testing.T, text string) {
+				var result recon.ICMPProbeResult
+				if err := json.Unmarshal([]byte(text), &result); err != nil {
+					t.Fatalf("decode icmp_probe result: %v", err)
+				}
+				if result.Action != recon.ActionICMPProbe || result.Backend != "net" || result.Host != "10.0.0.24" ||
+					result.Status != "reachable" || !result.Reachable || result.Method != "system_ping" ||
+					result.Output != "Reply from 10.0.0.24: bytes=32 time=1ms" || result.OutputTruncated ||
+					result.ExitCode == nil || *result.ExitCode != 0 || result.LatencyMS != 1 {
+					t.Fatalf("unexpected icmp_probe result: %+v", result)
 				}
 			},
 		},
@@ -713,6 +872,7 @@ func TestMCPReconAndPortScanToolsSchemaOpsAndExecution(t *testing.T) {
 				"h":  "127.0.0.1",
 				"p":  "5353",
 				"ph": "50494e47",
+				"er": "1",
 				"t":  "100",
 				"m":  "64",
 			},
@@ -723,10 +883,43 @@ func TestMCPReconAndPortScanToolsSchemaOpsAndExecution(t *testing.T) {
 				}
 				if result.Action != recon.ActionUDPProbe || result.Backend != "net" || result.Host != "127.0.0.1" ||
 					result.Port != 5353 || result.Status != "responded" || result.SentHex != "50494e47" ||
+					!result.ExpectResponse || !result.ResponseReceived ||
 					result.SentBytes != 4 || result.ResponseHex != "504f4e47" || result.ResponseBase64 != "UE9ORw==" ||
 					result.ResponseText != "PONG" || result.ResponseBytes != 4 || result.Source != "udp" ||
 					result.Service != "echo" {
 					t.Fatalf("unexpected udp_probe result: %+v", result)
+				}
+			},
+		},
+		{
+			tool: "udp_probe",
+			args: map[string]any{
+				"site_id":         site.ID,
+				"host":            "127.0.0.1",
+				"port":            9999,
+				"payload_hex":     "68 69",
+				"expect_response": false,
+				"timeout_ms":      150,
+				"max_bytes":       100,
+			},
+			wantFlatArgs: map[string]string{
+				"a":  "udp_probe",
+				"h":  "127.0.0.1",
+				"p":  "9999",
+				"ph": "6869",
+				"er": "0",
+				"t":  "150",
+				"m":  "100",
+			},
+			check: func(t *testing.T, text string) {
+				var result recon.UDPProbeResult
+				if err := json.Unmarshal([]byte(text), &result); err != nil {
+					t.Fatalf("decode fire-and-forget udp_probe result: %v", err)
+				}
+				if result.Action != recon.ActionUDPProbe || result.Status != "sent" ||
+					result.ExpectResponse || result.ResponseReceived || result.SentBytes != 2 ||
+					result.ResponseBytes != 0 || result.ResponseText != "" {
+					t.Fatalf("unexpected fire-and-forget udp_probe result: %+v", result)
 				}
 			},
 		},

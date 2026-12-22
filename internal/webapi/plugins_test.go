@@ -752,12 +752,12 @@ func TestPluginCategoriesAndBuiltinExecHistory(t *testing.T) {
 	for _, b := range listResp.Builtins {
 		catByID[b.PluginID] = b.Category
 	}
-	for _, extID := range []string{"net.egress_probe", "java.memory_dump", "java.shiro_key", "java.bytecode"} {
+	for _, extID := range []string{"java.memory_dump", "java.shiro_key", "java.bytecode"} {
 		if catByID[extID] != app.PluginCategoryExtension {
 			t.Errorf("plugin %s category = %q, want %q", extID, catByID[extID], app.PluginCategoryExtension)
 		}
 	}
-	for _, builtinID := range []string{"diag.sys_info", "fs.manager", "archive.pack", "cmd.exec", "java.container", "db.manager", "db.inspector"} {
+	for _, builtinID := range []string{"net.recon", "diag.sys_info", "fs.manager", "archive.pack", "cmd.exec", "java.container", "db.manager", "db.inspector"} {
 		if catByID[builtinID] != app.PluginCategoryBuiltin {
 			t.Errorf("plugin %s category = %q, want %q", builtinID, catByID[builtinID], app.PluginCategoryBuiltin)
 		}

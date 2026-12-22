@@ -253,6 +253,34 @@ func (s *Server) handleReconUDPProbe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleReconTCPProbe(w http.ResponseWriter, r *http.Request) {
+	var in recon.TCPProbeRequest
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.ReconTCPProbe(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleReconICMPProbe(w http.ResponseWriter, r *http.Request) {
+	var in recon.ICMPProbeRequest
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.ReconICMPProbe(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handleReconSMBProbe(w http.ResponseWriter, r *http.Request) {
 	var in recon.HostPortRequest
 	if err := decodeJSON(r, &in); err != nil {

@@ -3,7 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import { Add01Icon, Delete02Icon, PlayIcon } from '@hugeicons/core-free-icons';
 
 import { EmptyState } from '@/components/empty/EmptyState';
-import type { PluginFormSubmitPayload } from '@/components/plugins/EgressProbeForm';
+import type { PluginFormSubmitPayload } from '@/components/plugins/pluginForm';
 import { Button } from '@/components/ui/button';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
