@@ -16,12 +16,12 @@ permissions:
 
 jobs:
   go:
-    name: go (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) || '' }})
+    name: go (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) || '' }}${{ matrix.e2e_webkit && ', webkit e2e' || '' }})
     # actions: write 用于在主分支 push 结束时清理同前缀旧 Go 缓存，避免占满仓库 10GB 缓存配额。
     permissions:
       contents: read
       actions: write
-    timeout-minutes: 35
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +30,7 @@ jobs:
           - os: ubuntu-latest
             part: race
           - os: macos-latest
+            e2e_webkit: true
           - os: windows-latest
     runs-on: ${{ matrix.os }}
 
@@ -74,9 +75,18 @@ jobs:
         timeout-minutes: 10
         run: go mod download
 
+      - uses: pnpm/action-setup@v4
+        if: matrix.e2e_webkit
+        with:
+          version: 12
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: ${{ matrix.e2e_webkit && 'pnpm' || '' }}
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@v4
         if: runner.os == 'Linux' && matrix.part == ''
@@ -167,6 +177,48 @@ jobs:
             exit 1
           fi
           curl -fsS http://127.0.0.1:18791/api/workspace | jq -e '.workspace_dir' >/dev/null
+
+      - name: Install frontend and e2e dependencies (macOS)
+        if: matrix.e2e_webkit
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir e2e install --frozen-lockfile
+
+      - name: Build frontend and native macOS binary
+        if: matrix.e2e_webkit
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          pnpm --dir frontend build
+          mkdir -p bin
+          CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
+
+      - name: Install Playwright WebKit
+        if: matrix.e2e_webkit
+        timeout-minutes: 15
+        shell: bash
+        run: pnpm --dir e2e exec playwright install webkit
+
+      - name: Run macOS WebKit compatibility spec
+        if: matrix.e2e_webkit
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          pnpm --dir e2e exec playwright test \
+            --config playwright.headless.config.ts \
+            --project=webkit \
+            tests/webkit-compat.spec.ts
+
+      - name: Upload Playwright failure artifacts
+        if: failure() && matrix.e2e_webkit
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-macos-webkit-results
+          path: e2e/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Native Windows binary headless smoke test
         if: runner.os == 'Windows' && matrix.part == ''
@@ -456,60 +508,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: e2e-headless-${{ matrix.project }}-results
-          path: e2e/test-results/
-          if-no-files-found: ignore
-          retention-days: 7
-
-  e2e-macos-webkit:
-    name: e2e (macos-latest, webkit)
-    runs-on: macos-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 12
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: |
-            frontend/pnpm-lock.yaml
-            e2e/pnpm-lock.yaml
-
-      - name: Install frontend and e2e dependencies
-        run: |
-          pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir e2e install --frozen-lockfile
-
-      - name: Build frontend and native macOS binary
-        run: |
-          pnpm --dir frontend build
-          CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
-
-      - name: Install Playwright WebKit
-        timeout-minutes: 15
-        run: pnpm --dir e2e exec playwright install webkit
-
-      - name: Run macOS WebKit compatibility spec
-        timeout-minutes: 10
-        run: |
-          pnpm --dir e2e exec playwright test \
-            --config playwright.headless.config.ts \
-            --project=webkit \
-            tests/webkit-compat.spec.ts
-
-      - name: Upload Playwright failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-macos-webkit-results
           path: e2e/test-results/
           if-no-files-found: ignore
           retention-days: 7
