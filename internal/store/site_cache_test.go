@@ -213,3 +213,97 @@ func TestSiteCacheTablesPersistenceSummaryAndCascadeDelete(t *testing.T) {
 		t.Fatalf("expected 0 cached records after site delete, got %+v", summaryAfter)
 	}
 }
+
+func TestMigrateSiteCacheTablesAddsPortScanColumnsBeforeTaskIndex(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "legacy-port-scan.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open initial: %v", err)
+	}
+	site := Site{
+		ID:            "site-legacy-scan",
+		Name:          "Legacy Scan Site",
+		Runtime:       "php",
+		PSKHex:        strings.Repeat("cd", 32),
+		CredentialRef: "cred-legacy-scan",
+		CreatedAt:     "2026-01-01T00:00:00Z",
+	}
+	if err := s.CreateSite(ctx, site); err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	for _, stmt := range []string{
+		`DROP TABLE site_port_scan_history`,
+		`CREATE TABLE site_port_scan_history (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			target_ip TEXT NOT NULL,
+			ports_expr TEXT NOT NULL DEFAULT '',
+			include_common INTEGER NOT NULL DEFAULT 1,
+			timeout_ms INTEGER NOT NULL DEFAULT 0,
+			concurrency INTEGER NOT NULL DEFAULT 0,
+			open_count INTEGER NOT NULL DEFAULT 0,
+			checked_count INTEGER NOT NULL DEFAULT 0,
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			error_message TEXT NOT NULL DEFAULT '',
+			response_json TEXT NOT NULL DEFAULT ''
+		)`,
+		`INSERT INTO site_port_scan_history
+		 (id, site_id, created_at, target_ip, ports_expr, include_common, open_count, checked_count, duration_ms, response_json)
+		 VALUES ('legacy-scan', 'site-legacy-scan', '2026-01-01T00:01:00Z', '127.0.0.1', '80', 1, 1, 1, 10, '{"open_ports":[80]}')`,
+	} {
+		if _, err := s.db.Exec(stmt); err != nil {
+			t.Fatalf("setup legacy schema: %v", err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close initial: %v", err)
+	}
+
+	reopened, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open legacy schema: %v", err)
+	}
+	defer reopened.Close()
+
+	if _, err := reopened.AppendPortScanHistory(ctx, PortScanHistoryEntry{
+		ID:                "enhanced-scan",
+		SiteID:            site.ID,
+		CreatedAt:         "2026-01-01T00:02:00Z",
+		TargetIP:          "10.0.0.10",
+		TargetCIDR:        "10.0.0.0/30",
+		TaskID:            "task-cidr-1",
+		PortsExpr:         "80,443",
+		IncludeCommon:     true,
+		OpenCount:         2,
+		CheckedCount:      2,
+		DurationMS:        25,
+		Enhanced:          true,
+		BannerCount:       1,
+		FingerprintCount:  2,
+		UDPProbeCount:     3,
+		UDPRespondedCount: 1,
+		Response:          json.RawMessage(`{"open_ports":[80,443]}`),
+	}, 10); err != nil {
+		t.Fatalf("AppendPortScanHistory after migration: %v", err)
+	}
+	entries, err := reopened.ListPortScanHistory(ctx, site.ID, 10)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("ListPortScanHistory = %+v err=%v", entries, err)
+	}
+	if entries[0].ID != "enhanced-scan" || entries[0].TaskID != "task-cidr-1" || !entries[0].Enhanced ||
+		entries[0].BannerCount != 1 || entries[0].FingerprintCount != 2 || entries[0].UDPProbeCount != 3 ||
+		entries[0].UDPRespondedCount != 1 {
+		t.Fatalf("unexpected enhanced entry: %+v", entries[0])
+	}
+	if entries[1].ID != "legacy-scan" || entries[1].TaskID != "" || entries[1].TargetCIDR != "" || entries[1].Enhanced {
+		t.Fatalf("unexpected migrated legacy entry: %+v", entries[1])
+	}
+	var indexCount int
+	if err := reopened.db.QueryRow(
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_site_port_scan_history_task'`,
+	).Scan(&indexCount); err != nil || indexCount != 1 {
+		t.Fatalf("task index count = %d err=%v", indexCount, err)
+	}
+}

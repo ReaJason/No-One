@@ -5,6 +5,7 @@ import {
   computeCIDRProgressPercent,
   isPortScanCIDRStatusActive,
   parseCIDRPreview,
+  parseUnifiedScanTarget,
   summarizePortScanCIDRReport,
   summarizePortScanCIDRTask,
 } from './portScanCIDR.ts';
@@ -98,6 +99,110 @@ test('parseCIDRPreview handles full IPv6 and embedded IPv4 notation', () => {
       '2001:db8::c000:207',
     ]);
   }
+});
+
+test('parseUnifiedScanTarget classifies single hosts, CIDR ranges and invalid inputs', () => {
+  assert.deepEqual(parseUnifiedScanTarget(''), { kind: 'empty', ok: false, errorCode: 'empty' });
+  assert.deepEqual(parseUnifiedScanTarget('   '), { kind: 'empty', ok: false, errorCode: 'empty' });
+
+  assert.deepEqual(parseUnifiedScanTarget(' 127.0.0.1 '), {
+    kind: 'single',
+    ok: true,
+    target: '127.0.0.1',
+  });
+  assert.deepEqual(parseUnifiedScanTarget('::1'), { kind: 'single', ok: true, target: '::1' });
+  assert.deepEqual(parseUnifiedScanTarget('[::1]'), { kind: 'single', ok: true, target: '[::1]' });
+  assert.deepEqual(parseUnifiedScanTarget('fe80::1%eth0'), {
+    kind: 'single',
+    ok: true,
+    target: 'fe80::1%eth0',
+  });
+  assert.deepEqual(parseUnifiedScanTarget('db-internal-01.local'), {
+    kind: 'single',
+    ok: true,
+    target: 'db-internal-01.local',
+  });
+
+  assert.deepEqual(parseUnifiedScanTarget('http://127.0.0.1'), {
+    kind: 'single',
+    ok: false,
+    errorCode: 'invalid_target',
+  });
+  assert.deepEqual(parseUnifiedScanTarget('https://10.0.0.1/path'), {
+    kind: 'single',
+    ok: false,
+    errorCode: 'invalid_target',
+  });
+  assert.deepEqual(parseUnifiedScanTarget('10.0.0.1?q=1'), {
+    kind: 'single',
+    ok: false,
+    errorCode: 'invalid_target',
+  });
+  assert.deepEqual(parseUnifiedScanTarget('999.0.0.1'), {
+    kind: 'single',
+    ok: false,
+    errorCode: 'invalid_target',
+  });
+  assert.deepEqual(parseUnifiedScanTarget('host name'), {
+    kind: 'single',
+    ok: false,
+    errorCode: 'invalid_target',
+  });
+
+  const v4Cidr = parseUnifiedScanTarget('192.168.1.10/30');
+  assert.equal(v4Cidr.kind, 'cidr');
+  assert.equal(v4Cidr.ok, true);
+  if (v4Cidr.kind === 'cidr' && v4Cidr.ok) {
+    assert.equal(v4Cidr.cidr.network, '192.168.1.8/30');
+    assert.deepEqual(v4Cidr.cidr.hosts, ['192.168.1.9', '192.168.1.10']);
+  }
+
+  const slash32 = parseUnifiedScanTarget('127.0.0.1/32');
+  assert.equal(slash32.kind, 'cidr');
+  assert.equal(slash32.ok, true);
+  if (slash32.kind === 'cidr' && slash32.ok) {
+    assert.equal(slash32.cidr.hostCount, 1);
+    assert.deepEqual(slash32.cidr.hosts, ['127.0.0.1']);
+  }
+
+  const v6Cidr = parseUnifiedScanTarget('2001:db8::/126');
+  assert.equal(v6Cidr.kind, 'cidr');
+  assert.equal(v6Cidr.ok, true);
+  if (v6Cidr.kind === 'cidr' && v6Cidr.ok) {
+    assert.equal(v6Cidr.cidr.family, 'ipv6');
+    assert.equal(v6Cidr.cidr.hostCount, 4);
+  }
+
+  assert.deepEqual(parseUnifiedScanTarget('192.168.1.0/'), {
+    kind: 'cidr',
+    ok: false,
+    errorCode: 'invalid_cidr',
+  });
+  assert.deepEqual(parseUnifiedScanTarget('192.168.1.0/33'), {
+    kind: 'cidr',
+    ok: false,
+    errorCode: 'invalid_cidr',
+  });
+  assert.deepEqual(parseUnifiedScanTarget('foo/24'), {
+    kind: 'cidr',
+    ok: false,
+    errorCode: 'invalid_cidr',
+  });
+  assert.deepEqual(parseUnifiedScanTarget('10.0.0.0/24/8'), {
+    kind: 'cidr',
+    ok: false,
+    errorCode: 'invalid_cidr',
+  });
+  assert.deepEqual(parseUnifiedScanTarget('192.168.1.0/23'), {
+    kind: 'cidr',
+    ok: false,
+    errorCode: 'cidr_too_large',
+  });
+  assert.deepEqual(parseUnifiedScanTarget('2001:db8::/119'), {
+    kind: 'cidr',
+    ok: false,
+    errorCode: 'cidr_too_large',
+  });
 });
 
 function cidrTask(overrides: Partial<PortScanCIDRTask> = {}): PortScanCIDRTask {

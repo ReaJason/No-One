@@ -1,4 +1,5 @@
 import type { PortScanCIDRReport, PortScanCIDRStatus, PortScanCIDRTask } from '@/types';
+import { validateScanTarget } from './portScanPresets.ts';
 
 export const MAX_CIDR_HOSTS = 256;
 
@@ -237,6 +238,59 @@ export function parseCIDRPreview(raw: string): CIDRPreviewResult {
     hostCount: count,
     hosts,
   };
+}
+
+export type UnifiedScanTargetResult =
+  | {
+      kind: 'empty';
+      ok: false;
+      errorCode: 'empty';
+    }
+  | {
+      kind: 'single';
+      ok: true;
+      target: string;
+    }
+  | {
+      kind: 'single';
+      ok: false;
+      errorCode: 'invalid_target';
+    }
+  | {
+      kind: 'cidr';
+      ok: true;
+      cidr: Extract<CIDRPreviewResult, { ok: true }>;
+    }
+  | {
+      kind: 'cidr';
+      ok: false;
+      errorCode: 'invalid_cidr' | 'cidr_too_large';
+    };
+
+export function parseUnifiedScanTarget(raw: string): UnifiedScanTargetResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { kind: 'empty', ok: false, errorCode: 'empty' };
+  }
+  if (trimmed.includes('://') || /[\s?#@]/.test(trimmed)) {
+    return { kind: 'single', ok: false, errorCode: 'invalid_target' };
+  }
+  if (trimmed.includes('/')) {
+    const preview = parseCIDRPreview(trimmed);
+    if (preview.ok) {
+      return { kind: 'cidr', ok: true, cidr: preview };
+    }
+    return {
+      kind: 'cidr',
+      ok: false,
+      errorCode: preview.errorCode === 'cidr_too_large' ? 'cidr_too_large' : 'invalid_cidr',
+    };
+  }
+  const singleErr = validateScanTarget(trimmed);
+  if (singleErr === null) {
+    return { kind: 'single', ok: true, target: trimmed };
+  }
+  return { kind: 'single', ok: false, errorCode: 'invalid_target' };
 }
 
 export interface PortScanCIDRSummary {

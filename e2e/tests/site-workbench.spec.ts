@@ -491,7 +491,90 @@ http.createServer((req, res) => mw(req, res, () => {
     const closedPort = await allocateFreePort();
     await page.getByTestId('site-nav-portscan').click();
     await expect(page.getByTestId('portscan-form')).toBeVisible();
+    await expect(page.getByTestId('portscan-mode-control')).toHaveCount(0);
+    await expect(page.getByTestId('portscan-catalog-btn')).toBeVisible({ timeout: 15_000 });
     await page.getByTestId('portscan-ip-input').fill('127.0.0.1');
+    const measurePortScanFormGeometry = async () => {
+      const ids = [
+        'portscan-form',
+        'portscan-ip-input',
+        'portscan-ports-input',
+        'portscan-options-btn',
+        'portscan-start-btn',
+        'portscan-quick-targets',
+        'portscan-common-row',
+      ] as const;
+      const entries = await Promise.all(
+        ids.map(async (id) => {
+          const rect = await page.getByTestId(id).evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return { top: r.top, left: r.left, width: r.width, height: r.height };
+          });
+          return [id, rect] as const;
+        })
+      );
+      return Object.fromEntries(entries) as Record<
+        (typeof ids)[number],
+        { top: number; left: number; width: number; height: number }
+      >;
+    };
+    const singleGeometry = await measurePortScanFormGeometry();
+    for (const controlId of [
+      'portscan-ports-input',
+      'portscan-options-btn',
+      'portscan-start-btn',
+    ] as const) {
+      expect(
+        Math.abs(singleGeometry[controlId].top - singleGeometry['portscan-ip-input'].top)
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(singleGeometry[controlId].height - singleGeometry['portscan-ip-input'].height)
+      ).toBeLessThanOrEqual(1);
+    }
+    expect(
+      Math.abs(
+        singleGeometry['portscan-common-row'].top - singleGeometry['portscan-quick-targets'].top
+      )
+    ).toBeLessThanOrEqual(1);
+    const firstQuickTargetRect = await page
+      .getByTestId('portscan-quick-targets')
+      .locator('button')
+      .first()
+      .evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { top: r.top, height: r.height };
+      });
+    expect(
+      Math.abs(firstQuickTargetRect.top - singleGeometry['portscan-common-row'].top)
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(firstQuickTargetRect.height - singleGeometry['portscan-common-row'].height)
+    ).toBeLessThanOrEqual(1);
+
+    await page.getByTestId('portscan-ip-input').fill('192.168.1.0/29');
+    await expect(page.getByTestId('portscan-cidr-preview')).toBeVisible();
+    await expect(page.getByTestId('portscan-cidr-preview')).toContainText('192.168.1.0/29');
+    const cidrGeometry = await measurePortScanFormGeometry();
+    expect(
+      Math.abs(cidrGeometry['portscan-form'].height - singleGeometry['portscan-form'].height)
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(cidrGeometry['portscan-ip-input'].top - singleGeometry['portscan-ip-input'].top)
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(cidrGeometry['portscan-ip-input'].width - singleGeometry['portscan-ip-input'].width)
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(
+        cidrGeometry['portscan-start-btn'].left - singleGeometry['portscan-start-btn'].left
+      )
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(cidrGeometry['portscan-start-btn'].top - singleGeometry['portscan-start-btn'].top)
+    ).toBeLessThanOrEqual(1);
+
+    await page.getByTestId('portscan-ip-input').fill('127.0.0.1');
+    await expect(page.getByTestId('portscan-cidr-preview')).toHaveCount(0);
     await page.getByTestId('portscan-include-common').click();
     await page.getByTestId('portscan-ports-input').fill(`${nodePort}, ${closedPort}`);
     await page.getByTestId('portscan-start-btn').click();
@@ -551,6 +634,13 @@ http.createServer((req, res) => mw(req, res, () => {
     await expect(page.getByTestId('portscan-history-delete-btn')).toHaveCount(0);
     await expectNoOuterPageScrollbar(page);
     await expectInternalScrollContainer(page, 'portscan-results-scroll');
+
+    await page.getByTestId('portscan-ip-input').fill('127.0.0.1/32');
+    await expect(page.getByTestId('portscan-cidr-preview')).toBeVisible();
+    await page.getByTestId('portscan-start-btn').click();
+    await expect(page.getByTestId('portscan-cidr-panel')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('portscan-cidr-report')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('portscan-cidr-host-127.0.0.1')).toBeVisible({ timeout: 15_000 });
 
     // 3c. Process & Port Correlation: entering sidebar auto-scans, renders independent panels, and links bidirectionally by PID
     const targetPid = nodeProc?.pid;

@@ -280,8 +280,6 @@ func (s *Store) migrateSiteCacheTables() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_site_port_scan_cidr_tasks_site_created
 			ON site_port_scan_cidr_tasks(site_id, created_at DESC, id DESC);`,
-		`CREATE INDEX IF NOT EXISTS idx_site_port_scan_history_task
-			ON site_port_scan_history(site_id, task_id);`,
 		`CREATE TABLE IF NOT EXISTS site_proc_net_history (
 			id TEXT PRIMARY KEY,
 			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
@@ -357,6 +355,10 @@ func (s *Store) migrateSiteCacheTables() error {
 		if err := s.ensureColumn("site_port_scan_history", col[0], col[1]); err != nil {
 			return err
 		}
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_site_port_scan_history_task
+		ON site_port_scan_history(site_id, task_id)`); err != nil {
+		return fmt.Errorf("create idx_site_port_scan_history_task: %w", err)
 	}
 	return nil
 }
