@@ -1,64 +1,108 @@
-name: Bug report
-description: Report a defect in NoOne desktop app, headless mode, connectors, or MCP server
-labels: [bug]
+name: "🐛 Bug Report"
+description: "Report a defect in NoOne desktop/headless workbench, NNEP/3.0 protocol & tunnel proxy, connectors/plugins, or loopback MCP server."
+title: "[Bug]: "
+labels: ["bug"]
+
 body:
   - type: input
     id: version
     attributes:
-      label: NoOne version / commit
-      description: Release tag (e.g. v0.1.0) or git commit SHA.
-      placeholder: v0.1.0
+      label: "NoOne Version / Commit"
+      description: "Release tag (e.g., v0.1.0), build mode (with or without bundled JavaGen), or `git rev-parse --short HEAD` commit SHA."
+      placeholder: "v0.1.0 (or commit d7fab0e)"
     validations:
       required: true
+
   - type: dropdown
     id: surface
     attributes:
-      label: Surface
+      label: "Client Surface"
+      description: "How were you running or invoking NoOne when the issue occurred?"
       options:
-        - macOS Desktop (mygo)
-        - Cross-platform / Headless Web UI
-        - MCP Server
-        - Connectors / Plugins
-        - JavaGen CLI / Packaging
+        - "macOS Native Desktop (mygo WKWebView · .app / DMG)"
+        - "Windows Native Desktop (mygo WebView2 · NoOne.exe)"
+        - "Cross-Platform Headless Web UI (-headless in Browser)"
+        - "Loopback Streamable HTTP MCP Client (AI Agent / Inspector)"
+        - "JavaGen CLI / Standalone Build & Packaging"
     validations:
       required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: "Affected Area / Subsystem"
+      description: "Which part of NoOne is primarily affected? (Helps maintainers and coding agents locate relevant packages)"
+      options:
+        - "Desktop & Web Workbench (frontend/ · mygo WKWebView / WebView2 / Headless)"
+        - "Control Plane, WebAPI & SQLite / OPSEC (internal/app · webapi · store · opsec)"
+        - "NNEP/3.0 Protocol, Multi-Hop Topology & Tunnel Proxy (internal/comm · tunnelproxy)"
+        - "Connectors & Payload Generator (connectors/ · builder · scriptgen · javagen-cli)"
+        - "Builtin / Custom Plugins & Database Manager (plugins/ · internal/dbmanager)"
+        - "Loopback MCP Server & Scopes (internal/mcpserver)"
+        - "Packaging, Release & Verification Lab (scripts/ · lab/ · e2e/)"
+        - "Not sure / Cross-cutting"
+    validations:
+      required: false
+
   - type: input
     id: os
     attributes:
-      label: Host OS & architecture
-      placeholder: macOS 15 (arm64) / Ubuntu 24.04 (amd64) / Windows 11 (amd64)
+      label: "Host OS & Architecture"
+      placeholder: "macOS 15 (arm64) / Windows 11 (amd64) / Ubuntu 24.04 (amd64)"
     validations:
       required: true
+
   - type: dropdown
     id: runtime
     attributes:
-      label: Target runtime (if applicable)
+      label: "Target Web Runtime (if applicable)"
+      description: "Select the target endpoint runtime involved, and include exact runtime/container version (e.g., Tomcat 9 on JDK 17, PHP 8.3-FPM, IIS 10) in reproduction steps."
       options:
-        - N/A
-        - Java (JSP / Servlet / Spring / Container)
-        - PHP
-        - .NET / ASP.NET Core
-        - Node.js
-        - Classic ASP
+        - "N/A (Local control plane / UI / MCP only)"
+        - "Java (Java 5 baseline / JDK 8+ / Servlet / Spring / Netty)"
+        - "PHP (PHP 5.3+ / 7.1+)"
+        - ".NET (net35 / net45 IIS / net8 ASP.NET Core)"
+        - "Node.js (16+)"
+        - "Classic ASP (IIS / ES3)"
+        - "Multiple / All 5 runtimes"
+    validations:
+      required: false
+
   - type: textarea
     id: steps
     attributes:
-      label: Steps to reproduce
+      label: "Steps to Reproduce & Topology Context"
+      description: "Provide minimal steps to reproduce. Note topology/transport details if relevant (e.g., direct vs. multi-hop `proxy_site_id`, WebSocket / gRPC H2 / HTTPDuplex carrier, cipher suite, or loopback SOCKS5/HTTP tunnel proxy)."
       placeholder: |
-        1.
-        2.
-        3.
+        1. Configure target site (runtime/container: ..., proxy/topology: ...)
+        2. Run ...
+        3. Observe ...
     validations:
       required: true
+
   - type: textarea
     id: expected
     attributes:
-      label: Actual vs expected behavior
+      label: "Actual vs. Expected Behavior"
+      description: "What actually happened (including HTTP status, WebAPI error code, or NNEP/3.0 `RESET` code if shown), and what did you expect instead?"
+      placeholder: |
+        - Actual: ...
+        - Expected: ...
     validations:
       required: true
+
   - type: textarea
     id: logs
     attributes:
-      label: Error output or logs
-      description: Paste relevant logs from `<workspace>/logs/app.log` or terminal. Redact any PSK, session token, credentials, or private URLs first.
+      label: "Error Output or Diagnostic Logs"
+      description: "Paste relevant lines from `<workspace>/logs/app.log` (or rotated `app.old.log`), plugin execution `logs[]` / `run_id`, UI error details disclosure, or terminal stderr. (NoOne records logs verbatim in plaintext locally; omit sensitive live environment details you do not want posted publicly.)"
       render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: "Contribution Intent"
+      options:
+        - label: "I am willing to submit a PR to fix this bug (human or AI-assisted, verified with `just check`)"

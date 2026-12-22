@@ -1,16 +1,87 @@
-name: Feature request
-description: Propose a new capability or workflow improvement for NoOne
-labels: [enhancement]
+name: "✨ Feature Request"
+description: "Propose a new capability, plugin, runtime/protocol enhancement, or workflow improvement for NoOne."
+title: "[Feat]: "
+labels: ["enhancement"]
+
 body:
-  - type: textarea
-    id: want
+  - type: dropdown
+    id: area
     attributes:
-      label: Problem or goal
-      description: Describe what you want to achieve and which subsystem or runtime it involves.
+      label: "Target Area / Subsystem"
+      description: "Which part of NoOne does this primarily affect? (Helps maintainers and coding agents locate relevant packages)"
+      options:
+        - "Desktop & Web Workbench (frontend/ · mygo WKWebView / WebView2 / Headless)"
+        - "Control Plane, WebAPI & SQLite / OPSEC (internal/app · webapi · store · opsec)"
+        - "NNEP/3.0 Protocol, Multi-Hop Topology & Tunnel Proxy (internal/comm · tunnelproxy)"
+        - "Connectors & Payload Generator (connectors/ · builder · scriptgen · javagen-cli)"
+        - "Builtin / Custom Plugins & Database Manager (plugins/ · internal/dbmanager)"
+        - "Loopback MCP Server & Scopes (internal/mcpserver)"
+        - "Packaging, Release & Verification Lab (scripts/ · lab/ · e2e/)"
+        - "Not sure / Cross-cutting"
+    validations:
+      required: false
+
+  - type: dropdown
+    id: runtimes
+    attributes:
+      label: "Target Web Runtimes (if applicable)"
+      description: "Which target endpoint runtimes does this feature touch? Leave unselected or choose N/A for local control-plane, workbench UI, or MCP-only changes."
+      multiple: true
+      options:
+        - "N/A (Local control plane / UI / MCP only)"
+        - "All 5 runtimes (Java, PHP, .NET, Node.js, Classic ASP)"
+        - "Java (Java 5 baseline / JDK 8+ / Servlet / Spring / Netty)"
+        - "PHP (PHP 5.3+ / 7.1+)"
+        - ".NET (net35 / net45 IIS / net8 ASP.NET Core)"
+        - "Node.js (16+)"
+        - "Classic ASP (IIS / ES3)"
+    validations:
+      required: false
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: "Problem & Use Case"
+      description: "What security research, endpoint diagnostics, site/tunnel management, or MCP automation workflow is currently blocked, tedious, or impossible? Focus on the *why* before the *how*."
+      placeholder: |
+        When operating against a target site (e.g., via multi-hop topology, workbench UI, or loopback MCP), I currently have to ... because ...
     validations:
       required: true
+
   - type: textarea
-    id: now
+    id: proposal
     attributes:
-      label: Current workaround
-      description: Describe how you handle this today, if applicable.
+      label: "Proposed Solution & Ideal Usage"
+      description: "How should this work ideally? A concrete workbench UI flow, plugin `args_schema` / execution payload, WebAPI route, loopback MCP tool call, or generator option helps maintainers and coding agents grasp your intent fast."
+      placeholder: |
+        Ideally, I'd like to configure or invoke it like this:
+
+        ```json
+        {
+          "tool_or_plugin": "example.action",
+          "site_id": "...",
+          "args": {}
+        }
+        ```
+    validations:
+      required: true
+
+  - type: textarea
+    id: constraints
+    attributes:
+      label: "Constraints, Boundaries & Out-of-Scope"
+      description: "Optional: Note any target runtime baselines (Java 5 single-class, PHP 5.3, net35, Classic ASP ES3, zero external deps / zero-CGO), loopback / MCP `allowed_roots` / OPSEC boundaries, workarounds tried, or explicit v1 non-goals."
+      placeholder: |
+        - Runtime / carrier compatibility: ...
+        - Loopback / MCP scope / allowed_roots / OPSEC considerations: ...
+        - Workaround currently used: ...
+        - Out of scope for v1: ...
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: "Contribution Intent"
+      options:
+        - label: "I am willing to submit a PR for this feature (human or AI-assisted, verified with `just check`)"

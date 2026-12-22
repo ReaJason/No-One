@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Known issues
-    url: https://github.com/ReaJason/No-One/issues?q=is%3Aissue+is%3Aopen+label%3Abug
-    about: Check whether the issue has already been reported before opening a new one.
+  - name: "🔍 Existing Issues & Feature Requests"
+    url: "https://github.com/ReaJason/No-One/issues?q=is%3Aissue"
+    about: "Search open and closed bug reports or feature proposals before opening a duplicate."
+  - name: "📖 Subsystem Reference Docs"
+    url: "https://github.com/ReaJason/No-One/tree/master/docs/subsystems"
+    about: "Review NNEP/3.0 tunnel proxy, database manager, plugin schema/logs, and packaging/lab operational boundaries."
