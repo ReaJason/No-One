@@ -125,7 +125,7 @@ func TestBuildUsesExplicitSiteBaseID(t *testing.T) {
 		t.Fatalf("php server did not start on %s (lastErr=%v, stderr=%s)", addr, lastReadyErr, stderr.String())
 	}
 
-	// Keys derived from the explicit SiteBaseID must complete a real NNEP/2.0 handshake.
+	// Keys derived from the explicit SiteBaseID must complete a real NNEP/3.0 handshake.
 	explicitKeys, err := envelope.DeriveKeys(psk, id)
 	if err != nil {
 		t.Fatal(err)

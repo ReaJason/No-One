@@ -633,7 +633,7 @@ func runPHPMatrixProfileCase(
 		t.Fatalf("persisted snapshot runtime=%q summary=%q", stored.Runtime, stored.SummaryText)
 	}
 	if prof.name == "prepend" {
-		// Unmatched business request must still pass through cleanly after NNEP/2.0 staging and diagnostics.
+		// Unmatched business request must still pass through cleanly after NNEP/3.0 staging and diagnostics.
 		assertPHPMatrixFallback(t, ctx, endpoint, http.StatusOK, `"business_ok":true`, ctr)
 	}
 }

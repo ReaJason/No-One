@@ -62,7 +62,7 @@ type ExecResponse struct {
 	Privilege  *PrivilegeInfo `json:"privilege,omitempty"`
 }
 
-// Client invokes cmd.exec v1.0.0 over an NNEP/2.0 endpoint session.
+// Client invokes cmd.exec v1.0.0 over an NNEP/3.0 endpoint session.
 type Client struct {
 	pc      session.EndpointSession
 	payload []byte

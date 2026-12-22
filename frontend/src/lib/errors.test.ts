@@ -153,14 +153,14 @@ test('classifies all required connection and runtime error categories with actio
   }
 });
 
-test('auth failure copy identifies the current NNEP/2.0 protocol', () => {
+test('auth failure copy identifies the current NNEP/3.0 protocol', () => {
   const err = new ApiError('unauthenticated_response', 'invalid NNEP response frame', 502);
 
   assert.equal(
     classifyError(err, 'en').summary,
-    'The target did not complete NNEP/2.0 authentication.'
+    'The target did not complete NNEP/3.0 authentication.'
   );
-  assert.equal(classifyError(err, 'zh').summary, '目标未通过 NNEP/2.0 协议认证握手。');
+  assert.equal(classifyError(err, 'zh').summary, '目标未通过 NNEP/3.0 协议认证握手。');
 });
 
 test('unknown errors do not display raw [code] message to end users while preserving technicalDetail', () => {

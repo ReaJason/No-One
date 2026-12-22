@@ -444,7 +444,7 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     retryable: false,
     en: {
       title: 'Authentication Failed',
-      summary: 'The target did not complete NNEP/2.0 authentication.',
+      summary: 'The target did not complete NNEP/3.0 authentication.',
       nextSteps: [
         'Confirm the deployed connector script uses the current site PSK.',
         'Check that the Traffic Profile and custom headers/query parameters match the deployed script.',
@@ -453,7 +453,7 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     },
     zh: {
       title: '认证失败',
-      summary: '目标未通过 NNEP/2.0 协议认证握手。',
+      summary: '目标未通过 NNEP/3.0 协议认证握手。',
       nextSteps: [
         '确认目标服务器部署的连接器脚本使用的是当前站点 PSK。',
         '核对流量模板（Traffic Profile）与自定义请求头/Query 参数是否与已部署脚本一致。',

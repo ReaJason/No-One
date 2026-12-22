@@ -79,7 +79,7 @@ func GenerateProfilePassword() (string, error) {
 }
 
 // DerivePSKFromPassword deterministically maps a plaintext profile password (or a
-// raw 64-character hex key) to a 32-byte NNEP/2.0 pre-shared key and lowercase hex.
+// raw 64-character hex key) to a 32-byte NNEP/3.0 pre-shared key and lowercase hex.
 func DerivePSKFromPassword(password string) ([]byte, string, error) {
 	trimmed := strings.TrimSpace(password)
 	if trimmed == "" {
@@ -99,7 +99,7 @@ func DerivePSKFromPassword(password string) ([]byte, string, error) {
 	return append([]byte(nil), sum[:]...), hex.EncodeToString(sum[:]), nil
 }
 
-// ResolvePSK returns the 32-byte NNEP/2.0 PSK and lowercase hex bound to this profile.
+// ResolvePSK returns the 32-byte NNEP/3.0 PSK and lowercase hex bound to this profile.
 func (p TrafficProfile) ResolvePSK() ([]byte, string, error) {
 	if strings.TrimSpace(p.Password) != "" {
 		return DerivePSKFromPassword(p.Password)
@@ -1413,7 +1413,7 @@ func BuiltinTrafficProfiles() []TrafficProfile {
 		{
 			ID:          "nnep-ws-channel-v1",
 			Name:        "WebSocket Realtime Channel",
-			Description: "Pure WebSocket upgrade gate and binary NNEP/2.0 channel for RawWebSocket / ws:// / wss:// endpoints.",
+			Description: "Pure WebSocket upgrade gate and binary NNEP/3.0 channel for RawWebSocket / ws:// / wss:// endpoints.",
 			Protocol:    ProtocolWS,
 			Builtin:     true,
 			Request: RequestSpec{
@@ -1603,8 +1603,8 @@ func PreviewHTTPExchange(profile TrafficProfile, sampleWire []byte, now time.Tim
 		for _, key := range sortedMapKeys(wsHeaders) {
 			fmt.Fprintf(&req, "%s: %s\r\n", key, wsHeaders[key])
 		}
-		fmt.Fprintf(&req, "\r\n<binary NNEP/2.0 bootstrap & mux frames>")
-		fmt.Fprintf(&resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n<binary NNEP/2.0 bootstrap & mux frames>")
+		fmt.Fprintf(&req, "\r\n<binary NNEP/3.0 bootstrap & mux frames>")
+		fmt.Fprintf(&resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n<binary NNEP/3.0 bootstrap & mux frames>")
 		return HTTPExchangePreview{RequestText: req.String(), ResponseText: resp.String(), ContractHash: withHash.Hash, MaxEncodedRequestBytes: withHash.MaxEncodedRequestBytes(), MaxEncodedResponseBytes: withHash.MaxEncodedResponseBytes(), JSONValid: false}, nil
 	}
 	fmt.Fprintf(&req, "%s %s HTTP/1.1\r\n", request.Method, requestTarget)

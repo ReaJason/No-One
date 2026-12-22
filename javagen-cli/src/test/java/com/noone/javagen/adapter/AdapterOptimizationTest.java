@@ -511,11 +511,11 @@ class AdapterOptimizationTest {
             Method readBody = cls.getDeclaredMethod("readBody", HttpServletRequest.class);
             readBody.setAccessible(true);
 
-            // Below the NNEP/2.0 72-byte minimum: reject before touching the request stream.
+            // Below the NNEP/3.0 minimum frame size: reject before touching the request stream.
             assertNull(readBody.invoke(null, mockRequest("POST", null, null, 10, null)),
                     spec.label + ": short Content-Length must short-circuit before stream read");
 
-            // Above the NNEP/2.0 maximum frame size: reject before reading the request stream.
+            // Above the NNEP/3.0 maximum frame size: reject before reading the request stream.
             assertNull(readBody.invoke(null, mockRequest("POST", null, null, 6 * 1024 * 1024, null)),
                     spec.label + ": oversized Content-Length must short-circuit before stream read");
 

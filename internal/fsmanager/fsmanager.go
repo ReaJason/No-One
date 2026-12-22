@@ -331,7 +331,7 @@ type SetAttributesResponse struct {
 // ArtifactResolver resolves the target-optimal fs.manager plugin artifact lazily once local boundary checks pass.
 type ArtifactResolver func(ctx context.Context) (payload []byte, entry string, err error)
 
-// Client invokes fs.manager v1.3.0 over an NNEP/2.0 endpoint session.
+// Client invokes fs.manager v1.3.0 over an NNEP/3.0 endpoint session.
 type Client struct {
 	pc           session.EndpointSession
 	mu           sync.Mutex

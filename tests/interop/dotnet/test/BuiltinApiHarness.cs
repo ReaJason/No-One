@@ -127,7 +127,7 @@ public static class BuiltinApiHarness
                 Require(!(bool)capabilities["websocket_upgrade"] && !(bool)capabilities["chunked_streaming"] && (string)capabilities["host_track"] == host.Track, host.Track + " capabilities");
             }
             result = CallRequest(new Dictionary<string, object> { { "ver", 2 } }, 1);
-            Require((string)result["status"] == "error" && (string)result["error_code"] == "unsupported_version", "NNEP/2.0 handshake version rejected");
+            Require((string)result["status"] == "error" && (string)result["error_code"] == "unsupported_version", "NNEP/3.0 handshake version rejected");
             Console.WriteLine("Verified NNEP/3.0 microkernel APIs, path boundaries, handshake and host capabilities");
             return 0;
         }

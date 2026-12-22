@@ -744,7 +744,7 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 		),
 		newToolSpec(
 			"export_site_share_links",
-			"Export one or more active sites as self-contained noone://site/v1/... share links containing full NNEP/2.0 connection credentials, inline traffic profile, headers, query parameters, TLS settings, and optional proxy URL.",
+			"Export one or more active sites as self-contained noone://site/v1/... share links containing full NNEP/3.0 connection credentials, inline traffic profile, headers, query parameters, TLS settings, and optional proxy URL.",
 			"site_onboarding",
 			"",
 			[]string{"site.share"},

@@ -165,7 +165,7 @@ func TestSiteShareLinkAcrossWorkspacesHandshakeAndProfileIsolation(t *testing.T)
 		t.Fatalf("expected imported site in EastCluster child group, got %+v", foundChild)
 	}
 
-	// Workspace B must complete a real NNEP/2.0 handshake against liveServer!
+	// Workspace B must complete a real NNEP/3.0 handshake against liveServer!
 	reportedRuntime, err := wsB.CheckConnection(ctx, app.AdminActor(), siteB.ID)
 	if err != nil {
 		t.Fatalf("wsB CheckConnection on imported site failed: %v", err)

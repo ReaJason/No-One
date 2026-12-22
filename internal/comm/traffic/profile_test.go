@@ -16,7 +16,7 @@ func TestBuiltinProfilesRoundTripNNEP2Envelope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildGoldenVectors: %v", err)
 	}
-	// Use a valid 72+ byte NNEP/2.0 wire frame.
+	// Use a valid NNEP/3.0 wire frame.
 	sampleWire := make([]byte, envelope.MinFrameSize+32)
 	for i := range sampleWire {
 		sampleWire[i] = byte(i)

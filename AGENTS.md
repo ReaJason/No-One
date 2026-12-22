@@ -1,6 +1,6 @@
 # NoOne
 
-Polyglot local desktop management platform for isolated blue-team security research (Go control plane + `mygo` WKWebView/WebView2 + React 19 + SQLite + loopback Streamable HTTP MCP + NNEP/2.0).
+Polyglot local desktop management platform for isolated blue-team security research (Go control plane + `mygo` WKWebView/WebView2 + React 19 + SQLite + loopback Streamable HTTP MCP + NNEP/3.0).
 
 ## Full-Visibility / No-Redaction Policy
 

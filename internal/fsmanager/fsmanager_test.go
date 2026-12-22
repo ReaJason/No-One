@@ -1107,7 +1107,7 @@ func TestOneMiBChunkTransferClampsFrameAndDowngradesDownload(t *testing.T) {
 		return map[string][]byte{"ok": []byte("0"), "error_code": []byte("invalid_action")}
 	})
 
-	// 1. 1 MiB upload must clamp chunk size below NNEP/2.0 1 MiB frame payload limit and succeed.
+	// 1. 1 MiB upload must clamp chunk size below NNEP/3.0 1 MiB frame payload limit and succeed.
 	upRes, err := client.UploadReaderWithOptionsContext(context.Background(), "/sandbox/big.bin", bytes.NewReader(data), int64(len(data)), true, TransferOptions{
 		ChunkSize:         MaxChunkSize,
 		ChecksumAlgorithm: ChecksumSHA256,

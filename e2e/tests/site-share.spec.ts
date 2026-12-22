@@ -184,7 +184,7 @@ test('Team member shares live site link from Workspace A and teammate imports & 
   pageB.on('pageerror', (e) => errorsB.push(e.message));
 
   try {
-    // 1. Member A generates a real Node.js NNEP/2.0 middleware in Workspace A and deploys it locally.
+    // 1. Member A generates a real Node.js NNEP/3.0 middleware in Workspace A and deploys it locally.
     await pageA.goto(wsA.baseURL);
     await expect(pageA.getByTestId('empty-sites-hint')).toBeVisible();
     await expect(pageA.getByTestId('open-import-site-btn')).toBeVisible();
@@ -293,7 +293,7 @@ http.createServer((req, res) => mw(req, res, () => {
     const workspacePageB = await popupPromise;
     workspacePageB.on('pageerror', (e) => errorsB.push(e.message));
 
-    // Member B lands directly inside the live SiteWorkspaceWindow popup and completes a real NNEP/2.0 connection + snapshot!
+    // Member B lands directly inside the live SiteWorkspaceWindow popup and completes a real NNEP/3.0 connection + snapshot!
     await expect(workspacePageB).toHaveURL(/\/sites\/site_/);
     await expect(workspacePageB.getByTestId('site-connection-trigger')).toBeVisible();
     await expect(workspacePageB.getByTestId('collect-snapshot-btn')).toBeVisible({

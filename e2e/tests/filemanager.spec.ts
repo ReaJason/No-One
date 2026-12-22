@@ -74,7 +74,7 @@ test.beforeAll(async () => {
   fs.writeFileSync(path.join(sandboxDir, 'batch_1.txt'), 'batch item 1', 'utf8');
   fs.writeFileSync(path.join(sandboxDir, 'batch_2.txt'), 'batch item 2', 'utf8');
 
-  // Local Node target server hosting the generated NNEP/2.0 middleware
+  // Local Node target server hosting the generated NNEP/3.0 middleware
   targetServer = http.createServer((req, res) => {
     const dispatch = () => {
       // Exclude stat probes and directory refreshes from chunk failures and resume assertions.
