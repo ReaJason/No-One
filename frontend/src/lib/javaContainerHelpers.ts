@@ -9,7 +9,6 @@ import type {
   JavaContainerComponent,
   JavaContainerComponentType,
   JavaContainerSnapshotResponse,
-  JavaContainerSummary,
 } from '@/types';
 
 export type JavaContainerTypeFilter = 'all' | JavaContainerComponentType;
@@ -72,134 +71,110 @@ export function buildVisibleComponentTypes(
   return result;
 }
 
-export interface JavaContainerKpiSpec {
-  key: 'all' | 'suspicious' | JavaContainerComponentType;
-  labelKey: I18nKey;
-  value: number;
-  alert: boolean;
+export interface JavaContainerTabCounts {
+  byType: Record<JavaContainerTypeFilter, number>;
+  suspicious: number;
 }
 
-export function buildJavaContainerKpis(
-  snapshot: JavaContainerSnapshotResponse | null,
-  summary: JavaContainerSummary
-): JavaContainerKpiSpec[] {
-  const ct = snapshot?.container_type ?? '';
-  const isWebFlux = ct === 'spring_webflux';
-  const isNetty = ct === 'netty';
+export function javaContainerFilterLabelKey(filter: JavaContainerTypeFilter): I18nKey {
+  switch (filter) {
+    case 'all':
+      return 'jc.filter_all';
+    case 'servlet':
+      return 'jc.filter_servlet';
+    case 'filter':
+      return 'jc.filter_filter';
+    case 'listener':
+      return 'jc.filter_listener';
+    case 'valve':
+      return 'jc.filter_valve';
+    case 'customizer':
+      return 'jc.filter_customizer';
+    case 'websocket':
+      return 'jc.filter_websocket';
+    case 'interceptor':
+      return 'jc.filter_interceptor';
+    case 'controller':
+      return 'jc.filter_controller';
+    case 'webflux_filter':
+      return 'jc.filter_webflux_filter';
+    case 'webflux_handler_method':
+      return 'jc.filter_webflux_handler_method';
+    case 'webflux_handler_function':
+      return 'jc.filter_webflux_handler_function';
+    case 'netty_handler':
+      return 'jc.filter_netty_handler';
+    case 'agent':
+      return 'jc.filter_agent';
+  }
+}
 
-  let middle: JavaContainerKpiSpec[];
-  if (isWebFlux) {
-    const methodCount =
-      snapshot?.components.filter((c) => c.type === 'webflux_handler_method').length ?? 0;
-    const fnCount =
-      snapshot?.components.filter((c) => c.type === 'webflux_handler_function').length ?? 0;
-    middle = [
-      {
-        key: 'webflux_filter',
-        labelKey: 'jc.kpi_webflux_filters',
-        value: summary.webflux_filter_count ?? 0,
-        alert: false,
-      },
-      {
-        key: 'webflux_handler_method',
-        labelKey: 'jc.filter_webflux_handler_method',
-        value: methodCount,
-        alert: false,
-      },
-      {
-        key: 'webflux_handler_function',
-        labelKey: 'jc.filter_webflux_handler_function',
-        value: fnCount,
-        alert: false,
-      },
-      {
-        key: 'netty_handler',
-        labelKey: 'jc.kpi_netty_handlers',
-        value: summary.netty_handler_count ?? 0,
-        alert: false,
-      },
-    ];
-  } else if (isNetty) {
-    middle = [
-      {
-        key: 'netty_handler',
-        labelKey: 'jc.kpi_netty_handlers',
-        value: summary.netty_handler_count ?? 0,
-        alert: false,
-      },
-      {
-        key: 'agent',
-        labelKey: 'jc.kpi_agents',
-        value: summary.agent_count ?? 0,
-        alert: false,
-      },
-      {
-        key: 'filter',
-        labelKey: 'jc.kpi_filters',
-        value: summary.filter_count,
-        alert: false,
-      },
-      {
-        key: 'servlet',
-        labelKey: 'jc.kpi_servlets',
-        value: summary.servlet_count,
-        alert: false,
-      },
-    ];
-  } else {
-    middle = [
-      {
-        key: 'servlet',
-        labelKey: 'jc.kpi_servlets',
-        value: summary.servlet_count,
-        alert: false,
-      },
-      {
-        key: 'filter',
-        labelKey: 'jc.kpi_filters',
-        value: summary.filter_count,
-        alert: false,
-      },
-      {
-        key: 'listener',
-        labelKey: 'jc.kpi_listeners',
-        value: summary.listener_count,
-        alert: false,
-      },
-      {
-        key:
-          summary.valve_count === 0 && (summary.controller_count ?? 0) > 0
-            ? 'controller'
-            : summary.valve_count === 0 && (summary.customizer_count ?? 0) > 0
-              ? 'customizer'
-              : 'valve',
-        labelKey:
-          summary.valve_count === 0 && (summary.controller_count ?? 0) > 0
-            ? 'jc.kpi_controllers'
-            : summary.valve_count === 0 && (summary.customizer_count ?? 0) > 0
-              ? 'jc.kpi_customizers'
-              : 'jc.kpi_valves',
-        value:
-          summary.valve_count === 0 && (summary.controller_count ?? 0) > 0
-            ? (summary.controller_count ?? 0)
-            : summary.valve_count === 0 && (summary.customizer_count ?? 0) > 0
-              ? (summary.customizer_count ?? 0)
-              : summary.valve_count,
-        alert: false,
-      },
-    ];
+export function buildJavaContainerTabCounts(
+  snapshot: JavaContainerSnapshotResponse | null
+): JavaContainerTabCounts {
+  const byType: Record<JavaContainerTypeFilter, number> = {
+    all: 0,
+    servlet: 0,
+    filter: 0,
+    listener: 0,
+    valve: 0,
+    customizer: 0,
+    websocket: 0,
+    interceptor: 0,
+    controller: 0,
+    webflux_filter: 0,
+    webflux_handler_method: 0,
+    webflux_handler_function: 0,
+    netty_handler: 0,
+    agent: 0,
+  };
+  if (!snapshot) {
+    return { byType, suspicious: 0 };
   }
 
-  return [
-    { key: 'all', labelKey: 'jc.kpi_total', value: summary.total_count, alert: false },
-    ...middle,
-    {
-      key: 'suspicious',
-      labelKey: 'jc.kpi_suspicious',
-      value: summary.suspicious_count,
-      alert: summary.suspicious_count > 0,
-    },
-  ];
+  const componentCounts: Record<JavaContainerComponentType, number> = {
+    servlet: 0,
+    filter: 0,
+    listener: 0,
+    valve: 0,
+    customizer: 0,
+    websocket: 0,
+    interceptor: 0,
+    controller: 0,
+    webflux_filter: 0,
+    webflux_handler_method: 0,
+    webflux_handler_function: 0,
+    netty_handler: 0,
+    agent: 0,
+  };
+  let suspiciousFromComponents = 0;
+  for (const comp of snapshot.components) {
+    componentCounts[comp.type] += 1;
+    if (comp.suspicious) {
+      suspiciousFromComponents += 1;
+    }
+  }
+
+  const summary = snapshot.summary;
+  byType.all = summary.total_count || snapshot.components.length;
+  byType.servlet = summary.servlet_count || componentCounts.servlet;
+  byType.filter = summary.filter_count || componentCounts.filter;
+  byType.listener = summary.listener_count || componentCounts.listener;
+  byType.valve = summary.valve_count || componentCounts.valve;
+  byType.customizer = summary.customizer_count ?? componentCounts.customizer;
+  byType.websocket = summary.websocket_count ?? componentCounts.websocket;
+  byType.interceptor = summary.interceptor_count ?? componentCounts.interceptor;
+  byType.controller = summary.controller_count ?? componentCounts.controller;
+  byType.webflux_filter = summary.webflux_filter_count ?? componentCounts.webflux_filter;
+  byType.webflux_handler_method = componentCounts.webflux_handler_method;
+  byType.webflux_handler_function = componentCounts.webflux_handler_function;
+  byType.netty_handler = summary.netty_handler_count ?? componentCounts.netty_handler;
+  byType.agent = summary.agent_count ?? componentCounts.agent;
+
+  return {
+    byType,
+    suspicious: summary.suspicious_count || suspiciousFromComponents,
+  };
 }
 
 export function componentMatchesEndpointPath(

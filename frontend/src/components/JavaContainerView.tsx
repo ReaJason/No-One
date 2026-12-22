@@ -53,14 +53,15 @@ import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import { useI18n, type I18nKey, type TranslateFn } from '@/lib/i18n';
 import {
-  buildJavaContainerKpis,
   buildJavaContainerSearchMatchSpecs,
+  buildJavaContainerTabCounts,
   buildVisibleComponentTypes,
   componentMatchesEndpointPath,
   computeVirtualRowLayout,
   filterIndexedJavaContainerComponents,
   indexJavaContainerComponents,
   isOrderedPipelineComponent,
+  javaContainerFilterLabelKey,
   typeBadgeVariant,
   type IndexedJavaContainerComponent,
   type JavaContainerTypeFilter,
@@ -615,7 +616,7 @@ export function JavaContainerView({
 
   const summary = snapshot?.summary ?? EMPTY_SUMMARY;
 
-  const kpis = useMemo(() => buildJavaContainerKpis(snapshot, summary), [snapshot, summary]);
+  const tabCounts = useMemo(() => buildJavaContainerTabCounts(snapshot), [snapshot]);
   const visibleTypePills = useMemo(
     () => buildVisibleComponentTypes(snapshot, typeFilter),
     [snapshot, typeFilter]
@@ -710,82 +711,110 @@ export function JavaContainerView({
         </div>
       </div>
 
-      {/* KPI Summary Strip & Filters */}
-      <div className="flex shrink-0 flex-col gap-3 border-b border-border bg-muted/30 px-4 py-3">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-          {kpis.map((kpi) => (
-            <button
-              key={kpi.key}
-              type="button"
-              onClick={() => {
-                if (kpi.key === 'suspicious') {
-                  setSuspiciousOnly((v) => !v);
-                } else {
-                  setTypeFilter(kpi.key);
-                  setSuspiciousOnly(false);
-                }
-              }}
-              className={cn(
-                'flex flex-col items-start gap-1 rounded-md border bg-card p-3 text-left transition-colors hover:bg-accent/50',
-                kpi.alert ? 'border-status-warn/60' : 'border-border',
-                ((kpi.key === 'suspicious' && suspiciousOnly) ||
-                  (kpi.key !== 'suspicious' && !suspiciousOnly && typeFilter === kpi.key)) &&
-                  'ring-1 ring-primary'
-              )}
-            >
-              <span className="text-xs text-muted-foreground">{t(kpi.labelKey)}</span>
-              <span
-                className={cn(
-                  'font-mono text-lg font-semibold leading-none',
-                  kpi.alert ? 'text-status-warn' : 'text-foreground'
-                )}
-              >
-                {kpi.value}
-              </span>
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-1">
-            {visibleTypePills.map((item) => (
+      {/* Filter Tabs & Search */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-muted/30 px-4 py-2">
+        <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t('jc.title')}>
+          {visibleTypePills.map((item) => {
+            const active = typeFilter === item;
+            const count = tabCounts.byType[item];
+            return (
               <Button
                 key={item}
+                type="button"
                 size="sm"
-                variant={typeFilter === item ? 'default' : 'outline'}
+                variant={active ? 'default' : 'outline'}
+                aria-pressed={active}
                 data-testid={`java-container-filter-${item}`}
                 onClick={() => setTypeFilter(item)}
               >
-                {t(`jc.filter_${item}` as I18nKey)}
+                <span>{t(javaContainerFilterLabelKey(item))}</span>
+                {snapshot !== null && (
+                  <span
+                    data-testid={`java-container-filter-count-${item}`}
+                    className={cn(
+                      'rounded-xs px-1 font-mono text-[11px] leading-4 tabular-nums',
+                      active
+                        ? 'bg-primary-foreground/15 font-semibold text-primary-foreground'
+                        : count > 0
+                          ? 'bg-muted font-semibold text-foreground/85'
+                          : 'text-muted-foreground/65'
+                    )}
+                  >
+                    {count}
+                  </span>
+                )}
               </Button>
-            ))}
-          </div>
+            );
+          })}
+        </div>
 
-          <Button
+        <Button
+          type="button"
+          size="sm"
+          variant={suspiciousOnly ? 'destructive' : 'outline'}
+          aria-pressed={suspiciousOnly}
+          data-testid="java-container-suspicious-toggle"
+          className={cn(
+            suspiciousOnly
+              ? 'border-destructive/40'
+              : snapshot !== null &&
+                  tabCounts.suspicious > 0 &&
+                  'border-status-warn/50 dark:border-status-warn/45'
+          )}
+          onClick={() => setSuspiciousOnly((v) => !v)}
+        >
+          <HugeiconsIcon
+            icon={Alert02Icon}
+            strokeWidth={2}
+            data-icon="inline-start"
+            className={cn(
+              !suspiciousOnly && snapshot !== null && tabCounts.suspicious > 0 && 'text-status-warn'
+            )}
+          />
+          <span>{t('jc.suspicious_only')}</span>
+          {snapshot !== null && (
+            <span
+              data-testid="java-container-suspicious-count"
+              className={cn(
+                'rounded-xs px-1 font-mono text-[11px] leading-4 tabular-nums',
+                suspiciousOnly
+                  ? 'bg-destructive/15 font-semibold text-destructive'
+                  : tabCounts.suspicious > 0
+                    ? 'bg-status-warn/15 font-semibold text-status-warn'
+                    : 'text-muted-foreground/65'
+              )}
+            >
+              {tabCounts.suspicious}
+            </span>
+          )}
+        </Button>
+
+        <div className="relative min-w-48 flex-1">
+          <HugeiconsIcon
+            icon={Search01Icon}
+            strokeWidth={2}
+            className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
             size="sm"
-            variant={suspiciousOnly ? 'destructive' : 'outline'}
-            data-testid="java-container-suspicious-toggle"
-            onClick={() => setSuspiciousOnly((v) => !v)}
-          >
-            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} data-icon="inline-start" />
-            {t('jc.suspicious_only')}
-          </Button>
-
-          <div className="relative min-w-48 flex-1">
-            <HugeiconsIcon
-              icon={Search01Icon}
-              strokeWidth={2}
-              className="pointer-events-none absolute left-2 top-2 size-4 text-muted-foreground"
-            />
-            <Input
-              size="sm"
-              data-testid="java-container-search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t('jc.search_placeholder')}
-              className="pl-8"
-            />
-          </div>
+            data-testid="java-container-search"
+            aria-label={t('jc.search_placeholder')}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={t('jc.search_placeholder')}
+            className={cn('pl-8', search && 'pr-8')}
+          />
+          {search && (
+            <button
+              type="button"
+              aria-label={t('jc.clear_search')}
+              data-testid="java-container-search-clear"
+              onClick={() => setSearch('')}
+              className="absolute top-1/2 right-1 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <HugeiconsIcon icon={Cancel01Icon} className="size-3" strokeWidth={2} />
+            </button>
+          )}
         </div>
       </div>
 

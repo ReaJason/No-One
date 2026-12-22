@@ -2,14 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  buildJavaContainerKpis,
   buildJavaContainerSearchMatchSpecs,
+  buildJavaContainerTabCounts,
   buildVisibleComponentTypes,
   componentMatchesEndpointPath,
   computeVirtualRowLayout,
   filterIndexedJavaContainerComponents,
   indexJavaContainerComponents,
   isOrderedPipelineComponent,
+  javaContainerFilterLabelKey,
   shortClassName,
   shortCodeSource,
   typeBadgeVariant,
@@ -73,32 +74,79 @@ test('displays baseline servlet pills plus populated Spring/Agent pills on multi
   ]);
 });
 
-test('switches KPI strip and filter pills cleanly for Spring WebFlux + Netty', () => {
-  const snap: JavaContainerSnapshotResponse = {
+test('computes tab counts for null, multi-layer Tomcat, WebFlux/Netty, and customizer snapshots', () => {
+  const emptyCounts = buildJavaContainerTabCounts(null);
+  assert.equal(emptyCounts.byType.all, 0);
+  assert.equal(emptyCounts.byType.servlet, 0);
+  assert.equal(emptyCounts.suspicious, 0);
+
+  const tomcatSnap: JavaContainerSnapshotResponse = {
+    container_type: 'tomcat',
+    server_info: 'Apache Tomcat/8.5.97',
+    duration_ms: 42,
+    contexts: [{ path: '/' }],
+    components: [
+      makeComponent({ id: 's1', type: 'servlet' }),
+      makeComponent({ id: 'f1', type: 'filter', suspicious: true }),
+      makeComponent({ id: 'l1', type: 'listener' }),
+      makeComponent({ id: 'v1', type: 'valve' }),
+      makeComponent({ id: 'ws1', type: 'websocket' }),
+      makeComponent({ id: 'i1', type: 'interceptor' }),
+      makeComponent({ id: 'c1', type: 'controller' }),
+      makeComponent({ id: 'a1', type: 'agent', suspicious: true }),
+    ],
+    summary: {
+      context_count: 6,
+      total_count: 440,
+      servlet_count: 36,
+      filter_count: 25,
+      listener_count: 19,
+      valve_count: 20,
+      websocket_count: 4,
+      interceptor_count: 12,
+      controller_count: 322,
+      agent_count: 2,
+      suspicious_count: 6,
+    },
+  };
+  const tomcatCounts = buildJavaContainerTabCounts(tomcatSnap);
+  assert.equal(tomcatCounts.byType.all, 440);
+  assert.equal(tomcatCounts.byType.servlet, 36);
+  assert.equal(tomcatCounts.byType.filter, 25);
+  assert.equal(tomcatCounts.byType.listener, 19);
+  assert.equal(tomcatCounts.byType.valve, 20);
+  assert.equal(tomcatCounts.byType.websocket, 4);
+  assert.equal(tomcatCounts.byType.interceptor, 12);
+  assert.equal(tomcatCounts.byType.controller, 322);
+  assert.equal(tomcatCounts.byType.agent, 2);
+  assert.equal(tomcatCounts.suspicious, 6);
+
+  const webFluxSnap: JavaContainerSnapshotResponse = {
     container_type: 'spring_webflux',
     server_info: 'Spring WebFlux/6.1',
     duration_ms: 8,
     contexts: [{ path: '/' }],
     components: [
-      makeComponent({ type: 'webflux_filter' }),
-      makeComponent({ type: 'webflux_handler_method' }),
-      makeComponent({ type: 'webflux_handler_function' }),
-      makeComponent({ type: 'netty_handler' }),
+      makeComponent({ id: 'wf1', type: 'webflux_filter' }),
+      makeComponent({ id: 'wm1', type: 'webflux_handler_method' }),
+      makeComponent({ id: 'wm2', type: 'webflux_handler_method' }),
+      makeComponent({ id: 'wn1', type: 'webflux_handler_function' }),
+      makeComponent({ id: 'nh1', type: 'netty_handler', suspicious: true }),
     ],
     summary: {
       context_count: 1,
-      total_count: 4,
+      total_count: 5,
       servlet_count: 0,
       filter_count: 0,
       listener_count: 0,
       valve_count: 0,
       webflux_filter_count: 1,
-      webflux_handler_count: 2,
+      webflux_handler_count: 3,
       netty_handler_count: 1,
       suspicious_count: 1,
     },
   };
-  const pills = buildVisibleComponentTypes(snap, 'all');
+  const pills = buildVisibleComponentTypes(webFluxSnap, 'all');
   assert.deepEqual(pills, [
     'all',
     'webflux_filter',
@@ -106,18 +154,42 @@ test('switches KPI strip and filter pills cleanly for Spring WebFlux + Netty', (
     'webflux_handler_function',
     'netty_handler',
   ]);
-  const kpis = buildJavaContainerKpis(snap, snap.summary);
-  assert.deepEqual(
-    kpis.map((k) => k.key),
-    [
-      'all',
-      'webflux_filter',
-      'webflux_handler_method',
-      'webflux_handler_function',
-      'netty_handler',
-      'suspicious',
-    ]
+  const webFluxCounts = buildJavaContainerTabCounts(webFluxSnap);
+  assert.equal(webFluxCounts.byType.all, 5);
+  assert.equal(webFluxCounts.byType.webflux_filter, 1);
+  assert.equal(webFluxCounts.byType.webflux_handler_method, 2);
+  assert.equal(webFluxCounts.byType.webflux_handler_function, 1);
+  assert.equal(webFluxCounts.byType.netty_handler, 1);
+  assert.equal(webFluxCounts.suspicious, 1);
+
+  const customizerSnap: JavaContainerSnapshotResponse = {
+    container_type: 'jetty',
+    server_info: 'Jetty/11',
+    duration_ms: 5,
+    contexts: [{ path: '/' }],
+    components: [
+      makeComponent({ id: 'cu1', type: 'customizer' }),
+      makeComponent({ id: 'cu2', type: 'customizer' }),
+    ],
+    summary: {
+      context_count: 1,
+      total_count: 2,
+      servlet_count: 0,
+      filter_count: 0,
+      listener_count: 0,
+      valve_count: 0,
+      suspicious_count: 0,
+    },
+  };
+  const customizerCounts = buildJavaContainerTabCounts(customizerSnap);
+  assert.equal(customizerCounts.byType.customizer, 2);
+  assert.equal(customizerCounts.byType.valve, 0);
+  assert.equal(javaContainerFilterLabelKey('all'), 'jc.filter_all');
+  assert.equal(
+    javaContainerFilterLabelKey('webflux_handler_method'),
+    'jc.filter_webflux_handler_method'
   );
+  assert.equal(javaContainerFilterLabelKey('agent'), 'jc.filter_agent');
 });
 
 test('evaluates self-lockout risk across Spring /** wildcards and pipeline-global hooks', () => {
