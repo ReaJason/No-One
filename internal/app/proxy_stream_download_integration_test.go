@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -57,13 +58,74 @@ func encodeJSONProfileResponse(profile traffic.TrafficProfile, wire []byte) ([]b
 }
 
 type proxyIntegrationDuplexTransport struct {
-	upCh    <-chan []byte
-	w       http.ResponseWriter
-	flusher http.Flusher
-	profile traffic.TrafficProfile
-	done    <-chan struct{}
-	writeMu sync.Mutex
-	closed  atomic.Bool
+	upCh      chan []byte
+	w         http.ResponseWriter
+	flusher   http.Flusher
+	profile   traffic.TrafficProfile
+	done      chan struct{}
+	closeOnce sync.Once
+	writeMu   sync.Mutex
+	closed    atomic.Bool
+
+	reorderMu  sync.Mutex
+	nextSeq    uint64
+	reorderBuf map[uint64][][]byte
+}
+
+func newProxyIntegrationDuplexTransport(w http.ResponseWriter, flusher http.Flusher, profile traffic.TrafficProfile) *proxyIntegrationDuplexTransport {
+	return &proxyIntegrationDuplexTransport{
+		upCh:       make(chan []byte, 512),
+		w:          w,
+		flusher:    flusher,
+		profile:    profile,
+		done:       make(chan struct{}),
+		reorderBuf: make(map[uint64][][]byte),
+	}
+}
+
+func (t *proxyIntegrationDuplexTransport) pushBatch(batchSeq uint64, rawFrames []byte) error {
+	var frames [][]byte
+	off := 0
+	for off < len(rawFrames) {
+		if len(rawFrames)-off < envelope.SessionMinFrameSize {
+			return errors.New("truncated 25B session frame")
+		}
+		shdr, sErr := envelope.DecodeSessionHeader(rawFrames[off:])
+		if sErr != nil {
+			return sErr
+		}
+		fLen := envelope.SessionMinFrameSize + int(shdr.PayloadLen)
+		if off+fLen > len(rawFrames) {
+			return errors.New("frame exceeds uplink batch")
+		}
+		frames = append(frames, append([]byte(nil), rawFrames[off:off+fLen]...))
+		off += fLen
+	}
+	t.reorderMu.Lock()
+	defer t.reorderMu.Unlock()
+	if batchSeq < t.nextSeq {
+		return nil
+	}
+	if batchSeq >= t.nextSeq+8 {
+		return errors.New("reorder overflow")
+	}
+	t.reorderBuf[batchSeq] = frames
+	for {
+		ready, ok := t.reorderBuf[t.nextSeq]
+		if !ok {
+			break
+		}
+		delete(t.reorderBuf, t.nextSeq)
+		t.nextSeq++
+		for _, f := range ready {
+			select {
+			case t.upCh <- f:
+			case <-t.done:
+				return nil
+			}
+		}
+	}
+	return nil
 }
 
 func (t *proxyIntegrationDuplexTransport) ReadFrame(ctx context.Context) ([]byte, error) {
@@ -119,6 +181,7 @@ func (t *proxyIntegrationDuplexTransport) WriteFrame(ctx context.Context, wire [
 
 func (t *proxyIntegrationDuplexTransport) Close() error {
 	t.closed.Store(true)
+	t.closeOnce.Do(func() { close(t.done) })
 	return nil
 }
 
@@ -472,39 +535,20 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			upCh, ok := val.(chan []byte)
+			srvTr, ok := val.(*proxyIntegrationDuplexTransport)
 			if !ok {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
 			if batchSeq == ^uint64(0) {
+				_ = srvTr.Close()
+				channels.Delete(channelID)
 				w.WriteHeader(jsonProfile.Response.StatusCode)
 				return
 			}
-			rawFrames := reqWire[24:]
-			off := 0
-			for off < len(rawFrames) {
-				if len(rawFrames)-off < envelope.SessionMinFrameSize {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				shdr, sErr := envelope.DecodeSessionHeader(rawFrames[off:])
-				if sErr != nil {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				fLen := envelope.SessionMinFrameSize + int(shdr.PayloadLen)
-				if off+fLen > len(rawFrames) {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				frameCopy := append([]byte(nil), rawFrames[off:off+fLen]...)
-				off += fLen
-				select {
-				case upCh <- frameCopy:
-				case <-r.Context().Done():
-					return
-				}
+			if pErr := srvTr.pushBatch(batchSeq, reqWire[24:]); pErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
 			}
 			w.WriteHeader(jsonProfile.Response.StatusCode)
 			return
@@ -578,23 +622,18 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 					return
 				}
 
-				upCh := make(chan []byte, 256)
-				done := make(chan struct{})
-				channels.Store(channelID, upCh)
-				defer channels.Delete(channelID)
+				flusher, _ := w.(http.Flusher)
+				srvTr := newProxyIntegrationDuplexTransport(w, flusher, jsonProfile)
+				channels.Store(channelID, srvTr)
+				defer func() {
+					_ = srvTr.Close()
+					channels.Delete(channelID)
+				}()
 
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.Header().Set("Cache-Control", "no-store, no-transform")
 				w.Header().Set("X-Accel-Buffering", "no")
 				w.WriteHeader(jsonProfile.Response.StatusCode)
-				flusher, _ := w.(http.Flusher)
-				srvTr := &proxyIntegrationDuplexTransport{
-					upCh:    upCh,
-					w:       w,
-					flusher: flusher,
-					profile: jsonProfile,
-					done:    done,
-				}
 				if err := srvTr.WriteFrame(r.Context(), hsWire); err != nil {
 					return
 				}
@@ -627,9 +666,11 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 						}(st)
 					}
 				}()
-				<-r.Context().Done()
+				select {
+				case <-r.Context().Done():
+				case <-srvTr.done:
+				}
 				_ = srvTr.Close()
-				close(done)
 				_ = ms.Close()
 				return
 			}

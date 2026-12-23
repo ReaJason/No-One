@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import crypto from 'node:crypto';
 import http from 'node:http';
 
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
@@ -753,7 +754,23 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       }
     });
 
-    const assetName = `noone-9.9.0-rc.1-${process.platform}-${process.arch === 'arm64' ? 'arm64' : 'amd64'}-no-jre.tar.gz`;
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const pubJwk = publicKey.export({ format: 'jwk' });
+    const testPubKeyBase64 = Buffer.from(pubJwk.x!, 'base64url').toString('base64');
+
+    const goOS = process.platform === 'win32' ? 'windows' : process.platform;
+    const goArch = process.arch === 'arm64' ? 'arm64' : 'amd64';
+    const archiveExt = goOS === 'windows' ? 'zip' : 'tar.gz';
+    const sumsContent =
+      [
+        `${'a'.repeat(64)}  noone-9.9.0-rc.1-${goOS}-${goArch}.${archiveExt}`,
+        `${'b'.repeat(64)}  noone-9.9.0-rc.1-${goOS}-${goArch}-no-jre.${archiveExt}`,
+      ].join('\n') + '\n';
+    const sumsSig =
+      crypto
+        .sign(null, Buffer.from(`noone release 9.9.0-rc.1\n${sumsContent}`, 'utf8'), privateKey)
+        .toString('base64') + '\n';
+
     const feedServer = http.createServer((req, res) => {
       if (req.url === '/channels/preview.json') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -776,7 +793,12 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       }
       if (req.url === '/download/v9.9.0-rc.1/SHA256SUMS.txt') {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
-        res.end(`${'a'.repeat(64)}  ${assetName}\n`);
+        res.end(sumsContent);
+        return;
+      }
+      if (req.url === '/download/v9.9.0-rc.1/SHA256SUMS.txt.sig') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end(sumsSig);
         return;
       }
       res.writeHead(404);
@@ -791,7 +813,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     const feedURL = `http://127.0.0.1:${addr.port}`;
 
     const customServer = await startHeadlessServer('noone-updates-e2e-', {
-      env: { NOONE_UPDATE_FEED: feedURL },
+      env: { NOONE_UPDATE_FEED: feedURL, NOONE_UPDATE_PUBLIC_KEY: testPubKeyBase64 },
     });
 
     try {
@@ -821,7 +843,10 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
 
       // Ensure stable channel reports no release, then switch to preview channel and verify v9.9.0-rc.1.
       const stableItem = page.getByTestId('settings-updates-channel-stable');
-      if ((await stableItem.getAttribute('aria-pressed')) !== 'true' && (await stableItem.getAttribute('data-pressed')) === null) {
+      if (
+        (await stableItem.getAttribute('aria-checked')) !== 'true' &&
+        (await stableItem.getAttribute('data-checked')) === null
+      ) {
         await Promise.all([
           page.waitForResponse(
             (res) => res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
@@ -829,6 +854,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
           stableItem.click(),
         ]);
       }
+      await expect(stableItem).toHaveAttribute('aria-checked', 'true');
       await page.getByTestId('settings-updates-check-btn').click();
       await expect(page.getByTestId('settings-updates-result')).toContainText('No published release');
 

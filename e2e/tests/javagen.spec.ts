@@ -323,18 +323,18 @@ test('1a. 降级状态 E2E：无 NOONE_JAVAGEN_DIR 时 Advanced Connector 禁用
     const advancedWrapper = page.getByTestId('javagen-mode-advanced').locator('..');
     await page.keyboard.press('Tab');
     await advancedWrapper.focus();
+    const unavailablePattern =
+      /Requires javagen-cli\.jar with bundled JRE or a host JDK 8\+|需要\s*javagen-cli\.jar\s*配合内置\s*JRE\s*或宿主机\s*JDK\s*8\+/i;
     const disabledTooltip = page.getByRole('tooltip');
     await expect(disabledTooltip).toBeVisible();
-    await expect(disabledTooltip).toContainText(/Requires bundled JRE|Advanced javagen runtime not detected|需要内置\s*JRE/i);
+    await expect(disabledTooltip).toContainText(unavailablePattern);
     const tooltipId = await disabledTooltip.getAttribute('id');
     expect(tooltipId).toBeTruthy();
     await expect(advancedWrapper).toHaveAttribute('aria-describedby', new RegExp(tooltipId!));
     await page.keyboard.press('Escape');
     await expect(disabledTooltip).toHaveCount(0);
     await expect(page.getByTestId('javagen-unavailable-hint')).toBeVisible();
-    await expect(page.getByTestId('javagen-unavailable-hint')).toContainText(
-      /Requires bundled JRE|Advanced javagen runtime not detected|需要内置\s*JRE/i
-    );
+    await expect(page.getByTestId('javagen-unavailable-hint')).toContainText(unavailablePattern);
     await expect(page.getByTestId('javagen-advanced-form')).toHaveCount(0);
 
     // Builtin Template generation succeeds without inline source display; users inspect via Copy or Download
