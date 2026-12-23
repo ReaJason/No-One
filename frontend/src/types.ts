@@ -255,6 +255,12 @@ export interface JavaGenStatus {
   available: boolean;
   dir?: string;
   connector_sha256?: string;
+  java_bin?: string;
+  java_version?: string;
+  java_major?: number;
+  java_source?: string;
+  configured_java_path?: string;
+  bundled_jre?: boolean;
   reason?: string;
   packers?: JavaPackerCategory[];
   servers?: JavaGenServer[];
@@ -795,6 +801,73 @@ export interface WorkspaceInfo {
   dev_mode?: boolean;
   dev_browser_entry?: boolean;
   authenticated?: boolean;
+  app_version?: string;
+  git_commit?: string;
+  prerelease?: boolean;
+  released?: boolean;
+}
+
+export type UpdateChannel = 'stable' | 'preview';
+
+export interface UpdateInstallTarget {
+  os: string;
+  arch: string;
+  surface: string;
+  bundled_jre: boolean;
+  executable_path?: string;
+  target_path?: string;
+  managed_by?: string;
+  managed_upgrade_command?: string;
+  can_self_update: boolean;
+  self_update_disabled_reason?: string;
+}
+
+export interface UpdateCheckResult {
+  checked_at: string;
+  channel: UpdateChannel;
+  current_version: string;
+  latest_version?: string;
+  latest_tag?: string;
+  prerelease: boolean;
+  update_available: boolean;
+  release_url?: string;
+  published_at?: string;
+  notes?: string;
+  asset_name?: string;
+  asset_url?: string;
+  asset_sha256?: string;
+  signature_checked: boolean;
+  signed: boolean;
+  no_release?: boolean;
+}
+
+export interface UpdateProgress {
+  phase: string;
+  version?: string;
+  downloaded_bytes?: number;
+  total_bytes?: number;
+  error?: string;
+}
+
+export interface UpdateStatus {
+  current_version: string;
+  git_commit?: string;
+  prerelease: boolean;
+  released: boolean;
+  channel: UpdateChannel;
+  proxy_url: string;
+  public_key_configured: boolean;
+  target: UpdateInstallTarget;
+  last_check?: UpdateCheckResult;
+  progress: UpdateProgress;
+}
+
+export interface UpdateInstallResult {
+  installed_version: string;
+  asset_name: string;
+  target_path: string;
+  staged_after_exit: boolean;
+  restart_required: boolean;
 }
 
 export interface DevBrowserSessionResult {

@@ -1,0 +1,585 @@
+package update
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const maxArchiveSize = 512 << 20 // 512 MiB safety cap
+
+type Progress struct {
+	Phase           string `json:"phase"` // "idle" | "checking" | "downloading" | "verifying" | "installing" | "staged" | "error"
+	Version         string `json:"version,omitempty"`
+	DownloadedBytes int64  `json:"downloaded_bytes,omitempty"`
+	TotalBytes      int64  `json:"total_bytes,omitempty"`
+	Error           string `json:"error,omitempty"`
+}
+
+type InstallOptions struct {
+	CheckResult *CheckResult
+	Target      InstallTarget
+	ProxyURL    string
+	Relaunch    bool
+	OnProgress  func(Progress)
+	// AppPID overrides the PID waited on by macOS post-exit bundle swap (for tests).
+	AppPID int
+	// SkipCodeSignVerify disables macOS codesign checks only in synthetic unit tests.
+	SkipCodeSignVerify bool
+}
+
+type InstallResult struct {
+	InstalledVersion string `json:"installed_version"`
+	AssetName        string `json:"asset_name"`
+	TargetPath       string `json:"target_path"`
+	StagedAfterExit  bool   `json:"staged_after_exit"`
+	RestartRequired  bool   `json:"restart_required"`
+}
+
+func CleanLeftovers(exePath string) {
+	if strings.TrimSpace(exePath) == "" {
+		return
+	}
+	dir := filepath.Dir(exePath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") && strings.Contains(name, ".old-") {
+			_ = os.RemoveAll(filepath.Join(dir, name))
+		}
+	}
+}
+
+func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if opts.CheckResult == nil {
+		return nil, errors.New("update check result is required")
+	}
+	if opts.CheckResult.AssetURL == "" || opts.CheckResult.AssetSHA256 == "" {
+		return nil, fmt.Errorf("no matching release asset %q found in %s", opts.CheckResult.AssetName, checksumAssetName)
+	}
+	if opts.Target.TargetPath == "" {
+		return nil, errors.New("install target path is empty")
+	}
+
+	report := func(p Progress) {
+		if opts.OnProgress != nil {
+			opts.OnProgress(p)
+		}
+	}
+
+	parentDir := opts.Target.TargetPath
+	if opts.Target.Surface == SurfaceMacOSApp {
+		parentDir = filepath.Dir(opts.Target.TargetPath)
+	}
+	workDir, err := os.MkdirTemp(parentDir, ".noone.update-*")
+	if err != nil {
+		return nil, fmt.Errorf("create update staging directory: %w", err)
+	}
+	keepWorkDir := false
+	defer func() {
+		if !keepWorkDir {
+			_ = os.RemoveAll(workDir)
+		}
+	}()
+
+	archivePath := filepath.Join(workDir, opts.CheckResult.AssetName)
+	report(Progress{Phase: "downloading", Version: opts.CheckResult.LatestVersion})
+
+	if err := downloadAndVerifySHA256(ctx, opts.CheckResult.AssetURL, opts.CheckResult.AssetSHA256, opts.ProxyURL, archivePath, func(done, total int64) {
+		report(Progress{
+			Phase:           "downloading",
+			Version:         opts.CheckResult.LatestVersion,
+			DownloadedBytes: done,
+			TotalBytes:      total,
+		})
+	}); err != nil {
+		return nil, err
+	}
+
+	report(Progress{Phase: "verifying", Version: opts.CheckResult.LatestVersion})
+	unpackDir := filepath.Join(workDir, "unpacked")
+	if err := os.MkdirAll(unpackDir, 0o755); err != nil {
+		return nil, err
+	}
+	lowerAsset := strings.ToLower(opts.CheckResult.AssetName)
+	switch {
+	case strings.HasSuffix(lowerAsset, ".zip"):
+		if err := extractZip(archivePath, unpackDir); err != nil {
+			return nil, fmt.Errorf("extract zip archive: %w", err)
+		}
+	case strings.HasSuffix(lowerAsset, ".tar.gz"):
+		if err := extractTarGz(archivePath, unpackDir); err != nil {
+			return nil, fmt.Errorf("extract tar.gz archive: %w", err)
+		}
+	default:
+		return nil, fmt.Errorf("unsupported update archive format: %s", opts.CheckResult.AssetName)
+	}
+
+	report(Progress{Phase: "installing", Version: opts.CheckResult.LatestVersion})
+
+	if opts.Target.Surface == SurfaceMacOSApp {
+		newBundle, err := locateAppBundle(unpackDir)
+		if err != nil {
+			return nil, err
+		}
+		if !opts.SkipCodeSignVerify {
+			if err := verifyMacOSBundle(opts.Target.TargetPath, newBundle); err != nil {
+				return nil, err
+			}
+		}
+		pid := opts.AppPID
+		if pid <= 0 {
+			pid = os.Getpid()
+		}
+		if err := stageMacOSBundleSwap(pid, opts.Target.TargetPath, newBundle, workDir, opts.Relaunch); err != nil {
+			return nil, err
+		}
+		keepWorkDir = true
+		report(Progress{Phase: "staged", Version: opts.CheckResult.LatestVersion})
+		return &InstallResult{
+			InstalledVersion: opts.CheckResult.LatestVersion,
+			AssetName:        opts.CheckResult.AssetName,
+			TargetPath:       opts.Target.TargetPath,
+			StagedAfterExit:  true,
+			RestartRequired:  true,
+		}, nil
+	}
+
+	payloadDir, err := unwrapSingleTopDir(unpackDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := swapDirectoryInstall(payloadDir, opts.Target.TargetPath); err != nil {
+		return nil, err
+	}
+	if runtime.GOOS == "linux" {
+		refreshLinuxDesktopEntry(opts.Target.TargetPath, filepath.Base(opts.Target.ExecutablePath))
+	}
+	if opts.Relaunch && opts.Target.ExecutablePath != "" {
+		cmd := exec.Command(opts.Target.ExecutablePath, os.Args[1:]...)
+		_ = cmd.Start()
+	}
+	report(Progress{Phase: "staged", Version: opts.CheckResult.LatestVersion})
+	return &InstallResult{
+		InstalledVersion: opts.CheckResult.LatestVersion,
+		AssetName:        opts.CheckResult.AssetName,
+		TargetPath:       opts.Target.TargetPath,
+		StagedAfterExit:  false,
+		RestartRequired:  true,
+	}, nil
+}
+
+func downloadAndVerifySHA256(ctx context.Context, assetURL, wantSHA, proxyURL, destPath string, onProgress func(done, total int64)) error {
+	client, err := newHTTPClient(proxyURL, 0)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, http.NoBody)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", updateUserAgent)
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("download update asset: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download update asset: HTTP %d", resp.StatusCode)
+	}
+	if resp.ContentLength > maxArchiveSize {
+		return fmt.Errorf("update asset exceeds size limit (%d bytes)", resp.ContentLength)
+	}
+
+	f, err := os.Create(destPath)
+	if err != nil {
+		return err
+	}
+	h := sha256.New()
+	var written int64
+	buf := make([]byte, 64*1024)
+	limited := io.LimitReader(resp.Body, maxArchiveSize+1)
+	for {
+		n, readErr := limited.Read(buf)
+		if n > 0 {
+			written += int64(n)
+			if written > maxArchiveSize {
+				_ = f.Close()
+				return fmt.Errorf("update asset exceeds size limit (%d bytes)", maxArchiveSize)
+			}
+			if _, wErr := f.Write(buf[:n]); wErr != nil {
+				_ = f.Close()
+				return wErr
+			}
+			_, _ = h.Write(buf[:n])
+			if onProgress != nil {
+				onProgress(written, resp.ContentLength)
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			break
+		}
+		if readErr != nil {
+			_ = f.Close()
+			return fmt.Errorf("read update stream: %w", readErr)
+		}
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	gotSHA := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(gotSHA, strings.TrimSpace(wantSHA)) {
+		return fmt.Errorf("downloaded asset sha256 mismatch: got %s, want %s", gotSHA, wantSHA)
+	}
+	return nil
+}
+
+func safeJoin(base, rel string) (string, error) {
+	cleaned := filepath.Clean(rel)
+	if cleaned == "." || cleaned == "" {
+		return base, nil
+	}
+	if filepath.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("archive entry escapes destination: %q", rel)
+	}
+	full := filepath.Join(base, cleaned)
+	relCheck, err := filepath.Rel(base, full)
+	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(os.PathSeparator)) {
+		return "", fmt.Errorf("archive entry escapes destination: %q", rel)
+	}
+	return full, nil
+}
+
+func extractZip(zipPath, destDir string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		target, err := safeJoin(destDir, f.Name)
+		if err != nil {
+			return err
+		}
+		mode := f.Mode()
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if mode&os.ModeSymlink != 0 {
+			rc, err := f.Open()
+			if err != nil {
+				return err
+			}
+			linkBytes, err := io.ReadAll(io.LimitReader(rc, 4096))
+			_ = rc.Close()
+			if err != nil {
+				return err
+			}
+			_ = os.Remove(target)
+			if err := os.Symlink(string(linkBytes), target); err != nil {
+				return err
+			}
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		perm := mode.Perm()
+		if perm == 0 {
+			perm = 0o644
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+		if err != nil {
+			_ = rc.Close()
+			return err
+		}
+		_, copyErr := io.Copy(out, rc)
+		closeErr := out.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+
+func extractTarGz(tarGzPath, destDir string) error {
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gzr.Close()
+	tr := tar.NewReader(gzr)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		target, err := safeJoin(destDir, hdr.Name)
+		if err != nil {
+			return err
+		}
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeSymlink:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			_ = os.Remove(target)
+			if err := os.Symlink(hdr.Linkname, target); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return err
+			}
+			perm := os.FileMode(hdr.Mode).Perm()
+			if perm == 0 {
+				perm = 0o644
+			}
+			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+			if err != nil {
+				return err
+			}
+			_, copyErr := io.Copy(out, tr)
+			closeErr := out.Close()
+			if copyErr != nil {
+				return copyErr
+			}
+			if closeErr != nil {
+				return closeErr
+			}
+		}
+	}
+}
+
+func unwrapSingleTopDir(unpackDir string) (string, error) {
+	entries, err := os.ReadDir(unpackDir)
+	if err != nil {
+		return "", err
+	}
+	var visible []os.DirEntry
+	for _, e := range entries {
+		if e.Name() == "__MACOSX" || strings.HasPrefix(e.Name(), "._") {
+			continue
+		}
+		visible = append(visible, e)
+	}
+	if len(visible) == 1 && visible[0].IsDir() {
+		return filepath.Join(unpackDir, visible[0].Name()), nil
+	}
+	return unpackDir, nil
+}
+
+func locateAppBundle(unpackDir string) (string, error) {
+	entries, err := os.ReadDir(unpackDir)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if e.IsDir() && strings.HasSuffix(e.Name(), ".app") {
+			return filepath.Join(unpackDir, e.Name()), nil
+		}
+	}
+	return "", errors.New("update archive does not contain a macOS .app bundle")
+}
+
+func verifyMacOSBundle(currentBundle, newBundle string) error {
+	if out, err := exec.Command("codesign", "--verify", "--deep", "--strict", newBundle).CombinedOutput(); err != nil {
+		return fmt.Errorf("verify updated app signature: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	currentTeam, err := readMacOSTeamIdentifier(currentBundle)
+	if err != nil {
+		return err
+	}
+	newTeam, err := readMacOSTeamIdentifier(newBundle)
+	if err != nil {
+		return err
+	}
+	return VerifyMacOSTeamUpgrade(currentTeam, newTeam)
+}
+
+func readMacOSTeamIdentifier(bundlePath string) (string, error) {
+	out, err := exec.Command("codesign", "-dv", "--verbose=2", bundlePath).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("inspect codesign team for %s: %s (%w)", bundlePath, strings.TrimSpace(string(out)), err)
+	}
+	for line := range strings.SplitSeq(string(out), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "TeamIdentifier="); ok {
+			team := strings.TrimSpace(rest)
+			if strings.EqualFold(team, "not set") {
+				return "", nil
+			}
+			return team, nil
+		}
+	}
+	return "", nil
+}
+
+// VerifyMacOSTeamUpgrade permits ad-hoc ("") installs to upgrade to either ad-hoc or a
+// Developer ID team, while preventing named-team installs from downgrading or changing teams.
+func VerifyMacOSTeamUpgrade(currentTeam, newTeam string) error {
+	cur := strings.TrimSpace(currentTeam)
+	if strings.EqualFold(cur, "not set") {
+		cur = ""
+	}
+	next := strings.TrimSpace(newTeam)
+	if strings.EqualFold(next, "not set") {
+		next = ""
+	}
+	if cur == "" {
+		return nil
+	}
+	if next != cur {
+		return fmt.Errorf("macOS signing team mismatch: current=%q, update=%q", cur, next)
+	}
+	return nil
+}
+
+const macOSPostExitSwapScript = `pid=$1 target=$2 new=$3 work=$4 relaunch=$5
+trap '' HUP
+while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
+if mv "$target" "$work/old"; then
+  if ! mv "$new" "$target"; then
+    mv "$work/old" "$target" || true
+    rm -rf "$work"
+    exit 1
+  fi
+fi
+rm -rf "$work"
+if [ "$relaunch" = "1" ]; then
+  exec /usr/bin/open "$target"
+fi
+`
+
+func stageMacOSBundleSwap(pid int, targetBundle, newBundle, workDir string, relaunch bool) error {
+	relaunchFlag := "0"
+	if relaunch {
+		relaunchFlag = "1"
+	}
+	cmd := exec.Command("/bin/sh", "-c", macOSPostExitSwapScript, "noone-update",
+		strconv.Itoa(pid), targetBundle, newBundle, workDir, relaunchFlag)
+	return cmd.Start()
+}
+
+func swapDirectoryInstall(srcDir, targetDir string) error {
+	entries, err := os.ReadDir(srcDir)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return errors.New("unpacked update directory is empty")
+	}
+
+	suffix := ".old-" + strconv.Itoa(os.Getpid())
+	var moved, placed [][2]string
+	rollback := func(cause error) error {
+		for _, item := range slices.Backward(placed) {
+			_ = os.RemoveAll(item[1])
+		}
+		for _, item := range slices.Backward(moved) {
+			if rErr := os.Rename(item[1], item[0]); rErr != nil {
+				cause = errors.Join(cause, fmt.Errorf("restore %s: %w", item[0], rErr))
+			}
+		}
+		return cause
+	}
+
+	for _, e := range entries {
+		name := e.Name()
+		src := filepath.Join(srcDir, name)
+		dst := filepath.Join(targetDir, name)
+		if _, statErr := os.Lstat(dst); statErr == nil {
+			aside := filepath.Join(targetDir, "."+name+suffix)
+			_ = os.RemoveAll(aside)
+			if err := os.Rename(dst, aside); err != nil {
+				return rollback(fmt.Errorf("move aside %s: %w", dst, err))
+			}
+			moved = append(moved, [2]string{dst, aside})
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return rollback(fmt.Errorf("place %s: %w", dst, err))
+		}
+		placed = append(placed, [2]string{src, dst})
+	}
+
+	for _, m := range moved {
+		_ = os.RemoveAll(m[1])
+	}
+	return nil
+}
+
+func refreshLinuxDesktopEntry(installDir, binName string) {
+	if binName == "" {
+		return
+	}
+	dataHome := strings.TrimSpace(os.Getenv("XDG_DATA_HOME"))
+	if !filepath.IsAbs(dataHome) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return
+		}
+		dataHome = filepath.Join(home, ".local", "share")
+	}
+	desktopPath := filepath.Join(dataHome, "applications", binName+".desktop")
+	existing, err := os.ReadFile(desktopPath)
+	if err != nil || !strings.Contains(string(existing), installDir) {
+		return
+	}
+	packaged, err := os.ReadFile(filepath.Join(installDir, binName+".desktop"))
+	if err != nil {
+		return
+	}
+	var b strings.Builder
+	for line := range strings.SplitSeq(string(packaged), "\n") {
+		if rest, ok := strings.CutPrefix(line, "Exec="+binName); ok && (rest == "" || rest[0] == ' ') {
+			line = `Exec="` + filepath.Join(installDir, binName) + `"` + rest
+		} else if line == "Icon="+binName {
+			line = "Icon=" + filepath.Join(installDir, binName+".png")
+		}
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	_ = os.WriteFile(desktopPath, []byte(strings.TrimRight(b.String(), "\n")+"\n"), 0o644)
+}

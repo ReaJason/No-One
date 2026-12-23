@@ -143,12 +143,18 @@ type ServerCatalogEntry struct {
 
 // Status describes whether the javagen CLI runtime is available.
 type Status struct {
-	Available       bool                 `json:"available"`
-	Dir             string               `json:"dir,omitempty"`
-	ConnectorSHA256 string               `json:"connector_sha256,omitempty"`
-	Reason          string               `json:"reason,omitempty"`
-	Packers         []PackerCategory     `json:"packers,omitempty"`
-	Servers         []ServerCatalogEntry `json:"servers,omitempty"`
-	PackersError    string               `json:"packers_error,omitempty"`
-	ServersError    string               `json:"servers_error,omitempty"`
+	Available          bool                 `json:"available"`
+	Dir                string               `json:"dir,omitempty"`
+	ConnectorSHA256    string               `json:"connector_sha256,omitempty"`
+	Reason             string               `json:"reason,omitempty"`
+	JavaBin            string               `json:"java_bin,omitempty"`
+	JavaVersion        string               `json:"java_version,omitempty"`
+	JavaMajor          int                  `json:"java_major,omitempty"`
+	JavaSource         string               `json:"java_source,omitempty"`
+	ConfiguredJavaPath string               `json:"configured_java_path,omitempty"`
+	BundledJRE         bool                 `json:"bundled_jre"`
+	Packers            []PackerCategory     `json:"packers,omitempty"`
+	Servers            []ServerCatalogEntry `json:"servers,omitempty"`
+	PackersError       string               `json:"packers_error,omitempty"`
+	ServersError       string               `json:"servers_error,omitempty"`
 }

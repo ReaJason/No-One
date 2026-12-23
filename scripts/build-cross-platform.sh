@@ -22,6 +22,7 @@ set -euo pipefail
 #   --build-jre           Run ./scripts/build-jre.sh for requested platforms before packaging
 #   --fetch-jmods         Pass --fetch-jmods when --build-jre is enabled
 #   --skip-frontend       Skip rebuilding frontend/dist (use existing build)
+#   --without-jre         Bundle javagen payload without jre/ (output suffix -no-jre; uses host JDK 8+)
 #   --without-javagen     Build Go-only BuiltinProvider archives without javagen/ (opt-in)
 #   -h, --help            Show this help
 
@@ -30,17 +31,19 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/scripts/lib/packaging.sh"
 
 usage() {
-  sed -n '4,27p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '4,28p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 PLATFORMS_CSV="${PLATFORMS:-$(printf '%s' "$NOONE_ALL_PLATFORMS" | tr ' ' ',')}"
 VERSION="${RELEASE_VERSION:-$(read_mygo_version "$ROOT")}"
+GIT_COMMIT="${NOONE_GIT_COMMIT:-$(git -C "$ROOT" rev-parse --short=12 HEAD 2>/dev/null || true)}"
 OUT_DIR="$ROOT/build/releases"
 JAVAGEN_DIR="$ROOT/build/javagen"
 JRE_ROOT="$ROOT/build/jre"
 BUILD_JRE=0
 FETCH_JMODS=0
 SKIP_FRONTEND=0
+WITHOUT_JRE=0
 WITHOUT_JAVAGEN=0
 
 while [[ $# -gt 0 ]]; do
@@ -77,6 +80,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_FRONTEND=1
       shift
       ;;
+    --without-jre)
+      WITHOUT_JRE=1
+      shift
+      ;;
     --without-javagen)
       WITHOUT_JAVAGEN=1
       shift
@@ -107,6 +114,10 @@ if [[ "${#NORMALIZED_PLATFORMS[@]}" -eq 0 ]]; then
   echo "No target platforms specified." >&2
   exit 1
 fi
+if [[ "$WITHOUT_JRE" == "1" && "$WITHOUT_JAVAGEN" == "1" ]]; then
+  echo "--without-jre and --without-javagen are mutually exclusive." >&2
+  exit 1
+fi
 validate_release_version "$VERSION"
 
 EMBED_DIR="$ROOT/internal/uiassets/dist"
@@ -126,8 +137,9 @@ verify_archive_entries() {
   local pkg_name="$2"
   local bin_name="$3"
   local include_javagen="$4"
-  local java_rel="$5"
-  shift 5
+  local include_jre="$5"
+  local java_rel="$6"
+  shift 6
   local extra_entries=("$@")
 
   local listing
@@ -163,13 +175,23 @@ verify_archive_entries() {
     local req
     for req in \
       "${pkg_name}/javagen/javagen-cli.jar" \
-      "${pkg_name}/javagen/manifest.json" \
-      "${pkg_name}/javagen/${java_rel}"; do
+      "${pkg_name}/javagen/manifest.json"; do
       if ! printf '%s\n' "$listing" | grep -qx "$req"; then
         echo "Archive verification failed: missing $req in $archive" >&2
         return 1
       fi
     done
+    if [[ "$include_jre" == "1" ]]; then
+      if ! printf '%s\n' "$listing" | grep -qx "${pkg_name}/javagen/${java_rel}"; then
+        echo "Archive verification failed: missing ${pkg_name}/javagen/${java_rel} in $archive" >&2
+        return 1
+      fi
+    else
+      if printf '%s\n' "$listing" | grep -q "^${pkg_name}/javagen/jre/"; then
+        echo "Archive verification failed: unexpected ${pkg_name}/javagen/jre/ in no-jre archive $archive" >&2
+        return 1
+      fi
+    fi
   fi
 }
 
@@ -177,6 +199,9 @@ verify_archive_entries() {
 RESOLVED_JRES=()
 if [[ "$WITHOUT_JAVAGEN" == "1" ]]; then
   echo "==> WARNING: --without-javagen enabled; archives will only support BuiltinProvider"
+elif [[ "$WITHOUT_JRE" == "1" ]]; then
+  echo "==> 1. Verifying javagen payload (--without-jre lightweight variant; host JDK 8+ required)"
+  verify_javagen_payload "$JAVAGEN_DIR"
 else
   echo "==> 1. Verifying javagen payload and per-platform JREs"
   verify_javagen_payload "$JAVAGEN_DIR"
@@ -232,7 +257,11 @@ for platform in "${NORMALIZED_PLATFORMS[@]}"; do
     archive_ext="zip"
   fi
 
-  pkg_name="noone-${VERSION}-${platform}"
+  pkg_suffix=""
+  if [[ "$WITHOUT_JRE" == "1" ]]; then
+    pkg_suffix="-no-jre"
+  fi
+  pkg_name="noone-${VERSION}-${platform}${pkg_suffix}"
   pkg_dir="$STAGE_ROOT/$pkg_name"
   rm -rf "$pkg_dir"
   mkdir -p "$pkg_dir"
@@ -260,10 +289,14 @@ for platform in "${NORMALIZED_PLATFORMS[@]}"; do
         -out "$syso_path"
     )
   fi
+  ldflags="-s -w -X noone/internal/buildinfo.Version=${VERSION}"
+  if [[ -n "$GIT_COMMIT" ]]; then
+    ldflags="${ldflags} -X noone/internal/buildinfo.Commit=${GIT_COMMIT}"
+  fi
   (
     cd "$ROOT"
     CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" \
-      go build -tags "nogui,embedui" -trimpath -ldflags="-s -w" \
+      go build -tags "nogui,embedui" -trimpath -ldflags="$ldflags" \
       -o "$pkg_dir/$bin_name" ./cmd/noone-desktop
   )
   if [[ -n "$syso_path" ]]; then
@@ -291,9 +324,19 @@ for platform in "${NORMALIZED_PLATFORMS[@]}"; do
     echo "  -> Staged Linux desktop entry and 512px icon ($linux_app_name.desktop, $linux_app_name.png)"
   fi
 
+  if [[ -f "$ROOT/THIRD_PARTY_NOTICES" ]]; then
+    cp -p "$ROOT/THIRD_PARTY_NOTICES" "$pkg_dir/THIRD_PARTY_NOTICES"
+  fi
+
   include_javagen=1
+  include_jre=1
   if [[ "$WITHOUT_JAVAGEN" == "1" ]]; then
     include_javagen=0
+    include_jre=0
+  elif [[ "$WITHOUT_JRE" == "1" ]]; then
+    include_jre=0
+    echo "  -> Staging $platform javagen/ payload only (--without-jre)"
+    stage_javagen_payload_only "$JAVAGEN_DIR" "$pkg_dir/javagen"
   else
     target_jre="${RESOLVED_JRES[$idx]}"
     echo "  -> Staging $platform javagen/ (JRE: $target_jre)"
@@ -310,13 +353,16 @@ for platform in "${NORMALIZED_PLATFORMS[@]}"; do
   fi
 
   verify_extra_entries=()
+  if [[ -f "$ROOT/THIRD_PARTY_NOTICES" ]]; then
+    verify_extra_entries+=("${pkg_name}/THIRD_PARTY_NOTICES")
+  fi
   if [[ "$goos" == "linux" ]]; then
     verify_extra_entries+=(
       "${pkg_name}/${linux_app_name}.desktop"
       "${pkg_name}/${linux_app_name}.png"
     )
   fi
-  verify_archive_entries "$archive_path" "$pkg_name" "$bin_name" "$include_javagen" "$java_rel" "${verify_extra_entries[@]+"${verify_extra_entries[@]}"}"
+  verify_archive_entries "$archive_path" "$pkg_name" "$bin_name" "$include_javagen" "$include_jre" "$java_rel" "${verify_extra_entries[@]+"${verify_extra_entries[@]}"}"
   BUILT_ARCHIVES+=("$archive_path")
   idx=$((idx + 1))
 done
@@ -324,9 +370,11 @@ done
 echo "==> 5. Writing $OUT_DIR/SHA256SUMS.txt"
 SUMS_TMP="$STAGE_ROOT/SHA256SUMS.txt"
 : > "$SUMS_TMP"
-for archive_path in "${BUILT_ARCHIVES[@]}"; do
-  printf '%s  %s\n' "$(sha256_file "$archive_path")" "$(basename "$archive_path")" >> "$SUMS_TMP"
-done
+while IFS= read -r archive_path; do
+  if [[ -f "$archive_path" ]]; then
+    printf '%s  %s\n' "$(sha256_file "$archive_path")" "$(basename "$archive_path")" >> "$SUMS_TMP"
+  fi
+done < <(find "$OUT_DIR" -maxdepth 1 -type f \( -name 'noone-*.tar.gz' -o -name 'noone-*.zip' \) | LC_ALL=C sort)
 mv "$SUMS_TMP" "$OUT_DIR/SHA256SUMS.txt"
 
 echo "==> Built cross-platform release archives in $OUT_DIR:"

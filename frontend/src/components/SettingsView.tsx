@@ -21,7 +21,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import type { SessionSource } from '@/api';
+import { api, classifyError, formatErrorMessage, type SessionSource } from '@/api';
 import { OpsecSettingsPane } from '@/components/settings/OpsecSettingsPane';
 import { ProcessTagRulesPane } from '@/components/settings/ProcessTagRulesPane';
 import { ProxyPresetsPane } from '@/components/settings/ProxyPresetsPane';
@@ -85,11 +85,24 @@ import {
   saveTransferSettings,
 } from '@/lib/transferSettings';
 import type { ThemeMode } from '@/lib/windowSync';
-import type { FileTransferSettings, WorkspaceInfo } from '@/types';
+import type {
+  FileTransferSettings,
+  JavaGenStatus,
+  UpdateChannel,
+  UpdateStatus,
+  WorkspaceInfo,
+} from '@/types';
 
-const APP_VERSION = '0.1.0';
 const GITHUB_REPO_URL = 'https://github.com/ReaJason/No-One';
 const GITHUB_ISSUES_URL = 'https://github.com/ReaJason/No-One/issues';
+
+const JAVAGEN_SOURCE_LABEL_KEYS: Record<string, I18nKey> = {
+  bundled: 'settings.javagen_source_bundled',
+  custom: 'settings.javagen_source_custom',
+  java_home: 'settings.javagen_source_java_home',
+  path: 'settings.javagen_source_path',
+  system: 'settings.javagen_source_system',
+};
 
 const ACCENT_LABEL_KEYS: Record<AccentPresetId, I18nKey> = {
   blue: 'settings.accent_blue',
@@ -578,6 +591,16 @@ export const SettingsView: React.FC<Props> = ({
     useState<FileTransferSettings>(loadTransferSettings);
   const [exportingDb, setExportingDb] = useState(false);
   const showExportSpinner = useDelayedLoading(exportingDb);
+  const [javagenStatus, setJavagenStatus] = useState<JavaGenStatus | null>(null);
+  const [javaPathDraft, setJavaPathDraft] = useState('');
+  const [savingJavaPath, setSavingJavaPath] = useState(false);
+  const [javaPathError, setJavaPathError] = useState('');
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+  const [updateProxyDraft, setUpdateProxyDraft] = useState('');
+  const [savingUpdateSettings, setSavingUpdateSettings] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateError, setUpdateError] = useState('');
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const accentRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -601,6 +624,46 @@ export const SettingsView: React.FC<Props> = ({
       bodyRef.current.scrollTop = 0;
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'workspace') return;
+    let active = true;
+    setJavaPathError('');
+    void api
+      .javagenStatus()
+      .then((status) => {
+        if (!active) return;
+        setJavagenStatus(status);
+        setJavaPathDraft(status.configured_java_path ?? '');
+      })
+      .catch((err) => {
+        if (!active) return;
+        setJavaPathError(formatErrorMessage(classifyError(err, locale), locale));
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, locale]);
+
+  useEffect(() => {
+    if (activeTab !== 'about') return;
+    let active = true;
+    setUpdateError('');
+    void api
+      .getUpdateStatus()
+      .then((status) => {
+        if (!active) return;
+        setUpdateStatus(status);
+        setUpdateProxyDraft(status.proxy_url ?? '');
+      })
+      .catch((err) => {
+        if (!active) return;
+        setUpdateError(formatErrorMessage(classifyError(err, locale), locale));
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, locale]);
 
   useEffect(() => {
     const onStorage = (ev: StorageEvent) => {
@@ -653,6 +716,68 @@ export const SettingsView: React.FC<Props> = ({
     }
   }
 
+  async function handleSaveJavaPath(nextPath: string) {
+    setSavingJavaPath(true);
+    setJavaPathError('');
+    try {
+      const status = await api.updateJavagenConfig(nextPath.trim());
+      setJavagenStatus(status);
+      setJavaPathDraft(status.configured_java_path ?? '');
+      pushToast(
+        nextPath.trim() ? t('settings.javagen_saved_toast') : t('settings.javagen_reset_toast'),
+        'success'
+      );
+    } catch (err) {
+      setJavaPathError(formatErrorMessage(classifyError(err, locale), locale));
+    } finally {
+      setSavingJavaPath(false);
+    }
+  }
+
+  async function handleSaveUpdateSettings(channel: UpdateChannel, proxyURL: string) {
+    setSavingUpdateSettings(true);
+    setUpdateError('');
+    try {
+      const status = await api.saveUpdateSettings({
+        channel,
+        proxy_url: proxyURL.trim(),
+      });
+      setUpdateStatus(status);
+      setUpdateProxyDraft(status.proxy_url ?? '');
+      pushToast(t('settings.updates_saved_toast'), 'success');
+    } catch (err) {
+      setUpdateError(formatErrorMessage(classifyError(err, locale), locale));
+    } finally {
+      setSavingUpdateSettings(false);
+    }
+  }
+
+  async function handleCheckForUpdates() {
+    setCheckingUpdates(true);
+    setUpdateError('');
+    try {
+      const status = await api.checkUpdates();
+      setUpdateStatus(status);
+    } catch (err) {
+      setUpdateError(formatErrorMessage(classifyError(err, locale), locale));
+    } finally {
+      setCheckingUpdates(false);
+    }
+  }
+
+  async function handleInstallUpdate(version: string) {
+    setInstallingUpdate(true);
+    setUpdateError('');
+    try {
+      await api.installUpdate({ version, relaunch: true });
+      pushToast(t('settings.updates_installed_toast', { version }), 'success');
+    } catch (err) {
+      setUpdateError(formatErrorMessage(classifyError(err, locale), locale));
+    } finally {
+      setInstallingUpdate(false);
+    }
+  }
+
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof PaintBoardIcon }> = [
     { id: 'appearance', label: t('settings.tab_appearance'), icon: PaintBoardIcon },
     { id: 'opsec', label: t('settings.tab_opsec'), icon: Alert02Icon },
@@ -683,6 +808,11 @@ export const SettingsView: React.FC<Props> = ({
       DEFAULT_TRANSFER_SETTINGS.autoSaveBrowserDownloads;
 
   const isDefaultAppearance = isDefaultAppearanceSettings(appearance);
+  const displayVersion = workspace?.app_version?.trim() || updateStatus?.current_version || 'dev';
+  const displayCommit = workspace?.git_commit?.trim() || updateStatus?.git_commit || '';
+  const isReleasedVersion = Boolean(workspace?.released ?? updateStatus?.released);
+  const isPrereleaseVersion = Boolean(workspace?.prerelease ?? updateStatus?.prerelease);
+  const displayVersionBadge = isReleasedVersion ? `v${displayVersion}` : displayVersion;
   const runtimeModeLabel = workspace?.desktop_mode
     ? t('settings.about_mode_desktop')
     : sessionSource === 'dev_browser' || workspace?.dev_mode
@@ -1343,7 +1473,6 @@ export const SettingsView: React.FC<Props> = ({
               <SettingRow
                 title={t('settings.workspace_export_title')}
                 description={t('local.restore_hint')}
-                border={false}
                 control={
                   <Button
                     type="button"
@@ -1366,6 +1495,131 @@ export const SettingsView: React.FC<Props> = ({
                   </Button>
                 }
               />
+
+              <div
+                data-testid="settings-javagen-section"
+                className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-foreground">
+                    {t('settings.javagen_title')}
+                  </div>
+                  {javagenStatus && (
+                    <Badge
+                      variant={javagenStatus.available ? 'secondary' : 'outline'}
+                      data-testid="settings-javagen-badge"
+                      className={cn(
+                        'font-mono text-[11px]',
+                        javagenStatus.available
+                          ? 'text-status-ok'
+                          : 'border-destructive/40 text-destructive'
+                      )}
+                    >
+                      {javagenStatus.available
+                        ? t('settings.javagen_ready')
+                        : t('settings.javagen_unavailable')}
+                    </Badge>
+                  )}
+                </div>
+
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {t('settings.javagen_desc')}
+                </p>
+
+                {javagenStatus && (
+                  <div className="flex flex-col gap-1 rounded-md bg-muted/40 px-3 py-2 text-xs">
+                    {javagenStatus.java_bin ? (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-muted-foreground">
+                            {t('settings.javagen_detected_java')}
+                          </span>
+                          {javagenStatus.java_version && (
+                            <span className="font-mono text-foreground">
+                              {javagenStatus.java_version}
+                            </span>
+                          )}
+                          {javagenStatus.java_source &&
+                            JAVAGEN_SOURCE_LABEL_KEYS[javagenStatus.java_source] && (
+                              <Badge variant="outline" className="font-mono text-[10px]">
+                                {t(JAVAGEN_SOURCE_LABEL_KEYS[javagenStatus.java_source])}
+                              </Badge>
+                            )}
+                        </div>
+                        <span
+                          data-testid="settings-javagen-active-bin"
+                          className="font-mono text-[11px] wrap-anywhere text-muted-foreground select-text"
+                        >
+                          {javagenStatus.java_bin}
+                        </span>
+                      </>
+                    ) : (
+                      javagenStatus.reason && (
+                        <span className="text-xs text-muted-foreground">
+                          {javagenStatus.reason}
+                        </span>
+                      )
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-2">
+                  <label
+                    htmlFor="settings-javagen-path-input"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    {t('settings.javagen_path_label')}
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      id="settings-javagen-path-input"
+                      size="sm"
+                      type="text"
+                      spellCheck={false}
+                      value={javaPathDraft}
+                      aria-label={t('settings.javagen_path_aria')}
+                      placeholder={t('settings.javagen_path_placeholder')}
+                      data-testid="settings-javagen-path-input"
+                      className="min-w-60 flex-1 font-mono text-xs"
+                      onChange={(e) => {
+                        setJavaPathDraft(e.target.value);
+                        if (javaPathError) setJavaPathError('');
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="settings-javagen-save-btn"
+                      disabled={savingJavaPath}
+                      onClick={() => void handleSaveJavaPath(javaPathDraft)}
+                    >
+                      {savingJavaPath ? t('settings.javagen_saving') : t('settings.javagen_save')}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="settings-javagen-reset-btn"
+                      disabled={
+                        savingJavaPath ||
+                        (!javagenStatus?.configured_java_path && javaPathDraft.trim() === '')
+                      }
+                      onClick={() => void handleSaveJavaPath('')}
+                    >
+                      {t('settings.javagen_reset')}
+                    </Button>
+                  </div>
+                  {javaPathError && (
+                    <p
+                      data-testid="settings-javagen-error"
+                      className="text-xs leading-relaxed text-destructive"
+                    >
+                      {javaPathError}
+                    </p>
+                  )}
+                </div>
+              </div>
             </TooltipGroup>
           </section>
         )}
@@ -1375,13 +1629,26 @@ export const SettingsView: React.FC<Props> = ({
             <div className="flex items-center gap-4">
               <NoOneBrandMark />
               <div className="flex min-w-0 flex-col gap-1">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h2 className="font-heading text-lg font-bold tracking-tight text-foreground">
                     NoOne
                   </h2>
-                  <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
-                    v{APP_VERSION}
+                  <Badge
+                    variant="secondary"
+                    data-testid="about-version-badge"
+                    className="font-mono text-[11px] tabular-nums"
+                  >
+                    {displayVersionBadge}
                   </Badge>
+                  {isPrereleaseVersion && (
+                    <Badge
+                      variant="outline"
+                      data-testid="about-prerelease-badge"
+                      className="font-mono text-[10px]"
+                    >
+                      {t('settings.about_prerelease_badge')}
+                    </Badge>
+                  )}
                   {workspace?.dev_mode && (
                     <Badge variant="outline" className="font-mono text-[10px]">
                       DEV
@@ -1399,7 +1666,24 @@ export const SettingsView: React.FC<Props> = ({
               className="grid grid-cols-1 gap-x-6 gap-y-2 border-y border-border/70 py-4 text-xs sm:grid-cols-[max-content_1fr]"
             >
               <dt className="text-muted-foreground">{t('settings.about_version')}</dt>
-              <dd className="font-mono tabular-nums text-foreground">{APP_VERSION}</dd>
+              <dd
+                data-testid="about-version-value"
+                className="font-mono tabular-nums text-foreground"
+              >
+                {displayVersion}
+              </dd>
+
+              {displayCommit && (
+                <>
+                  <dt className="text-muted-foreground">{t('settings.about_commit')}</dt>
+                  <dd
+                    data-testid="about-commit-value"
+                    className="font-mono tabular-nums text-foreground"
+                  >
+                    {displayCommit}
+                  </dd>
+                </>
+              )}
 
               <dt className="text-muted-foreground">{t('settings.about_runtime_mode')}</dt>
               <dd className="text-foreground">{runtimeModeLabel}</dd>
@@ -1457,6 +1741,218 @@ export const SettingsView: React.FC<Props> = ({
                 </a>
               </dd>
             </dl>
+
+            <div
+              data-testid="settings-updates-section"
+              className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-4"
+            >
+              <div className="text-xs font-semibold text-foreground">
+                {t('settings.updates_title')}
+              </div>
+
+              <SettingRow
+                id="settings-updates-channel-label"
+                title={t('settings.updates_channel_title')}
+                description={t('settings.updates_channel_desc')}
+                control={
+                  <SegmentedControl
+                    size="sm"
+                    value={updateStatus?.channel ?? (isPrereleaseVersion ? 'preview' : 'stable')}
+                    aria-labelledby="settings-updates-channel-label"
+                    data-testid="settings-updates-channel"
+                    onValueChange={(next) => {
+                      if (next === 'stable' || next === 'preview') {
+                        void handleSaveUpdateSettings(next, updateProxyDraft);
+                      }
+                    }}
+                  >
+                    <SegmentedControlItem
+                      value="stable"
+                      data-testid="settings-updates-channel-stable"
+                    >
+                      {t('settings.updates_channel_stable')}
+                    </SegmentedControlItem>
+                    <SegmentedControlItem
+                      value="preview"
+                      data-testid="settings-updates-channel-preview"
+                    >
+                      {t('settings.updates_channel_preview')}
+                    </SegmentedControlItem>
+                  </SegmentedControl>
+                }
+              />
+
+              <div className="flex flex-col gap-2 border-b border-border/70 pb-4">
+                <div className="text-xs font-semibold text-foreground">
+                  {t('settings.updates_proxy_title')}
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {t('settings.updates_proxy_desc')}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    size="sm"
+                    type="text"
+                    spellCheck={false}
+                    value={updateProxyDraft}
+                    aria-label={t('settings.updates_proxy_aria')}
+                    placeholder={t('settings.updates_proxy_placeholder')}
+                    data-testid="settings-updates-proxy-input"
+                    className="min-w-60 flex-1 font-mono text-xs"
+                    onChange={(e) => {
+                      setUpdateProxyDraft(e.target.value);
+                      if (updateError) setUpdateError('');
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="settings-updates-proxy-save-btn"
+                    disabled={savingUpdateSettings}
+                    onClick={() =>
+                      void handleSaveUpdateSettings(
+                        updateStatus?.channel ?? (isPrereleaseVersion ? 'preview' : 'stable'),
+                        updateProxyDraft
+                      )
+                    }
+                  >
+                    {t('settings.updates_proxy_save')}
+                  </Button>
+                </div>
+              </div>
+
+              <SettingRow
+                title={t('settings.updates_check_title')}
+                description={t('settings.updates_check_desc')}
+                border={false}
+                control={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="settings-updates-check-btn"
+                    disabled={checkingUpdates || installingUpdate || savingUpdateSettings}
+                    onClick={() => void handleCheckForUpdates()}
+                  >
+                    {checkingUpdates ? (
+                      <Spinner data-icon="inline-start" />
+                    ) : (
+                      <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                    )}
+                    {checkingUpdates
+                      ? t('settings.updates_checking')
+                      : t('settings.updates_check_btn')}
+                  </Button>
+                }
+              />
+
+              {updateError && (
+                <p
+                  data-testid="settings-updates-error"
+                  className="text-xs leading-relaxed text-destructive"
+                >
+                  {updateError}
+                </p>
+              )}
+
+              {updateStatus?.last_check && (
+                <div
+                  data-testid="settings-updates-result"
+                  className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/35 p-3 text-xs"
+                >
+                  {updateStatus.last_check.no_release ? (
+                    <p className="text-muted-foreground">{t('settings.updates_no_release')}</p>
+                  ) : !updateStatus.last_check.update_available ? (
+                    <p className="text-foreground">
+                      {t('settings.updates_up_to_date', {
+                        version:
+                          updateStatus.last_check.latest_tag ||
+                          updateStatus.last_check.latest_version ||
+                          displayVersion,
+                      })}
+                    </p>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-foreground">
+                          {t('settings.updates_available', {
+                            version:
+                              updateStatus.last_check.latest_tag ||
+                              updateStatus.last_check.latest_version ||
+                              '',
+                          })}
+                        </span>
+                        {updateStatus.last_check.signed && (
+                          <Badge variant="secondary" className="font-mono text-[10px]">
+                            {t('settings.updates_signed_badge')}
+                          </Badge>
+                        )}
+                      </div>
+                      {updateStatus.last_check.asset_name && (
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {updateStatus.last_check.asset_name}
+                        </span>
+                      )}
+                      {updateStatus.last_check.notes && (
+                        <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
+                          {updateStatus.last_check.notes}
+                        </p>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {updateStatus.target.can_self_update &&
+                          updateStatus.last_check.latest_version && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              data-testid="settings-updates-install-btn"
+                              disabled={installingUpdate}
+                              onClick={() =>
+                                void handleInstallUpdate(
+                                  updateStatus.last_check?.latest_version || ''
+                                )
+                              }
+                            >
+                              {installingUpdate
+                                ? t('settings.updates_installing')
+                                : t('settings.updates_install_btn')}
+                            </Button>
+                          )}
+                        {updateStatus.last_check.release_url && (
+                          <a
+                            href={updateStatus.last_check.release_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            data-testid="settings-updates-release-link"
+                            className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                          >
+                            <span>{t('settings.updates_open_release')}</span>
+                            <HugeiconsIcon
+                              icon={ArrowUpRight01Icon}
+                              strokeWidth={2}
+                              className="size-3 shrink-0"
+                            />
+                          </a>
+                        )}
+                      </div>
+                      {!updateStatus.target.can_self_update && (
+                        <p className="text-muted-foreground">
+                          {updateStatus.target.self_update_disabled_reason === 'package_manager'
+                            ? t('settings.updates_disabled_pkg', {
+                                manager: updateStatus.target.managed_by || 'package manager',
+                                command: updateStatus.target.managed_upgrade_command || '',
+                              })
+                            : updateStatus.target.self_update_disabled_reason ===
+                                'read_only_install'
+                              ? t('settings.updates_disabled_readonly')
+                              : t('settings.updates_disabled_dev')}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
 
             <p className="text-xs leading-relaxed text-muted-foreground">
               {t('settings.about_description')}

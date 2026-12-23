@@ -50,6 +50,7 @@ import (
 	"noone/internal/scriptgen"
 	"noone/internal/store"
 	"noone/internal/tunnelproxy"
+	"noone/internal/update"
 )
 
 const (
@@ -176,6 +177,7 @@ type Service struct {
 	onSiteChange  func(siteID string)
 	privileges    *privilege.Manager
 	dbMgr         *dbmanager.Manager
+	updater       *update.Manager
 
 	topology        atomic.Pointer[TopologySnapshot]
 	topologyWriteMu sync.Mutex
@@ -928,6 +930,10 @@ func Open(opts Options) (*Service, error) {
 	svc.topologyWriteMu.Lock()
 	_ = svc.rebuildTopologySnapshotLocked(context.Background(), nil)
 	svc.topologyWriteMu.Unlock()
+	if savedJavaPath, err := st.GetJavaGenJavaPath(context.Background()); err == nil {
+		javagen.DefaultRunner().SetConfiguredJavaPath(savedJavaPath)
+	}
+	svc.initUpdateManager()
 	svc.autoStartTunnelProxies(context.Background())
 	svc.recoverPortScanCIDRTaskHistories(context.Background(), recoveredCIDRTasks)
 	return svc, nil
@@ -1077,6 +1083,37 @@ func (s *Service) GetSiteTrafficProfile(ctx context.Context, siteID string) (*tr
 // JavaGenStatus returns whether the javagen CLI runtime is available.
 func (s *Service) JavaGenStatus(ctx context.Context) javagen.Status {
 	return javagen.DefaultRunner().StatusWithCatalogs(ctx)
+}
+
+func (s *Service) UpdateJavaGenConfig(ctx context.Context, actor Actor, javaPath string) (javagen.Status, error) {
+	trimmed := strings.TrimSpace(javaPath)
+	var resolvedBin, javaVer string
+	var javaMajor int
+	if trimmed != "" {
+		var err error
+		resolvedBin, javaVer, javaMajor, err = javagen.ValidateJavaPath(ctx, trimmed)
+		if err != nil {
+			s.logActivityWithDetails(ctx, actor, "settings.javagen.update", "", trimmed, "deny", "invalid_input", &store.ActivityDetails{
+				Params: map[string]any{"java_path": trimmed},
+				Result: map[string]any{"error_message": err.Error()},
+			})
+			return javagen.Status{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		}
+	}
+	if err := s.store.SetJavaGenJavaPath(ctx, trimmed); err != nil {
+		s.logActivity(ctx, actor, "settings.javagen.update", "", trimmed, "deny", errorCodeOf(err))
+		return javagen.Status{}, err
+	}
+	javagen.DefaultRunner().SetConfiguredJavaPath(trimmed)
+	s.logActivityWithDetails(ctx, actor, "settings.javagen.update", "", trimmed, "allow", "ok", &store.ActivityDetails{
+		Params: map[string]any{
+			"java_path":    trimmed,
+			"resolved_bin": resolvedBin,
+			"java_version": javaVer,
+			"java_major":   javaMajor,
+		},
+	})
+	return s.JavaGenStatus(ctx), nil
 }
 
 func (s *Service) WorkspaceDir() string { return s.workspaceDir }

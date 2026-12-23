@@ -14,6 +14,10 @@ commands:
   windows-verify  verify PE icon, manifest, version, and icon dimension resources
   icons           render Windows icon set (16..256) from the configured master icon
   linux-assets    render Linux desktop entry and 512px icon from the configured metadata
+  update-keygen   generate Ed25519 keypair for SHA256SUMS.txt.sig offline signing
+  update-sign     sign SHA256SUMS.txt using NOONE_UPDATE_SIGNING_KEY
+  update-verify   verify SHA256SUMS.txt.sig against a base64 Ed25519 public key
+  semver-pick     pick the highest SemVer 2.0 release tag for stable or preview channel
 `
 
 func main() {
@@ -24,6 +28,10 @@ func main() {
 }
 
 func run(args []string, stderr io.Writer) error {
+	return runWithIO(args, os.Stdin, os.Stdout, stderr)
+}
+
+func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usageText)
 		return fmt.Errorf("missing command")
@@ -37,6 +45,14 @@ func run(args []string, stderr io.Writer) error {
 		return runIcons(args[1:], stderr)
 	case "linux-assets":
 		return runLinuxAssets(args[1:], stderr)
+	case "update-keygen":
+		return runUpdateKeygen(args[1:], stdout, stderr)
+	case "update-sign":
+		return runUpdateSign(args[1:], stderr)
+	case "update-verify":
+		return runUpdateVerify(args[1:], stderr)
+	case "semver-pick":
+		return runSemverPick(args[1:], stdin, stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stderr, usageText)
 		return nil

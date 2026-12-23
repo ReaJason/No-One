@@ -38,7 +38,7 @@ build *args:
 # 构建零 CGO 后端二进制（bin/noone-desktop）
 [group('build')]
 build-bin *args:
-    CGO_ENABLED=0 go build "$@" -o bin/noone-desktop ./cmd/noone-desktop
+    CGO_ENABLED=0 go build -ldflags "-X noone/internal/buildinfo.Version=${NOONE_VERSION:-dev}" "$@" -o bin/noone-desktop ./cmd/noone-desktop
 
 # 构建前端静态资源（TypeScript、Vite 与 500 kB chunk 体积预算）
 [group('build')]
@@ -74,6 +74,11 @@ build-windows *args:
 [group('build')]
 build-release *args:
     ./scripts/build-cross-platform.sh "$@"
+
+# 生成应用内更新与 SHA256SUMS 离线签名的 Ed25519 密钥对
+[group('build')]
+update-keygen:
+    go run ./scripts/tools/packaging update-keygen
 
 # 运行全套快速护栏检查（Go/前端格式检查 + Go 单测 + 矩阵分组隔离单测 + 前端单测 + go vet + golangci-lint + oxlint + i18n 检查 + 前端类型检查与构建）
 [group('check')]

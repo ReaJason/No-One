@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"noone/internal/app"
+	"noone/internal/buildinfo"
 	"noone/internal/cmdexec"
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/handshake"
@@ -278,11 +279,16 @@ func (s *Server) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
 		openSiteIDs = s.windowMgr.OpenSiteIDs()
 	}
 	devMode := s.devOrigin != ""
+	appVersion := buildinfo.EffectiveVersion()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"workspace_dir":      s.app.WorkspaceDir(),
 		"db_path":            s.app.DBPath(),
 		"downloads_dir":      s.app.DownloadsDir(),
 		"user_version":       uv,
+		"app_version":        appVersion,
+		"git_commit":         buildinfo.EffectiveCommit(),
+		"prerelease":         buildinfo.IsPrerelease(appVersion),
+		"released":           buildinfo.IsReleased(appVersion),
 		"mcp_status":         s.mcp.Status(),
 		"desktop_mode":       s.windowMgr != nil,
 		"native_save_dialog": s.fileSaver != nil,
@@ -1084,6 +1090,22 @@ func (s *Server) handleConfirmCredential(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleJavaGenStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.app.JavaGenStatus(r.Context()))
+}
+
+func (s *Server) handleUpdateJavaGenConfig(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		JavaPath string `json:"java_path"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	status, err := s.app.UpdateJavaGenConfig(r.Context(), app.AdminActor(), body.JavaPath)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
 }
 
 func (s *Server) handleGenerateScript(w http.ResponseWriter, r *http.Request) {

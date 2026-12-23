@@ -4,15 +4,37 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo"
+
+	"noone/internal/buildinfo"
 )
 
 const desktopGUIAvailable = true
 
+func syncDesktopBuildInfo() {
+	if buildinfo.RawVersion() != "" {
+		mygo.App.SetVersion(buildinfo.EffectiveVersion())
+		return
+	}
+	if v := strings.TrimSpace(mygo.App.Version()); v != "" {
+		buildinfo.SetFallbackVersion(v)
+	}
+}
+
+func quitDesktopApp(shutdown func()) {
+	if shutdown != nil {
+		shutdown()
+	}
+	mygo.App.Quit()
+}
+
 func runDesktopApp(cfg desktopRunConfig) error {
 	mygo.App.SetName("NoOne")
-	mygo.App.SetVersion("0.1.0")
+	if buildinfo.RawVersion() != "" {
+		mygo.App.SetVersion(buildinfo.EffectiveVersion())
+	}
 	mygo.Theme.SetSource(mygo.ThemeSystem)
 
 	preloadScript, err := frontendPreload(cfg.uiBaseURL, cfg.apiURL, cfg.sessionToken)

@@ -69,6 +69,11 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodPost, Path: "/api/text-size", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleSetTextSize},
 		{Method: http.MethodPost, Path: "/api/desktop/save-file", Category: "desktop", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleSaveDesktopFile},
 
+		{Method: http.MethodGet, Path: "/api/updates/status", Category: "updates", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetUpdateStatus},
+		{Method: http.MethodPut, Path: "/api/updates/settings", Category: "updates", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"settings.updates.update"}, Handler: s.handleSaveUpdateSettings},
+		{Method: http.MethodPost, Path: "/api/updates/check", Category: "updates", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleCheckForUpdates},
+		{Method: http.MethodPost, Path: "/api/updates/install", Category: "updates", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"updates.install"}, Handler: s.handleInstallUpdate},
+
 		{Method: http.MethodGet, Path: "/api/groups", Category: "groups", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListGroups},
 		{Method: http.MethodPost, Path: "/api/groups", Category: "groups", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"group.create"}, Handler: s.handleCreateGroup},
 		{Method: http.MethodPatch, Path: "/api/groups/{id}", Category: "groups", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"group.update"}, Handler: s.handleUpdateGroup},
@@ -82,6 +87,7 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodPost, Path: "/api/traffic-profiles/preview", Category: "traffic_profiles", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handlePreviewTrafficProfile},
 
 		{Method: http.MethodGet, Path: "/api/javagen/status", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleJavaGenStatus},
+		{Method: http.MethodPut, Path: "/api/javagen/config", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"settings.javagen.update"}, Handler: s.handleUpdateJavaGenConfig},
 		{Method: http.MethodPost, Path: "/api/scripts/preview", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handlePreviewScript},
 		{Method: http.MethodPost, Path: "/api/scripts/file-to-memory", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleConvertFileToMemory},
 		{Method: http.MethodGet, Path: "/api/generator/history", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListGeneratorHistory},

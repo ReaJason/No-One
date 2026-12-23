@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import http from 'node:http';
 
 import { startHeadlessServer, type HeadlessServerHandle } from './helpers/server';
 import { ensureAdvancedOptionsExpanded, selectWizardRuntime } from './helpers/siteWizard';
@@ -735,5 +736,121 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     await expect(page.getByTestId('proxy-preset-item-burp')).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
+  });
+
+  test('validates Workspace Java Runtime config and checks About Software Updates against local feed', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    const unexpectedConsoleErrors: string[] = [];
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+    page.on('console', (m) => {
+      if (
+        m.type() === 'error' &&
+        !m.text().includes('the server responded with a status of 400 (Bad Request)')
+      ) {
+        unexpectedConsoleErrors.push(m.text());
+      }
+    });
+
+    const assetName = `noone-9.9.0-rc.1-${process.platform}-${process.arch === 'arm64' ? 'arm64' : 'amd64'}-no-jre.tar.gz`;
+    const feedServer = http.createServer((req, res) => {
+      if (req.url === '/channels/preview.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            channel: 'preview',
+            version: '9.9.0-rc.1',
+            tag: 'v9.9.0-rc.1',
+            prerelease: true,
+            published_at: '2026-12-23T00:00:00Z',
+            url: 'https://github.com/ReaJason/No-One/releases/tag/v9.9.0-rc.1',
+          })
+        );
+        return;
+      }
+      if (req.url === '/channels/stable.json') {
+        res.writeHead(404);
+        res.end('not found');
+        return;
+      }
+      if (req.url === '/download/v9.9.0-rc.1/SHA256SUMS.txt') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end(`${'a'.repeat(64)}  ${assetName}\n`);
+        return;
+      }
+      res.writeHead(404);
+      res.end('not found');
+    });
+
+    await new Promise<void>((resolve) => feedServer.listen(0, '127.0.0.1', resolve));
+    const addr = feedServer.address();
+    if (!addr || typeof addr === 'string') {
+      throw new Error('failed to bind local update feed server');
+    }
+    const feedURL = `http://127.0.0.1:${addr.port}`;
+
+    const customServer = await startHeadlessServer('noone-updates-e2e-', {
+      env: { NOONE_UPDATE_FEED: feedURL },
+    });
+
+    try {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.goto(`${customServer.baseURL}/?tab=settings&settingsTab=workspace`);
+      await expect(page.getByTestId('settings-javagen-section')).toBeVisible();
+
+      // Invalid custom Java path shows inline error without crashing.
+      await page.getByTestId('settings-javagen-path-input').fill('/nonexistent/noone/jdk-path');
+      await page.getByTestId('settings-javagen-save-btn').click();
+      await expect(page.getByTestId('settings-javagen-error')).toBeVisible();
+
+      // Auto-detect reset clears the invalid path and error.
+      await page.getByTestId('settings-javagen-reset-btn').click();
+      await expect(page.getByTestId('settings-javagen-error')).toHaveCount(0);
+      await expect(page.getByTestId('settings-javagen-path-input')).toHaveValue('');
+
+      // Switch to About tab, wait for initial status load, and verify dynamic version + Software Updates flow.
+      await Promise.all([
+        page.waitForResponse(
+          (res) => res.url().includes('/api/updates/status') && res.request().method() === 'GET' && res.ok()
+        ),
+        page.getByTestId('settings-tab-about').click(),
+      ]);
+      await expect(page.getByTestId('settings-updates-section')).toBeVisible();
+      await expect(page.getByTestId('about-version-value')).not.toBeEmpty();
+
+      // Ensure stable channel reports no release, then switch to preview channel and verify v9.9.0-rc.1.
+      const stableItem = page.getByTestId('settings-updates-channel-stable');
+      if ((await stableItem.getAttribute('aria-pressed')) !== 'true' && (await stableItem.getAttribute('data-pressed')) === null) {
+        await Promise.all([
+          page.waitForResponse(
+            (res) => res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
+          ),
+          stableItem.click(),
+        ]);
+      }
+      await page.getByTestId('settings-updates-check-btn').click();
+      await expect(page.getByTestId('settings-updates-result')).toContainText('No published release');
+
+      await Promise.all([
+        page.waitForResponse(
+          (res) => res.url().includes('/api/updates/settings') && res.request().method() === 'PUT' && res.ok()
+        ),
+        page.getByTestId('settings-updates-channel-preview').click(),
+      ]);
+      await page.getByTestId('settings-updates-check-btn').click();
+      await expect(page.getByTestId('settings-updates-result')).toBeVisible();
+      await expect(page.getByTestId('settings-updates-result')).toContainText('v9.9.0-rc.1');
+      await expect(page.getByTestId('settings-updates-release-link')).toHaveAttribute(
+        'href',
+        'https://github.com/ReaJason/No-One/releases/tag/v9.9.0-rc.1'
+      );
+
+      expect(pageErrors).toEqual([]);
+      expect(unexpectedConsoleErrors).toEqual([]);
+    } finally {
+      await customServer.stop();
+      await new Promise<void>((resolve) => feedServer.close(() => resolve()));
+    }
   });
 });

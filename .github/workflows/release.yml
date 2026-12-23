@@ -1,7 +1,7 @@
 name: Release
 
-# 推送 v* 标签或手动 workflow_dispatch 触发跨平台打包、平台校验与 GitHub Release 发布。
-# 打包任务由 .github/workflows/package.yml 复用；签名、公证与 Windows 签名在对应凭据配置后自动启用。
+# 推送 v* 标签或手动 workflow_dispatch 触发跨平台双变体打包、平台校验、GitHub Release 发布与 channels 通道更新。
+# 打包任务由 .github/workflows/package.yml 复用；签名、公证、Windows 签名与更新清单 Ed25519 签名在对应 Secrets 配置后自动启用。
 
 on:
   push:
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to build (e.g. 0.1.0, without leading v; v<version> tag must exist when publish=true)'
+        description: 'Version to build (e.g. 0.1.0-alpha.1, without leading v; v<version> tag must exist when publish=true)'
         required: true
         type: string
       publish:
@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       include_javagen:
-        description: 'Bundle javagen + platform JREs (auto includes javagen)'
+        description: 'Bundle javagen + platform JREs (auto builds both standard and -no-jre variants)'
         required: false
         type: choice
         default: auto
@@ -33,9 +33,9 @@ permissions:
 
 jobs:
   prepare:
-    name: prepare release metadata
+    name: prepare & preflight guardrails
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.meta.outputs.version }}
       ref: ${{ steps.meta.outputs.ref }}
@@ -43,6 +43,16 @@ jobs:
       include_javagen: ${{ steps.meta.outputs.include_javagen }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Preflight shell syntax and release guardrails
+        run: |
+          set -euo pipefail
+          bash -n scripts/*.sh scripts/lib/*.sh
+          CGO_ENABLED=0 go test -count=1 ./internal/guardrails/... ./internal/buildinfo/... ./internal/update/... ./scripts/tools/packaging/...
 
       - name: Resolve version and javagen mode
         id: meta
@@ -71,14 +81,11 @@ jobs:
           MODE="${INPUT_JAVAGEN:-auto}"
           INCLUDE_JAVAGEN=false
           case "$MODE" in
-            true)
+            true|auto)
               INCLUDE_JAVAGEN=true
               ;;
             false)
               INCLUDE_JAVAGEN=false
-              ;;
-            auto)
-              INCLUDE_JAVAGEN=true
               ;;
             *)
               echo "::error::Unsupported include_javagen value: $MODE"
@@ -107,7 +114,7 @@ jobs:
     secrets: inherit
 
   publish:
-    name: publish GitHub Release
+    name: publish GitHub Release & update channels
     needs: [prepare, package]
     if: >-
       ${{ !cancelled()
@@ -115,12 +122,18 @@ jobs:
       && needs.package.result == 'success'
       && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
         with:
@@ -128,56 +141,128 @@ jobs:
           pattern: 'release-*'
           merge-multiple: true
 
-      - name: Generate unified SHA256SUMS.txt
-        working-directory: dist
+      - name: Stage installer script, verify package counts, and generate SHA256SUMS.txt
+        env:
+          INCLUDE_JAVAGEN: ${{ needs.prepare.outputs.include_javagen }}
         run: |
           set -euo pipefail
-          rm -f SHA256SUMS.txt
+          cp scripts/install.sh dist/install.sh
+          chmod +x dist/install.sh
+
+          cd dist
+          rm -f SHA256SUMS.txt SHA256SUMS.txt.sig
           shopt -s nullglob
-          files=(noone-*.dmg noone-*.tar.gz noone-*.zip noone-*.exe)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "::error::No release artifacts found in dist"
+          pkg_files=(noone-*.dmg noone-*.tar.gz noone-*.zip noone-*.exe)
+          expected_pkgs=11
+          if [ "$INCLUDE_JAVAGEN" = "true" ]; then
+            expected_pkgs=22
+          fi
+          if [ "${#pkg_files[@]}" -ne "$expected_pkgs" ]; then
+            echo "::error::Expected $expected_pkgs release package files, found ${#pkg_files[@]}:"
+            printf '  %s\n' "${pkg_files[@]}"
             exit 1
           fi
-          LC_ALL=C printf '%s\n' "${files[@]}" | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
+
+          all_files=("${pkg_files[@]}" install.sh)
+          LC_ALL=C printf '%s\n' "${all_files[@]}" | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Sign SHA256SUMS.txt with Ed25519 update key
+        id: update_sign
+        env:
+          NOONE_UPDATE_SIGNING_KEY: ${{ secrets.NOONE_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NOONE_UPDATE_SIGNING_KEY" ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::NOONE_UPDATE_SIGNING_KEY is not configured; shipping unsigned SHA256SUMS.txt."
+            exit 0
+          fi
+          go run ./scripts/tools/packaging update-sign -in dist/SHA256SUMS.txt -out dist/SHA256SUMS.txt.sig
+          PUB_KEY="$(sed -nE 's/^[[:space:]]*const DefaultPublicKey = "([^"]+)".*/\1/p' internal/update/key.go | head -n 1)"
+          if [ -n "$PUB_KEY" ]; then
+            go run ./scripts/tools/packaging update-verify -in dist/SHA256SUMS.txt -sig dist/SHA256SUMS.txt.sig -pubkey "$PUB_KEY"
+          fi
+          echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: 'dist/*'
 
-      - name: Create or update GitHub Release
+      - name: Create or update GitHub Release (two-stage draft -> verify -> publish)
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ needs.prepare.outputs.ref }}
           VERSION: ${{ needs.prepare.outputs.version }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           INCLUDE_JAVAGEN: ${{ needs.prepare.outputs.include_javagen }}
+          MACOS_SIGNED: ${{ needs.package.outputs.macos_signed }}
+          MACOS_NOTARIZED: ${{ needs.package.outputs.macos_notarized }}
+          WINDOWS_SIGNED: ${{ needs.package.outputs.windows_signed }}
+          UPDATE_SIGNED: ${{ steps.update_sign.outputs.signed }}
         run: |
           set -euo pipefail
-          # 仅当不是预发布版本且当前仓库不存在更高正式版本号时标记为 Latest，避免补发旧版覆盖 Latest。
           latest=false
           if [ "$PRERELEASE" != "true" ]; then
-            top="$(gh release list -R "$GITHUB_REPOSITORY" -L 100 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' |
-              { grep -E '^v[0-9]+(\.[0-9]+)*$' || true; } | sort -V | tail -1)"
-            if [ -z "$top" ] || [ "$(printf '%s\n%s\n' "$top" "$REF" | sort -V | tail -1)" = "$REF" ]; then
+            existing_tags="$(gh release list -R "$GITHUB_REPOSITORY" -L 100 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' || true)"
+            top="$(printf '%s\n%s\n' "$existing_tags" "$REF" | go run ./scripts/tools/packaging semver-pick -allow-prerelease=false || true)"
+            if [ -z "$top" ] || [ "$top" = "$REF" ]; then
               latest=true
             fi
+          fi
+
+          install_flag=""
+          if [ "$PRERELEASE" = "true" ]; then
+            install_flag=" --prerelease"
           fi
 
           {
             echo "## NoOne $REF"
             echo ""
-            echo "- macOS: \`darwin-arm64\` / \`darwin-amd64\` DMG and ZIP; Developer ID signing and Apple notarization run when the macOS signing secrets are configured."
-            echo "- Windows: \`windows-amd64\` desktop ZIP and NSIS installer; Authenticode signing runs when the Windows signing secrets are configured."
-            echo "- Offline archives: five-platform zero-CGO \`.zip\`/\`.tar.gz\` packages with Linux desktop entry and icon."
+            if [ "$PRERELEASE" = "true" ]; then
+              echo "> Pre-release build (\`preview\` channel). Back up \`~/.noone/noone.db\` before testing."
+              echo ""
+            fi
+            echo "### Quick Install / 快速安装 (macOS & Linux)"
+            echo ""
+            echo "\`\`\`bash"
+            echo "# Standard (bundled minimal JRE, zero external runtime dependencies)"
+            echo "curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${REF}/install.sh | bash -s -- --version ${REF}"
             if [ "$INCLUDE_JAVAGEN" = "true" ]; then
-              echo "- Bundled runtime: includes platform-matching \`javagen/\` + minimal \`jlink\` JRE."
+              echo ""
+              echo "# Lightweight (-no-jre, requires host JDK 8+ or custom path in Settings -> Workspace)"
+              echo "curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${REF}/install.sh | bash -s -- --version ${REF} --no-jre"
+            fi
+            echo "\`\`\`"
+            echo ""
+            if [ "$MACOS_SIGNED" != "true" ] || [ "$MACOS_NOTARIZED" != "true" ]; then
+              echo "### macOS Gatekeeper Note / macOS 首次启动说明"
+              echo ""
+              echo "This release is ad-hoc signed without Apple notarization. Installing via \`install.sh\` above avoids browser quarantine flags. If you download the \`.dmg\` or \`.zip\` with a browser and macOS reports the app cannot be opened or is damaged, clear the quarantine attribute after moving \`NoOne.app\` into \`/Applications\`:"
+              echo ""
+              echo "\`\`\`bash"
+              echo "xattr -cr /Applications/NoOne.app"
+              echo "\`\`\`"
+              echo ""
+            fi
+            if [ "$INCLUDE_JAVAGEN" = "true" ]; then
+              echo "### Artifact Variants / 产物变体说明"
+              echo ""
+              echo "| Variant | File Suffix | Contents | Runtime Requirement |"
+              echo "| --- | --- | --- | --- |"
+              echo "| Standard | *(none)* | App + \`javagen/\` + platform \`jlink\` JRE | Zero external dependencies |"
+              echo "| Lightweight | \`-no-jre\` | App + \`javagen/\` (no \`jre/\`) | Host JDK 8+ (auto-detected or configured in Settings -> Workspace) |"
+              echo ""
             else
               echo "- Bundled runtime: BuiltinProvider-only (\`--without-javagen\`)."
+              echo ""
             fi
-            echo "- Integrity checksums: see \`SHA256SUMS.txt\`; build provenance attestation is attached to the release assets."
+            echo "### Signing & Verification / 签名与校验"
+            echo ""
+            echo "- macOS signing: \`signed=${MACOS_SIGNED:-false}\`, \`notarized=${MACOS_NOTARIZED:-false}\`"
+            echo "- Windows Authenticode signing: \`signed=${WINDOWS_SIGNED:-false}\`"
+            echo "- Integrity checksums: \`SHA256SUMS.txt\` (Ed25519 detached signature \`SHA256SUMS.txt.sig\`: \`${UPDATE_SIGNED:-false}\`) + GitHub build provenance attestation."
           } > release-header.md
 
           prerelease_args=()
@@ -185,15 +270,46 @@ jobs:
             prerelease_args+=(--prerelease)
           fi
 
-          if gh release view "$REF" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$REF" dist/* -R "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$REF" -R "$GITHUB_REPOSITORY" --draft=false --latest="$latest" "${prerelease_args[@]}"
-          else
-            gh release create "$REF" dist/* -R "$GITHUB_REPOSITORY" \
+          if ! gh release view "$REF" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$REF" -R "$GITHUB_REPOSITORY" \
+              --draft \
               --verify-tag \
               --title "NoOne $REF" \
               --notes-file release-header.md \
               --generate-notes \
-              --latest="$latest" \
               "${prerelease_args[@]}"
           fi
+
+          shopt -s nullglob
+          upload_files=(dist/*)
+          expected_assets="${#upload_files[@]}"
+          uploaded=0
+          for attempt in 1 2 3; do
+            if gh release upload "$REF" "${upload_files[@]}" -R "$GITHUB_REPOSITORY" --clobber; then
+              uploaded=1
+              break
+            fi
+            echo "  -> Asset upload failed (attempt $attempt/3); retrying in $((attempt * 10))s"
+            sleep $((attempt * 10))
+          done
+          if [ "$uploaded" != "1" ]; then
+            echo "::error::Failed to upload release assets after 3 attempts"
+            exit 1
+          fi
+
+          remote_assets="$(gh release view "$REF" -R "$GITHUB_REPOSITORY" --json assets -q '.assets | length')"
+          if [ "$remote_assets" -lt "$expected_assets" ]; then
+            echo "::error::Remote release has $remote_assets assets, expected at least $expected_assets"
+            exit 1
+          fi
+
+          gh release edit "$REF" -R "$GITHUB_REPOSITORY" \
+            --draft=false \
+            --latest="$latest" \
+            "${prerelease_args[@]}"
+
+      - name: Update release channel manifests (channels branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: ./scripts/update-channels.sh

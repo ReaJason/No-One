@@ -9,7 +9,12 @@ import (
 	"time"
 )
 
-const AppSettingOpsecEnabled = "opsec_enabled"
+const (
+	AppSettingOpsecEnabled    = "opsec_enabled"
+	AppSettingJavaGenJavaPath = "javagen_java_path"
+	AppSettingUpdateChannel   = "update_channel"
+	AppSettingUpdateProxyURL  = "update_proxy_url"
+)
 
 func (s *Store) GetAppSetting(ctx context.Context, key string) (string, error) {
 	var value string
@@ -61,4 +66,40 @@ func (s *Store) SetOpsecEnabled(ctx context.Context, enabled bool) error {
 		value = "0"
 	}
 	return s.SetAppSetting(ctx, AppSettingOpsecEnabled, value)
+}
+
+func (s *Store) GetJavaGenJavaPath(ctx context.Context) (string, error) {
+	value, err := s.GetAppSetting(ctx, AppSettingJavaGenJavaPath)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(value), nil
+}
+
+func (s *Store) SetJavaGenJavaPath(ctx context.Context, javaPath string) error {
+	return s.SetAppSetting(ctx, AppSettingJavaGenJavaPath, strings.TrimSpace(javaPath))
+}
+
+func (s *Store) GetUpdateChannel(ctx context.Context) (string, error) {
+	value, err := s.GetAppSetting(ctx, AppSettingUpdateChannel)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(value), nil
+}
+
+func (s *Store) SetUpdateChannel(ctx context.Context, channel string) error {
+	return s.SetAppSetting(ctx, AppSettingUpdateChannel, strings.TrimSpace(channel))
+}
+
+func (s *Store) GetUpdateProxyURL(ctx context.Context) (string, error) {
+	value, err := s.GetAppSetting(ctx, AppSettingUpdateProxyURL)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(value), nil
+}
+
+func (s *Store) SetUpdateProxyURL(ctx context.Context, proxyURL string) error {
+	return s.SetAppSetting(ctx, AppSettingUpdateProxyURL, strings.TrimSpace(proxyURL))
 }

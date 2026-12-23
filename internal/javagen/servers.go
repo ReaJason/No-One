@@ -21,7 +21,7 @@ func (r *Runner) ServerCatalog(ctx context.Context) ([]ServerCatalogEntry, error
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	dir, javaBin, jarPath, err := discoverRuntime()
+	rt, err := r.discoverRuntime()
 	if err != nil {
 		return nil, err
 	}
@@ -29,13 +29,13 @@ func (r *Runner) ServerCatalog(ctx context.Context) ([]ServerCatalogEntry, error
 	if err != nil {
 		return nil, err
 	}
-	if err := r.verifyIntegrityCached(dir, expectedConnSHA); err != nil {
+	if err := r.verifyIntegrityCached(rt.dir, expectedConnSHA); err != nil {
 		return nil, err
 	}
 
-	cacheKey := dir
-	if fp, fpErr := runtimeIntegrityFingerprint(dir); fpErr == nil {
-		cacheKey = dir + "|" + fp
+	cacheKey := rt.dir + "|" + rt.javaBin
+	if fp, fpErr := runtimeIntegrityFingerprint(rt.dir); fpErr == nil {
+		cacheKey = rt.dir + "|" + rt.javaBin + "|" + fp
 	}
 
 	r.serverMu.Lock()
@@ -51,7 +51,7 @@ func (r *Runner) ServerCatalog(ctx context.Context) ([]ServerCatalogEntry, error
 		return nil, ctx.Err()
 	}
 
-	catalog, err := r.readServerCatalog(ctx, javaBin, jarPath)
+	catalog, err := r.readServerCatalog(ctx, rt.javaBin, rt.jarPath)
 	if err != nil {
 		return nil, err
 	}

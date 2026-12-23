@@ -113,6 +113,8 @@ export interface StartHeadlessServerOptions {
    * opt out after boot because command execution is intercepted by default.
    */
   keepOpsecEnabled?: boolean;
+  env?: Record<string, string | undefined>;
+  binPath?: string;
 }
 
 export async function setOpsecEnabledForTest(baseURL: string, enabled: boolean): Promise<void> {
@@ -136,7 +138,8 @@ export async function startHeadlessServer(
   prefix = 'noone-e2e-',
   options: StartHeadlessServerOptions = {}
 ): Promise<HeadlessServerHandle> {
-  ensureDesktopBinary();
+  const binPath = options.binPath ?? DESKTOP_BIN;
+  ensureDesktopBinary(binPath);
   const ownsWorkspace = !options.workspaceDir;
   const workspaceDir = options.workspaceDir ?? fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const httpPort = await allocateFreePort();
@@ -146,7 +149,7 @@ export async function startHeadlessServer(
 
   const stderrChunks: string[] = [];
   const proc = spawn(
-    DESKTOP_BIN,
+    binPath,
     [
       '-headless',
       '-workspace',
@@ -158,7 +161,7 @@ export async function startHeadlessServer(
       '-mcp-addr',
       mcpAddr,
     ],
-    { cwd: REPO_ROOT, stdio: 'pipe' }
+    { cwd: REPO_ROOT, env: { ...process.env, ...options.env }, stdio: 'pipe' }
   );
   proc.stderr?.on('data', (chunk) => stderrChunks.push(String(chunk)));
 

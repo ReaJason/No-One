@@ -434,20 +434,16 @@ verify_javagen_payload() {
   python3 -I "$root/scripts/javagen_distribution.py" verify "$src"
 }
 
-# stage_javagen_dir <javagen_src> <jre_dir> <platform> <dest_dir>
-# Stages platform-independent javagen payload (excluding any host jre/) together with
-# the verified target-platform JRE into <dest_dir>.
-stage_javagen_dir() {
+# stage_javagen_payload_only <javagen_src> <dest_dir>
+# Stages platform-independent javagen payload without bundling any jre/ directory.
+stage_javagen_payload_only() {
   local javagen_src="$1"
-  local jre_dir="$2"
-  local platform="$3"
-  local dest_dir="$4"
+  local dest_dir="$2"
 
   verify_javagen_payload "$javagen_src"
-  verify_jre_platform "$platform" "$jre_dir"
 
   rm -rf "$dest_dir"
-  mkdir -p "$dest_dir/lib" "$dest_dir/jre"
+  mkdir -p "$dest_dir/lib"
 
   cp -p "$javagen_src/javagen-cli.jar" "$dest_dir/javagen-cli.jar"
   cp -p "$javagen_src/manifest.json" "$dest_dir/manifest.json"
@@ -464,6 +460,25 @@ stage_javagen_dir() {
     cp -Rp "$javagen_src/licenses/." "$dest_dir/licenses/"
   fi
 
+  if [[ -e "$dest_dir/jre" ]]; then
+    echo "Unexpected jre directory in payload-only javagen stage: $dest_dir/jre" >&2
+    return 1
+  fi
+}
+
+# stage_javagen_dir <javagen_src> <jre_dir> <platform> <dest_dir>
+# Stages platform-independent javagen payload (excluding any host jre/) together with
+# the verified target-platform JRE into <dest_dir>.
+stage_javagen_dir() {
+  local javagen_src="$1"
+  local jre_dir="$2"
+  local platform="$3"
+  local dest_dir="$4"
+
+  verify_jre_platform "$platform" "$jre_dir"
+  stage_javagen_payload_only "$javagen_src" "$dest_dir"
+
+  mkdir -p "$dest_dir/jre"
   cp -Rp "$jre_dir/." "$dest_dir/jre/"
 
   # Ensure Unix executables retain +x bits when staging non-Windows targets.

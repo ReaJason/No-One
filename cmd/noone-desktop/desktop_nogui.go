@@ -14,6 +14,15 @@ import (
 
 const desktopGUIAvailable = false
 
+func syncDesktopBuildInfo() {}
+
+func quitDesktopApp(shutdown func()) {
+	if shutdown != nil {
+		shutdown()
+	}
+	os.Exit(0)
+}
+
 func openSystemBrowser(targetURL string) error {
 	var cmd *exec.Cmd
 	switch runtime.GOOS {

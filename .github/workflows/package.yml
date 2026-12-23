@@ -20,6 +20,16 @@ on:
         required: false
         type: boolean
         default: false
+    outputs:
+      macos_signed:
+        description: 'Whether macOS artifacts were signed with a Developer ID certificate'
+        value: ${{ jobs.macos.outputs.macos_signed }}
+      macos_notarized:
+        description: 'Whether macOS artifacts were submitted to Apple notarization'
+        value: ${{ jobs.macos.outputs.macos_notarized }}
+      windows_signed:
+        description: 'Whether Windows desktop artifacts were Authenticode-signed'
+        value: ${{ jobs.windows-desktop.outputs.windows_signed }}
     secrets:
       MAC_CERTIFICATE_P12:
         required: false
@@ -109,7 +119,10 @@ jobs:
     needs: javagen
     if: ${{ !cancelled() && (needs.javagen.result == 'success' || needs.javagen.result == 'skipped') }}
     runs-on: macos-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
+    outputs:
+      macos_signed: ${{ steps.signing.outputs.import_certificate }}
+      macos_notarized: ${{ steps.signing.outputs.notarize }}
     strategy:
       fail-fast: false
       matrix:
@@ -161,6 +174,8 @@ jobs:
         env:
           SIGN_ARTIFACTS: ${{ inputs.sign_artifacts }}
           P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
         run: |
           set -euo pipefail
           if [ "$SIGN_ARTIFACTS" != "true" ]; then
@@ -171,7 +186,11 @@ jobs:
           fi
           if [ -n "$P12" ]; then
             echo "import_certificate=true" >> "$GITHUB_OUTPUT"
-            echo "notarize=true" >> "$GITHUB_OUTPUT"
+            if [ -n "$APPLE_API_KEY_ID" ] || [ -n "$APPLE_ID" ]; then
+              echo "notarize=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "notarize=false" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "import_certificate=false" >> "$GITHUB_OUTPUT"
             echo "notarize=false" >> "$GITHUB_OUTPUT"
@@ -209,8 +228,8 @@ jobs:
           echo "Signing as: $IDENTITY"
           echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
-      - name: Build, verify, sign, notarize, and package macOS app
-        timeout-minutes: 55
+      - name: Build, verify, sign, notarize, and package macOS app (standard & -no-jre)
+        timeout-minutes: 75
         env:
           VERSION: ${{ inputs.version }}
           INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
@@ -223,44 +242,65 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          args=(
+          base_args=(
             --arch "${{ matrix.arch }}"
             --version "$VERSION"
             --sign "$SIGN_IDENTITY"
           )
           if [ "$NOTARIZE" != "true" ]; then
-            args+=(--skip-notarize)
+            base_args+=(--skip-notarize)
           fi
           if [ "$INCLUDE_JAVAGEN" != "true" ]; then
-            args+=(--without-javagen)
+            ./scripts/build-macos.sh "${base_args[@]}" --without-javagen
+          else
+            ./scripts/build-macos.sh "${base_args[@]}"
+            ./scripts/build-macos.sh "${base_args[@]}" --without-jre --skip-build-command
           fi
-          ./scripts/build-macos.sh "${args[@]}"
 
-      - name: Smoke-test host macOS bundle binary
+      - name: Smoke-test host macOS bundle binary (standard & -no-jre)
         if: matrix.arch == 'arm64'
+        env:
+          VERSION: ${{ inputs.version }}
+          INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
         run: |
           set -euo pipefail
-          BIN="build/darwin-arm64/NoOne.app/Contents/MacOS/NoOne"
-          WS="$(mktemp -d)"
-          LOG="$RUNNER_TEMP/noone-macos-smoke.log"
-          "$BIN" -headless -workspace "$WS" -http-addr 127.0.0.1:18792 -mcp-auto-start=false >"$LOG" 2>&1 &
-          PID=$!
-          trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$WS"' EXIT
-
-          READY=0
-          for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18792/api/workspace >/dev/null 2>&1; then
-              READY=1
-              break
+          smoke_bin() {
+            local bin="$1"
+            local port="$2"
+            local ws log pid ready
+            "$bin" -version | grep -F "$VERSION"
+            ws="$(mktemp -d)"
+            log="$RUNNER_TEMP/noone-macos-smoke-${port}.log"
+            "$bin" -headless -workspace "$ws" -http-addr "127.0.0.1:${port}" -mcp-auto-start=false >"$log" 2>&1 &
+            pid=$!
+            ready=0
+            for _ in $(seq 1 30); do
+              if curl -fsS "http://127.0.0.1:${port}/api/workspace" >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
+              sleep 0.5
+            done
+            if [ "$ready" != "1" ]; then
+              cat "$log"
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+              rm -rf "$ws"
+              echo "::error::NoOne.app headless smoke check failed for $bin"
+              exit 1
             fi
-            sleep 0.5
-          done
-          if [ "$READY" != "1" ]; then
-            cat "$LOG"
-            echo "::error::NoOne.app headless smoke check failed"
-            exit 1
+            curl -fsS "http://127.0.0.1:${port}/api/workspace" | jq -e --arg v "$VERSION" '.workspace_dir and .app_version == $v' >/dev/null
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            rm -rf "$ws"
+          }
+
+          smoke_bin "build/darwin-arm64/NoOne.app/Contents/MacOS/NoOne" 18792
+          if [ "$INCLUDE_JAVAGEN" = "true" ]; then
+            test ! -e "build/no-jre/darwin-arm64/NoOne.app/Contents/Resources/javagen/jre"
+            test -f "build/no-jre/darwin-arm64/NoOne.app/Contents/Resources/javagen/javagen-cli.jar"
+            smoke_bin "build/no-jre/darwin-arm64/NoOne.app/Contents/MacOS/NoOne" 18793
           fi
-          curl -fsS http://127.0.0.1:18792/api/workspace | jq -e '.workspace_dir' >/dev/null
 
       - name: Remove temporary signing keychain
         if: always() && steps.signing.outputs.import_certificate == 'true'
@@ -271,8 +311,8 @@ jobs:
         with:
           name: ${{ inputs.artifact_prefix }}-macos-darwin-${{ matrix.arch }}
           path: |
-            build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-${{ matrix.arch }}.dmg
-            build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-darwin-${{ matrix.arch }}.zip
+            build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-${{ matrix.arch }}*.dmg
+            build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-darwin-${{ matrix.arch }}*.zip
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}
 
@@ -281,7 +321,9 @@ jobs:
     needs: javagen
     if: ${{ !cancelled() && (needs.javagen.result == 'success' || needs.javagen.result == 'skipped') }}
     runs-on: windows-latest
-    timeout-minutes: 50
+    timeout-minutes: 60
+    outputs:
+      windows_signed: ${{ steps.signing.outputs.signed }}
     steps:
       - name: Keep LF line endings on Windows
         shell: bash
@@ -342,14 +384,18 @@ jobs:
           path: build/jre
 
       - name: Prepare Windows code signing
-        if: inputs.sign_artifacts
+        id: signing
         shell: bash
         env:
+          SIGN_ARTIFACTS: ${{ inputs.sign_artifacts }}
           PFX_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
         run: |
           set -euo pipefail
-          if [ -z "$PFX_BASE64" ]; then
-            echo "::warning::WINDOWS_CERTIFICATE_PFX is not configured; building unsigned Windows executable and installer."
+          if [ "$SIGN_ARTIFACTS" != "true" ] || [ -z "$PFX_BASE64" ]; then
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            if [ "$SIGN_ARTIFACTS" = "true" ]; then
+              echo "::warning::WINDOWS_CERTIFICATE_PFX is not configured; building unsigned Windows executable and installer."
+            fi
             exit 0
           fi
           mkdir -p build/signing
@@ -380,9 +426,10 @@ jobs:
               json.dump(config, handle, ensure_ascii=False, indent=2)
               handle.write('\n')
           PY
+          echo "signed=true" >> "$GITHUB_OUTPUT"
           echo "Windows signing certificate prepared."
 
-      - name: Build and verify Windows desktop app
+      - name: Build and verify Windows desktop app (standard & -no-jre)
         shell: bash
         env:
           VERSION: ${{ inputs.version }}
@@ -390,33 +437,37 @@ jobs:
           MYGO_WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
-          args=(
+          base_args=(
             --arch amd64
             --version "$VERSION"
             --zip
             --installer
           )
           if [ "$INCLUDE_JAVAGEN" != "true" ]; then
-            args+=(--without-javagen)
+            ./scripts/build-windows.sh "${base_args[@]}" --without-javagen
+          else
+            ./scripts/build-windows.sh "${base_args[@]}"
+            ./scripts/build-windows.sh "${base_args[@]}" --without-jre --skip-build-command
           fi
-          ./scripts/build-windows.sh "${args[@]}"
 
       - name: Verify Windows Authenticode signatures
-        if: inputs.sign_artifacts
+        if: steps.signing.outputs.signed == 'true'
         shell: pwsh
         env:
           VERSION: ${{ inputs.version }}
-          WINDOWS_CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+          INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if (-not $env:WINDOWS_CERTIFICATE_PFX) {
-            Write-Output 'Windows signing certificate not configured; skipping Authenticode verification.'
-            exit 0
-          }
           $files = @(
             'build\windows-amd64\NoOne.exe',
             "build\windows-amd64\noone-setup-$env:VERSION-amd64.exe"
           )
+          if ($env:INCLUDE_JAVAGEN -eq 'true') {
+            $files += @(
+              'build\no-jre\windows-amd64\NoOne.exe',
+              "build\windows-amd64\noone-setup-$env:VERSION-amd64-no-jre.exe"
+            )
+          }
           foreach ($file in $files) {
             $sig = Get-AuthenticodeSignature -FilePath $file
             if ($sig.Status -ne 'Valid') {
@@ -428,54 +479,70 @@ jobs:
             Write-Output "$file signed by $($sig.SignerCertificate.Subject)"
           }
 
-      - name: Smoke-test Windows desktop binary
+      - name: Smoke-test Windows desktop binary (standard & -no-jre)
         shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
+          INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $exe = Join-Path $PWD 'build\windows-amd64\NoOne.exe'
-          $ws = Join-Path $env:RUNNER_TEMP 'noone-win-desktop-ws'
-          $logOut = Join-Path $env:RUNNER_TEMP 'noone-win-desktop.out.log'
-          $logErr = Join-Path $env:RUNNER_TEMP 'noone-win-desktop.err.log'
-          New-Item -ItemType Directory -Force -Path $ws | Out-Null
+          function Test-NoOneExe([string]$exe, [int]$port) {
+            $verOut = & $exe -version
+            if ($verOut -notmatch [regex]::Escape($env:VERSION)) {
+              throw "$exe -version returned '$verOut', expected $env:VERSION"
+            }
+            $ws = Join-Path $env:RUNNER_TEMP "noone-win-desktop-ws-$port"
+            $logOut = Join-Path $env:RUNNER_TEMP "noone-win-desktop-$port.out.log"
+            $logErr = Join-Path $env:RUNNER_TEMP "noone-win-desktop-$port.err.log"
+            New-Item -ItemType Directory -Force -Path $ws | Out-Null
 
-          $proc = Start-Process -FilePath $exe `
-            -ArgumentList @('-headless', '-workspace', $ws, '-http-addr', '127.0.0.1:18794', '-mcp-auto-start=false') `
-            -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr
+            $proc = Start-Process -FilePath $exe `
+              -ArgumentList @('-headless', '-workspace', $ws, '-http-addr', "127.0.0.1:$port", '-mcp-auto-start=false') `
+              -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr
 
-          try {
-            $ready = $false
-            foreach ($i in 1..30) {
-              Start-Sleep -Milliseconds 500
-              if ($proc.HasExited) {
-                Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
-                throw "NoOne.exe exited prematurely with code $($proc.ExitCode)"
-              }
-              try {
-                $resp = Invoke-RestMethod -Uri 'http://127.0.0.1:18794/api/workspace' -TimeoutSec 2
-                if ($resp.workspace_dir) {
-                  $ready = $true
-                  break
+            try {
+              $ready = $false
+              foreach ($i in 1..30) {
+                Start-Sleep -Milliseconds 500
+                if ($proc.HasExited) {
+                  Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+                  throw "$exe exited prematurely with code $($proc.ExitCode)"
                 }
-              } catch {}
-            }
-            if (-not $ready) {
-              Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
-              throw 'NoOne.exe never answered /api/workspace'
-            }
-            Write-Output 'Windows desktop smoke check passed'
-          } finally {
-            if (-not $proc.HasExited) {
-              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                try {
+                  $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/workspace" -TimeoutSec 2
+                  if ($resp.workspace_dir -and $resp.app_version -eq $env:VERSION) {
+                    $ready = $true
+                    break
+                  }
+                } catch {}
+              }
+              if (-not $ready) {
+                Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+                throw "$exe never answered /api/workspace with app_version=$($env:VERSION)"
+              }
+            } finally {
+              if (-not $proc.HasExited) {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              }
             }
           }
+
+          Test-NoOneExe (Join-Path $PWD 'build\windows-amd64\NoOne.exe') 18794
+          if ($env:INCLUDE_JAVAGEN -eq 'true') {
+            if (Test-Path 'build\no-jre\windows-amd64\javagen\jre') {
+              throw 'Unexpected javagen\jre in Windows -no-jre build'
+            }
+            Test-NoOneExe (Join-Path $PWD 'build\no-jre\windows-amd64\NoOne.exe') 18795
+          }
+          Write-Output 'Windows desktop smoke check passed'
 
       - name: Upload Windows desktop artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.artifact_prefix }}-windows-desktop-amd64
           path: |
-            build/noone-${{ inputs.version }}-windows-amd64-desktop.zip
-            build/windows-amd64/noone-setup-${{ inputs.version }}-amd64.exe
+            build/noone-${{ inputs.version }}-windows-amd64-desktop*.zip
+            build/windows-amd64/noone-setup-${{ inputs.version }}-amd64*.exe
           if-no-files-found: error
           retention-days: ${{ inputs.retention_days }}
 
@@ -484,13 +551,19 @@ jobs:
     needs: javagen
     if: ${{ !cancelled() && (needs.javagen.result == 'success' || needs.javagen.result == 'skipped') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+
+      - uses: actions/setup-java@v4
+        if: inputs.include_javagen
+        with:
+          distribution: temurin
+          java-version: '17'
 
       - uses: pnpm/action-setup@v4
         with:
@@ -529,47 +602,88 @@ jobs:
             fi
           done
 
-      - name: Build 5-platform release archives
+      - name: Build 5-platform release archives (standard & -no-jre)
         env:
           VERSION: ${{ inputs.version }}
           INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
         run: |
           set -euo pipefail
-          args=(--version "$VERSION")
           if [ "$INCLUDE_JAVAGEN" != "true" ]; then
-            args+=(--without-javagen)
+            ./scripts/build-cross-platform.sh --version "$VERSION" --without-javagen
+          else
+            ./scripts/build-cross-platform.sh --version "$VERSION"
+            ./scripts/build-cross-platform.sh --version "$VERSION" --without-jre --skip-frontend
           fi
-          ./scripts/build-cross-platform.sh "${args[@]}"
 
-      - name: Smoke-test Linux amd64 archive
+      - name: Smoke-test Linux amd64 archive (standard & -no-jre)
         env:
           VERSION: ${{ inputs.version }}
+          INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
         run: |
           set -euo pipefail
-          STAGE="$(mktemp -d)"
-          WS="$(mktemp -d)"
-          LOG="$RUNNER_TEMP/noone-linux-smoke.log"
-          tar -xzf "build/releases/noone-${VERSION}-linux-amd64.tar.gz" -C "$STAGE"
-          BIN="$STAGE/noone-${VERSION}-linux-amd64/noone"
-          "$BIN" -headless -workspace "$WS" -http-addr 127.0.0.1:18793 -mcp-auto-start=false >"$LOG" 2>&1 &
-          PID=$!
-          trap 'kill "$PID" 2>/dev/null || true; wait "$PID" 2>/dev/null || true; rm -rf "$STAGE" "$WS"' EXIT
+          smoke_linux_archive() {
+            local archive="$1"
+            local pkg_dir_name="$2"
+            local port="$3"
+            local require_javagen_ready="$4"
+            local stage ws log pid ready
 
-          READY=0
-          for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18793/api/workspace >/dev/null 2>&1; then
-              READY=1
-              break
+            stage="$(mktemp -d)"
+            ws="$(mktemp -d)"
+            log="$RUNNER_TEMP/noone-linux-smoke-${port}.log"
+            tar -xzf "$archive" -C "$stage"
+            local bin="$stage/${pkg_dir_name}/noone"
+            "$bin" -version | grep -F "$VERSION"
+
+            "$bin" -headless -workspace "$ws" -http-addr "127.0.0.1:${port}" -mcp-auto-start=false >"$log" 2>&1 &
+            pid=$!
+            ready=0
+            for _ in $(seq 1 30); do
+              if curl -fsS "http://127.0.0.1:${port}/api/workspace" >/dev/null 2>&1; then
+                ready=1
+                break
+              fi
+              sleep 0.5
+            done
+            if [ "$ready" != "1" ]; then
+              cat "$log"
+              kill "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+              rm -rf "$stage" "$ws"
+              echo "::error::Linux release archive failed smoke check: $archive"
+              exit 1
             fi
-            sleep 0.5
-          done
-          if [ "$READY" != "1" ]; then
-            cat "$LOG"
-            echo "::error::Linux release archive failed smoke check"
-            exit 1
+            curl -fsS "http://127.0.0.1:${port}/" | grep -qi '<!doctype html>'
+            curl -fsS "http://127.0.0.1:${port}/api/workspace" | jq -e --arg v "$VERSION" '.workspace_dir and .app_version == $v' >/dev/null
+
+            if [ "$require_javagen_ready" = "1" ]; then
+              local jg_ok=0
+              for _ in $(seq 1 30); do
+                if grep -q 'javagen runtime ready:' "$log"; then
+                  jg_ok=1
+                  break
+                fi
+                sleep 0.5
+              done
+              if [ "$jg_ok" != "1" ]; then
+                cat "$log"
+                kill "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                rm -rf "$stage" "$ws"
+                echo "::error::javagen failed to initialize in $archive"
+                exit 1
+              fi
+            fi
+
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            rm -rf "$stage" "$ws"
+          }
+
+          smoke_linux_archive "build/releases/noone-${VERSION}-linux-amd64.tar.gz" "noone-${VERSION}-linux-amd64" 18793 0
+          if [ "$INCLUDE_JAVAGEN" = "true" ]; then
+            smoke_linux_archive "build/releases/noone-${VERSION}-linux-amd64-no-jre.tar.gz" "noone-${VERSION}-linux-amd64-no-jre" 18794 1
           fi
-          curl -fsS http://127.0.0.1:18793/ | grep -qi '<!doctype html>'
-          curl -fsS http://127.0.0.1:18793/api/workspace | jq -e '.workspace_dir' >/dev/null
 
       - name: Upload 5-platform archives
         uses: actions/upload-artifact@v4
@@ -610,6 +724,10 @@ jobs:
           Expand-Archive -Path "dist\noone-$env:VERSION-windows-amd64.zip" -DestinationPath $stage -Force
           $exe = Join-Path $stage "noone-$env:VERSION-windows-amd64\noone.exe"
           if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $verOut = & $exe -version
+          if ($verOut -notmatch [regex]::Escape($env:VERSION)) {
+            throw "noone.exe -version returned '$verOut', expected $env:VERSION"
+          }
 
           $proc = Start-Process -FilePath $exe `
             -ArgumentList @('-headless', '-workspace', $ws, '-http-addr', '127.0.0.1:18794', '-mcp-auto-start=false') `
@@ -625,7 +743,7 @@ jobs:
               }
               try {
                 $resp = Invoke-RestMethod -Uri 'http://127.0.0.1:18794/api/workspace' -TimeoutSec 2
-                if ($resp.workspace_dir) {
+                if ($resp.workspace_dir -and $resp.app_version -eq $env:VERSION) {
                   $ready = $true
                   break
                 }

@@ -26,6 +26,10 @@
 | `windows-syso` | 配置、`winres.json`、icons 目录、架构、版本、exe 文件名 | 生成含 `RT_ICON`、`RT_GROUP_ICON`、`RT_MANIFEST`、`RT_VERSION` 的 COFF `.syso` |
 | `windows-verify` | Windows PE 文件 | 校验资源树、PNG 合法性/正方形/最大 256、group 引用与 `bytesInRes`、必需 7 尺寸、manifest XML、版本资源固定签名 |
 | `linux-assets` | 配置、二进制文件名、输出目录 | 生成 `<bin>.desktop` 与 512×512 `<bin>.png` |
+| `update-keygen` | 输出参数 | 生成离线 Ed25519 更新签名密钥对（Base64 私钥与公钥） |
+| `update-sign` | `SHA256SUMS.txt`、`NOONE_UPDATE_SIGNING_KEY` | 生成分离签名 `SHA256SUMS.txt.sig` |
+| `update-verify` | `SHA256SUMS.txt`、`.sig`、公钥 | 校验 Ed25519 分离签名 |
+| `semver-pick` | 标准输入标签列表、`-allow-prerelease` | 按 SemVer 2.0 规则选出最高版本标签 |
 
 ## 构建脚本与产物
 
@@ -37,8 +41,9 @@
 
 - Windows 构建前通过 `scripts/tools/packaging` 生成图标与 `.syso`，编译后校验 PE 资源并删除临时 `.syso`。
 - Linux 包内写入 `<bin>.desktop` 与 512×512 `<bin>.png`。
-- 输出目录默认 `build/releases`，文件名 `noone-<version>-<os>-<arch>.zip`（Windows）或 `.tar.gz`（Linux 与 macOS），并生成 `SHA256SUMS.txt`。
-- 启用 javagen 时，按目标平台注入匹配的 `javagen/` 与 `jre/`，归档校验会检查 `javagen-cli.jar`、`manifest.json` 与平台 Java 可执行文件；`--without-javagen` 生成 BuiltinProvider-only 包。
+- 输出目录默认 `build/releases`，文件名 `noone-<version>-<os>-<arch>.zip`（Windows）或 `.tar.gz`（Linux 与 macOS），并生成覆盖目录内全部归档的 `SHA256SUMS.txt`。
+- 启用 javagen 时，标准模式按目标平台注入匹配的 `javagen/` 与 `jre/`；`--without-jre` 生成 `-no-jre` 轻量归档（保留 `javagen-cli.jar`、`lib/` 与 `manifest.json`，排除 `jre/`，运行时自动发现宿主机 JDK 8+ 或读取工作区配置路径）；`--without-javagen` 生成 BuiltinProvider-only 包。所有归档均内置根目录 `THIRD_PARTY_NOTICES`。
+- 二进制通过 `-ldflags` 注入 `noone/internal/buildinfo.Version` 与 `Commit`，支持 `-version` 参数与 `/api/workspace` 返回构建版本信息。
 
 ### Windows 桌面应用
 
@@ -46,7 +51,7 @@
 
 - 资源生成与 PE 校验流程复用 `scripts/tools/packaging`；`--installer` 保留 mygo 的 NSIS 安装器，安装器生成需要 Windows 或本机 `makensis`，Windows runner 可自动下载固定版本 NSIS 3.13 并校验 SHA-256。
 - `--zip` 将桌面应用目录打包为 `<out>/<slug>-<version>-windows-<arch>-desktop.zip`，ZIP 内排除 setup 安装器并校验主程序与 javagen 必需条目。
-- 产物路径：`<out>/windows-<arch>/<name>.exe`、`<out>/windows-<arch>/<slug>-setup-<version>-<arch>.exe`（启用 `--installer`）、`<out>/<slug>-<version>-windows-<arch>-desktop.zip`（启用 `--zip`）。
+- 产物路径：`<out>/windows-<arch>/<name>.exe`、`<out>/windows-<arch>/<slug>-setup-<version>-<arch>.exe`（启用 `--installer`）、`<out>/<slug>-<version>-windows-<arch>-desktop.zip`（启用 `--zip`）；传入 `--without-jre` 时产物隔离构建于 `<out>/no-jre/` 并输出 `-no-jre` 后缀的安装器与桌面 ZIP。
 
 ### macOS 应用、DMG 与 ZIP
 
@@ -56,8 +61,8 @@
 - 校验 `Info.plist` 版本/标识符/可执行文件、`AppIcon.icns`、javagen/JRE、`codesign --verify --deep --strict`、嵌套 JRE 的 `java`、`jspawnhelper`、`.dylib` 签名，以及本机 JVM 启动。
 - DMG 经 `hdiutil verify` 与签名校验；公证时提交 DMG（`--skip-dmg` 时先用 `ditto` 生成临时 ZIP 再提交），调用 `notarytool submit --wait --timeout 30m`，状态非 `Accepted` 时输出 `notarytool log` 并失败；装订 DMG 与 `.app` 按 5 次重试，全部成功时执行 `spctl` 评估，装订失败时回退 `codesign --verify`。
 - ZIP 在公证与装订之后通过 `ditto -c -k --keepParent` 生成并校验必需条目。
-- 产物路径：`<out>/darwin-<arch>/<name>.app`、`<out>/darwin-<arch>/<slug>-<version>-<arch>.dmg`、`<out>/darwin-<arch>/<slug>-<version>-darwin-<arch>.zip`。
-- 可用开关：`--sign <identity>`、`--skip-dmg`、`--skip-zip`、`--skip-notarize`、`--skip-build-command`、`--without-javagen`。
+- 产物路径：`<out>/darwin-<arch>/<name>.app`、`<out>/darwin-<arch>/<slug>-<version>-<arch>.dmg`、`<out>/darwin-<arch>/<slug>-<version>-darwin-<arch>.zip`；传入 `--without-jre` 时产物隔离构建于 `<out>/no-jre/` 并输出 `-no-jre` 后缀的 DMG 与 ZIP。
+- 可用开关：`--sign <identity>`、`--skip-dmg`、`--skip-zip`、`--skip-notarize`、`--skip-build-command`、`--without-jre`、`--without-javagen`。
 
 ## 签名与公证凭据
 
@@ -93,10 +98,18 @@
 
 调用方：
 
-- `.github/workflows/release.yml`：`prepare` 解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 传入 `artifact_prefix: release`、`retention_days: 7`、`sign_artifacts: true` 并 `secrets: inherit`；`publish` 仅在全部打包与冒烟任务成功后运行，下载 `release-*`，生成覆盖 `.dmg`、`.tar.gz`、`.zip`、`.exe` 的统一 `SHA256SUMS.txt`，执行构建来源证明（`actions/attest-build-provenance`），创建或更新 GitHub Release 并计算 Latest 标记。手动触发默认只构建与冒烟，`publish=true` 才发布。
+- `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 汇集产物与 `install.sh`，校验产物总数（22 个双变体包或 11 个无 javagen 包），生成 `SHA256SUMS.txt` 并在配置 `NOONE_UPDATE_SIGNING_KEY` 时生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick` 计算 `latest`，通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh` 更新 `channels` 孤儿分支的 `stable.json` 与 `preview.json`。
+- `.github/workflows/channels.yml`：监听 Release `published/edited/deleted/prereleased/released` 事件及手动触发，保持 `channels` 分支清单与 GitHub Releases 同步。
 - `.github/workflows/build-artifacts.yml`：手动触发构建产物，版本默认读取 `mygo.json`，`sign_artifacts: false`，不传递 Secrets，产物保留 3 天，不发布 Release。
 
-当前发布范围限于 GitHub Release 资产与构建来源证明，未集成 Homebrew tap/formula、Scoop、winget、Nix、应用内更新源签名或 `SHA256SUMS` 分离签名。
+### 更新签名密钥初始化
+
+应用内自更新与离线校验使用 Ed25519 对 `SHA256SUMS.txt` 进行分离签名（`SHA256SUMS.txt.sig`）：
+
+1. 运行 `just update-keygen` 生成密钥对。
+2. 将公钥写入 `internal/update/key.go` 的 `DefaultPublicKey` 常量并提交代码。
+3. 将私钥配置为仓库 Secret `NOONE_UPDATE_SIGNING_KEY`。
+4. macOS 当前采用 ad-hoc 签名时，自更新允许 `TeamIdentifier` 从空迁移至未来的 Apple Developer ID Team ID，并在后续拒绝降级或切换至其他 Team ID。
 
 ## 素材与凭据清单
 

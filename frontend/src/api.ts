@@ -153,6 +153,9 @@ import type {
   TunnelProxyInput,
   TunnelSettings,
   UDPProbeResult,
+  UpdateChannel,
+  UpdateInstallResult,
+  UpdateStatus,
   WindowsStatus,
   WorkspaceInfo,
 } from './types';
@@ -500,6 +503,28 @@ export const api = {
   },
 
   javagenStatus: () => req<JavaGenStatus>('/api/javagen/status'),
+  updateJavagenConfig: (javaPath: string) =>
+    req<JavaGenStatus>('/api/javagen/config', {
+      method: 'PUT',
+      body: JSON.stringify({ java_path: javaPath }),
+    }),
+
+  getUpdateStatus: () => req<UpdateStatus>('/api/updates/status'),
+  saveUpdateSettings: (body: { channel: UpdateChannel; proxy_url: string }) =>
+    req<UpdateStatus>('/api/updates/settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  checkUpdates: () =>
+    req<UpdateStatus>('/api/updates/check', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  installUpdate: (body: { version: string; relaunch: boolean }) =>
+    req<UpdateInstallResult>('/api/updates/install', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   saveDesktopFile: (body: { filename: string; content: string; encoding: 'utf8' | 'base64' }) =>
     req<{ saved: boolean; canceled: boolean; path?: string }>('/api/desktop/save-file', {

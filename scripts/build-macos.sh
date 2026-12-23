@@ -21,6 +21,7 @@ set -euo pipefail
 #   --skip-zip            Skip creating and verifying the macOS app ZIP
 #   --skip-build-command  Pass -skip-build-command to mygo build
 #   --skip-notarize       Skip Apple notarization and stapling even when credentials exist
+#   --without-jre         Bundle javagen payload without jre/ (output suffix -no-jre; uses host JDK 8+)
 #   --without-javagen     Build macOS bundle without javagen/ (BuiltinProvider-only opt-in)
 #   -h, --help            Show this help
 #
@@ -60,6 +61,7 @@ SKIP_DMG=0
 SKIP_ZIP=0
 SKIP_BUILD_COMMAND=0
 SKIP_NOTARIZE=0
+WITHOUT_JRE=0
 WITHOUT_JAVAGEN=0
 
 while [[ $# -gt 0 ]]; do
@@ -112,6 +114,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_NOTARIZE=1
       shift
       ;;
+    --without-jre)
+      WITHOUT_JRE=1
+      shift
+      ;;
     --without-javagen)
       WITHOUT_JAVAGEN=1
       shift
@@ -156,12 +162,22 @@ if [[ "${#ARCHS[@]}" -eq 0 ]]; then
   echo "No target macOS architectures specified." >&2
   exit 1
 fi
+if [[ "$WITHOUT_JRE" == "1" && "$WITHOUT_JAVAGEN" == "1" ]]; then
+  echo "--without-jre and --without-javagen are mutually exclusive." >&2
+  exit 1
+fi
 
 STAGED_RES_DIRS=()
+STAGED_RES_FILES=()
 TEMP_AUTH_KEY=""
 TEMP_NOTARY_DIR=""
 cleanup() {
-  local d parent
+  local d f parent
+  for f in "${STAGED_RES_FILES[@]+"${STAGED_RES_FILES[@]}"}"; do
+    if [[ -n "$f" && -f "$f" ]]; then
+      rm -f "$f"
+    fi
+  done
   for d in "${STAGED_RES_DIRS[@]+"${STAGED_RES_DIRS[@]}"}"; do
     if [[ -n "$d" && -d "$d" ]]; then
       rm -rf "$d"
@@ -296,8 +312,33 @@ else
   prepare_notarization
 fi
 
+if [[ -f "$ROOT/THIRD_PARTY_NOTICES" ]]; then
+  mkdir -p "$ROOT/resources"
+  cp -p "$ROOT/THIRD_PARTY_NOTICES" "$ROOT/resources/THIRD_PARTY_NOTICES"
+  STAGED_RES_FILES+=("$ROOT/resources/THIRD_PARTY_NOTICES")
+fi
+
+VARIANT_SUFFIX=""
+BUILD_OUT_DIR="$OUT_DIR"
+if [[ "$WITHOUT_JRE" == "1" ]]; then
+  VARIANT_SUFFIX="-no-jre"
+  BUILD_OUT_DIR="$OUT_DIR/no-jre"
+fi
+
 if [[ "$WITHOUT_JAVAGEN" == "1" ]]; then
   echo "==> WARNING: --without-javagen enabled; NoOne.app will only support BuiltinProvider"
+elif [[ "$WITHOUT_JRE" == "1" ]]; then
+  echo "==> 1. Verifying javagen payload (--without-jre lightweight variant)"
+  verify_javagen_payload "$JAVAGEN_DIR"
+
+  echo "==> 2. Staging platform-specific resources/darwin-<arch>/javagen/ (payload only)"
+  for arch in "${ARCHS[@]}"; do
+    platform="darwin-${arch}"
+    res_target="$ROOT/resources/${platform}/javagen"
+    echo "  -> $platform: $res_target (without JRE)"
+    stage_javagen_payload_only "$JAVAGEN_DIR" "$res_target"
+    STAGED_RES_DIRS+=("$res_target")
+  done
 else
   echo "==> 1. Verifying javagen payload and macOS JRE(s)"
   verify_javagen_payload "$JAVAGEN_DIR"
@@ -325,7 +366,7 @@ fi
 MYGO_PLATFORM_ARG="$(printf '%s\n' "${MYGO_PLATFORMS[@]}" | paste -sd ',' -)"
 MYGO_ARGS=(
   -platform "$MYGO_PLATFORM_ARG"
-  -o "$OUT_DIR"
+  -o "$BUILD_OUT_DIR"
   -version "$VERSION"
   -sign "$SIGN_IDENTITY"
   -skip-notarize
@@ -337,18 +378,31 @@ if [[ "$SKIP_BUILD_COMMAND" == "1" ]]; then
   MYGO_ARGS+=(-skip-build-command)
 fi
 
-echo "==> 3. Running go tool mygo build (${MYGO_PLATFORM_ARG}, sign=${SIGN_IDENTITY})"
-(
-  cd "$ROOT"
-  go tool mygo build "${MYGO_ARGS[@]}"
-)
+echo "==> 3. Running go tool mygo build (${MYGO_PLATFORM_ARG}, sign=${SIGN_IDENTITY}, variant=${VARIANT_SUFFIX:-standard})"
+mygo_ok=0
+for attempt in 1 2 3; do
+  if (cd "$ROOT" && go tool mygo build "${MYGO_ARGS[@]}"); then
+    mygo_ok=1
+    break
+  fi
+  if [[ "$SIGN_IDENTITY" == "-" || "$attempt" -eq 3 ]]; then
+    exit 1
+  fi
+  echo "  -> mygo build failed (try $attempt; transient timestamp server retry in $((attempt * 10))s)"
+  sleep $((attempt * 10))
+done
+if [[ "$mygo_ok" != "1" ]]; then
+  exit 1
+fi
 
 echo "==> 4. Verifying NoOne.app bundle, javagen injection, signatures, notarization, and ZIP"
 for arch in "${ARCHS[@]}"; do
   platform="darwin-${arch}"
-  app_dir="$OUT_DIR/${platform}/${APP_NAME}.app"
-  dmg_path="$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-${arch}.dmg"
-  zip_path="$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-darwin-${arch}.zip"
+  mkdir -p "$OUT_DIR/${platform}"
+  app_dir="$BUILD_OUT_DIR/${platform}/${APP_NAME}.app"
+  raw_dmg_path="$BUILD_OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-${arch}.dmg"
+  dmg_path="$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-${arch}${VARIANT_SUFFIX}.dmg"
+  zip_path="$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-darwin-${arch}${VARIANT_SUFFIX}.zip"
 
   if [[ ! -d "$app_dir" ]]; then
     echo "Expected app bundle not found: $app_dir" >&2
@@ -357,17 +411,30 @@ for arch in "${ARCHS[@]}"; do
   verify_macos_app_bundle "$app_dir" "$VERSION" "$APP_IDENTIFIER"
   echo "  -> Verified $platform bundle icon, version, identifier, and executable"
 
+  if [[ -f "$ROOT/THIRD_PARTY_NOTICES" && ! -f "$app_dir/Contents/Resources/THIRD_PARTY_NOTICES" ]]; then
+    echo "Missing THIRD_PARTY_NOTICES in $app_dir/Contents/Resources/" >&2
+    exit 1
+  fi
+
   if [[ "$WITHOUT_JAVAGEN" != "1" ]]; then
     bundled_javagen="$app_dir/Contents/Resources/javagen"
     verify_javagen_payload "$bundled_javagen"
-    verify_jre_platform "$platform" "$bundled_javagen/jre"
-    echo "  -> Verified $platform javagen/ injected in $bundled_javagen"
+    if [[ "$WITHOUT_JRE" == "1" ]]; then
+      if [[ -e "$bundled_javagen/jre" ]]; then
+        echo "Unexpected JRE directory inside --without-jre bundle: $bundled_javagen/jre" >&2
+        exit 1
+      fi
+      echo "  -> Verified $platform javagen/ payload (without JRE) injected in $bundled_javagen"
+    else
+      verify_jre_platform "$platform" "$bundled_javagen/jre"
+      echo "  -> Verified $platform javagen/ injected in $bundled_javagen"
+    fi
   fi
 
   echo "  -> Verifying bundle signature: codesign --verify --deep --strict $app_dir"
   codesign --verify --deep --strict --verbose=2 "$app_dir"
 
-  if [[ "$WITHOUT_JAVAGEN" != "1" ]]; then
+  if [[ "$WITHOUT_JAVAGEN" != "1" && "$WITHOUT_JRE" != "1" ]]; then
     bundled_java="$app_dir/Contents/Resources/javagen/jre/bin/java"
     echo "  -> Verifying nested JRE binary & dylib signatures"
     codesign --verify --strict --verbose=2 "$bundled_java"
@@ -387,9 +454,12 @@ for arch in "${ARCHS[@]}"; do
   fi
 
   if [[ "$SKIP_DMG" != "1" ]]; then
-    if [[ ! -f "$dmg_path" ]]; then
-      echo "Expected DMG not found: $dmg_path" >&2
+    if [[ ! -f "$raw_dmg_path" ]]; then
+      echo "Expected DMG not found: $raw_dmg_path" >&2
       exit 1
+    fi
+    if [[ "$raw_dmg_path" != "$dmg_path" ]]; then
+      mv -f "$raw_dmg_path" "$dmg_path"
     fi
     echo "  -> Verifying DMG integrity: $dmg_path"
     hdiutil verify "$dmg_path" >/dev/null
@@ -440,14 +510,23 @@ for arch in "${ARCHS[@]}"; do
       "${APP_NAME}.app/Contents/MacOS/${APP_NAME}"
       "${APP_NAME}.app/Contents/Resources/AppIcon.icns"
     )
+    if [[ -f "$ROOT/THIRD_PARTY_NOTICES" ]]; then
+      zip_entries+=("${APP_NAME}.app/Contents/Resources/THIRD_PARTY_NOTICES")
+    fi
     if [[ "$WITHOUT_JAVAGEN" != "1" ]]; then
       zip_entries+=(
         "${APP_NAME}.app/Contents/Resources/javagen/javagen-cli.jar"
         "${APP_NAME}.app/Contents/Resources/javagen/manifest.json"
-        "${APP_NAME}.app/Contents/Resources/javagen/jre/bin/java"
       )
+      if [[ "$WITHOUT_JRE" != "1" ]]; then
+        zip_entries+=("${APP_NAME}.app/Contents/Resources/javagen/jre/bin/java")
+      fi
     fi
     verify_zip_entries "$zip_path" "${zip_entries[@]}"
+    if [[ "$WITHOUT_JRE" == "1" ]] && zip_list_entries "$zip_path" | grep -q "^${APP_NAME}.app/Contents/Resources/javagen/jre/"; then
+      echo "ZIP verification failed: unexpected javagen/jre/ in no-jre archive $zip_path" >&2
+      exit 1
+    fi
     echo "  -> Verified $platform ZIP integrity and required entries"
   fi
 done
@@ -455,11 +534,11 @@ done
 echo "==> macOS packaging & verification complete:"
 for arch in "${ARCHS[@]}"; do
   platform="darwin-${arch}"
-  ls -ldh "$OUT_DIR/${platform}/${APP_NAME}.app"
+  ls -ldh "$BUILD_OUT_DIR/${platform}/${APP_NAME}.app"
   if [[ "$SKIP_DMG" != "1" ]]; then
-    ls -lh "$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-${arch}.dmg"
+    ls -lh "$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-${arch}${VARIANT_SUFFIX}.dmg"
   fi
   if [[ "$SKIP_ZIP" != "1" ]]; then
-    ls -lh "$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-darwin-${arch}.zip"
+    ls -lh "$OUT_DIR/${platform}/${APP_SLUG}-${VERSION}-darwin-${arch}${VARIANT_SUFFIX}.zip"
   fi
 done

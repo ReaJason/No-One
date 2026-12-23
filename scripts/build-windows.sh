@@ -18,6 +18,7 @@ set -euo pipefail
 #   --installer           Also build the NSIS installer (omitted by default)
 #   --zip                 Package the desktop app folder as <slug>-<version>-windows-<arch>-desktop.zip
 #   --skip-build-command  Pass -skip-build-command to mygo build
+#   --without-jre         Bundle javagen payload without jre/ (output suffix -no-jre; uses host JDK 8+)
 #   --without-javagen     Build without javagen/ (BuiltinProvider-only opt-in)
 #   -h, --help            Show this help
 
@@ -29,7 +30,7 @@ APP_SLUG="$(read_mygo_string_field "$ROOT" slug "noone")"
 APP_EXE="${APP_NAME}.exe"
 
 usage() {
-  sed -n '4,22p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '4,23p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 ARCHS_CSV="amd64"
@@ -42,6 +43,7 @@ FETCH_JMODS=0
 BUILD_INSTALLER=0
 BUILD_ZIP=0
 SKIP_BUILD_COMMAND=0
+WITHOUT_JRE=0
 WITHOUT_JAVAGEN=0
 
 while [[ $# -gt 0 ]]; do
@@ -86,6 +88,10 @@ while [[ $# -gt 0 ]]; do
       SKIP_BUILD_COMMAND=1
       shift
       ;;
+    --without-jre)
+      WITHOUT_JRE=1
+      shift
+      ;;
     --without-javagen)
       WITHOUT_JAVAGEN=1
       shift
@@ -121,12 +127,22 @@ if [[ "${#ARCHS[@]}" -eq 0 ]]; then
   echo "No target Windows architectures specified." >&2
   exit 1
 fi
+if [[ "$WITHOUT_JRE" == "1" && "$WITHOUT_JAVAGEN" == "1" ]]; then
+  echo "--without-jre and --without-javagen are mutually exclusive." >&2
+  exit 1
+fi
 validate_release_version "$VERSION"
 
 STAGED_RES_DIRS=()
+STAGED_RES_FILES=()
 ZIP_STAGE=""
 cleanup() {
-  local d parent
+  local d f parent
+  for f in "${STAGED_RES_FILES[@]+"${STAGED_RES_FILES[@]}"}"; do
+    if [[ -n "$f" && -f "$f" ]]; then
+      rm -f "$f"
+    fi
+  done
   for d in "${STAGED_RES_DIRS[@]+"${STAGED_RES_DIRS[@]}"}"; do
     if [[ -n "$d" && -d "$d" ]]; then
       rm -rf "$d"
@@ -141,8 +157,34 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if [[ -f "$ROOT/THIRD_PARTY_NOTICES" ]]; then
+  mkdir -p "$ROOT/resources"
+  cp -p "$ROOT/THIRD_PARTY_NOTICES" "$ROOT/resources/THIRD_PARTY_NOTICES"
+  STAGED_RES_FILES+=("$ROOT/resources/THIRD_PARTY_NOTICES")
+fi
+
+VARIANT_SUFFIX=""
+BUILD_OUT_DIR="$OUT_DIR"
+if [[ "$WITHOUT_JRE" == "1" ]]; then
+  VARIANT_SUFFIX="-no-jre"
+  BUILD_OUT_DIR="$OUT_DIR/no-jre"
+fi
+
 if [[ "$WITHOUT_JAVAGEN" == "1" ]]; then
   echo "==> WARNING: --without-javagen enabled; NoOne.exe will only support BuiltinProvider"
+elif [[ "$WITHOUT_JRE" == "1" ]]; then
+  echo "==> 1. Verifying javagen payload (--without-jre lightweight variant)"
+  verify_javagen_payload "$JAVAGEN_DIR"
+
+  echo "==> 2. Staging platform-specific resources/windows-<arch>/javagen/ (payload only)"
+  for i in "${!ARCHS[@]}"; do
+    arch="${ARCHS[$i]}"
+    platform="${PLATFORMS[$i]}"
+    res_target="$ROOT/resources/${platform}/javagen"
+    echo "  -> $platform: $res_target (without JRE)"
+    stage_javagen_payload_only "$JAVAGEN_DIR" "$res_target"
+    STAGED_RES_DIRS+=("$res_target")
+  done
 else
   echo "==> 1. Verifying javagen payload and Windows JRE"
   verify_javagen_payload "$JAVAGEN_DIR"
@@ -171,7 +213,7 @@ fi
 MYGO_PLATFORM_ARG="$(printf '%s\n' "${MYGO_PLATFORMS[@]}" | paste -sd ',' -)"
 MYGO_ARGS=(
   -platform "$MYGO_PLATFORM_ARG"
-  -o "$OUT_DIR"
+  -o "$BUILD_OUT_DIR"
   -version "$VERSION"
 )
 if [[ "$BUILD_INSTALLER" != "1" ]]; then
@@ -181,7 +223,7 @@ if [[ "$SKIP_BUILD_COMMAND" == "1" ]]; then
   MYGO_ARGS+=(-skip-build-command)
 fi
 
-echo "==> 3. Running go tool mygo build (${MYGO_PLATFORM_ARG})"
+echo "==> 3. Running go tool mygo build (${MYGO_PLATFORM_ARG}, variant=${VARIANT_SUFFIX:-standard})"
 (
   cd "$ROOT"
   go tool mygo build "${MYGO_ARGS[@]}"
@@ -191,57 +233,84 @@ echo "==> 4. Verifying Windows desktop app output, javagen injection, installer,
 for i in "${!ARCHS[@]}"; do
   arch="${ARCHS[$i]}"
   platform="${PLATFORMS[$i]}"
-  exe_path="$OUT_DIR/${platform}/${APP_EXE}"
+  mkdir -p "$OUT_DIR/${platform}"
+  exe_path="$BUILD_OUT_DIR/${platform}/${APP_EXE}"
   if [[ ! -f "$exe_path" ]]; then
     echo "Expected Windows executable not found: $exe_path" >&2
     exit 1
   fi
   verify_windows_pe_icon "$exe_path"
   echo "  -> Verified $platform PE icon, manifest, and version resources in ${APP_EXE}"
+  if [[ -f "$ROOT/THIRD_PARTY_NOTICES" && ! -f "$BUILD_OUT_DIR/${platform}/THIRD_PARTY_NOTICES" ]]; then
+    echo "Missing THIRD_PARTY_NOTICES next to ${APP_EXE}" >&2
+    exit 1
+  fi
   if [[ "$WITHOUT_JAVAGEN" != "1" ]]; then
-    bundled_javagen="$OUT_DIR/${platform}/javagen"
+    bundled_javagen="$BUILD_OUT_DIR/${platform}/javagen"
     if [[ ! -d "$bundled_javagen" ]]; then
       echo "Expected javagen directory not found: $bundled_javagen" >&2
       exit 1
     fi
     verify_javagen_payload "$bundled_javagen"
-    verify_jre_platform "$platform" "$bundled_javagen/jre"
-    echo "  -> Verified $platform javagen/ next to ${APP_EXE}"
+    if [[ "$WITHOUT_JRE" == "1" ]]; then
+      if [[ -e "$bundled_javagen/jre" ]]; then
+        echo "Unexpected JRE directory inside --without-jre Windows bundle: $bundled_javagen/jre" >&2
+        exit 1
+      fi
+      echo "  -> Verified $platform javagen/ payload (without JRE) next to ${APP_EXE}"
+    else
+      verify_jre_platform "$platform" "$bundled_javagen/jre"
+      echo "  -> Verified $platform javagen/ next to ${APP_EXE}"
+    fi
   fi
 
-  installer_name="${APP_SLUG}-setup-${VERSION}-${arch}.exe"
+  raw_installer_name="${APP_SLUG}-setup-${VERSION}-${arch}.exe"
+  installer_name="${APP_SLUG}-setup-${VERSION}-${arch}${VARIANT_SUFFIX}.exe"
   if [[ "$BUILD_INSTALLER" == "1" ]]; then
+    raw_installer_path="$BUILD_OUT_DIR/${platform}/${raw_installer_name}"
     installer_path="$OUT_DIR/${platform}/${installer_name}"
-    if [[ ! -s "$installer_path" ]]; then
-      echo "Expected Windows installer not found: $installer_path" >&2
+    if [[ ! -s "$raw_installer_path" ]]; then
+      echo "Expected Windows installer not found: $raw_installer_path" >&2
       echo "Install NSIS (makensis) or allow mygo to download NSIS, or omit --installer." >&2
       exit 1
     fi
-    if [[ "$(read_hex_bytes "$installer_path" 0 2)" != "4d5a" ]]; then
-      echo "Windows installer is not a PE executable: $installer_path" >&2
+    if [[ "$(read_hex_bytes "$raw_installer_path" 0 2)" != "4d5a" ]]; then
+      echo "Windows installer is not a PE executable: $raw_installer_path" >&2
       exit 1
+    fi
+    if [[ "$raw_installer_path" != "$installer_path" ]]; then
+      cp -p "$raw_installer_path" "$installer_path"
     fi
     echo "  -> Verified $platform NSIS installer $installer_name"
   fi
 
   if [[ "$BUILD_ZIP" == "1" ]]; then
     ZIP_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/noone-windows-zip-XXXXXX")"
-    zip_pkg="${APP_SLUG}-${VERSION}-${platform}-desktop"
+    zip_pkg="${APP_SLUG}-${VERSION}-${platform}-desktop${VARIANT_SUFFIX}"
     zip_root="$ZIP_STAGE/$zip_pkg"
     mkdir -p "$zip_root"
-    cp -R "$OUT_DIR/${platform}/." "$zip_root/"
-    rm -f "$zip_root/${installer_name}"
+    cp -R "$BUILD_OUT_DIR/${platform}/." "$zip_root/"
+    rm -f "$zip_root/${raw_installer_name}" "$zip_root/${installer_name}"
     zip_path="$OUT_DIR/${zip_pkg}.zip"
     create_zip_archive "$ZIP_STAGE" "$zip_pkg" "$zip_path"
     zip_entries=("${zip_pkg}/${APP_EXE}")
+    if [[ -f "$ROOT/THIRD_PARTY_NOTICES" ]]; then
+      zip_entries+=("${zip_pkg}/THIRD_PARTY_NOTICES")
+    fi
     if [[ "$WITHOUT_JAVAGEN" != "1" ]]; then
       zip_entries+=(
         "${zip_pkg}/javagen/javagen-cli.jar"
         "${zip_pkg}/javagen/manifest.json"
-        "${zip_pkg}/javagen/jre/bin/java.exe"
       )
+      if [[ "$WITHOUT_JRE" != "1" ]]; then
+        zip_entries+=("${zip_pkg}/javagen/jre/bin/java.exe")
+      fi
     fi
     verify_zip_entries "$zip_path" "${zip_entries[@]}"
+    if [[ "$WITHOUT_JRE" == "1" ]] && zip_list_entries "$zip_path" | grep -q "^${zip_pkg}/javagen/jre/"; then
+      echo "ZIP verification failed: unexpected javagen/jre/ in no-jre archive $zip_path" >&2
+      exit 1
+    fi
     echo "  -> Created and verified $zip_path"
     rm -rf "$ZIP_STAGE"
     ZIP_STAGE=""
@@ -252,11 +321,11 @@ echo "==> Windows desktop build complete:"
 for i in "${!ARCHS[@]}"; do
   arch="${ARCHS[$i]}"
   platform="${PLATFORMS[$i]}"
-  ls -lh "$OUT_DIR/${platform}/${APP_EXE}"
+  ls -lh "$BUILD_OUT_DIR/${platform}/${APP_EXE}"
   if [[ "$BUILD_INSTALLER" == "1" ]]; then
-    ls -lh "$OUT_DIR/${platform}/${APP_SLUG}-setup-${VERSION}-${arch}.exe"
+    ls -lh "$OUT_DIR/${platform}/${APP_SLUG}-setup-${VERSION}-${arch}${VARIANT_SUFFIX}.exe"
   fi
   if [[ "$BUILD_ZIP" == "1" ]]; then
-    ls -lh "$OUT_DIR/${APP_SLUG}-${VERSION}-${platform}-desktop.zip"
+    ls -lh "$OUT_DIR/${APP_SLUG}-${VERSION}-${platform}-desktop${VARIANT_SUFFIX}.zip"
   fi
 done

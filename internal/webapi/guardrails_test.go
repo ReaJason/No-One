@@ -254,6 +254,10 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"PUT /api/opsec":                                                  {http.MethodPut, "/api/opsec", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/text-size":                                             {http.MethodPost, "/api/text-size", `{"size":999}`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/desktop/save-file":                                     {http.MethodPost, "/api/desktop/save-file", `{"filename":"../escape.jsp","content":"x"}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PUT /api/updates/settings":                                       {http.MethodPut, "/api/updates/settings", `{"channel":"nightly"}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/updates/check":                                         {http.MethodPost, "/api/updates/check", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/updates/install":                                       {http.MethodPost, "/api/updates/install", `{}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PUT /api/javagen/config":                                         {http.MethodPut, "/api/javagen/config", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/groups":                                                {http.MethodPost, "/api/groups", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"PATCH /api/groups/{id}":                                          {http.MethodPatch, "/api/groups/missing-group", `{"name":"x"}`, "application/json", http.StatusNotFound, "not_found"},
 		"DELETE /api/groups/{id}":                                         {http.MethodDelete, "/api/groups/missing-group", "", "", http.StatusNotFound, "not_found"},
@@ -417,6 +421,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"GET /api/groups":                  true,
 		"GET /api/traffic-profiles":        true,
 		"GET /api/javagen/status":          true,
+		"GET /api/updates/status":          true,
 		"GET /api/sites":                   true,
 		"GET /api/database/engines":        true,
 		"GET /api/portscan/catalog":        true,
@@ -1039,6 +1044,21 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 				t.Fatalf("PUT /api/opsec status = %d: %s", rec.Code, rec.Body.String())
 			}
 		},
+		"PUT /api/javagen/config": func() {
+			rec := send(http.MethodPut, "/api/javagen/config", []byte(`{"java_path":""}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/javagen/config status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"PUT /api/updates/settings": func() {
+			rec := send(http.MethodPut, "/api/updates/settings", []byte(`{"channel":"preview","proxy_url":""}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/updates/settings status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/updates/install": func() {
+			_ = send(http.MethodPost, "/api/updates/install", []byte(`{"version":"0.2.0"}`), "application/json")
+		},
 		"PUT /api/tunnel/settings": func() {
 			rec := send(http.MethodPut, "/api/tunnel/settings", []byte(`{"default_connect_timeout_ms":15000,"default_idle_timeout_ms":300000,"max_hop_depth":4,"global_max_streams":512,"auto_upgrade_site_proxy":true,"drain_timeout_ms":30000}`), "application/json")
 			if rec.Code != http.StatusOK {
@@ -1154,6 +1174,9 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/workspace/export",
 		"GET /api/activity/export",
 		"PUT /api/opsec",
+		"PUT /api/javagen/config",
+		"PUT /api/updates/settings",
+		"POST /api/updates/install",
 		"POST /api/groups",
 		"PATCH /api/groups/{id}",
 		"DELETE /api/groups/{id}",

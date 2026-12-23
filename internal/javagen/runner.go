@@ -67,6 +67,12 @@ type Runner struct {
 	timeout   time.Duration
 	waitDelay time.Duration
 
+	configMu           sync.RWMutex
+	configuredJavaPath string
+
+	javaVerMu    sync.Mutex
+	javaVerCache map[string]javaVersionInfo
+
 	integrityMu    sync.Mutex
 	integrityCache map[string]string
 
@@ -84,8 +90,38 @@ func NewRunner() *Runner {
 		sem:            make(chan struct{}, maxConcurrency),
 		timeout:        defaultTimeout,
 		waitDelay:      defaultWaitDelay,
+		javaVerCache:   make(map[string]javaVersionInfo),
 		integrityCache: make(map[string]string),
 	}
+}
+
+func (r *Runner) SetConfiguredJavaPath(path string) {
+	r.configMu.Lock()
+	r.configuredJavaPath = strings.TrimSpace(path)
+	r.configMu.Unlock()
+	r.InvalidateCatalogCache()
+}
+
+func (r *Runner) ConfiguredJavaPath() string {
+	r.configMu.RLock()
+	defer r.configMu.RUnlock()
+	return r.configuredJavaPath
+}
+
+func (r *Runner) InvalidateCatalogCache() {
+	r.packerMu.Lock()
+	r.packerKey = ""
+	r.packers = nil
+	r.packerMu.Unlock()
+
+	r.serverMu.Lock()
+	r.serverKey = ""
+	r.servers = nil
+	r.serverMu.Unlock()
+
+	r.javaVerMu.Lock()
+	r.javaVerCache = make(map[string]javaVersionInfo)
+	r.javaVerMu.Unlock()
 }
 
 func runtimeIntegrityFingerprint(dir string) (string, error) {
@@ -155,33 +191,75 @@ func (r *Runner) verifyIntegrityCached(dir, expectedConnSHA string) error {
 
 // Status returns whether a javagen runtime directory and CLI jar are available and pass integrity checks.
 func (r *Runner) Status() Status {
+	configured := r.ConfiguredJavaPath()
 	connHex, err := expectedConnectorSHA256()
 	if err != nil {
 		return Status{
-			Available: false,
-			Reason:    err.Error(),
+			Available:          false,
+			ConfiguredJavaPath: configured,
+			Reason:             err.Error(),
 		}
 	}
-	dir, _, _, err := discoverRuntime()
+	rt, err := r.discoverRuntime()
 	if err != nil {
 		return Status{
-			Available:       false,
-			ConnectorSHA256: connHex,
-			Reason:          err.Error(),
+			Available:          false,
+			Dir:                rt.dir,
+			ConnectorSHA256:    connHex,
+			ConfiguredJavaPath: configured,
+			BundledJRE:         rt.bundledJRE,
+			Reason:             err.Error(),
 		}
 	}
-	if err := r.verifyIntegrityCached(dir, connHex); err != nil {
+	if err := r.verifyIntegrityCached(rt.dir, connHex); err != nil {
 		return Status{
-			Available:       false,
-			Dir:             dir,
-			ConnectorSHA256: connHex,
-			Reason:          err.Error(),
+			Available:          false,
+			Dir:                rt.dir,
+			ConnectorSHA256:    connHex,
+			JavaBin:            rt.javaBin,
+			JavaSource:         rt.javaSource,
+			ConfiguredJavaPath: configured,
+			BundledJRE:         rt.bundledJRE,
+			Reason:             err.Error(),
+		}
+	}
+	verInfo, verErr := r.detectJavaVersionCached(context.Background(), rt.javaBin)
+	if verErr != nil {
+		return Status{
+			Available:          false,
+			Dir:                rt.dir,
+			ConnectorSHA256:    connHex,
+			JavaBin:            rt.javaBin,
+			JavaSource:         rt.javaSource,
+			ConfiguredJavaPath: configured,
+			BundledJRE:         rt.bundledJRE,
+			Reason:             verErr.Error(),
+		}
+	}
+	if verInfo.Major > 0 && verInfo.Major < minSupportedJavaMajor {
+		return Status{
+			Available:          false,
+			Dir:                rt.dir,
+			ConnectorSHA256:    connHex,
+			JavaBin:            rt.javaBin,
+			JavaVersion:        verInfo.Version,
+			JavaMajor:          verInfo.Major,
+			JavaSource:         rt.javaSource,
+			ConfiguredJavaPath: configured,
+			BundledJRE:         rt.bundledJRE,
+			Reason:             fmt.Sprintf("Java %s is unsupported (JDK %d+ is required)", verInfo.Version, minSupportedJavaMajor),
 		}
 	}
 	return Status{
-		Available:       true,
-		Dir:             dir,
-		ConnectorSHA256: connHex,
+		Available:          true,
+		Dir:                rt.dir,
+		ConnectorSHA256:    connHex,
+		JavaBin:            rt.javaBin,
+		JavaVersion:        verInfo.Version,
+		JavaMajor:          verInfo.Major,
+		JavaSource:         rt.javaSource,
+		ConfiguredJavaPath: configured,
+		BundledJRE:         rt.bundledJRE,
 	}
 }
 
@@ -230,13 +308,23 @@ func (r *Runner) runCLI(ctx context.Context, javaBin, jarPath, label string, max
 		waitDelay = defaultWaitDelay
 	}
 
+	verInfo, verErr := r.detectJavaVersionCached(runCtx, javaBin)
+	if verErr != nil {
+		return nil, fmt.Errorf("probe java runtime %s: %w", javaBin, verErr)
+	}
+	if verInfo.Major > 0 && verInfo.Major < minSupportedJavaMajor {
+		return nil, fmt.Errorf("java %s at %s is unsupported (JDK %d+ is required)", verInfo.Version, javaBin, minSupportedJavaMajor)
+	}
+
 	cmdArgs := []string{
 		"-XX:TieredStopAtLevel=1",
 		"-XX:+UseSerialGC",
 		"-Djava.awt.headless=true",
 		"-Dmemshell.plugins.dir=" + disabledPluginsDir,
 	}
-	cmdArgs = append(cmdArgs, jvmModuleFlags...)
+	if verInfo.Major == 0 || verInfo.Major >= 9 {
+		cmdArgs = append(cmdArgs, jvmModuleFlags...)
+	}
 	cmdArgs = append(cmdArgs, "-jar", jarPath)
 	cmdArgs = append(cmdArgs, extraArgs...)
 
@@ -350,11 +438,11 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 		return nil, err
 	}
 
-	dir, javaBin, jarPath, err := discoverRuntime()
+	rt, err := r.discoverRuntime()
 	if err != nil {
 		return nil, err
 	}
-	if err := r.verifyIntegrityCached(dir, expectedConnSHA); err != nil {
+	if err := r.verifyIntegrityCached(rt.dir, expectedConnSHA); err != nil {
 		return nil, err
 	}
 
@@ -397,7 +485,7 @@ func (r *Runner) Generate(ctx context.Context, pskHex string, opts JavaOptions) 
 	}
 	reqBytes = append(reqBytes, '\n')
 
-	outBytes, err := r.runCLI(ctx, javaBin, jarPath, "javagen-cli", maxStdoutBytes, reqBytes)
+	outBytes, err := r.runCLI(ctx, rt.javaBin, rt.jarPath, "javagen-cli", maxStdoutBytes, reqBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -1012,25 +1100,38 @@ type runtimeCandidate struct {
 	allowSystemJava bool
 }
 
-func discoverRuntime() (dir, javaBin, jarPath string, err error) {
+type resolvedRuntime struct {
+	dir        string
+	javaBin    string
+	jarPath    string
+	javaSource string
+	bundledJRE bool
+}
+
+func (r *Runner) discoverRuntime() (resolvedRuntime, error) {
 	exePath, _ := os.Executable()
 	wd, _ := os.Getwd()
-	return discoverRuntimeWith(exePath, wd)
+	return discoverRuntimeDetailedWith(exePath, wd, r.ConfiguredJavaPath())
 }
 
 func discoverRuntimeWith(exePath, wd string) (dir, javaBin, jarPath string, err error) {
-	javaExe := "java"
-	if runtime.GOOS == "windows" {
-		javaExe = "java.exe"
+	rt, err := discoverRuntimeDetailedWith(exePath, wd, "")
+	if err != nil {
+		return "", "", "", err
 	}
+	return rt.dir, rt.javaBin, rt.jarPath, nil
+}
+
+func discoverRuntimeDetailedWith(exePath, wd, configuredJavaPath string) (resolvedRuntime, error) {
+	javaExe := javaExecutableName()
 
 	if envDir := strings.TrimSpace(os.Getenv("NOONE_JAVAGEN_DIR")); envDir != "" {
-		return resolveCandidate(runtimeCandidate{dir: envDir, allowSystemJava: true}, javaExe)
+		return resolveCandidateDetailed(runtimeCandidate{dir: envDir, allowSystemJava: true}, javaExe, configuredJavaPath)
 	}
 
 	var candidates []runtimeCandidate
 	seen := make(map[string]struct{})
-	addCandidate := func(c, fallbackJavaBin string, allowSystemJava bool) {
+	addCandidate := func(c, fallbackJavaBin string) {
 		c = strings.TrimSpace(c)
 		if c == "" {
 			return
@@ -1043,53 +1144,89 @@ func discoverRuntimeWith(exePath, wd string) (dir, javaBin, jarPath string, err 
 		candidates = append(candidates, runtimeCandidate{
 			dir:             clean,
 			fallbackJavaBin: strings.TrimSpace(fallbackJavaBin),
-			allowSystemJava: allowSystemJava,
+			allowSystemJava: true,
 		})
 	}
 
 	if exePath != "" {
+		if resolvedExe, err := filepath.EvalSymlinks(exePath); err == nil && resolvedExe != "" {
+			resolvedDir := filepath.Dir(resolvedExe)
+			addCandidate(filepath.Join(resolvedDir, "javagen"), "")
+			addCandidate(filepath.Join(resolvedDir, "..", "Resources", "javagen"), "")
+		}
 		exeDir := filepath.Dir(exePath)
-		addCandidate(filepath.Join(exeDir, "javagen"), "", false)
-		addCandidate(filepath.Join(exeDir, "..", "Resources", "javagen"), "", false)
+		addCandidate(filepath.Join(exeDir, "javagen"), "")
+		addCandidate(filepath.Join(exeDir, "..", "Resources", "javagen"), "")
 	}
 
 	if isDevMode(exePath) {
 		hostPlatform := runtime.GOOS + "-" + runtime.GOARCH
 		for _, root := range devProjectRoots(exePath, wd) {
 			hostJREJava := filepath.Join(root, "build", "jre", hostPlatform, "jre", "bin", javaExe)
-			addCandidate(filepath.Join(root, "build", "javagen"), hostJREJava, true)
-			addCandidate(filepath.Join(root, "javagen-cli", "build", "javagen-dist"), hostJREJava, true)
+			addCandidate(filepath.Join(root, "build", "javagen"), hostJREJava)
+			addCandidate(filepath.Join(root, "javagen-cli", "build", "javagen-dist"), hostJREJava)
 		}
 	}
 
+	var lastErr error
+	var lastPartial resolvedRuntime
 	for _, c := range candidates {
-		if d, jb, jp, resolveErr := resolveCandidate(c, javaExe); resolveErr == nil {
-			return d, jb, jp, nil
+		rt, resolveErr := resolveCandidateDetailed(c, javaExe, configuredJavaPath)
+		if resolveErr == nil {
+			return rt, nil
+		}
+		if rt.dir != "" {
+			lastPartial = rt
+			lastErr = resolveErr
 		}
 	}
-	return "", "", "", ErrUnavailable
+	if lastErr != nil {
+		return lastPartial, lastErr
+	}
+	return resolvedRuntime{}, ErrUnavailable
 }
 
-func resolveCandidate(c runtimeCandidate, javaExe string) (dir, javaBin, jarPath string, err error) {
+func resolveCandidateDetailed(c runtimeCandidate, javaExe, configuredJavaPath string) (resolvedRuntime, error) {
 	jar := filepath.Join(c.dir, cliJarName)
 	if info, statErr := os.Stat(jar); statErr != nil || info.IsDir() {
-		return "", "", "", ErrUnavailable
+		return resolvedRuntime{}, ErrUnavailable
 	}
 	bundledJava := filepath.Join(c.dir, "jre", "bin", javaExe)
-	if info, statErr := os.Stat(bundledJava); statErr == nil && !info.IsDir() {
-		return c.dir, bundledJava, jar, nil
+	hasBundled := isRegularFile(bundledJava)
+	partial := resolvedRuntime{
+		dir:        c.dir,
+		jarPath:    jar,
+		bundledJRE: hasBundled,
 	}
-	if c.fallbackJavaBin != "" {
-		if info, statErr := os.Stat(c.fallbackJavaBin); statErr == nil && !info.IsDir() {
-			return c.dir, c.fallbackJavaBin, jar, nil
+
+	if trimmed := strings.TrimSpace(configuredJavaPath); trimmed != "" {
+		resolvedBin, err := ResolveJavaExecutable(trimmed)
+		if err != nil {
+			return partial, fmt.Errorf("%w: configured java path: %w", ErrUnavailable, err)
 		}
+		partial.javaBin = resolvedBin
+		partial.javaSource = JavaSourceCustom
+		return partial, nil
+	}
+
+	if hasBundled {
+		partial.javaBin = bundledJava
+		partial.javaSource = JavaSourceBundled
+		return partial, nil
+	}
+	if c.fallbackJavaBin != "" && isRegularFile(c.fallbackJavaBin) {
+		partial.javaBin = c.fallbackJavaBin
+		partial.javaSource = JavaSourceBundled
+		return partial, nil
 	}
 	if c.allowSystemJava {
-		if sysJava, ok := findSystemJava(javaExe); ok {
-			return c.dir, sysJava, jar, nil
+		if sysJava, src, ok := findSystemJavaWithSource(javaExe); ok {
+			partial.javaBin = sysJava
+			partial.javaSource = src
+			return partial, nil
 		}
 	}
-	return "", "", "", ErrUnavailable
+	return partial, fmt.Errorf("%w: javagen-cli.jar found in %s but no Java 8+ runtime was detected; install JDK 8+ or configure Java path in Settings -> Workspace", ErrUnavailable, c.dir)
 }
 
 func isDevMode(exePath string) bool {
@@ -1130,19 +1267,6 @@ func devProjectRoots(exePath, wd string) []string {
 	addRoot(mygoDevRootFromExecutable(exePath))
 	addRoot(wd)
 	return roots
-}
-
-func findSystemJava(javaExe string) (string, bool) {
-	if javaHome := strings.TrimSpace(os.Getenv("JAVA_HOME")); javaHome != "" {
-		candidate := filepath.Join(javaHome, "bin", javaExe)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, true
-		}
-	}
-	if pathJava, err := exec.LookPath(javaExe); err == nil {
-		return pathJava, true
-	}
-	return "", false
 }
 
 type limitedBuffer struct {

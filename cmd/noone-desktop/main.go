@@ -22,8 +22,10 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/applog"
+	"noone/internal/buildinfo"
 	"noone/internal/mcpserver"
 	"noone/internal/uiassets"
+	"noone/internal/update"
 	"noone/internal/webapi"
 )
 
@@ -114,6 +116,7 @@ func run() error {
 	if os.Getenv("MYGO_GENERATE") != "" {
 		return nil
 	}
+	syncDesktopBuildInfo()
 
 	home, _ := os.UserHomeDir()
 	defaultWorkspace := filepath.Join(home, ".noone")
@@ -126,6 +129,7 @@ func run() error {
 	embeddedUI := uiassets.FS()
 	defaultHeadless := !desktopGUIAvailable && embeddedUI == nil
 
+	showVersion := flag.Bool("version", false, "Print NoOne version and exit")
 	workspaceDir := flag.String("workspace", defaultWorkspace, "Path to local NoOne workspace directory")
 	frontendURL := flag.String("dev-url", os.Getenv("MYGO_DEV_URL"), "Loopback Vite URL for development")
 	httpAddr := flag.String("http-addr", defaultHTTPAddr, "Loopback HTTP address for Desktop API")
@@ -134,6 +138,19 @@ func run() error {
 	staticDir := flag.String("static-dir", "", "Serve frontend assets from this directory in headless mode")
 	headless := flag.Bool("headless", defaultHeadless, "Run loopback HTTP server without opening a native desktop window or system browser")
 	flag.Parse()
+
+	if *showVersion {
+		if commit := buildinfo.EffectiveCommit(); commit != "" {
+			fmt.Printf("noone %s (%s)\n", buildinfo.EffectiveVersion(), commit)
+		} else {
+			fmt.Printf("noone %s\n", buildinfo.EffectiveVersion())
+		}
+		return nil
+	}
+
+	if exePath, exeErr := os.Executable(); exeErr == nil {
+		update.CleanLeftovers(exePath)
+	}
 
 	appLogger, err := applog.Install(*workspaceDir, applog.Options{
 		AlsoStderr:   true,
@@ -251,6 +268,15 @@ func run() error {
 			closeLogger()
 		})
 	}
+
+	appSvc.ConfigureUpdater(desktopGUIAvailable && !*headless, func() {
+		if *headless {
+			shutdownServers()
+			os.Exit(0)
+			return
+		}
+		quitDesktopApp(shutdownServers)
+	})
 
 	if *headless {
 		sigCh := make(chan os.Signal, 1)

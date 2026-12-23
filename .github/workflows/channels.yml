@@ -1,0 +1,36 @@
+name: Update Channels
+
+on:
+  release:
+    types:
+      - published
+      - edited
+      - deleted
+      - prereleased
+      - released
+  workflow_dispatch:
+
+concurrency:
+  group: update-channels
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  channels:
+    name: sync channels branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Update stable.json and preview.json on channels branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: ./scripts/update-channels.sh

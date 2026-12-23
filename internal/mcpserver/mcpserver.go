@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"noone/internal/app"
+	"noone/internal/buildinfo"
 	"noone/internal/comm/handshake"
 	"noone/internal/store"
 )
@@ -446,7 +447,7 @@ func actorFromCtx(ctx context.Context) app.Actor {
 func (s *Server) buildServer(specs []ToolSpec, opsecEnabled bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "noone-mcp",
-		Version: "0.2.0",
+		Version: buildinfo.EffectiveVersion(),
 	}, nil)
 
 	for _, spec := range specs {
