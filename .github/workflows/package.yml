@@ -17,6 +17,10 @@ on:
         required: false
         type: boolean
         default: false
+      macos_runner:
+        required: false
+        type: string
+        default: macos-15-intel
     outputs:
       macos_signed:
         description: 'Whether macOS artifacts were signed with a Developer ID certificate'
@@ -112,18 +116,14 @@ jobs:
           retention-days: 1
 
   macos:
-    name: macos (${{ matrix.arch }})
+    name: macos (arm64, amd64)
     needs: javagen
     if: ${{ !cancelled() && (needs.javagen.result == 'success' || needs.javagen.result == 'skipped') }}
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-15-intel' }}
     timeout-minutes: 90
     outputs:
       macos_signed: ${{ steps.signing.outputs.import_certificate }}
       macos_notarized: ${{ steps.signing.outputs.notarize }}
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64, amd64]
     steps:
       - uses: actions/checkout@v7
 
@@ -158,13 +158,15 @@ jobs:
           name: javagen-jres
           path: build/jre
 
-      - name: Restore Unix executable permissions on downloaded JRE
+      - name: Restore Unix executable permissions on downloaded JREs
         if: inputs.include_javagen
         run: |
-          chmod +x "build/jre/darwin-${{ matrix.arch }}/jre/bin/java"
-          if [ -f "build/jre/darwin-${{ matrix.arch }}/jre/lib/jspawnhelper" ]; then
-            chmod +x "build/jre/darwin-${{ matrix.arch }}/jre/lib/jspawnhelper"
-          fi
+          for arch in arm64 amd64; do
+            chmod +x "build/jre/darwin-${arch}/jre/bin/java"
+            if [ -f "build/jre/darwin-${arch}/jre/lib/jspawnhelper" ]; then
+              chmod +x "build/jre/darwin-${arch}/jre/lib/jspawnhelper"
+            fi
+          done
 
       - name: Configure macOS signing
         id: signing
@@ -240,7 +242,7 @@ jobs:
         run: |
           set -euo pipefail
           base_args=(
-            --arch "${{ matrix.arch }}"
+            --arch arm64,amd64
             --version "$VERSION"
             --sign "$SIGN_IDENTITY"
             --skip-zip
@@ -256,7 +258,6 @@ jobs:
           fi
 
       - name: Smoke-test host macOS bundle binary (standard & -no-jre)
-        if: matrix.arch == 'arm64'
         env:
           VERSION: ${{ inputs.version }}
           INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
@@ -293,32 +294,55 @@ jobs:
             rm -rf "$ws"
           }
 
-          smoke_bin "build/darwin-arm64/NoOne.app/Contents/MacOS/NoOne" 18792
+          host_arch="amd64"
+          if [ "$(uname -m)" = "arm64" ]; then
+            host_arch="arm64"
+          fi
+          smoke_bin "build/darwin-${host_arch}/NoOne.app/Contents/MacOS/NoOne" 18792
           if [ "$INCLUDE_JAVAGEN" = "true" ]; then
-            test ! -e "build/no-jre/darwin-arm64/NoOne.app/Contents/Resources/javagen/jre"
-            test -f "build/no-jre/darwin-arm64/NoOne.app/Contents/Resources/javagen/javagen-cli.jar"
-            smoke_bin "build/no-jre/darwin-arm64/NoOne.app/Contents/MacOS/NoOne" 18793
+            test ! -e "build/no-jre/darwin-${host_arch}/NoOne.app/Contents/Resources/javagen/jre"
+            test -f "build/no-jre/darwin-${host_arch}/NoOne.app/Contents/Resources/javagen/javagen-cli.jar"
+            smoke_bin "build/no-jre/darwin-${host_arch}/NoOne.app/Contents/MacOS/NoOne" 18793
           fi
 
       - name: Remove temporary signing keychain
         if: always() && steps.signing.outputs.import_certificate == 'true'
         run: security delete-keychain "$RUNNER_TEMP/noone-signing.keychain-db" || true
 
-      - name: Upload macOS standard DMG
+      - name: Upload macOS arm64 standard DMG
         uses: actions/upload-artifact@v7
         with:
-          name: noone-${{ inputs.version }}-${{ matrix.arch }}.dmg
-          path: build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-${{ matrix.arch }}.dmg
+          name: noone-${{ inputs.version }}-arm64.dmg
+          path: build/darwin-arm64/noone-${{ inputs.version }}-arm64.dmg
           if-no-files-found: error
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}
 
-      - name: Upload macOS -no-jre DMG
+      - name: Upload macOS amd64 standard DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: noone-${{ inputs.version }}-amd64.dmg
+          path: build/darwin-amd64/noone-${{ inputs.version }}-amd64.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload macOS arm64 -no-jre DMG
         if: inputs.include_javagen
         uses: actions/upload-artifact@v7
         with:
-          name: noone-${{ inputs.version }}-${{ matrix.arch }}-no-jre.dmg
-          path: build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-${{ matrix.arch }}-no-jre.dmg
+          name: noone-${{ inputs.version }}-arm64-no-jre.dmg
+          path: build/darwin-arm64/noone-${{ inputs.version }}-arm64-no-jre.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload macOS amd64 -no-jre DMG
+        if: inputs.include_javagen
+        uses: actions/upload-artifact@v7
+        with:
+          name: noone-${{ inputs.version }}-amd64-no-jre.dmg
+          path: build/darwin-amd64/noone-${{ inputs.version }}-amd64-no-jre.dmg
           if-no-files-found: error
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}

@@ -13,6 +13,17 @@ on:
         required: false
         type: boolean
         default: true
+      macos_runner:
+        description: 'GitHub Actions runner label for macOS DMG packaging'
+        required: false
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
+          - macos-latest
+          - self-hosted
 
 concurrency:
   group: build-artifacts-${{ github.ref }}
@@ -61,3 +72,4 @@ jobs:
       include_javagen: ${{ needs.prepare.outputs.include_javagen == 'true' }}
       retention_days: 3
       sign_artifacts: false
+      macos_runner: ${{ inputs.macos_runner || 'macos-15-intel' }}

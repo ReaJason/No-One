@@ -27,6 +27,17 @@ on:
           - auto
           - 'true'
           - 'false'
+      macos_runner:
+        description: 'GitHub Actions runner label for macOS DMG packaging'
+        required: false
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
+          - macos-latest
+          - self-hosted
 
 permissions:
   contents: read
@@ -110,6 +121,7 @@ jobs:
       include_javagen: ${{ needs.prepare.outputs.include_javagen == 'true' }}
       retention_days: 7
       sign_artifacts: true
+      macos_runner: ${{ inputs.macos_runner || 'macos-15-intel' }}
     secrets: inherit
 
   publish:

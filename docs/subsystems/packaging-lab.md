@@ -88,9 +88,9 @@
 
 `.github/workflows/package.yml` 为可复用工作流（`workflow_call`）：
 
-- 输入：`version`、`include_javagen`、`retention_days`、`sign_artifacts`。
+- 输入：`version`、`include_javagen`、`retention_days`、`sign_artifacts`、`macos_runner`（默认 `macos-15-intel`，规避 `macOS arm64` 托管池容量限流）。
 - 可选 Secrets：macOS 签名/公证 Secrets 与 `WINDOWS_CERTIFICATE_PFX`、`WINDOWS_CERTIFICATE_PASSWORD`。
-- 任务：`javagen`（按需构建并上传 `javagen-payload`、`javagen-jres`）、`macos`（arm64/amd64 矩阵，调用 `build-macos.sh --skip-zip`，仅上传 DMG）、`windows-desktop`（调用 `build-windows.sh --zip`，原生校验 PE 资源与无头 API 冒烟并上传 `noone-<version>-windows-amd64[-no-jre].zip`）、`cross-platform`（调用 `build-linux.sh` 构建 `linux-amd64,linux-arm64` 原生桌面归档、Linux 无头 API 冒烟与逐文件上传）。
+- 任务：`javagen`（按需构建并上传 `javagen-payload`、`javagen-jres`）、`macos`（单台 `macos_runner` 执行 `build-macos.sh --arch arm64,amd64 --skip-zip`，一次性产出双架构 DMG 并逐文件上传）、`windows-desktop`（调用 `build-windows.sh --zip`，原生校验 PE 资源与无头 API 冒烟并上传 `noone-<version>-windows-amd64[-no-jre].zip`）、`cross-platform`（调用 `build-linux.sh` 构建 `linux-amd64,linux-arm64` 原生桌面归档、Linux 无头 API 冒烟与逐文件上传）。
 - 产物命名：每个交付文件独立上传为单个 artifact，artifact 名称与最终交付文件名完全一致（`noone-<version>-<arch>[-no-jre].dmg`、`noone-<version>-windows-amd64[-no-jre].zip`、`noone-<version>-linux-<arch>[-no-jre].tar.gz`，不附加嵌套子目录且设置 `compression-level: 0`）；`release.yml` 的 `publish` 阶段通过 `pattern: 'noone-*'` + `merge-multiple: true` 平铺汇聚到 `dist/`。签名步骤受 `sign_artifacts` 控制，`false` 时始终 ad-hoc/未签名。
 
 调用方：
