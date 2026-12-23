@@ -1,8 +1,9 @@
 {
   "channel": "preview",
-  "version": "0.1.0-alpha.2",
-  "tag": "v0.1.0-alpha.2",
+  "version": "0.1.0-alpha.3",
+  "tag": "v0.1.0-alpha.3",
   "prerelease": true,
-  "published_at": "2026-12-23T08:20:49Z",
-  "url": "https://github.com/ReaJason/No-One/releases/tag/v0.1.0-alpha.2"
+  "published_at": "2026-12-23T13:55:45Z",
+  "url": "https://github.com/ReaJason/No-One/releases/tag/v0.1.0-alpha.3",
+  "notes": "## What's Changed\n- feat(update): add titlebar update popover, cleaned changelog aggregation, and deferred relaunch ([#25](https://github.com/ReaJason/No-One/pull/25))"
 }

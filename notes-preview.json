@@ -1,0 +1,19 @@
+{
+  "channel": "preview",
+  "releases": [
+    {
+      "version": "0.1.0-alpha.3",
+      "tag": "v0.1.0-alpha.3",
+      "published_at": "2026-12-23T13:55:45Z",
+      "url": "https://github.com/ReaJason/No-One/releases/tag/v0.1.0-alpha.3",
+      "notes": "## What's Changed\n- feat(update): add titlebar update popover, cleaned changelog aggregation, and deferred relaunch ([#25](https://github.com/ReaJason/No-One/pull/25))"
+    },
+    {
+      "version": "0.1.0-alpha.2",
+      "tag": "v0.1.0-alpha.2",
+      "published_at": "2026-12-23T08:20:49Z",
+      "url": "https://github.com/ReaJason/No-One/releases/tag/v0.1.0-alpha.2",
+      "notes": "## What's Changed\n- feat: Profile 绑定连接密码架构、Java 容器组件管理插件与 uTLS/JA3 随机浏览器指纹 ([#14](https://github.com/ReaJason/No-One/pull/14))\n- feat: Java 目标工具箱、OPSEC 告警、流量/连接增强与 Java 容器元数据扩展 ([#15](https://github.com/ReaJason/No-One/pull/15))\n- feat: 插件参数 schema/运行日志、ZIP 加密与预检、终端与 OPSEC 增强 ([#17](https://github.com/ReaJason/No-One/pull/17))"
+    }
+  ]
+}
