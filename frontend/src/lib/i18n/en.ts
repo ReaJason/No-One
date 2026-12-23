@@ -2740,7 +2740,6 @@ export const EN_MESSAGES = {
   'settings.updates_check_btn': 'Check Now',
   'settings.updates_checking': 'Checking...',
   'settings.updates_no_release': 'No published release is available on this channel yet.',
-  'settings.updates_up_to_date': 'You are running the latest version ({version}).',
   'settings.updates_available': 'Version {version} is available.',
   'settings.updates_signed_badge': 'Ed25519 Verified',
   'settings.updates_open_release': 'Open Release Page',

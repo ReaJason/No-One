@@ -2726,7 +2726,6 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'settings.updates_check_btn': '立即检查',
   'settings.updates_checking': '检查中...',
   'settings.updates_no_release': '当前通道尚无已发布版本。',
-  'settings.updates_up_to_date': '当前已是最新版本（{version}）。',
   'settings.updates_available': '发现新版本 {version}。',
   'settings.updates_signed_badge': 'Ed25519 已验签',
   'settings.updates_open_release': '打开发布页',

@@ -893,6 +893,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       await expect(stableItem).toHaveAttribute('aria-checked', 'true');
       await page.getByTestId('settings-updates-check-btn').click();
       await expect(page.getByTestId('settings-updates-result')).toContainText('No published release');
+      await expect(page.getByTestId('settings-updates-live-status')).toHaveCount(0);
 
       await Promise.all([
         page.waitForResponse(

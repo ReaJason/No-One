@@ -826,7 +826,7 @@ export const SettingsView: React.FC<Props> = ({
     appUpdateMessage = t('updates.status_installing');
   } else if (appUpdate.phase === 'ready') {
     appUpdateMessage = t('updates.status_ready', { version: appUpdateVersion });
-  } else if (appUpdate.phase === 'latest' && appUpdate.manual) {
+  } else if (appUpdate.phase === 'latest' && appUpdate.manual && !updateStatus?.last_check) {
     appUpdateMessage = t('updates.status_latest');
   } else if (appUpdate.phase === 'error' && appUpdate.manual) {
     appUpdateMessage = t('updates.status_error', { error: appUpdate.error });
@@ -1956,14 +1956,7 @@ export const SettingsView: React.FC<Props> = ({
                   {updateStatus.last_check.no_release ? (
                     <p className="text-muted-foreground">{t('settings.updates_no_release')}</p>
                   ) : !updateStatus.last_check.update_available ? (
-                    <p className="text-foreground">
-                      {t('settings.updates_up_to_date', {
-                        version:
-                          updateStatus.last_check.latest_tag ||
-                          updateStatus.last_check.latest_version ||
-                          displayVersion,
-                      })}
-                    </p>
+                    <p className="font-medium text-foreground">{t('updates.status_latest')}</p>
                   ) : (
                     <>
                       <div className="flex flex-wrap items-center gap-2">
