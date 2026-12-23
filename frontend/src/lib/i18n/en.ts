@@ -2747,9 +2747,9 @@ export const EN_MESSAGES = {
   'settings.updates_install_btn': 'Install & Relaunch',
   'settings.updates_installing': 'Installing...',
   'settings.updates_installed_toast': 'Update {version} installed. Restarting application.',
-  'settings.updates_disabled_dev': 'Self-update is disabled in development builds; download from GitHub Releases or run install.sh.',
+  'settings.updates_disabled_dev': 'Self-update is disabled in development builds; download the latest release from GitHub Releases.',
   'settings.updates_disabled_pkg': 'Managed by {manager}. Upgrade with: {command}',
-  'settings.updates_disabled_readonly': 'Install directory is read-only; download manually or run install.sh.',
+  'settings.updates_disabled_readonly': 'Install directory is read-only; download the update manually from GitHub Releases.',
 
   // HTTP Repeater
   'repeater.title': 'HTTP Repeater',

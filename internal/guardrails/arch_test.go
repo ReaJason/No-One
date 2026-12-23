@@ -1022,7 +1022,6 @@ func TestNoGUIBinaryDecoupledFromMyGo(t *testing.T) {
 	}{
 		{"darwin", "nogui"},
 		{"linux", "nogui"},
-		{"linux", ""},
 		{"windows", "nogui"},
 	}
 	for _, tc := range targets {
@@ -1062,6 +1061,7 @@ func TestNothingKeepsEveryMethod(t *testing.T) {
 		goos string
 	}{
 		{name: "nogui_linux", tags: "nogui", goos: "linux"},
+		{name: "gui_linux", tags: "", goos: "linux"},
 		{name: "default_host", tags: "", goos: ""},
 	}
 	for _, tc := range cases {

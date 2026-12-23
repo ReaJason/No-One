@@ -70,10 +70,10 @@ build-macos *args:
 build-windows *args:
     ./scripts/build-windows.sh "$@"
 
-# 构建 5 平台离线发布压缩包（.zip / .tar.gz + SHA256SUMS.txt）
+# 构建 Linux 原生桌面应用（WebKitGTK，支持 javagen 注入与 tar.gz 归档）
 [group('build')]
-build-release *args:
-    ./scripts/build-cross-platform.sh "$@"
+build-linux *args:
+    ./scripts/build-linux.sh "$@"
 
 # 生成应用内更新与 SHA256SUMS 离线签名的 Ed25519 密钥对
 [group('build')]

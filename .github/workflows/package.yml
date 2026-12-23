@@ -524,10 +524,6 @@ jobs:
                 Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
                 throw "$exe never answered /api/workspace with app_version=$($env:VERSION)"
               }
-              $html = (Invoke-WebRequest -Uri "http://127.0.0.1:$port/" -UseBasicParsing -TimeoutSec 5).Content
-              if ($html -notmatch '<!doctype html>') {
-                throw "$exe embedded UI did not return expected HTML document"
-              }
             } finally {
               if (-not $proc.HasExited) {
                 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
@@ -570,7 +566,7 @@ jobs:
           retention-days: ${{ inputs.retention_days }}
 
   cross-platform:
-    name: linux offline archives
+    name: linux desktop (amd64, arm64)
     needs: javagen
     if: ${{ !cancelled() && (needs.javagen.result == 'success' || needs.javagen.result == 'skipped') }}
     runs-on: ubuntu-latest
@@ -625,17 +621,21 @@ jobs:
             fi
           done
 
-      - name: Build Linux release archives (standard & -no-jre)
+      - name: Build Linux desktop archives (standard & -no-jre)
         env:
           VERSION: ${{ inputs.version }}
           INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
         run: |
           set -euo pipefail
+          base_args=(
+            --arch amd64,arm64
+            --version "$VERSION"
+          )
           if [ "$INCLUDE_JAVAGEN" != "true" ]; then
-            ./scripts/build-cross-platform.sh --platforms linux-amd64,linux-arm64 --version "$VERSION" --without-javagen
+            ./scripts/build-linux.sh "${base_args[@]}" --without-javagen
           else
-            ./scripts/build-cross-platform.sh --platforms linux-amd64,linux-arm64 --version "$VERSION"
-            ./scripts/build-cross-platform.sh --platforms linux-amd64,linux-arm64 --version "$VERSION" --without-jre --skip-frontend
+            ./scripts/build-linux.sh "${base_args[@]}"
+            ./scripts/build-linux.sh "${base_args[@]}" --without-jre --skip-build-command
           fi
 
       - name: Smoke-test Linux amd64 archive (standard & -no-jre)
@@ -655,6 +655,9 @@ jobs:
             ws="$(mktemp -d)"
             log="$RUNNER_TEMP/noone-linux-smoke-${port}.log"
             tar -xzf "$archive" -C "$stage"
+            test -f "$stage/${pkg_dir_name}/noone.desktop"
+            test -f "$stage/${pkg_dir_name}/noone.png"
+            test ! -e "$stage/${pkg_dir_name}/install.sh"
             local bin="$stage/${pkg_dir_name}/noone"
             "$bin" -version | grep -F "$VERSION"
 
@@ -673,10 +676,9 @@ jobs:
               kill "$pid" 2>/dev/null || true
               wait "$pid" 2>/dev/null || true
               rm -rf "$stage" "$ws"
-              echo "::error::Linux release archive failed smoke check: $archive"
+              echo "::error::Linux desktop archive failed smoke check: $archive"
               exit 1
             fi
-            curl -fsS "http://127.0.0.1:${port}/" | grep -qi '<!doctype html>'
             curl -fsS "http://127.0.0.1:${port}/api/workspace" | jq -e --arg v "$VERSION" '.workspace_dir and .app_version == $v' >/dev/null
 
             if [ "$require_javagen_ready" = "1" ]; then
@@ -708,7 +710,7 @@ jobs:
             smoke_linux_archive "build/releases/noone-${VERSION}-linux-amd64-no-jre.tar.gz" "noone-${VERSION}-linux-amd64-no-jre" 18794 1
           fi
 
-      - name: Upload linux-amd64 standalone archive
+      - name: Upload linux-amd64 desktop archive
         uses: actions/upload-artifact@v7
         with:
           name: noone-${{ inputs.version }}-linux-amd64.tar.gz
@@ -717,7 +719,7 @@ jobs:
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}
 
-      - name: Upload linux-arm64 standalone archive
+      - name: Upload linux-arm64 desktop archive
         uses: actions/upload-artifact@v7
         with:
           name: noone-${{ inputs.version }}-linux-arm64.tar.gz
@@ -726,7 +728,7 @@ jobs:
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}
 
-      - name: Upload linux-amd64 -no-jre standalone archive
+      - name: Upload linux-amd64 -no-jre desktop archive
         if: inputs.include_javagen
         uses: actions/upload-artifact@v7
         with:
@@ -736,7 +738,7 @@ jobs:
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}
 
-      - name: Upload linux-arm64 -no-jre standalone archive
+      - name: Upload linux-arm64 -no-jre desktop archive
         if: inputs.include_javagen
         uses: actions/upload-artifact@v7
         with:

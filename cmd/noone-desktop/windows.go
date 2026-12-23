@@ -1,4 +1,4 @@
-//go:build !nogui && (darwin || windows)
+//go:build !nogui && (darwin || windows || linux)
 
 package main
 

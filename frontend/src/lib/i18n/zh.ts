@@ -2733,9 +2733,9 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'settings.updates_install_btn': '安装并重启',
   'settings.updates_installing': '安装中...',
   'settings.updates_installed_toast': '已安装版本 {version}，应用即将重启。',
-  'settings.updates_disabled_dev': '开发构建已禁用应用内自更新，请从 GitHub Releases 下载或运行 install.sh。',
+  'settings.updates_disabled_dev': '开发构建已禁用应用内自更新，请从 GitHub Releases 下载最新版本。',
   'settings.updates_disabled_pkg': '由 {manager} 管理，请执行升级命令：{command}',
-  'settings.updates_disabled_readonly': '安装目录不可写，请手动下载或运行 install.sh 更新。',
+  'settings.updates_disabled_readonly': '安装目录不可写，请从 GitHub Releases 手动下载更新。',
 
   // HTTP 调试器
   'repeater.title': 'HTTP 调试器',

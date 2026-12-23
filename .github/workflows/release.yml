@@ -140,14 +140,11 @@ jobs:
           pattern: 'noone-*'
           merge-multiple: true
 
-      - name: Stage installer script, verify package counts, and generate SHA256SUMS.txt
+      - name: Verify package counts and generate SHA256SUMS.txt
         env:
           INCLUDE_JAVAGEN: ${{ needs.prepare.outputs.include_javagen }}
         run: |
           set -euo pipefail
-          cp scripts/install.sh dist/install.sh
-          chmod +x dist/install.sh
-
           cd dist
           rm -f SHA256SUMS.txt SHA256SUMS.txt.sig
           shopt -s nullglob
@@ -162,8 +159,7 @@ jobs:
             exit 1
           fi
 
-          all_files=("${pkg_files[@]}" install.sh)
-          LC_ALL=C printf '%s\n' "${all_files[@]}" | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
+          LC_ALL=C printf '%s\n' "${pkg_files[@]}" | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Sign SHA256SUMS.txt with Ed25519 update key
@@ -228,11 +224,11 @@ jobs:
             if [ "$INCLUDE_JAVAGEN" = "true" ]; then
               echo "| OS & Architecture / 系统与架构 | Recommended (Standard, bundled JRE) / 推荐下载（标准版，内置 JRE） | Lightweight (\`-no-jre\`, host JDK 8+) / 轻量版 | Install & Launch / 安装与启动 |"
               echo "| --- | --- | --- | --- |"
-              echo "| **macOS (Apple Silicon: M1–M4, arm64)** | \`noone-${VERSION}-arm64.dmg\` | \`noone-${VERSION}-arm64-no-jre.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` (or use \`install.sh\` below) |"
-              echo "| **macOS (Intel x86_64, amd64)** | \`noone-${VERSION}-amd64.dmg\` | \`noone-${VERSION}-amd64-no-jre.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` (or use \`install.sh\` below) |"
-              echo "| **Windows 10/11 (x64 Desktop Portable)** | \`noone-${VERSION}-windows-amd64.zip\` | \`noone-${VERSION}-windows-amd64-no-jre.zip\` | Extract to any writable folder and run \`NoOne.exe\` (requires Edge WebView2 runtime; also supports \`-headless\`) |"
-              echo "| **Linux (x86_64 / amd64)** | \`noone-${VERSION}-linux-amd64.tar.gz\` | \`noone-${VERSION}-linux-amd64-no-jre.tar.gz\` | Extract and run \`./noone -headless\`, or install via \`install.sh\` below |"
-              echo "| **Linux (ARM64 / aarch64)** | \`noone-${VERSION}-linux-arm64.tar.gz\` | \`noone-${VERSION}-linux-arm64-no-jre.tar.gz\` | Extract and run \`./noone -headless\`, or install via \`install.sh\` below |"
+              echo "| **macOS (Apple Silicon: M1–M4, arm64)** | \`noone-${VERSION}-arm64.dmg\` | \`noone-${VERSION}-arm64-no-jre.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` |"
+              echo "| **macOS (Intel x86_64, amd64)** | \`noone-${VERSION}-amd64.dmg\` | \`noone-${VERSION}-amd64-no-jre.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` |"
+              echo "| **Windows 10/11 (x64 Desktop Portable)** | \`noone-${VERSION}-windows-amd64.zip\` | \`noone-${VERSION}-windows-amd64-no-jre.zip\` | Extract to any writable folder and run \`NoOne.exe\` (requires Edge WebView2 runtime) |"
+              echo "| **Linux (x86_64 / amd64)** | \`noone-${VERSION}-linux-amd64.tar.gz\` | \`noone-${VERSION}-linux-amd64-no-jre.tar.gz\` | Extract to any writable folder and run \`./noone\` (requires GTK 4.14+ & WebKitGTK 6.0) |"
+              echo "| **Linux (ARM64 / aarch64)** | \`noone-${VERSION}-linux-arm64.tar.gz\` | \`noone-${VERSION}-linux-arm64-no-jre.tar.gz\` | Extract to any writable folder and run \`./noone\` (requires GTK 4.14+ & WebKitGTK 6.0) |"
               echo ""
               echo "- **Standard（推荐 / 默认）**：内置对应平台最小化 \`jlink\` JRE，零外部依赖，开箱支持全部 Java 高级连接器生成能力。"
               echo "- **Lightweight（\`-no-jre\`）**：体积约减半，适用于本机已安装 **JDK 8+** 的环境（自动识别宿主机 JDK，亦可在「Settings -> Workspace」手动指定路径）。"
@@ -240,31 +236,19 @@ jobs:
             else
               echo "| OS & Architecture / 系统与架构 | Artifact / 下载文件 | Install & Launch / 安装与启动 |"
               echo "| --- | --- | --- |"
-              echo "| **macOS (Apple Silicon: M1–M4, arm64)** | \`noone-${VERSION}-arm64.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` (or use \`install.sh\` below) |"
-              echo "| **macOS (Intel x86_64, amd64)** | \`noone-${VERSION}-amd64.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` (or use \`install.sh\` below) |"
-              echo "| **Windows 10/11 (x64 Desktop Portable)** | \`noone-${VERSION}-windows-amd64.zip\` | Extract to any writable folder and run \`NoOne.exe\` (requires Edge WebView2 runtime; also supports \`-headless\`) |"
-              echo "| **Linux (x86_64 / amd64)** | \`noone-${VERSION}-linux-amd64.tar.gz\` | Extract and run \`./noone -headless\`, or install via \`install.sh\` below |"
-              echo "| **Linux (ARM64 / aarch64)** | \`noone-${VERSION}-linux-arm64.tar.gz\` | Extract and run \`./noone -headless\`, or install via \`install.sh\` below |"
+              echo "| **macOS (Apple Silicon: M1–M4, arm64)** | \`noone-${VERSION}-arm64.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` |"
+              echo "| **macOS (Intel x86_64, amd64)** | \`noone-${VERSION}-amd64.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` |"
+              echo "| **Windows 10/11 (x64 Desktop Portable)** | \`noone-${VERSION}-windows-amd64.zip\` | Extract to any writable folder and run \`NoOne.exe\` (requires Edge WebView2 runtime) |"
+              echo "| **Linux (x86_64 / amd64)** | \`noone-${VERSION}-linux-amd64.tar.gz\` | Extract to any writable folder and run \`./noone\` (requires GTK 4.14+ & WebKitGTK 6.0) |"
+              echo "| **Linux (ARM64 / aarch64)** | \`noone-${VERSION}-linux-arm64.tar.gz\` | Extract to any writable folder and run \`./noone\` (requires GTK 4.14+ & WebKitGTK 6.0) |"
               echo ""
               echo "- Bundled runtime: BuiltinProvider-only (\`--without-javagen\`)."
               echo ""
             fi
-            echo "### Quick Install via Terminal / 终端一键安装 (macOS & Linux)"
-            echo ""
-            echo "\`\`\`bash"
-            echo "# Standard (bundled minimal JRE, auto-detects OS/arch and verifies SHA-256)"
-            echo "curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${REF}/install.sh | bash -s -- --version ${REF}"
-            if [ "$INCLUDE_JAVAGEN" = "true" ]; then
-              echo ""
-              echo "# Lightweight (-no-jre, requires host JDK 8+ or custom path in Settings -> Workspace)"
-              echo "curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${REF}/install.sh | bash -s -- --version ${REF} --no-jre"
-            fi
-            echo "\`\`\`"
-            echo ""
             if [ "$MACOS_SIGNED" != "true" ] || [ "$MACOS_NOTARIZED" != "true" ]; then
               echo "### macOS Gatekeeper Note / macOS 首次启动说明"
               echo ""
-              echo "This release is ad-hoc signed without Apple notarization. Installing via \`install.sh\` above avoids browser quarantine flags. If you download the \`.dmg\` with a browser and macOS reports the app cannot be opened or is damaged, clear the quarantine attribute after dragging \`NoOne.app\` into \`/Applications\`:"
+              echo "This release is ad-hoc signed without Apple notarization. If macOS reports the app cannot be opened or is damaged after downloading the \`.dmg\`, clear the quarantine attribute after dragging \`NoOne.app\` into \`/Applications\`:"
               echo ""
               echo "\`\`\`bash"
               echo "xattr -cr /Applications/NoOne.app"

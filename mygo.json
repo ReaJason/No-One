@@ -27,7 +27,6 @@
       "Development",
       "Utility"
     ],
-    "webview": false,
     "formats": []
   },
   "macos": {

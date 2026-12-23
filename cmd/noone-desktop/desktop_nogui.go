@@ -1,4 +1,4 @@
-//go:build nogui || (!darwin && !windows)
+//go:build nogui || (!darwin && !windows && !linux)
 
 package main
 
@@ -36,8 +36,7 @@ func openSystemBrowser(targetURL string) error {
 	return cmd.Start()
 }
 
-// runDesktopApp launches the cross-platform loopback web UI in the user's default browser
-// for Windows/Linux/nogui standalone binaries so users can double-click to start without CLI flags.
+// runDesktopApp launches the loopback web UI in the system browser when built with -tags nogui.
 func runDesktopApp(cfg desktopRunConfig) error {
 	fmt.Printf("NoOne Control UI ready at %s\n", cfg.uiURL)
 	if err := openSystemBrowser(cfg.uiURL); err != nil {

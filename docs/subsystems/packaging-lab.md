@@ -8,7 +8,7 @@
 
 - 公共字段：`name`、`slug`、`identifier`、`version`、`copyright`、`publisher`、`license`、`icon`。当前 `icon` 指向仓库根目录的 `app_icon.png`（2048×2048 正方形 RGBA PNG）。
 - Windows：`windows.displayName`、`windows.installDirName`、`windows.certificate`、`windows.signCommand`、`windows.timestampUrl`、`windows.installerInclude`。
-- Linux：`linux.comment`、`linux.categories`、`linux.webview`（当前为 `false`）、`linux.formats`（当前为空数组，不生成 deb/rpm/PKGBUILD）、`linux.maintainer`、`linux.depends`。
+- Linux：`linux.comment`、`linux.categories`（默认启用 `mygo` 原生 WebKitGTK 桌面视图）、`linux.formats`（当前为空数组，不生成 deb/rpm/PKGBUILD）、`linux.maintainer`、`linux.depends`。
 - macOS：`macos.minimumSystemVersion`、`macos.infoPlist`、`macos.icon`、`macos.entitlements`、`macos.helperEntitlements`、`macos.formats`、`macos.notarize`。
 
 `packaging/windows/winres.json` 是 Windows PE 资源声明模板，由 `scripts/tools/packaging` 在构建前渲染：
@@ -35,19 +35,17 @@
 
 `scripts/lib/packaging.sh` 提供平台归一化、版本校验、ZIP 创建与条目校验、macOS bundle 校验、JRE/JavaGen 载荷校验、PE 校验调用等共享函数。三个构建脚本都调用 `validate_release_version`，版本须以数字开头并仅包含字母、数字、`.`、`+`、`-`。
 
-### 离线五平台归档
+### Linux 桌面应用
 
-`./scripts/build-cross-platform.sh [options]` 生成零 CGO 的 `nogui,embedui` 单包：
+`./scripts/build-linux.sh [options]` 通过 `go tool mygo build` 构建零 CGO 的 Linux 原生桌面应用（GTK 4.14+ 与 WebKitGTK 6.0）：
 
-- Windows 构建前通过 `scripts/tools/packaging` 生成图标与 `.syso`，编译后校验 PE 资源并删除临时 `.syso`。
-- Linux 包内写入 `<bin>.desktop` 与 512×512 `<bin>.png`。
-- 输出目录默认 `build/releases`，文件名 `noone-<version>-<os>-<arch>.zip`（Windows）或 `.tar.gz`（Linux 与 macOS），并生成覆盖目录内全部归档的 `SHA256SUMS.txt`。
-- 启用 javagen 时，标准模式按目标平台注入匹配的 `javagen/` 与 `jre/`；`--without-jre` 生成 `-no-jre` 轻量归档（保留 `javagen-cli.jar`、`lib/` 与 `manifest.json`，排除 `jre/`，运行时自动发现宿主机 JDK 8+ 或读取工作区配置路径）；`--without-javagen` 生成 BuiltinProvider-only 包。所有归档均内置根目录 `THIRD_PARTY_NOTICES`。
-- 二进制通过 `-ldflags` 注入 `noone/internal/buildinfo.Version` 与 `Commit`，支持 `-version` 参数与 `/api/workspace` 返回构建版本信息。
+- 支持 `--arch amd64,arm64`，启用 javagen 时标准模式按目标架构注入匹配的 `javagen/` 与 `jre/`；`--without-jre` 生成 `-no-jre` 轻量归档（保留 `javagen-cli.jar`、`lib/` 与 `manifest.json`，排除 `jre/`，运行时自动发现宿主机 JDK 8+ 或读取工作区配置路径）；`--without-javagen` 生成 BuiltinProvider-only 包。
+- 构建完成后剔除 `mygo build` 自带生成的 `install.sh` 与平铺归档，校验 ELF64 架构头与 `javagen/`，通过 `scripts/tools/packaging linux-assets` 生成 `noone.desktop` 与 512×512 `noone.png`，并封装为 `<out>/releases/noone-<version>-linux-<arch>[-no-jre].tar.gz`（内置根目录 `THIRD_PARTY_NOTICES`）。
+- 传入 `--without-jre` 时产物隔离构建于 `<out>/no-jre/` 并输出 `-no-jre` 后缀归档。
 
 ### Windows 桌面应用
 
-`./scripts/build-windows.sh [options]` 通过 `go tool mygo build` 构建 WebView2 GUI 应用（同时支持 `-headless` 模式）：
+`./scripts/build-windows.sh [options]` 通过 `go tool mygo build` 构建 WebView2 GUI 应用：
 
 - 资源生成与 PE 校验流程复用 `scripts/tools/packaging`；`--installer` 按需保留 mygo 的 NSIS 安装器（默认关闭，CI 发布不产出），安装器生成需要 Windows 或本机 `makensis`。
 - `--zip` 将桌面应用目录打包为 `<out>/<slug>-<version>-windows-<arch>.zip`（`--without-jre` 时输出 `-no-jre.zip`），ZIP 内排除 setup 安装器并校验主程序与 javagen 必需条目。
@@ -57,7 +55,7 @@
 
 `./scripts/build-macos.sh [options]` 负责构建、校验、签名、公证、装订与打包：
 
-- 调用 mygo 时固定传入 `-skip-notarize`，公证、装订由脚本统一执行；默认仅输出 `.dmg`（应用内自更新与 `scripts/install.sh` 均直接通过 `hdiutil` 挂载解包 `.dmg`），ZIP 归档仅在显式传入 `--zip` 时生成。
+- 调用 mygo 时固定传入 `-skip-notarize`，公证、装订由脚本统一执行；默认仅输出 `.dmg`（应用内自更新直接通过 `hdiutil` 挂载解包 `.dmg`），ZIP 归档仅在显式传入 `--zip` 时生成。
 - 校验 `Info.plist` 版本/标识符/可执行文件、`AppIcon.icns`、javagen/JRE、`codesign --verify --deep --strict`、嵌套 JRE 的 `java`、`jspawnhelper`、`.dylib` 签名，以及本机 JVM 启动。
 - DMG 经 `hdiutil verify` 与签名校验；公证时提交 DMG（`--skip-dmg` 时先用 `ditto` 生成临时 ZIP 再提交），调用 `notarytool submit --wait --timeout 30m`，状态非 `Accepted` 时输出 `notarytool log` 并失败；装订 DMG 与 `.app` 按 5 次重试，全部成功时执行 `spctl` 评估，装订失败时回退 `codesign --verify`。
 - 产物路径：`<out>/darwin-<arch>/<name>.app`、`<out>/darwin-<arch>/<slug>-<version>-<arch>.dmg`（传入 `--zip` 时额外输出 `<slug>-<version>-darwin-<arch>.zip`）；传入 `--without-jre` 时产物隔离构建于 `<out>/no-jre/` 并输出 `-no-jre` 后缀的 DMG。
@@ -92,12 +90,12 @@
 
 - 输入：`version`、`include_javagen`、`retention_days`、`sign_artifacts`。
 - 可选 Secrets：macOS 签名/公证 Secrets 与 `WINDOWS_CERTIFICATE_PFX`、`WINDOWS_CERTIFICATE_PASSWORD`。
-- 任务：`javagen`（按需构建并上传 `javagen-payload`、`javagen-jres`）、`macos`（arm64/amd64 矩阵，调用 `build-macos.sh --skip-zip`，仅上传 DMG）、`windows-desktop`（调用 `build-windows.sh --zip`，原生校验嵌入式前端与 HTTP 冒烟并上传 `noone-<version>-windows-amd64[-no-jre].zip`）、`cross-platform`（仅构建 `linux-amd64,linux-arm64` 离线归档、Linux 启动冒烟与逐文件上传）。
+- 任务：`javagen`（按需构建并上传 `javagen-payload`、`javagen-jres`）、`macos`（arm64/amd64 矩阵，调用 `build-macos.sh --skip-zip`，仅上传 DMG）、`windows-desktop`（调用 `build-windows.sh --zip`，原生校验 PE 资源与无头 API 冒烟并上传 `noone-<version>-windows-amd64[-no-jre].zip`）、`cross-platform`（调用 `build-linux.sh` 构建 `linux-amd64,linux-arm64` 原生桌面归档、Linux 无头 API 冒烟与逐文件上传）。
 - 产物命名：每个交付文件独立上传为单个 artifact，artifact 名称与最终交付文件名完全一致（`noone-<version>-<arch>[-no-jre].dmg`、`noone-<version>-windows-amd64[-no-jre].zip`、`noone-<version>-linux-<arch>[-no-jre].tar.gz`，不附加嵌套子目录且设置 `compression-level: 0`）；`release.yml` 的 `publish` 阶段通过 `pattern: 'noone-*'` + `merge-multiple: true` 平铺汇聚到 `dist/`。签名步骤受 `sign_artifacts` 控制，`false` 时始终 ad-hoc/未签名。
 
 调用方：
 
-- `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 通过 `pattern: 'noone-*'` 汇聚全部单文件产物与 `install.sh`，校验产物总数（10 个双变体包或 5 个无 javagen 包），生成 `SHA256SUMS.txt` 并在配置 `NOONE_UPDATE_SIGNING_KEY` 时使用 `-version`/`-sums`/`-out` 参数生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick -channel stable -allow-empty` 计算 `latest`，生成含按系统与架构下载指南的 Release 说明并通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh` 更新 `channels` 孤儿分支的 `stable.json` 与 `preview.json`。
+- `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 通过 `pattern: 'noone-*'` 汇聚全部单文件桌面产物，校验产物总数（10 个双变体包或 5 个无 javagen 包），生成 `SHA256SUMS.txt` 并在配置 `NOONE_UPDATE_SIGNING_KEY` 时使用 `-version`/`-sums`/`-out` 参数生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick -channel stable -allow-empty` 计算 `latest`，生成含按系统与架构下载指南的 Release 说明并通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh` 更新 `channels` 孤儿分支的 `stable.json` 与 `preview.json`。
 - `.github/workflows/channels.yml`：监听 Release `published/edited/deleted/prereleased/released` 事件及手动触发，保持 `channels` 分支清单与 GitHub Releases 同步。
 - `.github/workflows/build-artifacts.yml`：手动触发构建产物，版本默认读取 `mygo.json`，`sign_artifacts: false`，不传递 Secrets，产物保留 3 天，不发布 Release。
 
@@ -140,7 +138,7 @@
 - `CGO_ENABLED=0 go vet ./scripts/tools/packaging`
 - `CGO_ENABLED=0 go test -count=1 ./scripts/tools/packaging`
 - `just check`（包含 `gofmt`、Go 单测含打包工具、`go vet`、golangci-lint、前端检查与构建）
-- 构建入口：`./scripts/build-cross-platform.sh --help`、`./scripts/build-windows.sh --help`、`./scripts/build-macos.sh --help`。
+- 构建入口：`./scripts/build-linux.sh --help`、`./scripts/build-windows.sh --help`、`./scripts/build-macos.sh --help`。
 
 ## Windows IIS 提权实验台
 
