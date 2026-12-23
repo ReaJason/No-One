@@ -758,13 +758,15 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
     const pubJwk = publicKey.export({ format: 'jwk' });
     const testPubKeyBase64 = Buffer.from(pubJwk.x!, 'base64url').toString('base64');
 
-    const goOS = process.platform === 'win32' ? 'windows' : process.platform;
     const goArch = process.arch === 'arm64' ? 'arm64' : 'amd64';
-    const archiveExt = goOS === 'windows' ? 'zip' : 'tar.gz';
     const sumsContent =
       [
-        `${'a'.repeat(64)}  noone-9.9.0-rc.1-${goOS}-${goArch}.${archiveExt}`,
-        `${'b'.repeat(64)}  noone-9.9.0-rc.1-${goOS}-${goArch}-no-jre.${archiveExt}`,
+        `${'a'.repeat(64)}  noone-9.9.0-rc.1-${goArch}.dmg`,
+        `${'b'.repeat(64)}  noone-9.9.0-rc.1-${goArch}-no-jre.dmg`,
+        `${'c'.repeat(64)}  noone-9.9.0-rc.1-windows-${goArch}.zip`,
+        `${'d'.repeat(64)}  noone-9.9.0-rc.1-windows-${goArch}-no-jre.zip`,
+        `${'e'.repeat(64)}  noone-9.9.0-rc.1-linux-${goArch}.tar.gz`,
+        `${'f'.repeat(64)}  noone-9.9.0-rc.1-linux-${goArch}-no-jre.tar.gz`,
       ].join('\n') + '\n';
     const sumsSig =
       crypto

@@ -31,7 +31,7 @@ func TestUpdateKeygenSignAndVerify(t *testing.T) {
 	dir := t.TempDir()
 	sumsPath := filepath.Join(dir, "SHA256SUMS.txt")
 	sigPath := filepath.Join(dir, "SHA256SUMS.txt.sig")
-	if err := os.WriteFile(sumsPath, []byte("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  noone-0.1.0-alpha.1-darwin-arm64.zip\n"), 0o644); err != nil {
+	if err := os.WriteFile(sumsPath, []byte("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  noone-0.1.0-alpha.1-arm64.dmg\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 

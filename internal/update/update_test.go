@@ -16,10 +16,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func buildTarGzBytes(t *testing.T, files map[string][]byte) []byte {
@@ -76,8 +78,8 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 	pubB64 := base64.StdEncoding.EncodeToString(pub)
 
 	previewVersion := "0.1.0-beta.2"
-	assetStandard := "noone-0.1.0-beta.2-darwin-arm64.zip"
-	assetNoJRE := "noone-0.1.0-beta.2-darwin-arm64-no-jre.zip"
+	assetStandard := "noone-0.1.0-beta.2-arm64.dmg"
+	assetNoJRE := "noone-0.1.0-beta.2-arm64-no-jre.dmg"
 	stdBytes := buildZipBytes(t, map[string][]byte{"NoOne.app/Contents/MacOS/NoOne": []byte("new-std")})
 	noJREBytes := buildZipBytes(t, map[string][]byte{"NoOne.app/Contents/MacOS/NoOne": []byte("new-no-jre")})
 
@@ -189,6 +191,26 @@ func TestSignedFeedCheckAndVariantSelection(t *testing.T) {
 	if err != nil || !resStable.NoRelease {
 		t.Fatalf("expected NoRelease on empty stable channel, got res=%+v err=%v", resStable, err)
 	}
+
+	assetCases := []struct {
+		target InstallTarget
+		want   string
+	}{
+		{InstallTarget{OS: "darwin", Arch: "arm64", Surface: SurfaceMacOSApp, BundledJRE: true}, "noone-0.1.0-beta.2-arm64.dmg"},
+		{InstallTarget{OS: "darwin", Arch: "arm64", Surface: SurfaceMacOSApp, BundledJRE: false}, "noone-0.1.0-beta.2-arm64-no-jre.dmg"},
+		{InstallTarget{OS: "darwin", Arch: "amd64", Surface: SurfaceMacOSApp, BundledJRE: true}, "noone-0.1.0-beta.2-amd64.dmg"},
+		{InstallTarget{OS: "darwin", Arch: "amd64", Surface: SurfaceStandalone, BundledJRE: false}, "noone-0.1.0-beta.2-amd64-no-jre.dmg"},
+		{InstallTarget{OS: "windows", Arch: "amd64", Surface: SurfaceWindowsDesktop, BundledJRE: true}, "noone-0.1.0-beta.2-windows-amd64.zip"},
+		{InstallTarget{OS: "windows", Arch: "amd64", Surface: SurfaceWindowsDesktop, BundledJRE: false}, "noone-0.1.0-beta.2-windows-amd64-no-jre.zip"},
+		{InstallTarget{OS: "windows", Arch: "amd64", Surface: SurfaceStandalone, BundledJRE: true}, "noone-0.1.0-beta.2-windows-amd64.zip"},
+		{InstallTarget{OS: "linux", Arch: "amd64", Surface: SurfaceStandalone, BundledJRE: true}, "noone-0.1.0-beta.2-linux-amd64.tar.gz"},
+		{InstallTarget{OS: "linux", Arch: "arm64", Surface: SurfaceStandalone, BundledJRE: false}, "noone-0.1.0-beta.2-linux-arm64-no-jre.tar.gz"},
+	}
+	for _, tc := range assetCases {
+		if got := tc.target.ExpectedAssetName(previewVersion); got != tc.want {
+			t.Fatalf("ExpectedAssetName(%+v) = %q, want %q", tc.target, got, tc.want)
+		}
+	}
 }
 
 func TestStandaloneArchiveInstallAndCleanup(t *testing.T) {
@@ -208,10 +230,10 @@ func TestStandaloneArchiveInstallAndCleanup(t *testing.T) {
 	}
 
 	ver := "0.1.0-beta.3"
-	assetName := "noone-" + ver + "-" + runtime.GOOS + "-" + runtime.GOARCH + "-no-jre.tar.gz"
+	assetName := "noone-" + ver + "-linux-amd64-no-jre.tar.gz"
 	archiveBytes := buildTarGzBytes(t, map[string][]byte{
-		"noone-" + ver + "-" + runtime.GOOS + "-" + runtime.GOARCH + "-no-jre/noone":                   []byte("new-binary-v3"),
-		"noone-" + ver + "-" + runtime.GOOS + "-" + runtime.GOARCH + "-no-jre/javagen/javagen-cli.jar": []byte("new-jar-v3"),
+		"noone-" + ver + "-linux-amd64-no-jre/noone":                   []byte("new-binary-v3"),
+		"noone-" + ver + "-linux-amd64-no-jre/javagen/javagen-cli.jar": []byte("new-jar-v3"),
 	})
 	sum := sha256.Sum256(archiveBytes)
 	archiveSHA := hex.EncodeToString(sum[:])
@@ -225,7 +247,7 @@ func TestStandaloneArchiveInstallAndCleanup(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	target := detectInstallTargetFor(runtime.GOOS, runtime.GOARCH, oldExe, false, "0.1.0-beta.2")
+	target := detectInstallTargetFor("linux", "amd64", oldExe, false, "0.1.0-beta.2")
 	if !target.CanSelfUpdate || target.BundledJRE {
 		t.Fatalf("unexpected detected target: %+v", target)
 	}
@@ -286,4 +308,104 @@ func TestDetectPackageManagers(t *testing.T) {
 	if nx.CanSelfUpdate || nx.ManagedBy != "nix" {
 		t.Fatalf("expected nix detection, got %+v", nx)
 	}
+	macStandalone := detectInstallTargetFor("darwin", "arm64", filepath.Join(t.TempDir(), "noone"), false, "0.1.0")
+	if macStandalone.CanSelfUpdate || macStandalone.SelfUpdateDisabledReason != "dev_build" {
+		t.Fatalf("expected standalone macOS binary self-update disabled, got %+v", macStandalone)
+	}
+}
+
+func TestMacOSDMGInstall(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("DMG extraction test requires macOS hdiutil")
+	}
+
+	srcDir := t.TempDir()
+	newAppMacOS := filepath.Join(srcDir, "NoOne.app", "Contents", "MacOS")
+	if err := os.MkdirAll(newAppMacOS, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newAppMacOS, "NoOne"), []byte("new-dmg-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "NoOne.app", "Contents", "Info.plist"), []byte("<plist></plist>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ver := "0.1.0-beta.4"
+	assetName := "noone-" + ver + "-" + runtime.GOARCH + "-no-jre.dmg"
+	dmgPath := filepath.Join(t.TempDir(), assetName)
+	if out, err := exec.Command("hdiutil", "create", "-volname", "NoOne", "-srcfolder", srcDir, "-ov", "-format", "UDZO", dmgPath).CombinedOutput(); err != nil {
+		t.Fatalf("hdiutil create failed: %s (%v)", strings.TrimSpace(string(out)), err)
+	}
+	dmgBytes, err := os.ReadFile(dmgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(dmgBytes)
+	dmgSHA := hex.EncodeToString(sum[:])
+
+	appsDir := t.TempDir()
+	targetApp := filepath.Join(appsDir, "NoOne.app")
+	oldExe := filepath.Join(targetApp, "Contents", "MacOS", "NoOne")
+	if err := os.MkdirAll(filepath.Dir(oldExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldExe, []byte("old-app-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, assetName) {
+			_, _ = w.Write(dmgBytes)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	target := detectInstallTargetFor("darwin", runtime.GOARCH, oldExe, true, "0.1.0-beta.3")
+	if target.Surface != SurfaceMacOSApp || !target.CanSelfUpdate || target.BundledJRE {
+		t.Fatalf("unexpected macOS app target: %+v", target)
+	}
+
+	sleepCmd := exec.Command("sleep", "0.2")
+	if err := sleepCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	sleepDone := make(chan struct{})
+	go func() {
+		_ = sleepCmd.Wait()
+		close(sleepDone)
+	}()
+	defer func() { <-sleepDone }()
+
+	res, err := Install(context.Background(), InstallOptions{
+		CheckResult: &CheckResult{
+			LatestVersion: ver,
+			AssetName:     assetName,
+			AssetURL:      srv.URL + "/" + assetName,
+			AssetSHA256:   dmgSHA,
+		},
+		Target:             target,
+		Relaunch:           false,
+		AppPID:             sleepCmd.Process.Pid,
+		SkipCodeSignVerify: true,
+	})
+	if err != nil {
+		t.Fatalf("Install macOS DMG failed: %v", err)
+	}
+	if !res.StagedAfterExit || res.InstalledVersion != ver {
+		t.Fatalf("unexpected InstallResult: %+v", res)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		got, rErr := os.ReadFile(oldExe)
+		if rErr == nil && string(got) == "new-dmg-binary" {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	got, rErr := os.ReadFile(oldExe)
+	t.Fatalf("timed out waiting for macOS DMG swap: content=%q err=%v", string(got), rErr)
 }

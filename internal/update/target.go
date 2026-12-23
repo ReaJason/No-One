@@ -108,6 +108,9 @@ func detectInstallTargetFor(goos, goarch, exePath string, desktopGUI bool, curre
 	case !buildinfo.IsReleased(currentVersion):
 		target.CanSelfUpdate = false
 		target.SelfUpdateDisabledReason = "dev_build"
+	case goos == "darwin" && target.Surface != SurfaceMacOSApp:
+		target.CanSelfUpdate = false
+		target.SelfUpdateDisabledReason = "dev_build"
 	case target.ManagedBy != "":
 		target.CanSelfUpdate = false
 		target.SelfUpdateDisabledReason = "package_manager"
@@ -127,17 +130,13 @@ func (t InstallTarget) ExpectedAssetName(version string) string {
 	if t.BundledJRE {
 		suffix = ""
 	}
-	switch t.Surface {
-	case SurfaceMacOSApp:
-		return fmt.Sprintf("noone-%s-darwin-%s%s.zip", ver, t.Arch, suffix)
-	case SurfaceWindowsDesktop:
-		return fmt.Sprintf("noone-%s-windows-%s-desktop%s.zip", ver, t.Arch, suffix)
-	default:
-		if t.OS == "windows" {
-			return fmt.Sprintf("noone-%s-windows-%s%s.zip", ver, t.Arch, suffix)
-		}
-		return fmt.Sprintf("noone-%s-%s-%s%s.tar.gz", ver, t.OS, t.Arch, suffix)
+	if t.Surface == SurfaceMacOSApp || t.OS == "darwin" {
+		return fmt.Sprintf("noone-%s-%s%s.dmg", ver, t.Arch, suffix)
 	}
+	if t.Surface == SurfaceWindowsDesktop || t.OS == "windows" {
+		return fmt.Sprintf("noone-%s-windows-%s%s.zip", ver, t.Arch, suffix)
+	}
+	return fmt.Sprintf("noone-%s-%s-%s%s.tar.gz", ver, t.OS, t.Arch, suffix)
 }
 
 func macOSAppBundleFromExecutable(exePath string) (string, bool) {

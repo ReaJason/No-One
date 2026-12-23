@@ -29,7 +29,7 @@
 | `update-keygen` | 输出参数 | 生成离线 Ed25519 更新签名密钥对（Base64 私钥与公钥） |
 | `update-sign` | `SHA256SUMS.txt`、`NOONE_UPDATE_SIGNING_KEY` | 生成分离签名 `SHA256SUMS.txt.sig` |
 | `update-verify` | `SHA256SUMS.txt`、`.sig`、公钥 | 校验 Ed25519 分离签名 |
-| `semver-pick` | 标准输入标签列表、`-allow-prerelease` | 按 SemVer 2.0 规则选出最高版本标签 |
+| `semver-pick` | 标准输入标签列表、`-channel`、`-allow-empty` | 按 SemVer 2.0 规则选出指定通道最高版本标签 |
 
 ## 构建脚本与产物
 
@@ -47,22 +47,21 @@
 
 ### Windows 桌面应用
 
-`./scripts/build-windows.sh [options]` 通过 `go tool mygo build` 构建 WebView2 GUI 应用：
+`./scripts/build-windows.sh [options]` 通过 `go tool mygo build` 构建 WebView2 GUI 应用（同时支持 `-headless` 模式）：
 
-- 资源生成与 PE 校验流程复用 `scripts/tools/packaging`；`--installer` 保留 mygo 的 NSIS 安装器，安装器生成需要 Windows 或本机 `makensis`，Windows runner 可自动下载固定版本 NSIS 3.13 并校验 SHA-256。
-- `--zip` 将桌面应用目录打包为 `<out>/<slug>-<version>-windows-<arch>-desktop.zip`，ZIP 内排除 setup 安装器并校验主程序与 javagen 必需条目。
-- 产物路径：`<out>/windows-<arch>/<name>.exe`、`<out>/windows-<arch>/<slug>-setup-<version>-<arch>.exe`（启用 `--installer`）、`<out>/<slug>-<version>-windows-<arch>-desktop.zip`（启用 `--zip`）；传入 `--without-jre` 时产物隔离构建于 `<out>/no-jre/` 并输出 `-no-jre` 后缀的安装器与桌面 ZIP。
+- 资源生成与 PE 校验流程复用 `scripts/tools/packaging`；`--installer` 按需保留 mygo 的 NSIS 安装器（默认关闭，CI 发布不产出），安装器生成需要 Windows 或本机 `makensis`。
+- `--zip` 将桌面应用目录打包为 `<out>/<slug>-<version>-windows-<arch>.zip`（`--without-jre` 时输出 `-no-jre.zip`），ZIP 内排除 setup 安装器并校验主程序与 javagen 必需条目。
+- 产物路径：`<out>/windows-<arch>/<name>.exe`、`<out>/<slug>-<version>-windows-<arch>.zip`（启用 `--zip`）、`<out>/windows-<arch>/<slug>-setup-<version>-<arch>.exe`（按需启用 `--installer`）；传入 `--without-jre` 时产物隔离构建于 `<out>/no-jre/` 并输出 `-no-jre` 后缀归档。
 
-### macOS 应用、DMG 与 ZIP
+### macOS 应用与 DMG
 
 `./scripts/build-macos.sh [options]` 负责构建、校验、签名、公证、装订与打包：
 
-- 调用 mygo 时固定传入 `-skip-notarize`，公证、装订与 ZIP 由脚本统一执行。
+- 调用 mygo 时固定传入 `-skip-notarize`，公证、装订由脚本统一执行；默认仅输出 `.dmg`（应用内自更新与 `scripts/install.sh` 均直接通过 `hdiutil` 挂载解包 `.dmg`），ZIP 归档仅在显式传入 `--zip` 时生成。
 - 校验 `Info.plist` 版本/标识符/可执行文件、`AppIcon.icns`、javagen/JRE、`codesign --verify --deep --strict`、嵌套 JRE 的 `java`、`jspawnhelper`、`.dylib` 签名，以及本机 JVM 启动。
 - DMG 经 `hdiutil verify` 与签名校验；公证时提交 DMG（`--skip-dmg` 时先用 `ditto` 生成临时 ZIP 再提交），调用 `notarytool submit --wait --timeout 30m`，状态非 `Accepted` 时输出 `notarytool log` 并失败；装订 DMG 与 `.app` 按 5 次重试，全部成功时执行 `spctl` 评估，装订失败时回退 `codesign --verify`。
-- ZIP 在公证与装订之后通过 `ditto -c -k --keepParent` 生成并校验必需条目。
-- 产物路径：`<out>/darwin-<arch>/<name>.app`、`<out>/darwin-<arch>/<slug>-<version>-<arch>.dmg`、`<out>/darwin-<arch>/<slug>-<version>-darwin-<arch>.zip`；传入 `--without-jre` 时产物隔离构建于 `<out>/no-jre/` 并输出 `-no-jre` 后缀的 DMG 与 ZIP。
-- 可用开关：`--sign <identity>`、`--skip-dmg`、`--skip-zip`、`--skip-notarize`、`--skip-build-command`、`--without-jre`、`--without-javagen`。
+- 产物路径：`<out>/darwin-<arch>/<name>.app`、`<out>/darwin-<arch>/<slug>-<version>-<arch>.dmg`（传入 `--zip` 时额外输出 `<slug>-<version>-darwin-<arch>.zip`）；传入 `--without-jre` 时产物隔离构建于 `<out>/no-jre/` 并输出 `-no-jre` 后缀的 DMG。
+- 可用开关：`--sign <identity>`、`--skip-dmg`、`--zip`、`--skip-zip`、`--skip-notarize`、`--skip-build-command`、`--without-jre`、`--without-javagen`。
 
 ## 签名与公证凭据
 
@@ -93,12 +92,12 @@
 
 - 输入：`version`、`include_javagen`、`retention_days`、`sign_artifacts`。
 - 可选 Secrets：macOS 签名/公证 Secrets 与 `WINDOWS_CERTIFICATE_PFX`、`WINDOWS_CERTIFICATE_PASSWORD`。
-- 任务：`javagen`（按需构建并上传 `javagen-payload`、`javagen-jres`）、`macos`（arm64/amd64 矩阵，调用 `build-macos.sh`，逐文件上传 DMG 与 ZIP）、`windows-desktop`（调用 `build-windows.sh --zip --installer`，逐文件上传桌面 ZIP 与 setup exe）、`cross-platform`（五平台归档、Linux 启动冒烟与逐文件上传）、`windows-archive-smoke`（仅下载单个 Windows 离线归档并执行启动与 HTTP 冒烟）。
-- 产物命名：每个交付文件独立上传为单个 artifact，artifact 名称与最终交付文件名完全一致（`noone-<version>-...` / `noone-setup-<version>-...`，不附加嵌套子目录且设置 `compression-level: 0`）；`release.yml` 的 `publish` 阶段通过 `pattern: 'noone-*'` + `merge-multiple: true` 平铺汇聚到 `dist/`。签名步骤受 `sign_artifacts` 控制，`false` 时始终 ad-hoc/未签名。
+- 任务：`javagen`（按需构建并上传 `javagen-payload`、`javagen-jres`）、`macos`（arm64/amd64 矩阵，调用 `build-macos.sh --skip-zip`，仅上传 DMG）、`windows-desktop`（调用 `build-windows.sh --zip`，原生校验嵌入式前端与 HTTP 冒烟并上传 `noone-<version>-windows-amd64[-no-jre].zip`）、`cross-platform`（仅构建 `linux-amd64,linux-arm64` 离线归档、Linux 启动冒烟与逐文件上传）。
+- 产物命名：每个交付文件独立上传为单个 artifact，artifact 名称与最终交付文件名完全一致（`noone-<version>-<arch>[-no-jre].dmg`、`noone-<version>-windows-amd64[-no-jre].zip`、`noone-<version>-linux-<arch>[-no-jre].tar.gz`，不附加嵌套子目录且设置 `compression-level: 0`）；`release.yml` 的 `publish` 阶段通过 `pattern: 'noone-*'` + `merge-multiple: true` 平铺汇聚到 `dist/`。签名步骤受 `sign_artifacts` 控制，`false` 时始终 ad-hoc/未签名。
 
 调用方：
 
-- `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 通过 `pattern: 'noone-*'` 汇聚全部单文件产物与 `install.sh`，校验产物总数（22 个双变体包或 11 个无 javagen 包），生成 `SHA256SUMS.txt` 并在配置 `NOONE_UPDATE_SIGNING_KEY` 时生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick` 计算 `latest`，通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh` 更新 `channels` 孤儿分支的 `stable.json` 与 `preview.json`。
+- `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 通过 `pattern: 'noone-*'` 汇聚全部单文件产物与 `install.sh`，校验产物总数（10 个双变体包或 5 个无 javagen 包），生成 `SHA256SUMS.txt` 并在配置 `NOONE_UPDATE_SIGNING_KEY` 时使用 `-version`/`-sums`/`-out` 参数生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick -channel stable -allow-empty` 计算 `latest`，生成含按系统与架构下载指南的 Release 说明并通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh` 更新 `channels` 孤儿分支的 `stable.json` 与 `preview.json`。
 - `.github/workflows/channels.yml`：监听 Release `published/edited/deleted/prereleased/released` 事件及手动触发，保持 `channels` 分支清单与 GitHub Releases 同步。
 - `.github/workflows/build-artifacts.yml`：手动触发构建产物，版本默认读取 `mygo.json`，`sign_artifacts: false`，不传递 Secrets，产物保留 3 天，不发布 Release。
 
@@ -107,7 +106,7 @@
 应用内自更新与离线校验使用 Ed25519 对 `SHA256SUMS.txt` 进行分离签名（`SHA256SUMS.txt.sig`）：
 
 1. 运行 `just update-keygen` 生成密钥对。
-2. 将公钥写入 `internal/update/key.go` 的 `DefaultPublicKey` 常量并提交代码。
+2. 将公钥写入 `internal/update/key.go` 的 `DefaultPublicKey` 变量并提交代码。
 3. 将私钥配置为仓库 Secret `NOONE_UPDATE_SIGNING_KEY`。
 4. macOS 当前采用 ad-hoc 签名时，自更新允许 `TeamIdentifier` 从空迁移至未来的 Apple Developer ID Team ID，并在后续拒绝降级或切换至其他 Team ID。
 

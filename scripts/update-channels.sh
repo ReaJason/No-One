@@ -82,7 +82,7 @@ PY
 
   local best_tag=""
   if [[ -s "$tags_file" ]]; then
-    best_tag="$(cd "$ROOT" && go run ./scripts/tools/packaging semver-pick -allow-prerelease="$allow_pre" < "$tags_file" || true)"
+    best_tag="$(cd "$ROOT" && go run ./scripts/tools/packaging semver-pick -channel "$channel" -allow-empty < "$tags_file" || true)"
   fi
 
   local out_file="$OUT_DIR/${channel}.json"

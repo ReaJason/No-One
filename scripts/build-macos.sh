@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build macOS NoOne.app, DMG, and ZIP with platform-matching javagen/ injected into
-# NoOne.app/Contents/Resources/javagen/, signed and notarized when credentials are
-# configured, and verified.
+# Build macOS NoOne.app and DMG (optional ZIP via --zip) with platform-matching javagen/
+# injected into NoOne.app/Contents/Resources/javagen/, signed and notarized when credentials
+# are configured, and verified.
 #
 # Usage:
 #   ./scripts/build-macos.sh [options]
@@ -18,7 +18,8 @@ set -euo pipefail
 #   --build-jre           Run ./scripts/build-jre.sh for target darwin arch(s) before building
 #   --fetch-jmods         Pass --fetch-jmods when --build-jre is enabled
 #   --skip-dmg            Pass -skip-dmg to mygo build and skip DMG verification/notarization
-#   --skip-zip            Skip creating and verifying the macOS app ZIP
+#   --zip                 Also create and verify the macOS app ZIP archive (omitted by default)
+#   --skip-zip            Skip creating and verifying the macOS app ZIP (default)
 #   --skip-build-command  Pass -skip-build-command to mygo build
 #   --skip-notarize       Skip Apple notarization and stapling even when credentials exist
 #   --without-jre         Bundle javagen payload without jre/ (output suffix -no-jre; uses host JDK 8+)
@@ -58,7 +59,7 @@ JRE_ROOT="$ROOT/build/jre"
 BUILD_JRE=0
 FETCH_JMODS=0
 SKIP_DMG=0
-SKIP_ZIP=0
+SKIP_ZIP=1
 SKIP_BUILD_COMMAND=0
 SKIP_NOTARIZE=0
 WITHOUT_JRE=0
@@ -100,6 +101,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-dmg)
       SKIP_DMG=1
+      shift
+      ;;
+    --zip)
+      SKIP_ZIP=0
       shift
       ;;
     --skip-zip)
@@ -395,7 +400,7 @@ if [[ "$mygo_ok" != "1" ]]; then
   exit 1
 fi
 
-echo "==> 4. Verifying NoOne.app bundle, javagen injection, signatures, notarization, and ZIP"
+echo "==> 4. Verifying NoOne.app bundle, javagen injection, signatures, notarization, and DMG"
 for arch in "${ARCHS[@]}"; do
   platform="darwin-${arch}"
   mkdir -p "$OUT_DIR/${platform}"

@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # NoOne installer for macOS and Linux (Bash 3.2+ compatible).
-# Downloads release archives via curl (no browser com.apple.quarantine flag on macOS),
-# verifies SHA-256 against SHA256SUMS.txt, and installs NoOne.app or standalone binary.
+# Downloads release artifacts via curl (no browser com.apple.quarantine flag on macOS),
+# verifies SHA-256 against SHA256SUMS.txt, and installs NoOne.app (from .dmg on macOS)
+# or the standalone Linux archive.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/ReaJason/No-One/master/scripts/install.sh | bash
@@ -14,7 +15,7 @@ set -euo pipefail
 #   --channel <name>      Release channel: stable or preview (default: stable)
 #   --version <ver>       Install an exact version or tag (e.g. 0.1.0-alpha.1 or v0.1.0-alpha.1)
 #   --no-jre              Install the lightweight -no-jre variant (requires host JDK 8+)
-#   --headless            Install the standalone CLI/headless archive on macOS (always used on Linux)
+#   --headless            On macOS, also symlink noone CLI to NoOne.app/Contents/MacOS/NoOne (Linux always installs headless archive)
 #   --app-dir <dir>       macOS .app install directory (default: /Applications, fallback ~/Applications)
 #   --bin-dir <dir>       CLI symlink directory (default: ~/.local/bin)
 #   --share-dir <dir>     Standalone archive directory (default: ~/.local/share)
@@ -278,10 +279,10 @@ if [[ "$NO_JRE" == "1" ]]; then
   VARIANT_SUFFIX="-no-jre"
 fi
 
-if [[ "$OS" == "darwin" && "$HEADLESS" != "1" ]]; then
-  ASSET_NAME="noone-${VERSION}-darwin-${ARCH}${VARIANT_SUFFIX}.zip"
+if [[ "$OS" == "darwin" ]]; then
+  ASSET_NAME="noone-${VERSION}-${ARCH}${VARIANT_SUFFIX}.dmg"
 else
-  ASSET_NAME="noone-${VERSION}-${OS}-${ARCH}${VARIANT_SUFFIX}.tar.gz"
+  ASSET_NAME="noone-${VERSION}-linux-${ARCH}${VARIANT_SUFFIX}.tar.gz"
 fi
 
 if [[ -n "$FEED_URL" ]]; then
@@ -294,7 +295,11 @@ ASSET_URL="${BASE_DOWNLOAD_URL}/${ASSET_NAME}"
 SUMS_URL="${BASE_DOWNLOAD_URL}/SHA256SUMS.txt"
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/noone-install-XXXXXX")"
+MOUNT_DIR=""
 cleanup() {
+  if [[ -n "$MOUNT_DIR" && -d "$MOUNT_DIR" ]]; then
+    hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+  fi
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
@@ -331,7 +336,7 @@ if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
 fi
 echo "  -> Verified SHA-256: $ACTUAL_SHA"
 
-if [[ "$OS" == "darwin" && "$HEADLESS" != "1" ]]; then
+if [[ "$OS" == "darwin" ]]; then
   if [[ "$APP_DIR_EXPLICIT" != "1" ]]; then
     if [[ -w "/Applications" ]]; then
       APP_DIR="/Applications"
@@ -340,22 +345,25 @@ if [[ "$OS" == "darwin" && "$HEADLESS" != "1" ]]; then
     fi
   fi
   mkdir -p "$APP_DIR"
-  EXTRACT_DIR="$TMP_DIR/extract"
-  mkdir -p "$EXTRACT_DIR"
-  ditto -x -k "$TMP_DIR/$ASSET_NAME" "$EXTRACT_DIR"
-  SRC_APP="$EXTRACT_DIR/NoOne.app"
+  MOUNT_DIR="$TMP_DIR/dmg_mount"
+  mkdir -p "$MOUNT_DIR"
+  echo "  -> Mounting $ASSET_NAME"
+  hdiutil attach -nobrowse -readonly -noverify -noautoopen -mountpoint "$MOUNT_DIR" "$TMP_DIR/$ASSET_NAME" </dev/null >/dev/null
+  SRC_APP="$MOUNT_DIR/NoOne.app"
   if [[ ! -d "$SRC_APP" ]]; then
-    echo "Extracted archive does not contain NoOne.app" >&2
+    echo "Mounted DMG does not contain NoOne.app" >&2
     exit 1
-  fi
-  if command -v xattr >/dev/null 2>&1; then
-    xattr -dr com.apple.quarantine "$SRC_APP" 2>/dev/null || true
   fi
   DEST_APP="${APP_DIR%/}/NoOne.app"
   STAGE_APP="${APP_DIR%/}/.NoOne.app.new.$$"
   BACKUP_APP="${APP_DIR%/}/.NoOne.app.old.$$"
   rm -rf "$STAGE_APP" "$BACKUP_APP"
   ditto "$SRC_APP" "$STAGE_APP"
+  hdiutil detach "$MOUNT_DIR" >/dev/null 2>&1 || hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true
+  MOUNT_DIR=""
+  if command -v xattr >/dev/null 2>&1; then
+    xattr -dr com.apple.quarantine "$STAGE_APP" 2>/dev/null || true
+  fi
   if [[ -d "$DEST_APP" ]]; then
     mv "$DEST_APP" "$BACKUP_APP"
   fi
@@ -368,6 +376,18 @@ if [[ "$OS" == "darwin" && "$HEADLESS" != "1" ]]; then
   fi
   rm -rf "$BACKUP_APP"
   echo "==> Installed NoOne.app to $DEST_APP"
+  if [[ "$HEADLESS" == "1" ]]; then
+    mkdir -p "$BIN_DIR"
+    ln -sf "$DEST_APP/Contents/MacOS/NoOne" "$BIN_DIR/noone"
+    echo "    CLI symlink: $BIN_DIR/noone"
+    echo "    Headless launch: noone -headless"
+    case ":${PATH}:" in
+      *":${BIN_DIR}:"*) ;;
+      *)
+        echo "    Note: add $BIN_DIR to your PATH to run 'noone' directly."
+        ;;
+    esac
+  fi
   if [[ "$NO_JRE" == "1" ]]; then
     echo "    Variant: lightweight (-no-jre); requires host JDK 8+ (configurable in Settings -> Workspace)."
   fi

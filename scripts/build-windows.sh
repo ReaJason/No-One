@@ -16,7 +16,7 @@ set -euo pipefail
 #   --build-jre           Run ./scripts/build-jre.sh for windows-amd64 before building
 #   --fetch-jmods         Pass --fetch-jmods when --build-jre is enabled
 #   --installer           Also build the NSIS installer (omitted by default)
-#   --zip                 Package the desktop app folder as <slug>-<version>-windows-<arch>-desktop.zip
+#   --zip                 Package the desktop app folder as <slug>-<version>-windows-<arch>.zip
 #   --skip-build-command  Pass -skip-build-command to mygo build
 #   --without-jre         Bundle javagen payload without jre/ (output suffix -no-jre; uses host JDK 8+)
 #   --without-javagen     Build without javagen/ (BuiltinProvider-only opt-in)
@@ -286,7 +286,7 @@ for i in "${!ARCHS[@]}"; do
 
   if [[ "$BUILD_ZIP" == "1" ]]; then
     ZIP_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/noone-windows-zip-XXXXXX")"
-    zip_pkg="${APP_SLUG}-${VERSION}-${platform}-desktop${VARIANT_SUFFIX}"
+    zip_pkg="${APP_SLUG}-${VERSION}-${platform}${VARIANT_SUFFIX}"
     zip_root="$ZIP_STAGE/$zip_pkg"
     mkdir -p "$zip_root"
     cp -R "$BUILD_OUT_DIR/${platform}/." "$zip_root/"
@@ -326,6 +326,6 @@ for i in "${!ARCHS[@]}"; do
     ls -lh "$OUT_DIR/${platform}/${APP_SLUG}-setup-${VERSION}-${arch}${VARIANT_SUFFIX}.exe"
   fi
   if [[ "$BUILD_ZIP" == "1" ]]; then
-    ls -lh "$OUT_DIR/${APP_SLUG}-${VERSION}-${platform}-desktop${VARIANT_SUFFIX}.zip"
+    ls -lh "$OUT_DIR/${APP_SLUG}-${VERSION}-${platform}${VARIANT_SUFFIX}.zip"
   fi
 done

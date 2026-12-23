@@ -151,10 +151,10 @@ jobs:
           cd dist
           rm -f SHA256SUMS.txt SHA256SUMS.txt.sig
           shopt -s nullglob
-          pkg_files=(noone-*.dmg noone-*.tar.gz noone-*.zip noone-*.exe)
-          expected_pkgs=11
+          pkg_files=(noone-*.dmg noone-*.tar.gz noone-*.zip)
+          expected_pkgs=5
           if [ "$INCLUDE_JAVAGEN" = "true" ]; then
-            expected_pkgs=22
+            expected_pkgs=10
           fi
           if [ "${#pkg_files[@]}" -ne "$expected_pkgs" ]; then
             echo "::error::Expected $expected_pkgs release package files, found ${#pkg_files[@]}:"
@@ -169,6 +169,7 @@ jobs:
       - name: Sign SHA256SUMS.txt with Ed25519 update key
         id: update_sign
         env:
+          VERSION: ${{ needs.prepare.outputs.version }}
           NOONE_UPDATE_SIGNING_KEY: ${{ secrets.NOONE_UPDATE_SIGNING_KEY }}
         run: |
           set -euo pipefail
@@ -177,10 +178,14 @@ jobs:
             echo "::warning::NOONE_UPDATE_SIGNING_KEY is not configured; shipping unsigned SHA256SUMS.txt."
             exit 0
           fi
-          go run ./scripts/tools/packaging update-sign -in dist/SHA256SUMS.txt -out dist/SHA256SUMS.txt.sig
-          PUB_KEY="$(sed -nE 's/^[[:space:]]*const DefaultPublicKey = "([^"]+)".*/\1/p' internal/update/key.go | head -n 1)"
+          PUB_KEY="$(sed -nE 's/^[[:space:]]*(const|var)[[:space:]]+DefaultPublicKey[[:space:]]*=[[:space:]]*"([^"]+)".*/\2/p' internal/update/key.go | head -n 1)"
+          sign_args=(-version "$VERSION" -sums dist/SHA256SUMS.txt -out dist/SHA256SUMS.txt.sig)
           if [ -n "$PUB_KEY" ]; then
-            go run ./scripts/tools/packaging update-verify -in dist/SHA256SUMS.txt -sig dist/SHA256SUMS.txt.sig -pubkey "$PUB_KEY"
+            sign_args+=(-expected-pub "$PUB_KEY")
+          fi
+          go run ./scripts/tools/packaging update-sign "${sign_args[@]}"
+          if [ -n "$PUB_KEY" ]; then
+            go run ./scripts/tools/packaging update-verify -version "$VERSION" -sums dist/SHA256SUMS.txt -sig dist/SHA256SUMS.txt.sig -pub "$PUB_KEY"
           fi
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
@@ -205,15 +210,10 @@ jobs:
           latest=false
           if [ "$PRERELEASE" != "true" ]; then
             existing_tags="$(gh release list -R "$GITHUB_REPOSITORY" -L 100 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' || true)"
-            top="$(printf '%s\n%s\n' "$existing_tags" "$REF" | go run ./scripts/tools/packaging semver-pick -allow-prerelease=false || true)"
+            top="$(printf '%s\n%s\n' "$existing_tags" "$REF" | go run ./scripts/tools/packaging semver-pick -channel stable -allow-empty || true)"
             if [ -z "$top" ] || [ "$top" = "$REF" ]; then
               latest=true
             fi
-          fi
-
-          install_flag=""
-          if [ "$PRERELEASE" = "true" ]; then
-            install_flag=" --prerelease"
           fi
 
           {
@@ -223,10 +223,36 @@ jobs:
               echo "> Pre-release build (\`preview\` channel). Back up \`~/.noone/noone.db\` before testing."
               echo ""
             fi
-            echo "### Quick Install / 快速安装 (macOS & Linux)"
+            echo "### Download & Installation Guide / 按系统与架构下载指南"
+            echo ""
+            if [ "$INCLUDE_JAVAGEN" = "true" ]; then
+              echo "| OS & Architecture / 系统与架构 | Recommended (Standard, bundled JRE) / 推荐下载（标准版，内置 JRE） | Lightweight (\`-no-jre\`, host JDK 8+) / 轻量版 | Install & Launch / 安装与启动 |"
+              echo "| --- | --- | --- | --- |"
+              echo "| **macOS (Apple Silicon: M1–M4, arm64)** | \`noone-${VERSION}-arm64.dmg\` | \`noone-${VERSION}-arm64-no-jre.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` (or use \`install.sh\` below) |"
+              echo "| **macOS (Intel x86_64, amd64)** | \`noone-${VERSION}-amd64.dmg\` | \`noone-${VERSION}-amd64-no-jre.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` (or use \`install.sh\` below) |"
+              echo "| **Windows 10/11 (x64 Desktop Portable)** | \`noone-${VERSION}-windows-amd64.zip\` | \`noone-${VERSION}-windows-amd64-no-jre.zip\` | Extract to any writable folder and run \`NoOne.exe\` (requires Edge WebView2 runtime; also supports \`-headless\`) |"
+              echo "| **Linux (x86_64 / amd64)** | \`noone-${VERSION}-linux-amd64.tar.gz\` | \`noone-${VERSION}-linux-amd64-no-jre.tar.gz\` | Extract and run \`./noone -headless\`, or install via \`install.sh\` below |"
+              echo "| **Linux (ARM64 / aarch64)** | \`noone-${VERSION}-linux-arm64.tar.gz\` | \`noone-${VERSION}-linux-arm64-no-jre.tar.gz\` | Extract and run \`./noone -headless\`, or install via \`install.sh\` below |"
+              echo ""
+              echo "- **Standard（推荐 / 默认）**：内置对应平台最小化 \`jlink\` JRE，零外部依赖，开箱支持全部 Java 高级连接器生成能力。"
+              echo "- **Lightweight（\`-no-jre\`）**：体积约减半，适用于本机已安装 **JDK 8+** 的环境（自动识别宿主机 JDK，亦可在「Settings -> Workspace」手动指定路径）。"
+              echo ""
+            else
+              echo "| OS & Architecture / 系统与架构 | Artifact / 下载文件 | Install & Launch / 安装与启动 |"
+              echo "| --- | --- | --- |"
+              echo "| **macOS (Apple Silicon: M1–M4, arm64)** | \`noone-${VERSION}-arm64.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` (or use \`install.sh\` below) |"
+              echo "| **macOS (Intel x86_64, amd64)** | \`noone-${VERSION}-amd64.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` (or use \`install.sh\` below) |"
+              echo "| **Windows 10/11 (x64 Desktop Portable)** | \`noone-${VERSION}-windows-amd64.zip\` | Extract to any writable folder and run \`NoOne.exe\` (requires Edge WebView2 runtime; also supports \`-headless\`) |"
+              echo "| **Linux (x86_64 / amd64)** | \`noone-${VERSION}-linux-amd64.tar.gz\` | Extract and run \`./noone -headless\`, or install via \`install.sh\` below |"
+              echo "| **Linux (ARM64 / aarch64)** | \`noone-${VERSION}-linux-arm64.tar.gz\` | Extract and run \`./noone -headless\`, or install via \`install.sh\` below |"
+              echo ""
+              echo "- Bundled runtime: BuiltinProvider-only (\`--without-javagen\`)."
+              echo ""
+            fi
+            echo "### Quick Install via Terminal / 终端一键安装 (macOS & Linux)"
             echo ""
             echo "\`\`\`bash"
-            echo "# Standard (bundled minimal JRE, zero external runtime dependencies)"
+            echo "# Standard (bundled minimal JRE, auto-detects OS/arch and verifies SHA-256)"
             echo "curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/${REF}/install.sh | bash -s -- --version ${REF}"
             if [ "$INCLUDE_JAVAGEN" = "true" ]; then
               echo ""
@@ -238,23 +264,11 @@ jobs:
             if [ "$MACOS_SIGNED" != "true" ] || [ "$MACOS_NOTARIZED" != "true" ]; then
               echo "### macOS Gatekeeper Note / macOS 首次启动说明"
               echo ""
-              echo "This release is ad-hoc signed without Apple notarization. Installing via \`install.sh\` above avoids browser quarantine flags. If you download the \`.dmg\` or \`.zip\` with a browser and macOS reports the app cannot be opened or is damaged, clear the quarantine attribute after moving \`NoOne.app\` into \`/Applications\`:"
+              echo "This release is ad-hoc signed without Apple notarization. Installing via \`install.sh\` above avoids browser quarantine flags. If you download the \`.dmg\` with a browser and macOS reports the app cannot be opened or is damaged, clear the quarantine attribute after dragging \`NoOne.app\` into \`/Applications\`:"
               echo ""
               echo "\`\`\`bash"
               echo "xattr -cr /Applications/NoOne.app"
               echo "\`\`\`"
-              echo ""
-            fi
-            if [ "$INCLUDE_JAVAGEN" = "true" ]; then
-              echo "### Artifact Variants / 产物变体说明"
-              echo ""
-              echo "| Variant | File Suffix | Contents | Runtime Requirement |"
-              echo "| --- | --- | --- | --- |"
-              echo "| Standard | *(none)* | App + \`javagen/\` + platform \`jlink\` JRE | Zero external dependencies |"
-              echo "| Lightweight | \`-no-jre\` | App + \`javagen/\` (no \`jre/\`) | Host JDK 8+ (auto-detected or configured in Settings -> Workspace) |"
-              echo ""
-            else
-              echo "- Bundled runtime: BuiltinProvider-only (\`--without-javagen\`)."
               echo ""
             fi
             echo "### Signing & Verification / 签名与校验"

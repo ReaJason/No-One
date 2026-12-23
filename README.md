@@ -9,24 +9,27 @@ NoOne（无名）是面向异构 Web 运行时（Java、PHP、.NET、Node.js、C
 
 ## 下载与安装（预发布 / 正式版）
 
-每个发布版本同时提供两种运行时变体：
+每个发布版本按系统与硬件架构提供 5 组产物，每组同时提供**标准版**（推荐，内置最小化 `jlink` JRE，零外部依赖）与 **轻量版**（`-no-jre` 后缀，体积约减半，需本机 JDK 8+，启动时自动探测或可在「设置 -> 工作区」手动指定路径）：
 
-| 变体 | 文件名后缀 | 包含内容 | 运行环境要求 |
+| 系统与硬件架构 | 推荐下载（标准版，内置 JRE） | 轻量版（宿主机 JDK 8+） | 安装与启动方式 |
 | --- | --- | --- | --- |
-| 标准版 | 无后缀 | 应用 + `javagen/` + 目标平台最小化 `jlink` JRE | 无外部运行时依赖 |
-| 轻量版 | `-no-jre` | 应用 + `javagen/`（不含 `jre/`） | 宿主机 JDK 8+（自动识别，或在「设置 -> 工作区」中配置路径） |
+| macOS（Apple Silicon M1–M4，`arm64`） | `noone-<version>-arm64.dmg` | `noone-<version>-arm64-no-jre.dmg` | 双击挂载 DMG 并将 `NoOne.app` 拖入 `/Applications`（或使用下方 `install.sh`） |
+| macOS（Intel x86_64，`amd64`） | `noone-<version>-amd64.dmg` | `noone-<version>-amd64-no-jre.dmg` | 双击挂载 DMG 并将 `NoOne.app` 拖入 `/Applications`（或使用下方 `install.sh`） |
+| Windows 10/11（x64 桌面便携版） | `noone-<version>-windows-amd64.zip` | `noone-<version>-windows-amd64-no-jre.zip` | 解压到任意可写目录后双击 `NoOne.exe` 启动（依赖系统内置 Edge WebView2，亦支持 `-headless`） |
+| Linux（x86_64 / `amd64`） | `noone-<version>-linux-amd64.tar.gz` | `noone-<version>-linux-amd64-no-jre.tar.gz` | 解压后运行 `./noone -headless`（或使用下方 `install.sh` 部署至 `~/.local/bin/noone`） |
+| Linux（ARM64 / `aarch64`） | `noone-<version>-linux-arm64.tar.gz` | `noone-<version>-linux-arm64-no-jre.tar.gz` | 解压后运行 `./noone -headless`（或使用下方 `install.sh` 部署至 `~/.local/bin/noone`） |
 
-macOS 与 Linux 可通过终端安装脚本下载并校验 `SHA256SUMS.txt`：
+macOS 与 Linux 可通过终端安装脚本自动识别架构、下载对应 `.dmg` / `.tar.gz` 并校验 `SHA256SUMS.txt`：
 
 ```bash
-# 安装预发布标准版（macOS 默认安装到 /Applications/NoOne.app，无浏览器隔离属性）
+# 安装预发布标准版（macOS 默认从 .dmg 安装到 /Applications/NoOne.app，无浏览器隔离属性）
 curl -fsSL https://raw.githubusercontent.com/ReaJason/No-One/master/scripts/install.sh | bash -s -- --prerelease
 
 # 安装预发布轻量版（-no-jre，使用本机 JDK 8+）
 curl -fsSL https://raw.githubusercontent.com/ReaJason/No-One/master/scripts/install.sh | bash -s -- --prerelease --no-jre
 ```
 
-若当前版本在 macOS 上采用 ad-hoc 签名且通过浏览器下载了 `.dmg` / `.zip`，在将 `NoOne.app` 拖入 `/Applications` 后执行以下命令清除隔离属性：
+若当前版本在 macOS 上采用 ad-hoc 签名且通过浏览器手动下载了 `.dmg`，在将 `NoOne.app` 拖入 `/Applications` 后执行以下命令清除隔离属性：
 
 ```bash
 xattr -cr /Applications/NoOne.app

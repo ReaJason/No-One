@@ -243,6 +243,7 @@ jobs:
             --arch "${{ matrix.arch }}"
             --version "$VERSION"
             --sign "$SIGN_IDENTITY"
+            --skip-zip
           )
           if [ "$NOTARIZE" != "true" ]; then
             base_args+=(--skip-notarize)
@@ -312,31 +313,12 @@ jobs:
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}
 
-      - name: Upload macOS standard ZIP
-        uses: actions/upload-artifact@v7
-        with:
-          name: noone-${{ inputs.version }}-darwin-${{ matrix.arch }}.zip
-          path: build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-darwin-${{ matrix.arch }}.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ inputs.retention_days }}
-
       - name: Upload macOS -no-jre DMG
         if: inputs.include_javagen
         uses: actions/upload-artifact@v7
         with:
           name: noone-${{ inputs.version }}-${{ matrix.arch }}-no-jre.dmg
           path: build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-${{ matrix.arch }}-no-jre.dmg
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ inputs.retention_days }}
-
-      - name: Upload macOS -no-jre ZIP
-        if: inputs.include_javagen
-        uses: actions/upload-artifact@v7
-        with:
-          name: noone-${{ inputs.version }}-darwin-${{ matrix.arch }}-no-jre.zip
-          path: build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-darwin-${{ matrix.arch }}-no-jre.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}
@@ -466,7 +448,6 @@ jobs:
             --arch amd64
             --version "$VERSION"
             --zip
-            --installer
           )
           if [ "$INCLUDE_JAVAGEN" != "true" ]; then
             ./scripts/build-windows.sh "${base_args[@]}" --without-javagen
@@ -484,13 +465,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $files = @(
-            'build\windows-amd64\NoOne.exe',
-            "build\windows-amd64\noone-setup-$env:VERSION-amd64.exe"
+            'build\windows-amd64\NoOne.exe'
           )
           if ($env:INCLUDE_JAVAGEN -eq 'true') {
             $files += @(
-              'build\no-jre\windows-amd64\NoOne.exe',
-              "build\windows-amd64\noone-setup-$env:VERSION-amd64-no-jre.exe"
+              'build\no-jre\windows-amd64\NoOne.exe'
             )
           }
           foreach ($file in $files) {
@@ -545,6 +524,10 @@ jobs:
                 Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
                 throw "$exe never answered /api/workspace with app_version=$($env:VERSION)"
               }
+              $html = (Invoke-WebRequest -Uri "http://127.0.0.1:$port/" -UseBasicParsing -TimeoutSec 5).Content
+              if ($html -notmatch '<!doctype html>') {
+                throw "$exe embedded UI did not return expected HTML document"
+              }
             } finally {
               if (-not $proc.HasExited) {
                 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
@@ -552,8 +535,14 @@ jobs:
             }
           }
 
+          if (-not (Test-Path "build\noone-$env:VERSION-windows-amd64.zip")) {
+            throw "Missing build\noone-$env:VERSION-windows-amd64.zip"
+          }
           Test-NoOneExe (Join-Path $PWD 'build\windows-amd64\NoOne.exe') 18794
           if ($env:INCLUDE_JAVAGEN -eq 'true') {
+            if (-not (Test-Path "build\noone-$env:VERSION-windows-amd64-no-jre.zip")) {
+              throw "Missing build\noone-$env:VERSION-windows-amd64-no-jre.zip"
+            }
             if (Test-Path 'build\no-jre\windows-amd64\javagen\jre') {
               throw 'Unexpected javagen\jre in Windows -no-jre build'
             }
@@ -561,30 +550,11 @@ jobs:
           }
           Write-Output 'Windows desktop smoke check passed'
 
-      - name: Upload Windows standard NSIS installer
-        uses: actions/upload-artifact@v7
-        with:
-          name: noone-setup-${{ inputs.version }}-amd64.exe
-          path: build/windows-amd64/noone-setup-${{ inputs.version }}-amd64.exe
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ inputs.retention_days }}
-
       - name: Upload Windows standard desktop ZIP
         uses: actions/upload-artifact@v7
         with:
-          name: noone-${{ inputs.version }}-windows-amd64-desktop.zip
-          path: build/noone-${{ inputs.version }}-windows-amd64-desktop.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ inputs.retention_days }}
-
-      - name: Upload Windows -no-jre NSIS installer
-        if: inputs.include_javagen
-        uses: actions/upload-artifact@v7
-        with:
-          name: noone-setup-${{ inputs.version }}-amd64-no-jre.exe
-          path: build/windows-amd64/noone-setup-${{ inputs.version }}-amd64-no-jre.exe
+          name: noone-${{ inputs.version }}-windows-amd64.zip
+          path: build/noone-${{ inputs.version }}-windows-amd64.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}
@@ -593,14 +563,14 @@ jobs:
         if: inputs.include_javagen
         uses: actions/upload-artifact@v7
         with:
-          name: noone-${{ inputs.version }}-windows-amd64-desktop-no-jre.zip
-          path: build/noone-${{ inputs.version }}-windows-amd64-desktop-no-jre.zip
+          name: noone-${{ inputs.version }}-windows-amd64-no-jre.zip
+          path: build/noone-${{ inputs.version }}-windows-amd64-no-jre.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}
 
   cross-platform:
-    name: 5-platform offline archives
+    name: linux offline archives
     needs: javagen
     if: ${{ !cancelled() && (needs.javagen.result == 'success' || needs.javagen.result == 'skipped') }}
     runs-on: ubuntu-latest
@@ -648,24 +618,24 @@ jobs:
       - name: Restore Unix executable permissions on downloaded JREs
         if: inputs.include_javagen
         run: |
-          for p in linux-amd64 linux-arm64 darwin-arm64 darwin-amd64; do
+          for p in linux-amd64 linux-arm64; do
             chmod +x "build/jre/$p/jre/bin/java"
             if [ -f "build/jre/$p/jre/lib/jspawnhelper" ]; then
               chmod +x "build/jre/$p/jre/lib/jspawnhelper"
             fi
           done
 
-      - name: Build 5-platform release archives (standard & -no-jre)
+      - name: Build Linux release archives (standard & -no-jre)
         env:
           VERSION: ${{ inputs.version }}
           INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
         run: |
           set -euo pipefail
           if [ "$INCLUDE_JAVAGEN" != "true" ]; then
-            ./scripts/build-cross-platform.sh --version "$VERSION" --without-javagen
+            ./scripts/build-cross-platform.sh --platforms linux-amd64,linux-arm64 --version "$VERSION" --without-javagen
           else
-            ./scripts/build-cross-platform.sh --version "$VERSION"
-            ./scripts/build-cross-platform.sh --version "$VERSION" --without-jre --skip-frontend
+            ./scripts/build-cross-platform.sh --platforms linux-amd64,linux-arm64 --version "$VERSION"
+            ./scripts/build-cross-platform.sh --platforms linux-amd64,linux-arm64 --version "$VERSION" --without-jre --skip-frontend
           fi
 
       - name: Smoke-test Linux amd64 archive (standard & -no-jre)
@@ -738,15 +708,6 @@ jobs:
             smoke_linux_archive "build/releases/noone-${VERSION}-linux-amd64-no-jre.tar.gz" "noone-${VERSION}-linux-amd64-no-jre" 18794 1
           fi
 
-      - name: Upload windows-amd64 standalone archive
-        uses: actions/upload-artifact@v7
-        with:
-          name: noone-${{ inputs.version }}-windows-amd64.zip
-          path: build/releases/noone-${{ inputs.version }}-windows-amd64.zip
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ inputs.retention_days }}
-
       - name: Upload linux-amd64 standalone archive
         uses: actions/upload-artifact@v7
         with:
@@ -761,34 +722,6 @@ jobs:
         with:
           name: noone-${{ inputs.version }}-linux-arm64.tar.gz
           path: build/releases/noone-${{ inputs.version }}-linux-arm64.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ inputs.retention_days }}
-
-      - name: Upload darwin-arm64 standalone archive
-        uses: actions/upload-artifact@v7
-        with:
-          name: noone-${{ inputs.version }}-darwin-arm64.tar.gz
-          path: build/releases/noone-${{ inputs.version }}-darwin-arm64.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ inputs.retention_days }}
-
-      - name: Upload darwin-amd64 standalone archive
-        uses: actions/upload-artifact@v7
-        with:
-          name: noone-${{ inputs.version }}-darwin-amd64.tar.gz
-          path: build/releases/noone-${{ inputs.version }}-darwin-amd64.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ inputs.retention_days }}
-
-      - name: Upload windows-amd64 -no-jre standalone archive
-        if: inputs.include_javagen
-        uses: actions/upload-artifact@v7
-        with:
-          name: noone-${{ inputs.version }}-windows-amd64-no-jre.zip
-          path: build/releases/noone-${{ inputs.version }}-windows-amd64-no-jre.zip
           if-no-files-found: error
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}
@@ -812,91 +745,3 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: ${{ inputs.retention_days }}
-
-      - name: Upload darwin-arm64 -no-jre standalone archive
-        if: inputs.include_javagen
-        uses: actions/upload-artifact@v7
-        with:
-          name: noone-${{ inputs.version }}-darwin-arm64-no-jre.tar.gz
-          path: build/releases/noone-${{ inputs.version }}-darwin-arm64-no-jre.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ inputs.retention_days }}
-
-      - name: Upload darwin-amd64 -no-jre standalone archive
-        if: inputs.include_javagen
-        uses: actions/upload-artifact@v7
-        with:
-          name: noone-${{ inputs.version }}-darwin-amd64-no-jre.tar.gz
-          path: build/releases/noone-${{ inputs.version }}-darwin-amd64-no-jre.tar.gz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: ${{ inputs.retention_days }}
-
-  windows-archive-smoke:
-    name: windows archive smoke test
-    needs: cross-platform
-    if: ${{ !cancelled() && needs.cross-platform.result == 'success' }}
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - name: Download Windows standalone archive
-        uses: actions/download-artifact@v8
-        with:
-          name: noone-${{ inputs.version }}-windows-amd64.zip
-          path: dist
-
-      - name: Launch Windows archive binary and check HTTP API
-        shell: pwsh
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $stage = Join-Path $env:RUNNER_TEMP 'noone-win-stage'
-          $ws = Join-Path $env:RUNNER_TEMP 'noone-win-ws'
-          $logOut = Join-Path $env:RUNNER_TEMP 'noone-win.out.log'
-          $logErr = Join-Path $env:RUNNER_TEMP 'noone-win.err.log'
-          New-Item -ItemType Directory -Force -Path $stage, $ws | Out-Null
-
-          Expand-Archive -Path "dist\noone-$env:VERSION-windows-amd64.zip" -DestinationPath $stage -Force
-          $exe = Join-Path $stage "noone-$env:VERSION-windows-amd64\noone.exe"
-          if (-not (Test-Path $exe)) { throw "Missing $exe" }
-          $verOut = & $exe -version
-          if ($verOut -notmatch [regex]::Escape($env:VERSION)) {
-            throw "noone.exe -version returned '$verOut', expected $env:VERSION"
-          }
-
-          $proc = Start-Process -FilePath $exe `
-            -ArgumentList @('-headless', '-workspace', $ws, '-http-addr', '127.0.0.1:18794', '-mcp-auto-start=false') `
-            -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr
-
-          try {
-            $ready = $false
-            foreach ($i in 1..30) {
-              Start-Sleep -Milliseconds 500
-              if ($proc.HasExited) {
-                Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
-                throw "noone.exe exited prematurely with code $($proc.ExitCode)"
-              }
-              try {
-                $resp = Invoke-RestMethod -Uri 'http://127.0.0.1:18794/api/workspace' -TimeoutSec 2
-                if ($resp.workspace_dir -and $resp.app_version -eq $env:VERSION) {
-                  $ready = $true
-                  break
-                }
-              } catch {}
-            }
-            if (-not $ready) {
-              Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
-              throw 'noone.exe never answered /api/workspace'
-            }
-            $html = (Invoke-WebRequest -Uri 'http://127.0.0.1:18794/' -UseBasicParsing -TimeoutSec 5).Content
-            if ($html -notmatch '<!doctype html>') {
-              throw 'Embedded UI did not return expected HTML document'
-            }
-            Write-Output 'Windows archive smoke check passed'
-          } finally {
-            if (-not $proc.HasExited) {
-              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-            }
-          }

@@ -123,6 +123,10 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 	}
 	lowerAsset := strings.ToLower(opts.CheckResult.AssetName)
 	switch {
+	case strings.HasSuffix(lowerAsset, ".dmg"):
+		if err := extractDMG(ctx, archivePath, unpackDir); err != nil {
+			return nil, fmt.Errorf("extract dmg image: %w", err)
+		}
 	case strings.HasSuffix(lowerAsset, ".zip"):
 		if err := extractZip(archivePath, unpackDir); err != nil {
 			return nil, fmt.Errorf("extract zip archive: %w", err)
@@ -268,6 +272,54 @@ func safeJoin(base, rel string) (string, error) {
 		return "", fmt.Errorf("archive entry escapes destination: %q", rel)
 	}
 	return full, nil
+}
+
+func extractDMG(ctx context.Context, dmgPath, destDir string) error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("dmg update archives are only supported on macOS")
+	}
+	mountDir, err := os.MkdirTemp("", "noone-dmg-mount-*")
+	if err != nil {
+		return fmt.Errorf("create dmg mountpoint: %w", err)
+	}
+	defer os.RemoveAll(mountDir)
+
+	attachCmd := exec.CommandContext(
+		ctx,
+		"hdiutil",
+		"attach",
+		"-nobrowse",
+		"-readonly",
+		"-noverify",
+		"-noautoopen",
+		"-mountpoint", mountDir,
+		dmgPath,
+	)
+	attachCmd.Stdin = strings.NewReader("Y\n")
+	if out, err := attachCmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("hdiutil attach: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+	detached := false
+	defer func() {
+		if !detached {
+			_ = exec.Command("hdiutil", "detach", mountDir, "-force").Run()
+		}
+	}()
+
+	srcBundle, err := locateAppBundle(mountDir)
+	if err != nil {
+		return err
+	}
+	dstBundle := filepath.Join(destDir, filepath.Base(srcBundle))
+	if out, err := exec.CommandContext(ctx, "ditto", srcBundle, dstBundle).CombinedOutput(); err != nil {
+		return fmt.Errorf("ditto copy app bundle: %s (%w)", strings.TrimSpace(string(out)), err)
+	}
+
+	if err := exec.Command("hdiutil", "detach", mountDir).Run(); err != nil {
+		_ = exec.Command("hdiutil", "detach", mountDir, "-force").Run()
+	}
+	detached = true
+	return nil
 }
 
 func extractZip(zipPath, destDir string) error {
