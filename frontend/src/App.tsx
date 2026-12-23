@@ -39,6 +39,7 @@ import { QuickSwitcher } from '@/components/QuickSwitcher';
 import { MobileSidebarAutoClose, RouteErrorBoundary } from '@/components/RouteErrorBoundary';
 import { SiteGroupTree } from '@/components/SiteGroupTree';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
+import { UpdateHeaderButton } from '@/components/UpdateHeaderButton';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -82,6 +83,7 @@ import {
   NotificationHost,
   useDocumentTitleWithNotifications,
 } from '@/components/ui/notifications';
+import { syncUpdateStatusFromServer } from '@/lib/appUpdateStore';
 import { useI18n } from '@/lib/i18n';
 import {
   getDescendantGroupIds,
@@ -493,6 +495,26 @@ function MainControlWindow({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [switchHubTab]);
 
+  useEffect(() => {
+    if (!workspace) return;
+    const sync = () => {
+      void syncUpdateStatusFromServer();
+    };
+    const onVisibility = () => {
+      if (!document.hidden) {
+        sync();
+      }
+    };
+    const interval = window.setInterval(sync, 5 * 60 * 1000);
+    window.addEventListener('focus', sync);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', sync);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [workspace]);
+
   const refreshSeqRef = useRef(0);
 
   const refreshAll = useCallback(async (broadcastSiteId?: string) => {
@@ -513,6 +535,7 @@ function MainControlWindow({
     setGroups(nextGroups);
     setSelectedGroupId((prev) => (prev && !nextGroups.some((g) => g.id === prev) ? null : prev));
     setWorkspace(wRes);
+    void syncUpdateStatusFromServer();
     setInitialErrorRaw(null);
     if (wRes.desktop_mode && isDesktopSession() && Array.isArray(wRes.open_site_windows)) {
       setOpenSiteIds(new Set(wRes.open_site_windows));
@@ -1146,6 +1169,7 @@ function MainControlWindow({
               </DropdownMenu>
             )}
             <TooltipGroup tight side="bottom" sideOffset={4} className="flex items-center gap-2">
+              <UpdateHeaderButton currentVersion={workspace?.app_version} />
               <NotificationBell />
               <TooltipLabel content={t('nav.settings')} side="bottom">
                 <Button

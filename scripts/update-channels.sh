@@ -89,16 +89,115 @@ PY
   fi
 
   local out_file="$OUT_DIR/${channel}.json"
+  local notes_file="$OUT_DIR/notes-${channel}.json"
   if [[ -z "$best_tag" ]]; then
-    rm -f "$out_file"
+    rm -f "$out_file" "$notes_file"
     echo "  -> ${channel}: no matching release"
     return 0
   fi
 
-  python3 -I - "$RELEASES_JSON" "$channel" "$best_tag" "$out_file" <<'PY'
-import json, sys
+  python3 -I - "$RELEASES_JSON" "$channel" "$best_tag" "$out_file" "$notes_file" "$allow_pre" <<'PY'
+import json, re, sys
+
 rels = json.load(open(sys.argv[1], encoding="utf-8"))
-channel, best_tag, out_file = sys.argv[2], sys.argv[3], sys.argv[4]
+channel, best_tag, out_file, notes_file = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+allow_pre = sys.argv[6] == "true"
+
+STRIPPED_PREFIXES = (
+    "download & installation guide",
+    "按系统与架构下载指南",
+    "download",
+    "install",
+    "安装",
+    "安裝",
+    "インストール",
+    "macos gatekeeper note",
+    "macos 首次启动说明",
+    "signing & verification",
+    "签名与校验",
+    "new contributors",
+    "新贡献者",
+)
+RE_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+RE_TOP_TITLE = re.compile(r"^noone\s+v?\d+\.\d+\.\d+", re.IGNORECASE)
+RE_PRERELEASE_NOTICE = re.compile(r"^>\s*pre-release build\b", re.IGNORECASE)
+RE_FULL_CHANGELOG = re.compile(r"^\*{0,2}full changelog\*{0,2}\s*:", re.IGNORECASE)
+RE_GH_PR = re.compile(r"^(\s*)[*-]\s+(.+?)\s+by\s+@[A-Za-z0-9_-]+\s+in\s+(https://github\.com/[^/\s]+/[^/\s]+/pull/(\d+))\s*$")
+RE_SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+
+def semver_key(v: str):
+    m = RE_SEMVER.match(v.strip())
+    if not m:
+        return None
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    pre = m.group(4) or ""
+    if not pre:
+        return (major, minor, patch, 1, ())
+    parts = []
+    for tok in pre.split("."):
+        if tok.isdigit():
+            parts.append((0, int(tok), ""))
+        else:
+            parts.append((1, 0, tok))
+    return (major, minor, patch, 0, tuple(parts))
+
+def is_stripped_heading(title: str) -> bool:
+    low = title.strip().lower()
+    for prefix in STRIPPED_PREFIXES:
+        if low == prefix or low.startswith(prefix + " ") or low.startswith(prefix + "/") or low.startswith(prefix + " /"):
+            return True
+    return False
+
+def extract_changelog(raw: str) -> str:
+    text = (raw or "").replace("\r\n", "\n").replace("\r", "\n")
+    out = []
+    skip_level = 0
+    in_fence = False
+    for line in text.split("\n"):
+        trimmed = line.strip()
+        if trimmed.startswith("```"):
+            in_fence = not in_fence
+            if skip_level == 0:
+                out.append(line)
+            continue
+        if not in_fence:
+            m = RE_HEADING.match(line)
+            if m:
+                level, title = len(m.group(1)), m.group(2).strip()
+                if skip_level > 0 and level <= skip_level:
+                    skip_level = 0
+                if skip_level == 0:
+                    if RE_TOP_TITLE.match(title):
+                        continue
+                    if is_stripped_heading(title):
+                        skip_level = level
+                        continue
+            if skip_level > 0:
+                continue
+            if RE_PRERELEASE_NOTICE.match(trimmed) or RE_FULL_CHANGELOG.match(trimmed):
+                continue
+            pr = RE_GH_PR.match(line)
+            if pr:
+                line = f"{pr.group(1)}- {pr.group(2).strip()} ([#{pr.group(4)}]({pr.group(3)}))"
+            elif line.lstrip(" \t").startswith("* "):
+                idx = line.index("* ")
+                line = line[:idx] + "- " + line[idx + 2:]
+        if skip_level == 0:
+            out.append(line.rstrip(" \t"))
+    cleaned = []
+    prev_blank = True
+    for line in out:
+        if not line.strip():
+            if not prev_blank:
+                cleaned.append("")
+            prev_blank = True
+            continue
+        cleaned.append(line)
+        prev_blank = False
+    while cleaned and cleaned[-1] == "":
+        cleaned.pop()
+    return "\n".join(cleaned)
+
 match = next((r for r in rels if (r.get("tag_name") or "").strip() == best_tag), None)
 if match is None:
     raise SystemExit(f"selected tag {best_tag} not found in releases")
@@ -111,9 +210,43 @@ manifest = {
     "prerelease": is_pre,
     "published_at": match.get("published_at") or "",
     "url": match.get("html_url") or "",
+    "notes": extract_changelog(match.get("body") or ""),
 }
 with open(out_file, "w", encoding="utf-8") as f:
     json.dump(manifest, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+
+note_entries = []
+seen = set()
+for r in rels:
+    tag = (r.get("tag_name") or "").strip()
+    if not tag:
+        continue
+    ver = tag.lstrip("v")
+    key = semver_key(ver)
+    if key is None or ver in seen:
+        continue
+    r_pre = bool(r.get("prerelease")) or ("-" in ver)
+    if not allow_pre and r_pre:
+        continue
+    notes = extract_changelog(r.get("body") or "")
+    if not notes:
+        continue
+    seen.add(ver)
+    note_entries.append((key, {
+        "version": ver,
+        "tag": tag,
+        "published_at": r.get("published_at") or "",
+        "url": r.get("html_url") or "",
+        "notes": notes,
+    }))
+note_entries.sort(key=lambda item: item[0], reverse=True)
+notes_feed = {
+    "channel": channel,
+    "releases": [entry for _, entry in note_entries[:40]],
+}
+with open(notes_file, "w", encoding="utf-8") as f:
+    json.dump(notes_feed, f, ensure_ascii=False, indent=2)
     f.write("\n")
 PY
   echo "  -> ${channel}: ${best_tag}"
@@ -158,8 +291,8 @@ for attempt in 1 2 3 4 5; do
     git -C "$GIT_DIR_TMP" checkout -q --orphan channels
   fi
 
-  rm -f "$GIT_DIR_TMP/stable.json" "$GIT_DIR_TMP/preview.json"
-  for f in stable.json preview.json; do
+  rm -f "$GIT_DIR_TMP/stable.json" "$GIT_DIR_TMP/preview.json" "$GIT_DIR_TMP/notes-stable.json" "$GIT_DIR_TMP/notes-preview.json"
+  for f in stable.json preview.json notes-stable.json notes-preview.json; do
     if [[ -f "$OUT_DIR/$f" ]]; then
       cp "$OUT_DIR/$f" "$GIT_DIR_TMP/$f"
     fi

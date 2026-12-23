@@ -22,6 +22,7 @@ import {
 import { cn } from 'cn';
 
 import { api, classifyError, formatErrorMessage, type SessionSource } from '@/api';
+import { ReleaseNotesMarkdown } from '@/components/ReleaseNotesMarkdown';
 import { OpsecSettingsPane } from '@/components/settings/OpsecSettingsPane';
 import { ProcessTagRulesPane } from '@/components/settings/ProcessTagRulesPane';
 import { ProxyPresetsPane } from '@/components/settings/ProxyPresetsPane';
@@ -30,6 +31,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Progress } from '@/components/ui/progress';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
   SegmentedControl,
@@ -65,6 +67,13 @@ import {
   type CustomHexColor,
 } from '@/lib/appearanceSettings';
 import { copyText } from '@/lib/clipboard';
+import {
+  applyServerUpdateStatus,
+  isUpdatePhaseBusy,
+  restartAppUpdate,
+  startAppUpdateDownload,
+  useAppUpdate,
+} from '@/lib/appUpdateStore';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import type { SettingsTab } from '@/lib/settingsTabs';
 import { exportWorkspaceDatabase } from '@/lib/workspaceExport';
@@ -601,6 +610,8 @@ export const SettingsView: React.FC<Props> = ({
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updateError, setUpdateError] = useState('');
+  const appUpdate = useAppUpdate();
+  const appUpdateBusy = isUpdatePhaseBusy(appUpdate.phase);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const accentRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
@@ -655,6 +666,7 @@ export const SettingsView: React.FC<Props> = ({
         if (!active) return;
         setUpdateStatus(status);
         setUpdateProxyDraft(status.proxy_url ?? '');
+        applyServerUpdateStatus(status);
       })
       .catch((err) => {
         if (!active) return;
@@ -664,6 +676,12 @@ export const SettingsView: React.FC<Props> = ({
       active = false;
     };
   }, [activeTab, locale]);
+
+  useEffect(() => {
+    if (appUpdate.serverStatus) {
+      setUpdateStatus(appUpdate.serverStatus);
+    }
+  }, [appUpdate.serverStatus]);
 
   useEffect(() => {
     const onStorage = (ev: StorageEvent) => {
@@ -744,6 +762,7 @@ export const SettingsView: React.FC<Props> = ({
       });
       setUpdateStatus(status);
       setUpdateProxyDraft(status.proxy_url ?? '');
+      applyServerUpdateStatus(status);
       pushToast(t('settings.updates_saved_toast'), 'success');
     } catch (err) {
       setUpdateError(formatErrorMessage(classifyError(err, locale), locale));
@@ -756,8 +775,9 @@ export const SettingsView: React.FC<Props> = ({
     setCheckingUpdates(true);
     setUpdateError('');
     try {
-      const status = await api.checkUpdates();
+      const status = await api.checkUpdates(true);
       setUpdateStatus(status);
+      applyServerUpdateStatus(status);
     } catch (err) {
       setUpdateError(formatErrorMessage(classifyError(err, locale), locale));
     } finally {
@@ -769,13 +789,47 @@ export const SettingsView: React.FC<Props> = ({
     setInstallingUpdate(true);
     setUpdateError('');
     try {
-      await api.installUpdate({ version, relaunch: true });
-      pushToast(t('settings.updates_installed_toast', { version }), 'success');
+      await startAppUpdateDownload(version);
     } catch (err) {
       setUpdateError(formatErrorMessage(classifyError(err, locale), locale));
     } finally {
       setInstallingUpdate(false);
     }
+  }
+
+  async function handleRestartReadyUpdate() {
+    try {
+      const result = await restartAppUpdate();
+      const displayVer = result.version.startsWith('v') ? result.version : `v${result.version}`;
+      pushToast(t('settings.updates_installed_toast', { version: displayVer }), 'success');
+    } catch {
+      pushToast(t('updates.save_failed'), 'error');
+    }
+  }
+
+  const appUpdateVersion = appUpdate.version
+    ? appUpdate.version.startsWith('v')
+      ? appUpdate.version
+      : `v${appUpdate.version}`
+    : '';
+  let appUpdateMessage = '';
+  if (appUpdate.phase === 'checking') {
+    appUpdateMessage = t('updates.status_checking');
+  } else if (appUpdate.phase === 'downloading') {
+    appUpdateMessage = t('updates.status_downloading', {
+      version: appUpdateVersion,
+      percent: appUpdate.percent,
+    });
+  } else if (appUpdate.phase === 'verifying') {
+    appUpdateMessage = t('updates.status_verifying');
+  } else if (appUpdate.phase === 'installing') {
+    appUpdateMessage = t('updates.status_installing');
+  } else if (appUpdate.phase === 'ready') {
+    appUpdateMessage = t('updates.status_ready', { version: appUpdateVersion });
+  } else if (appUpdate.phase === 'latest' && appUpdate.manual) {
+    appUpdateMessage = t('updates.status_latest');
+  } else if (appUpdate.phase === 'error' && appUpdate.manual) {
+    appUpdateMessage = t('updates.status_error', { error: appUpdate.error });
   }
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof PaintBoardIcon }> = [
@@ -1856,6 +1910,44 @@ export const SettingsView: React.FC<Props> = ({
                 </p>
               )}
 
+              {appUpdateMessage && (
+                <div
+                  role="status"
+                  data-testid="settings-updates-live-status"
+                  className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/35 p-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      {appUpdateBusy && <Spinner />}
+                      <span
+                        className={cn(
+                          appUpdate.phase === 'error'
+                            ? 'text-destructive'
+                            : 'font-medium text-foreground'
+                        )}
+                      >
+                        {appUpdateMessage}
+                      </span>
+                    </div>
+                    {appUpdate.phase === 'ready' && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        data-testid="settings-updates-restart-btn"
+                        onClick={() => void handleRestartReadyUpdate()}
+                      >
+                        {t('updates.restart_btn')}
+                      </Button>
+                    )}
+                  </div>
+                  {(appUpdate.phase === 'downloading' ||
+                    appUpdate.phase === 'verifying' ||
+                    appUpdate.phase === 'installing') && (
+                    <Progress value={appUpdate.percent} data-testid="settings-updates-progress" />
+                  )}
+                </div>
+              )}
+
               {updateStatus?.last_check && (
                 <div
                   data-testid="settings-updates-result"
@@ -1895,27 +1987,29 @@ export const SettingsView: React.FC<Props> = ({
                         </span>
                       )}
                       {updateStatus.last_check.notes && (
-                        <p className="whitespace-pre-wrap text-xs leading-relaxed text-muted-foreground">
-                          {updateStatus.last_check.notes}
-                        </p>
+                        <ReleaseNotesMarkdown
+                          content={updateStatus.last_check.notes}
+                          className="pt-1"
+                        />
                       )}
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         {updateStatus.target.can_self_update &&
-                          updateStatus.last_check.latest_version && (
+                          updateStatus.last_check.latest_version &&
+                          appUpdate.phase !== 'ready' && (
                             <Button
                               type="button"
                               size="sm"
                               data-testid="settings-updates-install-btn"
-                              disabled={installingUpdate}
+                              disabled={installingUpdate || appUpdateBusy}
                               onClick={() =>
                                 void handleInstallUpdate(
                                   updateStatus.last_check?.latest_version || ''
                                 )
                               }
                             >
-                              {installingUpdate
+                              {installingUpdate || appUpdateBusy
                                 ? t('settings.updates_installing')
-                                : t('settings.updates_install_btn')}
+                                : t('updates.download_btn')}
                             </Button>
                           )}
                         {updateStatus.last_check.release_url && (

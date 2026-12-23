@@ -73,6 +73,7 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodPut, Path: "/api/updates/settings", Category: "updates", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"settings.updates.update"}, Handler: s.handleSaveUpdateSettings},
 		{Method: http.MethodPost, Path: "/api/updates/check", Category: "updates", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleCheckForUpdates},
 		{Method: http.MethodPost, Path: "/api/updates/install", Category: "updates", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"updates.install"}, Handler: s.handleInstallUpdate},
+		{Method: http.MethodPost, Path: "/api/updates/relaunch", Category: "updates", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"updates.relaunch"}, Handler: s.handleRelaunchUpdate},
 
 		{Method: http.MethodGet, Path: "/api/groups", Category: "groups", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListGroups},
 		{Method: http.MethodPost, Path: "/api/groups", Category: "groups", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"group.create"}, Handler: s.handleCreateGroup},
