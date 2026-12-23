@@ -59,6 +59,5 @@ jobs:
     with:
       version: ${{ needs.prepare.outputs.version }}
       include_javagen: ${{ needs.prepare.outputs.include_javagen == 'true' }}
-      artifact_prefix: noone
       retention_days: 3
       sign_artifacts: false

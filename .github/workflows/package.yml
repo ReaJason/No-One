@@ -9,9 +9,6 @@ on:
       include_javagen:
         required: true
         type: boolean
-      artifact_prefix:
-        required: true
-        type: string
       retention_days:
         required: false
         type: number
@@ -306,14 +303,42 @@ jobs:
         if: always() && steps.signing.outputs.import_certificate == 'true'
         run: security delete-keychain "$RUNNER_TEMP/noone-signing.keychain-db" || true
 
-      - name: Upload macOS DMG and ZIP artifacts
+      - name: Upload macOS standard DMG
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.artifact_prefix }}-macos-darwin-${{ matrix.arch }}
-          path: |
-            build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-${{ matrix.arch }}*.dmg
-            build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-darwin-${{ matrix.arch }}*.zip
+          name: noone-${{ inputs.version }}-${{ matrix.arch }}.dmg
+          path: build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-${{ matrix.arch }}.dmg
           if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload macOS standard ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-darwin-${{ matrix.arch }}.zip
+          path: build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-darwin-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload macOS -no-jre DMG
+        if: inputs.include_javagen
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-${{ matrix.arch }}-no-jre.dmg
+          path: build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-${{ matrix.arch }}-no-jre.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload macOS -no-jre ZIP
+        if: inputs.include_javagen
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-darwin-${{ matrix.arch }}-no-jre.zip
+          path: build/darwin-${{ matrix.arch }}/noone-${{ inputs.version }}-darwin-${{ matrix.arch }}-no-jre.zip
+          if-no-files-found: error
+          compression-level: 0
           retention-days: ${{ inputs.retention_days }}
 
   windows-desktop:
@@ -536,14 +561,42 @@ jobs:
           }
           Write-Output 'Windows desktop smoke check passed'
 
-      - name: Upload Windows desktop artifacts
+      - name: Upload Windows standard NSIS installer
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.artifact_prefix }}-windows-desktop-amd64
-          path: |
-            build/noone-${{ inputs.version }}-windows-amd64-desktop*.zip
-            build/windows-amd64/noone-setup-${{ inputs.version }}-amd64*.exe
+          name: noone-setup-${{ inputs.version }}-amd64.exe
+          path: build/windows-amd64/noone-setup-${{ inputs.version }}-amd64.exe
           if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload Windows standard desktop ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-windows-amd64-desktop.zip
+          path: build/noone-${{ inputs.version }}-windows-amd64-desktop.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload Windows -no-jre NSIS installer
+        if: inputs.include_javagen
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-setup-${{ inputs.version }}-amd64-no-jre.exe
+          path: build/windows-amd64/noone-setup-${{ inputs.version }}-amd64-no-jre.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload Windows -no-jre desktop ZIP
+        if: inputs.include_javagen
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-windows-amd64-desktop-no-jre.zip
+          path: build/noone-${{ inputs.version }}-windows-amd64-desktop-no-jre.zip
+          if-no-files-found: error
+          compression-level: 0
           retention-days: ${{ inputs.retention_days }}
 
   cross-platform:
@@ -685,15 +738,99 @@ jobs:
             smoke_linux_archive "build/releases/noone-${VERSION}-linux-amd64-no-jre.tar.gz" "noone-${VERSION}-linux-amd64-no-jre" 18794 1
           fi
 
-      - name: Upload 5-platform archives
+      - name: Upload windows-amd64 standalone archive
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.artifact_prefix }}-cross-platform
-          path: |
-            build/releases/noone-*.tar.gz
-            build/releases/noone-*.zip
-            build/releases/SHA256SUMS.txt
+          name: noone-${{ inputs.version }}-windows-amd64.zip
+          path: build/releases/noone-${{ inputs.version }}-windows-amd64.zip
           if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload linux-amd64 standalone archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-linux-amd64.tar.gz
+          path: build/releases/noone-${{ inputs.version }}-linux-amd64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload linux-arm64 standalone archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-linux-arm64.tar.gz
+          path: build/releases/noone-${{ inputs.version }}-linux-arm64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload darwin-arm64 standalone archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-darwin-arm64.tar.gz
+          path: build/releases/noone-${{ inputs.version }}-darwin-arm64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload darwin-amd64 standalone archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-darwin-amd64.tar.gz
+          path: build/releases/noone-${{ inputs.version }}-darwin-amd64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload windows-amd64 -no-jre standalone archive
+        if: inputs.include_javagen
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-windows-amd64-no-jre.zip
+          path: build/releases/noone-${{ inputs.version }}-windows-amd64-no-jre.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload linux-amd64 -no-jre standalone archive
+        if: inputs.include_javagen
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-linux-amd64-no-jre.tar.gz
+          path: build/releases/noone-${{ inputs.version }}-linux-amd64-no-jre.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload linux-arm64 -no-jre standalone archive
+        if: inputs.include_javagen
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-linux-arm64-no-jre.tar.gz
+          path: build/releases/noone-${{ inputs.version }}-linux-arm64-no-jre.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload darwin-arm64 -no-jre standalone archive
+        if: inputs.include_javagen
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-darwin-arm64-no-jre.tar.gz
+          path: build/releases/noone-${{ inputs.version }}-darwin-arm64-no-jre.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.retention_days }}
+
+      - name: Upload darwin-amd64 -no-jre standalone archive
+        if: inputs.include_javagen
+        uses: actions/upload-artifact@v4
+        with:
+          name: noone-${{ inputs.version }}-darwin-amd64-no-jre.tar.gz
+          path: build/releases/noone-${{ inputs.version }}-darwin-amd64-no-jre.tar.gz
+          if-no-files-found: error
+          compression-level: 0
           retention-days: ${{ inputs.retention_days }}
 
   windows-archive-smoke:
@@ -703,10 +840,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 10
     steps:
-      - name: Download 5-platform archives
+      - name: Download Windows standalone archive
         uses: actions/download-artifact@v4
         with:
-          name: ${{ inputs.artifact_prefix }}-cross-platform
+          name: noone-${{ inputs.version }}-windows-amd64.zip
           path: dist
 
       - name: Launch Windows archive binary and check HTTP API

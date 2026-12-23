@@ -91,14 +91,14 @@
 
 `.github/workflows/package.yml` 为可复用工作流（`workflow_call`）：
 
-- 输入：`version`、`include_javagen`、`artifact_prefix`、`retention_days`、`sign_artifacts`。
+- 输入：`version`、`include_javagen`、`retention_days`、`sign_artifacts`。
 - 可选 Secrets：macOS 签名/公证 Secrets 与 `WINDOWS_CERTIFICATE_PFX`、`WINDOWS_CERTIFICATE_PASSWORD`。
-- 任务：`javagen`（按需构建并上传 `javagen-payload`、`javagen-jres`）、`macos`（arm64/amd64 矩阵，调用 `build-macos.sh`，上传 DMG 与 ZIP）、`windows-desktop`（调用 `build-windows.sh --zip --installer`，上传桌面 ZIP 与 setup exe）、`cross-platform`（五平台归档与 Linux 启动冒烟）、`windows-archive-smoke`（Windows 离线归档启动与 HTTP 冒烟）。
-- 产物命名：`<prefix>-macos-darwin-<arch>`、`<prefix>-windows-desktop-amd64`、`<prefix>-cross-platform`；签名步骤受 `sign_artifacts` 控制，`false` 时始终 ad-hoc/未签名。
+- 任务：`javagen`（按需构建并上传 `javagen-payload`、`javagen-jres`）、`macos`（arm64/amd64 矩阵，调用 `build-macos.sh`，逐文件上传 DMG 与 ZIP）、`windows-desktop`（调用 `build-windows.sh --zip --installer`，逐文件上传桌面 ZIP 与 setup exe）、`cross-platform`（五平台归档、Linux 启动冒烟与逐文件上传）、`windows-archive-smoke`（仅下载单个 Windows 离线归档并执行启动与 HTTP 冒烟）。
+- 产物命名：每个交付文件独立上传为单个 artifact，artifact 名称与最终交付文件名完全一致（`noone-<version>-...` / `noone-setup-<version>-...`，不附加嵌套子目录且设置 `compression-level: 0`）；`release.yml` 的 `publish` 阶段通过 `pattern: 'noone-*'` + `merge-multiple: true` 平铺汇聚到 `dist/`。签名步骤受 `sign_artifacts` 控制，`false` 时始终 ad-hoc/未签名。
 
 调用方：
 
-- `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 汇集产物与 `install.sh`，校验产物总数（22 个双变体包或 11 个无 javagen 包），生成 `SHA256SUMS.txt` 并在配置 `NOONE_UPDATE_SIGNING_KEY` 时生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick` 计算 `latest`，通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh` 更新 `channels` 孤儿分支的 `stable.json` 与 `preview.json`。
+- `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 通过 `pattern: 'noone-*'` 汇聚全部单文件产物与 `install.sh`，校验产物总数（22 个双变体包或 11 个无 javagen 包），生成 `SHA256SUMS.txt` 并在配置 `NOONE_UPDATE_SIGNING_KEY` 时生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick` 计算 `latest`，通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh` 更新 `channels` 孤儿分支的 `stable.json` 与 `preview.json`。
 - `.github/workflows/channels.yml`：监听 Release `published/edited/deleted/prereleased/released` 事件及手动触发，保持 `channels` 分支清单与 GitHub Releases 同步。
 - `.github/workflows/build-artifacts.yml`：手动触发构建产物，版本默认读取 `mygo.json`，`sign_artifacts: false`，不传递 Secrets，产物保留 3 天，不发布 Release。
 
