@@ -95,7 +95,7 @@
 
 调用方：
 
-- `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 通过 `pattern: 'noone-*'` 汇聚全部单文件桌面产物，校验产物总数（10 个双变体包或 5 个无 javagen 包），生成 `SHA256SUMS.txt` 并在配置 `NOONE_UPDATE_SIGNING_KEY` 时使用 `-version`/`-sums`/`-out` 参数生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick -channel stable -allow-empty` 计算 `latest`，生成含按系统与架构下载指南的 Release 说明并通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh` 更新 `channels` 孤儿分支的 `stable.json` 与 `preview.json`。
+- `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 通过 `pattern: 'noone-*'` 汇聚全部单文件桌面产物，校验产物总数（10 个双变体包或 5 个无 javagen 包），生成 `SHA256SUMS.txt` 并在配置 `NOONE_UPDATE_SIGNING_KEY` 时使用 `-version`/`-sums`/`-out` 参数生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick -channel stable -allow-empty` 计算 `latest`，生成含按系统与架构下载指南的 Release 说明并通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh` 更新 `channels` 孤儿分支的 `stable.json`、`preview.json` 以及剥离下载/签名样板后的 `notes-stable.json` 与 `notes-preview.json`。
 - `.github/workflows/channels.yml`：监听 Release `published/edited/deleted/prereleased/released` 事件及手动触发，保持 `channels` 分支清单与 GitHub Releases 同步。
 - `.github/workflows/build-artifacts.yml`：手动触发构建产物，版本默认读取 `mygo.json`，`sign_artifacts: false`，不传递 Secrets，产物保留 3 天，不发布 Release。
 

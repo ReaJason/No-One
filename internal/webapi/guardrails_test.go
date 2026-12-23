@@ -257,6 +257,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"PUT /api/updates/settings":                                       {http.MethodPut, "/api/updates/settings", `{"channel":"nightly"}`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/updates/check":                                         {http.MethodPost, "/api/updates/check", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/updates/install":                                       {http.MethodPost, "/api/updates/install", `{}`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/updates/relaunch":                                      {http.MethodPost, "/api/updates/relaunch", `{}`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"PUT /api/javagen/config":                                         {http.MethodPut, "/api/javagen/config", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/groups":                                                {http.MethodPost, "/api/groups", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"PATCH /api/groups/{id}":                                          {http.MethodPatch, "/api/groups/missing-group", `{"name":"x"}`, "application/json", http.StatusNotFound, "not_found"},
@@ -1059,6 +1060,9 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/updates/install": func() {
 			_ = send(http.MethodPost, "/api/updates/install", []byte(`{"version":"0.2.0"}`), "application/json")
 		},
+		"POST /api/updates/relaunch": func() {
+			_ = send(http.MethodPost, "/api/updates/relaunch", []byte(`{}`), "application/json")
+		},
 		"PUT /api/tunnel/settings": func() {
 			rec := send(http.MethodPut, "/api/tunnel/settings", []byte(`{"default_connect_timeout_ms":15000,"default_idle_timeout_ms":300000,"max_hop_depth":4,"global_max_streams":512,"auto_upgrade_site_proxy":true,"drain_timeout_ms":30000}`), "application/json")
 			if rec.Code != http.StatusOK {
@@ -1177,6 +1181,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"PUT /api/javagen/config",
 		"PUT /api/updates/settings",
 		"POST /api/updates/install",
+		"POST /api/updates/relaunch",
 		"POST /api/groups",
 		"PATCH /api/groups/{id}",
 		"DELETE /api/groups/{id}",

@@ -515,15 +515,25 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
-  checkUpdates: () =>
+  checkUpdates: (manual = true) =>
     req<UpdateStatus>('/api/updates/check', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify({ manual }),
     }),
   installUpdate: (body: { version: string; relaunch: boolean }) =>
     req<UpdateInstallResult>('/api/updates/install', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  startInstallUpdate: (version: string) =>
+    req<UpdateStatus>('/api/updates/install', {
+      method: 'POST',
+      body: JSON.stringify({ version, relaunch: false, async: true }),
+    }),
+  relaunchUpdate: () =>
+    req<{ relaunching: boolean }>('/api/updates/relaunch', {
+      method: 'POST',
+      body: JSON.stringify({}),
     }),
 
   saveDesktopFile: (body: { filename: string; content: string; encoding: 'utf8' | 'base64' }) =>

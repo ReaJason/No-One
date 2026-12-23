@@ -277,6 +277,9 @@ func run() error {
 		}
 		quitDesktopApp(shutdownServers)
 	})
+	if desktopGUIAvailable && !*headless && uiBaseURL == "" {
+		appSvc.StartUpdateAutoCheck(warmCtx)
+	}
 
 	if *headless {
 		sigCh := make(chan os.Signal, 1)

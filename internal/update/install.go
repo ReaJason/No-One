@@ -24,11 +24,14 @@ import (
 const maxArchiveSize = 512 << 20 // 512 MiB safety cap
 
 type Progress struct {
-	Phase           string `json:"phase"` // "idle" | "checking" | "downloading" | "verifying" | "installing" | "staged" | "error"
+	Phase           string `json:"phase"` // "idle" | "checking" | "available" | "downloading" | "verifying" | "installing" | "ready" | "latest" | "error"
 	Version         string `json:"version,omitempty"`
+	Notes           string `json:"notes,omitempty"`
+	Percent         int    `json:"percent,omitempty"`
 	DownloadedBytes int64  `json:"downloaded_bytes,omitempty"`
 	TotalBytes      int64  `json:"total_bytes,omitempty"`
 	Error           string `json:"error,omitempty"`
+	Manual          bool   `json:"manual,omitempty"`
 }
 
 type InstallOptions struct {
@@ -49,6 +52,9 @@ type InstallResult struct {
 	TargetPath       string `json:"target_path"`
 	StagedAfterExit  bool   `json:"staged_after_exit"`
 	RestartRequired  bool   `json:"restart_required"`
+
+	stagedWorkDir string
+	stagedHelper  *exec.Cmd
 }
 
 func CleanLeftovers(exePath string) {
@@ -104,12 +110,27 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 	}()
 
 	archivePath := filepath.Join(workDir, opts.CheckResult.AssetName)
-	report(Progress{Phase: "downloading", Version: opts.CheckResult.LatestVersion})
+	report(Progress{
+		Phase:   "downloading",
+		Version: opts.CheckResult.LatestVersion,
+		Notes:   opts.CheckResult.Notes,
+	})
 
+	lastPercent := -1
 	if err := downloadAndVerifySHA256(ctx, opts.CheckResult.AssetURL, opts.CheckResult.AssetSHA256, opts.ProxyURL, archivePath, func(done, total int64) {
+		pct := 0
+		if total > 0 {
+			pct = min(int(done*100/total), 100)
+		}
+		if pct == lastPercent && total > 0 {
+			return
+		}
+		lastPercent = pct
 		report(Progress{
 			Phase:           "downloading",
 			Version:         opts.CheckResult.LatestVersion,
+			Notes:           opts.CheckResult.Notes,
+			Percent:         pct,
 			DownloadedBytes: done,
 			TotalBytes:      total,
 		})
@@ -117,7 +138,12 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 		return nil, err
 	}
 
-	report(Progress{Phase: "verifying", Version: opts.CheckResult.LatestVersion})
+	report(Progress{
+		Phase:   "verifying",
+		Version: opts.CheckResult.LatestVersion,
+		Notes:   opts.CheckResult.Notes,
+		Percent: 100,
+	})
 	unpackDir := filepath.Join(workDir, "unpacked")
 	if err := os.MkdirAll(unpackDir, 0o755); err != nil {
 		return nil, err
@@ -140,7 +166,12 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 		return nil, fmt.Errorf("unsupported update archive format: %s", opts.CheckResult.AssetName)
 	}
 
-	report(Progress{Phase: "installing", Version: opts.CheckResult.LatestVersion})
+	report(Progress{
+		Phase:   "installing",
+		Version: opts.CheckResult.LatestVersion,
+		Notes:   opts.CheckResult.Notes,
+		Percent: 100,
+	})
 
 	if opts.Target.Surface == SurfaceMacOSApp {
 		newBundle, err := locateAppBundle(unpackDir)
@@ -156,17 +187,25 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 		if pid <= 0 {
 			pid = os.Getpid()
 		}
-		if err := stageMacOSBundleSwap(pid, opts.Target.TargetPath, newBundle, workDir, opts.Relaunch); err != nil {
+		helper, err := stageMacOSBundleSwap(pid, opts.Target.TargetPath, newBundle, workDir, opts.Relaunch)
+		if err != nil {
 			return nil, err
 		}
 		keepWorkDir = true
-		report(Progress{Phase: "staged", Version: opts.CheckResult.LatestVersion})
+		report(Progress{
+			Phase:   "ready",
+			Version: opts.CheckResult.LatestVersion,
+			Notes:   opts.CheckResult.Notes,
+			Percent: 100,
+		})
 		return &InstallResult{
 			InstalledVersion: opts.CheckResult.LatestVersion,
 			AssetName:        opts.CheckResult.AssetName,
 			TargetPath:       opts.Target.TargetPath,
 			StagedAfterExit:  true,
 			RestartRequired:  true,
+			stagedWorkDir:    workDir,
+			stagedHelper:     helper,
 		}, nil
 	}
 
@@ -184,7 +223,12 @@ func Install(ctx context.Context, opts InstallOptions) (*InstallResult, error) {
 		cmd := exec.Command(opts.Target.ExecutablePath, os.Args[1:]...)
 		_ = cmd.Start()
 	}
-	report(Progress{Phase: "staged", Version: opts.CheckResult.LatestVersion})
+	report(Progress{
+		Phase:   "ready",
+		Version: opts.CheckResult.LatestVersion,
+		Notes:   opts.CheckResult.Notes,
+		Percent: 100,
+	})
 	return &InstallResult{
 		InstalledVersion: opts.CheckResult.LatestVersion,
 		AssetName:        opts.CheckResult.AssetName,
@@ -572,7 +616,7 @@ func VerifyMacOSTeamUpgrade(currentTeam, newTeam string) error {
 	return nil
 }
 
-const macOSPostExitSwapScript = `pid=$1 target=$2 new=$3 work=$4 relaunch=$5
+const macOSPostExitSwapScript = `pid=$1 target=$2 new=$3 work=$4
 trap '' HUP
 while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done
 if mv "$target" "$work/old"; then
@@ -582,20 +626,35 @@ if mv "$target" "$work/old"; then
     exit 1
   fi
 fi
+relaunch=0
+if [ -f "$work/relaunch" ]; then
+  relaunch=1
+fi
 rm -rf "$work"
 if [ "$relaunch" = "1" ]; then
   exec /usr/bin/open "$target"
 fi
 `
 
-func stageMacOSBundleSwap(pid int, targetBundle, newBundle, workDir string, relaunch bool) error {
-	relaunchFlag := "0"
+func stageMacOSBundleSwap(pid int, targetBundle, newBundle, workDir string, relaunch bool) (*exec.Cmd, error) {
 	if relaunch {
-		relaunchFlag = "1"
+		if err := markMacOSStagedRelaunch(workDir); err != nil {
+			return nil, err
+		}
 	}
 	cmd := exec.Command("/bin/sh", "-c", macOSPostExitSwapScript, "noone-update",
-		strconv.Itoa(pid), targetBundle, newBundle, workDir, relaunchFlag)
-	return cmd.Start()
+		strconv.Itoa(pid), targetBundle, newBundle, workDir)
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	return cmd, nil
+}
+
+func markMacOSStagedRelaunch(workDir string) error {
+	if strings.TrimSpace(workDir) == "" {
+		return errors.New("staged macOS update directory is unavailable")
+	}
+	return os.WriteFile(filepath.Join(workDir, "relaunch"), []byte("1\n"), 0o600)
 }
 
 func swapDirectoryInstall(srcDir, targetDir string) error {

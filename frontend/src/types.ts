@@ -822,6 +822,14 @@ export interface UpdateInstallTarget {
   self_update_disabled_reason?: string;
 }
 
+export interface UpdateReleaseNoteEntry {
+  version: string;
+  tag?: string;
+  published_at?: string;
+  url?: string;
+  notes: string;
+}
+
 export interface UpdateCheckResult {
   checked_at: string;
   channel: UpdateChannel;
@@ -833,6 +841,8 @@ export interface UpdateCheckResult {
   release_url?: string;
   published_at?: string;
   notes?: string;
+  changelog_entries?: UpdateReleaseNoteEntry[];
+  total_releases?: number;
   asset_name?: string;
   asset_url?: string;
   asset_sha256?: string;
@@ -844,9 +854,12 @@ export interface UpdateCheckResult {
 export interface UpdateProgress {
   phase: string;
   version?: string;
+  notes?: string;
+  percent?: number;
   downloaded_bytes?: number;
   total_bytes?: number;
   error?: string;
+  manual?: boolean;
 }
 
 export interface UpdateStatus {

@@ -793,6 +793,40 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
         res.end('not found');
         return;
       }
+      if (req.url === '/releases/v9.9.0-rc.1.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            tag_name: 'v9.9.0-rc.1',
+            prerelease: true,
+            html_url: 'https://github.com/ReaJason/No-One/releases/tag/v9.9.0-rc.1',
+            body: [
+              '## NoOne v9.9.0-rc.1',
+              '',
+              '> Pre-release build (`preview` channel). Back up `~/.noone/noone.db` before testing.',
+              '',
+              '### Download & Installation Guide / 按系统与架构下载指南',
+              '| OS | File |',
+              '| --- | --- |',
+              '| macOS | `noone-9.9.0-rc.1-arm64.dmg` |',
+              '',
+              '### macOS Gatekeeper Note / macOS 首次启动说明',
+              '```bash',
+              'xattr -cr /Applications/NoOne.app',
+              '```',
+              '',
+              '### Signing & Verification / 签名与校验',
+              '- macOS signing: `signed=false`',
+              '',
+              "## What's Changed",
+              '* feat: Add **rendered update popover** with `Ed25519` verification by @ReaJason in https://github.com/ReaJason/No-One/pull/99',
+              '',
+              '**Full Changelog**: https://github.com/ReaJason/No-One/commits/v9.9.0-rc.1',
+            ].join('\n'),
+          })
+        );
+        return;
+      }
       if (req.url === '/download/v9.9.0-rc.1/SHA256SUMS.txt') {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
         res.end(sumsContent);
@@ -869,9 +903,30 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       await page.getByTestId('settings-updates-check-btn').click();
       await expect(page.getByTestId('settings-updates-result')).toBeVisible();
       await expect(page.getByTestId('settings-updates-result')).toContainText('v9.9.0-rc.1');
+      await expect(page.getByTestId('settings-updates-result')).not.toContainText(
+        'Download & Installation Guide'
+      );
+      await expect(page.getByTestId('settings-updates-result')).not.toContainText('xattr -cr');
       await expect(page.getByTestId('settings-updates-release-link')).toHaveAttribute(
         'href',
         'https://github.com/ReaJason/No-One/releases/tag/v9.9.0-rc.1'
+      );
+
+      // Header update button appears with target + current version and rendered Markdown changelog.
+      const headerUpdateBtn = page.getByTestId('header-update-btn');
+      await expect(headerUpdateBtn).toBeVisible();
+      await headerUpdateBtn.click();
+      await expect(page.getByTestId('header-update-popover')).toBeVisible();
+      await expect(page.getByTestId('header-update-title')).toContainText('v9.9.0-rc.1');
+      await expect(page.getByTestId('header-update-current-version')).not.toBeEmpty();
+      const headerNotes = page.getByTestId('header-update-notes');
+      await expect(headerNotes).toContainText('rendered update popover');
+      await expect(headerNotes).not.toContainText('Download & Installation Guide');
+      await expect(headerNotes.locator('strong')).toContainText('rendered update popover');
+      await expect(headerNotes.locator('code')).toContainText('Ed25519');
+      await expect(headerNotes.locator('a')).toHaveAttribute(
+        'href',
+        'https://github.com/ReaJason/No-One/pull/99'
       );
 
       expect(pageErrors).toEqual([]);

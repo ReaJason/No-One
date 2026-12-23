@@ -30,25 +30,33 @@ type ChannelManifest struct {
 	Prerelease  bool   `json:"prerelease"`
 	PublishedAt string `json:"published_at,omitempty"`
 	URL         string `json:"url,omitempty"`
+	Notes       string `json:"notes,omitempty"`
+}
+
+type ChannelNotesFeed struct {
+	Channel  string             `json:"channel"`
+	Releases []ReleaseNoteEntry `json:"releases"`
 }
 
 type CheckResult struct {
-	CheckedAt        string `json:"checked_at"`
-	Channel          string `json:"channel"`
-	CurrentVersion   string `json:"current_version"`
-	LatestVersion    string `json:"latest_version,omitempty"`
-	LatestTag        string `json:"latest_tag,omitempty"`
-	Prerelease       bool   `json:"prerelease"`
-	UpdateAvailable  bool   `json:"update_available"`
-	ReleaseURL       string `json:"release_url,omitempty"`
-	PublishedAt      string `json:"published_at,omitempty"`
-	Notes            string `json:"notes,omitempty"`
-	AssetName        string `json:"asset_name,omitempty"`
-	AssetURL         string `json:"asset_url,omitempty"`
-	AssetSHA256      string `json:"asset_sha256,omitempty"`
-	SignatureChecked bool   `json:"signature_checked"`
-	Signed           bool   `json:"signed"`
-	NoRelease        bool   `json:"no_release,omitempty"`
+	CheckedAt        string             `json:"checked_at"`
+	Channel          string             `json:"channel"`
+	CurrentVersion   string             `json:"current_version"`
+	LatestVersion    string             `json:"latest_version,omitempty"`
+	LatestTag        string             `json:"latest_tag,omitempty"`
+	Prerelease       bool               `json:"prerelease"`
+	UpdateAvailable  bool               `json:"update_available"`
+	ReleaseURL       string             `json:"release_url,omitempty"`
+	PublishedAt      string             `json:"published_at,omitempty"`
+	Notes            string             `json:"notes,omitempty"`
+	ChangelogEntries []ReleaseNoteEntry `json:"changelog_entries,omitempty"`
+	TotalReleases    int                `json:"total_releases,omitempty"`
+	AssetName        string             `json:"asset_name,omitempty"`
+	AssetURL         string             `json:"asset_url,omitempty"`
+	AssetSHA256      string             `json:"asset_sha256,omitempty"`
+	SignatureChecked bool               `json:"signature_checked"`
+	Signed           bool               `json:"signed"`
+	NoRelease        bool               `json:"no_release,omitempty"`
 }
 
 type githubRelease struct {
@@ -167,11 +175,12 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 
 	var manifest *ChannelManifest
 	var relMeta *githubRelease
+	var noteEntries []ReleaseNoteEntry
 
 	if feedOverride != "" {
-		manifest, relMeta, err = resolveFromCustomFeed(ctx, client, feedOverride, channel)
+		manifest, relMeta, noteEntries, err = resolveFromCustomFeed(ctx, client, feedOverride, channel)
 	} else {
-		manifest, relMeta, err = resolveFromGitHub(ctx, client, repo, channel)
+		manifest, relMeta, noteEntries, err = resolveFromGitHub(ctx, client, repo, channel)
 	}
 	if err != nil {
 		if errors.Is(err, errNoMatchingRelease) {
@@ -241,13 +250,11 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 	}
 
 	releaseURL := strings.TrimSpace(manifest.URL)
-	notes := ""
 	publishedAt := strings.TrimSpace(manifest.PublishedAt)
 	if relMeta != nil {
 		if relMeta.HTMLURL != "" {
 			releaseURL = relMeta.HTMLURL
 		}
-		notes = strings.TrimSpace(relMeta.Body)
 		if relMeta.PublishedAt != "" {
 			publishedAt = relMeta.PublishedAt
 		}
@@ -262,6 +269,30 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		updateAvailable = buildinfo.CompareSemver(version, curNorm) > 0
 	}
 
+	if len(noteEntries) == 0 {
+		rawNotes := strings.TrimSpace(manifest.Notes)
+		if relMeta != nil && strings.TrimSpace(relMeta.Body) != "" {
+			rawNotes = relMeta.Body
+		}
+		if rawNotes != "" {
+			noteEntries = []ReleaseNoteEntry{{
+				Version:     version,
+				Tag:         tag,
+				PublishedAt: publishedAt,
+				URL:         releaseURL,
+				Notes:       rawNotes,
+			}}
+		}
+	}
+
+	notes, changelogEntries, totalReleases := BuildChangelogBetween(noteEntries, curNorm, version, channel)
+	if notes == "" && relMeta != nil && strings.TrimSpace(relMeta.Body) != "" {
+		notes = ExtractChangelog(relMeta.Body)
+	}
+	if notes == "" && strings.TrimSpace(manifest.Notes) != "" {
+		notes = ExtractChangelog(manifest.Notes)
+	}
+
 	return &CheckResult{
 		CheckedAt:        time.Now().UTC().Format(time.RFC3339),
 		Channel:          channel,
@@ -273,6 +304,8 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 		ReleaseURL:       releaseURL,
 		PublishedAt:      publishedAt,
 		Notes:            notes,
+		ChangelogEntries: changelogEntries,
+		TotalReleases:    totalReleases,
 		AssetName:        assetName,
 		AssetURL:         assetURL,
 		AssetSHA256:      assetSHA,
@@ -283,27 +316,53 @@ func Check(ctx context.Context, opts CheckOptions) (*CheckResult, error) {
 
 var errNoMatchingRelease = errors.New("no matching release found")
 
-func resolveFromCustomFeed(ctx context.Context, client *http.Client, feedBase, channel string) (*ChannelManifest, *githubRelease, error) {
+func releaseEntriesFromGitHubList(releases []githubRelease) []ReleaseNoteEntry {
+	entries := make([]ReleaseNoteEntry, 0, len(releases))
+	for i := range releases {
+		r := &releases[i]
+		if r.Draft || !buildinfo.IsReleased(r.TagName) {
+			continue
+		}
+		entries = append(entries, ReleaseNoteEntry{
+			Version:     buildinfo.NormalizeVersion(r.TagName),
+			Tag:         strings.TrimSpace(r.TagName),
+			PublishedAt: strings.TrimSpace(r.PublishedAt),
+			URL:         strings.TrimSpace(r.HTMLURL),
+			Notes:       r.Body,
+		})
+	}
+	return entries
+}
+
+func resolveFromCustomFeed(ctx context.Context, client *http.Client, feedBase, channel string) (*ChannelManifest, *githubRelease, []ReleaseNoteEntry, error) {
 	chURL := fmt.Sprintf("%s/channels/%s.json", feedBase, channel)
 	data, status, err := fetchBytes(ctx, client, chURL, "application/json")
 	if err != nil {
-		return nil, nil, fmt.Errorf("fetch channel manifest: %w", err)
+		return nil, nil, nil, fmt.Errorf("fetch channel manifest: %w", err)
 	}
 	if status == http.StatusNotFound {
-		return nil, nil, errNoMatchingRelease
+		return nil, nil, nil, errNoMatchingRelease
 	}
 	if status != http.StatusOK {
-		return nil, nil, fmt.Errorf("fetch channel manifest: HTTP %d", status)
+		return nil, nil, nil, fmt.Errorf("fetch channel manifest: HTTP %d", status)
 	}
 	var mf ChannelManifest
 	if err := json.Unmarshal(data, &mf); err != nil {
-		return nil, nil, fmt.Errorf("decode channel manifest: %w", err)
+		return nil, nil, nil, fmt.Errorf("decode channel manifest: %w", err)
 	}
 	if !buildinfo.IsReleased(mf.Version) {
-		return nil, nil, errNoMatchingRelease
+		return nil, nil, nil, errNoMatchingRelease
 	}
 	if mf.Tag == "" {
 		mf.Tag = "v" + buildinfo.NormalizeVersion(mf.Version)
+	}
+	var noteEntries []ReleaseNoteEntry
+	notesURL := fmt.Sprintf("%s/channels/notes-%s.json", feedBase, channel)
+	if nData, nStatus, nErr := fetchBytes(ctx, client, notesURL, "application/json"); nErr == nil && nStatus == http.StatusOK {
+		var parsed ChannelNotesFeed
+		if json.Unmarshal(nData, &parsed) == nil && len(parsed.Releases) > 0 {
+			noteEntries = parsed.Releases
+		}
 	}
 	var relMeta *githubRelease
 	relURL := fmt.Sprintf("%s/releases/%s.json", feedBase, mf.Tag)
@@ -313,10 +372,10 @@ func resolveFromCustomFeed(ctx context.Context, client *http.Client, feedBase, c
 			relMeta = &parsed
 		}
 	}
-	return &mf, relMeta, nil
+	return &mf, relMeta, noteEntries, nil
 }
 
-func resolveFromGitHub(ctx context.Context, client *http.Client, repo, channel string) (*ChannelManifest, *githubRelease, error) {
+func resolveFromGitHub(ctx context.Context, client *http.Client, repo, channel string) (*ChannelManifest, *githubRelease, []ReleaseNoteEntry, error) {
 	chURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/channels/%s.json", repo, channel)
 	if data, status, err := fetchBytes(ctx, client, chURL, "application/json"); err == nil && status == http.StatusOK {
 		var mf ChannelManifest
@@ -324,33 +383,59 @@ func resolveFromGitHub(ctx context.Context, client *http.Client, repo, channel s
 			if mf.Tag == "" {
 				mf.Tag = "v" + buildinfo.NormalizeVersion(mf.Version)
 			}
-			var relMeta *githubRelease
-			apiURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", repo, mf.Tag)
-			if rData, rStatus, rErr := fetchBytes(ctx, client, apiURL, "application/vnd.github+json"); rErr == nil && rStatus == http.StatusOK {
-				var parsed githubRelease
-				if json.Unmarshal(rData, &parsed) == nil {
-					relMeta = &parsed
+			var noteEntries []ReleaseNoteEntry
+			notesURL := fmt.Sprintf("https://raw.githubusercontent.com/%s/channels/notes-%s.json", repo, channel)
+			if nData, nStatus, nErr := fetchBytes(ctx, client, notesURL, "application/json"); nErr == nil && nStatus == http.StatusOK {
+				var parsed ChannelNotesFeed
+				if json.Unmarshal(nData, &parsed) == nil && len(parsed.Releases) > 0 {
+					noteEntries = parsed.Releases
 				}
 			}
-			return &mf, relMeta, nil
+			var relMeta *githubRelease
+			if len(noteEntries) == 0 {
+				listURL := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=50", repo)
+				if lData, lStatus, lErr := fetchBytes(ctx, client, listURL, "application/vnd.github+json"); lErr == nil && lStatus == http.StatusOK {
+					var releases []githubRelease
+					if json.Unmarshal(lData, &releases) == nil {
+						noteEntries = releaseEntriesFromGitHubList(releases)
+						for i := range releases {
+							if strings.TrimSpace(releases[i].TagName) == mf.Tag {
+								cp := releases[i]
+								relMeta = &cp
+								break
+							}
+						}
+					}
+				}
+			}
+			if relMeta == nil && len(noteEntries) == 0 {
+				apiURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/tags/%s", repo, mf.Tag)
+				if rData, rStatus, rErr := fetchBytes(ctx, client, apiURL, "application/vnd.github+json"); rErr == nil && rStatus == http.StatusOK {
+					var parsed githubRelease
+					if json.Unmarshal(rData, &parsed) == nil {
+						relMeta = &parsed
+					}
+				}
+			}
+			return &mf, relMeta, noteEntries, nil
 		}
 	}
 
 	// Fallback to GitHub Releases API listing when the channels branch is not yet created or unreachable.
-	listURL := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=30", repo)
+	listURL := fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=50", repo)
 	data, status, err := fetchBytes(ctx, client, listURL, "application/vnd.github+json")
 	if err != nil {
-		return nil, nil, fmt.Errorf("fetch GitHub releases: %w", err)
+		return nil, nil, nil, fmt.Errorf("fetch GitHub releases: %w", err)
 	}
 	if status == http.StatusNotFound {
-		return nil, nil, errNoMatchingRelease
+		return nil, nil, nil, errNoMatchingRelease
 	}
 	if status != http.StatusOK {
-		return nil, nil, fmt.Errorf("fetch GitHub releases: HTTP %d", status)
+		return nil, nil, nil, fmt.Errorf("fetch GitHub releases: HTTP %d", status)
 	}
 	var releases []githubRelease
 	if err := json.Unmarshal(data, &releases); err != nil {
-		return nil, nil, fmt.Errorf("decode GitHub releases: %w", err)
+		return nil, nil, nil, fmt.Errorf("decode GitHub releases: %w", err)
 	}
 
 	var best *githubRelease
@@ -368,7 +453,7 @@ func resolveFromGitHub(ctx context.Context, client *http.Client, repo, channel s
 		}
 	}
 	if best == nil {
-		return nil, nil, errNoMatchingRelease
+		return nil, nil, nil, errNoMatchingRelease
 	}
 	ver := buildinfo.NormalizeVersion(best.TagName)
 	return &ChannelManifest{
@@ -378,5 +463,5 @@ func resolveFromGitHub(ctx context.Context, client *http.Client, repo, channel s
 		Prerelease:  best.Prerelease || buildinfo.IsPrerelease(ver),
 		PublishedAt: best.PublishedAt,
 		URL:         best.HTMLURL,
-	}, best, nil
+	}, best, releaseEntriesFromGitHubList(releases), nil
 }
