@@ -48,17 +48,20 @@ if [[ -z "$OUT_DIR" ]]; then
 fi
 mkdir -p "$OUT_DIR"
 
+RAW_RELEASES_JSON="$WORK_DIR/releases-raw.json"
 RELEASES_JSON="$WORK_DIR/releases.json"
 echo "==> Fetching published GitHub Releases for $REPO"
-gh api --paginate --slurp "repos/${REPO}/releases?per_page=100" | python3 -I - "$RELEASES_JSON" <<'PY'
+gh api --paginate --slurp "repos/${REPO}/releases?per_page=100" > "$RAW_RELEASES_JSON"
+python3 -I - "$RAW_RELEASES_JSON" "$RELEASES_JSON" <<'PY'
 import json, sys
-pages = json.load(sys.stdin)
+with open(sys.argv[1], encoding="utf-8") as src:
+    pages = json.load(src)
 flat = []
 for page in pages:
     if isinstance(page, list):
         flat.extend(page)
 published = [r for r in flat if not r.get("draft")]
-with open(sys.argv[1], "w", encoding="utf-8") as f:
+with open(sys.argv[2], "w", encoding="utf-8") as f:
     json.dump(published, f, ensure_ascii=False, indent=2)
 PY
 
@@ -127,7 +130,11 @@ fi
 
 GIT_DIR_TMP="$WORK_DIR/repo"
 mkdir -p "$GIT_DIR_TMP"
-REMOTE_URL="$(git -C "$ROOT" remote get-url origin)"
+if [[ -n "${GH_TOKEN:-}" ]]; then
+  REMOTE_URL="https://github.com/${REPO}.git"
+else
+  REMOTE_URL="$(git -C "$ROOT" remote get-url origin)"
+fi
 
 for attempt in 1 2 3 4 5; do
   rm -rf "$GIT_DIR_TMP"
@@ -136,6 +143,14 @@ for attempt in 1 2 3 4 5; do
   git -C "$GIT_DIR_TMP" config user.name "github-actions[bot]"
   git -C "$GIT_DIR_TMP" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
   git -C "$GIT_DIR_TMP" remote add origin "$REMOTE_URL"
+
+  existing_header="$(git -C "$ROOT" config --get http.https://github.com/.extraheader || true)"
+  if [[ -n "$existing_header" ]]; then
+    git -C "$GIT_DIR_TMP" config http.https://github.com/.extraheader "$existing_header"
+  elif [[ -n "${GH_TOKEN:-}" ]]; then
+    auth_b64="$(python3 -I -c 'import base64,os; print(base64.b64encode(("x-access-token:" + os.environ["GH_TOKEN"]).encode()).decode())')"
+    git -C "$GIT_DIR_TMP" config http.https://github.com/.extraheader "AUTHORIZATION: basic ${auth_b64}"
+  fi
 
   if git -C "$GIT_DIR_TMP" fetch --depth=1 origin channels 2>/dev/null; then
     git -C "$GIT_DIR_TMP" checkout -q -B channels FETCH_HEAD
