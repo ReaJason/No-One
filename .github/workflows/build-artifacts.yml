@@ -30,7 +30,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       include_javagen: ${{ steps.meta.outputs.include_javagen }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Resolve version and javagen mode
         id: meta
