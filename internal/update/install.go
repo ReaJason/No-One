@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const maxArchiveSize = 512 << 20 // 512 MiB safety cap
@@ -274,30 +275,72 @@ func safeJoin(base, rel string) (string, error) {
 	return full, nil
 }
 
+func isTransientHdiutilError(msg string) bool {
+	return strings.Contains(msg, "Resource busy") ||
+		strings.Contains(msg, "Resource temporarily unavailable") ||
+		strings.Contains(msg, "no mountable file systems")
+}
+
+func extractAttachedDisk(out string) string {
+	for line := range strings.SplitSeq(out, "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 && strings.HasPrefix(fields[0], "/dev/disk") {
+			return fields[0]
+		}
+	}
+	return ""
+}
+
 func extractDMG(ctx context.Context, dmgPath, destDir string) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("dmg update archives are only supported on macOS")
 	}
-	mountDir, err := os.MkdirTemp("", "noone-dmg-mount-*")
+	// Mount under /tmp instead of $TMPDIR (/Users or /var/folders) to avoid Spotlight/fseventsd locks.
+	mountDir, err := os.MkdirTemp("/tmp", "noone-dmg-mount-*")
 	if err != nil {
-		return fmt.Errorf("create dmg mountpoint: %w", err)
+		mountDir, err = os.MkdirTemp("", "noone-dmg-mount-*")
+		if err != nil {
+			return fmt.Errorf("create dmg mountpoint: %w", err)
+		}
 	}
 	defer os.RemoveAll(mountDir)
 
-	attachCmd := exec.CommandContext(
-		ctx,
-		"hdiutil",
-		"attach",
-		"-nobrowse",
-		"-readonly",
-		"-noverify",
-		"-noautoopen",
-		"-mountpoint", mountDir,
-		dmgPath,
-	)
-	attachCmd.Stdin = strings.NewReader("Y\n")
-	if out, err := attachCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("hdiutil attach: %s (%w)", strings.TrimSpace(string(out)), err)
+	var attachErr error
+	for attempt := range 5 {
+		attachCmd := exec.CommandContext(
+			ctx,
+			"hdiutil",
+			"attach",
+			"-nobrowse",
+			"-readonly",
+			"-noverify",
+			"-noautoopen",
+			"-mountpoint", mountDir,
+			dmgPath,
+		)
+		attachCmd.Stdin = strings.NewReader("Y\n")
+		out, cmdErr := attachCmd.CombinedOutput()
+		if cmdErr == nil {
+			attachErr = nil
+			break
+		}
+		outStr := strings.TrimSpace(string(out))
+		if disk := extractAttachedDisk(outStr); disk != "" {
+			_ = exec.Command("hdiutil", "detach", disk, "-force").Run()
+		}
+		attachErr = fmt.Errorf("hdiutil attach: %s (%w)", outStr, cmdErr)
+		if attempt == 4 || !isTransientHdiutilError(outStr) {
+			break
+		}
+		timer := time.NewTimer(time.Duration(1<<attempt) * time.Second)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	if attachErr != nil {
+		return attachErr
 	}
 	detached := false
 	defer func() {

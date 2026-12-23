@@ -314,6 +314,34 @@ func TestDetectPackageManagers(t *testing.T) {
 	}
 }
 
+func createTestDMG(t *testing.T, srcDir, dmgPath string) {
+	t.Helper()
+	var lastOut string
+	var lastErr error
+	for attempt := range 5 {
+		_ = os.Remove(dmgPath)
+		out, err := exec.Command(
+			"hdiutil", "create",
+			"-volname", "NoOne",
+			"-fs", "APFS",
+			"-srcfolder", srcDir,
+			"-ov",
+			"-format", "UDZO",
+			dmgPath,
+		).CombinedOutput()
+		if err == nil {
+			return
+		}
+		lastOut = strings.TrimSpace(string(out))
+		lastErr = err
+		if attempt == 4 || !isTransientHdiutilError(lastOut) {
+			break
+		}
+		time.Sleep(time.Duration(2<<attempt) * time.Second)
+	}
+	t.Fatalf("hdiutil create failed: %s (%v)", lastOut, lastErr)
+}
+
 func TestMacOSDMGInstall(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("DMG extraction test requires macOS hdiutil")
@@ -334,9 +362,7 @@ func TestMacOSDMGInstall(t *testing.T) {
 	ver := "0.1.0-beta.4"
 	assetName := "noone-" + ver + "-" + runtime.GOARCH + "-no-jre.dmg"
 	dmgPath := filepath.Join(t.TempDir(), assetName)
-	if out, err := exec.Command("hdiutil", "create", "-volname", "NoOne", "-srcfolder", srcDir, "-ov", "-format", "UDZO", dmgPath).CombinedOutput(); err != nil {
-		t.Fatalf("hdiutil create failed: %s (%v)", strings.TrimSpace(string(out)), err)
-	}
+	createTestDMG(t, srcDir, dmgPath)
 	dmgBytes, err := os.ReadFile(dmgPath)
 	if err != nil {
 		t.Fatal(err)
