@@ -2208,6 +2208,8 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 		directUnaryDownloads atomic.Int32
 		muxUnaryDownloads    atomic.Int32
 		channels             sync.Map
+		firstWindowPersisted = make(chan struct{})
+		firstWindowOnce      sync.Once
 	)
 	recordEvent := func(ev string) {
 		orderMu.Lock()
@@ -2334,7 +2336,11 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 				}
 				if dropAfterFirstChunk.Load() {
 					_, _ = s.Write(payload[:mux.DefaultInitialWindow])
-					time.Sleep(30 * time.Millisecond)
+					select {
+					case <-firstWindowPersisted:
+					case <-r.Context().Done():
+						return
+					}
 					_ = ms.Close()
 					closeDown()
 					return
@@ -2371,7 +2377,11 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 	res1, err := client.DownloadToFileWithOptionsContext(ctx, "/sandbox/large.bin", dest1, TransferOptions{
 		ChunkSize:         MaxChunkSize,
 		ChecksumAlgorithm: ChecksumSHA256,
-	}, []string{"/sandbox"}, nil)
+	}, []string{"/sandbox"}, func(p TransferProgress) {
+		if p.TransferredBytes >= mux.DefaultInitialWindow {
+			firstWindowOnce.Do(func() { close(firstWindowPersisted) })
+		}
+	})
 	if err != nil {
 		t.Fatalf("mid-stream disconnect download failed instead of falling back: %v", err)
 	}
