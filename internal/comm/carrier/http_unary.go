@@ -120,6 +120,7 @@ func (c *UnaryHTTPCarrier) exchangeWithLBRetry(ctx context.Context, wire []byte)
 		if ctx.Err() != nil || !c.isLoadBalancerSiblingMiss(err) || attempt+1 >= maxLBUnaryAttempts {
 			return nil, err
 		}
+		c.CloseIdleConnections()
 	}
 	return nil, lastErr
 }

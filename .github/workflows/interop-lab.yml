@@ -86,7 +86,7 @@ jobs:
         id: jdk8
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: corretto
           java-version: '8'
 
       - name: Record JDK8_HOME
@@ -258,6 +258,23 @@ jobs:
           NOONE_CONTAINER_MATRIX: '1'
           NOONE_SPRING_MATRIX_MAVEN_REPO: 'https://maven-central.storage-download.googleapis.com/maven2'
         run: go test -v -count=1 -timeout 30m ./tests/integration -run '^TestDatabaseManagerDockerIntegration$'
+
+  nginx-proxy-integration:
+    name: nginx reverse proxy & load balancer docker integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run Nginx reverse proxy and load balancer Docker integration suite
+        timeout-minutes: 22
+        env:
+          NOONE_CONTAINER_MATRIX: '1'
+        run: CGO_ENABLED=0 go test -v -count=1 -timeout 20m ./tests/integration -run '^TestNginxReverseProxyAndLoadBalancerScenarios$'
 
   lab-e2e:
     name: 4-runtime lab E2E (${{ matrix.project }})
