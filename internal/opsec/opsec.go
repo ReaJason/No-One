@@ -9,42 +9,44 @@ import (
 )
 
 const (
-	HeaderOpsec                 = "X-NoOne-OPSEC"
-	HeaderOpsecOperation        = "X-NoOne-OPSEC-Operation"
-	HeaderValueNoOpsec          = "no-opsec"
-	PolicyVersion               = 1
-	OperationCommandExec        = "cmd.exec"
-	OperationFileWrite          = "file.write"
-	OperationFileUpload         = "file.upload"
-	OperationFileDelete         = "file.delete"
-	OperationFileMkdir          = "file.mkdir"
-	OperationFileRename         = "file.rename"
-	OperationFileSetAttr        = "file.setattr"
-	OperationFileTransfer       = "file.transfer"
-	OperationPortScan           = "net.port_scan"
-	OperationDNSBulk            = "net.dns_bulk"
-	OperationDNSQuery           = "net.dns_query"
-	OperationTCPProbe           = "net.tcp_probe"
-	OperationICMPProbe          = "net.icmp_probe"
-	OperationUDPProbe           = "net.udp_probe"
-	OperationSMBProbe           = "net.smb_probe"
-	OperationNetBIOSProbe       = "net.netbios_probe"
-	OperationOXIDProbe          = "net.oxid_probe"
-	OperationMS17Probe          = "net.ms17_probe"
-	OperationProcNet            = "net.procnet"
-	OperationHTTPRepeater       = "net.http_repeater"
-	OperationTransportUpgrade   = "transport.upgrade"
-	OperationContainerList      = "java.container.list"
-	OperationContainerRemove    = "java.container.remove"
-	OperationPrivilegeElev      = "privilege.elevate"
-	OperationPrivilegeUnelev    = "privilege.unelevate"
-	OperationPluginLoad         = "plugin.load"
-	OperationPluginUnload       = "plugin.unload"
-	OperationPluginExec         = "plugin.exec"
-	OperationDatabaseQuery      = "db.query"
-	OperationDatabaseExec       = "db.exec"
-	OperationTunnelPolicyManage = "tunnel.policy"
-	OperationTunnelProxyManage  = "tunnel.proxy"
+	HeaderOpsec                    = "X-NoOne-OPSEC"
+	HeaderOpsecOperation           = "X-NoOne-OPSEC-Operation"
+	HeaderValueNoOpsec             = "no-opsec"
+	PolicyVersion                  = 1
+	OperationCommandExec           = "cmd.exec"
+	OperationFileWrite             = "file.write"
+	OperationFileUpload            = "file.upload"
+	OperationFileDelete            = "file.delete"
+	OperationFileMkdir             = "file.mkdir"
+	OperationFileRename            = "file.rename"
+	OperationFileSetAttr           = "file.setattr"
+	OperationFileTransfer          = "file.transfer"
+	OperationPortScan              = "net.port_scan"
+	OperationDNSBulk               = "net.dns_bulk"
+	OperationDNSQuery              = "net.dns_query"
+	OperationTCPProbe              = "net.tcp_probe"
+	OperationICMPProbe             = "net.icmp_probe"
+	OperationUDPProbe              = "net.udp_probe"
+	OperationSMBProbe              = "net.smb_probe"
+	OperationNetBIOSProbe          = "net.netbios_probe"
+	OperationOXIDProbe             = "net.oxid_probe"
+	OperationMS17Probe             = "net.ms17_probe"
+	OperationProcNet               = "net.procnet"
+	OperationHTTPRepeater          = "net.http_repeater"
+	OperationTransportUpgrade      = "transport.upgrade"
+	OperationContainerList         = "java.container.list"
+	OperationContainerRemove       = "java.container.remove"
+	OperationDotNetContainerList   = "dotnet.container.list"
+	OperationDotNetContainerRemove = "dotnet.container.remove"
+	OperationPrivilegeElev         = "privilege.elevate"
+	OperationPrivilegeUnelev       = "privilege.unelevate"
+	OperationPluginLoad            = "plugin.load"
+	OperationPluginUnload          = "plugin.unload"
+	OperationPluginExec            = "plugin.exec"
+	OperationDatabaseQuery         = "db.query"
+	OperationDatabaseExec          = "db.exec"
+	OperationTunnelPolicyManage    = "tunnel.policy"
+	OperationTunnelProxyManage     = "tunnel.proxy"
 )
 
 type Operation struct {
@@ -78,6 +80,8 @@ var catalog = []Operation{
 	{ID: OperationTransportUpgrade, Title: "Stream transport upgrade", Warning: "Loads stream bridge extensions and upgrades the session to persistent WebSocket or HTTP duplex streaming, altering network traffic patterns.", NoOpsec: true},
 	{ID: OperationContainerList, Title: "Java container enumeration", Warning: "Loads container inspection plugins and reflectively traverses live web contexts, pipelines, and JVM agents; reads class bytecode resources.", NoOpsec: true},
 	{ID: OperationContainerRemove, Title: "Java container component removal", Warning: "Mutates a live Java container, framework mapping, or JVM agent at runtime to unregister a component; alters application routing behavior.", NoOpsec: true},
+	{ID: OperationDotNetContainerList, Title: ".NET container enumeration", Warning: "Loads .NET container inspection plugins and reflectively traverses live IIS / ASP.NET Framework and ASP.NET Core host state; reads assembly metadata.", NoOpsec: true},
+	{ID: OperationDotNetContainerRemove, Title: ".NET container component removal", Warning: "Mutates a live .NET host pipeline, route, endpoint, filter, module, handler, or provider registration at runtime; alters application routing behavior.", NoOpsec: true},
 	{ID: OperationPrivilegeElev, Title: "Privilege elevation", Warning: "Loads the Windows privilege runtime and executes RPC/named-pipe token return chains (EFS, Print, or AppX) to acquire an elevated primary token.", NoOpsec: true},
 	{ID: OperationPrivilegeUnelev, Title: "Privilege restore", Warning: "Releases the cached elevated Windows token in the target privilege runtime and restores execution to the original process identity.", NoOpsec: true},
 	{ID: OperationPluginLoad, Title: "Plugin load", Warning: "Stages plugin bytecode, assembly, or script payload into target process memory and runtime classloader/cache slots.", NoOpsec: true},
@@ -127,6 +131,8 @@ var routeOperations = map[string]string{
 	"POST /api/sites/{id}/transport/upgrade":                         OperationTransportUpgrade,
 	"POST /api/sites/{id}/java-container":                            OperationContainerList,
 	"POST /api/sites/{id}/java-container/remove":                     OperationContainerRemove,
+	"POST /api/sites/{id}/dotnet-container":                          OperationDotNetContainerList,
+	"POST /api/sites/{id}/dotnet-container/remove":                   OperationDotNetContainerRemove,
 	"POST /api/sites/{id}/privilege/elevate":                         OperationPrivilegeElev,
 	"POST /api/sites/{id}/privilege/unelevate":                       OperationPrivilegeUnelev,
 	"POST /api/sites/{id}/plugins/load":                              OperationPluginLoad,
@@ -154,37 +160,39 @@ var routeOperations = map[string]string{
 }
 
 var toolOperations = map[string]string{
-	"exec_command":           OperationCommandExec,
-	"file_write":             OperationFileWrite,
-	"file_upload":            OperationFileUpload,
-	"file_delete":            OperationFileDelete,
-	"file_copy":              OperationFileWrite,
-	"file_archive":           OperationFileWrite,
-	"file_archive_extract":   OperationFileWrite,
-	"scan_risk_ports":        OperationPortScan,
-	"dns_bulk":               OperationDNSBulk,
-	"dns_query":              OperationDNSQuery,
-	"tcp_probe":              OperationTCPProbe,
-	"icmp_probe":             OperationICMPProbe,
-	"udp_probe":              OperationUDPProbe,
-	"smb_probe":              OperationSMBProbe,
-	"netbios_probe":          OperationNetBIOSProbe,
-	"oxid_probe":             OperationOXIDProbe,
-	"ms17_probe":             OperationMS17Probe,
-	"inspect_process_ports":  OperationProcNet,
-	"send_http_request":      OperationHTTPRepeater,
-	"upgrade_site_transport": OperationTransportUpgrade,
-	"list_java_components":   OperationContainerList,
-	"remove_java_component":  OperationContainerRemove,
-	"run_target_toolkit":     OperationPluginExec,
-	"load_plugin":            OperationPluginLoad,
-	"unload_plugin":          OperationPluginUnload,
-	"exec_plugin":            OperationPluginExec,
-	"elevate_site":           OperationPrivilegeElev,
-	"unelevate_site":         OperationPrivilegeUnelev,
-	"db_inspect":             OperationDatabaseQuery,
-	"db_query":               OperationDatabaseQuery,
-	"db_execute":             OperationDatabaseExec,
+	"exec_command":            OperationCommandExec,
+	"file_write":              OperationFileWrite,
+	"file_upload":             OperationFileUpload,
+	"file_delete":             OperationFileDelete,
+	"file_copy":               OperationFileWrite,
+	"file_archive":            OperationFileWrite,
+	"file_archive_extract":    OperationFileWrite,
+	"scan_risk_ports":         OperationPortScan,
+	"dns_bulk":                OperationDNSBulk,
+	"dns_query":               OperationDNSQuery,
+	"tcp_probe":               OperationTCPProbe,
+	"icmp_probe":              OperationICMPProbe,
+	"udp_probe":               OperationUDPProbe,
+	"smb_probe":               OperationSMBProbe,
+	"netbios_probe":           OperationNetBIOSProbe,
+	"oxid_probe":              OperationOXIDProbe,
+	"ms17_probe":              OperationMS17Probe,
+	"inspect_process_ports":   OperationProcNet,
+	"send_http_request":       OperationHTTPRepeater,
+	"upgrade_site_transport":  OperationTransportUpgrade,
+	"list_java_components":    OperationContainerList,
+	"remove_java_component":   OperationContainerRemove,
+	"list_dotnet_components":  OperationDotNetContainerList,
+	"remove_dotnet_component": OperationDotNetContainerRemove,
+	"run_target_toolkit":      OperationPluginExec,
+	"load_plugin":             OperationPluginLoad,
+	"unload_plugin":           OperationPluginUnload,
+	"exec_plugin":             OperationPluginExec,
+	"elevate_site":            OperationPrivilegeElev,
+	"unelevate_site":          OperationPrivilegeUnelev,
+	"db_inspect":              OperationDatabaseQuery,
+	"db_query":                OperationDatabaseQuery,
+	"db_execute":              OperationDatabaseExec,
 }
 
 // Catalog returns a copy of the OPSEC operation catalogue.

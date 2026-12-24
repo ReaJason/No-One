@@ -11,21 +11,23 @@ import (
 )
 
 const (
-	DefaultFSDirCacheLimit           = 200
-	MaxFSDirCacheLimit               = 500
-	DefaultFSFileCacheLimit          = 200
-	MaxFSFileCacheLimit              = 500
-	DefaultFileTransferLimit         = 200
-	DefaultPortScanHistoryLimit      = 100
-	MaxPortScanHistoryLimit          = 300
-	DefaultPortScanCIDRTaskLimit     = 50
-	MaxPortScanCIDRTaskLimit         = 200
-	DefaultProcNetHistoryLimit       = 50
-	MaxProcNetHistoryLimit           = 200
-	DefaultJavaContainerHistoryLimit = 50
-	MaxJavaContainerHistoryLimit     = 200
-	DefaultPluginHistoryLimit        = 100
-	MaxPluginHistoryLimit            = 300
+	DefaultFSDirCacheLimit             = 200
+	MaxFSDirCacheLimit                 = 500
+	DefaultFSFileCacheLimit            = 200
+	MaxFSFileCacheLimit                = 500
+	DefaultFileTransferLimit           = 200
+	DefaultPortScanHistoryLimit        = 100
+	MaxPortScanHistoryLimit            = 300
+	DefaultPortScanCIDRTaskLimit       = 50
+	MaxPortScanCIDRTaskLimit           = 200
+	DefaultProcNetHistoryLimit         = 50
+	MaxProcNetHistoryLimit             = 200
+	DefaultJavaContainerHistoryLimit   = 50
+	MaxJavaContainerHistoryLimit       = 200
+	DefaultDotNetContainerHistoryLimit = 50
+	MaxDotNetContainerHistoryLimit     = 200
+	DefaultPluginHistoryLimit          = 100
+	MaxPluginHistoryLimit              = 300
 )
 
 type CachedFSDirEntry struct {
@@ -180,6 +182,47 @@ type JavaContainerHistoryEntry struct {
 	Response        json.RawMessage `json:"response,omitempty"`
 }
 
+type DotNetContainerHistoryResponseMode string
+
+const (
+	DotNetContainerHistoryResponseAll    DotNetContainerHistoryResponseMode = "all"
+	DotNetContainerHistoryResponseLatest DotNetContainerHistoryResponseMode = "latest"
+	DotNetContainerHistoryResponseNone   DotNetContainerHistoryResponseMode = "none"
+)
+
+type DotNetContainerHistoryQuery struct {
+	Limit        int
+	EntryID      string
+	ResponseMode DotNetContainerHistoryResponseMode
+}
+
+type DotNetContainerHistoryEntry struct {
+	ID                       string          `json:"id"`
+	SiteID                   string          `json:"site_id"`
+	CreatedAt                string          `json:"created_at"`
+	Action                   string          `json:"action"`
+	TargetSummary            string          `json:"target_summary,omitempty"`
+	ContainerType            string          `json:"container_type,omitempty"`
+	ServerInfo               string          `json:"server_info,omitempty"`
+	TotalCount               int             `json:"total_count"`
+	HTTPModuleCount          int             `json:"http_module_count"`
+	HTTPHandlerCount         int             `json:"http_handler_count"`
+	HTTPHandlerFactoryCount  int             `json:"http_handler_factory_count"`
+	MVCRouteCount            int             `json:"mvc_route_count"`
+	MVCControllerCount       int             `json:"mvc_controller_count"`
+	MVCActionCount           int             `json:"mvc_action_count"`
+	MVCFilterCount           int             `json:"mvc_filter_count"`
+	VirtualPathProviderCount int             `json:"virtual_path_provider_count"`
+	MiddlewareCount          int             `json:"middleware_count"`
+	EndpointCount            int             `json:"endpoint_count"`
+	StartupFilterCount       int             `json:"startup_filter_count"`
+	SuspiciousCount          int             `json:"suspicious_count"`
+	DurationMS               int64           `json:"duration_ms"`
+	ErrorMessage             string          `json:"error_message,omitempty"`
+	HasResponse              bool            `json:"has_response"`
+	Response                 json.RawMessage `json:"response,omitempty"`
+}
+
 type SiteCacheSummary struct {
 	SiteID               string `json:"site_id"`
 	Snapshots            int    `json:"snapshots"`
@@ -192,6 +235,7 @@ type SiteCacheSummary struct {
 	ProcNet              int    `json:"proc_net"`
 	HTTPRepeater         int    `json:"http_repeater"`
 	JavaContainer        int    `json:"java_container"`
+	DotNetContainer      int    `json:"dotnet_container"`
 	PluginsSnapshot      bool   `json:"plugins_snapshot"`
 	PluginActions        int    `json:"plugin_actions"`
 	DatabaseHistory      int    `json:"database_history"`
@@ -369,6 +413,33 @@ func (s *Store) migrateSiteCacheTables() error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_site_java_container_history_site_created
 			ON site_java_container_history(site_id, created_at DESC, id DESC);`,
+		`CREATE TABLE IF NOT EXISTS site_dotnet_container_history (
+			id TEXT PRIMARY KEY,
+			site_id TEXT NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+			created_at TEXT NOT NULL,
+			action TEXT NOT NULL DEFAULT 'list',
+			target_summary TEXT NOT NULL DEFAULT '',
+			container_type TEXT NOT NULL DEFAULT '',
+			server_info TEXT NOT NULL DEFAULT '',
+			total_count INTEGER NOT NULL DEFAULT 0,
+			http_module_count INTEGER NOT NULL DEFAULT 0,
+			http_handler_count INTEGER NOT NULL DEFAULT 0,
+			http_handler_factory_count INTEGER NOT NULL DEFAULT 0,
+			mvc_route_count INTEGER NOT NULL DEFAULT 0,
+			mvc_controller_count INTEGER NOT NULL DEFAULT 0,
+			mvc_action_count INTEGER NOT NULL DEFAULT 0,
+			mvc_filter_count INTEGER NOT NULL DEFAULT 0,
+			virtual_path_provider_count INTEGER NOT NULL DEFAULT 0,
+			middleware_count INTEGER NOT NULL DEFAULT 0,
+			endpoint_count INTEGER NOT NULL DEFAULT 0,
+			startup_filter_count INTEGER NOT NULL DEFAULT 0,
+			suspicious_count INTEGER NOT NULL DEFAULT 0,
+			duration_ms INTEGER NOT NULL DEFAULT 0,
+			error_message TEXT NOT NULL DEFAULT '',
+			response_json TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_site_dotnet_container_history_site_created
+			ON site_dotnet_container_history(site_id, created_at DESC, id DESC);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -1732,9 +1803,9 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 		tsDest *string
 	}
 	var (
-		snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, portCIDRTS, procTS, httpTS, javaContTS, plugSnapTS, plugActTS string
-		dbHistTS, dbSavedTS, dbExpTS                                                                                string
-		plugSnapCount                                                                                               int
+		snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, portCIDRTS, procTS, httpTS, javaContTS, dotNetContTS, plugSnapTS, plugActTS string
+		dbHistTS, dbSavedTS, dbExpTS                                                                                              string
+		plugSnapCount                                                                                                             int
 	)
 	queries := []countQuery{
 		{`SELECT COUNT(*), COALESCE(MAX(received_at), '') FROM snapshots WHERE site_id = ?`, &summary.Snapshots, &snapTS},
@@ -1747,6 +1818,7 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_proc_net_history WHERE site_id = ?`, &summary.ProcNet, &procTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM http_repeater_history WHERE site_id = ?`, &summary.HTTPRepeater, &httpTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_java_container_history WHERE site_id = ?`, &summary.JavaContainer, &javaContTS},
+		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_dotnet_container_history WHERE site_id = ?`, &summary.DotNetContainer, &dotNetContTS},
 		{`SELECT COUNT(*), COALESCE(MAX(cached_at), '') FROM site_plugin_snapshots WHERE site_id = ?`, &plugSnapCount, &plugSnapTS},
 		{`SELECT COUNT(*), COALESCE(MAX(created_at), '') FROM site_plugin_history WHERE site_id = ?`, &summary.PluginActions, &plugActTS},
 		{`SELECT COUNT(*), COALESCE(MAX(executed_at), '') FROM database_query_history WHERE site_id = ?`, &summary.DatabaseHistory, &dbHistTS},
@@ -1762,10 +1834,10 @@ func (s *Store) GetSiteCacheSummary(ctx context.Context, siteID string) (*SiteCa
 	summary.PluginsSnapshot = plugSnapCount > 0
 	summary.TotalRecords = summary.Snapshots + summary.FSDirs + summary.FSFiles + summary.FSTransfers +
 		summary.CmdHistory + summary.PortScans + summary.PortScanCIDRTasks + summary.ProcNet + summary.HTTPRepeater +
-		summary.JavaContainer + plugSnapCount + summary.PluginActions +
+		summary.JavaContainer + summary.DotNetContainer + plugSnapCount + summary.PluginActions +
 		summary.DatabaseHistory + summary.DatabaseSavedQueries + summary.DatabaseExports
 
-	for _, ts := range []string{snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, portCIDRTS, procTS, httpTS, javaContTS, plugSnapTS, plugActTS, dbHistTS, dbSavedTS, dbExpTS} {
+	for _, ts := range []string{snapTS, dirTS, fileTS, xferTS, cmdTS, portTS, portCIDRTS, procTS, httpTS, javaContTS, dotNetContTS, plugSnapTS, plugActTS, dbHistTS, dbSavedTS, dbExpTS} {
 		if ts != "" && ts > summary.LatestAt {
 			summary.LatestAt = ts
 		}

@@ -338,12 +338,12 @@ func TestDatabaseSchema12To13MigrationBackupAndRollback(t *testing.T) {
 	defer s2.Close()
 
 	ver, err := s2.UserVersion()
-	if err != nil || ver != 13 {
-		t.Fatalf("upgraded user_version = %d err=%v, want 13", ver, err)
+	if err != nil || ver != SchemaVersion {
+		t.Fatalf("upgraded user_version = %d err=%v, want %d", ver, err, SchemaVersion)
 	}
-	backups, err := filepath.Glob(fmt.Sprintf("%s.schema13.*.bak", dbPath))
+	backups, err := filepath.Glob(fmt.Sprintf("%s.schema%d.*.bak", dbPath, SchemaVersion))
 	if err != nil || len(backups) != 1 {
-		t.Fatalf("expected 1 schema13 backup, got %v err=%v", backups, err)
+		t.Fatalf("expected 1 schema%d backup, got %v err=%v", SchemaVersion, backups, err)
 	}
 	bakRO := openSQLiteReadOnly(t, backups[0])
 	var bakVer int
@@ -407,9 +407,9 @@ func TestDatabaseSchema12To13MigrationBackupAndRollback(t *testing.T) {
 	if !strings.Contains(err.Error(), "foreign key check failed") {
 		t.Fatalf("Open error = %v, want foreign key check failed", err)
 	}
-	failBackups, err := filepath.Glob(fmt.Sprintf("%s.schema13.*.bak", failPath))
+	failBackups, err := filepath.Glob(fmt.Sprintf("%s.schema%d.*.bak", failPath, SchemaVersion))
 	if err != nil || len(failBackups) != 1 {
-		t.Fatalf("expected 1 retained schema13 backup after failed migration, got %v err=%v", failBackups, err)
+		t.Fatalf("expected 1 retained schema%d backup after failed migration, got %v err=%v", SchemaVersion, failBackups, err)
 	}
 	ro := openSQLiteReadOnly(t, failPath)
 	var restoredVer int

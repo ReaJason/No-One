@@ -31,6 +31,8 @@ import (
 	"noone/internal/comm/traffic"
 	"noone/internal/comm/tunnel"
 	"noone/internal/dbmanager"
+	"noone/internal/dotnetcontainer"
+	"noone/internal/dotnetgen"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
@@ -2011,6 +2013,34 @@ func (s *Server) handleRemoveJavaComponent(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleInspectDotNetContainer(w http.ResponseWriter, r *http.Request) {
+	var in dotnetcontainer.InspectRequest
+	if err := decodeOptionalJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.InspectDotNetContainer(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleRemoveDotNetComponent(w http.ResponseWriter, r *http.Request) {
+	var in dotnetcontainer.RemoveRequest
+	if err := decodeJSON(r, &in); err != nil {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
+		return
+	}
+	resp, err := s.app.RemoveDotNetComponent(r.Context(), app.AdminActor(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 type httpRepeaterRequest struct {
 	Method          string                      `json:"method"`
 	URL             string                      `json:"url"`
@@ -2677,10 +2707,43 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusConflict
 		case "component_not_found":
 			status = http.StatusNotFound
-		case "decode_failed", "remove_failed", "container_error":
+		case "decode_failed", "remove_failed", "reaggregate_failed", "container_error":
 			status = http.StatusBadGateway
 		}
 		writeErrCode(w, status, jce.Code, jce.Message)
+		return
+	}
+	if dge, ok := errors.AsType[*dotnetgen.Error](err); ok {
+		payload := map[string]any{
+			"error_code":    dge.Code,
+			"error_message": dge.Message,
+		}
+		if strings.TrimSpace(dge.Field) != "" {
+			payload["field"] = dge.Field
+		}
+		writeJSON(w, http.StatusBadRequest, payload)
+		return
+	}
+	if dce, ok := errors.AsType[*dotnetcontainer.Error](err); ok {
+		status := http.StatusBadGateway
+		switch dce.Code {
+		case "invalid_input", "invalid_type", "unsupported_container_type", "invalid_scope", "unsupported_runtime":
+			status = http.StatusBadRequest
+		case "component_not_found":
+			status = http.StatusNotFound
+		case "immutable_component", "protected_component", "active_connector_component", "unsupported_operation", "container_not_detected":
+			status = http.StatusConflict
+		case "decode_failed", "remove_failed", "reaggregate_failed", "container_error":
+			status = http.StatusBadGateway
+		}
+		payload := map[string]any{
+			"error_code":    dce.Code,
+			"error_message": dce.Message,
+		}
+		if strings.TrimSpace(dce.RollbackGuide) != "" {
+			payload["rollback_guide"] = dce.RollbackGuide
+		}
+		writeJSON(w, status, payload)
 		return
 	}
 	if dbe, ok := errors.AsType[*dbmanager.Error](err); ok {

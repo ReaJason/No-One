@@ -161,6 +161,37 @@ func (s *Server) handleListJavaContainerHistory(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
+func (s *Server) handleListDotNetContainerHistory(w http.ResponseWriter, r *http.Request) {
+	limit, ok := parsePositiveLimitParam(r, store.DefaultDotNetContainerHistoryLimit)
+	if !ok {
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
+		return
+	}
+	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
+	var mode store.DotNetContainerHistoryResponseMode
+	switch rawMode {
+	case "", string(store.DotNetContainerHistoryResponseAll):
+		mode = store.DotNetContainerHistoryResponseAll
+	case string(store.DotNetContainerHistoryResponseLatest):
+		mode = store.DotNetContainerHistoryResponseLatest
+	case string(store.DotNetContainerHistoryResponseNone):
+		mode = store.DotNetContainerHistoryResponseNone
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest, none")
+		return
+	}
+	entries, err := s.app.QueryDotNetContainerHistory(r.Context(), r.PathValue("id"), store.DotNetContainerHistoryQuery{
+		Limit:        limit,
+		EntryID:      strings.TrimSpace(r.URL.Query().Get("entry_id")),
+		ResponseMode: mode,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
 func (s *Server) handleGetSitePluginsCache(w http.ResponseWriter, r *http.Request) {
 	limit, ok := parsePositiveLimitParam(r, store.DefaultPluginHistoryLimit)
 	if !ok {

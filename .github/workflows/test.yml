@@ -457,6 +457,10 @@ jobs:
             frontend/pnpm-lock.yaml
             e2e/pnpm-lock.yaml
 
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
       - name: Install frontend and e2e dependencies
         run: |
           pnpm --dir frontend install --frozen-lockfile
@@ -489,6 +493,7 @@ jobs:
             tests/database.spec.ts \
             tests/dev-browser-entry.spec.ts \
             tests/dotnet-profiles.spec.ts \
+            tests/dotnetgen-container.spec.ts \
             tests/feedback.spec.ts \
             tests/filemanager.spec.ts \
             tests/groups.spec.ts \

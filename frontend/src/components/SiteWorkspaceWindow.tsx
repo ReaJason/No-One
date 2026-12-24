@@ -161,6 +161,7 @@ const loadPortScanView = () => import('@/components/PortScanView');
 const loadProcNetView = () => import('@/components/ProcNetView');
 const loadHttpRepeaterView = () => import('@/components/HttpRepeaterView');
 const loadJavaContainerView = () => import('@/components/JavaContainerView');
+const loadDotNetContainerView = () => import('@/components/DotNetContainerView');
 const loadPluginsView = () => import('@/components/PluginsView');
 const loadDatabaseView = () => import('@/components/database/DatabaseView');
 const loadReconView = () => import('@/components/ReconView');
@@ -179,6 +180,9 @@ const HttpRepeaterView = lazy(() =>
 );
 const JavaContainerView = lazy(() =>
   loadJavaContainerView().then((module) => ({ default: module.JavaContainerView }))
+);
+const DotNetContainerView = lazy(() =>
+  loadDotNetContainerView().then((module) => ({ default: module.DotNetContainerView }))
 );
 const PluginsView = lazy(() =>
   loadPluginsView().then((module) => ({ default: module.PluginsView }))
@@ -286,7 +290,8 @@ function canUseSiteTab(site: Site | null, tab: SiteTab, cachedMode: boolean): bo
   if (tab === 'files') return canUseFileManager(site, cachedMode);
   const toolsOk = canUseLiveTools(site, cachedMode);
   if (tab === 'terminal') return toolsOk && site?.runtime !== 'asp';
-  if (tab === 'container') return toolsOk && site?.runtime === 'java';
+  if (tab === 'container')
+    return toolsOk && (site?.runtime === 'java' || site?.runtime === 'dotnet');
   return toolsOk;
 }
 
@@ -354,7 +359,7 @@ const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
 ];
 
 function getRenderedWorkspaceTabs(runtime: Site['runtime'] | undefined): readonly SiteTab[] {
-  return runtime === 'java'
+  return runtime === 'java' || runtime === 'dotnet'
     ? WORKSPACE_TAB_ORDER
     : WORKSPACE_TAB_ORDER.filter((t) => t !== 'container');
 }
@@ -1023,14 +1028,19 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   // Warm lazy workspace chunks once the initial view settles so first tab switches skip network/eval stalls.
   useEffect(() => {
     if (gateState !== 'connected' && gateState !== 'cached') return;
-    const isJavaRuntime = site?.runtime === 'java';
+    const containerLoader =
+      site?.runtime === 'java'
+        ? loadJavaContainerView
+        : site?.runtime === 'dotnet'
+          ? loadDotNetContainerView
+          : null;
     const warm = () => {
       void Promise.allSettled([
         loadFileManagerView(),
         loadPortScanView(),
         loadProcNetView(),
         loadHttpRepeaterView(),
-        ...(isJavaRuntime ? [loadJavaContainerView()] : []),
+        ...(containerLoader ? [containerLoader()] : []),
         loadPluginsView(),
         loadDatabaseView(),
         loadReconView(),
@@ -1609,8 +1619,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const showProcNetBadge = !shortcutPeekVisible && cachedMode && (cacheSummary?.proc_net ?? 0) > 0;
   const showRepeaterBadge =
     !shortcutPeekVisible && cachedMode && (cacheSummary?.http_repeater ?? 0) > 0;
-  const showContainerBadge =
-    !shortcutPeekVisible && cachedMode && (cacheSummary?.java_container ?? 0) > 0;
+  const containerCacheCount =
+    site?.runtime === 'dotnet'
+      ? (cacheSummary?.dotnet_container ?? 0)
+      : (cacheSummary?.java_container ?? 0);
+  const showContainerBadge = !shortcutPeekVisible && cachedMode && containerCacheCount > 0;
   const pluginsBadgeCount =
     (cacheSummary?.plugin_actions ?? 0) > 0 ? (cacheSummary?.plugin_actions ?? 0) : 1;
   const showPluginsBadge =
@@ -1942,20 +1955,34 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       .catch(() => {});
   }, [siteId]);
 
-  const javaContainerPanelNode = useMemo(() => {
-    if (!site || site.runtime !== 'java' || !containerMounted) return null;
+  const containerPanelNode = useMemo(() => {
+    if (!site || (site.runtime !== 'java' && site.runtime !== 'dotnet') || !containerMounted) {
+      return null;
+    }
     return (
       <RouteErrorBoundary resetKey={`${site.id}:container`} onGoHome={handleGoHomeDiagnostics}>
         <Suspense fallback={<WorkspaceViewLoading />}>
-          <JavaContainerView
-            key={site.id}
-            site={site}
-            offlineCachedMode={cachedMode}
-            onCacheSummaryChange={handleRefreshCacheSummary}
-            onOpenSettings={handleOpenSettings}
-            onReconnect={handleReconnect}
-            reconnecting={reconnecting}
-          />
+          {site.runtime === 'java' ? (
+            <JavaContainerView
+              key={site.id}
+              site={site}
+              offlineCachedMode={cachedMode}
+              onCacheSummaryChange={handleRefreshCacheSummary}
+              onOpenSettings={handleOpenSettings}
+              onReconnect={handleReconnect}
+              reconnecting={reconnecting}
+            />
+          ) : (
+            <DotNetContainerView
+              key={site.id}
+              site={site}
+              offlineCachedMode={cachedMode}
+              onCacheSummaryChange={handleRefreshCacheSummary}
+              onOpenSettings={handleOpenSettings}
+              onReconnect={handleReconnect}
+              reconnecting={reconnecting}
+            />
+          )}
         </Suspense>
       </RouteErrorBoundary>
     );
@@ -2401,7 +2428,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     {renderSidebarKbd(`${modKeyLabel}R`, liveToolsEnabled)}
                   </SidebarMenuButton>
                 </SidebarMenuItem>
-                {site?.runtime === 'java' && (
+                {(site?.runtime === 'java' || site?.runtime === 'dotnet') && (
                   <SidebarMenuItem>
                     <SidebarMenuButton
                       isActive={!gateActive && tab === 'container'}
@@ -2418,7 +2445,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                                   `${modKeyLabel}8`
                                 ),
                               }
-                            : t('jc.offline')
+                            : site.runtime === 'java'
+                              ? t('jc.offline')
+                              : t('dc.offline')
                       }
                       data-testid="site-nav-container"
                       onClick={() => switchTab('container')}
@@ -2430,18 +2459,19 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     {showContainerBadge && (
                       <SidebarMenuBadge
                         aria-label={t('ws.badge_cached_count', {
-                          count: cacheSummary?.java_container ?? 0,
+                          count: containerCacheCount,
                         })}
                         data-testid="site-nav-container-cache-count"
                       >
-                        {cacheSummary?.java_container}
+                        {containerCacheCount}
                       </SidebarMenuBadge>
                     )}
                   </SidebarMenuItem>
                 )}
                 <SidebarMenuItem>
                   {(() => {
-                    const pluginsShortcutNum = site?.runtime === 'java' ? 9 : 8;
+                    const pluginsShortcutNum =
+                      site?.runtime === 'java' || site?.runtime === 'dotnet' ? 9 : 8;
                     const pluginsShortcutLabel = `${modKeyLabel}${pluginsShortcutNum}`;
                     return (
                       <SidebarMenuButton
@@ -3048,9 +3078,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       </KeepAliveTabPanel>
                     )}
 
-                    {javaContainerPanelNode && (
+                    {containerPanelNode && (
                       <KeepAliveTabPanel active={tab === 'container'} viewportLocked={true}>
-                        {javaContainerPanelNode}
+                        {containerPanelNode}
                       </KeepAliveTabPanel>
                     )}
 

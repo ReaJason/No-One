@@ -201,6 +201,10 @@ build_all_dotnet() {
   build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPlugin.csproj"       "DbManagerPlugin"    "" "$dist_dir/plugins/DbManagerPlugin.dll"
   build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPlugin.csproj"   "DbInspectorPlugin"  "" "$dist_dir/plugins/DbInspectorPlugin.dll"
   build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPlugin.csproj"   "ArchivePackPlugin"  "" "$dist_dir/plugins/ArchivePackPlugin.dll"
+  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerProbePlugin.csproj" "DotNetContainerProbePlugin" "" "$dist_dir/plugins/DotNetContainerProbePlugin.dll"
+  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPlugin.csproj" "DotNetContainerAspNetFrameworkPlugin" "" "$dist_dir/plugins/DotNetContainerAspNetFrameworkPlugin.dll"
+  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPlugin.csproj" "DotNetContainerMvcPlugin" "" "$dist_dir/plugins/DotNetContainerMvcPlugin.dll"
+  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.csproj" "DotNetContainerAspNetCorePlugin" "" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin.dll"
 
   # 2b. .NET 8 OS-targeted modern business plugins
   build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix"    "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
@@ -215,6 +219,10 @@ build_all_dotnet() {
   build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPluginModern.csproj" "DbManagerPlugin_net8" "universal" "$dist_dir/plugins/DbManagerPlugin_net8.dll"
   build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPluginModern.csproj" "DbInspectorPlugin_net8" "universal" "$dist_dir/plugins/DbInspectorPlugin_net8.dll"
   build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPluginModern.csproj" "ArchivePackPlugin_net8" "universal" "$dist_dir/plugins/ArchivePackPlugin_net8.dll"
+  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerProbePluginModern.csproj" "DotNetContainerProbePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerProbePlugin_net8.dll"
+  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPluginModern.csproj" "DotNetContainerAspNetFrameworkPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetFrameworkPlugin_net8.dll"
+  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPluginModern.csproj" "DotNetContainerMvcPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerMvcPlugin_net8.dll"
+  build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePluginModern.csproj" "DotNetContainerAspNetCorePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin_net8.dll"
 
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux"   "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
@@ -281,6 +289,10 @@ elif command -v docker >/dev/null 2>&1; then
       build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPlugin.csproj" "DbManagerPlugin" "" "$dist_dir/plugins/DbManagerPlugin.dll"
       build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPlugin.csproj" "DbInspectorPlugin" "" "$dist_dir/plugins/DbInspectorPlugin.dll"
       build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPlugin.csproj" "ArchivePackPlugin" "" "$dist_dir/plugins/ArchivePackPlugin.dll"
+      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerProbePlugin.csproj" "DotNetContainerProbePlugin" "" "$dist_dir/plugins/DotNetContainerProbePlugin.dll"
+      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPlugin.csproj" "DotNetContainerAspNetFrameworkPlugin" "" "$dist_dir/plugins/DotNetContainerAspNetFrameworkPlugin.dll"
+      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPlugin.csproj" "DotNetContainerMvcPlugin" "" "$dist_dir/plugins/DotNetContainerMvcPlugin.dll"
+      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.csproj" "DotNetContainerAspNetCorePlugin" "" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin.dll"
 
       build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix" "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
       build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_win" "windows" "$dist_dir/plugins/FsManagerPlugin_net8_win.dll"
@@ -294,6 +306,10 @@ elif command -v docker >/dev/null 2>&1; then
       build_dotnet_plugin "plugins/db_manager/dotnet/DbManagerPluginModern.csproj" "DbManagerPlugin_net8" "universal" "$dist_dir/plugins/DbManagerPlugin_net8.dll"
       build_dotnet_plugin "plugins/db_inspector/dotnet/DbInspectorPluginModern.csproj" "DbInspectorPlugin_net8" "universal" "$dist_dir/plugins/DbInspectorPlugin_net8.dll"
       build_dotnet_plugin "plugins/archive_pack/dotnet/ArchivePackPluginModern.csproj" "ArchivePackPlugin_net8" "universal" "$dist_dir/plugins/ArchivePackPlugin_net8.dll"
+      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerProbePluginModern.csproj" "DotNetContainerProbePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerProbePlugin_net8.dll"
+      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPluginModern.csproj" "DotNetContainerAspNetFrameworkPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetFrameworkPlugin_net8.dll"
+      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPluginModern.csproj" "DotNetContainerMvcPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerMvcPlugin_net8.dll"
+      build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePluginModern.csproj" "DotNetContainerAspNetCorePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin_net8.dll"
 
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux" "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix" "unix" "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"

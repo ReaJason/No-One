@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"noone/internal/assets"
+	"noone/internal/dotnetcontainer"
 )
 
 func assertFullPluginVariantsCoverRuntime(
@@ -18,6 +19,9 @@ func assertFullPluginVariantsCoverRuntime(
 	supportedOnLinux := make(map[string]bool)
 	for _, spec := range assets.AllPluginVariants() {
 		if spec.Runtime != runtime {
+			continue
+		}
+		if dotnetcontainer.IsInternalPluginID(spec.PluginID) {
 			continue
 		}
 		if supported[spec.PluginID] == nil {

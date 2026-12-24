@@ -268,6 +268,94 @@ func TestJavaContainerHistoryResponseModesAndEntryLookup(t *testing.T) {
 	}
 }
 
+func TestDotNetContainerHistoryResponseModesAndEntryLookup(t *testing.T) {
+	wsDir := t.TempDir()
+	svc, err := app.Open(app.Options{WorkspaceDir: wsDir})
+	if err != nil {
+		t.Fatalf("open app: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	mcpSrv := mcpserver.New(svc)
+	staticFS := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<!doctype html>")}}
+	token := "dotnet-history-token"
+	srv := webapi.NewWithToken(svc, mcpSrv, staticFS, "", token)
+	h := srv.Handler()
+
+	site, err := svc.CreateSite(context.Background(), app.CreateSiteInput{
+		Name:    ".NET History Modes",
+		Runtime: "dotnet",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	st, err := store.Open(filepath.Join(wsDir, "noone.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	snap1 := json.RawMessage(`{"container_type":"iis_aspnet","server_info":"IIS/10","duration_ms":10,"contexts":[],"components":[],"summary":{"context_count":0,"total_count":1,"http_module_count":1,"suspicious_count":0}}`)
+	snap2 := json.RawMessage(`{"container_type":"aspnet_core","server_info":"Kestrel/8","duration_ms":12,"contexts":[],"components":[],"summary":{"context_count":0,"total_count":2,"middleware_count":2,"suspicious_count":0}}`)
+	seed := []store.DotNetContainerHistoryEntry{
+		{ID: "dn-1", SiteID: site.ID, CreatedAt: "2026-12-22T01:00:00Z", Action: "list", TotalCount: 1, Response: snap1},
+		{ID: "dn-2", SiteID: site.ID, CreatedAt: "2026-12-22T02:00:00Z", Action: "remove", TotalCount: 2, Response: snap2},
+		{ID: "dn-3", SiteID: site.ID, CreatedAt: "2026-12-22T03:00:00Z", Action: "list", ErrorMessage: "probe timeout"},
+	}
+	for _, entry := range seed {
+		if _, err := st.AppendDotNetContainerHistory(context.Background(), entry, store.DefaultDotNetContainerHistoryLimit); err != nil {
+			t.Fatalf("AppendDotNetContainerHistory(%s): %v", entry.ID, err)
+		}
+	}
+
+	doGet := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18760"+path, http.NoBody)
+		req.Header.Set("X-NoOne-Token", token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	decodeEntries := func(path string) []store.DotNetContainerHistoryEntry {
+		t.Helper()
+		rec := doGet(path)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d: %s", path, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Entries []store.DotNetContainerHistoryEntry `json:"entries"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return body.Entries
+	}
+
+	none := decodeEntries("/api/sites/" + site.ID + "/dotnet-container/history?include_response=none")
+	if len(none) != 3 || none[0].HasResponse || !none[1].HasResponse || len(none[1].Response) != 0 {
+		t.Fatalf("unexpected include_response=none entries: %+v", none)
+	}
+
+	latest := decodeEntries("/api/sites/" + site.ID + "/dotnet-container/history?include_response=latest")
+	if len(latest) != 3 || len(latest[0].Response) != 0 || string(latest[1].Response) != string(snap2) || len(latest[2].Response) != 0 {
+		t.Fatalf("unexpected include_response=latest entries: %+v", latest)
+	}
+
+	one := decodeEntries("/api/sites/" + site.ID + "/dotnet-container/history?entry_id=dn-1")
+	if len(one) != 1 || one[0].ID != "dn-1" || string(one[0].Response) != string(snap1) {
+		t.Fatalf("unexpected entry lookup response: %+v", one)
+	}
+
+	missing := doGet("/api/sites/" + site.ID + "/dotnet-container/history?entry_id=missing-id")
+	if missing.Code != http.StatusNotFound {
+		t.Fatalf("missing entry status = %d, want 404", missing.Code)
+	}
+	invalid := doGet("/api/sites/" + site.ID + "/dotnet-container/history?include_response=invalid")
+	if invalid.Code != http.StatusBadRequest {
+		t.Fatalf("invalid include_response status = %d, want 400", invalid.Code)
+	}
+}
+
 func TestProcNetRepeaterAndPortScanHistoryResponseModes(t *testing.T) {
 	wsDir := t.TempDir()
 	svc, err := app.Open(app.Options{WorkspaceDir: wsDir})

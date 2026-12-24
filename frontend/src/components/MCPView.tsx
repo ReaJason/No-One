@@ -419,6 +419,20 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'container:manage',
   },
   {
+    name: 'list_dotnet_components',
+    description:
+      'List live IIS ASP.NET Framework and ASP.NET Core pipeline, routing, filter, and endpoint components',
+    category: 'dotnet_container',
+    required_scope: 'container:read',
+  },
+  {
+    name: 'remove_dotnet_component',
+    description:
+      'Remove or logically disable a mutable .NET container component in the current host process',
+    category: 'dotnet_container',
+    required_scope: 'container:manage',
+  },
+  {
     name: 'run_target_toolkit',
     description:
       'Run archive.pack, java.memory_dump, java.bytecode, or java.shiro_key on a Java target',

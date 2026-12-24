@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 13
+	SchemaVersion    = 14
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
 

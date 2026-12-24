@@ -18,7 +18,7 @@
 
 ## 存储、WebAPI 与 MCP 边界
 
-- **SQLite Schema 12 与全明文策略**：[`database.go`](../../internal/store/database.go) 维护 `database_connections`、`database_saved_queries`、`database_query_history`（单站点默认保留 200 条、含 256 KiB 结果预览供离线 `cachedMode` 只读回放）与 `database_export_jobs` 四张表，外键级联随站点删除清理，连接删除时历史/收藏/导出记录经 `ON DELETE SET NULL` 保留快照与产物。所有凭据、连接串、SQL、结果与导出文件均明文存储与返回，密码表单使用 `type="text"`。
+- **SQLite Schema 14 与全明文策略**：[`database.go`](../../internal/store/database.go) 维护 `database_connections`、`database_saved_queries`、`database_query_history`（单站点默认保留 200 条、含 256 KiB 结果预览供离线 `cachedMode` 只读回放）与 `database_export_jobs` 四张表，外键级联随站点删除清理，连接删除时历史/收藏/导出记录经 `ON DELETE SET NULL` 保留快照与产物。当前 `store.SchemaVersion` 为 14，跨版本升级使用 `<db>.schema14.<unixnano>.bak` 备份、只读完整性校验、失败自动恢复与最新备份保留策略。所有凭据、连接串、SQL、结果与导出文件均明文存储与返回，密码表单使用 `type="text"`。
 - **WebAPI 与导出任务**：[`database.go`](../../internal/webapi/database.go) 注册 31 条 `/api/sites/{id}/database/*` 路由，覆盖连接 CRUD、会话/目录/查询/执行/游标/取消/事务、原子批量行变更 `/mutate`（要求主键或唯一键，失败回滚并返回 `failed_index`）、驱动检查、历史/收藏与后台非阻塞导出（CSV/JSON/JSONL/SQL/DDL，产物写入工作区 `exports/database/<site_id>/<job_id>.<ext>`）。站点归档、吊销、轮换密钥、删除、卸载 `db.manager` 或关闭站点窗口时同步回收活动会话与导出任务。
 - **MCP 作用域与只读保护**：新增站点级作用域 `db:read` 与高风险作用域 `db:write`，共 4 个工具（`db_list_connections`、`db_inspect`、`db_query`、`db_execute`，实现于 [`tools.go`](../../internal/mcpserver/tools.go)）。MCP 工具仅接受已保存的 `connection_id`，并在调用前以站点 `allowed_roots` 校验 SQLite 文件路径与驱动路径（越界返回 `path_outside_allowed_roots`）；`db_query` 同时施加静态 SQL 词法只读分类与连接/事务级只读模式，写语句或副作用函数返回 `read_only_violation`。
 

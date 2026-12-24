@@ -182,11 +182,13 @@ int businessLength = payload.Length - 4 - length;
 if (businessLength > 64 + 1048576) return Error(request, "chunk_invalid");
 lock (Sync) {
 object previous = Connector;
+object created = null;
 try {
 byte[] raw = Unpack(Slice(payload, 4, length), gzip, digest);
 if (raw == null) return Error(request, "digest_mismatch");
-Connector = Create(raw);
-byte[] response = Invoke(Connector, Slice(payload, 4 + length, businessLength));
+created = Create(raw);
+Connector = created;
+byte[] response = Invoke(created, Slice(payload, 4 + length, businessLength));
 return response ?? Error(request, "load_failed");
 }
 catch { return Error(request, "load_failed"); }
@@ -375,6 +377,58 @@ func dotnetBootstrapTemplateFor(runtimeFlags int, modern bool, connectorContext,
 }
 
 const dotnetCoreHostTemplate = `internal static class StreamHost{
+static readonly object ContainerSync=new object();
+static readonly List<ContainerRegistration> ContainerRegistrations=new List<ContainerRegistration>();
+internal static readonly AsyncLocal<HttpContext> CurrentContext=new AsyncLocal<HttpContext>();
+internal sealed class ContainerRegistration{
+public readonly object Component;public readonly bool ActiveEndpoint;internal bool Managed;public readonly string SiteBaseID;
+public ContainerRegistration(object component,bool activeEndpoint,bool managed,string siteBaseID){Component=component;ActiveEndpoint=activeEndpoint;Managed=managed;SiteBaseID=siteBaseID??"";}
+}
+internal static void RegisterContainerComponent(object component,string siteBaseID){RegisterContainerComponent(component,siteBaseID,false);}
+internal static void RegisterManagedContainerComponent(object component,string siteBaseID){RegisterContainerComponent(component,siteBaseID,true);}
+static void RegisterContainerComponent(object component,string siteBaseID,bool managed){
+if(component==null)return;
+string normalizedSiteBaseID=(siteBaseID??"").ToLowerInvariant();
+lock (ContainerSync){
+for(int i=0;i<ContainerRegistrations.Count;i++){
+if(!object.ReferenceEquals(ContainerRegistrations[i].Component,component))continue;
+if(managed)ContainerRegistrations[i].Managed=true;
+return;
+}
+ContainerRegistrations.Add(new ContainerRegistration(component,false,managed,normalizedSiteBaseID));
+}
+}
+internal static object[] ContainerRegistrationSnapshot(){
+return ContainerRegistrationSnapshot(null);
+}
+static object[] ContainerRegistrationSnapshot(HostHook requester){
+object activeConnector=Connector;
+string activeSiteBaseID=requester==null?"":requester.SiteBaseID;
+bool requesterActive=requester!=null&&object.ReferenceEquals(requester.BoundConnector,activeConnector);
+lock (ContainerSync){
+object[]items=new object[ContainerRegistrations.Count];
+for(int i=0;i<items.Length;i++){
+ContainerRegistration current=ContainerRegistrations[i];
+bool active=requesterActive&&current.Managed
+&&string.Equals(current.SiteBaseID,activeSiteBaseID,StringComparison.OrdinalIgnoreCase);
+items[i]=new ContainerRegistration(current.Component,active,current.Managed,current.SiteBaseID);
+}
+return items;
+}
+}
+internal static bool ContainerSetEnabled(object component,bool enabled){
+if(component==null)return false;
+PropertyInfo property=component.GetType().GetProperty("Enabled",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);
+if(property==null||!property.CanWrite||property.PropertyType!=typeof(bool))return false;
+property.SetValue(component,enabled,null);return true;
+}
+internal static bool ContainerRemoveRegistration(object component){
+if(component==null)return false;
+lock (ContainerSync){
+for(int i=0;i<ContainerRegistrations.Count;i++)if(object.ReferenceEquals(ContainerRegistrations[i].Component,component)){ContainerRegistrations.RemoveAt(i);return true;}
+return false;
+}
+}
 static readonly object BridgeLock=new object();static volatile object _streamBridge;static AssemblyLoadContext _bridgeContext;
 internal static bool IsStream(HttpContext context){
 object bridge=_streamBridge;return bridge!=null&&bridge.Equals(new object[]{"is_stream",context});
@@ -400,9 +454,38 @@ object bridge=_streamBridge;AssemblyLoadContext context=_bridgeContext;_streamBr
 }
 }
 internal sealed class HostHook{
+object boundConnector;string siteBaseID="";
+internal object BoundConnector{get{return boundConnector;}}
+internal string SiteBaseID{get{return siteBaseID;}}
+internal void Bind(object connector,string value){boundConnector=connector;siteBaseID=value??"";}
 public override bool Equals(object value){
-if (!(value is object[]args)||args.Length==0)return false;if (args[0]as string=="install_bridge"&&args.Length==4)return InstallBridge(args[1]as string,args[2]as byte[],args[3]);
-if (args[0]as string=="uninstall_bridge"){Uninstall();return true;}return false;
+if (!(value is object[]args)||args.Length==0)return false;
+string action=args[0]as string;
+if (action=="install_bridge"&&args.Length==4)return InstallBridge(args[1]as string,args[2]as byte[],args[3]);
+if (action=="uninstall_bridge"){Uninstall();return true;}
+if (action=="container_context"&&args.Length==2&&args[1]is object[]){
+object[]outArgs=(object[])args[1];
+if(outArgs.Length<2)return false;
+HttpContext context=CurrentContext.Value;outArgs[0]=context;outArgs[1]=context==null?null:context.RequestServices;return context!=null;
+}
+if (action=="container_registrations"&&args.Length==2&&args[1]is object[]){
+object[]outArgs=(object[])args[1];
+if(outArgs.Length<1)return false;
+outArgs[0]=ContainerRegistrationSnapshot(this);return true;
+}
+if (action=="container_host_kind"&&args.Length==2&&args[1]is object[]){
+object[]outArgs=(object[])args[1];
+if(outArgs.Length<2)return false;
+outArgs[0]="aspnet_core";outArgs[1]=siteBaseID.Length==0?SiteID:siteBaseID;return true;
+}
+if (action=="container_enable"&&args.Length==3)return ContainerSetEnabled(args[1],args[2] is bool&&(bool)args[2]);
+if (action=="container_remove_registration"&&args.Length==2)return ContainerRemoveRegistration(args[1]);
+if (action=="container_endpoint_sources"&&args.Length==2&&args[1]is object[]){
+HttpContext context=CurrentContext.Value;object[]outArgs=(object[])args[1];
+if(context==null||outArgs.Length<1)return false;
+outArgs[0]=context.RequestServices.GetService(typeof(IEnumerable<EndpointDataSource>));return outArgs[0]!=null;
+}
+return false;
 }
 public override int GetHashCode(){return 0;}
 }
@@ -421,6 +504,62 @@ return true;
 `
 
 const dotnetAshxHostTemplate = `static volatile object _streamBridge;
+static readonly object ContainerSync=new object();
+static readonly List<ContainerRegistration> ContainerRegistrations=new List<ContainerRegistration>();
+[ThreadStatic] static HttpContext _containerContext;
+internal sealed class ContainerRegistration{
+public readonly object Component;public readonly bool ActiveEndpoint;internal bool Managed;public readonly string SiteBaseID;
+public ContainerRegistration(object component,bool activeEndpoint,bool managed,string siteBaseID){Component=component;ActiveEndpoint=activeEndpoint;Managed=managed;SiteBaseID=siteBaseID??"";}
+}
+public static void RegisterContainerComponent(object component){
+RegisterContainerComponent(component,false);
+}
+public static void RegisterManagedContainerComponent(object component){
+RegisterContainerComponent(component,true);
+}
+static void RegisterContainerComponent(object component,bool managed){
+if(component==null)return;
+string normalizedSiteBaseID=(SiteID??"").ToLowerInvariant();
+lock (ContainerSync){
+for(int i=0;i<ContainerRegistrations.Count;i++){
+if(!object.ReferenceEquals(ContainerRegistrations[i].Component,component))continue;
+if(managed)ContainerRegistrations[i].Managed=true;
+return;
+}
+ContainerRegistrations.Add(new ContainerRegistration(component,false,managed,normalizedSiteBaseID));
+}
+}
+internal static object[] ContainerRegistrationSnapshot(){
+return ContainerRegistrationSnapshot(null);
+}
+static object[] ContainerRegistrationSnapshot(HostHook requester){
+object activeConnector=Connector;
+string activeSiteBaseID=requester==null?"":requester.SiteBaseID;
+bool requesterActive=requester!=null&&object.ReferenceEquals(requester.BoundConnector,activeConnector);
+lock (ContainerSync){
+object[]items=new object[ContainerRegistrations.Count];
+for(int i=0;i<items.Length;i++){
+ContainerRegistration current=ContainerRegistrations[i];
+bool active=requesterActive&&current.Managed
+&&string.Equals(current.SiteBaseID,activeSiteBaseID,StringComparison.OrdinalIgnoreCase);
+items[i]=new ContainerRegistration(current.Component,active,current.Managed,current.SiteBaseID);
+}
+return items;
+}
+}
+internal static bool ContainerSetEnabled(object component,bool enabled){
+if(component==null)return false;
+PropertyInfo property=component.GetType().GetProperty("Enabled",BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);
+if(property==null||!property.CanWrite||property.PropertyType!=typeof(bool))return false;
+property.SetValue(component,enabled,null);return true;
+}
+internal static bool ContainerRemoveRegistration(object component){
+if(component==null)return false;
+lock (ContainerSync){
+for(int i=0;i<ContainerRegistrations.Count;i++)if(object.ReferenceEquals(ContainerRegistrations[i].Component,component)){ContainerRegistrations.RemoveAt(i);return true;}
+return false;
+}
+}
 static object Adapter(HttpContext context){
 object bridge=_streamBridge;if (bridge==null)return null;
 Type adapterType=bridge.GetType().GetNestedType("HostAdapter");
@@ -439,13 +578,33 @@ static void WriteFallback(HttpContext context){
 context.Response.Clear();context.Response.StatusCode=%FB_STATUS%;%FB_TYPE%context.Response.Write(%FB_BODY%);
 }
 internal sealed class HostHook{
+object boundConnector;string siteBaseID="";
+internal object BoundConnector{get{return boundConnector;}}
+internal string SiteBaseID{get{return siteBaseID;}}
+internal void Bind(object connector,string value){boundConnector=connector;siteBaseID=value??"";}
 public override bool Equals(object value){
-object[]args=value as object[];if (args==null||args.Length==0)return false;if (args[0]as string=="install_ashx_bridge"&&args.Length==2){
+object[]args=value as object[];if (args==null||args.Length==0)return false;
+string action=args[0]as string;
+if (action=="install_ashx_bridge"&&args.Length==2){
 object active=Connector;if (_streamBridge!=null||active==null||!(args[1]is Type))return false;object bridge=Activator.CreateInstance((Type)args[1]);if (!bridge.Equals(new object[]{"init",active}))return false;_streamBridge=bridge;return true;
 }
-if (args[0]as string=="uninstall_bridge"){
+if (action=="uninstall_bridge"){
 object bridge=_streamBridge;_streamBridge=null;if (bridge!=null)bridge.Equals(new object[]{"shutdown"});return true;
 }
+if (action=="container_context"&&args.Length==2&&args[1]is object[]){
+object[]outArgs=(object[])args[1];if(outArgs.Length<2)return false;
+HttpContext context=_containerContext;outArgs[0]=context;outArgs[1]=null;return context!=null;
+}
+if (action=="container_registrations"&&args.Length==2&&args[1]is object[]){
+object[]outArgs=(object[])args[1];if(outArgs.Length<1)return false;
+outArgs[0]=ContainerRegistrationSnapshot(this);return true;
+}
+if (action=="container_host_kind"&&args.Length==2&&args[1]is object[]){
+object[]outArgs=(object[])args[1];if(outArgs.Length<2)return false;
+outArgs[0]="iis_aspnet";outArgs[1]=siteBaseID.Length==0?SiteID:siteBaseID;return true;
+}
+if (action=="container_enable"&&args.Length==3)return ContainerSetEnabled(args[1],args[2] is bool&&(bool)args[2]);
+if (action=="container_remove_registration"&&args.Length==2)return ContainerRemoveRegistration(args[1]);
 return false;
 }
 public override int GetHashCode(){return 0;}

@@ -403,6 +403,7 @@ function MainControlWindow({
     profileId?: string;
     trafficProfile?: TrafficProfile;
     connectionPatch?: ConnectionPatch;
+    draftId?: string;
   }>({});
   const [pendingGlobalSearch, setPendingGlobalSearch] = useState<{
     query: string;
@@ -1327,12 +1328,13 @@ function MainControlWindow({
                       sessionSnapshot={generatorSession}
                       onSessionSnapshotChange={setGeneratorSession}
                       pairModalOpen={pairModalOpen}
-                      onPairSite={(rt, profileId, connectionPatch, trafficProfile) => {
+                      onPairSite={(rt, profileId, connectionPatch, trafficProfile, draftId) => {
                         setPairModalDefaults({
                           runtime: rt,
                           profileId,
                           trafficProfile,
                           connectionPatch,
+                          draftId,
                         });
                         setPairModalOpen(true);
                       }}
@@ -1398,6 +1400,7 @@ function MainControlWindow({
         defaultTrafficProfile={pairModalDefaults.trafficProfile}
         hideTrafficProfileSelector
         defaultConnectionPatch={pairModalDefaults.connectionPatch}
+        defaultDraftId={pairModalDefaults.draftId}
         onOpenProxyPresetsSettings={() => {
           setSettingsTab('proxy_presets');
           switchHubTab('settings');

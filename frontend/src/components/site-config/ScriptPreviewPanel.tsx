@@ -13,6 +13,7 @@ import { classifyError, type AppError } from '@/api';
 import { formatBytes } from '@/components/diagnostics/formatters';
 import { FailedState } from '@/components/empty/FailedState';
 import { GuideStepsBox } from '@/components/site-config/GuideStepsBox';
+import { DotNetGenAdvancedForm } from '@/components/site-config/DotNetGenAdvancedForm';
 import { JavaGenAdvancedForm } from '@/components/site-config/JavaGenAdvancedForm';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -31,6 +32,8 @@ import {
 import { shortContractHash } from '@/lib/trafficProfile';
 import type {
   DotNetTargetVersion,
+  DotNetGenMode,
+  DotNetGenOptions,
   GeneratedScript,
   JavaGenOptions,
   JavaPackerCategory,
@@ -56,6 +59,13 @@ interface Props {
   scriptProfile: string;
   dotnetTargetVersion?: DotNetTargetVersion;
   onChangeDotnetTargetVersion?: (version: DotNetTargetVersion) => void;
+  dotnetGenMode: DotNetGenMode;
+  dotnetOpts: DotNetGenOptions;
+  isDotNetOptsDirty: boolean;
+  hasGeneratedDotNetOpts: boolean;
+  onChangeDotNetMode: (mode: DotNetGenMode) => void;
+  onChangeDotNetOpts: React.Dispatch<React.SetStateAction<DotNetGenOptions>>;
+  onGenerateDotNetArtifact: () => void;
   guideTab: string;
   onGuideTabChange: (tab: string) => void;
   rotatingKey: boolean;
@@ -94,6 +104,13 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
   scriptProfile,
   dotnetTargetVersion = 'net35',
   onChangeDotnetTargetVersion,
+  dotnetGenMode,
+  dotnetOpts,
+  isDotNetOptsDirty,
+  hasGeneratedDotNetOpts,
+  onChangeDotNetMode,
+  onChangeDotNetOpts,
+  onGenerateDotNetArtifact,
   guideTab,
   onGuideTabChange,
   rotatingKey,
@@ -327,7 +344,20 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
         </div>
       )}
 
-      {runtime === 'dotnet' && onChangeDotnetTargetVersion && (
+      {runtime === 'dotnet' && (
+        <DotNetGenAdvancedForm
+          dotnetGenMode={dotnetGenMode}
+          dotnetOpts={dotnetOpts}
+          isDirty={isDotNetOptsDirty}
+          hasGenerated={hasGeneratedDotNetOpts}
+          scriptLoading={scriptLoading}
+          onChangeMode={onChangeDotNetMode}
+          onChangeOpts={onChangeDotNetOpts}
+          onGenerate={onGenerateDotNetArtifact}
+        />
+      )}
+
+      {runtime === 'dotnet' && dotnetGenMode === 'builtin' && onChangeDotnetTargetVersion && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/70 bg-muted/20 px-3 py-2 text-xs">
           <label
             htmlFor="edit-dotnet-target-version-select"
@@ -364,7 +394,9 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
       {scriptLoading ? (
         <div className="flex h-64 items-center justify-center gap-2 rounded-md bg-muted/35 text-xs text-muted-foreground">
           <Spinner />
-          {t('modal.generating_script', { filename: script?.filename || runtimeFilename })}
+          {runtime === 'dotnet' && dotnetGenMode === 'advanced'
+            ? t('modal.javagen_generating_artifact')
+            : t('modal.generating_script', { filename: script?.filename || runtimeFilename })}
         </div>
       ) : script ? (
         <div className="flex flex-1 flex-col gap-3">
@@ -396,7 +428,8 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
                 </span>
               </TooltipLabel>
             </div>
-            {javaGenMode === 'builtin' &&
+            {!(runtime === 'java' && javaGenMode === 'advanced') &&
+              !(runtime === 'dotnet' && dotnetGenMode === 'advanced') &&
               script.available_profiles &&
               script.available_profiles.length > 1 && (
                 <div className="flex items-center gap-2 font-sans">

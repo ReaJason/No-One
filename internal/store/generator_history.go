@@ -36,7 +36,7 @@ func (s *Store) migrateGeneratorHistoryTable() error {
 			id TEXT PRIMARY KEY,
 			created_at TEXT NOT NULL,
 			runtime TEXT NOT NULL CHECK(runtime IN ('java','php','dotnet','nodejs','asp')),
-			mode TEXT NOT NULL CHECK(mode IN ('builtin','javagen')),
+			mode TEXT NOT NULL CHECK(mode IN ('builtin','javagen','dotnetgen')),
 			profile_id TEXT NOT NULL DEFAULT '',
 			traffic_profile_id TEXT NOT NULL DEFAULT '',
 			traffic_profile_name TEXT NOT NULL DEFAULT '',
@@ -59,6 +59,57 @@ func (s *Store) migrateGeneratorHistoryTable() error {
 	if err := s.ensureColumn("generator_history", "dotnet_options_json", `TEXT NOT NULL DEFAULT ''`); err != nil {
 		return err
 	}
+	return s.migrateGeneratorHistoryModeConstraint()
+}
+
+func (s *Store) migrateGeneratorHistoryModeConstraint() error {
+	var tableSQL string
+	if err := s.db.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'generator_history'`).Scan(&tableSQL); err != nil {
+		return err
+	}
+	if strings.Contains(tableSQL, "'dotnetgen'") {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	statements := []string{
+		`DROP TABLE IF EXISTS generator_history_migration`,
+		`CREATE TABLE generator_history_migration (
+			id TEXT PRIMARY KEY,
+			created_at TEXT NOT NULL,
+			runtime TEXT NOT NULL CHECK(runtime IN ('java','php','dotnet','nodejs','asp')),
+			mode TEXT NOT NULL CHECK(mode IN ('builtin','javagen','dotnetgen')),
+			profile_id TEXT NOT NULL DEFAULT '',
+			traffic_profile_id TEXT NOT NULL DEFAULT '',
+			traffic_profile_name TEXT NOT NULL DEFAULT '',
+			traffic_profile_hash TEXT NOT NULL DEFAULT '',
+			filename TEXT NOT NULL,
+			sha256 TEXT NOT NULL,
+			byte_size INTEGER NOT NULL DEFAULT 0,
+			java_options_json TEXT NOT NULL DEFAULT '',
+			dotnet_options_json TEXT NOT NULL DEFAULT '',
+			script_json TEXT NOT NULL
+		)`,
+		`INSERT INTO generator_history_migration
+		 (id, created_at, runtime, mode, profile_id, traffic_profile_id, traffic_profile_name, traffic_profile_hash, filename, sha256, byte_size, java_options_json, dotnet_options_json, script_json)
+		 SELECT id, created_at, runtime, mode, profile_id, traffic_profile_id, traffic_profile_name, traffic_profile_hash, filename, sha256, byte_size, java_options_json, dotnet_options_json, script_json
+		 FROM generator_history`,
+		`DROP TABLE generator_history`,
+		`ALTER TABLE generator_history_migration RENAME TO generator_history`,
+		`CREATE INDEX IF NOT EXISTS idx_generator_history_created
+			ON generator_history(created_at DESC, id DESC)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("migrate generator_history mode constraint: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit generator_history mode migration: %w", err)
+	}
 	return nil
 }
 
@@ -72,7 +123,7 @@ func isValidGeneratorRuntime(rt string) bool {
 }
 
 func isValidGeneratorMode(mode string) bool {
-	return mode == "builtin" || mode == "javagen"
+	return mode == "builtin" || mode == "javagen" || mode == "dotnetgen"
 }
 
 func (s *Store) ListGeneratorHistory(ctx context.Context, limit int) ([]GeneratorHistoryEntry, error) {

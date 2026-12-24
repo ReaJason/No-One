@@ -10,14 +10,19 @@ import (
 	"noone/internal/builder/hooks"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/traffic"
+	"noone/internal/dotnetgen"
 )
 
 type Engine struct {
-	connectorArtifact func(string) ([]byte, error)
+	connectorArtifact         func(string) ([]byte, error)
+	connectorArtifactForFlags func(string, uint32) ([]byte, error)
 }
 
 func NewGenerator() Generator {
-	return &Engine{connectorArtifact: assets.ConnectorArtifact}
+	return &Engine{
+		connectorArtifact:         assets.ConnectorArtifact,
+		connectorArtifactForFlags: assets.ConnectorArtifactForRuntimeFlags,
+	}
 }
 
 func (e *Engine) ProfilesForRuntime(runtime string) []ScriptProfile {
@@ -58,10 +63,17 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 	if len(profiles) == 0 {
 		return nil, fmt.Errorf("%w: unsupported runtime %q", hooks.ErrInvalidInput, req.Runtime)
 	}
+	advancedDotNet := false
+	if runtime == "dotnet" && req.DotNetOptions != nil {
+		if _, err := dotnetgen.NormalizeOptions(req.DotNetOptions); err != nil {
+			return nil, err
+		}
+		advancedDotNet = strings.EqualFold(strings.TrimSpace(req.DotNetOptions.Mode), dotnetgen.ModeAdvanced)
+	}
 	if profile == "" {
 		profile = profiles[0].ID
 	}
-	if !hasProfile(profiles, profile) {
+	if !advancedDotNet && !hasProfile(profiles, profile) {
 		return nil, fmt.Errorf("%w: unsupported %s profile %q", hooks.ErrInvalidInput, runtime, req.Profile)
 	}
 	tp := traffic.DefaultTrafficProfile()
@@ -74,6 +86,15 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 	}
 	if profile == "iis-asmx" || withHash.Hash != traffic.DefaultTrafficProfile().Hash {
 		if err := hooks.ValidateProfileForDeployment(runtime, profile, withHash); err != nil {
+			return nil, err
+		}
+	}
+	if advancedDotNet {
+		validationProfile := "iis-ashx"
+		if normalized, normErr := dotnetgen.NormalizeOptions(req.DotNetOptions); normErr == nil && normalized.Container == dotnetgen.ContainerASPNETCore {
+			validationProfile = "aspnet-core"
+		}
+		if err := hooks.ValidateProfileForDeployment("dotnet", validationProfile, withHash); err != nil {
 			return nil, err
 		}
 	}
@@ -111,6 +132,30 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 		preferredCipherSuite = uint8(envelope.SuiteAES128GCM)
 		built = hooks.GeneratePHPWithTrafficProfile(pskHex, siteBaseIDHex, profile == "prepend", withHash)
 	case "dotnet":
+		if advancedDotNet {
+			opts, normErr := dotnetgen.NormalizeOptions(req.DotNetOptions)
+			if normErr != nil {
+				return nil, normErr
+			}
+			advancedResult, genErr := dotnetgen.Generate(dotnetgen.GenerateRequest{
+				PSKHex:         pskHex,
+				KeyTag:         hex.EncodeToString(keyTag[:6]),
+				SiteBaseIDHex:  siteBaseIDHex,
+				TrafficProfile: withHash,
+				Options:        req.DotNetOptions,
+			})
+			if genErr != nil {
+				return nil, genErr
+			}
+			targetTier = advancedResult.TargetTier
+			preferredCipherSuite = advancedResult.PreferredCipherSuite
+			connectorSHA256, err = e.dotnetConnectorSHA256(opts.TargetVersion)
+			if err != nil {
+				return nil, err
+			}
+			built = advancedDotNetHooksResult(advancedResult)
+			break
+		}
 		resolvedVer, verErr := hooks.ResolveDotNetTargetVersion(profile, req.DotNetOptions)
 		if verErr != nil {
 			return nil, verErr
@@ -147,11 +192,78 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 		ContentType: built.ContentType, Content: built.Content,
 		DeployGuide: built.DeployGuide, RollbackGuide: built.RollbackGuide,
 		SHA256: built.SHA256, ConnectorSHA256: connectorSHA256, SiteBaseIDHex: siteBaseIDHex,
+		Artifacts:         copyHookArtifacts(built.Artifacts),
 		ConnectionPatch:   buildConnectionPatch(withHash),
 		AvailableProfiles: profiles, TrafficProfile: &withHash,
 		TrafficProfileID: withHash.ID, TrafficProfileHash: withHash.Hash,
 		TargetTier: targetTier, PreferredCipherSuite: preferredCipherSuite,
 	}, nil
+}
+
+func (e *Engine) dotnetConnectorSHA256(targetVersion string) (string, error) {
+	flags := uint32(0)
+	switch targetVersion {
+	case hooks.DotNetTargetNet8:
+		flags = hooks.DotNetFlagNet8
+	case hooks.DotNetTargetNet45:
+		flags = hooks.DotNetFlagNet45
+	}
+	var (
+		artifact []byte
+		err      error
+	)
+	if e.connectorArtifactForFlags != nil {
+		artifact, err = e.connectorArtifactForFlags("dotnet", flags)
+	} else if e.connectorArtifact != nil {
+		artifact, err = e.connectorArtifact("dotnet")
+	} else {
+		return "", fmt.Errorf("%w: connector artifact resolver is unavailable", hooks.ErrInvalidInput)
+	}
+	if err != nil {
+		return "", err
+	}
+	return hooks.SHA256HexString(string(artifact)), nil
+}
+
+func advancedDotNetHooksResult(result *dotnetgen.Result) *hooks.BuildResult {
+	artifacts := make([]hooks.Artifact, len(result.Artifacts))
+	for index, artifact := range result.Artifacts {
+		artifacts[index] = hooks.Artifact{
+			Filename:    artifact.Filename,
+			ContentType: artifact.ContentType,
+			Encoding:    artifact.Encoding,
+			Content:     artifact.Content,
+			SHA256:      artifact.SHA256,
+		}
+	}
+	return &hooks.BuildResult{
+		Runtime:       "dotnet",
+		Profile:       result.Profile,
+		Filename:      result.Filename,
+		ContentType:   result.ContentType,
+		Content:       result.Content,
+		DeployGuide:   result.DeployGuide,
+		RollbackGuide: result.RollbackGuide,
+		SHA256:        result.SHA256,
+		Artifacts:     artifacts,
+	}
+}
+
+func copyHookArtifacts(in []hooks.Artifact) []Artifact {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]Artifact, len(in))
+	for index, artifact := range in {
+		out[index] = Artifact{
+			Filename:    artifact.Filename,
+			ContentType: artifact.ContentType,
+			Encoding:    artifact.Encoding,
+			Content:     artifact.Content,
+			SHA256:      artifact.SHA256,
+		}
+	}
+	return out
 }
 
 func hasProfile(profiles []ScriptProfile, id string) bool {

@@ -176,11 +176,16 @@ func validateBuiltinCapabilityParity(in builtinCapabilityParityInput) []string {
 			}
 		}
 
-		if pluginID == assets.PluginIDPrivCore {
+		switch {
+		case pluginID == assets.PluginIDPrivCore:
 			if _, exposed := in.listPluginVers[pluginID]; exposed {
 				violations = append(violations, "internal plugin priv.core must be excluded from ListSitePlugins")
 			}
-		} else {
+		case isInternalDotNetContainerPlugin(pluginID):
+			if _, exposed := in.listPluginVers[pluginID]; exposed {
+				violations = append(violations, fmt.Sprintf("internal plugin %q must be excluded from ListSitePlugins", pluginID))
+			}
+		default:
 			listedVer, exposed := in.listPluginVers[pluginID]
 			if !exposed {
 				violations = append(violations, fmt.Sprintf("business builtin plugin %q missing from ListSitePlugins", pluginID))
@@ -204,7 +209,7 @@ func validateBuiltinCapabilityParity(in builtinCapabilityParityInput) []string {
 			} else if size > limit {
 				violations = append(violations, fmt.Sprintf("variant %s (%s) payload size %d exceeds %d bytes", v.VariantID, v.DistPath, size, limit))
 			}
-			if pluginID != assets.PluginIDPrivCore && !coveredRTs[v.Runtime] {
+			if pluginID != assets.PluginIDPrivCore && !isInternalDotNetContainerPlugin(pluginID) && !coveredRTs[v.Runtime] {
 				coveredRTs[v.Runtime] = true
 				interopCorpus := in.interopTextByRT[v.Runtime]
 				baseFile := filepath.Base(v.DistPath)
@@ -215,6 +220,10 @@ func validateBuiltinCapabilityParity(in builtinCapabilityParityInput) []string {
 		}
 	}
 	return violations
+}
+
+func isInternalDotNetContainerPlugin(pluginID string) bool {
+	return strings.HasPrefix(pluginID, assets.PluginIDDotNetContainer+".")
 }
 
 func collectInteropCorpus(t *testing.T, root string) map[string]string {

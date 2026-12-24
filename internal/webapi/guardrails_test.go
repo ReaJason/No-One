@@ -25,6 +25,8 @@ import (
 	"noone/internal/comm/traffic"
 	"noone/internal/comm/tunnel"
 	"noone/internal/dbmanager"
+	"noone/internal/dotnetcontainer"
+	"noone/internal/dotnetgen"
 	"noone/internal/fsmanager"
 	"noone/internal/javagen"
 	"noone/internal/recon"
@@ -34,8 +36,10 @@ import (
 )
 
 type apiErrorBody struct {
-	ErrorCode    string `json:"error_code"`
-	ErrorMessage string `json:"error_message"`
+	ErrorCode     string `json:"error_code"`
+	ErrorMessage  string `json:"error_message"`
+	Field         string `json:"field"`
+	RollbackGuide string `json:"rollback_guide"`
 }
 
 func decodeAPIError(t *testing.T, rec *httptest.ResponseRecorder) apiErrorBody {
@@ -320,6 +324,9 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/java-container":                             {http.MethodPost, "/api/sites/missing-site/java-container", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-container/remove":                      {http.MethodPost, "/api/sites/missing-site/java-container/remove", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/java-container/history":                      {http.MethodGet, "/api/sites/missing-site/java-container/history", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/dotnet-container":                           {http.MethodPost, "/api/sites/missing-site/dotnet-container", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/dotnet-container/remove":                    {http.MethodPost, "/api/sites/missing-site/dotnet-container/remove", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/dotnet-container/history":                    {http.MethodGet, "/api/sites/missing-site/dotnet-container/history", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/cache/summary":                               {http.MethodGet, "/api/sites/missing-site/cache/summary", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/http-repeater":                              {http.MethodPost, "/api/sites/missing-site/http-repeater", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/http-repeater/preview":                      {http.MethodPost, "/api/sites/missing-site/http-repeater/preview", `{}`, "application/json", http.StatusNotFound, "not_found"},
@@ -422,6 +429,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"GET /api/groups":                  true,
 		"GET /api/traffic-profiles":        true,
 		"GET /api/javagen/status":          true,
+		"GET /api/dotnetgen/catalog":       true,
 		"GET /api/updates/status":          true,
 		"GET /api/sites":                   true,
 		"GET /api/database/engines":        true,
@@ -903,6 +911,12 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/java-container/remove": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-container/remove", []byte(`{"type":"filter","context_path":"/","name":"probe"}`), "application/json")
 		},
+		"POST /api/sites/{id}/dotnet-container": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-container", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/dotnet-container/remove": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-container/remove", []byte(`{"type":"mvc_route","application_path":"/","route_pattern":"/api/probe"}`), "application/json")
+		},
 		"POST /api/sites/{id}/http-repeater": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/http-repeater", []byte(`{"method":"GET","url":"http://127.0.0.1:8080/health"}`), "application/json")
 		},
@@ -1246,6 +1260,8 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/procnet",
 		"POST /api/sites/{id}/java-container",
 		"POST /api/sites/{id}/java-container/remove",
+		"POST /api/sites/{id}/dotnet-container",
+		"POST /api/sites/{id}/dotnet-container/remove",
 		"POST /api/sites/{id}/http-repeater",
 		"GET /api/sites/{id}/logs/tail",
 		"GET /api/sites/{id}/plugins",
@@ -1362,6 +1378,22 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 		{"javagen unavailable", javagen.ErrUnavailable, http.StatusServiceUnavailable, "javagen_unavailable"},
 		{"javagen timeout", javagen.ErrTimeout, http.StatusGatewayTimeout, "javagen_timeout"},
 		{"javagen integrity", javagen.ErrIntegrity, http.StatusInternalServerError, "javagen_integrity_error"},
+		{"dotnetgen invalid input", &dotnetgen.Error{Code: "unsupported_combination", Field: "target_version", Message: "bad combination"}, http.StatusBadRequest, "unsupported_combination"},
+		{"dotnet container invalid input", &dotnetcontainer.Error{Code: "invalid_input", Message: "bad input"}, http.StatusBadRequest, "invalid_input"},
+		{"dotnet container invalid type", &dotnetcontainer.Error{Code: "invalid_type", Message: "bad type"}, http.StatusBadRequest, "invalid_type"},
+		{"dotnet container unsupported container type", &dotnetcontainer.Error{Code: "unsupported_container_type", Message: "bad container type"}, http.StatusBadRequest, "unsupported_container_type"},
+		{"dotnet container invalid scope", &dotnetcontainer.Error{Code: "invalid_scope", Message: "bad scope"}, http.StatusBadRequest, "invalid_scope"},
+		{"dotnet container unsupported runtime", &dotnetcontainer.Error{Code: "unsupported_runtime", Message: "wrong runtime"}, http.StatusBadRequest, "unsupported_runtime"},
+		{"dotnet container not found", &dotnetcontainer.Error{Code: "component_not_found", Message: "missing"}, http.StatusNotFound, "component_not_found"},
+		{"dotnet container immutable", &dotnetcontainer.Error{Code: "immutable_component", Message: "immutable"}, http.StatusConflict, "immutable_component"},
+		{"dotnet container protected", &dotnetcontainer.Error{Code: "protected_component", Message: "protected"}, http.StatusConflict, "protected_component"},
+		{"dotnet container active connector", &dotnetcontainer.Error{Code: "active_connector_component", Message: "active"}, http.StatusConflict, "active_connector_component"},
+		{"dotnet container unsupported operation", &dotnetcontainer.Error{Code: "unsupported_operation", Message: "unsupported"}, http.StatusConflict, "unsupported_operation"},
+		{"dotnet container not detected", &dotnetcontainer.Error{Code: "container_not_detected", Message: "not detected"}, http.StatusConflict, "container_not_detected"},
+		{"dotnet container decode failed", &dotnetcontainer.Error{Code: "decode_failed", Message: "bad payload"}, http.StatusBadGateway, "decode_failed"},
+		{"dotnet container remove failed", &dotnetcontainer.Error{Code: "remove_failed", Message: "remove failed"}, http.StatusBadGateway, "remove_failed"},
+		{"dotnet container reaggregate failed", &dotnetcontainer.Error{Code: "reaggregate_failed", Message: "reaggregate failed"}, http.StatusBadGateway, "reaggregate_failed"},
+		{"dotnet container error", &dotnetcontainer.Error{Code: "container_error", Message: "container failed"}, http.StatusBadGateway, "container_error"},
 		{"context deadline exceeded", context.DeadlineExceeded, http.StatusGatewayTimeout, "timeout"},
 		{"store not found", store.ErrNotFound, http.StatusNotFound, "not_found"},
 		{"store traffic profile in use", store.ErrTrafficProfileInUse, http.StatusConflict, "traffic_profile_in_use"},
@@ -1419,6 +1451,45 @@ func TestWriteErrMapsStructuredAndSentinelErrors(t *testing.T) {
 			errBody := decodeAPIError(t, rec)
 			if errBody.ErrorCode != tc.wantCode {
 				t.Fatalf("error_code = %q, want %q (body=%s)", errBody.ErrorCode, tc.wantCode, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestWriteErrPreservesDotNetStructuredMetadata(t *testing.T) {
+	cases := []struct {
+		name         string
+		err          error
+		wantStatus   int
+		wantField    string
+		wantRollback string
+	}{
+		{
+			name:       "dotnetgen field",
+			err:        &dotnetgen.Error{Code: "unsupported_combination", Field: "target_version", Message: "bad combination"},
+			wantStatus: http.StatusBadRequest,
+			wantField:  "target_version",
+		},
+		{
+			name:         "dotnet container rollback guide",
+			err:          &dotnetcontainer.Error{Code: "protected_component", Message: "protected", RollbackGuide: "restore the host declaration"},
+			wantStatus:   http.StatusConflict,
+			wantRollback: "restore the host declaration",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			webapi.WriteErrForTest(rec, tc.err)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d (body=%s)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			body := decodeAPIError(t, rec)
+			if body.Field != tc.wantField {
+				t.Fatalf("field = %q, want %q (body=%s)", body.Field, tc.wantField, rec.Body.String())
+			}
+			if body.RollbackGuide != tc.wantRollback {
+				t.Fatalf("rollback_guide = %q, want %q (body=%s)", body.RollbackGuide, tc.wantRollback, rec.Body.String())
 			}
 		})
 	}

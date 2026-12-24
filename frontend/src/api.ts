@@ -55,7 +55,12 @@ import type {
   DevBrowserSessionResult,
   DNSBulkResult,
   DNSQueryResult,
+  DotNetContainerHistoryEntry,
+  DotNetContainerSnapshotResponse,
+  DotNetGenCatalog,
   DotNetGenOptions,
+  InspectDotNetContainerInput,
+  RemoveDotNetComponentInput,
   DraftConnectionResult,
   DraftScriptPreview,
   ExportResult,
@@ -386,6 +391,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
       'upgrade_required_site_names',
       'referencing_sites',
       'referencing_proxies',
+      'rollback_guide',
     ]) {
       if (data[key] !== undefined && mergedDetails[key] === undefined) {
         mergedDetails[key] = data[key];
@@ -578,6 +584,8 @@ export const api = {
     req<{ ok: boolean }>(`/api/generator/history/${encodeURIComponent(entryId)}`, {
       method: 'DELETE',
     }),
+  dotnetgenCatalog: (signal?: AbortSignal) =>
+    req<DotNetGenCatalog>('/api/dotnetgen/catalog', signal ? { signal } : undefined),
   convertFileToMemory: (body: {
     runtime: 'java';
     profile?: string;
@@ -1492,6 +1500,46 @@ export const api = {
     const qs = params.toString();
     return req<{ entries: JavaContainerHistoryEntry[] }>(
       sitePath(siteId, `/java-container/history${qs ? `?${qs}` : ''}`),
+      signal ? { signal } : undefined
+    );
+  },
+  inspectDotNetContainer: (
+    siteId: string,
+    body: InspectDotNetContainerInput = {},
+    signal?: AbortSignal
+  ) =>
+    req<DotNetContainerSnapshotResponse>(sitePath(siteId, '/dotnet-container'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  removeDotNetComponent: (siteId: string, body: RemoveDotNetComponentInput) =>
+    req<DotNetContainerSnapshotResponse>(sitePath(siteId, '/dotnet-container/remove'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listDotNetContainerHistory: (
+    siteId: string,
+    options?:
+      | number
+      | {
+          limit?: number;
+          entryId?: string;
+          includeResponse?: 'all' | 'latest' | 'none';
+        },
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams();
+    if (typeof options === 'number') {
+      if (options > 0) params.set('limit', String(options));
+    } else if (options) {
+      if (options.limit && options.limit > 0) params.set('limit', String(options.limit));
+      if (options.entryId) params.set('entry_id', options.entryId);
+      if (options.includeResponse) params.set('include_response', options.includeResponse);
+    }
+    const qs = params.toString();
+    return req<{ entries: DotNetContainerHistoryEntry[] }>(
+      sitePath(siteId, `/dotnet-container/history${qs ? `?${qs}` : ''}`),
       signal ? { signal } : undefined
     );
   },

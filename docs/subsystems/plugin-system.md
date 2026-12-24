@@ -39,3 +39,9 @@
 ### 加密实现兼容性
 
 四个运行时（Java / PHP / .NET / Node.js）均实现传统 PKZIP ZipCrypto 的加密与解密（12 字节加密头、同时兼容常规 CRC32 高字节与 Bit-3 Data Descriptor DOS Time 高字节校验、明文 UTF-8 密码且长度限制统一为 <= 1024 UTF-8 字节）；目录条目不加密。无密码执行 `list` 遇到加密符号链接时仅标记该条目为不安全，不阻断整个归档列举。Java 与 .NET 加密写入与解密均采用 32 KiB 流式读写（Java 保持单个 `.class` 兼容 Java 5 基线，无明文落盘），PHP 保持 PHP 5.3 语法基线并采用无 32 位溢出的分半整数运算，.NET 同时覆盖 net35 与 net8 变体。
+
+## 4. 内部插件族隔离
+
+`dotnet.container` 由 `dotnet.container.probe`、`dotnet.container.aspnet_framework`、`dotnet.container.mvc` 与 `dotnet.container.aspnet_core` 四个内部层插件组成，各层提供 `net35-universal` 与 `net8-universal` 变体。公共插件列表只展示 `dotnet.container` 能力名，内部层插件不会出现在 `plugins[]` 中。控制面会拒绝通过通用插件加载、卸载、预置或执行入口直接使用 `dotnet.container` 插件族及任一内部层，读写入口固定为站点的 `.NET 容器` WebAPI、MCP 工具与工作台视图。
+
+该隔离保证容器探测与变更始终经过专用的四层聚合、权限、OPSEC、活动连接器保护与历史记录流程。详细契约见 [.NET 容器组件管理](dotnet-container.md)。
