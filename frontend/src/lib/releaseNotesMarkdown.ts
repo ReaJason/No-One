@@ -23,6 +23,21 @@ const ORDERED_ITEM_RE = /^\s*\d+[.)]\s+(.*)$/;
 const HR_RE = /^\s*(?:---+|\*\*\*+|___+)\s*$/;
 const FENCE_RE = /^\s*```([A-Za-z0-9_+-]*)\s*$/;
 const QUOTE_RE = /^\s*>\s?(.*)$/;
+const HTML_COMMENT_RE = /^\s*<!--.*-->\s*$/;
+const ZH_LANG_MARKER = '<!-- lang:zh -->';
+
+export function selectReleaseNotesLocale(raw: string, locale: string): string {
+  const markerIndex = raw.indexOf(ZH_LANG_MARKER);
+  if (markerIndex < 0) {
+    return raw;
+  }
+  const enPart = raw.slice(0, markerIndex).trim();
+  const zhPart = raw.slice(markerIndex + ZH_LANG_MARKER.length).trim();
+  if (locale.trim().toLowerCase().startsWith('zh') && zhPart !== '') {
+    return zhPart;
+  }
+  return enPart || zhPart;
+}
 
 export function formatDisplayVersion(raw?: string | null): string {
   const trimmed = (raw ?? '').trim();
@@ -52,7 +67,7 @@ export function parseReleaseNotesMarkdown(raw: string): ReleaseNoteBlock[] {
 
   while (i < lines.length) {
     const line = lines[i];
-    if (line.trim() === '') {
+    if (line.trim() === '' || HTML_COMMENT_RE.test(line)) {
       i += 1;
       continue;
     }
@@ -129,6 +144,7 @@ export function parseReleaseNotesMarkdown(raw: string): ReleaseNoteBlock[] {
       const current = lines[i];
       if (
         current.trim() === '' ||
+        HTML_COMMENT_RE.test(current) ||
         FENCE_RE.test(current) ||
         HR_RE.test(current) ||
         HEADING_RE.test(current) ||

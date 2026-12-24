@@ -2,9 +2,11 @@ import React from 'react';
 import { cn } from 'cn';
 
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { useI18n } from '@/lib/i18n';
 import {
   parseInlineMarkdown,
   parseReleaseNotesMarkdown,
+  selectReleaseNotesLocale,
   splitTrailingVersion,
   type ReleaseNoteInlineToken,
 } from '@/lib/releaseNotesMarkdown';
@@ -89,7 +91,8 @@ interface Props {
 }
 
 export function ReleaseNotesMarkdown({ content, className, testId }: Props) {
-  const blocks = parseReleaseNotesMarkdown(content);
+  const { locale } = useI18n();
+  const blocks = parseReleaseNotesMarkdown(selectReleaseNotesLocale(content, locale));
   if (blocks.length === 0) {
     return null;
   }

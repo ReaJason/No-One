@@ -5,6 +5,7 @@ import {
   formatDisplayVersion,
   parseInlineMarkdown,
   parseReleaseNotesMarkdown,
+  selectReleaseNotesLocale,
   splitTrailingVersion,
 } from './releaseNotesMarkdown.ts';
 
@@ -73,4 +74,27 @@ test('splitTrailingVersion extracts trailing version tag from list items', () =>
   assert.deepEqual(splitTrailingVersion('Plain changelog line without trailing version.'), {
     body: 'Plain changelog line without trailing version.',
   });
+});
+
+test('selectReleaseNotesLocale switches between English and Chinese sections on <!-- lang:zh -->', () => {
+  const bilingual = '## Features\n- Added popover.\n\n<!-- lang:zh -->\n\n## 新功能\n- 新增弹窗。';
+  assert.equal(selectReleaseNotesLocale(bilingual, 'en'), '## Features\n- Added popover.');
+  assert.equal(selectReleaseNotesLocale(bilingual, 'zh'), '## 新功能\n- 新增弹窗。');
+  assert.equal(selectReleaseNotesLocale(bilingual, 'zh-CN'), '## 新功能\n- 新增弹窗。');
+  assert.equal(
+    selectReleaseNotesLocale('## Features\n- English only.\n\n<!-- lang:zh -->\n   ', 'zh'),
+    '## Features\n- English only.'
+  );
+  assert.equal(
+    selectReleaseNotesLocale('## Features\n- Single lang.', 'zh'),
+    '## Features\n- Single lang.'
+  );
+});
+
+test('parseReleaseNotesMarkdown skips standalone HTML comment lines', () => {
+  const blocks = parseReleaseNotesMarkdown('<!-- lang:zh -->\n\n## Features\n- Item A');
+  assert.deepEqual(blocks, [
+    { type: 'heading', level: 2, text: 'Features', itemCount: 1 },
+    { type: 'list', ordered: false, items: ['Item A'] },
+  ]);
 });
