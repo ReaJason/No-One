@@ -216,3 +216,90 @@ func TestManagerDeferredRelaunchWritesMarkerAndInvokesQuit(t *testing.T) {
 	}
 	<-quitCalled
 }
+
+func TestExtractChangelogPreservesBilingualMagpieFormatAndStripsInstall(t *testing.T) {
+	raw := `## Improvements
+### Library
+- Redraw sidebar icons for Sessions, Library, and Artifacts.
+
+### Install
+
+Standard packages bundle a minimal JRE; ` + "`-no-jre`" + ` variants use a local JDK 8+. An installed NoOne updates itself.
+
+- **macOS (Apple Silicon):** ` + "`noone-0.2.0-arm64.dmg`" + `
+
+Thanks to Ar3h, whose reports and code went into this release.
+
+<!-- lang:zh -->
+
+## 改进
+### 资源库
+- 重画侧边栏图标。
+
+### 安装
+
+已安装的 NoOne 支持应用内自动更新。
+
+---
+The same release, and the feed updates from: https://example.com/releases/tag/v0.2.0
+`
+
+	got := ExtractChangelog(raw)
+	for _, forbidden := range []string{
+		"### Install",
+		"### 安装",
+		"noone-0.2.0-arm64.dmg",
+		"Thanks to Ar3h",
+		"The same release",
+	} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("expected %q stripped from bilingual changelog, got:\n%s", forbidden, got)
+		}
+	}
+	if !strings.Contains(got, "<!-- lang:zh -->") {
+		t.Fatalf("expected <!-- lang:zh --> separator preserved, got:\n%s", got)
+	}
+	en := SelectNotesLang(got, "en")
+	if !strings.Contains(en, "## Improvements") || !strings.Contains(en, "Redraw sidebar icons") || strings.Contains(en, "重画侧边栏图标") {
+		t.Fatalf("unexpected en notes:\n%s", en)
+	}
+	zh := SelectNotesLang(got, "zh-CN")
+	if !strings.Contains(zh, "## 改进") || !strings.Contains(zh, "重画侧边栏图标") || strings.Contains(zh, "Redraw sidebar icons") {
+		t.Fatalf("unexpected zh notes:\n%s", zh)
+	}
+}
+
+func TestBuildChangelogBetweenHandlesNestedSubheadingsAndBilingualAggregation(t *testing.T) {
+	entries := []ReleaseNoteEntry{
+		{
+			Version: "0.2.0",
+			Notes:   "## Improvements\n### Library\n- Redraw sidebar icons.\n\n### Install\n- `noone-0.2.0-arm64.dmg`\n\n<!-- lang:zh -->\n\n## 改进\n### 资源库\n- 重画侧边栏图标。\n\n### 安装\n自动更新。",
+		},
+		{
+			Version: "0.1.1",
+			Notes:   "## Bug Fixes\n- Fixed proxy parser.\n\n<!-- lang:zh -->\n\n## 错误修复\n- 修复代理解析。",
+		},
+	}
+
+	combined, included, total := BuildChangelogBetween(entries, "0.1.0", "0.2.0", ChannelStable)
+	if total != 2 || len(included) != 2 {
+		t.Fatalf("expected 2 releases, got total=%d included=%d", total, len(included))
+	}
+	en := SelectNotesLang(combined, "en")
+	if !strings.Contains(en, "### Improvements\n- **Library:** Redraw sidebar icons. v0.2.0") {
+		t.Fatalf("expected nested subheading grouped under Improvements in en:\n%s", en)
+	}
+	if !strings.Contains(en, "### Fixes\n- Fixed proxy parser. v0.1.1") {
+		t.Fatalf("expected Fixes entry in en:\n%s", en)
+	}
+	zh := SelectNotesLang(combined, "zh")
+	if !strings.Contains(zh, "2 个版本 · v0.1.1 – v0.2.0") {
+		t.Fatalf("expected zh header:\n%s", zh)
+	}
+	if !strings.Contains(zh, "### 改进\n- **资源库:** 重画侧边栏图标。 v0.2.0") {
+		t.Fatalf("expected nested subheading grouped under 改进 in zh:\n%s", zh)
+	}
+	if !strings.Contains(zh, "### 问题修复\n- 修复代理解析。 v0.1.1") {
+		t.Fatalf("expected 问题修复 entry in zh:\n%s", zh)
+	}
+}

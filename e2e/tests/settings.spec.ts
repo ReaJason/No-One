@@ -801,27 +801,27 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
             prerelease: true,
             html_url: 'https://github.com/ReaJason/No-One/releases/tag/v9.9.0-rc.1',
             body: [
-              '## NoOne v9.9.0-rc.1',
+              '## Features',
               '',
-              '> Pre-release build (`preview` channel). Back up `~/.noone/noone.db` before testing.',
+              '- Add **rendered update popover** with `Ed25519` verification ([#99](https://github.com/ReaJason/No-One/pull/99))',
               '',
-              '### Download & Installation Guide / 按系统与架构下载指南',
-              '| OS | File |',
-              '| --- | --- |',
-              '| macOS | `noone-9.9.0-rc.1-arm64.dmg` |',
+              '### Install',
               '',
-              '### macOS Gatekeeper Note / macOS 首次启动说明',
-              '```bash',
-              'xattr -cr /Applications/NoOne.app',
-              '```',
+              'Standard packages bundle a minimal JRE; `-no-jre` variants use a local JDK 8+. An installed NoOne updates itself.',
               '',
-              '### Signing & Verification / 签名与校验',
-              '- macOS signing: `signed=false`',
+              '- **macOS (Apple Silicon):** `noone-9.9.0-rc.1-arm64.dmg` (no JRE: `noone-9.9.0-rc.1-arm64-no-jre.dmg`)',
               '',
-              "## What's Changed",
-              '* feat: Add **rendered update popover** with `Ed25519` verification by @ReaJason in https://github.com/ReaJason/No-One/pull/99',
+              'If macOS blocks first launch, run `xattr -cr /Applications/NoOne.app` after dragging `NoOne.app` to `/Applications`.',
               '',
-              '**Full Changelog**: https://github.com/ReaJason/No-One/commits/v9.9.0-rc.1',
+              '<!-- lang:zh -->',
+              '',
+              '## 新功能',
+              '',
+              '- 新增带 `Ed25519` 校验的**渲染更新弹窗** ([#99](https://github.com/ReaJason/No-One/pull/99))',
+              '',
+              '### 安装',
+              '',
+              '已安装的 NoOne 支持应用内自动更新。',
             ].join('\n'),
           })
         );
@@ -904,9 +904,7 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       await page.getByTestId('settings-updates-check-btn').click();
       await expect(page.getByTestId('settings-updates-result')).toBeVisible();
       await expect(page.getByTestId('settings-updates-result')).toContainText('v9.9.0-rc.1');
-      await expect(page.getByTestId('settings-updates-result')).not.toContainText(
-        'Download & Installation Guide'
-      );
+      await expect(page.getByTestId('settings-updates-result')).not.toContainText('Install');
       await expect(page.getByTestId('settings-updates-result')).not.toContainText('xattr -cr');
       await expect(page.getByTestId('settings-updates-release-link')).toHaveAttribute(
         'href',
@@ -922,13 +920,27 @@ test.describe('Settings Layout, Appearance, Transfers, Workspace & About E2E', (
       await expect(page.getByTestId('header-update-current-version')).not.toBeEmpty();
       const headerNotes = page.getByTestId('header-update-notes');
       await expect(headerNotes).toContainText('rendered update popover');
-      await expect(headerNotes).not.toContainText('Download & Installation Guide');
+      await expect(headerNotes).not.toContainText('Install');
+      await expect(headerNotes).not.toContainText('渲染更新弹窗');
       await expect(headerNotes.locator('strong')).toContainText('rendered update popover');
       await expect(headerNotes.locator('code')).toContainText('Ed25519');
       await expect(headerNotes.locator('a')).toHaveAttribute(
         'href',
         'https://github.com/ReaJason/No-One/pull/99'
       );
+
+      // Switching UI locale to Chinese renders the <!-- lang:zh --> section without Install boilerplate.
+      await page.getByTestId('header-update-later-btn').click();
+      await expect(page.getByTestId('header-update-popover')).toHaveCount(0);
+      await page.getByTestId('settings-tab-appearance').click();
+      await page.getByTestId('locale-option-zh').click();
+      await expect(page.getByTestId('locale-switcher')).toHaveAttribute('data-locale', 'zh');
+      await headerUpdateBtn.click();
+      await expect(headerNotes).toContainText('渲染更新弹窗');
+      await expect(headerNotes).not.toContainText('rendered update popover');
+      await expect(headerNotes).not.toContainText('安装');
+      await page.getByTestId('header-update-later-btn').click();
+      await page.getByTestId('locale-option-system').click();
 
       expect(pageErrors).toEqual([]);
       expect(unexpectedConsoleErrors).toEqual([]);

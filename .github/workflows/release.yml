@@ -140,6 +140,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@v7
         with:
@@ -224,55 +226,43 @@ jobs:
             fi
           fi
 
-          {
-            echo "## NoOne $REF"
-            echo ""
-            if [ "$PRERELEASE" = "true" ]; then
-              echo "> Pre-release build (\`preview\` channel). Back up \`~/.noone/noone.db\` before testing."
-              echo ""
-            fi
-            echo "### Download & Installation Guide / 按系统与架构下载指南"
-            echo ""
-            if [ "$INCLUDE_JAVAGEN" = "true" ]; then
-              echo "| OS & Architecture / 系统与架构 | Recommended (Standard, bundled JRE) / 推荐下载（标准版，内置 JRE） | Lightweight (\`-no-jre\`, host JDK 8+) / 轻量版 | Install & Launch / 安装与启动 |"
-              echo "| --- | --- | --- | --- |"
-              echo "| **macOS (Apple Silicon: M1–M4, arm64)** | \`noone-${VERSION}-arm64.dmg\` | \`noone-${VERSION}-arm64-no-jre.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` |"
-              echo "| **macOS (Intel x86_64, amd64)** | \`noone-${VERSION}-amd64.dmg\` | \`noone-${VERSION}-amd64-no-jre.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` |"
-              echo "| **Windows 10/11 (x64 Desktop Portable)** | \`noone-${VERSION}-windows-amd64.zip\` | \`noone-${VERSION}-windows-amd64-no-jre.zip\` | Extract to any writable folder and run \`NoOne.exe\` (requires Edge WebView2 runtime) |"
-              echo "| **Linux (x86_64 / amd64)** | \`noone-${VERSION}-linux-amd64.tar.gz\` | \`noone-${VERSION}-linux-amd64-no-jre.tar.gz\` | Extract to any writable folder and run \`./noone\` (requires GTK 4.14+ & WebKitGTK 6.0) |"
-              echo "| **Linux (ARM64 / aarch64)** | \`noone-${VERSION}-linux-arm64.tar.gz\` | \`noone-${VERSION}-linux-arm64-no-jre.tar.gz\` | Extract to any writable folder and run \`./noone\` (requires GTK 4.14+ & WebKitGTK 6.0) |"
-              echo ""
-              echo "- **Standard（推荐 / 默认）**：内置对应平台最小化 \`jlink\` JRE，零外部依赖，开箱支持全部 Java 高级连接器生成能力。"
-              echo "- **Lightweight（\`-no-jre\`）**：体积约减半，适用于本机已安装 **JDK 8+** 的环境（自动识别宿主机 JDK，亦可在「Settings -> Workspace」手动指定路径）。"
-              echo ""
-            else
-              echo "| OS & Architecture / 系统与架构 | Artifact / 下载文件 | Install & Launch / 安装与启动 |"
-              echo "| --- | --- | --- |"
-              echo "| **macOS (Apple Silicon: M1–M4, arm64)** | \`noone-${VERSION}-arm64.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` |"
-              echo "| **macOS (Intel x86_64, amd64)** | \`noone-${VERSION}-amd64.dmg\` | Mount DMG and drag \`NoOne.app\` into \`/Applications\` |"
-              echo "| **Windows 10/11 (x64 Desktop Portable)** | \`noone-${VERSION}-windows-amd64.zip\` | Extract to any writable folder and run \`NoOne.exe\` (requires Edge WebView2 runtime) |"
-              echo "| **Linux (x86_64 / amd64)** | \`noone-${VERSION}-linux-amd64.tar.gz\` | Extract to any writable folder and run \`./noone\` (requires GTK 4.14+ & WebKitGTK 6.0) |"
-              echo "| **Linux (ARM64 / aarch64)** | \`noone-${VERSION}-linux-arm64.tar.gz\` | Extract to any writable folder and run \`./noone\` (requires GTK 4.14+ & WebKitGTK 6.0) |"
-              echo ""
-              echo "- Bundled runtime: BuiltinProvider-only (\`--without-javagen\`)."
-              echo ""
-            fi
-            if [ "$MACOS_SIGNED" != "true" ] || [ "$MACOS_NOTARIZED" != "true" ]; then
-              echo "### macOS Gatekeeper Note / macOS 首次启动说明"
-              echo ""
-              echo "This release is ad-hoc signed without Apple notarization. If macOS reports the app cannot be opened or is damaged after downloading the \`.dmg\`, clear the quarantine attribute after dragging \`NoOne.app\` into \`/Applications\`:"
-              echo ""
-              echo "\`\`\`bash"
-              echo "xattr -cr /Applications/NoOne.app"
-              echo "\`\`\`"
-              echo ""
-            fi
-            echo "### Signing & Verification / 签名与校验"
-            echo ""
-            echo "- macOS signing: \`signed=${MACOS_SIGNED:-false}\`, \`notarized=${MACOS_NOTARIZED:-false}\`"
-            echo "- Windows Authenticode signing: \`signed=${WINDOWS_SIGNED:-false}\`"
-            echo "- Integrity checksums: \`SHA256SUMS.txt\` (Ed25519 detached signature \`SHA256SUMS.txt.sig\`: \`${UPDATE_SIGNED:-false}\`) + GitHub build provenance attestation."
-          } > release-header.md
+          : > generated-notes.md
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$REF" \
+            --jq '.body' > generated-notes.md 2>/dev/null || true
+
+          prev_tag="$(sed -nE 's|.*/compare/(.+)\.\.\..*|\1|p' generated-notes.md | head -n 1)"
+          if [ -z "$prev_tag" ]; then
+            prev_tag="$(git describe --tags --abbrev=0 "${REF}^" 2>/dev/null || true)"
+          fi
+
+          : > commits.txt
+          if [ -n "$prev_tag" ]; then
+            git log --first-parent --no-merges --reverse --format='%H%x09%s' "${prev_tag}..${REF}" > commits.txt || true
+          elif [ ! -s generated-notes.md ]; then
+            git log --first-parent --no-merges --reverse --format='%H%x09%s' "$REF" > commits.txt || true
+          fi
+
+          : > pr-shas.txt
+          for pr in $(grep -oE '/pull/[0-9]+' generated-notes.md | cut -d/ -f3 | sort -u); do
+            gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}" --jq '.merge_commit_sha // empty' >> pr-shas.txt 2>/dev/null || true
+            gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr}/commits" --jq '.[].sha' >> pr-shas.txt 2>/dev/null || true
+          done
+
+          macos_ok=false
+          if [ "$MACOS_SIGNED" = "true" ] && [ "$MACOS_NOTARIZED" = "true" ]; then
+            macos_ok=true
+          fi
+
+          go run ./scripts/tools/packaging release-notes \
+            -version "$VERSION" \
+            -repo "$GITHUB_REPOSITORY" \
+            -generated-notes-file generated-notes.md \
+            -commits-file commits.txt \
+            -exclude-shas-file pr-shas.txt \
+            -include-javagen="$INCLUDE_JAVAGEN" \
+            -macos-notarized="$macos_ok" \
+            -out release-notes.md
 
           prerelease_args=()
           if [ "$PRERELEASE" = "true" ]; then
@@ -284,8 +274,7 @@ jobs:
               --draft \
               --verify-tag \
               --title "NoOne $REF" \
-              --notes-file release-header.md \
-              --generate-notes \
+              --notes-file release-notes.md \
               "${prerelease_args[@]}"
           fi
 

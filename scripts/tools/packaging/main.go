@@ -10,14 +10,16 @@ import (
 const usageText = `usage: packaging <command> [flags]
 
 commands:
-  windows-syso    generate COFF .syso with RT_ICON, RT_GROUP_ICON, RT_VERSION, RT_MANIFEST
-  windows-verify  verify PE icon, manifest, version, and icon dimension resources
-  icons           render Windows icon set (16..256) from the configured master icon
-  linux-assets    render Linux desktop entry and 512px icon from the configured metadata
-  update-keygen   generate Ed25519 keypair for SHA256SUMS.txt.sig offline signing
-  update-sign     sign SHA256SUMS.txt using NOONE_UPDATE_SIGNING_KEY
-  update-verify   verify SHA256SUMS.txt.sig against a base64 Ed25519 public key
-  semver-pick     pick the highest SemVer 2.0 release tag for stable or preview channel
+  windows-syso       generate COFF .syso with RT_ICON, RT_GROUP_ICON, RT_VERSION, RT_MANIFEST
+  windows-verify     verify PE icon, manifest, version, and icon dimension resources
+  icons              render Windows icon set (16..256) from the configured master icon
+  linux-assets       render Linux desktop entry and 512px icon from the configured metadata
+  update-keygen      generate Ed25519 keypair for SHA256SUMS.txt.sig offline signing
+  update-sign        sign SHA256SUMS.txt using NOONE_UPDATE_SIGNING_KEY
+  update-verify      verify SHA256SUMS.txt.sig against a base64 Ed25519 public key
+  semver-pick        pick the highest SemVer 2.0 release tag for stable or preview channel
+  release-notes      render concise GitHub Release markdown from PR notes and git commits
+  channel-manifests  generate stable/preview channel manifests and notes feeds from GitHub Releases JSON
 `
 
 func main() {
@@ -53,6 +55,10 @@ func runWithIO(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return runUpdateVerify(args[1:], stderr)
 	case "semver-pick":
 		return runSemverPick(args[1:], stdin, stdout, stderr)
+	case "release-notes":
+		return runReleaseNotes(args[1:], stdout, stderr)
+	case "channel-manifests":
+		return runChannelManifests(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stderr, usageText)
 		return nil
