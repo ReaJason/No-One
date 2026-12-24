@@ -643,9 +643,13 @@ const string Tag=%s;
 const int FrameMin=64;
 const int WireMax=%d;
 const string CfgReqMethod=%s;
-%spublic static IApplicationBuilder UseNoOneManagement(this IApplicationBuilder app){return app.Use(HandleAsync);}
+const string HandledKey="NoOne.Management.Handled";
+%spublic static IApplicationBuilder UseNoOneManagement(this IApplicationBuilder app){return app.Use(next=>next.UseNoOneManagement());}
+public static RequestDelegate UseNoOneManagement(this RequestDelegate next){if(next==null)throw new ArgumentNullException(nameof(next));return context=>HandleAsync(context,()=>next(context));}
 public static async Task HandleAsync(HttpContext context,Func<Task>next)
 {
+if(context.Items.ContainsKey(HandledKey)){await next();return;}
+context.Items[HandledKey]=true;
 bool isStream=StreamHost.IsStream(context);
 %sif (!CheckGate(%s)){await next();return;}
 if (isStream&&await StreamHost.HandleStream(context,next))return;
@@ -701,9 +705,10 @@ if (!isStream&&(!string.Equals(context.Request.Method,CfgReqMethod,StringCompari
 	)
 	deployGuide := `###ASP.NET Core Deployment Guide
 1.Add NoOneMiddleware.cs to the application and register app.UseNoOneManagement().
-2.Configure the endpoint URL and connection contract in NoOne Control.`
+2.For hosts that expose only the final RequestDelegate, wrap it with next.UseNoOneManagement().
+3.Configure the endpoint URL and connection contract in NoOne Control.`
 	rollbackGuide := `###ASP.NET Core Rollback Guide
-1.Remove app.UseNoOneManagement()and the generated source,then redeploy.`
+1.Remove app.UseNoOneManagement() or RequestDelegate wrapping and the generated source, then redeploy.`
 	return &BuildResult{
 		Runtime:       "dotnet",
 		Profile:       "aspnet-core",

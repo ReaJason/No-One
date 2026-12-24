@@ -13,7 +13,7 @@ public static class Program
     private static DateTime loadedMtime = DateTime.MinValue;
     private static long loadedLength = -1;
     private static AssemblyLoadContext loadedContext;
-    private static Func<HttpContext, Func<Task>, Task> loadedHandler;
+    private static Func<RequestDelegate, RequestDelegate> loadedWrapper;
     private static string middlewarePath;
 
     public static void Main(string[] args)
@@ -24,15 +24,15 @@ public static class Program
         var app = builder.Build();
 
         app.UseWebSockets();
-        app.Use(async (context, next) =>
+        app.Use(next => async context =>
         {
-            var handler = ResolveDeployedHandler();
-            if (handler != null)
+            var wrapper = ResolveDeployedWrapper();
+            if (wrapper != null)
             {
-                await handler(context, next);
+                await wrapper(next)(context);
                 return;
             }
-            await next();
+            await next(context);
         });
 
         app.MapFallback(async context =>
@@ -54,7 +54,7 @@ public static class Program
         app.Run();
     }
 
-    private static Func<HttpContext, Func<Task>, Task> ResolveDeployedHandler()
+    private static Func<RequestDelegate, RequestDelegate> ResolveDeployedWrapper()
     {
         lock (ReloadLock)
         {
@@ -65,9 +65,9 @@ public static class Program
             }
 
             var info = new FileInfo(middlewarePath);
-            if (loadedHandler != null && info.LastWriteTimeUtc == loadedMtime && info.Length == loadedLength)
+            if (loadedWrapper != null && info.LastWriteTimeUtc == loadedMtime && info.Length == loadedLength)
             {
-                return loadedHandler;
+                return loadedWrapper;
             }
 
             UnloadCurrent();
@@ -78,20 +78,25 @@ public static class Program
                 using var stream = new MemoryStream(bytes, writable: false);
                 var assembly = context.LoadFromStream(stream);
                 var type = assembly.GetType("NoOne.Management.NoOneManagementExtensions");
-                var method = type?.GetMethod("HandleAsync", BindingFlags.Public | BindingFlags.Static);
+                var method = type?.GetMethod(
+                    "UseNoOneManagement",
+                    BindingFlags.Public | BindingFlags.Static,
+                    null,
+                    new[] { typeof(RequestDelegate) },
+                    null);
                 if (method == null)
                 {
                     context.Unload();
-                    Console.Error.WriteLine("[noone-iis-lab-host] HandleAsync was not found in " + middlewarePath);
+                    Console.Error.WriteLine("[noone-iis-lab-host] RequestDelegate wrapper was not found in " + middlewarePath);
                     return null;
                 }
 
-                loadedHandler = (Func<HttpContext, Func<Task>, Task>)Delegate.CreateDelegate(
-                    typeof(Func<HttpContext, Func<Task>, Task>), method);
+                loadedWrapper = (Func<RequestDelegate, RequestDelegate>)Delegate.CreateDelegate(
+                    typeof(Func<RequestDelegate, RequestDelegate>), method);
                 loadedContext = context;
                 loadedMtime = info.LastWriteTimeUtc;
                 loadedLength = info.Length;
-                return loadedHandler;
+                return loadedWrapper;
             }
             catch (Exception ex)
             {
@@ -114,7 +119,7 @@ public static class Program
             }
             loadedContext = null;
         }
-        loadedHandler = null;
+        loadedWrapper = null;
         loadedMtime = DateTime.MinValue;
         loadedLength = -1;
     }

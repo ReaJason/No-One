@@ -16,7 +16,7 @@ namespace NoOneDotNetMatrixHost
         private static readonly object ReloadLock = new object();
         private static DateTime _loadedMtime = DateTime.MinValue;
         private static AssemblyLoadContext _loadedAlc;
-        private static Func<HttpContext, Func<Task>, Task> _loadedHandler;
+        private static Func<RequestDelegate, RequestDelegate> _loadedWrapper;
 
         public static void Main(string[] args)
         {
@@ -29,15 +29,15 @@ namespace NoOneDotNetMatrixHost
 
             app.UseWebSockets();
 
-            app.Use(async (context, next) =>
+            app.Use(next => async context =>
             {
-                var handler = ResolveDeployedHandler(deployDllPath);
-                if (handler != null)
+                var wrapper = ResolveDeployedWrapper(deployDllPath);
+                if (wrapper != null)
                 {
-                    await handler(context, next);
+                    await wrapper(next)(context);
                     return;
                 }
-                await next();
+                await next(context);
             });
 
             app.MapFallback(async context =>
@@ -58,7 +58,7 @@ namespace NoOneDotNetMatrixHost
             app.Run();
         }
 
-        private static Func<HttpContext, Func<Task>, Task> ResolveDeployedHandler(string deployDllPath)
+        private static Func<RequestDelegate, RequestDelegate> ResolveDeployedWrapper(string deployDllPath)
         {
             lock (ReloadLock)
             {
@@ -68,9 +68,9 @@ namespace NoOneDotNetMatrixHost
                     return null;
                 }
                 var mtime = File.GetLastWriteTimeUtc(deployDllPath);
-                if (_loadedHandler != null && mtime == _loadedMtime)
+                if (_loadedWrapper != null && mtime == _loadedMtime)
                 {
-                    return _loadedHandler;
+                    return _loadedWrapper;
                 }
                 UnloadCurrent();
                 try
@@ -81,14 +81,19 @@ namespace NoOneDotNetMatrixHost
                     {
                         var asm = alc.LoadFromStream(ms);
                         var type = asm.GetType("NoOne.Management.NoOneManagementExtensions");
-                        var method = type?.GetMethod("HandleAsync", BindingFlags.Public | BindingFlags.Static);
+                        var method = type?.GetMethod(
+                            "UseNoOneManagement",
+                            BindingFlags.Public | BindingFlags.Static,
+                            null,
+                            new[] { typeof(RequestDelegate) },
+                            null);
                         if (method != null)
                         {
-                            _loadedHandler = (Func<HttpContext, Func<Task>, Task>)Delegate.CreateDelegate(
-                                typeof(Func<HttpContext, Func<Task>, Task>), method);
+                            _loadedWrapper = (Func<RequestDelegate, RequestDelegate>)Delegate.CreateDelegate(
+                                typeof(Func<RequestDelegate, RequestDelegate>), method);
                             _loadedAlc = alc;
                             _loadedMtime = mtime;
-                            return _loadedHandler;
+                            return _loadedWrapper;
                         }
                     }
                     alc.Unload();
@@ -108,7 +113,7 @@ namespace NoOneDotNetMatrixHost
                 try { _loadedAlc.Unload(); } catch { }
                 _loadedAlc = null;
             }
-            _loadedHandler = null;
+            _loadedWrapper = null;
             _loadedMtime = DateTime.MinValue;
         }
     }

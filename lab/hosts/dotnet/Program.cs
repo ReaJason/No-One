@@ -11,9 +11,9 @@ var deployDllPath = Environment.GetEnvironmentVariable("NOONE_DEPLOY_DLL") ?? "/
 object reloadLock = new();
 DateTime loadedMtime = DateTime.MinValue;
 AssemblyLoadContext? loadedAlc = null;
-Func<HttpContext, Func<Task>, Task>? loadedHandler = null;
+Func<RequestDelegate, RequestDelegate>? loadedWrapper = null;
 
-Func<HttpContext, Func<Task>, Task>? ResolveDeployedHandler()
+Func<RequestDelegate, RequestDelegate>? ResolveDeployedWrapper()
 {
     lock (reloadLock)
     {
@@ -24,14 +24,14 @@ Func<HttpContext, Func<Task>, Task>? ResolveDeployedHandler()
                 loadedAlc.Unload();
                 loadedAlc = null;
             }
-            loadedHandler = null;
+            loadedWrapper = null;
             loadedMtime = DateTime.MinValue;
             return null;
         }
         var mtime = File.GetLastWriteTimeUtc(deployDllPath);
-        if (loadedHandler != null && mtime == loadedMtime)
+        if (loadedWrapper != null && mtime == loadedMtime)
         {
-            return loadedHandler;
+            return loadedWrapper;
         }
         if (loadedAlc != null)
         {
@@ -45,14 +45,19 @@ Func<HttpContext, Func<Task>, Task>? ResolveDeployedHandler()
             using var ms = new MemoryStream(bytes, writable: false);
             var asm = alc.LoadFromStream(ms);
             var type = asm.GetType("NoOne.Management.NoOneManagementExtensions");
-            var method = type?.GetMethod("HandleAsync", BindingFlags.Public | BindingFlags.Static);
+            var method = type?.GetMethod(
+                "UseNoOneManagement",
+                BindingFlags.Public | BindingFlags.Static,
+                null,
+                new[] { typeof(RequestDelegate) },
+                null);
             if (method != null)
             {
-                loadedHandler = (Func<HttpContext, Func<Task>, Task>)Delegate.CreateDelegate(
-                    typeof(Func<HttpContext, Func<Task>, Task>), method);
+                loadedWrapper = (Func<RequestDelegate, RequestDelegate>)Delegate.CreateDelegate(
+                    typeof(Func<RequestDelegate, RequestDelegate>), method);
                 loadedAlc = alc;
                 loadedMtime = mtime;
-                return loadedHandler;
+                return loadedWrapper;
             }
             alc.Unload();
         }
@@ -60,21 +65,21 @@ Func<HttpContext, Func<Task>, Task>? ResolveDeployedHandler()
         {
             Console.Error.WriteLine($"[noone-lab-host] failed loading {deployDllPath}: {ex.Message}");
         }
-        loadedHandler = null;
+        loadedWrapper = null;
         loadedMtime = DateTime.MinValue;
         return null;
     }
 }
 
-app.Use(async (context, next) =>
+app.Use(next => async context =>
 {
-    var handler = ResolveDeployedHandler();
-    if (handler != null)
+    var wrapper = ResolveDeployedWrapper();
+    if (wrapper != null)
     {
-        await handler(context, next);
+        await wrapper(next)(context);
         return;
     }
-    await next();
+    await next(context);
 });
 
 app.MapFallback(async (HttpContext ctx) =>
