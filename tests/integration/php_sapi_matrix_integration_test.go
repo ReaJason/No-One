@@ -394,19 +394,6 @@ func runPHPEdgeTrafficProfiles(t *testing.T, ctx context.Context, target phpMatr
 			if !strings.HasPrefix(res.RuntimeReported, "php 8.4.") {
 				t.Fatalf("ConnectSite(%s) runtime = %q, want prefix php 8.4.", profile.ID, res.RuntimeReported)
 			}
-			if !traffic.IsBodyCarrier(profile.Request.Carrier.Type) {
-				// Non-body carriers (header/cookie/query) cap each wire frame at 4 KiB;
-				// handshake + ping succeed while staging the 16 KiB diag.sys_info plugin reports carrier limit.
-				if res.AutoCollected || !strings.Contains(res.AutoCollectErr, "payload_exceeds_carrier_limit") {
-					t.Fatalf("non-body profile %s expected payload_exceeds_carrier_limit, got auto=%v err=%q",
-						profile.ID, res.AutoCollected, res.AutoCollectErr)
-				}
-				rtLabel, pingErr := env.svc.CheckConnection(ctx, app.AdminActor(), site.ID)
-				if pingErr != nil || !strings.HasPrefix(rtLabel, "php 8.4.") {
-					t.Fatalf("CheckConnection(%s) failed: runtime=%q err=%v", profile.ID, rtLabel, pingErr)
-				}
-				return
-			}
 			if !res.AutoCollected || res.InitialSnapshot == nil {
 				t.Fatalf("ConnectSite(%s) did not auto-collect diagnostics: runtime=%q auto=%v err=%q",
 					profile.ID, res.RuntimeReported, res.AutoCollected, res.AutoCollectErr)

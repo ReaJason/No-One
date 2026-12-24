@@ -34,11 +34,21 @@ const (
 
 	OpStageChunk      uint8 = 0x01
 	OpStageInlineExec uint8 = 0x02
+	OpChunkedFrame    uint8 = 0x03
+	OpPullResponse    uint8 = 0x04
 
-	ChallengeSize = 24
-	StageHeadSize = 56
-	MaxRawBytes   = 262144
-	MaxChunks     = 64
+	ChallengeSize          = 24
+	StageHeadSize          = 56
+	PullRequestSize        = 18
+	PullResponseHeadSize   = 22
+	MaxRawBytes            = 262144
+	MaxFrameTransferBytes  = 524288
+	MaxChunks              = 64
+	MaxFrameTransferChunks = 300
+	MaxResponseSliceBytes  = 1800
+
+	maxClusterChunkRetries   = 8
+	maxClusterBootstrapNodes = 8
 
 	FlagChallenge = envelope.FlagResponse | envelope.FlagBootstrap | envelope.FlagError
 	FlagStageAck  = envelope.FlagResponse | envelope.FlagBootstrap
@@ -245,71 +255,472 @@ type StageRequest struct {
 	Now            func() time.Time
 }
 
+func StageConnectorOnly(ctx context.Context, req StageRequest) error {
+	if req.Exchange == nil || req.Now == nil {
+		return fmt.Errorf("bootstrap: exchange and clock are required")
+	}
+	bundle, err := PrepareConnectorBundleForChallenge(req.Challenge)
+	if err != nil {
+		return err
+	}
+	persistent := req.Challenge.StubCaps&(CapPersistMemory|CapPersistEncryptedTemp) != 0
+	if !persistent {
+		return ErrBootstrapPersistenceRequired
+	}
+	_, err = stageBundleChunks(ctx, req, bundle, true)
+	return err
+}
+
+func stageBundleChunks(ctx context.Context, req StageRequest, bundle ConnectorBundle, forceTarget bool) (bool, error) {
+	chunkCapacity := ComputeMaxChunkPayload(req.Profile, req.Challenge.MaxChunkBytes, len(bundle.Meta))
+	if chunkCapacity <= 0 {
+		return false, fmt.Errorf("bootstrap: request carrier has no connector payload capacity")
+	}
+	totalChunks := (len(bundle.Payload) + chunkCapacity - 1) / chunkCapacity
+	if totalChunks > MaxChunks {
+		return false, fmt.Errorf("bootstrap: %d chunks exceed limit %d", totalChunks, MaxChunks)
+	}
+	var transferID [8]byte
+	if _, err := rand.Read(transferID[:]); err != nil {
+		return false, err
+	}
+	earlyCompleted := false
+	for index := range totalChunks {
+		end := min((index+1)*chunkCapacity, len(bundle.Payload))
+		payload := encodeStageRequest(OpStageChunk, bundle, transferID, index, totalChunks, bundle.Payload[index*chunkCapacity:end])
+		completed, err := sendChunkWithLBRetry(ctx, req, payload, index, totalChunks, forceTarget)
+		if err != nil {
+			return false, fmt.Errorf("bootstrap stage chunk %d/%d: %w", index+1, totalChunks, err)
+		}
+		if completed {
+			earlyCompleted = index+1 < totalChunks
+			break
+		}
+	}
+	return earlyCompleted, nil
+}
+
+func sendChunkWithLBRetry(ctx context.Context, req StageRequest, payload []byte, index, totalChunks int, forceTarget bool) (bool, error) {
+	attempts := maxClusterChunkRetries
+	var lastErr error
+	for attempt := range attempts {
+		response, stageErr := sendBootstrap(ctx, req, payload)
+		if stageErr != nil {
+			return false, stageErr
+		}
+		header, plain, unpackErr := unpackBootstrap(req.Keys, response, req.OriginalHeader.TraceID, req.Now)
+		if unpackErr != nil {
+			return false, unpackErr
+		}
+		if header.Flags == FlagChallenge {
+			lastErr = ErrBootstrapRetryRejected
+			if attempt+1 < attempts {
+				continue
+			}
+			return false, lastErr
+		}
+		if header.Flags&envelope.FlagError != 0 {
+			err := stageRejection(plain)
+			lastErr = err
+			if index > 0 && isClusterChunkRetryable(plain) && attempt+1 < attempts {
+				continue
+			}
+			return false, err
+		}
+		if header.Flags != FlagStageAck {
+			return false, ErrInvalidStageAck
+		}
+		completed, ackErr := validateStageAck(plain, index, totalChunks)
+		if ackErr != nil {
+			lastErr = ackErr
+			if index > 0 && attempt+1 < attempts {
+				continue
+			}
+			return false, ackErr
+		}
+		if completed && forceTarget {
+			if attempt+1 < attempts {
+				continue
+			}
+			return true, nil
+		}
+		return completed, nil
+	}
+	return false, lastErr
+}
+
+func isClusterChunkRetryable(plain []byte) bool {
+	if len(plain) >= 7 && string(plain[:5]) == BootstrapMagic && plain[5] == 0xff {
+		code := string(plain[6:])
+		return code == "chunk_invalid" || code == "too_many_transfers"
+	}
+	return false
+}
+
+func hasFrameFlag(wire []byte, flag byte) bool {
+	hdr, err := envelope.DecodeHeader(wire)
+	return err == nil && hdr.Flags == flag
+}
+
 func StageOrInline(ctx context.Context, req StageRequest) ([]byte, error) {
 	if req.Exchange == nil || req.Now == nil {
 		return nil, fmt.Errorf("bootstrap: exchange and clock are required")
 	}
-	bundle, err := PrepareConnectorBundleForChallenge(req.Challenge)
+	current := req
+	seenStubs := make(map[[8]byte]int)
+	stagedAny := false
+	for range maxClusterBootstrapNodes {
+		bundle, err := PrepareConnectorBundleForChallenge(current.Challenge)
+		if err != nil {
+			return nil, err
+		}
+		persistent := current.Challenge.StubCaps&(CapPersistMemory|CapPersistEncryptedTemp) != 0
+		if !persistent {
+			if !traffic.IsBodyCarrier(current.Profile.Request.Carrier.Type) {
+				return nil, ErrBootstrapPersistenceRequired
+			}
+			return stageInline(ctx, current, bundle)
+		}
+		earlyCompleted, err := stageBundleChunks(ctx, current, bundle, stagedAny)
+		if err != nil {
+			return nil, err
+		}
+		stagedAny = true
+		if !earlyCompleted {
+			seenStubs[current.Challenge.StubBootID]++
+		}
+		retry, err := packBusiness(current)
+		if err != nil {
+			return nil, err
+		}
+		response, err := current.Exchange(ctx, retry)
+		if err != nil {
+			return nil, err
+		}
+		if !hasFrameFlag(response, FlagChallenge) {
+			return response, nil
+		}
+		_, chPlain, unpackErr := envelope.UnpackFrame(current.Keys, response, envelope.UnpackOptions{
+			ExpectResponse: true,
+			NowUnix:        uint32(current.Now().Unix()),
+		})
+		if unpackErr != nil {
+			return nil, ErrBootstrapRetryRejected
+		}
+		nextChallenge, ok := ParseChallenge(chPlain)
+		if !ok {
+			return nil, ErrBootstrapRetryRejected
+		}
+		if seenStubs[nextChallenge.StubBootID] >= 2 {
+			return nil, ErrBootstrapRetryRejected
+		}
+		current.Challenge = nextChallenge
+	}
+	return nil, ErrBootstrapRetryRejected
+}
+
+// NeedsChunkedFrame returns true when an authenticated non-bootstrap frame exceeds the
+// configured non-body request carrier limit and can be split with OpChunkedFrame.
+func NeedsChunkedFrame(profile traffic.TrafficProfile, keys envelope.DerivedKeys, wire []byte) bool {
+	if traffic.IsBodyCarrier(profile.Request.Carrier.Type) {
+		return false
+	}
+	if len(wire) < envelope.MinFrameSize || len(wire) > MaxFrameTransferBytes {
+		return false
+	}
+	if !bytes.Equal(wire[:envelope.MagicSize], keys.Magic[:]) || (wire[3]&envelope.FlagBootstrap) != 0 {
+		return false
+	}
+	codec := traffic.HTTPFrameCodec{Profile: profile}
+	encoded, err := codec.EncodeRequest(wire, time.Unix(1700000000, 0))
+	if err != nil {
+		return false
+	}
+	var value string
+	switch profile.Request.Carrier.Type {
+	case traffic.CarrierHeader:
+		value = encoded.Headers[canonicalHeaderKey(profile.Request.Carrier.FieldName)]
+	case traffic.CarrierCookie:
+		value = encoded.Cookies[profile.Request.Carrier.FieldName]
+	case traffic.CarrierQuery:
+		value = encoded.Query[profile.Request.Carrier.FieldName]
+	}
+	return len(value) > traffic.MaxNonBodyCarrierBytes
+}
+
+func canonicalHeaderKey(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	upperNext := true
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c == '-' {
+			b.WriteByte(c)
+			upperNext = true
+			continue
+		}
+		if upperNext && c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		} else if !upperNext && c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+		upperNext = false
+	}
+	return b.String()
+}
+
+type ChunkedFrameRequest struct {
+	Exchange    ExchangeFunc
+	Keys        envelope.DerivedKeys
+	EndpointID  [envelope.EndpointIDSize]byte
+	Profile     traffic.TrafficProfile
+	Wire        []byte
+	Now         func() time.Time
+	OnBootstrap func(epID [envelope.EndpointIDSize]byte, stubBootID [8]byte)
+}
+
+func ExchangeChunkedFrame(ctx context.Context, req ChunkedFrameRequest) ([]byte, error) {
+	if req.Exchange == nil || req.Now == nil {
+		return nil, fmt.Errorf("bootstrap: exchange and clock are required")
+	}
+	if len(req.Wire) < envelope.MinFrameSize || len(req.Wire) > MaxFrameTransferBytes {
+		return nil, fmt.Errorf("bootstrap: frame length %d outside chunked transfer limits", len(req.Wire))
+	}
+	innerHdr, err := envelope.DecodeHeader(req.Wire)
 	if err != nil {
 		return nil, err
 	}
-	persistent := req.Challenge.StubCaps&(CapPersistMemory|CapPersistEncryptedTemp) != 0
-	if !persistent {
-		if !traffic.IsBodyCarrier(req.Profile.Request.Carrier.Type) {
-			return nil, ErrBootstrapPersistenceRequired
-		}
-		return stageInline(ctx, req, bundle)
-	}
-	chunkCapacity := ComputeMaxChunkPayload(req.Profile, req.Challenge.MaxChunkBytes, len(bundle.Meta))
+	chunkCapacity := ComputeMaxChunkPayload(req.Profile, MaxFrameTransferBytes, 0)
 	if chunkCapacity <= 0 {
-		return nil, fmt.Errorf("bootstrap: request carrier has no connector payload capacity")
+		return nil, fmt.Errorf("bootstrap: request carrier has no frame chunk capacity")
 	}
-	totalChunks := (len(bundle.Payload) + chunkCapacity - 1) / chunkCapacity
-	if totalChunks > MaxChunks {
-		return nil, fmt.Errorf("bootstrap: %d chunks exceed limit %d", totalChunks, MaxChunks)
+	totalChunks := (len(req.Wire) + chunkCapacity - 1) / chunkCapacity
+	if totalChunks > MaxFrameTransferChunks {
+		return nil, fmt.Errorf("bootstrap: %d frame chunks exceed limit %d", totalChunks, MaxFrameTransferChunks)
 	}
-	var transferID [8]byte
-	if _, err = rand.Read(transferID[:]); err != nil {
+
+	digest := sha256.Sum256(req.Wire)
+	bundle := ConnectorBundle{
+		Raw:       req.Wire,
+		Payload:   req.Wire,
+		RawSHA256: digest,
+	}
+	stageBase := StageRequest{
+		Exchange:       req.Exchange,
+		Keys:           req.Keys,
+		EndpointID:     req.EndpointID,
+		Profile:        req.Profile,
+		OriginalHeader: innerHdr,
+		Now:            req.Now,
+	}
+
+	seenStubs := make(map[[8]byte]int)
+	for range maxClusterBootstrapNodes {
+		var transferID [8]byte
+		if _, err := rand.Read(transferID[:]); err != nil {
+			return nil, err
+		}
+		needRestart := false
+		for index := range totalChunks {
+			end := min((index+1)*chunkCapacity, len(req.Wire))
+			payload := encodeStageRequest(OpChunkedFrame, bundle, transferID, index, totalChunks, req.Wire[index*chunkCapacity:end])
+			attempts := maxClusterChunkRetries
+			var finalResp []byte
+			var chunkErr error
+			for attempt := range attempts {
+				respWire, sendErr := sendBootstrap(ctx, stageBase, payload)
+				if sendErr != nil {
+					return nil, fmt.Errorf("bootstrap frame chunk %d/%d: %w", index+1, totalChunks, sendErr)
+				}
+				respHdr, decodeErr := envelope.DecodeHeader(respWire)
+				if decodeErr != nil {
+					return nil, decodeErr
+				}
+				if respHdr.Flags == FlagChallenge {
+					_, chPlain, unpackErr := envelope.UnpackFrame(req.Keys, respWire, envelope.UnpackOptions{
+						ExpectResponse: true,
+						NowUnix:        uint32(req.Now().Unix()),
+					})
+					if unpackErr != nil {
+						return nil, unpackErr
+					}
+					ch, ok := ParseChallenge(chPlain)
+					if !ok {
+						return nil, ErrInvalidChallenge
+					}
+					if index > 0 && attempt+1 < attempts {
+						chunkErr = ErrBootstrapRetryRejected
+						continue
+					}
+					if seenStubs[ch.StubBootID] >= 2 {
+						return nil, ErrBootstrapRetryRejected
+					}
+					stageReq := stageBase
+					stageReq.Challenge = ch
+					if err := StageConnectorOnly(ctx, stageReq); err != nil {
+						return nil, err
+					}
+					seenStubs[ch.StubBootID]++
+					if req.OnBootstrap != nil {
+						req.OnBootstrap(respHdr.EndpointID, ch.StubBootID)
+					}
+					needRestart = true
+					chunkErr = nil
+					break
+				}
+				if index+1 == totalChunks {
+					if respHdr.Flags == FlagStageAck {
+						finalResp, chunkErr = MaybePullChunkedResponse(ctx, req.Keys, innerHdr, respWire, req.Exchange, req.Now)
+						if chunkErr != nil {
+							return nil, chunkErr
+						}
+						break
+					}
+					if respHdr.Flags&envelope.FlagBootstrap != 0 && respHdr.Flags&envelope.FlagError != 0 {
+						_, errPlain, uErr := unpackBootstrap(req.Keys, respWire, innerHdr.TraceID, req.Now)
+						if uErr != nil {
+							return nil, uErr
+						}
+						chunkErr = stageRejection(errPlain)
+						if index > 0 && isClusterChunkRetryable(errPlain) && attempt+1 < attempts {
+							continue
+						}
+						return nil, chunkErr
+					}
+					finalResp = respWire
+					chunkErr = nil
+					break
+				}
+				hdr, plain, uErr := unpackBootstrap(req.Keys, respWire, innerHdr.TraceID, req.Now)
+				if uErr != nil {
+					return nil, uErr
+				}
+				if hdr.Flags&envelope.FlagError != 0 {
+					chunkErr = stageRejection(plain)
+					if index > 0 && isClusterChunkRetryable(plain) && attempt+1 < attempts {
+						continue
+					}
+					return nil, chunkErr
+				}
+				if hdr.Flags != FlagStageAck {
+					return nil, ErrInvalidStageAck
+				}
+				if _, ackErr := validateStageAck(plain, index, totalChunks); ackErr != nil {
+					chunkErr = ackErr
+					if index > 0 && attempt+1 < attempts {
+						continue
+					}
+					return nil, ackErr
+				}
+				chunkErr = nil
+				break
+			}
+			if needRestart {
+				break
+			}
+			if chunkErr != nil {
+				return nil, chunkErr
+			}
+			if index+1 == totalChunks {
+				return finalResp, nil
+			}
+		}
+	}
+	return nil, ErrBootstrapRetryRejected
+}
+
+// MaybePullChunkedResponse inspects respWire and, if it is an OpPullResponse (0x04)
+// initial slice, pulls all remaining slices from the stub and returns the reassembled frame.
+func MaybePullChunkedResponse(ctx context.Context, keys envelope.DerivedKeys, reqHdr envelope.Header, respWire []byte, exchange ExchangeFunc, nowFunc func() time.Time) ([]byte, error) {
+	if !hasFrameFlag(respWire, FlagStageAck) {
+		return respWire, nil
+	}
+	unpackedHdr, plain, err := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{
+		ExpectResponse: true,
+		NowUnix:        uint32(nowFunc().Unix()),
+	})
+	if err != nil {
 		return nil, err
 	}
-	for index := range totalChunks {
-		end := min((index+1)*chunkCapacity, len(bundle.Payload))
-		payload := encodeStageRequest(OpStageChunk, bundle, transferID, index, totalChunks, bundle.Payload[index*chunkCapacity:end])
-		response, stageErr := sendBootstrap(ctx, req, payload)
-		if stageErr != nil {
-			return nil, fmt.Errorf("bootstrap stage chunk %d/%d: %w", index+1, totalChunks, stageErr)
-		}
-		header, plain, unpackErr := unpackBootstrap(req.Keys, response, req.OriginalHeader.TraceID, req.Now)
-		if unpackErr != nil {
-			return nil, unpackErr
-		}
-		if header.Flags&envelope.FlagError != 0 {
-			return nil, stageRejection(plain)
-		}
-		if header.Flags != FlagStageAck {
-			return nil, ErrInvalidStageAck
-		}
-		completed, ackErr := validateStageAck(plain, index, totalChunks)
-		if ackErr != nil {
-			return nil, ackErr
-		}
-		if completed {
+	if len(plain) < PullResponseHeadSize || string(plain[:5]) != BootstrapMagic || plain[5] != OpPullResponse {
+		return respWire, nil
+	}
+	respID := append([]byte(nil), plain[6:14]...)
+	totalLen := int(binary.BigEndian.Uint32(plain[14:18]))
+	offset := int(binary.BigEndian.Uint32(plain[18:22]))
+	firstSlice := plain[22:]
+	if offset != 0 || totalLen < envelope.MinFrameSize || totalLen > traffic.MaxWireFrameBytes || len(firstSlice) == 0 || len(firstSlice) > totalLen {
+		return nil, ErrInvalidStageAck
+	}
+	out := make([]byte, 0, totalLen)
+	out = append(out, firstSlice...)
+
+	stageBase := StageRequest{
+		Exchange:       exchange,
+		Keys:           keys,
+		EndpointID:     unpackedHdr.EndpointID,
+		OriginalHeader: reqHdr,
+		Now:            nowFunc,
+	}
+	for len(out) < totalLen {
+		pullReq := make([]byte, PullRequestSize)
+		copy(pullReq[:5], BootstrapMagic)
+		pullReq[5] = OpPullResponse
+		copy(pullReq[6:14], respID)
+		binary.BigEndian.PutUint32(pullReq[14:18], uint32(len(out)))
+
+		var nextSlice []byte
+		var lastErr error
+		for attempt := range maxClusterChunkRetries {
+			nextWire, sendErr := sendBootstrap(ctx, stageBase, pullReq)
+			if sendErr != nil {
+				return nil, sendErr
+			}
+			nextHdr, nextPlain, uErr := envelope.UnpackFrame(keys, nextWire, envelope.UnpackOptions{
+				ExpectResponse: true,
+				NowUnix:        uint32(nowFunc().Unix()),
+			})
+			if uErr != nil {
+				return nil, uErr
+			}
+			if nextHdr.Flags == FlagChallenge {
+				lastErr = ErrBootstrapRetryRejected
+				if attempt+1 < maxClusterChunkRetries {
+					continue
+				}
+				return nil, lastErr
+			}
+			if nextHdr.Flags&envelope.FlagError != 0 {
+				lastErr = stageRejection(nextPlain)
+				if isClusterChunkRetryable(nextPlain) && attempt+1 < maxClusterChunkRetries {
+					continue
+				}
+				return nil, lastErr
+			}
+			if nextHdr.Flags != FlagStageAck || len(nextPlain) <= PullResponseHeadSize || string(nextPlain[:5]) != BootstrapMagic || nextPlain[5] != OpPullResponse {
+				return nil, ErrInvalidStageAck
+			}
+			if !bytes.Equal(nextPlain[6:14], respID) || int(binary.BigEndian.Uint32(nextPlain[14:18])) != totalLen || int(binary.BigEndian.Uint32(nextPlain[18:22])) != len(out) {
+				return nil, ErrInvalidStageAck
+			}
+			nextSlice = nextPlain[22:]
+			if len(nextSlice) == 0 || len(out)+len(nextSlice) > totalLen {
+				return nil, ErrInvalidStageAck
+			}
+			lastErr = nil
 			break
 		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		out = append(out, nextSlice...)
 	}
-	retry, err := packBusiness(req)
-	if err != nil {
-		return nil, err
-	}
-	response, err := req.Exchange(ctx, retry)
-	if err != nil {
-		return nil, err
-	}
-	header, err := envelope.DecodeHeader(response)
-	if err == nil && header.Flags == FlagChallenge {
-		return nil, ErrBootstrapRetryRejected
-	}
-	return response, nil
+	return out, nil
 }
 
 func encodeStageRequest(operation uint8, bundle ConnectorBundle, transferID [8]byte, index, total int, payload []byte) []byte {

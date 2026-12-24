@@ -92,6 +92,35 @@ func TestJavaJSPLightweightFirstPacketContract(t *testing.T) {
 	}
 }
 
+func TestJavaBuiltinProfileGenerationBudget(t *testing.T) {
+	for _, profile := range traffic.BuiltinTrafficProfiles() {
+		for _, generate := range []func(string, string, string, traffic.TrafficProfile) (*BuildResult, error){
+			GenerateJavaJSPWithTrafficProfile,
+			GenerateJavaJSPXWithTrafficProfile,
+		} {
+			generated, err := generate(
+				strings.Repeat("01", 32),
+				"0123456789ab",
+				strings.Repeat("02", 12),
+				profile,
+			)
+			if err != nil {
+				t.Fatalf("generate %s: %v", profile.ID, err)
+			}
+			if len(generated.Content) > 24576 {
+				needReqChunk := !traffic.IsBodyCarrier(profile.Request.Carrier.Type)
+				needRespPull := profile.Response.Carrier.Type == traffic.CarrierHeader || profile.Response.Carrier.Type == traffic.CarrierCookie
+				t.Fatalf("generated %s/%s size = %d, want <= 24576 (bootstrap=%d req=%d resp=%d base=%d helpers=%d)", profile.ID, generated.Filename, len(generated.Content),
+					len(compactJavaSource(javaBootstrapFor(needReqChunk, needRespPull))),
+					len(compactJavaSource(javaBootstrapFor(true, false))),
+					len(compactJavaSource(javaBootstrapFor(false, true))),
+					len(compactJavaSource(javaBootstrapFor(false, false))),
+					len(compactJavaSource(JavaTrafficHelperMethodsFor(profile))))
+			}
+		}
+	}
+}
+
 func TestJavaJSPXWellFormedXMLAndCDATAEscaping(t *testing.T) {
 	adversarial := traffic.TrafficProfile{
 		ID:   "custom-jspx-cdata",

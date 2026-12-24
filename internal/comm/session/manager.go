@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -266,12 +267,24 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 	return sess, nil
 }
 
+func isDistinctKnownWorker(current, observed [envelope.EndpointIDSize]byte) bool {
+	var zeroSub [envelope.WorkerSubIDSize]byte
+	if bytes.Equal(current[envelope.SiteBaseIDSize:], zeroSub[:]) || bytes.Equal(observed[envelope.SiteBaseIDSize:], zeroSub[:]) {
+		return false
+	}
+	return current != observed
+}
+
 func resetSessionOnBootstrap(sess *endpointSession, epID [envelope.EndpointIDSize]byte, stubBootID [8]byte, now time.Time) {
 	if sess == nil {
 		return
 	}
 	sess.instances.ResetBootstrap(epID, stubBootID, now)
 	sess.mu.Lock()
+	if sess.muxSess != nil && !sess.muxSess.IsClosed() && isDistinctKnownWorker(sess.endpointID, epID) {
+		sess.mu.Unlock()
+		return
+	}
 	sess.resetEpoch++
 	sess.caps = nil
 	sess.endpointID = epID
@@ -523,22 +536,45 @@ func (s *endpointSession) Capabilities(ctx context.Context) (*handshake.Endpoint
 
 func (s *endpointSession) observeEndpoint(epID [envelope.EndpointIDSize]byte, bootID string, now time.Time) {
 	restarted := s.instances.Observe(epID, bootID, now)
+	var closeActiveMux bool
 	s.mu.Lock()
-	if s.caps != nil && bootID != "" && s.caps.BootInstanceID != "" && s.caps.BootInstanceID != bootID {
+	hasLiveMux := s.muxSess != nil && !s.muxSess.IsClosed()
+	sameWorker := s.endpointID == epID
+	if sameWorker && s.caps != nil && bootID != "" && s.caps.BootInstanceID != "" && s.caps.BootInstanceID != bootID {
 		restarted = true
 	}
-	if restarted {
-		s.manualUpgraded = false
-		s.preferredStreamMode = ""
-		if s.caps != nil {
+	if hasLiveMux {
+		if sameWorker && restarted {
+			s.manualUpgraded = false
+			s.preferredStreamMode = ""
+			if s.caps != nil {
+				if bootID != "" {
+					s.caps.BootInstanceID = bootID
+				}
+				s.caps.Capabilities.StreamStaged = false
+			}
+			closeActiveMux = true
+		}
+	} else {
+		s.endpointID = epID
+		if restarted {
+			s.manualUpgraded = false
+			s.preferredStreamMode = ""
+			if s.caps != nil {
+				if bootID != "" {
+					s.caps.BootInstanceID = bootID
+				}
+				s.caps.Capabilities.StreamStaged = false
+			}
+		} else if s.caps != nil {
 			if bootID != "" {
 				s.caps.BootInstanceID = bootID
 			}
-			s.caps.Capabilities.StreamStaged = false
+			s.caps.Capabilities.StreamStaged = s.instances.IsStreamStaged(epID)
 		}
 	}
 	s.mu.Unlock()
-	if restarted {
+	if closeActiveMux {
 		s.closeMux()
 	}
 }
@@ -1237,8 +1273,10 @@ func (s *endpointSession) exchangeRawWithCarrier(ctx context.Context, mode, flag
 		candidates = []envelope.CipherSuite{suite}
 	}
 
-	// StreamID=0 UnaryRPC over persistent NNEP/4.0 mux session.
-	if activeMux != nil && !activeMux.IsClosed() && !unaryOnly && mode == envelope.ModeUnaryRPC {
+	// StreamID=0 UnaryRPC over persistent NNEP/4.0 mux session (fall back to unary when
+	// payload exceeds a small-frame carrier such as GET HTTPDuplex so plugin staging works).
+	muxFits := activeMux != nil && (activeMux.CarrierMaxFrame() <= 0 || len(plaintext)+64 <= activeMux.CarrierMaxFrame())
+	if activeMux != nil && !activeMux.IsClosed() && !unaryOnly && mode == envelope.ModeUnaryRPC && muxFits {
 		var sessFlags uint8
 		if flags&envelope.FlagGzip != 0 {
 			sessFlags |= envelope.SessFlagGzip

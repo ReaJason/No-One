@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -200,6 +202,328 @@ func TestUnaryHTTPCarrierRejectsFallbackAndClassifiesRedirect(t *testing.T) {
 	if !errors.As(err, &transport) || transport.Code != ErrCodeRedirectBlocked || transport.HTTPStatus != http.StatusFound {
 		t.Fatalf("expected redirect_blocked, got %v", err)
 	}
+}
+
+func TestUnaryHTTPCarrierLoadBalancerRetryAndBoundaries(t *testing.T) {
+	keys, ep := testCarrierKeys(t)
+	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+	traceID, _ := envelope.NewTraceID()
+	requestWire, err := envelope.PackFrame(keys, envelope.Header{
+		Mode:        envelope.ModeUnaryRPC,
+		EndpointID:  ep,
+		Nonce:       nonce,
+		TraceID:     traceID,
+		CipherSuite: envelope.SuiteAES128GCM,
+	}, []byte("lb-unary-request"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name           string
+		responses      []string
+		wantAttempts   int32
+		wantPlain      string
+		wantErrCode    string
+		wantHTTPStatus int
+	}{
+		{
+			name:         "retry_404_405_fallback_then_success",
+			responses:    []string{"404", "405", "fallback", "valid"},
+			wantAttempts: 4,
+			wantPlain:    "unary-ok",
+		},
+		{
+			name:           "stop_after_max_lb_attempts",
+			responses:      []string{"404", "404", "404", "404", "404", "404", "404", "valid"},
+			wantAttempts:   maxLBUnaryAttempts,
+			wantErrCode:    ErrCodeHTTPStatus,
+			wantHTTPStatus: http.StatusNotFound,
+		},
+		{
+			name:           "do_not_retry_401",
+			responses:      []string{"401", "valid"},
+			wantAttempts:   1,
+			wantErrCode:    ErrCodeProtocolError,
+			wantHTTPStatus: http.StatusUnauthorized,
+		},
+		{
+			name:           "do_not_retry_403",
+			responses:      []string{"403", "valid"},
+			wantAttempts:   1,
+			wantErrCode:    ErrCodeProtocolError,
+			wantHTTPStatus: http.StatusForbidden,
+		},
+		{
+			name:           "do_not_retry_500",
+			responses:      []string{"500", "valid"},
+			wantAttempts:   1,
+			wantErrCode:    ErrCodeHTTPStatus,
+			wantHTTPStatus: http.StatusInternalServerError,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				raw, readErr := io.ReadAll(r.Body)
+				if readErr != nil || !bytes.Equal(raw, requestWire) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				index := int(attempts.Add(1)) - 1
+				mode := "valid"
+				if index < len(tc.responses) {
+					mode = tc.responses[index]
+				}
+				switch mode {
+				case "404":
+					w.WriteHeader(http.StatusNotFound)
+				case "405":
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				case "401":
+					w.WriteHeader(http.StatusUnauthorized)
+				case "403":
+					w.WriteHeader(http.StatusForbidden)
+				case "500":
+					w.WriteHeader(http.StatusInternalServerError)
+				case "fallback":
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(`{"status":"ok","fallback":true}`))
+				case "valid":
+					reqHdr, _, unpackErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
+						ExpectResponse: false,
+						NowUnix:        uint32(time.Now().Unix()),
+					})
+					if unpackErr != nil {
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+					responseWire, packErr := envelope.PackFrame(keys, envelope.Header{
+						Mode:        reqHdr.Mode,
+						Flags:       envelope.FlagResponse,
+						CipherSuite: reqHdr.CipherSuite,
+						EndpointID:  ep,
+						Nonce:       nonce,
+						TraceID:     reqHdr.TraceID,
+					}, []byte("unary-ok"))
+					if packErr != nil {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					w.Header().Set("Content-Type", "application/octet-stream")
+					_, _ = w.Write(responseWire)
+				}
+			}))
+			defer srv.Close()
+
+			carrier, err := NewUnaryHTTPCarrier(EndpointConfig{
+				Endpoint:   srv.URL,
+				Keys:       keys,
+				EndpointID: ep,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			responseWire, attemptErr := carrier.Exchange(context.Background(), requestWire)
+			if attempts.Load() != tc.wantAttempts {
+				t.Fatalf("attempts = %d, want %d", attempts.Load(), tc.wantAttempts)
+			}
+			if tc.wantErrCode != "" {
+				var transportErr *TransportError
+				if !errors.As(attemptErr, &transportErr) || transportErr.Code != tc.wantErrCode || transportErr.HTTPStatus != tc.wantHTTPStatus {
+					t.Fatalf("error = %v, want code=%s status=%d", attemptErr, tc.wantErrCode, tc.wantHTTPStatus)
+				}
+				return
+			}
+			if attemptErr != nil {
+				t.Fatalf("Exchange: %v", attemptErr)
+			}
+			_, plain, unpackErr := envelope.UnpackFrame(keys, responseWire, envelope.UnpackOptions{
+				ExpectResponse: true,
+				NowUnix:        uint32(time.Now().Unix()),
+			})
+			if unpackErr != nil || string(plain) != tc.wantPlain {
+				t.Fatalf("response = %q err=%v", plain, unpackErr)
+			}
+		})
+	}
+}
+
+func TestHTTPDuplexUplinkRetriesNonEmptyFallbackAcrossLoadBalancer(t *testing.T) {
+	keys, ep := testCarrierKeys(t)
+	var fallbackUplinks atomic.Int32
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if len(body) >= 24 && body[0] == keys.Magic[0] && body[1] == keys.Magic[1] && body[2] == 0x3F && body[3] == 0x40 {
+			fallbackUplinks.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok","fallback":true}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer fallback.Close()
+
+	var deployedUplinks atomic.Int32
+	deployed := newProfileDuplexTestBackend(t, keys, ep, traffic.DefaultTrafficProfile(), func(backend *profileDuplexTestBackend) {
+		backend.onBinaryUplink = func() {
+			deployedUplinks.Add(1)
+		}
+	})
+	defer deployed.Close()
+
+	carrier, err := NewHTTPDuplexCarrier(EndpointConfig{
+		Endpoint:      fallback.URL,
+		OperationURLs: []string{fallback.URL, deployed.URL},
+		RouteStrategy: RouteStrategyRoundRobin,
+		Keys:          keys,
+		EndpointID:    ep,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dialed, err := carrier.Dial(ctx)
+	if err != nil {
+		t.Fatalf("Dial through load balancer: %v", err)
+	}
+	clientSess, err := mux.NewSession(dialed.Transport, mux.Config{
+		Role:  mux.RoleClient,
+		Codec: dialed.Codec,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer clientSess.Close()
+
+	stream, err := clientSess.OpenStream(ctx, "test.echo", nil)
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	_, _ = stream.Write([]byte("lb-duplex-uplink"))
+	_ = stream.CloseWrite()
+	echo, err := io.ReadAll(stream)
+	if err != nil || string(echo) != "duplex-echo:lb-duplex-uplink" {
+		t.Fatalf("echo = %q err=%v", echo, err)
+	}
+	if fallbackUplinks.Load() == 0 || deployedUplinks.Load() == 0 {
+		t.Fatalf("uplink routing fallback=%d deployed=%d, want both handled", fallbackUplinks.Load(), deployedUplinks.Load())
+	}
+}
+
+func TestHTTPDuplexUplinkLeastConnFindsDeployedPeer(t *testing.T) {
+	keys, ep := testCarrierKeys(t)
+	var fallbackUplinks atomic.Int32
+	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if len(body) >= 24 && body[0] == keys.Magic[0] && body[1] == keys.Magic[1] && body[2] == 0x3F && body[3] == 0x40 {
+			fallbackUplinks.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok","fallback":true}`))
+	}))
+	defer fallback.Close()
+
+	var deployedUplinks atomic.Int32
+	deployed := newProfileDuplexTestBackend(t, keys, ep, traffic.DefaultTrafficProfile(), func(backend *profileDuplexTestBackend) {
+		backend.onBinaryUplink = func() {
+			deployedUplinks.Add(1)
+		}
+	})
+	defer deployed.Close()
+
+	targets := []*url.URL{mustParseCarrierURL(t, fallback.URL), mustParseCarrierURL(t, deployed.URL)}
+	proxies := make([]*httputil.ReverseProxy, len(targets))
+	for index, target := range targets {
+		proxy := httputil.NewSingleHostReverseProxy(target)
+		proxy.FlushInterval = -1
+		proxies[index] = proxy
+	}
+	var (
+		active   [2]atomic.Int64
+		selectMu sync.Mutex
+		nextPeer int
+	)
+	leastConn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		selectMu.Lock()
+		index := 0
+		firstActive := active[0].Load()
+		secondActive := active[1].Load()
+		switch {
+		case secondActive < firstActive:
+			index = 1
+		case secondActive == firstActive:
+			index = nextPeer
+			nextPeer = 1 - nextPeer
+		}
+		active[index].Add(1)
+		selectMu.Unlock()
+		defer active[index].Add(-1)
+		proxies[index].ServeHTTP(w, r)
+	}))
+	defer leastConn.Close()
+
+	carrier, err := NewHTTPDuplexCarrier(EndpointConfig{
+		Endpoint:   leastConn.URL,
+		Keys:       keys,
+		EndpointID: ep,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	dialed, err := carrier.Dial(ctx)
+	if err != nil {
+		t.Fatalf("Dial through least_conn load balancer: %v", err)
+	}
+	clientSess, err := mux.NewSession(dialed.Transport, mux.Config{
+		Role:  mux.RoleClient,
+		Codec: dialed.Codec,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer clientSess.Close()
+
+	stream, err := clientSess.OpenStream(ctx, "test.echo", nil)
+	if err != nil {
+		t.Fatalf("OpenStream: %v", err)
+	}
+	payload := bytes.Repeat([]byte("least-conn-"), 4096)
+	if _, err := stream.Write(payload); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := stream.CloseWrite(); err != nil {
+		t.Fatalf("CloseWrite: %v", err)
+	}
+	echo, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("ReadAll: %v", err)
+	}
+	want := append([]byte("duplex-echo:"), payload...)
+	if !bytes.Equal(echo, want) {
+		t.Fatalf("echo mismatch: got %d bytes, want %d", len(echo), len(want))
+	}
+	if fallbackUplinks.Load() == 0 || deployedUplinks.Load() == 0 {
+		t.Fatalf("least_conn uplink routing fallback=%d deployed=%d, want both handled", fallbackUplinks.Load(), deployedUplinks.Load())
+	}
+}
+
+func mustParseCarrierURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return parsed
 }
 
 func TestWebSocketCarrierFullDuplexMux(t *testing.T) {

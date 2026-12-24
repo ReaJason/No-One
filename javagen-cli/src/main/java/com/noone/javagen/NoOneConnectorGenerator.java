@@ -340,6 +340,8 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             boolean netty = templateClassName.endsWith("NoOneSpringWebFluxNettyHandlerAdapter");
             String carrier = valueOrDefault(config.getRequestCarrierType(), "raw_body").toLowerCase();
             String responseCarrier = valueOrDefault(config.getRespCarrierType(), "raw_body").toLowerCase();
+            boolean nonBodyReq = "header".equals(carrier) || "cookie".equals(carrier) || "query".equals(carrier);
+            boolean nonBodyResp = "header".equals(responseCarrier) || "cookie".equals(responseCarrier);
             String mode = valueOrDefault(config.getTrafficMode(), "header").toLowerCase();
             String requestShape = requestShapeMethod(config.getRequestMethod(), config.getRequestContentType());
             String matchMethod;
@@ -362,6 +364,9 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
                 replaceMethod(childNode, baseNode, "encodeNettyResponse", "encodeNettyResponse" + responseCarrierMethodSuffix(responseCarrier));
                 replaceMethod(childNode, baseNode, "writeNettyResponse", "writeNettyResponse" + responseCarrierMethodSuffix(responseCarrier));
             } else {
+                if (nonBodyReq || nonBodyResp) {
+                    replaceMethod(childNode, baseNode, "handleBootstrapFrame", "handleBootstrapFrameChunked");
+                }
                 replaceMethod(childNode, baseNode, "matchesRequestShapeWebFlux", "matchesRequestShapeWebFlux" + requestShape.substring("matchesRequestShape".length()));
                 replaceMethod(childNode, baseNode, "matchesTrafficWebFlux", matchMethod);
                 if ("matchesTrafficWebFluxRules".equals(matchMethod)) {
@@ -417,6 +422,11 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
                 replaceMethod(childNode, baseNode, "matchesTraffic", "matchesTrafficNone".equals(matchMethod) ? "matchesTraffic" : matchMethod);
             }
             return;
+        }
+        boolean nonBodyReq = "header".equals(carrier) || "cookie".equals(carrier) || "query".equals(carrier);
+        boolean nonBodyResp = "header".equals(responseCarrier) || "cookie".equals(responseCarrier);
+        if (nonBodyReq || nonBodyResp) {
+            replaceMethod(childNode, baseNode, "handleBootstrapFrame", "handleBootstrapFrameChunked");
         }
         boolean standalone = templateClassName.endsWith("NoOneServletAdapter")
                 || templateClassName.endsWith("NoOneSpringControllerAdapter");

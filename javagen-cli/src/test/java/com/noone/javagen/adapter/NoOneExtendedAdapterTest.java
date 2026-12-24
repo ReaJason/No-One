@@ -1,6 +1,7 @@
 package com.noone.javagen.adapter;
 
 import com.noone.javagen.Main;
+import com.noone.javagen.Nnep2TestVectors;
 import com.noone.javagen.NoOneConnectorToolConfig;
 import com.reajason.javaweb.memshell.MemShellResult;
 import com.reajason.javaweb.memshell.ShellType;
@@ -17,13 +18,32 @@ import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 
 import javax.servlet.Filter;
+import javax.servlet.FilterChain;
+import javax.servlet.FilterConfig;
+import javax.servlet.ServletException;
+import javax.servlet.ServletRequest;
+import javax.servlet.ServletResponse;
+import javax.servlet.http.HttpServlet;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+
+import org.apache.catalina.Context;
+import org.apache.catalina.startup.Tomcat;
+import org.apache.tomcat.util.descriptor.web.FilterDef;
+import org.apache.tomcat.util.descriptor.web.FilterMap;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -409,6 +429,112 @@ class NoOneExtendedAdapterTest {
         }
     }
 
+    @Test
+    void headerCarrierAdapterRetainsChunkedRequestAndResponsePullRoundTrip() throws Exception {
+        AdapterSpec spec = new AdapterSpec("HeaderCarrierBootstrap", "Tomcat",
+                ShellType.FILTER, 8, false, "POST");
+        NoOneConnectorToolConfig overrides = new NoOneConnectorToolConfig();
+        overrides.setSiteBaseIdHex("0102030405060708090a0b0c");
+        overrides.setRequestCarrierType("header");
+        overrides.setRequestEncoding("base64url");
+        overrides.setRespCarrierType("header");
+        overrides.setRespCarrierField("X-Payload");
+        overrides.setRespEncoding("base64url");
+        byte[] connectorBytes = readFixtureConnector();
+        MemShellResult result = generate(spec, "test.extended.HeaderCarrierBootstrap",
+                connectorBytes, "header", overrides);
+        Class<?> type = new TestClassLoader().define(result.getShellBytes());
+        Object adapter = type.getConstructor().newInstance();
+        byte[] psk = hexBytes(TEST_PSK);
+        byte[] siteBaseId = new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+        Object connector = NoOneBootstrapFixture.stage(adapter, psk, siteBaseId,
+                connectorBytes, AdapterTestConnector.class.getName());
+        assertNotNull(connector);
+
+        Tomcat tomcat = new Tomcat();
+        tomcat.setPort(0);
+        Context context = tomcat.addContext("", null);
+        context.setParentClassLoader(type.getClassLoader());
+        Tomcat.addServlet(context, "downstream", new HttpServlet() {
+        });
+        context.addServletMappingDecoded("/*", "downstream");
+        FilterDef definition = new FilterDef();
+        definition.setFilterName("generated");
+        definition.setFilter((Filter) adapter);
+        context.addFilterDef(definition);
+        FilterMap mapping = new FilterMap();
+        mapping.setFilterName("generated");
+        mapping.addURLPattern("/*");
+        context.addFilterMap(mapping);
+        tomcat.start();
+        String baseURL = "http://127.0.0.1:" + tomcat.getConnector().getLocalPort();
+
+        try {
+        Map<String, Object> business = new LinkedHashMap<>();
+        business.put("op", "ping");
+        business.put("padding", "x".repeat(6000));
+        byte[] innerWire = Nnep2TestVectors.unaryRequest(psk, siteBaseId,
+                NoOneBootstrapFixture.now(), business);
+        byte[] transferId = new byte[]{8, 7, 6, 5, 4, 3, 2, 1};
+        int chunkSize = (innerWire.length + 3) / 4;
+        byte[] echoed = null;
+        for (int index = 0; index < 4; index++) {
+            int start = index * chunkSize;
+            int end = Math.min(innerWire.length, start + chunkSize);
+            byte[] response = sendHeaderCarrierRequest(baseURL,
+                    NoOneBootstrapFixture.chunkedFrame(psk, siteBaseId, transferId,
+                            index, 4, innerWire, Arrays.copyOfRange(innerWire, start, end)));
+            if (index < 3) {
+                assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 0, 0, (byte) (index + 1)},
+                        NoOneBootstrapFixture.decryptResponse(response, psk, siteBaseId));
+            } else {
+                echoed = response;
+            }
+        }
+        byte[] descriptor = NoOneBootstrapFixture.decryptResponse(echoed, psk, siteBaseId);
+        assertTrue(descriptor.length > 22);
+        assertEquals("NNBS", new String(descriptor, 0, 4, java.nio.charset.StandardCharsets.US_ASCII));
+        assertEquals(4, descriptor[5] & 255);
+        byte[] responseId = Arrays.copyOfRange(descriptor, 6, 14);
+        assertEquals(innerWire.length, java.nio.ByteBuffer.wrap(descriptor).getInt(14));
+        assertEquals(0, java.nio.ByteBuffer.wrap(descriptor).getInt(18));
+        ByteArrayOutputStream pulled = new ByteArrayOutputStream();
+        pulled.write(descriptor, 22, descriptor.length - 22);
+        while (pulled.size() < innerWire.length) {
+            int offset = pulled.size();
+            byte[] part = sendHeaderCarrierRequest(baseURL,
+                    NoOneBootstrapFixture.pullFrame(psk, siteBaseId, responseId, offset));
+            byte[] plain = NoOneBootstrapFixture.decryptResponse(part, psk, siteBaseId);
+            assertEquals(4, plain[5] & 255);
+            assertArrayEquals(responseId, Arrays.copyOfRange(plain, 6, 14));
+            assertEquals(innerWire.length, java.nio.ByteBuffer.wrap(plain).getInt(14));
+            assertEquals(offset, java.nio.ByteBuffer.wrap(plain).getInt(18));
+            pulled.write(plain, 22, plain.length - 22);
+        }
+        assertArrayEquals(innerWire, pulled.toByteArray());
+        } finally {
+            tomcat.stop();
+            tomcat.destroy();
+        }
+    }
+
+    private static byte[] sendHeaderCarrierRequest(String baseURL, byte[] wire) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(baseURL + "/").openConnection();
+        connection.setConnectTimeout(3000);
+        connection.setReadTimeout(5000);
+        connection.setRequestMethod("POST");
+        connection.setRequestProperty("X-Gate", "secret");
+        connection.setRequestProperty("X-Payload",
+                Base64.getUrlEncoder().withoutPadding().encodeToString(wire));
+        int status = connection.getResponseCode();
+        assertEquals(200, status);
+        String encoded = connection.getHeaderField("X-Payload");
+        Map<String, List<String>> responseHeaders = connection.getHeaderFields();
+        connection.disconnect();
+        assertNotNull(encoded, responseHeaders.toString());
+        return Base64.getUrlDecoder().decode(encoded);
+    }
+
     private static byte[] hexBytes(String value) {
         byte[] result = new byte[value.length() / 2];
         for (int index = 0; index < result.length; index++) {
@@ -462,6 +588,10 @@ class NoOneExtendedAdapterTest {
             tool.setRespTemplateSuffix(":SUF");
         }
         if (overrides != null) {
+            if (overrides.getRequestCarrierType() != null) {
+                tool.setRequestCarrierType(overrides.getRequestCarrierType());
+                tool.setRequestFieldName("X-Payload");
+            }
             if (overrides.getRequestEncoding() != null) tool.setRequestEncoding(overrides.getRequestEncoding());
             if (overrides.getRespEncoding() != null) tool.setRespEncoding(overrides.getRespEncoding());
             if (overrides.getRespCarrierType() != null) tool.setRespCarrierType(overrides.getRespCarrierType());

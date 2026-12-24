@@ -300,6 +300,7 @@ func (s *Session) Codec() *envelope.SessionCodec { return s.codec }
 func (s *Session) CipherSuite() envelope.CipherSuite {
 	return s.codec.Suite()
 }
+func (s *Session) CarrierMaxFrame() int { return s.cfg.CarrierMaxFrame }
 
 func (s *Session) NegotiatedHello() (MuxHello, bool) {
 	s.mu.RLock()

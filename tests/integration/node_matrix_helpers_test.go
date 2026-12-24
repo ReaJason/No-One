@@ -954,19 +954,6 @@ func runNodeMatrixComponentCase(
 	if !strings.HasPrefix(result.RuntimeReported, wantPrefix) {
 		t.Fatalf("ping runtime = %q, want prefix %q", result.RuntimeReported, wantPrefix)
 	}
-	if comp.nonBodyRequest {
-		if result.AutoCollected {
-			t.Fatalf("non-body request carrier unexpectedly auto-collected full diag plugin")
-		}
-		if !strings.Contains(result.AutoCollectErr, "payload_exceeds_carrier_limit") {
-			t.Fatalf("non-body auto-collect err = %q, want payload_exceeds_carrier_limit", result.AutoCollectErr)
-		}
-		rtLabel, err := env.svc.CheckConnection(ctx, actor, site.ID)
-		if err != nil || !strings.HasPrefix(rtLabel, wantPrefix) {
-			t.Fatalf("CheckConnection over non-body carrier failed: runtime=%q err=%v", rtLabel, err)
-		}
-		return
-	}
 	if !result.AutoCollected || result.InitialSnapshot == nil {
 		t.Fatalf("first connection did not auto-collect diagnostics: auto_collected=%v error=%q %s\n%s",
 			result.AutoCollected, result.AutoCollectErr, diagnosticRunDetail(t, ctx, env, site.ID), readContainerLogs(ctr.ctr))

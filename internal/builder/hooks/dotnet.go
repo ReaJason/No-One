@@ -375,6 +375,7 @@ func csharpWriteResponseBody(tp traffic.TrafficProfile, respPrefix, respSuffix s
 		b.WriteString("context.Response.Clear();\n")
 	}
 	if tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie {
+		fmt.Fprintf(&b, "if (enc != null && enc.Length > %d && (outWire[3] & 0x20) == 0) { outWire = StashResp(outWire); enc = EncodeCarrier(outWire); }\n", traffic.MaxNonBodyCarrierBytes)
 		fmt.Fprintf(&b, "if (enc == null || enc.Length > %d) { context.Response.StatusCode = 500; return; }\n", traffic.MaxNonBodyCarrierBytes)
 	} else if tp.Response.Encoding != traffic.EncodingRaw {
 		b.WriteString("if (enc == null) { context.Response.StatusCode = 500; return; }\n")
@@ -559,6 +560,8 @@ func GenerateDotNetWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traffic.
 	}
 	respPrefix, respSuffix := splitResponseTemplate(tp.Response)
 	reqCT := canonicalMediaType(tp.Request.ContentType)
+	needReqChunk := !traffic.IsBodyCarrier(tp.Request.Carrier.Type)
+	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
 	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, modern, `static AssemblyLoadContext LoadContext;`, `LoadContext=new AssemblyLoadContext("noone-connector-"+Tag,isCollectible:true);
 using (MemoryStream input=new MemoryStream(raw,false))
 {
@@ -567,7 +570,7 @@ Type connectorType=assembly.GetType("NoOneConnector",true);
 return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,new StreamHost.HostHook()});
 }`, `StreamHost.Uninstall();`, `StreamHost.Uninstall();
 if(LoadContext!=null)LoadContext.Unload();
-LoadContext=null;`)
+LoadContext=null;`, needReqChunk, needRespPull)
 
 	needPairs := csharpNeedsPairs(tp)
 	needMatch := len(tp.Request.Match) > 0
@@ -737,9 +740,11 @@ func GenerateDotNetAshxWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traf
 		runtimeFlags |= DotNetFlagNet45
 	}
 	respPrefix, respSuffix := splitResponseTemplate(tp.Response)
+	needReqChunk := !traffic.IsBodyCarrier(tp.Request.Carrier.Type)
+	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
 	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, false, "", `Assembly assembly=Assembly.Load(raw);
 Type connectorType=assembly.GetType("NoOneConnector",true);
-return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,new HostHook()});`, "", "")
+return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,new HostHook()});`, "", "", needReqChunk, needRespPull)
 
 	fbType := ""
 	if tp.Response.FallbackContentType != "" {
@@ -832,9 +837,11 @@ func GenerateDotNetAspxWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traf
 	if targetVer == DotNetTargetNet45 {
 		runtimeFlags |= DotNetFlagNet45
 	}
+	needReqChunk := !traffic.IsBodyCarrier(tp.Request.Carrier.Type)
+	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
 	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, false, "", `Assembly assembly=Assembly.Load(raw);
 Type connectorType=assembly.GetType("NoOneConnector",true);
-return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, "", "")
+return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, "", "", needReqChunk, needRespPull)
 	content := fmt.Sprintf(`<%%@ Page Language="C#" %%>
 <%%@ Import Namespace="System" %%>
 <%%@ Import Namespace="System.Collections.Generic" %%>
@@ -917,9 +924,11 @@ func GenerateDotNetAsmxWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traf
 	if targetVer == DotNetTargetNet45 {
 		runtimeFlags |= DotNetFlagNet45
 	}
+	needReqChunk := !traffic.IsBodyCarrier(tp.Request.Carrier.Type)
+	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
 	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, false, "", `Assembly assembly=Assembly.Load(raw);
 Type connectorType=assembly.GetType("NoOneConnector",true);
-return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, "", "")
+return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, "", "", needReqChunk, needRespPull)
 	content := fmt.Sprintf(`<%%@ WebService Language="C#" Class="NoOneAsmxService" %%>
 using System;
 using System.Collections.Generic;
