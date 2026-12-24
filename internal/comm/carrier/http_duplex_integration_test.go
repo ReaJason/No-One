@@ -44,6 +44,7 @@ type profileDuplexTestBackend struct {
 type serverDuplexChannel struct {
 	w         io.Writer
 	flusher   http.Flusher
+	detached  bool
 	profile   traffic.TrafficProfile
 	rawBinary bool
 	inCh      chan []byte
@@ -125,8 +126,19 @@ func (c *serverDuplexChannel) ReadFrame(ctx context.Context) ([]byte, error) {
 }
 
 func (c *serverDuplexChannel) WriteFrame(ctx context.Context, wire []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	if c.detached {
+		return io.ErrClosedPipe
+	}
+	select {
+	case <-c.done:
+		return io.ErrClosedPipe
+	default:
+	}
 	if c.rawBinary {
 		if _, err := c.w.Write(wire); err != nil {
 			return err
@@ -154,6 +166,14 @@ func (c *serverDuplexChannel) WriteFrame(ctx context.Context, wire []byte) error
 func (c *serverDuplexChannel) Close() error {
 	c.closeOnce.Do(func() { close(c.done) })
 	return nil
+}
+
+func (c *serverDuplexChannel) detachWriter() {
+	c.writeMu.Lock()
+	c.detached = true
+	c.w = nil
+	c.flusher = nil
+	c.writeMu.Unlock()
 }
 
 func decodeProfileTestRequest(r *http.Request, profile traffic.TrafficProfile) ([]byte, error) {
@@ -296,6 +316,7 @@ func newProfileDuplexTestBackend(t *testing.T, keys envelope.DerivedKeys, endpoi
 		backend.channels.Store(channelHex, ch)
 		defer func() {
 			_ = ch.Close()
+			ch.detachWriter()
 			backend.channels.Delete(channelHex)
 		}()
 
@@ -320,6 +341,11 @@ func newProfileDuplexTestBackend(t *testing.T, keys envelope.DerivedKeys, endpoi
 		if err != nil {
 			return
 		}
+		defer func() {
+			_ = ch.Close()
+			_ = sess.Close()
+			sess.Wait()
+		}()
 		stream, err := sess.AcceptStream(r.Context())
 		if err == nil {
 			if backend.expandRecvWindow > 0 {
@@ -343,8 +369,6 @@ func newProfileDuplexTestBackend(t *testing.T, keys envelope.DerivedKeys, endpoi
 			}
 		}
 		<-r.Context().Done()
-		_ = ch.Close()
-		_ = sess.Close()
 	}))
 }
 

@@ -1388,6 +1388,7 @@ func serveTestDuplexHTTP(
 			}
 			_ = srvTr.Close()
 			_ = ms.Close()
+			ms.Wait()
 			return
 		}
 	}
