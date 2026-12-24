@@ -331,6 +331,13 @@ func TestManagerReuseUpdatesRevocation(t *testing.T) {
 	if first != second {
 		t.Fatal("timeout-only change must reuse the endpoint session")
 	}
+	reused, ok := second.(*endpointSession)
+	if !ok {
+		t.Fatal("reused session has unexpected concrete type")
+	}
+	if got := reused.streamAttemptTimeout(); got != 2*time.Second {
+		t.Fatalf("reused session stream attempt timeout = %s, want 2s", got)
+	}
 
 	spec.Revoked = true
 	revoked, err := mgr.RegisterSite(spec)

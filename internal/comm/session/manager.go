@@ -147,6 +147,9 @@ func (m *Manager) RegisterSite(spec SiteSpec) (EndpointSession, error) {
 	defer m.mu.Unlock()
 
 	if prev, exists := m.sites[spec.SiteID]; exists && prev.matches(spec, keys) && !prev.stackClosed.Load() {
+		prev.mu.Lock()
+		prev.cfg.Timeout = spec.Timeout
+		prev.mu.Unlock()
 		if spec.Revoked {
 			m.revoked[spec.SiteID] = true
 			prev.closeStackAndMux()
@@ -757,10 +760,7 @@ func (s *endpointSession) dialMuxSessionLocked(ctx context.Context, caps *handsh
 
 	var lastErr error
 	var capacityRejected bool
-	attemptTimeout := s.cfg.Timeout
-	if attemptTimeout <= 0 {
-		attemptTimeout = carrier.DefaultTimeout
-	}
+	attemptTimeout := s.streamAttemptTimeout()
 	for _, mode := range candidates {
 		sc, err := s.buildStreamCarrier(mode, epID, caps)
 		if err != nil {
@@ -861,6 +861,15 @@ func (s *endpointSession) dialMuxSessionLocked(ctx context.Context, caps *handsh
 		Message: fmt.Sprintf("all stream carriers failed: %v", lastErr),
 		Err:     lastErr,
 	}
+}
+
+func (s *endpointSession) streamAttemptTimeout() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cfg.Timeout <= 0 {
+		return carrier.DefaultTimeout
+	}
+	return s.cfg.Timeout
 }
 
 func (s *endpointSession) UpgradeTransport(ctx context.Context, preferred handshake.TransportMode) (handshake.TransportMode, error) {
