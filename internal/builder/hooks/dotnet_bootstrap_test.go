@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	testNnep3Ver           = 3
+	testNnep3Ver           = 4
 	testSuiteAes128Gcm     = 1
 	testSuiteAes128CtrHmac = 2
 	testHeaderSize         = 48
@@ -132,15 +132,15 @@ func testHMAC(key, msg []byte) []byte {
 
 func testDeriveNnep3Keys(psk []byte, siteBaseID [12]byte) testNnep3Keys {
 	prk := testHMAC(siteBaseID[:], psk)
-	magic := testHMAC(prk, []byte("nnep3/magic\x01"))
+	magic := testHMAC(prk, []byte("nnep4/magic\x01"))
 	var k testNnep3Keys
 	k.siteBaseID = siteBaseID
 	k.prk = prk
 	copy(k.magic[:], magic[:2])
-	k.c2eEnc = testHMAC(prk, []byte("nnep3/c2e/enc\x01"))[:16]
-	k.c2eMac = testHMAC(prk, []byte("nnep3/c2e/mac\x01"))
-	k.e2cEnc = testHMAC(prk, []byte("nnep3/e2c/enc\x01"))[:16]
-	k.e2cMac = testHMAC(prk, []byte("nnep3/e2c/mac\x01"))
+	k.c2eEnc = testHMAC(prk, []byte("nnep4/c2e/enc\x01"))[:16]
+	k.c2eMac = testHMAC(prk, []byte("nnep4/c2e/mac\x01"))
+	k.e2cEnc = testHMAC(prk, []byte("nnep4/e2c/enc\x01"))[:16]
+	k.e2cMac = testHMAC(prk, []byte("nnep4/e2c/mac\x01"))
 	return k
 }
 
@@ -223,23 +223,40 @@ func testUnpackStateless(k testNnep3Keys, wire []byte) (testStatelessHeader, []b
 	}
 	copy(h.Nonce[:], wire[24:36])
 	copy(h.Trace[:], wire[36:48])
+	var (
+		plain []byte
+		err   error
+	)
 	if h.Suite == testSuiteAes128Gcm {
-		block, err := aes.NewCipher(k.e2cEnc)
-		if err != nil {
-			return h, nil, err
+		block, cErr := aes.NewCipher(k.e2cEnc)
+		if cErr != nil {
+			return h, nil, cErr
 		}
-		gcm, err := cipher.NewGCM(block)
-		if err != nil {
-			return h, nil, err
+		gcm, gErr := cipher.NewGCM(block)
+		if gErr != nil {
+			return h, nil, gErr
 		}
-		plain, err := gcm.Open(nil, h.Nonce[:], wire[testHeaderSize:], wire[:testHeaderSize])
-		return h, plain, err
+		plain, err = gcm.Open(nil, h.Nonce[:], wire[testHeaderSize:], wire[:testHeaderSize])
+	} else {
+		tag := testHMAC(k.e2cMac, wire[:testHeaderSize+h.Length])
+		if !hmac.Equal(tag[:testTagSize], wire[testHeaderSize+h.Length:]) {
+			return h, nil, fmt.Errorf("stateless HMAC mismatch")
+		}
+		plain, err = testAesCtrXor(k.e2cEnc, h.Nonce[:], wire[testHeaderSize:testHeaderSize+h.Length])
 	}
-	tag := testHMAC(k.e2cMac, wire[:testHeaderSize+h.Length])
-	if !hmac.Equal(tag[:testTagSize], wire[testHeaderSize+h.Length:]) {
-		return h, nil, fmt.Errorf("stateless HMAC mismatch")
+	if err == nil && (h.Flags&0x08) != 0 && (h.Flags&testFlagBootstrap) == 0 && len(plain) > 0 {
+		zr, zErr := gzip.NewReader(bytes.NewReader(plain))
+		if zErr != nil {
+			return h, nil, zErr
+		}
+		var out bytes.Buffer
+		_, zErr = out.ReadFrom(zr)
+		_ = zr.Close()
+		if zErr != nil {
+			return h, nil, zErr
+		}
+		plain = out.Bytes()
 	}
-	plain, err := testAesCtrXor(k.e2cEnc, h.Nonce[:], wire[testHeaderSize:testHeaderSize+h.Length])
 	return h, plain, err
 }
 
@@ -262,13 +279,13 @@ func testNewNnep3Session(k testNnep3Keys, suite uint8, clientSalt, serverSalt []
 	}
 	s := &testNnep3Session{
 		suite:  suite,
-		c2eEnc: derive("nnep3/sess/c2e/enc")[:16],
-		c2eMac: derive("nnep3/sess/c2e/mac"),
-		e2cEnc: derive("nnep3/sess/e2c/enc")[:16],
-		e2cMac: derive("nnep3/sess/e2c/mac"),
+		c2eEnc: derive("nnep4/sess/c2e/enc")[:16],
+		c2eMac: derive("nnep4/sess/c2e/mac"),
+		e2cEnc: derive("nnep4/sess/e2c/enc")[:16],
+		e2cMac: derive("nnep4/sess/e2c/mac"),
 	}
-	copy(s.c2eIv[:], derive("nnep3/sess/c2e/iv")[:12])
-	copy(s.e2cIv[:], derive("nnep3/sess/e2c/iv")[:12])
+	copy(s.c2eIv[:], derive("nnep4/sess/c2e/iv")[:12])
+	copy(s.e2cIv[:], derive("nnep4/sess/e2c/iv")[:12])
 	return s
 }
 
@@ -428,7 +445,7 @@ foreach (string encoded in File.ReadLines(args[0])) {
 				t.Fatal(err)
 			}
 			stage := make([]byte, 56, 56+4+len(bundle)+len(innerWire))
-			copy(stage[:6], []byte{'N', 'N', 'B', 'S', 3, 2})
+			copy(stage[:6], []byte{'N', 'N', 'B', 'S', 4, 2})
 			stage[6] = gzipFlag
 			binary.BigEndian.PutUint16(stage[18:20], 1)
 			binary.BigEndian.PutUint32(stage[20:24], uint32(len(bundle)))
@@ -456,7 +473,7 @@ foreach (string encoded in File.ReadLines(args[0])) {
 					end = len(bundle)
 				}
 				plain := make([]byte, 56)
-				copy(plain, []byte{'N', 'N', 'B', 'S', 3, 1})
+				copy(plain, []byte{'N', 'N', 'B', 'S', 4, 1})
 				plain[6] = gzipFlag
 				copy(plain[8:16], []byte("two-part"))
 				binary.BigEndian.PutUint16(plain[16:18], uint16(index))
@@ -529,7 +546,7 @@ foreach (string encoded in File.ReadLines(args[0])) {
 			if err != nil {
 				t.Fatalf("challenge unpack: %v", err)
 			}
-			if len(chPlain) != 24 || string(chPlain[:5]) != "NNBS\x03" || chPlain[5] != 2 || binary.BigEndian.Uint32(chPlain[8:12]) != tc.wantFlags {
+			if len(chPlain) != 24 || string(chPlain[:5]) != "NNBS\x04" || chPlain[5] != 2 || binary.BigEndian.Uint32(chPlain[8:12]) != tc.wantFlags {
 				t.Fatalf("NNBSv3 challenge mismatch: hdr=%+v plain=%x wantFlags=%d", chHdr, chPlain, tc.wantFlags)
 			}
 			for index, name := range []string{"chunk0", "chunk1"} {
@@ -540,7 +557,7 @@ foreach (string encoded in File.ReadLines(args[0])) {
 				if hdr.Flags != testFlagBootstrap|testFlagResponse {
 					t.Fatalf("%s ack flags = %#x", name, hdr.Flags)
 				}
-				want := []byte{'N', 'N', 'B', 'S', 3, 1, 0, 0}
+				want := []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}
 				if index == 0 {
 					want[5] = 0
 					want[7] = 1

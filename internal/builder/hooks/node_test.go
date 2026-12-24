@@ -174,7 +174,7 @@ func stageNodeCore(t *testing.T, client *http.Client, endpoint string, keys nnep
 	var transferID [8]byte
 	_, _ = rand.Read(transferID[:])
 	stage := make([]byte, 56)
-	copy(stage[0:5], "NNBS\x03")
+	copy(stage[0:5], "NNBS\x04")
 	stage[5] = 1
 	copy(stage[8:16], transferID[:])
 	binary.BigEndian.PutUint16(stage[18:20], 1)
@@ -191,7 +191,7 @@ func stageNodeCore(t *testing.T, client *http.Client, endpoint string, keys nnep
 		t.Fatalf("stage core HTTP status=%d", status)
 	}
 	_, _, _, ackPlain, err := nnep3UnpackStatelessResp(keys, body)
-	if err != nil || string(ackPlain) != "NNBS\x03\x01\x00\x00" {
+	if err != nil || string(ackPlain) != "NNBS\x04\x01\x00\x00" {
 		t.Fatalf("stage core ack=%x err=%v", ackPlain, err)
 	}
 }
@@ -399,7 +399,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 			if err != nil {
 				t.Fatalf("challenge unpack: %v", err)
 			}
-			if chFlags != (nnep3FlagResponse|nnep3FlagBootstrap|nnep3FlagError) || !bytes.HasPrefix(chPlain, []byte("NNBS\x03\x03\x05\x00")) || len(chPlain) != 24 {
+			if chFlags != (nnep3FlagResponse|nnep3FlagBootstrap|nnep3FlagError) || !bytes.HasPrefix(chPlain, []byte("NNBS\x04\x03\x05\x00")) || len(chPlain) != 24 {
 				t.Fatalf("unexpected challenge flags=%#x plain=%x", chFlags, chPlain)
 			}
 
@@ -408,7 +408,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 
 			// 4. Verify handshake ver=3 + unary echo across all 3 Node suites (0x01, 0x02, 0x03)
 			for _, suite := range []byte{nnep3SuiteAESGCM, nnep3SuiteAESCTRHMAC, nnep3SuiteChaChaPoly} {
-				hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(3)})
+				hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(4)})
 				hsWire, err := nnep3PackStateless(keys, nnep3ModeHandshake, 0, suite, hsPlain)
 				if err != nil {
 					t.Fatal(err)
@@ -466,7 +466,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 	}
 
 	inline := make([]byte, 60)
-	copy(inline[0:5], "NNBS\x03")
+	copy(inline[0:5], "NNBS\x04")
 	inline[5] = 2 // OpStageInline
 	inline[6] = 1 // gzip
 	binary.BigEndian.PutUint16(inline[18:20], 1)
@@ -537,7 +537,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 	t.Run("WebSocketTunnelAndMux", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(3)})
+		hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(4)})
 		authWire, err := nnep3PackStateless(keys, nnep3ModeHandshake, 0, nnep3SuiteAESGCM, hsPlain)
 		if err != nil {
 			t.Fatal(err)
@@ -602,7 +602,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 
 		// MUX_HELLO (29B)
 		hello := make([]byte, 29)
-		binary.BigEndian.PutUint16(hello[0:2], 3)
+		binary.BigEndian.PutUint16(hello[0:2], 4)
 		hello[2] = 0
 		binary.BigEndian.PutUint16(hello[3:5], 0x0003)
 		binary.BigEndian.PutUint16(hello[5:7], 128)
@@ -659,17 +659,21 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 			t.Fatalf("expected RESET 0x0016, got mode=%d sid=%d payload=%x", m, sid, p)
 		}
 
-		// Valid Tunnel OPEN -> 4B prologue + echo 32KiB + half-close
+		// Valid Tunnel OPEN -> ModeStreamOpen|SessFlagResponse ACK + echo 32KiB + half-close
 		sendFrame(nnep3ModeStreamOpen, 0, 3, buildTunnelOpen("127.0.0.1", echoPort, 1))
-		payload := bytes.Repeat([]byte("NNEP3-TUNNEL-"), 2048)
+		payload := bytes.Repeat([]byte("NNEP4-TUNNEL-"), 2048)
 		sendFrame(nnep3ModeStreamData, nnep3FlagFIN, 3, payload)
 		var got bytes.Buffer
+		sawOpenAck := false
 		for {
-			m, _, sid, p = recvFrame()
+			var f byte
+			m, f, sid, p = recvFrame()
 			if sid != 3 {
 				continue
 			}
-			if m == nnep3ModeStreamData {
+			if m == nnep3ModeStreamOpen && (f&1) != 0 && len(p) == 0 {
+				sawOpenAck = true
+			} else if m == nnep3ModeStreamData {
 				got.Write(p)
 			} else if m == nnep3ModeStreamClose {
 				break
@@ -677,12 +681,12 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 				t.Fatalf("unexpected tunnel reset: code=%#x msg=%q", binary.BigEndian.Uint16(p[:2]), string(p[2:]))
 			}
 		}
-		res := got.Bytes()
-		if len(res) < 4 || !bytes.Equal(res[:4], []byte{0x01, 0x00, 0x00, 0x00}) {
-			t.Fatalf("missing tunnel prologue, got %x", res[:min(len(res), 8)])
+		if !sawOpenAck {
+			t.Fatalf("missing tunnel open ACK frame")
 		}
-		if !bytes.Equal(res[4:], payload) {
-			t.Fatalf("tunnel echo mismatch len=%d want=%d", len(res)-4, len(payload))
+		res := got.Bytes()
+		if !bytes.Equal(res, payload) {
+			t.Fatalf("tunnel echo mismatch len=%d want=%d", len(res), len(payload))
 		}
 
 		// StreamID=0 UnaryRPC with 4B ReqID
@@ -765,10 +769,10 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 			status, _ := nodeHTTPExchange(t, client, h1Endpoint, buf.Bytes())
 			return status
 		}
-		if s := postBatch(1, f1); s != http.StatusOK {
+		if s := postBatch(1, f1); s != http.StatusNoContent {
 			t.Fatalf("out-of-order batch 1 status=%d", s)
 		}
-		if s := postBatch(0, f0); s != http.StatusOK {
+		if s := postBatch(0, f0); s != http.StatusNoContent {
 			t.Fatalf("batch 0 status=%d", s)
 		}
 
@@ -802,7 +806,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 		}
 
 		// Close via BatchSeq = 0xFFFFFFFFFFFFFFFF
-		if s := postBatch(0xffffffffffffffff); s != http.StatusOK {
+		if s := postBatch(0xffffffffffffffff); s != http.StatusNoContent {
 			t.Fatalf("duplex close status=%d", s)
 		}
 		// Uplink to closed channel must return 403
@@ -833,7 +837,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 		stageNodeCore(t, h2Client, h2Endpoint, keys)
 		stageNodeMux(t, h2Client, h2Endpoint, keys)
 
-		hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(3)})
+		hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(4)})
 		authWire, _ := nnep3PackStateless(keys, nnep3ModeHandshake, 0, nnep3SuiteAESGCM, hsPlain)
 		pr, pw := io.Pipe()
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

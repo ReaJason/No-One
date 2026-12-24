@@ -155,12 +155,18 @@ func roundTripEchoFrame(ctx context.Context, keys envelope.DerivedKeys, endpoint
 	if lastErr != nil {
 		return fmt.Errorf("Exchange: %w", lastErr)
 	}
-	_, payload, err := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{
+	respHdr, payload, err := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{
 		ExpectResponse: true,
 		NowUnix:        uint32(time.Now().Unix()),
 	})
 	if err != nil {
 		return fmt.Errorf("UnpackFrame: %w", err)
+	}
+	if (respHdr.Flags&envelope.FlagGzip) != 0 && (respHdr.Flags&envelope.FlagBootstrap) == 0 && len(payload) > 0 {
+		payload, err = envelope.DecompressGzipLimited(payload, envelope.MaxFramePayloadBytes)
+		if err != nil {
+			return fmt.Errorf("DecompressGzipLimited: %w", err)
+		}
 	}
 	kv, err := ntlv.DecodeMap(payload)
 	if err != nil {

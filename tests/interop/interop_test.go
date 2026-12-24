@@ -89,6 +89,12 @@ func unpackResponse(t *testing.T, runtime string, keys envelope.DerivedKeys, now
 	if err != nil {
 		t.Fatalf("[%s] UnpackFrame response: %v", runtime, err)
 	}
+	if (header.Flags&envelope.FlagGzip) != 0 && (header.Flags&envelope.FlagBootstrap) == 0 && len(plain) > 0 {
+		plain, err = envelope.DecompressGzipLimited(plain, envelope.MaxFramePayloadBytes)
+		if err != nil {
+			t.Fatalf("[%s] DecompressGzipLimited response: %v", runtime, err)
+		}
+	}
 	response, err := ntlv.DecodeMap(plain)
 	if err != nil {
 		t.Fatalf("[%s] decode response NTLV: %v", runtime, err)
@@ -151,7 +157,7 @@ func verifyEndpointOutputFile(t *testing.T, path string) {
 	}
 	text, _ := ntlv.GetString(echo, "text")
 	data, _ := ntlv.GetBytes(echo, "data")
-	if text != "NoOne NNEP/3.0" || !bytes.Equal(data, []byte{0, 1, 2, 0xfe, 0xff}) {
+	if text != "NoOne NNEP/4.0" || !bytes.Equal(data, []byte{0, 1, 2, 0xfe, 0xff}) {
 		t.Fatalf("[%s] echo response mismatch: %v", output.RuntimeName, echo)
 	}
 	meta, ok := ntlv.GetMap(echo, "meta")
@@ -162,7 +168,7 @@ func verifyEndpointOutputFile(t *testing.T, path string) {
 	if !ok || len(items) != 3 || items[0] != int32(1) || items[1] != int64(9007199254740991) || items[2] != true {
 		t.Fatalf("[%s] nested echo values mismatch: %#v", output.RuntimeName, meta)
 	}
-	t.Logf("[%s] verified NNEP/3.0 handshake, nested echo and negative checks (avg=%d us/op)", output.RuntimeName, output.AvgOpMicros)
+	t.Logf("[%s] verified NNEP/4.0 handshake, nested echo and negative checks (avg=%d us/op)", output.RuntimeName, output.AvgOpMicros)
 }
 
 func traceID(t *testing.T, value string) [envelope.TraceIDSize]byte {

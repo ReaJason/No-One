@@ -11,7 +11,7 @@ const (
 	HeaderSize           = 48
 	MinFrameSize         = HeaderSize + TagSize // 64
 	MaxFramePayloadBytes = 1048576              // 1 MiB
-	ProtocolVer          = 3
+	ProtocolVer          = 4
 	MaxSkewSec           = 120
 )
 

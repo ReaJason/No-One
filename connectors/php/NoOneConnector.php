@@ -19,8 +19,9 @@ class NoOneConnector
     const HEADER_SIZE = 48;
     const TAG_SIZE = 16;
     const MIN_FRAME_SIZE = 64;
-    const PROTOCOL_VER = 3;
+    const PROTOCOL_VER = 4;
     const FLAG_RESPONSE = 0x01;
+    const FLAG_GZIP = 0x08;
     const SUITE_AES_GCM = 1;
     const SUITE_AES_CTR_HMAC = 2;
     const SUITE_CHACHA_HMAC = 4;
@@ -85,14 +86,14 @@ class NoOneConnector
         $this->runtimeFlags = (int) $runtimeFlags;
         $this->installedCollector = $installedCollector;
         $prk = hash_hmac('sha256', $psk, $siteBaseID, true);
-        $this->magic = substr(hash_hmac('sha256', "nnep3/magic\x01", $prk, true), 0, 2);
-        $this->c2eEncKey = hash_hmac('sha256', "nnep3/c2e/enc\x01", $prk, true);
-        $this->c2eMacKey = hash_hmac('sha256', "nnep3/c2e/mac\x01", $prk, true);
-        $this->e2cEncKey = hash_hmac('sha256', "nnep3/e2c/enc\x01", $prk, true);
-        $this->e2cMacKey = hash_hmac('sha256', "nnep3/e2c/mac\x01", $prk, true);
+        $this->magic = substr(hash_hmac('sha256', "nnep4/magic\x01", $prk, true), 0, 2);
+        $this->c2eEncKey = hash_hmac('sha256', "nnep4/c2e/enc\x01", $prk, true);
+        $this->c2eMacKey = hash_hmac('sha256', "nnep4/c2e/mac\x01", $prk, true);
+        $this->e2cEncKey = hash_hmac('sha256', "nnep4/e2c/enc\x01", $prk, true);
+        $this->e2cMacKey = hash_hmac('sha256', "nnep4/e2c/mac\x01", $prk, true);
         $this->endpointID = $siteBaseID . "\0\0\0\0";
         $this->bootInstanceID = bin2hex(self::randomBytes(8));
-        $this->apcuPrefix = 'noone3:' . bin2hex($this->magic) . ':';
+        $this->apcuPrefix = 'noone4:' . bin2hex($this->magic) . ':';
         $this->pluginCache = array();
         $this->cacheBytes = 0;
         $this->replayRing = array_fill(0, 256, null);
@@ -172,6 +173,10 @@ class NoOneConnector
         $plain = self::openSuite($suite, $this->c2eEncKey, $this->c2eMacKey, $nonce, $hdr, $ct, $tag);
         if ($plain === null) return null;
         if (!$this->acceptNonce($nonce)) return null;
+        if ((ord($wire[3]) & self::FLAG_GZIP) !== 0 && $plain !== '') {
+            $plain = self::gunzipBounded($plain, self::MAX_FRAME_PAYLOAD);
+            if ($plain === null) return null;
+        }
         $trace = substr($wire, 36, 12);
         if ($mode === self::MODE_KEEPALIVE && $payloadLen === 0) return $this->packResponse($mode, $suite, '', 0, $trace, $now, $nonce);
         if ($mode !== self::MODE_UNARY && $mode !== self::MODE_HANDSHAKE) return null;
@@ -191,7 +196,46 @@ class NoOneConnector
             $out = self::encodeMap(self::errResp('result_too_large', null));
             $flags = self::FLAG_ERROR;
         }
+        if ($mode === self::MODE_UNARY && strlen($out) >= 1024 && function_exists('gzencode')) {
+            $gz = @gzencode($out, 1);
+            if (is_string($gz) && strlen($gz) <= (int) ((strlen($out) * 85) / 100)) {
+                $out = $gz;
+                $flags |= self::FLAG_GZIP;
+            }
+        }
         return $this->packResponse($mode, $suite, $out, $flags, $trace, $now, $nonce);
+    }
+
+    private static function gunzipBounded($data, $maxBytes)
+    {
+        if (!is_string($data) || strlen($data) < 18 || ord($data[0]) !== 0x1f || ord($data[1]) !== 0x8b || ord($data[2]) !== 8) return null;
+        if (PHP_VERSION_ID >= 50400 && function_exists('gzdecode')) {
+            $out = @gzdecode($data, $maxBytes + 1);
+            return (is_string($out) && strlen($out) <= $maxBytes) ? $out : null;
+        }
+        if (!function_exists('gzinflate')) return null;
+        $flg = ord($data[3]);
+        $off = 10;
+        $len = strlen($data);
+        if (($flg & 4) !== 0) {
+            if ($off + 2 > $len) return null;
+            $xlen = ord($data[$off]) | (ord($data[$off + 1]) << 8);
+            $off += 2 + $xlen;
+        }
+        if (($flg & 8) !== 0) {
+            $z = strpos($data, "\0", $off);
+            if ($z === false) return null;
+            $off = $z + 1;
+        }
+        if (($flg & 16) !== 0) {
+            $z = strpos($data, "\0", $off);
+            if ($z === false) return null;
+            $off = $z + 1;
+        }
+        if (($flg & 2) !== 0) $off += 2;
+        if ($off > $len - 8) return null;
+        $out = @gzinflate(substr($data, $off, $len - 8 - $off), $maxBytes + 1);
+        return (is_string($out) && strlen($out) <= $maxBytes) ? $out : null;
     }
 
     private function acceptNonce($nonce)
@@ -226,7 +270,7 @@ class NoOneConnector
 
     private function handshake($req)
     {
-        if (!isset($req['ver']) || self::numeric($req['ver']) !== 3.0) return self::errResp('version_mismatch', null);
+        if (!isset($req['ver']) || self::numeric($req['ver']) !== 4.0) return self::errResp('version_mismatch', null);
         $swoole = extension_loaded('swoole') || extension_loaded('openswoole');
         $resident = $this->isResident();
         $caps = array(
@@ -238,6 +282,7 @@ class NoOneConnector
             'reverse_outbound' => false,
             'stream_staged' => false,
             'host_track' => '',
+            'gzip_supported' => function_exists('gzdecode') || function_exists('gzinflate'),
         );
         return array(
             'status' => 'ok', 'boot_instance_id' => $this->bootInstanceID,
@@ -260,6 +305,7 @@ class NoOneConnector
     private function dispatch($req)
     {
         $op = self::text(isset($req['op']) ? $req['op'] : '');
+        if ($op === 'handshake') return $this->handshake($req);
         if ($op === 'ping') return array('status' => 'ok', 'pong' => '1', 'runtime' => self::runtimeLabel());
         if ($op === 'echo') { $r = $req; unset($r['op']); $r['status'] = 'ok'; $r['runtime'] = self::runtimeLabel(); return $r; }
         if ($op === 'transport_stage') return self::errResp('capability_unsupported', null);
@@ -280,7 +326,7 @@ class NoOneConnector
                 if ($out['error'] !== null || !is_array($out['value'])) return self::errResp('exec_failed', null);
                 return self::dataResp($out['value']);
             }
-            $hs = $this->handshake(array('ver' => 3));
+            $hs = $this->handshake(array('ver' => 4));
             $env = self::environment();
             $cwd = (string) getcwd();
             $data = array(

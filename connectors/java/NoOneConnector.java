@@ -12,14 +12,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
-/** NNEP/3.0 Java 5 microkernel HTTP core connector (suite 0x02 AES-128-CTR + HMAC-SHA256). */
+/** NNEP/4.0 Java 5 microkernel HTTP core connector (suite 0x02 AES-128-CTR + HMAC-SHA256). */
 public final class NoOneConnector extends ClassLoader {
-    public static final int PROTOCOL_VER = 3;
+    public static final int PROTOCOL_VER = 4;
     public static final int SUITE_AES_128_GCM = 0x01;
     public static final int SUITE_AES_128_CTR_HMAC = 0x02;
     public static final int FLAG_RESPONSE = 0x01;
@@ -89,11 +90,11 @@ public final class NoOneConnector extends ClassLoader {
         if (configuredSiteBaseId.length != 12) throw new IllegalArgumentException("siteBaseId must be 12 bytes");
         siteBaseId = (byte[]) configuredSiteBaseId.clone();
         prk = hmacSha256(siteBaseId, psk);
-        magic = slice(hmacSha256(prk, utf8Bytes("nnep3/magic\u0001")), 0, 2);
-        c2eEncSpec = new SecretKeySpec(slice(hmacSha256(prk, utf8Bytes("nnep3/c2e/enc\u0001")), 0, 16), "AES");
-        c2eMacSpec = new SecretKeySpec(hmacSha256(prk, utf8Bytes("nnep3/c2e/mac\u0001")), "HmacSHA256");
-        e2cEncSpec = new SecretKeySpec(slice(hmacSha256(prk, utf8Bytes("nnep3/e2c/enc\u0001")), 0, 16), "AES");
-        e2cMacSpec = new SecretKeySpec(hmacSha256(prk, utf8Bytes("nnep3/e2c/mac\u0001")), "HmacSHA256");
+        magic = slice(hmacSha256(prk, utf8Bytes("nnep4/magic\u0001")), 0, 2);
+        c2eEncSpec = new SecretKeySpec(slice(hmacSha256(prk, utf8Bytes("nnep4/c2e/enc\u0001")), 0, 16), "AES");
+        c2eMacSpec = new SecretKeySpec(hmacSha256(prk, utf8Bytes("nnep4/c2e/mac\u0001")), "HmacSHA256");
+        e2cEncSpec = new SecretKeySpec(slice(hmacSha256(prk, utf8Bytes("nnep4/e2c/enc\u0001")), 0, 16), "AES");
+        e2cMacSpec = new SecretKeySpec(hmacSha256(prk, utf8Bytes("nnep4/e2c/mac\u0001")), "HmacSHA256");
         rng = new SecureRandom();
         endpointId = new byte[16];
         rng.nextBytes(endpointId);
@@ -137,7 +138,7 @@ public final class NoOneConnector extends ClassLoader {
         String action = (String) ctx[0];
         if ("frame".equals(action)) return legacyFrameCall(ctx, 1);
         if ("set_host_hook".equals(action)) return false;
-        if ("mux_open".equals(action) || "mux_feed".equals(action) || "mux_close".equals(action)
+        if ("mux_open".equals(action) || "mux_feed".equals(action) || "mux_close".equals(action) || "mux_flush".equals(action)
                 || "mux_writable".equals(action) || "mux_duplex_up".equals(action) || "mux_open_duplex".equals(action)) {
             Object engine = muxEngine;
             return engine != null && engine.equals(ctx);
@@ -281,6 +282,13 @@ public final class NoOneConnector extends ClassLoader {
             responseFlags = FLAG_RESPONSE | FLAG_ERROR;
             payload = encodeNTLV(errorResp("payload_too_large", "response exceeds 1 MiB frame limit"));
         }
+        if (mode == MODE_UNARY && payload.length >= 1024) {
+            byte[] gz = tryGzip(payload);
+            if (gz != null) {
+                payload = gz;
+                responseFlags |= FLAG_GZIP;
+            }
+        }
         return packFrame(mode, responseFlags, traceId, responseNonce(now), payload, suite);
     }
 
@@ -290,12 +298,12 @@ public final class NoOneConnector extends ClassLoader {
         byte[] seed = new byte[32];
         System.arraycopy(clientSalt, 0, seed, 0, 16);
         System.arraycopy(serverSalt, 0, seed, 16, 16);
-        byte[] c2eEnc = slice(hmacLabeled(prk, "nnep3/sess/c2e/enc", seed), 0, 16);
-        byte[] c2eMac = hmacLabeled(prk, "nnep3/sess/c2e/mac", seed);
-        byte[] c2eIv = slice(hmacLabeled(prk, "nnep3/sess/c2e/iv", seed), 0, 12);
-        byte[] e2cEnc = slice(hmacLabeled(prk, "nnep3/sess/e2c/enc", seed), 0, 16);
-        byte[] e2cMac = hmacLabeled(prk, "nnep3/sess/e2c/mac", seed);
-        byte[] e2cIv = slice(hmacLabeled(prk, "nnep3/sess/e2c/iv", seed), 0, 12);
+        byte[] c2eEnc = slice(hmacLabeled(prk, "nnep4/sess/c2e/enc", seed), 0, 16);
+        byte[] c2eMac = hmacLabeled(prk, "nnep4/sess/c2e/mac", seed);
+        byte[] c2eIv = slice(hmacLabeled(prk, "nnep4/sess/c2e/iv", seed), 0, 12);
+        byte[] e2cEnc = slice(hmacLabeled(prk, "nnep4/sess/e2c/enc", seed), 0, 16);
+        byte[] e2cMac = hmacLabeled(prk, "nnep4/sess/e2c/mac", seed);
+        byte[] e2cIv = slice(hmacLabeled(prk, "nnep4/sess/e2c/iv", seed), 0, 12);
         return new Object[]{c2eEnc, c2eMac, c2eIv, e2cEnc, e2cMac, e2cIv};
     }
 
@@ -434,6 +442,32 @@ public final class NoOneConnector extends ClassLoader {
         }
     }
 
+    private static byte[] tryGzip(byte[] plain) {
+        if (plain == null || plain.length < 1024) return null;
+        long s0 = 0L, s1 = 0L, s2 = 0L, s3 = 0L;
+        int mid = (plain.length - 128) >>> 1;
+        for (int i = 0; i < 256; i++) {
+            int v = plain[i < 128 ? i : mid + i - 128] & 255;
+            long bit = 1L << (v & 63);
+            int g = v >>> 6;
+            if (g == 0) s0 |= bit;
+            else if (g == 1) s1 |= bit;
+            else if (g == 2) s2 |= bit;
+            else s3 |= bit;
+        }
+        if (Long.bitCount(s0) + Long.bitCount(s1) + Long.bitCount(s2) + Long.bitCount(s3) > 136) return null;
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream(plain.length >>> 1);
+            GZIPOutputStream gos = new GZIPOutputStream(out);
+            gos.write(plain);
+            gos.close();
+            byte[] comp = out.toByteArray();
+            return comp.length <= (plain.length * 85) / 100 ? comp : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private String hostTrack() {
         final int TRACK_SERVLET = 2;
         final int TRACK_JAKARTA_SERVLET = 4;
@@ -475,13 +509,14 @@ public final class NoOneConnector extends ClassLoader {
         caps.put("stream_staged", Boolean.valueOf(muxEngine != null));
         caps.put("host_track", hostTrack());
         caps.put("runtime_tier", "java5");
+        caps.put("gzip_supported", Boolean.TRUE);
         caps.put("cipher_suites", Arrays.asList(new Integer[]{new Integer(SUITE_AES_128_CTR_HMAC)}));
         return caps;
     }
 
     private Map handshake(Map request) {
         if (request != null && longValue(request.get("ver"), 0L) != PROTOCOL_VER) {
-            return errorResp("version_mismatch", "handshake ver must be 3");
+            return errorResp("version_mismatch", "handshake ver must be 4");
         }
         Map response = successResp();
         Map runtime = runtimeInfo();
@@ -500,6 +535,7 @@ public final class NoOneConnector extends ClassLoader {
 
     private Map dispatch(Map req) {
         String op = stringValue(req.get("op"));
+        if ("handshake".equals(op)) return handshake(req);
         if ("ping".equals(op)) {
             Map out = successResp();
             out.put("pong", "1");

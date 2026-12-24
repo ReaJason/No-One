@@ -87,7 +87,7 @@ public static class TransportHarness
     private static async Task ExerciseWebSocket(string url, byte[] file, string path, string uploadPath, CancellationToken cancellation)
     {
         using var socket = new ClientWebSocket();
-        socket.Options.SetRequestHeader("X-NNEP-Upgrade", Upgrade(TestWire.Pack(connector, 1, Map(new Dictionary<string, object> { { "ver", 3 } }))));
+        socket.Options.SetRequestHeader("X-NNEP-Upgrade", Upgrade(TestWire.Pack(connector, 1, Map(new Dictionary<string, object> { { "ver", 4 } }))));
         await socket.ConnectAsync(new Uri(url.Replace("http://", "ws://")), cancellation);
 
         byte[] clientSalt = new byte[16];
@@ -217,7 +217,7 @@ public static class TransportHarness
             Version = grpcWeb ? HttpVersion.Version11 : HttpVersion.Version20,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact
         };
-        req.Headers.Add("X-NNEP-Upgrade", Upgrade(TestWire.Pack(connector, 1, Map(new Dictionary<string, object> { { "ver", 3 } }))));
+        req.Headers.Add("X-NNEP-Upgrade", Upgrade(TestWire.Pack(connector, 1, Map(new Dictionary<string, object> { { "ver", 4 } }))));
         if (!grpcWeb) req.Headers.TryAddWithoutValidation("TE", "trailers");
         req.Content = new ByteArrayContent(GRPCRecord(sessionOpen));
         req.Content.Headers.TryAddWithoutValidation("Content-Type", grpcWeb ? "application/grpc-web+nnep" : "application/grpc+nnep");
@@ -294,7 +294,7 @@ public static class TransportHarness
                     await ExerciseGRPC(client, h2Url, false, cts.Token);
                 }
                 finally { await h2Host.StopAsync(); }
-                Console.WriteLine("Verified NNEP/3.0 Kestrel WebSocket, raw_binary HTTPDuplex (H1/H2), gRPC and gRPC-Web");
+                Console.WriteLine("Verified NNEP/4.0 Kestrel WebSocket, raw_binary HTTPDuplex (H1/H2), gRPC and gRPC-Web");
                 return 0;
             }
             finally { await host.StopAsync(); }

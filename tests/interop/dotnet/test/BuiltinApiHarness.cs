@@ -107,28 +107,28 @@ public static class BuiltinApiHarness
             var removed = Call("fs.stat_read", new Dictionary<string, object> { { "path", file } });
             Require((string)removed["status"] == "error" && (string)removed["error_code"] == "invalid_method", "microkernel removed redundant fs.stat_read");
 
-            result = CallRequest(new Dictionary<string, object> { { "ver", 3 } }, 1);
-            Require((string)result["status"] == "ok", "valid NNEP/3.0 handshake version");
+            result = CallRequest(new Dictionary<string, object> { { "ver", 4 } }, 1);
+            Require((string)result["status"] == "ok", "valid NNEP/4.0 handshake version");
             var runtime = (Dictionary<string, object>)result["runtime"];
             var capabilities = (Dictionary<string, object>)result["capabilities"];
             Require((string)runtime["worker_model"] == "resident" && !(bool)runtime["reactive"], "default runtime flags");
             Require(!(bool)capabilities["websocket_upgrade"] && !(bool)capabilities["chunked_streaming"], "default connector capabilities");
 
             connector = Activator.CreateInstance(connector.GetType(), new object[] { new byte[32], null, 7 | 0x0200, new object() });
-            result = CallRequest(new Dictionary<string, object> { { "ver", 3 } }, 1);
+            result = CallRequest(new Dictionary<string, object> { { "ver", 4 } }, 1);
             capabilities = (Dictionary<string, object>)result["capabilities"];
             Require((bool)capabilities["websocket_upgrade"] && (bool)capabilities["http2_trailers"] && (bool)capabilities["chunked_streaming"] && (string)capabilities["host_track"] == "dotnet_aspnetcore", "configured host capabilities");
 
             foreach (var host in new[] { new { Flags = 8, Track = "dotnet_webforms" }, new { Flags = 16, Track = "dotnet_asmx" } })
             {
                 connector = Activator.CreateInstance(connector.GetType(), new object[] { new byte[32], null, host.Flags, null });
-                result = CallRequest(new Dictionary<string, object> { { "ver", 3 } }, 1);
+                result = CallRequest(new Dictionary<string, object> { { "ver", 4 } }, 1);
                 capabilities = (Dictionary<string, object>)result["capabilities"];
                 Require(!(bool)capabilities["websocket_upgrade"] && !(bool)capabilities["chunked_streaming"] && (string)capabilities["host_track"] == host.Track, host.Track + " capabilities");
             }
             result = CallRequest(new Dictionary<string, object> { { "ver", 2 } }, 1);
-            Require((string)result["status"] == "error" && (string)result["error_code"] == "unsupported_version", "NNEP/3.0 handshake version rejected");
-            Console.WriteLine("Verified NNEP/3.0 microkernel APIs, path boundaries, handshake and host capabilities");
+            Require((string)result["status"] == "error" && (string)result["error_code"] == "unsupported_version", "NNEP/4.0 handshake version rejected");
+            Console.WriteLine("Verified NNEP/4.0 microkernel APIs, path boundaries, handshake and host capabilities");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 2; }

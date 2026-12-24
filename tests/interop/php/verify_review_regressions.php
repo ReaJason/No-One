@@ -56,7 +56,7 @@ function reviewRequest($conn, $request, $mode, $now, $sequence, $suite = 1)
     for ($i = 0; $i < 12; $i++) $trace .= chr(($sequence + $i + 16) & 255);
     $n = strlen($plain);
     $len3 = chr(($n >> 16) & 255) . chr(($n >> 8) & 255) . chr($n & 255);
-    $header = $conn->magic . chr(0x30 | $mode) . "\x04" . chr($suite) . $len3 . $conn->endpointID . $nonce . $trace;
+    $header = $conn->magic . chr(0x40 | $mode) . "\x04" . chr($suite) . $len3 . $conn->endpointID . $nonce . $trace;
     $wire = NoOneConnector::sealSuite($suite, $conn->c2eEncKey, $conn->c2eMacKey, $nonce, $header, $plain);
     return $conn->handleInboundFrame($wire, $now);
 }
@@ -66,16 +66,17 @@ function reviewResponse($conn, $response)
     $rlen = (ord($response[5]) << 16) | (ord($response[6]) << 8) | ord($response[7]);
     $plain = NoOneConnector::openSuite(ord($response[4]), $conn->e2cEncKey, $conn->e2cMacKey, substr($response, 24, 12), substr($response, 0, 48), substr($response, 48, $rlen), substr($response, -16));
     assertReview($plain !== null, 'response auth failed');
+    if ((ord($response[3]) & 8) !== 0 && strlen($plain) >= 18) $plain = @gzinflate(substr($plain, 10, -8));
     $decoded = NoOneConnector::decodeMap($plain);
     assertReview(is_array($decoded), 'invalid response NTLV: ' . bin2hex($plain));
     return $decoded;
 }
 $now = $vectors['frames']['timestamp_unix'];
 $badHandshake = reviewResponse($conn, reviewRequest($conn, array('ver' => 2), 1, $now, 1));
-assertReview(is_array($badHandshake) && $badHandshake['status'] === 'error' && $badHandshake['error'] === 'version_mismatch', 'handshake did not enforce ver == 3: ' . json_encode($badHandshake));
+assertReview(is_array($badHandshake) && $badHandshake['status'] === 'error' && $badHandshake['error'] === 'version_mismatch', 'handshake did not enforce ver == 4: ' . json_encode($badHandshake));
 foreach (array(1, 2, 4) as $suite) {
-    $goodHandshake = reviewResponse($conn, reviewRequest($conn, array('ver' => 3), 1, $now, 10 + $suite, $suite));
-    assertReview(is_array($goodHandshake) && $goodHandshake['status'] === 'ok' && $goodHandshake['runtime']['language'] === 'php', 'valid ver == 3 handshake rejected for suite ' . $suite);
+    $goodHandshake = reviewResponse($conn, reviewRequest($conn, array('ver' => 4), 1, $now, 10 + $suite, $suite));
+    assertReview(is_array($goodHandshake) && $goodHandshake['status'] === 'ok' && $goodHandshake['runtime']['language'] === 'php', 'valid ver == 4 handshake rejected for suite ' . $suite);
 }
 $probe = reviewResponse($conn, reviewRequest($conn, array('op' => 'api.call', 'method' => 'sys.env_probe', 'args' => array()), 0, $now, 40));
 assertReview($probe['status'] === 'ok' && $probe['data']['runtime']['language'] === 'php', 'sys.env_probe runtime missing');

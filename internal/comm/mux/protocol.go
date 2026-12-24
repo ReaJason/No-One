@@ -10,12 +10,15 @@ import (
 )
 
 const (
-	MuxVersion = 3
+	MuxVersion = 4
 
 	MuxHelloSize = 29
 
 	MuxHelloFlagTunnelProxySupported uint16 = 0x0001
 	MuxHelloFlagInPlaceAEAD          uint16 = 0x0002
+	MuxHelloFlagCoalescedFrames      uint16 = 0x0004
+	MuxHelloFlagTunnelOpenAck        uint16 = 0x0008
+	MuxHelloFlagStreamGzip           uint16 = 0x0010
 
 	StreamTargetGeneric uint8 = 0x00
 	StreamTargetTunnel  uint8 = 0x01
@@ -31,17 +34,16 @@ const (
 	DefaultMaxTotalStreams       = 128
 	DefaultReservedAdminStreams  = 8
 	DefaultMaxTunnelStreams      = 64
-	DefaultInitialWindow         = 256 * 1024
-	DefaultMaxWindow             = 2 * 1024 * 1024
-	MaxAllowedWindow             = 4 * 1024 * 1024
+	DefaultInitialWindow         = 512 * 1024
+	DefaultMaxWindow             = 4 * 1024 * 1024
+	MaxAllowedWindow             = 8 * 1024 * 1024
 	DefaultSessionBufferBytes    = 64 * 1024 * 1024
 	DefaultMaxConnectConcurrency = 16
 	DefaultMaxChunkBytes         = 64 * 1024
 	DefaultStreamSendBufLimit    = 512 * 1024
-	DefaultSessionSendBufLimit   = 8 * 1024 * 1024
+	MaxStreamSendBufLimit        = 2 * 1024 * 1024
+	DefaultSessionSendBufLimit   = 16 * 1024 * 1024
 )
-
-var TunnelSuccessPrologue = [4]byte{0x01, 0x00, 0x00, 0x00}
 
 const (
 	ResetCodeProtocolError       uint16 = 0x0001
@@ -156,7 +158,7 @@ func DefaultControllerMuxHello() MuxHello {
 	return MuxHello{
 		MuxVersion:            MuxVersion,
 		RuntimeTier:           0,
-		Flags:                 MuxHelloFlagTunnelProxySupported | MuxHelloFlagInPlaceAEAD,
+		Flags:                 MuxHelloFlagTunnelProxySupported | MuxHelloFlagInPlaceAEAD | MuxHelloFlagTunnelOpenAck | MuxHelloFlagStreamGzip,
 		MaxTotalStreams:       DefaultMaxTotalStreams,
 		ReservedAdminStreams:  DefaultReservedAdminStreams,
 		MaxTunnelStreams:      DefaultMaxTunnelStreams,

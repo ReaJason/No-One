@@ -210,7 +210,7 @@ func (c *UnaryHTTPCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]byt
 		return nil, &TransportError{Code: code, HTTPStatus: resp.StatusCode, Message: err.Error(), Err: err}
 	}
 	if len(wireResp) < envelope.MinFrameSize || !bytes.Equal(wireResp[:envelope.MagicSize], c.cfg.Keys.Magic[:]) {
-		return nil, &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "endpoint did not return an authenticated NNEP/3.0 frame"}
+		return nil, &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "endpoint did not return an authenticated NNEP/4.0 frame"}
 	}
 	return wireResp, nil
 }

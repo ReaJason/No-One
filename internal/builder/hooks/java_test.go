@@ -64,9 +64,9 @@ func TestJavaJSPLightweightFirstPacketContract(t *testing.T) {
 				"application.setAttribute(NN_STREAM_ATTR, bridge);",
 				"new Object[]{\"is_stream\", request}",
 				"new Object[]{\"handle\", request, response}",
-				"\"nnep3/\"",
+				"\"nnep4/\"",
 				"\"AES/CTR/NoPadding\"",
-				"\"NNBS\\u0003\"",
+				"\"NNBS\\u0004\"",
 			} {
 				if !strings.Contains(generated.Content, required) {
 					t.Errorf("generated %s is missing staged bridge / NNEP3 contract %q", tc.name, required)

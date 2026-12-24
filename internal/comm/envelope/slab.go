@@ -1,6 +1,9 @@
 package envelope
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 const (
 	CarrierPrefixSize   = 8
@@ -31,10 +34,11 @@ var (
 	}
 )
 
-// Slab is a single contiguous buffer laid out as:
+// Slab is a reference-counted contiguous buffer laid out as:
 // [CarrierPrefix(8B)][SessionHeader(9B)][Payload(cap)][Tag(16B)].
 type Slab struct {
 	Buf  []byte
+	refs atomic.Int32
 	tier uint8
 }
 
@@ -42,15 +46,24 @@ func AcquireSlab(payloadCap int) *Slab {
 	if payloadCap < 0 {
 		payloadCap = 0
 	}
+	var s *Slab
 	switch {
 	case payloadCap <= SlabSmallPayload:
-		return smallSlabPool.Get().(*Slab)
+		s = smallSlabPool.Get().(*Slab)
 	case payloadCap <= SlabMediumPayload:
-		return mediumSlabPool.Get().(*Slab)
+		s = mediumSlabPool.Get().(*Slab)
 	case payloadCap <= SlabLargePayload:
-		return largeSlabPool.Get().(*Slab)
+		s = largeSlabPool.Get().(*Slab)
 	default:
-		return &Slab{Buf: make([]byte, payloadCap+SessionSlabOverhead), tier: 0}
+		s = &Slab{Buf: make([]byte, payloadCap+SessionSlabOverhead), tier: 0}
+	}
+	s.refs.Store(1)
+	return s
+}
+
+func (s *Slab) Retain() {
+	if s != nil {
+		s.refs.Add(1)
 	}
 }
 
@@ -76,6 +89,9 @@ func (s *Slab) PrefixedFrameSlice(prefixLen, payloadLen int) []byte {
 
 func (s *Slab) Release() {
 	if s == nil {
+		return
+	}
+	if s.refs.Add(-1) != 0 {
 		return
 	}
 	switch s.tier {

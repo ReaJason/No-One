@@ -26,19 +26,22 @@ import (
 )
 
 const (
-	duplexBatchMaxBytes             = 800 * 1024
-	duplexNonBodyBatchMax           = 2048
-	duplexMaxSSEEventBytes          = 8 * 1024 * 1024
-	duplexReadBufferBytes           = 64 * 1024
-	duplexReusableBufMax            = 512 * 1024
-	duplexDefaultConcurrency        = 2
-	duplexMaxConcurrency            = 4
-	duplexChannelTokenSize          = 16
-	duplexUplinkHeaderSize          = duplexChannelTokenSize + 8 // 16B ChannelToken + 8B BatchSeq BE
-	duplexCloseBatchSeq      uint64 = math.MaxUint64
+	duplexBatchMaxBytes                    = 800 * 1024
+	duplexNonBodyBatchMax                  = 2048
+	duplexMaxSSEEventBytes                 = 8 * 1024 * 1024
+	duplexReadBufferBytes                  = 64 * 1024
+	duplexReusableBufMax                   = 512 * 1024
+	duplexDefaultConcurrency               = 3
+	duplexMaxConcurrency                   = 4
+	duplexMicroBatchWindow                 = 1500 * time.Microsecond
+	duplexMicroBatchDataTargetBytes        = 256 * 1024
+	duplexInteractiveDataMaxBytes          = 16*1024 + envelope.SessionMinFrameSize
+	duplexChannelTokenSize                 = 16
+	duplexUplinkHeaderSize                 = duplexChannelTokenSize + 8 // 16B ChannelToken + 8B BatchSeq BE
+	duplexCloseBatchSeq             uint64 = math.MaxUint64
 )
 
-// HTTPDuplexCarrier implements NNEP/3.0 zero-double-encryption binary pipelined HTTPDuplex.
+// HTTPDuplexCarrier implements NNEP/4.0 zero-double-encryption binary pipelined HTTPDuplex.
 type HTTPDuplexCarrier struct {
 	cfg           EndpointConfig
 	routes        *EndpointRouteSelector
@@ -141,13 +144,20 @@ func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 	}
 	rawBinary := c.profile.Response.Carrier.Type == traffic.CarrierRawBody && c.profile.Response.Encoding == traffic.EncodingRaw
 
-	plain, err := ntlv.EncodeMap(map[string]any{
+	openMap := map[string]any{
 		"op":          "duplex_open",
 		"channel":     channelHex,
 		"suites":      suiteBytes,
 		"client_salt": clientSalt[:],
 		"raw_binary":  rawBinary,
-	})
+	}
+	if len(c.cfg.LocalMuxHello) > 0 {
+		openMap["mux_hello"] = append([]byte(nil), c.cfg.LocalMuxHello...)
+	}
+	if len(c.cfg.PolicyPayload) > 0 {
+		openMap["policy"] = append([]byte(nil), c.cfg.PolicyPayload...)
+	}
+	plain, err := ntlv.EncodeMap(openMap)
 	if err != nil {
 		return nil, err
 	}
@@ -286,7 +296,7 @@ func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 		return nil, classifyNetError(err)
 	}
 
-	codec, suite, err := completeSessionOpenResponse(c.cfg.Keys, firstFrame, clientSalt, traceID, c.cfg.PreferredSuites, time.Now())
+	res, err := completeSessionOpenResponse(c.cfg.Keys, firstFrame, clientSalt, traceID, c.cfg.PreferredSuites, time.Now())
 	if err != nil {
 		_ = resp.Body.Close()
 		downCancel()
@@ -298,9 +308,12 @@ func (c *HTTPDuplexCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 	go transport.uplinkLoop()
 
 	return &DialedStream{
-		Transport: transport,
-		Codec:     codec,
-		Suite:     suite,
+		Transport:      transport,
+		Codec:          res.codec,
+		Suite:          res.suite,
+		PeerMuxHello:   res.peerHello,
+		PolicyEpoch:    res.policyEpoch,
+		HasPolicyEpoch: res.hasPolicyEpoch,
 	}, nil
 }
 
@@ -324,30 +337,50 @@ func readRawStatelessFrame(r *bufio.Reader) ([]byte, error) {
 	return frame, nil
 }
 
-func readRawSessionFrame(r *bufio.Reader) ([]byte, error) {
+func readRawSessionFrameSlab(r *bufio.Reader) (*envelope.Slab, []byte, error) {
 	var hdrBuf [envelope.SessionHeaderSize]byte
 	if _, err := io.ReadFull(r, hdrBuf[:]); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	hdr, err := envelope.DecodeSessionHeader(hdrBuf[:])
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if hdr.PayloadLen > envelope.MaxFramePayloadBytes {
-		return nil, &TransportError{Code: ErrCodeProtocolError, Message: "http duplex session frame exceeds 1 MiB"}
+		return nil, nil, &TransportError{Code: ErrCodeProtocolError, Message: "http duplex session frame exceeds 1 MiB"}
 	}
-	frame := make([]byte, envelope.SessionMinFrameSize+int(hdr.PayloadLen))
+	slab := envelope.AcquireSlab(int(hdr.PayloadLen))
+	frame := slab.FrameSlice(int(hdr.PayloadLen))
 	copy(frame[:envelope.SessionHeaderSize], hdrBuf[:])
 	if _, err := io.ReadFull(r, frame[envelope.SessionHeaderSize:]); err != nil {
+		slab.Release()
+		return nil, nil, err
+	}
+	return slab, frame, nil
+}
+
+func readRawSessionFrame(r *bufio.Reader) ([]byte, error) {
+	slab, frame, err := readRawSessionFrameSlab(r)
+	if err != nil {
 		return nil, err
 	}
-	return frame, nil
+	cp := append([]byte(nil), frame...)
+	slab.Release()
+	return cp, nil
 }
 
 type uplinkItem struct {
 	ctx   context.Context
+	slab  *envelope.Slab
 	wire  []byte
 	errCh chan error
+}
+
+func (u *uplinkItem) releaseSlab() {
+	if u.slab != nil {
+		u.slab.Release()
+		u.slab = nil
+	}
 }
 
 type httpDuplexTransport struct {
@@ -373,6 +406,7 @@ type httpDuplexTransport struct {
 	upCh           chan uplinkItem
 	pending        *uplinkItem
 	nextBatchSeq   atomic.Uint64
+	activePosts    atomic.Int32
 	doneCh         chan struct{}
 	closeOnce      sync.Once
 	wg             sync.WaitGroup
@@ -471,6 +505,22 @@ func (t *httpDuplexTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 	return t.readSSEFrame()
 }
 
+func (t *httpDuplexTransport) ReadFrameSlab(ctx context.Context) (*envelope.Slab, []byte, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+	}
+	if t.binaryDownlink {
+		return readRawSessionFrameSlab(t.reader)
+	}
+	wire, err := t.readSSEFrame()
+	if err != nil {
+		return nil, nil, err
+	}
+	return nil, wire, nil
+}
+
 func (t *httpDuplexTransport) decodeSSEFrame(data []byte) ([]byte, error) {
 	if t.profile.Response.Carrier.Type == traffic.CarrierTemplate || (t.profile.Response.Carrier.Type == traffic.CarrierRawBody && t.profile.Response.Encoding != traffic.EncodingRaw) {
 		wire, err := (traffic.HTTPFrameCodec{Profile: t.profile}).DecodeResponseBody(data)
@@ -487,7 +537,7 @@ func (t *httpDuplexTransport) decodeSSEFrame(data []byte) ([]byte, error) {
 	return dst[:n], nil
 }
 
-func (t *httpDuplexTransport) EnqueueFrame(ctx context.Context, wire []byte) (<-chan error, error) {
+func (t *httpDuplexTransport) EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte) (<-chan error, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -499,15 +549,26 @@ func (t *httpDuplexTransport) EnqueueFrame(ctx context.Context, wire []byte) (<-
 		return nil, io.ErrClosedPipe
 	default:
 	}
-	item := uplinkItem{ctx: ctx, wire: append([]byte(nil), wire...), errCh: make(chan error, 1)}
+	if slab != nil {
+		slab.Retain()
+	} else {
+		wire = append([]byte(nil), wire...)
+	}
+	item := uplinkItem{ctx: ctx, slab: slab, wire: wire, errCh: make(chan error, 1)}
 	select {
 	case <-t.doneCh:
+		item.releaseSlab()
 		return nil, io.ErrClosedPipe
 	case <-ctx.Done():
+		item.releaseSlab()
 		return nil, ctx.Err()
 	case t.upCh <- item:
 		return item.errCh, nil
 	}
+}
+
+func (t *httpDuplexTransport) EnqueueFrame(ctx context.Context, wire []byte) (<-chan error, error) {
+	return t.EnqueueSlabFrame(ctx, nil, wire)
 }
 
 func (t *httpDuplexTransport) WriteFrame(ctx context.Context, wire []byte) error {
@@ -535,85 +596,206 @@ func (t *httpDuplexTransport) batchLimit() int {
 	return duplexNonBodyBatchMax
 }
 
+func classifyUplinkFrame(wire []byte) (isWindow, immediate bool) {
+	if len(wire) == 0 {
+		return false, true
+	}
+	mode := (wire[0] >> 4) & 0x0f
+	if mode == envelope.ModeStreamWindow {
+		return true, false
+	}
+	if mode == envelope.ModeStreamData {
+		return false, len(wire) < duplexInteractiveDataMaxBytes
+	}
+	return false, true
+}
+
+func (t *httpDuplexTransport) drainQueuedFailure(err error) {
+	if t.pending != nil {
+		t.pending.releaseSlab()
+		t.pending.errCh <- err
+		t.pending = nil
+	}
+	for {
+		select {
+		case item := <-t.upCh:
+			item.releaseSlab()
+			item.errCh <- err
+		default:
+			return
+		}
+	}
+}
+
 func (t *httpDuplexTransport) uplinkLoop() {
 	defer t.wg.Done()
+	defer t.drainQueuedFailure(io.ErrClosedPipe)
+
 	sem := make(chan struct{}, t.concurrency)
 	var inflight sync.WaitGroup
 	defer inflight.Wait()
 
-	for {
-		var batch []uplinkItem
-		totalBytes := duplexUplinkHeaderSize
-	collect:
-		for {
-			var item uplinkItem
-			switch {
-			case t.pending != nil:
-				item = *t.pending
-				t.pending = nil
-			case len(batch) == 0:
-				select {
-				case item = <-t.upCh:
-				case <-t.doneCh:
-					return
-				}
+	var microTimer *time.Timer
+	stopMicroTimer := func() {
+		if microTimer != nil && !microTimer.Stop() {
+			select {
+			case <-microTimer.C:
 			default:
-				select {
-				case item = <-t.upCh:
-				default:
-					break collect
-				}
 			}
-			if item.ctx != nil && item.ctx.Err() != nil {
-				item.errCh <- item.ctx.Err()
-				continue
-			}
-			if len(batch) > 0 && totalBytes+len(item.wire) > t.batchLimit() {
-				t.pending = &item
-				break collect
-			}
-			batch = append(batch, item)
-			totalBytes += len(item.wire)
 		}
-		if len(batch) == 0 {
+	}
+	defer func() {
+		if microTimer != nil {
+			microTimer.Stop()
+		}
+	}()
+
+	for {
+		// 1. Wait for at least one frame to be queued.
+		var first uplinkItem
+		if t.pending != nil {
+			first = *t.pending
+			t.pending = nil
+		} else {
+			select {
+			case first = <-t.upCh:
+			case <-t.doneCh:
+				return
+			}
+		}
+		if first.ctx != nil && first.ctx.Err() != nil {
+			first.releaseSlab()
+			first.errCh <- first.ctx.Err()
 			continue
 		}
 
-		// Acquire pipeline concurrency slot before assigning BatchSeq so in-flight
-		// batches stay well inside the endpoint's capacity-8 reorder window.
+		// 2. Acquire pipeline concurrency slot BEFORE draining t.upCh so frames accumulate
+		// naturally in t.upCh while all concurrent HTTP POST slots are busy across network RTT.
 		select {
 		case sem <- struct{}{}:
 		case <-t.doneCh:
-			for _, item := range batch {
-				item.errCh <- io.ErrClosedPipe
-			}
+			first.releaseSlab()
+			first.errCh <- io.ErrClosedPipe
 			return
+		}
+
+		limit := t.batchLimit()
+		batch := make([]uplinkItem, 0, 16)
+		batch = append(batch, first)
+		totalBytes := duplexUplinkHeaderSize + len(first.wire)
+		allWindows, anyImmediate := classifyUplinkFrame(first.wire)
+
+	drainImmediate:
+		for {
+			select {
+			case item := <-t.upCh:
+				if item.ctx != nil && item.ctx.Err() != nil {
+					item.releaseSlab()
+					item.errCh <- item.ctx.Err()
+					continue
+				}
+				if totalBytes+len(item.wire) > limit {
+					t.pending = &item
+					break drainImmediate
+				}
+				isWin, imm := classifyUplinkFrame(item.wire)
+				allWindows = allWindows && isWin
+				anyImmediate = anyImmediate || imm
+				batch = append(batch, item)
+				totalBytes += len(item.wire)
+			default:
+				break drainImmediate
+			}
+		}
+
+		// 3. Adaptive micro-batching:
+		// - Pure WINDOW batches coalesce up to 1.5ms to avoid 1-POST-per-WINDOW amplification during downloads.
+		// - Bulk upload chunks when >=1 POST is already in flight coalesce up to 1.5ms (until 256KiB+) so sendPump
+		//   packs multiple 64KiB AEAD chunks per HTTP POST without adding any latency to idle interactive/Ping frames.
+		wantCoalesce := t.pending == nil && totalBytes+envelope.SessionMinFrameSize <= limit &&
+			(allWindows || (t.activePosts.Load() > 0 && !anyImmediate && totalBytes < duplexMicroBatchDataTargetBytes))
+		if wantCoalesce {
+			if microTimer == nil {
+				microTimer = time.NewTimer(duplexMicroBatchWindow)
+			} else {
+				stopMicroTimer()
+				microTimer.Reset(duplexMicroBatchWindow)
+			}
+		coalesceWait:
+			for {
+				select {
+				case item := <-t.upCh:
+					if item.ctx != nil && item.ctx.Err() != nil {
+						item.releaseSlab()
+						item.errCh <- item.ctx.Err()
+						continue
+					}
+					if totalBytes+len(item.wire) > limit {
+						t.pending = &item
+						break coalesceWait
+					}
+					isWin, imm := classifyUplinkFrame(item.wire)
+					allWindows = allWindows && isWin
+					anyImmediate = anyImmediate || imm
+					batch = append(batch, item)
+					totalBytes += len(item.wire)
+					if !allWindows && (anyImmediate || totalBytes >= duplexMicroBatchDataTargetBytes) {
+						break coalesceWait
+					}
+					if totalBytes+envelope.SessionMinFrameSize > limit {
+						break coalesceWait
+					}
+				case <-microTimer.C:
+					break coalesceWait
+				case <-t.doneCh:
+					<-sem
+					for i := range batch {
+						batch[i].releaseSlab()
+						batch[i].errCh <- io.ErrClosedPipe
+					}
+					return
+				}
+			}
+			stopMicroTimer()
 		}
 
 		batchSeq := t.nextBatchSeq.Add(1) - 1
 		if batchSeq >= duplexCloseBatchSeq-1 {
 			<-sem
-			for _, item := range batch {
-				item.errCh <- io.ErrClosedPipe
+			for i := range batch {
+				batch[i].releaseSlab()
+				batch[i].errCh <- io.ErrClosedPipe
 			}
 			go func() { _ = t.Close() }()
 			return
 		}
+
+		payload := make([]byte, totalBytes)
+		copy(payload[:duplexChannelTokenSize], t.channelToken[:])
+		binary.BigEndian.PutUint64(payload[duplexChannelTokenSize:duplexUplinkHeaderSize], batchSeq)
+		off := duplexUplinkHeaderSize
+		for i := range batch {
+			off += copy(payload[off:], batch[i].wire)
+			batch[i].releaseSlab()
+		}
+
 		batchCopy := batch
+		t.activePosts.Add(1)
 		inflight.Add(1)
-		go func() {
+		go func(body []byte) {
 			defer func() {
+				t.activePosts.Add(-1)
 				<-sem
 				inflight.Done()
 			}()
-			err := t.postBinaryBatch(batchSeq, batchCopy)
-			for _, item := range batchCopy {
-				item.errCh <- err
+			err := t.postEncodedBatch(body)
+			for i := range batchCopy {
+				batchCopy[i].errCh <- err
 			}
 			if err != nil {
 				go func() { _ = t.Close() }()
 			}
-		}()
+		}(payload)
 	}
 }
 
@@ -624,19 +806,7 @@ func (t *httpDuplexTransport) pickEndpoint(ctx context.Context) string {
 	return t.cfg.Endpoint
 }
 
-func (t *httpDuplexTransport) postBinaryBatch(batchSeq uint64, batch []uplinkItem) error {
-	totalLen := duplexUplinkHeaderSize
-	for _, item := range batch {
-		totalLen += len(item.wire)
-	}
-	payload := make([]byte, totalLen)
-	copy(payload[:duplexChannelTokenSize], t.channelToken[:])
-	binary.BigEndian.PutUint64(payload[duplexChannelTokenSize:duplexUplinkHeaderSize], batchSeq)
-	off := duplexUplinkHeaderSize
-	for _, item := range batch {
-		off += copy(payload[off:], item.wire)
-	}
-
+func (t *httpDuplexTransport) postEncodedBatch(payload []byte) error {
 	reqCtx, cancelReq := context.WithTimeout(t.upCtx, t.upTimeout)
 	defer cancelReq()
 	req, err := newProfileHTTPRequest(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, payload, time.Now())

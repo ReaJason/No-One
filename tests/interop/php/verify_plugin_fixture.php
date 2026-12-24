@@ -19,13 +19,14 @@ function callPlugin($node, $req, $now, &$counter) {
     $suite = (PHP_VERSION_ID >= 70100 && function_exists('openssl_encrypt')) ? 1 : (function_exists('openssl_encrypt') ? 2 : 4);
     $n = strlen($plain);
     $len3 = chr(($n >> 16) & 255) . chr(($n >> 8) & 255) . chr($n & 255);
-    $h = $node->magic . chr(0x30) . chr(0) . chr($suite) . $len3 . $node->siteBaseID . "\0\0\0\0" . $nonce . $trace;
+    $h = $node->magic . chr(0x40) . chr(0) . chr($suite) . $len3 . $node->siteBaseID . "\0\0\0\0" . $nonce . $trace;
     $wire = NoOneConnector::sealSuite($suite, $node->c2eEncKey, $node->c2eMacKey, $nonce, $h, $plain);
     $resp = $node->handleInboundFrame($wire, $now);
     assertPlugin(is_string($resp), 'request rejected: ' . $name);
     $rlen = (ord($resp[5]) << 16) | (ord($resp[6]) << 8) | ord($resp[7]);
     $outPlain = NoOneConnector::openSuite(ord($resp[4]), $node->e2cEncKey, $node->e2cMacKey, substr($resp, 24, 12), substr($resp, 0, 48), substr($resp, 48, $rlen), substr($resp, -16));
     assertPlugin($outPlain !== null, 'response auth failed: ' . $name);
+    if ((ord($resp[3]) & 8) !== 0 && strlen($outPlain) >= 18) $outPlain = @gzinflate(substr($outPlain, 10, -8));
     $result = NoOneConnector::decodeMap($outPlain);
     assertPlugin(is_array($result), 'invalid response NTLV: ' . $name);
     assertPlugin($result['status'] === 'ok', $name . ': ' . (isset($result['error']) ? $result['error'] : 'error') . ' ' . (isset($result['error_detail']) ? $result['error_detail'] : ''));
@@ -583,5 +584,5 @@ callPlugin($node, array('_name' => 'archive_pack_unload', 'op' => 'plugin_unload
 @unlink($packZip);
 @unlink($envFile);
 unlink($path); rmdir($dir);
-file_put_contents($outPath, json_encode(array('runtime_name' => 'PHP ' . PHP_VERSION . ' (NNEP/3.0)', 'responses' => $responses)));
+file_put_contents($outPath, json_encode(array('runtime_name' => 'PHP ' . PHP_VERSION . ' (NNEP/4.0)', 'responses' => $responses)));
 echo 'Verified PHP nested plugin args, built-in APIs, cache lifecycle and inline execution (' . count($responses) . " calls)\n";

@@ -106,7 +106,7 @@ func BuildGoldenVectors() (GoldenVectors, envelope.DerivedKeys, error) {
 		"f":    false,
 		"i32":  int32(-123456),
 		"i64":  int64(9007199254740991),
-		"str":  "NoOne NNEP/3.0 多维编码",
+		"str":  "NoOne NNEP/4.0 多维编码",
 		"bin":  []byte{0x00, 0x01, 0x02, 0x7f, 0x80, 0xfe, 0xff},
 		"list": []any{"a", int32(1), true, nil, []byte{0xde, 0xad}},
 		"map": map[string]any{
@@ -227,7 +227,7 @@ func BuildGoldenVectors() (GoldenVectors, envelope.DerivedKeys, error) {
 
 	echoPlain, err := EncodeMap(map[string]any{
 		"op":   "echo",
-		"text": "NoOne NNEP/3.0",
+		"text": "NoOne NNEP/4.0",
 		"data": []byte{0x00, 0x01, 0x02, 0xfe, 0xff},
 		"meta": map[string]any{"items": []any{int32(1), int64(9007199254740991), true}},
 	})

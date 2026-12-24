@@ -96,7 +96,7 @@ func (fs *FullServer) SetForcedPolicyEpoch(ep *uint16) {
 	fs.mu.Unlock()
 }
 
-// NewServer creates a real NNEP/3.0 loopback test server compatible with existing callers.
+// NewServer creates a real NNEP/4.0 loopback test server compatible with existing callers.
 func NewServer(t testing.TB, psk []byte, handler Handler) (*httptest.Server, session.EndpointSession) {
 	t.Helper()
 	fs := NewFullServer(t, ServerOptions{
@@ -189,14 +189,49 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 				HostTrack:        "nodejs_http",
 				RuntimeTier:      tier,
 				TunnelSupported:  opts.EnableTunnel,
+				GzipSupported:    !strings.EqualFold(runtimeLanguage, "asp"),
 				CipherSuites:     suiteBytes,
 			},
 		}
 	}
 
+	applyPolicy := func(rawPolicy []byte) (uint16, error) {
+		cp, pErr := tunnel.DecodeBinaryPolicy(rawPolicy)
+		if pErr != nil {
+			return 0, pErr
+		}
+		fs.mu.Lock()
+		fs.policy = cp
+		fs.forcedEpoch = nil
+		fs.mu.Unlock()
+		fs.policySyncCnt.Add(1)
+		return cp.Epoch, nil
+	}
+
+	buildLocalHello := func(coalesceWS bool) mux.MuxHello {
+		localHello := mux.DefaultControllerMuxHello()
+		localHello.RuntimeTier = tier
+		if !opts.EnableTunnel {
+			localHello.Flags &^= mux.MuxHelloFlagTunnelProxySupported
+		}
+		if coalesceWS {
+			localHello.Flags |= mux.MuxHelloFlagCoalescedFrames
+		}
+		return localHello
+	}
+
 	handleUnaryMap := func(ctx context.Context, reqMap map[string]any) map[string]any {
 		op, _ := ntlv.GetString(reqMap, "op")
 		switch op {
+		case "handshake":
+			if ver, ok := ntlv.GetInt32(reqMap, "ver"); !ok || ver != envelope.ProtocolVer {
+				return map[string]any{"status": "error", "error_code": "version_mismatch", "error": "unsupported protocol version"}
+			}
+			m, err := handshake.EncodeResponseMap(buildCaps())
+			if err != nil {
+				return map[string]any{"status": "error", "error": err.Error()}
+			}
+			return m
 		case "transport_stage":
 			fs.mu.Lock()
 			fs.streamStaged = true
@@ -234,12 +269,8 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 		}
 	}
 
-	serveMux := func(ctx context.Context, tr mux.FrameTransport, codec *envelope.SessionCodec) {
-		localHello := mux.DefaultControllerMuxHello()
-		localHello.RuntimeTier = tier
-		if !opts.EnableTunnel {
-			localHello.Flags &^= mux.MuxHelloFlagTunnelProxySupported
-		}
+	serveMux := func(ctx context.Context, tr mux.FrameTransport, codec *envelope.SessionCodec, peerHello *mux.MuxHello, hasInlinePolicy bool, inlineEpoch uint16, coalesceWS bool) {
+		localHello := buildLocalHello(coalesceWS)
 		ms, err := mux.NewSession(tr, mux.Config{
 			Role:       mux.RoleServer,
 			Codec:      codec,
@@ -248,20 +279,17 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 				return handleUnaryMap(uctx, req), 0, nil
 			},
 			PolicySyncHandler: func(_ context.Context, rawPolicy []byte) (uint16, error) {
-				cp, pErr := tunnel.DecodeBinaryPolicy(rawPolicy)
-				if pErr != nil {
-					return 0, pErr
-				}
-				fs.mu.Lock()
-				fs.policy = cp
-				fs.forcedEpoch = nil
-				fs.mu.Unlock()
-				fs.policySyncCnt.Add(1)
-				return cp.Epoch, nil
+				return applyPolicy(rawPolicy)
 			},
 		})
 		if err != nil {
 			return
+		}
+		if peerHello != nil {
+			ms.ApplyInlineMuxHello(localHello, *peerHello)
+		}
+		if hasInlinePolicy {
+			ms.SetAppliedPolicyEpoch(inlineEpoch)
 		}
 		defer func() {
 			_ = ms.Close()
@@ -275,7 +303,7 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 			}
 			switch {
 			case st.IsTunnel():
-				go fs.handleTunnelStream(ctx, st, opts.EnableTunnel)
+				go fs.handleTunnelStream(ctx, ms, st, opts.EnableTunnel)
 			case opts.StreamHandler != nil:
 				go opts.StreamHandler(ctx, st)
 			default:
@@ -287,39 +315,60 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 		}
 	}
 
-	negotiateSession := func(openWire []byte) (respWire []byte, codec *envelope.SessionCodec, err error) {
+	negotiateSession := func(openWire []byte, coalesceWS bool) (respWire []byte, codec *envelope.SessionCodec, peerHello *mux.MuxHello, hasPolicy bool, policyEpoch uint16, err error) {
 		hdr, plain, err := envelope.UnpackFrame(keys, openWire, envelope.UnpackOptions{
 			ExpectResponse:     false,
 			NowUnix:            uint32(time.Now().Unix()),
 			SkipTimestampCheck: true,
 		})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, false, 0, err
 		}
 		req, err := handshake.DecodeSessionOpenRequest(plain)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, false, 0, err
 		}
 		suite, ok := handshake.NegotiateCipherSuite(req.Suites, suites)
 		if !ok {
-			return nil, nil, errors.New("no mutually supported cipher suite")
+			return nil, nil, nil, false, 0, errors.New("no mutually supported cipher suite")
+		}
+		var respHelloBytes []byte
+		if len(req.MuxHello) > 0 {
+			decoded, hErr := mux.DecodeMuxHello(req.MuxHello)
+			if hErr != nil {
+				return nil, nil, nil, false, 0, hErr
+			}
+			peerHello = &decoded
+			localHello := buildLocalHello(coalesceWS)
+			respHelloBytes = localHello.Encode()
+		}
+		if len(req.PolicyPayload) > 0 {
+			ep, pErr := applyPolicy(req.PolicyPayload)
+			if pErr != nil {
+				return nil, nil, nil, false, 0, pErr
+			}
+			hasPolicy = true
+			policyEpoch = ep
 		}
 		var serverSalt [envelope.SessionSaltSize]byte
 		_, _ = rand.Read(serverSalt[:])
 		sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, suite, req.ClientSalt, serverSalt)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, false, 0, err
 		}
 		codec, err = envelope.NewSessionCodec(sessKeys, false)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, false, 0, err
 		}
 		respPlain, err := handshake.EncodeSessionOpenResponse(handshake.SessionOpenResponse{
-			Suite:      suite,
-			ServerSalt: serverSalt,
+			Suite:          suite,
+			ServerSalt:     serverSalt,
+			MuxHello:       respHelloBytes,
+			PolicyEpoch:    policyEpoch,
+			HasPolicyEpoch: hasPolicy,
 		})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, false, 0, err
 		}
 		nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 		respWire, err = envelope.PackFrame(keys, envelope.Header{
@@ -330,7 +379,7 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 			Nonce:       nonce,
 			TraceID:     hdr.TraceID,
 		}, respPlain)
-		return respWire, codec, err
+		return respWire, codec, peerHello, hasPolicy, policyEpoch, err
 	}
 
 	httpHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -364,28 +413,40 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 			if hdr.Mode == envelope.ModeHandshake {
 				if req, sErr := handshake.DecodeSessionOpenRequest(plain); sErr == nil {
 					_ = req
-					respWire, codec, nErr := negotiateSession(openWire)
+					respWire, codec, peerHello, hasPolicy, policyEpoch, nErr := negotiateSession(openWire, true)
 					if nErr != nil {
 						return
 					}
 					if err := tr.WriteFrame(r.Context(), respWire); err != nil {
 						return
 					}
-					serveMux(r.Context(), tr, codec)
+					serveMux(r.Context(), tr, codec, peerHello, hasPolicy, policyEpoch, true)
+					return
+				}
+			}
+			if (hdr.Flags&envelope.FlagGzip) != 0 && len(plain) > 0 {
+				var gErr error
+				plain, gErr = envelope.DecompressGzipLimited(plain, envelope.MaxFramePayloadBytes)
+				if gErr != nil {
 					return
 				}
 			}
 			// Stateless unary over WS
 			var respPlain []byte
+			respFlags := envelope.FlagResponse
 			if hdr.Mode == envelope.ModeHandshake {
 				respPlain, _ = handshake.EncodeResponse(buildCaps())
 			} else {
 				reqMap, _ := ntlv.DecodeMap(plain)
 				respPlain, _ = ntlv.EncodeMap(handleUnaryMap(r.Context(), reqMap))
+				if comp, ok := envelope.TryCompressGzipAdaptive(respPlain); ok {
+					respPlain = comp
+					respFlags |= envelope.FlagGzip
+				}
 			}
 			nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 			respWire, _ := envelope.PackFrame(keys, envelope.Header{
-				Mode: hdr.Mode, Flags: envelope.FlagResponse, CipherSuite: hdr.CipherSuite,
+				Mode: hdr.Mode, Flags: respFlags, CipherSuite: hdr.CipherSuite,
 				EndpointID: endpointID, Nonce: nonce, TraceID: hdr.TraceID,
 			}, respPlain)
 			_ = tr.WriteFrame(r.Context(), respWire)
@@ -412,7 +473,7 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 			if err != nil || flag != carrier.LPMFlagData {
 				return
 			}
-			respWire, codec, err := negotiateSession(openWire)
+			respWire, codec, peerHello, hasPolicy, policyEpoch, err := negotiateSession(openWire, false)
 			if err != nil {
 				return
 			}
@@ -422,7 +483,7 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 			flusher.Flush()
 
 			tr := &serverGRPCTransport{r: r.Body, w: w, flusher: flusher}
-			serveMux(r.Context(), tr, codec)
+			serveMux(r.Context(), tr, codec, peerHello, hasPolicy, policyEpoch, false)
 			return
 		}
 
@@ -451,18 +512,18 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 			if batchSeq == ^uint64(0) {
 				ch.close()
 				channels.Delete(channelHex)
-				w.WriteHeader(http.StatusOK)
+				w.WriteHeader(http.StatusNoContent)
 				return
 			}
 			if err := ch.pushUplinkBatch(batchSeq, raw[24:]); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			w.WriteHeader(http.StatusOK)
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 
-		// 3b. Stateless 64B NNEP/3.0 frame (UnaryRPC, Handshake, or duplex_open)
+		// 3b. Stateless 64B NNEP/4.0 frame (UnaryRPC, Handshake, or duplex_open)
 		header, plain, err := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
 			ExpectResponse: false,
 			NowUnix:        uint32(time.Now().Unix()),
@@ -471,6 +532,13 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+		if (header.Flags&envelope.FlagGzip) != 0 && (header.Flags&envelope.FlagBootstrap) == 0 && len(plain) > 0 {
+			plain, err = envelope.DecompressGzipLimited(plain, envelope.MaxFramePayloadBytes)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 		}
 
 		// duplex_open
@@ -506,6 +574,32 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			var (
+				peerHello      *mux.MuxHello
+				respHelloBytes []byte
+				hasPolicy      bool
+				policyEpoch    uint16
+			)
+			if mh, hasMH := ntlv.GetBytes(reqMap, "mux_hello"); hasMH && len(mh) > 0 {
+				decoded, hErr := mux.DecodeMuxHello(mh)
+				if hErr != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				peerHello = &decoded
+				localHello := buildLocalHello(false)
+				respHelloBytes = localHello.Encode()
+			}
+			if polBytes, hasPol := ntlv.GetBytes(reqMap, "policy"); hasPol && len(polBytes) > 0 {
+				ep, pErr := applyPolicy(polBytes)
+				if pErr != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				hasPolicy = true
+				policyEpoch = ep
+			}
+
 			var clientSalt, serverSalt [envelope.SessionSaltSize]byte
 			copy(clientSalt[:], clientSaltBytes)
 			_, _ = rand.Read(serverSalt[:])
@@ -521,8 +615,11 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 				return
 			}
 			respPlain, _ := handshake.EncodeSessionOpenResponse(handshake.SessionOpenResponse{
-				Suite:      suite,
-				ServerSalt: serverSalt,
+				Suite:          suite,
+				ServerSalt:     serverSalt,
+				MuxHello:       respHelloBytes,
+				PolicyEpoch:    policyEpoch,
+				HasPolicyEpoch: hasPolicy,
 			})
 			nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 			hsRespWire, _ := envelope.PackFrame(keys, envelope.Header{
@@ -558,11 +655,12 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 				flusher.Flush()
 			}
 
-			serveMux(r.Context(), ch, codec)
+			serveMux(r.Context(), ch, codec, peerHello, hasPolicy, policyEpoch, false)
 			return
 		}
 
 		var responsePlain []byte
+		respFlags := envelope.FlagResponse
 		if header.Mode == envelope.ModeHandshake {
 			responsePlain, err = handshake.EncodeResponse(buildCaps())
 		} else {
@@ -570,6 +668,12 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 			request, err = ntlv.DecodeMap(plain)
 			if err == nil {
 				responsePlain, err = ntlv.EncodeMap(handleUnaryMap(r.Context(), request))
+				if err == nil {
+					if comp, ok := envelope.TryCompressGzipAdaptive(responsePlain); ok {
+						responsePlain = comp
+						respFlags |= envelope.FlagGzip
+					}
+				}
 			}
 		}
 		if err != nil {
@@ -583,7 +687,7 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 		}
 		wire, err := envelope.PackFrame(keys, envelope.Header{
 			Mode:        header.Mode,
-			Flags:       envelope.FlagResponse,
+			Flags:       respFlags,
 			CipherSuite: header.CipherSuite,
 			EndpointID:  endpointID,
 			Nonce:       nonce,
@@ -627,7 +731,7 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 	return fs
 }
 
-func (fs *FullServer) handleTunnelStream(ctx context.Context, st *mux.Stream, enabled bool) {
+func (fs *FullServer) handleTunnelStream(ctx context.Context, ms *mux.Session, st *mux.Stream, enabled bool) {
 	if !enabled {
 		_ = st.AbortLocal(mux.ResetCodeUnsupported, "tunnel proxy not enabled")
 		return
@@ -708,7 +812,7 @@ func (fs *FullServer) handleTunnelStream(ctx context.Context, st *mux.Stream, en
 	}
 	defer targetConn.Close()
 
-	if _, err := st.Write(mux.TunnelSuccessPrologue[:]); err != nil {
+	if err := ms.SendTunnelOpenAck(st.ID()); err != nil {
 		return
 	}
 

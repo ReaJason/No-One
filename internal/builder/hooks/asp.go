@@ -228,7 +228,7 @@ const aspBootstrapRuntimePrefix = `
 (function () {
 if (typeof Request === "undefined" || typeof Response === "undefined") return;
 var psk = nnHexBytes(NN_PSK_HEX), siteID = nnHexBytes(NN_SITE_BASE_ID_HEX), prk = nnHmac(siteID, psk);
-function derive(l) { return nnHmac(prk, nnUtf8Bytes("nnep3/" + l + "\x01")); }
+function derive(l) { return nnHmac(prk, nnUtf8Bytes("nnep4/" + l + "\x01")); }
 var magic = derive("magic").slice(0, 2), decKey = derive("c2e/enc"), verKey = derive("c2e/mac"), encKey = derive("e2c/enc"), sigKey = derive("e2c/mac");
 var slot = nnHexText(nnHmac(prk, nnUtf8Bytes("asp-slot")).slice(0, 8));
 var appOk = false, tmpDir = "", fso = null;
@@ -272,7 +272,7 @@ return d === 0;
 }
 function packFrame(mode, flags, req, plain) {
 var nonce = respNonce(req.nonce), n = plain.length;
-var hdr = magic.concat([48 | mode, flags | 1, 4, n >>> 16 & 255, n >>> 8 & 255, n & 255], siteID, req.worker, nonce, req.trace);
+var hdr = magic.concat([64 | mode, flags | 1, 4, n >>> 16 & 255, n >>> 8 & 255, n & 255], siteID, req.worker, nonce, req.trace);
 var body = hdr.concat(nnChaCha20(encKey, 1, nonce, plain));
 return body.concat(nnHmac(sigKey, body).slice(0, 16));
 }
@@ -341,7 +341,7 @@ if (ring.length > 256) ring.shift();
 return writeState("replay", nnUtf8Bytes(ring.join(",")));
 }
 function verifyFrame(wire) {
-if (!wire || wire.length < 64 || wire.length > 1048640 || wire[0] !== magic[0] || wire[1] !== magic[1] || (wire[2] >>> 4) !== 3 || (wire[2] & 15) > 8 || (wire[3] & 1) || wire[4] !== 4) return null;
+if (!wire || wire.length < 64 || wire.length > 1048640 || wire[0] !== magic[0] || wire[1] !== magic[1] || (wire[2] >>> 4) !== 4 || (wire[2] & 15) > 8 || (wire[3] & 1) || wire[4] !== 4) return null;
 var len = (wire[5] << 16) | (wire[6] << 8) | wire[7], i;
 if (len !== wire.length - 64 || Math.abs(nowSec() - nnU32(wire, 24)) > 120) return null;
 for (i = 0; i < 12; i++) if (wire[i + 8] !== siteID[i]) return null;
@@ -355,14 +355,14 @@ h += "function nnepBin(v){v._bin=true;return v;}function nnepIsBin(v){return v&&
 var C = new Function("source", h + src + "\nNoOneConnector.prototype.installedOnly=true;return NoOneConnector;")(src, [nnUtf8Bytes, nnUtf8Text, nnReqBin, nnRespBin]);
 return new C(psk, siteID, 0);
 }
-function errFrame(req, code) { return packFrame(0, 0x31, req, [78, 78, 66, 83, 3, 255].concat(nnUtf8Bytes(code))); }
+function errFrame(req, code) { return packFrame(0, 0x31, req, [78, 78, 66, 83, 4, 255].concat(nnUtf8Bytes(code))); }
 function loadSrc(plain, data) {
 if (plain[6] !== 0 || !data || data.length > 262144 || !eqBytes(nnSha256(data), plain.slice(24, 56))) return null;
 return nnUtf8Text(data, 0, data.length);
 }
 function stageChunk(req, plain) {
 if (!caps || plain.length < 57 || plain[7] !== 0) return errFrame(req, "chunk_invalid");
-if (readState("source")) return packFrame(0, 0x21, req, [78, 78, 66, 83, 3, 1, 0, 0]);
+if (readState("source")) return packFrame(0, 0x21, req, [78, 78, 66, 83, 4, 1, 0, 0]);
 var idx = plain[16] * 256 + plain[17], total = plain[18] * 256 + plain[19];
 var len = nnU32(plain, 20), tid = nnHexText(plain.slice(8, 16)), digHex = nnHexText(plain.slice(24, 56));
 if (!total || total > 64 || idx >= total || len < 1 || len > 262144) return errFrame(req, "chunk_invalid");
@@ -393,7 +393,7 @@ if (idx + 1 < total) {
 var h = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 nnPutU32(h, 0, st.next); nnPutU32(h, 4, total); nnPutU32(h, 8, len); nnPutU32(h, 12, st.touched);
 if (!writeState("transfer_" + tid, h.concat(nnUtf8Bytes(st.dig), st.data))) return errFrame(req, "storage_failed");
-return packFrame(0, 0x21, req, [78, 78, 66, 83, 3, 0, st.next >> 8 & 255, st.next & 255]);
+return packFrame(0, 0x21, req, [78, 78, 66, 83, 4, 0, st.next >> 8 & 255, st.next & 255]);
 }
 delState("transfer_" + tid);
 if (st.data.length !== len) return errFrame(req, "chunk_invalid");
@@ -401,7 +401,7 @@ var src = loadSrc(plain, st.data);
 if (src === null) return errFrame(req, "digest_mismatch");
 try { createConn(src); } catch (e) { return errFrame(req, "load_failed"); }
 if (!readState("source") && !writeState("source", nnUtf8Bytes(src))) return errFrame(req, "storage_failed");
-return packFrame(0, 0x21, req, [78, 78, 66, 83, 3, 1, 0, 0]);
+return packFrame(0, 0x21, req, [78, 78, 66, 83, 4, 1, 0, 0]);
 }
 function stageInline(req, plain, isBody) {
 if (caps !== 0 || !inlineOnly || !isBody || plain.length < 124 || plain[7] || plain[16] || plain[17] || plain[18] || plain[19] !== 1) return errFrame(req, "inline_unavailable");
@@ -424,7 +424,7 @@ c.allowInlineStageless = (wire[3] & 4) !== 0;
 return c.handleInboundFrame(wire, nowSec());
 } catch (e) { delState("source"); }
 if (!acceptNonce(req.nonce)) return null;
-var ch = [78, 78, 66, 83, 3, 5, caps, 0, 0, 0, 0, 0, 0, 1, 0, 0];
+var ch = [78, 78, 66, 83, 4, 5, caps, 0, 0, 0, 0, 0, 0, 1, 0, 0];
 var sbID = readState("boot"), bid = procBoot;
 if (sbID && sbID.length === 8) bid = nnHexText(sbID);
 else if (caps) { bid = nnHexText(randBytes(8)); writeState("boot", nnHexBytes(bid)); }
@@ -432,7 +432,7 @@ return packFrame(req.mode, 0x31, req, ch.concat(nnHexBytes(bid)));
 }
 if (!acceptNonce(req.nonce)) return null;
 var plain = nnChaCha20(decKey, 1, req.nonce, wire.slice(48, 48 + req.len));
-if (plain.length < 56 || nnUtf8Text(plain, 0, 5) !== "NNBS\x03") return errFrame(req, "chunk_invalid");
+if (plain.length < 56 || nnUtf8Text(plain, 0, 5) !== "NNBS\x04") return errFrame(req, "chunk_invalid");
 if (plain[5] === 1) return stageChunk(req, plain);
 if (plain[5] === 2) return stageInline(req, plain, isBody);
 return errFrame(req, "chunk_invalid");

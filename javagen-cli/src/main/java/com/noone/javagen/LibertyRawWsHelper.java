@@ -423,6 +423,28 @@ public class LibertyRawWsHelper implements Runnable {
      */
     private byte[] readMaskedPayload(long length, byte[] mask) throws IOException {
         int total = (int) length;
+        if (total == 0) {
+            return new byte[0];
+        }
+        if (total <= 262144) {
+            byte[] direct = new byte[total];
+            readFully(direct, 0, total);
+            byte m0 = mask[0], m1 = mask[1], m2 = mask[2], m3 = mask[3];
+            int i = 0;
+            int limit4 = total - 3;
+            while (i < limit4) {
+                direct[i] ^= m0;
+                direct[i + 1] ^= m1;
+                direct[i + 2] ^= m2;
+                direct[i + 3] ^= m3;
+                i += 4;
+            }
+            while (i < total) {
+                direct[i] ^= mask[i & 3];
+                i++;
+            }
+            return direct;
+        }
         int chunkSize = Math.min(total, READ_BUFFER_SIZE);
         ByteArrayOutputStream out = new ByteArrayOutputStream(chunkSize);
         byte[] chunk = new byte[chunkSize];
@@ -431,7 +453,7 @@ public class LibertyRawWsHelper implements Runnable {
             int n = Math.min(chunkSize, total - received);
             readFully(chunk, 0, n);
             for (int i = 0; i < n; i++) {
-                chunk[i] = (byte) (chunk[i] ^ mask[(received + i) % 4]);
+                chunk[i] = (byte) (chunk[i] ^ mask[(received + i) & 3]);
             }
             out.write(chunk, 0, n);
             received += n;
@@ -482,8 +504,15 @@ public class LibertyRawWsHelper implements Runnable {
                     }
                 }
                 header[0] = (byte) (0x80 | opcode);
-                writeWire(header, 0, header.length);
-                writeWire(data, 0, data.length);
+                if (length <= 262144) {
+                    byte[] combined = new byte[header.length + length];
+                    System.arraycopy(header, 0, combined, 0, header.length);
+                    if (length > 0) System.arraycopy(data, 0, combined, header.length, length);
+                    writeWire(combined, 0, combined.length);
+                } else {
+                    writeWire(header, 0, header.length);
+                    writeWire(data, 0, data.length);
+                }
             } catch (Throwable t) {
                 closeConnection();
             }

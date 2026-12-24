@@ -50,14 +50,14 @@ class NoOneBootstrapProtocolTest {
                 transferId, 0, 2, Arrays.copyOf(compressed, split), compressed.length, true);
         byte[] firstResponse = NoOneBootstrapFixture.invoke(adapter, first);
         assertEquals(0x21, firstResponse[3] & 255);
-        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 3, 0, 0, 1},
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 0, 0, 1},
                 NoOneBootstrapFixture.decryptResponse(firstResponse, PSK, SITE_BASE_ID));
         assertNull(NoOneBootstrapFixture.connector(adapter));
         byte[] last = NoOneBootstrapFixture.stageFrame(PSK, SITE_BASE_ID, renamed, className,
                 transferId, 1, 2, Arrays.copyOfRange(compressed, split, compressed.length), compressed.length, true);
         byte[] lastResponse = NoOneBootstrapFixture.invoke(adapter, last);
         assertEquals(0x21, lastResponse[3] & 255);
-        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 3, 1, 0, 0},
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0},
                 NoOneBootstrapFixture.decryptResponse(lastResponse, PSK, SITE_BASE_ID));
         Object connector = NoOneBootstrapFixture.connector(adapter);
         assertNotNull(connector);

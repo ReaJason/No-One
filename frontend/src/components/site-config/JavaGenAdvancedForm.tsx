@@ -1221,7 +1221,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
               label={t('modal.javagen_shell_tool_noone')}
               badge={
                 <span className="shrink-0 rounded-sm bg-primary/10 px-1 py-0 font-mono text-[10px] font-medium text-primary">
-                  NNEP/3.0
+                  NNEP/4.0
                 </span>
               }
               description={t('modal.javagen_shell_tool_noone_desc')}

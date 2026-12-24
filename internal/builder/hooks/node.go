@@ -344,7 +344,7 @@ async function nnFrame(wire){
 if(connector&&!(wire[3]&32))return connector.handleInboundFrameAsync(wire,now());
 const request=nnDecrypt(wire);if(!request)return null;
 if(request.flags&32)return nnStage(request);
-const plain=Buffer.alloc(24);plain.write('NNBS\x03',0,'latin1');plain[5]=3;plain[6]=5;plain.writeUInt32BE(262144,12);bootID.copy(plain,16);
+const plain=Buffer.alloc(24);plain.write('NNBS\x04',0,'latin1');plain[5]=3;plain[6]=5;plain.writeUInt32BE(262144,12);bootID.copy(plain,16);
 return nnSeal(request,49,plain);
 }
 function nnWrap(next,previous,server){

@@ -92,6 +92,8 @@ type EndpointConfig struct {
 	EndpointID        [envelope.EndpointIDSize]byte
 	PreferredSuites   []envelope.CipherSuite
 	DuplexConcurrency int
+	LocalMuxHello     []byte
+	PolicyPayload     []byte
 	OnBootstrap       func(epID [envelope.EndpointIDSize]byte, stubBootID [8]byte)
 }
 
@@ -100,11 +102,14 @@ type UnaryCarrier interface {
 	CloseIdleConnections()
 }
 
-// DialedStream bundles a connected FrameTransport with its negotiated NNEP/3.0 SessionCodec.
+// DialedStream bundles a connected FrameTransport with its negotiated NNEP/4.0 SessionCodec.
 type DialedStream struct {
-	Transport mux.FrameTransport
-	Codec     *envelope.SessionCodec
-	Suite     envelope.CipherSuite
+	Transport      mux.FrameTransport
+	Codec          *envelope.SessionCodec
+	Suite          envelope.CipherSuite
+	PeerMuxHello   *mux.MuxHello
+	PolicyEpoch    uint16
+	HasPolicyEpoch bool
 }
 
 type StreamCarrier interface {
@@ -353,7 +358,7 @@ func buildUpgradeAuthValue(keys envelope.DerivedKeys, epID [envelope.EndpointIDS
 	return base64.RawURLEncoding.EncodeToString(wire), nil
 }
 
-func buildSessionOpenFrame(keys envelope.DerivedKeys, epID [envelope.EndpointIDSize]byte, suites []envelope.CipherSuite, now time.Time) (wire []byte, clientSalt [envelope.SessionSaltSize]byte, traceID [envelope.TraceIDSize]byte, err error) {
+func buildSessionOpenFrame(keys envelope.DerivedKeys, epID [envelope.EndpointIDSize]byte, suites []envelope.CipherSuite, localMuxHello, policyPayload []byte, now time.Time) (wire []byte, clientSalt [envelope.SessionSaltSize]byte, traceID [envelope.TraceIDSize]byte, err error) {
 	if _, err = rand.Read(clientSalt[:]); err != nil {
 		return nil, clientSalt, traceID, err
 	}
@@ -366,8 +371,10 @@ func buildSessionOpenFrame(keys envelope.DerivedKeys, epID [envelope.EndpointIDS
 	}
 	effSuites := effectivePreferredSuites(suites)
 	plain, err := handshake.EncodeSessionOpenRequest(handshake.SessionOpenRequest{
-		Suites:     effSuites,
-		ClientSalt: clientSalt,
+		Suites:        effSuites,
+		ClientSalt:    clientSalt,
+		MuxHello:      localMuxHello,
+		PolicyPayload: policyPayload,
 	})
 	if err != nil {
 		return nil, clientSalt, traceID, err
@@ -385,42 +392,64 @@ func buildSessionOpenFrame(keys envelope.DerivedKeys, epID [envelope.EndpointIDS
 	return wire, clientSalt, traceID, nil
 }
 
-func completeSessionOpenResponse(keys envelope.DerivedKeys, respWire []byte, clientSalt [envelope.SessionSaltSize]byte, expectedTrace [envelope.TraceIDSize]byte, proposedSuites []envelope.CipherSuite, now time.Time) (*envelope.SessionCodec, envelope.CipherSuite, error) {
+type sessionOpenResult struct {
+	codec          *envelope.SessionCodec
+	suite          envelope.CipherSuite
+	peerHello      *mux.MuxHello
+	policyEpoch    uint16
+	hasPolicyEpoch bool
+}
+
+func completeSessionOpenResponse(keys envelope.DerivedKeys, respWire []byte, clientSalt [envelope.SessionSaltSize]byte, expectedTrace [envelope.TraceIDSize]byte, proposedSuites []envelope.CipherSuite, now time.Time) (sessionOpenResult, error) {
 	hdr, plain, err := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{
 		ExpectResponse:     true,
 		NowUnix:            uint32(now.Unix()),
 		SkipTimestampCheck: true,
 	})
 	if err != nil {
-		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: "invalid NNEP/3.0 session_open response frame", Err: err}
+		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: "invalid NNEP/4.0 session_open response frame", Err: err}
 	}
 	if hdr.Mode != envelope.ModeHandshake || (hdr.Flags&envelope.FlagResponse) == 0 {
-		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: "unexpected NNEP/3.0 session_open response mode"}
+		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: "unexpected NNEP/4.0 session_open response mode"}
 	}
 	var zeroTrace [envelope.TraceIDSize]byte
 	if expectedTrace != zeroTrace && hdr.TraceID != zeroTrace && hdr.TraceID != expectedTrace {
-		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: "NNEP/3.0 session_open trace_id mismatch"}
+		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: "NNEP/4.0 session_open trace_id mismatch"}
 	}
 	resp, err := handshake.DecodeSessionOpenResponse(plain)
 	if err != nil {
-		return nil, 0, &TransportError{Code: ErrCodeUpgradeRejected, Message: err.Error(), Err: err}
+		return sessionOpenResult{}, &TransportError{Code: ErrCodeUpgradeRejected, Message: err.Error(), Err: err}
 	}
 	effProposed := effectivePreferredSuites(proposedSuites)
 	if !slices.Contains(effProposed, resp.Suite) {
-		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("endpoint selected unproposed cipher suite 0x%02x", uint8(resp.Suite))}
+		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("endpoint selected unproposed cipher suite 0x%02x", uint8(resp.Suite))}
 	}
 	if !slices.Contains(effProposed, hdr.CipherSuite) {
-		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("endpoint replied with unproposed outer cipher suite 0x%02x", uint8(hdr.CipherSuite))}
+		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("endpoint replied with unproposed outer cipher suite 0x%02x", uint8(hdr.CipherSuite))}
+	}
+	var peerHello *mux.MuxHello
+	if len(resp.MuxHello) > 0 {
+		decodedHello, decErr := mux.DecodeMuxHello(resp.MuxHello)
+		if decErr != nil {
+			return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: decErr.Error(), Err: decErr}
+		}
+		peerHello = &decodedHello
 	}
 	sessKeys, err := envelope.DeriveSessionKeys(keys.PRK, resp.Suite, clientSalt, resp.ServerSalt)
 	if err != nil {
-		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: err.Error(), Err: err}
+		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: err.Error(), Err: err}
 	}
 	codec, err := envelope.NewSessionCodec(sessKeys, true)
 	if err != nil {
-		return nil, 0, &TransportError{Code: ErrCodeProtocolError, Message: err.Error(), Err: err}
+		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: err.Error(), Err: err}
 	}
-	return codec, resp.Suite, nil
+	return sessionOpenResult{
+		codec:          codec,
+		suite:          resp.Suite,
+		peerHello:      peerHello,
+		policyEpoch:    resp.PolicyEpoch,
+		hasPolicyEpoch: resp.HasPolicyEpoch,
+	}, nil
 }
 
 func applyProfileGateHeadersAndQuery(hdrs http.Header, query url.Values, cfg EndpointConfig) {

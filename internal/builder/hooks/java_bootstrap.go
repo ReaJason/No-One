@@ -32,7 +32,7 @@ nnSite = nnHexToBytes(NN_SITE_BASE_ID_HEX);
 nnPRK = nnHmac(nnSite, nnPsk, nnPsk.length);
 String[] labels = new String[]{"magic", "c2e/enc", "c2e/mac", "e2c/enc", "e2c/mac"};
 for (int i = 0; i < labels.length; i++) {
-byte[] lb = nnUTF8Bytes("nnep3/" + labels[i] + "\u0001");
+byte[] lb = nnUTF8Bytes("nnep4/" + labels[i] + "\u0001");
 nnKeys[i] = nnHmac(nnPRK, lb, lb.length);
 }
 nnKeys[0] = nnSlice(nnKeys[0], 0, 2);
@@ -88,7 +88,7 @@ private static Object[] nnUnpackStub(byte[] wire) throws Exception {
 nnInitStub();
 if (wire.length < 64 || wire.length > NN_MAX_WIRE_FRAME || wire[0] != nnKeys[0][0] || wire[1] != nnKeys[0][1]) return null;
 int ver = (wire[2] & 255) >>> 4, mode = wire[2] & 15, flags = wire[3] & 255, suite = wire[4] & 255;
-if (ver != 3 || mode > 8 || (flags & 1) != 0 || (suite != 1 && suite != 2) || !java.security.MessageDigest.isEqual(nnSlice(wire, 8, 20), nnSite)) return null;
+if (ver != 4 || mode > 8 || (flags & 1) != 0 || (suite != 1 && suite != 2) || !java.security.MessageDigest.isEqual(nnSlice(wire, 8, 20), nnSite)) return null;
 int length = ((wire[5] & 255) << 16) | ((wire[6] & 255) << 8) | (wire[7] & 255);
 if (length < 0 || length > 1048576 || length != wire.length - 64) return null;
 long skew = System.currentTimeMillis() / 1000L - (nnReadInt(wire, 24) & 0xffffffffL);
@@ -113,7 +113,7 @@ nnRandom.nextBytes(nonce);
 nnWriteInt(nonce, 0, (int) (System.currentTimeMillis() / 1000L));
 out[0] = nnKeys[0][0];
 out[1] = nnKeys[0][1];
-out[2] = (byte) (0x30 | (mode & 15));
+out[2] = (byte) (0x40 | (mode & 15));
 out[3] = (byte) flags;
 out[4] = (byte) suite;
 out[5] = (byte) (plain.length >>> 16);
@@ -137,14 +137,14 @@ return out;
 private static byte[] nnError(Object[] request, String code) throws Exception {
 byte[] msg = nnUTF8Bytes(code), plain = new byte[6 + msg.length];
 nnWriteInt(plain, 0, 0x4e4e4253);
-plain[4] = 3;
+plain[4] = 4;
 plain[5] = (byte) 0xff;
 System.arraycopy(msg, 0, plain, 6, msg.length);
 return nnPackStub(0, 0x31, request, plain);
 }
 
 private static byte[] nnAck(Object[] request, int status, int next) throws Exception {
-byte[] plain = new byte[]{'N', 'N', 'B', 'S', 3, (byte) status, (byte) (next >>> 8), (byte) next};
+byte[] plain = new byte[]{'N', 'N', 'B', 'S', 4, (byte) status, (byte) (next >>> 8), (byte) next};
 return nnPackStub(0, 0x21, request, plain);
 }
 
@@ -182,7 +182,7 @@ nnPsk, nnSite, Integer.valueOf(flags), nnHostHook(application));
 }
 
 private static byte[] nnStage(Object[] request, byte[] plain, Object servletRequest, ServletContext application) throws Exception {
-if (plain.length < 56 || nnReadInt(plain, 0) != 0x4e4e4253 || plain[4] != 3) return nnError(request, "chunk_invalid");
+if (plain.length < 56 || nnReadInt(plain, 0) != 0x4e4e4253 || plain[4] != 4) return nnError(request, "chunk_invalid");
 int operation = plain[5] & 255, compression = plain[6] & 255, metadataLength = plain[7] & 255;
 int meta = nnReadInt(plain, 16), index = meta >>> 16, total = meta & 65535, length = nnReadInt(plain, 20);
 if (total < 1 || total > 64 || index >= total || length < 1 || length > 262144 || metadataLength < 1 || metadataLength > 128
@@ -251,7 +251,7 @@ Object[] request = nnUnpackStub(wire);
 if (request == null) return null;
 if ((((Integer) request[1]).intValue() & 0x20) != 0) return nnStage(request, (byte[]) request[4], servletRequest, application);
 byte[] challenge = new byte[24];
-System.arraycopy(nnUTF8Bytes("NNBS\u0003"), 0, challenge, 0, 5);
+System.arraycopy(nnUTF8Bytes("NNBS\u0004"), 0, challenge, 0, 5);
 challenge[5] = 1;
 challenge[6] = 5;
 nnWriteInt(challenge, 8, (nnJakartaRequest(servletRequest.getClass()) ? NN_TRACK_JAKARTA_JSP : NN_TRACK_JSP) | nnJdkFlags());

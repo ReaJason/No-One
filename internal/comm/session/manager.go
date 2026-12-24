@@ -543,10 +543,77 @@ func (s *endpointSession) observeEndpoint(epID [envelope.EndpointIDSize]byte, bo
 	}
 }
 
+func (s *endpointSession) supportsStatelessGzip() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.caps != nil && s.caps.Capabilities.GzipSupported
+}
+
+func (s *endpointSession) recordHandshakeCapabilities(epID [envelope.EndpointIDSize]byte, suite envelope.CipherSuite, completedEpoch uint64, ec *handshake.EndpointCapabilities) *handshake.EndpointCapabilities {
+	now := s.mgr.nowFunc()
+	s.observeEndpoint(epID, ec.BootInstanceID, now)
+	s.instances.SetStreamStaged(epID, ec.Capabilities.StreamStaged, now)
+	if s.instances.BootInstanceID(epID) == ec.BootInstanceID {
+		for _, cp := range ec.CachedPlugins {
+			if idx := lastIndexByte(cp, '@'); idx > 0 && idx < len(cp)-1 {
+				s.instances.ObserveRemotePlugin(epID, cp[:idx], cp[idx+1:], now)
+			}
+		}
+	}
+
+	s.mu.Lock()
+	if s.resetEpoch == completedEpoch {
+		s.endpointID = epID
+		if envelope.ValidCipherSuite(suite) {
+			s.activeSuite = suite
+		}
+		s.caps = ec.Clone()
+		s.preferredSuites = selectNegotiatedSuites(s.preferredSuites, ec.Capabilities.CipherSuites, suite)
+		s.cfg.PreferredSuites = append([]envelope.CipherSuite(nil), s.preferredSuites...)
+	}
+	snap := ec.Clone()
+	s.mu.Unlock()
+	return snap
+}
+
 func (s *endpointSession) Handshake(ctx context.Context) (*handshake.EndpointCapabilities, error) {
 	if s.isRevoked() {
 		return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
 	}
+
+	s.mu.Lock()
+	activeMux := s.muxSess
+	epID := s.endpointID
+	startEpoch := s.resetEpoch
+	s.mu.Unlock()
+
+	// Fast path: probe over active NNEP/4.0 mux StreamID=0 in 1 RTT without opening a new TCP/WS connection.
+	if activeMux != nil && !activeMux.IsClosed() {
+		muxReq, encErr := ntlv.EncodeMap(map[string]any{
+			"op":  "handshake",
+			"ver": int32(envelope.ProtocolVer),
+		})
+		if encErr == nil {
+			_, respPlain, muxErr := activeMux.ExchangeUnary(ctx, envelope.ModeUnaryRPC, 0, muxReq)
+			if muxErr == nil {
+				if ec, decErr := handshake.DecodeResponse(respPlain); decErr == nil && ec.Runtime.Language != "" {
+					return s.recordHandshakeCapabilities(epID, activeMux.CipherSuite(), startEpoch, ec), nil
+				}
+			} else {
+				if s.isRevoked() || errors.Is(muxErr, mux.ErrSessionRevoked) {
+					return nil, &SessionError{Code: ErrCodeSiteRevoked, Message: "site has been revoked"}
+				}
+				if ctx.Err() != nil {
+					return nil, normalizeTransportError(ctx.Err())
+				}
+				s.closeMuxIf(activeMux)
+				if s.unary == nil {
+					return nil, normalizeTransportError(muxErr)
+				}
+			}
+		}
+	}
+
 	reqBytes, err := handshake.EncodeRequest()
 	if err != nil {
 		return nil, err
@@ -562,31 +629,7 @@ func (s *endpointSession) Handshake(ctx context.Context) (*handshake.EndpointCap
 	if err != nil {
 		return nil, err
 	}
-
-	now := s.mgr.nowFunc()
-	s.observeEndpoint(respHdr.EndpointID, ec.BootInstanceID, now)
-	s.instances.SetStreamStaged(respHdr.EndpointID, ec.Capabilities.StreamStaged, now)
-	if s.instances.BootInstanceID(respHdr.EndpointID) == ec.BootInstanceID {
-		for _, cp := range ec.CachedPlugins {
-			if idx := lastIndexByte(cp, '@'); idx > 0 && idx < len(cp)-1 {
-				s.instances.ObserveRemotePlugin(respHdr.EndpointID, cp[:idx], cp[idx+1:], now)
-			}
-		}
-	}
-
-	s.mu.Lock()
-	if s.resetEpoch == completedEpoch {
-		s.endpointID = respHdr.EndpointID
-		if envelope.ValidCipherSuite(respHdr.CipherSuite) {
-			s.activeSuite = respHdr.CipherSuite
-		}
-		s.caps = ec.Clone()
-		s.preferredSuites = selectNegotiatedSuites(s.preferredSuites, ec.Capabilities.CipherSuites, respHdr.CipherSuite)
-		s.cfg.PreferredSuites = append([]envelope.CipherSuite(nil), s.preferredSuites...)
-	}
-	snap := ec.Clone()
-	s.mu.Unlock()
-	return snap, nil
+	return s.recordHandshakeCapabilities(respHdr.EndpointID, respHdr.CipherSuite, completedEpoch, ec), nil
 }
 
 func (s *endpointSession) OpenStream(ctx context.Context, target string, args map[string]any) (*mux.Stream, error) {
@@ -631,7 +674,7 @@ func (s *endpointSession) OpenStream(ctx context.Context, target string, args ma
 }
 
 // EnsureStreamSession unifies manual transport upgrade and tunnel hop session preparation.
-// It performs singleflight idempotent staging, persistent NNEP/3.0 carrier dial, MUX_HELLO
+// It performs singleflight idempotent staging, persistent NNEP/4.0 carrier dial, MUX_HELLO
 // negotiation, optional POLICY_SYNC push, and automatic re-staging on BootInstanceID change.
 func (s *endpointSession) EnsureStreamSession(ctx context.Context, opts EnsureStreamOptions) (*mux.Session, handshake.TransportMode, error) {
 	s.upgradeMu.Lock()
@@ -762,7 +805,11 @@ func (s *endpointSession) dialMuxSessionLocked(ctx context.Context, caps *handsh
 	var capacityRejected bool
 	attemptTimeout := s.streamAttemptTimeout()
 	for _, mode := range candidates {
-		sc, err := s.buildStreamCarrier(mode, epID, caps)
+		modeHello := localHello
+		if mode == handshake.TransportWebSocket && opts.LocalHello == nil {
+			modeHello.Flags |= mux.MuxHelloFlagCoalescedFrames
+		}
+		sc, err := s.buildStreamCarrier(mode, epID, caps, modeHello.Encode(), opts.PolicyPayload)
 		if err != nil {
 			lastErr = err
 			continue
@@ -797,7 +844,7 @@ func (s *endpointSession) dialMuxSessionLocked(ctx context.Context, caps *handsh
 		muxSess, err := mux.NewSession(dialed.Transport, mux.Config{
 			Role:              mux.RoleClient,
 			Codec:             dialed.Codec,
-			LocalHello:        &localHello,
+			LocalHello:        &modeHello,
 			CarrierMaxFrame:   sc.MaxFrameBytes(),
 			IdleTimeout:       idleTimeout,
 			KeepaliveInterval: mux.DefaultKeepaliveInterval,
@@ -811,18 +858,24 @@ func (s *endpointSession) dialMuxSessionLocked(ctx context.Context, caps *handsh
 			continue
 		}
 
-		helloCtx, cancelHello := context.WithTimeout(ctx, attemptTimeout)
-		effHello, helloErr := muxSess.ExchangeMuxHello(helloCtx, localHello)
-		cancelHello()
-		if helloErr != nil {
-			_ = muxSess.Close()
-			lastErr = helloErr
-			if opts.RecordCooldown && ctx.Err() == nil {
-				s.mu.Lock()
-				s.cooldowns.Block(mode, s.mgr.nowFunc().Add(s.mgr.proxyCooldownTTL))
-				s.mu.Unlock()
+		var effHello mux.MuxHello
+		if dialed.PeerMuxHello != nil {
+			effHello = muxSess.ApplyInlineMuxHello(modeHello, *dialed.PeerMuxHello)
+		} else {
+			helloCtx, cancelHello := context.WithTimeout(ctx, attemptTimeout)
+			var helloErr error
+			effHello, helloErr = muxSess.ExchangeMuxHello(helloCtx, modeHello)
+			cancelHello()
+			if helloErr != nil {
+				_ = muxSess.Close()
+				lastErr = helloErr
+				if opts.RecordCooldown && ctx.Err() == nil {
+					s.mu.Lock()
+					s.cooldowns.Block(mode, s.mgr.nowFunc().Add(s.mgr.proxyCooldownTTL))
+					s.mu.Unlock()
+				}
+				continue
 			}
-			continue
 		}
 
 		if opts.RequireTunnel && !effHello.TunnelSupported() {
@@ -834,7 +887,9 @@ func (s *endpointSession) dialMuxSessionLocked(ctx context.Context, caps *handsh
 		}
 
 		if len(opts.PolicyPayload) > 0 {
-			if _, pErr := muxSess.SendPolicySync(ctx, opts.PolicyPayload); pErr != nil {
+			if dialed.HasPolicyEpoch {
+				muxSess.SetAppliedPolicyEpoch(dialed.PolicyEpoch)
+			} else if _, pErr := muxSess.SendPolicySync(ctx, opts.PolicyPayload); pErr != nil {
 				_ = muxSess.Close()
 				return nil, handshake.TransportUnaryHTTP, pErr
 			}
@@ -1041,13 +1096,15 @@ func validatePreferredStreamMode(mode handshake.TransportMode) error {
 	return &SessionError{Code: ErrCodeStreamUnsupported, Message: fmt.Sprintf("unsupported preferred stream transport %q", mode)}
 }
 
-func (s *endpointSession) buildStreamCarrier(mode handshake.TransportMode, epID [envelope.EndpointIDSize]byte, caps *handshake.EndpointCapabilities) (carrier.StreamCarrier, error) {
+func (s *endpointSession) buildStreamCarrier(mode handshake.TransportMode, epID [envelope.EndpointIDSize]byte, caps *handshake.EndpointCapabilities, localMuxHello, policyPayload []byte) (carrier.StreamCarrier, error) {
 	s.mu.Lock()
 	cfg := s.cfg
 	activeSuite := s.activeSuite
 	s.mu.Unlock()
 	cfg.EndpointID = epID
 	cfg.Stack = s.stack
+	cfg.LocalMuxHello = localMuxHello
+	cfg.PolicyPayload = policyPayload
 	cfg.PreferredSuites = prioritizeCipherSuite(cfg.PreferredSuites, activeSuite)
 	if caps != nil && len(caps.Capabilities.CipherSuites) > 0 {
 		suites := make([]envelope.CipherSuite, 0, len(caps.Capabilities.CipherSuites))
@@ -1180,7 +1237,7 @@ func (s *endpointSession) exchangeRawWithCarrier(ctx context.Context, mode, flag
 		candidates = []envelope.CipherSuite{suite}
 	}
 
-	// StreamID=0 UnaryRPC over persistent NNEP/3.0 mux session (mode 0x0 only; ModeHandshake uses stateless unary).
+	// StreamID=0 UnaryRPC over persistent NNEP/4.0 mux session.
 	if activeMux != nil && !activeMux.IsClosed() && !unaryOnly && mode == envelope.ModeUnaryRPC {
 		var sessFlags uint8
 		if flags&envelope.FlagGzip != 0 {
@@ -1222,6 +1279,15 @@ func (s *endpointSession) exchangeRawWithCarrier(ctx context.Context, mode, flag
 		return envelope.Header{}, nil, errors.New("session: unary carrier not configured")
 	}
 
+	sendFlags := flags
+	sendPlain := plaintext
+	if mode == envelope.ModeUnaryRPC && (sendFlags&(envelope.FlagBootstrap|envelope.FlagGzip)) == 0 && len(sendPlain) >= envelope.MinGzipBytes && s.supportsStatelessGzip() {
+		if comp, ok := envelope.TryCompressGzipAdaptive(sendPlain); ok {
+			sendPlain = comp
+			sendFlags |= envelope.FlagGzip
+		}
+	}
+
 	nowUnix := uint32(s.mgr.nowFunc().Unix())
 	var (
 		respWire []byte
@@ -1239,12 +1305,12 @@ func (s *endpointSession) exchangeRawWithCarrier(ctx context.Context, mode, flag
 		}
 		reqWire, pErr := envelope.PackFrame(s.keys, envelope.Header{
 			Mode:        mode,
-			Flags:       flags,
+			Flags:       sendFlags,
 			CipherSuite: candidate,
 			EndpointID:  epID,
 			Nonce:       nonce,
 			TraceID:     traceID,
-		}, plaintext)
+		}, sendPlain)
 		if pErr != nil {
 			return envelope.Header{}, nil, pErr
 		}
@@ -1274,6 +1340,13 @@ func (s *endpointSession) exchangeRawWithCarrier(ctx context.Context, mode, flag
 	}
 	if respHdr.TraceID != traceID {
 		return envelope.Header{}, nil, errors.New("session: response trace_id mismatch")
+	}
+	if (respHdr.Flags&envelope.FlagGzip) != 0 && (respHdr.Flags&envelope.FlagBootstrap) == 0 && len(respPlain) > 0 {
+		decomp, gErr := envelope.DecompressGzipLimited(respPlain, envelope.MaxFramePayloadBytes)
+		if gErr != nil {
+			return envelope.Header{}, nil, gErr
+		}
+		respPlain = decomp
 	}
 	if !suiteLocked {
 		confirmed := suite

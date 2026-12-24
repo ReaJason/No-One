@@ -1,3 +1,4 @@
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.ByteBuffer;
@@ -12,12 +13,13 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.zip.GZIPInputStream;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
-/** NNEP/3.0 JDK 8+ microkernel HTTP core connector (suite 0x01 AES-128-GCM in-place). */
+/** NNEP/4.0 JDK 8+ microkernel HTTP core connector (suite 0x01 AES-128-GCM in-place). */
 @SuppressWarnings({"unchecked", "rawtypes"})
 public final class NoOneConnector_j8 extends ClassLoader {
     public static final int FLAG_RESPONSE = 0x01;
@@ -64,9 +66,9 @@ public final class NoOneConnector_j8 extends ClassLoader {
         if (sid.length != 12) throw new IllegalArgumentException();
         siteBaseId = sid.clone();
         prk = hmacSha256(siteBaseId, psk);
-        magic = Arrays.copyOf(hmacSha256(prk, "nnep3/magic\u0001".getBytes(StandardCharsets.UTF_8)), 2);
-        c2eEncSpec = new SecretKeySpec(Arrays.copyOf(hmacSha256(prk, "nnep3/c2e/enc\u0001".getBytes(StandardCharsets.UTF_8)), 16), "AES");
-        e2cEncSpec = new SecretKeySpec(Arrays.copyOf(hmacSha256(prk, "nnep3/e2c/enc\u0001".getBytes(StandardCharsets.UTF_8)), 16), "AES");
+        magic = Arrays.copyOf(hmacSha256(prk, "nnep4/magic\u0001".getBytes(StandardCharsets.UTF_8)), 2);
+        c2eEncSpec = new SecretKeySpec(Arrays.copyOf(hmacSha256(prk, "nnep4/c2e/enc\u0001".getBytes(StandardCharsets.UTF_8)), 16), "AES");
+        e2cEncSpec = new SecretKeySpec(Arrays.copyOf(hmacSha256(prk, "nnep4/e2c/enc\u0001".getBytes(StandardCharsets.UTF_8)), 16), "AES");
         rng = new SecureRandom();
         endpointId = new byte[16];
         rng.nextBytes(endpointId);
@@ -124,7 +126,7 @@ public final class NoOneConnector_j8 extends ClassLoader {
                 int[] ns = {16, 32, 12, 16, 32, 12};
                 Object[] k = new Object[6];
                 for (int i = 0; i < 6; i++) {
-                    byte[] lb = ("nnep3/sess/" + ls[i]).getBytes(StandardCharsets.UTF_8);
+                    byte[] lb = ("nnep4/sess/" + ls[i]).getBytes(StandardCharsets.UTF_8);
                     byte[] m = new byte[lb.length + 32];
                     System.arraycopy(lb, 0, m, 0, lb.length);
                     System.arraycopy(cs, 0, m, lb.length, 16);
@@ -217,7 +219,7 @@ public final class NoOneConnector_j8 extends ClassLoader {
     }
 
     private Object[] unpackFrame(byte[] wire, boolean expectResp, int now, boolean recReplay) {
-        if (wire == null || wire.length < 64 || wire[0] != magic[0] || wire[1] != magic[1] || ((wire[2] >>> 4) & 15) != 3) return null;
+        if (wire == null || wire.length < 64 || wire[0] != magic[0] || wire[1] != magic[1] || ((wire[2] >>> 4) & 15) != 4) return null;
         int mode = wire[2] & 15, flags = wire[3] & 255;
         int plen = ((wire[5] & 255) << 16) | ((wire[6] & 255) << 8) | (wire[7] & 255);
         if (mode > 8 || (((flags & 1) != 0) != expectResp) || (wire[4] & 255) != 1 || plen > 1048576 || plen != wire.length - 64
@@ -252,7 +254,21 @@ public final class NoOneConnector_j8 extends ClassLoader {
                 replayCache.put(key, Boolean.TRUE);
             }
         }
+        if ((flags & 8) != 0 && plain.length > 0 && (plain = gunzip(plain)) == null) return null;
         return new Object[]{Integer.valueOf(mode), Integer.valueOf(flags), plain, Arrays.copyOfRange(wire, 36, 48), Long.valueOf(0L), nonce, Integer.valueOf(1)};
+    }
+
+    private static byte[] gunzip(byte[] d) {
+        try {
+            GZIPInputStream g = new GZIPInputStream(new ByteArrayInputStream(d));
+            ByteArrayOutputStream o = new ByteArrayOutputStream();
+            byte[] b = new byte[4096];
+            for (int n, t = 0; (n = g.read(b)) >= 0; o.write(b, 0, n)) if ((t += n) > 1048576) { g.close(); return null; }
+            g.close();
+            return o.toByteArray();
+        } catch (Throwable x) {
+            return null;
+        }
     }
 
     private byte[] packFrame(int mode, int flags, byte[] traceId, byte[] nonce, byte[] plain) {
@@ -265,7 +281,7 @@ public final class NoOneConnector_j8 extends ClassLoader {
         if (work == null) work = ByteBuffer.allocate(Math.max(POOL_CAP, total));
         try {
             byte[] arr = work.array();
-            arr[0] = magic[0]; arr[1] = magic[1]; arr[2] = (byte) (48 | (mode & 15)); arr[3] = (byte) flags; arr[4] = 1;
+            arr[0] = magic[0]; arr[1] = magic[1]; arr[2] = (byte) (64 | (mode & 15)); arr[3] = (byte) flags; arr[4] = 1;
             arr[5] = (byte) (plen >>> 16); arr[6] = (byte) (plen >>> 8); arr[7] = (byte) plen;
             System.arraycopy(endpointId, 0, arr, 8, 16);
             System.arraycopy(nonce, 0, arr, 24, 12);
@@ -315,12 +331,13 @@ public final class NoOneConnector_j8 extends ClassLoader {
         c.put("stream_staged", Boolean.valueOf(muxEngine != null));
         c.put("host_track", hostTrack());
         c.put("runtime_tier", (runtimeFlags & 0x0200) != 0 ? "java11+" : "java8");
+        c.put("gzip_supported", Boolean.TRUE);
         c.put("cipher_suites", Arrays.asList(Integer.valueOf(1)));
         return c;
     }
 
     private Map handshake(Map req) {
-        if (req != null && lng(req.get("ver"), 0L) != 3) return err("version_mismatch", null);
+        if (req != null && lng(req.get("ver"), 0L) != 4) return err("version_mismatch", null);
         Map r = okResp(), rt = runtimeInfo(), lim = new LinkedHashMap();
         rt.put("worker_model", "resident");
         r.put("runtime", rt);
@@ -340,6 +357,7 @@ public final class NoOneConnector_j8 extends ClassLoader {
 
     private Map dispatch(Map req) {
         String op = str(req.get("op"));
+        if ("handshake".equals(op)) return handshake(req);
         if ("ping".equals(op)) { Map o = okResp(); o.put("pong", "1"); return o; }
         if ("echo".equals(op)) {
             Map o = okResp();
@@ -353,47 +371,44 @@ public final class NoOneConnector_j8 extends ClassLoader {
         return err("unknown_op", null);
     }
 
+    private void unstageLocked() {
+        Object prev = muxEngine;
+        muxEngine = null; stagedMuxSha = null; stagedBridgeSha = null;
+        if (prev != null) try { prev.equals(new Object[]{"mux_shutdown"}); } catch (Throwable ignored) {}
+        if (hostHook != null) try { hostHook.equals(new Object[]{"uninstall_bridge"}); } catch (Throwable ignored) {}
+    }
+
     private Map handleTransport(String op, Map req) {
         if ("transport_unstage".equals(op)) {
+            synchronized (transportLock) { unstageLocked(); }
+        } else {
+            byte[] mux = req.get("mux_payload") instanceof byte[] ? (byte[]) req.get("mux_payload") : null;
+            byte[] br = req.get("bridge_payload") instanceof byte[] ? (byte[]) req.get("bridge_payload") : null;
+            if (mux == null || mux.length == 0) return err("stage_failed", "mux_payload");
+            if (mux.length > 262144 || (br != null && br.length > 262144)) return err("payload_too_large", null);
+            byte[] md = sha256(mux), bd = (br != null && br.length > 0) ? sha256(br) : null;
+            Object ms = req.get("mux_sha256"), bs = req.get("bridge_sha256");
+            if (!(ms instanceof byte[]) || !MessageDigest.isEqual((byte[]) ms, md)
+                    || (bd != null && (!(bs instanceof byte[]) || !MessageDigest.isEqual((byte[]) bs, bd)))) return err("digest_mismatch", null);
             synchronized (transportLock) {
-                Object prev = muxEngine;
-                muxEngine = null; stagedMuxSha = null; stagedBridgeSha = null;
-                if (prev != null) try { prev.equals(new Object[]{"mux_shutdown"}); } catch (Throwable ignored) {}
-                if (hostHook != null) try { hostHook.equals(new Object[]{"uninstall_bridge"}); } catch (Throwable ignored) {}
-            }
-            Map r = okResp(), c = buildCaps(); r.put("capabilities", c); r.put("stream_staged", c.get("stream_staged")); return r;
-        }
-        byte[] mux = req.get("mux_payload") instanceof byte[] ? (byte[]) req.get("mux_payload") : null;
-        byte[] br = req.get("bridge_payload") instanceof byte[] ? (byte[]) req.get("bridge_payload") : null;
-        if (mux == null || mux.length == 0) return err("stage_failed", "mux_payload");
-        if (mux.length > 262144 || (br != null && br.length > 262144)) return err("payload_too_large", null);
-        byte[] md = sha256(mux);
-        Object ms = req.get("mux_sha256"), bs = req.get("bridge_sha256");
-        if (!(ms instanceof byte[]) || !MessageDigest.isEqual((byte[]) ms, md)) return err("digest_mismatch", null);
-        byte[] bd = (br != null && br.length > 0) ? sha256(br) : null;
-        if (bd != null && (!(bs instanceof byte[]) || !MessageDigest.isEqual((byte[]) bs, bd))) return err("digest_mismatch", null);
-        synchronized (transportLock) {
-            if (muxEngine != null && MessageDigest.isEqual(stagedMuxSha, md)
-                    && ((stagedBridgeSha == null && bd == null) || (stagedBridgeSha != null && bd != null && MessageDigest.isEqual(stagedBridgeSha, bd)))) {
-                Map r = okResp(), c = buildCaps(); r.put("capabilities", c); r.put("stream_staged", c.get("stream_staged")); return r;
-            }
-            Object prev = muxEngine;
-            muxEngine = null; stagedMuxSha = null; stagedBridgeSha = null;
-            if (prev != null) try { prev.equals(new Object[]{"mux_shutdown"}); } catch (Throwable ignored) {}
-            if (hostHook != null) try { hostHook.equals(new Object[]{"uninstall_bridge"}); } catch (Throwable ignored) {}
-            Object eng = null;
-            boolean brOk = false;
-            try {
-                eng = new NoOneConnector_j8(NoOneConnector_j8.class.getClassLoader()).defineClass(null, mux, 0, mux.length).getDeclaredConstructor().newInstance();
-                if (!eng.equals(new Object[]{"mux_init", this, epochSalt, rng})) throw new IllegalStateException("mux_init");
-                if (bd != null && (hostHook == null || !(brOk = hostHook.equals(new Object[]{"install_bridge", str(req.get("bridge_class")), br, this})))) {
-                    throw new IllegalStateException("bridge");
+                if (muxEngine == null || !MessageDigest.isEqual(stagedMuxSha, md)
+                        || !((stagedBridgeSha == null && bd == null) || (stagedBridgeSha != null && bd != null && MessageDigest.isEqual(stagedBridgeSha, bd)))) {
+                    unstageLocked();
+                    Object eng = null;
+                    boolean brOk = false;
+                    try {
+                        eng = new NoOneConnector_j8(NoOneConnector_j8.class.getClassLoader()).defineClass(null, mux, 0, mux.length).getDeclaredConstructor().newInstance();
+                        if (!eng.equals(new Object[]{"mux_init", this, epochSalt, rng})) throw new IllegalStateException("mux_init");
+                        if (bd != null && (hostHook == null || !(brOk = hostHook.equals(new Object[]{"install_bridge", str(req.get("bridge_class")), br, this})))) {
+                            throw new IllegalStateException("bridge");
+                        }
+                        muxEngine = eng; stagedMuxSha = md; stagedBridgeSha = bd;
+                    } catch (Throwable t) {
+                        if (brOk) try { hostHook.equals(new Object[]{"uninstall_bridge"}); } catch (Throwable ignored) {}
+                        if (eng != null) try { eng.equals(new Object[]{"mux_shutdown"}); } catch (Throwable ignored) {}
+                        return err("stage_failed", t.toString());
+                    }
                 }
-                muxEngine = eng; stagedMuxSha = md; stagedBridgeSha = bd;
-            } catch (Throwable t) {
-                if (brOk) try { hostHook.equals(new Object[]{"uninstall_bridge"}); } catch (Throwable ignored) {}
-                if (eng != null) try { eng.equals(new Object[]{"mux_shutdown"}); } catch (Throwable ignored) {}
-                return err("stage_failed", t.toString());
             }
         }
         Map r = okResp(), c = buildCaps(); r.put("capabilities", c); r.put("stream_staged", c.get("stream_staged")); return r;

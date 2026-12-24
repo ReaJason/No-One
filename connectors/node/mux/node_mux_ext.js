@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const net = require('net');
 const dns = require('dns');
+const zlib = require('zlib');
 
 const STATELESS_MIN = 64;
 const SESS_HDR = 9;
@@ -10,7 +11,8 @@ const TAG_SIZE = 16;
 const SESS_MIN = 25;
 const MAX_FRAME_PAYLOAD = 1048576;
 const MAX_WIRE_FRAME = STATELESS_MIN + MAX_FRAME_PAYLOAD;
-const PROTOCOL_VER = 3;
+const PROTOCOL_VER = 4;
+const COALESCE_MAX_BYTES = 262144;
 
 const SUITE_AES_GCM = 1;
 const SUITE_AES_CTR_HMAC = 2;
@@ -33,6 +35,7 @@ const STATELESS_FLAG_DUPLEX = 0x40;
 const SESS_FLAG_RESP = 0x01;
 const SESS_FLAG_FIN = 0x02;
 const SESS_FLAG_ERR = 0x04;
+const SESS_FLAG_GZIP = 0x08;
 
 const ERR_PROTOCOL = 0x0001;
 const ERR_INVALID_ARG = 0x0002;
@@ -55,23 +58,23 @@ const ERR_POLICY_EPOCH = 0x0016;
 const ERR_WINDOW = 0x0017;
 
 const RUNTIME_TIER_NODE16 = 7;
-const MUX_HELLO_FLAGS = 0x0003; // bit0=tunnel_proxy_supported | bit1=in_place_aead
+const MUX_HELLO_FLAGS = 0x001F;
 const DEF_MAX_TOTAL = 128;
 const DEF_RESERVED_ADMIN = 8;
 const DEF_MAX_TUNNEL = 64;
-const DEF_INIT_WIN = 262144;
-const DEF_MAX_WIN = 2097152;
-const MAX_WIN_HARD = 4194304;
+const DEF_INIT_WIN = 524288;
+const DEF_MAX_WIN = 4194304;
+const MAX_WIN_HARD = 8388608;
 const DEF_SESSION_BUF = 67108864;
 const DEF_MAX_CONNECT = 16;
 const DEF_MAX_CHUNK = 65536;
-const UPLOAD_RECEIVE_WINDOW = 2 * 1024 * 1024;
-const UPLOAD_WINDOW_THRESHOLD = 512 * 1024;
+const UPLOAD_RECEIVE_WINDOW = 4 * 1024 * 1024;
+const UPLOAD_WINDOW_THRESHOLD = 1024 * 1024;
 
 const PUMP_BUDGET_BYTES = 512 * 1024;
 const PUMP_BUDGET_NS = 2000000n;
-const SOCKET_PAUSE_HI = 512 * 1024;
-const SOCKET_RESUME_LO = 256 * 1024;
+const SOCKET_PAUSE_HI = 1024 * 1024;
+const SOCKET_RESUME_LO = 512 * 1024;
 const MAX_RESET_MSG = 8192;
 const DUPLEX_REORDER_CAP = 8;
 const DUPLEX_CLOSE_SEQ = 0xffffffffffffffffn;
@@ -129,6 +132,43 @@ function bool(v) {
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : (v > hi ? hi : v);
+}
+
+const SEEN_BITMAP = new Uint32Array(8);
+function likelyCompressible(buf) {
+  if (!buf || buf.length < 1024) return false;
+  SEEN_BITMAP.fill(0);
+  const mid = (buf.length - 128) >>> 1;
+  for (let i = 0; i < 256; i++) {
+    const v = buf[i < 128 ? i : mid + i - 128];
+    SEEN_BITMAP[v >>> 5] |= 1 << (v & 31);
+  }
+  let distinct = 0;
+  for (let i = 0; i < 8; i++) {
+    let x = SEEN_BITMAP[i] >>> 0;
+    x = x - ((x >>> 1) & 0x55555555);
+    x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+    distinct += (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+  }
+  return distinct <= 136;
+}
+
+function tryGzipAdaptive(buf) {
+  if (!likelyCompressible(buf)) return null;
+  try {
+    const gz = zlib.gzipSync(buf, { level: 1 });
+    return gz.length <= ((buf.length * 85) / 100) ? gz : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function gunzipBounded(buf, maxLen) {
+  try {
+    return { data: zlib.gunzipSync(buf, { maxOutputLength: maxLen }), code: 0 };
+  } catch (err) {
+    return { data: null, code: err && err.code === 'ERR_BUFFER_TOO_LARGE' ? ERR_WINDOW : ERR_PROTOCOL };
+  }
 }
 
 function chooseSuite(rawSuites) {
@@ -578,7 +618,7 @@ async function handleUnaryFrame(wire, nowUnixSec, unpacked) {
   return streamPack(hdr.mode, response.status === 'error' ? STATELESS_FLAG_ERR : 0, hdr.suite, streamNonce(), hdr.traceID, streamEncode(response));
 }
 
-// ---- MuxSession (NNEP/3.0 25B Stateful Frames + 2-Level Fair Time-Sliced Pump) ----
+// ---- MuxSession (NNEP/4.0 25B Stateful Frames + 2-Level Fair Time-Sliced Pump) ----
 
 class MuxSession {
   constructor(id, transport) {
@@ -591,6 +631,8 @@ class MuxSession {
     this.sessionBufUsed = 0;
 
     this.stateful = false;
+    this.peerCoalesce = false;
+    this.peerStreamGzip = false;
     this.sessKeys = null;
     this.sendSeq = 0n;
     this.recvSeq = 0n;
@@ -709,12 +751,36 @@ class MuxSession {
     if (hasCork) this.transport.cork();
     let sentBytes = 0;
     const startNs = process.hrtime.bigint();
+    const coalesce = this.peerCoalesce;
+    let coalesceParts = null;
+    let coalesceBytes = 0;
+    const emitWire = (wire) => {
+      if (!coalesce) {
+        this.transport.write(wire);
+        return;
+      }
+      if (coalesceBytes > 0 && coalesceBytes + wire.length > COALESCE_MAX_BYTES) {
+        this.transport.write(coalesceParts.length === 1 ? coalesceParts[0] : Buffer.concat(coalesceParts, coalesceBytes));
+        coalesceParts = null;
+        coalesceBytes = 0;
+      }
+      if (!coalesceParts) coalesceParts = [];
+      // Copy out of shared activeSlab only if more chunks may reuse slab before flush
+      coalesceParts.push(Buffer.from(wire));
+      coalesceBytes += wire.length;
+    };
     try {
       while (!this.closed) {
         if (this.ctrlQueue.length) {
           const item = this.ctrlQueue.shift();
-          const wire = this._packStateful(item.mode, item.flags, item.streamID, item.plain);
-          this.transport.write(wire);
+          let cflags = item.flags;
+          let cplain = item.plain;
+          if (item.mode === MODE_UNARY && item.streamID === 0 && this.peerStreamGzip && cplain.length >= 1024) {
+            const gz = tryGzipAdaptive(cplain);
+            if (gz) { cplain = gz; cflags |= SESS_FLAG_GZIP; }
+          }
+          const wire = this._packStateful(item.mode, cflags, item.streamID, cplain);
+          emitWire(wire);
           sentBytes += wire.length;
           if (this.isBackpressured()) {
             this._hookDrain();
@@ -737,10 +803,28 @@ class MuxSession {
         const maxTake = Math.min(stream.sendWindow, this.maxChunkBytes, Math.max(1, PUMP_BUDGET_BYTES - sentBytes));
         const chunk = stream.popOutboundChunk(maxTake);
         if (chunk && chunk.length) {
-          const wire = this._packStateful(MODE_DATA, SESS_FLAG_RESP, stream.id, chunk);
-          this.transport.write(wire);
-          sentBytes += wire.length;
-          stream.onChunkSent(chunk.length);
+          const origLen = chunk.length;
+          let payload = chunk;
+          let dflags = SESS_FLAG_RESP;
+          if (this.peerStreamGzip && origLen >= 1024) {
+            if (stream.skipCompressLeft > 0) {
+              stream.skipCompressLeft--;
+            } else {
+              const gz = tryGzipAdaptive(chunk);
+              if (gz) {
+                payload = gz;
+                dflags |= SESS_FLAG_GZIP;
+                stream.incompStreak = 0;
+              } else if ((stream.incompStreak = (stream.incompStreak || 0) + 1) >= 4) {
+                stream.incompStreak = 0;
+                stream.skipCompressLeft = 16;
+              }
+            }
+          }
+          const wire = this._packStateful(MODE_DATA, dflags, stream.id, payload);
+          emitWire(wire);
+          sentBytes += origLen;
+          stream.onChunkSent(origLen);
         }
         if (stream.hasOutboundWork()) {
           this.activeSet.add(stream);
@@ -752,6 +836,9 @@ class MuxSession {
           this._hookDrain();
           break;
         }
+      }
+      if (!this.closed && coalesceBytes > 0 && coalesceParts) {
+        this.transport.write(coalesceParts.length === 1 ? coalesceParts[0] : Buffer.concat(coalesceParts, coalesceBytes));
       }
     } finally {
       if (hasCork) this.transport.uncork();
@@ -773,6 +860,29 @@ class MuxSession {
     if (!this.stateful) {
       return this._handleSessionOpen(unpacked || streamUnpack(wire, now));
     }
+    if (!Buffer.isBuffer(wire) || wire.length < SESS_MIN) {
+      this.close();
+      return false;
+    }
+    let off = 0;
+    while (off < wire.length) {
+      if (off + SESS_MIN > wire.length) {
+        this.close();
+        return false;
+      }
+      const plen = wire.readUInt32BE(off + 5);
+      const total = SESS_MIN + plen;
+      if (plen > MAX_FRAME_PAYLOAD || off + total > wire.length) {
+        this.close();
+        return false;
+      }
+      if (!this._feedSingleFrame(wire.subarray(off, off + total))) return false;
+      off += total;
+    }
+    return true;
+  }
+
+  _feedSingleFrame(wire) {
     const frame = this._unpackStateful(wire);
     if (!frame) {
       this.close();
@@ -788,7 +898,21 @@ class MuxSession {
     const stream = this.streams.get(frame.streamID);
     if (!stream) return true;
     if (frame.mode === MODE_DATA) {
-      if (!stream.receive(frame.plain, Boolean(frame.flags & SESS_FLAG_FIN))) {
+      let data = frame.plain;
+      if ((frame.flags & SESS_FLAG_GZIP) && data.length > 0) {
+        const remCap = Math.min(MAX_FRAME_PAYLOAD, Math.max(0, stream.remainingReceiveWindow()));
+        if (remCap <= 0) {
+          stream.reset(ERR_WINDOW, 'receive window exceeded');
+          return true;
+        }
+        const inf = gunzipBounded(data, remCap);
+        if (!inf.data) {
+          stream.reset(inf.code, 'gzip decompress failed');
+          return true;
+        }
+        data = inf.data;
+      }
+      if (!stream.receive(data, Boolean(frame.flags & SESS_FLAG_FIN))) {
         stream.reset(ERR_WINDOW, 'receive window exceeded');
       }
       return true;
@@ -824,15 +948,32 @@ class MuxSession {
       this.close();
       return false;
     }
-    const serverSalt = crypto.randomBytes(16);
-    const sessKeys = deriveSessionKeys(req.client_salt, serverSalt, suite);
+    const respObj = { status: 'ok', suite, server_salt: crypto.randomBytes(16) };
+    if (Buffer.isBuffer(req.mux_hello) && req.mux_hello.length > 0) {
+      const helloResp = this._applyMuxHello(req.mux_hello);
+      if (!helloResp) {
+        this.close();
+        return false;
+      }
+      respObj.mux_hello = helloResp;
+    }
+    if (Buffer.isBuffer(req.policy) && req.policy.length > 0) {
+      const parsed = PolicyTable.decode(req.policy);
+      if (!parsed) {
+        this.close();
+        return false;
+      }
+      this.policy = parsed;
+      respObj.policy_epoch = parsed.epoch;
+    }
+    const sessKeys = deriveSessionKeys(req.client_salt, respObj.server_salt, suite);
     const respWire = streamPack(
       MODE_HANDSHAKE,
       STATELESS_FLAG_RESP,
       hdr.suite,
       streamNonce(),
       hdr.traceID,
-      streamEncode({ status: 'ok', suite, server_salt: serverSalt })
+      streamEncode(respObj)
     );
     this.transport.write(respWire);
     this.activateSessionKeys(sessKeys);
@@ -852,9 +993,15 @@ class MuxSession {
       return this._handlePolicySync(frame.plain);
     }
     if (frame.mode === MODE_UNARY) {
-      if (frame.plain.length < 5) return false;
-      const reqID = frame.plain.readUInt32BE(0);
-      const req = streamDecode(frame.plain.subarray(4));
+      let plain = frame.plain;
+      if ((frame.flags & SESS_FLAG_GZIP) !== 0) {
+        const inf = gunzipBounded(plain, MAX_FRAME_PAYLOAD + 4);
+        if (!inf.data) return false;
+        plain = inf.data;
+      }
+      if (plain.length < 5) return false;
+      const reqID = plain.readUInt32BE(0);
+      const req = streamDecode(plain.subarray(4));
       if (!req) return false;
       const syntheticHdr = { mode: MODE_UNARY, flags: frame.flags, streamID: 0 };
       const reply = (res) => {
@@ -882,10 +1029,14 @@ class MuxSession {
     return false;
   }
 
-  _handleMuxHello(plain) {
-    if (plain.length !== 29) return false;
+  _applyMuxHello(plain) {
+    if (!Buffer.isBuffer(plain) || plain.length !== 29) return null;
     const ver = plain.readUInt16BE(0);
-    if (ver !== PROTOCOL_VER) return false;
+    if (ver !== PROTOCOL_VER) return null;
+    const peerFlags = plain.readUInt16BE(3);
+    const effFlags = MUX_HELLO_FLAGS & peerFlags;
+    this.peerCoalesce = (this.transport instanceof WebSocketTransport) && ((effFlags & 0x0004) !== 0);
+    this.peerStreamGzip = (effFlags & 0x0010) !== 0;
     const reqMaxTotal = plain.readUInt16BE(5);
     const reqReserved = plain.readUInt16BE(7);
     const reqMaxTunnel = plain.readUInt16BE(9);
@@ -905,7 +1056,7 @@ class MuxSession {
     this.maxConnectConcurrency = clamp(reqMaxConn || DEF_MAX_CONNECT, 1, 64);
     this.maxChunkBytes = clamp(reqMaxChunk || DEF_MAX_CHUNK, 4096, 262144);
 
-    const resp = allocPooled(29);
+    const resp = Buffer.allocUnsafe(29);
     resp.writeUInt16BE(PROTOCOL_VER, 0);
     resp[2] = RUNTIME_TIER_NODE16;
     resp.writeUInt16BE(MUX_HELLO_FLAGS, 3);
@@ -917,6 +1068,12 @@ class MuxSession {
     resp.writeUInt32BE(this.sessionBufferBytes, 19);
     resp.writeUInt16BE(this.maxConnectConcurrency, 23);
     resp.writeUInt32BE(this.maxChunkBytes, 25);
+    return resp;
+  }
+
+  _handleMuxHello(plain) {
+    const resp = this._applyMuxHello(plain);
+    if (!resp) return false;
     return this.sendControl(MODE_HANDSHAKE, 0, 0, resp);
   }
 
@@ -1088,6 +1245,12 @@ class GenericStream {
     this.outbound = [];
     this.outboundBytes = 0;
     this.waiters = new Set();
+    this.incompStreak = 0;
+    this.skipCompressLeft = 0;
+  }
+
+  remainingReceiveWindow() {
+    return this.receiveWindow - (this.readBytes + this.consumed);
   }
 
   signal() {
@@ -1308,6 +1471,12 @@ class TunnelStream {
     this.sendWindow = session.initialWindow;
     this.outbound = [];
     this.outboundBytes = 0;
+    this.incompStreak = 0;
+    this.skipCompressLeft = 0;
+  }
+
+  remainingReceiveWindow() {
+    return this.receiveWindow - (this.inboundBytes + this.consumed);
   }
 
   start() {
@@ -1422,11 +1591,8 @@ class TunnelStream {
       }
       this.connected = true;
       try { sock.setNoDelay(true); } catch (_) {}
-      // Send 4-byte tunnel success prologue
-      const prologue = Buffer.from([0x01, 0x00, 0x00, 0x00]);
-      this.outbound.push(prologue);
-      this.outboundBytes += 4;
-      this.session.enqueueStream(this);
+      // Send 0-byte ModeStreamOpen|SessFlagResponse tunnel open ACK
+      this.session.sendControl(MODE_OPEN, 0, this.id, Buffer.alloc(0));
       this._attachSocket(sock);
       this._flushInbound();
       this._touchIdle();
@@ -1683,7 +1849,15 @@ class WebSocketTransport {
       this.rx.consume(offset);
       const maskKey = this.rx.read(4);
       const payload = Buffer.from(this.rx.read(payloadLen));
-      for (let i = 0; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
+      if (payload.length >= 4) {
+        const m32 = maskKey.readInt32LE(0);
+        const end4 = payload.length - 3;
+        let i = 0;
+        for (; i < end4; i += 4) payload.writeInt32LE(payload.readInt32LE(i) ^ m32, i);
+        for (; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
+      } else {
+        for (let i = 0; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
+      }
       if (opcode === 8) {
         this.gate.write(Buffer.from([0x88, 0]));
         this.close();
@@ -2019,13 +2193,16 @@ function handleBinaryDuplexUplink(wire, res, format) {
   if (!session || !session.stateful) return reject();
   const okResp = () => {
     if (!res.headersSent && !res.destroyed) {
-      const headers = { 'Content-Length': '0', 'Cache-Control': 'no-store' };
+      const isRawBin = session.transport instanceof RawBinaryDuplexTransport;
+      const fmtStatus = (format && format.status) || 0;
+      const status = (isRawBin && (!fmtStatus || fmtStatus === 200)) ? 204 : (fmtStatus || 200);
+      const headers = status === 204 ? { 'Cache-Control': 'no-store' } : { 'Content-Length': '0', 'Cache-Control': 'no-store' };
       for (const name of Object.keys((format && format.headers) || {})) {
         if (!['content-type', 'content-length', 'transfer-encoding', 'cache-control', 'connection'].includes(name.toLowerCase())) {
           headers[name] = format.headers[name];
         }
       }
-      res.writeHead((format && format.status) || 200, headers);
+      res.writeHead(status, headers);
     }
     if (!res.writableEnded && !res.destroyed) res.end();
     return true;
@@ -2034,24 +2211,31 @@ function handleBinaryDuplexUplink(wire, res, format) {
     session.close();
     return okResp();
   }
-  const frames = splitStatefulFrames(wire.subarray(24));
-  if (!frames) {
+  const body = wire.subarray(24);
+  if (!splitStatefulFrames(body)) {
     session.close();
     return reject();
   }
   if (batchSeq < session.nextBatchSeq || batchSeq >= session.nextBatchSeq + BigInt(DUPLEX_REORDER_CAP) || session.reorderBuf.has(batchSeq)) {
     return reject();
   }
-  session.reorderBuf.set(batchSeq, frames);
+  const now = Math.floor(Date.now() / 1000);
+  if (batchSeq === session.nextBatchSeq) {
+    session.nextBatchSeq++;
+    if (body.length > 0 && !session.feed(body, now)) {
+      session.close();
+      return reject();
+    }
+  } else {
+    session.reorderBuf.set(batchSeq, Buffer.from(body));
+  }
   while (session.reorderBuf.has(session.nextBatchSeq)) {
     const batch = session.reorderBuf.get(session.nextBatchSeq);
     session.reorderBuf.delete(session.nextBatchSeq);
     session.nextBatchSeq++;
-    for (const f of batch) {
-      if (!session.feed(f, Math.floor(Date.now() / 1000))) {
-        session.close();
-        return reject();
-      }
+    if (batch.length > 0 && !session.feed(batch, now)) {
+      session.close();
+      return reject();
     }
   }
   return okResp();
@@ -2101,6 +2285,24 @@ function handleDuplexFrame(wire, req, res, format) {
     return reject();
   }
   const serverSalt = crypto.randomBytes(16);
+  const respObj = { status: 'ok', suite, server_salt: serverSalt };
+  if (Buffer.isBuffer(request.mux_hello) && request.mux_hello.length > 0) {
+    const helloResp = session._applyMuxHello(request.mux_hello);
+    if (!helloResp) {
+      session.close();
+      return reject();
+    }
+    respObj.mux_hello = helloResp;
+  }
+  if (Buffer.isBuffer(request.policy) && request.policy.length > 0) {
+    const parsed = PolicyTable.decode(request.policy);
+    if (!parsed) {
+      session.close();
+      return reject();
+    }
+    session.policy = parsed;
+    respObj.policy_epoch = parsed.epoch;
+  }
   const sessKeys = deriveSessionKeys(request.client_salt, serverSalt, suite);
   session.activateSessionKeys(sessKeys);
 
@@ -2112,7 +2314,7 @@ function handleDuplexFrame(wire, req, res, format) {
     hdr.suite,
     streamNonce(),
     hdr.traceID,
-    streamEncode({ status: 'ok', suite, server_salt: serverSalt })
+    streamEncode(respObj)
   );
   transport.write(openResp);
   if (typeof res.flush === 'function') res.flush();

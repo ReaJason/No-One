@@ -240,7 +240,7 @@ private static final int HEADER_BYTES = 56;
     }
 
     private static Object[] authenticate(byte[] wire, Object hostHook, String pskHex, String siteBaseIdHex, int runtimeFlags) {
-        if (wire == null || wire.length < 64 || ((wire[2] >>> 4) & 15) != 3
+        if (wire == null || wire.length < 64 || ((wire[2] >>> 4) & 15) != 4
                 || (wire[2] & 15) > 8 || (wire[3] & FLAG_RESPONSE) != 0) return null;
         int suite = wire[4] & 255;
         if (suite != 1 && suite != 2) return null;
@@ -279,9 +279,9 @@ private static final int HEADER_BYTES = 56;
         if (current != null && Arrays.equals(psk, current[6]) && Arrays.equals(siteBaseId, current[7])) return current;
         byte[] prk = hmac(siteBaseId, psk, 0, psk.length);
         byte[][] result = new byte[][]{
-                hmac(prk, ascii("nnep3/magic\1"), 0, 12), hmac(prk, ascii("nnep3/c2e/enc\1"), 0, 14),
-                hmac(prk, ascii("nnep3/c2e/mac\1"), 0, 14), hmac(prk, ascii("nnep3/e2c/enc\1"), 0, 14),
-                hmac(prk, ascii("nnep3/e2c/mac\1"), 0, 14), prk, psk.clone(), siteBaseId.clone()};
+                hmac(prk, ascii("nnep4/magic\1"), 0, 12), hmac(prk, ascii("nnep4/c2e/enc\1"), 0, 14),
+                hmac(prk, ascii("nnep4/c2e/mac\1"), 0, 14), hmac(prk, ascii("nnep4/e2c/enc\1"), 0, 14),
+                hmac(prk, ascii("nnep4/e2c/mac\1"), 0, 14), prk, psk.clone(), siteBaseId.clone()};
         cachedKeys = result;
         return result;
     }
@@ -292,7 +292,7 @@ private static final int HEADER_BYTES = 56;
         challenge[1] = 'N';
         challenge[2] = 'B';
         challenge[3] = 'S';
-        challenge[4] = 3;
+        challenge[4] = 4;
         challenge[5] = 1;
         challenge[6] = 5;
         java.nio.ByteBuffer.wrap(challenge).putInt(8, runtimeFlags);
@@ -309,7 +309,7 @@ private static final int HEADER_BYTES = 56;
         }
         synchronized (TRANSFERS) {
             if (sharedConnector != null) {
-                return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 3, 1, 0, 0});
+                return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0});
             }
             long now = System.currentTimeMillis();
             evictTransfers(now);
@@ -343,7 +343,7 @@ private static final int HEADER_BYTES = 56;
             chunks[chunkIndex] = chunk;
             int nextIndex = nextChunk(chunks);
             if (nextIndex >= 0) {
-                byte[] acknowledgement = new byte[]{'N', 'N', 'B', 'S', 3, 0, 0, 0};
+                byte[] acknowledgement = new byte[]{'N', 'N', 'B', 'S', 4, 0, 0, 0};
                 java.nio.ByteBuffer.wrap(acknowledgement).putShort(6, (short) nextIndex);
                 return response(context, FLAG_BOOTSTRAP, acknowledgement);
             }
@@ -394,7 +394,7 @@ private static final int HEADER_BYTES = 56;
         } catch (Throwable error) {
             return bootstrapError(context, "load_failed");
         }
-        return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 3, 1, 0, 0});
+        return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0});
     }
 
     private static Object createConnector(Object[] context, byte[] rawBytes) throws Exception {
@@ -465,7 +465,7 @@ private static final int HEADER_BYTES = 56;
 
     private static byte[] bootstrapError(Object[] context, String errorCode) {
         return response(context, FLAG_BOOTSTRAP | FLAG_ERROR,
-                concat(new byte[]{'N', 'N', 'B', 'S', 3, (byte) 255}, ascii(errorCode)));
+                concat(new byte[]{'N', 'N', 'B', 'S', 4, (byte) 255}, ascii(errorCode)));
     }
 
     private static byte[] response(Object[] context, int flags, byte[] plain) {
@@ -475,7 +475,7 @@ private static final int HEADER_BYTES = 56;
         byte[][] keys = keys((byte[]) context[2], (byte[]) context[3]);
         byte[] result = new byte[FRAME_HEADER_BYTES + plain.length + 16];
         System.arraycopy(keys[0], 0, result, 0, 2);
-        result[2] = (byte) (0x30 | (request[2] & 15));
+        result[2] = (byte) (0x40 | (request[2] & 15));
         result[3] = (byte) (FLAG_RESPONSE | flags);
         result[4] = (byte) suite;
         result[5] = (byte) (plain.length >>> 16);
@@ -502,7 +502,7 @@ private static final int HEADER_BYTES = 56;
 
     private static boolean validMagic(byte[] plain) {
         return plain[0] == 'N' && plain[1] == 'N' && plain[2] == 'B'
-                && plain[3] == 'S' && plain[4] == 3;
+                && plain[3] == 'S' && plain[4] == 4;
     }
 
     private static boolean validClassName(String value) {

@@ -73,11 +73,11 @@ Psk = DecodeHex(Secret);
 Site = DecodeHex(SiteID);
 if (Psk == null || Psk.Length != 32 || Site == null || Site.Length != 12) throw new InvalidOperationException("invalid bootstrap identity");
 Root = Mac(Site, Psk);
-Magic = Slice(Mac(Root, Bytes("nnep3/magic\u0001")), 0, 2);
-CipherIn = Slice(Mac(Root, Bytes("nnep3/c2e/enc\u0001")), 0, 16);
-MacIn = Mac(Root, Bytes("nnep3/c2e/mac\u0001"));
-CipherOut = Slice(Mac(Root, Bytes("nnep3/e2c/enc\u0001")), 0, 16);
-MacOut = Mac(Root, Bytes("nnep3/e2c/mac\u0001"));
+Magic = Slice(Mac(Root, Bytes("nnep4/magic\u0001")), 0, 2);
+CipherIn = Slice(Mac(Root, Bytes("nnep4/c2e/enc\u0001")), 0, 16);
+MacIn = Mac(Root, Bytes("nnep4/c2e/mac\u0001"));
+CipherOut = Slice(Mac(Root, Bytes("nnep4/e2c/enc\u0001")), 0, 16);
+MacOut = Mac(Root, Bytes("nnep4/e2c/mac\u0001"));
 BootID = new byte[8];
 FillRandom(BootID);
 }
@@ -93,7 +93,7 @@ return true;
 static Frame Open(byte[] wire) {
 if (wire == null || wire.Length < FrameMin || wire.Length > WireMax) return null;
 Init();
-if (!Match(wire, 0, Magic) || (wire[2] >> 4) != 3 || (wire[2] & 15) > 8 || (wire[3] & 1) != 0 || !Match(wire, 8, Site)) return null;
+if (!Match(wire, 0, Magic) || (wire[2] >> 4) != 4 || (wire[2] & 15) > 8 || (wire[3] & 1) != 0 || !Match(wire, 8, Site)) return null;
 int suite = wire[4];
 int length = (wire[5] << 16) | (wire[6] << 8) | wire[7];
 if (length < 0 || length > 1048576 || length != wire.Length - FrameMin) return null;
@@ -118,7 +118,7 @@ FillRandom(nonce);
 PutBE(nonce, 0, Now());
 output[0] = Magic[0];
 output[1] = Magic[1];
-output[2] = (byte)(0x30 | mode);
+output[2] = (byte)(0x40 | mode);
 output[3] = (byte)flags;
 output[4] = (byte)request.Suite;
 output[5] = (byte)(plain.Length >> 16);
@@ -134,7 +134,7 @@ return output;
 static byte[] Error(Frame request, string code) {
 byte[] msg = Bytes(code), plain = new byte[6 + msg.Length];
 PutBE(plain, 0, 0x4e4e4253);
-plain[4] = 3;
+plain[4] = 4;
 plain[5] = 255;
 Copy(msg, 0, plain, 6, msg.Length);
 return Seal(request, 0, 0x31, plain);
@@ -143,7 +143,7 @@ static byte[] Ack(Frame request, byte[] plain) { return Seal(request, 0, 0x21, p
 static byte[] Challenge(Frame request) {
 byte[] plain = new byte[24];
 PutBE(plain, 0, 0x4e4e4253);
-plain[4] = 3;
+plain[4] = 4;
 plain[5] = 2;
 plain[6] = 5;
 PutBE(plain, 8, RuntimeFlags);
@@ -198,7 +198,7 @@ Connector = previous;
 }
 static byte[] StageChunk(Frame request, byte[] id, byte[] digest, int index, int count, int size, bool gzip, byte[] payload) {
 lock (Sync) {
-if (Connector != null) return Ack(request, new byte[]{78, 78, 66, 83, 3, 1, 0, 0});
+if (Connector != null) return Ack(request, new byte[]{78, 78, 66, 83, 4, 1, 0, 0});
 DateTime now = DateTime.UtcNow;
 List<string> expired = new List<string>();
 foreach (KeyValuePair<string, Transfer> entry in Transfers) {
@@ -225,7 +225,7 @@ transfer.Parts[index] = payload;
 transfer.Touched = now;
 for (int next = 0; next < count; next++) {
 if (transfer.Parts[next] != null) continue;
-byte[] pending = new byte[]{78, 78, 66, 83, 3, 0, 0, 0};
+byte[] pending = new byte[]{78, 78, 66, 83, 4, 0, 0, 0};
 pending[6] = (byte)(next >> 8);
 pending[7] = (byte)next;
 return Ack(request, pending);
@@ -244,7 +244,7 @@ if (raw == null) return Error(request, "digest_mismatch");
 object created = Create(raw);
 %STORE_CONNECTOR%
 Connector = created;
-return Ack(request, new byte[]{78, 78, 66, 83, 3, 1, 0, 0});
+return Ack(request, new byte[]{78, 78, 66, 83, 4, 1, 0, 0});
 }
 }
 catch { return Error(request, "load_failed"); }
@@ -259,7 +259,7 @@ if (request == null) return null;
 if ((request.Flags & 0x20) == 0) return Challenge(request);
 if ((request.Flags & 0x21) != 0x20 || request.Mode != 0) return null;
 byte[] plain = request.Text;
-if (plain.Length <= StageHead || ReadBE(plain, 0) != 0x4e4e4253 || plain[4] != 3) return Error(request, "chunk_invalid");
+if (plain.Length <= StageHead || ReadBE(plain, 0) != 0x4e4e4253 || plain[4] != 4) return Error(request, "chunk_invalid");
 int operation = plain[5], gzip = plain[6], metadata = plain[7];
 int index = (plain[16] << 8) | plain[17], count = (plain[18] << 8) | plain[19], size = ReadBE(plain, 20);
 if ((operation != 1 && operation != 2) || gzip > 1 || metadata != 0 || index >= count || (operation == 2 && index != 0) || count < 1 || count > PartMax || size < 1 || size > RawMax) {

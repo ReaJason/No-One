@@ -39,7 +39,7 @@ for (const name of ['tampered_aad_wire_hex', 'tampered_ciphertext_wire_hex', 'ta
 assert(conn.handleInboundFrame(echoReq, v.negative.expired_timestamp_unix) === null, 'expired frame accepted');
 assert(conn.handleInboundFrame(Array.from(Buffer.from('ordinary HTTP request')), now) === null, 'ordinary request consumed');
 function unpack(wire, req) {
-  assert(wire.length >= 64 && wire[2] >>> 4 === 3 && (wire[3] & 1) === 1 && wire[4] === 4, 'response flags');
+  assert(wire.length >= 64 && wire[2] >>> 4 === 4 && (wire[3] & 1) === 1 && wire[4] === 4, 'response flags');
   assert(Buffer.from(wire.slice(36, 48)).equals(Buffer.from(req.slice(36, 48))), 'TraceID mismatch');
   const body = Buffer.from(wire.slice(0, -16));
   const tag = crypto.createHmac('sha256', Buffer.from(conn.e2cMacKey)).update(body).digest().subarray(0, 16);
@@ -49,7 +49,7 @@ function unpack(wire, req) {
 const hsMap = unpack(hs, hsReq), echoMap = unpack(echo, echoReq);
 assert(sandbox.nnepGetStr(hsMap, 'status') === 'ok', 'handshake failed');
 assert(sandbox.nnepGet(hsMap, 'runtime').k_language === 'asp', 'runtime mismatch');
-assert(sandbox.nnepGetStr(echoMap, 'text') === 'NoOne NNEP/3.0', 'echo text mismatch');
+assert(sandbox.nnepGetStr(echoMap, 'text') === 'NoOne NNEP/4.0', 'echo text mismatch');
 assert(Buffer.from(sandbox.nnepGet(echoMap, 'data')).equals(Buffer.from([0, 1, 2, 0xfe, 0xff])), 'binary echo mismatch');
 const iisHost = {
   Application: key => key === 'NOONE_PSK_HEX' ? keys.psk_hex : (key === 'NOONE_SITE_BASE_ID_HEX' ? keys.site_base_id_hex : ''),
@@ -67,9 +67,9 @@ const iisBody = Buffer.from(iisHost.responseBytes.slice(0, -16));
 const iisTag = crypto.createHmac('sha256', Buffer.from(iisConn.e2cMacKey)).update(iisBody).digest().subarray(0, 16);
 assert(iisTag.equals(Buffer.from(iisHost.responseBytes.slice(-16))), 'native IIS E2C tag mismatch');
 const iisEcho = iisHost.nnepDecodeMap(iisHost.nnepChaCha20Xor(iisConn.e2cEncKey, 1, iisHost.responseBytes.slice(24, 36), iisHost.responseBytes.slice(48, -16)));
-assert(iisEcho && iisHost.nnepGetStr(iisEcho, 'text') === 'NoOne NNEP/3.0', 'native IIS echo mismatch');
+assert(iisEcho && iisHost.nnepGetStr(iisEcho, 'text') === 'NoOne NNEP/4.0', 'native IIS echo mismatch');
 const defaultConn = new sandbox.NoOneConnector(hex(keys.psk_hex));
 assert(sandbox.nnepBytesToHex(defaultConn.siteBaseID) === keys.default_site_base_id_hex, 'default SiteBaseID mismatch');
-const result = { runtime_name: 'Classic ASP JScript (NNEP/3.0 ES3)', pass_through_rejected: true, tamper_rejected: true, replay_rejected: true, replayed_request_rejected: true, tampered_aad_rejected: true, handshake_resp_wire_hex: Buffer.from(hs).toString('hex'), ping_resp_wire_hex: Buffer.from(hs).toString('hex'), echo_resp_wire_hex: Buffer.from(echo).toString('hex'), ntlv_all_tags_hex: v.ntlv.all_tags_hex, ntlv_int_boundaries_hex: v.ntlv.int_boundaries_hex, avg_op_micros: 0 };
+const result = { runtime_name: 'Classic ASP JScript (NNEP/4.0 ES3)', pass_through_rejected: true, tamper_rejected: true, replay_rejected: true, replayed_request_rejected: true, tampered_aad_rejected: true, handshake_resp_wire_hex: Buffer.from(hs).toString('hex'), ping_resp_wire_hex: Buffer.from(hs).toString('hex'), echo_resp_wire_hex: Buffer.from(echo).toString('hex'), ntlv_all_tags_hex: v.ntlv.all_tags_hex, ntlv_int_boundaries_hex: v.ntlv.int_boundaries_hex, avg_op_micros: 0 };
 fs.writeFileSync(outPath, JSON.stringify(result, null, 2));
-console.log('Verified Classic ASP NNEP/3.0 golden vectors, deterministic nonce and nested NTLV');
+console.log('Verified Classic ASP NNEP/4.0 golden vectors, deterministic nonce and nested NTLV');

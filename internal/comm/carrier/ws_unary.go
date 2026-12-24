@@ -84,7 +84,7 @@ func (c *UnaryWebSocketCarrier) exchangeOnTransport(ctx context.Context, tr mux.
 			return nil, classifyNetError(err)
 		}
 		if len(respWire) < envelope.MinFrameSize || !bytes.Equal(respWire[:envelope.MagicSize], c.cfg.Keys.Magic[:]) {
-			return nil, &TransportError{Code: ErrCodeProtocolError, Message: "endpoint did not return an authenticated NNEP/3.0 frame"}
+			return nil, &TransportError{Code: ErrCodeProtocolError, Message: "endpoint did not return an authenticated NNEP/4.0 frame"}
 		}
 		respHdr, err := envelope.DecodeHeader(respWire)
 		if err == nil && reqHdrErr == nil && reqHdr.TraceID != zeroTrace &&

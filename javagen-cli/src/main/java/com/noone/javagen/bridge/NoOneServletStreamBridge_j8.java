@@ -20,7 +20,7 @@ import java.util.Map;
 /**
  * JDK 8+ Servlet stream bridge (single top-level class, zero inner/anonymous classes).
  * Supports Servlet 3.1 HttpUpgradeHandler / JSR-356 RFC-6455 full-duplex WebSocket,
- * gRPC H2/Web, and NNEP/3.0 zero-double-encryption binary pipelined HTTPDuplex.
+ * gRPC H2/Web, and NNEP/4.0 zero-double-encryption binary pipelined HTTPDuplex.
  */
 public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
     private static final int MIN_STATELESS_FRAME = 64;
@@ -195,7 +195,9 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
                 if (!connector.equals(new Object[]{"mux_duplex_up", wire, Integer.valueOf(now)})) {
                     return false;
                 }
-                writeResponse((HttpServletResponse) response, 200, null);
+                int ackStatus = (st != null && rawBinary(st) && (status(format) <= 0 || status(format) == 200))
+                        ? HttpServletResponse.SC_NO_CONTENT : 200;
+                writeResponse((HttpServletResponse) response, ackStatus, null);
                 ack[0] = null;
                 return true;
             }
@@ -506,14 +508,14 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
         }
     }
 
-    private boolean writeMux(Object[] state, byte[] frame) {
+    private boolean writeMux(Object[] state, byte[] frame, boolean flushNow) {
         synchronized (state) {
             if (closed(state)) return false;
             try {
                 OutputStream out = response(state).getOutputStream();
                 touch(state);
                 if (mode(state) == MODE_WS && state[ST_WS_OUT] instanceof OutputStream) {
-                    writeWebSocketBinaryFrame((OutputStream) state[ST_WS_OUT], frame);
+                    writeWebSocketBinaryFrame((OutputStream) state[ST_WS_OUT], frame, flushNow);
                     return true;
                 }
                 if (state.length >= ST_DUPLEX_LENGTH && format(state) != null) {
@@ -523,14 +525,42 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
                     }
                     if (rawBinary(state)) out.write(frame);
                     else writeSse(out, frame, format(state));
-                    out.flush();
-                    response(state).flushBuffer();
+                    if (flushNow) {
+                        out.flush();
+                        response(state).flushBuffer();
+                    }
                     return true;
                 }
-                if (mode(state) == MODE_GRPC) out.write(0);
-                out.write(new byte[]{(byte) (frame.length >>> 24), (byte) (frame.length >>> 16),
-                        (byte) (frame.length >>> 8), (byte) frame.length});
+                if (mode(state) == MODE_GRPC) {
+                    out.write(new byte[]{0, (byte) (frame.length >>> 24), (byte) (frame.length >>> 16),
+                            (byte) (frame.length >>> 8), (byte) frame.length});
+                } else {
+                    out.write(new byte[]{(byte) (frame.length >>> 24), (byte) (frame.length >>> 16),
+                            (byte) (frame.length >>> 8), (byte) frame.length});
+                }
                 out.write(frame);
+                if (flushNow) {
+                    out.flush();
+                    response(state).flushBuffer();
+                }
+                return true;
+            } catch (Throwable ignored) {
+                finish(state);
+                return false;
+            }
+        }
+    }
+
+    private boolean flushMux(Object[] state) {
+        synchronized (state) {
+            if (closed(state)) return false;
+            try {
+                if (mode(state) == MODE_WS && state[ST_WS_OUT] instanceof OutputStream) {
+                    ((OutputStream) state[ST_WS_OUT]).flush();
+                    return true;
+                }
+                if (state.length >= ST_DUPLEX_LENGTH && pending(state) instanceof List) return true;
+                OutputStream out = response(state).getOutputStream();
                 out.flush();
                 response(state).flushBuffer();
                 return true;
@@ -541,25 +571,27 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
         }
     }
 
-    private static void writeWebSocketBinaryFrame(OutputStream out, byte[] payload) throws IOException {
-        out.write(0x82);
+    private static void writeWebSocketBinaryFrame(OutputStream out, byte[] payload, boolean flushNow) throws IOException {
         int len = payload.length;
+        int hlen = len < 126 ? 2 : (len <= 65535 ? 4 : 10);
+        byte[] hdr = new byte[hlen];
+        hdr[0] = (byte) 0x82;
         if (len < 126) {
-            out.write(len);
+            hdr[1] = (byte) len;
         } else if (len <= 65535) {
-            out.write(126);
-            out.write((len >>> 8) & 255);
-            out.write(len & 255);
+            hdr[1] = 126;
+            hdr[2] = (byte) ((len >>> 8) & 255);
+            hdr[3] = (byte) (len & 255);
         } else {
-            out.write(127);
-            out.write(0); out.write(0); out.write(0); out.write(0);
-            out.write((len >>> 24) & 255);
-            out.write((len >>> 16) & 255);
-            out.write((len >>> 8) & 255);
-            out.write(len & 255);
+            hdr[1] = 127;
+            hdr[6] = (byte) ((len >>> 24) & 255);
+            hdr[7] = (byte) ((len >>> 16) & 255);
+            hdr[8] = (byte) ((len >>> 8) & 255);
+            hdr[9] = (byte) (len & 255);
         }
+        out.write(hdr);
         out.write(payload);
-        out.flush();
+        if (flushNow) out.flush();
     }
 
     private void finish(Object[] state) {
@@ -592,7 +624,11 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
             if (state != null && args[0] instanceof Object[]) {
                 Object[] command = (Object[]) args[0];
                 if (command.length >= 2 && "mux_write".equals(command[0]) && command[1] instanceof byte[]) {
-                    return Boolean.valueOf(writeMux(state, (byte[]) command[1]));
+                    boolean flushNow = command.length < 4 || !Boolean.FALSE.equals(command[3]);
+                    return Boolean.valueOf(writeMux(state, (byte[]) command[1], flushNow));
+                }
+                if (command.length >= 1 && "mux_flush".equals(command[0])) {
+                    return Boolean.valueOf(flushMux(state));
                 }
                 if (command.length >= 1 && "mux_eof".equals(command[0])) {
                     closeState(state);
@@ -648,7 +684,7 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
 
     private static boolean validUpgrade(byte[] wire) {
         return wire != null && wire.length >= MIN_STATELESS_FRAME && wire.length <= MAX_FRAME
-                && ((wire[2] >>> 4) & 15) == 3 && (wire[2] & 15) == 1 && (wire[3] & 1) == 0;
+                && ((wire[2] >>> 4) & 15) == 4 && (wire[2] & 15) == 1 && (wire[3] & 1) == 0;
     }
 
     private static byte[] decodeBase64Url(String s) {
@@ -691,6 +727,10 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
     private static void writeResponse(HttpServletResponse resp, int status, byte[] body) throws IOException {
         if (!resp.isCommitted()) resp.resetBuffer();
         resp.setStatus(status);
+        if (status == HttpServletResponse.SC_NO_CONTENT) {
+            resp.flushBuffer();
+            return;
+        }
         resp.setContentType("application/octet-stream");
         int length = body == null ? 0 : body.length;
         resp.setContentLength(length);

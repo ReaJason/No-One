@@ -1207,7 +1207,7 @@ export const SettingsView: React.FC<Props> = ({
                     {t('settings.preview_title')}
                   </span>
                   <span className="rounded-sm bg-primary/12 px-2 py-1 font-mono text-[10px] font-medium text-primary">
-                    NNEP/3.0
+                    NNEP/4.0
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground">{t('settings.preview_body')}</p>
@@ -1743,7 +1743,7 @@ export const SettingsView: React.FC<Props> = ({
               <dd className="text-foreground">{runtimeModeLabel}</dd>
 
               <dt className="text-muted-foreground">{t('settings.about_protocol')}</dt>
-              <dd className="font-mono text-foreground">NNEP/3.0</dd>
+              <dd className="font-mono text-foreground">NNEP/4.0</dd>
 
               {workspace && (
                 <>

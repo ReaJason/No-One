@@ -1,6 +1,7 @@
 package carrier
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -19,23 +20,15 @@ import (
 )
 
 const (
-	LPMFlagData    byte = 0x00
-	LPMFlagTrailer byte = 0x80
+	LPMFlagData         byte = 0x00
+	LPMFlagTrailer      byte = 0x80
+	grpcReadBufferBytes      = 64 * 1024
 )
 
 func WriteLPMFrame(w io.Writer, flag byte, payload []byte) error {
-	var hdr [5]byte
-	hdr[0] = flag
-	binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	if len(payload) > 0 {
-		if _, err := w.Write(payload); err != nil {
-			return err
-		}
-	}
-	return nil
+	combined := encodeLPMFrame(flag, payload)
+	_, err := w.Write(combined)
+	return err
 }
 
 func encodeLPMFrame(flag byte, payload []byte) []byte {
@@ -114,7 +107,7 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 	if err != nil {
 		return nil, err
 	}
-	openWire, clientSalt, traceID, err := buildSessionOpenFrame(c.cfg.Keys, c.cfg.EndpointID, c.cfg.PreferredSuites, now)
+	openWire, clientSalt, traceID, err := buildSessionOpenFrame(c.cfg.Keys, c.cfg.EndpointID, c.cfg.PreferredSuites, c.cfg.LocalMuxHello, c.cfg.PolicyPayload, now)
 	if err != nil {
 		return nil, err
 	}
@@ -204,6 +197,7 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 	}
 	tr := &grpcFrameTransport{
 		resp:    resp,
+		reader:  bufio.NewReaderSize(resp.Body, grpcReadBufferBytes),
 		pw:      pw,
 		cancel:  cancel,
 		grpcWeb: c.grpcWeb,
@@ -222,21 +216,25 @@ func (c *GRPCStreamCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 		}
 		return nil, classifyNetError(err)
 	}
-	codec, suite, err := completeSessionOpenResponse(c.cfg.Keys, respWire, clientSalt, traceID, c.cfg.PreferredSuites, time.Now())
+	res, err := completeSessionOpenResponse(c.cfg.Keys, respWire, clientSalt, traceID, c.cfg.PreferredSuites, time.Now())
 	if err != nil {
 		_ = tr.Close()
 		return nil, err
 	}
 
 	return &DialedStream{
-		Transport: tr,
-		Codec:     codec,
-		Suite:     suite,
+		Transport:      tr,
+		Codec:          res.codec,
+		Suite:          res.suite,
+		PeerMuxHello:   res.peerHello,
+		PolicyEpoch:    res.policyEpoch,
+		HasPolicyEpoch: res.hasPolicyEpoch,
 	}, nil
 }
 
 type grpcFrameTransport struct {
 	resp      *http.Response
+	reader    *bufio.Reader
 	pw        *io.PipeWriter
 	cancel    context.CancelFunc
 	grpcWeb   bool
@@ -250,7 +248,7 @@ func (t *grpcFrameTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	flag, payload, err := ReadLPMFrame(t.resp.Body, maxLen)
+	flag, payload, err := ReadLPMFrame(t.reader, maxLen)
 	if err != nil {
 		if errors.Is(err, io.EOF) && !t.grpcWeb {
 			if st := strings.TrimSpace(t.resp.Trailer.Get("grpc-status")); st != "" && st != "0" {
@@ -269,6 +267,53 @@ func (t *grpcFrameTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 		return nil, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("unsupported grpc LPM flag 0x%02x", flag)}
 	}
 	return payload, nil
+}
+
+func (t *grpcFrameTransport) ReadFrameSlab(ctx context.Context) (*envelope.Slab, []byte, error) {
+	maxLen := envelope.SessionMinFrameSize + envelope.MaxFramePayloadBytes
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	var hdr [5]byte
+	if _, err := io.ReadFull(t.reader, hdr[:]); err != nil {
+		if errors.Is(err, io.EOF) && !t.grpcWeb {
+			if st := strings.TrimSpace(t.resp.Trailer.Get("grpc-status")); st != "" && st != "0" {
+				return nil, nil, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("grpc-status %s", st)}
+			}
+		}
+		return nil, nil, err
+	}
+	flag := hdr[0]
+	length := int(binary.BigEndian.Uint32(hdr[1:5]))
+	if length < 0 || length > maxLen {
+		return nil, nil, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("grpc LPM frame length %d exceeds limit %d", length, maxLen)}
+	}
+	if (flag & LPMFlagTrailer) != 0 {
+		payload := make([]byte, length)
+		if length > 0 {
+			if _, err := io.ReadFull(t.reader, payload); err != nil {
+				return nil, nil, err
+			}
+		}
+		if err := checkGRPCWebTrailers(payload); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, io.EOF
+	}
+	if flag != LPMFlagData {
+		return nil, nil, &TransportError{Code: ErrCodeProtocolError, Message: fmt.Sprintf("unsupported grpc LPM flag 0x%02x", flag)}
+	}
+	if length < envelope.SessionMinFrameSize {
+		return nil, nil, envelope.ErrTruncatedSessionFrame
+	}
+	payloadLen := length - envelope.SessionMinFrameSize
+	slab := envelope.AcquireSlab(payloadLen)
+	frame := slab.FrameSlice(payloadLen)
+	if _, err := io.ReadFull(t.reader, frame); err != nil {
+		slab.Release()
+		return nil, nil, err
+	}
+	return slab, frame, nil
 }
 
 func (t *grpcFrameTransport) WriteFrame(ctx context.Context, wire []byte) error {

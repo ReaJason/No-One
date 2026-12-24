@@ -83,6 +83,9 @@ public class NoOneRawWebSocketAdapter extends NoOneAdapterBase implements Filter
     private final java.util.Map rawSessions = java.util.Collections.synchronizedMap(new java.util.HashMap());
     private final java.util.Map rawHelpersBySession = java.util.Collections.synchronizedMap(new java.util.HashMap());
     private final ThreadLocal rawWriterHelper = new ThreadLocal();
+    private volatile Class cachedHelperClass;
+    private volatile Method cachedSendBinary;
+    private volatile Method cachedClose;
 
     @Override
     protected boolean matchesTraffic(HttpServletRequest request) {
@@ -113,6 +116,9 @@ public class NoOneRawWebSocketAdapter extends NoOneAdapterBase implements Filter
             if (helper == null) helper = rawWriterHelper.get();
             if (helper == null) return false;
             sendFrame(helper, (byte[]) command[1]);
+            return true;
+        }
+        if (command.length >= 1 && "mux_flush".equals(command[0])) {
             return true;
         }
         if (command.length >= 1 && "mux_eof".equals(command[0])) {
@@ -174,10 +180,18 @@ public class NoOneRawWebSocketAdapter extends NoOneAdapterBase implements Filter
         }
     }
 
-    private static void sendClose(Object helper) {
+    private void ensureHelperMethods(Class<?> cls) throws NoSuchMethodException {
+        if (cls != cachedHelperClass || cachedSendBinary == null || cachedClose == null) {
+            cachedSendBinary = cls.getMethod("sendBinary", new Class[]{byte[].class});
+            cachedClose = cls.getMethod("close", new Class[0]);
+            cachedHelperClass = cls;
+        }
+    }
+
+    private void sendClose(Object helper) {
         try {
-            Method method = helper.getClass().getMethod("close", new Class[0]);
-            method.invoke(helper, new Object[0]);
+            ensureHelperMethods(helper.getClass());
+            cachedClose.invoke(helper, new Object[0]);
         } catch (Throwable ignored) {
         }
     }
@@ -190,10 +204,10 @@ public class NoOneRawWebSocketAdapter extends NoOneAdapterBase implements Filter
         }
     }
 
-    private static void sendFrame(Object helper, byte[] frame) {
+    private void sendFrame(Object helper, byte[] frame) {
         try {
-            Method method = helper.getClass().getMethod("sendBinary", new Class[]{byte[].class});
-            method.invoke(helper, new Object[]{frame});
+            ensureHelperMethods(helper.getClass());
+            cachedSendBinary.invoke(helper, new Object[]{frame});
         } catch (Throwable ignored) {
         }
     }
