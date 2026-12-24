@@ -3,7 +3,6 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
 namespace NoOne.Management
@@ -199,12 +198,6 @@ namespace NoOne.Management
 
     public static class NoOneMiddlewareExtensions
     {
-        public static IApplicationBuilder UseNoOneManagement(this IApplicationBuilder app)
-        {
-            if (app == null) throw new ArgumentNullException(nameof(app));
-            return app.Use(next => next.UseNoOneManagement());
-        }
-
         public static RequestDelegate UseNoOneManagement(this RequestDelegate next)
         {
             if (next == null) throw new ArgumentNullException(nameof(next));
