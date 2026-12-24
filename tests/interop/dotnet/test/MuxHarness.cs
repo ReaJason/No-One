@@ -14,6 +14,7 @@ public sealed class MuxSink
 {
     public readonly List<byte[]> Frames = new List<byte[]>();
     public readonly object Sync = new object();
+    public bool SessionMode;
     public bool EOF;
     public override bool Equals(object value)
     {
@@ -22,7 +23,27 @@ public sealed class MuxSink
         if (args[0] as string == "mux_eof") { EOF = true; return true; }
         if (args[0] as string == "mux_write")
         {
-            lock (Sync) { Frames.Add((byte[])args[1]); Monitor.PulseAll(Sync); }
+            byte[] batch = (byte[])args[1];
+            lock (Sync)
+            {
+                if (!SessionMode)
+                {
+                    Frames.Add(batch);
+                }
+                else
+                {
+                    int off = 0;
+                    while (off + 9 <= batch.Length)
+                    {
+                        int plen = (int)TestWire.R32(batch, off + 5);
+                        int flen = 25 + plen;
+                        if (off + flen > batch.Length) break;
+                        Frames.Add(batch[off..(off + flen)]);
+                        off += flen;
+                    }
+                }
+                Monitor.PulseAll(Sync);
+            }
             return true;
         }
         return false;
@@ -68,7 +89,7 @@ public static class MuxHarness
         Require((string)resp["status"] == "ok", "session_open status");
         byte negotiated = (byte)Convert.ToInt32(resp["suite"]);
         Require(negotiated == suite, "negotiated suite mismatch: got " + negotiated + " want " + suite);
-        lock (sink.Sync) sink.Frames.Clear();
+        lock (sink.Sync) { sink.SessionMode = true; sink.Frames.Clear(); }
         return new TestWire.SessionCodec(connector, negotiated, clientSalt, (byte[])resp["server_salt"]);
     }
 
@@ -84,20 +105,20 @@ public static class MuxHarness
         {
             // 1. MUX_HELLO (29B)
             byte[] hello = new byte[29];
-            TestWire.W16(hello, 0, 3);
+            TestWire.W16(hello, 0, 4);
             hello[2] = 0;
-            TestWire.W16(hello, 3, 0x0003);
+            TestWire.W16(hello, 3, 0x001F);
             TestWire.W16(hello, 5, 128);
             TestWire.W16(hello, 7, 8);
             TestWire.W16(hello, 9, 64);
-            TestWire.W32(hello, 11, 262144);
-            TestWire.W32(hello, 15, 2097152);
+            TestWire.W32(hello, 11, 524288);
+            TestWire.W32(hello, 15, 4194304);
             TestWire.W32(hello, 19, 67108864);
             TestWire.W16(hello, 23, 16);
             TestWire.W32(hello, 25, 65536);
             Require(Feed(connector, channel, codec.Seal(1, 0, hello)), "MUX_HELLO feed");
             byte[] helloResp = codec.Open(sink.WaitFrame(0), out int m, out int f, out uint sid);
-            Require(m == 1 && (f & 1) != 0 && sid == 0 && helloResp.Length == 29 && TestWire.R16(helloResp, 0) == 3, "MUX_HELLO response");
+            Require(m == 1 && (f & 1) != 0 && sid == 0 && helloResp.Length == 29 && TestWire.R16(helloResp, 0) == 4, "MUX_HELLO response");
 
             // 2. StreamID=0 UnaryRPC with 4B ReqID
             byte[] pingNtlv = (byte[])encode.Invoke(null, new object[] { new Dictionary<string, object> { { "op", "ping" } } });
@@ -146,10 +167,10 @@ public static class MuxHarness
             });
 
             Require(Feed(connector, channel, codec.Seal(2, 5, TestWire.BuildTunnelOpen("127.0.0.1", (ushort)port, 4, 7))), "tunnel open");
-            byte[] prologue = codec.Open(sink.WaitFrame(5), out m, out f, out sid);
-            Require(m == 3 && sid == 5 && prologue.SequenceEqual(new byte[] { 1, 0, 0, 0 }), "tunnel 4B prologue");
+            byte[] openAck = codec.Open(sink.WaitFrame(5), out m, out f, out sid);
+            Require(m == 2 && (f & 1) != 0 && sid == 5 && openAck.Length == 0, "tunnel 0B open ACK");
 
-            byte[] msg = Encoding.UTF8.GetBytes("hello-nnep3-tunnel");
+            byte[] msg = Encoding.UTF8.GetBytes("hello-nnep4-tunnel");
             Require(Feed(connector, channel, codec.Seal(3, 5, msg, 0x02)), "tunnel data + FIN");
             byte[] echoed = codec.Open(sink.WaitFrame(6), out m, out f, out sid);
             Require(m == 3 && sid == 5 && echoed.SequenceEqual(msg), "tunnel echoed bytes");
@@ -203,7 +224,7 @@ public static class MuxHarness
             byte[] bad = codec.Seal(7, 0, new byte[0]);
             bad[bad.Length - 1] ^= 0xFF;
             Require(!Feed(connector, ch, bad) && sink.EOF, "tampered 25B frame closes session");
-            Console.WriteLine("Verified NNEP/3.0 mux session_open, 25B frames, MUX_HELLO, POLICY_SYNC, Stream0 RPC, loopback tunnel and fs.download");
+            Console.WriteLine("Verified NNEP/4.0 mux session_open, 25B frames, MUX_HELLO, POLICY_SYNC, Stream0 RPC, loopback tunnel and fs.download");
             return 0;
         }
         finally

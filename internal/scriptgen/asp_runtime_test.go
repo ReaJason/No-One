@@ -209,7 +209,7 @@ func TestClassicASPTrafficProfilesInNodeVM(t *testing.T) {
 			for index := range total {
 				end := min((index+1)*chunkSize, len(bundle.Payload))
 				stage := make([]byte, 56)
-				copy(stage, "NNBS\x03")
+				copy(stage, "NNBS\x04")
 				stage[5] = 1
 				if bundle.Compressed {
 					stage[6] = 1
@@ -226,10 +226,10 @@ func TestClassicASPTrafficProfilesInNodeVM(t *testing.T) {
 					t.Fatal(err)
 				}
 				if index+1 < total {
-					if !bytes.Equal(ack, append([]byte("NNBS\x03\x00"), byte((index+1)>>8), byte(index+1))) {
+					if !bytes.Equal(ack, append([]byte("NNBS\x04\x00"), byte((index+1)>>8), byte(index+1))) {
 						t.Fatalf("ASP intermediate stage ack=%x", ack)
 					}
-				} else if !bytes.Equal(ack, []byte("NNBS\x03\x01\x00\x00")) {
+				} else if !bytes.Equal(ack, []byte("NNBS\x04\x01\x00\x00")) {
 					t.Fatalf("ASP final stage ack=%q", ack)
 				}
 			}
@@ -270,7 +270,7 @@ func TestClassicASPInlineAndReplay(t *testing.T) {
 	}
 	inner := aspRequest(t, keys, 0, plain)
 	stage := make([]byte, 60)
-	copy(stage, "NNBS\x03")
+	copy(stage, "NNBS\x04")
 	stage[5] = 2
 	binary.BigEndian.PutUint16(stage[18:20], 1)
 	binary.BigEndian.PutUint32(stage[20:24], uint32(len(bundle.Payload)))
@@ -370,7 +370,7 @@ Math.random = function () { return 0.5; };
 		t.Fatal(err)
 	}
 	stage := make([]byte, 56)
-	copy(stage, "NNBS\x03")
+	copy(stage, "NNBS\x04")
 	stage[5] = 1
 	binary.BigEndian.PutUint16(stage[18:20], 1)
 	binary.BigEndian.PutUint32(stage[20:24], uint32(len(bundle.Payload)))

@@ -58,6 +58,12 @@ func unpackConnectorResponse(t *testing.T, keys envelope.DerivedKeys, requestWir
 	if responseHeader.TraceID != requestHeader.TraceID {
 		t.Fatalf("response trace ID = %x, want %x", responseHeader.TraceID, requestHeader.TraceID)
 	}
+	if (responseHeader.Flags&envelope.FlagGzip) != 0 && (responseHeader.Flags&envelope.FlagBootstrap) == 0 && len(plain) > 0 {
+		plain, err = envelope.DecompressGzipLimited(plain, envelope.MaxFramePayloadBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	response, err := ntlv.DecodeMap(plain)
 	if err != nil {
 		t.Fatal(err)

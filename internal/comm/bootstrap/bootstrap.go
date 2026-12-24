@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	BootstrapMagic = "NNBS\x03"
+	BootstrapMagic = "NNBS\x04"
 
 	RuntimeJava   uint8 = 1
 	RuntimeDotNet uint8 = 2
@@ -419,7 +419,7 @@ func unpackBootstrap(keys envelope.DerivedKeys, wire []byte, traceID [envelope.T
 }
 
 func validateStageAck(plain []byte, index, total int) (bool, error) {
-	if len(plain) == 8 && hmac.Equal(plain, []byte{'N', 'N', 'B', 'S', 3, 1, 0, 0}) {
+	if len(plain) == 8 && hmac.Equal(plain, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}) {
 		return true, nil
 	}
 	if index == total-1 {

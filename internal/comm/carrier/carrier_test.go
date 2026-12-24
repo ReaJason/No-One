@@ -940,7 +940,7 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 				resp, _ := envelope.PackFrame(keys, envelope.Header{
 					Mode: envelope.ModeUnaryRPC, Flags: bootstrap.FlagStageAck, CipherSuite: hdr.CipherSuite,
 					EndpointID: ep, Nonce: respNonce, TraceID: hdr.TraceID,
-				}, []byte{'N', 'N', 'B', 'S', 3, 1, 0, 0})
+				}, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0})
 				_ = conn.Write(r.Context(), websocket.MessageBinary, resp)
 				continue
 			}

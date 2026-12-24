@@ -125,7 +125,9 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
                 if (!connector.equals(new Object[]{"mux_duplex_up", wire, Integer.valueOf(now)})) {
                     return false;
                 }
-                writeResponse((HttpServletResponse) response, 200, null);
+                int ackStatus = (st != null && rawBinary(st) && (status(format) <= 0 || status(format) == 200))
+                        ? HttpServletResponse.SC_NO_CONTENT : 200;
+                writeResponse((HttpServletResponse) response, ackStatus, null);
                 ack[0] = null;
                 return true;
             }
@@ -437,7 +439,7 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
         }
     }
 
-    private boolean writeMux(Object[] state, byte[] frame) {
+    private boolean writeMux(Object[] state, byte[] frame, boolean flushNow) {
         synchronized (state) {
             if (closed(state)) return false;
             try {
@@ -450,14 +452,38 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
                     }
                     if (rawBinary(state)) out.write(frame);
                     else writeSse(out, frame, format(state));
-                    out.flush();
-                    response(state).flushBuffer();
+                    if (flushNow) {
+                        out.flush();
+                        response(state).flushBuffer();
+                    }
                     return true;
                 }
-                if (mode(state) == MODE_GRPC) out.write(0);
-                out.write(new byte[]{(byte) (frame.length >>> 24), (byte) (frame.length >>> 16),
-                        (byte) (frame.length >>> 8), (byte) frame.length});
+                if (mode(state) == MODE_GRPC) {
+                    out.write(new byte[]{0, (byte) (frame.length >>> 24), (byte) (frame.length >>> 16),
+                            (byte) (frame.length >>> 8), (byte) frame.length});
+                } else {
+                    out.write(new byte[]{(byte) (frame.length >>> 24), (byte) (frame.length >>> 16),
+                            (byte) (frame.length >>> 8), (byte) frame.length});
+                }
                 out.write(frame);
+                if (flushNow) {
+                    out.flush();
+                    response(state).flushBuffer();
+                }
+                return true;
+            } catch (Throwable ignored) {
+                finish(state);
+                return false;
+            }
+        }
+    }
+
+    private boolean flushMux(Object[] state) {
+        synchronized (state) {
+            if (closed(state)) return false;
+            try {
+                if (state.length >= ST_DUPLEX_LENGTH && pending(state) instanceof List) return true;
+                OutputStream out = response(state).getOutputStream();
                 out.flush();
                 response(state).flushBuffer();
                 return true;
@@ -498,7 +524,11 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
             if (state != null && args[0] instanceof Object[]) {
                 Object[] command = (Object[]) args[0];
                 if (command.length >= 2 && "mux_write".equals(command[0]) && command[1] instanceof byte[]) {
-                    return Boolean.valueOf(writeMux(state, (byte[]) command[1]));
+                    boolean flushNow = command.length < 4 || !Boolean.FALSE.equals(command[3]);
+                    return Boolean.valueOf(writeMux(state, (byte[]) command[1], flushNow));
+                }
+                if (command.length >= 1 && "mux_flush".equals(command[0])) {
+                    return Boolean.valueOf(flushMux(state));
                 }
                 if (command.length >= 1 && "mux_eof".equals(command[0])) {
                     closeState(state);
@@ -554,7 +584,7 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
 
     private static boolean validUpgrade(byte[] wire) {
         return wire != null && wire.length >= MIN_STATELESS_FRAME && wire.length <= MAX_FRAME
-                && ((wire[2] >>> 4) & 15) == 3 && (wire[2] & 15) == 1 && (wire[3] & 1) == 0;
+                && ((wire[2] >>> 4) & 15) == 4 && (wire[2] & 15) == 1 && (wire[3] & 1) == 0;
     }
 
     private static boolean validChannel(String value) {
@@ -606,6 +636,10 @@ public final class NoOneServletStreamBridge implements InvocationHandler {
     private static void writeResponse(HttpServletResponse resp, int status, byte[] body) throws IOException {
         if (!resp.isCommitted()) resp.resetBuffer();
         resp.setStatus(status);
+        if (status == HttpServletResponse.SC_NO_CONTENT) {
+            resp.flushBuffer();
+            return;
+        }
         resp.setContentType("application/octet-stream");
         int length = body == null ? 0 : body.length;
         resp.setContentLength(length);

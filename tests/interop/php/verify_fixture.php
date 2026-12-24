@@ -4,7 +4,7 @@ $vectorPath = isset($argv[1]) ? $argv[1] : dirname(__FILE__) . '/../vectors.json
 $outPath = isset($argv[2]) ? $argv[2] : dirname(__FILE__) . '/../testdata/out_php.json';
 $v = json_decode(file_get_contents($vectorPath), true);
 if (!is_dir(dirname($outPath))) mkdir(dirname($outPath), 0755, true);
-if (!is_array($v) || !isset($v['keys'], $v['frames'], $v['ntlv'])) throw new RuntimeException('NNEP/3.0 golden vectors are required');
+if (!is_array($v) || !isset($v['keys'], $v['frames'], $v['ntlv'])) throw new RuntimeException('NNEP/4.0 golden vectors are required');
 $k = $v['keys']; $f = $v['frames']; $n = $v['ntlv']; $neg = $v['negative'];
 $node = new NoOneConnector(pack('H*', $k['psk_hex']), pack('H*', $k['site_base_id_hex']), 0, null, 'process_mem');
 function assertVector($condition, $message) { if (!$condition) throw new RuntimeException($message); }
@@ -29,7 +29,7 @@ assertVector($node->handleInboundFrame($echoWire, $neg['expired_timestamp_unix']
 assertVector($node->handleInboundFrame('ordinary HTTP request', $now) === null, 'ordinary request consumed');
 function unpackResponse($node, $wire, $req, $now) {
     assertVector(strlen($wire) >= 64 && substr($wire, 0, 2) === $node->magic, 'response header');
-    assertVector((ord($wire[2]) >> 4) === 3 && (ord($wire[3]) & 1) === 1, 'response direction');
+    assertVector((ord($wire[2]) >> 4) === 4 && (ord($wire[3]) & 1) === 1, 'response direction');
     assertVector(substr($wire, 36, 12) === substr($req, 36, 12), 'TraceID mismatch');
     $suite = ord($wire[4]);
     $plen = (ord($wire[5]) << 16) | (ord($wire[6]) << 8) | ord($wire[7]);
@@ -41,11 +41,11 @@ function unpackResponse($node, $wire, $req, $now) {
 $hsMap = unpackResponse($node, $hs, $hsWire, $now); $echoMap = unpackResponse($node, $echo, $echoWire, $now);
 assertVector($hsMap['status'] === 'ok' && $hsMap['runtime']['language'] === 'php', 'handshake response mismatch');
 assertVector(in_array('sys.env_probe', $hsMap['builtin_apis'], true) && in_array('fs.stat_read', $hsMap['builtin_apis'], true) && in_array('log.tail', $hsMap['builtin_apis'], true), 'builtin API list mismatch');
-assertVector($echoMap['text'] === 'NoOne NNEP/3.0' && $echoMap['data']->data === "\0\1\2\xfe\xff", 'echo nested response mismatch');
+assertVector($echoMap['text'] === 'NoOne NNEP/4.0' && $echoMap['data']->data === "\0\1\2\xfe\xff", 'echo nested response mismatch');
 $defaultNode = new NoOneConnector(pack('H*', $k['psk_hex']));
 assertVector(bin2hex($defaultNode->siteBaseID) === $k['default_site_base_id_hex'], 'default SiteBaseID mismatch');
 $result = array(
-    'runtime_name' => 'PHP ' . PHP_VERSION . ' (NNEP/3.0)',
+    'runtime_name' => 'PHP ' . PHP_VERSION . ' (NNEP/4.0)',
     'pass_through_rejected' => true, 'tamper_rejected' => true, 'replay_rejected' => true,
     'replayed_request_rejected' => true, 'tampered_aad_rejected' => true,
     'handshake_resp_wire_hex' => bin2hex($hs), 'ping_resp_wire_hex' => bin2hex($hs),
@@ -55,4 +55,4 @@ $result = array(
     'avg_op_micros' => 0,
 );
 file_put_contents($outPath, json_encode($result));
-echo 'Verified NNEP/3.0 PHP golden vectors, directional frames and nested NTLV on PHP ' . PHP_VERSION . "\n";
+echo 'Verified NNEP/4.0 PHP golden vectors, directional frames and nested NTLV on PHP ' . PHP_VERSION . "\n";

@@ -22,11 +22,11 @@ public static class GeneratedAshxHarness
         byte[] site = new byte[12];
         for (int i = 0; i < site.Length; i++) site[i] = 1;
         byte[] root = HMACSHA256.HashData(site, psk);
-        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep3/magic\u0001"))[..2];
-        byte[] encKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep3/c2e/enc\u0001"))[..16];
-        byte[] macKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep3/c2e/mac\u0001"));
+        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/magic\u0001"))[..2];
+        byte[] encKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/enc\u0001"))[..16];
+        byte[] macKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/mac\u0001"));
         byte[] wire = new byte[64 + plain.Length];
-        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x30; wire[3] = 0x20; wire[4] = 2;
+        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x40; wire[3] = 0x20; wire[4] = 2;
         TestWire.W24(wire, 5, plain.Length);
         Buffer.BlockCopy(site, 0, wire, 8, site.Length);
         Buffer.BlockCopy(nonce, 0, wire, 24, nonce.Length);
@@ -46,7 +46,7 @@ public static class GeneratedAshxHarness
         {
             int length = Math.Min(chunkSize, raw.Length - index * chunkSize);
             byte[] plain = new byte[56 + length];
-            Buffer.BlockCopy(new byte[] { 78, 78, 66, 83, 3, 1 }, 0, plain, 0, 6);
+            Buffer.BlockCopy(new byte[] { 78, 78, 66, 83, 4, 1 }, 0, plain, 0, 6);
             plain[8] = 0x61;
             plain[16] = (byte)(index >> 8); plain[17] = (byte)index;
             plain[18] = (byte)(chunks >> 8); plain[19] = (byte)chunks;
@@ -63,7 +63,7 @@ public static class GeneratedAshxHarness
             handler.ProcessRequest(context);
             byte[] ack = ((MemoryStream)context.Response.OutputStream).ToArray();
             if (ack.Length != 72 || ack[3] != 0x21 || context.Response.StatusCode != 200)
-                throw new InvalidOperationException("generated ASHX NNBSv3 bootstrap failed at chunk " + index + " len=" + ack.Length);
+                throw new InvalidOperationException("generated ASHX NNBSv4 bootstrap failed at chunk " + index + " len=" + ack.Length);
         }
     }
 
@@ -93,7 +93,7 @@ public static class GeneratedAshxHarness
             var initialContext = new HttpContext();
             initialContext.Request.HttpMethod = "POST";
             initialContext.Request.ContentType = "application/octet-stream";
-            initialContext.Request.InputStream = new MemoryStream(TestWire.Pack(connector, 1, (byte[])encode.Invoke(null, new object[] { new Dictionary<string, object> { { "ver", 3 } } })));
+            initialContext.Request.InputStream = new MemoryStream(TestWire.Pack(connector, 1, (byte[])encode.Invoke(null, new object[] { new Dictionary<string, object> { { "ver", 4 } } })));
             handler.ProcessRequest(initialContext);
             var initial = (Dictionary<string, object>)decode.Invoke(null, new object[] { TestWire.Unpack(connector, ((MemoryStream)initialContext.Response.OutputStream).ToArray(), 1) });
             var capabilities = (Dictionary<string, object>)initial["capabilities"];
@@ -144,7 +144,7 @@ public static class GeneratedAshxHarness
                 codec.Seal(5, 1, new byte[0], 0x02)));
             HttpContext.Current = up;
             handler.ProcessRequest(up);
-            if (up.Response.StatusCode != 200) throw new InvalidOperationException("generated ASHX binary uplink failed: " + up.Response.StatusCode);
+            if (up.Response.StatusCode != 204) throw new InvalidOperationException("generated ASHX binary uplink failed: " + up.Response.StatusCode);
 
             var closeCtx = new HttpContext();
             closeCtx.Request.HttpMethod = "POST";
@@ -165,8 +165,8 @@ public static class GeneratedAshxHarness
                 if (m == 5 && sid == 1) closed = true;
                 pos += 25 + plen;
             }
-            if (!echoed || !closed) throw new InvalidOperationException("generated ASHX did not relay NNEP/3.0 echo and close");
-            Console.WriteLine("Verified generated ASHX NNEP/3.0 NNBSv3 bootstrap and binary HTTPDuplex");
+            if (!echoed || !closed) throw new InvalidOperationException("generated ASHX did not relay NNEP/4.0 echo and close");
+            Console.WriteLine("Verified generated ASHX NNEP/4.0 NNBSv4 bootstrap and binary HTTPDuplex");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 2; }

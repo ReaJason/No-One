@@ -224,7 +224,7 @@ class NoOneExtendedAdapterRuntimeTest {
                     0, 1, compressedConnector, compressedConnector.length, true));
             Frame stageAck = readServerFrame(bootstrapSocket.getInputStream());
             assertEquals(0x2, stageAck.opcode);
-            assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 3, 1, 0, 0},
+            assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0},
                     NoOneBootstrapFixture.decryptResponse(stageAck.payload, PSK, SITE_BASE_ID));
             assertNotNull(NoOneBootstrapFixture.connector(shell));
 

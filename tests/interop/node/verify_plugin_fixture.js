@@ -37,7 +37,7 @@ function request(req, mode) {
   return response;
 }
 
-const handshake = request({ ver: 3 }, 1);
+const handshake = request({ ver: 4 }, 1);
 assert.strictEqual(handshake.status, 'ok');
 assert.strictEqual(handshake.runtime.language, 'nodejs');
 assert.strictEqual(handshake.capabilities.memory_resident, true);
@@ -965,5 +965,5 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     fs.rmSync(outsideRoot, { recursive: true, force: true });
     fs.rmSync(siblingRoot, { recursive: true, force: true });
   }
-  console.log(JSON.stringify({ runtime: process.version, protocol: 3, handshake: true, declarative_api: true, plugin_lifecycle: true, port_scan: true, recon: true, multidimensional_args: true, mux_sequence_guard: true }));
+  console.log(JSON.stringify({ runtime: process.version, protocol: 4, handshake: true, declarative_api: true, plugin_lifecycle: true, port_scan: true, recon: true, multidimensional_args: true, mux_sequence_guard: true }));
 })().catch((err) => { console.error(err); process.exit(1); });

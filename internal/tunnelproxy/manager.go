@@ -746,6 +746,14 @@ func (c *trackedTunnelConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func (c *trackedTunnelConn) WriteTo(w io.Writer) (int64, error) {
+	n, err := c.Conn.WriteTo(w)
+	if n > 0 {
+		c.inst.bytesIn.Add(n)
+	}
+	return n, err
+}
+
 func (c *trackedTunnelConn) Write(p []byte) (int, error) {
 	n, err := c.Conn.Write(p)
 	if n > 0 {

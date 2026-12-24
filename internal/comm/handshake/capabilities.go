@@ -66,6 +66,7 @@ type Capabilities struct {
 	RuntimeTier      uint8   `json:"runtime_tier,omitempty"`
 	RuntimeFlags     uint32  `json:"runtime_flags,omitempty"`
 	TunnelSupported  bool    `json:"tunnel_supported,omitempty"`
+	GzipSupported    bool    `json:"gzip_supported,omitempty"`
 	CipherSuites     []uint8 `json:"cipher_suites,omitempty"`
 }
 
@@ -120,7 +121,7 @@ func DecodeRequest(raw []byte) (int32, error) {
 	return ver, nil
 }
 
-func EncodeResponse(ec *EndpointCapabilities) ([]byte, error) {
+func EncodeResponseMap(ec *EndpointCapabilities) (map[string]any, error) {
 	if ec == nil {
 		return nil, errors.New("handshake: nil capabilities")
 	}
@@ -147,10 +148,13 @@ func EncodeResponse(ec *EndpointCapabilities) ([]byte, error) {
 	if ec.Capabilities.TunnelSupported {
 		capsMap["tunnel_supported"] = true
 	}
+	if ec.Capabilities.GzipSupported {
+		capsMap["gzip_supported"] = true
+	}
 	if len(ec.Capabilities.CipherSuites) > 0 {
 		capsMap["cipher_suites"] = ec.Capabilities.CipherSuites
 	}
-	return ntlv.EncodeMap(map[string]any{
+	return map[string]any{
 		"status":           status,
 		"boot_instance_id": ec.BootInstanceID,
 		"runtime": map[string]any{
@@ -172,7 +176,15 @@ func EncodeResponse(ec *EndpointCapabilities) ([]byte, error) {
 		},
 		"cached_plugins": ec.CachedPlugins,
 		"builtin_apis":   ec.BuiltinAPIs,
-	})
+	}, nil
+}
+
+func EncodeResponse(ec *EndpointCapabilities) ([]byte, error) {
+	m, err := EncodeResponseMap(ec)
+	if err != nil {
+		return nil, err
+	}
+	return ntlv.EncodeMap(m)
 }
 
 func DecodeResponse(raw []byte) (*EndpointCapabilities, error) {
@@ -215,6 +227,7 @@ func DecodeResponse(raw []byte) (*EndpointCapabilities, error) {
 			ec.Capabilities.RuntimeFlags = uint32(v)
 		}
 		ec.Capabilities.TunnelSupported, _ = ntlv.GetBool(caps, "tunnel_supported")
+		ec.Capabilities.GzipSupported, _ = ntlv.GetBool(caps, "gzip_supported")
 		ec.Capabilities.CipherSuites = decodeCipherSuites(caps)
 	}
 	if ec.Capabilities.LocalCacheStore == "" {
@@ -299,16 +312,21 @@ func decodeCipherSuites(caps map[string]any) []uint8 {
 	return out
 }
 
-// SessionOpenRequest is the initial NNEP/3.0 stateless frame payload for WS/gRPC session setup.
+// SessionOpenRequest is the initial NNEP/4.0 stateless frame payload for WS/gRPC session setup.
 type SessionOpenRequest struct {
-	Suites     []envelope.CipherSuite
-	ClientSalt [envelope.SessionSaltSize]byte
+	Suites        []envelope.CipherSuite
+	ClientSalt    [envelope.SessionSaltSize]byte
+	MuxHello      []byte
+	PolicyPayload []byte
 }
 
-// SessionOpenResponse is the server reply confirming the negotiated suite and server salt.
+// SessionOpenResponse is the server reply confirming the negotiated suite, server salt, and optional inline MuxHello/PolicyEpoch.
 type SessionOpenResponse struct {
-	Suite      envelope.CipherSuite
-	ServerSalt [envelope.SessionSaltSize]byte
+	Suite          envelope.CipherSuite
+	ServerSalt     [envelope.SessionSaltSize]byte
+	MuxHello       []byte
+	PolicyEpoch    uint16
+	HasPolicyEpoch bool
 }
 
 func EncodeSessionOpenRequest(req SessionOpenRequest) ([]byte, error) {
@@ -316,11 +334,18 @@ func EncodeSessionOpenRequest(req SessionOpenRequest) ([]byte, error) {
 	for i, s := range req.Suites {
 		suites[i] = byte(s)
 	}
-	return ntlv.EncodeMap(map[string]any{
+	m := map[string]any{
 		"op":          "session_open",
 		"suites":      suites,
 		"client_salt": req.ClientSalt[:],
-	})
+	}
+	if len(req.MuxHello) > 0 {
+		m["mux_hello"] = append([]byte(nil), req.MuxHello...)
+	}
+	if len(req.PolicyPayload) > 0 {
+		m["policy"] = append([]byte(nil), req.PolicyPayload...)
+	}
+	return ntlv.EncodeMap(m)
 }
 
 func DecodeSessionOpenRequest(raw []byte) (SessionOpenRequest, error) {
@@ -345,6 +370,12 @@ func DecodeSessionOpenRequest(raw []byte) (SessionOpenRequest, error) {
 		out.Suites[i] = envelope.CipherSuite(b)
 	}
 	copy(out.ClientSalt[:], saltBytes)
+	if mh, ok := ntlv.GetBytes(m, "mux_hello"); ok && len(mh) > 0 {
+		out.MuxHello = append([]byte(nil), mh...)
+	}
+	if pol, ok := ntlv.GetBytes(m, "policy"); ok && len(pol) > 0 {
+		out.PolicyPayload = append([]byte(nil), pol...)
+	}
 	return out, nil
 }
 
@@ -352,11 +383,18 @@ func EncodeSessionOpenResponse(resp SessionOpenResponse) ([]byte, error) {
 	if !envelope.ValidCipherSuite(resp.Suite) {
 		return nil, fmt.Errorf("handshake: invalid negotiated suite 0x%02x", uint8(resp.Suite))
 	}
-	return ntlv.EncodeMap(map[string]any{
+	m := map[string]any{
 		"status":      "ok",
 		"suite":       int32(resp.Suite),
 		"server_salt": resp.ServerSalt[:],
-	})
+	}
+	if len(resp.MuxHello) > 0 {
+		m["mux_hello"] = append([]byte(nil), resp.MuxHello...)
+	}
+	if resp.HasPolicyEpoch {
+		m["policy_epoch"] = int32(resp.PolicyEpoch)
+	}
+	return ntlv.EncodeMap(m)
 }
 
 func DecodeSessionOpenResponse(raw []byte) (SessionOpenResponse, error) {
@@ -384,6 +422,13 @@ func DecodeSessionOpenResponse(raw []byte) (SessionOpenResponse, error) {
 	var out SessionOpenResponse
 	out.Suite = suite
 	copy(out.ServerSalt[:], saltBytes)
+	if mh, ok := ntlv.GetBytes(m, "mux_hello"); ok && len(mh) > 0 {
+		out.MuxHello = append([]byte(nil), mh...)
+	}
+	if ep, ok := ntlv.GetInt64(m, "policy_epoch"); ok && ep >= 0 && ep <= 65535 {
+		out.PolicyEpoch = uint16(ep)
+		out.HasPolicyEpoch = true
+	}
 	return out, nil
 }
 

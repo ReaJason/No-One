@@ -50,11 +50,12 @@ public sealed class NoOneAshxStreamBridge
     {
         public readonly object Connector;
         public readonly DuplexSink Sink;
+        public readonly bool RawBinary;
         public string MuxChannel;
         public readonly object UplinkLock = new object();
         public ulong NextBatchSeq;
-        public readonly Dictionary<ulong, List<byte[]>> Reorder = new Dictionary<ulong, List<byte[]>>();
-        public DuplexEndpoint(object connector, DuplexSink sink) { Connector = connector; Sink = sink; }
+        public readonly Dictionary<ulong, byte[]> Reorder = new Dictionary<ulong, byte[]>();
+        public DuplexEndpoint(object connector, DuplexSink sink, bool rawBinary) { Connector = connector; Sink = sink; RawBinary = rawBinary; }
     }
 
     private sealed class DuplexFormat
@@ -337,7 +338,7 @@ public sealed class NoOneAshxStreamBridge
             bool reqRawBinary = MapBool(request, "raw_binary", false);
             DuplexFormat fmt = DuplexFormat.FromArray(format);
             bool rawBinary = reqRawBinary && fmt.Carrier == "raw_body" && fmt.Encoding == "raw";
-            HandleDuplexDownlink(host, channel, fmt, rawBinary, suitesObj, clientSalt, reqSuite, trace);
+            HandleDuplexDownlink(host, channel, fmt, rawBinary, suitesObj, clientSalt, reqSuite, trace, request);
             ack[0] = null;
             return true;
         }
@@ -358,29 +359,27 @@ public sealed class NoOneAshxStreamBridge
                 return true;
             }
         }
+        int okStatus = endpoint.RawBinary ? 204 : 200;
         if (batchSeq == ulong.MaxValue)
         {
             lock (_endpoints) _endpoints.Remove(channel);
             endpoint.Connector.Equals(new object[] { "mux_close", endpoint.MuxChannel });
             endpoint.Sink.Close();
-            host.Status(200);
+            host.Status(okStatus);
             return true;
         }
-        List<byte[]> frames = new List<byte[]>();
         int off = 24;
         while (off < wire.Length)
         {
             if (off + 9 > wire.Length) { host.Status(403); return true; }
             uint payloadLen = ReadBE32(wire, off + 5);
             if (payloadLen > 1048576 || off + MinSessionFrame + (long)payloadLen > wire.Length) { host.Status(403); return true; }
-            int frameLen = MinSessionFrame + (int)payloadLen;
-            byte[] f = new byte[frameLen];
-            Buffer.BlockCopy(wire, off, f, 0, frameLen);
-            frames.Add(f);
-            off += frameLen;
+            off += MinSessionFrame + (int)payloadLen;
         }
+        byte[] batchBytes = new byte[wire.Length - 24];
+        Buffer.BlockCopy(wire, 24, batchBytes, 0, batchBytes.Length);
 
-        List<List<byte[]>> ready = new List<List<byte[]>>();
+        List<byte[]> ready = new List<byte[]>();
         lock (endpoint.UplinkLock)
         {
             if (batchSeq < endpoint.NextBatchSeq || batchSeq >= endpoint.NextBatchSeq + ReorderCap)
@@ -390,9 +389,9 @@ public sealed class NoOneAshxStreamBridge
             }
             if (batchSeq == endpoint.NextBatchSeq)
             {
-                ready.Add(frames);
+                ready.Add(batchBytes);
                 endpoint.NextBatchSeq++;
-                List<byte[]> buffered;
+                byte[] buffered;
                 while (endpoint.Reorder.TryGetValue(endpoint.NextBatchSeq, out buffered))
                 {
                     endpoint.Reorder.Remove(endpoint.NextBatchSeq);
@@ -407,33 +406,29 @@ public sealed class NoOneAshxStreamBridge
                     host.Status(403);
                     return true;
                 }
-                endpoint.Reorder[batchSeq] = frames;
-                host.Status(200);
+                endpoint.Reorder[batchSeq] = batchBytes;
+                host.Status(okStatus);
                 return true;
             }
             for (int b = 0; b < ready.Count; b++)
             {
-                List<byte[]> batch = ready[b];
-                for (int i = 0; i < batch.Count; i++)
+                if (ready[b].Length > 0 && !endpoint.Connector.Equals(new object[] { "mux_feed", endpoint.MuxChannel, ready[b], Now() }))
                 {
-                    if (!endpoint.Connector.Equals(new object[] { "mux_feed", endpoint.MuxChannel, batch[i], Now() }))
-                    {
-                        endpoint.Connector.Equals(new object[] { "mux_close", endpoint.MuxChannel });
-                        endpoint.Sink.Close();
-                        host.Status(403);
-                        return true;
-                    }
+                    endpoint.Connector.Equals(new object[] { "mux_close", endpoint.MuxChannel });
+                    endpoint.Sink.Close();
+                    host.Status(403);
+                    return true;
                 }
             }
         }
-        host.Status(200);
+        host.Status(okStatus);
         return true;
     }
 
-    private void HandleDuplexDownlink(HostAdapter host, string channel, DuplexFormat format, bool rawBinary, object suitesObj, byte[] clientSalt, int reqSuite, byte[] trace)
+    private void HandleDuplexDownlink(HostAdapter host, string channel, DuplexFormat format, bool rawBinary, object suitesObj, byte[] clientSalt, int reqSuite, byte[] trace, Dictionary<string, object> requestMap)
     {
         DuplexSink sink = new DuplexSink(host, format, rawBinary);
-        DuplexEndpoint endpoint = new DuplexEndpoint(_connector, sink);
+        DuplexEndpoint endpoint = new DuplexEndpoint(_connector, sink, rawBinary && format.Status == 200);
         lock (_endpoints)
         {
             if (_endpoints.ContainsKey(channel)) { host.Status(403); return; }
@@ -441,7 +436,7 @@ public sealed class NoOneAshxStreamBridge
         }
         object[] idOut = new object[1];
         byte[][] respOut = new byte[1][];
-        if (!_connector.Equals(new object[] { "mux_open_duplex", "http_duplex", idOut, sink, suitesObj, clientSalt, reqSuite, trace, respOut })
+        if (!_connector.Equals(new object[] { "mux_open_duplex", "http_duplex", idOut, sink, suitesObj, clientSalt, reqSuite, trace, respOut, requestMap })
             || !(idOut[0] is string) || respOut[0] == null)
         {
             lock (_endpoints) _endpoints.Remove(channel);

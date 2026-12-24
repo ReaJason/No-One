@@ -209,10 +209,16 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         try {
             int now = (int) (System.currentTimeMillis() / 1000L);
             if (connector.equals(new Object[]{"_is_duplex_up", wire})) {
+                Object[] st;
+                synchronized (channels) {
+                    st = channels.get(new String(encodeHex(wire), 0, 32, java.nio.charset.StandardCharsets.US_ASCII));
+                }
                 if (!connector.equals(new Object[]{"mux_duplex_up", wire, Integer.valueOf(now)})) {
                     return false;
                 }
-                ack[0] = writeStatus(exchange, 200, null);
+                int ackStatus = (st != null && Boolean.TRUE.equals(st[MUX_RAW_BINARY])
+                        && (formatStatus(format) <= 0 || formatStatus(format) == 200)) ? 204 : 200;
+                ack[0] = writeStatus(exchange, ackStatus, null);
                 return true;
             }
             if (wire.length < MIN_STATELESS_FRAME) return false;
@@ -231,14 +237,15 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             mux[MUX_PROXY] = proxy;
             muxStates.put(proxy, mux);
             Object[] idHolder = new Object[1];
-            Object[] rawOut = new Object[1];
+            Object[] rawOut = new Object[2];
             if (!connector.equals(new Object[]{"mux_open_duplex", wire, Integer.valueOf(now), idHolder, proxy, rawOut})
                     || !(idHolder[0] instanceof String)) {
                 muxStates.remove(proxy);
                 return false;
             }
-            channel = (String) idHolder[0];
-            mux[MUX_SESSION_ID] = channel;
+            String sid = (String) idHolder[0];
+            channel = rawOut[1] instanceof String ? (String) rawOut[1] : sid;
+            mux[MUX_SESSION_ID] = sid;
             boolean raw = Boolean.TRUE.equals(rawOut[0])
                     && "raw_body".equalsIgnoreCase(carrier(format))
                     && "raw".equalsIgnoreCase(encoding(format));
@@ -436,7 +443,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     private static boolean isUpgradeHandshake(byte[] wire) {
         return wire != null && wire.length >= MIN_STATELESS_FRAME && wire.length <= MAX_FRAME
-                && ((wire[2] >>> 4) & 15) == 3 && (wire[2] & 15) == 1 && (wire[3] & 1) == 0;
+                && ((wire[2] >>> 4) & 15) == 4 && (wire[2] & 15) == 1 && (wire[3] & 1) == 0;
     }
 
     private static boolean isWebSocket(ServerWebExchange exchange) {
@@ -1192,6 +1199,10 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             drainMux(mux);
             return true;
         }
+        if (command.length >= 1 && "mux_flush".equals(command[0])) {
+            drainMux(mux);
+            return true;
+        }
         if (command.length >= 1 && "mux_eof".equals(command[0])) {
             closeOutput(mux);
             return true;
@@ -1268,6 +1279,9 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     private static Mono<Void> writeStatus(ServerWebExchange exchange, int statusCode, byte[] body) {
         setWebFluxStatusCode(exchange.getResponse(), statusCode);
+        if (statusCode == 204) {
+            return exchange.getResponse().setComplete();
+        }
         exchange.getResponse().getHeaders().set(HttpHeaders.CONTENT_TYPE, "application/octet-stream");
         exchange.getResponse().getHeaders().set(HttpHeaders.CACHE_CONTROL, "no-store");
         byte[] value = body == null ? new byte[0] : body;

@@ -37,16 +37,34 @@ const (
 	RoleServer             // Endpoint: opens even StreamIDs (2, 4, 6...)
 )
 
-// FrameTransport delivers complete encrypted NNEP/3.0 wire frames.
+// FrameTransport delivers complete encrypted NNEP/4.0 wire frames.
 type FrameTransport interface {
 	ReadFrame(ctx context.Context) ([]byte, error)
 	WriteFrame(ctx context.Context, wire []byte) error
 	Close() error
 }
 
-// QueuedFrameTransport is optionally implemented by pipelined transports (such as binary HTTPDuplex).
+// SlabFrameTransport is optionally implemented by transports that read inbound
+// session frames directly into a pooled envelope.Slab with zero extra copying.
+type SlabFrameTransport interface {
+	ReadFrameSlab(ctx context.Context) (*envelope.Slab, []byte, error)
+}
+
+// QueuedFrameTransport is optionally implemented by pipelined transports (such as binary HTTPDuplex and WebSocket).
 type QueuedFrameTransport interface {
 	EnqueueFrame(ctx context.Context, wire []byte) (<-chan error, error)
+}
+
+// QueuedSlabTransport is optionally implemented by pipelined transports that retain
+// outbound envelope.Slab buffers until network write completion without copying wire bytes.
+type QueuedSlabTransport interface {
+	EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte) (<-chan error, error)
+}
+
+// CoalescingFrameTransport is optionally implemented by transports (such as WebSocket)
+// that can pack multiple NNEP/4.0 session frames into a single carrier message once negotiated.
+type CoalescingFrameTransport interface {
+	SetCoalesceFrames(enabled bool)
 }
 
 type UnaryHandler func(ctx context.Context, req map[string]any) (map[string]any, uint8, error)
@@ -66,6 +84,7 @@ type Config struct {
 	SessionBufferSize int
 	IdleTimeout       time.Duration
 	KeepaliveInterval time.Duration
+	KeepaliveWhenIdle bool
 	NowFunc           func() time.Time
 	CheckRevoked      func() bool
 	OnReconnectNeeded func()
@@ -110,7 +129,7 @@ type Session struct {
 	closeOnce sync.Once
 	closeErr  error
 
-	mu               sync.Mutex
+	mu               sync.RWMutex
 	nextStreamID     uint32
 	streams          map[uint32]*Stream
 	activeTunnelCnt  int
@@ -133,9 +152,10 @@ type Session struct {
 	recvBudgetCap  int
 	recvBudgetUsed int
 
-	sendBudgetMu   sync.Mutex
-	sendBudgetCap  int
-	sendBudgetUsed int
+	sendBudgetCap     int64
+	sendBudgetUsed    atomic.Int64
+	sendBudgetWaiters atomic.Int32
+	budgetNotify      chan struct{}
 
 	schedMu       sync.Mutex
 	highCtrlQueue []controlFrame
@@ -155,11 +175,14 @@ func NewSession(transport FrameTransport, cfg Config) (*Session, error) {
 		return nil, errors.New("mux: transport is required")
 	}
 	if cfg.Codec == nil {
-		return nil, errors.New("mux: NNEP/3.0 SessionCodec is required")
+		return nil, errors.New("mux: NNEP/4.0 SessionCodec is required")
 	}
 	localHello := DefaultControllerMuxHello()
 	if cfg.LocalHello != nil {
 		localHello = *cfg.LocalHello
+	}
+	if _, ok := transport.(CoalescingFrameTransport); ok && cfg.LocalHello == nil {
+		localHello.Flags |= MuxHelloFlagCoalescedFrames
 	}
 	if cfg.InitialWindow <= 0 {
 		cfg.InitialWindow = int(localHello.InitialWindowBytes)
@@ -247,6 +270,7 @@ func NewSession(transport FrameTransport, cfg Config) (*Session, error) {
 		maxWindow:        cfg.MaxWindow,
 		recvBudgetCap:    cfg.SessionBufferSize,
 		sendBudgetCap:    DefaultSessionSendBufLimit,
+		budgetNotify:     make(chan struct{}, 1),
 		winStreams:       make(map[uint32]*Stream),
 		schedNotify:      make(chan struct{}, 1),
 	}
@@ -278,20 +302,39 @@ func (s *Session) CipherSuite() envelope.CipherSuite {
 }
 
 func (s *Session) NegotiatedHello() (MuxHello, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.negotiatedHello, s.helloNegotiated
 }
 
 func (s *Session) AppliedPolicyEpoch() uint16 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.appliedPolicyEp
 }
 
-func (s *Session) effectiveMaxChunk() int {
+func (s *Session) SetAppliedPolicyEpoch(epoch uint16) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.appliedPolicyEp = epoch
+	s.mu.Unlock()
+}
+
+func (s *Session) ApplyInlineMuxHello(local, peer MuxHello) MuxHello {
+	eff := ReconcileMuxHello(local, peer, s.cfg.CarrierMaxFrame)
+	s.applyNegotiatedHello(eff)
+	return eff
+}
+
+func (s *Session) streamGzipEnabled() bool {
+	s.mu.RLock()
+	enabled := s.helloNegotiated && (s.negotiatedHello.Flags&MuxHelloFlagStreamGzip) != 0
+	s.mu.RUnlock()
+	return enabled
+}
+
+func (s *Session) effectiveMaxChunk() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.effectiveChunk <= 0 {
 		return DefaultMaxChunkBytes
 	}
@@ -308,14 +351,14 @@ func (s *Session) IsClosed() bool {
 }
 
 func (s *Session) ActiveStreams() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return len(s.streams)
 }
 
 func (s *Session) ActiveTunnelStreams() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.activeTunnelCnt
 }
 
@@ -401,6 +444,7 @@ func (s *Session) closeWithErr(err error) error {
 			}
 		}
 		signalChan(s.schedNotify)
+		signalChan(s.budgetNotify)
 	})
 	return nil
 }
@@ -461,6 +505,9 @@ func (s *Session) ExchangeMuxHello(ctx context.Context, local MuxHello) (MuxHell
 }
 
 func (s *Session) applyNegotiatedHello(eff MuxHello) {
+	if ct, ok := s.transport.(CoalescingFrameTransport); ok {
+		ct.SetCoalesceFrames((eff.Flags & MuxHelloFlagCoalescedFrames) != 0)
+	}
 	s.mu.Lock()
 	s.negotiatedHello = eff
 	s.helloNegotiated = true
@@ -539,6 +586,17 @@ func (s *Session) SendPolicySync(ctx context.Context, binaryPolicy []byte) (uint
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
+}
+
+// SendTunnelOpenAck emits an empty high-priority ModeStreamOpen|SessFlagResponse control frame
+// confirming target TCP connection establishment without consuming stream data window bytes.
+func (s *Session) SendTunnelOpenAck(streamID uint32) error {
+	return s.enqueueControl(controlFrame{
+		mode:     envelope.ModeStreamOpen,
+		flags:    envelope.SessFlagResponse,
+		streamID: streamID,
+		highPrio: true,
+	})
 }
 
 func (s *Session) OpenStream(ctx context.Context, target string, args map[string]any) (*Stream, error) {
@@ -666,9 +724,17 @@ func (s *Session) ExchangeUnary(ctx context.Context, mode, flags uint8, plaintex
 	binary.BigEndian.PutUint32(framed[:4], reqID)
 	copy(framed[4:], plaintext)
 
+	sendFlags := flags & 0x0f
+	if (sendFlags&envelope.SessFlagGzip) == 0 && s.streamGzipEnabled() && len(framed) >= envelope.MinGzipBytes {
+		if comp, ok := envelope.TryCompressGzipAdaptive(framed); ok {
+			framed = comp
+			sendFlags |= envelope.SessFlagGzip
+		}
+	}
+
 	if err := s.enqueueControlWait(ctx, controlFrame{
 		mode:     mode,
-		flags:    flags & 0x0f,
+		flags:    sendFlags,
 		streamID: 0,
 		payload:  framed,
 		highPrio: true,
@@ -719,44 +785,44 @@ func (s *Session) releaseRecvBudget(bytes int) {
 }
 
 func (s *Session) availableSendBudget() int {
-	s.sendBudgetMu.Lock()
-	defer s.sendBudgetMu.Unlock()
-	rem := s.sendBudgetCap - s.sendBudgetUsed
+	rem := s.sendBudgetCap - s.sendBudgetUsed.Load()
 	if rem < 0 {
 		return 0
 	}
-	return rem
+	return int(rem)
 }
 
 func (s *Session) tryReserveSendBudget(bytes int) bool {
 	if bytes <= 0 {
 		return true
 	}
-	s.sendBudgetMu.Lock()
-	defer s.sendBudgetMu.Unlock()
-	if s.sendBudgetUsed+bytes > s.sendBudgetCap {
-		return false
+	b := int64(bytes)
+	for {
+		cur := s.sendBudgetUsed.Load()
+		if cur+b > s.sendBudgetCap {
+			return false
+		}
+		if s.sendBudgetUsed.CompareAndSwap(cur, cur+b) {
+			return true
+		}
 	}
-	s.sendBudgetUsed += bytes
-	return true
 }
 
 func (s *Session) releaseSendBudget(bytes int) {
 	if bytes <= 0 {
 		return
 	}
-	s.sendBudgetMu.Lock()
-	s.sendBudgetUsed -= bytes
-	if s.sendBudgetUsed < 0 {
-		s.sendBudgetUsed = 0
+	b := int64(bytes)
+	for {
+		cur := s.sendBudgetUsed.Load()
+		next := max(cur-b, 0)
+		if s.sendBudgetUsed.CompareAndSwap(cur, next) {
+			break
+		}
 	}
-	s.sendBudgetMu.Unlock()
-
-	s.mu.Lock()
-	for _, st := range s.streams {
-		signalChan(st.sendNotify)
+	if s.sendBudgetWaiters.Load() > 0 {
+		signalChan(s.budgetNotify)
 	}
-	s.mu.Unlock()
 }
 
 func (s *Session) removeStream(id uint32, isTunnel bool) {
@@ -781,9 +847,9 @@ func (s *Session) armIdleTimerLocked() {
 		s.idleTimer.Stop()
 	}
 	s.idleTimer = time.AfterFunc(s.cfg.IdleTimeout, func() {
-		s.mu.Lock()
+		s.mu.RLock()
 		empty := len(s.streams) == 0 && len(s.pendingUnary) == 0
-		s.mu.Unlock()
+		s.mu.RUnlock()
 		if empty {
 			_ = s.closeWithErr(ErrSessionClosed)
 		}
@@ -859,7 +925,7 @@ func (s *Session) enqueueStreamData(st *Stream) {
 	signalChan(s.schedNotify)
 }
 
-// sendPump is the single goroutine that seals 25B NNEP/3.0 frames in strict monotonic seq order
+// sendPump is the single goroutine that seals 25B NNEP/4.0 frames in strict monotonic seq order
 // using a two-level fair scheduler (control intents > round-robin data chunks with 2ms/512KiB cap).
 func (s *Session) sendPump() {
 	defer s.wg.Done()
@@ -959,6 +1025,7 @@ func (s *Session) pumpOnce() bool {
 	// Level 2: round-robin data streams bounded by 2ms time slice and 512KiB batch cap
 	start := time.Now()
 	batchBytes := 0
+	gzipEnabled := s.streamGzipEnabled()
 	for batchBytes < pumpBatchMaxBytes && time.Since(start) < pumpBatchMaxDuration {
 		s.schedMu.Lock()
 		if len(s.highCtrlQueue) > 0 || len(s.winStreams) > 0 {
@@ -982,7 +1049,25 @@ func (s *Session) pumpOnce() bool {
 		if chunk.slab != nil {
 			didWork = true
 			batchBytes += chunk.n
-			err := s.writeEncodedFrame(envelope.ModeStreamData, 0, st.id, nil, &chunk, false)
+			var err error
+			sentCompressed := false
+			if gzipEnabled && st.shouldTryCompress(chunk.n) {
+				raw := chunk.slab.PayloadSlice(chunk.n)
+				if comp, ok := envelope.TryCompressGzipAdaptive(raw); ok {
+					st.onCompressResult(true)
+					compSlab := envelope.AcquireSlab(len(comp))
+					copy(compSlab.PayloadSlice(len(comp)), comp)
+					compChunk := sendChunk{slab: compSlab, n: len(comp)}
+					err = s.writeEncodedFrame(envelope.ModeStreamData, envelope.SessFlagGzip, st.id, nil, &compChunk, false)
+					compSlab.Release()
+					sentCompressed = true
+				} else {
+					st.onCompressResult(false)
+				}
+			}
+			if !sentCompressed {
+				err = s.writeEncodedFrame(envelope.ModeStreamData, 0, st.id, nil, &chunk, false)
+			}
 			chunk.slab.Release()
 			s.releaseSendBudget(chunk.n)
 			signalChan(st.sendNotify)
@@ -1019,10 +1104,34 @@ func (s *Session) writeEncodedFrame(mode, flags uint8, streamID uint32, payload 
 		flags |= envelope.SessFlagResponse
 	}
 
-	var wire []byte
-	var err error
-	if slabChunk != nil {
-		wire, err = s.codec.SealInPlace(slabChunk.slab, mode, flags, streamID, slabChunk.n)
+	var (
+		activeSlab *envelope.Slab
+		ownSlab    bool
+		payloadLen int
+	)
+	if slabChunk != nil && slabChunk.slab != nil {
+		activeSlab = slabChunk.slab
+		payloadLen = slabChunk.n
+	} else {
+		payloadLen = len(payload)
+		if payloadLen <= envelope.MaxFramePayloadBytes {
+			activeSlab = envelope.AcquireSlab(payloadLen)
+			ownSlab = true
+			if payloadLen > 0 {
+				copy(activeSlab.PayloadSlice(payloadLen), payload)
+			}
+		}
+	}
+	if ownSlab {
+		defer activeSlab.Release()
+	}
+
+	var (
+		wire []byte
+		err  error
+	)
+	if activeSlab != nil {
+		wire, err = s.codec.SealInPlace(activeSlab, mode, flags, streamID, payloadLen)
 	} else {
 		wire, err = s.codec.SealFrame(mode, flags, streamID, payload)
 	}
@@ -1033,6 +1142,24 @@ func (s *Session) writeEncodedFrame(mode, flags uint8, streamID uint32, payload 
 	s.lastActivity.Store(s.cfg.NowFunc().UnixNano())
 	if s.codec.NeedsReconnect() && s.cfg.OnReconnectNeeded != nil && s.reconnectSig.CompareAndSwap(false, true) {
 		go s.cfg.OnReconnectNeeded()
+	}
+
+	if activeSlab != nil {
+		if qst, ok := s.transport.(QueuedSlabTransport); ok {
+			doneCh, enqErr := qst.EnqueueSlabFrame(s.ctx, activeSlab, wire)
+			if enqErr != nil {
+				return enqErr
+			}
+			if !waitAck {
+				return nil
+			}
+			select {
+			case err := <-doneCh:
+				return err
+			case <-s.closedCh:
+				return s.sessionErr()
+			}
+		}
 	}
 
 	if qt, ok := s.transport.(QueuedFrameTransport); ok {
@@ -1055,9 +1182,22 @@ func (s *Session) writeEncodedFrame(mode, flags uint8, streamID uint32, payload 
 
 func (s *Session) readLoop() {
 	defer s.wg.Done()
+	slabTr, hasSlabTr := s.transport.(SlabFrameTransport)
 	for {
-		wire, err := s.transport.ReadFrame(s.ctx)
+		var (
+			slab *envelope.Slab
+			wire []byte
+			err  error
+		)
+		if hasSlabTr {
+			slab, wire, err = slabTr.ReadFrameSlab(s.ctx)
+		} else {
+			wire, err = s.transport.ReadFrame(s.ctx)
+		}
 		if err != nil {
+			if slab != nil {
+				slab.Release()
+			}
 			if errors.Is(err, io.EOF) {
 				err = io.ErrUnexpectedEOF
 			}
@@ -1065,12 +1205,18 @@ func (s *Session) readLoop() {
 			return
 		}
 		if s.cfg.CheckRevoked != nil && s.cfg.CheckRevoked() {
+			if slab != nil {
+				slab.Release()
+			}
 			_ = s.closeWithErr(ErrSessionRevoked)
 			return
 		}
 
 		hdr, plain, err := s.codec.OpenInPlace(wire)
 		if err != nil {
+			if slab != nil {
+				slab.Release()
+			}
 			_ = s.closeWithErr(err)
 			return
 		}
@@ -1079,14 +1225,20 @@ func (s *Session) readLoop() {
 			go s.cfg.OnReconnectNeeded()
 		}
 
-		if err := s.dispatchFrame(hdr, plain); err != nil {
+		if err := s.dispatchFrame(hdr, plain, slab); err != nil {
 			_ = s.closeWithErr(err)
 			return
 		}
 	}
 }
 
-func (s *Session) dispatchFrame(hdr envelope.SessionHeader, plain []byte) error {
+func (s *Session) dispatchFrame(hdr envelope.SessionHeader, plain []byte, slab *envelope.Slab) error {
+	defer func() {
+		if slab != nil {
+			slab.Release()
+		}
+	}()
+
 	if hdr.StreamID == 0 {
 		switch hdr.Mode {
 		case envelope.ModeKeepalive:
@@ -1110,6 +1262,9 @@ func (s *Session) dispatchFrame(hdr envelope.SessionHeader, plain []byte) error 
 			local := DefaultControllerMuxHello()
 			if s.cfg.LocalHello != nil {
 				local = *s.cfg.LocalHello
+			}
+			if _, ok := s.transport.(CoalescingFrameTransport); ok && s.cfg.LocalHello == nil {
+				local.Flags |= MuxHelloFlagCoalescedFrames
 			}
 			if s.cfg.MuxHelloHandler != nil {
 				var hErr error
@@ -1168,6 +1323,14 @@ func (s *Session) dispatchFrame(hdr envelope.SessionHeader, plain []byte) error 
 			})
 
 		case envelope.ModeUnaryRPC:
+			if (hdr.Flags & envelope.SessFlagGzip) != 0 {
+				decomp, err := envelope.DecompressGzipLimited(plain, envelope.MaxFramePayloadBytes+4)
+				if err != nil {
+					return fmt.Errorf("mux: decompress StreamID=0 UnaryRPC: %w", err)
+				}
+				plain = decomp
+				hdr.Flags &^= envelope.SessFlagGzip
+			}
 			if len(plain) < 4 {
 				return errors.New("mux: truncated StreamID=0 UnaryRPC frame")
 			}
@@ -1205,9 +1368,16 @@ func (s *Session) dispatchFrame(hdr envelope.SessionHeader, plain []byte) error 
 				framed := make([]byte, 4+len(respBytes))
 				binary.BigEndian.PutUint32(framed[:4], reqID)
 				copy(framed[4:], respBytes)
+				sendFlags := respFlags & 0x0f
+				if (sendFlags&envelope.SessFlagGzip) == 0 && s.streamGzipEnabled() && len(framed) >= envelope.MinGzipBytes {
+					if comp, ok := envelope.TryCompressGzipAdaptive(framed); ok {
+						framed = comp
+						sendFlags |= envelope.SessFlagGzip
+					}
+				}
 				_ = s.enqueueControl(controlFrame{
 					mode:     envelope.ModeUnaryRPC,
-					flags:    respFlags & 0x0f,
+					flags:    sendFlags,
 					streamID: 0,
 					payload:  framed,
 					highPrio: true,
@@ -1221,6 +1391,13 @@ func (s *Session) dispatchFrame(hdr envelope.SessionHeader, plain []byte) error 
 
 	switch hdr.Mode {
 	case envelope.ModeStreamOpen:
+		// 0-byte ModeStreamOpen|SessFlagResponse is a TunnelOpenAck on an existing stream.
+		if len(plain) == 0 && (hdr.Flags&envelope.SessFlagResponse) != 0 {
+			if st := s.getStream(hdr.StreamID); st != nil {
+				st.markConnected()
+			}
+			return nil
+		}
 		if len(plain) < 2 {
 			_ = s.enqueueControl(controlFrame{
 				mode:     envelope.ModeStreamReset,
@@ -1348,7 +1525,56 @@ func (s *Session) dispatchFrame(hdr envelope.SessionHeader, plain []byte) error 
 			return nil
 		}
 		fin := (hdr.Flags & envelope.SessFlagFIN) != 0
-		if err := st.pushData(plain, fin); err != nil {
+		if (hdr.Flags&envelope.SessFlagGzip) != 0 && len(plain) > 0 {
+			limit := min(st.remainingRecvWindowCap(), envelope.MaxFramePayloadBytes)
+			if limit <= 0 {
+				st.abortWindowViolation()
+				_ = s.enqueueControl(controlFrame{
+					mode:     envelope.ModeStreamReset,
+					flags:    envelope.SessFlagError,
+					streamID: hdr.StreamID,
+					payload:  EncodeReset(ResetCodeWindowViolation, ErrWindowViolation.Error()),
+					highPrio: true,
+				})
+				return nil
+			}
+			decomp, err := envelope.DecompressGzipLimited(plain, limit)
+			if err != nil {
+				code := ResetCodeProtocolError
+				if errors.Is(err, envelope.ErrGzipDecompressLimit) {
+					code = ResetCodeWindowViolation
+					st.abortWindowViolation()
+				}
+				_ = s.enqueueControl(controlFrame{
+					mode:     envelope.ModeStreamReset,
+					flags:    envelope.SessFlagError,
+					streamID: hdr.StreamID,
+					payload:  EncodeReset(code, err.Error()),
+					highPrio: true,
+				})
+				return nil
+			}
+			if err := st.pushData(decomp, fin); err != nil {
+				_ = s.enqueueControl(controlFrame{
+					mode:     envelope.ModeStreamReset,
+					flags:    envelope.SessFlagError,
+					streamID: hdr.StreamID,
+					payload:  EncodeReset(ResetCodeWindowViolation, err.Error()),
+					highPrio: true,
+				})
+			}
+			return nil
+		}
+
+		var err error
+		if slab != nil && len(plain) > 0 {
+			owned := slab
+			slab = nil
+			err = st.pushDataSlab(owned, plain, fin)
+		} else {
+			err = st.pushData(plain, fin)
+		}
+		if err != nil {
 			_ = s.enqueueControl(controlFrame{
 				mode:     envelope.ModeStreamReset,
 				flags:    envelope.SessFlagError,
@@ -1387,7 +1613,7 @@ func (s *Session) dispatchFrame(hdr envelope.SessionHeader, plain []byte) error 
 		codeU16, msg, decErr := DecodeReset(plain)
 		if decErr != nil {
 			st.handleRemoteReset(&StreamResetError{CodeUint16: ResetCodeProtocolError, Code: ResetCodeName(ResetCodeProtocolError), Message: decErr.Error()})
-			return nil //nolint:nilerr // malformed RESET payload is handled on the stream without tearing down the session
+			return nil
 		}
 		st.handleRemoteReset(&StreamResetError{
 			CodeUint16: codeU16,
@@ -1402,9 +1628,10 @@ func (s *Session) dispatchFrame(hdr envelope.SessionHeader, plain []byte) error 
 }
 
 func (s *Session) getStream(id uint32) *Stream {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.streams[id]
+	s.mu.RLock()
+	st := s.streams[id]
+	s.mu.RUnlock()
+	return st
 }
 
 func (s *Session) keepaliveLoop(interval time.Duration) {
@@ -1418,7 +1645,7 @@ func (s *Session) keepaliveLoop(interval time.Duration) {
 	for {
 		select {
 		case <-ticker.C:
-			if s.ActiveStreams() == 0 && s.cfg.KeepaliveInterval == 0 {
+			if s.ActiveStreams() == 0 && !s.cfg.KeepaliveWhenIdle {
 				continue
 			}
 			last := time.Unix(0, s.lastActivity.Load())

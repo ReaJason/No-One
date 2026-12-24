@@ -956,7 +956,7 @@ func monoBootstrapAndCall(t *testing.T, ctx context.Context, host *monoAshxHost,
 		artifacts := buildFreshDotNetArtifacts(t)
 		digest := sha256.Sum256(artifacts.conn35)
 		stage := make([]byte, 56+len(artifacts.conn35))
-		copy(stage[:6], []byte{'N', 'N', 'B', 'S', 3, 1})
+		copy(stage[:6], []byte{'N', 'N', 'B', 'S', 4, 1})
 		copy(stage[8:16], []byte("mono-one"))
 		binary.BigEndian.PutUint16(stage[18:20], 1)
 		binary.BigEndian.PutUint32(stage[20:24], uint32(len(artifacts.conn35)))
@@ -1011,7 +1011,7 @@ func TestDotNetGeneratedIisAshxMonoIntegration(t *testing.T) {
 	defer cancel()
 	host := startMonoAshxHost(t, ctx, tc, generated.Content, nil, "")
 
-	hs := monoBootstrapAndCall(t, ctx, host, keys, tp, 1, map[string]any{"ver": 3})
+	hs := monoBootstrapAndCall(t, ctx, host, keys, tp, 1, map[string]any{"ver": 4})
 	if status, _ := ntlv.GetString(hs, "status"); status != "ok" {
 		t.Fatalf("Mono ASHX handshake status = %q (%v)", status, hs)
 	}
@@ -1030,7 +1030,7 @@ func assertDotNetUnaryOnlyHost(
 	hostTrack string,
 ) {
 	t.Helper()
-	hs := monoBootstrapAndCall(t, ctx, host, keys, tp, 1, map[string]any{"ver": 3})
+	hs := monoBootstrapAndCall(t, ctx, host, keys, tp, 1, map[string]any{"ver": 4})
 	if status, _ := ntlv.GetString(hs, "status"); status != "ok" {
 		t.Fatalf("%s handshake status = %q (%v)", hostTrack, status, hs)
 	}
@@ -1174,7 +1174,7 @@ func TestDotNetStaticAshxMonoIntegration(t *testing.T) {
 	}, appRoot)
 
 	tp := traffic.DefaultTrafficProfile()
-	hs := monoBootstrapAndCall(t, ctx, host, keys, tp, 1, map[string]any{"ver": 3})
+	hs := monoBootstrapAndCall(t, ctx, host, keys, tp, 1, map[string]any{"ver": 4})
 	if status, _ := ntlv.GetString(hs, "status"); status != "ok" {
 		t.Fatalf("static ASHX handshake failed: %v", hs)
 	}

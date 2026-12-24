@@ -392,10 +392,13 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
         try {
             int now = (int) (System.currentTimeMillis() / 1000L);
             if (connector.equals(new Object[]{"_is_duplex_up", wire})) {
+                Object[] st = (Object[]) channels.get(new String(encodeHex(wire), 0, 32, java.nio.charset.StandardCharsets.US_ASCII));
                 if (!connector.equals(new Object[]{"mux_duplex_up", wire, Integer.valueOf(now)})) {
                     return false;
                 }
-                writeResponse((ChannelHandlerContext) context, (HttpRequest) requestValue, 200, null);
+                int ackStatus = (st != null && Boolean.TRUE.equals(st[ST_RAW_BINARY])
+                        && (formatStatus(format) <= 0 || formatStatus(format) == 200)) ? 204 : 200;
+                writeResponse((ChannelHandlerContext) context, (HttpRequest) requestValue, ackStatus, null);
                 ack[0] = null;
                 return true;
             }
@@ -456,22 +459,23 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
         state[ST_PROXY] = proxy;
         muxStates.put(proxy, state);
         Object[] idHolder = new Object[1];
-        Object[] rawOut = new Object[1];
+        Object[] rawOut = new Object[2];
         if (!connector.equals(new Object[]{"mux_open_duplex", wire, Integer.valueOf(now), idHolder, proxy, rawOut})
                 || !(idHolder[0] instanceof String)) {
             muxStates.remove(proxy);
             writeResponse(ctx, request, 403, null);
             return;
         }
-        String channel = (String) idHolder[0];
-        state[ST_SESSION_ID] = channel;
-        state[ST_CHANNEL] = channel;
+        String sid = (String) idHolder[0];
+        String channelKey = rawOut[1] instanceof String ? (String) rawOut[1] : sid;
+        state[ST_SESSION_ID] = sid;
+        state[ST_CHANNEL] = channelKey;
         boolean raw = Boolean.TRUE.equals(rawOut[0])
                 && "raw_body".equalsIgnoreCase(carrier(format))
                 && "raw".equalsIgnoreCase(encoding(format));
         state[ST_RAW_BINARY] = Boolean.valueOf(raw);
         synchronized (channels) {
-            channels.put(channel, state);
+            channels.put(channelKey, state);
         }
         int status = formatStatus(format);
         io.netty.handler.codec.http.DefaultHttpResponse response = new io.netty.handler.codec.http.DefaultHttpResponse(
@@ -786,7 +790,7 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
 
     private static boolean validUpgrade(byte[] wire) {
         return wire != null && wire.length >= MIN_STATELESS_FRAME && wire.length <= MAX_FRAME
-                && ((wire[2] >>> 4) & 15) == 3 && (wire[2] & 15) == MODE_UPGRADE && (wire[3] & 1) == 0;
+                && ((wire[2] >>> 4) & 15) == 4 && (wire[2] & 15) == MODE_UPGRADE && (wire[3] & 1) == 0;
     }
 
     private static boolean isWebSocket(HttpRequest request) {
@@ -878,12 +882,24 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
         }
     }
 
-    private boolean writeMux(Object[] state, byte[] frame) {
-        try { return writeMuxFrame(state, frame); }
+    private boolean writeMux(Object[] state, byte[] frame, boolean flushNow) {
+        try { return writeMuxFrame(state, frame, flushNow); }
         catch (Throwable error) { return false; }
     }
 
-    private boolean writeMuxFrame(Object[] state, byte[] frame) {
+    private boolean flushMux(Object[] state) {
+        synchronized (state) {
+            if (finished(state) || closed(state)) return false;
+            try {
+                context(state).flush();
+                return true;
+            } catch (Throwable error) {
+                return false;
+            }
+        }
+    }
+
+    private boolean writeMuxFrame(Object[] state, byte[] frame, boolean flushNow) {
         io.netty.channel.ChannelFuture future = null;
         boolean pauseNow = false;
         String sid = null;
@@ -896,19 +912,21 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
                 if (!duplexStarted(state)) {
                     ((List) pending(state)).add(frame);
                 } else {
-                    future = ctx.writeAndFlush(new io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame(Unpooled.wrappedBuffer(frame)));
+                    Object msg = new io.netty.handler.codec.http.websocketx.BinaryWebSocketFrame(Unpooled.wrappedBuffer(frame));
+                    future = flushNow ? ctx.writeAndFlush(msg) : ctx.write(msg);
                 }
             } else if (format(state) instanceof Object[]) {
                 if (!duplexStarted(state)) {
                     ((List) pending(state)).add(frame);
                 } else {
                     byte[] record = Boolean.TRUE.equals(state[ST_RAW_BINARY]) ? frame : sseRecord(frame, format(state));
-                    future = ctx.writeAndFlush(new io.netty.handler.codec.http.DefaultHttpContent(
-                            Unpooled.wrappedBuffer(record)));
+                    Object msg = new io.netty.handler.codec.http.DefaultHttpContent(Unpooled.wrappedBuffer(record));
+                    future = flushNow ? ctx.writeAndFlush(msg) : ctx.write(msg);
                 }
             } else {
-                future = ctx.writeAndFlush(new io.netty.handler.codec.http.DefaultHttpContent(
-                        Unpooled.wrappedBuffer(lengthRecord(frame, mode == MODE_GRPC))));
+                Object msg = new io.netty.handler.codec.http.DefaultHttpContent(
+                        Unpooled.wrappedBuffer(lengthRecord(frame, mode == MODE_GRPC)));
+                future = flushNow ? ctx.writeAndFlush(msg) : ctx.write(msg);
             }
             if (future != null && !ctx.channel().isWritable() && !Boolean.TRUE.equals(state[ST_PAUSED])) {
                 state[ST_PAUSED] = Boolean.TRUE;
@@ -1026,7 +1044,11 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
             if (state != null && args[0] instanceof Object[]) {
                 Object[] command = (Object[]) args[0];
                 if (command.length >= 2 && "mux_write".equals(command[0]) && command[1] instanceof byte[]) {
-                    return Boolean.valueOf(writeMux(state, (byte[]) command[1]));
+                    boolean flushNow = command.length < 4 || !Boolean.FALSE.equals(command[3]);
+                    return Boolean.valueOf(writeMux(state, (byte[]) command[1], flushNow));
+                }
+                if (command.length >= 1 && "mux_flush".equals(command[0])) {
+                    return Boolean.valueOf(flushMux(state));
                 }
                 if (command.length >= 1 && "mux_eof".equals(command[0])) {
                     finishMux(state);
@@ -1087,6 +1109,13 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
     }
 
     private static void writeResponse(ChannelHandlerContext ctx, HttpRequest request, int status, byte[] body) {
+        if (status == 204) {
+            FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
+                    HttpResponseStatus.NO_CONTENT, Unpooled.EMPTY_BUFFER);
+            ctx.writeAndFlush(response);
+            if (!ctx.channel().config().isAutoRead()) ctx.read();
+            return;
+        }
         byte[] value = body == null ? new byte[0] : body;
         FullHttpResponse response = new DefaultFullHttpResponse(HttpVersion.HTTP_1_1,
                 HttpResponseStatus.valueOf(status), Unpooled.wrappedBuffer(value));

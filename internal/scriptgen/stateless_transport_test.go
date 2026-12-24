@@ -33,7 +33,7 @@ function transportRequest($conn, $request, $mode, $now, $sequence) {
     $trace = str_repeat("\0", 12);
     $n = strlen($plain);
     $len3 = chr(($n >> 16) & 255) . chr(($n >> 8) & 255) . chr($n & 255);
-    $header = $conn->magic . chr(0x30 | $mode) . "\0" . chr(4) . $len3 . $conn->endpointID . $nonce . $trace;
+    $header = $conn->magic . chr(0x40 | $mode) . "\0" . chr(4) . $len3 . $conn->endpointID . $nonce . $trace;
     $wire = NoOneConnector::sealSuite(4, $conn->c2eEncKey, $conn->c2eMacKey, $nonce, $header, $plain);
     return $conn->handleInboundFrame($wire, $now);
 }
@@ -46,7 +46,7 @@ function transportResponse($conn, $wire) {
     return NoOneConnector::decodeMap($plain);
 }
 $now = $vectors['frames']['timestamp_unix'];
-$handshake = transportResponse($conn, transportRequest($conn, array('ver' => 3), 1, $now, 1));
+$handshake = transportResponse($conn, transportRequest($conn, array('ver' => 4), 1, $now, 1));
 $stage = transportResponse($conn, transportRequest($conn, array('op' => 'transport_stage'), 0, $now, 2));
 if (!isset($handshake['capabilities']) || !array_key_exists('stream_staged', $handshake['capabilities']) || $handshake['capabilities']['stream_staged'] !== false || !array_key_exists('host_track', $handshake['capabilities']) || $handshake['capabilities']['host_track'] !== '') throw new RuntimeException('PHP capabilities mismatch');
 if (isset($handshake['runtime']['stream_staged']) || isset($handshake['runtime']['host_track'])) throw new RuntimeException('PHP capability field leaked into runtime');
@@ -73,12 +73,12 @@ function exchange(request, mode) {
   const trace = [];
   for (let i = 0; i < 12; i++) trace.push(0);
   const len3 = [(plain.length >>> 16) & 255, (plain.length >>> 8) & 255, plain.length & 255];
-  const header = conn.magic.concat([0x30 | mode, 0, 4], len3, conn.endpointID, nonce, trace);
+  const header = conn.magic.concat([0x40 | mode, 0, 4], len3, conn.endpointID, nonce, trace);
   const body = header.concat(host.nnepChaCha20Xor(conn.c2eEncKey, 1, nonce, plain));
   const response = conn.handleInboundFrame(body.concat(host.nnepHmacSha256(conn.c2eMacKey, body).slice(0, 16)), now);
   return host.nnepDecodeMap(host.nnepChaCha20Xor(conn.e2cEncKey, 1, response.slice(24, 36), response.slice(48, -16)));
 }
-const handshake = exchange({ ver: 3 }, 1);
+const handshake = exchange({ ver: 4 }, 1);
 const caps = host.nnepGet(handshake, 'capabilities');
 const runtime = host.nnepGet(handshake, 'runtime');
 if (host.nnepGet(caps, 'stream_staged') !== false || host.nnepGetStr(caps, 'host_track') !== '') throw new Error('ASP capabilities mismatch');

@@ -342,7 +342,7 @@ func BenchmarkTunnelB6_ShortConnChurn(b *testing.B) {
 	}
 }
 
-// B7: Stateless 64B NNEP/3.0 frame crypto throughput across suites 0x01, 0x02, 0x04.
+// B7: Stateless 64B NNEP/4.0 frame crypto throughput across suites 0x01, 0x02, 0x04.
 func BenchmarkTunnelB7_Stateless64BFrameCrypto(b *testing.B) {
 	psk := make([]byte, envelope.KeySize)
 	_, _ = rand.Read(psk)

@@ -115,7 +115,7 @@ public final class NNEP2IntegrationHarness {
         verifyHandshakeVersion(psk, baseId, now);
         verifyHostTracks(psk, baseId, now);
         verifyPluginStreams(temp, psk, baseId, now);
-        System.out.println("Verified NNEP/3.0 handshake, nested RPC, window-resumed download, upload, echo and sequence guard");
+        System.out.println("Verified NNEP/4.0 handshake, nested RPC, window-resumed download, upload, echo and sequence guard");
     }
 
     private static Sink openSession(NoOneConnector connector, byte[] psk, byte[] baseId, int now, Object[] idOut) throws Exception {
@@ -274,7 +274,7 @@ public final class NNEP2IntegrationHarness {
         for (int i = 0; i < flags.length; i++) {
             NoOneConnector connector = new NoOneConnector(psk, baseId, flags[i]);
             Map request = new LinkedHashMap();
-            request.put("ver", new Integer(3));
+            request.put("ver", new Integer(4));
             Map response = callUnary(connector, psk, baseId, now, NoOneConnector.MODE_HANDSHAKE, request);
             Map capabilities = (Map) response.get("capabilities");
             if (!tracks[i].equals(capabilities.get("host_track"))) throw new RuntimeException("host_track mismatch for flags " + flags[i] + ": " + capabilities);
@@ -482,22 +482,33 @@ public final class NNEP2IntegrationHarness {
         return NoOneConnector.decodeMap(decryptStateless(wire, psk, baseId, true));
     }
 
+    private static byte[] gunzipIfNeeded(byte[] plain, boolean compressed) throws Exception {
+        if (!compressed || plain == null || plain.length == 0) return plain;
+        java.util.zip.GZIPInputStream gis = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(plain));
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = gis.read(buf)) != -1) bos.write(buf, 0, n);
+        gis.close();
+        return bos.toByteArray();
+    }
+
     private static byte[] decryptStateless(byte[] wire, byte[] psk, byte[] baseId, boolean inbound) throws Exception {
         byte[] prk = NoOneConnector.hmacSha256(baseId, psk);
-        byte[] enc = slice(NoOneConnector.hmacSha256(prk, (inbound ? "nnep3/e2c/enc\u0001" : "nnep3/c2e/enc\u0001").getBytes("ISO-8859-1")), 0, 16);
+        byte[] enc = slice(NoOneConnector.hmacSha256(prk, (inbound ? "nnep4/e2c/enc\u0001" : "nnep4/c2e/enc\u0001").getBytes("ISO-8859-1")), 0, 16);
         byte[] nonce = slice(wire, 24, 12);
         byte[] encrypted = slice(wire, 48, wire.length - 64);
-        return aesCtr(enc, nonce, encrypted);
+        return gunzipIfNeeded(aesCtr(enc, nonce, encrypted), (wire[3] & 8) != 0);
     }
 
     private static byte[] packStateless(byte[] psk, byte[] baseId, int now, int mode, int flags, byte[] plain) throws Exception {
         byte[] prk = NoOneConnector.hmacSha256(baseId, psk);
-        byte[] magic = NoOneConnector.hmacSha256(prk, "nnep3/magic\u0001".getBytes("ISO-8859-1"));
-        byte[] enc = slice(NoOneConnector.hmacSha256(prk, "nnep3/c2e/enc\u0001".getBytes("ISO-8859-1")), 0, 16);
-        byte[] mac = NoOneConnector.hmacSha256(prk, "nnep3/c2e/mac\u0001".getBytes("ISO-8859-1"));
+        byte[] magic = NoOneConnector.hmacSha256(prk, "nnep4/magic\u0001".getBytes("ISO-8859-1"));
+        byte[] enc = slice(NoOneConnector.hmacSha256(prk, "nnep4/c2e/enc\u0001".getBytes("ISO-8859-1")), 0, 16);
+        byte[] mac = NoOneConnector.hmacSha256(prk, "nnep4/c2e/mac\u0001".getBytes("ISO-8859-1"));
         long seq = nextSeq();
         byte[] out = new byte[64 + plain.length];
-        out[0] = magic[0]; out[1] = magic[1]; out[2] = (byte) (0x30 | mode); out[3] = (byte) flags; out[4] = SUITE_CTR_HMAC;
+        out[0] = magic[0]; out[1] = magic[1]; out[2] = (byte) (0x40 | mode); out[3] = (byte) flags; out[4] = SUITE_CTR_HMAC;
         out[5] = (byte) (plain.length >>> 16); out[6] = (byte) (plain.length >>> 8); out[7] = (byte) plain.length;
         System.arraycopy(baseId, 0, out, 8, 12);
         out[24] = (byte) (now >>> 24); out[25] = (byte) (now >>> 16); out[26] = (byte) (now >>> 8); out[27] = (byte) now;
@@ -545,12 +556,12 @@ public final class NNEP2IntegrationHarness {
             byte[] seed = new byte[32];
             System.arraycopy(clientSalt, 0, seed, 0, 16);
             System.arraycopy(serverSalt, 0, seed, 16, 16);
-            c2eEnc = slice(expandWithSeed(prk, "nnep3/sess/c2e/enc", seed), 0, 16);
-            c2eMac = expandWithSeed(prk, "nnep3/sess/c2e/mac", seed);
-            c2eIv = slice(expandWithSeed(prk, "nnep3/sess/c2e/iv", seed), 0, 12);
-            e2cEnc = slice(expandWithSeed(prk, "nnep3/sess/e2c/enc", seed), 0, 16);
-            e2cMac = expandWithSeed(prk, "nnep3/sess/e2c/mac", seed);
-            e2cIv = slice(expandWithSeed(prk, "nnep3/sess/e2c/iv", seed), 0, 12);
+            c2eEnc = slice(expandWithSeed(prk, "nnep4/sess/c2e/enc", seed), 0, 16);
+            c2eMac = expandWithSeed(prk, "nnep4/sess/c2e/mac", seed);
+            c2eIv = slice(expandWithSeed(prk, "nnep4/sess/c2e/iv", seed), 0, 12);
+            e2cEnc = slice(expandWithSeed(prk, "nnep4/sess/e2c/enc", seed), 0, 16);
+            e2cMac = expandWithSeed(prk, "nnep4/sess/e2c/mac", seed);
+            e2cIv = slice(expandWithSeed(prk, "nnep4/sess/e2c/iv", seed), 0, 12);
         }
 
         synchronized byte[] pack(int mode, int flags, int streamId, byte[] plain) throws Exception {
@@ -583,7 +594,7 @@ public final class NNEP2IntegrationHarness {
             for (int i = 0; i < 16; i++) {
                 if (tag[i] != frame[9 + ctLen + i]) throw new RuntimeException("e2c session tag mismatch at seq " + seq);
             }
-            return aesCtr(e2cEnc, nonce, slice(frame, 9, ctLen));
+            return gunzipIfNeeded(aesCtr(e2cEnc, nonce, slice(frame, 9, ctLen)), (frame[0] & 8) != 0);
         }
     }
 

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -15,7 +16,7 @@ using System.Threading.Tasks;
 
 public sealed class NoOneMuxEngine
 {
-    private const int ProtocolVer = 3;
+    private const int ProtocolVer = 4;
     private const byte SuiteAes128Gcm = 1;
     private const byte SuiteAes128CtrHmac = 2;
 
@@ -45,12 +46,13 @@ public sealed class NoOneMuxEngine
     private const int DefaultMaxTotalStreams = 128;
     private const int DefaultReservedAdminStreams = 8;
     private const int DefaultMaxTunnelStreams = 64;
-    private const int DefaultInitialWindow = 262144;
-    private const int DefaultMaxWindow = 2097152;
-    private const int HardMaxWindow = 4194304;
+    private const int DefaultInitialWindow = 524288;
+    private const int DefaultMaxWindow = 4194304;
+    private const int HardMaxWindow = 8388608;
     private const int DefaultSessionBuffer = 67108864;
     private const int DefaultMaxConnectConc = 16;
     private const int DefaultMaxChunk = 65536;
+    private const int MaxCoalesceBytes = 262144;
 
     private const int UplinkHighWater = 524288;
     private const int UplinkLowWater = 262144;
@@ -232,6 +234,8 @@ public sealed class NoOneMuxEngine
         public int PendingBytes;
         public bool InReadyQueue;
         public bool CloseAfterPending;
+        public int IncompStreak;
+        public int SkipGzipLeft;
         public FileStream Upload;
         public FileStream DownloadFile;
         public string TemporaryPath;
@@ -263,6 +267,9 @@ public sealed class NoOneMuxEngine
     {
         public string Id;
         public object Sink;
+        public bool IsWebSocket;
+        public bool PeerCoalesce;
+        public bool PeerStreamGzip;
         public bool Established;
         public bool Closed;
         public byte Suite;
@@ -350,7 +357,8 @@ public sealed class NoOneMuxEngine
         if (action == "mux_open" && args.Length >= 4) return OpenMux(args[1] as string, args[2] as object[], args[3]);
         if (action == "mux_open_duplex" && args.Length >= 9)
         {
-            return OpenDuplexMux(args[1] as string, args[2] as object[], args[3], args[4], args[5] as byte[], args[6] is int ? (int)args[6] : SuiteAes128CtrHmac, args[7] as byte[], args[8] as byte[][]);
+            Dictionary<string, object> reqMap = args.Length >= 10 ? args[9] as Dictionary<string, object> : null;
+            return OpenDuplexMux(args[1] as string, args[2] as object[], args[3], args[4], args[5] as byte[], args[6] is int ? (int)args[6] : SuiteAes128CtrHmac, args[7] as byte[], args[8] as byte[][], reqMap);
         }
         if (action == "mux_feed" && args.Length >= 3) return FeedMux(args[1] as string, args[2] as byte[], args.Length > 3 && args[3] is int ? (int)args[3] : 0);
         if (action == "mux_close" && args.Length >= 2) return CloseMux(args[1] as string);
@@ -464,7 +472,7 @@ public sealed class NoOneMuxEngine
         return alg;
     }
 
-    private byte[] EstablishSession(MuxSession entry, object rawSuites, byte[] clientSalt, int reqSuite, byte[] trace)
+    private byte[] EstablishSession(MuxSession entry, object rawSuites, byte[] clientSalt, int reqSuite, byte[] trace, Dictionary<string, object> reqMap)
     {
         if (clientSalt == null || clientSalt.Length != 16) return null;
         byte chosen = NegotiateSuite(rawSuites);
@@ -475,12 +483,12 @@ public sealed class NoOneMuxEngine
         Buffer.BlockCopy(clientSalt, 0, seed, 0, 16);
         Buffer.BlockCopy(serverSalt, 0, seed, 16, 16);
 
-        byte[] c2eEnc = Slice(DeriveSessionMaterial("nnep3/sess/c2e/enc", seed), 0, 16);
-        byte[] c2eMac = DeriveSessionMaterial("nnep3/sess/c2e/mac", seed);
-        byte[] c2eIv = Slice(DeriveSessionMaterial("nnep3/sess/c2e/iv", seed), 0, 12);
-        byte[] e2cEnc = Slice(DeriveSessionMaterial("nnep3/sess/e2c/enc", seed), 0, 16);
-        byte[] e2cMac = DeriveSessionMaterial("nnep3/sess/e2c/mac", seed);
-        byte[] e2cIv = Slice(DeriveSessionMaterial("nnep3/sess/e2c/iv", seed), 0, 12);
+        byte[] c2eEnc = Slice(DeriveSessionMaterial("nnep4/sess/c2e/enc", seed), 0, 16);
+        byte[] c2eMac = DeriveSessionMaterial("nnep4/sess/c2e/mac", seed);
+        byte[] c2eIv = Slice(DeriveSessionMaterial("nnep4/sess/c2e/iv", seed), 0, 12);
+        byte[] e2cEnc = Slice(DeriveSessionMaterial("nnep4/sess/e2c/enc", seed), 0, 16);
+        byte[] e2cMac = DeriveSessionMaterial("nnep4/sess/e2c/mac", seed);
+        byte[] e2cIv = Slice(DeriveSessionMaterial("nnep4/sess/e2c/iv", seed), 0, 12);
 
         entry.Suite = chosen;
         entry.C2eEnc = c2eEnc;
@@ -507,12 +515,34 @@ public sealed class NoOneMuxEngine
             entry.C2eHmac = new HMACSHA256(c2eMac);
             entry.E2cHmac = new HMACSHA256(e2cMac);
         }
-        entry.Established = true;
 
         Dictionary<string, object> resp = new Dictionary<string, object>();
         resp["status"] = "ok";
         resp["suite"] = (int)chosen;
         resp["server_salt"] = serverSalt;
+        if (reqMap != null)
+        {
+            byte[] inlineHello = GetBytes(reqMap, "mux_hello");
+            if (inlineHello != null)
+            {
+                byte[] helloResp = ApplyMuxHello(entry, inlineHello);
+                if (helloResp == null) return null;
+                resp["mux_hello"] = helloResp;
+            }
+            byte[] inlinePolicy = GetBytes(reqMap, "policy");
+            if (inlinePolicy != null)
+            {
+                TunnelPolicy pol = ParsePolicySync(inlinePolicy);
+                if (pol == null) return null;
+                lock (entry.StateLock)
+                {
+                    entry.Policy = pol;
+                    entry.PolicyEpoch = pol.Epoch;
+                }
+                resp["policy_epoch"] = (int)pol.Epoch;
+            }
+        }
+        entry.Established = true;
         byte[] respPlain = EncodeMap(resp);
         if (respPlain == null) return null;
         return PackStateless(ModeHandshake, StatelessFlagResponse, reqSuite, trace, respPlain);
@@ -563,17 +593,81 @@ public sealed class NoOneMuxEngine
         for (int i = 0; i < len; i++) dst[dstOff + i] = (byte)(src[srcOff + i] ^ ksBuf[i]);
     }
 
-    private bool UnpackSessionFrame(MuxSession session, byte[] wire, out int mode, out int flags, out uint streamId, out byte[] plain)
+    private static byte[] GunzipBounded(byte[] data, int maxOut)
+    {
+        try
+        {
+            using (MemoryStream src = new MemoryStream(data, false))
+            using (GZipStream gz = new GZipStream(src, CompressionMode.Decompress))
+            using (MemoryStream dst = new MemoryStream())
+            {
+                byte[] buf = new byte[4096];
+                int n, total = 0;
+                while ((n = gz.Read(buf, 0, buf.Length)) > 0)
+                {
+                    total += n;
+                    if (total > maxOut) return null;
+                    dst.Write(buf, 0, n);
+                }
+                return dst.ToArray();
+            }
+        }
+        catch { return null; }
+    }
+
+    private static int PopCount64(ulong v)
+    {
+        v = v - ((v >> 1) & 0x5555555555555555UL);
+        v = (v & 0x3333333333333333UL) + ((v >> 2) & 0x3333333333333333UL);
+        return (int)((((v + (v >> 4)) & 0x0F0F0F0F0F0F0F0FUL) * 0x0101010101010101UL) >> 56);
+    }
+
+    private static byte[] TryGzipSlice(byte[] src, int off, int len)
+    {
+        if (src == null || len < 1024) return null;
+        ulong s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        int mid = off + ((len - 128) >> 1);
+        for (int i = 0; i < 256; i++)
+        {
+            int v = src[i < 128 ? (off + i) : (mid + i - 128)];
+            ulong bit = 1UL << (v & 63);
+            int g = v >> 6;
+            if (g == 0) s0 |= bit;
+            else if (g == 1) s1 |= bit;
+            else if (g == 2) s2 |= bit;
+            else s3 |= bit;
+        }
+        if (PopCount64(s0) + PopCount64(s1) + PopCount64(s2) + PopCount64(s3) > 136) return null;
+        try
+        {
+            using (MemoryStream dst = new MemoryStream(len >> 1))
+            {
+#if NET8_MODERN
+                using (GZipStream gz = new GZipStream(dst, CompressionLevel.Fastest, true))
+#else
+                using (GZipStream gz = new GZipStream(dst, CompressionMode.Compress, true))
+#endif
+                {
+                    gz.Write(src, off, len);
+                }
+                if (dst.Length <= (len * 85L) / 100L) return dst.ToArray();
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private bool UnpackSessionFrameAt(MuxSession session, byte[] wire, int off, int frameLen, out int mode, out int flags, out uint streamId, out byte[] plain)
     {
         mode = 0; flags = 0; streamId = 0; plain = null;
-        if (wire == null || wire.Length < MinSessionFrameSize || wire.Length > MinSessionFrameSize + MaxFramePayload) return false;
-        byte tf = wire[0];
+        if (wire == null || frameLen < MinSessionFrameSize || frameLen > MinSessionFrameSize + MaxFramePayload || off < 0 || off + frameLen > wire.Length) return false;
+        byte tf = wire[off];
         mode = (tf >> 4) & 0x0F;
         flags = tf & 0x0F;
         if (mode > ModePolicySync || (flags & SessFlagResponse) != 0) return false;
-        streamId = ReadBE32(wire, 1);
-        uint payloadLen = ReadBE32(wire, 5);
-        if (payloadLen > MaxFramePayload || wire.Length != MinSessionFrameSize + (int)payloadLen) return false;
+        streamId = ReadBE32(wire, off + 1);
+        uint payloadLen = ReadBE32(wire, off + 5);
+        if (payloadLen > MaxFramePayload || frameLen != MinSessionFrameSize + (int)payloadLen) return false;
         int len = (int)payloadLen;
         byte[] output = new byte[len];
 
@@ -588,7 +682,7 @@ public sealed class NoOneMuxEngine
             {
                 try
                 {
-                    session.C2eGcm.Decrypt(nonce.AsSpan(), wire.AsSpan(SessionHeaderSize, len), wire.AsSpan(SessionHeaderSize + len, TagSize), output.AsSpan(), wire.AsSpan(0, SessionHeaderSize));
+                    session.C2eGcm.Decrypt(nonce.AsSpan(), wire.AsSpan(off + SessionHeaderSize, len), wire.AsSpan(off + SessionHeaderSize + len, TagSize), output.AsSpan(), wire.AsSpan(off, SessionHeaderSize));
                 }
                 catch { return false; }
             }
@@ -597,15 +691,20 @@ public sealed class NoOneMuxEngine
             {
                 session.C2eHmac.Initialize();
                 session.C2eHmac.TransformBlock(nonce, 0, 12, null, 0);
-                session.C2eHmac.TransformFinalBlock(wire, 0, SessionHeaderSize + len);
+                session.C2eHmac.TransformFinalBlock(wire, off, SessionHeaderSize + len);
                 byte[] expected = session.C2eHmac.Hash;
                 int diff = 0;
-                int tagOff = SessionHeaderSize + len;
+                int tagOff = off + SessionHeaderSize + len;
                 for (int i = 0; i < TagSize; i++) diff |= wire[tagOff + i] ^ expected[i];
                 if (diff != 0) return false;
-                if (len > 0) AesCtrXor(session.C2eCtr, nonce, wire, SessionHeaderSize, output, 0, len, ref session.C2eScratch, ref session.C2eKs);
+                if (len > 0) AesCtrXor(session.C2eCtr, nonce, wire, off + SessionHeaderSize, output, 0, len, ref session.C2eScratch, ref session.C2eKs);
             }
             session.RecvSeq = seq + 1;
+        }
+        if ((flags & SessFlagGzip) != 0 && output.Length > 0)
+        {
+            output = GunzipBounded(output, MaxFramePayload);
+            if (output == null) return false;
         }
         plain = output;
         return true;
@@ -651,17 +750,17 @@ public sealed class NoOneMuxEngine
     private bool OpenMux(string transport, object[] idOut, object sink)
     {
         if (transport == null || idOut == null || idOut.Length < 1 || sink == null) return false;
-        MuxSession entry = CreateSession(sink);
+        MuxSession entry = CreateSession(transport, sink);
         lock (_sync) _sessions[entry.Id] = entry;
         idOut[0] = entry.Id;
         return true;
     }
 
-    private bool OpenDuplexMux(string transport, object[] idOut, object sink, object rawSuites, byte[] clientSalt, int reqSuite, byte[] trace, byte[][] responseOut)
+    private bool OpenDuplexMux(string transport, object[] idOut, object sink, object rawSuites, byte[] clientSalt, int reqSuite, byte[] trace, byte[][] responseOut, Dictionary<string, object> reqMap)
     {
         if (transport == null || idOut == null || idOut.Length < 1 || sink == null || responseOut == null || responseOut.Length < 1) return false;
-        MuxSession entry = CreateSession(sink);
-        byte[] resp = EstablishSession(entry, rawSuites, clientSalt, reqSuite, trace);
+        MuxSession entry = CreateSession(transport, sink);
+        byte[] resp = EstablishSession(entry, rawSuites, clientSalt, reqSuite, trace, reqMap);
         if (resp == null)
         {
             DisposeSessionCrypto(entry);
@@ -673,13 +772,14 @@ public sealed class NoOneMuxEngine
         return true;
     }
 
-    private MuxSession CreateSession(object sink)
+    private MuxSession CreateSession(string transport, object sink)
     {
         byte[] channel = new byte[16];
         Random(channel);
         MuxSession entry = new MuxSession();
         entry.Id = Hex(channel);
         entry.Sink = sink;
+        entry.IsWebSocket = (transport == "websocket");
         HookBackpressure(entry);
         return entry;
     }
@@ -716,20 +816,52 @@ public sealed class NoOneMuxEngine
             object suitesObj;
             req.TryGetValue("suites", out suitesObj);
             byte[] clientSalt = GetBytes(req, "client_salt");
-            byte[] respWire = EstablishSession(entry, suitesObj, clientSalt, suite, trace);
+            byte[] respWire = EstablishSession(entry, suitesObj, clientSalt, suite, trace, req);
             if (respWire == null) { CloseMux(id); return false; }
             if (!WriteRawToSink(entry, respWire)) { CloseMux(id); return false; }
             return true;
         }
 
-        int sMode, sFlags;
-        uint streamId;
-        byte[] sPlain;
-        if (!UnpackSessionFrame(entry, wire, out sMode, out sFlags, out streamId, out sPlain))
+        if (wire == null || wire.Length < MinSessionFrameSize)
         {
             CloseMux(id);
             return false;
         }
+        int off = 0;
+        while (off < wire.Length)
+        {
+            if (off + SessionHeaderSize > wire.Length)
+            {
+                CloseMux(id);
+                return false;
+            }
+            uint payloadLen = ReadBE32(wire, off + 5);
+            if (payloadLen > MaxFramePayload || off + MinSessionFrameSize + (long)payloadLen > wire.Length)
+            {
+                CloseMux(id);
+                return false;
+            }
+            int frameLen = MinSessionFrameSize + (int)payloadLen;
+            int sMode, sFlags;
+            uint streamId;
+            byte[] sPlain;
+            if (!UnpackSessionFrameAt(entry, wire, off, frameLen, out sMode, out sFlags, out streamId, out sPlain))
+            {
+                CloseMux(id);
+                return false;
+            }
+            if (!DispatchSessionFrame(entry, sMode, sFlags, streamId, sPlain))
+            {
+                CloseMux(id);
+                return false;
+            }
+            off += frameLen;
+        }
+        return true;
+    }
+
+    private bool DispatchSessionFrame(MuxSession entry, int sMode, int sFlags, uint streamId, byte[] sPlain)
+    {
         if (streamId == 0) return HandleStream0(entry, sMode, sFlags, sPlain);
         if (sMode == ModeStreamOpen) return HandleStreamOpen(entry, streamId, sPlain);
 
@@ -800,6 +932,62 @@ public sealed class NoOneMuxEngine
         return SendReset(entry, streamId, ErrProtocolError, "unexpected stream mode");
     }
 
+    private byte[] ApplyMuxHello(MuxSession entry, byte[] plain)
+    {
+        if (plain == null || plain.Length < 29) return null;
+        int ver = ReadBE16(plain, 0);
+        if (ver != ProtocolVer) return null;
+        ushort peerFlags = ReadBE16(plain, 3);
+        ushort localFlags = (ushort)(0x0001 | 0x0002 | 0x0008 | 0x0010 | (entry.IsWebSocket ? 0x0004 : 0));
+        ushort effFlags = (ushort)(localFlags & peerFlags);
+        int reqMaxTotal = ReadBE16(plain, 5);
+        int reqReserved = ReadBE16(plain, 7);
+        int reqMaxTunnel = ReadBE16(plain, 9);
+        int reqInitWin = (int)ReadBE32(plain, 11);
+        int reqMaxWin = (int)ReadBE32(plain, 15);
+        int reqSessBuf = (int)ReadBE32(plain, 19);
+        int reqConnConc = ReadBE16(plain, 23);
+        int reqMaxChunk = (int)ReadBE32(plain, 25);
+
+        int maxTotal = reqMaxTotal > 0 ? Math.Min(reqMaxTotal, DefaultMaxTotalStreams) : DefaultMaxTotalStreams;
+        int reserved = reqReserved > 0 ? Math.Min(reqReserved, Math.Max(1, maxTotal - 1)) : Math.Min(DefaultReservedAdminStreams, Math.Max(1, maxTotal - 1));
+        int maxTunnelCap = Math.Max(1, maxTotal - reserved);
+        int maxTunnel = reqMaxTunnel > 0 ? Math.Min(reqMaxTunnel, maxTunnelCap) : Math.Min(DefaultMaxTunnelStreams, maxTunnelCap);
+        int initWin = reqInitWin > 0 ? Math.Max(65536, Math.Min(reqInitWin, HardMaxWindow)) : DefaultInitialWindow;
+        int maxWin = reqMaxWin > 0 ? Math.Max(initWin, Math.Min(reqMaxWin, HardMaxWindow)) : Math.Max(initWin, DefaultMaxWindow);
+        int sessBuf = reqSessBuf > 0 ? Math.Max(1048576, Math.Min(reqSessBuf, DefaultSessionBuffer)) : DefaultSessionBuffer;
+        int connConc = reqConnConc > 0 ? Math.Max(1, Math.Min(reqConnConc, 64)) : DefaultMaxConnectConc;
+        int maxChunk = reqMaxChunk > 0 ? Math.Max(4096, Math.Min(reqMaxChunk, 262144)) : DefaultMaxChunk;
+
+        lock (entry.StateLock)
+        {
+            entry.PeerCoalesce = entry.IsWebSocket && ((effFlags & 0x0004) != 0);
+            entry.PeerStreamGzip = (effFlags & 0x0010) != 0;
+            entry.MaxTotalStreams = maxTotal;
+            entry.ReservedAdminStreams = reserved;
+            entry.MaxTunnelStreams = maxTunnel;
+            entry.InitialWindowBytes = initWin;
+            entry.MaxWindowBytes = maxWin;
+            entry.SessionBufferBytes = sessBuf;
+            entry.MaxConnectConcurrency = connConc;
+            entry.MaxChunkBytes = maxChunk;
+        }
+
+        byte[] resp = new byte[29];
+        WriteBE16(resp, 0, ProtocolVer);
+        resp[2] = RuntimeTierCode();
+        WriteBE16(resp, 3, localFlags);
+        WriteBE16(resp, 5, (ushort)maxTotal);
+        WriteBE16(resp, 7, (ushort)reserved);
+        WriteBE16(resp, 9, (ushort)maxTunnel);
+        WriteBE32(resp, 11, (uint)initWin);
+        WriteBE32(resp, 15, (uint)maxWin);
+        WriteBE32(resp, 19, (uint)sessBuf);
+        WriteBE16(resp, 23, (ushort)connConc);
+        WriteBE32(resp, 25, (uint)maxChunk);
+        return resp;
+    }
+
     private bool HandleStream0(MuxSession entry, int mode, int flags, byte[] plain)
     {
         if (mode == ModeKeepalive)
@@ -808,52 +996,8 @@ public sealed class NoOneMuxEngine
         }
         if (mode == ModeHandshake)
         {
-            if (plain.Length < 29) return false;
-            int ver = ReadBE16(plain, 0);
-            if (ver != ProtocolVer) return false;
-            int reqMaxTotal = ReadBE16(plain, 5);
-            int reqReserved = ReadBE16(plain, 7);
-            int reqMaxTunnel = ReadBE16(plain, 9);
-            int reqInitWin = (int)ReadBE32(plain, 11);
-            int reqMaxWin = (int)ReadBE32(plain, 15);
-            int reqSessBuf = (int)ReadBE32(plain, 19);
-            int reqConnConc = ReadBE16(plain, 23);
-            int reqMaxChunk = (int)ReadBE32(plain, 25);
-
-            int maxTotal = reqMaxTotal > 0 ? Math.Min(reqMaxTotal, DefaultMaxTotalStreams) : DefaultMaxTotalStreams;
-            int reserved = reqReserved > 0 ? Math.Min(reqReserved, Math.Max(1, maxTotal - 1)) : Math.Min(DefaultReservedAdminStreams, Math.Max(1, maxTotal - 1));
-            int maxTunnelCap = Math.Max(1, maxTotal - reserved);
-            int maxTunnel = reqMaxTunnel > 0 ? Math.Min(reqMaxTunnel, maxTunnelCap) : Math.Min(DefaultMaxTunnelStreams, maxTunnelCap);
-            int initWin = reqInitWin > 0 ? Math.Max(65536, Math.Min(reqInitWin, HardMaxWindow)) : DefaultInitialWindow;
-            int maxWin = reqMaxWin > 0 ? Math.Max(initWin, Math.Min(reqMaxWin, HardMaxWindow)) : Math.Max(initWin, DefaultMaxWindow);
-            int sessBuf = reqSessBuf > 0 ? Math.Max(1048576, Math.Min(reqSessBuf, DefaultSessionBuffer)) : DefaultSessionBuffer;
-            int connConc = reqConnConc > 0 ? Math.Max(1, Math.Min(reqConnConc, 64)) : DefaultMaxConnectConc;
-            int maxChunk = reqMaxChunk > 0 ? Math.Max(4096, Math.Min(reqMaxChunk, 262144)) : DefaultMaxChunk;
-
-            lock (entry.StateLock)
-            {
-                entry.MaxTotalStreams = maxTotal;
-                entry.ReservedAdminStreams = reserved;
-                entry.MaxTunnelStreams = maxTunnel;
-                entry.InitialWindowBytes = initWin;
-                entry.MaxWindowBytes = maxWin;
-                entry.SessionBufferBytes = sessBuf;
-                entry.MaxConnectConcurrency = connConc;
-                entry.MaxChunkBytes = maxChunk;
-            }
-
-            byte[] resp = new byte[29];
-            WriteBE16(resp, 0, ProtocolVer);
-            resp[2] = RuntimeTierCode();
-            WriteBE16(resp, 3, 0x0003); // bit0=tunnel_proxy_supported | bit1=in_place_aead
-            WriteBE16(resp, 5, (ushort)maxTotal);
-            WriteBE16(resp, 7, (ushort)reserved);
-            WriteBE16(resp, 9, (ushort)maxTunnel);
-            WriteBE32(resp, 11, (uint)initWin);
-            WriteBE32(resp, 15, (uint)maxWin);
-            WriteBE32(resp, 19, (uint)sessBuf);
-            WriteBE16(resp, 23, (ushort)connConc);
-            WriteBE32(resp, 25, (uint)maxChunk);
+            byte[] resp = ApplyMuxHello(entry, plain);
+            if (resp == null) return false;
             return EnqueueControlAndDrain(entry, ModeHandshake, SessFlagResponse, 0, resp);
         }
         if (mode == ModePolicySync)
@@ -880,6 +1024,11 @@ public sealed class NoOneMuxEngine
             Buffer.BlockCopy(plain, 0, outPayload, 0, 4);
             Buffer.BlockCopy(respBytes, 0, outPayload, 4, respBytes.Length);
             int outFlags = SessFlagResponse | (isErr ? SessFlagError : 0);
+            if (entry.PeerStreamGzip && outPayload.Length >= 1024)
+            {
+                byte[] gz = TryGzipSlice(outPayload, 0, outPayload.Length);
+                if (gz != null) { outPayload = gz; outFlags |= SessFlagGzip; }
+            }
             return EnqueueControlAndDrain(entry, ModeUnaryRPC, outFlags, 0, outPayload);
         }
         return false;
@@ -1181,9 +1330,9 @@ public sealed class NoOneMuxEngine
             ReleaseConnectSlot(entry, stream);
 
             // Write 4B success prologue [0x01, 0x00, 0x00, 0x00]
-            if (!QueueUplinkData(entry, stream, new byte[] { 0x01, 0x00, 0x00, 0x00 }, 0, 4, false))
+            if (!EnqueueControlAndDrain(entry, ModeStreamOpen, SessFlagResponse, stream.Id, new byte[0]))
             {
-                SendReset(entry, stream.Id, ErrIoFailed, "failed to enqueue tunnel prologue");
+                SendReset(entry, stream.Id, ErrIoFailed, "failed to enqueue tunnel open ack");
                 return;
             }
             // Start BOTH independent up/down loops
@@ -1280,9 +1429,9 @@ public sealed class NoOneMuxEngine
             if (!alive) { try { connected.Close(); } catch { } return; }
             ReleaseConnectSlot(entry, stream);
 
-            if (!QueueUplinkData(entry, stream, new byte[] { 0x01, 0x00, 0x00, 0x00 }, 0, 4, false))
+            if (!EnqueueControlAndDrain(entry, ModeStreamOpen, SessFlagResponse, stream.Id, new byte[0]))
             {
-                SendReset(entry, stream.Id, ErrIoFailed, "failed to enqueue tunnel prologue");
+                SendReset(entry, stream.Id, ErrIoFailed, "failed to enqueue tunnel open ack");
                 return;
             }
             KickTunnelDownlinkWrite(entry, stream);
@@ -1947,6 +2096,7 @@ public sealed class NoOneMuxEngine
         }
         bool ok = true;
         List<LogicalStream> toResume = null;
+        MemoryStream coalesceBuf = null;
         try
         {
             long sliceStart = DateTime.UtcNow.Ticks;
@@ -1963,6 +2113,7 @@ public sealed class NoOneMuxEngine
                 uint creditToAck = 0;
                 bool emitFin = false;
                 bool removeAfterFin = false;
+                bool tryStreamGzip = false;
 #if NET8_MODERN
                 byte[] returnPooled = null;
 #endif
@@ -2030,6 +2181,11 @@ public sealed class NoOneMuxEngine
                                 if (toResume == null) toResume = new List<LogicalStream>();
                                 toResume.Add(cand);
                             }
+                            if (entry.PeerStreamGzip && sendLen >= 1024)
+                            {
+                                if (cand.SkipGzipLeft > 0) cand.SkipGzipLeft--;
+                                else tryStreamGzip = true;
+                            }
                             dataStream = cand;
                             break;
                         }
@@ -2043,7 +2199,7 @@ public sealed class NoOneMuxEngine
 
                 if (ctrl != null)
                 {
-                    if (!SendSessionFrame(entry, ctrl.Mode, ctrl.Flags, ctrl.StreamId, ctrl.Payload, 0, ctrl.Payload.Length))
+                    if (!SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ctrl.Mode, ctrl.Flags, ctrl.StreamId, ctrl.Payload, 0, ctrl.Payload.Length))
                     {
                         ok = false;
                         break;
@@ -2053,7 +2209,7 @@ public sealed class NoOneMuxEngine
 
                 if (emitFin)
                 {
-                    if (!SendSessionFrame(entry, ModeStreamClose, SessFlagResponse | SessFlagFIN, dataStream.Id, new byte[0], 0, 0))
+                    if (!SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ModeStreamClose, SessFlagResponse | SessFlagFIN, dataStream.Id, new byte[0], 0, 0))
                     {
                         ok = false;
                         break;
@@ -2065,7 +2221,35 @@ public sealed class NoOneMuxEngine
                 bool sentOk;
                 try
                 {
-                    sentOk = SendSessionFrame(entry, ModeStreamData, SessFlagResponse, dataStream.Id, chunkData, chunkOff, chunkLen);
+                    int dataFlags = SessFlagResponse;
+                    byte[] sendBuf = chunkData;
+                    int sendOff = chunkOff;
+                    int sendLen = chunkLen;
+                    if (tryStreamGzip)
+                    {
+                        byte[] gz = TryGzipSlice(chunkData, chunkOff, chunkLen);
+                        if (gz != null)
+                        {
+                            sendBuf = gz;
+                            sendOff = 0;
+                            sendLen = gz.Length;
+                            dataFlags |= SessFlagGzip;
+                            lock (entry.StateLock) { dataStream.IncompStreak = 0; }
+                        }
+                        else
+                        {
+                            lock (entry.StateLock)
+                            {
+                                dataStream.IncompStreak++;
+                                if (dataStream.IncompStreak >= 4)
+                                {
+                                    dataStream.SkipGzipLeft = 16;
+                                    dataStream.IncompStreak = 0;
+                                }
+                            }
+                        }
+                    }
+                    sentOk = SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ModeStreamData, dataFlags, dataStream.Id, sendBuf, sendOff, sendLen);
                 }
                 finally
                 {
@@ -2080,7 +2264,7 @@ public sealed class NoOneMuxEngine
                     lock (entry.StateLock) { dataStream.ReceiveBytes = Math.Max(0, dataStream.ReceiveBytes - creditToAck); }
                     byte[] credBuf = new byte[4];
                     WriteBE32(credBuf, 0, creditToAck);
-                    if (!SendSessionFrame(entry, ModeStreamWindow, SessFlagResponse, dataStream.Id, credBuf, 0, 4))
+                    if (!SendOrCoalesceSessionFrame(entry, ref coalesceBuf, ModeStreamWindow, SessFlagResponse, dataStream.Id, credBuf, 0, 4))
                     {
                         ok = false;
                         break;
@@ -2090,14 +2274,16 @@ public sealed class NoOneMuxEngine
                 sliceBytes += chunkLen;
                 if (sliceBytes >= BatchMaxBytes || (DateTime.UtcNow.Ticks - sliceStart) >= BatchMaxTicks)
                 {
-                    // Yield briefly to allow other ready work / fairness if more data remains
+                    if (!FlushCoalescedBuffer(entry, ref coalesceBuf)) { ok = false; break; }
                     sliceStart = DateTime.UtcNow.Ticks;
                     sliceBytes = 0;
                 }
             }
+            if (ok && !FlushCoalescedBuffer(entry, ref coalesceBuf)) ok = false;
         }
         finally
         {
+            if (coalesceBuf != null) coalesceBuf.Dispose();
             lock (entry.StateLock) { entry.Pumping = false; }
         }
         if (toResume != null)
@@ -2105,6 +2291,37 @@ public sealed class NoOneMuxEngine
             for (int i = 0; i < toResume.Count; i++) KickTunnelUplinkRead(entry, toResume[i]);
         }
         return ok;
+    }
+
+    private bool SendOrCoalesceSessionFrame(MuxSession entry, ref MemoryStream coalesceBuf, int mode, int flags, uint streamId, byte[] plain, int offset, int length)
+    {
+        if (!entry.PeerCoalesce) return SendSessionFrame(entry, mode, flags, streamId, plain, offset, length);
+        lock (entry.SendLock)
+        {
+            byte[] wire = PackSessionFrameLocked(entry, mode, flags, streamId, plain, offset, length);
+            if (wire == null) return false;
+            if (coalesceBuf != null && coalesceBuf.Length > 0 && coalesceBuf.Length + wire.Length > MaxCoalesceBytes)
+            {
+                byte[] batch = coalesceBuf.ToArray();
+                coalesceBuf.SetLength(0);
+                if (!WriteRawToSinkLocked(entry, batch)) return false;
+            }
+            if (wire.Length >= MaxCoalesceBytes)
+            {
+                return WriteRawToSinkLocked(entry, wire);
+            }
+            if (coalesceBuf == null) coalesceBuf = new MemoryStream(Math.Max(wire.Length, 4096));
+            coalesceBuf.Write(wire, 0, wire.Length);
+            return true;
+        }
+    }
+
+    private static bool FlushCoalescedBuffer(MuxSession entry, ref MemoryStream coalesceBuf)
+    {
+        if (coalesceBuf == null || coalesceBuf.Length == 0) return true;
+        byte[] batch = coalesceBuf.ToArray();
+        coalesceBuf.SetLength(0);
+        return WriteRawToSink(entry, batch);
     }
 
     private bool SendSessionFrame(MuxSession entry, int mode, int flags, uint streamId, byte[] plain, int offset, int length)

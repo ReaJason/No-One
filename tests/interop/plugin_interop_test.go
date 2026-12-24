@@ -252,7 +252,7 @@ func verifyPluginOutput(t *testing.T, path string) {
 			t.Fatalf("%s diagnostic response mismatch: %v", step, data)
 		}
 	}
-	t.Logf("[%s] verified %d NNEP/3.0 plugin lifecycle and negative responses", output.RuntimeName, len(responses))
+	t.Logf("[%s] verified %d NNEP/4.0 plugin lifecycle and negative responses", output.RuntimeName, len(responses))
 }
 
 func TestVerifyPluginDotNetInterop(t *testing.T) {

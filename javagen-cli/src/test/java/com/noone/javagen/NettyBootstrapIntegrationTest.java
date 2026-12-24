@@ -53,7 +53,7 @@ class NettyBootstrapIntegrationTest {
             byte[] ping = Nnep2TestVectors.handshakeRequest(generated.psk, generated.siteBaseId, now());
             Response challenge = exchange(active.port(), ping);
             assertEquals(200, challenge.status);
-            assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 3, 1},
+            assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 1},
                     java.util.Arrays.copyOf(Nnep2TestVectors.decryptResponsePayload(
                             challenge.body, generated.psk, generated.siteBaseId), 6));
 
@@ -73,7 +73,7 @@ class NettyBootstrapIntegrationTest {
                 int length = Math.min(chunkSize, compressed.length - offset);
                 java.nio.ByteBuffer plain = java.nio.ByteBuffer.allocate(56 + metadata.length + length);
                 plain.put("NNBS".getBytes(StandardCharsets.US_ASCII));
-                plain.put((byte) 3).put((byte) 1).put((byte) 1).put((byte) metadata.length);
+                plain.put((byte) 4).put((byte) 1).put((byte) 1).put((byte) metadata.length);
                 plain.put(transferID);
                 plain.putShort((short) index).putShort((short) chunks).putInt(compressed.length);
                 plain.put(java.security.MessageDigest.getInstance("SHA-256").digest(renamed));
@@ -82,7 +82,7 @@ class NettyBootstrapIntegrationTest {
                         now(), 0x20, plain.array());
                 Response staged = exchange(active.port(), stage);
                 assertEquals(200, staged.status);
-                assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 3, (byte) (index == chunks - 1 ? 1 : 0), 0, 0},
+                assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, (byte) (index == chunks - 1 ? 1 : 0), 0, 0},
                         Nnep2TestVectors.decryptResponsePayload(staged.body, generated.psk, generated.siteBaseId));
             }
             Response handshakeResponse = exchange(active.port(), Nnep2TestVectors.handshakeRequest(

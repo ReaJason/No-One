@@ -155,7 +155,7 @@ func TestDotNetGeneratedBootstrapSourceContract(t *testing.T) {
 					t.Errorf("generated stub contains forbidden symbol %q", forbidden)
 				}
 			}
-			for _, required := range []string{"FrameMin=64", "StageHead = 56", "RawMax = 262144", "ActiveMax = 4", "PartMax = 64", "Seen = new byte[256][]", "GZipStream", "new byte[24]", "plain[4] = 3", "nnep3/magic", "AesCtrXor", tc.wantFlags} {
+			for _, required := range []string{"FrameMin=64", "StageHead = 56", "RawMax = 262144", "ActiveMax = 4", "PartMax = 64", "Seen = new byte[256][]", "GZipStream", "new byte[24]", "plain[4] = 4", "nnep4/magic", "AesCtrXor", tc.wantFlags} {
 				if !strings.Contains(generated.Content, required) {
 					t.Errorf("generated stub missing %q", required)
 				}
@@ -310,12 +310,12 @@ public static class Net45WsHarness
         byte[] site = new byte[12];
         for (int i = 0; i < 12; i++) site[i] = 1;
         byte[] root = HMACSHA256.HashData(site, psk);
-        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep3/magic\u0001"))[..2];
-        byte[] c2eEnc = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep3/c2e/enc\u0001"))[..16];
-        byte[] c2eMac = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep3/c2e/mac\u0001"));
+        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/magic\u0001"))[..2];
+        byte[] c2eEnc = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/enc\u0001"))[..16];
+        byte[] c2eMac = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/mac\u0001"));
         byte[] digest = SHA256.HashData(connBytes);
         byte[] plain = new byte[56 + connBytes.Length];
-        Buffer.BlockCopy(new byte[] { 78, 78, 66, 83, 3, 1 }, 0, plain, 0, 6);
+        Buffer.BlockCopy(new byte[] { 78, 78, 66, 83, 4, 1 }, 0, plain, 0, 6);
         plain[8] = 0x55;
         plain[18] = 0; plain[19] = 1;
         TestWire.W32(plain, 20, (uint)connBytes.Length);
@@ -325,7 +325,7 @@ public static class Net45WsHarness
         RandomNumberGenerator.Fill(nonce);
         TestWire.W32(nonce, 0, (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         byte[] wire = new byte[64 + plain.Length];
-        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x30; wire[3] = 0x20; wire[4] = 2;
+        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x40; wire[3] = 0x20; wire[4] = 2;
         TestWire.W24(wire, 5, plain.Length);
         Buffer.BlockCopy(site, 0, wire, 8, 12);
         Buffer.BlockCopy(nonce, 0, wire, 24, 12);
@@ -385,7 +385,7 @@ public static class Net45WsHarness
 
             // MUX_HELLO should report tier=5 (net45)
             byte[] hello = new byte[29];
-            TestWire.W16(hello, 0, 3);
+            TestWire.W16(hello, 0, 4);
             await client.SendAsync(codec.Seal(1, 0, hello), WebSocketMessageType.Binary, true, cts.Token);
             r = await client.ReceiveAsync(buf, cts.Token);
             byte[] helloResp = codec.Open(buf[..r.Count], out int m, out _, out uint sid);
@@ -500,14 +500,14 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 		t.Fatalf("probe status=%d", resp.StatusCode)
 	}
 	_, chPlain, err := testUnpackStateless(keys, body)
-	if err != nil || len(chPlain) != 24 || string(chPlain[:5]) != "NNBS\x03" || binary.BigEndian.Uint32(chPlain[8:12]) != (7|DotNetFlagNet8) {
-		t.Fatalf("unexpected NNBSv3 challenge: err=%v plain=%x", err, chPlain)
+	if err != nil || len(chPlain) != 24 || string(chPlain[:5]) != "NNBS\x04" || binary.BigEndian.Uint32(chPlain[8:12]) != (7|DotNetFlagNet8) {
+		t.Fatalf("unexpected NNBSv4 challenge: err=%v plain=%x", err, chPlain)
 	}
 
-	// 2. Stage NoOneConnector_net8.dll via NNBS\x03 chunked bootstrap
+	// 2. Stage NoOneConnector_net8.dll via NNBS\x04 chunked bootstrap
 	connDigest := sha256.Sum256(artifacts.conn8)
 	stagePlain := make([]byte, 56+len(artifacts.conn8))
-	copy(stagePlain[:6], []byte{'N', 'N', 'B', 'S', 3, 1})
+	copy(stagePlain[:6], []byte{'N', 'N', 'B', 'S', 4, 1})
 	copy(stagePlain[8:16], []byte("one-part"))
 	binary.BigEndian.PutUint16(stagePlain[18:20], 1)
 	binary.BigEndian.PutUint32(stagePlain[20:24], uint32(len(artifacts.conn8)))
@@ -519,7 +519,7 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 	}
 	_, ackBody := postUnary(host.baseURL, stageBootWire)
 	_, ackPlain, err := testUnpackStateless(keys, ackBody)
-	if err != nil || !bytes.Equal(ackPlain, []byte{'N', 'N', 'B', 'S', 3, 1, 0, 0}) {
+	if err != nil || !bytes.Equal(ackPlain, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}) {
 		t.Fatalf("bootstrap stage ack: err=%v plain=%x", err, ackPlain)
 	}
 
@@ -547,7 +547,7 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 		}
 		return dm
 	}
-	hs := callUnary(1, map[string]any{"ver": 3})
+	hs := callUnary(1, map[string]any{"ver": 4})
 	caps, _ := ntlv.GetMap(hs, "capabilities")
 	if tier, _ := ntlv.GetString(caps, "runtime_tier"); tier != "net8" {
 		t.Fatalf("runtime_tier = %q, want net8", tier)
@@ -661,26 +661,26 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 	f0, _ := sess.Seal(2, 0, 1, tunnelOpen)
 	f1, _ := sess.Seal(3, testSessFlagFIN, 1, []byte("go-to-net8-tunnel"))
 	// Send batch 1 BEFORE batch 0 to exercise reorder window!
-	if code := postBinUp(1, f1); code != 200 {
+	if code := postBinUp(1, f1); code != 204 {
 		t.Fatalf("binary uplink batch 1 status = %d", code)
 	}
-	if code := postBinUp(0, f0); code != 200 {
+	if code := postBinUp(0, f0); code != 204 {
 		t.Fatalf("binary uplink batch 0 status = %d", code)
 	}
 
-	m, _, sid, p, err := sess.Open(readRaw(false))
-	if err != nil || m != 3 || sid != 1 || !bytes.Equal(p, []byte{1, 0, 0, 0}) {
-		t.Fatalf("tunnel prologue mismatch: m=%d sid=%d p=%x err=%v", m, sid, p, err)
+	m, fl, sid, p, err := sess.Open(readRaw(false))
+	if err != nil || m != 2 || fl&testSessFlagResponse == 0 || sid != 1 || len(p) != 0 {
+		t.Fatalf("tunnel open ACK mismatch: m=%d fl=%#x sid=%d p=%x err=%v", m, fl, sid, p, err)
 	}
 	m, _, sid, p, err = sess.Open(readRaw(false))
 	if err != nil || m != 3 || sid != 1 || string(p) != "go-to-net8-tunnel" {
 		t.Fatalf("tunnel echo mismatch: m=%d sid=%d p=%q err=%v", m, sid, p, err)
 	}
-	m, fl, sid, _, err := sess.Open(readRaw(false))
+	m, fl, sid, _, err = sess.Open(readRaw(false))
 	if err != nil || m != 5 || fl&testSessFlagFIN == 0 || sid != 1 {
 		t.Fatalf("tunnel FIN mismatch: m=%d fl=%#x sid=%d err=%v", m, fl, sid, err)
 	}
-	if code := postBinUp(^uint64(0)); code != 200 {
+	if code := postBinUp(^uint64(0)); code != 204 {
 		t.Fatalf("close sentinel status = %d", code)
 	}
 
@@ -702,7 +702,7 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 		},
 	}}
 	for _, badRec := range [][]byte{{0, 0, 0, 0, 1}, {0, 0}} {
-		hsP, _ := ntlv.EncodeMap(map[string]any{"ver": 3})
+		hsP, _ := ntlv.EncodeMap(map[string]any{"ver": 4})
 		upg, _ := testPackStateless(keys, 1, 0, testSuiteAes128Gcm, trace, uint32(time.Now().Unix()), hsP)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, host.grpcURL, bytes.NewReader(badRec))
 		req.Header.Set("Content-Type", "application/grpc+nnep")

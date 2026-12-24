@@ -22,12 +22,13 @@ import (
 	"golang.org/x/crypto/chacha20"
 	"golang.org/x/crypto/chacha20poly1305"
 
+	"noone/internal/comm/envelope"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/traffic"
 )
 
 const (
-	nnep3Ver              = 3
+	nnep3Ver              = 4
 	nnep3HeaderSize       = 48
 	nnep3TagSize          = 16
 	nnep3MinFrameSize     = 64
@@ -92,15 +93,15 @@ func nnep3DefaultSiteBaseID(psk []byte) [12]byte {
 
 func nnep3DeriveKeys(psk []byte, siteBaseID [12]byte) nnep3TestKeys {
 	prk := nnep3HMAC(siteBaseID[:], psk)
-	magicFull := nnep3HMAC(prk[:], []byte("nnep3/magic\x01"))
+	magicFull := nnep3HMAC(prk[:], []byte("nnep4/magic\x01"))
 	var k nnep3TestKeys
 	k.SiteBaseID = siteBaseID
 	k.PRK = prk
 	copy(k.Magic[:], magicFull[:2])
-	k.C2EEnc = nnep3HMAC(prk[:], []byte("nnep3/c2e/enc\x01"))
-	k.C2EMac = nnep3HMAC(prk[:], []byte("nnep3/c2e/mac\x01"))
-	k.E2CEnc = nnep3HMAC(prk[:], []byte("nnep3/e2c/enc\x01"))
-	k.E2CMac = nnep3HMAC(prk[:], []byte("nnep3/e2c/mac\x01"))
+	k.C2EEnc = nnep3HMAC(prk[:], []byte("nnep4/c2e/enc\x01"))
+	k.C2EMac = nnep3HMAC(prk[:], []byte("nnep4/c2e/mac\x01"))
+	k.E2CEnc = nnep3HMAC(prk[:], []byte("nnep4/e2c/enc\x01"))
+	k.E2CMac = nnep3HMAC(prk[:], []byte("nnep4/e2c/mac\x01"))
 	return k
 }
 
@@ -116,12 +117,12 @@ func nnep3DeriveSessionKeys(prk [32]byte, clientSalt, serverSalt []byte, suite b
 		msg := append([]byte(label), seed...)
 		return nnep3HMAC(prk[:], msg)
 	}
-	c2eEnc := derive("nnep3/sess/c2e/enc")
-	c2eMac := derive("nnep3/sess/c2e/mac")
-	c2eIV := derive("nnep3/sess/c2e/iv")
-	e2cEnc := derive("nnep3/sess/e2c/enc")
-	e2cMac := derive("nnep3/sess/e2c/mac")
-	e2cIV := derive("nnep3/sess/e2c/iv")
+	c2eEnc := derive("nnep4/sess/c2e/enc")
+	c2eMac := derive("nnep4/sess/c2e/mac")
+	c2eIV := derive("nnep4/sess/c2e/iv")
+	e2cEnc := derive("nnep4/sess/e2c/enc")
+	e2cMac := derive("nnep4/sess/e2c/mac")
+	e2cIV := derive("nnep4/sess/e2c/iv")
 	sk := nnep3SessionKeys{
 		Suite:  suite,
 		C2EEnc: append([]byte(nil), c2eEnc[:keyLen]...),
@@ -316,6 +317,9 @@ func nnep3UnpackStatelessResp(k nnep3TestKeys, wire []byte) (mode, flags, suite 
 		return 0, 0, 0, nil, fmt.Errorf("length mismatch %d vs %d", len(wire), nnep3MinFrameSize+plen)
 	}
 	plain, err = nnep3Open(suite, k.E2CEnc[:], k.E2CMac[:], wire[24:36], wire[0:48], wire[48:48+plen], wire[48+plen:], false)
+	if err == nil && (flags&0x08) != 0 && (flags&nnep3FlagBootstrap) == 0 && len(plain) > 0 {
+		plain, err = envelope.DecompressGzipLimited(plain, 1048576)
+	}
 	return mode, flags, suite, plain, err
 }
 
@@ -455,7 +459,7 @@ func TestPHPBootstrapSkipsReplayCacheForStagedBusinessFrames(t *testing.T) {
 	digest := sha256.Sum256(coreBytes)
 
 	stage := make([]byte, 56)
-	copy(stage, "NNBS\x03")
+	copy(stage, "NNBS\x04")
 	stage[5] = 1 // OpStageChunk
 	binary.BigEndian.PutUint16(stage[18:20], 1)
 	binary.BigEndian.PutUint32(stage[20:24], uint32(len(coreBytes)))
@@ -468,7 +472,7 @@ func TestPHPBootstrapSkipsReplayCacheForStagedBusinessFrames(t *testing.T) {
 	}
 	ackWire := execPHP(stageWire)
 	_, _, _, ackPlain, err := nnep3UnpackStatelessResp(keys, ackWire)
-	if err != nil || string(ackPlain) != "NNBS\x03\x01\x00\x00" {
+	if err != nil || string(ackPlain) != "NNBS\x04\x01\x00\x00" {
 		t.Fatalf("stage ack = %x, err = %v", ackPlain, err)
 	}
 
@@ -628,7 +632,7 @@ func TestPHPBootstrapChunkedBodyAndOuterOutputBufferIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chunked request challenge unpack failed: %v", err)
 	}
-	if flags != (nnep3FlagResponse|nnep3FlagBootstrap|nnep3FlagError) || !bytes.HasPrefix(chPlain, []byte("NNBS\x03\x04")) {
+	if flags != (nnep3FlagResponse|nnep3FlagBootstrap|nnep3FlagError) || !bytes.HasPrefix(chPlain, []byte("NNBS\x04\x04")) {
 		t.Fatalf("unexpected challenge flags=%#x plain=%x", flags, chPlain)
 	}
 

@@ -1,13 +1,13 @@
-# NNEP/3.0 通信链与原生隧道代理
+# NNEP/4.0 通信链与原生隧道代理
 
-本参考记录 NNEP/3.0 通信协议边界、五语言分级连接器产物、站点链式跳板拓扑与本机回环隧道代理监听器的运维与实现约束；历史设计方案见 [tunnel-proxy-plan.md](../archive/tunnel-proxy-plan.md)。
+本参考记录 NNEP/4.0 通信协议边界、五语言分级连接器产物、站点链式跳板拓扑与本机回环隧道代理监听器的运维与实现约束；历史设计方案见 [tunnel-proxy-plan.md](../archive/tunnel-proxy-plan.md)。
 
 ## 协议与密码套件边界
 
-- **单一协议 NNEP/3.0（`ProtocolVer = 3`）**：[`internal/comm/envelope/`](../../internal/comm/envelope/) 实现无状态 64 字节最小帧（48 字节 AAD 头含 1 字节 `CipherSuite` + 16 字节 Tag）与有状态持久会话 25 字节最小帧（9 字节 AAD 头 + 16 字节 Tag，全流共享单向递增 `uint64` 隐式 Nonce），移除 NNEP/2.0 线级兼容分支。
+- **单一协议 NNEP/4.0（`ProtocolVer = 4`）**：[`internal/comm/envelope/`](../../internal/comm/envelope/) 实现无状态 64 字节最小帧（48 字节 AAD 头含 1 字节 `CipherSuite`、`FlagGzip` 自适应压缩标志 + 16 字节 Tag）与有状态持久会话 25 字节最小帧（9 字节 AAD 头含 `SessFlagGzip` + 16 字节 Tag，全流共享单向递增 `uint64` 隐式 Nonce），移除旧版协议线级兼容分支。
 - **密码套件与运行时分级**：支持 4 种套件：`0x01`（`AES-128-GCM`）、`0x02`（`AES-128-CTR + HMAC-SHA256`）、`0x03`（`ChaCha20-Poly1305`）与 `0x04`（`ChaCha20 + HMAC-SHA256`）。现代分级运行时（Java JDK 8+、.NET 8、Node.js 16+、PHP 7.1+ `ext-openssl`）优先使用硬件加速 `0x01`；传统运行时（Java 5/6、.NET 3.5/4.5/Mono、PHP 5.3+ `ext-openssl`）使用平台原生 `0x02`；仅 Classic ASP 与缺 `ext-openssl` 的 PHP 使用 `0x04`。
-- **引导协议（`NNBS\x03`）与二进制 `HTTPDuplex`**：[`internal/comm/bootstrap/`](../../internal/comm/bootstrap/) 依据 24 字节挑战响应中的 `RuntimeFlags` 自动下发对应分级核心连接器；[`internal/comm/carrier/`](../../internal/comm/carrier/) 在 WebSocket、gRPC H2 与 `HTTPDuplex` 上完成一次无状态 `session_open`/`duplex_open` 握手后，全链路直接传输 25 字节有状态会话帧。`HTTPDuplex` 上行携带 `[16B ChannelToken][8B BatchSeq BE][拼接会话帧]` 消除二次加密并支持流水线并发。
-- **二进制微协议与流多路复用**：[`internal/comm/mux/`](../../internal/comm/mux/) 负责 `StreamID=0` 一元 RPC、通用流打开（`0x00` 前缀）、隧道流打开（`0x01` 前缀）、4 字节隧道连接就绪序言、二进制 `POLICY_SYNC` 与 `0x0001..0x0017` 结构化 `RESET` 错误码。
+- **引导协议（`NNBS\x04`）、1-RTT 内联建链与二进制 `HTTPDuplex`**：[`internal/comm/bootstrap/`](../../internal/comm/bootstrap/) 依据 24 字节挑战响应中的 `RuntimeFlags` 自动下发对应分级核心连接器；[`internal/comm/carrier/`](../../internal/comm/carrier/) 在 WebSocket、gRPC H2 与 `HTTPDuplex` 的 `session_open`/`duplex_open` 握手中内联完成 `MUX_HELLO` 与 `POLICY_SYNC` 协商，建链后全链路直接传输 25 字节有状态会话帧（WebSocket 支持多帧合并收发，`HTTPDuplex` 原生二进制上行返回 `204 No Content` 并支持多路流水线与窗口更新微批聚合）。
+- **二进制微协议与流多路复用**：[`internal/comm/mux/`](../../internal/comm/mux/) 负责 `StreamID=0` 一元 RPC（含活跃会话内保活探测复用）、通用流打开（`0x00` 前缀）、隧道流打开（`0x01` 前缀）、0 字节 `ModeStreamOpen | SessFlagResponse` 隧道连接就绪确认帧（同步策略纪元下支持乐观 0-RTT 首包流水线）、二进制 `POLICY_SYNC` 与 `0x0001..0x0017` 结构化 `RESET` 错误码。
 
 ## 五语言连接器与分级产物
 

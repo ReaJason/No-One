@@ -110,15 +110,15 @@ public static class AshxHarness
             byte[] openEcho = codec.Seal(2, 1, TestWire.BuildGenericOpen("echo", null));
             byte[] echoData = codec.Seal(3, 1, Encoding.ASCII.GetBytes("ashx-binary"), 0x02);
             var up1 = Process(MakeBinaryUplink(token, 1, echoData));
-            Require(up1.Response.StatusCode == 200, "ASHX buffered batch 1 status");
+            Require(up1.Response.StatusCode == 204, "ASHX buffered batch 1 status");
             var up0 = Process(MakeBinaryUplink(token, 0, openEcho));
-            Require(up0.Response.StatusCode == 200, "ASHX ordered batch 0 status");
+            Require(up0.Response.StatusCode == 204, "ASHX ordered batch 0 status");
 
             var closeUplink = Process(MakeBinaryUplink(token, ulong.MaxValue));
-            Require(closeUplink.Response.StatusCode == 200, "ASHX close sentinel status");
+            Require(closeUplink.Response.StatusCode == 204, "ASHX close sentinel status");
             Require(thread.Join(5000), "ASHX downlink did not close on sentinel");
             Require(downlinkError[0] == null, "ASHX downlink error", downlinkError[0]);
-            Console.WriteLine("Verified NNEP/3.0 ASHX raw_binary HTTPDuplex, reorder window, and sentinel close");
+            Console.WriteLine("Verified NNEP/4.0 ASHX raw_binary HTTPDuplex, reorder window, and sentinel close");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 2; }

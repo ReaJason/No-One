@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -19,7 +20,7 @@ public sealed class NoOneConnector
     private const int TagSize = 16;
     private const int MinFrameSize = 64;
     private const int MaxFramePayload = 1048576;
-    private const byte ProtocolVer = 3;
+    private const byte ProtocolVer = 4;
     private const byte SuiteAes128Gcm = 1;
     private const byte SuiteAes128CtrHmac = 2;
     private const byte ModeUnaryRPC = 0;
@@ -27,6 +28,7 @@ public sealed class NoOneConnector
     private const byte ModeKeepalive = 7;
     private const byte ModePolicySync = 8;
     private const byte FlagResponse = 1;
+    private const byte FlagGzip = 8;
     private const byte FlagError = 16;
     private const int MaxPayloadBytes = 262144;
     private const int MaxCachedPlugins = 16;
@@ -115,7 +117,7 @@ public sealed class NoOneConnector
         string[] labels = new string[] { "magic", "c2e/enc", "c2e/mac", "e2c/enc", "e2c/mac" };
         for (int i = 0; i < labels.Length; i++)
         {
-            byte[] labelBytes = Encoding.ASCII.GetBytes("nnep3/" + labels[i] + "\u0001");
+            byte[] labelBytes = Encoding.ASCII.GetBytes("nnep4/" + labels[i] + "\u0001");
             keys[i] = HmacSha256(_prk, labelBytes, 0, labelBytes.Length);
         }
         _magic = Slice(keys[0], 0, 2);
@@ -282,7 +284,13 @@ public sealed class NoOneConnector
         resp["boot_instance_id"] = _bootInstanceId;
         int outFlags = FlagResponse;
         if (GetString(resp, "status") == "error") outFlags |= FlagError;
-        return PackResponse(mode, outFlags, suite, trace, EncodeMap(resp));
+        byte[] encoded = EncodeMap(resp);
+        if (mode == ModeUnaryRPC && encoded != null && encoded.Length >= 1024)
+        {
+            byte[] gz = TryGzip(encoded);
+            if (gz != null) { encoded = gz; outFlags |= FlagGzip; }
+        }
+        return PackResponse(mode, outFlags, suite, trace, encoded);
     }
 
     private byte[] HandleRpcPayload(byte[] plain, out bool isError)
@@ -354,9 +362,78 @@ public sealed class NoOneConnector
             }
         }
         if (!response && !RecordReplay(nonce)) return false;
+        if ((flags & FlagGzip) != 0 && dec.Length > 0)
+        {
+            dec = GunzipBounded(dec, MaxFramePayload);
+            if (dec == null) return false;
+        }
         trace = Slice(wire, 36, 12);
         plain = dec;
         return true;
+    }
+
+    private static byte[] GunzipBounded(byte[] data, int maxOut)
+    {
+        try
+        {
+            using (MemoryStream src = new MemoryStream(data, false))
+            using (GZipStream gz = new GZipStream(src, CompressionMode.Decompress))
+            using (MemoryStream dst = new MemoryStream())
+            {
+                byte[] buf = new byte[4096];
+                int n, total = 0;
+                while ((n = gz.Read(buf, 0, buf.Length)) > 0)
+                {
+                    total += n;
+                    if (total > maxOut) return null;
+                    dst.Write(buf, 0, n);
+                }
+                return dst.ToArray();
+            }
+        }
+        catch { return null; }
+    }
+
+    private static int PopCount64(ulong v)
+    {
+        v = v - ((v >> 1) & 0x5555555555555555UL);
+        v = (v & 0x3333333333333333UL) + ((v >> 2) & 0x3333333333333333UL);
+        return (int)((((v + (v >> 4)) & 0x0F0F0F0F0F0F0F0FUL) * 0x0101010101010101UL) >> 56);
+    }
+
+    private static byte[] TryGzip(byte[] plain)
+    {
+        if (plain == null || plain.Length < 1024) return null;
+        ulong s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+        int mid = (plain.Length - 128) >> 1;
+        for (int i = 0; i < 256; i++)
+        {
+            int v = plain[i < 128 ? i : mid + i - 128];
+            ulong bit = 1UL << (v & 63);
+            int g = v >> 6;
+            if (g == 0) s0 |= bit;
+            else if (g == 1) s1 |= bit;
+            else if (g == 2) s2 |= bit;
+            else s3 |= bit;
+        }
+        if (PopCount64(s0) + PopCount64(s1) + PopCount64(s2) + PopCount64(s3) > 136) return null;
+        try
+        {
+            using (MemoryStream dst = new MemoryStream(plain.Length >> 1))
+            {
+#if NET8_MODERN
+                using (GZipStream gz = new GZipStream(dst, CompressionLevel.Fastest, true))
+#else
+                using (GZipStream gz = new GZipStream(dst, CompressionMode.Compress, true))
+#endif
+                {
+                    gz.Write(plain, 0, plain.Length);
+                }
+                if (dst.Length <= (plain.Length * 85L) / 100L) return dst.ToArray();
+            }
+        }
+        catch { }
+        return null;
     }
 
     private bool RecordReplay(byte[] nonce)
@@ -455,6 +532,7 @@ public sealed class NoOneConnector
     private Dictionary<string, object> Dispatch(Dictionary<string, object> req)
     {
         string op = GetString(req, "op");
+        if (op == "handshake") return Handshake(req);
         if (op == "ping") return Success(Map().A("pong", "1").A("runtime", "dotnet " + Environment.Version));
         if (op == "echo")
         {
@@ -605,7 +683,7 @@ public sealed class NoOneConnector
 
     private Dictionary<string, object> Handshake(Dictionary<string, object> request)
     {
-        if (GetInt(request, "ver", 0) != ProtocolVer) return Error("unsupported_version", "handshake ver must be 3");
+        if (GetInt(request, "ver", 0) != ProtocolVer) return Error("unsupported_version", "handshake ver must be 4");
         Dictionary<string, object> result = Success(Map());
         result["runtime"] = RuntimeInfo();
         result["capabilities"] = Capabilities();
@@ -634,6 +712,7 @@ public sealed class NoOneConnector
             .A("stream_staged", _muxEngine != null)
             .A("host_track", HostTrack())
             .A("runtime_tier", RuntimeTier())
+            .A("gzip_supported", true)
             .A("cipher_suites", suites);
     }
 

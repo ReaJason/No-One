@@ -141,7 +141,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
 
     protected static byte[] handleBootstrapFrame(byte[] wire, Object hostHook,
                                                  String pskHex, String siteBaseIdHex, int runtimeFlags) {
-        if (wire == null || wire.length < 64 || ((wire[2] >>> 4) & 15) != 3
+        if (wire == null || wire.length < 64 || ((wire[2] >>> 4) & 15) != 4
                 || (wire[2] & 15) > 8 || (wire[3] & 1) != 0) return null;
         int suite = wire[4] & 255;
         if (suite != 1 && suite != 2) return null;
@@ -190,7 +190,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
             return response(wire, nonce, keys, 0x30, ch);
         }
         if ((flags & 0x21) != 0x20 || (wire[2] & 15) != 0
-                || plain.length < 60 || beInt(plain, 0) != 0x4e4e4253 || plain[4] != 3) {
+                || plain.length < 60 || beInt(plain, 0) != 0x4e4e4253 || plain[4] != 4) {
             return null;
         }
         int op = plain[5] & 255;
@@ -348,11 +348,11 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         if (cur != null && Arrays.equals(psk, cur[5]) && Arrays.equals(siteBaseId, cur[6])) return cur;
         byte[] prk = hmac(siteBaseId, psk, psk.length);
         byte[][] res = new byte[][]{
-                hmac(prk, utf8Bytes("nnep3/magic\1"), 12),
-                hmac(prk, utf8Bytes("nnep3/c2e/enc\1"), 14),
-                hmac(prk, utf8Bytes("nnep3/c2e/mac\1"), 14),
-                hmac(prk, utf8Bytes("nnep3/e2c/enc\1"), 14),
-                hmac(prk, utf8Bytes("nnep3/e2c/mac\1"), 14),
+                hmac(prk, utf8Bytes("nnep4/magic\1"), 12),
+                hmac(prk, utf8Bytes("nnep4/c2e/enc\1"), 14),
+                hmac(prk, utf8Bytes("nnep4/c2e/mac\1"), 14),
+                hmac(prk, utf8Bytes("nnep4/e2c/enc\1"), 14),
+                hmac(prk, utf8Bytes("nnep4/e2c/mac\1"), 14),
                 psk, siteBaseId};
         cachedKeys = res;
         return res;
@@ -361,7 +361,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     private static byte[] nnbs(int size, int b5) {
         byte[] b = new byte[size];
         putBeInt(b, 0, 0x4e4e4253);
-        b[4] = 3;
+        b[4] = 4;
         b[5] = (byte) b5;
         return b;
     }
@@ -378,7 +378,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         byte[] out = new byte[64 + plain.length];
         out[0] = keys[0][0];
         out[1] = keys[0][1];
-        out[2] = (byte) (0x30 | (req[2] & 15));
+        out[2] = (byte) (0x40 | (req[2] & 15));
         out[3] = (byte) (1 | flags);
         out[4] = (byte) suite;
         out[5] = (byte) (plain.length >>> 16);
@@ -954,7 +954,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     }
 
     protected static boolean validUpgrade(byte[] wire) {
-        return wire != null && wire.length >= NN_MIN_FRAME_SIZE && ((wire[2] >>> 4) & 15) == 3 && (wire[2] & 15) == 1;
+        return wire != null && wire.length >= NN_MIN_FRAME_SIZE && ((wire[2] >>> 4) & 15) == 4 && (wire[2] & 15) == 1;
     }
 
     protected boolean invokeUnary(byte[] body, byte[][] holder) {

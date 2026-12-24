@@ -92,7 +92,7 @@ func (s CipherSuite) String() string {
 	}
 }
 
-// PreferredSuitesForRuntime returns the ordered list of NNEP/3.0 cipher suites
+// PreferredSuitesForRuntime returns the ordered list of NNEP/4.0 cipher suites
 // for a given runtime name and optional Stub RuntimeFlags.
 func PreferredSuitesForRuntime(runtime string, runtimeFlags uint32) []CipherSuite {
 	switch runtime {
@@ -163,12 +163,12 @@ func DeriveKeys(psk []byte, siteBaseID [SiteBaseIDSize]byte) (DerivedKeys, error
 	prkMac.Write(psk)
 	copy(out.PRK[:], prkMac.Sum(nil))
 
-	magicFull := expandLabel(out.PRK, "nnep3/magic\x01")
+	magicFull := expandLabel(out.PRK, "nnep4/magic\x01")
 	copy(out.Magic[:], magicFull[:MagicSize])
-	out.C2EEncKey = expandLabel(out.PRK, "nnep3/c2e/enc\x01")
-	out.C2EMacKey = expandLabel(out.PRK, "nnep3/c2e/mac\x01")
-	out.E2CEncKey = expandLabel(out.PRK, "nnep3/e2c/enc\x01")
-	out.E2CMacKey = expandLabel(out.PRK, "nnep3/e2c/mac\x01")
+	out.C2EEncKey = expandLabel(out.PRK, "nnep4/c2e/enc\x01")
+	out.C2EMacKey = expandLabel(out.PRK, "nnep4/c2e/mac\x01")
+	out.E2CEncKey = expandLabel(out.PRK, "nnep4/e2c/enc\x01")
+	out.E2CMacKey = expandLabel(out.PRK, "nnep4/e2c/mac\x01")
 
 	return out, nil
 }
@@ -184,16 +184,16 @@ func DeriveSessionKeys(prk [KeySize]byte, suite CipherSuite, clientSalt, serverS
 	copy(seed[SessionSaltSize:], serverSalt[:])
 
 	keyLen := SuiteKeyLen(suite)
-	c2eEnc := expandLabelWithSeed(prk, "nnep3/sess/c2e/enc", seed[:])
+	c2eEnc := expandLabelWithSeed(prk, "nnep4/sess/c2e/enc", seed[:])
 	copy(out.C2EEncKey[:keyLen], c2eEnc[:keyLen])
-	out.C2EMacKey = expandLabelWithSeed(prk, "nnep3/sess/c2e/mac", seed[:])
-	c2eIV := expandLabelWithSeed(prk, "nnep3/sess/c2e/iv", seed[:])
+	out.C2EMacKey = expandLabelWithSeed(prk, "nnep4/sess/c2e/mac", seed[:])
+	c2eIV := expandLabelWithSeed(prk, "nnep4/sess/c2e/iv", seed[:])
 	copy(out.C2EIV[:], c2eIV[:NonceSize])
 
-	e2cEnc := expandLabelWithSeed(prk, "nnep3/sess/e2c/enc", seed[:])
+	e2cEnc := expandLabelWithSeed(prk, "nnep4/sess/e2c/enc", seed[:])
 	copy(out.E2CEncKey[:keyLen], e2cEnc[:keyLen])
-	out.E2CMacKey = expandLabelWithSeed(prk, "nnep3/sess/e2c/mac", seed[:])
-	e2cIV := expandLabelWithSeed(prk, "nnep3/sess/e2c/iv", seed[:])
+	out.E2CMacKey = expandLabelWithSeed(prk, "nnep4/sess/e2c/mac", seed[:])
+	e2cIV := expandLabelWithSeed(prk, "nnep4/sess/e2c/iv", seed[:])
 	copy(out.E2CIV[:], e2cIV[:NonceSize])
 
 	return out, nil

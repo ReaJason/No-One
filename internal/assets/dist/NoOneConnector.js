@@ -1,6 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const zlib = require('zlib');
 const vm = require('vm');
 const fs = require('fs');
 const path = require('path');
@@ -8,16 +9,16 @@ const os = require('os');
 const { AsyncLocalStorage } = require('async_hooks');
 
 const HEADER_SIZE = 48, TAG_SIZE = 16, MIN_FRAME = 64, MAX_FRAME = 1048576;
-const PROTO_VER = 3, MAX_SKEW = 120, MAX_DEPTH = 16, MAX_ELEMS = 16384;
+const PROTO_VER = 4, MAX_SKEW = 120, MAX_DEPTH = 16, MAX_ELEMS = 16384;
 const MAX_SAFE = 9007199254740991;
 const MODE_UNARY = 0, MODE_HANDSHAKE = 1, MODE_KEEPALIVE = 7, MODE_POLICY = 8;
-const FLAG_RESP = 1, FLAG_ERR = 16;
+const FLAG_RESP = 1, FLAG_GZIP = 8, FLAG_ERR = 16;
 const SUITE_AES_GCM = 1, SUITE_AES_CTR_HMAC = 2, SUITE_CHACHA_POLY = 3;
 const MAX_PAYLOAD = 262144, MAX_PLUGINS = 16, MAX_CACHE = 2097152, MAX_DETAIL = 512;
 const DEF_TIMEOUT = 5000, MAX_TIMEOUT = 30000;
 const RUNTIME = 'nodejs ' + process.version;
 const ALLOWED_MODS = new Set(['os', 'v8', 'path', 'util', 'crypto', 'zlib', 'perf_hooks', 'url', 'querystring', 'fs', 'net', 'tls', 'http', 'https', 'child_process', 'dgram', 'dns']);
-const MUX_MODS = new Set(['crypto', 'net', 'dns']);
+const MUX_MODS = new Set(['crypto', 'net', 'dns', 'zlib']);
 const ENV_KEYS = ['APP_ENV', 'HOSTNAME', 'OS', 'PATH', 'HOME', 'USER', 'LANG', 'TEMP', 'TMP', 'COMPUTERNAME', 'PROCESSOR_ARCHITECTURE'];
 const RE_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const RE_VER = /^[A-Za-z0-9._+-]{1,32}$/;
@@ -152,9 +153,9 @@ function deriveKeys(psk, siteBaseID) {
   if (base.length !== 12) fail('siteBaseID must be 12 bytes');
   const prk = hmac256(base, psk), exp = (lbl) => hmac256(prk, lbl);
   return {
-    base, prk, magic: exp('nnep3/magic\x01').subarray(0, 2),
-    c2eEnc: exp('nnep3/c2e/enc\x01'), c2eMac: exp('nnep3/c2e/mac\x01'),
-    e2cEnc: exp('nnep3/e2c/enc\x01'), e2cMac: exp('nnep3/e2c/mac\x01'),
+    base, prk, magic: exp('nnep4/magic\x01').subarray(0, 2),
+    c2eEnc: exp('nnep4/c2e/enc\x01'), c2eMac: exp('nnep4/c2e/mac\x01'),
+    e2cEnc: exp('nnep4/e2c/enc\x01'), e2cMac: exp('nnep4/e2c/mac\x01'),
   };
 }
 
@@ -164,12 +165,12 @@ function deriveSessionKeys(prk, clientSalt, serverSalt, suite) {
   const exp = (lbl) => hmac256(prk, concat([Buffer.from(lbl, 'latin1'), seed]));
   return {
     suite,
-    c2eEnc: exp('nnep3/sess/c2e/enc').subarray(0, keyLen),
-    c2eMac: exp('nnep3/sess/c2e/mac'),
-    c2eIV: exp('nnep3/sess/c2e/iv').subarray(0, 12),
-    e2cEnc: exp('nnep3/sess/e2c/enc').subarray(0, keyLen),
-    e2cMac: exp('nnep3/sess/e2c/mac'),
-    e2cIV: exp('nnep3/sess/e2c/iv').subarray(0, 12),
+    c2eEnc: exp('nnep4/sess/c2e/enc').subarray(0, keyLen),
+    c2eMac: exp('nnep4/sess/c2e/mac'),
+    c2eIV: exp('nnep4/sess/c2e/iv').subarray(0, 12),
+    e2cEnc: exp('nnep4/sess/e2c/enc').subarray(0, keyLen),
+    e2cMac: exp('nnep4/sess/e2c/mac'),
+    e2cIV: exp('nnep4/sess/e2c/iv').subarray(0, 12),
   };
 }
 
@@ -267,8 +268,11 @@ function unpackFrame(keys, wire, expectResp, now) {
   const aad = wire.subarray(0, HEADER_SIZE);
   const ct = wire.subarray(HEADER_SIZE, HEADER_SIZE + n);
   const tag = wire.subarray(HEADER_SIZE + n);
-  const plain = openAEAD(suite, expectResp ? keys.e2cEnc : keys.c2eEnc, expectResp ? keys.e2cMac : keys.c2eMac, nonce, aad, ct, tag);
+  let plain = openAEAD(suite, expectResp ? keys.e2cEnc : keys.c2eEnc, expectResp ? keys.e2cMac : keys.c2eMac, nonce, aad, ct, tag);
   if (plain === null) return null;
+  if ((flags & FLAG_GZIP) && plain.length) {
+    try { plain = zlib.gunzipSync(plain, { maxOutputLength: MAX_FRAME }); } catch (_) { return null; }
+  }
   return {
     mode, flags, suite,
     endpointID: Buffer.from(wire.subarray(8, 24)),
@@ -322,10 +326,14 @@ class NoOneConnector {
   _pack(hdr, res, flags, now) {
     let outFlags = (flags || 0) | FLAG_RESP;
     if (res && res.status === 'error') outFlags |= FLAG_ERR;
+    let raw = res === null ? Buffer.alloc(0) : encodeMap(res);
+    if (hdr.mode === MODE_UNARY && raw.length >= 1024) {
+      try { const gz = zlib.gzipSync(raw, { level: 1 }); if (gz.length <= (raw.length * 85) / 100) { raw = gz; outFlags |= FLAG_GZIP; } } catch (_) {}
+    }
     const nonce = Buffer.alloc(12);
     nonce.writeUInt32BE(number(now, nowSec()) >>> 0, 0);
     rand(8).copy(nonce, 4);
-    return packFrame(this.keys, this.endpointID, hdr.mode, outFlags, hdr.suite || SUITE_AES_GCM, nonce, hdr.traceID, res === null ? Buffer.alloc(0) : encodeMap(res));
+    return packFrame(this.keys, this.endpointID, hdr.mode, outFlags, hdr.suite || SUITE_AES_GCM, nonce, hdr.traceID, raw);
   }
 
   unpackUnary(wire, nowUnix) {
@@ -382,7 +390,7 @@ class NoOneConnector {
         memory_resident: this.memoryResident, local_cache_store: this.memoryResident ? 'vm_context' : 'none',
         websocket_upgrade: this.websocketUpgrade, http2_trailers: this.http2Trailers,
         chunked_streaming: this.chunkedStreaming, reverse_outbound: false,
-        stream_staged: Boolean(this.streamEngine), host_track: 'nodejs_http',
+        stream_staged: Boolean(this.streamEngine), host_track: 'nodejs_http', gzip_supported: true,
       },
       limits: { max_payload_bytes: MAX_PAYLOAD, max_cache_bytes: MAX_CACHE, max_cached_plugins: MAX_PLUGINS },
       cached_plugins: Array.from(this.pluginCache.entries()).map(([id, e]) => id + '@' + e.ver),
@@ -391,7 +399,7 @@ class NoOneConnector {
   }
 
   dispatch(req, mode) {
-    if (mode === MODE_HANDSHAKE) return number(req.ver, 0) === PROTO_VER ? this.capabilities() : errRes('version_mismatch');
+    if (mode === MODE_HANDSHAKE || text(req.op) === 'handshake') return number(req.ver, 0) === PROTO_VER ? this.capabilities() : errRes('version_mismatch');
     switch (text(req.op)) {
       case 'ping': return { status: 'ok', pong: '1', runtime: RUNTIME };
       case 'echo': return { status: 'ok', runtime: RUNTIME, data: req.data || Buffer.alloc(0), text: req.text, meta: req.meta };

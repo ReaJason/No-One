@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"sort"
 	"strconv"
@@ -100,6 +99,7 @@ type DialRequest struct {
 	IdleTimeout      time.Duration
 	AllowAutoStage   *bool
 	RecordCooldown   bool
+	Optimistic       bool
 }
 
 type SiteMetrics struct {
@@ -494,13 +494,13 @@ func (m *Manager) Dial(ctx context.Context, req DialRequest) (*Conn, error) {
 		Host:             req.Host,
 	}
 
-	st, err := m.openAndReadPrologue(dialCtx, muxSess, openReq)
+	st, err := m.openAndWaitConnected(dialCtx, muxSess, openReq, req.Optimistic)
 	if err != nil {
 		var re *mux.StreamResetError
 		if errors.As(err, &re) && re.CodeUint16 == mux.ResetCodePolicyEpochMismatch {
 			// PolicyEpoch mismatch: resync POLICY_SYNC and retry ONCE.
 			if _, syncErr := muxSess.SendPolicySync(dialCtx, policy.BinaryPayload); syncErr == nil {
-				st, err = m.openAndReadPrologue(dialCtx, muxSess, openReq)
+				st, err = m.openAndWaitConnected(dialCtx, muxSess, openReq, req.Optimistic)
 			}
 		}
 	}
@@ -609,27 +609,20 @@ func (m *Manager) ensureHopMuxSession(ctx context.Context, hop *HopDescriptor, p
 	}
 }
 
-func (m *Manager) openAndReadPrologue(ctx context.Context, muxSess *mux.Session, req mux.TunnelOpenRequest) (*mux.Stream, error) {
+func (m *Manager) openAndWaitConnected(ctx context.Context, muxSess *mux.Session, req mux.TunnelOpenRequest, optimistic bool) (*mux.Stream, error) {
 	st, err := muxSess.OpenTunnelStream(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = st.SetReadDeadline(deadline)
-		defer func() { _ = st.SetReadDeadline(time.Time{}) }()
+	if optimistic && muxSess.AppliedPolicyEpoch() == req.PolicyEpoch {
+		return st, nil
 	}
-
-	var prologue [4]byte
-	if _, err := io.ReadFull(st, prologue[:]); err != nil {
+	if err := st.WaitConnected(ctx); err != nil {
 		_ = st.AbortLocal(mux.ResetCodeConnectFailed, err.Error())
 		if errors.Is(err, mux.ErrDeadlineExceeded) {
-			return nil, &Error{Code: CodeConnectTimeout, WireCode: mux.ResetCodeConnectTimeout, Message: "timed out waiting for tunnel connect prologue", Err: err}
+			return nil, &Error{Code: CodeConnectTimeout, WireCode: mux.ResetCodeConnectTimeout, Message: "timed out waiting for tunnel connect acknowledgement", Err: err}
 		}
 		return nil, err
-	}
-	if prologue != mux.TunnelSuccessPrologue {
-		_ = st.AbortLocal(mux.ResetCodeProtocolError, fmt.Sprintf("invalid tunnel prologue %x", prologue))
-		return nil, &Error{Code: CodeProtocolError, WireCode: mux.ResetCodeProtocolError, Message: fmt.Sprintf("invalid tunnel prologue %x", prologue)}
 	}
 	return st, nil
 }

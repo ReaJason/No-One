@@ -6,6 +6,7 @@ const fs = require('fs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, sealAEAD, openAEAD } = require('../../../connectors/node/NoOneConnector.js');
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-node-stream-'));
@@ -64,14 +65,14 @@ function encodeTunnelOpen(host, port, opts) {
 function encodeMuxHello(opts) {
   const o = opts || {};
   const b = Buffer.alloc(29);
-  b.writeUInt16BE(3, 0);
+  b.writeUInt16BE(4, 0);
   b[2] = 0; // controller
-  b.writeUInt16BE(0x0003, 3);
+  b.writeUInt16BE(0x001f, 3);
   b.writeUInt16BE(o.maxTotal || 128, 5);
   b.writeUInt16BE(o.reservedAdmin || 8, 7);
   b.writeUInt16BE(o.maxTunnel || 64, 9);
-  b.writeUInt32BE(o.initWin || 262144, 11);
-  b.writeUInt32BE(o.maxWin || 2097152, 15);
+  b.writeUInt32BE(o.initWin || 524288, 11);
+  b.writeUInt32BE(o.maxWin || 4194304, 15);
   b.writeUInt32BE(o.sessBuf || 67108864, 19);
   b.writeUInt16BE(o.maxConn || 16, 23);
   b.writeUInt32BE(o.maxChunk || 65536, 25);
@@ -126,19 +127,24 @@ class Peer {
         rawOut.push(wire);
         return;
       }
-      const mode = wire[0] >>> 4;
-      const flags = wire[0] & 15;
-      const id = wire.readUInt32BE(1);
-      const plen = wire.readUInt32BE(5);
-      assert.strictEqual(wire.length, 25 + plen);
-      const nonce = seqNonce(this.sessKeys.e2cIV, this.recvSeq++);
-      const plain = openAEAD(this.sessKeys.suite, this.sessKeys.e2cEnc, this.sessKeys.e2cMac, nonce, wire.subarray(0, 9), wire.subarray(9, 9 + plen), wire.subarray(9 + plen), true);
-      assert(plain !== null, 'valid stateful response frame');
-      this.incoming.push({ mode, flags, id, plain });
+      for (let off = 0; off < wire.length; ) {
+        const mode = wire[off] >>> 4;
+        const flags = wire[off] & 15;
+        const id = wire.readUInt32BE(off + 1);
+        const plen = wire.readUInt32BE(off + 5);
+        const flen = 25 + plen;
+        assert(off + flen <= wire.length, 'coalesced frame boundary');
+        const nonce = seqNonce(this.sessKeys.e2cIV, this.recvSeq++);
+        let plain = openAEAD(this.sessKeys.suite, this.sessKeys.e2cEnc, this.sessKeys.e2cMac, nonce, wire.subarray(off, off + 9), wire.subarray(off + 9, off + 9 + plen), wire.subarray(off + 9 + plen, off + flen), true);
+        assert(plain !== null, 'valid stateful response frame');
+        if ((flags & 8) !== 0 && plain.length > 0) plain = zlib.gunzipSync(plain);
+        this.incoming.push({ mode, flags, id, plain });
+        off += flen;
+      }
       for (const resolve of this.waiters) resolve();
       this.waiters.clear();
     };
-    // Perform NNEP/3.0 session_open handshake
+    // Perform NNEP/4.0 session_open handshake
     const now = Math.floor(Date.now() / 1000);
     const clientSalt = crypto.randomBytes(16);
     const openNonce = Buffer.alloc(12);
@@ -206,7 +212,10 @@ class Peer {
       const index = this.incoming.findIndex((frame) => frame.id === id);
       if (index >= 0) {
         const frame = this.incoming.splice(index, 1)[0];
-        if (frame.mode === 3) {
+        if (frame.mode === 2) {
+          assert((frame.flags & 1) !== 0 && frame.plain.length === 0, 'valid 0B tunnel open ACK');
+          state.connected = true;
+        } else if (frame.mode === 3) {
           state.data.push(frame.plain);
           const credit = Buffer.alloc(4); credit.writeUInt32BE(frame.plain.length, 0);
           this.send(4, id, credit);
@@ -256,9 +265,9 @@ async function main() {
   peer.send(1, 0, encodeMuxHello({ maxTotal: 128, reservedAdmin: 8, maxTunnel: 64 }));
   const helloResp = await peer.nextFrame((f) => f.id === 0 && f.mode === 1);
   assert.strictEqual(helloResp.plain.length, 29);
-  assert.strictEqual(helloResp.plain.readUInt16BE(0), 3);
+  assert.strictEqual(helloResp.plain.readUInt16BE(0), 4);
   assert.strictEqual(helloResp.plain[2], 7); // node16
-  assert.strictEqual(helloResp.plain.readUInt16BE(3), 0x0003);
+  assert.strictEqual(helloResp.plain.readUInt16BE(3), 0x001f);
 
   // 2. Generic plugin streams (download, upload, cmd.exec, echo, log.tail)
   peer.open(1, 'fs.download', { path: file, allowed_roots: temp });
@@ -336,13 +345,13 @@ async function main() {
     peer.openTunnel(23, '127.0.0.1', echoPort === 1 ? 2 : echoPort - 1, { policyEpoch: 1 });
     await assert.rejects(() => peer.read(23), (e) => e.resetCode === 0x0004);
 
-    // Allowed tunnel -> 4B prologue [0x01,0x00,0x00,0x00] + raw TCP echo!
+    // Allowed tunnel -> 0B ModeStreamOpen ACK + raw TCP echo!
     peer.openTunnel(25, '127.0.0.1', echoPort, { policyEpoch: 1 });
     const tunnelPayload = crypto.randomBytes(128 * 1024);
     peer.data(25, tunnelPayload, true);
     const tunnelOut = await peer.read(25);
-    assert(tunnelOut.subarray(0, 4).equals(Buffer.from([0x01, 0x00, 0x00, 0x00])), 'tunnel 4B prologue');
-    assert(tunnelOut.subarray(4).equals(tunnelPayload), 'tunnel echoed 128KiB payload');
+    assert.strictEqual(peer.streams.get(25).connected, true, 'tunnel 0B open ACK');
+    assert(tunnelOut.equals(tunnelPayload), 'tunnel echoed 128KiB payload');
 
     // Policy epoch 2: deny 127.0.0.1/32 -> verify IPv4-mapped IPv6 ::ffff:127.0.0.1 is also denied!
     peer.send(8, 0, encodePolicySync(2, { denyV4: [['127.0.0.1', 32]] }));

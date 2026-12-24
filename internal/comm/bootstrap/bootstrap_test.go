@@ -29,7 +29,7 @@ func TestParseChallenge(t *testing.T) {
 	}
 	for _, malformed := range [][]byte{nil, plain[:23], append([]byte(nil), plain...)} {
 		if len(malformed) == 24 {
-			malformed[4] = 1 // NNBS\x01 must be rejected in NNEP/3.0
+			malformed[4] = 1 // NNBS\x01 must be rejected in NNEP/4.0
 		}
 		if _, valid := ParseChallenge(malformed); valid {
 			t.Fatal("invalid challenge accepted")
@@ -147,10 +147,10 @@ func TestStageOrInlineMultiChunkAndRetry(t *testing.T) {
 		if total < 2 {
 			return nil, errors.New("payload was not split")
 		}
-		ack := []byte("NNBS\x03\x00\x00\x00")
+		ack := []byte("NNBS\x04\x00\x00\x00")
 		if index == total-1 {
 			staged = true
-			ack = []byte("NNBS\x03\x01\x00\x00")
+			ack = []byte("NNBS\x04\x01\x00\x00")
 		} else {
 			binary.BigEndian.PutUint16(ack[6:8], index+1)
 		}
@@ -267,11 +267,11 @@ func sealTestResponse(t *testing.T, keys envelope.DerivedKeys, epID [envelope.En
 }
 
 func TestStageRejectionAndConcurrentEarlyCompletion(t *testing.T) {
-	err := stageRejection(append([]byte{'N', 'N', 'B', 'S', 3, 0xff}, []byte("digest_mismatch")...))
+	err := stageRejection(append([]byte{'N', 'N', 'B', 'S', 4, 0xff}, []byte("digest_mismatch")...))
 	if !errors.Is(err, ErrBootstrapRejected) || !strings.Contains(err.Error(), "digest_mismatch") {
 		t.Fatalf("stageRejection = %v, want ErrBootstrapRejected with digest_mismatch", err)
 	}
-	if err := stageRejection([]byte{'N', 'N', 'B', 'S', 3, 0x00, 'x'}); !errors.Is(err, ErrInvalidStageAck) {
+	if err := stageRejection([]byte{'N', 'N', 'B', 'S', 4, 0x00, 'x'}); !errors.Is(err, ErrInvalidStageAck) {
 		t.Fatalf("invalid status error = %v, want ErrInvalidStageAck", err)
 	}
 
@@ -296,7 +296,7 @@ func TestStageRejectionAndConcurrentEarlyCompletion(t *testing.T) {
 		}
 		if reqHdr.Flags&envelope.FlagBootstrap != 0 {
 			stageFrames++
-			return sealTestResponse(t, keys, reqHdr.EndpointID, reqHdr, []byte{'N', 'N', 'B', 'S', 3, 1, 0, 0}), nil
+			return sealTestResponse(t, keys, reqHdr.EndpointID, reqHdr, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}), nil
 		}
 		if string(plain) != "hello" || reqHdr.EndpointID != epID {
 			return nil, errors.New("retried business frame lost payload or WorkerSubID")

@@ -8,5 +8,5 @@
 | --- | --- |
 | 打包签名、共享靶场锁与 Windows IIS 提权实验台 | [打包分发与验证靶场](packaging-lab.md) |
 | 五语言 `db.manager` 协议、驱动兼容、存储/MCP 边界与工作台 | [数据库管理（`db.manager`）](database-manager.md) |
-| NNEP/3.0 通信链、五语言分级连接器、多跳拓扑与本机回环隧道代理 | [NNEP/3.0 通信链与原生隧道代理](tunnel-proxy.md) |
+| NNEP/4.0 通信链、五语言分级连接器、多跳拓扑与本机回环隧道代理 | [NNEP/4.0 通信链与原生隧道代理](tunnel-proxy.md) |
 | 插件参数 schema、运行日志与文件归档 | [插件参数、运行日志与文件归档约定](plugin-system.md) |

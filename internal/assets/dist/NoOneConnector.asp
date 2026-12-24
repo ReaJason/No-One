@@ -2,7 +2,7 @@
 var NNEP_HEADER_SIZE = 48;
 var NNEP_TAG_SIZE = 16;
 var NNEP_MIN_FRAME = 64;
-var NNEP_VER = 3;
+var NNEP_VER = 4;
 var NNEP_SUITE_CHACHA_HMAC = 4;
 var NNEP_MAX_PAYLOAD = 262144;
 var NNEP_MAX_FRAME_PAYLOAD = 1048576;
@@ -379,11 +379,11 @@ function NoOneConnector(pskBytes, siteBaseID, runtimeFlags) {
     if (siteBaseID.length !== 12) throw new Error("SiteBaseID must be 12 bytes");
     this.siteBaseID = siteBaseID;
     var prk = nnepHmacSha256(siteBaseID, pskBytes);
-    this.magic = nnepSlice(nnepHmacSha256(prk, nnepStrToBytes("nnep3/magic\x01")), 0, 2);
-    this.c2eEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep3/c2e/enc\x01"));
-    this.c2eMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep3/c2e/mac\x01"));
-    this.e2cEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep3/e2c/enc\x01"));
-    this.e2cMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep3/e2c/mac\x01"));
+    this.magic = nnepSlice(nnepHmacSha256(prk, nnepStrToBytes("nnep4/magic\x01")), 0, 2);
+    this.c2eEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep4/c2e/enc\x01"));
+    this.c2eMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep4/c2e/mac\x01"));
+    this.e2cEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep4/e2c/enc\x01"));
+    this.e2cMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep4/e2c/mac\x01"));
     this.runtimeFlags = runtimeFlags || 0;
     this.cacheMode = force || ((typeof Request !== "undefined") ? "ephemeral" : "process_mem");
     this.endpointID = nnepConcat(siteBaseID, [0, 0, 0, 0]);
@@ -439,6 +439,7 @@ NoOneConnector.prototype._handshake = function(req) {
 NoOneConnector.prototype._workDir = function() { try { return "" + Server.MapPath("/"); } catch (e) { return ""; } };
 NoOneConnector.prototype._dispatch = function(req) {
     var op = nnepGetStr(req, "op"), rt = nnepRuntimeLabel();
+    if (op === "handshake") return this._handshake(req);
     if (op === "ping") { var p = {}; nnepPut(p, "status", "ok"); nnepPut(p, "pong", "1"); nnepPut(p, "runtime", rt); return p; }
     if (op === "echo") { var e = {}; for (var k in req) if (Object.prototype.hasOwnProperty.call(req, k) && k !== "k_op") e[k] = req[k]; nnepPut(e, "status", "ok"); nnepPut(e, "runtime", rt); return e; }
     if (op === "transport_stage") return nnepErr(rt, "capability_unsupported", null);

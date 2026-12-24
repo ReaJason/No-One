@@ -2,9 +2,12 @@ package carrier
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -14,6 +17,12 @@ import (
 	"noone/internal/comm/mux"
 	"noone/internal/comm/netdial"
 	"noone/internal/comm/tlsfp"
+)
+
+const (
+	wsMaxReadMessageBytes = 4 * 1024 * 1024
+	wsCoalesceMaxBytes    = 256 * 1024
+	wsWriteQueueDepth     = 256
 )
 
 type WebSocketCarrier struct {
@@ -112,7 +121,7 @@ func (c *WebSocketCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 	}
 
 	now := time.Now()
-	openWire, clientSalt, traceID, err := buildSessionOpenFrame(c.cfg.Keys, c.cfg.EndpointID, c.cfg.PreferredSuites, now)
+	openWire, clientSalt, traceID, err := buildSessionOpenFrame(c.cfg.Keys, c.cfg.EndpointID, c.cfg.PreferredSuites, c.cfg.LocalMuxHello, c.cfg.PolicyPayload, now)
 	if err != nil {
 		_ = tr.Close()
 		return nil, err
@@ -127,21 +136,24 @@ func (c *WebSocketCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 		_ = tr.Close()
 		return nil, classifyNetError(err)
 	}
-	codec, suite, err := completeSessionOpenResponse(c.cfg.Keys, respWire, clientSalt, traceID, c.cfg.PreferredSuites, time.Now())
+	res, err := completeSessionOpenResponse(c.cfg.Keys, respWire, clientSalt, traceID, c.cfg.PreferredSuites, time.Now())
 	if err != nil {
 		_ = tr.Close()
 		return nil, err
 	}
 
 	return &DialedStream{
-		Transport: tr,
-		Codec:     codec,
-		Suite:     suite,
+		Transport:      tr,
+		Codec:          res.codec,
+		Suite:          res.suite,
+		PeerMuxHello:   res.peerHello,
+		PolicyEpoch:    res.policyEpoch,
+		HasPolicyEpoch: res.hasPolicyEpoch,
 	}, nil
 }
 
 // NewWebSocketFrameTransport wraps a coder/websocket connection as a mux.FrameTransport
-// enforcing the NNEP/3.0 maximum binary frame size limit.
+// supporting multi-frame coalescing and zero-copy Slab reads/writes in NNEP/4.0.
 func NewWebSocketFrameTransport(conn *websocket.Conn, closeReason string) mux.FrameTransport {
 	return newWebSocketFrameTransport(conn, closeReason, nil)
 }
@@ -150,18 +162,56 @@ func newWebSocketFrameTransport(conn *websocket.Conn, closeReason string, onClos
 	if closeReason == "" {
 		closeReason = "session closed"
 	}
-	conn.SetReadLimit(int64(envelope.MinFrameSize + envelope.MaxFramePayloadBytes))
-	return &wsFrameTransport{conn: conn, closeReason: closeReason, onClose: onClose}
+	conn.SetReadLimit(wsMaxReadMessageBytes)
+	writeCtx, writeCancel := context.WithCancel(context.Background())
+	return &wsFrameTransport{
+		conn:        conn,
+		closeReason: closeReason,
+		onClose:     onClose,
+		writeCtx:    writeCtx,
+		writeCancel: writeCancel,
+		writeCh:     make(chan wsWriteItem, wsWriteQueueDepth),
+		doneCh:      make(chan struct{}),
+	}
+}
+
+type wsWriteItem struct {
+	slab  *envelope.Slab
+	wire  []byte
+	errCh chan error
 }
 
 type wsFrameTransport struct {
 	conn        *websocket.Conn
 	closeReason string
 	onClose     func()
+
+	curReader io.Reader
+	coalesce  atomic.Bool
+
+	writerOnce  sync.Once
+	writeCtx    context.Context
+	writeCancel context.CancelFunc
+	writeCh     chan wsWriteItem
+	doneCh      chan struct{}
 	closeOnce   sync.Once
+	wg          sync.WaitGroup
+}
+
+func (t *wsFrameTransport) SetCoalesceFrames(enabled bool) {
+	t.coalesce.Store(enabled)
 }
 
 func (t *wsFrameTransport) ReadFrame(ctx context.Context) ([]byte, error) {
+	if t.curReader != nil {
+		slab, wire, err := t.ReadFrameSlab(ctx)
+		if err != nil {
+			return nil, err
+		}
+		cp := append([]byte(nil), wire...)
+		slab.Release()
+		return cp, nil
+	}
 	msgType, data, err := t.conn.Read(ctx)
 	if err != nil {
 		return nil, err
@@ -172,14 +222,237 @@ func (t *wsFrameTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 	return data, nil
 }
 
+func (t *wsFrameTransport) ReadFrameSlab(ctx context.Context) (*envelope.Slab, []byte, error) {
+	var hdrBuf [envelope.SessionHeaderSize]byte
+	for {
+		if t.curReader == nil {
+			msgType, r, err := t.conn.Reader(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			if msgType != websocket.MessageBinary {
+				return nil, nil, &TransportError{Code: ErrCodeProtocolError, Message: "expected binary websocket frame"}
+			}
+			t.curReader = r
+		}
+		n, err := io.ReadFull(t.curReader, hdrBuf[:])
+		if errors.Is(err, io.EOF) && n == 0 {
+			t.curReader = nil
+			continue
+		}
+		if err != nil {
+			t.curReader = nil
+			return nil, nil, err
+		}
+		hdr, err := envelope.DecodeSessionHeader(hdrBuf[:])
+		if err != nil {
+			t.curReader = nil
+			return nil, nil, err
+		}
+		if hdr.PayloadLen > envelope.MaxFramePayloadBytes {
+			t.curReader = nil
+			return nil, nil, &TransportError{Code: ErrCodeProtocolError, Message: "websocket session frame exceeds 1 MiB"}
+		}
+		slab := envelope.AcquireSlab(int(hdr.PayloadLen))
+		frame := slab.FrameSlice(int(hdr.PayloadLen))
+		copy(frame[:envelope.SessionHeaderSize], hdrBuf[:])
+		if _, err := io.ReadFull(t.curReader, frame[envelope.SessionHeaderSize:]); err != nil {
+			slab.Release()
+			t.curReader = nil
+			return nil, nil, err
+		}
+		return slab, frame, nil
+	}
+}
+
+func (t *wsFrameTransport) startWriter() {
+	t.writerOnce.Do(func() {
+		t.wg.Add(1)
+		go t.writeLoop()
+	})
+}
+
+func (t *wsFrameTransport) EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte) (<-chan error, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case <-t.doneCh:
+		return nil, io.ErrClosedPipe
+	default:
+	}
+	t.startWriter()
+	if slab != nil {
+		slab.Retain()
+	} else {
+		wire = append([]byte(nil), wire...)
+	}
+	item := wsWriteItem{slab: slab, wire: wire, errCh: make(chan error, 1)}
+	select {
+	case <-t.doneCh:
+		if slab != nil {
+			slab.Release()
+		}
+		return nil, io.ErrClosedPipe
+	case <-ctx.Done():
+		if slab != nil {
+			slab.Release()
+		}
+		return nil, ctx.Err()
+	case t.writeCh <- item:
+		return item.errCh, nil
+	}
+}
+
+func (t *wsFrameTransport) EnqueueFrame(ctx context.Context, wire []byte) (<-chan error, error) {
+	return t.EnqueueSlabFrame(ctx, nil, wire)
+}
+
 func (t *wsFrameTransport) WriteFrame(ctx context.Context, wire []byte) error {
-	return t.conn.Write(ctx, websocket.MessageBinary, wire)
+	// Before async writer starts (e.g., initial session_open or unary WS), write directly.
+	select {
+	case <-t.doneCh:
+		return io.ErrClosedPipe
+	default:
+	}
+	errCh, err := t.EnqueueFrame(ctx, wire)
+	if err != nil {
+		return err
+	}
+	select {
+	case wErr := <-errCh:
+		return wErr
+	case <-t.doneCh:
+		return io.ErrClosedPipe
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (t *wsFrameTransport) writeLoop() {
+	defer t.wg.Done()
+	defer t.drainPending(io.ErrClosedPipe)
+
+	var (
+		pending     *wsWriteItem
+		coalesceBuf []byte
+		batch       = make([]wsWriteItem, 0, 16)
+	)
+	for {
+		batch = batch[:0]
+		var first wsWriteItem
+		if pending != nil {
+			first = *pending
+			pending = nil
+		} else {
+			select {
+			case first = <-t.writeCh:
+			case <-t.doneCh:
+				return
+			}
+		}
+		batch = append(batch, first)
+		total := len(first.wire)
+
+		canCoalesce := t.coalesce.Load()
+	drain:
+		for {
+			select {
+			case next := <-t.writeCh:
+				if canCoalesce && total+len(next.wire) > wsCoalesceMaxBytes {
+					cp := next
+					pending = &cp
+					break drain
+				}
+				batch = append(batch, next)
+				total += len(next.wire)
+				if !canCoalesce && len(batch) >= 16 {
+					break drain
+				}
+			default:
+				break drain
+			}
+		}
+
+		if canCoalesce && len(batch) > 1 {
+			if cap(coalesceBuf) < total {
+				coalesceBuf = make([]byte, max(total, wsCoalesceMaxBytes))
+			}
+			buf := coalesceBuf[:total]
+			off := 0
+			for i := range batch {
+				off += copy(buf[off:], batch[i].wire)
+			}
+			wErr := t.conn.Write(t.writeCtx, websocket.MessageBinary, buf)
+			for i := range batch {
+				if batch[i].slab != nil {
+					batch[i].slab.Release()
+					batch[i].slab = nil
+				}
+				batch[i].errCh <- wErr
+			}
+			if wErr != nil {
+				if pending != nil {
+					if pending.slab != nil {
+						pending.slab.Release()
+					}
+					pending.errCh <- wErr
+				}
+				return
+			}
+			continue
+		}
+
+		var wErr error
+		for i := range batch {
+			if wErr == nil {
+				wErr = t.conn.Write(t.writeCtx, websocket.MessageBinary, batch[i].wire)
+			}
+			if batch[i].slab != nil {
+				batch[i].slab.Release()
+				batch[i].slab = nil
+			}
+			batch[i].errCh <- wErr
+		}
+		if wErr != nil {
+			if pending != nil {
+				if pending.slab != nil {
+					pending.slab.Release()
+				}
+				pending.errCh <- wErr
+			}
+			return
+		}
+	}
+}
+
+func (t *wsFrameTransport) drainPending(err error) {
+	for {
+		select {
+		case item := <-t.writeCh:
+			if item.slab != nil {
+				item.slab.Release()
+			}
+			item.errCh <- err
+		default:
+			return
+		}
+	}
 }
 
 func (t *wsFrameTransport) Close() error {
 	var err error
 	t.closeOnce.Do(func() {
+		close(t.doneCh)
+		if t.writeCancel != nil {
+			t.writeCancel()
+		}
 		err = t.conn.Close(websocket.StatusNormalClosure, t.closeReason)
+		t.wg.Wait()
+		t.drainPending(io.ErrClosedPipe)
 		if t.onClose != nil {
 			t.onClose()
 		}

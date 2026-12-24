@@ -196,7 +196,7 @@ func (dc *dirCipher) openInPlace(frame []byte, payloadLen int) error {
 	return nil
 }
 
-// SessionCodec handles 25B NNEP/3.0 stateful session frames with implicit per-direction
+// SessionCodec handles 25B NNEP/4.0 stateful session frames with implicit per-direction
 // monotonic uint64 sequence numbers and zero-copy in-place AEAD operations.
 type SessionCodec struct {
 	suite CipherSuite

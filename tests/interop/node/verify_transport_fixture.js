@@ -7,6 +7,7 @@ const http = require('http');
 const http2 = require('http2');
 const net = require('net');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, sealAEAD, openAEAD } = require('../../../connectors/node/NoOneConnector.js');
 
 const psk = Buffer.alloc(32, 0x51);
@@ -42,7 +43,7 @@ assert.strictEqual(stageResp.stream_staged, true);
 const bridge = connector.streamEngine;
 
 function auth() {
-  return packFrame(keys, endpointID, 1, 0, 1, nextNonce(), crypto.randomBytes(12), encodeNTLV({ ver: 3 })).toString('base64url');
+  return packFrame(keys, endpointID, 1, 0, 1, nextNonce(), crypto.randomBytes(12), encodeNTLV({ ver: 4 })).toString('base64url');
 }
 
 function encodeGenericOpen(target, args) {
@@ -67,8 +68,9 @@ function makeStatefulCodec(clientSalt, serverSalt, suite) {
     unpack(wire) {
       const mode = wire[0] >>> 4, flags = wire[0] & 15, streamID = wire.readUInt32BE(1), plen = wire.readUInt32BE(5);
       assert.strictEqual(wire.length, 25 + plen);
-      const plain = openAEAD(sk.suite, sk.e2cEnc, sk.e2cMac, seqNonce(sk.e2cIV, recvSeq++), wire.subarray(0, 9), wire.subarray(9, 9 + plen), wire.subarray(9 + plen), true);
+      let plain = openAEAD(sk.suite, sk.e2cEnc, sk.e2cMac, seqNonce(sk.e2cIV, recvSeq++), wire.subarray(0, 9), wire.subarray(9, 9 + plen), wire.subarray(9 + plen), true);
       assert(plain !== null, 'valid stateful frame');
+      if ((flags & 8) !== 0 && plain.length > 0) plain = zlib.gunzipSync(plain);
       return { mode, flags, streamID, plain };
     },
   };
@@ -123,11 +125,15 @@ async function runSessionEcho(sendRaw, setRawHandler, expected) {
         handshakeResolve();
         return;
       }
-      const frame = codec.unpack(wire);
-      if (frame.streamID !== 1) return;
-      if (frame.mode === 3) data.push(frame.plain);
-      if (frame.mode === 5) { clearTimeout(timer); echoResolve(Buffer.concat(data)); }
-      if (frame.mode === 6) throw new Error('reset ' + frame.plain.readUInt16BE(0));
+      for (let off = 0; off < wire.length; ) {
+        const plen = wire.readUInt32BE(off + 5);
+        const frame = codec.unpack(wire.subarray(off, off + 25 + plen));
+        off += 25 + plen;
+        if (frame.streamID !== 1) continue;
+        if (frame.mode === 3) data.push(frame.plain);
+        if (frame.mode === 5) { clearTimeout(timer); echoResolve(Buffer.concat(data)); }
+        if (frame.mode === 6) throw new Error('reset ' + frame.plain.readUInt16BE(0));
+      }
     } catch (e) { clearTimeout(timer); echoReject(e); }
   });
 
@@ -165,7 +171,7 @@ async function verifyWebSocket() {
         upgraded = true;
         state.buffer = state.buffer.subarray(end + 4);
         if (state.buffer.length) parseWebSocketFrames(state, Buffer.alloc(0), (p) => rawHandler(p));
-        runSessionEcho((wire) => socket.write(maskedMessage(wire)), (cb) => { rawHandler = cb; }, 'websocket-nnep3-echo').then(resolve, reject);
+        runSessionEcho((wire) => socket.write(maskedMessage(wire)), (cb) => { rawHandler = cb; }, 'websocket-nnep4-echo').then(resolve, reject);
         return;
       }
       parseWebSocketFrames(state, chunk, (p) => rawHandler(p));
@@ -274,7 +280,7 @@ async function verifyHTTPDuplex(rawBinary) {
     const wire = Buffer.concat([channelToken, seqBuf, ...frames]);
     const req = http.request({ port, host: '127.0.0.1', path: '/api/sync', method: 'POST', headers: { 'Content-Type': rawBinary ? 'application/octet-stream' : 'application/json' } }, (res) => {
       res.resume();
-      res.on('end', () => { assert.strictEqual(res.statusCode, 200); resolve(); });
+      res.on('end', () => { assert.strictEqual(res.statusCode, rawBinary ? 204 : 200); resolve(); });
     });
     req.on('error', reject);
     req.end(rawBinary ? wire : JSON.stringify({ data: wire.toString('base64url') }));
@@ -323,7 +329,7 @@ async function verifyGRPC(grpcWeb) {
   await runSessionEcho((wire) => {
     const h = Buffer.alloc(5); h.writeUInt32BE(wire.length, 1);
     req.write(Buffer.concat([h, wire]));
-  }, (cb) => { rawHandler = cb; }, grpcWeb ? 'grpc-web-nnep3' : 'grpc-h2-nnep3');
+  }, (cb) => { rawHandler = cb; }, grpcWeb ? 'grpc-web-nnep4' : 'grpc-h2-nnep4');
 
   const id = Array.from(bridge.sessions.keys()).find((key) => bridge.sessions.get(key).transport instanceof bridge.GRPCTransport);
   bridge.muxClose(id);

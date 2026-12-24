@@ -341,8 +341,10 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 	smallSum := sha256.Sum256(smallData)
 	smallSHA := hex.EncodeToString(smallSum[:])
 
-	// 1.5 MiB payload (> 1 MiB threshold) to trigger Burp SSE throttle detection and ForceUnary fallback.
-	largeData := bytes.Repeat([]byte("CLOUDRASP-WAR-BURP-PROXY-INTEGRATION-0123456789\n"), 32768)
+	// 1.5 MiB high-entropy .war archive payload (> 1 MiB threshold, already compressed like a real ZIP/WAR)
+	// to trigger Burp SSE throttle detection and ForceUnary fallback.
+	largeData := make([]byte, 32768*48)
+	_, _ = rand.Read(largeData)
 	largeSum := sha256.Sum256(largeData)
 	largeSHA := hex.EncodeToString(largeSum[:])
 

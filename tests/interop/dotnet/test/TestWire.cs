@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -63,7 +65,7 @@ public static class TestWire
 
         byte[] frame = new byte[64 + payload.Length];
         frame[0] = magic[0]; frame[1] = magic[1];
-        frame[2] = (byte)(0x30 | (mode & 0x0F));
+        frame[2] = (byte)(0x40 | (mode & 0x0F));
         frame[3] = (byte)flags;
         frame[4] = suite;
         W24(frame, 5, payload.Length);
@@ -86,9 +88,19 @@ public static class TestWire
         return frame;
     }
 
+    private static byte[] GunzipIfNeeded(byte[] plain, bool compressed)
+    {
+        if (!compressed || plain == null || plain.Length == 0) return plain;
+        using var src = new MemoryStream(plain, false);
+        using var gz = new GZipStream(src, CompressionMode.Decompress);
+        using var dst = new MemoryStream();
+        gz.CopyTo(dst);
+        return dst.ToArray();
+    }
+
     public static byte[] Unpack(object connector, byte[] frame, int expectedMode)
     {
-        if (frame == null || frame.Length < 64 || (frame[2] >> 4) != 3 || (frame[2] & 15) != expectedMode || (frame[3] & 1) == 0)
+        if (frame == null || frame.Length < 64 || (frame[2] >> 4) != 4 || (frame[2] & 15) != expectedMode || (frame[3] & 1) == 0)
             throw new InvalidOperationException("unexpected stateless response header");
         byte suite = frame[4];
         int len = (frame[5] << 16) | (frame[6] << 8) | frame[7];
@@ -101,7 +113,7 @@ public static class TestWire
             byte[] plain = new byte[len];
             using var gcm = new AesGcm(key, 16);
             gcm.Decrypt(frame.AsSpan(24, 12), frame.AsSpan(48, len), frame.AsSpan(48 + len, 16), plain.AsSpan(), frame.AsSpan(0, 48));
-            return plain;
+            return GunzipIfNeeded(plain, (frame[3] & 8) != 0);
         }
         using (var hmac = new HMACSHA256(macKey))
         {
@@ -110,7 +122,7 @@ public static class TestWire
         }
         byte[] nonce = new byte[12];
         Buffer.BlockCopy(frame, 24, nonce, 0, 12);
-        return AesCtrXor(key, nonce, frame, 48, len);
+        return GunzipIfNeeded(AesCtrXor(key, nonce, frame, 48, len), (frame[3] & 8) != 0);
     }
 
     public static byte[] BuildGenericOpen(string target, byte[] ntlvArgs)
@@ -155,12 +167,12 @@ public static class TestWire
             byte[] seed = new byte[32];
             Buffer.BlockCopy(clientSalt, 0, seed, 0, 16);
             Buffer.BlockCopy(serverSalt, 0, seed, 16, 16);
-            _c2eEnc = Derive(prk, "nnep3/sess/c2e/enc", seed)[..16];
-            _c2eMac = Derive(prk, "nnep3/sess/c2e/mac", seed);
-            _c2eIv = Derive(prk, "nnep3/sess/c2e/iv", seed)[..12];
-            _e2cEnc = Derive(prk, "nnep3/sess/e2c/enc", seed)[..16];
-            _e2cMac = Derive(prk, "nnep3/sess/e2c/mac", seed);
-            _e2cIv = Derive(prk, "nnep3/sess/e2c/iv", seed)[..12];
+            _c2eEnc = Derive(prk, "nnep4/sess/c2e/enc", seed)[..16];
+            _c2eMac = Derive(prk, "nnep4/sess/c2e/mac", seed);
+            _c2eIv = Derive(prk, "nnep4/sess/c2e/iv", seed)[..12];
+            _e2cEnc = Derive(prk, "nnep4/sess/e2c/enc", seed)[..16];
+            _e2cMac = Derive(prk, "nnep4/sess/e2c/mac", seed);
+            _e2cIv = Derive(prk, "nnep4/sess/e2c/iv", seed)[..12];
         }
 
         private static byte[] Derive(byte[] prk, string label, byte[] seed)
@@ -218,7 +230,7 @@ public static class TestWire
                 byte[] plain = new byte[len];
                 using var gcm = new AesGcm(_e2cEnc, 16);
                 gcm.Decrypt(nonce, frame.AsSpan(9, len), frame.AsSpan(9 + len, 16), plain.AsSpan(), frame.AsSpan(0, 9));
-                return plain;
+                return GunzipIfNeeded(plain, (flags & 8) != 0);
             }
             using (var h = new HMACSHA256(_e2cMac))
             {
@@ -226,7 +238,7 @@ public static class TestWire
                 h.TransformFinalBlock(frame, 0, 9 + len);
                 for (int i = 0; i < 16; i++) if (frame[9 + len + i] != h.Hash[i]) throw new InvalidOperationException("session HMAC mismatch");
             }
-            return AesCtrXor(_e2cEnc, nonce, frame, 9, len);
+            return GunzipIfNeeded(AesCtrXor(_e2cEnc, nonce, frame, 9, len), (flags & 8) != 0);
         }
     }
 }

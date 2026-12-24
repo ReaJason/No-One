@@ -19,7 +19,7 @@ type tunnelAddr struct {
 func (a tunnelAddr) Network() string { return a.network }
 func (a tunnelAddr) String() string  { return a.addr }
 
-// Conn implements net.Conn plus half-close (CloseWrite / CloseRead) over a NNEP/3.0 mux.Stream.
+// Conn implements net.Conn, io.WriterTo, and half-close (CloseWrite / CloseRead) over an NNEP/4.0 mux.Stream.
 type Conn struct {
 	stream     *mux.Stream
 	hopSiteID  string
@@ -32,7 +32,10 @@ type Conn struct {
 	closeOnce  sync.Once
 }
 
-var _ net.Conn = (*Conn)(nil)
+var (
+	_ net.Conn    = (*Conn)(nil)
+	_ io.WriterTo = (*Conn)(nil)
+)
 
 func (c *Conn) Read(p []byte) (int, error) {
 	n, err := c.stream.Read(p)
@@ -42,6 +45,23 @@ func (c *Conn) Read(p []byte) (int, error) {
 	if err != nil {
 		if errors.Is(err, io.EOF) {
 			return n, io.EOF
+		}
+		if errors.Is(err, mux.ErrDeadlineExceeded) {
+			return n, errTimeout{}
+		}
+		return n, ErrorFromMuxReset(err)
+	}
+	return n, nil
+}
+
+func (c *Conn) WriteTo(w io.Writer) (int64, error) {
+	n, err := c.stream.WriteTo(w)
+	if n > 0 && c.bytesIn != nil {
+		c.bytesIn.Add(n)
+	}
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return n, nil
 		}
 		if errors.Is(err, mux.ErrDeadlineExceeded) {
 			return n, errTimeout{}
@@ -103,6 +123,7 @@ func (c *Conn) SetWriteDeadline(t time.Time) error { return c.stream.SetWriteDea
 func (c *Conn) HopSiteID() string                  { return c.hopSiteID }
 func (c *Conn) RouteKey() string                   { return c.routeKey }
 func (c *Conn) StreamID() uint32                   { return c.stream.ID() }
+func (c *Conn) WasConnected() bool                 { return c.stream.WasConnected() }
 
 type errTimeout struct{}
 

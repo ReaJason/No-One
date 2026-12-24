@@ -194,7 +194,7 @@ public sealed class NoOneDotNetCoreStreamBridge
             DuplexFormat fmt = DuplexFormat.FromArray(format);
             bool rawBinary = reqRawBinary && fmt.Carrier == "raw_body" && fmt.Encoding == "raw";
             ack[0] = null;
-            taskOut[0] = HandleDuplexDownlinkAsync(context, channel, fmt, rawBinary, suitesObj, clientSalt, reqSuite, trace);
+            taskOut[0] = HandleDuplexDownlinkAsync(context, channel, fmt, rawBinary, suitesObj, clientSalt, reqSuite, trace, request);
             return true;
         }
         catch { return RejectDuplex(context, ack, taskOut); }
@@ -217,15 +217,15 @@ public sealed class NoOneDotNetCoreStreamBridge
             if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return Task.CompletedTask;
         }
+        int okStatus = downlink.RawBinary ? StatusCodes.Status204NoContent : StatusCodes.Status200OK;
         if (batchSeq == ulong.MaxValue)
         {
             _downlinks.TryRemove(channel, out _);
             CloseMux(downlink.MuxChannel);
             downlink.Sink.Complete();
-            if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status200OK;
+            if (!context.Response.HasStarted) context.Response.StatusCode = okStatus;
             return Task.CompletedTask;
         }
-        var frames = new List<byte[]>();
         int off = 24;
         while (off < wire.Length)
         {
@@ -240,12 +240,10 @@ public sealed class NoOneDotNetCoreStreamBridge
                 if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 return Task.CompletedTask;
             }
-            int frameLen = MinSessionFrame + (int)payloadLen;
-            byte[] frame = new byte[frameLen];
-            Buffer.BlockCopy(wire, off, frame, 0, frameLen);
-            frames.Add(frame);
-            off += frameLen;
+            off += MinSessionFrame + (int)payloadLen;
         }
+        byte[] batchBytes = new byte[wire.Length - 24];
+        Buffer.BlockCopy(wire, 24, batchBytes, 0, batchBytes.Length);
 
         lock (downlink.UplinkLock)
         {
@@ -256,25 +254,21 @@ public sealed class NoOneDotNetCoreStreamBridge
             }
             if (batchSeq == downlink.NextBatchSeq)
             {
-                var ready = new List<List<byte[]>> { frames };
+                var ready = new List<byte[]> { batchBytes };
                 downlink.NextBatchSeq++;
-                while (downlink.Reorder.Remove(downlink.NextBatchSeq, out List<byte[]> buffered))
+                while (downlink.Reorder.Remove(downlink.NextBatchSeq, out byte[] buffered))
                 {
                     ready.Add(buffered);
                     downlink.NextBatchSeq++;
                 }
                 for (int b = 0; b < ready.Count; b++)
                 {
-                    List<byte[]> batch = ready[b];
-                    for (int i = 0; i < batch.Count; i++)
+                    if (ready[b].Length > 0 && !FeedMux(downlink.MuxChannel, ready[b]))
                     {
-                        if (!FeedMux(downlink.MuxChannel, batch[i]))
-                        {
-                            CloseMux(downlink.MuxChannel);
-                            downlink.Sink.Complete();
-                            if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                            return Task.CompletedTask;
-                        }
+                        CloseMux(downlink.MuxChannel);
+                        downlink.Sink.Complete();
+                        if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                        return Task.CompletedTask;
                     }
                 }
             }
@@ -285,17 +279,17 @@ public sealed class NoOneDotNetCoreStreamBridge
                     if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return Task.CompletedTask;
                 }
-                downlink.Reorder[batchSeq] = frames;
+                downlink.Reorder[batchSeq] = batchBytes;
             }
         }
-        if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status200OK;
+        if (!context.Response.HasStarted) context.Response.StatusCode = okStatus;
         return Task.CompletedTask;
     }
 
-    private async Task HandleDuplexDownlinkAsync(HttpContext context, string channel, DuplexFormat format, bool rawBinary, object suitesObj, byte[] clientSalt, int reqSuite, byte[] trace)
+    private async Task HandleDuplexDownlinkAsync(HttpContext context, string channel, DuplexFormat format, bool rawBinary, object suitesObj, byte[] clientSalt, int reqSuite, byte[] trace, Dictionary<string, object> requestMap)
     {
         var sink = new ChannelSink();
-        var downlink = new Downlink(sink);
+        var downlink = new Downlink(sink, rawBinary && format.Status == StatusCodes.Status200OK);
         if (!_downlinks.TryAdd(channel, downlink))
         {
             if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -303,7 +297,7 @@ public sealed class NoOneDotNetCoreStreamBridge
         }
         var idOut = new object[1];
         var respOut = new byte[1][];
-        if (!_connector.Equals(new object[] { "mux_open_duplex", "http_duplex", idOut, sink, suitesObj, clientSalt, reqSuite, trace, respOut })
+        if (!_connector.Equals(new object[] { "mux_open_duplex", "http_duplex", idOut, sink, suitesObj, clientSalt, reqSuite, trace, respOut, requestMap })
             || !(idOut[0] is string muxChannel) || respOut[0] == null)
         {
             _downlinks.TryRemove(channel, out _);
@@ -609,11 +603,12 @@ public sealed class NoOneDotNetCoreStreamBridge
     private sealed class Downlink
     {
         public readonly ChannelSink Sink;
+        public readonly bool RawBinary;
         public string MuxChannel;
         public readonly object UplinkLock = new object();
         public ulong NextBatchSeq;
-        public readonly Dictionary<ulong, List<byte[]>> Reorder = new Dictionary<ulong, List<byte[]>>();
-        public Downlink(ChannelSink sink) { Sink = sink; }
+        public readonly Dictionary<ulong, byte[]> Reorder = new Dictionary<ulong, byte[]>();
+        public Downlink(ChannelSink sink, bool rawBinary) { Sink = sink; RawBinary = rawBinary; }
     }
 
     // 100% non-blocking async sink backed by Channel<byte[]> + high/low watermark backpressure
