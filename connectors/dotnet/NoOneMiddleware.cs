@@ -13,6 +13,7 @@ namespace NoOne.Management
         private const int MinFrameBytes = 64;
         private const int MaxFrameBytes = 1048640;
         private const int RuntimeFlagsDotNetCore = 1 | 2 | 4 | 0x0200;
+        private const string HandledItemKey = "NoOne.Management.Handled";
         private static Lazy<object> Connector = new Lazy<object>(LoadConnector);
         private static readonly object BridgeLock = new object();
         private static object _streamBridge;
@@ -58,17 +59,23 @@ namespace NoOne.Management
             return new object[] { "raw_body", "raw", "", "", new string[0], 200 };
         }
 
-        private async Task WriteResponseAsync(HttpContext context, byte[] wire)
+        private static async Task WriteResponseAsync(HttpContext context, byte[] wire)
         {
             context.Response.ContentType = "application/octet-stream";
             context.Response.ContentLength = wire.Length;
             await context.Response.Body.WriteAsync(wire, context.RequestAborted);
         }
 
-        public async Task InvokeAsync(HttpContext context)
+        internal static async Task InvokeCoreAsync(HttpContext context, RequestDelegate next)
         {
             if (context == null) throw new ArgumentNullException(nameof(context));
             if (next == null) throw new InvalidOperationException("NoOne middleware pipeline is not configured");
+            if (context.Items.ContainsKey(HandledItemKey))
+            {
+                await next(context);
+                return;
+            }
+            context.Items[HandledItemKey] = true;
             object bridge = _streamBridge;
             if (bridge != null && bridge.Equals(new object[] { "is_stream", context }))
             {
@@ -113,6 +120,11 @@ namespace NoOne.Management
                 return;
             }
             await WriteResponseAsync(context, holder[0]);
+        }
+
+        public Task InvokeAsync(HttpContext context)
+        {
+            return InvokeCoreAsync(context, next);
         }
 
         private static async Task<byte[]> ReadBoundedBody(Stream input, System.Threading.CancellationToken cancellation)
@@ -187,6 +199,16 @@ namespace NoOne.Management
 
     public static class NoOneMiddlewareExtensions
     {
-        public static IApplicationBuilder UseNoOneManagement(this IApplicationBuilder app) { return app.UseMiddleware<NoOneMiddleware>(); }
+        public static IApplicationBuilder UseNoOneManagement(this IApplicationBuilder app)
+        {
+            if (app == null) throw new ArgumentNullException(nameof(app));
+            return app.Use(next => next.UseNoOneManagement());
+        }
+
+        public static RequestDelegate UseNoOneManagement(this RequestDelegate next)
+        {
+            if (next == null) throw new ArgumentNullException(nameof(next));
+            return context => NoOneMiddleware.InvokeCoreAsync(context, next);
+        }
     }
 }
