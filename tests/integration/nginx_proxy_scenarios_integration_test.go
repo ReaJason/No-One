@@ -358,7 +358,8 @@ type nginxSiteSpec struct {
 }
 
 func TestNginxReverseProxyAndLoadBalancerScenarios(t *testing.T) {
-	nginxProxyRequireDocker(t)
+	javaMatrixRequireDocker(t)
+	requireContainerMatrixTimeoutBudget(t, 12*time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), nginxProxyTimeout)
 	defer cancel()
 	suite := startNginxProxySuite(t, ctx)
@@ -379,14 +380,6 @@ func TestNginxReverseProxyAndLoadBalancerScenarios(t *testing.T) {
 	t.Run("StripUnknownResponseHeaders", func(t *testing.T) {
 		runNginxHeaderStripScenarios(t, ctx, suite)
 	})
-}
-
-func nginxProxyRequireDocker(t *testing.T) {
-	t.Helper()
-	applyLocalTestcontainersEnv(t)
-	if _, err := resolveDockerDaemonHost(context.Background()); err != nil {
-		t.Fatalf("Docker daemon unavailable: %v", err)
-	}
 }
 
 func startNginxProxySuite(t *testing.T, ctx context.Context) *nginxProxySuite {

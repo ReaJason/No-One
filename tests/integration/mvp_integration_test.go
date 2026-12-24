@@ -675,7 +675,10 @@ func TestFullMVPLifecycle(t *testing.T) {
 		var hits atomic.Int32
 		barrierSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			hits.Add(1)
-			entered <- struct{}{}
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
 			<-barrier
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("plain"))
