@@ -757,6 +757,10 @@ func (s *endpointSession) dialMuxSessionLocked(ctx context.Context, caps *handsh
 
 	var lastErr error
 	var capacityRejected bool
+	attemptTimeout := s.cfg.Timeout
+	if attemptTimeout <= 0 {
+		attemptTimeout = carrier.DefaultTimeout
+	}
 	for _, mode := range candidates {
 		sc, err := s.buildStreamCarrier(mode, epID, caps)
 		if err != nil {
@@ -772,7 +776,9 @@ func (s *endpointSession) dialMuxSessionLocked(ctx context.Context, caps *handsh
 			continue
 		}
 
-		dialed, dialErr := sc.Dial(ctx)
+		dialCtx, cancelDial := context.WithTimeout(ctx, attemptTimeout)
+		dialed, dialErr := sc.Dial(dialCtx)
+		cancelDial()
 		if dialErr != nil {
 			lastErr = dialErr
 			if opts.RecordCooldown && ctx.Err() == nil {
@@ -805,19 +811,9 @@ func (s *endpointSession) dialMuxSessionLocked(ctx context.Context, caps *handsh
 			continue
 		}
 
-		helloCtx := ctx
-		var cancelHello context.CancelFunc
-		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-			timeout := s.cfg.Timeout
-			if timeout <= 0 {
-				timeout = carrier.DefaultTimeout
-			}
-			helloCtx, cancelHello = context.WithTimeout(ctx, timeout)
-		}
+		helloCtx, cancelHello := context.WithTimeout(ctx, attemptTimeout)
 		effHello, helloErr := muxSess.ExchangeMuxHello(helloCtx, localHello)
-		if cancelHello != nil {
-			cancelHello()
-		}
+		cancelHello()
 		if helloErr != nil {
 			_ = muxSess.Close()
 			lastErr = helloErr

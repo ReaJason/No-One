@@ -73,6 +73,10 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     private static final int WS_FINISHED = 3;
     private static final int WS_INPUT_SUBSCRIPTION = 4;
     private static final int WS_OUTPUT_SUBSCRIPTION = 5;
+    private static final int WS_INBOUND_QUEUE = 6;
+    private static final int WS_INBOUND_DRAINING = 7;
+    private static final int WS_INBOUND_COMPLETE = 8;
+    private static final int WS_STATE_LEN = 9;
 
     private volatile Object connector;
     private volatile boolean shutdown;
@@ -472,35 +476,41 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     private Mono<Void> handleWebSocket(WebSocketSession session, Object[] mux) {
         return Mono.<Void>create(sink -> {
-            Object[] state = new Object[6];
+            Object[] state = new Object[WS_STATE_LEN];
             state[WS_SESSION] = session;
             state[WS_MUX] = mux;
             state[WS_RESULT] = sink;
             state[WS_FINISHED] = new AtomicBoolean();
             state[WS_INPUT_SUBSCRIPTION] = Disposables.swap();
             state[WS_OUTPUT_SUBSCRIPTION] = Disposables.swap();
+            state[WS_INBOUND_QUEUE] = new ArrayDeque<byte[]>();
+            state[WS_INBOUND_DRAINING] = Boolean.FALSE;
+            state[WS_INBOUND_COMPLETE] = Boolean.FALSE;
             sink.onDispose(() -> disposeWebSocketStream(state));
             startWebSocketStream(state);
         });
     }
 
-    private Mono<Void> feedWebSocketMessage(WebSocketSession session, Object[] mux, WebSocketMessage message) {
+    // Reactor Netty releases inbound frames as soon as onNext returns, so payload
+    // bytes must be copied before handing the frame to the blocking scheduler.
+    private void acceptWebSocketMessage(Object[] state, WebSocketMessage message) {
+        WebSocketSession session = (WebSocketSession) state[WS_SESSION];
         DataBuffer payload = message.getPayload();
         boolean releasePayload = !transportReleasesInboundFrames(session);
-        if (message.getType() != WebSocketMessage.Type.BINARY) {
-            if (releasePayload) DataBufferUtils.release(payload);
-            return Mono.empty();
-        }
         byte[] wire;
         try {
+            if (message.getType() != WebSocketMessage.Type.BINARY) return;
             int length = payload.readableByteCount();
-            if (length < MIN_FRAME || length > MAX_FRAME) return Mono.empty();
+            if (length < MIN_FRAME || length > MAX_FRAME) return;
             wire = new byte[length];
             payload.read(wire);
+        } catch (Throwable error) {
+            failWebSocketStream(state, error);
+            return;
         } finally {
             if (releasePayload) DataBufferUtils.release(payload);
         }
-        return subscribeBlocking(Mono.fromRunnable(() -> feedMux(mux, wire)));
+        enqueueWebSocketFrame(state, wire);
     }
 
     private static boolean transportReleasesInboundFrames(WebSocketSession session) {
@@ -516,11 +526,10 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     private void startWebSocketStream(Object[] state) {
         WebSocketSession session = (WebSocketSession) state[WS_SESSION];
         Object[] mux = (Object[]) state[WS_MUX];
-        Mono<Void> input = session.receive()
-                .concatMap(message -> feedWebSocketMessage(session, mux, message))
-                .then();
-        Disposable inputSubscription = input.subscribe(
-                null, error -> failWebSocketStream(state, error), () -> completeWebSocketInput(state));
+        Disposable inputSubscription = session.receive().subscribe(
+                message -> acceptWebSocketMessage(state, message),
+                error -> failWebSocketStream(state, error),
+                () -> completeWebSocketInput(state));
         ((Disposable.Swap) state[WS_INPUT_SUBSCRIPTION]).update(inputSubscription);
         if (((AtomicBoolean) state[WS_FINISHED]).get()) return;
         Flux<WebSocketMessage> outbound = Flux.<WebSocketMessage>create(
@@ -532,8 +541,67 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     }
 
     @SuppressWarnings("unchecked")
+    private void enqueueWebSocketFrame(Object[] state, byte[] wire) {
+        boolean schedule;
+        synchronized (state) {
+            if (((AtomicBoolean) state[WS_FINISHED]).get()) return;
+            ((ArrayDeque<byte[]>) state[WS_INBOUND_QUEUE]).addLast(wire);
+            schedule = !Boolean.TRUE.equals(state[WS_INBOUND_DRAINING]);
+            if (schedule) state[WS_INBOUND_DRAINING] = Boolean.TRUE;
+        }
+        if (schedule) scheduleWebSocketDrain(state);
+    }
+
+    @SuppressWarnings("unchecked")
     private void completeWebSocketInput(Object[] state) {
-        if (!((AtomicBoolean) state[WS_FINISHED]).get()) closeMux((Object[]) state[WS_MUX]);
+        boolean schedule;
+        synchronized (state) {
+            if (((AtomicBoolean) state[WS_FINISHED]).get()) return;
+            state[WS_INBOUND_COMPLETE] = Boolean.TRUE;
+            schedule = !Boolean.TRUE.equals(state[WS_INBOUND_DRAINING]);
+            if (schedule) state[WS_INBOUND_DRAINING] = Boolean.TRUE;
+        }
+        if (schedule) scheduleWebSocketDrain(state);
+    }
+
+    private void scheduleWebSocketDrain(Object[] state) {
+        try {
+            blockingScheduler().schedule(() -> drainWebSocketInput(state));
+        } catch (Throwable error) {
+            failWebSocketStream(state, error);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void drainWebSocketInput(Object[] state) {
+        Object[] mux = (Object[]) state[WS_MUX];
+        while (true) {
+            byte[] wire;
+            boolean complete = false;
+            synchronized (state) {
+                if (((AtomicBoolean) state[WS_FINISHED]).get()) {
+                    ((ArrayDeque<byte[]>) state[WS_INBOUND_QUEUE]).clear();
+                    state[WS_INBOUND_DRAINING] = Boolean.FALSE;
+                    return;
+                }
+                ArrayDeque<byte[]> queue = (ArrayDeque<byte[]>) state[WS_INBOUND_QUEUE];
+                wire = queue.pollFirst();
+                if (wire == null) {
+                    state[WS_INBOUND_DRAINING] = Boolean.FALSE;
+                    complete = Boolean.TRUE.equals(state[WS_INBOUND_COMPLETE]);
+                }
+            }
+            if (wire == null) {
+                if (complete) closeMux(mux);
+                return;
+            }
+            try {
+                feedMux(mux, wire);
+            } catch (Throwable error) {
+                failWebSocketStream(state, error);
+                return;
+            }
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -554,6 +622,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     @SuppressWarnings("unchecked")
     private void failWebSocketStream(Object[] state, Throwable error) {
         if (!((AtomicBoolean) state[WS_FINISHED]).compareAndSet(false, true)) return;
+        clearWebSocketInbound(state);
         closeMux((Object[]) state[WS_MUX]);
         ((Disposable.Swap) state[WS_INPUT_SUBSCRIPTION]).dispose();
         ((Disposable.Swap) state[WS_OUTPUT_SUBSCRIPTION]).dispose();
@@ -563,9 +632,18 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     @SuppressWarnings("unchecked")
     private void disposeWebSocketStream(Object[] state) {
         if (!((AtomicBoolean) state[WS_FINISHED]).compareAndSet(false, true)) return;
+        clearWebSocketInbound(state);
         closeMux((Object[]) state[WS_MUX]);
         ((Disposable.Swap) state[WS_INPUT_SUBSCRIPTION]).dispose();
         ((Disposable.Swap) state[WS_OUTPUT_SUBSCRIPTION]).dispose();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void clearWebSocketInbound(Object[] state) {
+        synchronized (state) {
+            ((ArrayDeque<byte[]>) state[WS_INBOUND_QUEUE]).clear();
+            state[WS_INBOUND_DRAINING] = Boolean.FALSE;
+        }
     }
 
     private Object[] openGrpcMux(boolean grpcWeb) {

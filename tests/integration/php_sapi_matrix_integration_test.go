@@ -49,6 +49,7 @@ var phpCLIServerTargets = []phpMatrixTarget{
 		fullPlugins:            true,
 		expectedPluginVariants: php53PluginVariants,
 		portScanTargetPort:     8080,
+		httpRepeaterBaseURL:    "http://127.0.0.1:8081",
 		procNameHints:          []string{"php"},
 		requirePIDCorrelation:  true,
 	},
@@ -62,6 +63,7 @@ var phpCLIServerTargets = []phpMatrixTarget{
 		fullPlugins:            true,
 		expectedPluginVariants: php80LinuxPluginVariants,
 		portScanTargetPort:     8080,
+		httpRepeaterBaseURL:    "http://127.0.0.1:8081",
 		procNameHints:          []string{"php"},
 		requirePIDCorrelation:  true,
 	},
@@ -111,6 +113,12 @@ var frankenPHPTargets = []phpMatrixTarget{
 func startPHPCLIServerMatrixContainer(t *testing.T, ctx context.Context, target phpMatrixTarget) *phpMatrixContainer {
 	t.Helper()
 	prependDst := phpCLIServerWebRoot + "/" + phpMatrixPrependScriptName
+	// PHP 7.4 CLI-Server workers bind separate SO_REUSEPORT sockets, so a request
+	// looped back to the busy worker's own port can wait until the request times out.
+	repeaterTargetCmd := "(unset PHP_CLI_SERVER_WORKERS; exec php -S 127.0.0.1:8081 -t " + phpCLIServerWebRoot + ") >/tmp/php-repeater-target.log 2>&1 & until php -r 'exit(@fsockopen(\"127.0.0.1\", 8081) ? 0 : 1);'; do sleep 0.1; done; exec php -d auto_prepend_file=" + prependDst + " -S 0.0.0.0:8080 -t " + phpCLIServerWebRoot
+	if !target.fullPlugins {
+		repeaterTargetCmd = "exec php -d auto_prepend_file=" + prependDst + " -S 0.0.0.0:8080 -t " + phpCLIServerWebRoot
+	}
 	files := []testcontainers.ContainerFile{
 		{
 			Reader:            strings.NewReader(phpMatrixBusinessPage),
@@ -132,7 +140,7 @@ func startPHPCLIServerMatrixContainer(t *testing.T, ctx context.Context, target 
 			testcontainers.WithEnv(map[string]string{
 				"PHP_CLI_SERVER_WORKERS": "4",
 			}),
-			testcontainers.WithCmd("php", "-d", "auto_prepend_file="+prependDst, "-S", "0.0.0.0:8080", "-t", phpCLIServerWebRoot),
+			testcontainers.WithCmd("sh", "-c", repeaterTargetCmd),
 		},
 	})
 }

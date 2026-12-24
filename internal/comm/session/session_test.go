@@ -1143,6 +1143,155 @@ func TestSessionWSAndWSSEndpointUpgradeLifecycle(t *testing.T) {
 	}
 }
 
+func TestDialMuxSessionEnforcesCarrierTimeout(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x62}, envelope.KeySize)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 2})
+
+	for _, delayStage := range []string{"session_open", "mux_hello"} {
+		t.Run(delayStage, func(t *testing.T) {
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+					conn, acceptErr := websocket.Accept(w, r, nil)
+					if acceptErr != nil {
+						return
+					}
+					defer conn.Close(websocket.StatusNormalClosure, "done")
+					tr := &sessionWSFrameTransport{conn: conn}
+					if delayStage == "session_open" {
+						if _, readErr := tr.ReadFrame(r.Context()); readErr != nil {
+							return
+						}
+						select {
+						case <-release:
+						case <-time.After(2 * time.Second):
+						}
+						return
+					}
+					codec, negotiateErr := negotiateTestWSSession(r.Context(), tr, keys, ep)
+					if negotiateErr != nil {
+						return
+					}
+					serverSess, sessionErr := mux.NewSession(tr, mux.Config{
+						Role:  mux.RoleServer,
+						Codec: codec,
+						MuxHelloHandler: func(ctx context.Context, _ mux.MuxHello) (mux.MuxHello, error) {
+							select {
+							case <-release:
+								return mux.DefaultControllerMuxHello(), nil
+							case <-time.After(2 * time.Second):
+								return mux.DefaultControllerMuxHello(), nil
+							case <-ctx.Done():
+								return mux.MuxHello{}, ctx.Err()
+							}
+						},
+					})
+					if sessionErr != nil {
+						return
+					}
+					defer serverSess.Close()
+					serverSess.Wait()
+					return
+				}
+
+				raw, readErr := io.ReadAll(r.Body)
+				if readErr != nil {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				hdr, _, unpackErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
+					ExpectResponse: false,
+					NowUnix:        uint32(time.Now().Unix()),
+				})
+				if unpackErr != nil || hdr.Mode != envelope.ModeHandshake {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				respPlain, encodeErr := handshake.EncodeResponse(&handshake.EndpointCapabilities{
+					Status:         "ok",
+					BootInstanceID: "boot-carrier-timeout",
+					Runtime:        handshake.RuntimeInfo{Language: "java", WorkerModel: "resident"},
+					Capabilities: handshake.Capabilities{
+						MemoryResident:   true,
+						WebSocketUpgrade: true,
+						StreamStaged:     true,
+						HostTrack:        "test",
+					},
+				})
+				if encodeErr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				respNonce, nonceErr := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+				if nonceErr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				respWire, packErr := envelope.PackFrame(keys, envelope.Header{
+					Mode:        hdr.Mode,
+					Flags:       envelope.FlagResponse,
+					CipherSuite: hdr.CipherSuite,
+					EndpointID:  ep,
+					Nonce:       respNonce,
+					TraceID:     hdr.TraceID,
+				}, respPlain)
+				if packErr != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(respWire)
+			}))
+			defer srv.Close()
+
+			mgr := NewManager()
+			defer mgr.Close()
+			sess, registerErr := mgr.RegisterSite(SiteSpec{
+				SiteID:     "carrier-timeout-" + delayStage,
+				SiteBaseID: base,
+				PSK:        psk,
+				Endpoint:   srv.URL,
+				Timeout:    150 * time.Millisecond,
+			})
+			if registerErr != nil {
+				t.Fatal(registerErr)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			started := time.Now()
+			muxSess, _, ensureErr := sess.EnsureStreamSession(ctx, EnsureStreamOptions{
+				PreferredMode:  handshake.TransportWebSocket,
+				AllowAutoStage: false,
+			})
+			elapsed := time.Since(started)
+			close(release)
+			if muxSess != nil {
+				_ = muxSess.Close()
+			}
+			if ensureErr == nil {
+				t.Fatal("EnsureStreamSession succeeded while carrier exchange was delayed")
+			}
+			if !errors.Is(ensureErr, context.DeadlineExceeded) {
+				t.Fatalf("EnsureStreamSession error = %v, want deadline exceeded", ensureErr)
+			}
+			if elapsed > time.Second {
+				t.Fatalf("carrier attempt took %s, want timeout well before outer context deadline", elapsed)
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("outer context ended during per-carrier timeout: %v", ctx.Err())
+			}
+		})
+	}
+}
+
 type blockingCloseTransport struct {
 	closeEntered chan struct{}
 	releaseClose chan struct{}
