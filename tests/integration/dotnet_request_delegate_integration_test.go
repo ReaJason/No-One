@@ -22,7 +22,12 @@ import (
 	"noone/internal/scriptgen"
 )
 
-const dotNetRequestDelegateTestPSK = "2f6d4c1a8e7b9035d2c4f6a8b0e13579ace02468bdf1357902468ace13579bdf"
+const (
+	dotNetRequestDelegateTestPSK        = "2f6d4c1a8e7b9035d2c4f6a8b0e13579ace02468bdf1357902468ace13579bdf"
+	dotNetRequestDelegateBusinessPath   = "/business"
+	dotNetRequestDelegateBusinessQuery  = "?probe=1"
+	dotNetRequestDelegateBusinessStatus = http.StatusCreated
+)
 
 const dotNetRequestDelegateHostProject = `<Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
@@ -96,10 +101,12 @@ namespace RequestDelegateHostApp
             using var body = new MemoryStream();
             await context.Request.Body.CopyToAsync(body, context.RequestAborted);
             context.Response.StatusCode = 201;
-            context.Response.ContentType = "application/json";
+            context.Response.ContentType = "text/plain; charset=utf-8";
             context.Response.Headers["X-Business"] = "preserved";
             context.Response.Headers["X-Method"] = context.Request.Method;
             context.Response.Headers["X-Custom"] = context.Request.Headers["X-Request-Header"].ToString();
+            context.Response.Headers["X-Request-Path"] = context.Request.Path.Value ?? "";
+            context.Response.Headers["X-Request-Query"] = context.Request.QueryString.Value ?? "";
             await context.Response.WriteAsync(Convert.ToBase64String(body.ToArray()), context.RequestAborted);
         }
     }
@@ -214,10 +221,12 @@ namespace RequestDelegateHostApp
             using var body = new MemoryStream();
             await context.Request.Body.CopyToAsync(body, context.RequestAborted);
             context.Response.StatusCode = 201;
-            context.Response.ContentType = "application/json";
+            context.Response.ContentType = "text/plain; charset=utf-8";
             context.Response.Headers["X-Business"] = "preserved";
             context.Response.Headers["X-Method"] = context.Request.Method;
             context.Response.Headers["X-Custom"] = context.Request.Headers["X-Request-Header"].ToString();
+            context.Response.Headers["X-Request-Path"] = context.Request.Path.Value ?? "";
+            context.Response.Headers["X-Request-Query"] = context.Request.QueryString.Value ?? "";
             await context.Response.WriteAsync(Convert.ToBase64String(body.ToArray()), context.RequestAborted);
         }
     }
@@ -242,15 +251,7 @@ func (b *requestDelegateHostLogs) String() string {
 }
 
 func TestDotNetAspNetCoreGeneratedRequestDelegateWrapperIntegration(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping ASP.NET Core RequestDelegate runtime integration in short mode")
-	}
-	dotnetBin, err := exec.LookPath("dotnet")
-	if err != nil {
-		t.Skip("dotnet not installed")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	ctx, dotnetBin := prepareDotNetRequestDelegateIntegration(t)
 
 	env := newTestEnv(t)
 	actor := app.AdminActor()
@@ -280,47 +281,16 @@ func TestDotNetAspNetCoreGeneratedRequestDelegateWrapperIntegration(t *testing.T
 		"Program.cs":                 dotNetGeneratedRequestDelegateHostProgram,
 		"NoOneMiddleware.cs":         generated.Content,
 	})
-
-	expect := dotNetNet8RequestDelegateExpectation()
-	for _, mode := range []string{"single", "explicit", "coexistent"} {
-		t.Run(mode, func(t *testing.T) {
-			baseURL, logs := startDotNetRequestDelegateHost(t, ctx, dotnetBin, hostDLL, nil, mode)
-			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodGet, nil)
-			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodPost, bytes.Repeat([]byte{0x41}, 96))
-
-			site, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
-				Name:    "ASP.NET Core RequestDelegate " + mode,
-				Runtime: "dotnet",
-				PSKHex:  dotNetRequestDelegateTestPSK,
-			})
-			if err != nil {
-				t.Fatalf("CreateSite(%s): %v", mode, err)
-			}
-			endpoint := baseURL + "/business"
-			if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
-				t.Fatalf("UpdateSite(%s): %v", mode, err)
-			}
-			conn, err := env.svc.ConnectSite(ctx, actor, site.ID)
-			if err != nil {
-				t.Fatalf("ConnectSite(%s): %v\n%s", mode, err, logs.String())
-			}
-			assertDotNetMatrixConnected(t, ctx, env, site.ID, expect, conn, logs.String)
-			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodGet, nil)
-			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodPost, bytes.Repeat([]byte{0x42}, 96))
-		})
-	}
+	runDotNetRequestDelegateIntegration(t, ctx, env, dotnetBin, dotNetRequestDelegateIntegrationCase{
+		sitePrefix:          "ASP.NET Core RequestDelegate",
+		hostDLL:             hostDLL,
+		preConnectPostBody:  bytes.Repeat([]byte{0x41}, 96),
+		postConnectPostBody: bytes.Repeat([]byte{0x42}, 96),
+	})
 }
 
 func TestDotNetAspNetCoreBuiltinRequestDelegateWrapperIntegration(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping ASP.NET Core RequestDelegate runtime integration in short mode")
-	}
-	dotnetBin, err := exec.LookPath("dotnet")
-	if err != nil {
-		t.Skip("dotnet not installed")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
+	ctx, dotnetBin := prepareDotNetRequestDelegateIntegration(t)
 
 	root := repoRoot(t)
 	builtinSource, err := os.ReadFile(filepath.Join(root, "connectors", "dotnet", "NoOneMiddleware.cs"))
@@ -368,35 +338,13 @@ func TestDotNetAspNetCoreBuiltinRequestDelegateWrapperIntegration(t *testing.T) 
 	}
 
 	env := newTestEnv(t)
-	actor := app.AdminActor()
-	expect := dotNetNet8RequestDelegateExpectation()
-	for _, mode := range []string{"single", "explicit", "coexistent"} {
-		t.Run(mode, func(t *testing.T) {
-			baseURL, logs := startDotNetRequestDelegateHost(t, ctx, dotnetBin, hostDLL, hostEnv, mode)
-			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodGet, nil)
-			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodPost, bytes.Repeat([]byte{0x43}, 96))
-
-			site, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
-				Name:    "ASP.NET Core built-in RequestDelegate " + mode,
-				Runtime: "dotnet",
-				PSKHex:  dotNetRequestDelegateTestPSK,
-			})
-			if err != nil {
-				t.Fatalf("CreateSite(%s): %v", mode, err)
-			}
-			endpoint := baseURL + "/business"
-			if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
-				t.Fatalf("UpdateSite(%s): %v", mode, err)
-			}
-			conn, err := env.svc.ConnectSite(ctx, actor, site.ID)
-			if err != nil {
-				t.Fatalf("ConnectSite(%s): %v\n%s", mode, err, logs.String())
-			}
-			assertDotNetMatrixConnected(t, ctx, env, site.ID, expect, conn, logs.String)
-			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodGet, nil)
-			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodPost, bytes.Repeat([]byte{0x44}, 96))
-		})
-	}
+	runDotNetRequestDelegateIntegration(t, ctx, env, dotnetBin, dotNetRequestDelegateIntegrationCase{
+		sitePrefix:          "ASP.NET Core built-in RequestDelegate",
+		hostDLL:             hostDLL,
+		hostEnv:             hostEnv,
+		preConnectPostBody:  bytes.Repeat([]byte{0x43}, 96),
+		postConnectPostBody: bytes.Repeat([]byte{0x44}, 96),
+	})
 
 	t.Run("coexistent_deduplicates_connector_execution", func(t *testing.T) {
 		baseURL, _ := startDotNetRequestDelegateHost(t, ctx, dotnetBin, hostDLL, nil, "count")
@@ -408,6 +356,67 @@ func TestDotNetAspNetCoreBuiltinRequestDelegateWrapperIntegration(t *testing.T) 
 			t.Fatalf("connector frame calls after coexistent mounting = %q, want 1", got)
 		}
 	})
+}
+
+type dotNetRequestDelegateIntegrationCase struct {
+	sitePrefix          string
+	hostDLL             string
+	hostEnv             []string
+	preConnectPostBody  []byte
+	postConnectPostBody []byte
+}
+
+func prepareDotNetRequestDelegateIntegration(t *testing.T) (context.Context, string) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping ASP.NET Core RequestDelegate runtime integration in short mode")
+	}
+	dotnetBin, err := exec.LookPath("dotnet")
+	if err != nil {
+		t.Skip("dotnet not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	t.Cleanup(cancel)
+	return ctx, dotnetBin
+}
+
+func runDotNetRequestDelegateIntegration(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	dotnetBin string,
+	testCase dotNetRequestDelegateIntegrationCase,
+) {
+	t.Helper()
+	actor := app.AdminActor()
+	expect := dotNetNet8RequestDelegateExpectation()
+	for _, mode := range []string{"single", "explicit", "coexistent"} {
+		t.Run(mode, func(t *testing.T) {
+			baseURL, logs := startDotNetRequestDelegateHost(t, ctx, dotnetBin, testCase.hostDLL, testCase.hostEnv, mode)
+			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodGet, nil)
+			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodPost, testCase.preConnectPostBody)
+
+			site, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
+				Name:    testCase.sitePrefix + " " + mode,
+				Runtime: "dotnet",
+				PSKHex:  dotNetRequestDelegateTestPSK,
+			})
+			if err != nil {
+				t.Fatalf("CreateSite(%s): %v", mode, err)
+			}
+			endpoint := baseURL + dotNetRequestDelegateBusinessPath
+			if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
+				t.Fatalf("UpdateSite(%s): %v", mode, err)
+			}
+			conn, err := env.svc.ConnectSite(ctx, actor, site.ID)
+			if err != nil {
+				t.Fatalf("ConnectSite(%s): %v\n%s", mode, err, logs.String())
+			}
+			assertDotNetMatrixConnected(t, ctx, env, site.ID, expect, conn, logs.String)
+			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodGet, nil)
+			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodPost, testCase.postConnectPostBody)
+		})
+	}
 }
 
 func dotNetNet8RequestDelegateExpectation() dotnetMatrixExpectation {
@@ -509,7 +518,11 @@ func startDotNetRequestDelegateHost(t *testing.T, ctx context.Context, dotnetBin
 func assertDotNetRequestDelegateBusinessProbe(t *testing.T, baseURL, method string, body []byte) {
 	t.Helper()
 	client := &http.Client{Timeout: 30 * time.Second}
-	req, err := http.NewRequest(method, baseURL+"/business?probe=1", bytes.NewReader(body))
+	req, err := http.NewRequest(
+		method,
+		baseURL+dotNetRequestDelegateBusinessPath+dotNetRequestDelegateBusinessQuery,
+		bytes.NewReader(body),
+	)
 	if err != nil {
 		t.Fatalf("build business probe request: %v", err)
 	}
@@ -526,11 +539,20 @@ func assertDotNetRequestDelegateBusinessProbe(t *testing.T, baseURL, method stri
 	if err != nil {
 		t.Fatalf("read business probe response: %v", err)
 	}
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("business probe status = %d, want %d; body=%q", resp.StatusCode, http.StatusCreated, string(payload))
+	if resp.StatusCode != dotNetRequestDelegateBusinessStatus {
+		t.Fatalf("business probe status = %d, want %d; body=%q", resp.StatusCode, dotNetRequestDelegateBusinessStatus, string(payload))
 	}
 	if resp.Header.Get("X-Business") != "preserved" || resp.Header.Get("X-Method") != method || resp.Header.Get("X-Custom") != "preserved" {
 		t.Fatalf("business probe headers were altered: status=%d headers=%v", resp.StatusCode, resp.Header)
+	}
+	if resp.Header.Get("Content-Type") != "text/plain; charset=utf-8" {
+		t.Fatalf("business probe content type = %q, want %q", resp.Header.Get("Content-Type"), "text/plain; charset=utf-8")
+	}
+	if resp.Header.Get("X-Request-Path") != dotNetRequestDelegateBusinessPath {
+		t.Fatalf("business probe path = %q, want %q", resp.Header.Get("X-Request-Path"), dotNetRequestDelegateBusinessPath)
+	}
+	if resp.Header.Get("X-Request-Query") != dotNetRequestDelegateBusinessQuery {
+		t.Fatalf("business probe query = %q, want %q", resp.Header.Get("X-Request-Query"), dotNetRequestDelegateBusinessQuery)
 	}
 	wantBody := base64.StdEncoding.EncodeToString(body)
 	if string(payload) != wantBody {
