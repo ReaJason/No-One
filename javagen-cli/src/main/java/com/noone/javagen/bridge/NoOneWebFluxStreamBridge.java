@@ -24,18 +24,24 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     private static final int MIN_STATELESS_FRAME = 64;
@@ -154,17 +160,24 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     private Mono<Void> handleStream(ServerWebExchange exchange) {
         byte[] upgrade = decodeBase64Url(exchange.getRequest().getHeaders().getFirst("X-NNEP-Upgrade"));
         if (!isUpgradeHandshake(upgrade)) return writeStatus(exchange, 403, null);
-        return invokeUnary(upgrade)
-                .flatMap(response -> finishUpgrade(response, exchange))
-                .onErrorResume(error -> writeStatus(exchange, 403, null));
+        Executor eventLoop = exchangeEventLoop(exchange);
+        Mono<byte[][]> verified = invokeUpgradeHandshake(upgrade);
+        if (eventLoop != null) {
+            // Switch back to the channel EventLoop so Reactor Netty performs pipeline
+            // mutation, handshaker rebinding, and FluxReceive subscription atomically.
+            verified = verified.publishOn(Schedulers.fromExecutor(eventLoop));
+        }
+        return verified
+                .flatMap(holder -> finishUpgrade(holder[0], exchange, eventLoop))
+                .onErrorResume(error -> deferOnEventLoop(eventLoop, () -> writeStatus(exchange, 403, null)));
     }
 
-    private Mono<Void> finishUpgrade(byte[] response, ServerWebExchange exchange) {
+    private Mono<Void> finishUpgrade(byte[] response, ServerWebExchange exchange, Executor eventLoop) {
         if (response == null || (response[2] & 15) != 1) return writeStatus(exchange, 403, null);
         if (isWebSocket(exchange)) return handleWebSocket(exchange);
         String contentType = exchange.getRequest().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
         if (!isGrpc(contentType)) return writeStatus(exchange, 400, null);
-        return handleDuplex(exchange, "application/grpc-web+nnep".equalsIgnoreCase(mediaType(contentType)));
+        return handleDuplex(exchange, "application/grpc-web+nnep".equalsIgnoreCase(mediaType(contentType)), eventLoop);
     }
 
     private Object[] openSessionMux() {
@@ -446,16 +459,15 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     }
 
     private RequestUpgradeStrategy defaultUpgradeStrategy(ServerWebExchange exchange) {
-        String requestType = exchange.getRequest().getClass().getName();
-        Object nativeRequest = null;
-        try {
-            nativeRequest = exchange.getRequest().getClass().getMethod("getNativeRequest", new Class[0])
-                    .invoke(exchange.getRequest(), new Object[0]);
-        } catch (Throwable ignored) {
-        }
+        Object rawRequest = unwrapReactiveMessage(exchange.getRequest());
+        String requestType = rawRequest == null ? "" : rawRequest.getClass().getName();
+        Object nativeRequest = nativeReactiveObject(exchange.getRequest(), "getNativeRequest");
         String nativeType = nativeRequest == null ? "" : nativeRequest.getClass().getName().toLowerCase(Locale.ENGLISH);
         String strategy = null;
-        if ("org.springframework.http.server.reactive.ReactorServerHttpRequest".equals(requestType)) {
+        if (nativeType.contains("reactor.netty5.")) {
+            strategy = "ReactorNetty2RequestUpgradeStrategy";
+        } else if ("org.springframework.http.server.reactive.ReactorServerHttpRequest".equals(requestType)
+                || nativeType.contains("reactor.netty.") || nativeType.contains("reactor.ipc.netty.")) {
             strategy = "ReactorNettyRequestUpgradeStrategy";
         } else if (nativeType.contains("undertow")) {
             strategy = "UndertowRequestUpgradeStrategy";
@@ -466,12 +478,164 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         }
         if (strategy == null) return null;
         try {
+            ClassLoader loader = getClass().getClassLoader();
             Class<?> type = Class.forName("org.springframework.web.reactive.socket.server.upgrade." + strategy,
-                    true, getClass().getClassLoader());
-            return (RequestUpgradeStrategy) type.getConstructor(new Class[0]).newInstance(new Object[0]);
+                    true, loader);
+            if ("ReactorNettyRequestUpgradeStrategy".equals(strategy)) {
+                RequestUpgradeStrategy configured = createReactorNettyUpgradeStrategy(
+                        type, "reactor.netty.http.server.WebsocketServerSpec", loader);
+                if (configured != null) return configured;
+            } else if ("ReactorNetty2RequestUpgradeStrategy".equals(strategy)) {
+                RequestUpgradeStrategy configured = createReactorNettyUpgradeStrategy(
+                        type, "reactor.netty5.http.server.WebsocketServerSpec", loader);
+                if (configured != null) return configured;
+            }
+            RequestUpgradeStrategy instance = (RequestUpgradeStrategy) type.getConstructor(new Class[0])
+                    .newInstance(new Object[0]);
+            configureUpgradeStrategyMaxFrame(instance);
+            return instance;
         } catch (Throwable error) {
             return null;
         }
+    }
+
+    private static RequestUpgradeStrategy createReactorNettyUpgradeStrategy(Class<?> strategyType,
+                                                                            String specClassName,
+                                                                            ClassLoader loader) {
+        try {
+            Class<?> specType = Class.forName(specClassName, true, loader);
+            Method builderMethod = specType.getMethod("builder", new Class[0]);
+            Object probeBuilder = builderMethod.invoke(null, new Object[0]);
+            Method maxFrameMethod = findPublicMethod(probeBuilder.getClass(), "maxFramePayloadLength",
+                    new Class[]{Integer.TYPE});
+            if (maxFrameMethod == null) return null;
+            maxFrameMethod.invoke(probeBuilder, new Object[]{Integer.valueOf(MAX_FRAME)});
+            Supplier<Object> supplier = () -> createReactorWebsocketSpecBuilder(builderMethod, maxFrameMethod);
+            return (RequestUpgradeStrategy) strategyType.getConstructor(new Class[]{Supplier.class})
+                    .newInstance(new Object[]{supplier});
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object createReactorWebsocketSpecBuilder(Method builderMethod, Method maxFrameMethod) {
+        try {
+            Object builder = builderMethod.invoke(null, new Object[0]);
+            Object updated = maxFrameMethod.invoke(builder, new Object[]{Integer.valueOf(MAX_FRAME)});
+            return updated != null ? updated : builder;
+        } catch (Throwable error) {
+            throw error instanceof RuntimeException ? (RuntimeException) error : new IllegalStateException(error);
+        }
+    }
+
+    private static void configureUpgradeStrategyMaxFrame(Object strategy) {
+        if (strategy == null) return;
+        String[] methodNames = new String[]{"setMaxFramePayloadLength", "setMaxBinaryMessageBufferSize"};
+        Class<?>[][] paramVariants = new Class<?>[][]{
+                new Class<?>[]{Integer.class},
+                new Class<?>[]{Integer.TYPE}
+        };
+        for (int i = 0; i < methodNames.length; i++) {
+            for (int j = 0; j < paramVariants.length; j++) {
+                try {
+                    Method method = findPublicMethod(strategy.getClass(), methodNames[i], paramVariants[j]);
+                    if (method != null) {
+                        method.invoke(strategy, new Object[]{Integer.valueOf(MAX_FRAME)});
+                        return;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static Method findPublicMethod(Class<?> startType, String name, Class<?>[] parameterTypes) {
+        if (startType == null) return null;
+        ArrayDeque<Class<?>> queue = new ArrayDeque<Class<?>>();
+        Set<Class<?>> visited = new HashSet<Class<?>>();
+        queue.add(startType);
+        while (!queue.isEmpty()) {
+            Class<?> current = queue.pollFirst();
+            if (current == null || !visited.add(current)) continue;
+            if (Modifier.isPublic(current.getModifiers())) {
+                try {
+                    Method method = current.getMethod(name, parameterTypes);
+                    if (Modifier.isPublic(method.getDeclaringClass().getModifiers())) return method;
+                } catch (Throwable ignored) {
+                }
+            }
+            Class<?>[] interfaces = current.getInterfaces();
+            for (int i = 0; i < interfaces.length; i++) queue.addLast(interfaces[i]);
+            if (current.getSuperclass() != null) queue.addLast(current.getSuperclass());
+        }
+        try {
+            Method fallback = startType.getMethod(name, parameterTypes);
+            fallback.setAccessible(true);
+            return fallback;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object invokeNoArg(Object target, String methodName) {
+        if (target == null) return null;
+        try {
+            Method method = findPublicMethod(target.getClass(), methodName, new Class[0]);
+            if (method == null) return null;
+            return method.invoke(target, new Object[0]);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Object unwrapReactiveMessage(Object message) {
+        Object current = message;
+        for (int depth = 0; current != null && depth < 16; depth++) {
+            Object delegate = invokeNoArg(current, "getDelegate");
+            if (delegate == null || delegate == current) break;
+            current = delegate;
+        }
+        return current;
+    }
+
+    private static Object nativeReactiveObject(Object message, String accessorName) {
+        Object unwrapped = unwrapReactiveMessage(message);
+        if (unwrapped == null) return null;
+        return invokeNoArg(unwrapped, accessorName);
+    }
+
+    private static Executor exchangeEventLoop(ServerWebExchange exchange) {
+        if (exchange == null) return null;
+        Object nativeObj = nativeReactiveObject(exchange.getResponse(), "getNativeResponse");
+        if (nativeObj == null) nativeObj = nativeReactiveObject(exchange.getRequest(), "getNativeRequest");
+        if (nativeObj == null) return null;
+        Object channel = invokeNoArg(nativeObj, "channel");
+        if (channel == null) {
+            Object[] holder = new Object[1];
+            try {
+                Method withConnection = findPublicMethod(nativeObj.getClass(), "withConnection",
+                        new Class[]{Consumer.class});
+                if (withConnection != null) {
+                    Consumer<Object> consumer = conn -> holder[0] = invokeNoArg(conn, "channel");
+                    withConnection.invoke(nativeObj, new Object[]{consumer});
+                    channel = holder[0];
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (channel == null) return null;
+        Object eventLoop = invokeNoArg(channel, "eventLoop");
+        return eventLoop instanceof Executor ? (Executor) eventLoop : null;
+    }
+
+    private static boolean isInEventLoop(Executor eventLoop) {
+        return eventLoop != null && Boolean.TRUE.equals(invokeNoArg(eventLoop, "inEventLoop"));
+    }
+
+    private static Mono<Void> deferOnEventLoop(Executor eventLoop, Supplier<Mono<Void>> supplier) {
+        Mono<Void> deferred = Mono.defer(supplier);
+        if (eventLoop == null || isInEventLoop(eventLoop)) return deferred;
+        return deferred.subscribeOn(Schedulers.fromExecutor(eventLoop));
     }
 
     private Mono<Void> handleWebSocket(WebSocketSession session, Object[] mux) {
@@ -654,10 +818,14 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         }
     }
 
-    private Mono<Void> handleDuplex(ServerWebExchange exchange, boolean grpcWeb) {
-        return subscribeBlocking(Mono.fromCallable(() -> openGrpcMux(grpcWeb)))
+    private Mono<Void> handleDuplex(ServerWebExchange exchange, boolean grpcWeb, Executor eventLoop) {
+        Mono<Object[]> opened = subscribeBlocking(Mono.fromCallable(() -> openGrpcMux(grpcWeb)));
+        if (eventLoop != null) {
+            opened = opened.publishOn(Schedulers.fromExecutor(eventLoop));
+        }
+        return opened
                 .flatMap(mux -> writeMux(exchange, mux))
-                .onErrorResume(error -> writeStatus(exchange, 403, null));
+                .onErrorResume(error -> deferOnEventLoop(eventLoop, () -> writeStatus(exchange, 403, null)));
     }
 
     private Mono<Void> writeMux(ServerWebExchange exchange, Object[] mux) {
@@ -698,12 +866,12 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     private void configureGrpcTrailers(ServerWebExchange exchange, Object[] mux) {
         try {
-            Method nativeAccessor = exchange.getResponse().getClass().getMethod("getNativeResponse", new Class[0]);
-            nativeAccessor.setAccessible(true);
-            Object nativeResponse = nativeAccessor.invoke(exchange.getResponse(), new Object[0]);
-            Method trailerAccessor = nativeResponse.getClass().getMethod("trailerHeaders", java.util.function.Consumer.class);
-            trailerAccessor.setAccessible(true);
-            java.util.function.Consumer<Object> consumer = headers -> {
+            Object nativeResponse = nativeReactiveObject(exchange.getResponse(), "getNativeResponse");
+            if (nativeResponse == null) return;
+            Method trailerAccessor = findPublicMethod(nativeResponse.getClass(), "trailerHeaders",
+                    new Class[]{Consumer.class});
+            if (trailerAccessor == null) return;
+            Consumer<Object> consumer = headers -> {
                 String status;
                 synchronized (mux) {
                     status = status(mux);
@@ -1066,13 +1234,15 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         }
     }
 
-    private Mono<byte[]> invokeUnary(byte[] body) {
+    private Mono<byte[][]> invokeUpgradeHandshake(byte[] body) {
         return subscribeBlocking(Mono.fromCallable(() -> {
             byte[][] holder = new byte[1][];
             boolean accepted = body.length >= MIN_STATELESS_FRAME && body.length <= MAX_FRAME
+                    && connector != null
                     && connector.equals(new Object[]{"frame", body, holder,
                     Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
-            return accepted ? holder[0] : null;
+            if (!accepted) holder[0] = null;
+            return holder;
         }));
     }
 

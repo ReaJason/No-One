@@ -3,6 +3,7 @@ package com.noone.javagen.adapter;
 import io.netty.channel.ChannelHandlerContext;
 import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.ChannelInitializer;
+import io.netty.channel.EventLoop;
 import io.netty.channel.EventLoopGroup;
 import io.netty.channel.nio.NioEventLoopGroup;
 import io.netty.channel.socket.SocketChannel;
@@ -19,14 +20,27 @@ import io.netty.util.ReferenceCountUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -83,6 +97,296 @@ class NoOneReactiveStreamTest {
             outbound.tryEmitComplete();
         } finally {
             server.disposeNow();
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void webFluxWebFilterWebSocketUpgradesOnEventLoopAndHandlesImmediateSessionOpen() throws Exception {
+        TestWebFluxAdapter adapter = new TestWebFluxAdapter();
+        Object realConnector = adapter.getConnector();
+        NoOneStreamBridgeFixture.stage(realConnector, PSK, SITE_BASE_ID, NoOneStreamBridgeFixture.WEBFLUX);
+        AtomicReference<Thread> filterEventLoopThread = new AtomicReference<>();
+        AtomicReference<Thread> authConnectorThread = new AtomicReference<>();
+        AtomicBoolean upgradeRanOnEventLoop = new AtomicBoolean();
+        AtomicBoolean injectTrackingStrategy = new AtomicBoolean(true);
+
+        Object trackingConnector = java.lang.reflect.Proxy.newProxyInstance(
+                NoOneReactiveStreamTest.class.getClassLoader(),
+                new Class<?>[]{Runnable.class},
+                (proxy, method, args) -> {
+                    if ("equals".equals(method.getName()) && args != null && args.length == 1) {
+                        if (args[0] instanceof Object[]) {
+                            Object[] cmd = (Object[]) args[0];
+                            if (cmd.length > 0 && "frame".equals(cmd[0])) {
+                                authConnectorThread.set(Thread.currentThread());
+                            }
+                        }
+                        return realConnector.equals(args[0]);
+                    }
+                    if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
+                    if ("toString".equals(method.getName())) return "TrackingConnector";
+                    return null;
+                });
+
+        org.springframework.web.server.WebFilter decoratingFilter = (exchange, chain) -> {
+            org.springframework.web.server.ServerWebExchange decorated = exchange.mutate()
+                    .request(new org.springframework.http.server.reactive.ServerHttpRequestDecorator(exchange.getRequest()))
+                    .build();
+            if (injectTrackingStrategy.get()) {
+                org.springframework.web.reactive.socket.server.upgrade.ReactorNettyRequestUpgradeStrategy delegate =
+                        new org.springframework.web.reactive.socket.server.upgrade.ReactorNettyRequestUpgradeStrategy();
+                org.springframework.web.reactive.socket.server.RequestUpgradeStrategy probeStrategy =
+                        new org.springframework.web.reactive.socket.server.RequestUpgradeStrategy() {
+                            @Override
+                            public reactor.core.publisher.Mono<Void> upgrade(
+                                    org.springframework.web.server.ServerWebExchange ex,
+                                    org.springframework.web.reactive.socket.WebSocketHandler handler,
+                                    String subProtocol,
+                                    java.util.function.Supplier<org.springframework.web.reactive.socket.HandshakeInfo> handshakeInfoFactory) {
+                                org.springframework.http.server.reactive.AbstractServerHttpResponse abstractResp =
+                                        (org.springframework.http.server.reactive.AbstractServerHttpResponse) ex.getResponse();
+                                reactor.netty.channel.ChannelOperations<?, ?> ops =
+                                        (reactor.netty.channel.ChannelOperations<?, ?>) abstractResp.getNativeResponse();
+                                EventLoop loop = ops.channel().eventLoop();
+                                upgradeRanOnEventLoop.set(loop.inEventLoop());
+                                return delegate.upgrade(ex, handler, subProtocol, handshakeInfoFactory);
+                            }
+                        };
+                decorated.getAttributes().put(
+                        "org.springframework.web.reactive.socket.server.RequestUpgradeStrategy", probeStrategy);
+            }
+            return chain.filter(decorated);
+        };
+        org.springframework.web.server.WebFilter adapterFilter = (exchange, chain) -> {
+            filterEventLoopThread.set(Thread.currentThread());
+            return adapter.handleNnepWebFlux(exchange);
+        };
+        org.springframework.web.server.WebHandler business = exchange -> {
+            exchange.getResponse().setStatusCode(org.springframework.http.HttpStatus.OK);
+            return exchange.getResponse().setComplete();
+        };
+        org.springframework.web.server.handler.FilteringWebHandler filteringHandler =
+                new org.springframework.web.server.handler.FilteringWebHandler(
+                        business, Arrays.asList(decoratingFilter, adapterFilter));
+        org.springframework.http.server.reactive.HttpHandler httpHandler =
+                org.springframework.web.server.adapter.WebHttpHandlerBuilder.webHandler(filteringHandler).build();
+        reactor.netty.DisposableServer server = reactor.netty.http.server.HttpServer.create()
+                .host("127.0.0.1").port(0)
+                .handle(new org.springframework.http.server.reactive.ReactorHttpHandlerAdapter(httpHandler))
+                .bindNow();
+        try {
+            Object bridge = NoOneStreamBridgeFixture.bridgeInstance(NoOneWebFluxAdapterBase.class, adapter);
+            assertNotNull(bridge);
+            assertTrue(bridge.equals(new Object[]{"init", trackingConnector}));
+            runRawLoopbackWebSocketExchange(server.port(), "verify-eventloop-thread");
+            assertNotNull(filterEventLoopThread.get());
+            assertNotNull(authConnectorThread.get());
+            assertFalse(filterEventLoopThread.get() == authConnectorThread.get(),
+                    "X-NNEP-Upgrade 认证必须在阻塞线程池而非 EventLoop 执行");
+            assertTrue(upgradeRanOnEventLoop.get(),
+                    "WebSocket 升级与 WebsocketServerOperations 绑定必须在通道 EventLoop 线程执行");
+
+            injectTrackingStrategy.set(false);
+            for (int round = 0; round < 20; round++) {
+                NoOneStreamBridgeFixture.stage(realConnector, PSK, SITE_BASE_ID, NoOneStreamBridgeFixture.WEBFLUX);
+                runRawLoopbackWebSocketExchange(server.port(), "immediate-round-" + round);
+            }
+        } finally {
+            server.disposeNow();
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    void webFluxWebSocketSupportsFramesAboveDefault64KiBLimit() throws Exception {
+        TestWebFluxAdapter adapter = new TestWebFluxAdapter();
+        Object connector = adapter.getConnector();
+        NoOneStreamBridgeFixture.stage(connector, PSK, SITE_BASE_ID, NoOneStreamBridgeFixture.WEBFLUX);
+        org.springframework.web.server.WebFilter decoratingFilter = (exchange, chain) ->
+                chain.filter(exchange.mutate()
+                        .request(new org.springframework.http.server.reactive.ServerHttpRequestDecorator(exchange.getRequest()))
+                        .build());
+        org.springframework.web.server.WebFilter adapterFilter = (exchange, chain) ->
+                adapter.handleNnepWebFlux(exchange);
+        org.springframework.web.server.handler.FilteringWebHandler filteringHandler =
+                new org.springframework.web.server.handler.FilteringWebHandler(
+                        exchange -> exchange.getResponse().setComplete(),
+                        Arrays.asList(decoratingFilter, adapterFilter));
+        org.springframework.http.server.reactive.HttpHandler httpHandler =
+                org.springframework.web.server.adapter.WebHttpHandlerBuilder.webHandler(filteringHandler).build();
+        reactor.netty.DisposableServer server = reactor.netty.http.server.HttpServer.create()
+                .host("127.0.0.1").port(0)
+                .handle(new org.springframework.http.server.reactive.ReactorHttpHandlerAdapter(httpHandler))
+                .bindNow();
+        try {
+            byte[] largePayload = new byte[65536];
+            for (int i = 0; i < largePayload.length; i++) largePayload[i] = (byte) ((i * 31 + 7) & 0xff);
+            runRawLoopbackWebSocketExchangeBytes(server.port(), largePayload);
+        } finally {
+            server.disposeNow();
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    void webFluxStreamRejectsUnauthenticatedUpgradeWith403() throws Exception {
+        TestWebFluxAdapter adapter = new TestWebFluxAdapter();
+        Object connector = adapter.getConnector();
+        NoOneStreamBridgeFixture.stage(connector, PSK, SITE_BASE_ID, NoOneStreamBridgeFixture.WEBFLUX);
+        org.springframework.http.server.reactive.HttpHandler httpHandler =
+                org.springframework.web.server.adapter.WebHttpHandlerBuilder
+                        .webHandler(adapter::handleNnepWebFlux).build();
+        reactor.netty.DisposableServer server = reactor.netty.http.server.HttpServer.create()
+                .host("127.0.0.1").port(0)
+                .handle(new org.springframework.http.server.reactive.ReactorHttpHandlerAdapter(httpHandler))
+                .bindNow();
+        try {
+            byte[] wrongPsk = new byte[32];
+            Arrays.fill(wrongPsk, (byte) 0x22);
+            byte[] wrongBaseId = com.noone.javagen.Nnep2TestVectors.defaultSiteBaseId(wrongPsk);
+            byte[] badAuth = com.noone.javagen.Nnep2TestVectors.handshakeRequest(wrongPsk, wrongBaseId,
+                    (int) (System.currentTimeMillis() / 1000L));
+            String upgradeHeader = Base64.getUrlEncoder().withoutPadding().encodeToString(badAuth);
+            try (Socket socket = new Socket("127.0.0.1", server.port())) {
+                socket.setSoTimeout(3000);
+                OutputStream out = socket.getOutputStream();
+                String req = "GET /business HTTP/1.1\r\n"
+                        + "Host: 127.0.0.1:" + server.port() + "\r\n"
+                        + "Upgrade: websocket\r\n"
+                        + "Connection: Upgrade\r\n"
+                        + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                        + "Sec-WebSocket-Version: 13\r\n"
+                        + "X-NNEP-Upgrade: " + upgradeHeader + "\r\n\r\n";
+                out.write(req.getBytes(StandardCharsets.US_ASCII));
+                out.flush();
+                DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+                String responseHead = readHttpHeaders(in);
+                assertTrue(responseHead.startsWith("HTTP/1.1 403 "),
+                        "未认证的 X-NNEP-Upgrade 必须返回 403，实际响应: " + responseHead);
+            }
+        } finally {
+            server.disposeNow();
+        }
+    }
+
+    private static void runRawLoopbackWebSocketExchange(int port, String message) throws Exception {
+        runRawLoopbackWebSocketExchangeBytes(port, message.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void runRawLoopbackWebSocketExchangeBytes(int port, byte[] payload) throws Exception {
+        int now = (int) (System.currentTimeMillis() / 1000L);
+        byte[] auth = com.noone.javagen.Nnep2TestVectors.handshakeRequest(PSK, SITE_BASE_ID, now);
+        String upgradeHeader = Base64.getUrlEncoder().withoutPadding().encodeToString(auth);
+        byte[] clientSalt = com.noone.javagen.Nnep2TestVectors.randomBytes(16);
+        byte[] sessionOpen = com.noone.javagen.Nnep2TestVectors.sessionOpenRequest(PSK, SITE_BASE_ID, now, clientSalt);
+
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setTcpNoDelay(true);
+            socket.setSoTimeout(5000);
+            OutputStream out = socket.getOutputStream();
+            DataInputStream in = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
+            String req = "GET /business HTTP/1.1\r\n"
+                    + "Host: 127.0.0.1:" + port + "\r\n"
+                    + "Upgrade: websocket\r\n"
+                    + "Connection: Upgrade\r\n"
+                    + "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                    + "Sec-WebSocket-Version: 13\r\n"
+                    + "X-NNEP-Upgrade: " + upgradeHeader + "\r\n\r\n";
+            out.write(req.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+
+            String responseHead = readHttpHeaders(in);
+            assertTrue(responseHead.startsWith("HTTP/1.1 101 "),
+                    "预期 WebSocket 101 升级响应，实际: " + responseHead);
+
+            // Write SESSION_OPEN immediately upon receiving 101 over loopback with zero delay.
+            writeMaskedWsBinaryFrame(out, sessionOpen);
+            byte[] handshake = readWsBinaryFrame(in);
+            com.noone.javagen.Nnep2TestVectors.SessionState sess =
+                    com.noone.javagen.Nnep2TestVectors.SessionState.fromHandshakeResponse(
+                            PSK, SITE_BASE_ID, clientSalt, handshake);
+
+            writeMaskedWsBinaryFrame(out, sess.packC2E(2, 0, 1, com.noone.javagen.Nnep2TestVectors.echoOpenPayload()));
+            byte[] dataFrame = sess.packC2E(3, 2, 1, payload);
+            writeMaskedWsBinaryFrame(out, dataFrame);
+
+            ByteArrayOutputStream received = new ByteArrayOutputStream(payload.length);
+            while (received.size() < payload.length) {
+                byte[] wire = readWsBinaryFrame(in);
+                com.noone.javagen.Nnep2TestVectors.StatefulFrame sf = sess.unpackE2C(wire);
+                if (sf.mode == 3) {
+                    received.write(sf.payload);
+                }
+            }
+            assertArrayEquals(payload, received.toByteArray());
+        }
+    }
+
+    private static String readHttpHeaders(DataInputStream in) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream(256);
+        int state = 0;
+        while (state < 4) {
+            int b = in.read();
+            if (b < 0) throw new IOException("unexpected EOF reading HTTP headers: " + buf.toString("ISO-8859-1"));
+            buf.write(b);
+            if ((state == 0 || state == 2) && b == '\r') state++;
+            else if ((state == 1 || state == 3) && b == '\n') state++;
+            else state = (b == '\r') ? 1 : 0;
+        }
+        return buf.toString("ISO-8859-1");
+    }
+
+    private static void writeMaskedWsBinaryFrame(OutputStream out, byte[] payload) throws IOException {
+        out.write(0x82);
+        int len = payload.length;
+        if (len <= 125) {
+            out.write(0x80 | len);
+        } else if (len <= 65535) {
+            out.write(0x80 | 126);
+            out.write((len >>> 8) & 0xff);
+            out.write(len & 0xff);
+        } else {
+            out.write(0x80 | 127);
+            for (int shift = 56; shift >= 0; shift -= 8) {
+                out.write((int) ((((long) len) >>> shift) & 0xffL));
+            }
+        }
+        byte[] mask = new byte[]{0x13, 0x37, 0x59, 0x7b};
+        out.write(mask);
+        byte[] masked = new byte[len];
+        for (int i = 0; i < len; i++) {
+            masked[i] = (byte) (payload[i] ^ mask[i & 3]);
+        }
+        out.write(masked);
+        out.flush();
+    }
+
+    private static byte[] readWsBinaryFrame(DataInputStream in) throws IOException {
+        ByteArrayOutputStream assembled = new ByteArrayOutputStream();
+        while (true) {
+            int b0 = in.readUnsignedByte();
+            int b1 = in.readUnsignedByte();
+            boolean fin = (b0 & 0x80) != 0;
+            int opcode = b0 & 0x0f;
+            boolean masked = (b1 & 0x80) != 0;
+            long len = b1 & 0x7f;
+            if (len == 126) len = in.readUnsignedShort();
+            else if (len == 127) len = in.readLong();
+            byte[] mask = null;
+            if (masked) {
+                mask = new byte[4];
+                in.readFully(mask);
+            }
+            byte[] data = new byte[(int) len];
+            in.readFully(data);
+            if (masked) {
+                for (int i = 0; i < data.length; i++) data[i] = (byte) (data[i] ^ mask[i & 3]);
+            }
+            if (opcode == 0x8) throw new IOException("received WebSocket close frame");
+            if (opcode == 0x9 || opcode == 0xa) continue;
+            assembled.write(data);
+            if (fin) return assembled.toByteArray();
         }
     }
 
