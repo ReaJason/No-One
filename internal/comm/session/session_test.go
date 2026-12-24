@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"noone/internal/comm/bootstrap"
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
@@ -1639,6 +1642,391 @@ func TestSharedTrafficProfileSitesIsolateBootstrapAndRemoval(t *testing.T) {
 	if sessA.ActiveTransport() != handshake.TransportUnaryHTTP {
 		t.Fatalf("Site A failed to reset via handleBootstrap after sibling Site B removal: got %s", sessA.ActiveTransport())
 	}
+}
+
+func TestDistinctKnownWorkerBootstrapKeepsActiveMux(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x69}, envelope.KeySize)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerOne := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 1})
+	workerTwo := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 2})
+
+	mgr := NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(SiteSpec{
+		SiteID: "worker-isolation", SiteBaseID: base, PSK: psk, Endpoint: "http://127.0.0.1:1/unused",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, ok := sess.(*endpointSession)
+	if !ok {
+		t.Fatalf("unexpected session type %T", sess)
+	}
+	transport := newBlockingTestFrameTransport()
+	activeMux, err := mux.NewSession(transport, mux.Config{Role: mux.RoleClient, Codec: makeDummyClientCodec(keys)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer activeMux.Close()
+	es.mu.Lock()
+	es.endpointID = workerOne
+	es.muxSess = activeMux
+	es.activeMode = handshake.TransportWebSocket
+	es.mu.Unlock()
+
+	resetSessionOnBootstrap(es, workerTwo, [8]byte{1, 2, 3, 4, 5, 6, 7, 8}, time.Now())
+	if es.MuxSession() != activeMux || sess.ActiveTransport() != handshake.TransportWebSocket {
+		t.Fatalf("distinct worker bootstrap reset active mux: transport=%s", sess.ActiveTransport())
+	}
+	select {
+	case <-transport.closed:
+		t.Fatal("distinct worker bootstrap closed active mux transport")
+	default:
+	}
+	if sess.EndpointID() != workerOne {
+		t.Fatal("distinct worker bootstrap replaced active endpoint worker identity")
+	}
+
+	resetSessionOnBootstrap(es, workerOne, [8]byte{8, 7, 6, 5, 4, 3, 2, 1}, time.Now())
+	if es.MuxSession() != nil || sess.ActiveTransport() != handshake.TransportUnaryHTTP {
+		t.Fatalf("same worker bootstrap did not reset active mux: transport=%s", sess.ActiveTransport())
+	}
+	select {
+	case <-transport.closed:
+	case <-time.After(time.Second):
+		t.Fatal("same worker bootstrap did not close active mux transport")
+	}
+}
+
+func TestLimitedMuxCarrierRoutesOversizedRequestThroughUnaryChunkedFrame(t *testing.T) {
+	psk := bytes.Repeat([]byte{0x6b}, envelope.KeySize)
+	base, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := envelope.DeriveKeys(psk, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := envelope.MakeEndpointID(base, [envelope.WorkerSubIDSize]byte{0, 0, 0, 8})
+	profile := sessionLimitedHeaderProfile(t)
+
+	var channels sync.Map
+	var activeServerMux atomic.Pointer[mux.Session]
+	var chunkMu sync.Mutex
+	chunkBuffers := make(map[[8]byte]map[uint16][]byte)
+	var chunkedFrames atomic.Int32
+	var chunkedFinal atomic.Int32
+
+	writeReply := func(w http.ResponseWriter, wire []byte) {
+		encoded, encodeErr := traffic.EncodePayload(wire, profile.Response.Encoding)
+		if encodeErr != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", profile.Response.ContentType)
+		w.Header().Set(profile.Response.Carrier.FieldName, string(encoded))
+		w.WriteHeader(profile.Response.StatusCode)
+	}
+
+	serveMux := func(req *http.Request, transport mux.FrameTransport, codec *envelope.SessionCodec) {
+		serverMux, sessionErr := mux.NewSession(transport, mux.Config{
+			Role:        mux.RoleServer,
+			Codec:       codec,
+			IdleTimeout: 30 * time.Second,
+			UnaryHandler: func(_ context.Context, reqMap map[string]any) (map[string]any, uint8, error) {
+				method, _ := ntlv.GetString(reqMap, "method")
+				return map[string]any{
+					"status":           "ok",
+					"boot_instance_id": "boot-limited",
+					"data":             map[string]any{"via": "mux", "method": method},
+				}, 0, nil
+			},
+		})
+		if sessionErr != nil {
+			return
+		}
+		activeServerMux.Store(serverMux)
+		go func() {
+			for {
+				stream, acceptErr := serverMux.AcceptStream(req.Context())
+				if acceptErr != nil {
+					return
+				}
+				go func(st *mux.Stream) {
+					defer st.Close()
+					body, _ := io.ReadAll(st)
+					_, _ = st.Write(append([]byte("mux-echo:"), body...))
+					_ = st.CloseWrite()
+				}(stream)
+			}
+		}()
+		go func() {
+			<-req.Context().Done()
+			_ = serverMux.Close()
+		}()
+		serverMux.Wait()
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != profile.Request.Method {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		wire, decodeErr := traffic.DecodePayload([]byte(r.Header.Get(profile.Request.Carrier.FieldName)), profile.Request.Encoding)
+		if decodeErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if len(wire) >= 24 && wire[0] == keys.Magic[0] && wire[1] == keys.Magic[1] && wire[2] == 0x3F && wire[3] == 0x40 {
+			control := testDuplexControl{
+				op:        "duplex_up",
+				channel:   hex.EncodeToString(wire[:16]),
+				batchSeq:  binary.BigEndian.Uint64(wire[16:24]),
+				rawFrames: append([]byte(nil), wire[24:]...),
+			}
+			handleTestHTTPDuplex(w, r, &channels, keys, ep, control, nil)
+			return
+		}
+		hdr, plain, unpackErr := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{
+			ExpectResponse:     false,
+			SkipTimestampCheck: true,
+			NowUnix:            uint32(time.Now().Unix()),
+		})
+		if unpackErr != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if hdr.Mode == envelope.ModeUnaryRPC && hdr.Flags == envelope.FlagDuplex {
+			control, controlErr := decodeLimitedDuplexOpen(plain, hdr)
+			if controlErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			handleTestHTTPDuplex(w, r, &channels, keys, ep, control, serveMux)
+			return
+		}
+		if hdr.Flags&envelope.FlagBootstrap != 0 {
+			if len(plain) < bootstrap.StageHeadSize || string(plain[:5]) != bootstrap.BootstrapMagic || plain[5] != bootstrap.OpChunkedFrame {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			transferID := [8]byte{}
+			copy(transferID[:], plain[8:16])
+			index := binary.BigEndian.Uint16(plain[16:18])
+			total := binary.BigEndian.Uint16(plain[18:20])
+			chunkMu.Lock()
+			buffer := chunkBuffers[transferID]
+			if buffer == nil {
+				buffer = make(map[uint16][]byte)
+				chunkBuffers[transferID] = buffer
+			}
+			buffer[index] = append([]byte(nil), plain[bootstrap.StageHeadSize:]...)
+			var assembled []byte
+			if index+1 == total {
+				for chunkIndex := range total {
+					assembled = append(assembled, buffer[chunkIndex]...)
+				}
+				delete(chunkBuffers, transferID)
+			}
+			chunkMu.Unlock()
+			chunkedFrames.Add(1)
+			if index+1 < total {
+				ack := []byte{'N', 'N', 'B', 'S', 4, 0, 0, 0}
+				binary.BigEndian.PutUint16(ack[6:8], index+1)
+				writeReply(w, sealSessionTestReply(t, keys, ep, hdr, bootstrap.FlagStageAck, ack))
+				return
+			}
+			chunkedFinal.Add(1)
+			innerHdr, innerPlain, innerErr := envelope.UnpackFrame(keys, assembled, envelope.UnpackOptions{
+				ExpectResponse:     false,
+				SkipTimestampCheck: true,
+				NowUnix:            uint32(time.Now().Unix()),
+			})
+			if innerErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			reqMap, _ := ntlv.DecodeMap(innerPlain)
+			method, _ := ntlv.GetString(reqMap, "method")
+			respPlain, _ := ntlv.EncodeMap(map[string]any{
+				"status":           "ok",
+				"boot_instance_id": "boot-limited",
+				"data":             map[string]any{"via": "unary_chunked", "method": method},
+			})
+			writeReply(w, sealSessionTestReply(t, keys, ep, innerHdr, envelope.FlagResponse, respPlain))
+			return
+		}
+		if hdr.Mode == envelope.ModeHandshake {
+			capsPlain, encodeErr := handshake.EncodeResponse(&handshake.EndpointCapabilities{
+				Status:         "ok",
+				BootInstanceID: "boot-limited",
+				Runtime:        handshake.RuntimeInfo{Language: "nodejs", WorkerModel: "resident"},
+				Capabilities: handshake.Capabilities{
+					MemoryResident:   true,
+					LocalCacheStore:  handshake.CacheVMContext,
+					WebSocketUpgrade: false,
+					ChunkedStreaming: true,
+					StreamStaged:     true,
+					HostTrack:        "nodejs_http",
+				},
+			})
+			if encodeErr != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			writeReply(w, sealSessionTestReply(t, keys, ep, hdr, envelope.FlagResponse, capsPlain))
+			return
+		}
+		reqMap, _ := ntlv.DecodeMap(plain)
+		method, _ := ntlv.GetString(reqMap, "method")
+		respPlain, _ := ntlv.EncodeMap(map[string]any{
+			"status":           "ok",
+			"boot_instance_id": "boot-limited",
+			"stream_staged":    true,
+			"data":             map[string]any{"via": "unary_http", "method": method},
+		})
+		writeReply(w, sealSessionTestReply(t, keys, ep, hdr, envelope.FlagResponse, respPlain))
+	}))
+	defer srv.Close()
+
+	mgr := NewManager()
+	defer mgr.Close()
+	sess, err := mgr.RegisterSite(SiteSpec{
+		SiteID:         "limited-mux",
+		SiteBaseID:     base,
+		PSK:            psk,
+		Endpoint:       srv.URL,
+		TrafficProfile: &profile,
+		Timeout:        5 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	if _, err := sess.Handshake(ctx); err != nil {
+		t.Fatalf("Handshake: %v", err)
+	}
+	mode, err := sess.UpgradeTransport(ctx, "auto")
+	if err != nil || mode != handshake.TransportHTTPDuplex {
+		t.Fatalf("UpgradeTransport = %s, %v", mode, err)
+	}
+	if activeServerMux.Load() == nil {
+		t.Fatal("HTTPDuplex mux session was not established")
+	}
+	activeClientMux := sess.MuxSession()
+	if activeClientMux == nil || activeClientMux.CarrierMaxFrame() != 2048 {
+		t.Fatalf("active mux carrier limit = %d, want 2048", activeClientMux.CarrierMaxFrame())
+	}
+
+	stream, err := sess.OpenStream(ctx, "test.echo", nil)
+	if err != nil {
+		t.Fatalf("OpenStream before oversized call: %v", err)
+	}
+
+	largeArgs := map[string]any{"blob": strings.Repeat("oversized-payload-", 600)}
+	result, err := sess.CallAPI(ctx, "large.call", largeArgs)
+	if err != nil {
+		t.Fatalf("oversized CallAPI: %v", err)
+	}
+	if result["via"] != "unary_chunked" || chunkedFrames.Load() < 2 || chunkedFinal.Load() != 1 {
+		t.Fatalf("oversized call result=%v chunks=%d final=%d", result, chunkedFrames.Load(), chunkedFinal.Load())
+	}
+	if sess.MuxSession() != activeClientMux || sess.ActiveTransport() != handshake.TransportHTTPDuplex {
+		t.Fatalf("active mux was reset by chunked unary call: transport=%s", sess.ActiveTransport())
+	}
+
+	_, _ = stream.Write([]byte("still-alive"))
+	_ = stream.CloseWrite()
+	echo, err := io.ReadAll(stream)
+	if err != nil || string(echo) != "mux-echo:still-alive" {
+		t.Fatalf("mux stream after oversized call = %q, %v", echo, err)
+	}
+
+	smallResult, err := sess.CallAPI(ctx, "small.call", nil)
+	if err != nil || smallResult["via"] != "mux" {
+		t.Fatalf("small CallAPI after oversized call = %v, %v", smallResult, err)
+	}
+	if sess.MuxSession() != activeClientMux || sess.ActiveTransport() != handshake.TransportHTTPDuplex {
+		t.Fatalf("active mux was not reused after oversized call: transport=%s", sess.ActiveTransport())
+	}
+}
+
+func sessionLimitedHeaderProfile(t *testing.T) traffic.TrafficProfile {
+	t.Helper()
+	profile := traffic.DefaultTrafficProfile()
+	profile.Request.Method = http.MethodGet
+	profile.Request.ContentType = ""
+	profile.Request.Carrier = traffic.CarrierSpec{Type: traffic.CarrierHeader, FieldName: "X-NNEP-Frame"}
+	profile.Request.Encoding = traffic.EncodingBase64URL
+	profile.Response.StatusCode = http.StatusOK
+	profile.Response.ContentType = "text/plain; charset=utf-8"
+	profile.Response.Carrier = traffic.CarrierSpec{Type: traffic.CarrierHeader, FieldName: "X-NNEP-Reply"}
+	profile.Response.Encoding = traffic.EncodingBase64URL
+	profile.Hash = ""
+	if err := profile.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return profile
+}
+
+func decodeLimitedDuplexOpen(plain []byte, hdr envelope.Header) (testDuplexControl, error) {
+	controlMap, err := ntlv.DecodeMap(plain)
+	if err != nil {
+		return testDuplexControl{}, err
+	}
+	op, ok := ntlv.GetString(controlMap, "op")
+	if !ok || op != "duplex_open" {
+		return testDuplexControl{}, errors.New("missing duplex_open operation")
+	}
+	channel, ok := ntlv.GetString(controlMap, "channel")
+	if !ok {
+		return testDuplexControl{}, errors.New("missing duplex channel")
+	}
+	rawSuites, ok := ntlv.GetBytes(controlMap, "suites")
+	if !ok || len(rawSuites) == 0 {
+		return testDuplexControl{}, errors.New("missing duplex suites")
+	}
+	rawSalt, ok := ntlv.GetBytes(controlMap, "client_salt")
+	if !ok || len(rawSalt) != envelope.SessionSaltSize {
+		return testDuplexControl{}, errors.New("missing duplex client salt")
+	}
+	rawBinary, _ := ntlv.GetBool(controlMap, "raw_binary")
+	control := testDuplexControl{header: hdr, op: op, channel: channel, rawBinary: rawBinary}
+	copy(control.clientSalt[:], rawSalt)
+	for _, raw := range rawSuites {
+		control.suites = append(control.suites, envelope.CipherSuite(raw))
+	}
+	return control, nil
+}
+
+func sealSessionTestReply(t *testing.T, keys envelope.DerivedKeys, ep [envelope.EndpointIDSize]byte, request envelope.Header, flags uint8, plain []byte) []byte {
+	t.Helper()
+	nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := envelope.PackFrame(keys, envelope.Header{
+		Mode:        request.Mode,
+		Flags:       flags,
+		CipherSuite: request.CipherSuite,
+		EndpointID:  ep,
+		Nonce:       nonce,
+		TraceID:     request.TraceID,
+	}, plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wire
 }
 
 func TestEnsureStreamSessionAllowAutoStageAndCarrierCapacity(t *testing.T) {

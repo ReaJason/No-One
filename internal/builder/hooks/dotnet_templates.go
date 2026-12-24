@@ -7,7 +7,13 @@ import (
 
 const dotnetBootstrapTemplate = `const int StageHead = 56;
 const int RawMax = 262144;
+//@@NN_REQ_BEGIN
+const int FrameRawMax = 524288;
+//@@NN_END
 const int PartMax = 64;
+//@@NN_REQ_BEGIN
+const int FramePartMax = 300;
+//@@NN_END
 const int ActiveMax = 4;
 const int RuntimeFlags = %RUNTIME_FLAGS%;
 private sealed class Frame {
@@ -17,6 +23,9 @@ public byte[] Worker, Nonce, Trace, Text;
 private sealed class Transfer {
 public byte[] Digest;
 public byte[][] Parts;
+//@@NN_RESP_BEGIN
+public byte[] Response;
+//@@NN_END
 public int Size;
 public bool Gzip;
 public DateTime Touched;
@@ -250,6 +259,130 @@ return Ack(request, new byte[]{78, 78, 66, 83, 4, 1, 0, 0});
 catch { return Error(request, "load_failed"); }
 }
 }
+//@@NN_RESP_BEGIN
+static byte[] StashResp(byte[] outWire) {
+Init();
+byte[] id = new byte[8];
+FillRandom(id);
+string key = "r:" + Convert.ToBase64String(id);
+lock (Sync) {
+DateTime now = DateTime.UtcNow;
+List<string> expired = new List<string>();
+string oldestKey = null;
+DateTime oldestTime = DateTime.MaxValue;
+foreach (KeyValuePair<string, Transfer> entry in Transfers) {
+if ((now - entry.Value.Touched).TotalSeconds > 60) expired.Add(entry.Key);
+else if (entry.Value.Touched < oldestTime) { oldestTime = entry.Value.Touched; oldestKey = entry.Key; }
+}
+for (int item = 0; item < expired.Count; item++) Transfers.Remove(expired[item]);
+if (Transfers.Count >= ActiveMax && oldestKey != null) Transfers.Remove(oldestKey);
+Transfer t = new Transfer();
+t.Response = outWire;
+t.Touched = now;
+Transfers[key] = t;
+}
+int sliceLen = Math.Min(1800, outWire.Length);
+byte[] plain = new byte[22 + sliceLen];
+PutBE(plain, 0, 0x4e4e4253);
+plain[4] = 4;
+plain[5] = 4;
+Copy(id, 0, plain, 6, 8);
+PutBE(plain, 14, outWire.Length);
+PutBE(plain, 18, 0);
+Copy(outWire, 0, plain, 22, sliceLen);
+Frame synthetic = new Frame();
+synthetic.Mode = 0;
+synthetic.Suite = outWire[4];
+synthetic.Worker = Slice(outWire, 20, 4);
+synthetic.Trace = Slice(outWire, 36, 12);
+return Ack(synthetic, plain);
+}
+static byte[] PullResp(Frame request, byte[] plain) {
+if (Connector == null) return Challenge(request);
+if (plain.Length != 18) return Error(request, "chunk_invalid");
+byte[] id = Slice(plain, 6, 8);
+int offset = ReadBE(plain, 14);
+string key = "r:" + Convert.ToBase64String(id);
+byte[] stored = null;
+int end = 0;
+lock (Sync) {
+DateTime now = DateTime.UtcNow;
+List<string> expired = new List<string>();
+foreach (KeyValuePair<string, Transfer> entry in Transfers) {
+if ((now - entry.Value.Touched).TotalSeconds > 60) expired.Add(entry.Key);
+}
+for (int item = 0; item < expired.Count; item++) Transfers.Remove(expired[item]);
+Transfer tr;
+if (!Transfers.TryGetValue(key, out tr) || tr.Response == null || offset < 0 || offset >= tr.Response.Length) return Error(request, "chunk_invalid");
+stored = tr.Response;
+end = Math.Min(offset + 1800, stored.Length);
+tr.Touched = now;
+if (end >= stored.Length) Transfers.Remove(key);
+}
+int sliceLen = end - offset;
+byte[] outPlain = new byte[22 + sliceLen];
+PutBE(outPlain, 0, 0x4e4e4253);
+outPlain[4] = 4;
+outPlain[5] = 4;
+Copy(id, 0, outPlain, 6, 8);
+PutBE(outPlain, 14, stored.Length);
+PutBE(outPlain, 18, offset);
+Copy(stored, offset, outPlain, 22, sliceLen);
+return Ack(request, outPlain);
+}
+//@@NN_END
+//@@NN_REQ_BEGIN
+static byte[] StageFrameChunk(Frame request, byte[] id, byte[] digest, int index, int count, int size, byte[] payload) {
+object active = Connector;
+if (active == null) return Challenge(request);
+byte[] assembled = null;
+lock (Sync) {
+DateTime now = DateTime.UtcNow;
+List<string> expired = new List<string>();
+foreach (KeyValuePair<string, Transfer> entry in Transfers) {
+if ((now - entry.Value.Touched).TotalSeconds > 60) expired.Add(entry.Key);
+}
+for (int item = 0; item < expired.Count; item++) Transfers.Remove(expired[item]);
+string key = "f:" + Convert.ToBase64String(id);
+Transfer transfer;
+if (!Transfers.TryGetValue(key, out transfer)) {
+if (index != 0 || Transfers.Count >= ActiveMax) return Error(request, "chunk_invalid");
+transfer = new Transfer();
+transfer.Digest = Slice(digest, 0, 32);
+transfer.Parts = new byte[count][];
+transfer.Size = size;
+transfer.Touched = now;
+Transfers.Add(key, transfer);
+}
+if (!Equal(transfer.Digest, digest) || transfer.Parts.Length != count || transfer.Size != size || transfer.Parts[index] != null) {
+Transfers.Remove(key);
+return Error(request, "chunk_invalid");
+}
+transfer.Parts[index] = payload;
+transfer.Touched = now;
+for (int next = 0; next < count; next++) {
+if (transfer.Parts[next] != null) continue;
+byte[] pending = new byte[]{78, 78, 66, 83, 4, 0, 0, 0};
+pending[6] = (byte)(next >> 8);
+pending[7] = (byte)next;
+return Ack(request, pending);
+}
+Transfers.Remove(key);
+using (MemoryStream input = new MemoryStream(size)) {
+int total = 0;
+for (int part = 0; part < count; part++) {
+input.Write(transfer.Parts[part], 0, transfer.Parts[part].Length);
+total += transfer.Parts[part].Length;
+}
+if (total != size) return Error(request, "chunk_invalid");
+assembled = input.ToArray();
+}
+}
+if (!Equal(Hash(assembled), digest)) return Error(request, "digest_mismatch");
+byte[] response = Invoke(active, assembled);
+return response ?? Error(request, "exec_failed");
+}
+//@@NN_END
 static byte[] ProcessFrame(byte[] wire) {
 if (wire == null || wire.Length < FrameMin) return null;
 object active = Connector;
@@ -259,9 +392,20 @@ if (request == null) return null;
 if ((request.Flags & 0x20) == 0) return Challenge(request);
 if ((request.Flags & 0x21) != 0x20 || request.Mode != 0) return null;
 byte[] plain = request.Text;
+//@@NN_RESP_BEGIN
+if (plain.Length >= 6 && ReadBE(plain, 0) == 0x4e4e4253 && plain[4] == 4 && plain[5] == 4) return PullResp(request, plain);
+//@@NN_END
 if (plain.Length <= StageHead || ReadBE(plain, 0) != 0x4e4e4253 || plain[4] != 4) return Error(request, "chunk_invalid");
 int operation = plain[5], gzip = plain[6], metadata = plain[7];
 int index = (plain[16] << 8) | plain[17], count = (plain[18] << 8) | plain[19], size = ReadBE(plain, 20);
+//@@NN_REQ_BEGIN
+if (operation == 3) {
+if (gzip != 0 || metadata != 0 || index >= count || count < 1 || count > FramePartMax || size < FrameMin || size > FrameRawMax) return Error(request, "chunk_invalid");
+byte[] fPayload = Slice(plain, StageHead, plain.Length - StageHead);
+if (fPayload.Length > size) return Error(request, "chunk_invalid");
+return StageFrameChunk(request, Slice(plain, 8, 8), Slice(plain, 24, 32), index, count, size, fPayload);
+}
+//@@NN_END
 if ((operation != 1 && operation != 2) || gzip > 1 || metadata != 0 || index >= count || (operation == 2 && index != 0) || count < 1 || count > PartMax || size < 1 || size > RawMax) {
 return Error(request, "chunk_invalid");
 }
@@ -358,7 +502,7 @@ Copy(enc, 0, output, 48, enc.Length);
 Copy(Mac(MacOut, output, 0, 48 + plain.Length), 0, output, 48 + plain.Length, 16);
 }`
 
-func dotnetBootstrapTemplateFor(runtimeFlags int, modern bool, connectorContext, createConnector, storeConnector, releaseConnector string) string {
+func dotnetBootstrapTemplateFor(runtimeFlags int, modern bool, connectorContext, createConnector, storeConnector, releaseConnector string, needReqChunk, needRespPull bool) string {
 	cryptoHelpers := dotnetCryptoLegacy
 	if modern {
 		cryptoHelpers = dotnetCryptoModern
@@ -371,7 +515,7 @@ func dotnetBootstrapTemplateFor(runtimeFlags int, modern bool, connectorContext,
 		"%STORE_CONNECTOR%", storeConnector,
 		"%RELEASE_CONNECTOR%", releaseConnector,
 	)
-	return replacements.Replace(dotnetBootstrapTemplate)
+	return replacements.Replace(renderBootstrapTemplate(dotnetBootstrapTemplate, needReqChunk, needRespPull))
 }
 
 const dotnetCoreHostTemplate = `internal static class StreamHost{

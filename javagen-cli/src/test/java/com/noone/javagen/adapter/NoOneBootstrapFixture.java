@@ -65,6 +65,33 @@ public final class NoOneBootstrapFixture {
                 data, payload.length, gzip, OP_STAGE_INLINE_EXEC, innerWire);
     }
 
+    static byte[] chunkedFrame(byte[] psk, byte[] siteBaseId, byte[] transferId,
+                               int index, int count, byte[] fullPayload, byte[] chunk) throws Exception {
+        ByteBuffer plain = ByteBuffer.allocate(56 + chunk.length);
+        plain.put("NNBS".getBytes(StandardCharsets.US_ASCII));
+        plain.put((byte) 4);
+        plain.put((byte) 3);
+        plain.put((byte) 0);
+        plain.put((byte) 0);
+        plain.put(transferId);
+        plain.putShort((short) index);
+        plain.putShort((short) count);
+        plain.putInt(fullPayload.length);
+        plain.put(MessageDigest.getInstance("SHA-256").digest(fullPayload));
+        plain.put(chunk);
+        return requestFrame(psk, siteBaseId, plain.array());
+    }
+
+    static byte[] pullFrame(byte[] psk, byte[] siteBaseId, byte[] responseId, int offset) throws Exception {
+        ByteBuffer plain = ByteBuffer.allocate(18);
+        plain.put("NNBS".getBytes(StandardCharsets.US_ASCII));
+        plain.put((byte) 4);
+        plain.put((byte) 4);
+        plain.put(responseId);
+        plain.putInt(offset);
+        return requestFrame(psk, siteBaseId, plain.array());
+    }
+
     static byte[] requestFrame(byte[] psk, byte[] siteBaseId, byte[] plain) throws Exception {
         return Nnep2TestVectors.unaryRequest(psk, siteBaseId, now(), FLAG_BOOTSTRAP, plain);
     }

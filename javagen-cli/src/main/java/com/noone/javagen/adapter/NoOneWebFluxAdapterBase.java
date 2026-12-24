@@ -171,6 +171,11 @@ public abstract class NoOneWebFluxAdapterBase extends ClassLoader {
         return handle(wire, hostHook, pskHex, siteBaseIdHex, runtimeFlags);
     }
 
+    protected static byte[] handleBootstrapFrameChunked(byte[] wire, Object hostHook,
+                                                        String pskHex, String siteBaseIdHex, int runtimeFlags) {
+        return handleChunked(wire, hostHook, pskHex, siteBaseIdHex, runtimeFlags);
+    }
+
 
 private static final int HEADER_BYTES = 56;
     private static final int FRAME_HEADER_BYTES = 48;
@@ -184,8 +189,12 @@ private static final int HEADER_BYTES = 56;
     private static final int FLAG_DUPLEX = 0x40;
     private static final int OP_STAGE_CHUNK = 1;
     private static final int OP_STAGE_INLINE_EXEC = 2;
+    private static final int OP_CHUNKED_FRAME = 3;
+    private static final int OP_PULL_RESPONSE = 4;
 
     private static final Object[] TRANSFERS = new Object[MAX_TRANSFERS];
+    private static Object[] frameTransfers;
+    private static Object[] respTransfers;
     private static final byte[][] REPLAY_NONCES = new byte[256][];
     private static final byte[] BOOT_ID = new byte[8];
     private static volatile byte[][] cachedKeys;
@@ -197,8 +206,65 @@ private static final int HEADER_BYTES = 56;
     }
 
 
-    static byte[] handle(byte[] wire, Object hostHook, String pskHex,
-                         String siteBaseIdHex, int runtimeFlags) {
+    private static byte[] handleChunked(byte[] wire, Object hostHook, String pskHex,
+                                        String siteBaseIdHex, int runtimeFlags) {
+        Object[] context = authenticate(wire, hostHook, pskHex, siteBaseIdHex, runtimeFlags);
+        if (context == null) return null;
+        byte[] plain = (byte[]) context[8];
+        int flags = wire[3] & 255;
+        if ((flags & FLAG_BOOTSTRAP) == 0) {
+            return response(context, FLAG_BOOTSTRAP | FLAG_ERROR, challenge(runtimeFlags));
+        }
+        if ((flags & (FLAG_RESPONSE | FLAG_BOOTSTRAP)) != FLAG_BOOTSTRAP
+                || (wire[2] & 15) != 0
+                || plain.length < 6 || !validMagic(plain)) {
+            return null;
+        }
+        int operation = plain[5] & 255;
+        if (operation == OP_PULL_RESPONSE) {
+            if (sharedConnector == null) {
+                return response(context, FLAG_BOOTSTRAP | FLAG_ERROR, challenge(runtimeFlags));
+            }
+            return pullWebFluxResponse(context, plain);
+        }
+        if (plain.length < HEADER_BYTES) {
+            return bootstrapError(context, "chunk_invalid");
+        }
+        if (operation == OP_CHUNKED_FRAME) {
+            if (sharedConnector == null) {
+                return response(context, FLAG_BOOTSTRAP | FLAG_ERROR, challenge(runtimeFlags));
+            }
+            return handleWebFluxChunkedFrame(context, plain);
+        }
+        if (plain.length < HEADER_BYTES + 4 || (operation != OP_STAGE_CHUNK && operation != OP_STAGE_INLINE_EXEC)) {
+            return bootstrapError(context, "chunk_invalid");
+        }
+        int compression = plain[6] & 255;
+        int metadataLength = plain[7] & 255;
+        int chunkIndex = (java.nio.ByteBuffer.wrap(plain).getShort(16) & 65535);
+        int totalChunks = (java.nio.ByteBuffer.wrap(plain).getShort(18) & 65535);
+        int totalPayloadLength = java.nio.ByteBuffer.wrap(plain).getInt(20);
+        int payloadOffset = HEADER_BYTES + metadataLength;
+        String metadata = compression > 1 || totalChunks < 1 || totalChunks > MAX_CHUNKS
+                || totalPayloadLength < 0 || totalPayloadLength > MAX_PAYLOAD_BYTES || payloadOffset > plain.length
+                ? "" : new String(plain, HEADER_BYTES, metadataLength, java.nio.charset.Charset.forName("UTF-8"));
+        if (!validClassName(metadata)) {
+            return bootstrapError(context, "chunk_invalid");
+        }
+        byte[] digest = new byte[32];
+        System.arraycopy(plain, 24, digest, 0, digest.length);
+        byte[] payload = Arrays.copyOfRange(plain, payloadOffset, plain.length);
+        context[6] = metadata;
+        context[7] = digest;
+        if (operation == OP_STAGE_INLINE_EXEC) return inlineExecute(context, compression,
+                chunkIndex, totalChunks, totalPayloadLength, payload);
+        byte[] result = stageChunk(context, chunkIndex, totalChunks, totalPayloadLength, compression,
+                Arrays.copyOfRange(plain, 8, 16), payload);
+        return result == null ? loadConnector(context, compression, (byte[]) context[9]) : result;
+    }
+
+    static byte[] handle(byte[] wire, Object hostHook,
+                         String pskHex, String siteBaseIdHex, int runtimeFlags) {
         Object[] context = authenticate(wire, hostHook, pskHex, siteBaseIdHex, runtimeFlags);
         if (context == null) return null;
         byte[] plain = (byte[]) context[8];
@@ -1296,14 +1362,195 @@ private static final int HEADER_BYTES = 56;
         System.arraycopy(suffix, 0, body, prefix.length + encoded.length, suffix.length);
         return writeWebFluxBytes(exchange, cfgRespStatus(), cfgRespContentType(), body);
     }
+    private static byte[] handleWebFluxChunkedFrame(Object[] context, byte[] plain) {
+        int comp = plain[6] & 255;
+        int metaLen = plain[7] & 255;
+        int chunkIndex = java.nio.ByteBuffer.wrap(plain).getShort(16) & 65535;
+        int totalChunks = java.nio.ByteBuffer.wrap(plain).getShort(18) & 65535;
+        int totalLen = java.nio.ByteBuffer.wrap(plain).getInt(20);
+        if (comp != 0 || metaLen != 0 || totalChunks < 1 || totalChunks > 300 || chunkIndex >= totalChunks
+                || totalLen < 64 || totalLen > 524288 || plain.length <= HEADER_BYTES) {
+            return bootstrapError(context, "chunk_invalid");
+        }
+        byte[] transferId = Arrays.copyOfRange(plain, 8, 16);
+        byte[] digest = Arrays.copyOfRange(plain, 24, 56);
+        byte[] chunk = Arrays.copyOfRange(plain, HEADER_BYTES, plain.length);
+        byte[] assembled;
+        Object[] transfers = frameTransfers();
+        synchronized (transfers) {
+            long now = System.currentTimeMillis();
+            evictFrameTransfers(transfers, now);
+            int slot = -1;
+            for (int i = 0; i < transfers.length; i++) {
+                Object[] c = (Object[]) transfers[i];
+                if (c != null && "f".equals(c[4]) && Arrays.equals((byte[]) c[0], transferId)) {
+                    slot = i;
+                    if (!matchingTransfer(c, digest, totalChunks, totalLen, "f", 0)) {
+                        transfers[i] = null;
+                        slot = -1;
+                    }
+                    break;
+                }
+            }
+            if (slot < 0) {
+                if (chunkIndex != 0) return bootstrapError(context, "chunk_invalid");
+                slot = allocateFrameTransfer(transfers);
+                if (slot < 0) return bootstrapError(context, "transfer_limit");
+                transfers[slot] = new Object[]{transferId, digest, Integer.valueOf(totalChunks),
+                        Integer.valueOf(totalLen), "f", Integer.valueOf(0), new byte[totalChunks][], Long.valueOf(now)};
+            }
+            Object[] tr = (Object[]) transfers[slot];
+            tr[7] = Long.valueOf(now);
+            byte[][] chunks = (byte[][]) tr[6];
+            if (chunks[chunkIndex] != null && !Arrays.equals(chunks[chunkIndex], chunk)) {
+                transfers[slot] = null;
+                return bootstrapError(context, "chunk_invalid");
+            }
+            chunks[chunkIndex] = chunk;
+            int nextIndex = nextChunk(chunks);
+            if (nextIndex >= 0) {
+                byte[] ack = new byte[]{'N', 'N', 'B', 'S', 4, 0, 0, 0};
+                java.nio.ByteBuffer.wrap(ack).putShort(6, (short) nextIndex);
+                return response(context, FLAG_BOOTSTRAP, ack);
+            }
+            assembled = join(chunks, totalLen);
+            transfers[slot] = null;
+            if (assembled == null) return bootstrapError(context, "chunk_invalid");
+        }
+        try {
+            if (!MessageDigest.isEqual(digest, MessageDigest.getInstance("SHA-256").digest(assembled))) {
+                return bootstrapError(context, "digest_mismatch");
+            }
+            byte[][] holder = new byte[1][];
+            Object conn = sharedConnector;
+            if (conn == null || !conn.equals(new Object[]{"frame", assembled, holder,
+                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
+                return bootstrapError(context, "exec_failed");
+            }
+            return holder[0];
+        } catch (Throwable error) {
+            return bootstrapError(context, "exec_failed");
+        }
+    }
+    private static Object[] frameTransfers() {
+        synchronized (TRANSFERS) {
+            if (frameTransfers == null) frameTransfers = new Object[8];
+            return frameTransfers;
+        }
+    }
+    private static Object[] respTransfers() {
+        synchronized (TRANSFERS) {
+            if (respTransfers == null) respTransfers = new Object[8];
+            return respTransfers;
+        }
+    }
+    private static int allocateFrameTransfer(Object[] transfers) {
+        for (int index = 0; index < transfers.length; index++) if (transfers[index] == null) return index;
+        return -1;
+    }
+    private static void evictFrameTransfers(Object[] transfers, long now) {
+        for (int index = 0; index < transfers.length; index++) {
+            Object[] transfer = (Object[]) transfers[index];
+            if (transfer != null && now - ((Long) transfer[7]).longValue() > TRANSFER_LIFETIME_MILLIS) {
+                transfers[index] = null;
+            }
+        }
+    }
+    private static byte[] pullWebFluxResponse(Object[] context, byte[] plain) {
+        if (plain.length != 18) return bootstrapError(context, "chunk_invalid");
+        byte[] respId = Arrays.copyOfRange(plain, 6, 14);
+        int offset = java.nio.ByteBuffer.wrap(plain).getInt(14);
+        byte[] stored = null;
+        int end = 0;
+        Object[] transfers = respTransfers();
+        synchronized (transfers) {
+            long now = System.currentTimeMillis();
+            for (int i = 0; i < transfers.length; i++) {
+                Object[] e = (Object[]) transfers[i];
+                if (e != null && now - ((Long) e[2]).longValue() > TRANSFER_LIFETIME_MILLIS) {
+                    transfers[i] = null;
+                    continue;
+                }
+                if (e != null && Arrays.equals((byte[]) e[0], respId)) {
+                    byte[] data = (byte[]) e[1];
+                    if (offset < 0 || offset >= data.length) return bootstrapError(context, "chunk_invalid");
+                    stored = data;
+                    end = Math.min(offset + 1800, data.length);
+                    e[2] = Long.valueOf(now);
+                    if (end >= data.length) transfers[i] = null;
+                    break;
+                }
+            }
+        }
+        if (stored == null) return bootstrapError(context, "chunk_invalid");
+        int sliceLen = end - offset;
+        byte[] outPlain = new byte[22 + sliceLen];
+        outPlain[0] = 'N'; outPlain[1] = 'N'; outPlain[2] = 'B'; outPlain[3] = 'S'; outPlain[4] = 4; outPlain[5] = 4;
+        System.arraycopy(respId, 0, outPlain, 6, 8);
+        java.nio.ByteBuffer.wrap(outPlain).putInt(14, stored.length);
+        java.nio.ByteBuffer.wrap(outPlain).putInt(18, offset);
+        System.arraycopy(stored, offset, outPlain, 22, sliceLen);
+        return response(context, FLAG_BOOTSTRAP, outPlain);
+    }
+    private static byte[] stashWebFluxResponse(byte[] outWire) {
+        if (outWire == null || outWire.length < 64 || (outWire[3] & FLAG_BOOTSTRAP) != 0) return outWire;
+        byte[] psk = bootstrapDecodeHex(cfgPskHex(), 32);
+        if (psk == null) return outWire;
+        String siteHex = cfgSiteBaseIdHex();
+        byte[] siteBaseId = siteHex == null || siteHex.length() == 0 ? defaultSiteBaseId(psk) : bootstrapDecodeHex(siteHex, 12);
+        if (siteBaseId == null) return outWire;
+        byte[] respId = new byte[8];
+        new SecureRandom().nextBytes(respId);
+        Object[] transfers = respTransfers();
+        synchronized (transfers) {
+            long now = System.currentTimeMillis();
+            int slot = -1;
+            int oldestSlot = 0;
+            long oldestTime = Long.MAX_VALUE;
+            for (int i = 0; i < transfers.length; i++) {
+                Object[] e = (Object[]) transfers[i];
+                if (e != null && now - ((Long) e[2]).longValue() > TRANSFER_LIFETIME_MILLIS) {
+                    transfers[i] = null;
+                    e = null;
+                }
+                if (e == null) {
+                    if (slot < 0) slot = i;
+                } else if (((Long) e[2]).longValue() < oldestTime) {
+                    oldestTime = ((Long) e[2]).longValue();
+                    oldestSlot = i;
+                }
+            }
+            if (slot < 0) slot = oldestSlot;
+            transfers[slot] = new Object[]{respId, outWire, Long.valueOf(now)};
+        }
+        int sliceLen = Math.min(1800, outWire.length);
+        byte[] outPlain = new byte[22 + sliceLen];
+        outPlain[0] = 'N'; outPlain[1] = 'N'; outPlain[2] = 'B'; outPlain[3] = 'S'; outPlain[4] = 4; outPlain[5] = 4;
+        System.arraycopy(respId, 0, outPlain, 6, 8);
+        java.nio.ByteBuffer.wrap(outPlain).putInt(14, outWire.length);
+        java.nio.ByteBuffer.wrap(outPlain).putInt(18, 0);
+        System.arraycopy(outWire, 0, outPlain, 22, sliceLen);
+        byte[] reqHdr = Arrays.copyOf(outWire, 48);
+        reqHdr[2] = 0x40;
+        Object[] ctx = new Object[]{reqHdr, Arrays.copyOfRange(outWire, 24, 36), psk, siteBaseId, null, Integer.valueOf(0), null, null, null, null};
+        return response(ctx, FLAG_BOOTSTRAP, outPlain);
+    }
     protected Mono<Void> writeWebFluxConfiguredHeader(ServerWebExchange exchange, byte[] wire) {
         byte[] encoded = encodeConfiguredPayload(wire, null);
+        if (encoded.length > 4096 && wire != null && wire.length >= 64 && (wire[3] & FLAG_BOOTSTRAP) == 0) {
+            wire = stashWebFluxResponse(wire);
+            encoded = encodeConfiguredPayload(wire, null);
+        }
         if (encoded.length > 4096) return writeWebFluxBytes(exchange, 500, "application/octet-stream", null);
         return writeWebFluxResponse(exchange, cfgRespStatus(), cfgRespContentType(), new byte[0],
                 cfgRespCarrierField(), new String(encoded, java.nio.charset.Charset.forName("UTF-8")), false);
     }
     protected Mono<Void> writeWebFluxConfiguredCookie(ServerWebExchange exchange, byte[] wire) {
         byte[] encoded = encodeConfiguredPayload(wire, null);
+        if (encoded.length > 4096 && wire != null && wire.length >= 64 && (wire[3] & FLAG_BOOTSTRAP) == 0) {
+            wire = stashWebFluxResponse(wire);
+            encoded = encodeConfiguredPayload(wire, null);
+        }
         if (encoded.length > 4096) return writeWebFluxBytes(exchange, 500, "application/octet-stream", null);
         String cookie = cfgRespCarrierField() + "=" + new String(encoded, java.nio.charset.Charset.forName("UTF-8"))
                 + "; Path=/; HttpOnly";

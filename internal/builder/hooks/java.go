@@ -8,6 +8,15 @@ import (
 )
 
 func compactJavaSource(source string) string {
+	return compactSourcePreservingContracts(source, []string{
+		"getConstructor(byte[].class, byte[].class, Integer.TYPE, Object.class)",
+		`bridge.equals(new Object[]{"init", args[3]})`,
+		"ClassLoader parent = getClass().getClassLoader();",
+		"application.setAttribute(NN_STREAM_ATTR, bridge);",
+	})
+}
+
+func trimJavaSourceLines(source string) string {
 	var out strings.Builder
 	for _, line := range strings.Split(source, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -58,10 +67,10 @@ func flattenHeaderPairs(headers map[string]string) []string {
 	return out
 }
 
-const javaMatchMethods = `private static boolean nnMatchVal(String actual, String op, String expected) {
-if ("exists".equals(op)) return actual != null && actual.length() > 0;
-if (actual == null) return false;
-return "exact".equals(op) ? actual.equals(expected) : "prefix".equals(op) ? actual.startsWith(expected) : "contains".equals(op) && actual.contains(expected);
+const javaMatchMethods = `private static boolean nnMatchVal(String a, String o, String e) {
+if ("exists".equals(o)) return a != null && a.length() > 0;
+if (a == null) return false;
+return "exact".equals(o) ? a.equals(e) : "prefix".equals(o) ? a.startsWith(e) : "contains".equals(o) && a.contains(e);
 }
 `
 
@@ -163,84 +172,72 @@ const javaMultipartMethods = `private static byte[] nnMultipart(byte[] body, Str
 }
 `
 
-const javaBaseCodecMethods = `private static byte[] nnUTF8Bytes(String value) {
-try { return value.getBytes("UTF-8"); } catch (Exception failure) { throw new RuntimeException(failure); }
+const javaBaseCodecMethods = `private static byte[] nnUTF8Bytes(String s) {
+try { return s.getBytes("UTF-8"); } catch (Exception e) { throw new RuntimeException(e); }
 }
 
-private static String nnUTF8String(byte[] value, int offset, int length) {
-try { return new String(value, offset, length, "UTF-8"); } catch (Exception failure) { throw new RuntimeException(failure); }
+private static String nnUTF8String(byte[] b, int o, int n) {
+try { return new String(b, o, n, "UTF-8"); } catch (Exception e) { throw new RuntimeException(e); }
 }
 
-private static byte[] nnSlice(byte[] source, int from, int to) {
-    if (source == null || from < 0 || to < from || to > source.length) return null;
-    byte[] out = new byte[to - from];
-    System.arraycopy(source, from, out, 0, out.length);
-    return out;
+private static byte[] nnSlice(byte[] s, int a, int b) {
+if (s == null || a < 0 || b < a || b > s.length) return null;
+byte[] r = new byte[b - a];
+System.arraycopy(s, a, r, 0, r.length);
+return r;
 }
 
-private static byte[] nnHexDecode(String text) {
-if (text == null || (text.length() & 1) != 0) return null;
-byte[] out = new byte[text.length() / 2];
-for (int i = 0; i < out.length; i++) {
-int hi = Character.digit(text.charAt(i * 2), 16), lo = Character.digit(text.charAt(i * 2 + 1), 16);
-if (hi < 0 || lo < 0) return null;
-out[i] = (byte) ((hi << 4) | lo);
+private static byte[] nnHexDecode(String s) {
+if (s == null || (s.length() & 1) != 0) return null;
+byte[] r = new byte[s.length() / 2];
+for (int i = 0; i < r.length; i++) {
+int a = Character.digit(s.charAt(i * 2), 16), b = Character.digit(s.charAt(i * 2 + 1), 16);
+if (a < 0 || b < 0) return null;
+r[i] = (byte) ((a << 4) | b);
+}
+return r;
+}
+`
+
+const javaB64DecodeMethods = `private static byte[] nnB64Decode(String s, boolean u) {
+if (s == null) return null;
+int pad = 0;
+while (pad < s.length() && s.charAt(s.length() - pad - 1) == '=') pad++;
+if (pad > 2) return null;
+int core = s.length() - pad, rem = core % 4;
+if (rem == 1 || pad > 0 && (s.length() % 4 != 0 || pad != (4 - rem) % 4)) return null;
+String a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" + (u ? "-_" : "+/");
+byte[] out = new byte[core * 3 / 4];
+int acc = 0, bits = 0, pos = 0;
+for (int i = 0; i < core; i++) {
+int d = a.indexOf(s.charAt(i));
+if (d < 0) return null;
+acc = (acc << 6) | d;
+bits += 6;
+if (bits >= 8) {
+bits -= 8;
+out[pos++] = (byte) (acc >>> bits);
+acc &= (1 << bits) - 1;
+}
+}
+return acc == 0 ? out : null;
+}
+`
+
+const javaB64EncodeMethod = `private static byte[] nnB64Encode(byte[] s, boolean u) {
+String a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" + (u ? "-_" : "+/");
+int n = s.length, pos = 0;
+byte[] out = new byte[u ? (n * 4 + 2) / 3 : ((n + 2) / 3) * 4];
+for (int i = 0; i < n; i += 3) {
+int rem = n - i, x = s[i] & 255, y = rem > 1 ? s[i + 1] & 255 : 0, z = rem > 2 ? s[i + 2] & 255 : 0;
+out[pos++] = (byte) a.charAt(x >>> 2);
+out[pos++] = (byte) a.charAt(((x & 3) << 4) | (y >>> 4));
+if (rem > 1) out[pos++] = (byte) a.charAt(((y & 15) << 2) | (z >>> 6));
+else if (!u) out[pos++] = '=';
+if (rem > 2) out[pos++] = (byte) a.charAt(z & 63);
+else if (!u) out[pos++] = '=';
 }
 return out;
-}
-`
-
-const javaB64DecodeMethods = `private static int nnB64Value(char c, boolean url) {
-if (c >= 'A' && c <= 'Z') return c - 'A';
-if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-if (c >= '0' && c <= '9') return c - '0' + 52;
-return c == (url ? '-' : '+') ? 62 : c == (url ? '_' : '/') ? 63 : -1;
-}
-
-private static byte[] nnB64Decode(String value, boolean url) {
-    if (value == null) return null;
-    int padding = 0;
-    while (padding < value.length() && value.charAt(value.length() - padding - 1) == '=') padding++;
-    if (padding > 2) return null;
-    int core = value.length() - padding;
-    int remainder = core % 4;
-    if (remainder == 1) return null;
-    if (padding > 0 && (value.length() % 4 != 0 || padding != (4 - remainder) % 4)) return null;
-    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(core * 3 / 4 + 2);
-    int accumulator = 0;
-    int bits = 0;
-    for (int i = 0; i < core; i++) {
-        int digit = nnB64Value(value.charAt(i), url);
-        if (digit < 0) return null;
-        accumulator = (accumulator << 6) | digit;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out.write((accumulator >>> bits) & 0xFF);
-            accumulator &= (1 << bits) - 1;
-        }
-    }
-    if (accumulator != 0) return null;
-    return out.toByteArray();
-}
-`
-
-const javaB64EncodeMethod = `private static byte[] nnB64Encode(byte[] raw, boolean url) {
-    String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" + (url ? "-_" : "+/");
-    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream((raw.length + 2) / 3 * 4);
-    for (int i = 0; i < raw.length; i += 3) {
-        int remaining = raw.length - i;
-        int a = raw[i] & 0xFF;
-        int b = remaining > 1 ? raw[i + 1] & 0xFF : 0;
-        int c = remaining > 2 ? raw[i + 2] & 0xFF : 0;
-        out.write(alphabet.charAt(a >>> 2));
-        out.write(alphabet.charAt(((a & 3) << 4) | (b >>> 4)));
-        if (remaining > 1) out.write(alphabet.charAt(((b & 15) << 2) | (c >>> 6)));
-        else if (!url) out.write('=');
-        if (remaining > 2) out.write(alphabet.charAt(c & 63));
-        else if (!url) out.write('=');
-    }
-    return out.toByteArray();
 }
 `
 
@@ -312,24 +309,24 @@ func JavaTrafficHelperMethodsFor(tp traffic.TrafficProfile) string {
 	return methods.String()
 }
 
-const javaMatchRulesMethod = `private static boolean nnMatchList(List<String> values, String op, String expected) {
-if (values == null) return false;
-for (int index = 0; index < values.size(); index++) if (nnMatchVal(values.get(index), op, expected)) return true;
+const javaMatchRulesMethod = `private static boolean nnMatchList(List<String> v, String o, String e) {
+if (v == null) return false;
+for (int i = 0; i < v.size(); i++) if (nnMatchVal(v.get(i), o, e)) return true;
 return false;
 }
 
-private static boolean nnMatchRules(HttpServletRequest request, String rawCT, Map<String, List<String>> cookies, Map<String, List<String>> query, boolean isStream) {
-for (int index = 0; index + 3 < NN_Q_MATCH.length; index += 4) {
-String location = NN_Q_MATCH[index], name = NN_Q_MATCH[index + 1], op = NN_Q_MATCH[index + 2], expected = NN_Q_MATCH[index + 3];
-List<String> values = new ArrayList<String>();
-if ("header".equals(location)) {
-Enumeration<String> headers = request.getHeaders(name);
-while (headers != null && headers.hasMoreElements()) values.add(headers.nextElement());
-} else if ("query".equals(location)) values = query.get(name);
-else if ("cookie".equals(location)) values = cookies.get(name);
-else if ("content_type".equals(location)) { if (isStream) continue; values.add(rawCT); }
-else if ("path".equals(location)) values.add(request.getRequestURI());
-if (!nnMatchList(values, op, expected)) return false;
+private static boolean nnMatchRules(HttpServletRequest r, String ct, Map<String, List<String>> ck, Map<String, List<String>> q, boolean s) {
+for (int i = 0; i + 3 < NN_Q_MATCH.length; i += 4) {
+String l = NN_Q_MATCH[i], n = NN_Q_MATCH[i + 1], o = NN_Q_MATCH[i + 2], e = NN_Q_MATCH[i + 3];
+List<String> v = new ArrayList<String>();
+if ("header".equals(l)) {
+Enumeration<String> h = r.getHeaders(n);
+while (h != null && h.hasMoreElements()) v.add(h.nextElement());
+} else if ("query".equals(l)) v = q.get(n);
+else if ("cookie".equals(l)) v = ck.get(n);
+else if ("content_type".equals(l)) { if (s) continue; v.add(ct); }
+else if ("path".equals(l)) v.add(r.getRequestURI());
+if (!nnMatchList(v, o, e)) return false;
 }
 return true;
 }
@@ -380,7 +377,10 @@ func generateJavaPageWithTrafficProfile(format javaPageFormat, pskHex, keyTag, s
 	reqCT := canonicalMediaType(tp.Request.ContentType)
 	encodingCodes := map[string]int{traffic.EncodingRaw: 0, traffic.EncodingBase64: 1, traffic.EncodingBase64URL: 2, traffic.EncodingHex: 3}
 	responseSizeCheck := "false"
-	if tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie {
+	responseStashStmt := ""
+	needReqChunk := !traffic.IsBodyCarrier(tp.Request.Carrier.Type)
+	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
+	if needRespPull {
 		responseSizeCheck = fmt.Sprintf("nnEnc.length > %d", traffic.MaxNonBodyCarrierBytes)
 	}
 	requestExtract := `byte[] rawBody = nnReadBody(request);
@@ -441,6 +441,9 @@ return r;
 		responseEncodeExpr = `nnB64Encode(nnBinaryOut, true)`
 	case traffic.EncodingHex:
 		responseEncodeExpr = `nnHexEncode(nnBinaryOut)`
+	}
+	if needRespPull {
+		responseStashStmt = fmt.Sprintf("if (nnEnc != null && nnEnc.length > %d && (nnBinaryOut[3] & 0x20) == 0) { nnBinaryOut = nnStashResp(nnBinaryOut); nnEnc = %s; }", traffic.MaxNonBodyCarrierBytes, responseEncodeExpr)
 	}
 	responseHeadersLoop := ""
 	if len(tp.Response.Headers) > 0 {
@@ -541,7 +544,7 @@ return output.toByteArray();
 		tp.Response.FallbackStatus,
 		quote(tp.Response.FallbackBody),
 		compactJavaSource(matchMethods),
-		compactJavaSource(javaBootstrapTemplate),
+		compactJavaSource(javaBootstrapFor(needReqChunk, needRespPull)),
 		compactJavaSource(JavaTrafficHelperMethodsFor(tp)),
 		templateConcatMethod,
 		bodyMethod,
@@ -549,7 +552,7 @@ return output.toByteArray();
 		cookieCode, queryCode,
 		quote(tp.Request.Method),
 	}
-	formatArguments = append(formatArguments, requestContentTypeCheck, requestRuleCheck, requestExtract, requestDecodeExpr, responseEncodeExpr, responseSizeCheck, cacheControlLine, responseHeadersLoop, respCTLine, responseOutput, fbCTLine, format.footer)
+	formatArguments = append(formatArguments, requestContentTypeCheck, requestRuleCheck, requestExtract, requestDecodeExpr, responseEncodeExpr, responseStashStmt, responseSizeCheck, cacheControlLine, responseHeadersLoop, respCTLine, responseOutput, fbCTLine, format.footer)
 	content := fmt.Sprintf(`%s
 // NoOne Official Management Script for Java (Tomcat 9 javax.servlet & Tomcat 10 jakarta.servlet) with compiled TrafficProfile.
 private static final String NN_PSK_HEX = %s;
@@ -682,6 +685,7 @@ if (!nnIsStream && nnGateOk) {
 }
 if (nnBinaryOut != null) {
     byte[] nnEnc = %s;
+    %s
     out.clearBuffer();
     response.resetBuffer();
     if (nnEnc == null || %s) {
@@ -707,7 +711,7 @@ out.print(NN_FB_BODY);
 %s
 `, formatArguments...)
 
-	content = compactJavaSource(content)
+	content = trimJavaSourceLines(content)
 	deployGuide, rollbackGuide := format.guides()
 	return &BuildResult{
 		Runtime:       "java",
