@@ -999,6 +999,11 @@ func (c *duplexChannel) WriteFrame(ctx context.Context, wire []byte) error {
 	}
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
+	select {
+	case <-c.done:
+		return io.ErrClosedPipe
+	default:
+	}
 	if c.rawBinary {
 		if _, err := c.w.Write(wire); err != nil {
 			return err

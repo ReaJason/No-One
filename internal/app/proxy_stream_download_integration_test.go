@@ -674,6 +674,7 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 				}
 				_ = srvTr.Close()
 				_ = ms.Close()
+				ms.Wait()
 				return
 			}
 		}

@@ -326,6 +326,7 @@ func TestGRPCStreamCarrierNativeH2FullDuplex(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 		}
 		_ = serverSess.Close()
+		serverSess.Wait()
 		w.Header().Set("grpc-status", "0")
 	}))
 	srv.EnableHTTP2 = true
