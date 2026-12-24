@@ -387,11 +387,15 @@ func packBusiness(req StageRequest) ([]byte, error) {
 	header.Nonce = nonce
 	switch req.Challenge.RuntimeCode {
 	case RuntimeJava:
-		if req.Challenge.RuntimeFlags&envelope.RuntimeFlagJDK8Plus == 0 && header.CipherSuite != envelope.SuiteAES128CTRHMACSHA256 {
+		if req.Challenge.RuntimeFlags&envelope.RuntimeFlagJDK8Plus != 0 {
+			header.CipherSuite = envelope.SuiteAES128GCM
+		} else {
 			header.CipherSuite = envelope.SuiteAES128CTRHMACSHA256
 		}
 	case RuntimeDotNet:
-		if req.Challenge.RuntimeFlags&envelope.DotNetFlagNet8 == 0 && header.CipherSuite != envelope.SuiteAES128CTRHMACSHA256 {
+		if req.Challenge.RuntimeFlags&envelope.DotNetFlagNet8 != 0 {
+			header.CipherSuite = envelope.SuiteAES128GCM
+		} else {
 			header.CipherSuite = envelope.SuiteAES128CTRHMACSHA256
 		}
 	case RuntimeASP:

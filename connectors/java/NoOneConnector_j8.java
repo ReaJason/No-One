@@ -565,8 +565,9 @@ public final class NoOneConnector_j8 extends ClassLoader {
         if (installedCollector != null && "diag.sys_info".equals(id)) {
             return new Object[]{id, ver, sha256(payload), installedCollector, null, Integer.valueOf(payload.length), new long[1]};
         }
-        ClassLoader p = Thread.currentThread().getContextClassLoader();
-        NoOneConnector_j8 ldr = new NoOneConnector_j8(p != null ? p : getClass().getClassLoader());
+        ClassLoader p = getClass().getClassLoader();
+        if (p == null) p = Thread.currentThread().getContextClassLoader();
+        NoOneConnector_j8 ldr = new NoOneConnector_j8(p);
         return new Object[]{id, ver, sha256(payload), ldr.defineClass(null, payload, 0, payload.length).getDeclaredConstructor().newInstance(),
                 ldr, Integer.valueOf(payload.length), new long[1]};
     }

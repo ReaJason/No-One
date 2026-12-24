@@ -960,6 +960,7 @@ private static final int HEADER_BYTES = 56;
             }
         });
         worker.setDaemon(true);
+        worker.setContextClassLoader(getClass().getClassLoader());
         worker.start();
     }
 

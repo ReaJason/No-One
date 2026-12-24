@@ -1045,6 +1045,9 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
         if (worker == null) {
             synchronized (this) {
                 if (worker == null) {
+                    ClassLoader bridgeLoader = NoOneNettyStreamBridge.class.getClassLoader();
+                    ClassLoader currentLoader = Thread.currentThread().getContextClassLoader();
+                    final ClassLoader applicationLoader = bridgeLoader != null ? bridgeLoader : currentLoader;
                     java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
                         4,
                         64,
@@ -1054,6 +1057,7 @@ public final class NoOneNettyStreamBridge implements InvocationHandler {
                         task -> {
                             Thread thread = new Thread(task, "noone-netty-worker");
                             thread.setDaemon(true);
+                            thread.setContextClassLoader(applicationLoader);
                             return thread;
                         }
                     );

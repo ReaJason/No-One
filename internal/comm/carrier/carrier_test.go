@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/pem"
 	"errors"
@@ -1074,5 +1075,103 @@ func TestUnaryHTTPCarrierSendsRandomizedBrowserUA(t *testing.T) {
 	var te *TransportError
 	if !errors.As(badErr, &te) || te.Code != ErrCodeInvalidTLSFP {
 		t.Fatalf("expected invalid_tls_fingerprint, got %v", badErr)
+	}
+}
+
+func TestUnaryWebSocketCarrierUpgradeMatchesRequestCipherSuite(t *testing.T) {
+	keys, ep := testCarrierKeys(t)
+	var upgradeSuite atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		authWire, err := base64.RawURLEncoding.DecodeString(r.Header.Get(UpgradeAuthHeader))
+		if err != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		authHdr, _, err := envelope.UnpackFrame(keys, authWire, envelope.UnpackOptions{
+			ExpectResponse: false,
+			NowUnix:        uint32(time.Now().Unix()),
+		})
+		if err != nil || authHdr.Mode != envelope.ModeHandshake {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		upgradeSuite.Store(int32(authHdr.CipherSuite))
+		if authHdr.CipherSuite != envelope.SuiteAES128GCM {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close(websocket.StatusNormalClosure, "done")
+		msgType, raw, err := conn.Read(r.Context())
+		if err != nil || msgType != websocket.MessageBinary {
+			return
+		}
+		reqHdr, plain, err := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
+			ExpectResponse: false,
+			NowUnix:        uint32(time.Now().Unix()),
+		})
+		if err != nil {
+			return
+		}
+		respNonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		respWire, err := envelope.PackFrame(keys, envelope.Header{
+			Mode:        reqHdr.Mode,
+			Flags:       envelope.FlagResponse,
+			CipherSuite: reqHdr.CipherSuite,
+			EndpointID:  ep,
+			Nonce:       respNonce,
+			TraceID:     reqHdr.TraceID,
+		}, plain)
+		if err != nil {
+			return
+		}
+		_ = conn.Write(r.Context(), websocket.MessageBinary, respWire)
+	}))
+	defer srv.Close()
+
+	c, err := NewUnaryWebSocketCarrier(EndpointConfig{
+		Endpoint:        "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/ws",
+		Keys:            keys,
+		EndpointID:      ep,
+		PreferredSuites: []envelope.CipherSuite{envelope.SuiteAES128CTRHMACSHA256, envelope.SuiteAES128GCM},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, _ := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+	traceID, _ := envelope.NewTraceID()
+	wire, err := envelope.PackFrame(keys, envelope.Header{
+		Mode:        envelope.ModeUnaryRPC,
+		CipherSuite: envelope.SuiteAES128GCM,
+		EndpointID:  ep,
+		Nonce:       nonce,
+		TraceID:     traceID,
+	}, []byte("ping"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	respWire, err := c.Exchange(context.Background(), wire)
+	if err != nil {
+		t.Fatalf("Exchange: %v", err)
+	}
+	if got := envelope.CipherSuite(upgradeSuite.Load()); got != envelope.SuiteAES128GCM {
+		t.Fatalf("upgrade auth suite = %d, want GCM", got)
+	}
+	respHdr, respPlain, err := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{
+		ExpectResponse: true,
+		NowUnix:        uint32(time.Now().Unix()),
+	})
+	if err != nil {
+		t.Fatalf("UnpackFrame response: %v", err)
+	}
+	if respHdr.CipherSuite != envelope.SuiteAES128GCM || !bytes.Equal(respPlain, []byte("ping")) {
+		t.Fatalf("response suite=%d plain=%q, want GCM ping", respHdr.CipherSuite, respPlain)
 	}
 }

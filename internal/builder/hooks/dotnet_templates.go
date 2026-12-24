@@ -326,7 +326,15 @@ return dst;
 static byte[] DecryptPayload(int suite, byte[] nonce, byte[] wire, int length) {
 if (suite == 1) {
 byte[] plain = new byte[length];
-try { using (var gcm = new AesGcm(CipherIn, 16)) gcm.Decrypt(wire.AsSpan(24, 12), wire.AsSpan(48, length), wire.AsSpan(48 + length, 16), plain.AsSpan(), wire.AsSpan(0, 48)); return plain; }
+try {
+#if NET8_0_OR_GREATER
+using (var gcm = new AesGcm(CipherIn, 16))
+#else
+using (var gcm = new AesGcm(CipherIn))
+#endif
+gcm.Decrypt(wire.AsSpan(24, 12), wire.AsSpan(48, length), wire.AsSpan(48 + length, 16), plain.AsSpan(), wire.AsSpan(0, 48));
+return plain;
+}
 catch { return null; }
 }
 if (suite == 2) {
@@ -337,7 +345,12 @@ return null;
 }
 static void EncryptPayload(int suite, byte[] nonce, byte[] plain, byte[] output) {
 if (suite == 1) {
-using (var gcm = new AesGcm(CipherOut, 16)) gcm.Encrypt(output.AsSpan(24, 12), plain.AsSpan(), output.AsSpan(48, plain.Length), output.AsSpan(48 + plain.Length, 16), output.AsSpan(0, 48));
+#if NET8_0_OR_GREATER
+using (var gcm = new AesGcm(CipherOut, 16))
+#else
+using (var gcm = new AesGcm(CipherOut))
+#endif
+gcm.Encrypt(output.AsSpan(24, 12), plain.AsSpan(), output.AsSpan(48, plain.Length), output.AsSpan(48 + plain.Length, 16), output.AsSpan(0, 48));
 return;
 }
 byte[] enc = AesCtrXor(CipherOut, nonce, plain, 0, plain.Length);

@@ -92,6 +92,10 @@ public final class NettyContainerPlugin {
                 if (ds == null) {
                     Object outer = fld(t, "this$0");
                     if (outer != null) ds = fld(outer, "disposableServer");
+                    if (ds == null && outer != null) {
+                        Object nc = fld(outer, "nettyContext");
+                        if (nc != null) ds = inv0(nc, "getContext");
+                    }
                 }
                 harvestDisposableServer(ds, serverConfigs, seenCfg, acceptors, seenAcc, childChannels, seenChild, loops, seenLoop);
             }
@@ -141,6 +145,10 @@ public final class NettyContainerPlugin {
         Object ws = inv0(ctx, "getWebServer");
         if (ws == null) return;
         Object ds = fld(ws, "disposableServer");
+        if (ds == null) {
+            Object nc = fld(ws, "nettyContext");
+            if (nc != null) ds = inv0(nc, "getContext");
+        }
         harvestDisposableServer(ds, serverConfigs, seenCfg, acceptors, seenAcc, childChannels, seenChild, loops, seenLoop);
     }
 
@@ -198,9 +206,17 @@ public final class NettyContainerPlugin {
 
     private static void scanEventLoop(
             Object loop, List acceptors, Set seenAcc, List childChannels, Set seenChild, List loops, Set seenLoop) {
-        Object sel = fld(loop, "unwrappedSelector");
-        if (sel == null) sel = fld(loop, "selector");
-        if (sel != null) {
+        List selectors = new ArrayList();
+        Set seenSelector = new HashSet();
+        addSelector(fld(loop, "unwrappedSelector"), selectors, seenSelector);
+        Object ioHandler = fld(loop, "ioHandler");
+        if (ioHandler != null) {
+            addSelector(fld(ioHandler, "unwrappedSelector"), selectors, seenSelector);
+            addSelector(fld(ioHandler, "selector"), selectors, seenSelector);
+        }
+        addSelector(fld(loop, "selector"), selectors, seenSelector);
+        for (int s = 0; s < selectors.size(); s++) {
+            Object sel = selectors.get(s);
             Object keys = (sel instanceof Selector) ? safeSelectorKeys((Selector) sel) : null;
             if (!(keys instanceof Collection)) keys = fld(sel, "keys");
             if (!(keys instanceof Collection)) keys = inv0(sel, "keys");
@@ -209,7 +225,8 @@ public final class NettyContainerPlugin {
                     Object[] arr = ((Collection) keys).toArray();
                     for (int k = 0; k < arr.length; k++) {
                         if (arr[k] instanceof SelectionKey) {
-                            harvestChannel(((SelectionKey) arr[k]).attachment(), acceptors, seenAcc, childChannels, seenChild, loops, seenLoop);
+                            Object channel = resolveSelectionChannel(((SelectionKey) arr[k]).attachment());
+                            harvestChannel(channel, acceptors, seenAcc, childChannels, seenChild, loops, seenLoop);
                         }
                     }
                 } catch (Throwable ignored) {}
@@ -235,6 +252,29 @@ public final class NettyContainerPlugin {
                 }
             }
         }
+    }
+
+    private static void addSelector(Object selector, List selectors, Set seen) {
+        if (selector == null || !seen.add(new Integer(System.identityHashCode(selector)))) return;
+        selectors.add(selector);
+    }
+
+    private static Object resolveSelectionChannel(Object attachment) {
+        if (attachment == null) return null;
+        if (hasInterface(attachment.getClass(), "io.netty.channel.Channel")) return attachment;
+        Object handle = fld(attachment, "handle");
+        if (handle == null) return null;
+        Object current = handle;
+        for (int depth = 0; current != null && depth < 8; depth++) {
+            if (hasInterface(current.getClass(), "io.netty.channel.Channel")) return current;
+            Object channel = inv0(current, "channel");
+            if (channel != null && hasInterface(channel.getClass(), "io.netty.channel.Channel")) return channel;
+            Object next = fld(current, "this$0");
+            if (next == null) next = fld(current, "channel");
+            if (next == null || next == current) return null;
+            current = next;
+        }
+        return null;
     }
 
     private static Object safeSelectorKeys(Selector sel) {
@@ -339,19 +379,17 @@ public final class NettyContainerPlugin {
             Object cfg = serverConfigs.get(i);
             Object doci = fld(cfg, "doOnChannelInit");
             if (doci == null) continue;
-            Object[] info = describeConfigurer(doci);
-            if (info == null) continue;
-            String compName = (String) info[0];
-            String cn = (String) info[1];
-            String ic = (String) info[2];
-            if (matches(name, clsName, compName, cn, ic)) {
-                if (!force && isActive(cn, ic, active)) {
-                    putErr(out, "cannot_remove_active_endpoint", "Refusing to remove active Netty ChannelPipelineConfigurer without force=true: " + cn);
-                    return;
-                }
-                Object empty = emptyChannelConfigurer(cfg.getClass().getClassLoader());
-                setFld(cfg, "doOnChannelInit", empty);
-                removed = true;
+            boolean[] removedState = new boolean[1];
+            boolean[] refused = new boolean[1];
+            String[] refusedClass = new String[1];
+            Object updated = removeConfigurer(doci, name, clsName, force, active, removedState, refused, refusedClass);
+            if (refused[0]) {
+                putErr(out, "cannot_remove_active_endpoint", "Refusing to remove active Netty ChannelPipelineConfigurer without force=true: " + refusedClass[0]);
+                return;
+            }
+            if (removedState[0]) removed = true;
+            if (updated != doci) {
+                setFld(cfg, "doOnChannelInit", updated);
             }
         }
 
@@ -408,10 +446,44 @@ public final class NettyContainerPlugin {
     private static Object emptyChannelConfigurer(ClassLoader cl) {
         try {
             Class c = Class.forName("reactor.netty.ChannelPipelineConfigurer", false, cl);
-            return c.getMethod("emptyUpdate", new Class[0]).invoke(null, new Object[0]);
+            try {
+                return c.getMethod("emptyConfigurer", new Class[0]).invoke(null, new Object[0]);
+            } catch (NoSuchMethodException unavailable) {
+                return c.getMethod("emptyUpdate", new Class[0]).invoke(null, new Object[0]);
+            }
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static Object removeConfigurer(
+            Object node, String name, String clsName, boolean force, Set active,
+            boolean[] removed, boolean[] refused, String[] refusedClass) {
+        Object[] children = compositeChildren(node);
+        if (children != null) {
+            Object array = fld(node, "configurers");
+            int length = Array.getLength(array);
+            for (int i = 0; i < length; i++) {
+                Object child = Array.get(array, i);
+                Object updated = removeConfigurer(child, name, clsName, force, active, removed, refused, refusedClass);
+                if (refused[0]) return node;
+                if (updated != child) Array.set(array, i, updated);
+            }
+            return node;
+        }
+        Object[] info = describeConfigurer(node);
+        if (info == null) return node;
+        String compName = (String) info[0];
+        String cn = (String) info[1];
+        String ic = (String) info[2];
+        if (!matches(name, clsName, compName, cn, ic)) return node;
+        if (!force && isActive(cn, ic, active)) {
+            refused[0] = true;
+            refusedClass[0] = cn;
+            return node;
+        }
+        removed[0] = true;
+        return emptyChannelConfigurer(node.getClass().getClassLoader());
     }
 
     private static String buildSnapshot(List serverConfigs, List acceptors, List childChannels, boolean includeRemoved, boolean removed, Set active) {
@@ -424,14 +496,17 @@ public final class NettyContainerPlugin {
         for (int i = 0; i < serverConfigs.size(); i++) {
             Object doci = fld(serverConfigs.get(i), "doOnChannelInit");
             if (doci == null) continue;
-            Object[] desc = describeConfigurer(doci);
-            if (desc == null) continue;
-            String compName = (String) desc[0];
-            String cn = (String) desc[1];
-            String ic = (String) desc[2];
-            Class tc = (Class) desc[3];
-            if (!emitted.add("connector|" + compName + "|" + cn)) continue;
-            appendComp(compJson, cnt, "netty_handler", "/", "connector", compName, cn, ic, order++, true, tc, active);
+            List configurers = new ArrayList();
+            collectConfigurers(doci, configurers, new HashSet());
+            for (int j = 0; j < configurers.size(); j++) {
+                Object[] desc = (Object[]) configurers.get(j);
+                String compName = (String) desc[0];
+                String cn = (String) desc[1];
+                String ic = (String) desc[2];
+                Class tc = (Class) desc[3];
+                if (!emitted.add("connector|" + compName + "|" + cn)) continue;
+                appendComp(compJson, cnt, "netty_handler", "/", "connector", compName, cn, ic, order++, true, tc, active);
+            }
         }
 
         for (int i = 0; i < acceptors.size(); i++) {
@@ -486,6 +561,27 @@ public final class NettyContainerPlugin {
         return sb.toString();
     }
 
+    private static void collectConfigurers(Object node, List out, Set seen) {
+        if (node == null || !seen.add(new Integer(System.identityHashCode(node)))) return;
+        Object[] children = compositeChildren(node);
+        if (children != null) {
+            for (int i = 0; i < children.length; i++) collectConfigurers(children[i], out, seen);
+            return;
+        }
+        Object[] desc = describeConfigurer(node);
+        if (desc != null) out.add(desc);
+    }
+
+    private static Object[] compositeChildren(Object node) {
+        if (node == null || node.getClass().getName().indexOf("CompositeChannelPipelineConfigurer") < 0) return null;
+        Object array = fld(node, "configurers");
+        if (array == null || !array.getClass().isArray()) return null;
+        int length = Array.getLength(array);
+        Object[] children = new Object[length];
+        for (int i = 0; i < length; i++) children[i] = Array.get(array, i);
+        return children;
+    }
+
     private static Object[] describeConfigurer(Object doci) {
         String rawCn = doci.getClass().getName();
         if (rawCn.indexOf("ChannelPipelineConfigurer$") >= 0 && rawCn.indexOf("Lambda") >= 0) return null;
@@ -516,8 +612,7 @@ public final class NettyContainerPlugin {
             for (int i = 0; i < fs.length; i++) {
                 if (fs[i].getType() != Class.class) continue;
                 try {
-                    fs[i].setAccessible(true);
-                    Object v = fs[i].get(((fs[i].getModifiers() & 8) != 0) ? null : holder);
+                    Object v = readField(fs[i], holder);
                     if (v instanceof Class && hasInterface((Class) v, "io.netty.channel.ChannelHandler")) {
                         return (Class) v;
                     }
@@ -542,8 +637,7 @@ public final class NettyContainerPlugin {
             for (int i = 0; i < fs.length; i++) {
                 if (fs[i].getType().isPrimitive() || fs[i].getType() == Class.class || fs[i].getType() == String.class) continue;
                 try {
-                    fs[i].setAccessible(true);
-                    Object v = fs[i].get(((fs[i].getModifiers() & 8) != 0) ? null : holder);
+                    Object v = readField(fs[i], holder);
                     if (v != null && v != holder && hasInterface(v.getClass(), "io.netty.channel.ChannelHandler")) {
                         return v;
                     }
@@ -800,7 +894,10 @@ public final class NettyContainerPlugin {
         if (target == null) return null;
         Class cur = target.getClass();
         while (cur != null) {
-            try { Field f = cur.getDeclaredField(name); f.setAccessible(true); return f.get(target); } catch (Throwable ignored) {}
+            try {
+                Field f = cur.getDeclaredField(name);
+                return readField(f, target);
+            } catch (Throwable ignored) {}
             cur = cur.getSuperclass();
         }
         return null;
@@ -808,8 +905,39 @@ public final class NettyContainerPlugin {
 
     private static Object staticFld(Class cls, String name) {
         if (cls == null) return null;
-        try { Field f = cls.getDeclaredField(name); f.setAccessible(true); return f.get(null); }
+        try { return readField(cls.getDeclaredField(name), null); }
         catch (Throwable ignored) { return null; }
+    }
+
+    private static Object readField(Field field, Object target) {
+        try {
+            field.setAccessible(true);
+            return field.get(((field.getModifiers() & 8) != 0) ? null : target);
+        } catch (Throwable inaccessible) {
+            return unsafeReadField(field, target);
+        }
+    }
+
+    private static Object unsafeReadField(Field field, Object target) {
+        try {
+            Class uc = Class.forName("sun.misc.Unsafe");
+            Field uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            Method getObject = uc.getMethod("getObject", new Class[]{Object.class, Long.TYPE});
+            Object base;
+            long offset;
+            if ((field.getModifiers() & 8) != 0) {
+                base = uc.getMethod("staticFieldBase", new Class[]{Field.class}).invoke(unsafe, new Object[]{field});
+                offset = ((Long) uc.getMethod("staticFieldOffset", new Class[]{Field.class}).invoke(unsafe, new Object[]{field})).longValue();
+            } else {
+                base = target;
+                offset = ((Long) uc.getMethod("objectFieldOffset", new Class[]{Field.class}).invoke(unsafe, new Object[]{field})).longValue();
+            }
+            return getObject.invoke(unsafe, new Object[]{base, new Long(offset)});
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static void setFld(Object target, String name, Object val) {

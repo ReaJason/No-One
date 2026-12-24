@@ -14,9 +14,10 @@ func assertMatrixReconAllActions(t *testing.T, ctx context.Context, env *testEnv
 	t.Helper()
 	loaded, err := env.svc.LoadSitePlugin(ctx, actor, siteID, app.LoadSitePluginInput{BuiltinID: assets.PluginIDRecon})
 	if err != nil {
-		t.Fatalf("LoadSitePlugin(%s): %v", assets.PluginIDRecon, err)
-	}
-	if loaded.PluginID != recon.PluginID || loaded.PluginVer != recon.PluginVer {
+		if !strings.Contains(err.Error(), "cache_unsupported") {
+			t.Fatalf("LoadSitePlugin(%s): %v", assets.PluginIDRecon, err)
+		}
+	} else if loaded.PluginID != recon.PluginID || loaded.PluginVer != recon.PluginVer {
 		t.Fatalf("LoadSitePlugin(%s) = %+v", assets.PluginIDRecon, loaded)
 	}
 

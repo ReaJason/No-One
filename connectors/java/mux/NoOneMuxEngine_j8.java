@@ -395,7 +395,7 @@ public final class NoOneMuxEngine_j8 implements Runnable {
             Object[] frame;
             if (ctx[2] instanceof byte[]) {
                 Object[] unpackOut = new Object[1];
-                if (!core.equals(new Object[]{"_unpack", ctx[2], Boolean.FALSE, Integer.valueOf(now), null, unpackOut})
+                if (!core.equals(new Object[]{"_unpack", ctx[2], Boolean.FALSE, Integer.valueOf(now), "peek", unpackOut})
                         || !(unpackOut[0] instanceof Object[])) {
                     closeSession(s);
                     return false;
@@ -409,12 +409,29 @@ public final class NoOneMuxEngine_j8 implements Runnable {
             }
             int mode = ((Integer) frame[0]).intValue();
             int flags = ((Integer) frame[1]).intValue();
-            Map req = coreDecodeMap((byte[]) frame[2]);
+            Map req = mode == MODE_KEEPALIVE ? new LinkedHashMap() : coreDecodeMap((byte[]) frame[2]);
             if (req == null) { closeSession(s); return false; }
             String op = stringValue(req.get("op"));
             boolean okHandshake = (mode == MODE_HANDSHAKE && "session_open".equals(op))
                     || (mode == MODE_UNARY && (flags & STATELESS_FLAG_DUPLEX) != 0 && "duplex_open".equals(op));
-            if (!okHandshake) { closeSession(s); return false; }
+            if (!okHandshake) {
+                if (ctx[2] instanceof byte[]
+                        && (mode == MODE_HANDSHAKE || mode == MODE_KEEPALIVE || (mode == MODE_UNARY && (flags & STATELESS_FLAG_DUPLEX) == 0))) {
+                    byte[][] holder = new byte[1][];
+                    if (core.equals(new Object[]{"frame", ctx[2], holder, Integer.valueOf(now)}) && holder[0] != null) {
+                        return muxWrite(s, holder[0]);
+                    }
+                }
+                closeSession(s);
+                return false;
+            }
+            if (ctx[2] instanceof byte[]) {
+                Object[] replayOut = new Object[1];
+                if (!core.equals(new Object[]{"_unpack", ctx[2], Boolean.FALSE, Integer.valueOf(now), null, replayOut})) {
+                    closeSession(s);
+                    return false;
+                }
+            }
             if ("duplex_open".equals(op)) {
                 String channel = stringValue(req.get("channel")).toLowerCase(Locale.ENGLISH);
                 if (!isValidHex32(channel)) { closeSession(s); return false; }

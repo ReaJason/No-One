@@ -73,14 +73,41 @@ public final class ResinContainerPlugin {
                     Object req = si.getMethod("getContextRequest", new Class[0]).invoke(null, new Object[0]);
                     if (req != null) {
                         Object wa = inv0(req, "getWebApp");
-                        if (isResinWebApp(wa)) addUnique(wa, out, seen);
+                        if (!isResinWebApp(wa)) wa = inv0(req, "getServletContext");
+                        if (!isResinWebApp(wa)) wa = inv0(req, "getApplication");
+                        if (isResinWebApp(wa)) {
+                            addUnique(wa, out, seen);
+                            Object parent = inv0(wa, "getParent");
+                            if (parent != null) walkResinContainer(parent, out, seen, new HashSet(), 0);
+                        }
                     }
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Class waCls = loadCls("com.caucho.server.webapp.WebApp", cur);
+                if (waCls != null) {
+                    Object wa = invStatic0(waCls, "getCurrent");
+                    if (wa == null) wa = invStatic0(waCls, "getLocal");
+                    if (isResinWebApp(wa)) {
+                        addUnique(wa, out, seen);
+                        Object parent = inv0(wa, "getParent");
+                        if (parent != null) walkResinContainer(parent, out, seen, new HashSet(), 0);
+                    }
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Class srvCls = loadCls("com.caucho.server.cluster.Server", cur);
+                if (srvCls != null) {
+                    Object srv = invStatic0(srvCls, "getCurrent");
+                    if (srv == null) srv = invStatic0(srvCls, "getLocal");
+                    if (srv != null) walkResinContainer(srv, out, seen, new HashSet(), 0);
                 }
             } catch (Throwable ignored) {}
             try {
                 Class resinCls = loadCls("com.caucho.server.resin.Resin", cur);
                 if (resinCls != null) {
-                    Object resin = resinCls.getMethod("getCurrent", new Class[0]).invoke(null, new Object[0]);
+                    Object resin = invStatic0(resinCls, "getCurrent");
+                    if (resin == null) resin = invStatic0(resinCls, "getLocal");
                     if (resin == null) {
                         Object rl = staticFld(resinCls, "_resinLocal");
                         if (rl != null) resin = inv1(rl, "get", ClassLoader.class, cur);
@@ -201,7 +228,7 @@ public final class ResinContainerPlugin {
         walkResinContainer(inv0(node, "getHostContainer"), out, seen, visited, depth + 1);
         walkResinContainer(inv0(node, "getWebAppGenerator"), out, seen, visited, depth + 1);
         walkResinContainer(inv0(node, "getHostGenerator"), out, seen, visited, depth + 1);
-        String[] fields = new String[]{"_webappMap", "_webAppList", "_hosts", "_hostList", "_entries", "_controllerList", "_controllers", "_deployInstance", "_webAppDeploy", "_hostDeploy"};
+        String[] fields = new String[]{"_webappMap", "_webAppList", "_webApps", "_webAppContainer", "_hostContainer", "_hosts", "_hostList", "_entries", "_controllerList", "_controllers", "_deployInstance", "_webAppDeploy", "_hostDeploy", "_server", "_resin"};
         for (int f = 0; f < fields.length; f++) {
             Object raw = fld(node, fields[f]);
             if (raw instanceof Map) {
@@ -219,8 +246,25 @@ public final class ResinContainerPlugin {
         }
     }
 
+    private static Object invStatic0(Class cls, String name) {
+        if (cls == null) return null;
+        try {
+            Method m = cls.getMethod(name, new Class[0]);
+            m.setAccessible(true);
+            return m.invoke(null, new Object[0]);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static boolean isResinWebApp(Object o) {
-        return o != null && "com.caucho.server.webapp.WebApp".equals(o.getClass().getName());
+        if (o == null) return false;
+        Class c = o.getClass();
+        while (c != null && c != Object.class) {
+            if ("com.caucho.server.webapp.WebApp".equals(c.getName())) return true;
+            c = c.getSuperclass();
+        }
+        return false;
     }
 
     private static void handleRemove(Map args, Map out, List webApps, Set active) {

@@ -53,7 +53,11 @@ func (c *UnaryWebSocketCarrier) Exchange(ctx context.Context, wire []byte) ([]by
 		defer cancel()
 	}
 
-	tr, err := c.ws.dialRaw(opCtx)
+	suite := primaryCipherSuite(c.ws.cfg.PreferredSuites)
+	if hdr, hdrErr := envelope.DecodeHeader(wire); hdrErr == nil && envelope.ValidCipherSuite(hdr.CipherSuite) {
+		suite = hdr.CipherSuite
+	}
+	tr, err := c.ws.dialRawWithSuite(opCtx, suite)
 	if err != nil {
 		var te *TransportError
 		if errors.As(err, &te) && te.Code == ErrCodeUpgradeRejected && c.httpFallback != nil {

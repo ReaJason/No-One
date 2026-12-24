@@ -130,8 +130,34 @@ public final class SpringWebFluxContainerPlugin {
     }
 
     private static void walkWebFluxGraph(Object obj, List fh, Set seenF, List dh, Set seenD, List ctxs, Set seenC, Set visited, int depth) {
-        if (obj == null || depth > 7 || !visited.add(new Integer(System.identityHashCode(obj)))) return;
-        String cn = obj.getClass().getName();
+        if (obj == null || depth > 12 || !visited.add(new Integer(System.identityHashCode(obj)))) return;
+        Class objClass = obj.getClass();
+        if (objClass.isArray()) {
+            int length = Array.getLength(obj);
+            for (int i = 0; i < length; i++) {
+                walkWebFluxGraph(Array.get(obj, i), fh, seenF, dh, seenD, ctxs, seenC, visited, depth + 1);
+            }
+            return;
+        }
+        if (obj instanceof Collection) {
+            try {
+                for (Iterator it = ((Collection) obj).iterator(); it.hasNext();) {
+                    walkWebFluxGraph(it.next(), fh, seenF, dh, seenD, ctxs, seenC, visited, depth + 1);
+                }
+            } catch (Throwable ignored) {}
+            return;
+        }
+        if (obj instanceof Map) {
+            try {
+                for (Iterator it = ((Map) obj).entrySet().iterator(); it.hasNext();) {
+                    Map.Entry entry = (Map.Entry) it.next();
+                    walkWebFluxGraph(entry.getKey(), fh, seenF, dh, seenD, ctxs, seenC, visited, depth + 1);
+                    walkWebFluxGraph(entry.getValue(), fh, seenF, dh, seenD, ctxs, seenC, visited, depth + 1);
+                }
+            } catch (Throwable ignored) {}
+            return;
+        }
+        String cn = objClass.getName();
         if ("org.springframework.web.server.handler.FilteringWebHandler".equals(cn)
                 || "org.springframework.web.reactive.DispatcherHandler".equals(cn)
                 || cn.endsWith("HttpWebHandlerAdapter")) {
@@ -139,15 +165,12 @@ public final class SpringWebFluxContainerPlugin {
             return;
         }
         if (!cn.startsWith("org.springframework.") && !cn.startsWith("reactor.netty.") && !(obj instanceof Thread)) return;
-        Class cur = obj.getClass();
+        Class cur = objClass;
         while (cur != null && cur != Object.class) {
             Field[] fs = cur.getDeclaredFields();
             for (int i = 0; i < fs.length; i++) {
                 if ((fs[i].getModifiers() & 8) != 0 || fs[i].getType().isPrimitive()) continue;
-                try {
-                    fs[i].setAccessible(true);
-                    walkWebFluxGraph(fs[i].get(obj), fh, seenF, dh, seenD, ctxs, seenC, visited, depth + 1);
-                } catch (Throwable ignored) {}
+                walkWebFluxGraph(readField(fs[i], obj), fh, seenF, dh, seenD, ctxs, seenC, visited, depth + 1);
             }
             cur = cur.getSuperclass();
         }
@@ -769,6 +792,37 @@ public final class SpringWebFluxContainerPlugin {
             cur = cur.getSuperclass();
         }
         return null;
+    }
+
+    private static Object readField(Field field, Object target) {
+        try {
+            field.setAccessible(true);
+            return field.get(((field.getModifiers() & 8) != 0) ? null : target);
+        } catch (Throwable inaccessible) {
+            return unsafeReadField(field, target);
+        }
+    }
+
+    private static Object unsafeReadField(Field field, Object target) {
+        try {
+            Class uc = Class.forName("sun.misc.Unsafe");
+            Field uf = uc.getDeclaredField("theUnsafe");
+            uf.setAccessible(true);
+            Object unsafe = uf.get(null);
+            Method getObject = uc.getMethod("getObject", new Class[]{Object.class, Long.TYPE});
+            Object base;
+            long offset;
+            if ((field.getModifiers() & 8) != 0) {
+                base = uc.getMethod("staticFieldBase", new Class[]{Field.class}).invoke(unsafe, new Object[]{field});
+                offset = ((Long) uc.getMethod("staticFieldOffset", new Class[]{Field.class}).invoke(unsafe, new Object[]{field})).longValue();
+            } else {
+                base = target;
+                offset = ((Long) uc.getMethod("objectFieldOffset", new Class[]{Field.class}).invoke(unsafe, new Object[]{field})).longValue();
+            }
+            return getObject.invoke(unsafe, new Object[]{base, new Long(offset)});
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     private static Object staticFld(Class cls, String name) {

@@ -482,13 +482,13 @@ func TestTomcatRawWebSocketRealContainerWSAndWSS(t *testing.T) {
 	}{
 		{
 			name:      "tomcat9_raw_websocket_ws",
-			target:    javaMatrixTarget{version: "9", image: "tomcat:9-jre9", targetJDK: 8, javaPrefix: "9.", classMajor: 53, servletAPI: "javax.servlet"},
+			target:    javaMatrixTarget{version: "9", image: "tomcat:9-jre9", framework: "servlet", targetJDK: 8, javaPrefix: "9.", classMajor: 53, servletAPI: "javax.servlet"},
 			component: "raw_websocket",
 			useWSS:    false,
 		},
 		{
 			name:      "tomcat10_jakarta_raw_websocket_wss",
-			target:    javaMatrixTarget{version: "10.1", image: "tomcat:10.1-jre11", targetJDK: 11, jakarta: true, javaPrefix: "11.", classMajor: 55, servletAPI: "jakarta.servlet"},
+			target:    javaMatrixTarget{version: "10.1", image: "tomcat:10.1-jre11", framework: "servlet", targetJDK: 11, jakarta: true, javaPrefix: "11.", classMajor: 55, servletAPI: "jakarta.servlet"},
 			component: "jakarta_raw_websocket",
 			useWSS:    true,
 		},

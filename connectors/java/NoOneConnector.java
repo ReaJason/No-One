@@ -848,8 +848,8 @@ public final class NoOneConnector extends ClassLoader {
         if (installedCollector != null && "diag.sys_info".equals(id)) {
             return new Object[]{id, ver, sha256(payload), installedCollector, null, new Integer(payload.length), new long[1]};
         }
-        ClassLoader parent = Thread.currentThread().getContextClassLoader();
-        if (parent == null) parent = getClass().getClassLoader();
+        ClassLoader parent = getClass().getClassLoader();
+        if (parent == null) parent = Thread.currentThread().getContextClassLoader();
         NoOneConnector loader = new NoOneConnector(parent);
         return new Object[]{id, ver, sha256(payload), loader.definePluginClass(payload).newInstance(), loader, new Integer(payload.length), new long[1]};
     }

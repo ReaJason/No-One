@@ -548,13 +548,13 @@ func (s *endpointSession) Handshake(ctx context.Context) (*handshake.EndpointCap
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	startEpoch := s.resetEpoch
-	s.mu.Unlock()
 	respHdr, respPlain, err := s.exchangeRaw(ctx, envelope.ModeHandshake, 0, reqBytes)
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	completedEpoch := s.resetEpoch
+	s.mu.Unlock()
 	ec, err := handshake.DecodeResponse(respPlain)
 	if err != nil {
 		return nil, err
@@ -572,12 +572,14 @@ func (s *endpointSession) Handshake(ctx context.Context) (*handshake.EndpointCap
 	}
 
 	s.mu.Lock()
-	if s.resetEpoch == startEpoch {
+	if s.resetEpoch == completedEpoch {
 		s.endpointID = respHdr.EndpointID
 		if envelope.ValidCipherSuite(respHdr.CipherSuite) {
 			s.activeSuite = respHdr.CipherSuite
 		}
 		s.caps = ec.Clone()
+		s.preferredSuites = selectNegotiatedSuites(s.preferredSuites, ec.Capabilities.CipherSuites, respHdr.CipherSuite)
+		s.cfg.PreferredSuites = append([]envelope.CipherSuite(nil), s.preferredSuites...)
 	}
 	snap := ec.Clone()
 	s.mu.Unlock()
@@ -1082,6 +1084,31 @@ func prioritizeCipherSuite(suites []envelope.CipherSuite, primary envelope.Ciphe
 	return ordered
 }
 
+func selectNegotiatedSuites(current []envelope.CipherSuite, server []uint8, active envelope.CipherSuite) []envelope.CipherSuite {
+	serverSuites := make([]envelope.CipherSuite, 0, len(server))
+	for _, raw := range server {
+		suite := envelope.CipherSuite(raw)
+		if envelope.ValidCipherSuite(suite) && !slices.Contains(serverSuites, suite) {
+			serverSuites = append(serverSuites, suite)
+		}
+	}
+	if len(serverSuites) == 0 {
+		return prioritizeCipherSuite(current, active)
+	}
+	ordered := make([]envelope.CipherSuite, 0, len(serverSuites))
+	for _, suite := range current {
+		if slices.Contains(serverSuites, suite) && !slices.Contains(ordered, suite) {
+			ordered = append(ordered, suite)
+		}
+	}
+	for _, suite := range serverSuites {
+		if !slices.Contains(ordered, suite) {
+			ordered = append(ordered, suite)
+		}
+	}
+	return prioritizeCipherSuite(ordered, active)
+}
+
 func (s *endpointSession) unaryRPC(ctx context.Context, payloadMap map[string]any) (envelope.Header, map[string]any, error) {
 	return s.unaryRPCWithCarrier(ctx, 0, payloadMap, false)
 }
@@ -1267,11 +1294,13 @@ func isSuiteProbeRetryable(err error) bool {
 			if trErr.HTTPStatus == 0 || trErr.HTTPStatus == http.StatusOK || trErr.HTTPStatus == http.StatusAccepted {
 				return true
 			}
-			// Tiered connectors reject frames of an unsupported cipher suite before
-			// authentication, so these HTTP statuses must continue suite probing.
+			// Tiered connectors and standalone stubs (e.g. PHP < 7.1 returning decoy 404)
+			// reject frames of an unsupported cipher suite before authentication, so
+			// these HTTP statuses must continue suite probing.
 			return trErr.HTTPStatus == http.StatusBadRequest ||
 				trErr.HTTPStatus == http.StatusUnauthorized ||
-				trErr.HTTPStatus == http.StatusForbidden
+				trErr.HTTPStatus == http.StatusForbidden ||
+				trErr.HTTPStatus == http.StatusNotFound
 		default:
 			return false
 		}

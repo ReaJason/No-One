@@ -20,12 +20,14 @@ import (
 	"noone/internal/app"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/traffic"
+	"noone/internal/scriptgen"
 )
 
 type dotnetAspNetCoreTarget struct {
 	version                string
 	image                  string
 	tfm                    string
+	targetVersion          string
 	clrPrefix              string
 	frameworkDescPrefix    string
 	hasBash                bool
@@ -42,6 +44,7 @@ var dotnetAspNetCoreTargets = []dotnetAspNetCoreTarget{
 		version:                "net6.0",
 		image:                  "mcr.microsoft.com/dotnet/sdk:6.0",
 		tfm:                    "net6.0",
+		targetVersion:          "net35",
 		clrPrefix:              "6.0.",
 		frameworkDescPrefix:    ".NET 6.0.",
 		hasBash:                true,
@@ -53,6 +56,7 @@ var dotnetAspNetCoreTargets = []dotnetAspNetCoreTarget{
 		version:                "net7.0",
 		image:                  "mcr.microsoft.com/dotnet/sdk:7.0",
 		tfm:                    "net7.0",
+		targetVersion:          "net35",
 		clrPrefix:              "7.0.",
 		frameworkDescPrefix:    ".NET 7.0.",
 		hasBash:                true,
@@ -64,6 +68,7 @@ var dotnetAspNetCoreTargets = []dotnetAspNetCoreTarget{
 		version:                "net8.0",
 		image:                  "mcr.microsoft.com/dotnet/sdk:8.0",
 		tfm:                    "net8.0",
+		targetVersion:          "net8",
 		clrPrefix:              "8.0.",
 		frameworkDescPrefix:    ".NET 8.0.",
 		hasBash:                true,
@@ -75,6 +80,7 @@ var dotnetAspNetCoreTargets = []dotnetAspNetCoreTarget{
 		version:                "net8.0-alpine",
 		image:                  "mcr.microsoft.com/dotnet/sdk:8.0-alpine",
 		tfm:                    "net8.0",
+		targetVersion:          "net8",
 		clrPrefix:              "8.0.",
 		frameworkDescPrefix:    ".NET 8.0.",
 		hasBash:                false,
@@ -86,6 +92,7 @@ var dotnetAspNetCoreTargets = []dotnetAspNetCoreTarget{
 		version:                "net9.0",
 		image:                  "mcr.microsoft.com/dotnet/sdk:9.0",
 		tfm:                    "net9.0",
+		targetVersion:          "net8",
 		clrPrefix:              "9.0.",
 		frameworkDescPrefix:    ".NET 9.0.",
 		hasBash:                true,
@@ -97,6 +104,7 @@ var dotnetAspNetCoreTargets = []dotnetAspNetCoreTarget{
 		version:                "net10.0",
 		image:                  "mcr.microsoft.com/dotnet/sdk:10.0",
 		tfm:                    "net10.0",
+		targetVersion:          "net8",
 		clrPrefix:              "10.0.",
 		frameworkDescPrefix:    ".NET 10.0.",
 		hasBash:                true,
@@ -318,7 +326,7 @@ func runDotNetAspNetCoreScenario(
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	gen, err := env.svc.GenerateScriptWithTrafficProfile(ctx, actor, site.ID, "aspnet-core", nil, customTP)
+	gen, err := env.svc.GenerateScriptWithAllOptions(ctx, actor, site.ID, "", "aspnet-core", nil, &scriptgen.DotNetOptions{TargetVersion: target.targetVersion}, customTP)
 	if err != nil {
 		t.Fatalf("GenerateScript(aspnet-core): %v", err)
 	}
@@ -367,7 +375,7 @@ func runDotNetAspNetCoreStreamScenario(
 	if err != nil {
 		t.Fatalf("CreateSite: %v", err)
 	}
-	gen, err := env.svc.GenerateScriptWithTrafficProfile(ctx, actor, site.ID, "aspnet-core", nil, nil)
+	gen, err := env.svc.GenerateScriptWithAllOptions(ctx, actor, site.ID, "", "aspnet-core", nil, &scriptgen.DotNetOptions{TargetVersion: target.targetVersion}, nil)
 	if err != nil {
 		t.Fatalf("GenerateScript(aspnet-core): %v", err)
 	}

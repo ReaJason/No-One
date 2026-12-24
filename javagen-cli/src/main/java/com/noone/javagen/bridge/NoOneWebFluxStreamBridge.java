@@ -11,9 +11,12 @@ import org.springframework.web.reactive.socket.WebSocketSession;
 import org.springframework.web.reactive.socket.server.RequestUpgradeStrategy;
 import org.springframework.web.reactive.socket.server.support.HandshakeWebSocketService;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.FluxSink;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.MonoSink;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
 
@@ -31,6 +34,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 public final class NoOneWebFluxStreamBridge implements InvocationHandler {
@@ -61,7 +65,14 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     private static final int MUX_RAW_BINARY = 13;
     private static final int MUX_DEMAND = 14;
     private static final int MUX_PAUSED = 15;
-    private static final int MUX_STATE_LEN = 16;
+    private static final int MUX_DRAINING = 16;
+    private static final int MUX_STATE_LEN = 17;
+    private static final int WS_SESSION = 0;
+    private static final int WS_MUX = 1;
+    private static final int WS_RESULT = 2;
+    private static final int WS_FINISHED = 3;
+    private static final int WS_INPUT_SUBSCRIPTION = 4;
+    private static final int WS_OUTPUT_SUBSCRIPTION = 5;
 
     private volatile Object connector;
     private volatile boolean shutdown;
@@ -198,6 +209,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             mux[MUX_FORMAT] = format;
             mux[MUX_DEMAND] = new AtomicLong(0L);
             mux[MUX_PAUSED] = Boolean.FALSE;
+            mux[MUX_DRAINING] = Boolean.FALSE;
             Object proxy = java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{Runnable.class}, this);
             mux[MUX_PROXY] = proxy;
             muxStates.put(proxy, mux);
@@ -254,8 +266,8 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     private static int formatStatus(Object[] format) { return ((Number) format[FMT_STATUS]).intValue(); }
 
     private Object[] expandDuplexState(Object[] mux, Object[] format) {
-        Object[] expanded = new Object[MUX_FORMAT + 1];
-        System.arraycopy(mux, 0, expanded, 0, mux.length);
+        Object[] expanded = new Object[MUX_STATE_LEN];
+        System.arraycopy(mux, 0, expanded, 0, Math.min(mux.length, expanded.length));
         expanded[MUX_FORMAT] = format;
         Object proxy = proxy(expanded);
         synchronized (muxStates) {
@@ -459,17 +471,101 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
     }
 
     private Mono<Void> handleWebSocket(WebSocketSession session, Object[] mux) {
+        return Mono.<Void>create(sink -> {
+            Object[] state = new Object[6];
+            state[WS_SESSION] = session;
+            state[WS_MUX] = mux;
+            state[WS_RESULT] = sink;
+            state[WS_FINISHED] = new AtomicBoolean();
+            state[WS_INPUT_SUBSCRIPTION] = Disposables.swap();
+            state[WS_OUTPUT_SUBSCRIPTION] = Disposables.swap();
+            sink.onDispose(() -> disposeWebSocketStream(state));
+            startWebSocketStream(state);
+        });
+    }
+
+    private Mono<Void> feedWebSocketMessage(WebSocketSession session, Object[] mux, WebSocketMessage message) {
+        DataBuffer payload = message.getPayload();
+        boolean releasePayload = !transportReleasesInboundFrames(session);
+        if (message.getType() != WebSocketMessage.Type.BINARY) {
+            if (releasePayload) DataBufferUtils.release(payload);
+            return Mono.empty();
+        }
+        byte[] wire;
+        try {
+            int length = payload.readableByteCount();
+            if (length < MIN_FRAME || length > MAX_FRAME) return Mono.empty();
+            wire = new byte[length];
+            payload.read(wire);
+        } finally {
+            if (releasePayload) DataBufferUtils.release(payload);
+        }
+        return subscribeBlocking(Mono.fromRunnable(() -> feedMux(mux, wire)));
+    }
+
+    private static boolean transportReleasesInboundFrames(WebSocketSession session) {
+        for (Class<?> type = session.getClass(); type != null; type = type.getSuperclass()) {
+            if ("org.springframework.web.reactive.socket.adapter.ReactorNettyWebSocketSession".equals(type.getName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void startWebSocketStream(Object[] state) {
+        WebSocketSession session = (WebSocketSession) state[WS_SESSION];
+        Object[] mux = (Object[]) state[WS_MUX];
+        Mono<Void> input = session.receive()
+                .concatMap(message -> feedWebSocketMessage(session, mux, message))
+                .then();
+        Disposable inputSubscription = input.subscribe(
+                null, error -> failWebSocketStream(state, error), () -> completeWebSocketInput(state));
+        ((Disposable.Swap) state[WS_INPUT_SUBSCRIPTION]).update(inputSubscription);
+        if (((AtomicBoolean) state[WS_FINISHED]).get()) return;
         Flux<WebSocketMessage> outbound = Flux.<WebSocketMessage>create(
-                sink -> attachMux(mux, sink, session.bufferFactory(), true), FluxSink.OverflowStrategy.BUFFER)
-                .doFinally(signal -> closeMux(mux));
-        Mono<Void> input = session.receive().concatMap(message -> {
-            if (message.getType() != WebSocketMessage.Type.BINARY) return Mono.empty();
-            byte[] wire = new byte[message.getPayload().readableByteCount()];
-            message.getPayload().read(wire);
-            if (wire.length < MIN_FRAME || wire.length > MAX_FRAME) return Mono.empty();
-            return subscribeBlocking(Mono.fromRunnable(() -> feedMux(mux, wire)));
-        }).then();
-        return Mono.when(input, session.send(outbound)).doFinally(signal -> closeMux(mux));
+                sink -> attachMux(mux, sink, session.bufferFactory(), true, () -> cancelWebSocketOutput(state)),
+                FluxSink.OverflowStrategy.BUFFER);
+        Disposable outputSubscription = session.send(outbound).subscribe(
+                null, error -> failWebSocketStream(state, error), () -> completeWebSocketOutput(state));
+        ((Disposable.Swap) state[WS_OUTPUT_SUBSCRIPTION]).update(outputSubscription);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void completeWebSocketInput(Object[] state) {
+        if (!((AtomicBoolean) state[WS_FINISHED]).get()) closeMux((Object[]) state[WS_MUX]);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void completeWebSocketOutput(Object[] state) {
+        if (!((AtomicBoolean) state[WS_FINISHED]).compareAndSet(false, true)) return;
+        closeMux((Object[]) state[WS_MUX]);
+        ((Disposable.Swap) state[WS_INPUT_SUBSCRIPTION]).dispose();
+        ((MonoSink<Void>) state[WS_RESULT]).success();
+    }
+
+    @SuppressWarnings("unchecked")
+    private void cancelWebSocketOutput(Object[] state) {
+        if (((AtomicBoolean) state[WS_FINISHED]).get()) return;
+        closeMux((Object[]) state[WS_MUX]);
+        ((Disposable.Swap) state[WS_INPUT_SUBSCRIPTION]).dispose();
+    }
+
+    @SuppressWarnings("unchecked")
+    private void failWebSocketStream(Object[] state, Throwable error) {
+        if (!((AtomicBoolean) state[WS_FINISHED]).compareAndSet(false, true)) return;
+        closeMux((Object[]) state[WS_MUX]);
+        ((Disposable.Swap) state[WS_INPUT_SUBSCRIPTION]).dispose();
+        ((Disposable.Swap) state[WS_OUTPUT_SUBSCRIPTION]).dispose();
+        ((MonoSink<Void>) state[WS_RESULT]).error(error);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void disposeWebSocketStream(Object[] state) {
+        if (!((AtomicBoolean) state[WS_FINISHED]).compareAndSet(false, true)) return;
+        closeMux((Object[]) state[WS_MUX]);
+        ((Disposable.Swap) state[WS_INPUT_SUBSCRIPTION]).dispose();
+        ((Disposable.Swap) state[WS_OUTPUT_SUBSCRIPTION]).dispose();
     }
 
     private Object[] openGrpcMux(boolean grpcWeb) {
@@ -584,6 +680,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         mux[MUX_RAW_BINARY] = Boolean.FALSE;
         mux[MUX_DEMAND] = new AtomicLong(0L);
         mux[MUX_PAUSED] = Boolean.FALSE;
+        mux[MUX_DRAINING] = Boolean.FALSE;
         Object proxy = java.lang.reflect.Proxy.newProxyInstance(getClass().getClassLoader(), new Class[]{Runnable.class}, this);
         mux[MUX_PROXY] = proxy;
         muxStates.put(proxy, mux);
@@ -611,8 +708,12 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             if (closed(mux) || !(sessionId(mux) instanceof String)) return false;
             sessionId = (String) sessionId(mux);
         }
-        return connector.equals(new Object[]{"mux_feed", sessionId, wire,
-                Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
+        try {
+            return connector != null && connector.equals(new Object[]{"mux_feed", sessionId, wire,
+                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
+        } catch (Throwable error) {
+            return false;
+        }
     }
 
     private void closeMux(Object[] mux) {
@@ -632,12 +733,22 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     private void attachMux(Object[] mux, FluxSink<?> sink, org.springframework.core.io.buffer.DataBufferFactory factory,
                            boolean webSocket) {
+        attachMux(mux, sink, factory, webSocket, null);
+    }
+
+    private void attachMux(Object[] mux, FluxSink<?> sink, org.springframework.core.io.buffer.DataBufferFactory factory,
+                           boolean webSocket, Runnable webSocketCancel) {
         if (sink == null) return;
         synchronized (mux) {
             mux[MUX_BUFFER_FACTORY] = factory;
             if (webSocket) mux[MUX_WEBSOCKET_SINK] = sink;
             else mux[MUX_HTTP_SINK] = sink;
         }
+        sink.onCancel(() -> {
+            if (webSocket && webSocketCancel != null) webSocketCancel.run();
+            else closeMux(mux);
+        });
+        if (!webSocket) sink.onDispose(() -> closeMux(mux));
         sink.onRequest(n -> {
             AtomicLong demand = (AtomicLong) mux[MUX_DEMAND];
             if (demand != null && n > 0) {
@@ -650,62 +761,106 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             }
             drainMux(mux);
         });
-        sink.onCancel(() -> closeMux(mux));
-        sink.onDispose(() -> closeMux(mux));
         drainMux(mux);
     }
 
     @SuppressWarnings("unchecked")
     private void drainMux(Object[] mux) {
-        boolean resumeWritable = false;
-        String sid = null;
         synchronized (mux) {
-            FluxSink<org.reactivestreams.Publisher<DataBuffer>> httpSink =
-                    (FluxSink<org.reactivestreams.Publisher<DataBuffer>>) mux[MUX_HTTP_SINK];
-            FluxSink<WebSocketMessage> webSocketSink = (FluxSink<WebSocketMessage>) mux[MUX_WEBSOCKET_SINK];
-            if (httpSink == null && webSocketSink == null) return;
-            AtomicLong demand = (AtomicLong) mux[MUX_DEMAND];
-            ArrayDeque<Object> pending = pending(mux);
-            while (!pending.isEmpty()) {
-                Object head = pending.peek();
-                if (head instanceof byte[] && demand != null && demand.get() <= 0L) {
-                    break;
-                }
-                Object item = pending.poll();
-                if (item instanceof byte[]) {
-                    if (demand != null && demand.get() != Long.MAX_VALUE) demand.decrementAndGet();
-                    byte[] frame = (byte[]) item;
-                    if (webSocketSink != null) {
-                        webSocketSink.next(new WebSocketMessage(WebSocketMessage.Type.BINARY,
-                                ((org.springframework.core.io.buffer.DataBufferFactory) mux[MUX_BUFFER_FACTORY]).wrap(frame)));
-                    } else {
-                        org.springframework.core.io.buffer.DataBufferFactory factory =
-                                (org.springframework.core.io.buffer.DataBufferFactory) mux[MUX_BUFFER_FACTORY];
-                        byte[] outBytes;
-                        if (mux.length > MUX_FORMAT && format(mux) != null) {
-                            outBytes = Boolean.TRUE.equals(mux[MUX_RAW_BINARY]) ? frame : sseRecord(frame, format(mux));
-                        } else {
-                            outBytes = lengthRecord(frame, grpc(mux));
-                        }
-                        httpSink.next(Mono.just(factory.wrap(outBytes)));
-                    }
-                } else if (httpSink != null) {
-                    if (grpcWeb(mux)) {
-                        org.springframework.core.io.buffer.DataBufferFactory factory =
-                                (org.springframework.core.io.buffer.DataBufferFactory) mux[MUX_BUFFER_FACTORY];
-                        httpSink.next(Mono.just(factory.wrap(grpcWebTrailer(status(mux)))));
-                    }
-                    httpSink.complete();
-                } else webSocketSink.complete();
-            }
-            if (Boolean.TRUE.equals(mux[MUX_PAUSED]) && pending.size() <= BACKPRESSURE_LOW) {
-                mux[MUX_PAUSED] = Boolean.FALSE;
-                resumeWritable = true;
-                sid = sessionId(mux) instanceof String ? (String) sessionId(mux) : null;
-            }
+            if (Boolean.TRUE.equals(mux[MUX_DRAINING])
+                    || (mux[MUX_HTTP_SINK] == null && mux[MUX_WEBSOCKET_SINK] == null)) return;
+            mux[MUX_DRAINING] = Boolean.TRUE;
         }
-        if (resumeWritable && sid != null && connector != null) {
-            try { connector.equals(new Object[]{"mux_writable", sid, Boolean.TRUE}); } catch (Throwable ignored) { }
+        while (true) {
+            FluxSink<org.reactivestreams.Publisher<DataBuffer>> httpSink = null;
+            FluxSink<WebSocketMessage> webSocketSink = null;
+            org.springframework.core.io.buffer.DataBufferFactory factory = null;
+            byte[] trailerRecord = null;
+            Object item = null;
+            boolean terminal = false;
+            boolean stopped = false;
+            boolean resumeWritable = false;
+            String sid = null;
+            synchronized (mux) {
+                httpSink = (FluxSink<org.reactivestreams.Publisher<DataBuffer>>) mux[MUX_HTTP_SINK];
+                webSocketSink = (FluxSink<WebSocketMessage>) mux[MUX_WEBSOCKET_SINK];
+                if (httpSink == null && webSocketSink == null) {
+                    mux[MUX_DRAINING] = Boolean.FALSE;
+                    stopped = true;
+                } else {
+                    ArrayDeque<Object> pending = pending(mux);
+                    if (Boolean.TRUE.equals(mux[MUX_PAUSED]) && pending.size() <= BACKPRESSURE_LOW) {
+                        mux[MUX_PAUSED] = Boolean.FALSE;
+                        resumeWritable = true;
+                        sid = sessionId(mux) instanceof String ? (String) sessionId(mux) : null;
+                    }
+                    Object head = pending.peek();
+                    AtomicLong demand = (AtomicLong) mux[MUX_DEMAND];
+                    if (head == null) {
+                        mux[MUX_DRAINING] = Boolean.FALSE;
+                        stopped = true;
+                    } else if (head instanceof byte[]) {
+                        long requested = demand == null ? Long.MAX_VALUE : demand.get();
+                        if (requested <= 0L) {
+                            mux[MUX_DRAINING] = Boolean.FALSE;
+                            stopped = true;
+                        } else {
+                            item = pending.poll();
+                            if (demand != null && requested != Long.MAX_VALUE) demand.decrementAndGet();
+                            factory = (org.springframework.core.io.buffer.DataBufferFactory) mux[MUX_BUFFER_FACTORY];
+                        }
+                    } else {
+                        item = pending.poll();
+                        terminal = true;
+                        if (httpSink != null && grpcWeb(mux)) {
+                            factory = (org.springframework.core.io.buffer.DataBufferFactory) mux[MUX_BUFFER_FACTORY];
+                            trailerRecord = grpcWebTrailer(status(mux));
+                        }
+                    }
+                }
+            }
+            if (resumeWritable && sid != null && connector != null) {
+                try { connector.equals(new Object[]{"mux_writable", sid, Boolean.TRUE}); } catch (Throwable ignored) { }
+            }
+            if (stopped) return;
+            if (terminal) {
+                try {
+                    if (webSocketSink != null) webSocketSink.complete();
+                    else {
+                        if (trailerRecord != null) httpSink.next(Mono.just(factory.wrap(trailerRecord)));
+                        httpSink.complete();
+                    }
+                } finally {
+                    synchronized (mux) {
+                        mux[MUX_DRAINING] = Boolean.FALSE;
+                    }
+                }
+                return;
+            }
+            try {
+                byte[] frame = (byte[]) item;
+                if (webSocketSink != null) {
+                    webSocketSink.next(new WebSocketMessage(WebSocketMessage.Type.BINARY, factory.wrap(frame)));
+                } else {
+                    byte[] outBytes;
+                    if (mux.length > MUX_FORMAT && format(mux) != null) {
+                        outBytes = Boolean.TRUE.equals(mux[MUX_RAW_BINARY]) ? frame : sseRecord(frame, format(mux));
+                    } else {
+                        outBytes = lengthRecord(frame, grpc(mux));
+                    }
+                    httpSink.next(Mono.just(factory.wrap(outBytes)));
+                }
+            } catch (Throwable error) {
+                try {
+                    if (webSocketSink != null) webSocketSink.error(error);
+                    else httpSink.error(error);
+                } finally {
+                    synchronized (mux) {
+                        mux[MUX_DRAINING] = Boolean.FALSE;
+                    }
+                }
+                return;
+            }
         }
     }
 
@@ -776,7 +931,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             boolean pauseWritable = false;
             String sid = null;
             synchronized (mux) {
-                if (closed(mux)) return false;
+                if (closed(mux) || outputClosed(mux)) return false;
                 ArrayDeque<Object> q = pending(mux);
                 q.add(command[1]);
                 if (!Boolean.TRUE.equals(mux[MUX_PAUSED]) && q.size() >= BACKPRESSURE_HIGH) {

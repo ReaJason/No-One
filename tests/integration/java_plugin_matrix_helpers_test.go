@@ -1370,9 +1370,20 @@ func assertJavaMatrixMemoryDump(t *testing.T, ctx context.Context, env *testEnv,
 		defer cancel()
 		_, _ = env.svc.FileDelete(cleanCtx, actor, siteID, fsmanager.DeleteRequest{Path: path, AllowedRoots: roots})
 	})
+	info, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDMemoryDump, map[string]string{"action": "info"}, 15000)
+	if err != nil || info.Result["ok"] != "1" || info.Result["heap_used"] == "" {
+		t.Fatalf("memory dump info failed: resp=%+v err=%v", info, err)
+	}
 	resp, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDMemoryDump, map[string]string{
 		"action": "dump", "path": path, "live": "0", "overwrite": "1", "allowed_roots": "/tmp",
 	}, 180000)
+	if err == nil && resp != nil && resp.Result["ok"] == "0" && resp.Result["error_code"] == "unsupported_jvm" {
+		vmName := strings.ToLower(info.Result["vm_name"])
+		if strings.Contains(vmName, "openj9") || strings.Contains(vmName, "j9") {
+			t.Logf("skipping HotSpot HPROF dump check on non-HotSpot JVM (%s): %s", info.Result["vm_name"], resp.Result["error_message"])
+			return
+		}
+	}
 	if err != nil || resp.Result["ok"] != "1" || resp.Result["path"] != path || resp.Result["file_size"] == "" || resp.Result["file_size"] == "0" {
 		t.Fatalf("memory dump unexpected result: resp=%+v err=%v", resp, err)
 	}
@@ -1382,10 +1393,6 @@ func assertJavaMatrixMemoryDump(t *testing.T, ctx context.Context, env *testEnv,
 	}
 	if !strings.HasPrefix(string(header.Content), "JAVA PROFILE") {
 		t.Fatalf("memory dump file does not start with hprof header: %q", string(header.Content))
-	}
-	info, err := env.svc.ExecBuiltinPlugin(ctx, actor, siteID, assets.PluginIDMemoryDump, map[string]string{"action": "info"}, 15000)
-	if err != nil || info.Result["ok"] != "1" || info.Result["heap_used"] == "" {
-		t.Fatalf("memory dump info failed: resp=%+v err=%v", info, err)
 	}
 }
 

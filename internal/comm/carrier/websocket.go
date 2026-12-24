@@ -53,12 +53,19 @@ func (c *WebSocketCarrier) MaxFrameBytes() int {
 }
 
 func (c *WebSocketCarrier) dialRaw(ctx context.Context) (mux.FrameTransport, error) {
+	return c.dialRawWithSuite(ctx, primaryCipherSuite(c.cfg.PreferredSuites))
+}
+
+func (c *WebSocketCarrier) dialRawWithSuite(ctx context.Context, suite envelope.CipherSuite) (mux.FrameTransport, error) {
 	u, err := parseWebSocketEndpointURL(c.routes.Pick(ctx))
 	if err != nil {
 		return nil, err
 	}
 
-	authVal, err := buildUpgradeAuthValue(c.cfg.Keys, c.cfg.EndpointID, primaryCipherSuite(c.cfg.PreferredSuites), time.Now())
+	if !envelope.ValidCipherSuite(suite) {
+		suite = primaryCipherSuite(c.cfg.PreferredSuites)
+	}
+	authVal, err := buildUpgradeAuthValue(c.cfg.Keys, c.cfg.EndpointID, suite, time.Now())
 	if err != nil {
 		return nil, err
 	}

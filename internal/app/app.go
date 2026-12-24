@@ -6673,12 +6673,15 @@ func (s *Service) ExecBuiltinPlugin(ctx context.Context, actor Actor, siteID, pl
 		return nil, err
 	}
 	if _, err := s.LoadSitePlugin(ctx, actor, siteID, LoadSitePluginInput{BuiltinID: pid}); err != nil {
-		return nil, err
+		if se, ok := errors.AsType[*session.SessionError](err); !ok || se.Code != session.ErrCodeCacheUnsupported {
+			return nil, err
+		}
 	}
 	if timeoutMS == 0 {
 		timeoutMS = builtinPluginExecDefaultTimeoutMS(pid)
 	}
 	return s.ExecSitePlugin(ctx, actor, siteID, ExecSitePluginInput{
+		BuiltinID: pid,
 		PluginID:  pid,
 		PluginVer: ver,
 		Cache:     true,

@@ -1540,7 +1540,7 @@ function recon_main($action, $args) {
 return function ($action, $args) {
     if ($action === 'close') return array();
     if ($action === 'exec') {
-        $a = (is_array($args) && isset($args['a'])) ? strval($args['a']) : '';
+        $a = recon_arg_str($args, 'a', '');
         return recon_main($a, $args);
     }
     return array('ok' => '0', 'error_code' => 'invalid_action', 'error_message' => 'unsupported action ' . $action);
