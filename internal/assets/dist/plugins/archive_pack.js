@@ -1040,9 +1040,15 @@ function readEntryPayload(fd, entry, maxBytes, passwordBuf) {
       if (e && e.code === 'ERR_BUFFER_TOO_LARGE') {
         return { err: errOut('payload_too_large', 'decompressed data exceeds max_total_bytes limit') };
       }
+      if (entry.encrypted) {
+        return { err: errOut('invalid_password', 'incorrect archive password for ' + entry.name) };
+      }
       return { err: errOut('corrupt_archive', 'failed to inflate entry ' + entry.name + ': ' + (e ? e.message : 'invalid deflate stream')) };
     }
     if (raw.length !== entry.uncompSize) {
+      if (entry.encrypted) {
+        return { err: errOut('invalid_password', 'incorrect archive password for ' + entry.name) };
+      }
       return { err: errOut('corrupt_archive', 'inflated size mismatch for ' + entry.name) };
     }
   } else {
@@ -1050,6 +1056,9 @@ function readEntryPayload(fd, entry, maxBytes, passwordBuf) {
   }
   const actualCrc = crc32Update(0, raw, raw.length);
   if (actualCrc !== entry.crc32) {
+    if (entry.encrypted) {
+      return { err: errOut('invalid_password', 'incorrect archive password for ' + entry.name) };
+    }
     return { err: errOut('corrupt_archive', 'CRC-32 mismatch for ' + entry.name) };
   }
   return { data: raw };

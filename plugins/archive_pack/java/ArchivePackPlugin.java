@@ -2007,7 +2007,7 @@ public final class ArchivePackPlugin {
                     try {
                         inflated = inflater.inflate(outBuf);
                     } catch (Throwable dt) {
-                        setErr(out, "corrupt_archive", "failed to inflate entry " + name + ": " + describeError(dt));
+                        setErr(out, "invalid_password", "incorrect archive password for " + name);
                         return -1L;
                     }
                     if (inflated > 0) {
@@ -2019,14 +2019,14 @@ public final class ArchivePackPlugin {
                         crc.update(outBuf, 0, inflated);
                         dst.write(outBuf, 0, inflated);
                     } else if (inflater.needsDictionary()) {
-                        setErr(out, "corrupt_archive", "deflate entry requires preset dictionary: " + name);
+                        setErr(out, "invalid_password", "incorrect archive password for " + name);
                         return -1L;
                     } else if (inflater.needsInput() && rem <= 0L) {
                         break;
                     }
                 }
                 if (totalOut != uncompSize) {
-                    setErr(out, "corrupt_archive", "inflated size mismatch for " + name);
+                    setErr(out, "invalid_password", "incorrect archive password for " + name);
                     return -1L;
                 }
             } finally {
@@ -2038,7 +2038,7 @@ public final class ArchivePackPlugin {
         }
 
         if ((crc.getValue() & 0xFFFFFFFFL) != (expectedCrc & 0xFFFFFFFFL)) {
-            setErr(out, "corrupt_archive", "CRC-32 mismatch for " + name);
+            setErr(out, "invalid_password", "incorrect archive password for " + name);
             return -1L;
         }
         return totalOut;

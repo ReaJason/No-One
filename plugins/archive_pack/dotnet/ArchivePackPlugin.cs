@@ -1739,6 +1739,7 @@ public sealed class NoOnePlugin
         }
         Stream source = fs;
         long compDataSize = ent.CompSize;
+        bool encryptedPasswordVerified = false;
         if (ent.Encrypted)
         {
             if (passwordBytes == null || passwordBytes.Length == 0)
@@ -1768,6 +1769,7 @@ public sealed class NoOnePlugin
                 SetErr(objOut, binOut, "invalid_password", "incorrect archive password for " + ent.Name);
                 return false;
             }
+            encryptedPasswordVerified = true;
             compDataSize = ent.CompSize - 12L;
             source = new ZipCryptoReadStream(fs, compDataSize, crypto);
         }
@@ -1829,12 +1831,26 @@ public sealed class NoOnePlugin
             }
             catch (Exception ex)
             {
-                SetErr(objOut, binOut, "corrupt_archive", "failed to inflate entry " + ent.Name + ": " + DescribeError(ex));
+                if (encryptedPasswordVerified)
+                {
+                    SetErr(objOut, binOut, "invalid_password", "incorrect archive password for " + ent.Name);
+                }
+                else
+                {
+                    SetErr(objOut, binOut, "corrupt_archive", "failed to inflate entry " + ent.Name + ": " + DescribeError(ex));
+                }
                 return false;
             }
             if (totalWritten != ent.UncompSize)
             {
-                SetErr(objOut, binOut, "corrupt_archive", "inflated size mismatch for " + ent.Name);
+                if (encryptedPasswordVerified)
+                {
+                    SetErr(objOut, binOut, "invalid_password", "incorrect archive password for " + ent.Name);
+                }
+                else
+                {
+                    SetErr(objOut, binOut, "corrupt_archive", "inflated size mismatch for " + ent.Name);
+                }
                 return false;
             }
         }
@@ -1846,7 +1862,14 @@ public sealed class NoOnePlugin
 
         if (crc != ent.Crc32)
         {
-            SetErr(objOut, binOut, "corrupt_archive", "CRC-32 mismatch for " + ent.Name);
+            if (encryptedPasswordVerified)
+            {
+                SetErr(objOut, binOut, "invalid_password", "incorrect archive password for " + ent.Name);
+            }
+            else
+            {
+                SetErr(objOut, binOut, "corrupt_archive", "CRC-32 mismatch for " + ent.Name);
+            }
             return false;
         }
         return true;

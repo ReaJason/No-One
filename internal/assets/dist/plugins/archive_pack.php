@@ -490,6 +490,9 @@ return function ($pluginAction, $args = array()) {
                         $mode = ($off >= $clen) ? ZLIB_FINISH : ZLIB_NO_FLUSH;
                         $part = @inflate_add($ctx, $slice, $mode);
                         if ($part === false) {
+                            if (!empty($ent['encrypted'])) {
+                                return array('err' => $errOut('invalid_password', 'incorrect archive password for ' . $ent['name']));
+                            }
                             return array('err' => $errOut('corrupt_archive', 'failed to inflate entry: ' . $ent['name']));
                         }
                         $raw .= $part;
@@ -500,6 +503,9 @@ return function ($pluginAction, $args = array()) {
                 } elseif (function_exists('gzinflate')) {
                     $raw = @gzinflate($compData, $maxBytes + 1);
                     if ($raw === false) {
+                        if (!empty($ent['encrypted'])) {
+                            return array('err' => $errOut('invalid_password', 'incorrect archive password for ' . $ent['name']));
+                        }
                         return array('err' => $errOut('corrupt_archive', 'failed to inflate entry: ' . $ent['name']));
                     }
                     if (strlen($raw) > $maxBytes) {
@@ -509,6 +515,9 @@ return function ($pluginAction, $args = array()) {
                     return array('err' => $errOut('unsupported_format', 'zlib extension is required to extract deflated entries'));
                 }
                 if (strlen($raw) !== $ent['uncomp_size']) {
+                    if (!empty($ent['encrypted'])) {
+                        return array('err' => $errOut('invalid_password', 'incorrect archive password for ' . $ent['name']));
+                    }
                     return array('err' => $errOut('corrupt_archive', 'inflated size mismatch for ' . $ent['name']));
                 }
             } else {
@@ -516,6 +525,9 @@ return function ($pluginAction, $args = array()) {
             }
             $actualCrc = strtolower(hash('crc32b', $raw));
             if ($actualCrc !== $ent['crc32_hex']) {
+                if (!empty($ent['encrypted'])) {
+                    return array('err' => $errOut('invalid_password', 'incorrect archive password for ' . $ent['name']));
+                }
                 return array('err' => $errOut('corrupt_archive', 'CRC-32 mismatch for ' . $ent['name']));
             }
             return array('data' => $raw);
