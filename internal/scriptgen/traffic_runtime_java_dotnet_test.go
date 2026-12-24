@@ -1317,7 +1317,7 @@ func TestDotNetAspNetCoreRealRuntimeEndToEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 		fmt.Fprintf(&branchCode, `app.Map("/p%d", branch => {
-    NoOne.Management.P%d.NoOneManagementExtensions.UseNoOneManagement(branch);
+    branch.Use(next => NoOne.Management.P%d.NoOneManagementExtensions.UseNoOneManagement(next));
     branch.Run(DownstreamHandler);
 });
 `, i, i)

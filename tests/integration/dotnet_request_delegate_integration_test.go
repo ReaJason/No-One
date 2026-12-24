@@ -67,7 +67,7 @@ namespace RequestDelegateHostApp
 
             RequestDelegate business = BusinessAsync;
             string mode = args.Length > 0 ? args[0] : "single";
-            RequestDelegate pipeline = BuildPipeline(app.Services, business, mode);
+            RequestDelegate pipeline = BuildPipeline(business, mode);
             app.Run(pipeline);
 
             await app.StartAsync();
@@ -77,23 +77,14 @@ namespace RequestDelegateHostApp
             await app.WaitForShutdownAsync();
         }
 
-        private static RequestDelegate BuildPipeline(IServiceProvider services, RequestDelegate business, string mode)
+        private static RequestDelegate BuildPipeline(RequestDelegate business, string mode)
         {
-            if (string.Equals(mode, "explicit", StringComparison.Ordinal))
+            RequestDelegate pipeline = business.UseNoOneManagement();
+            if (!string.Equals(mode, "nested", StringComparison.Ordinal))
             {
-                var explicitBuilder = new ApplicationBuilder(services);
-                explicitBuilder.UseNoOneManagement();
-                explicitBuilder.Run(business);
-                return explicitBuilder.Build();
+                return pipeline;
             }
-            if (!string.Equals(mode, "coexistent", StringComparison.Ordinal))
-            {
-                return business.UseNoOneManagement();
-            }
-            var builder = new ApplicationBuilder(services);
-            builder.UseNoOneManagement();
-            builder.Run(business);
-            return builder.Build().UseNoOneManagement();
+            return pipeline.UseNoOneManagement();
         }
 
         private static async Task BusinessAsync(HttpContext context)
@@ -179,8 +170,8 @@ namespace RequestDelegateHostApp
             app.UseWebSockets();
 
             RequestDelegate business = context => BusinessAsync(context, countMode);
-            string pipelineMode = countMode ? "coexistent" : mode;
-            RequestDelegate pipeline = BuildPipeline(app.Services, business, pipelineMode);
+            string pipelineMode = countMode ? "nested" : mode;
+            RequestDelegate pipeline = BuildPipeline(business, pipelineMode);
             app.Run(pipeline);
 
             await app.StartAsync();
@@ -190,23 +181,14 @@ namespace RequestDelegateHostApp
             await app.WaitForShutdownAsync();
         }
 
-        private static RequestDelegate BuildPipeline(IServiceProvider services, RequestDelegate business, string mode)
+        private static RequestDelegate BuildPipeline(RequestDelegate business, string mode)
         {
-            if (string.Equals(mode, "explicit", StringComparison.Ordinal))
+            RequestDelegate pipeline = business.UseNoOneManagement();
+            if (!string.Equals(mode, "nested", StringComparison.Ordinal))
             {
-                var explicitBuilder = new ApplicationBuilder(services);
-                explicitBuilder.UseNoOneManagement();
-                explicitBuilder.Run(business);
-                return explicitBuilder.Build();
+                return pipeline;
             }
-            if (!string.Equals(mode, "coexistent", StringComparison.Ordinal))
-            {
-                return business.UseNoOneManagement();
-            }
-            var builder = new ApplicationBuilder(services);
-            builder.UseNoOneManagement();
-            builder.Run(business);
-            return builder.Build().UseNoOneManagement();
+            return pipeline.UseNoOneManagement();
         }
 
         private static async Task BusinessAsync(HttpContext context, bool countMode)
@@ -346,14 +328,14 @@ func TestDotNetAspNetCoreBuiltinRequestDelegateWrapperIntegration(t *testing.T) 
 		postConnectPostBody: bytes.Repeat([]byte{0x44}, 96),
 	})
 
-	t.Run("coexistent_deduplicates_connector_execution", func(t *testing.T) {
+	t.Run("nested_wrappers_deduplicate_connector_execution", func(t *testing.T) {
 		baseURL, _ := startDotNetRequestDelegateHost(t, ctx, dotnetBin, hostDLL, nil, "count")
 		if got := readRequestDelegateCount(t, baseURL); got != "0" {
 			t.Fatalf("initial connector frame calls = %q, want 0", got)
 		}
 		assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodPost, bytes.Repeat([]byte{0x45}, 96))
 		if got := readRequestDelegateCount(t, baseURL); got != "1" {
-			t.Fatalf("connector frame calls after coexistent mounting = %q, want 1", got)
+			t.Fatalf("connector frame calls after nested wrapping = %q, want 1", got)
 		}
 	})
 }
@@ -390,7 +372,7 @@ func runDotNetRequestDelegateIntegration(
 	t.Helper()
 	actor := app.AdminActor()
 	expect := dotNetNet8RequestDelegateExpectation()
-	for _, mode := range []string{"single", "explicit", "coexistent"} {
+	for _, mode := range []string{"single", "nested"} {
 		t.Run(mode, func(t *testing.T) {
 			baseURL, logs := startDotNetRequestDelegateHost(t, ctx, dotnetBin, testCase.hostDLL, testCase.hostEnv, mode)
 			assertDotNetRequestDelegateBusinessProbe(t, baseURL, http.MethodGet, nil)

@@ -755,12 +755,12 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 var app = builder.Build();
 app.UseWebSockets();
-app.UseNoOneManagement();
-app.Run(async context =>
+RequestDelegate business = async context =>
 {
     context.Response.Headers["X-Downstream"] = "reached";
     await context.Response.WriteAsync("business");
-});
+};
+app.Run(business.UseNoOneManagement());
 await app.StartAsync();
 var server = app.Services.GetRequiredService<IServer>();
 var addresses = server.Features.Get<IServerAddressesFeature>().Addresses.ToArray();
