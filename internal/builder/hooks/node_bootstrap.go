@@ -1,6 +1,8 @@
 package hooks
 
-const nodeBootstrapTemplate = `
+import "strings"
+
+const nodeBootstrapBase = `
 const crypto=require('crypto'),vm=require('vm'),zlib=require('zlib'),identity=Buffer.from(NOONE_PSK_HEX,'hex'),siteID=Buffer.from(baseID,'hex'),replay=new Set(),transfers=new Map(),bootID=crypto.randomBytes(8),done=Buffer.from('NNBS\x04\x01\x00\x00','latin1'),hmac=crypto.createHmac;
 function nnHMAC(k,d){return hmac('sha256',k).update(d).digest();}
 function nnDerive(l){return nnHMAC(prk,'nnep4/'+l+'\x01');}
@@ -37,6 +39,30 @@ const ct=nnCTR(keys.eEnc,n,p);return Buffer.concat([h,ct,hmac('sha256',keys.eMac
 }
 function nnError(r,c){return nnSeal(r,49,Buffer.from('NNBS\x04\xff'+c,'latin1'));}
 function nnInvalid(r){return nnError(r,'chunk_invalid');}
+//@@NN_ANY_BEGIN
+function nnChallenge(r){const p=Buffer.alloc(24);p.write('NNBS\x04',0,'latin1');p[5]=3;p[6]=5;p.writeUInt32BE(262144,12);bootID.copy(p,16);return nnSeal(r,49,p);}
+function nnEvict(){const ts=Date.now();for(const [id,c] of transfers)if(ts-c.touched>60000)transfers.delete(id);return ts;}
+//@@NN_END
+//@@NN_RESP_BEGIN
+function nnStashResp(w){
+const ts=nnEvict();if(transfers.size>=8)transfers.delete(transfers.keys().next().value);
+const id=crypto.randomBytes(8);transfers.set('r:'+id.toString('hex'),{resp:w,touched:ts});
+const slice=w.subarray(0,Math.min(1800,w.length)),plain=Buffer.alloc(22+slice.length);
+plain.write('NNBS\x04\x04',0,'latin1');id.copy(plain,6);plain.writeUInt32BE(w.length,14);plain.writeUInt32BE(0,18);slice.copy(plain,22);
+return nnSeal({mode:0,suite:w[4]||1,worker:w.subarray(20,24),nonce:w.subarray(24,36),traceID:w.subarray(36,48)},33,plain);
+}
+function nnPullResp(r){
+if(!connector)return nnChallenge(r);
+const p=r.plain;if(p.length!==18)return nnInvalid(r);
+const ts=nnEvict(),k='r:'+p.toString('hex',6,14),off=p.readUInt32BE(14),tr=transfers.get(k);
+if(!tr||!tr.resp||off>=tr.resp.length)return nnInvalid(r);
+const end=Math.min(off+1800,tr.resp.length),slice=tr.resp.subarray(off,end);
+tr.touched=ts;if(end>=tr.resp.length)transfers.delete(k);
+const plain=Buffer.alloc(22+slice.length);
+plain.write('NNBS\x04\x04',0,'latin1');p.copy(plain,6,6,14);plain.writeUInt32BE(tr.resp.length,14);plain.writeUInt32BE(off,18);slice.copy(plain,22);
+return nnSeal(r,33,plain);
+}
+//@@NN_END
 function nnCore(raw,eph){
 const rec={exports:{}};
 new vm.Script('(function(module,exports,require){'+raw.toString('utf8')+'\n})',{filename:'noone:connector'}).runInThisContext({timeout:2000})(rec,rec.exports,require);
@@ -74,11 +100,50 @@ if(!raw)return nnError(r,'digest_mismatch');
 connector=nnCore(raw,false);
 return nnSeal(r,33,done);
 }
+//@@NN_REQ_BEGIN
+async function nnFrameChunk(r,st){
+if(!connector)return nnChallenge(r);
+const ts=nnEvict(),k='f:'+st.id;
+let tr=transfers.get(k);
+if(!tr){if(st.index!==0||transfers.size>=8)return nnInvalid(r);tr={chunks:new Array(st.total),stage:st,touched:ts};transfers.set(k,tr);}
+const ex=tr.stage;
+if(ex.total!==st.total||ex.totalLength!==st.totalLength||!ex.digest.equals(st.digest)||tr.chunks[st.index]){transfers.delete(k);return nnInvalid(r);}
+tr.chunks[st.index]=st.payload;tr.touched=ts;
+if(st.index+1<st.total){const nx=Buffer.from('NNBS\x04\x00\x00\x00','latin1');nx.writeUInt16BE(st.index+1,6);return nnSeal(r,33,nx);}
+transfers.delete(k);
+for(let i=0;i<st.total;i++)if(!tr.chunks[i])return nnInvalid(r);
+const all=Buffer.concat(tr.chunks);
+if(all.length!==st.totalLength)return nnInvalid(r);
+if(!crypto.timingSafeEqual(crypto.createHash('sha256').update(all).digest(),st.digest))return nnError(r,'digest_mismatch');
+const out=await connector.handleInboundFrameAsync(all,now());
+return out||nnError(r,'exec_failed');
+}
+//@@NN_END
 function nnStage(r){
 const p=r.plain;
+//@@NN_RESP_BEGIN
+if(p.length>=6&&p.toString('latin1',0,5)==='NNBS\x04'&&p[5]===4)return nnPullResp(r);
+//@@NN_END
 if(p.length<56||p.toString('latin1',0,5)!=='NNBS\x04')return nnInvalid(r);
 const op=p[5],st={compressed:p[6]===1,id:p.toString('hex',8,16),index:p.readUInt16BE(16),total:p.readUInt16BE(18),totalLength:p.readUInt32BE(20),digest:p.subarray(24,56),payload:p.subarray(56)};
+//@@NN_REQ_BEGIN
+if(op===3){
+if(st.total<1||st.total>300||st.index>=st.total||st.totalLength<64||st.totalLength>524288||p[6]!==0||p[7]!==0)return nnInvalid(r);
+try{return await nnFrameChunk(r,st);}catch(_){transfers.delete('f:'+st.id);return nnError(r,'exec_failed');}
+}
+//@@NN_END
 if(st.total<1||st.total>64||st.index>=st.total||st.totalLength>262144||p[7]!==0||op!==1&&op!==2||st.total!==1&&op===2)return nnInvalid(r);
 try{return op===2?nnInline(r,st):nnChunk(r,st);}catch(_){transfers.delete(st.id);return nnError(r,'load_failed');}
 }
 `
+
+func nodeBootstrapFor(needReqChunk, needRespPull bool) string {
+	source := renderBootstrapTemplate(nodeBootstrapBase, needReqChunk, needRespPull)
+	if needReqChunk {
+		source = strings.Replace(source, "function nnStage(r){", "async function nnStage(r){", 1)
+	}
+	if needReqChunk || needRespPull {
+		source = strings.Replace(source, "transfers.size>=4", "transfers.size>=8", 1)
+	}
+	return source
+}

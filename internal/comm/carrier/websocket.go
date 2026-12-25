@@ -65,53 +65,75 @@ func (c *WebSocketCarrier) dialRaw(ctx context.Context) (mux.FrameTransport, err
 	return c.dialRawWithSuite(ctx, primaryCipherSuite(c.cfg.PreferredSuites))
 }
 
-func (c *WebSocketCarrier) dialRawWithSuite(ctx context.Context, suite envelope.CipherSuite) (mux.FrameTransport, error) {
-	u, err := parseWebSocketEndpointURL(c.routes.Pick(ctx))
-	if err != nil {
-		return nil, err
-	}
+const maxLBWebSocketDialAttempts = 6
 
+func (c *WebSocketCarrier) isLoadBalancerDialMiss(statusCode int) bool {
+	if statusCode == http.StatusOK || statusCode == http.StatusNotFound {
+		return true
+	}
+	if c.cfg.TrafficProfile != nil {
+		fb := c.cfg.TrafficProfile.Normalized().Response.FallbackStatus
+		if fb > 0 && statusCode == fb && fb != http.StatusBadRequest && fb != http.StatusForbidden && fb != http.StatusUnauthorized {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *WebSocketCarrier) dialRawWithSuite(ctx context.Context, suite envelope.CipherSuite) (mux.FrameTransport, error) {
 	if !envelope.ValidCipherSuite(suite) {
 		suite = primaryCipherSuite(c.cfg.PreferredSuites)
 	}
-	authVal, err := buildUpgradeAuthValue(c.cfg.Keys, c.cfg.EndpointID, suite, time.Now())
-	if err != nil {
-		return nil, err
-	}
-
-	q := u.Query()
-	hdrs := http.Header{}
-	applyProfileGateHeadersAndQuery(hdrs, q, c.cfg)
-	hdrs.Set(UpgradeAuthHeader, authVal)
-	u.RawQuery = q.Encode()
-
-	tlsfp.EnsureRequestUserAgent(hdrs, c.stack.UAFamily())
 	client := c.stack.HTTPClient(false)
 
-	conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
-		HTTPClient: client,
-		HTTPHeader: hdrs,
-	})
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
-	if err != nil {
+	var lastErr error
+	for attempt := range maxLBWebSocketDialAttempts {
+		u, err := parseWebSocketEndpointURL(c.routes.Pick(ctx))
+		if err != nil {
+			return nil, err
+		}
+		authVal, err := buildUpgradeAuthValue(c.cfg.Keys, c.cfg.EndpointID, suite, time.Now())
+		if err != nil {
+			return nil, err
+		}
+
+		q := u.Query()
+		hdrs := http.Header{}
+		applyProfileGateHeadersAndQuery(hdrs, q, c.cfg)
+		hdrs.Set(UpgradeAuthHeader, authVal)
+		u.RawQuery = q.Encode()
+
+		tlsfp.EnsureRequestUserAgent(hdrs, c.stack.UAFamily())
+
+		conn, resp, err := websocket.Dial(ctx, u.String(), &websocket.DialOptions{
+			HTTPClient: client,
+			HTTPHeader: hdrs,
+		})
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if err == nil {
+			var onClose func()
+			if c.ownsStack {
+				onClose = c.stack.CloseIdleConnections
+			}
+			return newWebSocketFrameTransport(conn, "session closed", onClose), nil
+		}
 		if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
-			return nil, &TransportError{
+			lastErr = &TransportError{
 				Code:       ErrCodeUpgradeRejected,
 				HTTPStatus: resp.StatusCode,
 				Message:    fmt.Sprintf("websocket upgrade rejected with HTTP %d", resp.StatusCode),
 				Err:        err,
 			}
+			if ctx.Err() == nil && c.isLoadBalancerDialMiss(resp.StatusCode) && attempt+1 < maxLBWebSocketDialAttempts {
+				continue
+			}
+			return nil, lastErr
 		}
 		return nil, classifyNetError(err)
 	}
-
-	var onClose func()
-	if c.ownsStack {
-		onClose = c.stack.CloseIdleConnections
-	}
-	return newWebSocketFrameTransport(conn, "session closed", onClose), nil
+	return nil, lastErr
 }
 
 func (c *WebSocketCarrier) Dial(ctx context.Context) (*DialedStream, error) {

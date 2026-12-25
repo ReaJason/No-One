@@ -211,6 +211,11 @@ test-matrix-dotnet *args:
 test-matrix-php *args:
     NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 90m -run '^(TestPHPApacheMatrixScriptToDiagnostics|TestPHPFPMMatrixScriptToDiagnostics|TestPHPCLIServerMatrixScriptToDiagnostics|TestFrankenPHPMatrixScriptToDiagnostics|TestPHPRuntimeEdgeScenarios)$' "$@" ./tests/integration
 
+# 运行真实 Docker Nginx 反向代理与负载均衡四场景集成测试（不持有共享靶场锁，默认 20m 超时）
+[group('test')]
+test-nginx *args:
+    NOONE_CONTAINER_MATRIX=1 CGO_ENABLED=0 go test -v -count=1 -timeout 20m -run '^TestNginxReverseProxyAndLoadBalancerScenarios$' "$@" ./tests/integration
+
 # 运行五语言互通测试（支持 --skip-build）
 [group('test')]
 test-interop *args:

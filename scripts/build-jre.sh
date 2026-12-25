@@ -264,13 +264,13 @@ fetch_platform_jmods() {
     return 1
   fi
 
-  local api_os api_arch ext
+  local api_os api_arch corretto_os corretto_arch ext
   case "$platform" in
-    windows-amd64) api_os="windows"; api_arch="x64";     ext="zip" ;;
-    linux-amd64)   api_os="linux";   api_arch="x64";     ext="tar.gz" ;;
-    linux-arm64)   api_os="linux";   api_arch="aarch64"; ext="tar.gz" ;;
-    darwin-arm64)  api_os="mac";     api_arch="aarch64"; ext="tar.gz" ;;
-    darwin-amd64)  api_os="mac";     api_arch="x64";     ext="tar.gz" ;;
+    windows-amd64) api_os="windows"; api_arch="x64";     corretto_os="windows"; corretto_arch="x64";     ext="zip" ;;
+    linux-amd64)   api_os="linux";   api_arch="x64";     corretto_os="linux";   corretto_arch="x64";     ext="tar.gz" ;;
+    linux-arm64)   api_os="linux";   api_arch="aarch64"; corretto_os="linux";   corretto_arch="aarch64"; ext="tar.gz" ;;
+    darwin-arm64)  api_os="mac";     api_arch="aarch64"; corretto_os="macos";   corretto_arch="aarch64"; ext="tar.gz" ;;
+    darwin-amd64)  api_os="mac";     api_arch="x64";     corretto_os="macos";   corretto_arch="x64";     ext="tar.gz" ;;
     *)
       echo "Unsupported platform for --fetch-jmods: $platform" >&2
       return 1
@@ -278,16 +278,20 @@ fetch_platform_jmods() {
   esac
 
   local url="https://api.adoptium.net/v3/binary/latest/${JDK_MAJOR}/ga/${api_os}/${api_arch}/jdk/hotspot/normal/eclipse"
+  local fallback_url="https://corretto.aws/downloads/latest/amazon-corretto-${JDK_MAJOR}-${corretto_arch}-${corretto_os}-jdk.${ext}"
   mkdir -p "$JMODS_DIR/jdk-${JDK_MAJOR}/${platform}"
   local tmp_work
   tmp_work="$(mktemp -d "$JMODS_DIR/.fetch-${platform}-XXXXXX")"
 
-  echo "==> Downloading Eclipse Temurin JDK ${JDK_MAJOR} jmods for ${platform}" >&2
+  echo "==> Downloading JDK ${JDK_MAJOR} jmods for ${platform}" >&2
   local archive="$tmp_work/jdk.${ext}"
-  if ! curl -fsSL --retry 3 --retry-delay 2 -o "$archive" "$url"; then
-    rm -rf "$tmp_work"
-    echo "Failed to download Temurin JDK ${JDK_MAJOR} for ${platform} from $url" >&2
-    return 1
+  if ! curl -fsSL --retry 2 --retry-delay 2 -o "$archive" "$url"; then
+    echo "Primary Adoptium endpoint unavailable for ${platform}; falling back to Corretto CDN ($fallback_url)" >&2
+    if ! curl -fsSL --retry 3 --retry-delay 2 -o "$archive" "$fallback_url"; then
+      rm -rf "$tmp_work"
+      echo "Failed to download JDK ${JDK_MAJOR} for ${platform} from $url and $fallback_url" >&2
+      return 1
+    fi
   fi
 
   mkdir -p "$tmp_work/extract"

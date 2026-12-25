@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"noone/internal/comm/netdial"
 	"noone/internal/comm/traffic"
 )
+
+const maxLBUnaryAttempts = 6
 
 type UnaryHTTPCarrier struct {
 	cfg           EndpointConfig
@@ -83,7 +86,57 @@ func (c *UnaryHTTPCarrier) Exchange(ctx context.Context, wire []byte) ([]byte, e
 		opCtx, cancel = context.WithTimeout(ctx, c.timeout)
 		defer cancel()
 	}
-	return exchangeWithBootstrap(opCtx, c.cfg, c.profile, wire, c.exchangeOnce)
+	if bootstrap.NeedsChunkedFrame(c.profile, c.cfg.Keys, wire) {
+		respWire, err := bootstrap.ExchangeChunkedFrame(opCtx, bootstrap.ChunkedFrameRequest{
+			Exchange:   c.exchangeWithLBRetry,
+			Keys:       c.cfg.Keys,
+			EndpointID: c.cfg.EndpointID,
+			Profile:    c.profile,
+			Wire:       wire,
+			Now:        time.Now,
+			OnBootstrap: func(epID [envelope.EndpointIDSize]byte, stubBootID [8]byte) {
+				notifyBootstrap(c.cfg.OnBootstrap, c.cfg.EndpointID, epID, stubBootID)
+			},
+		})
+		if err != nil {
+			if _, ok := errors.AsType[*TransportError](err); ok {
+				return nil, err
+			}
+			return nil, &TransportError{Code: ErrCodeProtocolError, Message: "chunked frame exchange failed", Err: err}
+		}
+		return respWire, nil
+	}
+	return exchangeWithBootstrap(opCtx, c.cfg, c.profile, wire, c.exchangeWithLBRetry)
+}
+
+func (c *UnaryHTTPCarrier) exchangeWithLBRetry(ctx context.Context, wire []byte) ([]byte, error) {
+	var lastErr error
+	for attempt := range maxLBUnaryAttempts {
+		respWire, err := c.exchangeOnce(ctx, wire)
+		if err == nil {
+			return respWire, nil
+		}
+		lastErr = err
+		if ctx.Err() != nil || !c.isLoadBalancerSiblingMiss(err) || attempt+1 >= maxLBUnaryAttempts {
+			return nil, err
+		}
+		c.CloseIdleConnections()
+	}
+	return nil, lastErr
+}
+
+func (c *UnaryHTTPCarrier) isLoadBalancerSiblingMiss(err error) bool {
+	te, ok := errors.AsType[*TransportError](err)
+	if !ok {
+		return false
+	}
+	if te.HTTPStatus == http.StatusNotFound || te.HTTPStatus == http.StatusMethodNotAllowed {
+		return true
+	}
+	if te.Code == ErrCodeProtocolError && (te.HTTPStatus == c.profile.Response.StatusCode || te.HTTPStatus == c.profile.Response.FallbackStatus) {
+		return true
+	}
+	return false
 }
 
 func isBootstrapChallenge(wire, respWire []byte) (envelope.Header, bool) {
@@ -102,7 +155,7 @@ func exchangeWithBootstrap(ctx context.Context, cfg EndpointConfig, profile traf
 	}
 	respHdr, ok := isBootstrapChallenge(wire, respWire)
 	if !ok {
-		return respWire, nil
+		return maybePullResponseFrame(ctx, cfg.Keys, wire, respWire, exchange)
 	}
 	challenge, unpackedReqHdr, originalPlain, err := parseBootstrapChallenge(cfg.Keys, wire, respWire)
 	if err != nil {
@@ -123,7 +176,35 @@ func exchangeWithBootstrap(ctx context.Context, cfg EndpointConfig, profile traf
 		return nil, &TransportError{Code: ErrCodeProtocolError, Message: "connector bootstrap failed", Err: err}
 	}
 	notifyBootstrap(cfg.OnBootstrap, targetEndpointID, respHdr.EndpointID, challenge.StubBootID)
-	return staged, nil
+	return maybePullResponseFrame(ctx, cfg.Keys, wire, staged, exchange)
+}
+
+func maybePullResponseFrame(ctx context.Context, keys envelope.DerivedKeys, reqWire, respWire []byte, exchange bootstrap.ExchangeFunc) ([]byte, error) {
+	if !hasFrameFlag(respWire, bootstrap.FlagStageAck) {
+		return respWire, nil
+	}
+	reqHdr, ok := decodeFrameHeader(reqWire)
+	if !ok {
+		return respWire, nil
+	}
+	full, err := bootstrap.MaybePullChunkedResponse(ctx, keys, reqHdr, respWire, exchange, time.Now)
+	if err != nil {
+		if _, ok := errors.AsType[*TransportError](err); ok {
+			return nil, err
+		}
+		return nil, &TransportError{Code: ErrCodeProtocolError, Message: "chunked response pull failed", Err: err}
+	}
+	return full, nil
+}
+
+func decodeFrameHeader(wire []byte) (envelope.Header, bool) {
+	hdr, err := envelope.DecodeHeader(wire)
+	return hdr, err == nil
+}
+
+func hasFrameFlag(wire []byte, flag byte) bool {
+	hdr, ok := decodeFrameHeader(wire)
+	return ok && hdr.Flags == flag
 }
 
 func parseBootstrapChallenge(keys envelope.DerivedKeys, reqWire, respWire []byte) (bootstrap.Challenge, envelope.Header, []byte, error) {

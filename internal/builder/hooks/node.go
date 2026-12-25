@@ -42,6 +42,8 @@ func GenerateNodeWithTrafficProfile(pskHex, siteBaseIDHex string, esm bool, tp t
 	}
 
 	isBody := traffic.IsBodyCarrier(tp.Request.Carrier.Type)
+	needReqChunk := !isBody
+	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
 	needMatch := len(tp.Request.Match) > 0
 	needHeaders := tp.Request.Carrier.Type == traffic.CarrierHeader
 	needCookies := tp.Request.Carrier.Type == traffic.CarrierCookie
@@ -162,17 +164,36 @@ return null;
 		helpers.WriteString("}\n")
 	}
 
-	// nnReply
+	if needRespPull {
+		helpers.WriteString("function nnEnc(wire){\n")
+		switch tp.Response.Encoding {
+		case traffic.EncodingRaw:
+			helpers.WriteString("return wire;\n}\n")
+		case traffic.EncodingHex:
+			helpers.WriteString("return Buffer.from(wire.toString('hex'));\n}\n")
+		case traffic.EncodingBase64:
+			helpers.WriteString("return Buffer.from(wire.toString('base64'));\n}\n")
+		case traffic.EncodingBase64URL:
+			helpers.WriteString("return Buffer.from(wire.toString('base64').replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,''));\n}\n")
+		}
+	}
 	helpers.WriteString("function nnReply(res,wire){\nif(res.headersSent||res.writableEnded||res.destroyed)return;\n")
-	switch tp.Response.Encoding {
-	case traffic.EncodingRaw:
-		helpers.WriteString("const encoded=wire;\n")
-	case traffic.EncodingHex:
-		helpers.WriteString("const encoded=Buffer.from(wire.toString('hex'));\n")
-	case traffic.EncodingBase64:
-		helpers.WriteString("const encoded=Buffer.from(wire.toString('base64'));\n")
-	case traffic.EncodingBase64URL:
-		helpers.WriteString("const encoded=Buffer.from(wire.toString('base64').replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,''));\n")
+	if needRespPull {
+		helpers.WriteString("let encoded=nnEnc(wire);\n")
+	} else {
+		switch tp.Response.Encoding {
+		case traffic.EncodingRaw:
+			helpers.WriteString("const encoded=wire;\n")
+		case traffic.EncodingHex:
+			helpers.WriteString("const encoded=Buffer.from(wire.toString('hex'));\n")
+		case traffic.EncodingBase64:
+			helpers.WriteString("const encoded=Buffer.from(wire.toString('base64'));\n")
+		case traffic.EncodingBase64URL:
+			helpers.WriteString("const encoded=Buffer.from(wire.toString('base64').replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,''));\n")
+		}
+	}
+	if needRespPull {
+		fmt.Fprintf(&helpers, "if(encoded.length>%d&&(wire[3]&32)===0){wire=nnStashResp(wire);encoded=nnEnc(wire);}\n", traffic.MaxNonBodyCarrierBytes)
 	}
 	if len(tp.Response.Headers) > 0 {
 		fmt.Fprintf(&helpers, "const headers={...%s};\n", respHeaders.String())
@@ -371,7 +392,7 @@ server.on('request',nnWrap(next,previous,server));return server;
 `, traffic.MaxWireFrameBytes, QuoteJSString(pskHex), QuoteJSString(siteBaseIDHex),
 		QuoteJSString(tp.Request.Method), tp.Response.FallbackStatus, QuoteJSString(tp.Response.FallbackContentType), QuoteJSString(tp.Response.FallbackBody),
 		helpers.String(), carrierCall, replayStmt, decodeExpr, duplexFmt, replayStmt, installUpgradeGate,
-	) + nodeBootstrapTemplate + footer
+	) + nodeBootstrapFor(needReqChunk, needRespPull) + footer
 
 	return &BuildResult{
 		Runtime: "nodejs", Profile: profile, Filename: filename, ContentType: "text/javascript; charset=utf-8", Content: content,
