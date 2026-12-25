@@ -222,9 +222,9 @@ func TestCheckAllowedRootsCrossPlatformAndSharedLibDetection(t *testing.T) {
 	}
 	for _, badPath := range []string{
 		`\\filesrv\blueteam\allowed2\a.jar`,
-		`\\filesrv\blueteam\other\a.jar`,
-		`\\filesrv\blueteam\allowed\..\..\other_share\a.jar`,
-		`\\othersrv\blueteam\allowed\a.jar`,
+		`\\filesrv\blueteam\outside\a.jar`,
+		`\\filesrv\blueteam\allowed\..\..\extra_share\a.jar`,
+		`\\extrasrv\blueteam\allowed\a.jar`,
 		`/filesrv/blueteam/allowed/a.jar`,
 	} {
 		err := CheckAllowedRoots(badPath, uncRoots)

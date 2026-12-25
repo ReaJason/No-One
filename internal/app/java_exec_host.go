@@ -542,10 +542,6 @@ func (s *Service) lookupLoadedJarSHA(siteID, jarID string) string {
 
 const memoryJarSentinelPath = ":memory:"
 
-func (s *Service) rememberLoadedJarSHA(site *store.Site, keys envelope.DerivedKeys, jarID, sha string) {
-	s.rememberLoadedJarMeta(site, keys, jarID, sha, "")
-}
-
 func (s *Service) rememberLoadedJarMeta(site *store.Site, keys envelope.DerivedKeys, jarID, sha, diskPath string) {
 	if jarID == "" || sha == "" {
 		return
