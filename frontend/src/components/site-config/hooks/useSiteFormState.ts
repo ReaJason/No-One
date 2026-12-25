@@ -40,6 +40,7 @@ export interface SiteFormInitParams {
   defaultTrafficProfileId?: string;
   defaultTrafficProfile?: TrafficProfile;
   defaultConnectionPatch?: ConnectionPatch;
+  extraDirty?: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated?: (site: Site, options: { enterAfter: boolean }) => Promise<void> | void;
   onUpdated?: (site: Site) => Promise<void> | void;
@@ -55,6 +56,7 @@ export function useSiteFormState({
   defaultTrafficProfileId,
   defaultTrafficProfile,
   defaultConnectionPatch,
+  extraDirty = false,
   onOpenChange,
   onCreated,
   onUpdated,
@@ -791,6 +793,7 @@ export function useSiteFormState({
   );
 
   const hasUnsavedChanges = useMemo(() => {
+    if (extraDirty) return true;
     const curHeaders = JSON.stringify(keyValueRowsToRecord(headerRows));
     const curQuery = JSON.stringify(keyValueRowsToRecord(queryParamRows));
     if (isEdit && localSite) {
@@ -845,6 +848,7 @@ export function useSiteFormState({
     initialQueryParamsJSON,
     trafficProfileJSON,
     initialTrafficProfileJSON,
+    extraDirty,
   ]);
 
   const referencedSiteCount = useMemo(() => {

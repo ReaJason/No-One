@@ -46,6 +46,7 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from '@/components/ui/input-group';
+import { Kbd, KbdGroup } from '@/components/ui/kbd';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { pushNotification } from '@/components/ui/notifications';
 import { usePageScrollActions } from '@/components/ui/page-scroll-context';
@@ -165,7 +166,7 @@ const PathField = memo(function PathField({
 
   return (
     <div className={cn('min-w-0', className)}>
-      <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
         <span>{label}</span>
         {badge}
         {path && (
@@ -174,22 +175,22 @@ const PathField = memo(function PathField({
               <button
                 type="button"
                 aria-label={`${t('diag.copy_path')}: ${label}`}
-                className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
+                className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
                 onClick={() =>
                   void copyWithToast(path, copySuccessMessage, t('common.copy_failed'))
                 }
               >
-                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-4" />
               </button>
             </TooltipLabel>
             {onOpenPathInFiles && (
               <TooltipLabel content={openTooltip}>
                 <button
                   type="button"
-                  className="inline-flex h-6 items-center gap-1 rounded px-2 text-xs font-medium text-primary transition-colors hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
+                  className="inline-flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium text-primary transition-colors hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
                   onClick={() => onOpenPathInFiles(openParentDir ? parentDirOf(path) : path)}
                 >
-                  <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3.5" />
+                  <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-4" />
                   {t('diag.files_btn')}
                 </button>
               </TooltipLabel>
@@ -310,7 +311,7 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
         className="grid grid-cols-1 gap-x-6 gap-y-3 @xl:grid-cols-2 @4xl:grid-cols-4"
       >
         <div className="min-w-0">
-          <div className="text-[11px] text-muted-foreground">{t('diag.hostname')}</div>
+          <div className="text-2xs text-muted-foreground">{t('diag.hostname')}</div>
           <TruncatedTooltip
             as="div"
             className="text-sm font-medium text-foreground select-text"
@@ -320,17 +321,17 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
           </TruncatedTooltip>
         </div>
         <div className="min-w-0">
-          <div className="text-[11px] text-muted-foreground">{t('diag.platform')}</div>
+          <div className="text-2xs text-muted-foreground">{t('diag.platform')}</div>
           <div className="truncate text-sm font-medium text-foreground">{platform}</div>
         </div>
         <div className="min-w-0">
-          <div className="text-[11px] text-muted-foreground">{t('diag.os_name')}</div>
+          <div className="text-2xs text-muted-foreground">{t('diag.os_name')}</div>
           <TooltipLabel content={osNameTooltip}>
             <div className="min-w-0 truncate text-sm font-medium text-foreground">{osName}</div>
           </TooltipLabel>
         </div>
         <div className="min-w-0">
-          <div className="text-[11px] text-muted-foreground">{t('diag.architecture')}</div>
+          <div className="text-2xs text-muted-foreground">{t('diag.architecture')}</div>
           <div className="truncate text-sm font-medium text-foreground">{archText}</div>
         </div>
       </TooltipGroup>
@@ -342,7 +343,7 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
       >
         {extraSpecs.map((item) => (
           <div key={item.label} className="min-w-0">
-            <div className="text-[11px] text-muted-foreground">{item.label}</div>
+            <div className="text-2xs text-muted-foreground">{item.label}</div>
             <TruncatedTooltip
               as="div"
               className={cn(
@@ -511,14 +512,14 @@ const ProcessWidget = memo(function ProcessWidget({
         />
 
         <div className="min-w-0">
-          <div className="text-[11px] text-muted-foreground">{t('diag.staging_fingerprint')}</div>
+          <div className="text-2xs text-muted-foreground">{t('diag.staging_fingerprint')}</div>
           <PropertyList className="mt-1">
-            <PropertyItem label={t('diag.field_load_mode')} valueClassName="font-mono text-[11px]">
+            <PropertyItem label={t('diag.field_load_mode')} valueClassName="font-mono text-2xs">
               {fmtText(caps.staging_mode, t)}
             </PropertyItem>
             <PropertyItem
               label={t('diag.field_cap_hash')}
-              valueClassName="font-mono text-[11px] break-all select-text"
+              valueClassName="font-mono text-2xs break-all select-text"
             >
               {fmtText(caps.capabilities_hash, t)}
             </PropertyItem>
@@ -526,7 +527,7 @@ const ProcessWidget = memo(function ProcessWidget({
               <PropertyItem
                 label={t('diag.field_instance_fp')}
                 stacked
-                valueClassName="font-mono text-[11px] break-all select-text"
+                valueClassName="font-mono text-2xs break-all select-text"
               >
                 {identity.instance_fingerprint}
               </PropertyItem>
@@ -536,13 +537,13 @@ const ProcessWidget = memo(function ProcessWidget({
 
         {jvmArgs && jvmArgs.length > 0 && (
           <div className="min-w-0 @2xl:col-span-2">
-            <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+            <div className="flex items-center gap-2 text-2xs text-muted-foreground">
               <span>{t('diag.jvm_args')}</span>
               <TooltipLabel content={t('diag.copy_jvm_args')}>
                 <button
                   type="button"
                   aria-label={t('diag.copy_jvm_args')}
-                  className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
+                  className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
                   onClick={() =>
                     void copyWithToast(
                       jvmArgs.join(' '),
@@ -551,7 +552,7 @@ const ProcessWidget = memo(function ProcessWidget({
                     )
                   }
                 >
-                  <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                  <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-4" />
                 </button>
               </TooltipLabel>
             </div>
@@ -567,7 +568,7 @@ const ProcessWidget = memo(function ProcessWidget({
 
         {configPaths && configPaths.length > 0 && (
           <div className="min-w-0 @2xl:col-span-2">
-            <div className="text-[11px] text-muted-foreground">{t('diag.config_paths')}</div>
+            <div className="text-2xs text-muted-foreground">{t('diag.config_paths')}</div>
             <div className="mt-1 flex flex-col gap-1">
               {configPaths.map((cfgPath) => (
                 <div key={cfgPath} className="flex flex-wrap items-center gap-2">
@@ -578,7 +579,7 @@ const ProcessWidget = memo(function ProcessWidget({
                     <button
                       type="button"
                       aria-label={`${t('diag.copy_path')}: ${cfgPath}`}
-                      className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
+                      className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
                       onClick={() =>
                         void copyWithToast(
                           cfgPath,
@@ -587,7 +588,7 @@ const ProcessWidget = memo(function ProcessWidget({
                         )
                       }
                     >
-                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-4" />
                     </button>
                   </TooltipLabel>
                   {onOpenPathInFiles && (
@@ -600,10 +601,10 @@ const ProcessWidget = memo(function ProcessWidget({
                     >
                       <button
                         type="button"
-                        className="inline-flex h-6 items-center gap-1 rounded px-2 text-xs font-medium text-primary transition-colors hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
+                        className="inline-flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium text-primary transition-colors hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
                         onClick={() => onOpenPathInFiles(parentDirOf(cfgPath))}
                       >
-                        <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3.5" />
+                        <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-4" />
                         {t('diag.files_btn')}
                       </button>
                     </TooltipLabel>
@@ -616,7 +617,7 @@ const ProcessWidget = memo(function ProcessWidget({
 
         {fs.open_basedir && (
           <div className="min-w-0 @2xl:col-span-2">
-            <div className="text-[11px] text-muted-foreground">{t('diag.php_open_basedir')}</div>
+            <div className="text-2xs text-muted-foreground">{t('diag.php_open_basedir')}</div>
             <div className="font-mono text-xs wrap-anywhere text-foreground select-text">
               {fs.open_basedir}
             </div>
@@ -997,7 +998,7 @@ const NetworkWidget = memo(function NetworkWidget({ data }: { data: SysInfoSnaps
                             <span
                               aria-hidden="true"
                               className={cn(
-                                'size-1.5 rounded-full',
+                                'size-2 rounded-full',
                                 ni.isUp ? 'bg-status-ok' : 'bg-muted-foreground/40'
                               )}
                             />
@@ -1136,13 +1137,13 @@ const FileSystemWidget = memo(function FileSystemWidget({
                         >
                           <button
                             type="button"
-                            className="inline-flex min-w-0 items-center gap-1 rounded px-1 py-1 font-mono font-medium text-primary hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
+                            className="inline-flex min-w-0 items-center gap-1 rounded-sm px-1 py-1 font-mono font-medium text-primary hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
                             onClick={() => onOpenPathInFiles(m.path)}
                           >
                             <HugeiconsIcon
                               icon={Folder01Icon}
                               strokeWidth={2}
-                              className="size-3.5 shrink-0"
+                              className="size-4 shrink-0"
                             />
                             <span className="truncate">{m.path}</span>
                           </button>
@@ -1153,7 +1154,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
                         </span>
                       )}
                       {m.writable === false && (
-                        <span className="shrink-0 rounded bg-muted px-1 py-0 font-mono text-[11px] font-medium text-secondary-foreground">
+                        <span className="shrink-0 rounded-sm bg-muted px-1 py-0 font-mono text-2xs font-medium text-secondary-foreground">
                           RO
                         </span>
                       )}
@@ -1164,7 +1165,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
                         : 'N/A'}
                     </span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
                     <div
                       className={cn('h-full transition-all', barColorClass)}
                       style={{ width: `${m.pct}%` }}
@@ -1193,9 +1194,9 @@ const FileSystemWidget = memo(function FileSystemWidget({
                   <button
                     type="button"
                     onClick={() => onOpenPathInFiles(dir)}
-                    className="inline-flex h-6 items-center gap-1 rounded px-2 font-mono text-xs text-primary hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
+                    className="inline-flex h-6 items-center gap-1 rounded-sm px-2 font-mono text-xs text-primary hover:bg-muted hover:underline focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
                   >
-                    <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-3.5" />
+                    <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} className="size-4" />
                     {dir}
                   </button>
                 </TooltipLabel>
@@ -1294,7 +1295,7 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
         <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @4xl:grid-cols-4">
           {capGroups.map((group) => (
             <div key={group.title} className="flex flex-col gap-2">
-              <div className="text-[11px] font-medium text-muted-foreground">{group.title}</div>
+              <div className="text-2xs font-medium text-muted-foreground">{group.title}</div>
               <div className="flex flex-col gap-2">
                 {group.items.map((c) => (
                   <div
@@ -1309,7 +1310,7 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
                       strokeWidth={2}
                       aria-hidden="true"
                       className={cn(
-                        'size-3.5 shrink-0',
+                        'size-4 shrink-0',
                         c.on ? 'text-status-ok' : 'text-muted-foreground'
                       )}
                     />
@@ -1399,7 +1400,7 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
                 value={modFilter}
                 onChange={(e) => setModFilter(e.target.value)}
               />
-              {modFilter && (
+              {modFilter ? (
                 <InputGroupAddon align="inline-end">
                   <InputGroupButton
                     size="icon-xs"
@@ -1408,6 +1409,10 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
                   >
                     <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
                   </InputGroupButton>
+                </InputGroupAddon>
+              ) : (
+                <InputGroupAddon align="inline-end">
+                  <Kbd aria-hidden="true">/</Kbd>
                 </InputGroupAddon>
               )}
             </InputGroup>
@@ -2000,6 +2005,18 @@ export const DiagnosticsView: React.FC<Props> = ({
                   </NativeSelectOption>
                 ))}
               </NativeSelect>
+              {snapshots.length >= 2 && (
+                <TooltipLabel content={t('diag.select_snapshot_aria')}>
+                  <KbdGroup
+                    aria-hidden="true"
+                    data-testid="diag-snapshot-nav-kbd"
+                    className="hidden shrink-0 @xl:inline-flex"
+                  >
+                    <Kbd>[</Kbd>
+                    <Kbd>]</Kbd>
+                  </KbdGroup>
+                </TooltipLabel>
+              )}
               <TooltipLabel content={t('diag.reload_history_tooltip')}>
                 <Button
                   variant="ghost"
@@ -2008,7 +2025,7 @@ export const DiagnosticsView: React.FC<Props> = ({
                   onClick={loadHistory}
                   disabled={busy}
                 >
-                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className="size-3.5" />
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className="size-4" />
                 </Button>
               </TooltipLabel>
             </div>
@@ -2026,7 +2043,7 @@ export const DiagnosticsView: React.FC<Props> = ({
                   onClick={loadHistory}
                   disabled={busy}
                 >
-                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className="size-3.5" />
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className="size-4" />
                 </Button>
               </TooltipLabel>
             )}
@@ -2395,31 +2412,43 @@ export const DiagnosticsView: React.FC<Props> = ({
                   onUpdatePreferences?.({ active_tab: tab });
                 }}
               >
-                <TabsList aria-label={t('diag.details_tabs_aria')}>
-                  <TabsTrigger value="props" data-testid="diag-tab-props">
-                    {t('diag.tab_props')}
-                    <span className="ms-1 font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {Object.keys(runtimeProps).length}
-                    </span>
-                  </TabsTrigger>
-                  <TabsTrigger value="env" data-testid="diag-tab-env">
-                    {t('diag.tab_env')}
-                    <span className="ms-1 font-mono text-[11px] tabular-nums text-muted-foreground">
-                      {Object.keys(envRecord).length}
-                    </span>
-                  </TabsTrigger>
-                  <TabsTrigger value="caps" data-testid="diag-tab-caps">
-                    {t('diag.tab_caps')}
-                    {capabilityCountSummary && (
-                      <span className="ms-1 font-mono text-[11px] tabular-nums text-muted-foreground">
-                        {capabilityCountSummary}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <TabsList aria-label={t('diag.details_tabs_aria')}>
+                    <TabsTrigger value="props" data-testid="diag-tab-props">
+                      {t('diag.tab_props')}
+                      <span className="ms-1 font-mono text-2xs tabular-nums text-muted-foreground">
+                        {Object.keys(runtimeProps).length}
                       </span>
-                    )}
-                  </TabsTrigger>
-                  <TabsTrigger value="raw" data-testid="diag-tab-raw">
-                    {t('diag.tab_raw')}
-                  </TabsTrigger>
-                </TabsList>
+                    </TabsTrigger>
+                    <TabsTrigger value="env" data-testid="diag-tab-env">
+                      {t('diag.tab_env')}
+                      <span className="ms-1 font-mono text-2xs tabular-nums text-muted-foreground">
+                        {Object.keys(envRecord).length}
+                      </span>
+                    </TabsTrigger>
+                    <TabsTrigger value="caps" data-testid="diag-tab-caps">
+                      {t('diag.tab_caps')}
+                      {capabilityCountSummary && (
+                        <span className="ms-1 font-mono text-2xs tabular-nums text-muted-foreground">
+                          {capabilityCountSummary}
+                        </span>
+                      )}
+                    </TabsTrigger>
+                    <TabsTrigger value="raw" data-testid="diag-tab-raw">
+                      {t('diag.tab_raw')}
+                    </TabsTrigger>
+                  </TabsList>
+                  <TooltipLabel content={t('diag.filter_placeholder')}>
+                    <span
+                      aria-hidden="true"
+                      data-testid="diag-search-shortcut-kbd"
+                      className="hidden items-center gap-1 text-2xs text-muted-foreground sm:inline-flex"
+                    >
+                      <HugeiconsIcon icon={Search01Icon} strokeWidth={2} className="size-3" />
+                      <Kbd>/</Kbd>
+                    </span>
+                  </TooltipLabel>
+                </div>
 
                 <TabsContent value="props">
                   <KeyValueList

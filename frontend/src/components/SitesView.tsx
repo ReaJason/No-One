@@ -177,15 +177,6 @@ export const SitesView: React.FC<Props> = ({
     setSelectedSiteIds(new Set());
   }, [selectedGroupId]);
 
-  useEffect(() => {
-    const siteIds = new Set(sites.map((site) => site.id));
-    setSelectedSiteIds((prev) => {
-      const next = new Set([...prev].filter((id) => siteIds.has(id)));
-      return next.size === prev.size ? prev : next;
-    });
-    setInspectedSiteId((prev) => (prev && !siteIds.has(prev) ? null : prev));
-  }, [sites]);
-
   const selectedGroup = useMemo(
     () => (selectedGroupId ? groups.find((g) => g.id === selectedGroupId) || null : null),
     [groups, selectedGroupId]
@@ -210,6 +201,16 @@ export const SitesView: React.FC<Props> = ({
     if (!scopedGroupIds) return sites;
     return sites.filter((s) => scopedGroupIds.has(s.group_id || DEFAULT_GROUP_ID));
   }, [sites, scopedGroupIds]);
+
+  useEffect(() => {
+    const scopedIds = new Set(scopedSites.map((site) => site.id));
+    setSelectedSiteIds((prev) => {
+      const next = new Set([...prev].filter((id) => scopedIds.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+    const allIds = new Set(sites.map((site) => site.id));
+    setInspectedSiteId((prev) => (prev && !allIds.has(prev) ? null : prev));
+  }, [sites, scopedSites]);
 
   const statusCounts = useMemo<SitesStatusCounts>(() => {
     const counts: SitesStatusCounts = {
@@ -836,10 +837,15 @@ export const SitesView: React.FC<Props> = ({
     (s) => !s.archived_at && Boolean(s.endpoint) && s.credential_bound
   ).length;
   const filteredSiteIds = useMemo(() => filteredSites.map((site) => site.id), [filteredSites]);
-  const selectedVisibleCount = filteredSiteIds.filter((id) => selectedSiteIds.has(id)).length;
+  const selectedVisibleCount = useMemo(
+    () => filteredSiteIds.filter((id) => selectedSiteIds.has(id)).length,
+    [filteredSiteIds, selectedSiteIds]
+  );
   const allVisibleSelected =
     filteredSites.length > 0 && selectedVisibleCount === filteredSites.length;
   const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected;
+  const allArchivedSelected =
+    selectedSites.length > 0 && selectedSites.every((site) => Boolean(site.archived_at));
   const groupOptions = useMemo(
     () => flattenGroupOptions(groups, { defaultLabel: defaultGroupLabel }),
     [groups, defaultGroupLabel]
@@ -958,9 +964,18 @@ export const SitesView: React.FC<Props> = ({
         searchQuery={searchQuery}
         runtimeFilter={runtimeFilter}
         activityFilter={activityFilter}
+        hasActiveFilters={Boolean(
+          trimmedSearchQuery || runtimeFilter || activityFilter || statusFilter !== 'all'
+        )}
         onChangeSearchQuery={setSearchQuery}
         onChangeRuntimeFilter={setRuntimeFilter}
         onChangeActivityFilter={setActivityFilter}
+        onResetFilters={() => {
+          setSearchQuery('');
+          setRuntimeFilter('');
+          setStatusFilter('all');
+          setActivityFilter('');
+        }}
         onSelectGroup={onSelectGroup}
         onCreateGroup={(parentId) => onCreateGroup(parentId)}
         onCheckAll={handleCheckAll}
@@ -974,7 +989,7 @@ export const SitesView: React.FC<Props> = ({
           counts={statusCounts}
           statusFilter={statusFilter}
           onChangeStatusFilter={setStatusFilter}
-          openSites={openSitesInScope}
+          openSites={embeddedInHome ? [] : openSitesInScope}
           onFocusSite={(site) => void onEnterSite(site)}
         />
       )}
@@ -983,6 +998,7 @@ export const SitesView: React.FC<Props> = ({
         selectedCount={selectedSiteIds.size}
         hiddenSelectedCount={hiddenSelectedCount}
         hasArchivedSelected={selectedSites.some((site) => Boolean(site.archived_at))}
+        allArchivedSelected={allArchivedSelected}
         bulkBusy={bulkBusy}
         bulkGroupId={bulkGroupId}
         groupOptions={groupOptions}
@@ -1322,13 +1338,13 @@ export const SitesView: React.FC<Props> = ({
                 {selectedSites.slice(0, 6).map((site) => (
                   <li key={site.id} className="flex items-center justify-between gap-2 truncate">
                     <span className="truncate font-medium">{site.name}</span>
-                    <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                    <span className="shrink-0 font-mono text-2xs text-muted-foreground">
                       {site.id}
                     </span>
                   </li>
                 ))}
                 {selectedSites.length > 6 && (
-                  <li className="text-[11px] text-muted-foreground">
+                  <li className="text-2xs text-muted-foreground">
                     {t('sites.bulk_delete_more', { count: selectedSites.length - 6 })}
                   </li>
                 )}

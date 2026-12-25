@@ -240,11 +240,11 @@ export const RiskPortPresetsSettings: React.FC = () => {
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 max-w-prose flex-col gap-1">
           <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
             <ZhHeadingText>{t('settings.tab_portscan')}</ZhHeadingText>
           </h2>
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-xs leading-relaxed font-prose text-muted-foreground">
             {t('settings.portscan_desc', { count: presets.length, ports: totalUniquePorts })}
           </p>
         </div>
@@ -326,14 +326,14 @@ export const RiskPortPresetsSettings: React.FC = () => {
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
                     <span className="text-xs font-semibold text-foreground">{displayName}</span>
-                    <span className={`text-[11px] font-medium ${riskTextClass(preset.risk_level)}`}>
+                    <span className={`text-2xs font-medium ${riskTextClass(preset.risk_level)}`}>
                       {t(RISK_LABEL_KEY[preset.risk_level])}
                     </span>
-                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                    <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                       {t('settings.portscan_port_count', { count: preset.ports.length })}
                     </span>
                     {preset.builtin && (
-                      <span className="text-[11px] text-muted-foreground">
+                      <span className="text-2xs text-muted-foreground">
                         {t('settings.portscan_builtin_badge')}
                       </span>
                     )}
@@ -374,7 +374,7 @@ export const RiskPortPresetsSettings: React.FC = () => {
                   </p>
                 )}
 
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] leading-5 tabular-nums text-foreground">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-2xs leading-5 tabular-nums text-foreground">
                   {previewPorts.map((port) => (
                     <span key={port}>{port}</span>
                   ))}

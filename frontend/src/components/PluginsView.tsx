@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
   AlertCircleIcon,
+  Cancel01Icon,
   Delete02Icon,
   PuzzleIcon,
   RefreshIcon,
@@ -131,9 +132,11 @@ export const PluginsView: React.FC<Props> = ({
   const [executingPluginId, setExecutingPluginId] = useState<string | null>(null);
   const [liveRun, setLiveRun] = useState<{ pluginId: string; startedAtMs: number } | null>(null);
   const [execErrorByPlugin, setExecErrorByPlugin] = useState<Record<string, string>>({});
+  const [execCancelledByPlugin, setExecCancelledByPlugin] = useState<Record<string, boolean>>({});
   const [lastResultByPlugin, setLastResultByPlugin] = useState<Record<string, PluginExecResponse>>(
     {}
   );
+  const execAbortRef = useRef<AbortController | null>(null);
   // Load Custom Plugin dialog
   const [loadOpen, setLoadOpen] = useState(false);
   const [customPluginId, setCustomPluginId] = useState('');
@@ -191,6 +194,8 @@ export const PluginsView: React.FC<Props> = ({
   );
 
   useEffect(() => {
+    execAbortRef.current?.abort();
+    execAbortRef.current = null;
     setData(null);
     setCachedSnapshotAt('');
     setActionHistory([]);
@@ -198,9 +203,14 @@ export const PluginsView: React.FC<Props> = ({
     setExecutingPluginId(null);
     setLiveRun(null);
     setExecErrorByPlugin({});
+    setExecCancelledByPlugin({});
     setLastResultByPlugin({});
     setErrorRaw(null);
     void loadPlugins(true);
+    return () => {
+      execAbortRef.current?.abort();
+      execAbortRef.current = null;
+    };
   }, [loadPlugins]);
 
   const extensionPlugins = useMemo(
@@ -309,6 +319,20 @@ export const PluginsView: React.FC<Props> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    const maxPayloadBytes = data?.max_payload_bytes ?? 0;
+    if (maxPayloadBytes > 0 && file.size > maxPayloadBytes) {
+      setCustomFileName('');
+      setCustomPayloadB64('');
+      setCustomPayloadBytes(0);
+      setLoadCustomError(
+        t('plugins.file_too_large', {
+          actual: formatBytes(file.size),
+          limit: formatBytes(maxPayloadBytes),
+        })
+      );
+      return;
+    }
+    setLoadCustomError('');
     const buf = await file.arrayBuffer();
     setCustomFileName(file.name);
     setCustomPayloadBytes(buf.byteLength);
@@ -322,6 +346,16 @@ export const PluginsView: React.FC<Props> = ({
   async function handleLoadCustomSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!customPluginId.trim() || !customPluginVer.trim() || !customPayloadB64) return;
+    const maxPayloadBytes = data?.max_payload_bytes ?? 0;
+    if (maxPayloadBytes > 0 && customPayloadBytes > maxPayloadBytes) {
+      setLoadCustomError(
+        t('plugins.file_too_large', {
+          actual: formatBytes(customPayloadBytes),
+          limit: formatBytes(maxPayloadBytes),
+        })
+      );
+      return;
+    }
     setBusyKey('load:custom');
     setLoadCustomError('');
     try {
@@ -350,43 +384,75 @@ export const PluginsView: React.FC<Props> = ({
     }
   }
 
+  function handleCancelExecute() {
+    const activeTargetId = executingPluginId ?? liveRun?.pluginId ?? selectedPluginId;
+    const activeController = execAbortRef.current;
+    execAbortRef.current = null;
+    activeController?.abort();
+    setExecutingPluginId(null);
+    setLiveRun(null);
+    if (activeTargetId) {
+      setExecErrorByPlugin((prev) => ({ ...prev, [activeTargetId]: '' }));
+      setExecCancelledByPlugin((prev) => ({ ...prev, [activeTargetId]: true }));
+    }
+    pushToast(t('plugins.request_cancelled'), 'info');
+  }
+
   async function handleExecutePlugin(payload: PluginFormSubmitPayload) {
     if (offlineCachedMode) return;
     const targetId = selectedExtension?.plugin_id ?? selectedCustom?.pluginId;
     if (!targetId) return;
 
+    execAbortRef.current?.abort();
+    const controller = new AbortController();
+    execAbortRef.current = controller;
+
     setExecutingPluginId(targetId);
     setLiveRun({ pluginId: targetId, startedAtMs: Date.now() });
     setExecErrorByPlugin((prev) => ({ ...prev, [targetId]: '' }));
+    setExecCancelledByPlugin((prev) => ({ ...prev, [targetId]: false }));
     try {
       const res = selectedExtension
-        ? await api.execSitePlugin(site.id, {
-            builtin_id: selectedExtension.plugin_id,
-            plugin_id: selectedExtension.plugin_id,
-            plugin_ver: selectedExtension.plugin_ver,
-            cache: true,
-            args: payload.args,
-            ...(payload.timeoutMS ? { timeout_ms: payload.timeoutMS } : {}),
-          })
-        : await api.execSitePlugin(site.id, {
-            plugin_id: selectedCustom!.pluginId,
-            plugin_ver: selectedCustom!.pluginVer,
-            cache: true,
-            args: payload.args,
-            ...(payload.timeoutMS ? { timeout_ms: payload.timeoutMS } : {}),
-          });
+        ? await api.execSitePlugin(
+            site.id,
+            {
+              builtin_id: selectedExtension.plugin_id,
+              plugin_id: selectedExtension.plugin_id,
+              plugin_ver: selectedExtension.plugin_ver,
+              cache: true,
+              args: payload.args,
+              ...(payload.timeoutMS ? { timeout_ms: payload.timeoutMS } : {}),
+            },
+            { signal: controller.signal }
+          )
+        : await api.execSitePlugin(
+            site.id,
+            {
+              plugin_id: selectedCustom!.pluginId,
+              plugin_ver: selectedCustom!.pluginVer,
+              cache: true,
+              args: payload.args,
+              ...(payload.timeoutMS ? { timeout_ms: payload.timeoutMS } : {}),
+            },
+            { signal: controller.signal }
+          );
+      if (execAbortRef.current !== controller || controller.signal.aborted) return;
       setLastResultByPlugin((prev) => ({ ...prev, [targetId]: res }));
       setLiveRun(null);
       await loadPlugins(false);
       onCacheSummaryChange?.();
     } catch (err) {
+      if (execAbortRef.current !== controller || controller.signal.aborted) return;
       setExecErrorByPlugin((prev) => ({ ...prev, [targetId]: formatErrorHint(err) }));
       setLiveRun(null);
       await loadPluginsCache();
       onCacheSummaryChange?.();
     } finally {
-      setExecutingPluginId(null);
-      setLiveRun((prev) => (prev && prev.pluginId === targetId ? null : prev));
+      if (execAbortRef.current === controller) {
+        execAbortRef.current = null;
+        setExecutingPluginId(null);
+        setLiveRun((prev) => (prev && prev.pluginId === targetId ? null : prev));
+      }
     }
   }
 
@@ -503,6 +569,7 @@ export const PluginsView: React.FC<Props> = ({
       ? data?.plugins.find((item) => item.PluginID === selectedExtension.plugin_id)
       : undefined);
   const activeExecError = selectedPluginId ? execErrorByPlugin[selectedPluginId] : '';
+  const activeExecCancelled = selectedPluginId !== null && execCancelledByPlugin[selectedPluginId];
   const activeExecResult = selectedPluginId ? lastResultByPlugin[selectedPluginId] : undefined;
 
   return (
@@ -603,7 +670,7 @@ export const PluginsView: React.FC<Props> = ({
                 <span className="text-xs font-semibold text-muted-foreground">
                   {t('plugins.ext_section_official')}
                 </span>
-                <span className="font-mono text-[11px] text-muted-foreground">
+                <span className="font-mono text-2xs text-muted-foreground">
                   {extensionPlugins.length}
                 </span>
               </div>
@@ -637,16 +704,16 @@ export const PluginsView: React.FC<Props> = ({
                           </span>
                           <span
                             className={cn(
-                              'shrink-0 rounded-sm px-2 py-1 font-mono text-[10px]',
+                              'shrink-0 rounded-sm px-2 py-1 font-mono text-3xs',
                               item.loaded
-                                ? 'bg-status-ok/15 text-status-ok'
+                                ? 'bg-status-ok-subtle text-status-ok-fg'
                                 : 'bg-muted text-muted-foreground'
                             )}
                           >
                             {item.loaded ? t('plugins.staged') : t('plugins.not_loaded')}
                           </span>
                         </div>
-                        <code className="truncate font-mono text-[11px] text-muted-foreground">
+                        <code className="truncate font-mono text-2xs text-muted-foreground">
                           {item.plugin_id}
                         </code>
                       </button>
@@ -661,7 +728,7 @@ export const PluginsView: React.FC<Props> = ({
                 <span className="text-xs font-semibold text-muted-foreground">
                   {t('plugins.ext_section_custom')}
                 </span>
-                <span className="font-mono text-[11px] text-muted-foreground">
+                <span className="font-mono text-2xs text-muted-foreground">
                   {customPlugins.length}
                 </span>
               </div>
@@ -692,16 +759,16 @@ export const PluginsView: React.FC<Props> = ({
                           </code>
                           <span
                             className={cn(
-                              'shrink-0 rounded-sm px-2 py-1 font-mono text-[10px]',
+                              'shrink-0 rounded-sm px-2 py-1 font-mono text-3xs',
                               item.loaded
-                                ? 'bg-status-ok/15 text-status-ok'
+                                ? 'bg-status-ok-subtle text-status-ok-fg'
                                 : 'bg-muted text-muted-foreground'
                             )}
                           >
                             {item.loaded ? t('plugins.staged') : t('plugins.not_loaded')}
                           </span>
                         </div>
-                        <span className="font-mono text-[11px] text-muted-foreground">
+                        <span className="font-mono text-2xs text-muted-foreground">
                           v{item.pluginVer}
                           {item.cachedInfo ? ` · ${formatBytes(item.cachedInfo.SizeBytes)}` : ''}
                         </span>
@@ -717,12 +784,12 @@ export const PluginsView: React.FC<Props> = ({
           <div className="flex min-w-0 flex-col gap-4">
             {selectedPluginId ? (
               <>
-                <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+                <div className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex min-w-0 flex-col gap-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-semibold text-foreground">{activeTitle}</h3>
-                        <Badge variant="outline" className="font-mono text-[11px]">
+                        <Badge variant="outline" className="font-mono text-2xs">
                           {selectedPluginId}
                         </Badge>
                         {activeVersion && (
@@ -736,7 +803,7 @@ export const PluginsView: React.FC<Props> = ({
                       </div>
                       <p className="text-xs leading-relaxed text-muted-foreground">{activeDesc}</p>
                       {(selectedExtension?.variant || activeCachedInfo) && (
-                        <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-3 font-mono text-2xs text-muted-foreground">
                           {selectedExtension?.variant && <span>{selectedExtension.variant}</span>}
                           {selectedExtension && selectedExtension.size_bytes > 0 && (
                             <span>{formatBytes(selectedExtension.size_bytes)}</span>
@@ -775,7 +842,25 @@ export const PluginsView: React.FC<Props> = ({
                   <PluginLiveRunStatus
                     pluginId={liveRun.pluginId}
                     startedAtMs={liveRun.startedAtMs}
+                    onCancel={handleCancelExecute}
                   />
+                )}
+
+                {activeExecCancelled && !activeExecError && (
+                  <Alert
+                    role="status"
+                    className="border-status-warn-border bg-status-warn-subtle"
+                    data-testid="plugin-exec-cancelled"
+                  >
+                    <HugeiconsIcon
+                      icon={Cancel01Icon}
+                      strokeWidth={2}
+                      className="text-status-warn-fg"
+                    />
+                    <AlertDescription className="text-xs text-status-warn-fg">
+                      {t('plugins.request_cancelled')}
+                    </AlertDescription>
+                  </Alert>
                 )}
 
                 {activeExecError && (
@@ -886,7 +971,7 @@ export const PluginsView: React.FC<Props> = ({
                   </FieldDescription>
                 )}
                 {customFileName && (
-                  <span className="font-mono text-[11px] text-muted-foreground">
+                  <span className="font-mono text-2xs text-muted-foreground">
                     {customFileName} · {formatBytes(customPayloadBytes)}
                   </span>
                 )}

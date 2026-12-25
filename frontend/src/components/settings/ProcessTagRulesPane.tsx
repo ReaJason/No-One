@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
@@ -20,7 +20,7 @@ import { HairlineList, HairlineListItem } from '@/components/ui/hairline-list';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Switch } from '@/components/ui/switch';
-import { pushToast } from '@/components/ui/toast';
+import { pushToast, pushUndoToast } from '@/components/ui/toast';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useI18n, type I18nKey } from '@/lib/i18n';
@@ -103,9 +103,17 @@ export const ProcessTagRulesPane: React.FC = () => {
   const { t, locale } = useI18n();
   const { rules, setRules, resetRules } = useSyncedProcessTagRules();
   const [draft, setDraft] = useState<RuleDraft | null>(null);
+  const [scrollEditFormNonce, setScrollEditFormNonce] = useState(0);
+  const editorFormRef = useRef<HTMLFormElement | null>(null);
   const [testInput, setTestInput] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    if (scrollEditFormNonce > 0) {
+      editorFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [scrollEditFormNonce]);
 
   const isDefault = useMemo(() => isDefaultProcessTagRules(rules), [rules]);
   const compiledEnabled = useMemo(() => compileProcessTagRules(rules), [rules]);
@@ -173,6 +181,7 @@ export const ProcessTagRulesPane: React.FC = () => {
       enabled: rule.enabled,
       builtin: rule.builtin,
     });
+    setScrollEditFormNonce((n) => n + 1);
   }
 
   function handleSaveDraft(e: React.FormEvent) {
@@ -227,14 +236,27 @@ export const ProcessTagRulesPane: React.FC = () => {
   }
 
   function handleDeleteRule(rule: ProcessTagRule) {
+    const deletedIndex = rules.findIndex((r) => r.id === rule.id);
+    const deletedRule: ProcessTagRule = { ...rule };
     setRules((prev) => prev.filter((r) => r.id !== rule.id));
     if (draft?.id === rule.id) {
       setDraft(null);
     }
-    pushToast(
-      t('settings.proc_tags_deleted', { label: formatProcessTagRuleLabel(rule, t) }),
-      'info'
-    );
+    pushUndoToast({
+      message: t('settings.rule_deleted_undo'),
+      undoLabel: t('common.undo'),
+      restoredMessage: t('common.restored'),
+      onUndo: () => {
+        setRules((prev) => {
+          if (prev.some((r) => r.id === deletedRule.id)) return prev;
+          const next = [...prev];
+          const insertAt =
+            deletedIndex >= 0 && deletedIndex <= next.length ? deletedIndex : next.length;
+          next.splice(insertAt, 0, deletedRule);
+          return next;
+        });
+      },
+    });
   }
 
   function handleResetDefaults() {
@@ -252,14 +274,14 @@ export const ProcessTagRulesPane: React.FC = () => {
   return (
     <section data-testid="settings-pane-process_tags" className="flex max-w-[760px] flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-0 max-w-prose flex-1 flex-col gap-1">
           <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
             <ZhHeadingText>{t('settings.tab_process_tags')}</ZhHeadingText>
           </h2>
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-xs leading-relaxed font-prose text-muted-foreground">
             {t('settings.proc_tags_desc')}
           </p>
-          <p className="font-mono text-[11px] text-muted-foreground/90">
+          <p className="font-mono text-2xs tabular-nums text-muted-foreground/90">
             {t('settings.proc_tags_summary', {
               enabled: enabledCount,
               total: rules.length,
@@ -294,7 +316,7 @@ export const ProcessTagRulesPane: React.FC = () => {
             {t('settings.proc_tags_tester_title')}
           </span>
           {testInput.trim() && (
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="font-mono text-2xs tabular-nums text-muted-foreground">
               {testMatches.length > 0
                 ? t('settings.proc_tags_tester_hits', { count: testMatches.length })
                 : t('settings.proc_tags_tester_no_hit')}
@@ -315,9 +337,9 @@ export const ProcessTagRulesPane: React.FC = () => {
               <Badge
                 key={rule.id}
                 variant="outline"
-                className={cn('text-[11px] font-medium', processTagBadgeClass(rule.tone))}
+                className={cn('text-2xs font-medium', processTagBadgeClass(rule.tone))}
               >
-                <span className={cn('size-1.5 rounded-full', processTagDotClass(rule.tone))} />
+                <span className={cn('size-2 rounded-full', processTagDotClass(rule.tone))} />
                 <span>{formatProcessTagRuleLabel(rule, t)}</span>
               </Badge>
             ))}
@@ -331,31 +353,31 @@ export const ProcessTagRulesPane: React.FC = () => {
             {testIdentification.signature && (
               <div className="flex flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[11px] font-medium text-muted-foreground">
+                  <span className="text-2xs font-medium text-muted-foreground">
                     {t('settings.proc_tags_tester_signature')}
                   </span>
                   <Badge
                     variant="outline"
                     className={cn(
-                      'text-[11px] font-medium',
+                      'text-2xs font-medium',
                       processTagBadgeClass(signatureCategoryTone(testIdentification.signature.cat))
                     )}
                   >
                     {localizedSignatureName(testIdentification.signature, locale)}
                   </Badge>
-                  <Badge variant="secondary" className="text-[10px]">
+                  <Badge variant="secondary" className="text-3xs">
                     {localizedCategoryLabel(testIdentification.signature.cat, locale)}
                   </Badge>
-                  <span className="font-mono text-[11px] text-muted-foreground">
+                  <span className="font-mono text-2xs text-muted-foreground">
                     {localizedSignatureVendor(testIdentification.signature, locale)}
                   </span>
                   {testIdentification.matchType && (
-                    <span className="font-mono text-[10px] text-muted-foreground/80">
+                    <span className="font-mono text-3xs text-muted-foreground/80">
                       {formatSignatureMatchType(testIdentification.matchType, t)}
                     </span>
                   )}
                 </div>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                <p className="text-2xs leading-relaxed text-muted-foreground">
                   {localizedSignatureDesc(testIdentification.signature, locale)}
                 </p>
               </div>
@@ -363,7 +385,7 @@ export const ProcessTagRulesPane: React.FC = () => {
 
             {hasTestCmdTools && (
               <div className="flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-muted-foreground">
+                <span className="text-2xs font-medium text-muted-foreground">
                   {t('settings.proc_tags_tester_cmd_tool')}
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
@@ -371,7 +393,7 @@ export const ProcessTagRulesPane: React.FC = () => {
                     <Badge
                       key={kw.name}
                       variant="outline"
-                      className={cn('text-[11px] font-medium', processTagBadgeClass('warn'))}
+                      className={cn('text-2xs font-medium', processTagBadgeClass('warn'))}
                       title={localizedCmdKeywordDesc(kw, locale)}
                     >
                       <span>{localizedCmdKeywordName(kw, locale)}</span>
@@ -383,7 +405,7 @@ export const ProcessTagRulesPane: React.FC = () => {
 
             {hasTestHeuristics && (
               <div className="flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-destructive">
+                <span className="text-2xs font-medium text-destructive">
                   {t('settings.proc_tags_tester_heuristics')}
                 </span>
                 <div className="flex flex-col gap-1">
@@ -391,14 +413,14 @@ export const ProcessTagRulesPane: React.FC = () => {
                     <div
                       key={`${flag.code}-${idx}`}
                       className={cn(
-                        'flex items-center gap-2 text-[11px]',
+                        'flex items-center gap-2 text-2xs',
                         flag.severity === 'high' ? 'text-destructive' : 'text-status-warn'
                       )}
                     >
                       <HugeiconsIcon
                         icon={Alert02Icon}
                         strokeWidth={2}
-                        className="size-3.5 shrink-0"
+                        className="size-4 shrink-0"
                       />
                       <span>{formatProcessHeuristic(flag, t)}</span>
                     </div>
@@ -413,22 +435,23 @@ export const ProcessTagRulesPane: React.FC = () => {
       {/* 新建 / 编辑表单 */}
       {draft && (
         <form
+          ref={editorFormRef}
           onSubmit={handleSaveDraft}
           data-testid="proc-tags-editor-form"
-          className="flex flex-col gap-3 rounded-xl border border-primary/35 bg-card p-4 shadow-xs"
+          className="flex flex-col gap-3 rounded-3xl border border-primary/35 bg-card p-4 shadow-xs"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-              <HugeiconsIcon icon={Tag01Icon} strokeWidth={2} className="size-3.5 text-primary" />
+              <HugeiconsIcon icon={Tag01Icon} strokeWidth={2} className="size-4 text-primary" />
               <span>
                 {draft.id ? t('settings.proc_tags_edit_title') : t('settings.proc_tags_new_title')}
               </span>
               {draft.label.trim() && (
                 <Badge
                   variant="outline"
-                  className={cn('ml-1 text-[11px] font-medium', processTagBadgeClass(draft.tone))}
+                  className={cn('ml-1 text-2xs font-medium', processTagBadgeClass(draft.tone))}
                 >
-                  <span className={cn('size-1.5 rounded-full', processTagDotClass(draft.tone))} />
+                  <span className={cn('size-2 rounded-full', processTagDotClass(draft.tone))} />
                   <span>{draft.label.trim()}</span>
                 </Badge>
               )}
@@ -440,13 +463,13 @@ export const ProcessTagRulesPane: React.FC = () => {
               aria-label={t('common.cancel')}
               onClick={() => setDraft(null)}
             >
-              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-4" />
             </Button>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] font-medium text-muted-foreground">
+              <span className="text-2xs font-medium text-muted-foreground">
                 {t('settings.proc_tags_field_label')}
               </span>
               <Input
@@ -461,7 +484,7 @@ export const ProcessTagRulesPane: React.FC = () => {
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] font-medium text-muted-foreground">
+              <span className="text-2xs font-medium text-muted-foreground">
                 {t('settings.proc_tags_field_category')}
               </span>
               <NativeSelect
@@ -485,13 +508,13 @@ export const ProcessTagRulesPane: React.FC = () => {
 
           <label className="flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-muted-foreground">
+              <span className="text-2xs font-medium text-muted-foreground">
                 {t('settings.proc_tags_field_pattern')}
               </span>
               {draftTestHit !== null && (
                 <span
                   className={cn(
-                    'text-[11px] font-medium',
+                    'text-2xs font-medium',
                     draftTestHit ? 'text-status-ok' : 'text-muted-foreground'
                   )}
                 >
@@ -511,7 +534,7 @@ export const ProcessTagRulesPane: React.FC = () => {
               data-testid="proc-tags-input-pattern"
             />
             {draftValidation && !draftValidation.valid && (
-              <span className="text-[11px] text-destructive" data-testid="proc-tags-pattern-error">
+              <span className="text-2xs text-destructive" data-testid="proc-tags-pattern-error">
                 {t('settings.proc_tags_invalid_regex', { error: draftValidation.error })}
               </span>
             )}
@@ -520,7 +543,7 @@ export const ProcessTagRulesPane: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2" role="radiogroup">
-                <span className="mr-1 text-[11px] text-muted-foreground">
+                <span className="mr-1 text-2xs text-muted-foreground">
                   {t('settings.proc_tags_field_tone')}
                 </span>
                 {PROCESS_TAG_TONES.map((tone) => {
@@ -589,9 +612,8 @@ export const ProcessTagRulesPane: React.FC = () => {
           <div className="relative">
             <HugeiconsIcon
               icon={Search01Icon}
-              size={13}
               strokeWidth={2}
-              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+              className="size-4 pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
             />
             <Input
               size="sm"
@@ -615,7 +637,7 @@ export const ProcessTagRulesPane: React.FC = () => {
               data-testid="proc-tags-cat-filter-all"
             >
               <span>{t('settings.proc_tags_cat_all')}</span>
-              <span className="font-mono text-[10px] opacity-75">{rules.length}</span>
+              <span className="font-mono text-3xs opacity-75">{rules.length}</span>
             </Button>
             {PROCESS_TAG_CATEGORIES.map((cat) => {
               const count = categoryCounts.get(cat) ?? 0;
@@ -630,7 +652,7 @@ export const ProcessTagRulesPane: React.FC = () => {
                   data-testid={`proc-tags-cat-filter-${cat}`}
                 >
                   <span>{t(CATEGORY_LABEL_KEYS[cat])}</span>
-                  <span className="font-mono text-[10px] opacity-75">{count}</span>
+                  <span className="font-mono text-3xs opacity-75">{count}</span>
                 </Button>
               );
             })}
@@ -683,24 +705,22 @@ export const ProcessTagRulesPane: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge
                       variant="outline"
-                      className={cn('text-[11px] font-medium', processTagBadgeClass(rule.tone))}
+                      className={cn('text-2xs font-medium', processTagBadgeClass(rule.tone))}
                     >
-                      <span
-                        className={cn('size-1.5 rounded-full', processTagDotClass(rule.tone))}
-                      />
+                      <span className={cn('size-2 rounded-full', processTagDotClass(rule.tone))} />
                       <span>{displayLabel}</span>
                     </Badge>
-                    <Badge variant="secondary" className="text-[10px]">
+                    <Badge variant="secondary" className="text-3xs">
                       {t(CATEGORY_LABEL_KEYS[rule.category])}
                     </Badge>
                     {rule.caseSensitive && (
-                      <Badge variant="outline" className="font-mono text-[10px]">
+                      <Badge variant="outline" className="font-mono text-3xs">
                         Aa
                       </Badge>
                     )}
                   </div>
                   <div
-                    className="truncate font-mono text-[11px] text-muted-foreground"
+                    className="truncate font-mono text-2xs text-muted-foreground"
                     title={rule.pattern}
                   >
                     /{rule.pattern}/{rule.caseSensitive ? '' : 'i'}
@@ -723,7 +743,7 @@ export const ProcessTagRulesPane: React.FC = () => {
                       data-testid={`proc-tag-edit-${rule.id}`}
                       onClick={() => openEditDraft(rule)}
                     >
-                      <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} className="size-3.5" />
+                      <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} className="size-4" />
                     </Button>
                   </TooltipLabel>
                   <TooltipLabel content={t('common.delete')}>
@@ -736,7 +756,7 @@ export const ProcessTagRulesPane: React.FC = () => {
                       onClick={() => handleDeleteRule(rule)}
                       className="text-muted-foreground hover:text-destructive"
                     >
-                      <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} className="size-3.5" />
+                      <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} className="size-4" />
                     </Button>
                   </TooltipLabel>
                 </div>

@@ -329,8 +329,11 @@ export const HttpDownloadPanel: React.FC<Props> = ({
   return (
     <div className="flex flex-col gap-4" data-testid="httpdl-panel">
       {offlineCachedMode && (
-        <Alert className="border-status-warn/40 bg-status-warn/5" data-testid="httpdl-offline-hint">
-          <AlertDescription className="text-xs text-status-warn">
+        <Alert
+          className="border-status-warn-border bg-status-warn-subtle"
+          data-testid="httpdl-offline-hint"
+        >
+          <AlertDescription className="text-xs text-status-warn-fg">
             {t('httpdl.offline_hint')}
           </AlertDescription>
         </Alert>

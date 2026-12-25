@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
@@ -18,7 +18,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { HairlineList, HairlineListItem } from '@/components/ui/hairline-list';
 import { Input } from '@/components/ui/input';
-import { pushToast } from '@/components/ui/toast';
+import { pushToast, pushUndoToast } from '@/components/ui/toast';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useI18n, type I18nKey } from '@/lib/i18n';
@@ -88,7 +88,15 @@ export const ProxyPresetsPane: React.FC = () => {
   const { t } = useI18n();
   const { presets, loadState, setPresets, resetPresets } = useSyncedProxyPresets();
   const [draft, setDraft] = useState<PresetDraft | null>(null);
+  const [scrollEditFormNonce, setScrollEditFormNonce] = useState(0);
+  const editorFormRef = useRef<HTMLFormElement | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (scrollEditFormNonce > 0) {
+      editorFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [scrollEditFormNonce]);
 
   const isDefault = useMemo(() => isDefaultProxyPresets(presets), [presets]);
   const loadErrorMessage =
@@ -141,6 +149,7 @@ export const ProxyPresetsPane: React.FC = () => {
       base: snapshot,
       conflict: null,
     });
+    setScrollEditFormNonce((n) => n + 1);
   }
 
   function closeDraft() {
@@ -310,6 +319,8 @@ export const ProxyPresetsPane: React.FC = () => {
       );
       return;
     }
+    const deletedIndex = latestLoad.presets.findIndex((p) => p.id === preset.id);
+    const deletedPreset: ProxyPreset = { ...preset };
     const result = setPresets(latestLoad.presets.filter((p) => p.id !== preset.id));
     if (!result.ok) {
       pushToast(t(SAVE_ERROR_KEYS[result.error]), 'error');
@@ -319,7 +330,27 @@ export const ProxyPresetsPane: React.FC = () => {
       setDraft(null);
       setSaveError(null);
     }
-    pushToast(t('settings.proxy_presets_deleted', { name: preset.name }), 'info');
+    pushUndoToast({
+      message: t('settings.preset_deleted_undo'),
+      undoLabel: t('common.undo'),
+      restoredMessage: t('common.restored'),
+      onUndo: () => {
+        const currentLoad = readLatestProxyPresets(presets);
+        const baseList = currentLoad.error ? presets : currentLoad.presets;
+        if (baseList.some((p) => p.id === deletedPreset.id)) return;
+        const next = [...baseList];
+        const insertAt =
+          deletedIndex >= 0 && deletedIndex <= next.length ? deletedIndex : next.length;
+        next.splice(insertAt, 0, deletedPreset);
+        const restoreResult = setPresets(next);
+        if (!restoreResult.ok) {
+          return {
+            message: t(SAVE_ERROR_KEYS[restoreResult.error]),
+            tone: 'error',
+          };
+        }
+      },
+    });
   }
 
   function handleResetDefaults() {
@@ -355,11 +386,11 @@ export const ProxyPresetsPane: React.FC = () => {
       className="flex max-w-[720px] flex-col gap-6"
     >
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 max-w-prose flex-col gap-1">
           <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
             <ZhHeadingText>{t('settings.tab_proxy_presets')}</ZhHeadingText>
           </h2>
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-xs leading-relaxed font-prose text-muted-foreground">
             {t('settings.proxy_presets_desc')}
           </p>
         </div>
@@ -419,13 +450,14 @@ export const ProxyPresetsPane: React.FC = () => {
 
       {draft && (
         <form
+          ref={editorFormRef}
           onSubmit={handleSaveDraft}
           data-testid="proxy-presets-editor-form"
-          className="flex flex-col gap-3 rounded-xl border border-primary/35 bg-card p-4 shadow-xs"
+          className="flex flex-col gap-3 rounded-3xl border border-primary/35 bg-card p-4 shadow-xs"
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-              <HugeiconsIcon icon={Globe02Icon} strokeWidth={2} className="size-3.5 text-primary" />
+              <HugeiconsIcon icon={Globe02Icon} strokeWidth={2} className="size-4 text-primary" />
               <span>
                 {draft.id
                   ? t('settings.proxy_presets_edit_title')
@@ -439,21 +471,17 @@ export const ProxyPresetsPane: React.FC = () => {
               aria-label={t('common.cancel')}
               onClick={closeDraft}
             >
-              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-4" />
             </Button>
           </div>
 
           {activeConflict && conflictDescription && (
-            <Alert
-              role="alert"
-              className="border-status-warn/40 bg-status-warn/8"
-              data-testid="proxy-presets-conflict-banner"
-            >
-              <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
+            <Alert role="alert" variant="warning" data-testid="proxy-presets-conflict-banner">
+              <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
               <AlertTitle>{t('settings.proxy_presets_conflict_title')}</AlertTitle>
               <AlertDescription className="flex flex-col gap-2">
                 <span>{conflictDescription}</span>
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-foreground">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-foreground">
                   <span>{activeConflict.latest.name}</span>
                   <span className="text-muted-foreground">{activeConflict.latest.url}</span>
                 </div>
@@ -481,7 +509,7 @@ export const ProxyPresetsPane: React.FC = () => {
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] font-medium text-muted-foreground">
+              <span className="text-2xs font-medium text-muted-foreground">
                 {t('settings.proxy_presets_field_name')}
               </span>
               <Input
@@ -499,7 +527,7 @@ export const ProxyPresetsPane: React.FC = () => {
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-[11px] font-medium text-muted-foreground">
+              <span className="text-2xs font-medium text-muted-foreground">
                 {t('settings.proxy_presets_field_url')}
               </span>
               <Input
@@ -515,10 +543,7 @@ export const ProxyPresetsPane: React.FC = () => {
                 data-testid="proxy-presets-input-url"
               />
               {inlineUrlError && (
-                <span
-                  className="text-[11px] text-destructive"
-                  data-testid="proxy-presets-url-error"
-                >
+                <span className="text-2xs text-destructive" data-testid="proxy-presets-url-error">
                   {inlineUrlError}
                 </span>
               )}
@@ -526,7 +551,7 @@ export const ProxyPresetsPane: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               {t('settings.proxy_presets_creds_hint')}
             </p>
             <div className="flex items-center gap-2">
@@ -580,11 +605,11 @@ export const ProxyPresetsPane: React.FC = () => {
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold text-foreground">{preset.name}</span>
-                  <Badge variant="secondary" className="font-mono text-[10px]">
+                  <Badge variant="secondary" className="font-mono text-3xs">
                     {formatProxyPresetScheme(preset.url)}
                   </Badge>
                 </div>
-                <div className="truncate font-mono text-[11px] text-muted-foreground">
+                <div className="truncate font-mono text-2xs text-muted-foreground">
                   {preset.url}
                 </div>
               </div>
@@ -599,7 +624,7 @@ export const ProxyPresetsPane: React.FC = () => {
                     data-testid={`proxy-preset-edit-${preset.id}`}
                     onClick={() => openEditDraft(preset)}
                   >
-                    <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} className="size-3.5" />
+                    <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} className="size-4" />
                   </Button>
                 </TooltipLabel>
                 <TooltipLabel content={t('common.delete')}>
@@ -612,7 +637,7 @@ export const ProxyPresetsPane: React.FC = () => {
                     onClick={() => handleDeletePreset(preset)}
                     className="text-muted-foreground hover:text-destructive"
                   >
-                    <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} className="size-3.5" />
+                    <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} className="size-4" />
                   </Button>
                 </TooltipLabel>
               </div>

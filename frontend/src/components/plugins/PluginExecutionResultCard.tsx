@@ -51,7 +51,7 @@ function KeyValueRow({
         <span
           className={cn(
             'min-w-0 break-all text-right text-foreground select-text',
-            mono && 'font-mono text-[11px]'
+            mono && 'font-mono text-2xs'
           )}
         >
           {value || '-'}
@@ -230,7 +230,7 @@ export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPat
           </div>
           {data.result !== undefined && (
             <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <div className="flex items-center justify-between text-2xs text-muted-foreground">
                 <span>{t('plugins.ext_bytecode_output')}</span>
                 <Button
                   type="button"
@@ -246,7 +246,7 @@ export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPat
                 as="pre"
                 orientation="both"
                 className="max-h-56 rounded-md bg-muted/40"
-                viewportClassName="p-3 pr-4 pb-4 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground"
+                viewportClassName="p-3 pr-4 pb-4 font-mono text-2xs whitespace-pre-wrap break-all text-foreground"
                 padContent={false}
               >
                 {data.result || '(empty)'}
@@ -262,7 +262,7 @@ export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPat
         as="pre"
         orientation="both"
         className="max-h-60 rounded-md bg-muted/40"
-        viewportClassName="p-3 pr-4 pb-4 font-mono text-[11px] leading-relaxed text-foreground"
+        viewportClassName="p-3 pr-4 pb-4 font-mono text-2xs leading-relaxed text-foreground"
         padContent={false}
       >
         {JSON.stringify(data, null, 2)}
@@ -273,7 +273,7 @@ export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPat
   return (
     <div
       data-testid="plugin-exec-result-card"
-      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+      className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -286,7 +286,7 @@ export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPat
             {t('plugins.ext_latest_result')}
           </span>
         </div>
-        <div className="flex items-center gap-3 font-mono text-[11px] text-muted-foreground">
+        <div className="flex items-center gap-3 font-mono text-2xs text-muted-foreground">
           <span>
             cache_hit={response.cache_hit ? '1' : '0'} · {response.duration_ms} ms
           </span>
@@ -312,7 +312,7 @@ export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPat
           as="pre"
           orientation="both"
           className="max-h-60 rounded-md bg-muted/40"
-          viewportClassName="p-3 pr-4 pb-4 font-mono text-[11px] leading-relaxed text-foreground"
+          viewportClassName="p-3 pr-4 pb-4 font-mono text-2xs leading-relaxed text-foreground"
           padContent={false}
         >
           {JSON.stringify(data, null, 2)}

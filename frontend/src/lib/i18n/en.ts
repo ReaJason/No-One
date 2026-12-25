@@ -4519,6 +4519,43 @@ export const EN_MESSAGES = {
   'dc.type_middleware': 'Middleware',
   'dc.type_endpoint': 'Endpoint',
   'dc.type_startup_filter': 'StartupFilter',
+  'common.undo': 'Undo',
+  'common.restored': 'Restored.',
+  'common.reset_defaults': 'Reset to Defaults',
+  'common.cancel_request': 'Cancel Request',
+  'common.unsaved_changes': 'Unsaved changes',
+  'common.copy_name': 'Copy Name',
+  'common.prev_match': 'Previous match',
+  'common.next_match': 'Next match',
+  'common.match_counter': '{current} / {total}',
+  'tp.rotate_confirm_title': 'Rotate Profile Password?',
+  'tp.rotate_confirm_desc':
+    'Rotating the password invalidates existing deployed connectors using this profile until they are updated.',
+  'tp.rotate_confirm_action': 'Rotate Password',
+  'tunnel_policy.reset_confirm_title': 'Reset Tunnel Policy to Workspace Defaults?',
+  'tunnel_policy.reset_confirm_desc': 'All custom per-site tunnel overrides will be cleared.',
+  'gen.dirty_export_tip':
+    'Options changed since last generation. Regenerate the artifact before copying or downloading.',
+  'gen.history_deleted_undo': 'Removed history item.',
+  'settings.rule_deleted_undo': 'Deleted process tag rule.',
+  'settings.preset_deleted_undo': 'Deleted proxy preset.',
+  'sites.bulk_all_archived_tip': 'All selected sites are already archived.',
+  'sites.proxy_direct_inactive_hint':
+    'Direct mode active — external proxy below is ignored until External Proxy mode is selected.',
+  'http_repeater.new_request': 'New Request',
+  'jc.confirm_force_hint':
+    'This component serves the current connector entry. Continuing disconnects the current session until the container restarts.',
+  'jc.confirm_force_checkbox': 'I understand the session disconnect risk and will force remove',
+  'plugins.file_too_large': 'Selected file ({actual}) exceeds maximum payload limit ({limit}).',
+  'plugins.shiro_set_confirm_title': 'Update Shiro RememberMe Key?',
+  'plugins.shiro_set_confirm_desc':
+    'This modifies the live Shiro CipherKey in target JVM memory.',
+  'plugins.shiro_set_confirm_action': 'Apply Key',
+  'plugins.request_cancelled': 'Request cancelled.',
+  'plugins.dump_overwrite_label': 'Overwrite existing target file if present',
+  'portscan.enhance_retry': 'Retry Enhancement',
+  'xfer.add_more_files': 'Add Files',
+  'xfer.remove_file': 'Remove file',
 } as const;
 
 export type I18nKey = keyof typeof EN_MESSAGES;

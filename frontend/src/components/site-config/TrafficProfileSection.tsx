@@ -325,22 +325,22 @@ export const TrafficProfileSection: React.FC<Props> = ({
           <HugeiconsIcon
             icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
             strokeWidth={2}
-            className="size-3.5 shrink-0 text-muted-foreground"
+            className="size-4 shrink-0 text-muted-foreground"
           />
           <span>{t('tp.section_title')}</span>
           {currentProfile?.name && (
-            <span className="max-w-44 truncate rounded-sm bg-muted px-2 py-1 font-mono text-[10px] font-normal text-foreground">
+            <span className="max-w-44 truncate rounded-sm bg-muted px-2 py-1 font-mono text-3xs font-normal text-foreground">
               {currentProfile.name}
             </span>
           )}
           {drift && (
-            <span className="rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn">
+            <span className="rounded-sm bg-status-warn/15 px-2 py-1 text-3xs font-medium text-status-warn">
               {t('sites.profile_drift')}
             </span>
           )}
         </span>
         {currentProfile && (
-          <span className="shrink-0 font-mono text-[10px] font-normal text-muted-foreground">
+          <span className="shrink-0 font-mono text-3xs font-normal text-muted-foreground">
             {activeProtocol === 'ws' ? 'WS' : currentProfile.request.method} ·{' '}
             {currentProfile.request.carrier.type}
           </span>
@@ -551,35 +551,33 @@ export const TrafficProfileSection: React.FC<Props> = ({
             </div>
 
             {!fieldEditorVisible && currentProfile && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm bg-background/60 px-3 py-2 font-mono text-[10px] text-muted-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm bg-background/60 px-3 py-2 font-mono text-3xs text-muted-foreground">
                 <span>
                   {currentProfile.request.method} · {currentProfile.request.carrier.type} (
                   {currentProfile.request.encoding}) → {currentProfile.response.carrier.type} (
                   {currentProfile.response.encoding})
                 </span>
                 {currentProfile.description && (
-                  <span className="truncate font-sans text-[11px]">
-                    {currentProfile.description}
-                  </span>
+                  <span className="truncate font-sans text-2xs">{currentProfile.description}</span>
                 )}
               </div>
             )}
 
             {!fieldEditorVisible && preview && (
               <div className="flex flex-col gap-2 pt-1" data-testid="traffic-profile-preview-box">
-                <div className="text-[10px] font-semibold text-foreground">
+                <div className="text-3xs font-semibold text-foreground">
                   {t('tp.preview_run_result')}
                 </div>
                 <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
                   <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-border/80 bg-muted/20 p-3">
-                    <span className="text-[10px] font-semibold text-foreground">
+                    <span className="text-3xs font-semibold text-foreground">
                       {t('tp.burp_req_pane')}
                     </span>
                     <ScrollArea
                       as="pre"
                       orientation="both"
                       className="max-h-40 rounded-md bg-background"
-                      viewportClassName="p-2 pr-4 pb-4 font-mono text-[10px] text-foreground"
+                      viewportClassName="p-2 pr-4 pb-4 font-mono text-3xs text-foreground"
                       viewportProps={{ 'data-testid': 'traffic-preview-request' }}
                       padContent={false}
                     >
@@ -587,14 +585,14 @@ export const TrafficProfileSection: React.FC<Props> = ({
                     </ScrollArea>
                   </div>
                   <div className="flex min-w-0 flex-col gap-1 rounded-lg border border-border/80 bg-muted/20 p-3">
-                    <span className="text-[10px] font-semibold text-foreground">
+                    <span className="text-3xs font-semibold text-foreground">
                       {t('tp.burp_resp_pane')}
                     </span>
                     <ScrollArea
                       as="pre"
                       orientation="both"
                       className="max-h-40 rounded-md bg-background"
-                      viewportClassName="p-2 pr-4 pb-4 font-mono text-[10px] text-foreground"
+                      viewportClassName="p-2 pr-4 pb-4 font-mono text-3xs text-foreground"
                       viewportProps={{ 'data-testid': 'traffic-preview-response' }}
                       padContent={false}
                     >
@@ -633,7 +631,7 @@ export const TrafficProfileSection: React.FC<Props> = ({
             )}
 
             {drift && localSite && (
-              <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-2 py-1 text-[11px] text-status-warn">
+              <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-2 py-1 text-2xs text-status-warn">
                 {t('tp.drift_banner', {
                   active: shortContractHash(localSite.traffic_profile_hash),
                   deployed: shortContractHash(localSite.deployed_traffic_hash),

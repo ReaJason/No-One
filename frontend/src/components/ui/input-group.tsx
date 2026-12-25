@@ -10,7 +10,7 @@ import { Textarea } from '@/components/ui/textarea';
 
 function InputGroup({
   className,
-  size = 'default',
+  size = 'sm',
   ...props
 }: React.ComponentProps<'div'> & { size?: 'sm' | 'default' }) {
   return (
@@ -72,7 +72,7 @@ function InputGroupAddon({
 const inputGroupButtonVariants = cva('flex items-center gap-2 text-xs shadow-none', {
   variants: {
     size: {
-      xs: "h-6 gap-1 rounded-sm px-2 [&>svg:not([class*='size-'])]:size-3.5",
+      xs: "h-6 gap-1 rounded-sm px-2 [&>svg:not([class*='size-'])]:size-4",
       sm: 'gap-1 rounded-sm',
       'icon-xs': 'size-6 rounded-sm p-0 has-[>svg]:p-0',
       'icon-sm': 'size-7 rounded-sm p-0 has-[>svg]:p-0',

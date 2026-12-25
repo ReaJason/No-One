@@ -18,7 +18,7 @@ export const ThemeSwitcher: React.FC<Props> = ({ themeMode, resolvedDark, onChan
 
   return (
     <SegmentedControl
-      size="xs"
+      size="sm"
       value={themeMode}
       onValueChange={(next) => {
         if (next === 'system' || next === 'light' || next === 'dark') {
@@ -38,7 +38,7 @@ export const ThemeSwitcher: React.FC<Props> = ({ themeMode, resolvedDark, onChan
           data-testid="theme-option-system"
           className="px-2"
         >
-          <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-3.5" />
+          <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-4" />
         </SegmentedControlItem>
       </TooltipLabel>
       <TooltipLabel content={t('nav.theme_light_mode')} side="bottom">
@@ -48,7 +48,7 @@ export const ThemeSwitcher: React.FC<Props> = ({ themeMode, resolvedDark, onChan
           data-testid="theme-option-light"
           className="px-2"
         >
-          <HugeiconsIcon icon={Sun03Icon} strokeWidth={2} className="size-3.5" />
+          <HugeiconsIcon icon={Sun03Icon} strokeWidth={2} className="size-4" />
         </SegmentedControlItem>
       </TooltipLabel>
       <TooltipLabel content={t('nav.theme_dark_mode')} side="bottom">
@@ -58,7 +58,7 @@ export const ThemeSwitcher: React.FC<Props> = ({ themeMode, resolvedDark, onChan
           data-testid="theme-option-dark"
           className="px-2"
         >
-          <HugeiconsIcon icon={Moon02Icon} strokeWidth={2} className="size-3.5" />
+          <HugeiconsIcon icon={Moon02Icon} strokeWidth={2} className="size-4" />
         </SegmentedControlItem>
       </TooltipLabel>
     </SegmentedControl>

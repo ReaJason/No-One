@@ -102,11 +102,11 @@ export const SitesSummaryBar: React.FC<Props> = ({
             {metric.dotClass && (
               <span
                 aria-hidden="true"
-                className={cn('size-1.5 shrink-0 rounded-full', metric.dotClass)}
+                className={cn('size-2 shrink-0 rounded-full', metric.dotClass)}
               />
             )}
             <span>{metric.label}</span>
-            <span className="font-mono text-[10px] tabular-nums opacity-75">{metric.count}</span>
+            <span className="font-mono text-3xs tabular-nums opacity-75">{metric.count}</span>
           </RadioPrimitive.Root>
         ))}
 
@@ -120,18 +120,16 @@ export const SitesSummaryBar: React.FC<Props> = ({
               'border-status-warn/40 bg-status-warn/8 font-normal hover:bg-status-warn/15 data-checked:border-status-warn data-checked:bg-status-warn/15 data-checked:font-medium data-checked:hover:bg-status-warn/20 dark:bg-status-warn/10 dark:hover:bg-status-warn/18 dark:data-checked:border-status-warn dark:data-checked:bg-status-warn/20 dark:data-checked:hover:bg-status-warn/25'
             )}
           >
-            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5 shrink-0" />
+            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4 shrink-0" />
             <span>{t('sites.summary_attention')}</span>
-            <span className="font-mono text-[10px] tabular-nums opacity-85">
-              {counts.attention}
-            </span>
+            <span className="font-mono text-3xs tabular-nums opacity-85">{counts.attention}</span>
             {counts.drift > 0 && (
-              <span className="hidden text-[10px] opacity-85 sm:inline">
+              <span className="hidden text-3xs opacity-85 sm:inline">
                 · {t('sites.summary_drift', { count: counts.drift })}
               </span>
             )}
             {counts.rebind > 0 && (
-              <span className="hidden text-[10px] opacity-85 sm:inline">
+              <span className="hidden text-3xs opacity-85 sm:inline">
                 · {t('sites.summary_rebind', { count: counts.rebind })}
               </span>
             )}
@@ -144,8 +142,8 @@ export const SitesSummaryBar: React.FC<Props> = ({
           className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/20 p-2 text-xs"
           data-testid="sites-active-windows-bar"
         >
-          <span className="inline-flex items-center gap-2 text-[11px] text-muted-foreground">
-            <HugeiconsIcon icon={AppWindowIcon} strokeWidth={2} className="size-3.5" />
+          <span className="inline-flex items-center gap-2 text-2xs text-muted-foreground">
+            <HugeiconsIcon icon={AppWindowIcon} strokeWidth={2} className="size-4" />
             {t('sites.active_windows_label')}:
           </span>
           {openSites.map((st) => (
@@ -153,11 +151,11 @@ export const SitesSummaryBar: React.FC<Props> = ({
               key={st.id}
               type="button"
               onClick={() => onFocusSite(st)}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-sm border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary"
+              className="inline-flex cursor-pointer items-center gap-2 rounded-sm border border-border bg-background px-2 py-1 text-2xs font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary"
             >
               <span
                 aria-hidden="true"
-                className="size-1.5 shrink-0 rounded-full bg-sidebar-primary"
+                className="size-2 shrink-0 rounded-full bg-sidebar-primary"
               />
               <TruncatedTooltip focusable={false} className="max-w-36" content={st.name}>
                 {st.name}

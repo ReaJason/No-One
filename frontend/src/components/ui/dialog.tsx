@@ -30,7 +30,7 @@ function DialogOverlay({ className, ...props }: DialogPrimitive.Backdrop.Props) 
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        'fixed inset-0 isolate z-50 bg-black/30 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0',
+        'fixed inset-0 isolate z-(--z-modal) bg-(--overlay-backdrop) duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0',
         className
       )}
       {...props}
@@ -42,13 +42,17 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
+  scrollable,
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
+  scrollable?: boolean;
 }) {
   const { t } = useI18n();
   const hasCustomScrollLayout =
-    typeof className === 'string' && className.includes('overflow-hidden');
+    scrollable !== undefined
+      ? !scrollable
+      : typeof className === 'string' && className.includes('overflow-hidden');
 
   return (
     <DialogPortal>
@@ -57,8 +61,8 @@ function DialogContent({
         data-slot="dialog-content"
         className={cn(
           hasCustomScrollLayout
-            ? 'fixed top-1/2 left-1/2 z-50 grid max-h-[calc(100vh-2rem)] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-hidden rounded-3xl bg-popover p-6 text-xs/relaxed text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95'
-            : 'fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100vh-2rem)] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-3xl bg-popover p-0 text-xs/relaxed text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+            ? 'fixed top-1/2 left-1/2 z-(--z-modal) grid max-h-[calc(100vh-2rem)] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 overflow-hidden rounded-4xl bg-popover p-6 text-xs/relaxed text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95'
+            : 'fixed top-1/2 left-1/2 z-(--z-modal) flex max-h-[calc(100vh-2rem)] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-4xl bg-popover p-0 text-xs/relaxed text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
           className
         )}
         {...props}
@@ -92,7 +96,7 @@ function DialogHeader({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn('flex flex-col gap-1 text-start', className)}
+      className={cn('flex flex-col gap-1 pe-8 text-start', className)}
       {...props}
     />
   );
@@ -106,6 +110,7 @@ function DialogFooter({
 }: React.ComponentProps<'div'> & {
   showCloseButton?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <div
       data-slot="dialog-footer"
@@ -115,7 +120,7 @@ function DialogFooter({
       {children}
       {showCloseButton && (
         <DialogPrimitive.Close render={<Button variant="outline" size="sm" />}>
-          Close
+          {t('common.close')}
         </DialogPrimitive.Close>
       )}
     </div>
@@ -129,7 +134,7 @@ function DialogTitle({ className, children, ...props }: DialogPrimitive.Title.Pr
     <DialogPrimitive.Title
       data-slot="dialog-title"
       data-zh-breaks={segmented ? 'true' : undefined}
-      className={cn('font-heading text-sm font-medium', className)}
+      className={cn('font-heading text-sm leading-5 font-semibold', className)}
       {...props}
     >
       {content}

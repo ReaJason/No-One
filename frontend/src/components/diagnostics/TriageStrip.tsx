@@ -49,12 +49,12 @@ export const TriageStrip = memo(function TriageStrip({ data }: { data: SysInfoSn
       aria-label={t('diag.triage_title')}
       data-testid="diag-triage-strip"
       className={cn(
-        'flex flex-col gap-2 border-s-2 px-3 py-2',
+        'flex flex-col gap-2 rounded-2xl border p-3',
         hasDanger
-          ? 'border-s-destructive bg-destructive/5'
+          ? 'border-destructive/35 bg-destructive/5'
           : hasWarn
-            ? 'border-s-status-warn bg-status-warn/5'
-            : 'border-s-border bg-muted/25'
+            ? 'border-status-warn/35 bg-status-warn/5'
+            : 'border-border bg-card'
       )}
     >
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -76,7 +76,7 @@ export const TriageStrip = memo(function TriageStrip({ data }: { data: SysInfoSn
               <HugeiconsIcon
                 icon={Icon}
                 strokeWidth={2}
-                className={cn('size-3.5 shrink-0', toneClass)}
+                className={cn('size-4 shrink-0', toneClass)}
                 aria-hidden="true"
               />
               <span className={cn('min-w-0 wrap-anywhere', toneClass)}>

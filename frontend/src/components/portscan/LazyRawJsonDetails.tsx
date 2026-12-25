@@ -29,7 +29,7 @@ export const LazyRawJsonDetails = React.memo(function LazyRawJsonDetails({
         <ScrollArea
           as="pre"
           className="mt-2 max-h-56"
-          viewportClassName="pr-4 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text"
+          viewportClassName="pr-4 font-mono text-2xs whitespace-pre-wrap break-all text-foreground select-text"
           padContent={false}
         >
           {formatted}

@@ -52,7 +52,7 @@ export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({ state, runtime
   if (state.status === 'testing') {
     return (
       <div className="flex flex-col gap-2" data-testid="create-site-testing-progress">
-        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+        <div className="flex items-center justify-between text-2xs text-muted-foreground">
           <span className="flex items-center gap-2">
             <Spinner className="size-3" />
             {t('modal.testing_probe')}
@@ -71,23 +71,19 @@ export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({ state, runtime
           className="flex flex-wrap items-center gap-2 text-xs text-status-ok"
           data-testid="create-site-test-result"
         >
-          <HugeiconsIcon
-            icon={CheckmarkCircle02Icon}
-            strokeWidth={2}
-            className="size-3.5 shrink-0"
-          />
+          <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={2} className="size-4 shrink-0" />
           <span>
             {t('modal.test_handshake_ok')} ·{' '}
             <strong className="font-mono">{state.runtimeReported}</strong>
           </span>
           {state.rttMs !== undefined && (
-            <span className="font-mono text-[11px] tabular-nums text-status-ok">
+            <span className="font-mono text-2xs tabular-nums text-status-ok">
               {state.rttMs}
               {'\u00A0'}ms
             </span>
           )}
           {state.runtimeMatch === false && (
-            <span className="text-[11px] text-status-warn">
+            <span className="text-2xs text-status-warn">
               {t('modal.test_runtime_mismatch', { runtime: runtimeLabel })}
             </span>
           )}
@@ -135,7 +131,7 @@ export const ConnectionTestBar: React.FC<Props> = ({
           <HugeiconsIcon
             icon={Wifi01Icon}
             strokeWidth={2}
-            className="size-3.5 text-muted-foreground"
+            className="size-4 text-muted-foreground"
           />
           {t('modal.connection_test')}
         </span>

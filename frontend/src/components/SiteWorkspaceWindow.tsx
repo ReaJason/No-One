@@ -14,6 +14,7 @@ import {
   Activity01Icon,
   Alert02Icon,
   AppWindowIcon,
+  BinocularsIcon,
   CommandLineIcon,
   CpuIcon,
   Database01Icon,
@@ -66,6 +67,8 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { Kbd } from '@/components/ui/kbd';
+import { MiddleTruncate } from '@/components/ui/middle-truncate';
 import { PageScrollProvider, usePageScrollRegistry } from '@/components/ui/page-scroll-context';
 import { PageScrollBar } from '@/components/ui/scroll-area';
 import { Progress } from '@/components/ui/progress';
@@ -356,7 +359,10 @@ const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
   'http_repeater',
   'container',
   'plugins',
+  'recon',
 ];
+
+const MAX_WORKSPACE_NUMERIC_SHORTCUT = 9;
 
 function getRenderedWorkspaceTabs(runtime: Site['runtime'] | undefined): readonly SiteTab[] {
   return runtime === 'java' || runtime === 'dotnet'
@@ -364,16 +370,24 @@ function getRenderedWorkspaceTabs(runtime: Site['runtime'] | undefined): readonl
     : WORKSPACE_TAB_ORDER.filter((t) => t !== 'container');
 }
 
+function getWorkspaceTabShortcutNumber(
+  renderedTabs: readonly SiteTab[],
+  tab: SiteTab
+): number | null {
+  const index = renderedTabs.indexOf(tab);
+  if (index < 0 || index >= MAX_WORKSPACE_NUMERIC_SHORTCUT) return null;
+  return index + 1;
+}
+
 const SHORTCUT_HOLD_DELAY_MS = 800;
 
 function renderShortcutKeys(shortcut: string) {
   if (shortcut.startsWith('⌘') && shortcut.length > 1) {
     return (
-      <>
+      <span className="inline-flex items-center gap-1">
         <span>⌘</span>
-        <span aria-hidden="true" className="inline-block w-0.5" />
         <span>{shortcut.slice(1)}</span>
-      </>
+      </span>
     );
   }
   return shortcut;
@@ -384,9 +398,9 @@ function renderShortcutTooltip(label: string, shortcut?: string) {
   return (
     <span className="inline-flex items-center gap-2">
       <span>{label}</span>
-      <kbd className="inline-flex items-center rounded border border-border/80 bg-muted/60 px-1 font-mono text-xs leading-none text-muted-foreground">
+      <Kbd className="h-4 min-w-4 border-border/80 bg-muted/60 text-2xs leading-none">
         {renderShortcutKeys(shortcut)}
-      </kbd>
+      </Kbd>
     </span>
   );
 }
@@ -1551,14 +1565,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       }
 
       if (gateActive) return;
-      if (e.key.toLowerCase() === 'r') {
-        if (isEditableKeyboardTarget(e.target)) return;
-        if (!canUseSiteTab(siteRef.current, 'recon', gateStateRef.current === 'cached')) return;
-        e.preventDefault();
-        setInspectorOpen(false);
-        switchTab('recon');
-        return;
-      }
       if (/^[1-9]$/.test(e.key)) {
         if (isEditableKeyboardTarget(e.target)) return;
         const renderedTabs = getRenderedWorkspaceTabs(siteRef.current?.runtime);
@@ -1586,7 +1592,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     return (
       <kbd
         aria-hidden="true"
-        className="ml-auto hidden h-4 items-center rounded border border-sidebar-border/80 bg-sidebar-accent/60 px-1 font-mono text-[10px] font-normal leading-none text-sidebar-muted sm:inline-flex"
+        className="ml-auto hidden h-4 items-center rounded-sm border border-sidebar-border/80 bg-sidebar-accent/60 px-1 font-mono text-3xs font-normal leading-none text-sidebar-muted sm:inline-flex"
       >
         {renderShortcutKeys(shortcut)}
       </kbd>
@@ -2105,7 +2111,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         <SidebarHeader className="window-drag h-10 justify-center py-0">
           {!workspace?.desktop_mode && (
             <div className="flex items-center px-2">
-              <span className="truncate font-heading text-xs font-semibold tracking-tight text-sidebar-foreground/80">
+              <span className="truncate font-heading text-xs font-semibold text-sidebar-foreground/80">
                 NoOne
               </span>
             </div>
@@ -2135,7 +2141,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 </TruncatedTooltip>
               </div>
               <span
-                className="truncate pl-4 font-mono text-[11px] text-sidebar-muted"
+                className="truncate pl-4 font-mono text-2xs text-sidebar-muted"
                 data-testid="site-window-runtime"
               >
                 {site ? getRuntimeMeta(site.runtime, t).label : siteId}
@@ -2405,29 +2411,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     </SidebarMenuBadge>
                   )}
                 </SidebarMenuItem>
-                <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={!gateActive && tab === 'recon'}
-                    aria-current={!gateActive && tab === 'recon' ? 'page' : undefined}
-                    aria-keyshortcuts={`${ariaModKey}+R`}
-                    disabled={!liveToolsEnabled}
-                    tooltip={
-                      cachedMode
-                        ? t('ws.cached_tool_tooltip')
-                        : liveToolsEnabled
-                          ? {
-                              children: renderShortcutTooltip(t('nav.recon'), `${modKeyLabel}R`),
-                            }
-                          : t('recon.offline')
-                    }
-                    data-testid="site-nav-recon"
-                    onClick={() => switchTab('recon')}
-                  >
-                    <HugeiconsIcon icon={Radar01Icon} strokeWidth={2} />
-                    <span>{t('nav.recon')}</span>
-                    {renderSidebarKbd(`${modKeyLabel}R`, liveToolsEnabled)}
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
                 {(site?.runtime === 'java' || site?.runtime === 'dotnet') && (
                   <SidebarMenuItem>
                     <SidebarMenuButton
@@ -2470,25 +2453,35 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 )}
                 <SidebarMenuItem>
                   {(() => {
-                    const pluginsShortcutNum =
-                      site?.runtime === 'java' || site?.runtime === 'dotnet' ? 9 : 8;
-                    const pluginsShortcutLabel = `${modKeyLabel}${pluginsShortcutNum}`;
+                    const renderedTabs = getRenderedWorkspaceTabs(site?.runtime);
+                    const pluginsShortcutNum = getWorkspaceTabShortcutNumber(
+                      renderedTabs,
+                      'plugins'
+                    );
+                    const pluginsShortcutLabel =
+                      pluginsShortcutNum !== null ? `${modKeyLabel}${pluginsShortcutNum}` : null;
                     return (
                       <SidebarMenuButton
                         isActive={!gateActive && tab === 'plugins'}
                         aria-current={!gateActive && tab === 'plugins' ? 'page' : undefined}
-                        aria-keyshortcuts={`${ariaModKey}+${pluginsShortcutNum}`}
+                        aria-keyshortcuts={
+                          pluginsShortcutNum !== null
+                            ? `${ariaModKey}+${pluginsShortcutNum}`
+                            : undefined
+                        }
                         disabled={!liveToolsEnabled}
                         tooltip={
                           cachedMode
                             ? t('ws.cached_tool_tooltip')
                             : liveToolsEnabled
-                              ? {
-                                  children: renderShortcutTooltip(
-                                    t('nav.plugins'),
-                                    pluginsShortcutLabel
-                                  ),
-                                }
+                              ? pluginsShortcutLabel
+                                ? {
+                                    children: renderShortcutTooltip(
+                                      t('nav.plugins'),
+                                      pluginsShortcutLabel
+                                    ),
+                                  }
+                                : t('nav.plugins')
                               : t('plugins.offline')
                         }
                         data-testid="site-nav-plugins"
@@ -2496,10 +2489,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       >
                         <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} />
                         <span>{t('nav.plugins')}</span>
-                        {renderSidebarKbd(
-                          pluginsShortcutLabel,
-                          liveToolsEnabled && !showPluginsBadge
-                        )}
+                        {pluginsShortcutLabel &&
+                          renderSidebarKbd(
+                            pluginsShortcutLabel,
+                            liveToolsEnabled && !showPluginsBadge
+                          )}
                       </SidebarMenuButton>
                     );
                   })()}
@@ -2511,6 +2505,47 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       {pluginsBadgeCount}
                     </SidebarMenuBadge>
                   )}
+                </SidebarMenuItem>
+                <SidebarMenuItem>
+                  {(() => {
+                    const renderedTabs = getRenderedWorkspaceTabs(site?.runtime);
+                    const reconShortcutNum = getWorkspaceTabShortcutNumber(renderedTabs, 'recon');
+                    const reconShortcutLabel =
+                      reconShortcutNum !== null ? `${modKeyLabel}${reconShortcutNum}` : null;
+                    return (
+                      <SidebarMenuButton
+                        isActive={!gateActive && tab === 'recon'}
+                        aria-current={!gateActive && tab === 'recon' ? 'page' : undefined}
+                        aria-keyshortcuts={
+                          reconShortcutNum !== null
+                            ? `${ariaModKey}+${reconShortcutNum}`
+                            : undefined
+                        }
+                        disabled={!liveToolsEnabled}
+                        tooltip={
+                          cachedMode
+                            ? t('ws.cached_tool_tooltip')
+                            : liveToolsEnabled
+                              ? reconShortcutLabel
+                                ? {
+                                    children: renderShortcutTooltip(
+                                      t('nav.recon'),
+                                      reconShortcutLabel
+                                    ),
+                                  }
+                                : t('nav.recon')
+                              : t('recon.offline')
+                        }
+                        data-testid="site-nav-recon"
+                        onClick={() => switchTab('recon')}
+                      >
+                        <HugeiconsIcon icon={BinocularsIcon} strokeWidth={2} />
+                        <span>{t('nav.recon')}</span>
+                        {reconShortcutLabel &&
+                          renderSidebarKbd(reconShortcutLabel, liveToolsEnabled)}
+                      </SidebarMenuButton>
+                    );
+                  })()}
                 </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroupContent>
@@ -2547,20 +2582,18 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             <div className="flex min-w-0 items-center gap-3">
               <SidebarTrigger />
               <div className="flex min-w-0 items-baseline gap-2">
-                <h1 className="shrink-0 font-heading text-[15px] font-semibold">{headerTitle}</h1>
+                <h1 className="shrink-0 font-heading text-sm font-semibold">{headerTitle}</h1>
                 {site?.endpoint ? (
                   <>
                     <span aria-hidden="true" className="shrink-0 text-muted-foreground">
                       ·
                     </span>
-                    <TruncatedTooltip
+                    <MiddleTruncate
+                      text={site.endpoint}
                       className="min-w-0 font-mono text-xs text-muted-foreground select-text"
-                      content={site.endpoint}
-                      side="bottom"
+                      tooltipSide="bottom"
                       data-testid="site-header-endpoint"
-                    >
-                      {site.endpoint}
-                    </TruncatedTooltip>
+                    />
                   </>
                 ) : null}
               </div>

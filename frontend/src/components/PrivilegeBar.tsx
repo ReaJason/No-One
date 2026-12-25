@@ -75,7 +75,7 @@ function AttemptRow({ attempt }: { attempt: PrivilegeChainAttempt }) {
   return (
     <div
       data-testid="privilege-chain-attempt"
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-sm border border-border/60 bg-background/70 px-2 py-2 font-mono text-[11px]"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-sm border border-border/60 bg-background/70 px-2 py-2 font-mono text-2xs"
     >
       <span className={cn('font-semibold', attemptStatusTone(attempt.status))}>
         {attempt.status}
@@ -167,16 +167,14 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
           <div className="flex flex-wrap items-baseline gap-2">
             <label
               htmlFor={checkboxID}
-              className="font-mono text-[11px] font-semibold text-foreground"
+              className="font-mono text-2xs font-semibold text-foreground"
             >
               {candidate.chain_id}
             </label>
-            <span className="font-mono text-[11px] text-muted-foreground">
-              {candidate.technique}
-            </span>
+            <span className="font-mono text-2xs text-muted-foreground">{candidate.technique}</span>
             <span
               className={cn(
-                'rounded-sm px-2 py-1 font-mono text-[10px]',
+                'rounded-sm px-2 py-1 font-mono text-3xs',
                 candidate.risk_class === 'file_drop'
                   ? 'bg-status-warn/15 text-status-warn'
                   : 'bg-primary/10 text-primary'
@@ -184,7 +182,7 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
             >
               {candidate.risk_class}
             </span>
-            <span className="font-mono text-[10px] text-muted-foreground">
+            <span className="font-mono text-3xs text-muted-foreground">
               {candidate.runtime_build_discovery
                 ? t('priv.priority_build_runtime', { priority: candidate.priority })
                 : candidate.supported_builds && candidate.supported_builds.length > 0
@@ -199,7 +197,7 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
                     })}
             </span>
           </div>
-          <span className="text-[11px] text-muted-foreground">{reason}</span>
+          <span className="text-2xs text-muted-foreground">{reason}</span>
         </div>
       </div>
     );
@@ -218,9 +216,9 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <PrivilegeBadge view={view} />
-          {controller.loading && <Spinner className="size-3.5" />}
+          {controller.loading && <Spinner className="size-4" />}
           {view?.scope && (
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="font-mono text-2xs text-muted-foreground">
               {t('priv.meta_scope', { scope: view.scope })}
             </span>
           )}
@@ -228,7 +226,7 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
             <TooltipLabel content={view.chain_id}>
               <span
                 data-testid="privilege-current-chain"
-                className="max-w-64 truncate font-mono text-[11px] text-muted-foreground"
+                className="max-w-64 truncate font-mono text-2xs text-muted-foreground"
               >
                 {t('priv.meta_chain', { chain: view.chain_id })}
               </span>
@@ -236,7 +234,7 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
           )}
           {view?.technique && (
             <TooltipLabel content={view.executor_kind || view.technique}>
-              <span className="font-mono text-[11px] text-muted-foreground">
+              <span className="font-mono text-2xs text-muted-foreground">
                 {t('priv.meta_technique', { technique: view.technique })}
               </span>
             </TooltipLabel>
@@ -245,19 +243,19 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
             <TooltipLabel content={selectedChains.join(', ')}>
               <span
                 data-testid="privilege-selected-chains"
-                className="max-w-64 truncate font-mono text-[11px] text-muted-foreground"
+                className="max-w-64 truncate font-mono text-2xs text-muted-foreground"
               >
                 {t('priv.selected_chains', { chains: selectedChains.join(', ') })}
               </span>
             </TooltipLabel>
           )}
           {view?.idle_expires_at ? (
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="font-mono text-2xs text-muted-foreground">
               {t('priv.meta_idle_expiry', { time: formatUnixMtime(view.idle_expires_at) })}
             </span>
           ) : null}
           {view?.windows_build ? (
-            <span className="font-mono text-[10px] text-muted-foreground">
+            <span className="font-mono text-3xs text-muted-foreground">
               {t('priv.meta_windows_build', { build: view.windows_build })}
             </span>
           ) : null}
@@ -313,7 +311,7 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
                 <HugeiconsIcon
                   icon={expanded ? ArrowUp01Icon : ArrowDown01Icon}
                   strokeWidth={2}
-                  className="size-3.5"
+                  className="size-4"
                 />
               </Button>
             </TooltipLabel>
@@ -329,7 +327,7 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
               disabled={controller.loading}
               onClick={() => void controller.refresh()}
             >
-              <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className="size-3.5" />
+              <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} className="size-4" />
             </Button>
           </TooltipLabel>
         </div>
@@ -341,7 +339,7 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
           data-testid="privilege-error"
           className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/8 px-2 py-2 text-xs text-destructive"
         >
-          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="mt-1 size-3.5 shrink-0" />
+          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="mt-1 size-4 shrink-0" />
           <div className="min-w-0 flex-1 break-words">
             {controller.error ? (
               formatErrorHint(controller.error)
@@ -379,7 +377,7 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
                   />
                   <span className="flex flex-col gap-1">
                     <span className="font-medium text-foreground">{t('priv.allow_file_drop')}</span>
-                    <span className="text-[11px] text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t('priv.allow_file_drop_desc')}
                     </span>
                   </span>
@@ -398,7 +396,7 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
               )}
             </div>
           )}
-          <div className="text-[11px] text-muted-foreground">{t('priv.chain_selection_hint')}</div>
+          <div className="text-2xs text-muted-foreground">{t('priv.chain_selection_hint')}</div>
           <div className="grid grid-cols-1 gap-2 xl:grid-cols-2">
             {candidates.length > 0 ? (
               candidates.map(renderCandidate)
@@ -411,7 +409,7 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
 
       {controller.attempts.length > 0 && (
         <div className="flex flex-col gap-1 border-t border-border/70 pt-2">
-          <span className="text-[11px] font-medium text-muted-foreground">
+          <span className="text-2xs font-medium text-muted-foreground">
             {t('priv.attempts_title')}
           </span>
           <div className="flex flex-col gap-1">

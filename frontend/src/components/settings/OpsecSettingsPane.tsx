@@ -77,7 +77,7 @@ export function OpsecSettingsPane(): React.JSX.Element {
   const noOpsecOperations = status?.operations.filter((op) => op.no_opsec) ?? [];
 
   return (
-    <section data-testid="settings-pane-opsec" className="flex max-w-[652px] flex-col gap-6">
+    <section data-testid="settings-pane-opsec" className="flex max-w-settings flex-col gap-6">
       <div className="flex flex-col gap-1">
         <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
           <ZhHeadingText>{t('settings.opsec_title')}</ZhHeadingText>
@@ -136,7 +136,7 @@ export function OpsecSettingsPane(): React.JSX.Element {
                 <h3 className="text-sm font-semibold text-foreground">
                   {t('settings.opsec_list_title')}
                 </h3>
-                <Badge variant="outline" className="font-mono text-[10px] tabular-nums">
+                <Badge variant="outline" className="font-mono text-3xs tabular-nums">
                   {noOpsecOperations.length}
                 </Badge>
               </div>
@@ -160,7 +160,7 @@ export function OpsecSettingsPane(): React.JSX.Element {
                   >
                     <div className="flex flex-wrap items-baseline gap-2">
                       <span className="text-xs font-semibold text-foreground">{label}</span>
-                      <code className="font-mono text-[11px] text-muted-foreground">{op.id}</code>
+                      <code className="font-mono text-2xs text-muted-foreground">{op.id}</code>
                     </div>
                     <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
                   </HairlineListItem>

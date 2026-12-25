@@ -3,51 +3,81 @@ import { cn } from 'cn';
 
 import { StickyHorizontalScrollBar } from '@/components/ui/scroll-area';
 
+type TableDensity = 'default' | 'compact';
+
+interface TableContextValue {
+  density: TableDensity;
+  fixedLayout: boolean;
+}
+
+const TableContext = React.createContext<TableContextValue>({
+  density: 'default',
+  fixedLayout: false,
+});
+
 function Table({
   className,
   containerClassName,
   stickySurface = 'background',
+  density = 'default',
+  fixedLayout,
   ...props
 }: React.ComponentProps<'table'> & {
   containerClassName?: string;
   stickySurface?: 'background' | 'card';
+  density?: TableDensity;
+  fixedLayout?: boolean;
 }) {
   const hostRef = React.useRef<HTMLDivElement | null>(null);
   const [containerEl, setContainerEl] = React.useState<HTMLDivElement | null>(null);
   const managesHorizontalScroll =
     !containerClassName || !containerClassName.includes('overflow-visible');
+  const isFixedLayout = fixedLayout ?? Boolean(className?.includes('table-fixed'));
+  const contextValue = React.useMemo(
+    () => ({ density, fixedLayout: isFixedLayout }),
+    [density, isFixedLayout]
+  );
 
   if (!managesHorizontalScroll) {
     return (
-      <div data-slot="table-container" className={cn('relative w-full', containerClassName)}>
-        <table
-          data-slot="table"
-          className={cn('w-full caption-bottom text-xs', className)}
-          {...props}
-        />
-      </div>
+      <TableContext.Provider value={contextValue}>
+        <div data-slot="table-container" className={cn('relative w-full', containerClassName)}>
+          <table
+            data-slot="table"
+            data-density={density}
+            className={cn('w-full caption-bottom text-xs', className)}
+            {...props}
+          />
+        </div>
+      </TableContext.Provider>
     );
   }
 
   return (
-    <div ref={hostRef} data-slot="table-host" className="relative w-full">
-      <div
-        ref={setContainerEl}
-        data-slot="table-container"
-        className={cn('noone-scroll-viewport relative w-full overflow-x-auto', containerClassName)}
-      >
-        <table
-          data-slot="table"
-          className={cn('w-full caption-bottom text-xs', className)}
-          {...props}
+    <TableContext.Provider value={contextValue}>
+      <div ref={hostRef} data-slot="table-host" className="relative w-full">
+        <div
+          ref={setContainerEl}
+          data-slot="table-container"
+          className={cn(
+            'noone-scroll-viewport relative w-full overflow-x-auto',
+            containerClassName
+          )}
+        >
+          <table
+            data-slot="table"
+            data-density={density}
+            className={cn('w-full caption-bottom text-xs', className)}
+            {...props}
+          />
+        </div>
+        <StickyHorizontalScrollBar
+          targetElement={containerEl}
+          hostRef={hostRef}
+          surface={stickySurface}
         />
       </div>
-      <StickyHorizontalScrollBar
-        targetElement={containerEl}
-        hostRef={hostRef}
-        surface={stickySurface}
-      />
-    </div>
+    </TableContext.Provider>
   );
 }
 
@@ -88,10 +118,11 @@ function TableRow({ className, ...props }: React.ComponentProps<'tr'>) {
   );
 }
 
-type TableAlignment = 'start' | 'end';
+type TableAlignment = 'start' | 'center' | 'end';
 
 const tableAlignmentClass: Record<TableAlignment, string> = {
   start: 'text-start',
+  center: 'text-center',
   end: 'text-end',
 };
 
@@ -100,11 +131,13 @@ function TableHead({
   align = 'start',
   ...props
 }: Omit<React.ComponentProps<'th'>, 'align'> & { align?: TableAlignment }) {
+  const { density } = React.useContext(TableContext);
   return (
     <th
       data-slot="table-head"
       className={cn(
-        'h-10 px-2 align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0',
+        'px-2 align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0',
+        density === 'compact' ? 'h-8' : 'h-10',
         tableAlignmentClass[align],
         className
       )}
@@ -118,11 +151,16 @@ function TableCell({
   align = 'start',
   ...props
 }: Omit<React.ComponentProps<'td'>, 'align'> & { align?: TableAlignment }) {
+  const { density, fixedLayout } = React.useContext(TableContext);
   return (
     <td
       data-slot="table-cell"
       className={cn(
-        'p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0',
+        'min-w-0 align-middle [&:has([role=checkbox])]:pr-0',
+        fixedLayout
+          ? 'whitespace-normal wrap-anywhere'
+          : 'whitespace-nowrap has-[.break-all,.break-words,.wrap-anywhere]:whitespace-normal',
+        density === 'compact' ? 'px-2 py-1' : 'p-2',
         tableAlignmentClass[align],
         className
       )}

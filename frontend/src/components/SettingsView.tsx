@@ -31,6 +31,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Progress } from '@/components/ui/progress';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import {
@@ -39,6 +40,7 @@ import {
   SegmentedToggleGroup,
   SegmentedToggleItem,
 } from '@/components/ui/segmented-control';
+import { RangeSlider } from '@/components/ui/slider';
 import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { pushToast } from '@/components/ui/toast';
@@ -141,7 +143,7 @@ function SettingRow({
   description,
   control,
   id,
-  border = true,
+  border = false,
 }: {
   title: React.ReactNode;
   description?: React.ReactNode;
@@ -152,16 +154,16 @@ function SettingRow({
   return (
     <div
       className={cn(
-        'grid min-h-12 grid-cols-1 items-center gap-x-6 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto]',
+        'grid grid-cols-1 items-center gap-x-6 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto]',
         border && 'border-b border-border/70 pb-4'
       )}
     >
       <div className="flex min-w-0 flex-col gap-1">
-        <div id={id} className="text-xs font-semibold text-foreground">
+        <div id={id} className="text-1xs font-medium text-foreground">
           {title}
         </div>
         {description && (
-          <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+          <p className="text-xs leading-relaxed font-prose text-muted-foreground">{description}</p>
         )}
       </div>
       <div className="flex shrink-0 items-center sm:col-start-2 sm:row-span-2 sm:justify-self-end">
@@ -198,8 +200,7 @@ function RangeSliderControl({
 
   return (
     <div className="flex shrink-0 items-center gap-3">
-      <input
-        type="range"
+      <RangeSlider
         min={min}
         max={max}
         step={step}
@@ -207,7 +208,7 @@ function RangeSliderControl({
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledBy}
         data-testid={testId}
-        className="noone-range"
+        wrapperClassName="w-36"
         style={{ '--range-fill': `${pct}%` } as React.CSSProperties}
         onChange={(e) => {
           const parsed = Number(e.target.value);
@@ -243,40 +244,10 @@ function CustomAccentPicker({
   const customSelected = isCustomAccent(value);
   const currentHex = customSelected ? value : '';
   const [open, setOpen] = useState(false);
-  const [openAbove, setOpenAbove] = useState(false);
   const [hexDraft, setHexDraft] = useState<string>(currentHex || '#');
-  const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const dotRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    setHexDraft(currentHex || '#');
-    if (triggerRef.current && typeof window !== 'undefined') {
-      const rect = triggerRef.current.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      setOpenAbove(spaceBelow < 240 && rect.top > spaceBelow);
-    }
-    const onPointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open, currentHex]);
 
   const parsedDraft = parseHexColor(hexDraft);
   const draftInvalid = hexDraft.trim().length > 1 && parsedDraft === null;
@@ -303,7 +274,15 @@ function CustomAccentPicker({
   }
 
   return (
-    <div ref={containerRef} className="relative">
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen);
+        if (nextOpen) {
+          setHexDraft(currentHex || '#');
+        }
+      }}
+    >
       <TooltipLabel
         content={
           customSelected
@@ -313,126 +292,126 @@ function CustomAccentPicker({
         side="top"
         disabled={open}
       >
-        <button
-          ref={(el) => {
-            triggerRef.current = el;
-            triggerButtonRef?.(el);
-          }}
-          type="button"
-          role="radio"
-          tabIndex={tabIndex}
-          aria-checked={customSelected}
-          aria-label={t('settings.accent_custom')}
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          data-testid="accent-option-custom"
-          style={customSelected ? { backgroundColor: currentHex } : undefined}
-          onClick={() => setOpen((v) => !v)}
-          onKeyDown={onRadioKeyDown}
-          className={cn(
-            'inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-            customSelected
-              ? 'border-0 shadow-[0_0_0_2px_var(--background),0_0_0_4px_var(--foreground)]'
-              : 'border border-dashed border-muted-foreground/55 bg-transparent text-muted-foreground hover:border-foreground hover:text-foreground'
-          )}
+        <PopoverTrigger
+          render={
+            <button
+              ref={(el) => {
+                triggerRef.current = el;
+                triggerButtonRef?.(el);
+              }}
+              type="button"
+              role="radio"
+              tabIndex={tabIndex}
+              aria-checked={customSelected}
+              aria-label={t('settings.accent_custom')}
+              data-testid="accent-option-custom"
+              style={customSelected ? { backgroundColor: currentHex } : undefined}
+              onKeyDown={onRadioKeyDown}
+              className={cn(
+                'inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full transition-transform outline-none hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
+                customSelected
+                  ? 'border-0 shadow-[0_0_0_2px_var(--background),0_0_0_4px_var(--foreground)]'
+                  : 'border border-dashed border-muted-foreground/55 bg-transparent text-muted-foreground hover:border-foreground hover:text-foreground'
+              )}
+            />
+          }
         >
           {!customSelected && (
             <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2.2} className="size-3" />
           )}
-        </button>
+        </PopoverTrigger>
       </TooltipLabel>
 
-      {open && (
-        <div
-          role="dialog"
-          aria-label={t('settings.accent_custom')}
-          data-testid="accent-color-popover"
-          className={cn(
-            'absolute right-0 z-30 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-popover text-popover-foreground shadow-lg',
-            openAbove ? 'bottom-full mb-2' : 'top-full mt-2'
-          )}
+      <PopoverContent
+        align="end"
+        side="bottom"
+        sideOffset={4}
+        size="sm"
+        role="dialog"
+        aria-label={t('settings.accent_custom')}
+        data-testid="accent-color-popover"
+        className="w-auto max-w-[calc(100vw-2rem)] p-0"
+      >
+        <ScrollArea
+          orientation="horizontal"
+          variant="compact"
+          viewportClassName="flex flex-col gap-2 p-3"
         >
-          <ScrollArea
-            orientation="horizontal"
-            variant="compact"
-            viewportClassName="flex flex-col gap-2 p-3"
-          >
-            <div className="grid grid-cols-[repeat(13,16px)] gap-1">
-              {CUSTOM_COLOR_PALETTE.map((hex, idx) => {
-                const selected = currentHex === hex;
-                return (
-                  <button
-                    key={hex}
-                    ref={(el) => {
-                      dotRefs.current[idx] = el;
-                    }}
-                    type="button"
-                    title={hex.toUpperCase()}
-                    aria-label={hex.toUpperCase()}
-                    aria-pressed={selected}
-                    data-testid={`accent-palette-${hex.slice(1)}`}
-                    style={{ backgroundColor: hex }}
-                    onClick={() => commitColor(hex)}
-                    onKeyDown={(e) => handleDotKeyDown(idx, e)}
-                    className={cn(
-                      'size-4 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-popover',
-                      selected
-                        ? 'shadow-[0_0_0_2px_var(--popover),0_0_0_3.5px_var(--foreground)]'
-                        : 'shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_14%,transparent)]'
-                    )}
-                  />
-                );
-              })}
-            </div>
+          <div className="grid grid-cols-[repeat(13,16px)] gap-1">
+            {CUSTOM_COLOR_PALETTE.map((hex, idx) => {
+              const selected = currentHex === hex;
+              return (
+                <button
+                  key={hex}
+                  ref={(el) => {
+                    dotRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  title={hex.toUpperCase()}
+                  aria-label={hex.toUpperCase()}
+                  aria-pressed={selected}
+                  data-testid={`accent-palette-${hex.slice(1)}`}
+                  style={{ backgroundColor: hex }}
+                  onClick={() => commitColor(hex)}
+                  onKeyDown={(e) => handleDotKeyDown(idx, e)}
+                  className={cn(
+                    'size-4 cursor-pointer rounded-full border-0 transition-transform outline-none hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-popover',
+                    selected
+                      ? 'shadow-[0_0_0_2px_var(--popover),0_0_0_3.5px_var(--foreground)]'
+                      : 'shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_14%,transparent)]'
+                  )}
+                />
+              );
+            })}
+          </div>
 
-            <div className="flex items-center gap-2 pt-1">
-              <span
-                aria-hidden="true"
-                style={{ backgroundColor: parsedDraft ?? 'transparent' }}
-                className={cn(
-                  'size-4 shrink-0 rounded-full border',
-                  parsedDraft ? 'border-foreground/15' : 'border-dashed border-muted-foreground/50'
-                )}
-              />
-              <Input
-                ref={inputRef}
-                size="sm"
-                type="text"
-                spellCheck={false}
-                maxLength={7}
-                value={hexDraft}
-                aria-label={t('settings.accent_hex_aria')}
-                aria-invalid={draftInvalid}
-                placeholder="#4f46e5"
-                data-testid="accent-custom-hex-input"
-                className={cn(
-                  'flex-1 font-mono text-xs uppercase',
-                  draftInvalid && 'border-destructive focus-visible:ring-destructive/40'
-                )}
-                onChange={(e) => setHexDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && parsedDraft) {
-                    e.preventDefault();
-                    commitColor(parsedDraft);
-                  }
-                }}
-              />
-              <Button
-                type="button"
-                size="sm"
-                data-testid="accent-custom-apply-btn"
-                disabled={!parsedDraft}
-                onClick={() => {
-                  if (parsedDraft) commitColor(parsedDraft);
-                }}
-              >
-                {t('settings.accent_apply')}
-              </Button>
-            </div>
-          </ScrollArea>
-        </div>
-      )}
-    </div>
+          <div className="flex items-center gap-2 pt-1">
+            <span
+              aria-hidden="true"
+              style={{ backgroundColor: parsedDraft ?? 'transparent' }}
+              className={cn(
+                'size-4 shrink-0 rounded-full border',
+                parsedDraft ? 'border-foreground/15' : 'border-dashed border-muted-foreground/50'
+              )}
+            />
+            <Input
+              ref={inputRef}
+              size="sm"
+              type="text"
+              spellCheck={false}
+              maxLength={7}
+              value={hexDraft}
+              aria-label={t('settings.accent_hex_aria')}
+              aria-invalid={draftInvalid}
+              placeholder="#4f46e5"
+              data-testid="accent-custom-hex-input"
+              className={cn(
+                'flex-1 font-mono text-xs uppercase',
+                draftInvalid && 'border-destructive focus-visible:ring-destructive/40'
+              )}
+              onChange={(e) => setHexDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && parsedDraft) {
+                  e.preventDefault();
+                  commitColor(parsedDraft);
+                }
+              }}
+            />
+            <Button
+              type="button"
+              size="sm"
+              data-testid="accent-custom-apply-btn"
+              disabled={!parsedDraft}
+              onClick={() => {
+                if (parsedDraft) commitColor(parsedDraft);
+              }}
+            >
+              {t('settings.accent_apply')}
+            </Button>
+          </div>
+        </ScrollArea>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -614,6 +593,7 @@ export const SettingsView: React.FC<Props> = ({
   const appUpdateBusy = isUpdatePhaseBusy(appUpdate.phase);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const accentRadioRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const settingsTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   function handleAccentRadioKeyDown(index: number, e: React.KeyboardEvent<HTMLButtonElement>) {
     const total = ACCENT_OPTIONS.length + 1;
@@ -873,6 +853,19 @@ export const SettingsView: React.FC<Props> = ({
       ? t('settings.about_mode_dev')
       : t('settings.about_mode_browser');
 
+  function handleSettingsTabKeyDown(index: number, e: React.KeyboardEvent<HTMLButtonElement>) {
+    const total = tabs.length;
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIndex = (index + 1) % total;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIndex = (index - 1 + total) % total;
+    else if (e.key === 'Home') nextIndex = 0;
+    else if (e.key === 'End') nextIndex = total - 1;
+    if (nextIndex === null) return;
+    e.preventDefault();
+    settingsTabRefs.current[nextIndex]?.focus();
+    onChangeTab(tabs[nextIndex].id);
+  }
+
   return (
     <div
       data-testid="settings-view"
@@ -889,16 +882,20 @@ export const SettingsView: React.FC<Props> = ({
           data-testid="settings-tabs"
           className="flex flex-row gap-1 md:flex-col"
         >
-          {tabs.map((item) => {
+          {tabs.map((item, idx) => {
             const active = activeTab === item.id;
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  settingsTabRefs.current[idx] = el;
+                }}
                 type="button"
                 data-settings-tab={item.id}
                 data-testid={`settings-tab-${item.id}`}
                 aria-current={active ? 'true' : undefined}
                 onClick={() => onChangeTab(item.id)}
+                onKeyDown={(e) => handleSettingsTabKeyDown(idx, e)}
                 className={cn(
                   'flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-md px-3 text-left text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/50 md:w-full',
                   active
@@ -923,13 +920,13 @@ export const SettingsView: React.FC<Props> = ({
         {activeTab === 'appearance' && (
           <section
             data-testid="settings-pane-appearance"
-            className="flex max-w-[652px] flex-col gap-6"
+            className="flex max-w-settings flex-col gap-6"
           >
             <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
               <ZhHeadingText>{t('settings.tab_appearance')}</ZhHeadingText>
             </h2>
 
-            <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-6">
               <SettingRow
                 id="settings-lang-label"
                 title={t('settings.language_title')}
@@ -948,20 +945,25 @@ export const SettingsView: React.FC<Props> = ({
                     data-locale-mode={localePreference}
                   >
                     <SegmentedControlItem value="system" data-testid="locale-option-system">
-                      <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-3.5" />
+                      <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-4" />
                       <span>{t('settings.language_system')}</span>
                     </SegmentedControlItem>
-                    <SegmentedControlItem value="en" data-testid="locale-option-en">
+                    <SegmentedControlItem value="en" lang="en" data-testid="locale-option-en">
                       {t('settings.language_en')}
                     </SegmentedControlItem>
-                    <SegmentedControlItem value="zh" data-testid="locale-option-zh">
+                    <SegmentedControlItem
+                      value="zh"
+                      lang="zh-CN"
+                      data-testid="locale-option-zh"
+                      className="font-sans"
+                    >
                       {t('settings.language_zh')}
                     </SegmentedControlItem>
                   </SegmentedControl>
                 }
               />
 
-              <div className="flex flex-col gap-4 border-b border-border/70 pb-6">
+              <div className="flex flex-col gap-4">
                 <SettingRow
                   id="settings-theme-label"
                   title={t('settings.theme_title')}
@@ -983,15 +985,15 @@ export const SettingsView: React.FC<Props> = ({
                       data-theme-mode={themeMode}
                     >
                       <SegmentedControlItem value="system" data-testid="theme-option-system">
-                        <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-3.5" />
+                        <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-4" />
                         <span>{t('settings.theme_system_short')}</span>
                       </SegmentedControlItem>
                       <SegmentedControlItem value="light" data-testid="theme-option-light">
-                        <HugeiconsIcon icon={Sun03Icon} strokeWidth={2} className="size-3.5" />
+                        <HugeiconsIcon icon={Sun03Icon} strokeWidth={2} className="size-4" />
                         <span>{t('settings.theme_light_short')}</span>
                       </SegmentedControlItem>
                       <SegmentedControlItem value="dark" data-testid="theme-option-dark">
-                        <HugeiconsIcon icon={Moon02Icon} strokeWidth={2} className="size-3.5" />
+                        <HugeiconsIcon icon={Moon02Icon} strokeWidth={2} className="size-4" />
                         <span>{t('settings.theme_dark_short')}</span>
                       </SegmentedControlItem>
                     </SegmentedControl>
@@ -1026,7 +1028,7 @@ export const SettingsView: React.FC<Props> = ({
                           {inUse && (
                             <span
                               data-testid={`theme-card-${card.mode}-in-use`}
-                              className="text-[11px] font-medium text-status-ok"
+                              className="text-2xs font-medium text-status-ok"
                             >
                               {t('settings.theme_in_use')}
                             </span>
@@ -1154,7 +1156,7 @@ export const SettingsView: React.FC<Props> = ({
                 }
                 control={
                   <SegmentedControl
-                    size="xs"
+                    size="sm"
                     value={String(appearance.textSize)}
                     onValueChange={(next) => {
                       onUpdateAppearance({ textSize: normalizeTextSize(Number(next)) });
@@ -1200,13 +1202,13 @@ export const SettingsView: React.FC<Props> = ({
 
               <div
                 data-testid="appearance-typography-preview"
-                className="flex flex-col gap-2 rounded-xl border border-border/80 bg-card p-4"
+                className="flex flex-col gap-2 rounded-3xl border border-border/80 bg-card p-4"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-heading text-xs font-semibold text-foreground">
                     {t('settings.preview_title')}
                   </span>
-                  <span className="rounded-sm bg-primary/12 px-2 py-1 font-mono text-[10px] font-medium text-primary">
+                  <span className="rounded-sm bg-primary/12 px-2 py-1 font-mono text-3xs font-medium text-primary">
                     NNEP/4.0
                   </span>
                 </div>
@@ -1250,28 +1252,28 @@ export const SettingsView: React.FC<Props> = ({
         {activeTab === 'transfers' && (
           <section
             data-testid="settings-pane-transfers"
-            className="flex max-w-[652px] flex-col gap-6"
+            className="flex max-w-settings flex-col gap-6"
           >
             <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
               <ZhHeadingText>{t('settings.tab_transfers')}</ZhHeadingText>
             </h2>
 
-            <div className="flex flex-col gap-4">
-              <div className="flex flex-col gap-3 border-b border-border/70 pb-4">
+            <div className="flex flex-col gap-6">
+              <div className="flex flex-col gap-3">
                 <div className="flex flex-col gap-1">
                   <div
                     id="settings-xfer-chunk-label"
-                    className="text-xs font-semibold text-foreground"
+                    className="text-1xs font-medium text-foreground"
                   >
                     {t('fm.chunk_size_label')}
                   </div>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
+                  <p className="text-xs leading-relaxed font-prose text-muted-foreground">
                     {t('fm.chunk_size_hint')}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <SegmentedToggleGroup
-                    size="xs"
+                    size="sm"
                     aria-labelledby="settings-xfer-chunk-label"
                     value={matchedPreset !== undefined ? [String(matchedPreset)] : []}
                     onValueChange={(next) => {
@@ -1310,26 +1312,26 @@ export const SettingsView: React.FC<Props> = ({
                         }
                       }}
                     />
-                    <span className="font-mono text-[11px] text-muted-foreground">KiB</span>
+                    <span className="font-mono text-2xs text-muted-foreground">KiB</span>
                   </div>
                 </div>
               </div>
 
-              <div className="flex flex-col gap-3 border-b border-border/70 pb-4">
+              <div className="flex flex-col gap-3">
                 <div className="flex flex-col gap-1">
                   <div
                     id="settings-xfer-retries-label"
-                    className="text-xs font-semibold text-foreground"
+                    className="text-1xs font-medium text-foreground"
                   >
                     {t('fm.chunk_max_retries_label')}
                   </div>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
+                  <p className="text-xs leading-relaxed font-prose text-muted-foreground">
                     {t('fm.chunk_max_retries_hint')}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <SegmentedToggleGroup
-                    size="xs"
+                    size="sm"
                     aria-labelledby="settings-xfer-retries-label"
                     value={matchedRetryPreset !== undefined ? [String(matchedRetryPreset)] : []}
                     onValueChange={(next) => {
@@ -1372,7 +1374,7 @@ export const SettingsView: React.FC<Props> = ({
                         }
                       }}
                     />
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    <span className="font-mono text-2xs text-muted-foreground">
                       {t('fm.chunk_max_retries_unit')}
                     </span>
                   </div>
@@ -1483,7 +1485,7 @@ export const SettingsView: React.FC<Props> = ({
         {activeTab === 'portscan' && (
           <section
             data-testid="settings-pane-portscan"
-            className="flex max-w-[652px] flex-col gap-6"
+            className="flex max-w-settings flex-col gap-6"
           >
             <RiskPortPresetsSettings />
           </section>
@@ -1492,13 +1494,13 @@ export const SettingsView: React.FC<Props> = ({
         {activeTab === 'workspace' && (
           <section
             data-testid="settings-pane-workspace"
-            className="flex max-w-[652px] flex-col gap-6"
+            className="flex max-w-settings flex-col gap-6"
           >
             <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
               <ZhHeadingText>{t('settings.tab_workspace')}</ZhHeadingText>
             </h2>
 
-            <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-4">
+            <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-6">
               {workspace && (
                 <>
                   <WorkspacePathRow
@@ -1552,7 +1554,7 @@ export const SettingsView: React.FC<Props> = ({
 
               <div
                 data-testid="settings-javagen-section"
-                className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-4"
+                className="flex flex-col gap-3 rounded-3xl border border-border/80 bg-card p-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-semibold text-foreground">
@@ -1563,7 +1565,7 @@ export const SettingsView: React.FC<Props> = ({
                       variant={javagenStatus.available ? 'secondary' : 'outline'}
                       data-testid="settings-javagen-badge"
                       className={cn(
-                        'font-mono text-[11px]',
+                        'font-mono text-2xs',
                         javagenStatus.available
                           ? 'text-status-ok'
                           : 'border-destructive/40 text-destructive'
@@ -1595,14 +1597,14 @@ export const SettingsView: React.FC<Props> = ({
                           )}
                           {javagenStatus.java_source &&
                             JAVAGEN_SOURCE_LABEL_KEYS[javagenStatus.java_source] && (
-                              <Badge variant="outline" className="font-mono text-[10px]">
+                              <Badge variant="outline" className="font-mono text-3xs">
                                 {t(JAVAGEN_SOURCE_LABEL_KEYS[javagenStatus.java_source])}
                               </Badge>
                             )}
                         </div>
                         <span
                           data-testid="settings-javagen-active-bin"
-                          className="font-mono text-[11px] wrap-anywhere text-muted-foreground select-text"
+                          className="font-mono text-2xs wrap-anywhere text-muted-foreground select-text"
                         >
                           {javagenStatus.java_bin}
                         </span>
@@ -1679,7 +1681,7 @@ export const SettingsView: React.FC<Props> = ({
         )}
 
         {activeTab === 'about' && (
-          <section data-testid="settings-pane-about" className="flex max-w-[652px] flex-col gap-6">
+          <section data-testid="settings-pane-about" className="flex max-w-settings flex-col gap-6">
             <div className="flex items-center gap-4">
               <NoOneBrandMark />
               <div className="flex min-w-0 flex-col gap-1">
@@ -1690,7 +1692,7 @@ export const SettingsView: React.FC<Props> = ({
                   <Badge
                     variant="secondary"
                     data-testid="about-version-badge"
-                    className="font-mono text-[11px] tabular-nums"
+                    className="font-mono text-2xs tabular-nums"
                   >
                     {displayVersionBadge}
                   </Badge>
@@ -1698,13 +1700,13 @@ export const SettingsView: React.FC<Props> = ({
                     <Badge
                       variant="outline"
                       data-testid="about-prerelease-badge"
-                      className="font-mono text-[10px]"
+                      className="font-mono text-3xs"
                     >
                       {t('settings.about_prerelease_badge')}
                     </Badge>
                   )}
                   {workspace?.dev_mode && (
-                    <Badge variant="outline" className="font-mono text-[10px]">
+                    <Badge variant="outline" className="font-mono text-3xs">
                       DEV
                     </Badge>
                   )}
@@ -1764,11 +1766,9 @@ export const SettingsView: React.FC<Props> = ({
                   data-testid="github-link"
                   className="inline-flex items-center gap-1 font-medium text-primary transition-colors hover:underline focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
-                  <HugeiconsIcon icon={GithubIcon} strokeWidth={2} className="size-3.5 shrink-0" />
+                  <HugeiconsIcon icon={GithubIcon} strokeWidth={2} className="size-4 shrink-0" />
                   <span>GitHub</span>
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    ReaJason/No-One
-                  </span>
+                  <span className="font-mono text-2xs text-muted-foreground">ReaJason/No-One</span>
                   <HugeiconsIcon
                     icon={ArrowUpRight01Icon}
                     strokeWidth={2}
@@ -1798,9 +1798,9 @@ export const SettingsView: React.FC<Props> = ({
 
             <div
               data-testid="settings-updates-section"
-              className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-4"
+              className="flex flex-col gap-4 rounded-3xl border border-border/80 bg-card p-6"
             >
-              <div className="text-xs font-semibold text-foreground">
+              <div className="text-sm font-semibold text-foreground">
                 {t('settings.updates_title')}
               </div>
 
@@ -1836,13 +1836,15 @@ export const SettingsView: React.FC<Props> = ({
                 }
               />
 
-              <div className="flex flex-col gap-2 border-b border-border/70 pb-4">
-                <div className="text-xs font-semibold text-foreground">
-                  {t('settings.updates_proxy_title')}
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-1">
+                  <div className="text-1xs font-medium text-foreground">
+                    {t('settings.updates_proxy_title')}
+                  </div>
+                  <p className="text-xs leading-relaxed font-prose text-muted-foreground">
+                    {t('settings.updates_proxy_desc')}
+                  </p>
                 </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {t('settings.updates_proxy_desc')}
-                </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     size="sm"
@@ -1969,13 +1971,13 @@ export const SettingsView: React.FC<Props> = ({
                           })}
                         </span>
                         {updateStatus.last_check.signed && (
-                          <Badge variant="secondary" className="font-mono text-[10px]">
+                          <Badge variant="secondary" className="font-mono text-3xs">
                             {t('settings.updates_signed_badge')}
                           </Badge>
                         )}
                       </div>
                       {updateStatus.last_check.asset_name && (
-                        <span className="font-mono text-[11px] text-muted-foreground">
+                        <span className="font-mono text-2xs text-muted-foreground">
                           {updateStatus.last_check.asset_name}
                         </span>
                       )}

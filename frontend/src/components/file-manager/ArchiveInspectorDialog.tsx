@@ -203,6 +203,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
       }}
     >
       <DialogContent
+        scrollable={false}
         className="flex h-[min(700px,90vh)] flex-col overflow-hidden sm:max-w-4xl"
         data-testid="fs-archive-inspector-modal"
       >
@@ -220,7 +221,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
 
         {archivePath && (
           <div
-            className="shrink-0 truncate font-mono text-[11px] text-muted-foreground"
+            className="shrink-0 truncate font-mono text-2xs text-muted-foreground"
             data-testid="fs-archive-inspector-path"
           >
             {archivePath}
@@ -240,7 +241,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
               className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs"
               data-testid="fs-archive-summary"
             >
-              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                 {t('fm.archive_summary_meta', {
                   files: listResp.files,
                   dirs: listResp.directories,
@@ -316,7 +317,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
           </InputGroup>
           {listResp && (
             <div className="flex items-center gap-2">
-              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                 {t('fm.archive_entries_page', {
                   page: listResp.page,
                   shown: listResp.entries.length,
@@ -391,20 +392,20 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
                         <div className="flex flex-col gap-1">
                           <span className="break-all text-foreground">{entry.name}</span>
                           {entry.symlink_target && (
-                            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                            <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
                               <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-3" />
                               <span className="break-all">→ {entry.symlink_target}</span>
                             </span>
                           )}
                         </div>
                       </TableCell>
-                      <TableCell className="font-mono text-[11px] text-muted-foreground">
+                      <TableCell className="font-mono text-2xs text-muted-foreground">
                         {entry.type}
                       </TableCell>
-                      <TableCell className="text-right font-mono text-[11px] tabular-nums text-muted-foreground">
+                      <TableCell className="text-right font-mono text-2xs tabular-nums text-muted-foreground">
                         {fmtSize(entry.size, entry.type === 'dir')}
                       </TableCell>
-                      <TableCell className="font-mono text-[11px] text-muted-foreground">
+                      <TableCell className="font-mono text-2xs text-muted-foreground">
                         {entry.method || '-'}
                       </TableCell>
                       <TableCell>
@@ -412,7 +413,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
                           {entry.encrypted && (
                             <Badge
                               variant="outline"
-                              className="font-mono text-[11px]"
+                              className="font-mono text-2xs"
                               data-testid="fs-archive-entry-encrypted"
                             >
                               {t('fm.archive_status_encrypted')}
@@ -421,13 +422,13 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
                           {unsafe ? (
                             <Badge
                               variant="destructive"
-                              className="h-auto whitespace-normal font-mono text-[11px]"
+                              className="h-auto whitespace-normal font-mono text-2xs"
                               data-testid="fs-archive-unsafe-reason"
                             >
                               {entry.unsafe_reason}
                             </Badge>
                           ) : (
-                            <Badge variant="secondary" className="font-mono text-[11px]">
+                            <Badge variant="secondary" className="font-mono text-2xs">
                               {t('fm.archive_status_safe')}
                             </Badge>
                           )}
@@ -441,109 +442,127 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
           </Table>
         </ScrollArea>
 
-        <form
-          onSubmit={handleExtractSubmit}
-          className="flex shrink-0 flex-col gap-2 rounded-lg border border-border bg-muted/35 p-3"
-        >
-          <div className="text-xs font-medium text-foreground">
-            {t('fm.archive_extract_section')}
-          </div>
-          {extractError && (
-            <Alert variant="destructive" className="py-2" data-testid="fs-archive-extract-error">
-              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-              <AlertDescription className="text-xs">{extractError}</AlertDescription>
-            </Alert>
-          )}
-          <div className="flex flex-wrap items-end gap-2">
-            <Field className="min-w-60 flex-1">
-              <FieldLabel htmlFor="fs-archive-extract-output-input">
-                {t('fm.archive_extract_output')}
-              </FieldLabel>
-              <Input
-                id="fs-archive-extract-output-input"
-                size="sm"
-                className="font-mono"
-                data-testid="fs-archive-extract-output"
-                value={outputDir}
-                onChange={(e) => setOutputDir(e.target.value)}
-                disabled={extracting}
-                required
-              />
-            </Field>
-            {currentDir && (
+        {listResp && !listResp.safe ? (
+          <div className="flex shrink-0 flex-col gap-3 rounded-lg border border-destructive/35 bg-destructive/5 p-3">
+            <span className="text-xs font-medium text-destructive">
+              {t('fm.archive_extract_blocked_hint')}
+            </span>
+            <DialogFooter>
               <Button
                 type="button"
-                size="sm"
                 variant="outline"
-                data-testid="fs-archive-extract-use-cwd"
+                size="sm"
                 disabled={extracting}
-                onClick={() => setOutputDir(currentDir)}
+                onClick={onClose}
               >
-                <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} data-icon="inline-start" />
-                {t('fm.archive_extract_use_cwd')}
+                {t('common.close')}
               </Button>
-            )}
+              <Button type="button" size="sm" data-testid="fs-archive-extract-submit" disabled>
+                <HugeiconsIcon icon={ArchiveRestoreIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('fm.archive_extract_submit')}
+              </Button>
+            </DialogFooter>
           </div>
-          <Field>
-            <FieldLabel htmlFor="fs-archive-extract-password-input">
-              {t('fm.archive_password')}
-            </FieldLabel>
-            <Input
-              id="fs-archive-extract-password-input"
-              size="sm"
-              type="text"
-              autoComplete="off"
-              className="font-mono"
-              data-testid="fs-archive-extract-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              disabled={extracting}
-            />
-            <span className="text-[11px] leading-relaxed text-muted-foreground">
-              {t('fm.archive_password_hint')}
-            </span>
-          </Field>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Field orientation="horizontal" className="w-auto">
-              <Checkbox
-                id="fs-archive-extract-overwrite-check"
-                data-testid="fs-archive-extract-overwrite"
-                checked={overwrite}
-                disabled={extracting || !listResp?.safe}
-                onCheckedChange={(checked) => setOverwrite(checked)}
-              />
-              <FieldLabel htmlFor="fs-archive-extract-overwrite-check" className="font-normal">
-                {t('fm.archive_extract_overwrite')}
+        ) : (
+          <form
+            onSubmit={handleExtractSubmit}
+            className="flex shrink-0 flex-col gap-2 rounded-lg border border-border bg-muted/35 p-3"
+          >
+            <div className="text-xs font-medium text-foreground">
+              {t('fm.archive_extract_section')}
+            </div>
+            {extractError && (
+              <Alert variant="destructive" className="py-2" data-testid="fs-archive-extract-error">
+                <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                <AlertDescription className="text-xs">{extractError}</AlertDescription>
+              </Alert>
+            )}
+            <div className="flex flex-wrap items-end gap-2">
+              <Field className="min-w-60 flex-1">
+                <FieldLabel htmlFor="fs-archive-extract-output-input">
+                  {t('fm.archive_extract_output')}
+                </FieldLabel>
+                <Input
+                  id="fs-archive-extract-output-input"
+                  size="sm"
+                  className="font-mono"
+                  data-testid="fs-archive-extract-output"
+                  value={outputDir}
+                  onChange={(e) => setOutputDir(e.target.value)}
+                  disabled={extracting}
+                  required
+                />
+              </Field>
+              {currentDir && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="fs-archive-extract-use-cwd"
+                  disabled={extracting}
+                  onClick={() => setOutputDir(currentDir)}
+                >
+                  <HugeiconsIcon icon={Folder01Icon} strokeWidth={2} data-icon="inline-start" />
+                  {t('fm.archive_extract_use_cwd')}
+                </Button>
+              )}
+            </div>
+            <Field>
+              <FieldLabel htmlFor="fs-archive-extract-password-input">
+                {t('fm.archive_password')}
               </FieldLabel>
-            </Field>
-            {listResp && !listResp.safe && (
-              <span className="text-xs text-destructive">
-                {t('fm.archive_extract_blocked_hint')}
+              <Input
+                id="fs-archive-extract-password-input"
+                size="sm"
+                type="text"
+                autoComplete="off"
+                className="font-mono"
+                data-testid="fs-archive-extract-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                disabled={extracting}
+              />
+              <span className="text-2xs leading-relaxed text-muted-foreground">
+                {t('fm.archive_password_hint')}
               </span>
-            )}
-          </div>
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={extracting}
-              onClick={onClose}
-            >
-              {t('common.close')}
-            </Button>
-            <Button
-              type="submit"
-              size="sm"
-              data-testid="fs-archive-extract-submit"
-              disabled={loading || extracting || !listResp?.safe || !outputDir.trim()}
-            >
-              {showExtractSpinner && <Spinner data-icon="inline-start" />}
-              <HugeiconsIcon icon={ArchiveRestoreIcon} strokeWidth={2} data-icon="inline-start" />
-              {t('fm.archive_extract_submit')}
-            </Button>
-          </DialogFooter>
-        </form>
+            </Field>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Field orientation="horizontal" className="w-auto">
+                <Checkbox
+                  id="fs-archive-extract-overwrite-check"
+                  data-testid="fs-archive-extract-overwrite"
+                  checked={overwrite}
+                  disabled={extracting || !listResp?.safe}
+                  onCheckedChange={(checked) => setOverwrite(checked)}
+                />
+                <FieldLabel htmlFor="fs-archive-extract-overwrite-check" className="font-normal">
+                  {t('fm.archive_extract_overwrite')}
+                </FieldLabel>
+              </Field>
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={extracting}
+                onClick={onClose}
+              >
+                {t('common.close')}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                data-testid="fs-archive-extract-submit"
+                disabled={loading || extracting || !listResp?.safe || !outputDir.trim()}
+              >
+                {showExtractSpinner && <Spinner data-icon="inline-start" />}
+                <HugeiconsIcon icon={ArchiveRestoreIcon} strokeWidth={2} data-icon="inline-start" />
+                {t('fm.archive_extract_submit')}
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
       </DialogContent>
     </Dialog>
   );

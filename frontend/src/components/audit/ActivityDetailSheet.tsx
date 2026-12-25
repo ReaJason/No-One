@@ -65,12 +65,12 @@ const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
           <HugeiconsIcon
             icon={open ? ArrowDown01Icon : ArrowRight01Icon}
             strokeWidth={2}
-            className="size-3.5 text-muted-foreground rtl:-scale-x-100"
+            className="size-4 text-muted-foreground rtl:-scale-x-100"
           />
           <span>{title}</span>
         </span>
         {badge && (
-          <span className="font-mono text-[11px] font-normal text-muted-foreground">{badge}</span>
+          <span className="font-mono text-2xs font-normal text-muted-foreground">{badge}</span>
         )}
       </button>
       {open && <div className="pb-4">{children}</div>}
@@ -99,7 +99,7 @@ const KeyValueTable: React.FC<KeyValueTableProps> = ({ record }) => {
                 : 'grid-cols-[minmax(110px,36%)_1fr] items-baseline gap-x-3'
             )}
           >
-            <dt className="font-mono text-[11px] text-muted-foreground">{key}</dt>
+            <dt className="font-mono text-2xs text-muted-foreground">{key}</dt>
             <dd
               className={cn(
                 'font-mono text-xs wrap-anywhere text-foreground',
@@ -167,7 +167,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                 {highRisk && (
                   <Badge
                     variant="destructive"
-                    className="gap-1 px-2 py-0 text-[10px]"
+                    className="gap-1 px-2 py-0 text-3xs"
                     data-testid="activity-detail-high-risk"
                   >
                     <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3" />
@@ -177,13 +177,13 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                 <Badge
                   variant={entry.decision === 'allow' ? 'secondary' : 'destructive'}
                   className={cn(
-                    'font-mono text-[10px]',
+                    'font-mono text-3xs',
                     entry.decision === 'allow' && 'text-status-ok'
                   )}
                 >
                   {entry.decision}
                 </Badge>
-                <span className="font-mono text-[11px] text-muted-foreground">
+                <span className="font-mono text-2xs text-muted-foreground">
                   {entry.result_code}
                 </span>
               </div>
@@ -205,7 +205,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                     <span className="font-mono tabular-nums">
                       {formatLocalDateTime(entry.created_at)}
                     </span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
+                    <span className="font-mono text-2xs text-muted-foreground">
                       {formatRelativeTime(entry.created_at, locale)}
                     </span>
                   </PropertyItem>
@@ -213,7 +213,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                   <PropertyItem
                     label={t('local.detail_utc_time')}
                     stacked
-                    valueClassName="font-mono text-[11px] wrap-anywhere"
+                    valueClassName="font-mono text-2xs wrap-anywhere"
                   >
                     {entry.created_at}
                   </PropertyItem>
@@ -226,7 +226,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                     {siteName ? (
                       <span className="flex flex-col gap-1">
                         <span className="font-medium">{siteName}</span>
-                        <span className="font-mono text-[11px] text-muted-foreground">
+                        <span className="font-mono text-2xs text-muted-foreground">
                           {entry.target_site_id}
                         </span>
                       </span>
@@ -239,7 +239,7 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                     <PropertyItem
                       label={t('local.detail_client_id')}
                       stacked
-                      valueClassName="font-mono text-[11px] wrap-anywhere"
+                      valueClassName="font-mono text-2xs wrap-anywhere"
                     >
                       {entry.client_id}
                     </PropertyItem>
@@ -380,12 +380,12 @@ export const ActivityDetailSheet: React.FC<Props> = ({
                         >
                           {details.auth_scope.allowed_roots.length > 0 ? (
                             details.auth_scope.allowed_roots.map((root) => (
-                              <span key={root} className="font-mono text-[11px] wrap-anywhere">
+                              <span key={root} className="font-mono text-2xs wrap-anywhere">
                                 {root}
                               </span>
                             ))
                           ) : (
-                            <span className="text-[11px] text-muted-foreground">
+                            <span className="text-2xs text-muted-foreground">
                               {t('local.detail_unrestricted')}
                             </span>
                           )}

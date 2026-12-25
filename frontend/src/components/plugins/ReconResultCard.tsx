@@ -13,6 +13,14 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
@@ -65,7 +73,7 @@ const KeyValueRow: React.FC<{
     <div className="flex items-start justify-between gap-3 border-b border-border/60 py-2 text-xs last:border-b-0">
       <span className="shrink-0 text-muted-foreground">{label}</span>
       <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 break-all text-right font-mono text-[11px] text-foreground select-text">
+        <span className="min-w-0 break-all text-right font-mono text-2xs text-foreground select-text">
           {value}
         </span>
         {onCopy && (
@@ -92,7 +100,7 @@ const BlobBlock: React.FC<{
   const { t } = useI18n();
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
         <span>{label}</span>
         {value && (
           <Button
@@ -110,7 +118,7 @@ const BlobBlock: React.FC<{
         as="pre"
         orientation="both"
         className="max-h-48 rounded-md border border-border bg-muted/40"
-        viewportClassName="p-3 pr-4 pb-4 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground"
+        viewportClassName="p-3 pr-4 pb-4 font-mono text-2xs whitespace-pre-wrap break-all text-foreground"
         padContent={false}
       >
         {value || t('common.none')}
@@ -122,14 +130,14 @@ const BlobBlock: React.FC<{
 const StringList: React.FC<{ items?: string[] }> = ({ items }) => {
   const { t } = useI18n();
   if (!items || items.length === 0) {
-    return <span className="text-[11px] text-muted-foreground">{t('common.none')}</span>;
+    return <span className="text-2xs text-muted-foreground">{t('common.none')}</span>;
   }
   return (
     <div className="flex flex-col gap-1">
       {items.map((item, index) => (
         <code
           key={`${index}-${item}`}
-          className="block break-all rounded-sm bg-muted/50 px-2 py-1 font-mono text-[11px] text-foreground"
+          className="block break-all rounded-sm bg-muted/50 px-2 py-1 font-mono text-2xs text-foreground"
         >
           {item}
         </code>
@@ -141,44 +149,47 @@ const StringList: React.FC<{ items?: string[] }> = ({ items }) => {
 const RecordsTable: React.FC<{ records: DNSRecord[] }> = ({ records }) => {
   const { t } = useI18n();
   if (records.length === 0) {
-    return <span className="text-[11px] text-muted-foreground">{t('common.none')}</span>;
+    return <span className="text-2xs text-muted-foreground">{t('common.none')}</span>;
   }
   return (
     <ScrollArea
       orientation="both"
       className="max-h-56 rounded-md border border-border bg-background/40"
     >
-      <table className="w-full min-w-max border-collapse text-left text-[11px]">
-        <thead>
-          <tr className="border-b border-border bg-muted/40 font-medium text-muted-foreground">
-            <th className="px-2 py-2">{t('plugins.recon_field_name')}</th>
-            <th className="px-2 py-2">{t('plugins.recon_record_type')}</th>
-            <th className="px-2 py-2">{t('plugins.recon_field_class')}</th>
-            <th className="px-2 py-2">{t('plugins.recon_field_ttl')}</th>
-            <th className="px-2 py-2">{t('plugins.recon_field_data')}</th>
-            <th className="px-2 py-2">{t('plugins.recon_field_raw_hex')}</th>
-          </tr>
-        </thead>
-        <tbody>
+      <Table containerClassName="overflow-visible" className="min-w-max text-2xs">
+        <TableHeader className="bg-muted/40">
+          <TableRow>
+            <TableHead className="px-2 py-2">{t('plugins.recon_field_name')}</TableHead>
+            <TableHead className="px-2 py-2">{t('plugins.recon_record_type')}</TableHead>
+            <TableHead className="px-2 py-2">{t('plugins.recon_field_class')}</TableHead>
+            <TableHead className="px-2 py-2">{t('plugins.recon_field_ttl')}</TableHead>
+            <TableHead className="px-2 py-2">{t('plugins.recon_field_data')}</TableHead>
+            <TableHead className="px-2 py-2">{t('plugins.recon_field_raw_hex')}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
           {records.map((record, index) => (
-            <tr
-              key={`${index}-${record.name}-${record.type}-${record.data}`}
-              className="border-b border-border/50 last:border-b-0"
-            >
-              <td className="px-2 py-2 font-mono break-all text-foreground">{record.name}</td>
-              <td className="px-2 py-2 font-mono text-foreground">{record.type}</td>
-              <td className="px-2 py-2 font-mono text-foreground">{record.class || '-'}</td>
-              <td className="px-2 py-2 font-mono tabular-nums text-foreground">{record.ttl}</td>
-              <td className="max-w-80 px-2 py-2 font-mono break-all text-foreground">
+            <TableRow key={`${index}-${record.name}-${record.type}-${record.data}`}>
+              <TableCell className="px-2 py-2 font-mono break-all text-foreground">
+                {record.name}
+              </TableCell>
+              <TableCell className="px-2 py-2 font-mono text-foreground">{record.type}</TableCell>
+              <TableCell className="px-2 py-2 font-mono text-foreground">
+                {record.class || '-'}
+              </TableCell>
+              <TableCell className="px-2 py-2 font-mono tabular-nums text-foreground">
+                {record.ttl}
+              </TableCell>
+              <TableCell className="max-w-80 px-2 py-2 font-mono whitespace-normal break-all text-foreground">
                 {record.data}
-              </td>
-              <td className="max-w-80 px-2 py-2 font-mono break-all text-foreground">
+              </TableCell>
+              <TableCell className="max-w-80 px-2 py-2 font-mono whitespace-normal break-all text-foreground">
                 {record.raw_hex || '-'}
-              </td>
-            </tr>
+              </TableCell>
+            </TableRow>
           ))}
-        </tbody>
-      </table>
+        </TableBody>
+      </Table>
     </ScrollArea>
   );
 };
@@ -300,7 +311,7 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
                   </code>
                   <Badge
                     variant={item.status === 'ok' ? 'secondary' : 'outline'}
-                    className="font-mono text-[11px]"
+                    className="font-mono text-2xs"
                   >
                     {item.status}
                   </Badge>
@@ -523,49 +534,48 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
         </Section>
         <Section title={t('plugins.recon_section_names')}>
           {!result.names || result.names.length === 0 ? (
-            <span className="text-[11px] text-muted-foreground">{t('common.none')}</span>
+            <span className="text-2xs text-muted-foreground">{t('common.none')}</span>
           ) : (
             <ScrollArea
               orientation="both"
               className="max-h-56 rounded-md border border-border bg-background/40"
             >
-              <table className="w-full min-w-max border-collapse text-left text-[11px]">
-                <thead>
-                  <tr className="border-b border-border bg-muted/40 font-medium text-muted-foreground">
-                    <th className="px-2 py-2">{t('plugins.recon_field_name')}</th>
-                    <th className="px-2 py-2">{t('plugins.recon_field_suffix')}</th>
-                    <th className="px-2 py-2">{t('plugins.recon_field_flags')}</th>
-                    <th className="px-2 py-2">{t('plugins.recon_field_group')}</th>
-                  </tr>
-                </thead>
-                <tbody>
+              <Table containerClassName="overflow-visible" className="min-w-max text-2xs">
+                <TableHeader className="bg-muted/40">
+                  <TableRow>
+                    <TableHead className="px-2 py-2">{t('plugins.recon_field_name')}</TableHead>
+                    <TableHead className="px-2 py-2">{t('plugins.recon_field_suffix')}</TableHead>
+                    <TableHead className="px-2 py-2">{t('plugins.recon_field_flags')}</TableHead>
+                    <TableHead className="px-2 py-2">{t('plugins.recon_field_group')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {result.names.map((item, index) => (
-                    <tr
-                      key={`${index}-${item.name}-${item.suffix}`}
-                      className="border-b border-border/50 last:border-b-0"
-                    >
-                      <td className="px-2 py-2 font-mono break-all text-foreground">{item.name}</td>
-                      <td className="px-2 py-2 font-mono tabular-nums text-foreground">
+                    <TableRow key={`${index}-${item.name}-${item.suffix}`}>
+                      <TableCell className="px-2 py-2 font-mono break-all text-foreground">
+                        {item.name}
+                      </TableCell>
+                      <TableCell className="px-2 py-2 font-mono tabular-nums text-foreground">
                         {item.suffix}
-                      </td>
-                      <td className="px-2 py-2 font-mono tabular-nums text-foreground">
+                      </TableCell>
+                      <TableCell className="px-2 py-2 font-mono tabular-nums text-foreground">
                         {item.flags}
-                      </td>
-                      <td className="px-2 py-2 font-mono text-foreground">
+                      </TableCell>
+                      <TableCell className="px-2 py-2 font-mono text-foreground">
                         {item.group ? t('common.yes') : t('common.no')}
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </ScrollArea>
           )}
         </Section>
         <Section title={t('plugins.recon_section_statistics')}>
           {!result.statistics || result.statistics.length === 0 ? (
-            <span className="text-[11px] text-muted-foreground">{t('common.none')}</span>
+            <span className="text-2xs text-muted-foreground">{t('common.none')}</span>
           ) : (
-            <code className="block break-all font-mono text-[11px] text-foreground">
+            <code className="block break-all font-mono text-2xs text-foreground">
               {result.statistics.join(', ')}
             </code>
           )}
@@ -606,47 +616,52 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
         </Section>
         <Section title={t('plugins.recon_section_bindings')}>
           {!result.bindings || result.bindings.length === 0 ? (
-            <span className="text-[11px] text-muted-foreground">{t('common.none')}</span>
+            <span className="text-2xs text-muted-foreground">{t('common.none')}</span>
           ) : (
             <ScrollArea
               orientation="both"
               className="max-h-56 rounded-md border border-border bg-background/40"
             >
-              <table className="w-full min-w-max border-collapse text-left text-[11px]">
-                <thead>
-                  <tr className="border-b border-border bg-muted/40 font-medium text-muted-foreground">
-                    <th className="px-2 py-2">{t('plugins.recon_field_protocol')}</th>
-                    <th className="px-2 py-2">{t('plugins.recon_field_network_address')}</th>
-                    <th className="px-2 py-2">{t('plugins.recon_port')}</th>
-                    <th className="px-2 py-2">{t('plugins.recon_field_annotation')}</th>
-                    <th className="px-2 py-2">{t('plugins.recon_field_raw_tower')}</th>
-                  </tr>
-                </thead>
-                <tbody>
+              <Table containerClassName="overflow-visible" className="min-w-max text-2xs">
+                <TableHeader className="bg-muted/40">
+                  <TableRow>
+                    <TableHead className="px-2 py-2">{t('plugins.recon_field_protocol')}</TableHead>
+                    <TableHead className="px-2 py-2">
+                      {t('plugins.recon_field_network_address')}
+                    </TableHead>
+                    <TableHead className="px-2 py-2">{t('plugins.recon_port')}</TableHead>
+                    <TableHead className="px-2 py-2">
+                      {t('plugins.recon_field_annotation')}
+                    </TableHead>
+                    <TableHead className="px-2 py-2">
+                      {t('plugins.recon_field_raw_tower')}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {result.bindings.map((binding, index) => (
-                    <tr
+                    <TableRow
                       key={`${index}-${binding.protocol}-${binding.network_address}-${binding.port}`}
-                      className="border-b border-border/50 last:border-b-0"
                     >
-                      <td className="px-2 py-2 font-mono text-foreground">
+                      <TableCell className="px-2 py-2 font-mono text-foreground">
                         {scalar(binding.protocol)}
-                      </td>
-                      <td className="px-2 py-2 font-mono break-all text-foreground">
+                      </TableCell>
+                      <TableCell className="px-2 py-2 font-mono break-all text-foreground">
                         {scalar(binding.network_address)}
-                      </td>
-                      <td className="px-2 py-2 font-mono tabular-nums text-foreground">
+                      </TableCell>
+                      <TableCell className="px-2 py-2 font-mono tabular-nums text-foreground">
                         {scalar(binding.port)}
-                      </td>
-                      <td className="px-2 py-2 font-mono break-all text-foreground">
+                      </TableCell>
+                      <TableCell className="px-2 py-2 font-mono break-all text-foreground">
                         {scalar(binding.annotation)}
-                      </td>
-                      <td className="px-2 py-2 font-mono break-all text-foreground">
+                      </TableCell>
+                      <TableCell className="px-2 py-2 font-mono break-all text-foreground">
                         {scalar(binding.raw_tower)}
-                      </td>
-                    </tr>
+                      </TableCell>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </ScrollArea>
           )}
         </Section>
@@ -692,7 +707,7 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
         </Section>
         <Section title={t('plugins.recon_section_frames')}>
           {!result.frames || result.frames.length === 0 ? (
-            <span className="text-[11px] text-muted-foreground">{t('common.none')}</span>
+            <span className="text-2xs text-muted-foreground">{t('common.none')}</span>
           ) : (
             <div className="flex flex-col gap-2">
               {result.frames.map((frame, index) => (
@@ -766,7 +781,7 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
   return (
     <div
       data-testid="recon-result-card"
-      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+      className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -778,16 +793,16 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
           <span className="text-xs font-semibold text-foreground">
             {t('plugins.ext_latest_result')}
           </span>
-          <Badge variant="outline" className="text-[11px]">
+          <Badge variant="outline" className="text-2xs">
             {t(RECON_ACTION_LABEL_KEY[action])}
           </Badge>
           {showVulnerableBadge && (
-            <Badge variant="destructive" className="text-[11px]">
+            <Badge variant="destructive" className="text-2xs">
               {t('plugins.recon_field_vulnerable')}
             </Badge>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-muted-foreground">
           {backend && <span>{backend}</span>}
           {durationMs !== undefined && <span>{`${durationMs} ms`}</span>}
           <Button
@@ -831,7 +846,7 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
           as="pre"
           orientation="both"
           className="max-h-60 rounded-md bg-muted/40"
-          viewportClassName="p-3 pr-4 pb-4 font-mono text-[11px] leading-relaxed text-foreground"
+          viewportClassName="p-3 pr-4 pb-4 font-mono text-2xs leading-relaxed text-foreground"
           padContent={false}
         >
           {rawJson}

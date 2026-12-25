@@ -162,6 +162,14 @@ export const DatabaseQuickJumpDialog: React.FC<Props> = ({
 
   const safeIdx = items.length > 0 ? Math.min(activeIndex, items.length - 1) : 0;
 
+  useEffect(() => {
+    if (!open || items.length === 0) return;
+    const el = listRef.current?.querySelector<HTMLElement>(
+      `[data-testid="db-quick-jump-item-${safeIdx}"]`
+    );
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [open, safeIdx, items.length]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing || e.key === 'Process') return;
     if (items.length === 0) return;
@@ -179,7 +187,7 @@ export const DatabaseQuickJumpDialog: React.FC<Props> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" data-testid="db-quick-jump-dialog">
+      <DialogContent scrollable={false} className="sm:max-w-lg" data-testid="db-quick-jump-dialog">
         <DialogHeader>
           <DialogTitle>{t('db.quick_jump_title')}</DialogTitle>
         </DialogHeader>
@@ -228,19 +236,19 @@ export const DatabaseQuickJumpDialog: React.FC<Props> = ({
                     <HugeiconsIcon
                       icon={item.icon}
                       strokeWidth={2}
-                      className="size-3.5 shrink-0 text-muted-foreground"
+                      className="size-4 shrink-0 text-muted-foreground"
                     />
                     <span className="truncate font-mono font-medium text-foreground">
                       {item.label}
                     </span>
                     {item.sublabel && (
-                      <span className="truncate font-mono text-[10px] text-muted-foreground">
+                      <span className="truncate font-mono text-3xs text-muted-foreground">
                         {item.sublabel}
                       </span>
                     )}
                   </span>
                   {item.badge && (
-                    <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
+                    <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
                       <span>{item.badge}</span>
                     </Badge>
                   )}

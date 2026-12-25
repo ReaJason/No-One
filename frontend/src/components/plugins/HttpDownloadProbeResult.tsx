@@ -27,7 +27,7 @@ export const HttpDownloadProbeResult: React.FC<Props> = ({ result, onClose }) =>
 
   return (
     <section
-      className="flex flex-col gap-3 rounded-xl border border-primary/30 bg-primary/5 p-4"
+      className="flex flex-col gap-3 rounded-xl border border-status-info-border bg-status-info-subtle/50 p-4"
       data-testid="httpdl-probe-result"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -37,11 +37,11 @@ export const HttpDownloadProbeResult: React.FC<Props> = ({ result, onClose }) =>
               {t('httpdl.probe_result_title')}
             </span>
             <Badge variant="outline">{result.status_code}</Badge>
-            <span className="font-mono text-[11px] text-muted-foreground">
+            <span className="font-mono text-2xs text-muted-foreground">
               {result.duration_ms} ms
             </span>
           </div>
-          <code className="break-all font-mono text-[11px] text-muted-foreground">
+          <code className="break-all font-mono text-2xs text-muted-foreground">
             {result.final_url || result.url}
           </code>
         </div>
@@ -59,34 +59,34 @@ export const HttpDownloadProbeResult: React.FC<Props> = ({ result, onClose }) =>
 
       <dl className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <div className="flex min-w-0 flex-col gap-1">
-          <dt className="text-[11px] text-muted-foreground">{t('httpdl.probe_content_length')}</dt>
+          <dt className="text-2xs text-muted-foreground">{t('httpdl.probe_content_length')}</dt>
           <dd className="font-mono text-xs text-foreground">
             {result.content_length > 0 ? formatBytes(result.content_length) : '-'}
           </dd>
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <dt className="text-[11px] text-muted-foreground">{t('httpdl.probe_accept_ranges')}</dt>
+          <dt className="text-2xs text-muted-foreground">{t('httpdl.probe_accept_ranges')}</dt>
           <dd className="text-xs text-foreground">{flagLabel(result.accept_ranges)}</dd>
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <dt className="text-[11px] text-muted-foreground">{t('httpdl.etag')}</dt>
-          <dd className="break-all font-mono text-[11px] text-foreground">{result.etag || '-'}</dd>
+          <dt className="text-2xs text-muted-foreground">{t('httpdl.etag')}</dt>
+          <dd className="break-all font-mono text-2xs text-foreground">{result.etag || '-'}</dd>
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <dt className="text-[11px] text-muted-foreground">{t('httpdl.last_modified')}</dt>
-          <dd className="break-all font-mono text-[11px] text-foreground">
+          <dt className="text-2xs text-muted-foreground">{t('httpdl.last_modified')}</dt>
+          <dd className="break-all font-mono text-2xs text-foreground">
             {result.last_modified || '-'}
           </dd>
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <dt className="text-[11px] text-muted-foreground">{t('httpdl.probe_filename_hint')}</dt>
-          <dd className="break-all font-mono text-[11px] text-foreground">
+          <dt className="text-2xs text-muted-foreground">{t('httpdl.probe_filename_hint')}</dt>
+          <dd className="break-all font-mono text-2xs text-foreground">
             {result.filename_hint || '-'}
           </dd>
         </div>
         <div className="flex min-w-0 flex-col gap-1">
-          <dt className="text-[11px] text-muted-foreground">{t('httpdl.probe_final_url')}</dt>
-          <dd className="break-all font-mono text-[11px] text-foreground">
+          <dt className="text-2xs text-muted-foreground">{t('httpdl.probe_final_url')}</dt>
+          <dd className="break-all font-mono text-2xs text-foreground">
             {result.final_url || '-'}
           </dd>
         </div>
@@ -94,12 +94,12 @@ export const HttpDownloadProbeResult: React.FC<Props> = ({ result, onClose }) =>
 
       {redirects.length > 0 && (
         <div className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">{t('httpdl.redirects')}</span>
+          <span className="text-2xs text-muted-foreground">{t('httpdl.redirects')}</span>
           <ol className="flex flex-col gap-1" data-testid="httpdl-probe-redirects">
             {redirects.map((hop, index) => (
               <li
                 key={`${hop.url}-${index}`}
-                className="break-all rounded-md border border-border/60 bg-card px-2 py-1 font-mono text-[11px]"
+                className="break-all rounded-lg border border-border/60 bg-card px-2 py-1 font-mono text-2xs"
               >
                 {hop.status_code} {hop.url} → {hop.location}
               </li>
@@ -109,14 +109,14 @@ export const HttpDownloadProbeResult: React.FC<Props> = ({ result, onClose }) =>
       )}
 
       <div className="flex flex-col gap-1">
-        <span className="text-[11px] text-muted-foreground">{t('httpdl.response_headers')}</span>
+        <span className="text-2xs text-muted-foreground">{t('httpdl.response_headers')}</span>
         <ScrollArea
           variant="compact"
-          className="max-h-48 rounded-md border border-border/60 bg-card"
+          className="max-h-48 rounded-lg border border-border/60 bg-card"
           viewportClassName="p-2"
         >
           <pre
-            className="whitespace-pre-wrap break-all font-mono text-[11px] text-foreground"
+            className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground"
             data-testid="httpdl-probe-headers"
           >
             {headers.length > 0
@@ -128,14 +128,14 @@ export const HttpDownloadProbeResult: React.FC<Props> = ({ result, onClose }) =>
 
       {events.length > 0 && (
         <div className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">{t('httpdl.events')}</span>
+          <span className="text-2xs text-muted-foreground">{t('httpdl.events')}</span>
           <ol className="flex flex-col gap-1" data-testid="httpdl-probe-events">
             {events.map((event, index) => (
               <li
                 key={`${event.timestamp}-${index}`}
-                className="rounded-md border border-border/60 bg-card px-2 py-1 text-[11px]"
+                className="rounded-lg border border-border/60 bg-card px-2 py-1 text-2xs"
               >
-                <span className="me-2 font-mono text-[10px] text-muted-foreground">
+                <span className="me-2 font-mono text-3xs text-muted-foreground">
                   {formatLocalDateTime(event.timestamp)}
                 </span>
                 <span className="break-words text-foreground">{event.message}</span>

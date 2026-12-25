@@ -152,7 +152,7 @@ export const FileToMemoryDialog: React.FC<Props> = ({
             </Field>
             {identity && (
               <div
-                className="flex flex-col gap-1 rounded-lg border border-border bg-muted/20 p-3 text-[11px]"
+                className="flex flex-col gap-1 rounded-lg border border-border bg-muted/20 p-3 text-2xs"
                 data-testid="file-to-memory-identity"
               >
                 <span className="font-semibold text-foreground">{t('gen.fileless_detected')}</span>
@@ -164,14 +164,14 @@ export const FileToMemoryDialog: React.FC<Props> = ({
                 </span>
               </div>
             )}
-            <p className="text-[11px] text-muted-foreground" data-testid="file-to-memory-target">
+            <p className="text-2xs text-muted-foreground" data-testid="file-to-memory-target">
               {t('gen.fileless_target', {
                 container: javaOpts.container,
                 component: javaOpts.component,
                 packer: javaOpts.packer,
               })}
             </p>
-            <p className="text-[11px] text-muted-foreground">{t('gen.fileless_options_hint')}</p>
+            <p className="text-2xs text-muted-foreground">{t('gen.fileless_options_hint')}</p>
           </FieldGroup>
           <DialogFooter className="shrink-0">
             <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>

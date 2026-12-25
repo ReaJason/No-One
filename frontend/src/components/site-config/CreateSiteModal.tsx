@@ -13,6 +13,7 @@ import {
 
 import { AdvancedOptionsFields } from '@/components/site-config/AdvancedOptionsAccordion';
 import { ConnectionTestBar } from '@/components/site-config/ConnectionTestBar';
+import { setPendingGeneratorHandoff } from '@/components/site-config/generatorHandoff';
 import { SiteConfigConfirmDialogs } from '@/components/site-config/SiteConfigConfirmDialogs';
 import {
   useSiteConfigController,
@@ -298,9 +299,13 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                             variant="ghost"
                             data-testid="create-site-open-generator-btn"
                             onClick={() =>
-                              c.requestClose(() =>
-                                onOpenGenerator(c.selectedTrafficProfileID || undefined)
-                              )
+                              c.requestClose(() => {
+                                setPendingGeneratorHandoff({
+                                  runtime: c.runtime,
+                                  profileId: c.selectedTrafficProfileID || undefined,
+                                });
+                                onOpenGenerator(c.selectedTrafficProfileID || undefined, c.runtime);
+                              })
                             }
                           >
                             <HugeiconsIcon
@@ -355,7 +360,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     </NativeSelect>
                     {selectedProfile && (
                       <div
-                        className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border/70 bg-muted/30 px-3 py-1 text-[11px]"
+                        className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border/70 bg-muted/30 px-3 py-1 text-2xs"
                         data-testid="create-site-profile-summary"
                       >
                         <span className="font-mono text-muted-foreground">
@@ -466,13 +471,13 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 />
               </div>
 
-              {c.runtime !== 'asp' && opsecStatusLoaded && (
+              {c.runtime !== 'asp' && opsecStatusLoaded && opsecEnabled && (
                 <div className="flex items-start gap-2 rounded-md border border-status-warn/40 bg-status-warn/8 px-3 py-2">
                   <Checkbox
                     id="create-site-disable-opsec"
                     data-testid="create-site-disable-opsec"
-                    checked={disableOpsecOnCreate || !opsecEnabled}
-                    disabled={!opsecEnabled || c.isBusy || opsecSaving}
+                    checked={disableOpsecOnCreate}
+                    disabled={c.isBusy || opsecSaving}
                     onCheckedChange={(checked) => setDisableOpsecOnCreate(checked)}
                     className="mt-0"
                   />
@@ -483,12 +488,8 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     >
                       {t('create_site.disable_opsec_label')}
                     </FieldLabel>
-                    <span className="text-[11px] leading-relaxed text-muted-foreground">
-                      {t(
-                        opsecEnabled
-                          ? 'create_site.disable_opsec_desc_on'
-                          : 'create_site.disable_opsec_desc_off'
-                      )}
+                    <span className="text-2xs leading-relaxed text-muted-foreground">
+                      {t('create_site.disable_opsec_desc_on')}
                     </span>
                   </div>
                 </div>
@@ -507,12 +508,12 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     <HugeiconsIcon
                       icon={showAdvanced ? ArrowDown01Icon : ArrowRight01Icon}
                       strokeWidth={2}
-                      className="size-3.5 shrink-0"
+                      className="size-4 shrink-0"
                     />
                     <span>{t('wizard.advanced_options')}</span>
                   </span>
                   {c.advancedConfiguredCount > 0 && (
-                    <span className="rounded-sm bg-primary/15 px-2 py-0 font-mono text-[10px] text-primary">
+                    <span className="rounded-sm bg-primary/15 px-2 py-0 font-mono text-3xs text-primary">
                       {c.advancedConfiguredCount}
                     </span>
                   )}

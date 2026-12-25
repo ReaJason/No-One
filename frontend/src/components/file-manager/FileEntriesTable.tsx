@@ -1,5 +1,4 @@
-import React, { useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Archive01Icon,
@@ -29,6 +28,11 @@ import { FileTypeIcon, FolderIcon, inferFileTypeLabel } from '@/components/file-
 import { fmtSize, remotePathKey } from '@/components/file-manager/pathUtils';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import {
+  FloatingContextMenu,
+  FloatingContextMenuItem,
+  FloatingContextMenuSeparator,
+} from '@/components/ui/context-menu';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -153,32 +157,12 @@ export const FileEntriesTable: React.FC<Props> = ({
     entry: FsEntry;
   } | null>(null);
 
-  useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') close();
-    };
-    window.addEventListener('pointerdown', close);
-    window.addEventListener('scroll', close, true);
-    window.addEventListener('resize', close);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.removeEventListener('pointerdown', close);
-      window.removeEventListener('scroll', close, true);
-      window.removeEventListener('resize', close);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [contextMenu]);
-
   function openContextMenu(event: React.MouseEvent, entry: FsEntry) {
     event.preventDefault();
     event.stopPropagation();
-    const menuWidth = 208;
-    const menuHeight = 248;
     setContextMenu({
-      x: Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8)),
-      y: Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8)),
+      x: event.clientX,
+      y: event.clientY,
       entry,
     });
   }
@@ -216,11 +200,16 @@ export const FileEntriesTable: React.FC<Props> = ({
             <Table
               data-testid="fs-entries-table"
               containerClassName="overflow-visible"
-              className={cn(hasActiveFile && 'w-full table-fixed')}
+              className="w-full"
             >
               <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
                 <TableRow className="hover:bg-transparent">
-                  <TableHead className={cn(hasActiveFile ? 'w-8 pl-2 pr-1' : 'w-9 pl-3 pr-1')}>
+                  <TableHead
+                    className={cn(
+                      'w-px whitespace-nowrap',
+                      hasActiveFile ? 'pl-2 pr-1' : 'pl-3 pr-1'
+                    )}
+                  >
                     <DisabledTooltipWrapper
                       reason={
                         offlineCachedMode
@@ -240,10 +229,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                       />
                     </DisabledTooltipWrapper>
                   </TableHead>
-                  <TableHead
-                    aria-sort={ariaSortFor('name')}
-                    className={cn(hasActiveFile ? 'w-auto' : 'min-w-36')}
-                  >
+                  <TableHead aria-sort={ariaSortFor('name')} className="w-full max-w-0">
                     <button
                       type="button"
                       data-testid="fs-sort-header-name"
@@ -255,11 +241,13 @@ export const FileEntriesTable: React.FC<Props> = ({
                       {renderSortIndicator('name')}
                     </button>
                   </TableHead>
-                  {!hasActiveFile && <TableHead className="w-20">{t('fm.col_type')}</TableHead>}
+                  {!hasActiveFile && (
+                    <TableHead className="w-px whitespace-nowrap">{t('fm.col_type')}</TableHead>
+                  )}
                   <TableHead
                     align="end"
                     aria-sort={ariaSortFor('size')}
-                    className={cn(hasActiveFile ? 'w-20 px-2' : 'w-20')}
+                    className={cn('w-px whitespace-nowrap', hasActiveFile && 'px-2')}
                   >
                     <button
                       type="button"
@@ -273,7 +261,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                     </button>
                   </TableHead>
                   {!hasActiveFile && (
-                    <TableHead aria-sort={ariaSortFor('mtime')} className="w-36">
+                    <TableHead aria-sort={ariaSortFor('mtime')} className="w-px whitespace-nowrap">
                       <button
                         type="button"
                         data-testid="fs-sort-header-mtime"
@@ -286,8 +274,13 @@ export const FileEntriesTable: React.FC<Props> = ({
                       </button>
                     </TableHead>
                   )}
-                  {!hasActiveFile && <TableHead className="w-20">{t('fm.col_access')}</TableHead>}
-                  <TableHead align="end" className={cn(hasActiveFile ? 'w-36 pe-2' : 'w-44 pe-3')}>
+                  {!hasActiveFile && (
+                    <TableHead className="w-px whitespace-nowrap">{t('fm.col_access')}</TableHead>
+                  )}
+                  <TableHead
+                    align="end"
+                    className={cn('w-px whitespace-nowrap', hasActiveFile ? 'pe-2' : 'pe-3')}
+                  >
                     {t('fm.col_actions')}
                   </TableHead>
                 </TableRow>
@@ -322,7 +315,10 @@ export const FileEntriesTable: React.FC<Props> = ({
                       onContextMenu={(event) => openContextMenu(event, entry)}
                     >
                       <TableCell
-                        className={cn(hasActiveFile ? 'w-8 pl-2 pr-1' : 'w-9 pl-3 pr-1')}
+                        className={cn(
+                          'w-px whitespace-nowrap',
+                          hasActiveFile ? 'pl-2 pr-1' : 'pl-3 pr-1'
+                        )}
                         onDoubleClick={(e) => e.stopPropagation()}
                       >
                         <Checkbox
@@ -333,16 +329,11 @@ export const FileEntriesTable: React.FC<Props> = ({
                           onCheckedChange={(checked) => onToggleSelectEntry(entry.path, checked)}
                         />
                       </TableCell>
-                      <TableCell
-                        className={cn(
-                          'font-mono',
-                          hasActiveFile ? 'min-w-0 overflow-hidden' : 'min-w-36 max-w-64'
-                        )}
-                      >
+                      <TableCell className="w-full max-w-0 overflow-hidden font-mono">
                         {entry.type === 'dir' ? (
                           <button
                             type="button"
-                            className="inline-flex max-w-full items-center gap-2 py-1 text-left font-mono text-xs text-foreground transition-colors hover:text-primary"
+                            className="inline-flex w-full min-w-0 max-w-full items-center gap-2 py-1 text-left font-mono text-xs text-foreground transition-colors hover:text-primary"
                             onClick={() => onOpenDir(entry.path)}
                           >
                             <FolderIcon className="size-4 shrink-0" />
@@ -350,7 +341,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                             <TruncatedTooltip
                               focusable={false}
                               content={entry.name}
-                              className="font-medium"
+                              className="min-w-0 font-medium"
                             >
                               {entry.name}
                             </TruncatedTooltip>
@@ -361,7 +352,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                             data-testid={`fs-name-btn-${entry.name}`}
                             disabled={!canOpenFile}
                             onClick={() => onOpenFile(entry.path)}
-                            className="inline-flex max-w-full items-center gap-2 py-1 text-left font-mono text-xs text-foreground transition-colors hover:text-primary disabled:opacity-60"
+                            className="inline-flex w-full min-w-0 max-w-full items-center gap-2 py-1 text-left font-mono text-xs text-foreground transition-colors hover:text-primary disabled:opacity-60"
                           >
                             {entry.type === 'symlink' ? (
                               <HugeiconsIcon
@@ -375,6 +366,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                             <span className="sr-only">{t('fm.open_file_sr')}</span>
                             <TruncatedTooltip
                               focusable={false}
+                              className="min-w-0"
                               content={
                                 entry.symlink_target
                                   ? `${entry.name} -> ${entry.symlink_target}`
@@ -393,14 +385,14 @@ export const FileEntriesTable: React.FC<Props> = ({
                         )}
                       </TableCell>
                       {!hasActiveFile && (
-                        <TableCell className="text-[11px] text-muted-foreground">
+                        <TableCell className="w-px whitespace-nowrap text-2xs text-muted-foreground">
                           {typeLabel}
                         </TableCell>
                       )}
                       <TableCell
                         align="end"
                         className={cn(
-                          'whitespace-nowrap font-mono text-[11px] tabular-nums text-muted-foreground',
+                          'w-px whitespace-nowrap font-mono text-2xs tabular-nums text-muted-foreground',
                           hasActiveFile && 'px-2'
                         )}
                       >
@@ -408,14 +400,14 @@ export const FileEntriesTable: React.FC<Props> = ({
                       </TableCell>
                       {!hasActiveFile && (
                         <TableCell
-                          className="font-mono text-[11px] tabular-nums text-muted-foreground"
+                          className="w-px whitespace-nowrap font-mono text-2xs tabular-nums text-muted-foreground"
                           data-testid={`fs-mtime-${entry.name}`}
                         >
                           {formatUnixMtime(entry.mtime)}
                         </TableCell>
                       )}
                       {!hasActiveFile && (
-                        <TableCell className="font-mono text-[11px]">
+                        <TableCell className="w-px whitespace-nowrap font-mono text-2xs">
                           {!entry.readable ? (
                             <span className="text-destructive">{t('fm.access_none')}</span>
                           ) : !entry.writable ? (
@@ -427,7 +419,7 @@ export const FileEntriesTable: React.FC<Props> = ({
                       )}
                       <TableCell
                         align="end"
-                        className={cn(hasActiveFile ? 'pe-2' : 'pe-3')}
+                        className={cn('w-px whitespace-nowrap', hasActiveFile ? 'pe-2' : 'pe-3')}
                         onDoubleClick={(e) => e.stopPropagation()}
                       >
                         <TooltipGroupStrip className="flex items-center justify-end gap-1">
@@ -606,20 +598,20 @@ export const FileEntriesTable: React.FC<Props> = ({
                       </TableCell>
                       {!hasActiveFile && (
                         <TableCell>
-                          <Skeleton className="h-3.5 w-12" />
+                          <Skeleton className="h-4 w-12" />
                         </TableCell>
                       )}
                       <TableCell align="end" className={cn(hasActiveFile && 'px-2')}>
-                        <Skeleton className="ms-auto h-3.5 w-12" />
+                        <Skeleton className="ms-auto h-4 w-12" />
                       </TableCell>
                       {!hasActiveFile && (
                         <TableCell>
-                          <Skeleton className="h-3.5 w-24" />
+                          <Skeleton className="h-4 w-24" />
                         </TableCell>
                       )}
                       {!hasActiveFile && (
                         <TableCell>
-                          <Skeleton className="h-3.5 w-8" />
+                          <Skeleton className="h-4 w-8" />
                         </TableCell>
                       )}
                       <TableCell align="end" className={cn(hasActiveFile ? 'pe-2' : 'pe-3')}>
@@ -736,7 +728,7 @@ export const FileEntriesTable: React.FC<Props> = ({
         {listing && (
           <div className="flex shrink-0 items-center justify-between gap-2 pt-2">
             <span
-              className="font-mono text-[11px] tabular-nums text-muted-foreground"
+              className="font-mono text-2xs tabular-nums text-muted-foreground"
               data-testid="fs-page-info"
             >
               {t('common.page_label', { page: listing.page })} · {listing.page_size}{' '}
@@ -767,23 +759,19 @@ export const FileEntriesTable: React.FC<Props> = ({
           </div>
         )}
       </div>
-      {contextMenu &&
-        createPortal(
-          <div
-            role="menu"
-            aria-label={t('fm.context_menu_label')}
-            data-testid="fs-context-menu"
-            className="fixed z-50 flex min-w-52 flex-col gap-1 rounded-lg border border-border bg-popover p-2 text-popover-foreground shadow-lg"
-            style={{ left: contextMenu.x, top: contextMenu.y }}
-            onContextMenu={(event) => event.preventDefault()}
-            onPointerDown={(event) => event.stopPropagation()}
-          >
+      <FloatingContextMenu
+        open={Boolean(contextMenu)}
+        x={contextMenu?.x ?? 0}
+        y={contextMenu?.y ?? 0}
+        onClose={() => setContextMenu(null)}
+        testId="fs-context-menu"
+        className="min-w-52"
+      >
+        {contextMenu && (
+          <>
             {contextMenu.entry.type !== 'dir' && (
-              <button
-                type="button"
-                role="menuitem"
+              <FloatingContextMenuItem
                 data-testid="fs-context-open"
-                className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
                 disabled={
                   busy ||
                   (offlineCachedMode &&
@@ -795,36 +783,32 @@ export const FileEntriesTable: React.FC<Props> = ({
                   onOpenFile(entry.path);
                 }}
               >
-                <HugeiconsIcon icon={EyeIcon} strokeWidth={2} className="size-4" />
+                <HugeiconsIcon icon={EyeIcon} strokeWidth={2} />
                 {t('fm.view')}
-              </button>
+              </FloatingContextMenuItem>
             )}
             {contextMenu.entry.type !== 'dir' &&
               onOpenSqliteInDatabase &&
               isSqliteFilename(contextMenu.entry.name) && (
-                <button
-                  type="button"
-                  role="menuitem"
+                <FloatingContextMenuItem
                   data-testid="fs-context-open-db"
-                  className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-primary hover:bg-accent"
+                  className="text-primary"
                   onClick={() => {
                     const entry = contextMenu.entry;
                     setContextMenu(null);
                     onOpenSqliteInDatabase(entry.path);
                   }}
                 >
-                  <HugeiconsIcon icon={Database02Icon} strokeWidth={2} className="size-4" />
+                  <HugeiconsIcon icon={Database02Icon} strokeWidth={2} />
                   {t('fm.open_in_database')}
-                </button>
+                </FloatingContextMenuItem>
               )}
             {contextMenu.entry.type !== 'dir' &&
               onInspectArchive &&
               isZipFilename(contextMenu.entry.name) && (
-                <button
-                  type="button"
-                  role="menuitem"
+                <FloatingContextMenuItem
                   data-testid="fs-context-inspect-archive"
-                  className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-primary hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
+                  className="text-primary"
                   disabled={busy || offlineCachedMode}
                   onClick={() => {
                     const entry = contextMenu.entry;
@@ -832,15 +816,12 @@ export const FileEntriesTable: React.FC<Props> = ({
                     onInspectArchive(entry);
                   }}
                 >
-                  <HugeiconsIcon icon={ArchiveRestoreIcon} strokeWidth={2} className="size-4" />
+                  <HugeiconsIcon icon={ArchiveRestoreIcon} strokeWidth={2} />
                   {t('fm.archive_inspect_action')}
-                </button>
+                </FloatingContextMenuItem>
               )}
-            <button
-              type="button"
-              role="menuitem"
+            <FloatingContextMenuItem
               data-testid="fs-context-attributes"
-              className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
               disabled={busy || offlineCachedMode}
               onClick={() => {
                 const entry = contextMenu.entry;
@@ -848,15 +829,12 @@ export const FileEntriesTable: React.FC<Props> = ({
                 onEditAttributes(entry);
               }}
             >
-              <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} className="size-4" />
+              <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} />
               {t('fm.attr_title')}
-            </button>
+            </FloatingContextMenuItem>
             {onArchive && (
-              <button
-                type="button"
-                role="menuitem"
+              <FloatingContextMenuItem
                 data-testid="fs-context-archive"
-                className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
                 disabled={busy || offlineCachedMode}
                 onClick={() => {
                   const entry = contextMenu.entry;
@@ -864,15 +842,13 @@ export const FileEntriesTable: React.FC<Props> = ({
                   onArchive(entry);
                 }}
               >
-                <HugeiconsIcon icon={Archive01Icon} strokeWidth={2} className="size-4" />
+                <HugeiconsIcon icon={Archive01Icon} strokeWidth={2} />
                 {t('fm.archive_action')}
-              </button>
+              </FloatingContextMenuItem>
             )}
-            <button
-              type="button"
-              role="menuitem"
+            <FloatingContextMenuSeparator />
+            <FloatingContextMenuItem
               data-testid="fs-context-copy-path"
-              className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent"
               onClick={async () => {
                 const entry = contextMenu.entry;
                 setContextMenu(null);
@@ -881,15 +857,25 @@ export const FileEntriesTable: React.FC<Props> = ({
                 }
               }}
             >
-              <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-4" />
-              {t('fm.copy_path')}
-            </button>
+              <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
+              {t('common.copy_path')}
+            </FloatingContextMenuItem>
+            <FloatingContextMenuItem
+              data-testid="fs-context-copy-name"
+              onClick={async () => {
+                const entry = contextMenu.entry;
+                setContextMenu(null);
+                if (await copyText(entry.name)) {
+                  pushToast(t('common.copied'), 'success');
+                }
+              }}
+            >
+              <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
+              {t('common.copy_name')}
+            </FloatingContextMenuItem>
             {onCopy && (
-              <button
-                type="button"
-                role="menuitem"
+              <FloatingContextMenuItem
                 data-testid="fs-context-copy-item"
-                className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
                 disabled={busy || offlineCachedMode}
                 onClick={() => {
                   const entry = contextMenu.entry;
@@ -897,17 +883,14 @@ export const FileEntriesTable: React.FC<Props> = ({
                   onCopy(entry);
                 }}
               >
-                <HugeiconsIcon icon={Copy02Icon} strokeWidth={2} className="size-4" />
+                <HugeiconsIcon icon={Copy02Icon} strokeWidth={2} />
                 {t('fm.copy_action')}
-              </button>
+              </FloatingContextMenuItem>
             )}
             {onStageClipboard && (
               <>
-                <button
-                  type="button"
-                  role="menuitem"
+                <FloatingContextMenuItem
                   data-testid="fs-context-clipboard-copy"
-                  className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
                   disabled={busy || offlineCachedMode}
                   onClick={() => {
                     const entry = contextMenu.entry;
@@ -915,14 +898,11 @@ export const FileEntriesTable: React.FC<Props> = ({
                     onStageClipboard('copy', entry);
                   }}
                 >
-                  <HugeiconsIcon icon={Copy02Icon} strokeWidth={2} className="size-4" />
+                  <HugeiconsIcon icon={Copy02Icon} strokeWidth={2} />
                   {t('fm.clipboard_copy')}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
+                </FloatingContextMenuItem>
+                <FloatingContextMenuItem
                   data-testid="fs-context-clipboard-move"
-                  className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
                   disabled={busy || offlineCachedMode}
                   onClick={() => {
                     const entry = contextMenu.entry;
@@ -930,16 +910,14 @@ export const FileEntriesTable: React.FC<Props> = ({
                     onStageClipboard('move', entry);
                   }}
                 >
-                  <HugeiconsIcon icon={ScissorIcon} strokeWidth={2} className="size-4" />
+                  <HugeiconsIcon icon={ScissorIcon} strokeWidth={2} />
                   {t('fm.clipboard_cut')}
-                </button>
+                </FloatingContextMenuItem>
               </>
             )}
-            <button
-              type="button"
-              role="menuitem"
+            <FloatingContextMenuSeparator />
+            <FloatingContextMenuItem
               data-testid="fs-context-rename"
-              className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50"
               disabled={busy || offlineCachedMode}
               onClick={() => {
                 const entry = contextMenu.entry;
@@ -947,14 +925,12 @@ export const FileEntriesTable: React.FC<Props> = ({
                 onRename(entry);
               }}
             >
-              <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} className="size-4" />
+              <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} />
               {t('fm.rename_move')}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
+            </FloatingContextMenuItem>
+            <FloatingContextMenuItem
+              variant="destructive"
               data-testid="fs-context-delete"
-              className="flex items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-destructive hover:bg-destructive/10 disabled:pointer-events-none disabled:opacity-50"
               disabled={busy || offlineCachedMode}
               onClick={() => {
                 const entry = contextMenu.entry;
@@ -962,12 +938,12 @@ export const FileEntriesTable: React.FC<Props> = ({
                 onDelete(entry);
               }}
             >
-              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} className="size-4" />
+              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
               {t('common.delete')}
-            </button>
-          </div>,
-          document.body
+            </FloatingContextMenuItem>
+          </>
         )}
+      </FloatingContextMenu>
     </>
   );
 };

@@ -1742,7 +1742,7 @@ http.createServer((req, res) => mw(req, res, () => {
         const saved = waitForPrefsPut();
         await page.locator('#portscan-timeout').fill('1500');
         await page.locator('#portscan-conc').fill('24');
-        await page.keyboard.press('Escape');
+        await page.getByTestId('portscan-options-done-btn').click();
         await saved;
       }
 

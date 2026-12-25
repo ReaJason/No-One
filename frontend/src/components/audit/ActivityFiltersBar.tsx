@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Cancel01Icon, Search01Icon } from '@hugeicons/core-free-icons';
 
@@ -76,6 +76,22 @@ export const ActivityFiltersBar: React.FC<Props> = ({
 }) => {
   const { t } = useI18n();
   const actionAnchor = useComboboxAnchor();
+  const [appliedCustomBounds, setAppliedCustomBounds] = useState<{ from: string; to: string }>({
+    from: filters.customFrom,
+    to: filters.customTo,
+  });
+
+  useEffect(() => {
+    if (filters.timeRange !== 'custom') {
+      setAppliedCustomBounds({ from: filters.customFrom, to: filters.customTo });
+    }
+  }, [filters.timeRange, filters.customFrom, filters.customTo]);
+
+  const hasUnappliedCustomRange =
+    filters.timeRange === 'custom' &&
+    !timeRangeInvalid &&
+    (filters.customFrom !== appliedCustomBounds.from ||
+      filters.customTo !== appliedCustomBounds.to);
 
   const actionMeta = useMemo(() => {
     const items: string[] = [''];
@@ -106,7 +122,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
           <HugeiconsIcon
             icon={Search01Icon}
             strokeWidth={2}
-            className="pointer-events-none absolute top-1/2 start-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            className="pointer-events-none absolute top-1/2 start-2 size-4 -translate-y-1/2 text-muted-foreground"
           />
           <Input
             size="sm"
@@ -128,7 +144,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
               className="absolute top-1/2 end-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
               onClick={() => onRequestIdCommit('')}
             >
-              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-4" />
             </button>
           )}
         </div>
@@ -178,11 +194,21 @@ export const ActivityFiltersBar: React.FC<Props> = ({
             </label>
             <Button
               size="sm"
-              variant="secondary"
+              variant={hasUnappliedCustomRange ? 'default' : 'outline'}
               data-testid="activity-apply-time-range"
+              data-unapplied={hasUnappliedCustomRange ? 'true' : undefined}
               disabled={loading || timeRangeInvalid}
-              onClick={onApplyCustomRange}
+              onClick={() => {
+                setAppliedCustomBounds({ from: filters.customFrom, to: filters.customTo });
+                onApplyCustomRange();
+              }}
             >
+              {hasUnappliedCustomRange && (
+                <span
+                  aria-hidden="true"
+                  className="size-2 shrink-0 rounded-full bg-primary-foreground"
+                />
+              )}
               {t('common.apply')}
             </Button>
             {timeRangeInvalid && (
@@ -229,10 +255,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
                       {display}
                     </TruncatedTooltip>
                     {kind === 'category' && (
-                      <Badge
-                        variant="outline"
-                        className="h-4 shrink-0 px-2 text-[10px] font-normal"
-                      >
+                      <Badge variant="outline" className="h-4 shrink-0 px-2 text-3xs font-normal">
                         {t('local.action_badge_category')}
                       </Badge>
                     )}
@@ -309,7 +332,15 @@ export const ActivityFiltersBar: React.FC<Props> = ({
         </Button>
 
         {hasFilters && (
-          <Button size="sm" variant="ghost" data-testid="activity-reset-filters" onClick={onReset}>
+          <Button
+            size="sm"
+            variant="ghost"
+            data-testid="activity-reset-filters"
+            onClick={() => {
+              setAppliedCustomBounds({ from: '', to: '' });
+              onReset();
+            }}
+          >
             {t('common.reset_filters')}
           </Button>
         )}

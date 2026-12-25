@@ -130,7 +130,7 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
           {counts.inserts > 0 && (
             <Badge
               variant="outline"
-              className="h-5 border-status-ok/50 px-2 font-mono text-[10px] text-status-ok"
+              className="h-5 border-status-ok/50 px-2 font-mono text-3xs text-status-ok"
             >
               <span>
                 +{counts.inserts} {t('db.staged_insert')}
@@ -140,7 +140,7 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
           {counts.updates > 0 && (
             <Badge
               variant="outline"
-              className="h-5 border-status-warn/50 px-2 font-mono text-[10px] text-status-warn"
+              className="h-5 border-status-warn/50 px-2 font-mono text-3xs text-status-warn"
             >
               <span>
                 ~{counts.updates} {t('db.staged_update')}
@@ -150,7 +150,7 @@ export const DatabaseStagedChangesBar: React.FC<Props> = ({
           {counts.deletes > 0 && (
             <Badge
               variant="outline"
-              className="h-5 border-destructive/50 px-2 font-mono text-[10px] text-destructive"
+              className="h-5 border-destructive/50 px-2 font-mono text-3xs text-destructive"
             >
               <span>
                 -{counts.deletes} {t('db.staged_delete')}

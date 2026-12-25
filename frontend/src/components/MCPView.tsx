@@ -1196,7 +1196,7 @@ export const MCPView: React.FC<Props> = ({
             <TooltipGroup
               side="top"
               sideOffset={4}
-              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] tabular-nums text-muted-foreground"
+              className="flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs tabular-nums text-muted-foreground"
             >
               <TooltipLabel content={formatLocalDateTime(keyConfig.created_at)} touchBehavior="tap">
                 <span
@@ -1239,7 +1239,7 @@ export const MCPView: React.FC<Props> = ({
             <div className="flex flex-col gap-2 pt-1" data-testid="mcp-client-template-panel">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <SegmentedControl
-                  size="xs"
+                  size="sm"
                   aria-label={t('mcp.template_format_aria')}
                   value={templateFormat}
                   onValueChange={(v) => setTemplateFormat(v)}
@@ -1323,7 +1323,7 @@ export const MCPView: React.FC<Props> = ({
           </div>
           <div className="flex flex-col gap-2">
             <SegmentedControl
-              size="xs"
+              size="sm"
               aria-label={t('mcp.template_format_aria')}
               value={templateFormat}
               onValueChange={(v) => setTemplateFormat(v)}
@@ -1354,7 +1354,7 @@ export const MCPView: React.FC<Props> = ({
             <h2 className="font-heading text-sm font-semibold text-foreground">
               <ZhHeadingText>{t('mcp.site_auths')}</ZhHeadingText>
             </h2>
-            <p className="text-[11px] text-muted-foreground">{t('mcp.auth_tier_note')}</p>
+            <p className="text-2xs text-muted-foreground">{t('mcp.auth_tier_note')}</p>
           </div>
           <Button
             size="sm"
@@ -1421,18 +1421,18 @@ export const MCPView: React.FC<Props> = ({
                           >
                             {st.name}
                           </TruncatedTooltip>
-                          <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="font-mono text-2xs text-muted-foreground">
                             {st.runtime}
                           </span>
                           {archived && (
-                            <span className="text-[11px] text-muted-foreground">
+                            <span className="text-2xs text-muted-foreground">
                               {t('sites.status_archived')}
                             </span>
                           )}
                         </div>
                         {st.endpoint && (
                           <TruncatedTooltip
-                            className="max-w-sm font-mono text-[11px] text-muted-foreground"
+                            className="max-w-sm font-mono text-2xs text-muted-foreground"
                             content={st.endpoint}
                             data-testid={`mcp-site-endpoint-${st.id}`}
                           >
@@ -1478,7 +1478,7 @@ export const MCPView: React.FC<Props> = ({
                           {perm?.expires_at && (
                             <div
                               className={cn(
-                                'text-[11px]',
+                                'text-2xs',
                                 expired ? 'text-destructive' : 'text-muted-foreground'
                               )}
                             >
@@ -1537,7 +1537,7 @@ export const MCPView: React.FC<Props> = ({
               <ZhHeadingText>{t('mcp.available_tools')}</ZhHeadingText>
             </h2>
             <span
-              className="font-mono text-[11px] tabular-nums text-muted-foreground"
+              className="font-mono text-2xs tabular-nums text-muted-foreground"
               data-testid="mcp-tools-count"
             >
               {t('mcp.tools_count', { count: activeTools.length })}
@@ -1568,12 +1568,12 @@ export const MCPView: React.FC<Props> = ({
                   <span className="text-xs font-semibold text-foreground">{cat.group}</span>
                   <span
                     className={cn(
-                      'shrink-0 rounded-sm px-2 py-1 font-mono text-[10px]',
+                      'shrink-0 rounded-sm px-2 py-1 font-mono text-3xs',
                       cat.tone === 'danger'
-                        ? 'bg-destructive/15 text-destructive'
+                        ? 'bg-status-danger-subtle text-status-danger-fg'
                         : cat.tone === 'ok'
-                          ? 'bg-status-ok/15 text-status-ok'
-                          : 'bg-primary/15 text-primary'
+                          ? 'bg-status-ok-subtle text-status-ok-fg'
+                          : 'bg-status-info-subtle text-status-info-fg'
                     )}
                   >
                     {cat.badge}
@@ -1581,7 +1581,7 @@ export const MCPView: React.FC<Props> = ({
                 </div>
                 <div className="flex flex-col gap-2">
                   {cat.tools.map((tool) => (
-                    <div key={tool.name} className="flex flex-col gap-1 text-[11px]">
+                    <div key={tool.name} className="flex flex-col gap-1 text-2xs">
                       <code className="font-mono font-medium text-foreground">{tool.name}</code>
                       <span className="text-muted-foreground">{tool.description}</span>
                     </div>
@@ -1607,7 +1607,7 @@ export const MCPView: React.FC<Props> = ({
             </DialogTitle>
             {editingSite?.endpoint && (
               <DialogDescription
-                className="font-mono text-[11px] break-all"
+                className="font-mono text-2xs break-all"
                 data-testid="mcp-site-perm-modal-endpoint"
               >
                 {editingSite.endpoint}
@@ -1673,7 +1673,7 @@ export const MCPView: React.FC<Props> = ({
                           </FieldLabel>
                           <span
                             id={scopeDescId}
-                            className="text-[11px] leading-relaxed text-muted-foreground"
+                            className="text-2xs leading-relaxed text-muted-foreground"
                           >
                             {t(sc.descKey)}
                           </span>
@@ -1682,30 +1682,39 @@ export const MCPView: React.FC<Props> = ({
                     );
                   })}
                 </FieldGroup>
-                {selectedScopes.includes('file:write') && (
-                  <Alert variant="destructive" data-testid="file-write-risk-warning">
-                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-                    <AlertDescription>{t('mcp.file_write_warning')}</AlertDescription>
-                  </Alert>
-                )}
-                {selectedScopes.includes('cmd:exec') && (
-                  <Alert variant="destructive" data-testid="cmd-exec-risk-warning">
-                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-                    <AlertDescription>{t('mcp.cmd_exec_warning')}</AlertDescription>
-                  </Alert>
-                )}
-                {selectedScopes.includes('plugin:manage') && (
-                  <Alert variant="destructive" data-testid="plugin-manage-risk-warning">
-                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-                    <AlertDescription>{t('mcp.plugin_manage_warning')}</AlertDescription>
-                  </Alert>
-                )}
-                {selectedScopes.includes('priv:manage') && (
-                  <Alert variant="destructive" data-testid="priv-manage-risk-warning">
-                    <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-                    <AlertDescription>{t('mcp.priv_manage_warning')}</AlertDescription>
-                  </Alert>
-                )}
+                {(() => {
+                  const riskWarnings = [
+                    selectedScopes.includes('file:write') && {
+                      testId: 'file-write-risk-warning',
+                      text: t('mcp.file_write_warning'),
+                    },
+                    selectedScopes.includes('cmd:exec') && {
+                      testId: 'cmd-exec-risk-warning',
+                      text: t('mcp.cmd_exec_warning'),
+                    },
+                    selectedScopes.includes('plugin:manage') && {
+                      testId: 'plugin-manage-risk-warning',
+                      text: t('mcp.plugin_manage_warning'),
+                    },
+                    selectedScopes.includes('priv:manage') && {
+                      testId: 'priv-manage-risk-warning',
+                      text: t('mcp.priv_manage_warning'),
+                    },
+                  ].filter((item): item is { testId: string; text: string } => Boolean(item));
+                  if (riskWarnings.length === 0) return null;
+                  return (
+                    <Alert variant="warning" className="p-3" data-testid="mcp-high-risk-warnings">
+                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                      <AlertDescription className="flex flex-col gap-1">
+                        {riskWarnings.map((item) => (
+                          <div key={item.testId} data-testid={item.testId}>
+                            {item.text}
+                          </div>
+                        ))}
+                      </AlertDescription>
+                    </Alert>
+                  );
+                })()}
               </FieldSet>
 
               <Field>
@@ -1768,7 +1777,7 @@ export const MCPView: React.FC<Props> = ({
                         type="button"
                         size="xs"
                         variant="ghost"
-                        className="h-5 font-mono text-[10px] text-muted-foreground hover:text-foreground"
+                        className="h-5 font-mono text-3xs text-muted-foreground hover:text-foreground"
                         onClick={() => appendSuggestedRoot(r)}
                       >
                         + {r}
@@ -1804,7 +1813,7 @@ export const MCPView: React.FC<Props> = ({
                       type="button"
                       size="xs"
                       variant="ghost"
-                      className="h-5 font-mono text-[10px] text-muted-foreground hover:text-foreground"
+                      className="h-5 font-mono text-3xs text-muted-foreground hover:text-foreground"
                       onClick={() => setExpiryPresetHours(preset.hours)}
                     >
                       {preset.label}
@@ -1890,7 +1899,7 @@ export const MCPView: React.FC<Props> = ({
             </AlertDialogDescription>
             {revokePermTarget?.endpoint && (
               <div
-                className="font-mono text-[11px] break-all text-muted-foreground"
+                className="font-mono text-2xs break-all text-muted-foreground"
                 data-testid="mcp-revoke-site-perm-endpoint"
               >
                 {revokePermTarget.endpoint}

@@ -361,16 +361,16 @@ export const RemoteFileTree: React.FC<Props> = ({
                   icon={HardDriveIcon}
                   strokeWidth={2}
                   className={cn(
-                    'size-3.5 shrink-0',
+                    'size-4 shrink-0',
                     isSelected ? 'text-sidebar-primary' : 'text-muted-foreground'
                   )}
                 />
               ) : isExpanded && hasChildren ? (
-                <FolderOpenIcon className="size-3.5 shrink-0" />
+                <FolderOpenIcon className="size-4 shrink-0" />
               ) : (
-                <FolderIcon className="size-3.5 shrink-0" />
+                <FolderIcon className="size-4 shrink-0" />
               )}
-              <span className="truncate font-mono text-[11px]">{node.title}</span>
+              <span className="truncate font-mono text-2xs">{node.title}</span>
             </button>
           </TooltipLabel>
         </div>
@@ -409,7 +409,7 @@ export const RemoteFileTree: React.FC<Props> = ({
                 disabled={!normalizedCurrent}
                 onClick={handleLocateCurrent}
               >
-                <HugeiconsIcon icon={Gps01Icon} strokeWidth={2} className="size-3.5" />
+                <HugeiconsIcon icon={Gps01Icon} strokeWidth={2} className="size-4" />
               </Button>
             </TooltipLabel>
             <TooltipLabel content={t('fm.collapse_all_dirs')} side="bottom">
@@ -420,7 +420,7 @@ export const RemoteFileTree: React.FC<Props> = ({
                 data-testid="fs-tree-collapse-all-btn"
                 onClick={handleCollapseAll}
               >
-                <HugeiconsIcon icon={ArrowShrink01Icon} strokeWidth={2} className="size-3.5" />
+                <HugeiconsIcon icon={ArrowShrink01Icon} strokeWidth={2} className="size-4" />
               </Button>
             </TooltipLabel>
             <TooltipLabel content={t('fm.reload_tree')} side="bottom">
@@ -435,7 +435,7 @@ export const RemoteFileTree: React.FC<Props> = ({
                 <HugeiconsIcon
                   icon={RefreshIcon}
                   strokeWidth={2}
-                  className={cn('size-3.5', showTreeSpin && 'animate-spin')}
+                  className={cn('size-4', showTreeSpin && 'animate-spin')}
                 />
               </Button>
             </TooltipLabel>
@@ -480,7 +480,7 @@ export const RemoteFileTree: React.FC<Props> = ({
         {/* Quick Jump Locations (from Diagnostics Snapshot) */}
         {!offlineCachedMode && quickPaths.length > 0 && (
           <div className="shrink-0 px-2 pb-2 pt-3">
-            <div className="mb-1 px-2 text-[11px] font-medium text-muted-foreground">
+            <div className="mb-1 px-2 text-2xs font-medium text-muted-foreground">
               {t('fm.locations')}
             </div>
             <div className="flex flex-col gap-1">
@@ -495,7 +495,7 @@ export const RemoteFileTree: React.FC<Props> = ({
                       aria-current={active ? 'location' : undefined}
                       onClick={() => handleNavigateLocation(qp.path)}
                       className={cn(
-                        'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11px] transition-colors hover:bg-muted',
+                        'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-2xs transition-colors hover:bg-muted',
                         active && 'bg-sidebar-primary/12 font-medium text-sidebar-primary'
                       )}
                     >
@@ -514,7 +514,7 @@ export const RemoteFileTree: React.FC<Props> = ({
         {/* Offline Cached Directories */}
         {offlineCachedMode && cachedDirs.length > 0 && (
           <div className="shrink-0 px-2 pb-2 pt-3" data-testid="fs-cached-dirs-list">
-            <div className="mb-1 flex items-center gap-1 px-2 text-[11px] font-medium text-muted-foreground">
+            <div className="mb-1 flex items-center gap-1 px-2 text-2xs font-medium text-muted-foreground">
               <HugeiconsIcon
                 icon={Database01Icon}
                 strokeWidth={2}
@@ -538,7 +538,7 @@ export const RemoteFileTree: React.FC<Props> = ({
                         aria-current={active ? 'location' : undefined}
                         onClick={() => handleNavigateLocation(cd.path)}
                         className={cn(
-                          'w-full shrink-0 truncate rounded-md px-2 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
+                          'w-full shrink-0 truncate rounded-md px-2 py-1 text-left font-mono text-2xs transition-colors hover:bg-muted',
                           active && 'bg-sidebar-primary/12 font-medium text-sidebar-primary'
                         )}
                       >
@@ -558,7 +558,7 @@ export const RemoteFileTree: React.FC<Props> = ({
             className="shrink-0 border-t border-border/60 px-2 pb-2 pt-3"
             data-testid="fs-cached-files-list"
           >
-            <div className="mb-1 flex items-center gap-1 px-2 text-[11px] font-medium text-muted-foreground">
+            <div className="mb-1 flex items-center gap-1 px-2 text-2xs font-medium text-muted-foreground">
               <HugeiconsIcon
                 icon={Database01Icon}
                 strokeWidth={2}
@@ -584,7 +584,7 @@ export const RemoteFileTree: React.FC<Props> = ({
                         data-active={active ? 'true' : 'false'}
                         onClick={() => onOpenCachedFile(cf.resolved_path)}
                         className={cn(
-                          'w-full shrink-0 truncate rounded-md px-2 py-1 text-left font-mono text-[11px] transition-colors hover:bg-muted',
+                          'w-full shrink-0 truncate rounded-md px-2 py-1 text-left font-mono text-2xs transition-colors hover:bg-muted',
                           active && 'bg-sidebar-primary/12 font-medium text-sidebar-primary'
                         )}
                       >

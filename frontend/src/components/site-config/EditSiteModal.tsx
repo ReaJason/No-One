@@ -12,7 +12,10 @@ import { ConnectionTestBar } from '@/components/site-config/ConnectionTestBar';
 import { HEADER_PRESETS } from '@/components/site-config/AdvancedOptionsAccordion';
 import { KeyValueListEditor } from '@/components/site-config/KeyValueListEditor';
 import { SiteProxyField } from '@/components/SiteProxyField';
-import { SiteTunnelPolicyEditor } from '@/components/SiteTunnelPolicyEditor';
+import {
+  SiteTunnelPolicyEditor,
+  type SiteTunnelPolicyEditorHandle,
+} from '@/components/SiteTunnelPolicyEditor';
 import { ScriptPreviewPanel } from '@/components/site-config/ScriptPreviewPanel';
 import { SiteConfigConfirmDialogs } from '@/components/site-config/SiteConfigConfirmDialogs';
 import { TlsOptionsSection } from '@/components/site-config/TlsOptionsSection';
@@ -63,16 +66,23 @@ type EditSiteTab = 'connection' | 'transport' | 'tunnel' | 'script' | 'maintenan
 export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
   const { open, onOpenChange, onOpenTrafficProfilesLibrary, onOpenProxyPresetsSettings } = props;
   const { t } = useI18n();
-  const c = useSiteConfigController(props);
+  const [activeTab, setActiveTab] = useState<EditSiteTab>('connection');
+  const [routingDirty, setRoutingDirty] = useState(false);
+  const [tunnelPolicyDirty, setTunnelPolicyDirty] = useState(false);
+  const routingRef = useRef<ConnectionRoutingSectionHandle | null>(null);
+  const tunnelPolicyRef = useRef<SiteTunnelPolicyEditorHandle | null>(null);
+
+  const c = useSiteConfigController(props, {
+    extraDirty: routingDirty || tunnelPolicyDirty,
+  });
   const showSavingSpinner = useDelayedAction(c.savingMode, 'none');
   const runtimeMeta = getRuntimeMeta(c.runtime, t);
-
-  const [activeTab, setActiveTab] = useState<EditSiteTab>('connection');
-  const routingRef = useRef<ConnectionRoutingSectionHandle | null>(null);
 
   useEffect(() => {
     if (!open) {
       setActiveTab('connection');
+      setRoutingDirty(false);
+      setTunnelPolicyDirty(false);
     }
   }, [open]);
 
@@ -189,6 +199,13 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                   return;
                 }
               }
+              if (tunnelPolicyRef.current) {
+                const ok = await tunnelPolicyRef.current.saveIfDirty();
+                if (!ok) {
+                  setActiveTab('tunnel');
+                  return;
+                }
+              }
               await c.handleSubmit(false);
             })();
           }}
@@ -225,7 +242,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
             </ScrollArea>
 
             <ScrollArea className="min-h-0 flex-1" viewportClassName="px-6 py-4" padContent={false}>
-              <TabsContent value="connection" className="mt-0 flex flex-col gap-6">
+              <TabsContent value="connection" keepMounted className="mt-0 flex flex-col gap-6">
                 <FieldGroup className="gap-3">
                   <Field>
                     <FieldLabel htmlFor="edit-site-name-input">{t('modal.site_name')}</FieldLabel>
@@ -340,12 +357,13 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 </div>
               </TabsContent>
 
-              <TabsContent value="transport" className="mt-0 flex flex-col gap-4">
+              <TabsContent value="transport" keepMounted className="mt-0 flex flex-col gap-4">
                 {c.localSite?.id && (
                   <ConnectionRoutingSection
                     ref={routingRef}
                     siteId={c.localSite.id}
                     primaryEndpoint={c.endpoint}
+                    onDirtyChange={setRoutingDirty}
                   />
                 )}
                 <TlsOptionsSection
@@ -490,19 +508,22 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 />
               </TabsContent>
 
-              <TabsContent value="tunnel" className="mt-0 flex flex-col gap-4">
+              <TabsContent value="tunnel" keepMounted className="mt-0 flex flex-col gap-4">
                 {c.localSite?.id && (
                   <SiteTunnelPolicyEditor
+                    ref={tunnelPolicyRef}
                     siteId={c.localSite.id}
                     runtime={c.runtime}
                     disabled={Boolean(c.localSite.archived_at)}
+                    onDirtyChange={setTunnelPolicyDirty}
                   />
                 )}
               </TabsContent>
 
-              <TabsContent value="script" className="mt-0 flex flex-col">
+              <TabsContent value="script" keepMounted className="mt-0 flex flex-col">
                 <ScriptPreviewPanel
                   isEdit
+                  embedded
                   localSite={c.localSite}
                   runtime={c.runtime}
                   runtimeFilename={runtimeMeta.scriptFilename}
@@ -602,7 +623,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                 />
               </TabsContent>
 
-              <TabsContent value="maintenance" className="mt-0 flex flex-col gap-6">
+              <TabsContent value="maintenance" keepMounted className="mt-0 flex flex-col gap-6">
                 <section className="flex flex-col gap-3 border-b border-border/60 pb-4 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-foreground">
@@ -613,13 +634,13 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                         <HugeiconsIcon
                           icon={CheckmarkCircle02Icon}
                           strokeWidth={2}
-                          className="size-3.5"
+                          className="size-4"
                         />
                         {t('edit_site.credential_bound_ok')}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-2 text-status-warn">
-                        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5" />
+                        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4" />
                         {t('edit_site.credential_unbound_warn')}
                       </span>
                     )}
@@ -678,7 +699,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
           </Tabs>
 
           {contractChanged && (
-            <div className="border-t border-status-warn/30 bg-status-warn/10 px-6 py-2 text-[11px] text-status-warn">
+            <div className="border-t border-status-warn/30 bg-status-warn/10 px-6 py-2 text-2xs text-status-warn">
               {t('modal.contract_change_warning')}
             </div>
           )}

@@ -238,6 +238,31 @@ export const DatabaseView: React.FC<Props> = ({
   );
   const [pendingCloseTabId, setPendingCloseTabId] = useState<string | null>(null);
   const [selectedCell, setSelectedCell] = useState<SelectedGridCell | null>(null);
+  const inspectorOpenTimerRef = useRef<number | null>(null);
+
+  const cancelDeferredInspectorOpen = useCallback(() => {
+    if (inspectorOpenTimerRef.current !== null) {
+      window.clearTimeout(inspectorOpenTimerRef.current);
+      inspectorOpenTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelDeferredInspectorOpen, [cancelDeferredInspectorOpen]);
+
+  const handleSelectGridCell = useCallback(
+    (cell: SelectedGridCell | null) => {
+      setSelectedCell(cell);
+      cancelDeferredInspectorOpen();
+      if (cell && !inspectorOpen) {
+        // Defer auto-open by 180ms so double-click inline editing cancels before columns shift.
+        inspectorOpenTimerRef.current = window.setTimeout(() => {
+          inspectorOpenTimerRef.current = null;
+          setInspectorOpen(true);
+        }, 180);
+      }
+    },
+    [cancelDeferredInspectorOpen, inspectorOpen]
+  );
   const [pendingInspectorEdit, setPendingInspectorEdit] = useState<{
     nonce: number;
     tabId: string;
@@ -1659,6 +1684,7 @@ export const DatabaseView: React.FC<Props> = ({
           });
         }}
         onToggleInspector={() => {
+          cancelDeferredInspectorOpen();
           setInspectorOpen((v) => {
             const next = !v;
             onUpdatePreferences?.({ inspector_open: next });
@@ -1740,7 +1766,7 @@ export const DatabaseView: React.FC<Props> = ({
                   <HugeiconsIcon
                     icon={FlashIcon}
                     strokeWidth={2}
-                    className="size-3.5 text-status-warn"
+                    className="size-4 text-status-warn"
                   />
                   {t('db.discovered_endpoints_label')}
                 </span>
@@ -1886,7 +1912,7 @@ export const DatabaseView: React.FC<Props> = ({
                       {isDirty && (
                         <span
                           aria-hidden="true"
-                          className="size-1.5 shrink-0 rounded-full bg-status-warn"
+                          className="size-2 shrink-0 rounded-full bg-status-warn"
                         />
                       )}
                     </button>
@@ -1962,7 +1988,7 @@ export const DatabaseView: React.FC<Props> = ({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs">
-                      <Badge variant="secondary" className="h-5 px-2 font-mono text-[10px]">
+                      <Badge variant="secondary" className="h-5 px-2 font-mono text-3xs">
                         <span>{getEngineMeta(activeConnection.engine).shortLabel}</span>
                       </Badge>
                       <span className="font-medium text-foreground">{activeConnection.name}</span>
@@ -2106,12 +2132,8 @@ export const DatabaseView: React.FC<Props> = ({
                     });
                     handleExportPopoverOpenChange(true);
                   }}
-                  onSelectCell={(cell) => {
-                    setSelectedCell(cell);
-                    if (cell && !inspectorOpen) {
-                      setInspectorOpen(true);
-                    }
-                  }}
+                  onSelectCell={handleSelectGridCell}
+                  onCellDoubleClick={cancelDeferredInspectorOpen}
                   onAuthOrDriverError={handleAuthOrDriverError}
                   onConnectionError={handleChildConnectionError}
                   onReconnectDatabase={handleReconnectDatabase}
@@ -2172,12 +2194,8 @@ export const DatabaseView: React.FC<Props> = ({
                     });
                     handleExportPopoverOpenChange(true);
                   }}
-                  onSelectCell={(cell) => {
-                    setSelectedCell(cell);
-                    if (cell && !inspectorOpen) {
-                      setInspectorOpen(true);
-                    }
-                  }}
+                  onSelectCell={handleSelectGridCell}
+                  onCellDoubleClick={cancelDeferredInspectorOpen}
                   onQueryExecuted={() => void refreshHistoryAndCache()}
                   onSessionUpdated={(nextSess) => {
                     if (activeTabConnection) {

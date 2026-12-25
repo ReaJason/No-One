@@ -23,7 +23,7 @@ export const OsIcon: React.FC<OsIconProps> = ({ family, className }) => {
         focusable="false"
         viewBox="0 0 16 16"
         data-os-family="windows"
-        className={cn('size-3.5 shrink-0 text-sky-600 dark:text-sky-400', className)}
+        className={cn('size-4 shrink-0 text-status-info', className)}
       >
         <rect x="1.5" y="1.5" width="5.75" height="5.75" rx="0.9" fill="currentColor" />
         <rect x="8.75" y="1.5" width="5.75" height="5.75" rx="0.9" fill="currentColor" />
@@ -40,7 +40,7 @@ export const OsIcon: React.FC<OsIconProps> = ({ family, className }) => {
         focusable="false"
         viewBox="0 0 24 24"
         data-os-family="linux"
-        className={cn('size-4 shrink-0 text-amber-600 dark:text-amber-400', className)}
+        className={cn('size-4 shrink-0 text-status-warn', className)}
       >
         <path
           fill="currentColor"
@@ -56,7 +56,7 @@ export const OsIcon: React.FC<OsIconProps> = ({ family, className }) => {
         icon={AppleIcon}
         strokeWidth={2}
         data-os-family="darwin"
-        className={cn('size-3.5 shrink-0 text-foreground/80', className)}
+        className={cn('size-4 shrink-0 text-foreground/80', className)}
       />
     );
   }
@@ -67,7 +67,7 @@ export const OsIcon: React.FC<OsIconProps> = ({ family, className }) => {
         icon={ComputerTerminal01Icon}
         strokeWidth={2}
         data-os-family="bsd"
-        className={cn('size-3.5 shrink-0 text-rose-600 dark:text-rose-400', className)}
+        className={cn('size-4 shrink-0 text-cat-rose', className)}
       />
     );
   }
@@ -77,7 +77,7 @@ export const OsIcon: React.FC<OsIconProps> = ({ family, className }) => {
       icon={ServerStack01Icon}
       strokeWidth={2}
       data-os-family={family}
-      className={cn('size-3.5 shrink-0 text-muted-foreground', className)}
+      className={cn('size-4 shrink-0 text-muted-foreground', className)}
     />
   );
 };

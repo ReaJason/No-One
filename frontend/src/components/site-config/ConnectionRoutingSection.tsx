@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useImperativeHandle, useState } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useMemo, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Link01Icon } from '@hugeicons/core-free-icons';
 
@@ -15,12 +15,14 @@ import { useI18n } from '@/lib/i18n';
 import type { SiteConnectionPreferences } from '@/types';
 
 export interface ConnectionRoutingSectionHandle {
+  isDirty: () => boolean;
   saveIfDirty: () => Promise<boolean>;
 }
 
 interface Props {
   siteId: string;
   primaryEndpoint?: string;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 function splitLines(raw: string): string[] {
@@ -45,7 +47,7 @@ function serializeConnectionPrefs(
 }
 
 export const ConnectionRoutingSection = React.forwardRef<ConnectionRoutingSectionHandle, Props>(
-  function ConnectionRoutingSection({ siteId, primaryEndpoint }, ref) {
+  function ConnectionRoutingSection({ siteId, primaryEndpoint, onDirtyChange }, ref) {
     const { t } = useI18n();
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -117,29 +119,45 @@ export const ConnectionRoutingSection = React.forwardRef<ConnectionRoutingSectio
       void savePreferences();
     }, [savePreferences]);
 
+    const dirty = useMemo(() => {
+      if (loading || !savedSnapshot) return false;
+      return (
+        serializeConnectionPrefs(operationText, uploadText, strategy, splitKiB) !== savedSnapshot
+      );
+    }, [loading, operationText, savedSnapshot, splitKiB, strategy, uploadText]);
+
+    useEffect(() => {
+      onDirtyChange?.(dirty);
+    }, [dirty, onDirtyChange]);
+
+    useEffect(() => {
+      return () => {
+        onDirtyChange?.(false);
+      };
+    }, [onDirtyChange]);
+
     useImperativeHandle(
       ref,
       () => ({
+        isDirty: () => dirty,
         saveIfDirty: async () => {
-          if (loading) return true;
-          const current = serializeConnectionPrefs(operationText, uploadText, strategy, splitKiB);
-          if (current === savedSnapshot) return true;
+          if (loading || !dirty) return true;
           return savePreferences();
         },
       }),
-      [loading, operationText, savePreferences, savedSnapshot, splitKiB, strategy, uploadText]
+      [dirty, loading, savePreferences]
     );
 
     return (
       <section
-        className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+        className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4"
         data-testid="connection-routing-section"
       >
         <div className="flex items-center gap-2">
           <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-4 text-primary" />
           <span className="text-xs font-semibold text-foreground">{t('routing.title')}</span>
         </div>
-        <p className="text-[11px] text-muted-foreground">{t('routing.desc')}</p>
+        <p className="text-2xs text-muted-foreground">{t('routing.desc')}</p>
 
         {error && (
           <Alert variant="destructive" data-testid="connection-routing-error">
@@ -186,6 +204,7 @@ export const ConnectionRoutingSection = React.forwardRef<ConnectionRoutingSectio
                 <FieldLabel htmlFor="routing-strategy">{t('routing.strategy')}</FieldLabel>
                 <NativeSelect
                   id="routing-strategy"
+                  size="sm"
                   data-testid="routing-strategy"
                   value={strategy}
                   onChange={(e) =>
@@ -220,7 +239,7 @@ export const ConnectionRoutingSection = React.forwardRef<ConnectionRoutingSectio
         )}
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-muted-foreground">{t('routing.deploy_hint')}</span>
+          <span className="text-2xs text-muted-foreground">{t('routing.deploy_hint')}</span>
           <Button
             type="button"
             size="sm"

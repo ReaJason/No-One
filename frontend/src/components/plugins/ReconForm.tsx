@@ -1,13 +1,17 @@
 import React, { useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { PlayIcon } from '@hugeicons/core-free-icons';
+import { Cancel01Icon, PlayIcon } from '@hugeicons/core-free-icons';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import {
+  NativeSelect,
+  NativeSelectOptGroup,
+  NativeSelectOption,
+} from '@/components/ui/native-select';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { Textarea } from '@/components/ui/textarea';
@@ -52,7 +56,16 @@ import type {
   ReconTCPProbeRequest,
   ReconUDPProbeRequest,
 } from '@/types';
-import { RECON_ACTION_LABEL_KEY, RECON_ACTION_ORDER, RECON_BUILD_ERROR_KEY } from './reconUi';
+import { RECON_ACTION_LABEL_KEY, RECON_BUILD_ERROR_KEY } from './reconUi';
+
+const RECON_DNS_ACTIONS: readonly ReconAction[] = ['dns_bulk', 'dns_query'];
+const RECON_NETWORK_ACTIONS: readonly ReconAction[] = ['tcp_probe', 'icmp_probe', 'udp_probe'];
+const RECON_SERVICE_ACTIONS: readonly ReconAction[] = [
+  'smb_probe',
+  'netbios_probe',
+  'oxid_probe',
+  'ms17_probe',
+];
 
 export type ReconFormSubmitPayload =
   | { action: 'dns_bulk'; request: ReconDNSBulkRequest }
@@ -66,6 +79,7 @@ interface Props {
   disabled: boolean;
   executing: boolean;
   onExecute: (payload: ReconFormSubmitPayload) => void;
+  onCancel?: () => void;
 }
 
 type UDPPayloadMode = 'none' | 'hex' | 'text';
@@ -80,10 +94,11 @@ function isHostProbeAction(action: ReconAction): action is HostProbeAction {
   return action in PROBE_DEFAULTS;
 }
 
-export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) => {
+export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute, onCancel }) => {
   const { t } = useI18n();
   const [action, setAction] = useState<ReconAction>('dns_bulk');
   const [formError, setFormError] = useState<FormErrorState | null>(null);
+  const [targetHost, setTargetHost] = useState('127.0.0.1');
 
   const [bulkNamesText, setBulkNamesText] = useState('localhost');
   const [dnsName, setDnsName] = useState('localhost');
@@ -94,7 +109,6 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
   const [dnsTimeoutMs, setDnsTimeoutMs] = useState('3000');
   const [concurrency, setConcurrency] = useState('8');
 
-  const [tcpHost, setTcpHost] = useState('127.0.0.1');
   const [tcpPort, setTcpPort] = useState('80');
   const [tcpPayloadMode, setTcpPayloadMode] = useState<TCPPayloadMode>('none');
   const [tcpPayloadHex, setTcpPayloadHex] = useState('');
@@ -103,10 +117,8 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
   const [tcpTimeoutMs, setTcpTimeoutMs] = useState('3000');
   const [tcpMaxBytes, setTcpMaxBytes] = useState('8192');
 
-  const [icmpHost, setIcmpHost] = useState('127.0.0.1');
   const [icmpTimeoutMs, setIcmpTimeoutMs] = useState('3000');
 
-  const [udpHost, setUdpHost] = useState('127.0.0.1');
   const [udpPort, setUdpPort] = useState('53');
   const [payloadMode, setPayloadMode] = useState<UDPPayloadMode>('none');
   const [payloadHex, setPayloadHex] = useState('');
@@ -115,7 +127,6 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
   const [udpTimeoutMs, setUdpTimeoutMs] = useState('1500');
   const [udpMaxBytes, setUdpMaxBytes] = useState('4096');
 
-  const [probeHost, setProbeHost] = useState('127.0.0.1');
   const [probePort, setProbePort] = useState('');
   const [probeTimeoutMs, setProbeTimeoutMs] = useState('');
 
@@ -171,7 +182,7 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
     }
     if (action === 'tcp_probe') {
       const built = buildTCPProbeRequest({
-        host: tcpHost,
+        host: targetHost,
         port: tcpPort,
         payloadMode: tcpPayloadMode,
         payloadHex: tcpPayloadHex,
@@ -189,7 +200,7 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
     }
     if (action === 'icmp_probe') {
       const built = buildICMPProbeRequest({
-        host: icmpHost,
+        host: targetHost,
         timeoutMs: icmpTimeoutMs,
       });
       if (!built.ok) {
@@ -201,7 +212,7 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
     }
     if (action === 'udp_probe') {
       const built = buildUDPProbeRequest({
-        host: udpHost,
+        host: targetHost,
         port: udpPort,
         payloadMode,
         payloadHex,
@@ -219,7 +230,7 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
     }
     if (isHostProbeAction(action)) {
       const built = buildHostPortProbeRequest(action, {
-        host: probeHost,
+        host: targetHost,
         port: probePort,
         timeoutMs: probeTimeoutMs,
       });
@@ -253,11 +264,27 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
             onChange={(e) => handleActionChange(e.target.value as ReconAction)}
             disabled={disabled || executing}
           >
-            {RECON_ACTION_ORDER.map((item) => (
-              <NativeSelectOption key={item} value={item}>
-                {t(RECON_ACTION_LABEL_KEY[item])}
-              </NativeSelectOption>
-            ))}
+            <NativeSelectOptGroup label={t('diag.cap_dns')}>
+              {RECON_DNS_ACTIONS.map((item) => (
+                <NativeSelectOption key={item} value={item}>
+                  {t(RECON_ACTION_LABEL_KEY[item])}
+                </NativeSelectOption>
+              ))}
+            </NativeSelectOptGroup>
+            <NativeSelectOptGroup label={t('diag.cap_group_network')}>
+              {RECON_NETWORK_ACTIONS.map((item) => (
+                <NativeSelectOption key={item} value={item}>
+                  {t(RECON_ACTION_LABEL_KEY[item])}
+                </NativeSelectOption>
+              ))}
+            </NativeSelectOptGroup>
+            <NativeSelectOptGroup label={t('portscan.cat_file_sharing')}>
+              {RECON_SERVICE_ACTIONS.map((item) => (
+                <NativeSelectOption key={item} value={item}>
+                  {t(RECON_ACTION_LABEL_KEY[item])}
+                </NativeSelectOption>
+              ))}
+            </NativeSelectOptGroup>
           </NativeSelect>
           <FieldDescription>{t('plugins.recon_action_hint')}</FieldDescription>
         </Field>
@@ -427,8 +454,8 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
                   size="sm"
                   className="font-mono"
                   data-testid="plugin-recon-host"
-                  value={udpHost}
-                  onChange={(e) => setUdpHost(e.target.value)}
+                  value={targetHost}
+                  onChange={(e) => setTargetHost(e.target.value)}
                   placeholder="127.0.0.1"
                   disabled={disabled || executing}
                 />
@@ -575,8 +602,8 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
                   size="sm"
                   className="font-mono"
                   data-testid="plugin-recon-tcp-host"
-                  value={tcpHost}
-                  onChange={(e) => setTcpHost(e.target.value)}
+                  value={targetHost}
+                  onChange={(e) => setTargetHost(e.target.value)}
                   placeholder="127.0.0.1"
                   disabled={disabled || executing}
                 />
@@ -723,8 +750,8 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
                   size="sm"
                   className="font-mono"
                   data-testid="plugin-recon-icmp-host"
-                  value={icmpHost}
-                  onChange={(e) => setIcmpHost(e.target.value)}
+                  value={targetHost}
+                  onChange={(e) => setTargetHost(e.target.value)}
                   placeholder="127.0.0.1"
                   disabled={disabled || executing}
                 />
@@ -761,8 +788,8 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
                   size="sm"
                   className="font-mono"
                   data-testid="plugin-recon-host"
-                  value={probeHost}
-                  onChange={(e) => setProbeHost(e.target.value)}
+                  value={targetHost}
+                  onChange={(e) => setTargetHost(e.target.value)}
                   placeholder="127.0.0.1"
                   disabled={disabled || executing}
                 />
@@ -821,7 +848,19 @@ export const ReconForm: React.FC<Props> = ({ disabled, executing, onExecute }) =
         )}
       </FieldGroup>
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap justify-end gap-2">
+        {executing && onCancel && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="recon-cancel-btn"
+            onClick={onCancel}
+          >
+            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} data-icon="inline-start" />
+            {t('common.cancel_request')}
+          </Button>
+        )}
         <Button type="submit" size="sm" disabled={!canSubmit} data-testid="plugin-execute-btn">
           {executing ? (
             <Spinner data-icon="inline-start" />

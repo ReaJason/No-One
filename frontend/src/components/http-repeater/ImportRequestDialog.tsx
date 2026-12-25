@@ -97,6 +97,7 @@ export const ImportRequestDialog: React.FC<ImportRequestDialogProps> = ({
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <SegmentedControl
+              size="sm"
               value={mode}
               onValueChange={(v) => {
                 setMode(v);
@@ -117,7 +118,7 @@ export const ImportRequestDialog: React.FC<ImportRequestDialogProps> = ({
                 <span className="text-xs text-muted-foreground">
                   {t('repeater.import_default_scheme')}
                 </span>
-                <SegmentedControl value={scheme} onValueChange={(v) => setScheme(v)}>
+                <SegmentedControl size="sm" value={scheme} onValueChange={(v) => setScheme(v)}>
                   <SegmentedControlItem value="http">HTTP</SegmentedControlItem>
                   <SegmentedControlItem value="https">HTTPS</SegmentedControlItem>
                 </SegmentedControl>
@@ -169,7 +170,7 @@ export const ImportRequestDialog: React.FC<ImportRequestDialogProps> = ({
             disabled={!rawInput.trim()}
             data-testid="http-repeater-import-confirm-btn"
           >
-            <HugeiconsIcon icon={Download01Icon} size={14} strokeWidth={2} />
+            <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
             {t('repeater.import_apply')}
           </Button>
         </DialogFooter>

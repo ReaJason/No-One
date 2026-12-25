@@ -1,8 +1,13 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import { ArrowDown01Icon } from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   Dialog,
   DialogContent,
@@ -59,10 +64,21 @@ interface OptionsDialogProps {
   defaultConcurrency: string;
   enhanceInput: PortScanEnhanceInput;
   disabled: boolean;
-  onTimeoutChange: (value: string) => void;
-  onConcurrencyChange: (value: string) => void;
-  onEnhanceInputChange: (next: PortScanEnhanceInput) => void;
+  onSave: (next: {
+    timeoutMs: string;
+    concurrency: string;
+    enhanceInput: PortScanEnhanceInput;
+  }) => void;
   t: TranslateFn;
+}
+
+function hasActiveEnhanceOptions(input: PortScanEnhanceInput): boolean {
+  return (
+    input.grabBanners ||
+    input.fingerprint ||
+    input.udpPortsExpr.trim().length > 0 ||
+    input.udpPayloadMode !== 'none'
+  );
 }
 
 export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
@@ -73,18 +89,42 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
   defaultConcurrency,
   enhanceInput,
   disabled,
-  onTimeoutChange,
-  onConcurrencyChange,
-  onEnhanceInputChange,
+  onSave,
   t,
 }) => {
-  const enhanceResult = useMemo(() => buildPortScanEnhanceFields(enhanceInput), [enhanceInput]);
+  const [draftTimeoutMs, setDraftTimeoutMs] = useState(timeoutMs);
+  const [draftConcurrency, setDraftConcurrency] = useState(concurrency);
+  const [draftEnhanceInput, setDraftEnhanceInput] = useState<PortScanEnhanceInput>(enhanceInput);
+  const [enhancedOpen, setEnhancedOpen] = useState(() => hasActiveEnhanceOptions(enhanceInput));
+
+  useEffect(() => {
+    if (!open) return;
+    setDraftTimeoutMs(timeoutMs);
+    setDraftConcurrency(concurrency);
+    setDraftEnhanceInput(enhanceInput);
+    setEnhancedOpen(hasActiveEnhanceOptions(enhanceInput));
+  }, [concurrency, enhanceInput, open, timeoutMs]);
+
+  const enhanceResult = useMemo(
+    () => buildPortScanEnhanceFields(draftEnhanceInput),
+    [draftEnhanceInput]
+  );
   const enhanceError = useMemo(
     () => formatPortScanEnhanceError(enhanceResult, t),
     [enhanceResult, t]
   );
   const updateEnhance = (patch: Partial<PortScanEnhanceInput>) => {
-    onEnhanceInputChange({ ...enhanceInput, ...patch });
+    setDraftEnhanceInput((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleSave = () => {
+    if (disabled || enhanceError) return;
+    onSave({
+      timeoutMs: draftTimeoutMs,
+      concurrency: draftConcurrency,
+      enhanceInput: draftEnhanceInput,
+    });
+    onOpenChange(false);
   };
 
   return (
@@ -111,8 +151,8 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
                 type="number"
                 min={100}
                 max={5000}
-                value={timeoutMs}
-                onChange={(e) => onTimeoutChange(e.target.value)}
+                value={draftTimeoutMs}
+                onChange={(e) => setDraftTimeoutMs(e.target.value)}
                 disabled={disabled}
                 className="text-end font-mono text-xs tabular-nums"
               />
@@ -127,8 +167,8 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
                 type="number"
                 min={1}
                 max={128}
-                value={concurrency}
-                onChange={(e) => onConcurrencyChange(e.target.value)}
+                value={draftConcurrency}
+                onChange={(e) => setDraftConcurrency(e.target.value)}
                 disabled={disabled}
                 className="text-end font-mono text-xs tabular-nums"
               />
@@ -136,239 +176,270 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
             </Field>
           </div>
 
-          <div className="flex flex-col gap-3 border-t border-border/50 pt-3">
-            <div className="flex flex-col gap-1">
-              <span className="text-xs font-semibold text-foreground">
-                {t('portscan.enh_options_title')}
-              </span>
-              <span className="text-[11px] text-muted-foreground">
-                {t('portscan.enh_options_desc')}
-              </span>
-            </div>
-
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-              <Checkbox
-                checked={enhanceInput.grabBanners}
-                onCheckedChange={(checked) => updateEnhance({ grabBanners: checked })}
-                disabled={disabled}
-                data-testid="portscan-opt-grab-banners"
+          <Collapsible
+            open={enhancedOpen}
+            onOpenChange={setEnhancedOpen}
+            className="flex flex-col gap-3 border-t border-border/50 pt-3"
+          >
+            <CollapsibleTrigger
+              data-testid="portscan-options-enhance-trigger"
+              className="flex w-full items-center justify-between gap-2 rounded-md px-1 py-1 text-start transition-colors hover:bg-muted/40"
+            >
+              <div className="flex min-w-0 flex-col gap-1">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-foreground">
+                    {t('portscan.enh_options_title')}
+                  </span>
+                  {hasActiveEnhanceOptions(draftEnhanceInput) && (
+                    <Badge variant="secondary" className="text-2xs">
+                      {t('portscan.history_enhanced_badge')}
+                    </Badge>
+                  )}
+                </div>
+                <span className="text-2xs text-muted-foreground">
+                  {t('portscan.enh_options_desc')}
+                </span>
+              </div>
+              <HugeiconsIcon
+                icon={ArrowDown01Icon}
+                strokeWidth={2}
+                className={cn(
+                  'size-4',
+                  'shrink-0 text-muted-foreground transition-transform duration-150',
+                  enhancedOpen && 'rotate-180'
+                )}
               />
-              <span>{t('portscan.enh_grab_banners')}</span>
-            </label>
+            </CollapsibleTrigger>
 
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
-              <Checkbox
-                checked={enhanceInput.fingerprint}
-                onCheckedChange={(checked) => updateEnhance({ fingerprint: checked })}
-                disabled={disabled}
-                data-testid="portscan-opt-fingerprint"
-              />
-              <span>{t('portscan.enh_fingerprint')}</span>
-            </label>
+            <CollapsibleContent className="flex flex-col gap-3">
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                <Checkbox
+                  checked={draftEnhanceInput.grabBanners}
+                  onCheckedChange={(checked) => updateEnhance({ grabBanners: checked })}
+                  disabled={disabled}
+                  data-testid="portscan-opt-grab-banners"
+                />
+                <span>{t('portscan.enh_grab_banners')}</span>
+              </label>
 
-            <Field>
-              <FieldLabel htmlFor="portscan-banner-timeout">
-                {t('portscan.enh_banner_timeout')}
-              </FieldLabel>
-              <Input
-                id="portscan-banner-timeout"
-                size="sm"
-                type="number"
-                min={MIN_BANNER_TIMEOUT_MS}
-                max={MAX_BANNER_TIMEOUT_MS}
-                value={enhanceInput.bannerTimeoutMs}
-                onChange={(e) => updateEnhance({ bannerTimeoutMs: e.target.value })}
-                disabled={disabled}
-                className="text-end font-mono text-xs tabular-nums"
-                data-testid="portscan-opt-banner-timeout"
-              />
-              <FieldDescription>
-                {t('portscan.enh_banner_timeout_hint', {
-                  min: MIN_BANNER_TIMEOUT_MS,
-                  max: MAX_BANNER_TIMEOUT_MS,
-                })}
-              </FieldDescription>
-            </Field>
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                <Checkbox
+                  checked={draftEnhanceInput.fingerprint}
+                  onCheckedChange={(checked) => updateEnhance({ fingerprint: checked })}
+                  disabled={disabled}
+                  data-testid="portscan-opt-fingerprint"
+                />
+                <span>{t('portscan.enh_fingerprint')}</span>
+              </label>
 
-            <Field>
-              <FieldLabel htmlFor="portscan-banner-max-bytes">
-                {t('portscan.enh_banner_max_bytes')}
-              </FieldLabel>
-              <Input
-                id="portscan-banner-max-bytes"
-                size="sm"
-                type="number"
-                min={MIN_BANNER_MAX_BYTES}
-                max={MAX_BANNER_MAX_BYTES}
-                value={enhanceInput.bannerMaxBytes}
-                onChange={(e) => updateEnhance({ bannerMaxBytes: e.target.value })}
-                disabled={disabled}
-                className="text-end font-mono text-xs tabular-nums"
-                data-testid="portscan-opt-banner-max-bytes"
-              />
-              <FieldDescription>
-                {t('portscan.enh_banner_max_bytes_hint', {
-                  min: MIN_BANNER_MAX_BYTES,
-                  max: MAX_BANNER_MAX_BYTES,
-                })}
-              </FieldDescription>
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="portscan-udp-ports">{t('portscan.enh_udp_ports')}</FieldLabel>
-              <Input
-                id="portscan-udp-ports"
-                size="sm"
-                value={enhanceInput.udpPortsExpr}
-                onChange={(e) => updateEnhance({ udpPortsExpr: e.target.value })}
-                placeholder={t('portscan.enh_udp_ports_placeholder')}
-                disabled={disabled}
-                aria-invalid={Boolean(enhanceError) || undefined}
-                className="font-mono text-xs"
-                data-testid="portscan-opt-udp-ports"
-              />
-              <FieldDescription>
-                {t('portscan.enh_udp_ports_hint', { max: MAX_UDP_PROBE_PORTS })}
-              </FieldDescription>
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="portscan-udp-payload-mode">
-                {t('portscan.enh_udp_payload_mode')}
-              </FieldLabel>
-              <NativeSelect
-                id="portscan-udp-payload-mode"
-                size="sm"
-                className="w-full"
-                value={enhanceInput.udpPayloadMode}
-                onChange={(e) =>
-                  updateEnhance({ udpPayloadMode: e.target.value as UDPPayloadMode })
-                }
-                disabled={disabled}
-                data-testid="portscan-opt-udp-payload-mode"
-              >
-                <NativeSelectOption value="none">
-                  {t('portscan.enh_payload_none')}
-                </NativeSelectOption>
-                <NativeSelectOption value="hex">{t('portscan.enh_payload_hex')}</NativeSelectOption>
-                <NativeSelectOption value="text">
-                  {t('portscan.enh_payload_text')}
-                </NativeSelectOption>
-              </NativeSelect>
-              <FieldDescription>{t('portscan.enh_udp_payload_mode_hint')}</FieldDescription>
-            </Field>
-
-            {enhanceInput.udpPayloadMode === 'hex' && (
               <Field>
-                <FieldLabel htmlFor="portscan-udp-payload-hex">
-                  {t('portscan.enh_udp_payload_hex')}
+                <FieldLabel htmlFor="portscan-banner-timeout">
+                  {t('portscan.enh_banner_timeout')}
                 </FieldLabel>
-                <Textarea
-                  id="portscan-udp-payload-hex"
-                  rows={3}
-                  value={enhanceInput.udpPayloadHex}
-                  onChange={(e) => updateEnhance({ udpPayloadHex: e.target.value })}
+                <Input
+                  id="portscan-banner-timeout"
+                  size="sm"
+                  type="number"
+                  min={MIN_BANNER_TIMEOUT_MS}
+                  max={MAX_BANNER_TIMEOUT_MS}
+                  value={draftEnhanceInput.bannerTimeoutMs}
+                  onChange={(e) => updateEnhance({ bannerTimeoutMs: e.target.value })}
+                  disabled={disabled}
+                  className="text-end font-mono text-xs tabular-nums"
+                  data-testid="portscan-opt-banner-timeout"
+                />
+                <FieldDescription>
+                  {t('portscan.enh_banner_timeout_hint', {
+                    min: MIN_BANNER_TIMEOUT_MS,
+                    max: MAX_BANNER_TIMEOUT_MS,
+                  })}
+                </FieldDescription>
+              </Field>
+
+              <Field>
+                <FieldLabel htmlFor="portscan-banner-max-bytes">
+                  {t('portscan.enh_banner_max_bytes')}
+                </FieldLabel>
+                <Input
+                  id="portscan-banner-max-bytes"
+                  size="sm"
+                  type="number"
+                  min={MIN_BANNER_MAX_BYTES}
+                  max={MAX_BANNER_MAX_BYTES}
+                  value={draftEnhanceInput.bannerMaxBytes}
+                  onChange={(e) => updateEnhance({ bannerMaxBytes: e.target.value })}
+                  disabled={disabled}
+                  className="text-end font-mono text-xs tabular-nums"
+                  data-testid="portscan-opt-banner-max-bytes"
+                />
+                <FieldDescription>
+                  {t('portscan.enh_banner_max_bytes_hint', {
+                    min: MIN_BANNER_MAX_BYTES,
+                    max: MAX_BANNER_MAX_BYTES,
+                  })}
+                </FieldDescription>
+              </Field>
+
+              <Field>
+                <FieldLabel htmlFor="portscan-udp-ports">{t('portscan.enh_udp_ports')}</FieldLabel>
+                <Input
+                  id="portscan-udp-ports"
+                  size="sm"
+                  value={draftEnhanceInput.udpPortsExpr}
+                  onChange={(e) => updateEnhance({ udpPortsExpr: e.target.value })}
+                  placeholder={t('portscan.enh_udp_ports_placeholder')}
                   disabled={disabled}
                   aria-invalid={Boolean(enhanceError) || undefined}
                   className="font-mono text-xs"
-                  data-testid="portscan-opt-udp-payload-hex"
+                  data-testid="portscan-opt-udp-ports"
                 />
                 <FieldDescription>
-                  {t('portscan.enh_udp_payload_hex_hint', { max: MAX_UDP_PAYLOAD_BYTES })}
+                  {t('portscan.enh_udp_ports_hint', { max: MAX_UDP_PROBE_PORTS })}
                 </FieldDescription>
               </Field>
-            )}
 
-            {enhanceInput.udpPayloadMode === 'text' && (
               <Field>
-                <FieldLabel htmlFor="portscan-udp-payload-text">
-                  {t('portscan.enh_udp_payload_text')}
+                <FieldLabel htmlFor="portscan-udp-payload-mode">
+                  {t('portscan.enh_udp_payload_mode')}
                 </FieldLabel>
-                <Textarea
-                  id="portscan-udp-payload-text"
-                  rows={3}
-                  value={enhanceInput.udpPayloadText}
-                  onChange={(e) => updateEnhance({ udpPayloadText: e.target.value })}
+                <NativeSelect
+                  id="portscan-udp-payload-mode"
+                  size="sm"
+                  className="w-full"
+                  value={draftEnhanceInput.udpPayloadMode}
+                  onChange={(e) =>
+                    updateEnhance({ udpPayloadMode: e.target.value as UDPPayloadMode })
+                  }
                   disabled={disabled}
-                  aria-invalid={Boolean(enhanceError) || undefined}
-                  className="font-mono text-xs"
-                  data-testid="portscan-opt-udp-payload-text"
+                  data-testid="portscan-opt-udp-payload-mode"
+                >
+                  <NativeSelectOption value="none">
+                    {t('portscan.enh_payload_none')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value="hex">
+                    {t('portscan.enh_payload_hex')}
+                  </NativeSelectOption>
+                  <NativeSelectOption value="text">
+                    {t('portscan.enh_payload_text')}
+                  </NativeSelectOption>
+                </NativeSelect>
+                <FieldDescription>{t('portscan.enh_udp_payload_mode_hint')}</FieldDescription>
+              </Field>
+
+              {draftEnhanceInput.udpPayloadMode === 'hex' && (
+                <Field>
+                  <FieldLabel htmlFor="portscan-udp-payload-hex">
+                    {t('portscan.enh_udp_payload_hex')}
+                  </FieldLabel>
+                  <Textarea
+                    id="portscan-udp-payload-hex"
+                    rows={3}
+                    value={draftEnhanceInput.udpPayloadHex}
+                    onChange={(e) => updateEnhance({ udpPayloadHex: e.target.value })}
+                    disabled={disabled}
+                    aria-invalid={Boolean(enhanceError) || undefined}
+                    className="font-mono text-xs"
+                    data-testid="portscan-opt-udp-payload-hex"
+                  />
+                  <FieldDescription>
+                    {t('portscan.enh_udp_payload_hex_hint', { max: MAX_UDP_PAYLOAD_BYTES })}
+                  </FieldDescription>
+                </Field>
+              )}
+
+              {draftEnhanceInput.udpPayloadMode === 'text' && (
+                <Field>
+                  <FieldLabel htmlFor="portscan-udp-payload-text">
+                    {t('portscan.enh_udp_payload_text')}
+                  </FieldLabel>
+                  <Textarea
+                    id="portscan-udp-payload-text"
+                    rows={3}
+                    value={draftEnhanceInput.udpPayloadText}
+                    onChange={(e) => updateEnhance({ udpPayloadText: e.target.value })}
+                    disabled={disabled}
+                    aria-invalid={Boolean(enhanceError) || undefined}
+                    className="font-mono text-xs"
+                    data-testid="portscan-opt-udp-payload-text"
+                  />
+                  <FieldDescription>
+                    {t('portscan.enh_udp_payload_text_hint', { max: MAX_UDP_PAYLOAD_BYTES })}
+                  </FieldDescription>
+                </Field>
+              )}
+
+              <Field>
+                <FieldLabel htmlFor="portscan-udp-timeout">
+                  {t('portscan.enh_udp_timeout')}
+                </FieldLabel>
+                <Input
+                  id="portscan-udp-timeout"
+                  size="sm"
+                  type="number"
+                  min={MIN_UDP_TIMEOUT_MS}
+                  max={MAX_UDP_TIMEOUT_MS}
+                  value={draftEnhanceInput.udpTimeoutMs}
+                  onChange={(e) => updateEnhance({ udpTimeoutMs: e.target.value })}
+                  disabled={disabled}
+                  className="text-end font-mono text-xs tabular-nums"
+                  data-testid="portscan-opt-udp-timeout"
                 />
                 <FieldDescription>
-                  {t('portscan.enh_udp_payload_text_hint', { max: MAX_UDP_PAYLOAD_BYTES })}
+                  {t('portscan.enh_udp_timeout_hint', {
+                    min: MIN_UDP_TIMEOUT_MS,
+                    max: MAX_UDP_TIMEOUT_MS,
+                  })}
                 </FieldDescription>
               </Field>
-            )}
 
-            <Field>
-              <FieldLabel htmlFor="portscan-udp-timeout">
-                {t('portscan.enh_udp_timeout')}
-              </FieldLabel>
-              <Input
-                id="portscan-udp-timeout"
-                size="sm"
-                type="number"
-                min={MIN_UDP_TIMEOUT_MS}
-                max={MAX_UDP_TIMEOUT_MS}
-                value={enhanceInput.udpTimeoutMs}
-                onChange={(e) => updateEnhance({ udpTimeoutMs: e.target.value })}
-                disabled={disabled}
-                className="text-end font-mono text-xs tabular-nums"
-                data-testid="portscan-opt-udp-timeout"
-              />
-              <FieldDescription>
-                {t('portscan.enh_udp_timeout_hint', {
-                  min: MIN_UDP_TIMEOUT_MS,
-                  max: MAX_UDP_TIMEOUT_MS,
-                })}
-              </FieldDescription>
-            </Field>
+              <Field>
+                <FieldLabel htmlFor="portscan-udp-max-bytes">
+                  {t('portscan.enh_udp_max_bytes')}
+                </FieldLabel>
+                <Input
+                  id="portscan-udp-max-bytes"
+                  size="sm"
+                  type="number"
+                  min={MIN_UDP_MAX_BYTES}
+                  max={MAX_UDP_MAX_BYTES}
+                  value={draftEnhanceInput.udpMaxBytes}
+                  onChange={(e) => updateEnhance({ udpMaxBytes: e.target.value })}
+                  disabled={disabled}
+                  className="text-end font-mono text-xs tabular-nums"
+                  data-testid="portscan-opt-udp-max-bytes"
+                />
+                <FieldDescription>
+                  {t('portscan.enh_udp_max_bytes_hint', {
+                    min: MIN_UDP_MAX_BYTES,
+                    max: MAX_UDP_MAX_BYTES,
+                  })}
+                </FieldDescription>
+              </Field>
 
-            <Field>
-              <FieldLabel htmlFor="portscan-udp-max-bytes">
-                {t('portscan.enh_udp_max_bytes')}
-              </FieldLabel>
-              <Input
-                id="portscan-udp-max-bytes"
-                size="sm"
-                type="number"
-                min={MIN_UDP_MAX_BYTES}
-                max={MAX_UDP_MAX_BYTES}
-                value={enhanceInput.udpMaxBytes}
-                onChange={(e) => updateEnhance({ udpMaxBytes: e.target.value })}
-                disabled={disabled}
-                className="text-end font-mono text-xs tabular-nums"
-                data-testid="portscan-opt-udp-max-bytes"
-              />
-              <FieldDescription>
-                {t('portscan.enh_udp_max_bytes_hint', {
-                  min: MIN_UDP_MAX_BYTES,
-                  max: MAX_UDP_MAX_BYTES,
-                })}
-              </FieldDescription>
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="portscan-enhanced-budget">{t('portscan.enh_budget')}</FieldLabel>
-              <Input
-                id="portscan-enhanced-budget"
-                size="sm"
-                type="number"
-                min={MIN_ENHANCED_BUDGET_MS}
-                max={MAX_ENHANCED_BUDGET_MS}
-                value={enhanceInput.enhancedBudgetMs}
-                onChange={(e) => updateEnhance({ enhancedBudgetMs: e.target.value })}
-                disabled={disabled}
-                className="text-end font-mono text-xs tabular-nums"
-                data-testid="portscan-opt-enhanced-budget"
-              />
-              <FieldDescription>
-                {t('portscan.enh_budget_hint', {
-                  min: MIN_ENHANCED_BUDGET_MS,
-                  max: MAX_ENHANCED_BUDGET_MS,
-                })}
-              </FieldDescription>
-            </Field>
+              <Field>
+                <FieldLabel htmlFor="portscan-enhanced-budget">
+                  {t('portscan.enh_budget')}
+                </FieldLabel>
+                <Input
+                  id="portscan-enhanced-budget"
+                  size="sm"
+                  type="number"
+                  min={MIN_ENHANCED_BUDGET_MS}
+                  max={MAX_ENHANCED_BUDGET_MS}
+                  value={draftEnhanceInput.enhancedBudgetMs}
+                  onChange={(e) => updateEnhance({ enhancedBudgetMs: e.target.value })}
+                  disabled={disabled}
+                  className="text-end font-mono text-xs tabular-nums"
+                  data-testid="portscan-opt-enhanced-budget"
+                />
+                <FieldDescription>
+                  {t('portscan.enh_budget_hint', {
+                    min: MIN_ENHANCED_BUDGET_MS,
+                    max: MAX_ENHANCED_BUDGET_MS,
+                  })}
+                </FieldDescription>
+              </Field>
+            </CollapsibleContent>
 
             {enhanceError && (
               <Alert
@@ -379,7 +450,7 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
                 <AlertDescription className="text-xs">{enhanceError}</AlertDescription>
               </Alert>
             )}
-          </div>
+          </Collapsible>
         </ScrollArea>
         <DialogFooter className="flex shrink-0 items-center justify-between sm:justify-between">
           <Button
@@ -388,22 +459,34 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
             size="sm"
             disabled={disabled}
             onClick={() => {
-              onTimeoutChange('800');
-              onConcurrencyChange(defaultConcurrency);
-              onEnhanceInputChange({ ...DEFAULT_PORT_SCAN_ENHANCE_INPUT });
+              setDraftTimeoutMs('800');
+              setDraftConcurrency(defaultConcurrency);
+              setDraftEnhanceInput({ ...DEFAULT_PORT_SCAN_ENHANCE_INPUT });
             }}
             data-testid="portscan-options-reset-btn"
           >
             {t('portscan.advanced_reset')}
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            onClick={() => onOpenChange(false)}
-            data-testid="portscan-options-done-btn"
-          >
-            {t('portscan.advanced_done')}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => onOpenChange(false)}
+              data-testid="portscan-options-cancel-btn"
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={disabled || Boolean(enhanceError)}
+              onClick={handleSave}
+              data-testid="portscan-options-done-btn"
+            >
+              {t('common.save')}
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

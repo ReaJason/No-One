@@ -119,9 +119,7 @@ export const FileAttributesDialog: React.FC<Props> = ({
                     aria-invalid={modeInvalid || undefined}
                     onChange={(e) => onModeChange(e.target.value)}
                   />
-                  <span className="font-mono text-[11px] text-muted-foreground">
-                    {displayOctal}
-                  </span>
+                  <span className="font-mono text-2xs text-muted-foreground">{displayOctal}</span>
                 </div>
                 <FieldDescription>{t('fm.attr_mode_hint')}</FieldDescription>
               </Field>
@@ -130,7 +128,7 @@ export const FileAttributesDialog: React.FC<Props> = ({
                 className="overflow-hidden rounded-lg border border-border"
                 data-testid="fs-attributes-rwx"
               >
-                <div className="grid grid-cols-[5rem_repeat(3,minmax(0,1fr))] items-center gap-2 border-b border-border bg-muted/40 px-3 py-2 text-[11px] font-medium text-muted-foreground">
+                <div className="grid grid-cols-[5rem_repeat(3,minmax(0,1fr))] items-center gap-2 border-b border-border bg-muted/40 px-3 py-2 text-2xs font-medium text-muted-foreground">
                   <span>{t('fm.attr_rwx')}</span>
                   <span className="text-center">R</span>
                   <span className="text-center">W</span>

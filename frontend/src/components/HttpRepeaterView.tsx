@@ -3,6 +3,8 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Activity01Icon,
   Alert02Icon,
+  ArrowDown01Icon,
+  ArrowUp01Icon,
   Cancel01Icon,
   Copy01Icon,
   Delete02Icon,
@@ -195,24 +197,32 @@ function buildEmptyActions(
 function methodBadgeClass(method: string): string {
   switch (method.toUpperCase()) {
     case 'GET':
-      return 'border-status-ok/30 bg-status-ok/15 text-status-ok';
+      return 'border-status-ok-border bg-status-ok-subtle text-status-ok-fg';
     case 'POST':
-      return 'border-primary/30 bg-primary/15 text-primary';
+      return 'border-status-info-border bg-status-info-subtle text-status-info-fg';
     case 'PUT':
     case 'PATCH':
-      return 'border-status-warn/30 bg-status-warn/15 text-status-warn';
+      return 'border-status-warn-border bg-status-warn-subtle text-status-warn-fg';
     case 'DELETE':
-      return 'border-destructive/30 bg-destructive/15 text-destructive';
+      return 'border-status-danger-border bg-status-danger-subtle text-status-danger-fg';
     default:
       return 'border-border bg-muted/60 text-muted-foreground';
   }
 }
 
 function statusBadgeClass(code: number): string {
-  if (code >= 200 && code < 300) return 'border-status-ok/30 bg-status-ok/15 text-status-ok';
-  if (code >= 300 && code < 400) return 'border-primary/30 bg-primary/15 text-primary';
-  if (code >= 400 && code < 500) return 'border-status-warn/30 bg-status-warn/15 text-status-warn';
-  if (code >= 500) return 'border-destructive/30 bg-destructive/15 text-destructive';
+  if (code >= 200 && code < 300) {
+    return 'border-status-ok-border bg-status-ok-subtle text-status-ok-fg';
+  }
+  if (code >= 300 && code < 400) {
+    return 'border-status-info-border bg-status-info-subtle text-status-info-fg';
+  }
+  if (code >= 400 && code < 500) {
+    return 'border-status-warn-border bg-status-warn-subtle text-status-warn-fg';
+  }
+  if (code >= 500) {
+    return 'border-status-danger-border bg-status-danger-subtle text-status-danger-fg';
+  }
   return 'border-border bg-muted/60 text-muted-foreground';
 }
 
@@ -310,6 +320,21 @@ export const HttpRepeaterView: React.FC<Props> = ({
       insecureTls: preferences?.insecure_tls ?? base.insecureTls,
     };
   });
+  const [timeoutDraft, setTimeoutDraft] = useState<string>(() =>
+    String(preferences?.timeout_ms ?? createDefaultDraft().timeoutMs)
+  );
+
+  const commitTimeoutDraft = useCallback(
+    (rawValue: string): number => {
+      const parsed = Number.parseInt(rawValue.trim(), 10);
+      const clamped = Number.isFinite(parsed) ? Math.max(500, Math.min(25000, parsed)) : 10000;
+      setTimeoutDraft(String(clamped));
+      setDraft((prev) => (prev.timeoutMs === clamped ? prev : { ...prev, timeoutMs: clamped }));
+      queuePreferencesPatch({ timeout_ms: clamped }, true);
+      return clamped;
+    },
+    [queuePreferencesPatch]
+  );
 
   useEffect(() => {
     if (!initialTargetUrl?.url) return;
@@ -336,6 +361,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
           ? prev
           : { ...prev, timeoutMs: preferences.timeout_ms! }
       );
+      setTimeoutDraft(String(preferences.timeout_ms));
     }
   }, [preferences?.timeout_ms]);
   useEffect(() => {
@@ -500,6 +526,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
       const applySeq = ++historyApplySeqRef.current;
       setSending(false);
       setActiveHistoryId(entry.id);
+      setTimeoutDraft(String(entry.draft.timeoutMs));
       setDraft({
         ...entry.draft,
         queryParams: entry.draft.queryParams.map((p) => ({ ...p, id: p.id || nextRowId('qp') })),
@@ -777,6 +804,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
 
   const handleImportDraft = (imported: RepeaterDraft) => {
     setDraft(imported);
+    setTimeoutDraft(String(imported.timeoutMs));
     setErrorRaw(null);
     if (imported.bodyType !== 'none') {
       setReqTab('body');
@@ -785,6 +813,33 @@ export const HttpRepeaterView: React.FC<Props> = ({
     }
     pushToast(t('repeater.import_success'), 'success');
   };
+
+  const handleNewRequest = useCallback(() => {
+    const active = abortRef.current;
+    abortRef.current = null;
+    active?.abort();
+    historyFetchAbortRef.current?.abort();
+    historyFetchAbortRef.current = null;
+    historyApplySeqRef.current++;
+    setSending(false);
+    setActiveHistoryId('');
+    setResponse(null);
+    setErrorRaw(null);
+    setRespSearch('');
+    setRespMatchIndex(0);
+    setRespMatchCount(0);
+    setServerRawRequest(null);
+    setDraft((prev) => {
+      const fresh = createDefaultDraft();
+      setTimeoutDraft(String(prev.timeoutMs));
+      return {
+        ...fresh,
+        timeoutMs: prev.timeoutMs,
+        followRedirects: prev.followRedirects,
+        insecureTls: prev.insecureTls,
+      };
+    });
+  }, []);
 
   const handleRestoreHistory = (entry: RepeaterHistoryEntry) => {
     applyHistoryEntry(entry, true);
@@ -849,6 +904,12 @@ export const HttpRepeaterView: React.FC<Props> = ({
       return;
     }
 
+    const resolvedTimeout = commitTimeoutDraft(timeoutDraft);
+    const effectiveDraft: RepeaterDraft = {
+      ...draft,
+      timeoutMs: resolvedTimeout,
+    };
+
     abortRef.current?.abort();
     historyFetchAbortRef.current?.abort();
     historyFetchAbortRef.current = null;
@@ -862,7 +923,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
     try {
       const res = await api.sendSiteHttpRequest(
         site.id,
-        buildRepeaterSendPayload(draft),
+        buildRepeaterSendPayload(effectiveDraft),
         ctrl.signal
       );
 
@@ -877,13 +938,13 @@ export const HttpRepeaterView: React.FC<Props> = ({
       else setBodyRenderMode('source');
 
       void recordHistoryEntry({
-        method: draft.method,
+        method: effectiveDraft.method,
         url: res.url || trimmedUrl,
         statusCode: res.status_code,
         statusText: res.status_text,
         durationMs: res.duration_ms,
         bodySize: res.body_size,
-        draft,
+        draft: effectiveDraft,
         response: res,
       });
     } catch (err) {
@@ -891,11 +952,11 @@ export const HttpRepeaterView: React.FC<Props> = ({
       setResponse(null);
       setErrorRaw(err);
       void recordHistoryEntry({
-        method: draft.method,
+        method: effectiveDraft.method,
         url: trimmedUrl,
         errorCode: classifyError(err, locale).code,
         errorMessage: err instanceof Error ? err.message : String(err),
-        draft,
+        draft: effectiveDraft,
       });
     } finally {
       if (abortRef.current === ctrl) {
@@ -903,7 +964,16 @@ export const HttpRepeaterView: React.FC<Props> = ({
         setSending(false);
       }
     }
-  }, [draft, locale, offlineCachedMode, recordHistoryEntry, site.id, t]);
+  }, [
+    commitTimeoutDraft,
+    draft,
+    locale,
+    offlineCachedMode,
+    recordHistoryEntry,
+    site.id,
+    t,
+    timeoutDraft,
+  ]);
 
   const handleCancel = () => {
     const active = abortRef.current;
@@ -989,13 +1059,13 @@ export const HttpRepeaterView: React.FC<Props> = ({
         subtitle={t('repeater.subtitle')}
         badges={
           <>
-            <Badge variant="outline" className="font-mono text-[11px]">
+            <Badge variant="outline" className="font-mono text-2xs">
               net.http_repeater
             </Badge>
             {offlineCachedMode && (
               <Badge
                 variant="outline"
-                className="border-status-warn/40 bg-status-warn/10 text-[11px] text-status-warn"
+                className="border-status-warn-border bg-status-warn-subtle text-2xs text-status-warn-fg"
                 data-testid="http-repeater-cached-badge"
               >
                 {t('repeater.cached_readonly_badge')}
@@ -1010,10 +1080,21 @@ export const HttpRepeaterView: React.FC<Props> = ({
               variant="outline"
               size="sm"
               disabled={offlineCachedMode}
+              onClick={handleNewRequest}
+              data-testid="http-repeater-new-btn"
+            >
+              <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
+              {t('http_repeater.new_request')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={offlineCachedMode}
               onClick={() => setImportOpen(true)}
               data-testid="http-repeater-import-btn"
             >
-              <HugeiconsIcon icon={Download01Icon} size={14} strokeWidth={2} />
+              <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
               {t('repeater.import_btn')}
             </Button>
             <Button
@@ -1023,10 +1104,10 @@ export const HttpRepeaterView: React.FC<Props> = ({
               onClick={toggleHistoryOpen}
               data-testid="http-repeater-history-toggle-btn"
             >
-              <HugeiconsIcon icon={Activity01Icon} size={14} strokeWidth={2} />
+              <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} />
               {t('repeater.history_btn')}
               {history.length > 0 && (
-                <Badge variant="outline" className="ms-1 font-mono text-[10px]">
+                <Badge variant="outline" className="ms-1 font-mono text-3xs">
                   {history.length}
                 </Badge>
               )}
@@ -1058,11 +1139,11 @@ export const HttpRepeaterView: React.FC<Props> = ({
             {historyLoadFailed && (
               <Alert
                 role="alert"
-                className="m-2 shrink-0 border-status-warn/40 bg-status-warn/8 px-3 py-2"
+                className="m-2 shrink-0 border-status-warn-border bg-status-warn-subtle px-3 py-2"
                 data-testid="http-repeater-history-load-failed-banner"
               >
-                <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-                <AlertDescription className="text-[11px] leading-snug">
+                <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn-fg" />
+                <AlertDescription className="text-2xs leading-snug">
                   {t('repeater.history_load_failed_storage')}
                 </AlertDescription>
               </Alert>
@@ -1070,7 +1151,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
 
             {history.some((item) => item.memoryOnly) && (
               <div
-                className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-2 text-[11px] text-muted-foreground"
+                className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-2 text-2xs text-muted-foreground"
                 data-testid="http-repeater-history-persistence-summary"
               >
                 <span>
@@ -1078,7 +1159,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                     count: history.filter((item) => !item.memoryOnly).length,
                   })}
                 </span>
-                <span className="text-status-warn">
+                <span className="text-status-warn-fg">
                   {t('repeater.history_summary_memory', {
                     count: history.filter((item) => item.memoryOnly).length,
                   })}
@@ -1089,18 +1170,28 @@ export const HttpRepeaterView: React.FC<Props> = ({
             <div className="relative shrink-0 border-b border-border/50 bg-muted/20 p-2">
               <HugeiconsIcon
                 icon={Search01Icon}
-                size={13}
                 strokeWidth={2}
-                className="pointer-events-none absolute top-1/2 start-4 -translate-y-1/2 text-muted-foreground"
+                className="size-4 pointer-events-none absolute top-1/2 start-4 -translate-y-1/2 text-muted-foreground"
               />
               <Input
                 size="sm"
                 value={historySearch}
                 onChange={(e) => setHistorySearch(e.target.value)}
                 placeholder={t('repeater.history_search_placeholder')}
-                className="ps-8 text-xs"
+                className={cn('ps-8 text-xs', historySearch && 'pe-8')}
                 data-testid="http-repeater-history-search"
               />
+              {historySearch && (
+                <button
+                  type="button"
+                  aria-label={t('common.clear')}
+                  data-testid="http-repeater-history-search-clear-btn"
+                  onClick={() => setHistorySearch('')}
+                  className="absolute top-1/2 end-3 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
+                </button>
+              )}
             </div>
 
             <ScrollArea
@@ -1132,7 +1223,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           <Badge
                             variant="outline"
                             className={cn(
-                              'px-1 py-0 font-mono text-[10px]',
+                              'px-1 py-0 font-mono text-3xs',
                               methodBadgeClass(item.method)
                             )}
                           >
@@ -1142,7 +1233,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                             <Badge
                               variant="outline"
                               className={cn(
-                                'px-1 py-0 font-mono text-[10px]',
+                                'px-1 py-0 font-mono text-3xs',
                                 statusBadgeClass(item.statusCode)
                               )}
                             >
@@ -1151,26 +1242,26 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           ) : (
                             <Badge
                               variant="outline"
-                              className="border-destructive/30 bg-destructive/10 px-1 py-0 font-mono text-[10px] text-destructive"
+                              className="border-status-danger-border bg-status-danger-subtle px-1 py-0 font-mono text-3xs text-status-danger-fg"
                             >
                               ERR
                             </Badge>
                           )}
                           {item.durationMs !== undefined && (
-                            <span className="ms-auto font-mono text-[10px] text-muted-foreground">
+                            <span className="ms-auto font-mono text-3xs text-muted-foreground">
                               {item.durationMs}ms
                             </span>
                           )}
                         </div>
                         <span
-                          className="truncate font-mono text-[11px] text-foreground"
+                          className="truncate font-mono text-2xs text-foreground"
                           title={item.url}
                         >
                           {item.url}
                         </span>
                         <div className="flex flex-wrap items-center gap-2">
                           <span
-                            className="text-[10px] text-muted-foreground"
+                            className="text-3xs text-muted-foreground"
                             title={formatLocalDateTime(item.timestamp)}
                           >
                             {formatRelativeTime(item.timestamp, locale)}
@@ -1178,7 +1269,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           {item.memoryOnly && (
                             <Badge
                               variant="outline"
-                              className="border-status-warn/40 bg-status-warn/10 px-1 py-0 text-[10px] text-status-warn"
+                              className="border-status-warn-border bg-status-warn-subtle px-1 py-0 text-3xs text-status-warn-fg"
                               data-testid="http-repeater-history-memory-badge"
                             >
                               {t('repeater.history_memory_badge')}
@@ -1204,7 +1295,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
         >
           {/* Request card */}
           <div
-            className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-lg border border-border bg-card p-3"
+            className="flex min-h-0 flex-col gap-2 overflow-hidden rounded-2xl border border-border bg-card p-3"
             style={{ flex: `${requestSplitPct} 1 0%` }}
             data-testid="http-repeater-request-panel"
           >
@@ -1250,7 +1341,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                   onClick={handleCancel}
                   data-testid="http-repeater-cancel-btn"
                 >
-                  <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={2} />
+                  <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
                   {t('common.cancel')}
                 </Button>
               ) : (
@@ -1261,7 +1352,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                   onClick={() => void handleSend()}
                   data-testid="http-repeater-send-btn"
                 >
-                  <HugeiconsIcon icon={PlayIcon} size={14} strokeWidth={2} />
+                  <HugeiconsIcon icon={PlayIcon} strokeWidth={2} />
                   {t('repeater.send_btn')}
                 </Button>
               )}
@@ -1280,18 +1371,14 @@ export const HttpRepeaterView: React.FC<Props> = ({
                   min={500}
                   max={25000}
                   step={500}
-                  value={draft.timeoutMs}
-                  onChange={(e) => {
-                    const nextTimeout = Number(e.target.value) || 10000;
-                    setDraft((prev) => ({
-                      ...prev,
-                      timeoutMs: nextTimeout,
-                    }));
-                    if (nextTimeout >= 500 && nextTimeout <= 25000) {
-                      queuePreferencesPatch({ timeout_ms: nextTimeout });
+                  value={timeoutDraft}
+                  onChange={(e) => setTimeoutDraft(e.target.value)}
+                  onBlur={() => commitTimeoutDraft(timeoutDraft)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      commitTimeoutDraft(timeoutDraft);
                     }
                   }}
-                  onBlur={flushPendingPreferences}
                   className="w-24 font-mono text-xs"
                 />
               </div>
@@ -1323,11 +1410,11 @@ export const HttpRepeaterView: React.FC<Props> = ({
 
             {/* Request tabs */}
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/70 pb-2">
-              <SegmentedControl value={reqTab} onValueChange={(v) => setReqTab(v)} size="xs">
+              <SegmentedControl value={reqTab} onValueChange={(v) => setReqTab(v)} size="sm">
                 <SegmentedControlItem value="params" data-testid="http-repeater-tab-params">
                   {t('repeater.tab_params')}
                   {enabledParamCount > 0 && (
-                    <Badge variant="secondary" className="ml-1 px-1 py-0 font-mono text-[10px]">
+                    <Badge variant="secondary" className="ml-1 px-1 py-0 font-mono text-3xs">
                       {enabledParamCount}
                     </Badge>
                   )}
@@ -1335,7 +1422,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 <SegmentedControlItem value="headers" data-testid="http-repeater-tab-headers">
                   {t('repeater.tab_headers')}
                   {enabledHeaderCount > 0 && (
-                    <Badge variant="secondary" className="ml-1 px-1 py-0 font-mono text-[10px]">
+                    <Badge variant="secondary" className="ml-1 px-1 py-0 font-mono text-3xs">
                       {enabledHeaderCount}
                     </Badge>
                   )}
@@ -1343,7 +1430,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 <SegmentedControlItem value="body" data-testid="http-repeater-tab-body">
                   {t('repeater.tab_body')}
                   {draft.bodyType !== 'none' && (
-                    <Badge variant="secondary" className="ml-1 px-1 py-0 font-mono text-[10px]">
+                    <Badge variant="secondary" className="ml-1 px-1 py-0 font-mono text-3xs">
                       {draft.bodyType}
                     </Badge>
                   )}
@@ -1351,7 +1438,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                 <SegmentedControlItem value="auth" data-testid="http-repeater-tab-auth">
                   {t('repeater.tab_auth')}
                   {draft.auth.type !== 'none' && (
-                    <Badge variant="secondary" className="ml-1 px-1 py-0 font-mono text-[10px]">
+                    <Badge variant="secondary" className="ml-1 px-1 py-0 font-mono text-3xs">
                       {draft.auth.type}
                     </Badge>
                   )}
@@ -1391,10 +1478,10 @@ export const HttpRepeaterView: React.FC<Props> = ({
                             }
                           />
                         </TableHead>
-                        <TableHead className="h-8 w-[38%] text-[11px] font-medium text-muted-foreground">
+                        <TableHead className="h-8 w-[38%] text-2xs font-medium text-muted-foreground">
                           {t('repeater.col_key')}
                         </TableHead>
-                        <TableHead className="h-8 text-[11px] font-medium text-muted-foreground">
+                        <TableHead className="h-8 text-2xs font-medium text-muted-foreground">
                           {t('repeater.col_value')}
                         </TableHead>
                         <TableHead className="h-8 w-10 px-2" />
@@ -1466,7 +1553,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                 }
                                 aria-label={t('common.delete')}
                               >
-                                <HugeiconsIcon icon={Delete02Icon} size={13} strokeWidth={2} />
+                                <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
                               </Button>
                             </TableCell>
                           </TableRow>
@@ -1488,7 +1575,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                     }
                     data-testid="http-repeater-add-param-btn"
                   >
-                    <HugeiconsIcon icon={PlusSignIcon} size={13} strokeWidth={2} />
+                    <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
                     {t('repeater.add_param')}
                   </Button>
                 </div>
@@ -1521,10 +1608,10 @@ export const HttpRepeaterView: React.FC<Props> = ({
                             }
                           />
                         </TableHead>
-                        <TableHead className="h-8 w-[38%] text-[11px] font-medium text-muted-foreground">
+                        <TableHead className="h-8 w-[38%] text-2xs font-medium text-muted-foreground">
                           {t('repeater.col_header_name')}
                         </TableHead>
-                        <TableHead className="h-8 text-[11px] font-medium text-muted-foreground">
+                        <TableHead className="h-8 text-2xs font-medium text-muted-foreground">
                           {t('repeater.col_header_value')}
                         </TableHead>
                         <TableHead className="h-8 w-10 px-2" />
@@ -1601,7 +1688,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                 }
                                 aria-label={t('common.delete')}
                               >
-                                <HugeiconsIcon icon={Delete02Icon} size={13} strokeWidth={2} />
+                                <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
                               </Button>
                             </TableCell>
                           </TableRow>
@@ -1623,7 +1710,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                     }
                     data-testid="http-repeater-add-header-btn"
                   >
-                    <HugeiconsIcon icon={PlusSignIcon} size={13} strokeWidth={2} />
+                    <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
                     {t('repeater.add_header')}
                   </Button>
                 </div>
@@ -1640,7 +1727,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                   <SegmentedControl
                     value={draft.bodyType}
                     onValueChange={(v) => setDraft((prev) => ({ ...prev, bodyType: v }))}
-                    size="xs"
+                    size="sm"
                   >
                     <SegmentedControlItem value="none">
                       {t('repeater.body_none')}
@@ -1673,7 +1760,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                       {draft.bodyType === 'json' && jsonBodyStatus === 'invalid' && (
                         <Badge
                           variant="outline"
-                          className="border-destructive/40 bg-destructive/10 text-[11px] text-destructive"
+                          className="border-status-danger-border bg-status-danger-subtle text-2xs text-status-danger-fg"
                         >
                           {t('repeater.json_invalid')}
                         </Badge>
@@ -1741,10 +1828,10 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                 }
                               />
                             </TableHead>
-                            <TableHead className="h-8 w-[38%] text-[11px] font-medium text-muted-foreground">
+                            <TableHead className="h-8 w-[38%] text-2xs font-medium text-muted-foreground">
                               {t('repeater.col_key')}
                             </TableHead>
-                            <TableHead className="h-8 text-[11px] font-medium text-muted-foreground">
+                            <TableHead className="h-8 text-2xs font-medium text-muted-foreground">
                               {t('repeater.col_value')}
                             </TableHead>
                             <TableHead className="h-8 w-10 px-2" />
@@ -1815,7 +1902,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                     }
                                     aria-label={t('common.delete')}
                                   >
-                                    <HugeiconsIcon icon={Delete02Icon} size={13} strokeWidth={2} />
+                                    <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
                                   </Button>
                                 </TableCell>
                               </TableRow>
@@ -1836,7 +1923,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           ])
                         }
                       >
-                        <HugeiconsIcon icon={PlusSignIcon} size={13} strokeWidth={2} />
+                        <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
                         {t('repeater.add_field')}
                       </Button>
                     </div>
@@ -1868,13 +1955,13 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                 }
                               />
                             </TableHead>
-                            <TableHead className="h-8 w-[28%] text-[11px] font-medium text-muted-foreground">
+                            <TableHead className="h-8 w-[28%] text-2xs font-medium text-muted-foreground">
                               {t('repeater.col_key')}
                             </TableHead>
-                            <TableHead className="h-8 w-28 text-[11px] font-medium text-muted-foreground">
+                            <TableHead className="h-8 w-28 text-2xs font-medium text-muted-foreground">
                               {t('repeater.col_type')}
                             </TableHead>
-                            <TableHead className="h-8 text-[11px] font-medium text-muted-foreground">
+                            <TableHead className="h-8 text-2xs font-medium text-muted-foreground">
                               {t('repeater.col_value')}
                             </TableHead>
                             <TableHead className="h-8 w-10 px-2" />
@@ -2001,11 +2088,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                       }
                                       aria-label={t('common.delete')}
                                     >
-                                      <HugeiconsIcon
-                                        icon={Delete02Icon}
-                                        size={13}
-                                        strokeWidth={2}
-                                      />
+                                      <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
                                     </Button>
                                   </TableCell>
                                 </TableRow>
@@ -2033,7 +2116,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           ])
                         }
                       >
-                        <HugeiconsIcon icon={PlusSignIcon} size={13} strokeWidth={2} />
+                        <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} />
                         {t('repeater.add_field')}
                       </Button>
                     </div>
@@ -2057,7 +2140,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                         auth: { ...prev.auth, type: v },
                       }))
                     }
-                    size="xs"
+                    size="sm"
                   >
                     <SegmentedControlItem value="none">
                       {t('repeater.auth_none')}
@@ -2228,7 +2311,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                     data-testid="http-repeater-req-raw-copy-btn"
                     onClick={() => handleCopyText(liveRawRequest)}
                   >
-                    <HugeiconsIcon icon={Copy01Icon} size={13} strokeWidth={2} />
+                    <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
                     {t('common.copy')}
                   </Button>
                 </div>
@@ -2287,7 +2370,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
           <div
             className={cn(
               'flex min-h-0 flex-col gap-2 overflow-hidden',
-              !error && 'rounded-lg border border-border bg-card p-3'
+              !error && 'rounded-2xl border border-border bg-card p-3'
             )}
             style={{ flex: `${100 - requestSplitPct} 1 0%` }}
             data-testid="http-repeater-response-panel"
@@ -2338,26 +2421,26 @@ export const HttpRepeaterView: React.FC<Props> = ({
                     >
                       {response.status_code} {response.status_text}
                     </Badge>
-                    <Badge variant="secondary" className="font-mono text-[11px]">
+                    <Badge variant="secondary" className="font-mono text-2xs">
                       {response.duration_ms} ms
                     </Badge>
-                    <Badge variant="secondary" className="font-mono text-[11px]">
+                    <Badge variant="secondary" className="font-mono text-2xs">
                       {formatByteSize(response.body_size)}
                     </Badge>
                     {response.protocol && (
-                      <Badge variant="outline" className="font-mono text-[11px]">
+                      <Badge variant="outline" className="font-mono text-2xs">
                         {response.protocol}
                       </Badge>
                     )}
                     {response.backend && (
-                      <Badge variant="outline" className="font-mono text-[11px]">
+                      <Badge variant="outline" className="font-mono text-2xs">
                         {response.backend}
                       </Badge>
                     )}
                     {response.truncated && (
                       <Badge
                         variant="outline"
-                        className="border-status-warn/40 bg-status-warn/10 text-[11px] text-status-warn"
+                        className="border-status-warn-border bg-status-warn-subtle text-2xs text-status-warn-fg"
                       >
                         {t('repeater.truncated')}
                       </Badge>
@@ -2372,7 +2455,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                       onClick={() => void handleSend()}
                       disabled={sending}
                     >
-                      <HugeiconsIcon icon={RefreshIcon} size={13} strokeWidth={2} />
+                      <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
                       {t('repeater.resend_btn')}
                     </Button>
                   </div>
@@ -2389,7 +2472,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
 
                 {/* Response tabs + actions */}
                 <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-                  <SegmentedControl value={respTab} onValueChange={(v) => setRespTab(v)} size="xs">
+                  <SegmentedControl value={respTab} onValueChange={(v) => setRespTab(v)} size="sm">
                     <SegmentedControlItem value="body" data-testid="http-repeater-resp-tab-body">
                       {t('repeater.resp_tab_body')}
                     </SegmentedControlItem>
@@ -2398,7 +2481,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                       data-testid="http-repeater-resp-tab-headers"
                     >
                       {t('repeater.resp_tab_headers')}
-                      <Badge variant="secondary" className="ml-1 px-1 py-0 font-mono text-[10px]">
+                      <Badge variant="secondary" className="ml-1 px-1 py-0 font-mono text-3xs">
                         {response.headers.length}
                       </Badge>
                     </SegmentedControlItem>
@@ -2413,7 +2496,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                         <SegmentedControl
                           value={bodyRenderMode}
                           onValueChange={(v) => setBodyRenderMode(v)}
-                          size="xs"
+                          size="sm"
                         >
                           <SegmentedControlItem
                             value="tree"
@@ -2433,7 +2516,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                         <SegmentedControl
                           value={bodyRenderMode === 'source' ? 'source' : 'pretty'}
                           onValueChange={(v) => setBodyRenderMode(v)}
-                          size="xs"
+                          size="sm"
                         >
                           <SegmentedControlItem value="pretty">
                             {t('repeater.view_formatted')}
@@ -2443,34 +2526,94 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           </SegmentedControlItem>
                         </SegmentedControl>
                       )}
-                      <div className="relative">
-                        <HugeiconsIcon
-                          icon={Search01Icon}
-                          size={12}
-                          strokeWidth={2}
-                          className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
-                        />
-                        <Input
-                          size="sm"
-                          value={respSearch}
-                          onChange={(e) => {
-                            setRespSearch(e.target.value);
-                            setRespMatchIndex(0);
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && respMatchCount > 0) {
-                              e.preventDefault();
-                              setRespMatchIndex((prev) =>
-                                e.shiftKey
-                                  ? (prev - 1 + respMatchCount) % respMatchCount
-                                  : (prev + 1) % respMatchCount
-                              );
-                            }
-                          }}
-                          placeholder={t('repeater.resp_search_placeholder')}
-                          className="w-40 pl-8 text-xs"
-                          data-testid="http-repeater-resp-search"
-                        />
+                      <div className="flex items-center gap-1">
+                        <div className="relative">
+                          <HugeiconsIcon
+                            icon={Search01Icon}
+                            size={12}
+                            strokeWidth={2}
+                            className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
+                          />
+                          <Input
+                            size="sm"
+                            value={respSearch}
+                            onChange={(e) => {
+                              setRespSearch(e.target.value);
+                              setRespMatchIndex(0);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && respMatchCount > 0) {
+                                e.preventDefault();
+                                setRespMatchIndex((prev) =>
+                                  e.shiftKey
+                                    ? (prev - 1 + respMatchCount) % respMatchCount
+                                    : (prev + 1) % respMatchCount
+                                );
+                              }
+                            }}
+                            placeholder={t('repeater.resp_search_placeholder')}
+                            className={cn('w-40 pl-8 text-xs', respSearch && 'pr-8')}
+                            data-testid="http-repeater-resp-search"
+                          />
+                          {respSearch && (
+                            <button
+                              type="button"
+                              aria-label={t('common.clear')}
+                              data-testid="http-repeater-resp-search-clear"
+                              onClick={() => {
+                                setRespSearch('');
+                                setRespMatchIndex(0);
+                                setRespMatchCount(0);
+                              }}
+                              className="absolute top-1/2 right-1 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                            >
+                              <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
+                            </button>
+                          )}
+                        </div>
+                        {respSearch.trim() && (
+                          <>
+                            <span
+                              className="px-1 font-mono text-2xs tabular-nums text-muted-foreground"
+                              data-testid="http-repeater-resp-search-count"
+                            >
+                              {respMatchCount > 0
+                                ? t('common.match_counter', {
+                                    current: Math.min(respMatchIndex + 1, respMatchCount),
+                                    total: respMatchCount,
+                                  })
+                                : t('common.no_matches')}
+                            </span>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="icon-sm"
+                              disabled={respMatchCount === 0}
+                              aria-label={t('common.prev_match')}
+                              data-testid="http-repeater-resp-search-prev"
+                              onClick={() =>
+                                setRespMatchIndex(
+                                  (prev) => (prev - 1 + respMatchCount) % respMatchCount
+                                )
+                              }
+                            >
+                              <HugeiconsIcon icon={ArrowUp01Icon} strokeWidth={2} />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="icon-sm"
+                              disabled={respMatchCount === 0}
+                              aria-label={t('common.next_match')}
+                              data-testid="http-repeater-resp-search-next"
+                              onClick={() =>
+                                setRespMatchIndex((prev) => (prev + 1) % respMatchCount)
+                              }
+                            >
+                              <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} />
+                            </Button>
+                          </>
+                        )}
                       </div>
                       <Button
                         type="button"
@@ -2479,7 +2622,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                         data-testid="http-repeater-resp-body-copy-btn"
                         onClick={() => handleCopyText(response.body_text)}
                       >
-                        <HugeiconsIcon icon={Copy01Icon} size={13} strokeWidth={2} />
+                        <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
                         {t('common.copy')}
                       </Button>
                     </div>
@@ -2552,7 +2695,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           handleCopyText(text);
                         }}
                       >
-                        <HugeiconsIcon icon={Copy01Icon} size={13} strokeWidth={2} />
+                        <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
                         {t('repeater.copy_all_headers')}
                       </Button>
                     </div>
@@ -2564,10 +2707,10 @@ export const HttpRepeaterView: React.FC<Props> = ({
                       <Table containerClassName="overflow-visible" className="table-fixed">
                         <TableHeader className="sticky top-0 z-10 bg-muted/95 backdrop-blur-xs">
                           <TableRow className="hover:bg-transparent">
-                            <TableHead className="h-8 w-[34%] text-[11px] font-medium text-muted-foreground">
+                            <TableHead className="h-8 w-[34%] text-2xs font-medium text-muted-foreground">
                               {t('repeater.col_header_name')}
                             </TableHead>
-                            <TableHead className="h-8 text-[11px] font-medium text-muted-foreground">
+                            <TableHead className="h-8 text-2xs font-medium text-muted-foreground">
                               {t('repeater.col_header_value')}
                             </TableHead>
                             <TableHead className="h-8 w-10 px-2" />
@@ -2590,7 +2733,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                                   onClick={() => handleCopyText(`${h.key}: ${h.value}`)}
                                   aria-label={t('common.copy')}
                                 >
-                                  <HugeiconsIcon icon={Copy01Icon} size={12} strokeWidth={2} />
+                                  <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
                                 </Button>
                               </TableCell>
                             </TableRow>
@@ -2624,7 +2767,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                           <SegmentedControl
                             value={effectiveRawSide}
                             onValueChange={(v) => setRawSide(v)}
-                            size="xs"
+                            size="sm"
                           >
                             {hasDecodedView && (
                               <SegmentedControlItem
@@ -2657,7 +2800,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
                             data-testid="http-repeater-resp-raw-copy-btn"
                             onClick={() => handleCopyText(activeRawText)}
                           >
-                            <HugeiconsIcon icon={Copy01Icon} size={13} strokeWidth={2} />
+                            <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
                             {t('common.copy')}
                           </Button>
                         </div>

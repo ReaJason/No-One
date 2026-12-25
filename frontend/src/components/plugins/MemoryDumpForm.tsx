@@ -22,7 +22,7 @@ export const MemoryDumpForm: React.FC<Props> = ({ disabled, executing, onExecute
   const [action, setAction] = useState<'info' | 'dump'>('info');
   const [path, setPath] = useState('');
   const [live, setLive] = useState(true);
-  const [overwrite, setOverwrite] = useState(true);
+  const [overwrite, setOverwrite] = useState(false);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -95,7 +95,7 @@ export const MemoryDumpForm: React.FC<Props> = ({ disabled, executing, onExecute
                 onCheckedChange={(checked) => setOverwrite(checked)}
               />
               <FieldLabel htmlFor="memdump-overwrite" className="font-normal">
-                {t('plugins.ext_memdump_overwrite')}
+                {t('plugins.dump_overwrite_label')}
               </FieldLabel>
             </Field>
           </>

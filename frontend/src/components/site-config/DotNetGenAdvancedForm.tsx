@@ -382,7 +382,7 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
                   <Badge variant="outline">
                     {formatCipherSuiteLabel(selectedVersion.preferred_cipher_suite)}
                   </Badge>
-                  <span className="text-[11px] text-muted-foreground">
+                  <span className="text-2xs text-muted-foreground">
                     {selectedVersion.connector_variant}
                   </span>
                   {selectedVersion.fallback && (
@@ -401,7 +401,7 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
 
               {selectedTemplate && (
                 <div
-                  className="grid grid-cols-1 gap-2 rounded-lg border border-border/70 bg-muted/20 p-3 text-[11px]"
+                  className="grid grid-cols-1 gap-2 rounded-lg border border-border/70 bg-muted/20 p-3 text-2xs"
                   data-testid="dotnetgen-template-metadata"
                 >
                   <div className="flex flex-wrap items-center gap-1">
@@ -582,7 +582,7 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-2">
-                <span className="text-[11px] text-muted-foreground">
+                <span className="text-2xs text-muted-foreground">
                   {isDirty
                     ? hasGenerated
                       ? t('wizard.builtin_dirty_hint')

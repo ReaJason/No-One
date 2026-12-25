@@ -69,7 +69,7 @@ export const TransferStatusBanner: React.FC<Props> = ({
           data-testid="fs-transfer-active-banner"
           className="border-primary/30 bg-primary/5 py-2"
         >
-          <Spinner className="size-3.5 text-primary" />
+          <Spinner className="size-4 text-primary" />
           <AlertDescription className="flex w-full flex-col gap-2">
             <span className="truncate font-mono text-xs">
               {summary.active === 1

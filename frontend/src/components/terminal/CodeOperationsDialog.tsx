@@ -170,6 +170,21 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
     }
     setBusy(true);
     try {
+      const preflight = await api.fileArchiveList(site.id, {
+        archive: archive.trim(),
+        format: 'zip',
+        page: 1,
+        page_size: 1,
+      });
+      if (!preflight.safe) {
+        setError(
+          t('fm.archive_preflight_unsafe', {
+            count: preflight.violation_count,
+            first: preflight.first_violation || '',
+          })
+        );
+        return;
+      }
       const started = performance.now();
       const res = await api.fileArchiveExtract(site.id, {
         archive: archive.trim(),
@@ -239,7 +254,7 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                   <Textarea
                     id="terminal-code-op-paths"
                     data-testid="terminal-code-op-paths"
-                    className="min-h-20 font-mono text-[11px]"
+                    className="min-h-20 font-mono text-2xs"
                     value={paths}
                     onChange={(e) => setPaths(e.target.value)}
                     placeholder={t('term.code_op_paths_placeholder')}
@@ -253,8 +268,9 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                   </FieldLabel>
                   <Input
                     id="terminal-code-op-output"
+                    size="sm"
                     data-testid="terminal-code-op-output"
-                    className="font-mono text-[11px]"
+                    className="font-mono text-2xs"
                     value={output}
                     onChange={(e) => setOutput(e.target.value)}
                     disabled={busy}
@@ -266,10 +282,11 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                   </FieldLabel>
                   <Input
                     id="terminal-code-op-password"
+                    size="sm"
                     data-testid="terminal-code-op-password"
                     type="text"
                     autoComplete="off"
-                    className="font-mono text-[11px]"
+                    className="font-mono text-2xs"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={t('fm.archive_password_placeholder')}
@@ -350,8 +367,9 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                   </FieldLabel>
                   <Input
                     id="terminal-code-op-archive"
+                    size="sm"
                     data-testid="terminal-code-op-archive"
-                    className="font-mono text-[11px]"
+                    className="font-mono text-2xs"
                     value={archive}
                     onChange={(e) => setArchive(e.target.value)}
                     placeholder="/tmp/noone-archive.zip"
@@ -364,8 +382,9 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                   </FieldLabel>
                   <Input
                     id="terminal-code-op-extract-output"
+                    size="sm"
                     data-testid="terminal-code-op-extract-output"
-                    className="font-mono text-[11px]"
+                    className="font-mono text-2xs"
                     value={extractOutput}
                     onChange={(e) => setExtractOutput(e.target.value)}
                     disabled={busy}
@@ -378,10 +397,11 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                   </FieldLabel>
                   <Input
                     id="terminal-code-op-password"
+                    size="sm"
                     data-testid="terminal-code-op-password"
                     type="text"
                     autoComplete="off"
-                    className="font-mono text-[11px]"
+                    className="font-mono text-2xs"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={t('fm.archive_password_placeholder')}

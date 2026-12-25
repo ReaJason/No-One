@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   ArchiveIcon,
@@ -142,6 +142,16 @@ export const SitesTable: React.FC<Props> = ({
 }) => {
   const { t, locale } = useI18n();
   const defaultGroupLabel = t('groups.default_name');
+  const clickTimerRef = useRef<number | null>(null);
+
+  const cancelPendingRowClick = () => {
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => cancelPendingRowClick, []);
 
   return (
     <TooltipGroup side="top" sideOffset={4}>
@@ -195,8 +205,10 @@ export const SitesTable: React.FC<Props> = ({
             return (
               <TableRow
                 key={st.id}
+                tabIndex={0}
                 draggable
                 onDragStart={(e) => {
+                  cancelPendingRowClick();
                   window.getSelection()?.removeAllRanges();
                   e.dataTransfer.setData(SITE_DRAG_MIME, st.id);
                   e.dataTransfer.setData('text/plain', st.id);
@@ -206,12 +218,37 @@ export const SitesTable: React.FC<Props> = ({
                 data-testid={`site-row-${st.id}`}
                 data-state={isOpen || isInspected ? 'selected' : undefined}
                 className={cn(
-                  'cursor-pointer transition-colors',
+                  'cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50',
                   isOpen && 'bg-sidebar-primary/[0.03]',
                   isInspected && 'bg-muted/50'
                 )}
-                onClick={() => onInspectSite(st)}
-                onDoubleClick={() => onEnterSite(st)}
+                onClick={(e) => {
+                  if (e.detail >= 2) {
+                    cancelPendingRowClick();
+                    return;
+                  }
+                  cancelPendingRowClick();
+                  clickTimerRef.current = window.setTimeout(() => {
+                    clickTimerRef.current = null;
+                    onInspectSite(st);
+                  }, 180);
+                }}
+                onDoubleClick={() => {
+                  cancelPendingRowClick();
+                  onEnterSite(st);
+                }}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    cancelPendingRowClick();
+                    onEnterSite(st);
+                  } else if (e.key === ' ') {
+                    e.preventDefault();
+                    cancelPendingRowClick();
+                    onInspectSite(st);
+                  }
+                }}
               >
                 <TableCell
                   className="pl-2 pr-1"
@@ -235,12 +272,12 @@ export const SitesTable: React.FC<Props> = ({
                     </TruncatedTooltip>
                     {isOpen && (
                       <span
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-sidebar-primary"
+                        className="inline-flex items-center gap-1 text-2xs font-medium text-sidebar-primary"
                         data-testid={`site-window-open-${st.id}`}
                       >
                         <span
                           aria-hidden="true"
-                          className="size-1.5 rounded-full bg-sidebar-primary"
+                          className="size-2 rounded-full bg-sidebar-primary"
                         />
                         {t('common.open')}
                       </span>
@@ -254,7 +291,7 @@ export const SitesTable: React.FC<Props> = ({
                             e.stopPropagation();
                             onSelectGroup(groupId);
                           }}
-                          className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+                          className="inline-flex items-center gap-1 text-2xs text-muted-foreground transition-colors hover:text-foreground"
                         >
                           <HugeiconsIcon
                             icon={groupId === DEFAULT_GROUP_ID ? InboxIcon : Folder01Icon}
@@ -269,7 +306,7 @@ export const SitesTable: React.FC<Props> = ({
                   {st.endpoint && (
                     <div className="mt-1 flex items-center gap-1">
                       <TruncatedTooltip
-                        className="max-w-xs font-mono text-[11px] text-muted-foreground"
+                        className="max-w-xs font-mono text-2xs text-muted-foreground"
                         content={st.endpoint}
                       >
                         {st.endpoint}
@@ -341,7 +378,7 @@ export const SitesTable: React.FC<Props> = ({
                       )}
                       {osInfo.isContainer && (
                         <span
-                          className="inline-flex w-fit items-center gap-1 rounded-sm bg-sky-500/12 px-2 py-0 text-[10px] leading-4 font-medium text-sky-700 dark:bg-sky-400/15 dark:text-sky-300"
+                          className="inline-flex w-fit items-center gap-1 rounded-sm bg-status-info-subtle px-2 py-0 text-3xs leading-4 font-medium text-status-info-fg"
                           data-testid={`site-container-${st.id}`}
                           data-container-kind={osInfo.containerKind}
                         >
@@ -368,7 +405,7 @@ export const SitesTable: React.FC<Props> = ({
                         st.protocol !== 'ws' &&
                         st.protocol !== 'wss' && (
                           <span
-                            className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-[10px] font-medium text-primary"
+                            className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-3xs font-medium text-primary"
                             data-testid={`site-active-transport-${st.id}`}
                           >
                             {st.active_transport === 'websocket'
@@ -406,7 +443,7 @@ export const SitesTable: React.FC<Props> = ({
                         >
                           <span
                             tabIndex={0}
-                            className="inline-flex w-fit items-center rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] font-medium text-status-warn outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                            className="inline-flex w-fit items-center rounded-sm bg-status-warn-subtle px-2 py-1 text-3xs font-medium text-status-warn-fg outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                             data-testid={`site-profile-drift-${st.id}`}
                           >
                             {t('sites.profile_drift')}
@@ -423,7 +460,7 @@ export const SitesTable: React.FC<Props> = ({
                         >
                           <span
                             tabIndex={0}
-                            className="rounded-sm font-mono text-[11px] tabular-nums text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                            className="rounded-sm font-mono text-2xs tabular-nums text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                             data-testid={`site-headers-${st.id}`}
                           >
                             +{st.custom_header_names.length}{' '}
@@ -442,7 +479,7 @@ export const SitesTable: React.FC<Props> = ({
                       {renderStatusBadge(st, t)}
                       {rtt !== undefined && st.status === 'connected' && (
                         <span
-                          className="font-mono text-[11px] tabular-nums text-status-ok"
+                          className="font-mono text-2xs tabular-nums text-status-ok"
                           data-testid={`site-rtt-${st.id}`}
                         >
                           {rtt}
@@ -460,7 +497,7 @@ export const SitesTable: React.FC<Props> = ({
                           >
                             <span
                               tabIndex={0}
-                              className="max-w-44 truncate rounded-sm text-[11px] text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                              className="max-w-44 truncate rounded-sm text-2xs text-destructive outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                             >
                               {errInfo.title}
                             </span>
@@ -478,7 +515,7 @@ export const SitesTable: React.FC<Props> = ({
                   >
                     <div
                       tabIndex={st.last_connected_at ? 0 : undefined}
-                      className="ms-auto w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                      className="ms-auto w-fit rounded-sm text-2xs tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                     >
                       {formatRelativeTime(st.last_connected_at, locale)}
                     </div>
@@ -491,7 +528,7 @@ export const SitesTable: React.FC<Props> = ({
                   >
                     <div
                       tabIndex={st.latest_snapshot_at ? 0 : undefined}
-                      className="ms-auto w-fit rounded-sm text-[11px] tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                      className="ms-auto w-fit rounded-sm text-2xs tabular-nums text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                     >
                       {snapshotLabel}
                     </div>

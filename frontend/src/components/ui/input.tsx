@@ -11,7 +11,7 @@ interface InputProps extends Omit<React.ComponentProps<'input'>, 'size'> {
 function Input({
   className,
   type,
-  size = 'default',
+  size = 'sm',
   'aria-describedby': ariaDescribedBy,
   ...props
 }: InputProps) {

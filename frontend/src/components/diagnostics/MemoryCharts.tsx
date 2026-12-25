@@ -62,7 +62,7 @@ const MemoryDonut: React.FC<Readonly<DonutMetric & { compact?: boolean }>> = ({
           </span>
         </div>
       </div>
-      <span className="text-[11px] font-medium text-muted-foreground">{label}</span>
+      <span className="text-2xs font-medium text-muted-foreground">{label}</span>
     </div>
   );
 };

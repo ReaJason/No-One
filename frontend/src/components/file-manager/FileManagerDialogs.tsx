@@ -355,7 +355,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
           <form onSubmit={onCopySubmit} className="flex flex-col gap-4">
             <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
               <div className="font-medium text-foreground">{t('fm.copy_source')}</div>
-              <div className="mt-1 truncate font-mono text-[11px]">{copyTarget?.path || ''}</div>
+              <div className="mt-1 truncate font-mono text-2xs">{copyTarget?.path || ''}</div>
             </div>
             <FieldGroup>
               <Field>
@@ -678,7 +678,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
               <div className="font-medium text-foreground">
                 {t('fm.archive_sources_label', { count: archiveTargets.length })}
               </div>
-              <div className="mt-1 truncate font-mono text-[11px]">
+              <div className="mt-1 truncate font-mono text-2xs">
                 {archiveTargets
                   .slice(0, 4)
                   .map((item) => item.name)
@@ -715,7 +715,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
                   onChange={(e) => onArchivePasswordChange(e.target.value)}
                   placeholder={t('fm.archive_password_placeholder')}
                 />
-                <span className="text-[11px] leading-relaxed text-muted-foreground">
+                <span className="text-2xs leading-relaxed text-muted-foreground">
                   {t('fm.archive_password_hint')}
                 </span>
               </Field>

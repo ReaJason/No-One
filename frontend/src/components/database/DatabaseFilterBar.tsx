@@ -31,6 +31,7 @@ const FILTER_OPERATORS: readonly DatabaseFilterOperator[] = [
 interface Props {
   columns: DatabaseColumnMeta[];
   filters: DatabaseFilterCondition[];
+  hasAppliedFilters?: boolean;
   rawWhereMode: boolean;
   rawWhere: string;
   disabled?: boolean;
@@ -43,6 +44,7 @@ interface Props {
 export const DatabaseFilterBar: React.FC<Props> = ({
   columns,
   filters,
+  hasAppliedFilters,
   rawWhereMode,
   rawWhere,
   disabled = false,
@@ -56,6 +58,14 @@ export const DatabaseFilterBar: React.FC<Props> = ({
   const [draftCol, setDraftCol] = useState('');
   const [draftOp, setDraftOp] = useState<DatabaseFilterOperator>('=');
   const [draftVal, setDraftVal] = useState('');
+  const [appliedNonEmpty, setAppliedNonEmpty] = useState(false);
+
+  const effectiveHasApplied = hasAppliedFilters ?? appliedNonEmpty;
+
+  const handleApply = () => {
+    setAppliedNonEmpty(filters.length > 0);
+    onApply();
+  };
 
   const defaultCol = columns[0]?.name || '';
   const selectedCol = draftCol || defaultCol;
@@ -104,7 +114,7 @@ export const DatabaseFilterBar: React.FC<Props> = ({
             onApply();
           }}
         >
-          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">WHERE</span>
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground">WHERE</span>
           <Input
             size="sm"
             value={rawWhere}
@@ -131,7 +141,7 @@ export const DatabaseFilterBar: React.FC<Props> = ({
             <div
               key={f.id}
               data-testid={`db-filter-pill-${f.column}`}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-[11px]"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-2xs"
             >
               <span className="font-medium text-foreground">{f.column}</span>
               <span className="text-primary">{f.operator}</span>
@@ -218,14 +228,14 @@ export const DatabaseFilterBar: React.FC<Props> = ({
             </Button>
           )}
 
-          {filters.length > 0 && (
+          {(filters.length > 0 || effectiveHasApplied) && (
             <Button
               type="button"
               size="xs"
               variant="default"
               disabled={disabled}
               data-testid="db-filter-apply-btn"
-              onClick={onApply}
+              onClick={handleApply}
             >
               <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
               {t('db.filter_apply')}

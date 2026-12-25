@@ -113,8 +113,8 @@ const JsonTreeNode: React.FC<NodeProps> = memo(function JsonTreeNode({
         data-scroll-match-context={isHit ? 'true' : undefined}
         data-scroll-match-path={path}
         className={cn(
-          'group flex items-start gap-2 rounded px-2 py-0 font-mono text-xs leading-6 hover:bg-muted/50',
-          isHit && 'bg-status-warn/15'
+          'group flex items-start gap-2 rounded-sm px-2 py-0 font-mono text-xs leading-6 hover:bg-muted/50',
+          isHit && 'bg-status-warn-subtle'
         )}
       >
         {name !== undefined && (
@@ -126,7 +126,7 @@ const JsonTreeNode: React.FC<NodeProps> = memo(function JsonTreeNode({
         <span className={cn('min-w-0 break-all whitespace-pre-wrap', valueClass)}>{formatted}</span>
         <button
           type="button"
-          className="ml-auto shrink-0 opacity-0 transition-opacity group-hover:opacity-100 text-muted-foreground hover:text-foreground"
+          className="ml-auto shrink-0 rounded-xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:outline-none"
           onClick={() => onCopy(typeof value === 'string' ? value : formatted)}
           aria-label={copyLabel}
         >
@@ -154,13 +154,13 @@ const JsonTreeNode: React.FC<NodeProps> = memo(function JsonTreeNode({
         data-scroll-match-context={isHit ? 'true' : undefined}
         data-scroll-match-path={path}
         className={cn(
-          'group flex items-center gap-1 rounded px-1 hover:bg-muted/50',
-          isHit && 'bg-status-warn/15'
+          'group flex items-center gap-1 rounded-sm px-1 hover:bg-muted/50',
+          isHit && 'bg-status-warn-subtle'
         )}
       >
         <button
           type="button"
-          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-xs text-muted-foreground hover:text-foreground"
           onClick={() => toggleExpanded(!expanded)}
           aria-expanded={expanded}
         >
@@ -191,7 +191,7 @@ const JsonTreeNode: React.FC<NodeProps> = memo(function JsonTreeNode({
         )}
         <button
           type="button"
-          className="ml-auto shrink-0 opacity-0 transition-opacity group-hover:opacity-100 text-muted-foreground hover:text-foreground"
+          className="ml-auto shrink-0 rounded-xs text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring/50 focus-visible:outline-none"
           onClick={() => onCopy(JSON.stringify(value, null, 2))}
           aria-label={copyLabel}
         >

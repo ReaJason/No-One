@@ -192,13 +192,27 @@ export const SiteInspectorSheet: React.FC<Props> = ({
 
   return (
     <Sheet
+      modal={false}
       open={Boolean(site)}
-      onOpenChange={(open) => {
-        if (!open) onClose();
+      onOpenChange={(open, eventDetails) => {
+        if (!open) {
+          if (eventDetails.reason === 'outside-press' || eventDetails.reason === 'focus-out') {
+            const ev = eventDetails.event;
+            const relatedTarget =
+              ev && 'relatedTarget' in ev ? (ev.relatedTarget as HTMLElement | null) : null;
+            const target = ev && 'target' in ev ? (ev.target as HTMLElement | null) : null;
+            const candidate = eventDetails.reason === 'focus-out' ? relatedTarget : target;
+            if (candidate?.closest('[data-testid^="site-row-"]')) {
+              return;
+            }
+          }
+          onClose();
+        }
       }}
     >
       <SheetContent
         side="right"
+        showOverlay={false}
         className="w-full gap-0 p-0 sm:max-w-md"
         data-testid="site-inspector-sheet"
       >
@@ -224,7 +238,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                 <div className="flex items-center gap-2">
                   {renderStatusBadge(site, t)}
                   {rttMs !== undefined && site.status === 'connected' && (
-                    <span className="font-mono text-[11px] tabular-nums text-status-ok">
+                    <span className="font-mono text-2xs tabular-nums text-status-ok">
                       {rttMs}
                       {'\u00A0'}ms
                     </span>
@@ -246,7 +260,10 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                 variant="default"
                 className="w-full whitespace-nowrap"
                 data-testid="inspector-enter-site-btn"
-                onClick={() => onEnterSite(site)}
+                onClick={() => {
+                  onClose();
+                  onEnterSite(site);
+                }}
               >
                 {isOpenWindow ? t('sites.focus') : t('sites.inspector_open_workspace')}
                 <HugeiconsIcon icon={ArrowUpRight01Icon} strokeWidth={2} data-icon="inline-end" />
@@ -389,7 +406,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
               {site.traffic_profile_hash && (
                 <PropertyItem
                   label={t('sites.inspector_contract_hash')}
-                  valueClassName="font-mono text-[11px] text-muted-foreground"
+                  valueClassName="font-mono text-2xs text-muted-foreground"
                 >
                   {shortContractHash(site.traffic_profile_hash)}
                 </PropertyItem>
@@ -433,7 +450,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             {canPing && (
               <Button
                 type="button"
-                size="xs"
+                size="sm"
                 variant="ghost"
                 disabled={isPinging}
                 onClick={() => onPingSite(site)}
@@ -448,7 +465,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             )}
             <Button
               type="button"
-              size="xs"
+              size="sm"
               variant="ghost"
               disabled={isBusy}
               onClick={() => onArchiveToggle(site)}
@@ -459,7 +476,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <DisabledTooltipWrapper reason={getShareSiteDisabledReason(site, t)}>
               <Button
                 type="button"
-                size="xs"
+                size="sm"
                 variant="ghost"
                 data-testid="inspector-share-site-btn"
                 disabled={isBusy || !canShareSite(site)}
@@ -473,7 +490,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
 
           <Button
             type="button"
-            size="xs"
+            size="sm"
             variant="outline"
             data-testid="inspector-edit-site-btn"
             onClick={() => {

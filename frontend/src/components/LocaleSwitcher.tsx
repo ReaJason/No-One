@@ -11,7 +11,7 @@ export const LocaleSwitcher: React.FC = () => {
 
   return (
     <SegmentedControl
-      size="xs"
+      size="sm"
       value={localePreference}
       onValueChange={(next) => {
         if (next === 'system' || next === 'en' || next === 'zh') setLocale(next);
@@ -29,17 +29,23 @@ export const LocaleSwitcher: React.FC = () => {
           data-testid="locale-option-system"
           className="px-2"
         >
-          <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-3.5" />
+          <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-4" />
         </SegmentedControlItem>
       </TooltipLabel>
       <SegmentedControlItem
         value="en"
+        lang="en"
         data-testid="locale-option-en"
-        className="px-2 font-mono text-[11px]"
+        className="px-2 font-mono text-2xs"
       >
         EN
       </SegmentedControlItem>
-      <SegmentedControlItem value="zh" data-testid="locale-option-zh" className="px-2 text-[11px]">
+      <SegmentedControlItem
+        value="zh"
+        lang="zh-CN"
+        data-testid="locale-option-zh"
+        className="px-2 font-sans text-2xs"
+      >
         中文
       </SegmentedControlItem>
     </SegmentedControl>

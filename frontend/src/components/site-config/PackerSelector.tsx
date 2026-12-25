@@ -124,7 +124,7 @@ export const PackerSelector: React.FC<Props> = ({ categories, value, onChange })
                     {childCount > 0 && (
                       <Badge
                         variant={activeCategory?.name === name ? 'secondary' : 'outline'}
-                        className="h-4 shrink-0 px-2 text-[10px] font-normal tabular-nums"
+                        className="h-4 shrink-0 px-2 text-3xs font-normal tabular-nums"
                       >
                         {childCount}
                       </Badge>

@@ -20,7 +20,7 @@ import {
 
 import type { HubTab } from '@/App';
 import { EmptyState } from '@/components/empty/EmptyState';
-import { useI18n } from '@/lib/i18n';
+import { useI18n, type TranslateFn } from '@/lib/i18n';
 import { getRuntimeMeta } from '@/lib/runtimeMeta';
 import { buildGroupPathMap, flattenGroupOptions } from '@/lib/siteGroups';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -41,6 +41,48 @@ interface Props {
   onSwitchHubTab: (tab: HubTab) => void;
 }
 
+interface SiteQuickTool {
+  tab: SiteTab;
+  label: string;
+  icon: typeof Activity01Icon;
+  testId?: string;
+}
+
+function buildSiteQuickTools(st: Site, t: TranslateFn): SiteQuickTool[] {
+  const canFiles =
+    !st.archived_at &&
+    Boolean(st.endpoint) &&
+    st.credential_bound &&
+    st.status !== 'pending_deploy';
+  const tools: SiteQuickTool[] = [
+    { tab: 'diagnostics', label: t('quick.open_diagnostics'), icon: Activity01Icon },
+  ];
+  if (canFiles && st.runtime !== 'asp') {
+    tools.push(
+      { tab: 'files', label: t('quick.open_files'), icon: Folder01Icon },
+      { tab: 'terminal', label: t('quick.open_terminal'), icon: CommandLineIcon }
+    );
+  }
+  if (canFiles) {
+    tools.push(
+      {
+        tab: 'recon',
+        label: t('quick.open_recon'),
+        icon: Radar01Icon,
+        testId: `quick-open-recon-${st.id}`,
+      },
+      {
+        tab: 'database',
+        label: t('quick.open_database'),
+        icon: Database02Icon,
+        testId: `quick-open-db-${st.id}`,
+      },
+      { tab: 'plugins', label: t('quick.open_plugins'), icon: PuzzleIcon }
+    );
+  }
+  return tools;
+}
+
 export const QuickSwitcher: React.FC<Props> = ({
   open,
   onOpenChange,
@@ -55,17 +97,20 @@ export const QuickSwitcher: React.FC<Props> = ({
   const defaultGroupLabel = t('groups.default_name');
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [activeSubToolIndex, setActiveSubToolIndex] = useState(-1);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) {
       setQuery('');
       setActiveIndex(0);
+      setActiveSubToolIndex(-1);
     }
   }, [open]);
 
   useEffect(() => {
     setActiveIndex(0);
+    setActiveSubToolIndex(-1);
   }, [query]);
 
   const groupPathById = useMemo(
@@ -136,16 +181,31 @@ export const QuickSwitcher: React.FC<Props> = ({
     onSwitchHubTab(tab);
   };
 
-  const flatActions: Array<{ key: string; run: () => void }> = [
-    ...filteredSites.map((st) => ({ key: `site:${st.id}`, run: () => selectSite(st) })),
+  const siteToolsById = useMemo(() => {
+    const map = new Map<string, SiteQuickTool[]>();
+    for (const st of filteredSites) {
+      map.set(st.id, buildSiteQuickTools(st, t));
+    }
+    return map;
+  }, [filteredSites, t]);
+
+  const flatActions: Array<{ key: string; site?: Site; run: () => void }> = [
+    ...filteredSites.map((st) => ({ key: `site:${st.id}`, site: st, run: () => selectSite(st) })),
     ...filteredGroups.map((g) => ({ key: `group:${g.id}`, run: () => selectGroup(g.id) })),
     ...filteredNav.map((item) => ({ key: `nav:${item.id}`, run: () => selectNav(item.id) })),
   ];
 
   const safeActiveIndex =
     flatActions.length > 0 ? Math.min(activeIndex, flatActions.length - 1) : 0;
-  const activeKey = flatActions[safeActiveIndex]?.key ?? '';
+  const activeEntry = flatActions[safeActiveIndex];
+  const activeKey = activeEntry?.key ?? '';
   const activeOptionId = activeKey ? `quick-switcher-option-${activeKey}` : undefined;
+  const activeSite = activeEntry?.site;
+  const activeSiteTools = activeSite ? (siteToolsById.get(activeSite.id) ?? []) : [];
+
+  useEffect(() => {
+    setActiveSubToolIndex(-1);
+  }, [activeKey]);
 
   useEffect(() => {
     if (!open || !activeKey || !listRef.current) return;
@@ -158,19 +218,51 @@ export const QuickSwitcher: React.FC<Props> = ({
     if (flatActions.length === 0) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
+      setActiveSubToolIndex(-1);
       setActiveIndex((safeActiveIndex + 1) % flatActions.length);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
+      setActiveSubToolIndex(-1);
       setActiveIndex((safeActiveIndex - 1 + flatActions.length) % flatActions.length);
+    } else if (e.key === 'ArrowRight' && activeSite && activeSiteTools.length > 0) {
+      const caretAtEnd =
+        e.currentTarget.selectionStart === query.length &&
+        e.currentTarget.selectionEnd === query.length;
+      if (activeSubToolIndex >= 0 || caretAtEnd) {
+        e.preventDefault();
+        setActiveSubToolIndex((prev) => (prev < activeSiteTools.length - 1 ? prev + 1 : 0));
+      }
+    } else if (e.key === 'ArrowLeft' && activeSite && activeSubToolIndex >= 0) {
+      e.preventDefault();
+      setActiveSubToolIndex((prev) => (prev <= 0 ? -1 : prev - 1));
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      flatActions[safeActiveIndex]?.run();
+      if (activeSite && activeSubToolIndex >= 0 && activeSiteTools[activeSubToolIndex]) {
+        selectSite(activeSite, activeSiteTools[activeSubToolIndex].tab);
+      } else {
+        flatActions[safeActiveIndex]?.run();
+      }
     }
+  }
+
+  function handleSubToolStripKeyDown(e: React.KeyboardEvent<HTMLButtonElement>) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    const strip = e.currentTarget.closest('[data-quick-subtools="true"]');
+    if (!strip) return;
+    const buttons = Array.from(strip.querySelectorAll<HTMLButtonElement>('button'));
+    const idx = buttons.indexOf(e.currentTarget);
+    if (idx < 0 || buttons.length === 0) return;
+    e.preventDefault();
+    const nextIdx =
+      e.key === 'ArrowRight'
+        ? (idx + 1) % buttons.length
+        : (idx - 1 + buttons.length) % buttons.length;
+    buttons[nextIdx]?.focus();
   }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg" data-testid="quick-switcher-modal">
+      <DialogContent scrollable={false} className="sm:max-w-lg" data-testid="quick-switcher-modal">
         <DialogHeader>
           <DialogTitle>{t('quick.title')}</DialogTitle>
         </DialogHeader>
@@ -209,11 +301,7 @@ export const QuickSwitcher: React.FC<Props> = ({
                 </div>
                 {filteredSites.map((st) => {
                   const isOpen = openSiteIds.has(st.id);
-                  const canFiles =
-                    !st.archived_at &&
-                    Boolean(st.endpoint) &&
-                    st.credential_bound &&
-                    st.status !== 'pending_deploy';
+                  const tools = siteToolsById.get(st.id) ?? [];
                   const groupLabel =
                     groupPathById.get(st.group_id) ||
                     (st.group_id === DEFAULT_GROUP_ID ? defaultGroupLabel : st.group_name);
@@ -227,128 +315,65 @@ export const QuickSwitcher: React.FC<Props> = ({
                       aria-selected={isActive}
                       data-quick-active={isActive ? 'true' : undefined}
                       className={cn(
-                        'flex items-center justify-between gap-2 rounded-md px-2 py-2 transition-colors hover:bg-muted/60',
+                        'flex min-w-0 items-center justify-between gap-2 rounded-md px-2 py-2 transition-colors hover:bg-muted/60',
                         isActive && 'bg-muted/80'
                       )}
                     >
                       <button
                         type="button"
-                        className="flex min-w-0 flex-1 flex-col items-start text-left"
+                        className="flex min-w-0 flex-1 flex-col items-start overflow-hidden text-left"
                         onClick={() => selectSite(st)}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex w-full min-w-0 items-center gap-2">
                           {isOpen && (
                             <span
                               aria-hidden="true"
-                              className="size-1.5 shrink-0 rounded-full bg-primary"
+                              className="size-2 shrink-0 rounded-full bg-primary"
                             />
                           )}
-                          <span className="truncate font-medium text-foreground">{st.name}</span>
-                          <span className="text-[11px] text-muted-foreground">
+                          <span className="min-w-0 truncate font-medium text-foreground">
+                            {st.name}
+                          </span>
+                          <span className="max-w-36 shrink-0 truncate text-2xs text-muted-foreground">
                             {getRuntimeMeta(st.runtime, t).label}
                             {groupLabel ? ` · ${groupLabel}` : ''}
                           </span>
                         </div>
-                        <span className="max-w-full truncate font-mono text-[11px] text-muted-foreground">
+                        <span className="w-full min-w-0 truncate font-mono text-2xs text-muted-foreground">
                           {st.endpoint || st.id}
                         </span>
                       </button>
 
-                      <TooltipGroupStrip className="flex shrink-0 items-center gap-1">
-                        <TooltipLabel content={t('quick.open_diagnostics')}>
-                          <button
-                            type="button"
-                            aria-label={t('quick.open_diagnostics')}
-                            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                            onClick={() => selectSite(st, 'diagnostics')}
-                          >
-                            <HugeiconsIcon
-                              icon={Activity01Icon}
-                              strokeWidth={2}
-                              className="size-3.5"
-                            />
-                          </button>
-                        </TooltipLabel>
-                        {canFiles && st.runtime !== 'asp' && (
-                          <>
-                            <TooltipLabel content={t('quick.open_files')}>
+                      <TooltipGroupStrip
+                        data-quick-subtools="true"
+                        className="flex shrink-0 items-center gap-1"
+                      >
+                        {tools.map((tool, toolIdx) => {
+                          const isSubToolActive = isActive && activeSubToolIndex === toolIdx;
+                          return (
+                            <TooltipLabel key={tool.tab} content={tool.label}>
                               <button
                                 type="button"
-                                aria-label={t('quick.open_files')}
-                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                                onClick={() => selectSite(st, 'files')}
+                                aria-label={tool.label}
+                                data-testid={tool.testId}
+                                data-quick-subtool-active={isSubToolActive ? 'true' : undefined}
+                                className={cn(
+                                  'inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                                  isSubToolActive &&
+                                    'bg-primary/15 text-primary ring-1 ring-primary/40'
+                                )}
+                                onClick={() => selectSite(st, tool.tab)}
+                                onKeyDown={handleSubToolStripKeyDown}
                               >
                                 <HugeiconsIcon
-                                  icon={Folder01Icon}
+                                  icon={tool.icon}
                                   strokeWidth={2}
-                                  className="size-3.5"
+                                  className="size-4"
                                 />
                               </button>
                             </TooltipLabel>
-                            <TooltipLabel content={t('quick.open_terminal')}>
-                              <button
-                                type="button"
-                                aria-label={t('quick.open_terminal')}
-                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                                onClick={() => selectSite(st, 'terminal')}
-                              >
-                                <HugeiconsIcon
-                                  icon={CommandLineIcon}
-                                  strokeWidth={2}
-                                  className="size-3.5"
-                                />
-                              </button>
-                            </TooltipLabel>
-                          </>
-                        )}
-                        {canFiles && (
-                          <>
-                            <TooltipLabel content={t('quick.open_recon')}>
-                              <button
-                                type="button"
-                                aria-label={t('quick.open_recon')}
-                                data-testid={`quick-open-recon-${st.id}`}
-                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                                onClick={() => selectSite(st, 'recon')}
-                              >
-                                <HugeiconsIcon
-                                  icon={Radar01Icon}
-                                  strokeWidth={2}
-                                  className="size-3.5"
-                                />
-                              </button>
-                            </TooltipLabel>
-                            <TooltipLabel content={t('quick.open_database')}>
-                              <button
-                                type="button"
-                                aria-label={t('quick.open_database')}
-                                data-testid={`quick-open-db-${st.id}`}
-                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                                onClick={() => selectSite(st, 'database')}
-                              >
-                                <HugeiconsIcon
-                                  icon={Database02Icon}
-                                  strokeWidth={2}
-                                  className="size-3.5"
-                                />
-                              </button>
-                            </TooltipLabel>
-                            <TooltipLabel content={t('quick.open_plugins')}>
-                              <button
-                                type="button"
-                                aria-label={t('quick.open_plugins')}
-                                className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground hover:bg-background hover:text-foreground"
-                                onClick={() => selectSite(st, 'plugins')}
-                              >
-                                <HugeiconsIcon
-                                  icon={PuzzleIcon}
-                                  strokeWidth={2}
-                                  className="size-3.5"
-                                />
-                              </button>
-                            </TooltipLabel>
-                          </>
-                        )}
+                          );
+                        })}
                       </TooltipGroupStrip>
                     </div>
                   );
@@ -379,18 +404,18 @@ export const QuickSwitcher: React.FC<Props> = ({
                     )}
                     onClick={() => selectGroup(g.id)}
                   >
-                    <span className="flex min-w-0 items-center gap-2 font-medium text-foreground">
+                    <span className="flex min-w-0 flex-1 items-center gap-2 font-medium text-foreground">
                       <HugeiconsIcon
                         icon={Folder01Icon}
                         strokeWidth={2}
-                        className="size-3.5 shrink-0 text-muted-foreground"
+                        className="size-4 shrink-0 text-muted-foreground"
                       />
-                      <span className="truncate">{g.pathLabel}</span>
+                      <span className="min-w-0 truncate">{g.pathLabel}</span>
                     </span>
                     <HugeiconsIcon
                       icon={ArrowUpRight01Icon}
                       strokeWidth={2}
-                      className="size-3.5 shrink-0 text-muted-foreground"
+                      className="size-4 shrink-0 text-muted-foreground"
                     />
                   </button>
                 );
@@ -420,18 +445,18 @@ export const QuickSwitcher: React.FC<Props> = ({
                     )}
                     onClick={() => selectNav(item.id)}
                   >
-                    <span className="flex items-center gap-2 font-medium text-foreground">
+                    <span className="flex min-w-0 flex-1 items-center gap-2 font-medium text-foreground">
                       <HugeiconsIcon
                         icon={item.icon}
                         strokeWidth={2}
-                        className="size-3.5 text-muted-foreground"
+                        className="size-4 shrink-0 text-muted-foreground"
                       />
-                      {item.label}
+                      <span className="min-w-0 truncate">{item.label}</span>
                     </span>
                     <HugeiconsIcon
                       icon={ArrowUpRight01Icon}
                       strokeWidth={2}
-                      className="size-3.5 text-muted-foreground"
+                      className="size-4 shrink-0 text-muted-foreground"
                     />
                   </button>
                 );

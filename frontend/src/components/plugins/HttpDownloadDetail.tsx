@@ -28,10 +28,8 @@ interface FieldItemProps {
 
 const FieldItem: React.FC<FieldItemProps> = ({ label, value, mono = false }) => (
   <div className="flex min-w-0 flex-col gap-1">
-    <dt className="text-[11px] text-muted-foreground">{label}</dt>
-    <dd
-      className={cn('min-w-0 break-words text-xs text-foreground', mono && 'font-mono text-[11px]')}
-    >
+    <dt className="text-2xs text-muted-foreground">{label}</dt>
+    <dd className={cn('min-w-0 break-words text-xs text-foreground', mono && 'font-mono text-2xs')}>
       {value}
     </dd>
   </div>
@@ -40,12 +38,12 @@ const FieldItem: React.FC<FieldItemProps> = ({ label, value, mono = false }) => 
 const PlaintextLines: React.FC<{ lines: string[]; testId: string }> = ({ lines, testId }) => (
   <ScrollArea
     variant="compact"
-    className="max-h-56 rounded-md border border-border/60 bg-muted/25"
+    className="max-h-56 rounded-lg border border-border/60 bg-muted/25"
     viewportClassName="p-2"
   >
     <pre
       data-testid={testId}
-      className="whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-foreground"
+      className="whitespace-pre-wrap break-all font-mono text-2xs leading-relaxed text-foreground"
     >
       {lines.length > 0 ? lines.join('\n') : '-'}
     </pre>
@@ -86,9 +84,9 @@ export const HttpDownloadDetail: React.FC<Props> = ({ task, onOpenParent }) => {
             <Badge variant="outline" data-testid="httpdl-detail-status">
               {t(HTTP_DOWNLOAD_STATUS_LABEL_KEYS[task.status] ?? 'httpdl.status_failed')}
             </Badge>
-            <code className="font-mono text-[11px] text-muted-foreground">{task.id}</code>
+            <code className="font-mono text-2xs text-muted-foreground">{task.id}</code>
           </div>
-          <code className="break-all font-mono text-[11px] text-muted-foreground">
+          <code className="break-all font-mono text-2xs text-muted-foreground">
             {request.dest_path || '-'}
           </code>
         </div>
@@ -113,11 +111,11 @@ export const HttpDownloadDetail: React.FC<Props> = ({ task, onOpenParent }) => {
             {task.error_code && (
               <span className="font-medium">
                 {errorKey ? t(errorKey) : task.error_code}
-                <code className="ms-2 font-mono text-[11px]">{task.error_code}</code>
+                <code className="ms-2 font-mono text-2xs">{task.error_code}</code>
               </span>
             )}
             {task.error_message && (
-              <span className="break-all font-mono text-[11px]">{task.error_message}</span>
+              <span className="break-all font-mono text-2xs">{task.error_message}</span>
             )}
           </AlertDescription>
         </Alert>
@@ -236,7 +234,7 @@ export const HttpDownloadDetail: React.FC<Props> = ({ task, onOpenParent }) => {
           />
         </dl>
         <div className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">{t('httpdl.headers')}</span>
+          <span className="text-2xs text-muted-foreground">{t('httpdl.headers')}</span>
           <PlaintextLines lines={requestHeaders} testId="httpdl-request-headers" />
         </div>
       </div>
@@ -256,7 +254,7 @@ export const HttpDownloadDetail: React.FC<Props> = ({ task, onOpenParent }) => {
           />
         </dl>
         <div className="flex flex-col gap-1">
-          <span className="text-[11px] text-muted-foreground">{t('httpdl.response_headers')}</span>
+          <span className="text-2xs text-muted-foreground">{t('httpdl.response_headers')}</span>
           <PlaintextLines lines={responseHeaders} testId="httpdl-response-headers" />
         </div>
       </div>
@@ -270,7 +268,7 @@ export const HttpDownloadDetail: React.FC<Props> = ({ task, onOpenParent }) => {
             {redirects.map((hop, index) => (
               <li
                 key={`${hop.url}-${index}`}
-                className="flex min-w-0 flex-col gap-1 rounded-md border border-border/60 bg-card p-2 font-mono text-[11px]"
+                className="flex min-w-0 flex-col gap-1 rounded-xl border border-border/60 bg-card p-2 font-mono text-2xs"
               >
                 <span className="text-muted-foreground">
                   {hop.status_code} {hop.url}
@@ -291,9 +289,9 @@ export const HttpDownloadDetail: React.FC<Props> = ({ task, onOpenParent }) => {
             {events.map((event, index) => (
               <li
                 key={`${event.timestamp}-${index}`}
-                className="flex flex-col gap-1 rounded-md border border-border/60 bg-card p-2 text-xs"
+                className="flex flex-col gap-1 rounded-xl border border-border/60 bg-card p-2 text-xs"
               >
-                <div className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-3xs text-muted-foreground">
                   <span>{formatLocalDateTime(event.timestamp)}</span>
                   <Badge variant={event.level === 'error' ? 'destructive' : 'outline'}>
                     {event.level}
@@ -302,7 +300,7 @@ export const HttpDownloadDetail: React.FC<Props> = ({ task, onOpenParent }) => {
                 </div>
                 <span className="break-words text-foreground">{event.message}</span>
                 {event.data && Object.keys(event.data).length > 0 && (
-                  <pre className="whitespace-pre-wrap break-all font-mono text-[10px] text-muted-foreground">
+                  <pre className="whitespace-pre-wrap break-all font-mono text-3xs text-muted-foreground">
                     {JSON.stringify(event.data, null, 2)}
                   </pre>
                 )}

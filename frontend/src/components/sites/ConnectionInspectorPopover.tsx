@@ -172,7 +172,7 @@ export function ConnectionInspectorPopover({
         className="inline-flex items-center gap-2 text-xs font-medium text-status-warn"
         data-testid="site-cached-badge"
       >
-        <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-warn" />
+        <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-warn" />
         {t('ws.cached_badge')}
       </span>
     );
@@ -282,11 +282,11 @@ export function ConnectionInspectorPopover({
           content={
             <span className="inline-flex items-center gap-2">
               <span>{t('ws.conn_trigger_label')}</span>
-              <kbd className="inline-flex items-center rounded border border-border/80 bg-muted/60 px-1 font-mono text-xs leading-none text-muted-foreground">
+              <kbd className="inline-flex items-center rounded-sm border border-border/80 bg-muted/60 px-1 font-mono text-xs leading-none text-muted-foreground">
                 {shortcutLabel.startsWith('⌘') && shortcutLabel.length > 1 ? (
                   <>
                     <span>⌘</span>
-                    <span aria-hidden="true" className="inline-block w-0.5" />
+                    <span aria-hidden="true" className="inline-block w-px" />
                     <span>{shortcutLabel.slice(1)}</span>
                   </>
                 ) : (
@@ -328,7 +328,7 @@ export function ConnectionInspectorPopover({
               icon={ArrowDown01Icon}
               strokeWidth={2}
               className={cn(
-                'size-3.5 text-muted-foreground transition-transform duration-150',
+                'size-4 text-muted-foreground transition-transform duration-150',
                 open && 'rotate-180'
               )}
             />
@@ -362,7 +362,7 @@ export function ConnectionInspectorPopover({
                   role="alert"
                   data-testid="site-inspector-error"
                 >
-                  <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3.5 shrink-0" />
+                  <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4 shrink-0" />
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <span className="wrap-anywhere">{inspectorError}</span>
                     <div>
@@ -662,7 +662,7 @@ export function ConnectionInspectorPopover({
                       label={
                         <span className="flex flex-col gap-1">
                           <span>{t('ws.field_runtime_mode')}</span>
-                          <span className="text-[11px] text-muted-foreground">
+                          <span className="text-2xs text-muted-foreground">
                             {cap.capabilities.memory_resident
                               ? t('ws.cap_resident_hint')
                               : t('ws.cap_stateless_hint')}
@@ -684,7 +684,7 @@ export function ConnectionInspectorPopover({
                         label={
                           <span className="flex flex-col gap-1">
                             <span>{t('ws.field_cache_store')}</span>
-                            <span className="text-[11px] text-muted-foreground">
+                            <span className="text-2xs text-muted-foreground">
                               {t('ws.cap_cache_hint')}
                             </span>
                           </span>
@@ -701,7 +701,7 @@ export function ConnectionInspectorPopover({
                         label={
                           <span className="flex flex-col gap-1">
                             <span>{t('ws.field_reactive')}</span>
-                            <span className="text-[11px] text-muted-foreground">
+                            <span className="text-2xs text-muted-foreground">
                               {t('ws.cap_reactive_hint')}
                             </span>
                           </span>

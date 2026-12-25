@@ -211,9 +211,7 @@ export const SnapshotDiffPanel = memo(function SnapshotDiffPanel({
                       <TableCell className="ps-3 align-top font-mono text-xs font-medium whitespace-normal wrap-anywhere text-foreground">
                         <div className="flex flex-wrap items-center gap-2">
                           <span>{row.key}</span>
-                          <span
-                            className={cn('font-sans text-[11px] font-medium', meta.badgeClass)}
-                          >
+                          <span className={cn('font-sans text-2xs font-medium', meta.badgeClass)}>
                             {meta.badgeLabel}
                           </span>
                         </div>

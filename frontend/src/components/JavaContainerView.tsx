@@ -11,6 +11,7 @@ import { flushSync } from 'react-dom';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
+  ArrowDown01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Database01Icon,
@@ -40,6 +41,8 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea, type ScrollSearchMatch } from '@/components/ui/scroll-area';
@@ -182,6 +185,7 @@ export function JavaContainerView({
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string>('');
   const [removeTarget, setRemoveTarget] = useState<JavaContainerComponent | null>(null);
+  const [forceConfirmed, setForceConfirmed] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [activeMatchIdx, setActiveMatchIdx] = useState(0);
 
@@ -333,7 +337,8 @@ export function JavaContainerView({
   );
 
   const handleConfirmRemove = useCallback(async () => {
-    if (!removeTarget || offlineCachedMode) return;
+    if (!removeTarget || offlineCachedMode || removing) return;
+    if (removeTarget.active_endpoint && !forceConfirmed) return;
     setRemoving(true);
     setErrorInfo(null);
     try {
@@ -344,7 +349,7 @@ export function JavaContainerView({
         name: removeTarget.name,
         class_name: removeTarget.class_name,
         filter_context_path: contextFilter || undefined,
-        force: Boolean(removeTarget.active_endpoint),
+        force: removeTarget.active_endpoint ? forceConfirmed : false,
       });
       setSnapshot(res);
       if (selectedId === removeTarget.id) setSelectedId('');
@@ -358,6 +363,7 @@ export function JavaContainerView({
         3500
       );
       setRemoveTarget(null);
+      setForceConfirmed(false);
       const entries = await loadHistory('none');
       if (entries.length > 0 && (entries[0].has_response || Boolean(entries[0].response))) {
         historyResponsesRef.current.set(entries[0].id, res);
@@ -367,16 +373,19 @@ export function JavaContainerView({
     } catch (err) {
       setErrorInfo(classifyError(err, locale));
       setRemoveTarget(null);
+      setForceConfirmed(false);
     } finally {
       setRemoving(false);
     }
   }, [
     contextFilter,
+    forceConfirmed,
     loadHistory,
     locale,
     offlineCachedMode,
     onCacheSummaryChange,
     removeTarget,
+    removing,
     selectedId,
     site.id,
     t,
@@ -398,6 +407,7 @@ export function JavaContainerView({
   }, []);
 
   const handleRequestRemove = useCallback((comp: JavaContainerComponent) => {
+    setForceConfirmed(false);
     setRemoveTarget(comp);
   }, []);
 
@@ -631,6 +641,7 @@ export function JavaContainerView({
 
   const hasFilters = typeFilter !== 'all' || suspiciousOnly || searchTrimmed.length > 0;
   const removeGloballyDisabled = offlineCachedMode || removing;
+  const canConfirmRemove = !removing && (!removeTarget?.active_endpoint || forceConfirmed);
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
@@ -645,17 +656,19 @@ export function JavaContainerView({
               </Badge>
             )}
             {snapshot && (
-              <Badge variant="secondary" className="text-xs">
+              <Badge variant="secondary" className="text-xs tabular-nums whitespace-nowrap">
                 {t('jc.contexts_count', { count: summary.context_count })}
               </Badge>
             )}
             {snapshot && (
-              <span className="text-xs text-muted-foreground">
+              <span className="text-xs tabular-nums whitespace-nowrap text-muted-foreground">
                 {t('jc.duration_ms', { ms: snapshot.duration_ms })}
               </span>
             )}
           </div>
-          <p className="text-xs text-muted-foreground">{t('jc.subtitle')}</p>
+          <p className="max-w-prose text-xs leading-relaxed font-prose text-muted-foreground">
+            {t('jc.subtitle')}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -735,7 +748,7 @@ export function JavaContainerView({
                   <span
                     data-testid={`java-container-filter-count-${item}`}
                     className={cn(
-                      'rounded-xs px-1 font-mono text-[11px] leading-4 tabular-nums',
+                      'rounded-xs px-1 font-mono text-2xs leading-4 tabular-nums',
                       active
                         ? 'bg-primary-foreground/15 font-semibold text-primary-foreground'
                         : count > 0
@@ -779,11 +792,11 @@ export function JavaContainerView({
             <span
               data-testid="java-container-suspicious-count"
               className={cn(
-                'rounded-xs px-1 font-mono text-[11px] leading-4 tabular-nums',
+                'rounded-xs px-1 font-mono text-2xs leading-4 tabular-nums',
                 suspiciousOnly
                   ? 'bg-destructive/15 font-semibold text-destructive'
                   : tabCounts.suspicious > 0
-                    ? 'bg-status-warn/15 font-semibold text-status-warn'
+                    ? 'bg-status-warn-subtle font-semibold text-status-warn-fg'
                     : 'text-muted-foreground/65'
               )}
             >
@@ -796,7 +809,7 @@ export function JavaContainerView({
           <HugeiconsIcon
             icon={Search01Icon}
             strokeWidth={2}
-            className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground"
+            className="pointer-events-none absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground"
           />
           <Input
             size="sm"
@@ -927,11 +940,11 @@ export function JavaContainerView({
             >
               <Table className="min-w-[640px] table-fixed" containerClassName="overflow-visible">
                 <colgroup>
-                  <col style={{ width: '156px' }} />
-                  <col style={{ width: 'calc((100% - 312px) * 0.44)' }} />
-                  <col style={{ width: 'calc((100% - 312px) * 0.28)' }} />
-                  <col style={{ width: 'calc((100% - 312px) * 0.28)' }} />
-                  <col style={{ width: '156px' }} />
+                  <col style={{ width: '168px' }} />
+                  <col style={{ width: 'calc((100% - 336px) * 0.42)' }} />
+                  <col style={{ width: 'calc((100% - 336px) * 0.28)' }} />
+                  <col style={{ width: 'calc((100% - 336px) * 0.30)' }} />
+                  <col style={{ width: '168px' }} />
                 </colgroup>
                 <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
                   <TableRow>
@@ -1150,7 +1163,15 @@ export function JavaContainerView({
       </div>
 
       {/* Removal Confirmation Dialog */}
-      <AlertDialog open={Boolean(removeTarget)} onOpenChange={(o) => !o && setRemoveTarget(null)}>
+      <AlertDialog
+        open={Boolean(removeTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setRemoveTarget(null);
+            setForceConfirmed(false);
+          }
+        }}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t('jc.confirm_remove_title')}</AlertDialogTitle>
@@ -1171,8 +1192,22 @@ export function JavaContainerView({
                 {removeTarget.instance_class || removeTarget.class_name}
               </div>
               {selfLockoutRisk && (
-                <div className="rounded-md border border-destructive/50 bg-destructive/10 p-2 font-sans text-xs text-destructive">
+                <div className="rounded-md border border-status-danger-border bg-status-danger-subtle p-2 font-sans text-xs text-status-danger-fg">
                   {t('jc.confirm_self_lockout', { path: site.endpoint || '/' })}
+                </div>
+              )}
+              {removeTarget.active_endpoint && (
+                <div className="flex flex-col gap-2 rounded-md border border-status-danger-border bg-status-danger-subtle p-2 font-sans text-xs text-status-danger-fg">
+                  <div>{t('jc.confirm_force_hint')}</div>
+                  <label className="flex cursor-pointer items-start gap-2">
+                    <Checkbox
+                      checked={forceConfirmed}
+                      onCheckedChange={(checked) => setForceConfirmed(checked)}
+                      disabled={removing}
+                      data-testid="java-container-confirm-force"
+                    />
+                    <span>{t('jc.confirm_force_checkbox')}</span>
+                  </label>
                 </div>
               )}
             </div>
@@ -1181,7 +1216,8 @@ export function JavaContainerView({
           <AlertDialogFooter>
             <AlertDialogCancel disabled={removing}>{t('jc.confirm_cancel')}</AlertDialogCancel>
             <AlertDialogAction
-              disabled={removing}
+              variant="destructive"
+              disabled={!canConfirmRemove}
               data-testid="java-container-confirm-remove-btn"
               onClick={(e) => {
                 e.preventDefault();
@@ -1207,29 +1243,40 @@ const LazyContextMapDetails = memo(function LazyContextMapDetails({
   const [open, setOpen] = useState(false);
   if (entries.length === 0) return null;
   return (
-    <details
+    <Collapsible
       open={open}
-      onToggle={(e) => setOpen(e.currentTarget.open)}
-      className="rounded border border-border/60 bg-background/60 px-2 py-1"
+      onOpenChange={setOpen}
+      className="rounded-sm border border-border/60 bg-background/60 px-2 py-1"
     >
-      <summary className="cursor-pointer text-[11px] font-medium text-foreground">
-        {`${title} (${entries.length})`}
-      </summary>
-      {open && (
-        <ScrollArea
-          className="max-h-28"
-          viewportClassName="flex flex-col gap-1 pt-1 pr-4 font-mono text-[11px]"
-        >
-          {entries.map(([key, value]) => (
-            <div key={key} className="break-all">
-              <span className="font-semibold text-foreground">{key}</span>
-              <span className="text-muted-foreground"> = </span>
-              <span className="text-foreground">{value}</span>
-            </div>
-          ))}
-        </ScrollArea>
-      )}
-    </details>
+      <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 text-start text-2xs font-medium text-foreground">
+        <span>{`${title} (${entries.length})`}</span>
+        <HugeiconsIcon
+          icon={ArrowDown01Icon}
+          size={12}
+          strokeWidth={2}
+          className={cn(
+            'shrink-0 text-muted-foreground transition-transform duration-150',
+            open && 'rotate-180'
+          )}
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        {open && (
+          <ScrollArea
+            className="max-h-28"
+            viewportClassName="flex flex-col gap-1 pt-1 pr-4 font-mono text-2xs"
+          >
+            {entries.map(([key, value]) => (
+              <div key={key} className="break-all">
+                <span className="font-semibold text-foreground">{key}</span>
+                <span className="text-muted-foreground"> = </span>
+                <span className="text-foreground">{value}</span>
+              </div>
+            ))}
+          </ScrollArea>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
   );
 });
 
@@ -1240,65 +1287,90 @@ const ContextDetailsStrip = memo(function ContextDetailsStrip({
   contexts: ReadonlyArray<JavaContainerContextInfo>;
   t: TranslateFn;
 }) {
+  const [open, setOpen] = useState(true);
   return (
-    <ScrollArea
-      className="max-h-72 shrink-0 border-b border-border bg-card"
-      viewportClassName="flex flex-col gap-2 px-4 py-3"
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className="shrink-0 border-b border-border bg-card"
       data-testid="java-container-context-details"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-foreground">
-          {t('jc.context_details_title')}
-        </span>
-        <span className="text-[11px] text-muted-foreground">
-          {t('jc.contexts_count', { count: contexts.length })}
-        </span>
-      </div>
-      <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
-        {contexts.map((ctx) => {
-          const initEntries = ctx.init_params ? Object.entries(ctx.init_params) : [];
-          const attrEntries = ctx.attributes ? Object.entries(ctx.attributes) : [];
-          return (
-            <div
-              key={ctx.path}
-              className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/20 p-2"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-xs font-semibold text-foreground">{ctx.path}</span>
-                {ctx.state && <Badge variant="outline">{ctx.state}</Badge>}
-                {(ctx.effective_major_version ?? 0) > 0 && (
-                  <Badge variant="secondary">
-                    {`Servlet ${ctx.effective_major_version}.${ctx.effective_minor_version ?? 0}`}
-                  </Badge>
-                )}
-              </div>
-              <div className="grid grid-cols-1 gap-1 text-xs text-muted-foreground sm:grid-cols-2">
-                <span className="break-all">
-                  {`${t('jc.ctx_doc_base')}: ${ctx.doc_base || '-'}`}
-                </span>
-                <span className="break-all">
-                  {`${t('jc.ctx_display_name')}: ${ctx.display_name || '-'}`}
-                </span>
-              </div>
-              {(ctx.welcome_files?.length ?? 0) > 0 && (
-                <div className="flex flex-wrap items-center gap-1">
-                  <span className="text-[11px] text-muted-foreground">
-                    {t('jc.ctx_welcome_files')}:
-                  </span>
-                  {(ctx.welcome_files ?? []).map((name) => (
-                    <Badge key={name} variant="outline" className="font-mono text-[11px]">
-                      {name}
-                    </Badge>
-                  ))}
+      <CollapsibleTrigger
+        data-testid="java-container-context-details-toggle"
+        className="flex w-full items-center justify-between gap-2 px-4 py-2 text-start transition-colors hover:bg-muted/30"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-foreground">
+            {t('jc.context_details_title')}
+          </span>
+          <span className="text-2xs text-muted-foreground">
+            {t('jc.contexts_count', { count: contexts.length })}
+          </span>
+        </div>
+        <HugeiconsIcon
+          icon={ArrowDown01Icon}
+          strokeWidth={2}
+          className={cn(
+            'size-4',
+            'shrink-0 text-muted-foreground transition-transform duration-150',
+            open && 'rotate-180'
+          )}
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ScrollArea
+          className="max-h-72 border-t border-border/50"
+          viewportClassName="flex flex-col gap-2 px-4 py-3"
+        >
+          <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+            {contexts.map((ctx) => {
+              const initEntries = ctx.init_params ? Object.entries(ctx.init_params) : [];
+              const attrEntries = ctx.attributes ? Object.entries(ctx.attributes) : [];
+              return (
+                <div
+                  key={ctx.path}
+                  className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/20 p-2"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-semibold text-foreground">
+                      {ctx.path}
+                    </span>
+                    {ctx.state && <Badge variant="outline">{ctx.state}</Badge>}
+                    {(ctx.effective_major_version ?? 0) > 0 && (
+                      <Badge variant="secondary">
+                        {`Servlet ${ctx.effective_major_version}.${ctx.effective_minor_version ?? 0}`}
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-1 text-xs text-muted-foreground sm:grid-cols-2">
+                    <span className="break-all">
+                      {`${t('jc.ctx_doc_base')}: ${ctx.doc_base || '-'}`}
+                    </span>
+                    <span className="break-all">
+                      {`${t('jc.ctx_display_name')}: ${ctx.display_name || '-'}`}
+                    </span>
+                  </div>
+                  {(ctx.welcome_files?.length ?? 0) > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-2xs text-muted-foreground">
+                        {t('jc.ctx_welcome_files')}:
+                      </span>
+                      {(ctx.welcome_files ?? []).map((name) => (
+                        <Badge key={name} variant="outline" className="font-mono text-2xs">
+                          {name}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                  <LazyContextMapDetails title={t('jc.ctx_init_params')} entries={initEntries} />
+                  <LazyContextMapDetails title={t('jc.ctx_attributes')} entries={attrEntries} />
                 </div>
-              )}
-              <LazyContextMapDetails title={t('jc.ctx_init_params')} entries={initEntries} />
-              <LazyContextMapDetails title={t('jc.ctx_attributes')} entries={attrEntries} />
-            </div>
-          );
-        })}
-      </div>
-    </ScrollArea>
+              );
+            })}
+          </div>
+        </ScrollArea>
+      </CollapsibleContent>
+    </Collapsible>
   );
 });
 
@@ -1343,7 +1415,7 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
       )}
       onClick={() => onSelect(comp.id)}
     >
-      <TableCell className="whitespace-nowrap align-top">
+      <TableCell className="align-top">
         <div className="flex min-w-0 flex-col items-start gap-1">
           <Badge variant={typeBadgeVariant(comp.type)}>
             {comp.type}
@@ -1372,7 +1444,7 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
         </div>
       </TableCell>
       <TableCell className="align-top">
-        <div className="flex flex-wrap gap-1">
+        <div className="flex min-w-0 flex-wrap gap-1">
           {(comp.url_patterns ?? []).map((pat) => (
             <Badge key={pat} variant="outline" className="max-w-full font-mono text-xs" title={pat}>
               <span className="truncate">

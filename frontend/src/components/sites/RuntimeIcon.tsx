@@ -16,7 +16,7 @@ export const RuntimeIcon: React.FC<RuntimeIconProps> = ({ runtime, className }) 
         focusable="false"
         viewBox="0 0 24 24"
         data-runtime="java"
-        className={cn('size-4 shrink-0 text-orange-600 dark:text-orange-400', className)}
+        className={cn('size-4 shrink-0 text-cat-orange', className)}
       >
         <path
           fill="currentColor"
@@ -33,7 +33,7 @@ export const RuntimeIcon: React.FC<RuntimeIconProps> = ({ runtime, className }) 
         focusable="false"
         viewBox="0 0 24 24"
         data-runtime="dotnet"
-        className={cn('size-4 shrink-0 text-violet-600 dark:text-violet-400', className)}
+        className={cn('size-4 shrink-0 text-cat-violet', className)}
       >
         <path
           fill="currentColor"
@@ -50,7 +50,7 @@ export const RuntimeIcon: React.FC<RuntimeIconProps> = ({ runtime, className }) 
         focusable="false"
         viewBox="0 0 24 24"
         data-runtime="nodejs"
-        className={cn('size-4 shrink-0 text-emerald-600 dark:text-emerald-400', className)}
+        className={cn('size-4 shrink-0 text-status-ok', className)}
       >
         <path
           fill="currentColor"
@@ -67,7 +67,7 @@ export const RuntimeIcon: React.FC<RuntimeIconProps> = ({ runtime, className }) 
         focusable="false"
         viewBox="0 0 24 24"
         data-runtime="php"
-        className={cn('size-4 shrink-0 text-indigo-600 dark:text-indigo-400', className)}
+        className={cn('size-4 shrink-0 text-cat-indigo', className)}
       >
         <path
           fill="currentColor"
@@ -83,7 +83,7 @@ export const RuntimeIcon: React.FC<RuntimeIconProps> = ({ runtime, className }) 
       focusable="false"
       viewBox="0 0 24 24"
       data-runtime={runtime}
-      className={cn('size-4 shrink-0 text-cyan-600 dark:text-cyan-400', className)}
+      className={cn('size-4 shrink-0 text-cat-cyan', className)}
     >
       <path
         fill="currentColor"

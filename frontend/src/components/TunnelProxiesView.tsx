@@ -53,6 +53,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
+import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useI18n } from '@/lib/i18n';
 import {
@@ -85,6 +86,46 @@ interface ProxyFormState {
   max_concurrent_streams: string;
 }
 
+interface TunnelSettingsDraft {
+  default_connect_timeout_ms: string;
+  default_idle_timeout_ms: string;
+  max_hop_depth: string;
+  global_max_streams: string;
+  drain_timeout_ms: string;
+  auto_upgrade_site_proxy: boolean;
+}
+
+const SETTING_BOUNDS = {
+  default_connect_timeout_ms: { min: 1000, max: 120000 },
+  default_idle_timeout_ms: { min: 10000, max: 3600000 },
+  max_hop_depth: { min: 1, max: 8 },
+  global_max_streams: { min: 16, max: 4096 },
+  drain_timeout_ms: { min: 1000, max: 120000 },
+} as const;
+
+const PROXY_FIELD_BOUNDS = {
+  connect_timeout_ms: { min: 1000, max: 120000 },
+  idle_timeout_ms: { min: 10000, max: 3600000 },
+  max_concurrent_streams: { min: 1, max: 4096 },
+} as const;
+
+function settingsToDraft(s: TunnelSettings): TunnelSettingsDraft {
+  return {
+    default_connect_timeout_ms: String(s.default_connect_timeout_ms),
+    default_idle_timeout_ms: String(s.default_idle_timeout_ms),
+    max_hop_depth: String(s.max_hop_depth),
+    global_max_streams: String(s.global_max_streams),
+    drain_timeout_ms: String(s.drain_timeout_ms),
+    auto_upgrade_site_proxy: s.auto_upgrade_site_proxy,
+  };
+}
+
+function clampNumericDraft(raw: string, min: number, max: number, fallback: number): number {
+  const parsed = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
 function defaultProxyForm(
   outletSiteId = '',
   settings: TunnelSettings = DEFAULT_TUNNEL_SETTINGS
@@ -108,7 +149,10 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
   const [loadErrorRaw, setLoadErrorRaw] = useState<unknown>(null);
   const [proxies, setProxies] = useState<TunnelProxyConfig[]>([]);
   const [metrics, setMetrics] = useState<TunnelMetricsSnapshot>({ by_site: [], by_proxy: [] });
-  const [settings, setSettings] = useState<TunnelSettings>(DEFAULT_TUNNEL_SETTINGS);
+  const [savedSettings, setSavedSettings] = useState<TunnelSettings>(DEFAULT_TUNNEL_SETTINGS);
+  const [settingsDraft, setSettingsDraft] = useState<TunnelSettingsDraft>(() =>
+    settingsToDraft(DEFAULT_TUNNEL_SETTINGS)
+  );
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState('');
 
@@ -149,7 +193,8 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
       setProxies(proxyList);
       setMetrics(loadedMetrics);
       if (loadedSettings) {
-        setSettings(loadedSettings);
+        setSavedSettings(loadedSettings);
+        setSettingsDraft(settingsToDraft(loadedSettings));
       }
     } catch (err) {
       if (seq !== refreshSeqRef.current) return;
@@ -172,7 +217,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
 
   const openCreateModal = () => {
     setEditingProxy(null);
-    setForm(defaultProxyForm(outletCandidates[0]?.id || '', settings));
+    setForm(defaultProxyForm(outletCandidates[0]?.id || '', savedSettings));
     setFormError('');
     setModalOpen(true);
   };
@@ -221,15 +266,34 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
       return;
     }
 
+    const connectTimeout = clampNumericDraft(
+      form.connect_timeout_ms,
+      PROXY_FIELD_BOUNDS.connect_timeout_ms.min,
+      PROXY_FIELD_BOUNDS.connect_timeout_ms.max,
+      savedSettings.default_connect_timeout_ms || 15000
+    );
+    const idleTimeout = clampNumericDraft(
+      form.idle_timeout_ms,
+      PROXY_FIELD_BOUNDS.idle_timeout_ms.min,
+      PROXY_FIELD_BOUNDS.idle_timeout_ms.max,
+      savedSettings.default_idle_timeout_ms || 300000
+    );
+    const maxStreams = clampNumericDraft(
+      form.max_concurrent_streams,
+      PROXY_FIELD_BOUNDS.max_concurrent_streams.min,
+      PROXY_FIELD_BOUNDS.max_concurrent_streams.max,
+      64
+    );
+
     const payload: TunnelProxyInput = {
       name: form.name.trim(),
       outlet_site_id: form.outlet_site_id.trim(),
       listen_host: form.listen_host.trim(),
       listen_port: parsedPort,
       auto_start: form.auto_start,
-      connect_timeout_ms: Math.max(1000, Number.parseInt(form.connect_timeout_ms, 10) || 15000),
-      idle_timeout_ms: Math.max(10000, Number.parseInt(form.idle_timeout_ms, 10) || 300000),
-      max_concurrent_streams: Math.max(1, Number.parseInt(form.max_concurrent_streams, 10) || 64),
+      connect_timeout_ms: connectTimeout,
+      idle_timeout_ms: idleTimeout,
+      max_concurrent_streams: maxStreams,
     };
 
     setSubmitting(true);
@@ -286,29 +350,97 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
     }
   };
 
+  const isSettingsDirty = useMemo(() => {
+    return (
+      settingsDraft.default_connect_timeout_ms.trim() !==
+        String(savedSettings.default_connect_timeout_ms) ||
+      settingsDraft.default_idle_timeout_ms.trim() !==
+        String(savedSettings.default_idle_timeout_ms) ||
+      settingsDraft.max_hop_depth.trim() !== String(savedSettings.max_hop_depth) ||
+      settingsDraft.global_max_streams.trim() !== String(savedSettings.global_max_streams) ||
+      settingsDraft.drain_timeout_ms.trim() !== String(savedSettings.drain_timeout_ms) ||
+      settingsDraft.auto_upgrade_site_proxy !== savedSettings.auto_upgrade_site_proxy
+    );
+  }, [settingsDraft, savedSettings]);
+
+  const isSettingsAtDefaults = useMemo(() => {
+    return (
+      settingsDraft.default_connect_timeout_ms.trim() ===
+        String(DEFAULT_TUNNEL_SETTINGS.default_connect_timeout_ms) &&
+      settingsDraft.default_idle_timeout_ms.trim() ===
+        String(DEFAULT_TUNNEL_SETTINGS.default_idle_timeout_ms) &&
+      settingsDraft.max_hop_depth.trim() === String(DEFAULT_TUNNEL_SETTINGS.max_hop_depth) &&
+      settingsDraft.global_max_streams.trim() ===
+        String(DEFAULT_TUNNEL_SETTINGS.global_max_streams) &&
+      settingsDraft.drain_timeout_ms.trim() === String(DEFAULT_TUNNEL_SETTINGS.drain_timeout_ms) &&
+      settingsDraft.auto_upgrade_site_proxy === DEFAULT_TUNNEL_SETTINGS.auto_upgrade_site_proxy
+    );
+  }, [settingsDraft]);
+
+  const commitSettingBlur = (field: keyof typeof SETTING_BOUNDS) => {
+    const { min, max } = SETTING_BOUNDS[field];
+    setSettingsDraft((prev) => ({
+      ...prev,
+      [field]: String(clampNumericDraft(prev[field], min, max, savedSettings[field])),
+    }));
+  };
+
+  const commitProxyFieldBlur = (field: keyof typeof PROXY_FIELD_BOUNDS, fallback: number) => {
+    const { min, max } = PROXY_FIELD_BOUNDS[field];
+    setForm((prev) => ({
+      ...prev,
+      [field]: String(clampNumericDraft(prev[field], min, max, fallback)),
+    }));
+  };
+
+  const handleResetSettingsDefaults = () => {
+    setSettingsError('');
+    setSettingsDraft(settingsToDraft(DEFAULT_TUNNEL_SETTINGS));
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSettingsError('');
-    if (
-      settings.default_connect_timeout_ms < 1000 ||
-      settings.default_connect_timeout_ms > 120000 ||
-      settings.default_idle_timeout_ms < 10000 ||
-      settings.default_idle_timeout_ms > 3600000 ||
-      settings.max_hop_depth < 1 ||
-      settings.max_hop_depth > 8 ||
-      settings.global_max_streams < 16 ||
-      settings.global_max_streams > 4096 ||
-      settings.drain_timeout_ms < 1000 ||
-      settings.drain_timeout_ms > 120000
-    ) {
-      setSettingsError(t('tunnel_proxies.settings_range_error'));
-      return;
-    }
+    const nextSettings: TunnelSettings = {
+      default_connect_timeout_ms: clampNumericDraft(
+        settingsDraft.default_connect_timeout_ms,
+        SETTING_BOUNDS.default_connect_timeout_ms.min,
+        SETTING_BOUNDS.default_connect_timeout_ms.max,
+        savedSettings.default_connect_timeout_ms
+      ),
+      default_idle_timeout_ms: clampNumericDraft(
+        settingsDraft.default_idle_timeout_ms,
+        SETTING_BOUNDS.default_idle_timeout_ms.min,
+        SETTING_BOUNDS.default_idle_timeout_ms.max,
+        savedSettings.default_idle_timeout_ms
+      ),
+      max_hop_depth: clampNumericDraft(
+        settingsDraft.max_hop_depth,
+        SETTING_BOUNDS.max_hop_depth.min,
+        SETTING_BOUNDS.max_hop_depth.max,
+        savedSettings.max_hop_depth
+      ),
+      global_max_streams: clampNumericDraft(
+        settingsDraft.global_max_streams,
+        SETTING_BOUNDS.global_max_streams.min,
+        SETTING_BOUNDS.global_max_streams.max,
+        savedSettings.global_max_streams
+      ),
+      drain_timeout_ms: clampNumericDraft(
+        settingsDraft.drain_timeout_ms,
+        SETTING_BOUNDS.drain_timeout_ms.min,
+        SETTING_BOUNDS.drain_timeout_ms.max,
+        savedSettings.drain_timeout_ms
+      ),
+      auto_upgrade_site_proxy: settingsDraft.auto_upgrade_site_proxy,
+    };
+    setSettingsDraft(settingsToDraft(nextSettings));
 
     setSettingsSaving(true);
     try {
-      const updated = await api.updateTunnelSettings(settings);
-      setSettings(updated);
+      const updated = await api.updateTunnelSettings(nextSettings);
+      setSavedSettings(updated);
+      setSettingsDraft(settingsToDraft(updated));
       pushToast(t('tunnel_proxies.settings_saved'), 'success');
     } catch (err) {
       setSettingsError(formatErrorHint(err));
@@ -374,7 +506,9 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
             <HugeiconsIcon icon={Route01Icon} strokeWidth={2} className="size-4 text-primary" />
             <ZhHeadingText>{t('tunnel_proxies.title')}</ZhHeadingText>
           </h2>
-          <p className="text-xs text-muted-foreground">{t('tunnel_proxies.subtitle')}</p>
+          <p className="max-w-prose text-xs leading-relaxed font-prose text-muted-foreground">
+            {t('tunnel_proxies.subtitle')}
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <Button
@@ -404,7 +538,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
         className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
         data-testid="tunnel-metrics-summary"
       >
-        <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-4">
+        <div className="flex flex-col gap-2 rounded-3xl border border-border bg-card p-4">
           <span className="text-xs text-muted-foreground">
             {t('tunnel_proxies.metrics_running')}
           </span>
@@ -412,7 +546,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
             {summary.runningCount} / {proxies.length}
           </span>
         </div>
-        <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-4">
+        <div className="flex flex-col gap-2 rounded-3xl border border-border bg-card p-4">
           <span className="text-xs text-muted-foreground">
             {t('tunnel_proxies.metrics_active_streams')}
           </span>
@@ -420,13 +554,13 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
             {summary.activeStreams}
           </span>
         </div>
-        <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-4">
+        <div className="flex flex-col gap-2 rounded-3xl border border-border bg-card p-4">
           <span className="text-xs text-muted-foreground">{t('tunnel_proxies.metrics_dials')}</span>
           <span className="font-heading text-xl font-semibold tabular-nums text-foreground">
             {summary.totalDials} ({summary.failedDials})
           </span>
         </div>
-        <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-4">
+        <div className="flex flex-col gap-2 rounded-3xl border border-border bg-card p-4">
           <span className="text-xs text-muted-foreground">
             {t('tunnel_proxies.metrics_traffic')}
           </span>
@@ -438,7 +572,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
 
       {/* Local proxy listeners list */}
       {proxies.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-border bg-card p-6">
+        <div className="rounded-4xl border border-dashed border-border bg-card p-6">
           <EmptyState
             size="card"
             data-testid="tunnel-proxies-empty"
@@ -477,7 +611,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
               <div
                 key={proxy.id}
                 data-testid={`tunnel-proxy-card-${proxy.id}`}
-                className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4"
+                className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4"
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -562,7 +696,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
 
                 <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-5">
                   <div className="flex flex-col gap-1">
-                    <span className="text-[11px] text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t('tunnel_proxies.listen_label')}
                     </span>
                     <code
@@ -573,7 +707,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     </code>
                   </div>
                   <div className="flex flex-col gap-1">
-                    <span className="text-[11px] text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t('tunnel_proxies.outlet_label')}
                     </span>
                     <span className="truncate font-medium text-foreground">
@@ -581,7 +715,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     </span>
                   </div>
                   <div className="flex flex-col gap-1">
-                    <span className="text-[11px] text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t('tunnel_proxies.streams_label')}
                     </span>
                     <span className="font-mono tabular-nums text-foreground">
@@ -589,7 +723,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     </span>
                   </div>
                   <div className="flex flex-col gap-1">
-                    <span className="text-[11px] text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t('tunnel_proxies.dials_label')}
                     </span>
                     <span className="font-mono tabular-nums text-foreground">
@@ -597,7 +731,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     </span>
                   </div>
                   <div className="flex flex-col gap-1">
-                    <span className="text-[11px] text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t('tunnel_proxies.traffic_label')}
                     </span>
                     <span className="font-mono tabular-nums text-foreground">
@@ -622,7 +756,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
 
       {/* Per-site telemetry table */}
       <section
-        className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4"
+        className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4"
         data-testid="tunnel-site-metrics-section"
       >
         <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
@@ -676,14 +810,29 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
       {/* Workspace tunnel_settings card */}
       <form
         onSubmit={(e) => void handleSaveSettings(e)}
-        className="flex flex-col gap-4 rounded-2xl border border-border bg-card p-6"
+        className="flex flex-col gap-4 rounded-4xl border border-border bg-card p-6"
         data-testid="tunnel-settings-section"
       >
         <div className="flex flex-col gap-1">
-          <h3 className="flex items-center gap-2 font-heading text-sm font-semibold text-foreground">
-            <HugeiconsIcon icon={Settings01Icon} strokeWidth={2} className="size-4 text-primary" />
-            <span>{t('tunnel_proxies.settings_title')}</span>
-          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="flex items-center gap-2 font-heading text-sm font-semibold text-foreground">
+              <HugeiconsIcon
+                icon={Settings01Icon}
+                strokeWidth={2}
+                className="size-4 text-primary"
+              />
+              <span>{t('tunnel_proxies.settings_title')}</span>
+            </h3>
+            {isSettingsDirty && (
+              <Badge
+                variant="secondary"
+                className="bg-status-warn/15 text-status-warn"
+                data-testid="tunnel-settings-unsaved-badge"
+              >
+                {t('common.unsaved_changes')}
+              </Badge>
+            )}
+          </div>
           <p className="text-xs text-muted-foreground">{t('tunnel_proxies.settings_subtitle')}</p>
         </div>
 
@@ -707,13 +856,14 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
               max={120000}
               className="font-mono"
               data-testid="tunnel-setting-connect-timeout"
-              value={String(settings.default_connect_timeout_ms)}
+              value={settingsDraft.default_connect_timeout_ms}
               onChange={(e) =>
-                setSettings((prev) => ({
+                setSettingsDraft((prev) => ({
                   ...prev,
-                  default_connect_timeout_ms: Number.parseInt(e.target.value, 10) || 0,
+                  default_connect_timeout_ms: e.target.value,
                 }))
               }
+              onBlur={() => commitSettingBlur('default_connect_timeout_ms')}
             />
           </Field>
 
@@ -729,13 +879,14 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
               max={3600000}
               className="font-mono"
               data-testid="tunnel-setting-idle-timeout"
-              value={String(settings.default_idle_timeout_ms)}
+              value={settingsDraft.default_idle_timeout_ms}
               onChange={(e) =>
-                setSettings((prev) => ({
+                setSettingsDraft((prev) => ({
                   ...prev,
-                  default_idle_timeout_ms: Number.parseInt(e.target.value, 10) || 0,
+                  default_idle_timeout_ms: e.target.value,
                 }))
               }
+              onBlur={() => commitSettingBlur('default_idle_timeout_ms')}
             />
           </Field>
 
@@ -751,13 +902,14 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
               max={8}
               className="font-mono"
               data-testid="tunnel-setting-max-hop-depth"
-              value={String(settings.max_hop_depth)}
+              value={settingsDraft.max_hop_depth}
               onChange={(e) =>
-                setSettings((prev) => ({
+                setSettingsDraft((prev) => ({
                   ...prev,
-                  max_hop_depth: Number.parseInt(e.target.value, 10) || 0,
+                  max_hop_depth: e.target.value,
                 }))
               }
+              onBlur={() => commitSettingBlur('max_hop_depth')}
             />
           </Field>
 
@@ -773,13 +925,14 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
               max={4096}
               className="font-mono"
               data-testid="tunnel-setting-global-max-streams"
-              value={String(settings.global_max_streams)}
+              value={settingsDraft.global_max_streams}
               onChange={(e) =>
-                setSettings((prev) => ({
+                setSettingsDraft((prev) => ({
                   ...prev,
-                  global_max_streams: Number.parseInt(e.target.value, 10) || 0,
+                  global_max_streams: e.target.value,
                 }))
               }
+              onBlur={() => commitSettingBlur('global_max_streams')}
             />
           </Field>
 
@@ -795,13 +948,14 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
               max={120000}
               className="font-mono"
               data-testid="tunnel-setting-drain-timeout"
-              value={String(settings.drain_timeout_ms)}
+              value={settingsDraft.drain_timeout_ms}
               onChange={(e) =>
-                setSettings((prev) => ({
+                setSettingsDraft((prev) => ({
                   ...prev,
-                  drain_timeout_ms: Number.parseInt(e.target.value, 10) || 0,
+                  drain_timeout_ms: e.target.value,
                 }))
               }
+              onBlur={() => commitSettingBlur('drain_timeout_ms')}
             />
           </Field>
 
@@ -813,9 +967,9 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
               <Switch
                 id="tunnel-setting-auto-upgrade"
                 data-testid="tunnel-setting-auto-upgrade"
-                checked={settings.auto_upgrade_site_proxy}
+                checked={settingsDraft.auto_upgrade_site_proxy}
                 onCheckedChange={(checked) =>
-                  setSettings((prev) => ({ ...prev, auto_upgrade_site_proxy: checked }))
+                  setSettingsDraft((prev) => ({ ...prev, auto_upgrade_site_proxy: checked }))
                 }
               />
               <span className="text-xs text-muted-foreground">
@@ -825,11 +979,21 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
           </Field>
         </div>
 
-        <div className="flex justify-end border-t border-border/60 pt-4">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border/60 pt-4">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={settingsSaving || isSettingsAtDefaults}
+            data-testid="tunnel-settings-reset-defaults-btn"
+            onClick={handleResetSettingsDefaults}
+          >
+            {t('common.reset_defaults')}
+          </Button>
           <Button
             type="submit"
             size="sm"
-            disabled={settingsSaving}
+            disabled={settingsSaving || !isSettingsDirty}
             data-testid="tunnel-settings-save-btn"
           >
             {settingsSaving && <Spinner data-icon="inline-start" />}
@@ -972,6 +1136,12 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     onChange={(e) =>
                       setForm((prev) => ({ ...prev, connect_timeout_ms: e.target.value }))
                     }
+                    onBlur={() =>
+                      commitProxyFieldBlur(
+                        'connect_timeout_ms',
+                        savedSettings.default_connect_timeout_ms || 15000
+                      )
+                    }
                   />
                 </Field>
                 <Field>
@@ -988,6 +1158,12 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     value={form.idle_timeout_ms}
                     onChange={(e) =>
                       setForm((prev) => ({ ...prev, idle_timeout_ms: e.target.value }))
+                    }
+                    onBlur={() =>
+                      commitProxyFieldBlur(
+                        'idle_timeout_ms',
+                        savedSettings.default_idle_timeout_ms || 300000
+                      )
                     }
                   />
                 </Field>
@@ -1006,6 +1182,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     onChange={(e) =>
                       setForm((prev) => ({ ...prev, max_concurrent_streams: e.target.value }))
                     }
+                    onBlur={() => commitProxyFieldBlur('max_concurrent_streams', 64)}
                   />
                 </Field>
               </div>
@@ -1035,15 +1212,28 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
               >
                 {t('common.cancel')}
               </Button>
-              <Button
-                type="submit"
-                size="sm"
-                disabled={submitting || !listenHostValid || !listenPortValid}
-                data-testid="tunnel-proxy-submit-btn"
+              <DisabledTooltipWrapper
+                reason={
+                  !editingProxy && outletCandidates.length === 0
+                    ? t('tunnel_proxies.field_outlet_empty')
+                    : undefined
+                }
               >
-                {submitting && <Spinner data-icon="inline-start" />}
-                {editingProxy ? t('common.save') : t('common.create')}
-              </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={
+                    submitting ||
+                    !listenHostValid ||
+                    !listenPortValid ||
+                    (!editingProxy && outletCandidates.length === 0)
+                  }
+                  data-testid="tunnel-proxy-submit-btn"
+                >
+                  {submitting && <Spinner data-icon="inline-start" />}
+                  {editingProxy ? t('common.save') : t('common.create')}
+                </Button>
+              </DisabledTooltipWrapper>
             </DialogFooter>
           </form>
         </DialogContent>
