@@ -1,11 +1,12 @@
 import { test, expect } from '@playwright/test';
-import { execFileSync, spawn, ChildProcess } from 'node:child_process';
+import { spawn, ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
+import { DESKTOP_BIN, ensureDesktopBinary } from './helpers/server';
 import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -49,19 +50,13 @@ async function waitForServer(url: string, timeoutMs = 15_000) {
 }
 
 test.beforeAll(async () => {
+  ensureDesktopBinary(DESKTOP_BIN);
   workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-e2e-feedback-'));
   const port = await getFreePort();
   baseURL = `http://127.0.0.1:${port}`;
 
-  const binPath = path.join(workspaceDir, 'noone-desktop-e2e');
-  execFileSync('go', ['build', '-tags', 'nogui', '-o', binPath, './cmd/noone-desktop'], {
-    cwd: REPO_ROOT,
-    env: { ...process.env, CGO_ENABLED: '0' },
-    stdio: 'pipe',
-  });
-
   serverProc = spawn(
-    binPath,
+    DESKTOP_BIN,
     [
       '-headless',
       '-workspace',

@@ -557,7 +557,9 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: e2e/pnpm-lock.yaml
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@v6
         with:
@@ -582,6 +584,7 @@ jobs:
       - name: Restore binary permissions and install e2e dependencies
         run: |
           chmod +x bin/noone-desktop
+          pnpm --dir frontend install --frozen-lockfile
           pnpm --dir e2e install --frozen-lockfile
 
       - name: Install Playwright browser (${{ matrix.project }})
