@@ -470,6 +470,254 @@ public static class BuiltinPluginsHarness
                     }
                     if (!plugin.Equals(new object[] { "close" })) return 43;
                 }
+                else if (path.IndexOf("DesktopScreenshot", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    argsMap = new Dictionary<string, object> { { "action", "probe" } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 100;
+                    if (!Equals(OutStr(output, "ok"), "1") || !Equals(OutStr(output, "action"), "probe") || !Equals(OutStr(output, "runtime"), "dotnet"))
+                    {
+                        Console.Error.WriteLine("desktop.screenshot probe metadata mismatch");
+                        return 101;
+                    }
+                    bool desktopSupported = Equals(OutStr(output, "supported"), "1");
+                    bool windowsHost = Path.DirectorySeparatorChar == '\\';
+                    if (!windowsHost && (desktopSupported || !Equals(OutStr(output, "reason_code"), "unsupported_platform")))
+                    {
+                        Console.Error.WriteLine("desktop.screenshot non-Windows probe expected unsupported_platform");
+                        return 102;
+                    }
+                    if (!desktopSupported && OutStr(output, "reason_code").Length == 0)
+                    {
+                        Console.Error.WriteLine("desktop.screenshot unavailable probe omitted reason_code");
+                        return 103;
+                    }
+
+                    argsMap = new Dictionary<string, object> { { "action", "invalid" } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 104;
+                    if (!Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "invalid_input"))
+                    {
+                        Console.Error.WriteLine("desktop.screenshot invalid action mismatch");
+                        return 105;
+                    }
+
+                    argsMap = new Dictionary<string, object> { { "action", "capture" }, { "allowed_roots", root } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 106;
+                    if (!Equals(OutStr(output, "ok"), "0")
+                        || !Equals(OutStr(output, "error_code"), "permission_denied")
+                        || !Equals(OutStr(output, "reason_code"), "path_required_for_allowed_roots"))
+                    {
+                        Console.Error.WriteLine("desktop.screenshot missing output_path expected permission_denied");
+                        return 107;
+                    }
+
+                    argsMap = new Dictionary<string, object> { { "action", "capture" }, { "overwrite", "not-a-boolean" } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 108;
+                    if (!Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "invalid_input"))
+                    {
+                        Console.Error.WriteLine("desktop.screenshot invalid overwrite expected invalid_input");
+                        return 109;
+                    }
+
+                    argsMap = new Dictionary<string, object> { { "action", "capture" }, { "max_inline_bytes", "0" } };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 114;
+                    if (!Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "invalid_input"))
+                    {
+                        Console.Error.WriteLine("desktop.screenshot max_inline_bytes=0 expected invalid_input");
+                        return 115;
+                    }
+
+                    string outsidePath = Path.Combine(Path.GetTempPath(), "desktop-screenshot-outside-" + Guid.NewGuid().ToString("N") + ".png");
+                    argsMap = new Dictionary<string, object>
+                    {
+                        { "action", "capture" }, { "output_path", outsidePath }, { "allowed_roots", root }
+                    };
+                    output = new Dictionary<string, object>();
+                    if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 116;
+                    if (!Equals(OutStr(output, "ok"), "0")
+                        || !Equals(OutStr(output, "error_code"), "permission_denied")
+                        || !Equals(OutStr(output, "reason_code"), "path_outside_allowed_roots"))
+                    {
+                        Console.Error.WriteLine("desktop.screenshot outside allowed_roots expected permission_denied");
+                        return 117;
+                    }
+
+                    if (windowsHost)
+                    {
+                        string tag = Guid.NewGuid().ToString("N");
+                        string victimFile = Path.Combine(root, "desktop-victim-" + tag + ".png");
+                        string fileLink = Path.Combine(root, "desktop-file-link-" + tag + ".png");
+                        string realDir = Path.Combine(root, "desktop-real-dir-" + tag);
+                        string dirLink = Path.Combine(root, "desktop-dir-link-" + tag);
+                        string rootLink = Path.Combine(root, "desktop-root-link-" + tag);
+                        string dirJunction = Path.Combine(root, "desktop-dir-junction-" + tag);
+                        string rootJunction = Path.Combine(root, "desktop-root-junction-" + tag);
+                        File.WriteAllBytes(victimFile, new byte[] { 1, 2, 3 });
+                        Directory.CreateDirectory(realDir);
+                        try
+                        {
+                            bool dirJunctionCreated = CreateWindowsJunction(dirJunction, realDir);
+                            if (!dirJunctionCreated)
+                            {
+                                Console.Error.WriteLine("desktop.screenshot failed to create NTFS junction for directory assertion");
+                                return 124;
+                            }
+                            argsMap = new Dictionary<string, object>
+                            {
+                                { "action", "capture" }, { "output_path", Path.Combine(dirJunction, "shot.png") },
+                                { "allowed_roots", root }
+                            };
+                            output = new Dictionary<string, object>();
+                            if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 125;
+                            if (!Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "permission_denied"))
+                            {
+                                Console.Error.WriteLine("desktop.screenshot NTFS junction parent expected permission_denied");
+                                return 126;
+                            }
+
+                            bool rootJunctionCreated = CreateWindowsJunction(rootJunction, root);
+                            if (!rootJunctionCreated)
+                            {
+                                Console.Error.WriteLine("desktop.screenshot failed to create NTFS junction for allowed_roots assertion");
+                                return 127;
+                            }
+                            argsMap = new Dictionary<string, object>
+                            {
+                                { "action", "capture" }, { "output_path", Path.Combine(root, "desktop-junction-root-shot-" + tag + ".png") },
+                                { "allowed_roots", rootJunction }
+                            };
+                            output = new Dictionary<string, object>();
+                            if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 128;
+                            if (!Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "permission_denied"))
+                            {
+                                Console.Error.WriteLine("desktop.screenshot NTFS junction allowed_root expected permission_denied");
+                                return 129;
+                            }
+
+                            bool fileLinkCreated = false;
+                            try
+                            {
+                                File.CreateSymbolicLink(fileLink, victimFile);
+                                fileLinkCreated = true;
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.Error.WriteLine("Skipped desktop.screenshot file reparse assertion: " + ex.Message);
+                            }
+                            if (fileLinkCreated)
+                            {
+                                argsMap = new Dictionary<string, object>
+                                {
+                                    { "action", "capture" }, { "output_path", fileLink },
+                                    { "overwrite", "1" }, { "allowed_roots", root }
+                                };
+                                output = new Dictionary<string, object>();
+                                if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 118;
+                                if (!Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "permission_denied"))
+                                {
+                                    Console.Error.WriteLine("desktop.screenshot file reparse point expected permission_denied");
+                                    return 119;
+                                }
+                            }
+
+                            bool dirLinkCreated = false;
+                            try
+                            {
+                                Directory.CreateSymbolicLink(dirLink, realDir);
+                                dirLinkCreated = true;
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.Error.WriteLine("Skipped desktop.screenshot directory reparse assertion: " + ex.Message);
+                            }
+                            if (dirLinkCreated)
+                            {
+                                argsMap = new Dictionary<string, object>
+                                {
+                                    { "action", "capture" }, { "output_path", Path.Combine(dirLink, "shot.png") },
+                                    { "allowed_roots", root }
+                                };
+                                output = new Dictionary<string, object>();
+                                if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 120;
+                                if (!Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "permission_denied"))
+                                {
+                                    Console.Error.WriteLine("desktop.screenshot directory reparse point expected permission_denied");
+                                    return 121;
+                                }
+                            }
+
+                            bool rootLinkCreated = false;
+                            try
+                            {
+                                Directory.CreateSymbolicLink(rootLink, root);
+                                rootLinkCreated = true;
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.Error.WriteLine("Skipped desktop.screenshot allowed root reparse assertion: " + ex.Message);
+                            }
+                            if (rootLinkCreated)
+                            {
+                                argsMap = new Dictionary<string, object>
+                                {
+                                    { "action", "capture" }, { "output_path", Path.Combine(root, "desktop-root-shot-" + tag + ".png") },
+                                    { "allowed_roots", rootLink }
+                                };
+                                output = new Dictionary<string, object>();
+                                if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 122;
+                                if (!Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "permission_denied"))
+                                {
+                                    Console.Error.WriteLine("desktop.screenshot allowed root reparse point expected permission_denied");
+                                    return 123;
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            try { File.Delete(fileLink); } catch { }
+                            try { Directory.Delete(dirLink); } catch { }
+                            try { Directory.Delete(rootLink); } catch { }
+                            try { Directory.Delete(dirJunction); } catch { }
+                            try { Directory.Delete(rootJunction); } catch { }
+                        }
+                    }
+
+                    if (desktopSupported)
+                    {
+                        string capturePath = Path.Combine(root, "desktop_" + Path.GetFileNameWithoutExtension(path) + ".png");
+                        argsMap = new Dictionary<string, object>
+                        {
+                            { "action", "capture" }, { "target", "primary" }, { "output_path", capturePath },
+                            { "overwrite", "1" }, { "inline", "1" }, { "allowed_roots", root }
+                        };
+                        output = new Dictionary<string, object>();
+                        if (!plugin.Equals(new object[] { "exec", argsMap, output }))
+                        {
+                            Console.Error.WriteLine("desktop.screenshot capture failed: " + OutStr(output, "error_code") + " " + OutStr(output, "error_message"));
+                            return 110;
+                        }
+                        if (!Equals(OutStr(output, "ok"), "1") || !File.Exists(capturePath))
+                        {
+                            Console.Error.WriteLine("desktop.screenshot capture did not produce file");
+                            return 111;
+                        }
+                        byte[] png = File.ReadAllBytes(capturePath);
+                        if (png.Length < 8 || png[0] != 0x89 || png[1] != 0x50 || png[2] != 0x4E || png[3] != 0x47)
+                        {
+                            Console.Error.WriteLine("desktop.screenshot capture file is not PNG");
+                            return 112;
+                        }
+                        if (OutStr(output, "sha256").Length != 64 || OutStr(output, "mime_type") != "image/png")
+                        {
+                            Console.Error.WriteLine("desktop.screenshot capture metadata mismatch");
+                            return 113;
+                        }
+                    }
+                }
                 else
                 {
                     argsMap = new Dictionary<string, object> { { "cmd", "printf nested-dotnet" }, { "cwd", root }, { "timeout_ms", 5000 } };
@@ -1209,6 +1457,28 @@ public static class BuiltinPluginsHarness
             }
         }
         return ~crc;
+    }
+
+    private static bool CreateWindowsJunction(string linkPath, string targetDir)
+    {
+        try
+        {
+            using (var proc = new System.Diagnostics.Process())
+            {
+                proc.StartInfo.FileName = "cmd.exe";
+                proc.StartInfo.Arguments = "/c mklink /J \"" + linkPath + "\" \"" + targetDir + "\"";
+                proc.StartInfo.UseShellExecute = false;
+                proc.StartInfo.RedirectStandardOutput = true;
+                proc.StartInfo.RedirectStandardError = true;
+                proc.Start();
+                proc.WaitForExit(15000);
+                return proc.ExitCode == 0 && Directory.Exists(linkPath);
+            }
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private sealed class Sink

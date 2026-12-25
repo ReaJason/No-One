@@ -31,6 +31,7 @@ import (
 	"noone/internal/comm/traffic"
 	"noone/internal/comm/tunnel"
 	"noone/internal/dbmanager"
+	"noone/internal/desktopscreenshot"
 	"noone/internal/dotnetcontainer"
 	"noone/internal/dotnetgen"
 	"noone/internal/fsmanager"
@@ -2630,6 +2631,22 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusInternalServerError
 		}
 		writeErrCode(w, status, fe.Code, fe.Message)
+		return
+	}
+	if dse, ok := errors.AsType[*desktopscreenshot.Error](err); ok {
+		status := http.StatusBadRequest
+		switch dse.Code {
+		case desktopscreenshot.CodeUnsupportedRuntime, desktopscreenshot.CodeUnsupportedPlatform, desktopscreenshot.CodePermissionDenied:
+			status = http.StatusForbidden
+		}
+		body := map[string]any{
+			"error_code":    dse.Code,
+			"error_message": dse.Message,
+		}
+		if dse.ReasonCode != "" {
+			body["reason_code"] = dse.ReasonCode
+		}
+		writeJSON(w, status, body)
 		return
 	}
 	if ce, ok := errors.AsType[*cmdexec.Error](err); ok {

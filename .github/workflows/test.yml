@@ -457,9 +457,19 @@ jobs:
             frontend/pnpm-lock.yaml
             e2e/pnpm-lock.yaml
 
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '8.0.x'
+
+      - name: Install PHP CLI and sqlite3 (Linux)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends php-cli sqlite3
 
       - name: Install frontend and e2e dependencies
         run: |
@@ -491,6 +501,7 @@ jobs:
             --retries=1 \
             tests/cached-replay.spec.ts \
             tests/database.spec.ts \
+            tests/desktop-screenshot.spec.ts \
             tests/dev-browser-entry.spec.ts \
             tests/dotnet-profiles.spec.ts \
             tests/dotnetgen-container.spec.ts \
@@ -519,6 +530,83 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: e2e-headless-${{ matrix.project }}-results
+          path: e2e/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  e2e-desktop-screenshot-graphical:
+    name: e2e (Linux Xorg desktop screenshot)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: |
+            frontend/pnpm-lock.yaml
+            e2e/pnpm-lock.yaml
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install Xorg dummy display and runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            php-cli \
+            sqlite3 \
+            xserver-xorg-core \
+            xserver-xorg-video-dummy \
+            x11-xserver-utils
+
+      - name: Install frontend and e2e dependencies
+        run: |
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir e2e install --frozen-lockfile
+
+      - name: Build frontend and headless binary
+        run: |
+          pnpm --dir frontend build
+          CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
+
+      - name: Install Playwright Chromium
+        timeout-minutes: 15
+        run: pnpm --dir e2e exec playwright install --with-deps chromium
+
+      - name: Run Linux Xorg desktop screenshot specs
+        timeout-minutes: 20
+        env:
+          DESKTOP_SCREENSHOT_E2E_GRAPHICAL: '1'
+        run: |
+          ./scripts/with-desktop-screenshot-xorg.sh -- \
+            pnpm --dir e2e exec playwright test \
+              --config playwright.headless.config.ts \
+              --project=chromium \
+              --grep @graphical \
+              tests/desktop-screenshot.spec.ts
+
+      - name: Upload Playwright failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-desktop-screenshot-graphical-results
           path: e2e/test-results/
           if-no-files-found: ignore
           retention-days: 7

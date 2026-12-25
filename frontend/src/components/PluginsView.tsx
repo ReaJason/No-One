@@ -32,6 +32,7 @@ import {
   getCustomPlugins,
   getExtensionPlugins,
   isExtensionPluginId,
+  unsupportedReasonKey,
 } from '@/components/plugins/pluginCatalog';
 import type { PluginFormSubmitPayload } from '@/components/plugins/pluginForm';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -63,7 +64,7 @@ import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useI18n } from '@/lib/i18n';
 import { formatLocalDateTime } from '@/lib/time';
-import { isSiteNonBodyCarrier } from '@/lib/trafficProfile';
+import { isSiteNonBodyCarrier, isSiteNonBodyResponseCarrier } from '@/lib/trafficProfile';
 import type {
   PluginActionHistoryEntry,
   PluginExecResponse,
@@ -149,7 +150,7 @@ export const PluginsView: React.FC<Props> = ({
 
   const loadPluginsCache = useCallback(async () => {
     try {
-      const cache = await api.getSitePluginsCache(site.id);
+      const cache = await api.getSitePluginsCache(site.id, { includeResponse: 'none' });
       setActionHistory(cache.history ?? []);
       if (cache.snapshot) {
         setCachedSnapshotAt(cache.snapshot.cached_at);
@@ -213,10 +214,7 @@ export const PluginsView: React.FC<Props> = ({
     };
   }, [loadPlugins]);
 
-  const extensionPlugins = useMemo(
-    () => getExtensionPlugins(data).filter((item) => item.supported),
-    [data]
-  );
+  const extensionPlugins = useMemo(() => getExtensionPlugins(data), [data]);
   const customPlugins = useMemo(() => getCustomPlugins(data, actionHistory), [data, actionHistory]);
 
   useEffect(() => {
@@ -298,7 +296,9 @@ export const PluginsView: React.FC<Props> = ({
 
   const isEphemeral = data?.cache_mode === 'ephemeral';
   const nonBodyCarrier = isSiteNonBodyCarrier(site);
+  const nonBodyResponseCarrier = isSiteNonBodyResponseCarrier(site);
   const requestCarrierType = site.traffic_profile?.request.carrier.type || '';
+  const responseCarrierType = site.traffic_profile?.response.carrier.type || '';
 
   async function handleUnload(pluginId: string) {
     setBusyKey(`unload:${pluginId}`);
@@ -586,6 +586,15 @@ export const PluginsView: React.FC<Props> = ({
         </Alert>
       )}
 
+      {nonBodyResponseCarrier && (
+        <Alert variant="warning" data-testid="plugins-desktop-non-body-response-warning">
+          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+          <AlertDescription>
+            {t('plugins.desktop_non_body_response_warning', { carrier: responseCarrierType })}
+          </AlertDescription>
+        </Alert>
+      )}
+
       {error && data && <ErrorFeedbackPanel error={error} compact />}
 
       {offlineCachedMode && cachedSnapshotAt && (
@@ -705,12 +714,18 @@ export const PluginsView: React.FC<Props> = ({
                           <span
                             className={cn(
                               'shrink-0 rounded-sm px-2 py-1 font-mono text-3xs',
-                              item.loaded
-                                ? 'bg-status-ok-subtle text-status-ok-fg'
-                                : 'bg-muted text-muted-foreground'
+                              !item.supported
+                                ? 'bg-status-warn-subtle text-status-warn-fg'
+                                : item.loaded
+                                  ? 'bg-status-ok-subtle text-status-ok-fg'
+                                  : 'bg-muted text-muted-foreground'
                             )}
                           >
-                            {item.loaded ? t('plugins.staged') : t('plugins.not_loaded')}
+                            {!item.supported
+                              ? t('plugins.unsupported_badge')
+                              : item.loaded
+                                ? t('plugins.staged')
+                                : t('plugins.not_loaded')}
                           </span>
                         </div>
                         <code className="truncate font-mono text-2xs text-muted-foreground">
@@ -797,9 +812,18 @@ export const PluginsView: React.FC<Props> = ({
                             v{activeVersion}
                           </span>
                         )}
-                        <Badge variant={activeLoaded ? 'secondary' : 'outline'}>
-                          {activeLoaded ? t('plugins.staged') : t('plugins.not_loaded')}
-                        </Badge>
+                        {selectedExtension && !selectedExtension.supported ? (
+                          <Badge
+                            variant="secondary"
+                            className="bg-status-warn-subtle text-status-warn-fg"
+                          >
+                            {t('plugins.unsupported_badge')}
+                          </Badge>
+                        ) : (
+                          <Badge variant={activeLoaded ? 'secondary' : 'outline'}>
+                            {activeLoaded ? t('plugins.staged') : t('plugins.not_loaded')}
+                          </Badge>
+                        )}
                       </div>
                       <p className="text-xs leading-relaxed text-muted-foreground">{activeDesc}</p>
                       {(selectedExtension?.variant || activeCachedInfo) && (
@@ -817,25 +841,39 @@ export const PluginsView: React.FC<Props> = ({
                       )}
                     </div>
 
-                    {!offlineCachedMode && !isEphemeral && activeLoaded && (
-                      <Button
-                        size="xs"
-                        variant="destructive-ghost"
-                        data-testid={`unload-plugin-${selectedPluginId}`}
-                        disabled={Boolean(busyKey)}
-                        onClick={() => setUnloadTarget(selectedPluginId)}
-                      >
-                        <HugeiconsIcon
-                          icon={Delete02Icon}
-                          strokeWidth={2}
-                          data-icon="inline-start"
-                        />
-                        {t('plugins.unload')}
-                      </Button>
-                    )}
+                    {!offlineCachedMode &&
+                      !isEphemeral &&
+                      activeLoaded &&
+                      selectedExtension?.supported !== false && (
+                        <Button
+                          size="xs"
+                          variant="destructive-ghost"
+                          data-testid={`unload-plugin-${selectedPluginId}`}
+                          disabled={Boolean(busyKey)}
+                          onClick={() => setUnloadTarget(selectedPluginId)}
+                        >
+                          <HugeiconsIcon
+                            icon={Delete02Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {t('plugins.unload')}
+                        </Button>
+                      )}
                   </div>
 
-                  <div className="border-t border-border/70 pt-3">{renderSelectedForm()}</div>
+                  <div className="border-t border-border/70 pt-3">
+                    {selectedExtension && !selectedExtension.supported ? (
+                      <Alert variant="warning" data-testid="extension-plugin-unsupported">
+                        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+                        <AlertDescription>
+                          {t(unsupportedReasonKey(selectedExtension.unsupported_reason))}
+                        </AlertDescription>
+                      </Alert>
+                    ) : (
+                      renderSelectedForm()
+                    )}
+                  </div>
                 </div>
 
                 {liveRun && liveRun.pluginId === selectedPluginId && (
@@ -874,6 +912,7 @@ export const PluginsView: React.FC<Props> = ({
                   <>
                     <PluginExecutionResultCard
                       response={activeExecResult}
+                      siteId={site.id}
                       onOpenPathInFiles={onOpenPathInFiles}
                     />
                     {activeExecResult.logs && activeExecResult.logs.length > 0 && (
@@ -910,9 +949,11 @@ export const PluginsView: React.FC<Props> = ({
 
             <PluginActionHistoryList
               entries={visibleHistory}
+              siteId={site.id}
               hasSelectedPlugin={Boolean(selectedPluginId)}
               scope={historyScope}
               onScopeChange={setHistoryScope}
+              onOpenPathInFiles={onOpenPathInFiles}
             />
           </div>
         </div>

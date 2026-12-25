@@ -17,6 +17,7 @@ import type { PluginRunLogEntry } from '@/types';
 const PHASE_KEYS: Record<string, I18nKey> = {
   prepare: 'plugins.runlog_phase_prepare',
   artifact: 'plugins.runlog_phase_artifact',
+  carrier: 'plugins.runlog_phase_carrier',
   dispatch: 'plugins.runlog_phase_dispatch',
   response: 'plugins.runlog_phase_response',
   complete: 'plugins.runlog_phase_complete',
@@ -177,7 +178,7 @@ export const PluginLiveRunStatus: React.FC<LiveProps> = ({ pluginId, startedAtMs
 // A small helper shared by history detail expansion. Response logs are present
 // on successful invokes; failed invokes keep their run_log in request.
 export function extractPluginRunLogs(
-  response: Record<string, unknown> | undefined,
+  response: Record<string, unknown> | null | undefined,
   request: Record<string, unknown> | undefined
 ): { logs: PluginRunLogEntry[]; runId?: string; status?: string; startedAt?: string } {
   const responseLogs = Array.isArray(response?.logs) ? (response.logs as PluginRunLogEntry[]) : [];

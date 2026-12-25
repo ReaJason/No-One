@@ -24,6 +24,7 @@ export const EXTENSION_PLUGIN_IDS = [
   'java.shiro_key',
   'java.bytecode',
   'archive.pack',
+  'desktop.screenshot',
   'net.http_download',
 ] as const;
 
@@ -61,6 +62,12 @@ export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMet
     descKey: 'plugins.ext_archive_desc',
     defaultTimeoutMS: 60000,
   },
+  'desktop.screenshot': {
+    id: 'desktop.screenshot',
+    titleKey: 'plugins.ext_desktop_name',
+    descKey: 'plugins.ext_desktop_desc',
+    defaultTimeoutMS: 60000,
+  },
   'net.http_download': {
     id: 'net.http_download',
     titleKey: 'plugins.ext_http_download_name',
@@ -68,6 +75,19 @@ export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMet
     defaultTimeoutMS: 30000,
   },
 };
+
+export function unsupportedReasonKey(reason?: string): I18nKey {
+  switch (reason) {
+    case 'unsupported_runtime':
+      return 'plugins.unsupported_reason_runtime';
+    case 'unsupported_platform':
+      return 'plugins.unsupported_reason_platform';
+    case 'target_os_unknown':
+      return 'plugins.unsupported_reason_os_unknown';
+    default:
+      return 'plugins.unsupported_reason_unknown';
+  }
+}
 
 export function isBuiltinSidebarPlugin(pluginId: string): boolean {
   return BUILTIN_SIDEBAR_PLUGIN_IDS.has(pluginId);

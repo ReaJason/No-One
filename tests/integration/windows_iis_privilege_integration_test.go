@@ -19,6 +19,7 @@ import (
 	"noone/internal/assets"
 	"noone/internal/cmdexec"
 	"noone/internal/diag"
+	"noone/internal/fsmanager"
 	"noone/internal/privilege"
 )
 
@@ -360,6 +361,7 @@ func runWindowsLabSite(t *testing.T, repoRoot string, site windowsLabSiteRef, re
 		t.Errorf("pre-elevation elevated command error code = %q, want %q (err=%v)", code, privilege.CodeElevationRequired, err)
 	}
 	verifyWindowsLabInternalPluginIsolation(t, ctx, env, created.ID)
+	verifyWindowsLabDesktopScreenshot(t, ctx, env, created.ID)
 
 	privilegeView, err := env.svc.GetSitePrivilege(ctx, app.AdminActor(), created.ID)
 	if err != nil {
@@ -1321,6 +1323,114 @@ func verifyWindowsLabInternalPluginIsolation(t *testing.T, ctx context.Context, 
 		if code != privilege.CodeInternalPlugin {
 			t.Errorf("generic ExecSitePlugin(%q ver=%q) error code = %q, want %q (err=%v)", request.PluginID, request.PluginVer, code, privilege.CodeInternalPlugin, err)
 		}
+	}
+}
+
+func verifyWindowsLabDesktopScreenshot(t *testing.T, ctx context.Context, env *testEnv, siteID string) {
+	t.Helper()
+	listCtx, cancelList := context.WithTimeout(ctx, 40*time.Second)
+	list, err := env.svc.ListSitePlugins(listCtx, app.AdminActor(), siteID)
+	cancelList()
+	if err != nil {
+		t.Errorf("desktop.screenshot ListSitePlugins: %v", err)
+		return
+	}
+	var descriptor *app.BuiltinPluginDescriptor
+	for i := range list.Builtins {
+		if list.Builtins[i].PluginID == assets.PluginIDDesktopScreenshot {
+			descriptor = &list.Builtins[i]
+			break
+		}
+	}
+	if descriptor == nil {
+		t.Errorf("desktop.screenshot descriptor is missing from ListSitePlugins")
+		return
+	}
+	if !descriptor.Supported || descriptor.SizeBytes <= 0 {
+		t.Errorf("desktop.screenshot descriptor is unsupported or empty: %+v", *descriptor)
+	}
+	if descriptor.Variant != "net35-windows" && descriptor.Variant != "net8-windows" {
+		t.Errorf("desktop.screenshot variant = %q, want net35-windows or net8-windows", descriptor.Variant)
+	}
+
+	loadCtx, cancelLoad := context.WithTimeout(ctx, 40*time.Second)
+	loaded, err := env.svc.LoadSitePlugin(loadCtx, app.AdminActor(), siteID, app.LoadSitePluginInput{BuiltinID: assets.PluginIDDesktopScreenshot})
+	cancelLoad()
+	if err != nil {
+		t.Errorf("desktop.screenshot LoadSitePlugin: %v", err)
+		return
+	}
+	if loaded.PluginID != assets.PluginIDDesktopScreenshot {
+		t.Errorf("desktop.screenshot LoadSitePlugin plugin_id = %q", loaded.PluginID)
+	}
+
+	probeCtx, cancelProbe := context.WithTimeout(ctx, 40*time.Second)
+	probe, err := env.svc.ExecSitePlugin(probeCtx, app.AdminActor(), siteID, app.ExecSitePluginInput{
+		BuiltinID: assets.PluginIDDesktopScreenshot,
+		Args:      map[string]string{"action": "probe"},
+	})
+	cancelProbe()
+	if err != nil {
+		t.Errorf("desktop.screenshot probe: %v", err)
+		return
+	}
+	if probe.Result["ok"] != "1" || probe.Result["action"] != "probe" || probe.Result["runtime"] != "dotnet" {
+		t.Errorf("desktop.screenshot probe result = %+v", probe.Result)
+		return
+	}
+	supported := probe.Result["supported"] == "1"
+	reasonCode := strings.TrimSpace(probe.Result["reason_code"])
+	if !supported && reasonCode == "" {
+		t.Errorf("desktop.screenshot unavailable probe omitted reason_code: %+v", probe.Result)
+	}
+
+	sessionReason := reasonCode == "session_0" ||
+		reasonCode == "non_interactive_window_station" ||
+		reasonCode == "input_desktop_unavailable" ||
+		reasonCode == "secure_desktop"
+	if sessionReason || supported {
+		captureCtx, cancelCapture := context.WithTimeout(ctx, 60*time.Second)
+		capture, captureErr := env.svc.ExecSitePlugin(captureCtx, app.AdminActor(), siteID, app.ExecSitePluginInput{
+			BuiltinID: assets.PluginIDDesktopScreenshot,
+			Args:      map[string]string{"action": "capture", "inline": "0"},
+		})
+		cancelCapture()
+		switch {
+		case captureErr != nil:
+			t.Errorf("desktop.screenshot capture: %v", captureErr)
+		case sessionReason:
+			if capture.Result["ok"] != "0" || capture.Result["error_code"] != "unsupported_session" || capture.Result["reason_code"] != reasonCode {
+				t.Errorf("desktop.screenshot capture in unavailable session = %+v, want unsupported_session/%s", capture.Result, reasonCode)
+			}
+		default:
+			if capture.Result["ok"] != "1" {
+				t.Errorf("desktop.screenshot capture failed: %+v", capture.Result)
+			} else {
+				if capture.Result["mime_type"] != "image/png" || len(capture.Result["sha256"]) != 64 || capture.Result["path"] == "" {
+					t.Errorf("desktop.screenshot capture metadata = %+v", capture.Result)
+				}
+				cleanupCtx, cancelCleanup := context.WithTimeout(ctx, 30*time.Second)
+				_, deleteErr := env.svc.FileDelete(cleanupCtx, app.AdminActor(), siteID, fsmanager.DeleteRequest{Path: capture.Result["path"]})
+				cancelCleanup()
+				if deleteErr != nil {
+					t.Errorf("desktop.screenshot cleanup %q: %v", capture.Result["path"], deleteErr)
+				}
+			}
+		}
+	}
+
+	unloadCtx, cancelUnload := context.WithTimeout(ctx, 40*time.Second)
+	unloaded, err := env.svc.UnloadSitePlugin(unloadCtx, app.AdminActor(), siteID, assets.PluginIDDesktopScreenshot)
+	cancelUnload()
+	if err != nil || unloaded.Unloaded < 1 {
+		t.Errorf("desktop.screenshot UnloadSitePlugin: resp=%+v err=%v", unloaded, err)
+	}
+
+	reloadCtx, cancelReload := context.WithTimeout(ctx, 40*time.Second)
+	reloaded, err := env.svc.LoadSitePlugin(reloadCtx, app.AdminActor(), siteID, app.LoadSitePluginInput{BuiltinID: assets.PluginIDDesktopScreenshot})
+	cancelReload()
+	if err != nil || reloaded.PluginID != assets.PluginIDDesktopScreenshot {
+		t.Errorf("desktop.screenshot reload: resp=%+v err=%v", reloaded, err)
 	}
 }
 

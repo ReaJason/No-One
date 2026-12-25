@@ -7,8 +7,10 @@ import {
   EXTENSION_PLUGIN_IDS,
   EXTENSION_PLUGIN_META,
   extractParentDirectory,
+  extractPluginResultOk,
   getExtensionPlugins,
   isExtensionDescriptor,
+  unsupportedReasonKey,
 } from './pluginCatalog.ts';
 
 function descriptor(plugin_id: string, overrides: Partial<BuiltinPluginDescriptor> = {}) {
@@ -24,7 +26,7 @@ function descriptor(plugin_id: string, overrides: Partial<BuiltinPluginDescripto
   } satisfies BuiltinPluginDescriptor;
 }
 
-test('extension plugin left catalog keeps the canonical download order before and after loading', () => {
+test('extension plugin left catalog keeps the canonical catalog order before and after loading', () => {
   const builtins = [
     descriptor('cmd.exec', { category: 'builtin', loaded: true }),
     descriptor('net.recon', { category: 'builtin', loaded: true }),
@@ -33,6 +35,7 @@ test('extension plugin left catalog keeps the canonical download order before an
     descriptor('java.shiro_key'),
     descriptor('java.bytecode'),
     descriptor('archive.pack'),
+    descriptor('desktop.screenshot'),
     descriptor('java.unknown_extension'),
   ];
   const response = {
@@ -46,6 +49,7 @@ test('extension plugin left catalog keeps the canonical download order before an
     'java.shiro_key',
     'java.bytecode',
     'archive.pack',
+    'desktop.screenshot',
     'net.http_download',
     'java.unknown_extension',
   ]);
@@ -72,6 +76,7 @@ test('extension descriptors fall back to known plugin IDs when category is missi
   assert.equal(isExtensionDescriptor(withoutCategory('java.bytecode')), true);
   assert.equal(isExtensionDescriptor(withoutCategory('java.shiro_key')), true);
   assert.equal(isExtensionDescriptor(withoutCategory('archive.pack')), true);
+  assert.equal(isExtensionDescriptor(withoutCategory('desktop.screenshot')), true);
   assert.equal(isExtensionDescriptor(withoutCategory('net.http_download')), true);
   assert.equal(isExtensionDescriptor(withoutCategory('cmd.exec')), false);
   assert.equal(isExtensionDescriptor(descriptor('cmd.exec', { category: 'builtin' })), false);
@@ -87,6 +92,15 @@ test('http download extension metadata matches its catalog contract', () => {
   });
 });
 
+test('desktop screenshot extension metadata matches its catalog contract', () => {
+  assert.deepEqual(EXTENSION_PLUGIN_META['desktop.screenshot'], {
+    id: 'desktop.screenshot',
+    titleKey: 'plugins.ext_desktop_name',
+    descKey: 'plugins.ext_desktop_desc',
+    defaultTimeoutMS: 60000,
+  });
+});
+
 test('extractParentDirectory normalizes POSIX, drive, and UNC paths', () => {
   assert.equal(extractParentDirectory('/tmp//dir/file.bin'), '/tmp/dir');
   assert.equal(extractParentDirectory('///file.bin'), '/');
@@ -95,4 +109,28 @@ test('extractParentDirectory normalizes POSIX, drive, and UNC paths', () => {
   assert.equal(extractParentDirectory('\\\\server\\share\\dir\\pkg.zip'), '\\\\server\\share\\dir');
   assert.equal(extractParentDirectory('\\\\server\\share\\pkg.zip'), '\\\\server\\share');
   assert.equal(extractParentDirectory('\\\\server\\share'), '\\\\server\\share');
+});
+
+test('unsupportedReasonKey maps known reasons and falls back to unknown', () => {
+  assert.equal(unsupportedReasonKey('unsupported_runtime'), 'plugins.unsupported_reason_runtime');
+  assert.equal(unsupportedReasonKey('unsupported_platform'), 'plugins.unsupported_reason_platform');
+  assert.equal(unsupportedReasonKey('target_os_unknown'), 'plugins.unsupported_reason_os_unknown');
+  assert.equal(unsupportedReasonKey(''), 'plugins.unsupported_reason_unknown');
+  assert.equal(unsupportedReasonKey(undefined), 'plugins.unsupported_reason_unknown');
+});
+
+test('extractPluginResultOk recognizes lazy summary failure metadata', () => {
+  assert.deepEqual(
+    extractPluginResultOk({
+      ok: '0',
+      error_code: 'capability_unavailable',
+      error_message: 'JVM is headless',
+    }),
+    {
+      ok: false,
+      errorCode: 'capability_unavailable',
+      errorMessage: 'JVM is headless',
+    }
+  );
+  assert.deepEqual(extractPluginResultOk({ ok: '1' }), { ok: true });
 });

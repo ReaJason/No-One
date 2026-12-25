@@ -290,6 +290,12 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["compress","list","extract"]},"archive":{"type":"string"},"paths":{"type":"string","description":"Newline-separated input paths"},"output":{"type":"string"},"format":{"type":"string","enum":["zip"]},"level":{"type":"integer","minimum":0,"maximum":9},"overwrite":{"type":"string"},"include_root":{"type":"string"},"page":{"type":"integer","minimum":1},"page_size":{"type":"integer","minimum":1,"maximum":1000},"filter":{"type":"string"},"max_files":{"type":"integer","minimum":0},"max_total_bytes":{"type":"integer","minimum":0},"allowed_roots":{"type":"string"}}}`,
 		},
 		{
+			PluginID: "desktop.screenshot", Version: "1.0.0",
+			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java", "dotnet"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["probe","capture"],"default":"probe"},"target":{"type":"string","enum":["primary","all","display"],"default":"primary"},"display_index":{"type":"integer","minimum":0,"maximum":32,"default":0},"output_path":{"type":"string"},"overwrite":{"type":"boolean","default":false},"inline":{"type":"boolean","default":false},"max_inline_bytes":{"type":"integer","minimum":1024,"maximum":524288,"default":262144},"allowed_roots":{"type":"string"}},"required":["action"]}`,
+		},
+		{
 			PluginID: "java.memory_dump", Version: "1.0.0",
 			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java"},

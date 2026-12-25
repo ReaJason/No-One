@@ -37,6 +37,7 @@ import (
 	"noone/internal/comm/traffic"
 	"noone/internal/comm/tunnel"
 	"noone/internal/dbmanager"
+	"noone/internal/desktopscreenshot"
 	"noone/internal/diag"
 	"noone/internal/dotnetcontainer"
 	"noone/internal/fsmanager"
@@ -330,6 +331,11 @@ func BuiltinPluginVersion(pluginID string) (string, error) {
 	return builtinPluginVersion(pluginID)
 }
 
+func isKnownBuiltinPlugin(pluginID string) bool {
+	_, err := builtinPluginVersion(pluginID)
+	return err == nil
+}
+
 func builtinPluginVersion(pluginID string) (string, error) {
 	switch pluginID {
 	case diag.DiagPluginID:
@@ -358,6 +364,8 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return dotnetcontainer.PluginVer, nil
 	case assets.PluginIDArchivePack:
 		return ArchivePackPluginVer, nil
+	case assets.PluginIDDesktopScreenshot:
+		return desktopscreenshot.PluginVer, nil
 	case assets.PluginIDMemoryDump, assets.PluginIDBytecodeLoader, assets.PluginIDShiroKey:
 		return "1.0.0", nil
 	case privilege.PluginID:
@@ -368,6 +376,89 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return dbmanager.InspectorPluginVer, nil
 	default:
 		return "", fmt.Errorf("%w: unknown builtin plugin %q", ErrInvalidInput, pluginID)
+	}
+}
+
+func desktopScreenshotTargetSupportError(runtime string, target assets.TargetProfile) error {
+	runtimeName := strings.ToLower(strings.TrimSpace(runtime))
+	switch runtimeName {
+	case "java":
+		return nil
+	case "dotnet":
+		if target.OSFamily != assets.OSWindows {
+			return desktopscreenshot.NewUnsupportedPlatform(runtime, target.OSFamily)
+		}
+		return nil
+	default:
+		return desktopscreenshot.NewUnsupportedRuntime(runtime)
+	}
+}
+
+func desktopScreenshotDescriptorUnsupportedReason(runtime string, target assets.TargetProfile) string {
+	switch strings.ToLower(strings.TrimSpace(runtime)) {
+	case "java":
+		return ""
+	case "dotnet":
+		switch target.OSFamily {
+		case assets.OSWindows:
+			return ""
+		case "":
+			return desktopscreenshot.ReasonTargetOSUnknown
+		default:
+			return desktopscreenshot.CodeUnsupportedPlatform
+		}
+	default:
+		return desktopscreenshot.CodeUnsupportedRuntime
+	}
+}
+
+func (s *Service) preflightDesktopScreenshotExec(ctx context.Context, siteID, pluginID string) error {
+	if pluginID != assets.PluginIDDesktopScreenshot {
+		return nil
+	}
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return err
+	}
+	runtimeName := strings.ToLower(strings.TrimSpace(site.Runtime))
+	if runtimeName != "java" && runtimeName != "dotnet" {
+		return desktopscreenshot.NewUnsupportedRuntime(site.Runtime)
+	}
+	target, err := s.resolveSiteTargetProfile(ctx, site, nil)
+	if err != nil {
+		return err
+	}
+	if err := desktopScreenshotTargetSupportError(site.Runtime, target); err != nil {
+		return err
+	}
+	if _, err := assets.ResolvePluginArtifact(pluginID, target); err != nil {
+		if errors.Is(err, assets.ErrUnsupportedRuntime) {
+			if targetErr := desktopScreenshotTargetSupportError(site.Runtime, target); targetErr != nil {
+				return targetErr
+			}
+			if runtimeName == "dotnet" {
+				return desktopscreenshot.NewUnsupportedPlatform(site.Runtime, target.OSFamily)
+			}
+			return desktopscreenshot.NewUnsupportedRuntime(site.Runtime)
+		}
+		return err
+	}
+	return nil
+}
+
+func effectiveSiteTrafficProfile(site *store.Site) traffic.TrafficProfile {
+	if site != nil && site.TrafficProfile != nil {
+		return site.TrafficProfile.Normalized()
+	}
+	return traffic.DefaultTrafficProfile()
+}
+
+func isNonBodyResponseCarrier(profile traffic.TrafficProfile) bool {
+	switch profile.Response.Carrier.Type {
+	case traffic.CarrierHeader, traffic.CarrierCookie:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -5988,7 +6079,8 @@ func BuiltinPluginCategory(pluginID string) string {
 		assets.PluginIDBytecodeLoader,
 		assets.PluginIDShiroKey,
 		assets.PluginIDArchivePack,
-		assets.PluginIDHTTPDownload:
+		assets.PluginIDHTTPDownload,
+		assets.PluginIDDesktopScreenshot:
 		return PluginCategoryExtension
 	default:
 		return PluginCategoryBuiltin
@@ -5996,14 +6088,15 @@ func BuiltinPluginCategory(pluginID string) string {
 }
 
 type BuiltinPluginDescriptor struct {
-	PluginID    string `json:"plugin_id"`
-	PluginVer   string `json:"plugin_ver"`
-	Category    string `json:"category"`
-	Variant     string `json:"variant,omitempty"`
-	Description string `json:"description"`
-	Supported   bool   `json:"supported"`
-	SizeBytes   int    `json:"size_bytes"`
-	Loaded      bool   `json:"loaded"`
+	PluginID          string `json:"plugin_id"`
+	PluginVer         string `json:"plugin_ver"`
+	Category          string `json:"category"`
+	Variant           string `json:"variant,omitempty"`
+	Description       string `json:"description"`
+	Supported         bool   `json:"supported"`
+	UnsupportedReason string `json:"unsupported_reason,omitempty"`
+	SizeBytes         int    `json:"size_bytes"`
+	Loaded            bool   `json:"loaded"`
 	// ArgsSchema drives typed, conditional plugin forms and local argument
 	// validation. It is absent for legacy plugins that keep bespoke forms.
 	ArgsSchema []PluginArgDefinition `json:"args_schema,omitempty"`
@@ -6096,6 +6189,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
 		{dotnetcontainer.PluginID, dotnetcontainer.PluginVer, "Layered .NET IIS, ASP.NET Core, and MVC container component inspector and runtime remover"},
 		{assets.PluginIDArchivePack, ArchivePackPluginVer, "Compress, list, and safely extract ZIP archives across Java, PHP, .NET, and Node.js"},
+		{assets.PluginIDDesktopScreenshot, desktopscreenshot.PluginVer, "Probe target graphical sessions and capture desktop PNG screenshots on Java and Windows .NET"},
 		{assets.PluginIDMemoryDump, "1.0.0", "Dump the Java heap to an hprof file on the target host using HotSpotDiagnosticMXBean"},
 		{assets.PluginIDBytecodeLoader, "1.0.0", "Load supplied class bytecode and invoke a method, returning the result or exception"},
 		{assets.PluginIDShiroKey, "1.0.0", "Read the live Apache Shiro rememberMe cipher key from memory and optionally replace it"},
@@ -6115,7 +6209,19 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 			})
 			continue
 		}
-		resolvedArt, aerr := assets.ResolvePluginArtifact(sp.id, target)
+		var (
+			resolvedArt       assets.ResolvedPluginArtifact
+			aerr              error
+			unsupportedReason string
+		)
+		if sp.id == assets.PluginIDDesktopScreenshot {
+			unsupportedReason = desktopScreenshotDescriptorUnsupportedReason(site.Runtime, target)
+		}
+		if unsupportedReason == "" {
+			resolvedArt, aerr = assets.ResolvePluginArtifact(sp.id, target)
+		} else {
+			aerr = assets.ErrUnsupportedRuntime
+		}
 		if aerr != nil && !errors.Is(aerr, assets.ErrUnsupportedRuntime) {
 			s.logActivity(ctx, actor, "plugin.list", site.ID, "", "allow", errorCodeOf(aerr))
 			return nil, aerr
@@ -6127,15 +6233,16 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 			sizeBytes = len(resolvedArt.Payload)
 		}
 		builtins = append(builtins, BuiltinPluginDescriptor{
-			PluginID:    sp.id,
-			PluginVer:   sp.ver,
-			Category:    BuiltinPluginCategory(sp.id),
-			Variant:     variantID,
-			Description: sp.desc,
-			Supported:   aerr == nil,
-			SizeBytes:   sizeBytes,
-			Loaded:      loadedSet[sp.id],
-			ArgsSchema:  pluginArgsSchemaFor(sp.id),
+			PluginID:          sp.id,
+			PluginVer:         sp.ver,
+			Category:          BuiltinPluginCategory(sp.id),
+			Variant:           variantID,
+			Description:       sp.desc,
+			Supported:         unsupportedReason == "" && aerr == nil,
+			UnsupportedReason: unsupportedReason,
+			SizeBytes:         sizeBytes,
+			Loaded:            loadedSet[sp.id],
+			ArgsSchema:        pluginArgsSchemaFor(sp.id),
 		})
 	}
 
@@ -6201,6 +6308,28 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 		s.logActivity(ctx, actor, "plugin.load", siteID, dotnetcontainer.PluginID, "deny", errorCodeOf(err))
 		return nil, err
 	}
+	if bid == "" && strings.TrimSpace(in.PayloadBase64) == "" && isKnownBuiltinPlugin(pid) {
+		bid = pid
+	}
+	if bid != "" {
+		if preErr := s.preflightDesktopScreenshotExec(ctx, siteID, bid); preErr != nil {
+			pluginVer, _ := builtinPluginVersion(bid)
+			loadParams := map[string]any{
+				"plugin_id":  bid,
+				"plugin_ver": pluginVer,
+				"builtin_id": bid,
+			}
+			s.recordPluginActionHistory(siteID, "load", bid, pluginVer, 0, loadParams, nil, preErr)
+			s.logActivityWithDetails(ctx, actor, "plugin.load", siteID, bid, "deny", errorCodeOf(preErr), &store.ActivityDetails{
+				Summary:    "Plugin load unsupported for target",
+				Params:     loadParams,
+				TargetPath: bid,
+				Result:     errorResultDetails(preErr),
+				HighRisk:   true,
+			})
+			return nil, preErr
+		}
+	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
 	if err != nil {
 		s.logActivity(ctx, actor, "plugin.load", siteID, "", "deny", errorCodeOf(err))
@@ -6220,6 +6349,12 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 				return nil, err
 			}
 			if errors.Is(err, assets.ErrUnsupportedRuntime) {
+				if bid == assets.PluginIDDesktopScreenshot {
+					if targetErr := desktopScreenshotTargetSupportError(site.Runtime, assets.TargetProfile{}); targetErr != nil {
+						return nil, targetErr
+					}
+					return nil, desktopscreenshot.NewUnsupportedPlatform(site.Runtime, "")
+				}
 				return nil, fmt.Errorf("%w: builtin %s not supported for runtime %s", ErrInvalidInput, bid, site.Runtime)
 			}
 			return nil, err
@@ -6433,13 +6568,16 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		return nil, err
 	}
 	var payload []byte
+	rawPayload := strings.TrimSpace(in.PayloadBase64)
 	if bid == "" {
-		if rawB64 := strings.TrimSpace(in.PayloadBase64); rawB64 != "" {
+		if rawPayload != "" {
 			var err error
-			payload, err = base64.StdEncoding.DecodeString(rawB64)
+			payload, err = base64.StdEncoding.DecodeString(rawPayload)
 			if err != nil {
 				return nil, fmt.Errorf("%w: invalid payload_base64", ErrInvalidInput)
 			}
+		} else if isKnownBuiltinPlugin(pid) {
+			bid = pid
 		}
 	}
 	hasInlinePayload := len(payload) > 0
@@ -6500,6 +6638,69 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		return nil, normErr
 	}
 	in.Args = normalizedArgs
+	recordRejectedExec := func(targetPath, summary string, authScope *store.ActivityAuthScope, extraParams map[string]any, rejErr error) {
+		params := map[string]any{
+			"builtin_id": bid,
+			"plugin_id":  pid,
+			"plugin_ver": pluginVer,
+			"arg_keys":   sortedMapKeys(in.Args),
+			"run_id":     trace.runID,
+		}
+		maps.Copy(params, extraParams)
+		s.recordPluginActionHistory(siteID, "exec", pid, pluginVer, 0, map[string]any{
+			"plugin_id":  pid,
+			"plugin_ver": pluginVer,
+			"builtin_id": bid,
+			"args":       in.Args,
+			"cache":      effectiveCache,
+			"timeout_ms": timeoutMS,
+			"run_id":     trace.runID,
+			"run_log":    trace.logs(),
+		}, nil, rejErr)
+		s.logActivityWithDetails(ctx, actor, "plugin.exec", siteID, targetPath, "deny", errorCodeOf(rejErr), &store.ActivityDetails{
+			Summary:    summary,
+			Params:     params,
+			TargetPath: targetPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(rejErr),
+			HighRisk:   true,
+		})
+	}
+	if bid != "" {
+		if preErr := s.preflightDesktopScreenshotExec(ctx, siteID, bid); preErr != nil {
+			trace.add("error", "error", "Plugin execution rejected before target dispatch", map[string]any{
+				"builtin_id":    bid,
+				"error_code":    errorCodeOf(preErr),
+				"error_message": preErr.Error(),
+			})
+			recordRejectedExec(pid, "Plugin execution unsupported for target", nil, nil, preErr)
+			return nil, preErr
+		}
+	}
+	if bid == assets.PluginIDDesktopScreenshot {
+		allowedRoots := desktopscreenshot.ParseAllowedRoots(in.Args["allowed_roots"])
+		if pathErr := desktopscreenshot.ValidateCaptureAllowedRoots(in.Args["action"], in.Args["output_path"], allowedRoots); pathErr != nil {
+			trace.add("error", "error", "Desktop screenshot path rejected before target dispatch", map[string]any{
+				"builtin_id":    bid,
+				"error_code":    errorCodeOf(pathErr),
+				"reason_code":   desktopscreenshot.ReasonCodeOf(pathErr),
+				"error_message": pathErr.Error(),
+			})
+			outputPath := strings.TrimSpace(in.Args["output_path"])
+			recordRejectedExec(
+				outputPath,
+				"Desktop screenshot path rejected by allowed_roots boundary",
+				s.buildActivityAuthScope(ctx, actor, siteID, ScopePluginManage, allowedRoots),
+				map[string]any{
+					"output_path":   outputPath,
+					"reason_code":   desktopscreenshot.ReasonCodeOf(pathErr),
+					"error_message": pathErr.Error(),
+				},
+				pathErr,
+			)
+			return nil, pathErr
+		}
+	}
 	execParams := map[string]any{
 		"plugin_id":     pid,
 		"plugin_ver":    pluginVer,
@@ -6545,7 +6746,15 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		payload, entry, pluginVer, variantID, err = s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, bid)
 		if err != nil {
 			if errors.Is(err, assets.ErrUnsupportedRuntime) {
-				err = fmt.Errorf("%w: builtin %s not supported for runtime %s", ErrInvalidInput, bid, site.Runtime)
+				if bid == assets.PluginIDDesktopScreenshot {
+					if targetErr := desktopScreenshotTargetSupportError(site.Runtime, assets.TargetProfile{}); targetErr != nil {
+						err = targetErr
+					} else {
+						err = desktopscreenshot.NewUnsupportedPlatform(site.Runtime, "")
+					}
+				} else {
+					err = fmt.Errorf("%w: builtin %s not supported for runtime %s", ErrInvalidInput, bid, site.Runtime)
+				}
 			}
 			trace.add("error", "error", "Failed to resolve builtin plugin artifact", map[string]any{
 				"builtin_id":    bid,
@@ -6585,6 +6794,19 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 			"variant":       variantID,
 			"payload_bytes": len(payload),
 			"builtin_id":    bid,
+		})
+	}
+
+	nonBodyInlineForced := false
+	if bid == assets.PluginIDDesktopScreenshot &&
+		strings.EqualFold(strings.TrimSpace(in.Args["action"]), "capture") &&
+		isNonBodyResponseCarrier(effectiveSiteTrafficProfile(site)) {
+		in.Args = maps.Clone(in.Args)
+		in.Args["inline"] = "0"
+		nonBodyInlineForced = true
+		trace.add("carrier", "info", "Non-body response carrier forces inline capture off", map[string]any{
+			"response_carrier": effectiveSiteTrafficProfile(site).Response.Carrier.Type,
+			"inline":           "0",
 		})
 	}
 
@@ -6677,13 +6899,31 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 			outMap[key] = string(raw)
 		}
 	}
-	trace.add("response", "success", "Received response from target", map[string]any{
+	if nonBodyInlineForced && outMap["ok"] == "1" {
+		outMap["inline_included"] = "0"
+		outMap["inline_skipped_reason"] = "non_body_response_carrier"
+		delete(outMap, "image_base64")
+	}
+	responseLog := map[string]any{
 		"runtime":     resp.Runtime,
 		"cache_hit":   resp.CacheHit,
 		"duration_ms": resp.DurationMS,
 		"result_keys": sortedMapKeys(outMap),
-		"result":      outMap,
-	})
+	}
+	if bid == assets.PluginIDDesktopScreenshot && outMap["image_base64"] != "" {
+		// Avoid duplicating large inline PNG Base64 inside logs; the verbatim image_base64 remains in Result.
+		logResult := make(map[string]string, len(outMap)-1)
+		for k, v := range outMap {
+			if k == "image_base64" {
+				continue
+			}
+			logResult[k] = v
+		}
+		responseLog["result"] = logResult
+	} else {
+		responseLog["result"] = outMap
+	}
+	trace.add("response", "success", "Received response from target", responseLog)
 	trace.add("complete", "success", "Plugin invocation completed", map[string]any{
 		"duration_ms": resp.DurationMS,
 	})
@@ -6729,6 +6969,8 @@ func builtinPluginExecDefaultTimeoutMS(pluginID string) uint32 {
 	case assets.PluginIDHTTPDownload:
 		return 30000
 	case assets.PluginIDArchivePack:
+		return 60000
+	case assets.PluginIDDesktopScreenshot:
 		return 60000
 	case assets.PluginIDMemoryDump:
 		return 180000
@@ -7211,6 +7453,12 @@ func errorCodeOf(err error) string {
 	}
 	if fe, ok := errors.AsType[*fsmanager.Error](err); ok {
 		if code := strings.TrimSpace(fe.Code); code != "" {
+			return code
+		}
+		return "error"
+	}
+	if de, ok := errors.AsType[*desktopscreenshot.Error](err); ok {
+		if code := strings.TrimSpace(de.Code); code != "" {
 			return code
 		}
 		return "error"

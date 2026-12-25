@@ -293,6 +293,90 @@ func httpDownloadArgsSchema() []PluginArgDefinition {
 	}
 }
 
+func desktopScreenshotArgsSchema() []PluginArgDefinition {
+	return []PluginArgDefinition{
+		{
+			Key:         "action",
+			Type:        PluginArgTypeSelect,
+			Label:       "plugins.schema.desktop_action",
+			Description: "plugins.schema.desktop_action_desc",
+			Required:    true,
+			Default:     "probe",
+			Options: []PluginArgOption{
+				{Value: "probe", Label: "plugins.schema.desktop_action_probe"},
+				{Value: "capture", Label: "plugins.schema.desktop_action_capture"},
+			},
+		},
+		{
+			Key:         "target",
+			Type:        PluginArgTypeSelect,
+			Label:       "plugins.schema.desktop_target",
+			Description: "plugins.schema.desktop_target_desc",
+			Default:     "primary",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"capture"}}},
+			Options: []PluginArgOption{
+				{Value: "primary", Label: "plugins.schema.desktop_target_primary"},
+				{Value: "all", Label: "plugins.schema.desktop_target_all"},
+				{Value: "display", Label: "plugins.schema.desktop_target_display"},
+			},
+		},
+		{
+			Key:         "display_index",
+			Type:        PluginArgTypeNumber,
+			Label:       "plugins.schema.desktop_display_index",
+			Description: "plugins.schema.desktop_display_index_desc",
+			Default:     "0",
+			Required:    true,
+			Minimum:     pluginArgNumber(0),
+			Maximum:     pluginArgNumber(32),
+			Step:        pluginArgNumber(1),
+			Integer:     true,
+			VisibleWhen: []PluginArgVisibility{
+				{Key: "action", Equals: []string{"capture"}},
+				{Key: "target", Equals: []string{"display"}},
+			},
+		},
+		{
+			Key:         "output_path",
+			Type:        PluginArgTypeString,
+			Label:       "plugins.schema.desktop_output_path",
+			Description: "plugins.schema.desktop_output_path_desc",
+			Placeholder: "/tmp/desktop.png",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"capture"}}},
+		},
+		{
+			Key:         "overwrite",
+			Type:        PluginArgTypeBoolean,
+			Label:       "plugins.schema.desktop_overwrite",
+			Default:     "0",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"capture"}}},
+		},
+		{
+			Key:         "inline",
+			Type:        PluginArgTypeBoolean,
+			Label:       "plugins.schema.desktop_inline",
+			Description: "plugins.schema.desktop_inline_desc",
+			Default:     "1",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"capture"}}},
+		},
+		{
+			Key:         "max_inline_bytes",
+			Type:        PluginArgTypeNumber,
+			Label:       "plugins.schema.desktop_max_inline_bytes",
+			Description: "plugins.schema.desktop_max_inline_bytes_desc",
+			Default:     "262144",
+			Minimum:     pluginArgNumber(1024),
+			Maximum:     pluginArgNumber(524288),
+			Step:        pluginArgNumber(1),
+			Integer:     true,
+			VisibleWhen: []PluginArgVisibility{
+				{Key: "action", Equals: []string{"capture"}},
+				{Key: "inline", Equals: []string{"1"}},
+			},
+		},
+	}
+}
+
 // pluginArgsSchemaFor returns the declarative argument schema for built-in plugins
 // that support schema-driven rendering. Plugins without an entry retain their
 // bespoke form or the generic key/value custom-argument fallback.
@@ -302,6 +386,8 @@ func pluginArgsSchemaFor(pluginID string) []PluginArgDefinition {
 		return archivePackArgsSchema()
 	case assets.PluginIDHTTPDownload:
 		return httpDownloadArgsSchema()
+	case assets.PluginIDDesktopScreenshot:
+		return desktopScreenshotArgsSchema()
 	default:
 		return nil
 	}

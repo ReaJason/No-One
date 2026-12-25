@@ -328,6 +328,21 @@ async function reqBlobResponse(path: string): Promise<{ blob: Blob; headers: Hea
   return { blob: await res.blob(), headers: res.headers };
 }
 
+async function fetchSiteFileBlob(
+  siteId: string,
+  remotePath: string
+): Promise<{ blob: Blob; filename: string; contentType?: string }> {
+  const q = new URLSearchParams({ path: remotePath });
+  const { blob, headers } = await reqBlobResponse(
+    sitePath(siteId, `/files/download?${q.toString()}`)
+  );
+  return {
+    blob,
+    filename: getRemoteBaseName(remotePath),
+    contentType: headers.get('content-type') || undefined,
+  };
+}
+
 function buildActivityQuery(params?: ActivityListParams): URLSearchParams {
   const q = new URLSearchParams();
   if (params?.limit !== undefined) q.set('limit', String(params.limit));
@@ -1002,13 +1017,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ path: remotePath, save_as: saveAs }),
     }),
+  fileDownloadBlob: (siteId: string, remotePath: string) => fetchSiteFileBlob(siteId, remotePath),
   fileDownloadBrowser: async (siteId: string, remotePath: string): Promise<SaveFileResult> => {
-    const q = new URLSearchParams({ path: remotePath });
-    const { blob, headers } = await reqBlobResponse(
-      sitePath(siteId, `/files/download?${q.toString()}`)
-    );
-    const filename = getRemoteBaseName(remotePath);
-    return saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
+    const { blob, filename, contentType } = await fetchSiteFileBlob(siteId, remotePath);
+    return saveBlobWithPicker(filename, blob, contentType);
   },
   fileDelete: (siteId: string, path: string, recursive: boolean) =>
     req<FsDeleteResponse>(sitePath(siteId, '/files/delete'), {
@@ -1158,15 +1170,23 @@ export const api = {
     filename: string,
     options?: { autoTrigger?: boolean }
   ): Promise<{ status: 'saved' | 'canceled'; path?: string }> => {
+    let skipDesktopBridge = false;
     if (isDesktopRuntime()) {
-      const res = await req<{ saved: boolean; canceled: boolean; path?: string }>(
-        sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}/save-desktop`),
-        { method: 'POST' }
-      );
-      if (res.canceled || !res.saved) {
-        return { status: 'canceled' };
+      try {
+        const res = await req<{ saved: boolean; canceled: boolean; path?: string }>(
+          sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}/save-desktop`),
+          { method: 'POST' }
+        );
+        if (res.canceled || !res.saved) {
+          return { status: 'canceled' };
+        }
+        return { status: 'saved', path: res.path };
+      } catch (err) {
+        if (!(err instanceof ApiError && err.code === 'desktop_unavailable')) {
+          throw err;
+        }
+        skipDesktopBridge = true;
       }
-      return { status: 'saved', path: res.path };
     }
     const { blob, headers } = await reqBlobResponse(
       sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}/artifact`)
@@ -1177,6 +1197,7 @@ export const api = {
       headers.get('content-type') || undefined,
       {
         preferAnchorFallback: Boolean(options?.autoTrigger),
+        skipDesktopBridge,
       }
     );
   },
@@ -1651,10 +1672,27 @@ export const api = {
     req<{ cleared: number }>(sitePath(siteId, '/http-downloads/clear'), { method: 'POST' }),
 
   listSitePlugins: (siteId: string) => req<SitePluginsResponse>(sitePath(siteId, '/plugins')),
-  getSitePluginsCache: (siteId: string, limit?: number) =>
-    req<SitePluginsCacheResponse>(
-      sitePath(siteId, `/plugins/cache${limit ? `?limit=${limit}` : ''}`)
-    ),
+  getSitePluginsCache: (
+    siteId: string,
+    options?:
+      | number
+      | {
+          limit?: number;
+          entryId?: string;
+          includeResponse?: 'all' | 'latest' | 'none';
+        }
+  ) => {
+    const params = new URLSearchParams();
+    if (typeof options === 'number') {
+      if (options > 0) params.set('limit', String(options));
+    } else if (options) {
+      if (options.limit && options.limit > 0) params.set('limit', String(options.limit));
+      if (options.entryId) params.set('entry_id', options.entryId);
+      if (options.includeResponse) params.set('include_response', options.includeResponse);
+    }
+    const qs = params.toString();
+    return req<SitePluginsCacheResponse>(sitePath(siteId, `/plugins/cache${qs ? `?${qs}` : ''}`));
+  },
   loadSitePlugin: (
     siteId: string,
     body: {

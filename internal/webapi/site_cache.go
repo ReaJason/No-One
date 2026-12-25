@@ -198,7 +198,24 @@ func (s *Server) handleGetSitePluginsCache(w http.ResponseWriter, r *http.Reques
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", "limit must be a positive integer")
 		return
 	}
-	resp, err := s.app.GetSitePluginsCache(r.Context(), r.PathValue("id"), limit)
+	rawMode := strings.TrimSpace(r.URL.Query().Get("include_response"))
+	var mode store.PluginHistoryResponseMode
+	switch rawMode {
+	case "", string(store.PluginHistoryResponseAll):
+		mode = store.PluginHistoryResponseAll
+	case string(store.PluginHistoryResponseLatest):
+		mode = store.PluginHistoryResponseLatest
+	case string(store.PluginHistoryResponseNone):
+		mode = store.PluginHistoryResponseNone
+	default:
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "include_response must be one of all, latest, none")
+		return
+	}
+	resp, err := s.app.QuerySitePluginsCache(r.Context(), r.PathValue("id"), store.PluginActionHistoryQuery{
+		Limit:        limit,
+		EntryID:      strings.TrimSpace(r.URL.Query().Get("entry_id")),
+		ResponseMode: mode,
+	})
 	if err != nil {
 		writeErr(w, err)
 		return

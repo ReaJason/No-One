@@ -11,6 +11,7 @@ import {
 import { cn } from 'cn';
 
 import { formatBytes } from '@/components/diagnostics/formatters';
+import { DesktopScreenshotResult } from '@/components/plugins/DesktopScreenshotResult';
 import { extractParentDirectory, extractPluginResultOk } from '@/components/plugins/pluginCatalog';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -22,28 +23,33 @@ import type { PluginExecResponse } from '@/types';
 
 interface Props {
   response: PluginExecResponse;
+  siteId: string;
+  compact?: boolean;
   onOpenPathInFiles?: (dirPath: string) => void;
 }
 
-function parseNumericBytes(raw?: string): string {
+export function parseNumericBytes(raw?: string): string {
   if (!raw) return '-';
   const num = Number(raw);
   if (!Number.isFinite(num) || num < 0) return raw;
   return formatBytes(num);
 }
 
-function KeyValueRow({
+export function KeyValueRow({
   label,
   value,
   mono = true,
+  hideIfEmpty = false,
   onCopy,
 }: {
   label: string;
-  value: string;
+  value?: string;
   mono?: boolean;
+  hideIfEmpty?: boolean;
   onCopy?: () => void;
 }) {
   const { t } = useI18n();
+  if (hideIfEmpty && (value === undefined || value === '')) return null;
   return (
     <div className="flex items-start justify-between gap-3 border-b border-border/60 py-2 text-xs last:border-b-0">
       <span className="shrink-0 text-muted-foreground">{label}</span>
@@ -72,7 +78,12 @@ function KeyValueRow({
   );
 }
 
-export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPathInFiles }) => {
+export const PluginExecutionResultCard: React.FC<Props> = ({
+  response,
+  siteId,
+  compact = false,
+  onOpenPathInFiles,
+}) => {
   const { t } = useI18n();
   const [rawOpen, setRawOpen] = useState(false);
   const data = response.result ?? {};
@@ -85,6 +96,16 @@ export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPat
   }
 
   function renderStructuredBody() {
+    if (response.plugin_id === 'desktop.screenshot') {
+      return (
+        <DesktopScreenshotResult
+          response={response}
+          siteId={siteId}
+          onOpenPathInFiles={onOpenPathInFiles}
+        />
+      );
+    }
+
     if (!status.ok) {
       return (
         <Alert variant="destructive" data-testid="plugin-result-error">
@@ -273,7 +294,10 @@ export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPat
   return (
     <div
       data-testid="plugin-exec-result-card"
-      className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4"
+      className={cn(
+        'flex flex-col gap-3 border border-border bg-card',
+        compact ? 'rounded-xl p-3' : 'rounded-3xl p-4'
+      )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">

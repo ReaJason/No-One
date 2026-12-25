@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"noone/internal/cmdexec"
 	"noone/internal/comm/traffic"
 	"noone/internal/dbmanager"
+	"noone/internal/desktopscreenshot"
 	"noone/internal/dotnetcontainer"
 	"noone/internal/fsmanager"
 	"noone/internal/httpdownload"
@@ -531,6 +533,17 @@ type execPluginArgs struct {
 type unloadPluginArgs struct {
 	SiteID   string `json:"site_id" jsonschema:"Target site ID (requires per-site plugin:manage authorization)"`
 	PluginID string `json:"plugin_id" jsonschema:"Cached plugin ID to unload from remote memory, or '*' to unload all cached plugins"`
+}
+
+type captureDesktopArgs struct {
+	SiteID         string `json:"site_id" jsonschema:"Target Java or Windows .NET site ID (requires per-site plugin:manage authorization)"`
+	Action         string `json:"action,omitempty" jsonschema:"Action: probe (default) or capture"`
+	Target         string `json:"target,omitempty" jsonschema:"Capture target: primary (default), all, or display"`
+	DisplayIndex   *int   `json:"display_index,omitempty" jsonschema:"Display index from probe when target is display (0-32)"`
+	OutputPath     string `json:"output_path,omitempty" jsonschema:"Explicit target PNG path; omitted writes a runtime temporary file when allowed_roots is not configured"`
+	Overwrite      bool   `json:"overwrite,omitempty" jsonschema:"Allow replacing an existing regular PNG file"`
+	Inline         bool   `json:"inline,omitempty" jsonschema:"Return complete Base64 PNG data and an MCP image content block (default false)"`
+	MaxInlineBytes *int   `json:"max_inline_bytes,omitempty" jsonschema:"Maximum raw PNG bytes eligible for inline return (1024-524288, default 262144)"`
 }
 
 func (s *Server) siteOnboardingTools() []ToolSpec {
@@ -1684,7 +1697,8 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 	}
 	pid := strings.TrimSpace(pluginID)
 	if pid != assets.PluginIDArchivePack && pid != assets.PluginIDMemoryDump &&
-		pid != assets.PluginIDHTTPDownload && pid != fsmanager.PluginID {
+		pid != assets.PluginIDHTTPDownload && pid != assets.PluginIDDesktopScreenshot &&
+		pid != fsmanager.PluginID {
 		return rawArgs, "", nil
 	}
 	effective := make(map[string]string, len(rawArgs)+1)
@@ -1764,6 +1778,11 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 				return nil, target, err
 			}
 		}
+	case assets.PluginIDDesktopScreenshot:
+		target := strings.TrimSpace(effective["output_path"])
+		if err := desktopscreenshot.ValidateCaptureAllowedRoots(effective["action"], target, roots); err != nil {
+			return nil, target, err
+		}
 	case fsmanager.PluginID:
 		for _, key := range []string{"path", "new_path", "dest_path"} {
 			if target := strings.TrimSpace(effective[key]); target != "" {
@@ -1787,22 +1806,36 @@ func (s *Server) denyBuiltinPluginPath(ctx context.Context, actor app.Actor, too
 	if expiresAt != nil {
 		authScope.ExpiresAt = *expiresAt
 	}
+	reasonCode := desktopscreenshot.ReasonCodeOf(err)
+	params := map[string]any{
+		"tool":      toolName,
+		"plugin_id": pluginID,
+		"path":      deniedPath,
+	}
+	result := map[string]any{
+		"error_code":    "permission_denied",
+		"error_message": err.Error(),
+	}
+	if reasonCode != "" {
+		params["reason_code"] = reasonCode
+		result["reason_code"] = reasonCode
+	}
 	s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp."+toolName, siteID, deniedPath, "permission_denied", &store.ActivityDetails{
-		Summary: "Plugin path outside site allowed_roots",
-		Params: map[string]any{
-			"tool":      toolName,
-			"plugin_id": pluginID,
-			"path":      deniedPath,
-		},
+		Summary:    "Plugin path outside site allowed_roots",
+		Params:     params,
 		TargetPath: deniedPath,
 		AuthScope:  authScope,
-		Result: map[string]any{
-			"error_code":    "permission_denied",
-			"error_message": err.Error(),
-		},
-		HighRisk: true,
+		Result:     result,
+		HighRisk:   true,
 	})
-	return errToolResult(&fsmanager.Error{Code: "permission_denied", Message: err.Error()})
+	deniedMessage := err.Error()
+	if de, ok := errors.AsType[*desktopscreenshot.Error](err); ok {
+		deniedMessage = strings.TrimSpace(de.Message)
+		if de.ReasonCode != "" {
+			deniedMessage = de.ReasonCode + ": " + deniedMessage
+		}
+	}
+	return errToolResult(&fsmanager.Error{Code: "permission_denied", Message: deniedMessage})
 }
 
 func (s *Server) targetToolkitTools() []ToolSpec {
@@ -2425,7 +2458,80 @@ func (s *Server) pluginManageTools() []ToolSpec {
 				return nil, toMap(resp), nil
 			},
 		),
+		newToolSpec(
+			"capture_desktop",
+			"Probe target graphical sessions or capture desktop PNG screenshots on Java and Windows .NET targets (requires per-site plugin:manage authorization; inline image data defaults to off).",
+			"plugin_manage",
+			app.ScopePluginManage,
+			[]string{"desktop.screenshot.probe", "desktop.screenshot.capture", "mcp.capture_desktop"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args captureDesktopArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				outputPath := strings.TrimSpace(args.OutputPath)
+				roots, denied := s.authorizePluginTool(ctx, actor, "capture_desktop", args.SiteID, outputPath, app.ScopePluginManage)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				rawArgs := buildCaptureDesktopArgs(args)
+				effectiveArgs, deniedPath, pathErr := enforceBuiltinPluginAllowedRoots(assets.PluginIDDesktopScreenshot, rawArgs, roots)
+				if pathErr != nil {
+					return s.denyBuiltinPluginPath(ctx, actor, "capture_desktop", args.SiteID, app.ScopePluginManage, assets.PluginIDDesktopScreenshot, deniedPath, pathErr), nil, nil
+				}
+				resp, err := s.app.ExecSitePlugin(ctx, actor, args.SiteID, app.ExecSitePluginInput{
+					BuiltinID: assets.PluginIDDesktopScreenshot,
+					PluginID:  assets.PluginIDDesktopScreenshot,
+					Args:      effectiveArgs,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				result := toMap(resp)
+				if !args.Inline {
+					return nil, result, nil
+				}
+				encoded := strings.TrimSpace(resp.Result["image_base64"])
+				if encoded == "" {
+					return nil, result, nil
+				}
+				raw, decodeErr := base64.StdEncoding.DecodeString(encoded)
+				if decodeErr != nil {
+					return errToolResult(decodeErr), nil, nil
+				}
+				return &mcp.CallToolResult{
+					Content: []mcp.Content{&mcp.ImageContent{Data: raw, MIMEType: "image/png"}},
+				}, result, nil
+			},
+		),
 	}
+}
+
+func buildCaptureDesktopArgs(args captureDesktopArgs) map[string]string {
+	out := map[string]string{}
+	if action := strings.TrimSpace(args.Action); action != "" {
+		out["action"] = action
+	}
+	if target := strings.TrimSpace(args.Target); target != "" {
+		out["target"] = target
+	}
+	if args.DisplayIndex != nil {
+		out["display_index"] = strconv.Itoa(*args.DisplayIndex)
+	}
+	if outputPath := strings.TrimSpace(args.OutputPath); outputPath != "" {
+		out["output_path"] = outputPath
+	}
+	if args.Overwrite {
+		out["overwrite"] = "1"
+	}
+	if args.Inline {
+		out["inline"] = "1"
+	} else {
+		out["inline"] = "0"
+	}
+	if args.MaxInlineBytes != nil {
+		out["max_inline_bytes"] = strconv.Itoa(*args.MaxInlineBytes)
+	}
+	return out
 }
 
 type dbListConnectionsArgs struct {

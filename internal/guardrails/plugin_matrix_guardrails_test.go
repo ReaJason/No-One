@@ -68,14 +68,24 @@ var fullPluginMatrixSpecs = []pluginMatrixSpec{
 }
 
 var windowsOnlyPluginSuiteSpecs = map[string]struct {
-	suiteFile     string
-	isolationFunc string
-	requiredCalls []string
+	suiteFile        string
+	verificationKind string
+	verifyFunc       string
+	requiredCalls    []string
+	requiredLiterals []string
 }{
 	"dotnet/" + assets.PluginIDPrivCore: {
-		suiteFile:     "tests/integration/windows_iis_privilege_integration_test.go",
-		isolationFunc: "verifyWindowsLabInternalPluginIsolation",
-		requiredCalls: []string{"ListSitePlugins", "LoadSitePlugin", "UnloadSitePlugin", "ExecSitePlugin"},
+		suiteFile:        "tests/integration/windows_iis_privilege_integration_test.go",
+		verificationKind: "internal_plugin_isolation",
+		verifyFunc:       "verifyWindowsLabInternalPluginIsolation",
+		requiredCalls:    []string{"ListSitePlugins", "LoadSitePlugin", "UnloadSitePlugin", "ExecSitePlugin"},
+	},
+	"dotnet/" + assets.PluginIDDesktopScreenshot: {
+		suiteFile:        "tests/integration/windows_iis_privilege_integration_test.go",
+		verificationKind: "feature_lifecycle",
+		verifyFunc:       "verifyWindowsLabDesktopScreenshot",
+		requiredCalls:    []string{"ListSitePlugins", "LoadSitePlugin", "UnloadSitePlugin", "ExecSitePlugin"},
+		requiredLiterals: []string{"net35-windows", "net8-windows", "probe", "capture", "unsupported_session"},
 	},
 }
 
@@ -222,16 +232,44 @@ func assertWindowsOnlyPluginSuiteCoverage(t *testing.T, root, runtime, pluginID 
 		return
 	}
 	suiteFile := parseGoFile(t, filepath.Join(root, filepath.FromSlash(spec.suiteFile)))
-	isolationFn := findFuncDecl(t, suiteFile, spec.isolationFunc, spec.suiteFile)
-	if !fileCallsFunc(suiteFile, spec.isolationFunc) {
-		t.Errorf("%s defines %s for %q but never calls it", spec.suiteFile, spec.isolationFunc, pluginID)
+	if spec.verificationKind == "" {
+		t.Errorf("%s: windows-only spec for %q is missing verificationKind", spec.suiteFile, pluginID)
+		return
 	}
-	calledSelectors := collectCalledSelectorNames(isolationFn)
+	verifyFn := findFuncDecl(t, suiteFile, spec.verifyFunc, spec.suiteFile)
+	if !fileCallsFunc(suiteFile, spec.verifyFunc) {
+		t.Errorf("%s defines %s for %q but never calls it", spec.suiteFile, spec.verifyFunc, pluginID)
+	}
+	calledSelectors := collectCalledSelectorNames(verifyFn)
 	for _, wantCall := range spec.requiredCalls {
 		if !calledSelectors[wantCall] {
-			t.Errorf("%s: %s must call %s to verify internal plugin isolation for %q", spec.suiteFile, spec.isolationFunc, wantCall, pluginID)
+			t.Errorf("%s: %s (%s) must call %s for %q", spec.suiteFile, spec.verifyFunc, spec.verificationKind, wantCall, pluginID)
 		}
 	}
+	literals := collectStringLiterals(verifyFn)
+	for _, wantLiteral := range spec.requiredLiterals {
+		if !literals[wantLiteral] {
+			t.Errorf("%s: %s (%s) must verify literal %q for %q", spec.suiteFile, spec.verifyFunc, spec.verificationKind, wantLiteral, pluginID)
+		}
+	}
+}
+
+func collectStringLiterals(fn *ast.FuncDecl) map[string]bool {
+	seen := make(map[string]bool)
+	if fn == nil || fn.Body == nil {
+		return seen
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		literal, ok := n.(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			return true
+		}
+		if value, err := strconv.Unquote(literal.Value); err == nil {
+			seen[value] = true
+		}
+		return true
+	})
+	return seen
 }
 
 func fileCallsFunc(file *ast.File, funcName string) bool {

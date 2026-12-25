@@ -124,6 +124,7 @@ compile_java_single "$javac8" "1.5" "plugins/http_download/java/HttpDownloadPlug
 compile_java_single "$javac8" "1.5" "plugins/memory_dump/java/MemoryDumpPlugin.java" "$dist_dir/plugins/MemoryDumpPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/bytecode_loader/java/BytecodeLoaderPlugin.java" "$dist_dir/plugins/BytecodeLoaderPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/shiro_key/java/ShiroKeyPlugin.java" "$dist_dir/plugins/ShiroKeyPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/desktop_screenshot/java/DesktopScreenshotPlugin.java" "$dist_dir/plugins/DesktopScreenshotPlugin.class"
 
 # 1b. Build JDK 8 (major 52.0) and JDK 11 (major 55.0) specialized Java business plugin variants
 compile_java_single "$modern_javac" "8"  "plugins/fs_manager/java/FsManagerPlugin_j8_unix.java"  "$dist_dir/plugins/FsManagerPlugin_j8_unix.class"
@@ -207,6 +208,7 @@ build_all_dotnet() {
   build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPlugin.csproj" "DotNetContainerMvcPlugin" "" "$dist_dir/plugins/DotNetContainerMvcPlugin.dll"
   build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.csproj" "DotNetContainerAspNetCorePlugin" "" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin.dll"
   build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPlugin.csproj" "HttpDownloadPlugin" "" "$dist_dir/plugins/HttpDownloadPlugin.dll"
+  build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPlugin.csproj" "DesktopScreenshotPlugin" "" "$dist_dir/plugins/DesktopScreenshotPlugin.dll"
 
   # 2b. .NET 8 OS-targeted modern business plugins
   build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix"    "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
@@ -226,6 +228,7 @@ build_all_dotnet() {
   build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPluginModern.csproj" "DotNetContainerMvcPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerMvcPlugin_net8.dll"
   build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePluginModern.csproj" "DotNetContainerAspNetCorePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin_net8.dll"
   build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPluginModern.csproj" "HttpDownloadPlugin_net8" "universal" "$dist_dir/plugins/HttpDownloadPlugin_net8.dll"
+  build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPluginModern.csproj" "DesktopScreenshotPlugin_net8_win" "windows" "$dist_dir/plugins/DesktopScreenshotPlugin_net8_win.dll"
 
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux"   "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
   build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix"  "unix"    "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"
@@ -297,6 +300,7 @@ elif command -v docker >/dev/null 2>&1; then
       build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPlugin.csproj" "DotNetContainerMvcPlugin" "" "$dist_dir/plugins/DotNetContainerMvcPlugin.dll"
       build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.csproj" "DotNetContainerAspNetCorePlugin" "" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin.dll"
       build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPlugin.csproj" "HttpDownloadPlugin" "" "$dist_dir/plugins/HttpDownloadPlugin.dll"
+      build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPlugin.csproj" "DesktopScreenshotPlugin" "" "$dist_dir/plugins/DesktopScreenshotPlugin.dll"
 
       build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_unix" "unix" "$dist_dir/plugins/FsManagerPlugin_net8_unix.dll"
       build_dotnet_plugin "plugins/fs_manager/dotnet/FsManagerPluginModern.csproj" "FsManagerPlugin_net8_win" "windows" "$dist_dir/plugins/FsManagerPlugin_net8_win.dll"
@@ -315,6 +319,7 @@ elif command -v docker >/dev/null 2>&1; then
       build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerMvcPluginModern.csproj" "DotNetContainerMvcPlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerMvcPlugin_net8.dll"
       build_dotnet_plugin "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePluginModern.csproj" "DotNetContainerAspNetCorePlugin_net8" "universal" "$dist_dir/plugins/DotNetContainerAspNetCorePlugin_net8.dll"
       build_dotnet_plugin "plugins/http_download/dotnet/HttpDownloadPluginModern.csproj" "HttpDownloadPlugin_net8" "universal" "$dist_dir/plugins/HttpDownloadPlugin_net8.dll"
+      build_dotnet_plugin "plugins/desktop_screenshot/dotnet/DesktopScreenshotPluginModern.csproj" "DesktopScreenshotPlugin_net8_win" "windows" "$dist_dir/plugins/DesktopScreenshotPlugin_net8_win.dll"
 
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_linux" "linux" "$dist_dir/plugins/ProcNetPlugin_net8_linux.dll"
       build_dotnet_plugin "plugins/proc_net/dotnet/ProcNetPluginModern.csproj" "ProcNetPlugin_net8_unix" "unix" "$dist_dir/plugins/ProcNetPlugin_net8_unix.dll"

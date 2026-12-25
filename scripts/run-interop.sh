@@ -17,24 +17,133 @@ if ! command -v go >/dev/null; then
   exit 1
 fi
 
-jdk_bin="${JDK8_HOME:+$JDK8_HOME/bin/}"
-if [[ -z "$jdk_bin" && -x /usr/libexec/java_home ]]; then
-  jdk8=$(/usr/libexec/java_home -v 1.8 2>/dev/null || true)
-  if [[ -n "$jdk8" ]]; then
-    jdk_bin="$jdk8/bin/"
+jdk8_bin=""
+java_major_version() {
+  local output="$1"
+  local raw
+  raw="$(printf '%s\n' "$output" | sed -nE 's/.*version "([^"]+)".*/\1/p' | head -n 1)"
+  if [[ -z "$raw" ]]; then
+    raw="$(printf '%s\n' "$output" | sed -nE 's/^[^0-9]*([0-9][0-9.]*).*$/\1/p' | head -n 1)"
   fi
+  if [[ "$raw" =~ ^1\.([0-9]+) ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  elif [[ "$raw" =~ ^([0-9]+) ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  fi
+}
+
+java_pair_major_versions() {
+  local bin_dir="$1"
+  local java_output javac_output java_major javac_major
+  if [[ -z "$bin_dir" || ! -x "$bin_dir/java" || ! -x "$bin_dir/javac" ]]; then
+    return 1
+  fi
+  java_output="$("$bin_dir/java" -version 2>&1 || true)"
+  javac_output="$("$bin_dir/javac" -version 2>&1 || true)"
+  java_major="$(java_major_version "$java_output")"
+  javac_major="$(java_major_version "$javac_output")"
+  if [[ ! "$java_major" =~ ^[0-9]+$ || "$java_major" != "$javac_major" ]]; then
+    return 1
+  fi
+  printf '%s' "$java_major"
+}
+
+valid_jdk8_dir() {
+  local bin_dir="$1"
+  local major
+  major="$(java_pair_major_versions "$bin_dir")" || return 1
+  [[ "$major" == "8" ]]
+}
+
+valid_modern_jdk_dir() {
+  local bin_dir="$1"
+  local major
+  major="$(java_pair_major_versions "$bin_dir")" || return 1
+  [[ "$major" -gt 8 ]]
+}
+
+normalize_dir() {
+  local dir="$1"
+  if [[ -z "$dir" || ! -d "$dir" ]]; then
+    return 1
+  fi
+  cd "$dir" && pwd
+}
+
+if [[ -n "${JDK8_HOME:-}" ]]; then
+  jdk8_candidate="$(normalize_dir "${JDK8_HOME}/bin" || true)"
+  if valid_jdk8_dir "$jdk8_candidate"; then
+    jdk8_bin="$jdk8_candidate"
+  fi
+fi
+if [[ -z "$jdk8_bin" && -x /usr/libexec/java_home ]]; then
+  jdk8="$(/usr/libexec/java_home -v 1.8 2>/dev/null || true)"
+  if [[ -n "$jdk8" ]]; then
+    jdk8_candidate="$(normalize_dir "${jdk8}/bin" || true)"
+    if valid_jdk8_dir "$jdk8_candidate"; then
+      jdk8_bin="$jdk8_candidate"
+    fi
+  fi
+fi
+
+modern_jdk_bin=""
+modern_candidates=()
+if [[ -n "${MODERN_JAVA:-}" ]]; then
+  modern_java_candidate_dir="$(normalize_dir "$(dirname "$MODERN_JAVA")" || true)"
+  if [[ -n "$modern_java_candidate_dir" ]]; then
+    modern_candidates+=("$modern_java_candidate_dir")
+  fi
+fi
+if [[ -n "${JAVA_HOME:-}" ]]; then
+  java_home_candidate_dir="$(normalize_dir "${JAVA_HOME}/bin" || true)"
+  if [[ -n "$java_home_candidate_dir" ]]; then
+    modern_candidates+=("$java_home_candidate_dir")
+  fi
+fi
+path_java="$(command -v java || true)"
+if [[ -n "$path_java" ]]; then
+  path_java_candidate_dir="$(normalize_dir "$(dirname "$path_java")" || true)"
+  if [[ -n "$path_java_candidate_dir" ]]; then
+    modern_candidates+=("$path_java_candidate_dir")
+  fi
+fi
+for candidate in "${modern_candidates[@]}"; do
+  if valid_modern_jdk_dir "$candidate"; then
+    modern_jdk_bin="$candidate"
+    break
+  fi
+done
+
+modern_java=""
+modern_javac=""
+if [[ -n "$modern_jdk_bin" ]]; then
+  modern_java="${modern_jdk_bin}/java"
+  modern_javac="${modern_jdk_bin}/javac"
+fi
+
+base_java=""
+base_javac=""
+if [[ -n "$jdk8_bin" ]]; then
+  base_java="${jdk8_bin}/java"
+  base_javac="${jdk8_bin}/javac"
+elif [[ -n "$modern_jdk_bin" ]]; then
+  base_java="$modern_java"
+  base_javac="$modern_javac"
 fi
 
 work_dir="$repo_root/.interop-work"
 rm -rf "$work_dir"
 mkdir -p "$work_dir/test-plugins" "$work_dir/testdata" "$work_dir/java-harness" \
-  "$work_dir/java-v1" "$work_dir/java-v2" "$work_dir/java-fault"
+  "$work_dir/java-v1" "$work_dir/java-v2" "$work_dir/java-fault" \
+  "$work_dir/java-target" "$work_dir/java-screenshot-logs"
 fixture_pid=""
+pids=""
 cleanup_interop() {
-  if [[ -n "$fixture_pid" ]]; then
-    kill "$fixture_pid" >/dev/null 2>&1 || true
-    wait "$fixture_pid" >/dev/null 2>&1 || true
-  fi
+  local pid
+  for pid in $pids; do
+    kill "$pid" >/dev/null 2>&1 || true
+    wait "$pid" >/dev/null 2>&1 || true
+  done
   rm -rf "$work_dir"
 }
 trap cleanup_interop EXIT
@@ -44,6 +153,9 @@ export TEST_DB_SECRET="super-secret-password-999"
 export NOONE_INTEROP_WORK_DIR="$work_dir"
 export NOONE_STRICT_INTEROP="1"
 export NOONE_NET_FIXTURE_CONFIG="$work_dir/net_fixture.json"
+unset DESKTOP_SCREENSHOT_JAVA_PSK_HEX DESKTOP_SCREENSHOT_JAVA_HEADLESS_READY \
+  DESKTOP_SCREENSHOT_JAVA_CROPPED_READY DESKTOP_SCREENSHOT_JAVA_GRAPHICAL_READY \
+  DESKTOP_SCREENSHOT_JAVA_HEADER_READY DESKTOP_SCREENSHOT_JAVA_COOKIE_READY 2>/dev/null || true
 
 http_download_artifacts=(
   internal/assets/dist/plugins/HttpDownloadPlugin.class
@@ -62,6 +174,7 @@ done
 "${GO_BIN:-go}" build -o "$work_dir/net-fixture" ./tests/interop/netfixturecmd
 "$work_dir/net-fixture" -config "$work_dir/net_fixture.json" >"$work_dir/net-fixture.log" 2>&1 &
 fixture_pid=$!
+pids="$fixture_pid"
 for _ in $(seq 1 100); do
   if [[ -s "$work_dir/net_fixture.json" ]]; then
     break
@@ -86,31 +199,32 @@ go_interop_test() {
 go_interop_test -skip '^TestVerify'
 "${GO_BIN:-go}" test -v -count=1 ./internal/comm/ntlv/... ./internal/comm/envelope/... ./internal/comm/session/... ./internal/comm/carrier/...
 
-if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
-  javac="${jdk_bin}javac"
-  "$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-v1" tests/interop/java/plugins/v1/KvEchoPlugin.java
-  "$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-v2" tests/interop/java/plugins/v2/KvEchoPlugin.java
-  "$javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-fault" \
+if [[ -n "$jdk8_bin" && -x "${jdk8_bin}/javac" && -x "${jdk8_bin}/java" ]]; then
+  "$base_javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-v1" tests/interop/java/plugins/v1/KvEchoPlugin.java
+  "$base_javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-v2" tests/interop/java/plugins/v2/KvEchoPlugin.java
+  "$base_javac" -g:none -source 1.5 -target 1.5 -d "$work_dir/java-fault" \
     tests/interop/java/plugins/FaultThrowPlugin.java \
     tests/interop/java/plugins/FaultBadAbiPlugin.java
+  "$base_javac" -g:none -source 1.8 -target 1.8 -d "$work_dir/java-target" \
+    tests/interop/java/DesktopScreenshotTarget.java
   mv "$work_dir/java-v1/KvEchoPlugin.class" "$work_dir/test-plugins/KvEchoV1.class"
   mv "$work_dir/java-v2/KvEchoPlugin.class" "$work_dir/test-plugins/KvEchoV2.class"
   mv "$work_dir/java-fault/FaultThrowPlugin.class" "$work_dir/test-plugins/FaultThrowPlugin.class"
   mv "$work_dir/java-fault/FaultBadAbiPlugin.class" "$work_dir/test-plugins/FaultBadAbiPlugin.class"
 
-  "$javac" -cp internal/assets/dist -d "$work_dir/java-harness" \
+  "$base_javac" -cp internal/assets/dist -d "$work_dir/java-harness" \
     tests/interop/java/SingleClassHarness.java \
     tests/interop/java/VectorsHarness.java \
     tests/interop/java/PluginHarness.java \
     tests/interop/java/JavaContainerSplitHarness.java
   mkdir -p "$work_dir/java-integration"
-  "$javac" -cp internal/assets/dist -d "$work_dir/java-integration" tests/interop/java/NNEP2IntegrationHarness.java
-  "${jdk_bin}java" -cp "$work_dir/java-harness" VectorsHarness \
+  "$base_javac" -cp internal/assets/dist -d "$work_dir/java-integration" tests/interop/java/NNEP2IntegrationHarness.java
+  "$base_java" -cp "$work_dir/java-harness" VectorsHarness \
     internal/assets/dist/NoOneConnector.class "$work_dir/testdata/vectors.json"
-  "${jdk_bin}java" -cp "$work_dir/java-harness" SingleClassHarness \
+  "$base_java" -cp "$work_dir/java-harness" SingleClassHarness \
     internal/assets/dist/NoOneConnector.class "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_java8.json"
   go_interop_test -run '^TestVerifyJava8Interop$'
-  "${jdk_bin}java" -cp "$work_dir/java-harness:internal/assets/dist:internal/assets/dist/plugins" PluginHarness \
+  "$base_java" -cp "$work_dir/java-harness:internal/assets/dist:internal/assets/dist/plugins" PluginHarness \
     internal/assets/dist/NoOneConnector.class "$work_dir/test-plugins/KvEchoV1.class" \
     internal/assets/dist/plugins/FsManagerPlugin.class internal/assets/dist/plugins/CmdExecPlugin.class \
     internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map.bin" \
@@ -123,14 +237,15 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/ShiroKeyPlugin.class \
     internal/assets/dist/plugins/DbManagerPlugin.class \
     internal/assets/dist/plugins/DbInspectorPlugin.class \
-    internal/assets/dist/plugins/ReconPlugin.class
-  "${jdk_bin}java" -cp "$work_dir/java-harness" JavaContainerSplitHarness \
+    internal/assets/dist/plugins/ReconPlugin.class \
+    internal/assets/dist/plugins/DesktopScreenshotPlugin.class
+  "$base_java" -cp "$work_dir/java-harness" JavaContainerSplitHarness \
     internal/assets/dist/plugins "$work_dir/jc-split-j8"
   java_os_suffix="unix"
   if [[ "$(uname -s)" == "Linux" ]]; then
     java_os_suffix="linux"
   fi
-  "${jdk_bin}java" -cp "$work_dir/java-harness:internal/assets/dist" PluginHarness \
+  "$base_java" -cp "$work_dir/java-harness:internal/assets/dist" PluginHarness \
     internal/assets/dist/NoOneConnector.class "$work_dir/test-plugins/KvEchoV1.class" \
     internal/assets/dist/plugins/FsManagerPlugin_j8_unix.class internal/assets/dist/plugins/CmdExecPlugin_j8_unix.class \
     internal/assets/dist/plugins/DiagSysInfoPlugin.class "$work_dir/java-plugin-map-j8.bin" \
@@ -143,12 +258,12 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
     internal/assets/dist/plugins/ShiroKeyPlugin.class \
     internal/assets/dist/plugins/DbManagerPlugin.class \
     internal/assets/dist/plugins/DbInspectorPlugin.class \
-    internal/assets/dist/plugins/ReconPlugin.class
-  "${jdk_bin}java" -cp "$work_dir/java-integration:internal/assets/dist" NNEP2IntegrationHarness \
+    internal/assets/dist/plugins/ReconPlugin.class \
+    internal/assets/dist/plugins/DesktopScreenshotPlugin.class
+  "$base_java" -cp "$work_dir/java-integration:internal/assets/dist" NNEP2IntegrationHarness \
     "$work_dir/testdata/vectors.json" "$work_dir/java-stream.bin" "$work_dir/testdata/java_stream_frames.hex"
 
-  modern_java=${MODERN_JAVA:-$(command -v java || true)}
-  if [[ -n "$modern_java" && -x "$modern_java" && "$modern_java" != "${jdk_bin}java" ]]; then
+  if [[ -n "$modern_java" && -x "$modern_java" && "$modern_java" != "$base_java" ]]; then
     "$modern_java" -cp "$work_dir/java-harness" SingleClassHarness \
       internal/assets/dist/NoOneConnector.class "$work_dir/testdata/vectors.json" "$work_dir/testdata/out_java27.json"
     go_interop_test -run '^TestVerifyJava27Interop$'
@@ -165,12 +280,193 @@ if [[ -n "$jdk_bin" && -x "${jdk_bin}javac" && -x "${jdk_bin}java" ]]; then
       internal/assets/dist/plugins/ShiroKeyPlugin.class \
       internal/assets/dist/plugins/DbManagerPlugin.class \
       internal/assets/dist/plugins/DbInspectorPlugin.class \
-      internal/assets/dist/plugins/ReconPlugin.class
+      internal/assets/dist/plugins/ReconPlugin.class \
+      internal/assets/dist/plugins/DesktopScreenshotPlugin.class
     "$modern_java" -cp "$work_dir/java-harness" JavaContainerSplitHarness \
       internal/assets/dist/plugins "$work_dir/jc-split-modern"
   fi
+elif [[ -n "$base_javac" && -x "$base_javac" && -n "$base_java" && -x "$base_java" ]]; then
+  "$base_javac" -g:none -source 1.8 -target 1.8 -d "$work_dir/java-target" \
+    tests/interop/java/DesktopScreenshotTarget.java
+  echo 'JDK 8 unavailable; skipped Java 1.5 harness execution and used modern JDK for desktop screenshot target.' >&2
 else
-  echo 'JDK 8 unavailable; skipped Java harness execution.' >&2
+  echo 'No usable JDK available; skipped Java harness and desktop screenshot target execution.' >&2
+fi
+
+wait_for_desktop_ready() {
+  local ready_file="$1"
+  local pid="$2"
+  local log_file="$3"
+  local label="$4"
+  local attempt
+  for attempt in $(seq 1 300); do
+    if [[ -s "$ready_file" ]]; then
+      return 0
+    fi
+    if ! kill -0 "$pid" >/dev/null 2>&1; then
+      cat "$log_file" >&2 || true
+      echo "Desktop screenshot $label target exited before publishing readiness." >&2
+      exit 1
+    fi
+    sleep 0.05
+  done
+  cat "$log_file" >&2 || true
+  echo "Desktop screenshot $label target did not publish readiness." >&2
+  exit 1
+}
+
+start_desktop_target() {
+  local java_bin="$1"
+  local label="$2"
+  local ready_file="$3"
+  local log_file="$4"
+  local headless_mode="$5"
+  local connector_class="$6"
+  local plugin_class="$7"
+  local psk_hex="$8"
+  local response_carrier="${9:-}"
+  local response_encoding="${10:-}"
+  local response_field="${11:-}"
+  local response_content_type="${12:-}"
+  local pid
+  local -a command
+  command=("$java_bin")
+  if [[ "$headless_mode" == "headless" ]]; then
+    command+=("-Djava.awt.headless=true")
+  elif [[ "$headless_mode" == "graphical" ]]; then
+    command+=("-Djava.awt.headless=false")
+  fi
+  command+=(
+    "-cp" "$work_dir/java-target" "DesktopScreenshotTarget"
+    "$connector_class" "$plugin_class" "$psk_hex" "$ready_file"
+  )
+  if [[ -n "$response_carrier" ]]; then
+    command+=("$response_carrier" "$response_encoding" "$response_field" "$response_content_type")
+  fi
+  "${command[@]}" >"$log_file" 2>&1 &
+  pid=$!
+  pids="$pids $pid"
+  wait_for_desktop_ready "$ready_file" "$pid" "$log_file" "$label"
+}
+
+build_desktop_cropped_jre() {
+  local jlink_bin="$1"
+  local output_dir="$2"
+  local version major compress
+  version="$("$jlink_bin" --version 2>&1 | head -n 1 | tr -d '\r\n')"
+  major="$(printf '%s' "$version" | sed -E 's/^([0-9]+).*/\1/')"
+  compress="2"
+  if [[ "$major" =~ ^[0-9]+$ && "$major" -ge 21 ]]; then
+    compress="zip-6"
+  fi
+  if "$jlink_bin" --add-modules java.base,jdk.httpserver --output "$output_dir" \
+    --strip-debug --no-man-pages --no-header-files "--compress=$compress"; then
+    return 0
+  fi
+  rm -rf "$output_dir"
+  if [[ "$compress" != "2" ]] && "$jlink_bin" --add-modules java.base,jdk.httpserver \
+    --output "$output_dir" --strip-debug --no-man-pages --no-header-files --compress=2; then
+    return 0
+  fi
+  rm -rf "$output_dir"
+  "$jlink_bin" --add-modules java.base,jdk.httpserver --output "$output_dir" \
+    --strip-debug --no-man-pages --no-header-files
+}
+
+desktop_target_compiled=0
+if [[ -f "$work_dir/java-target/DesktopScreenshotTarget.class" ]]; then
+  desktop_target_compiled=1
+fi
+if [[ "$desktop_target_compiled" == "1" && -n "$base_java" && -x "$base_java" ]]; then
+  desktop_connector_class="internal/assets/dist/NoOneConnector.class"
+  desktop_plugin_class="internal/assets/dist/plugins/DesktopScreenshotPlugin.class"
+  desktop_psk_hex="a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+  desktop_headless_ready="$work_dir/desktop-headless.ready"
+  desktop_cropped_ready="$work_dir/desktop-cropped.ready"
+  desktop_graphical_ready="$work_dir/desktop-graphical.ready"
+  desktop_graphical_header_ready="$work_dir/desktop-graphical-header.ready"
+  desktop_graphical_cookie_ready="$work_dir/desktop-graphical-cookie.ready"
+  desktop_pids=""
+
+  start_desktop_target "$base_java" "headless" "$desktop_headless_ready" \
+    "$work_dir/java-screenshot-logs/headless.log" "headless" \
+    "$desktop_connector_class" "$desktop_plugin_class" "$desktop_psk_hex"
+
+  jlink_bin=""
+  jlink_jdk_bin=""
+  if [[ -n "$modern_jdk_bin" ]]; then
+    jlink_jdk_bin="$modern_jdk_bin"
+  elif [[ -n "$base_java" ]]; then
+    jlink_jdk_bin="$(normalize_dir "$(dirname "$base_java")" || true)"
+  fi
+  if [[ -n "$jlink_jdk_bin" && -x "${jlink_jdk_bin}/jlink" ]]; then
+    jlink_bin="${jlink_jdk_bin}/jlink"
+  fi
+  if [[ -n "$jlink_bin" && -x "$jlink_bin" ]]; then
+    desktop_cropped_jre="$work_dir/java-screenshot-jre"
+    if build_desktop_cropped_jre "$jlink_bin" "$desktop_cropped_jre"; then
+      start_desktop_target "$desktop_cropped_jre/bin/java" "cropped" "$desktop_cropped_ready" \
+        "$work_dir/java-screenshot-logs/cropped.log" "none" \
+        "$desktop_connector_class" "$desktop_plugin_class" "$desktop_psk_hex"
+    else
+      echo 'jlink failed; skipped cropped JRE desktop screenshot target.' >&2
+    fi
+  else
+    echo 'jlink unavailable; skipped cropped JRE desktop screenshot target.' >&2
+  fi
+
+  desktop_graphical_java=""
+  if [[ ${DESKTOP_SCREENSHOT_ENABLE_GRAPHICAL:-0} == 1 || -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
+    if [[ -n "$modern_java" && -x "$modern_java" ]]; then
+      desktop_graphical_java="$modern_java"
+    else
+      desktop_graphical_java="$base_java"
+    fi
+    start_desktop_target "$desktop_graphical_java" "graphical" "$desktop_graphical_ready" \
+      "$work_dir/java-screenshot-logs/graphical.log" "graphical" \
+      "$desktop_connector_class" "$desktop_plugin_class" "$desktop_psk_hex"
+    start_desktop_target "$desktop_graphical_java" "graphical-header" "$desktop_graphical_header_ready" \
+      "$work_dir/java-screenshot-logs/graphical-header.log" "graphical" \
+      "$desktop_connector_class" "$desktop_plugin_class" "$desktop_psk_hex" \
+      "header" "base64url" "X-Desktop-Frame" "text/plain; charset=utf-8"
+    start_desktop_target "$desktop_graphical_java" "graphical-cookie" "$desktop_graphical_cookie_ready" \
+      "$work_dir/java-screenshot-logs/graphical-cookie.log" "graphical" \
+      "$desktop_connector_class" "$desktop_plugin_class" "$desktop_psk_hex" \
+      "cookie" "base64url" "nnep_desktop_frame" "application/json"
+  fi
+  desktop_pids="$pids"
+
+  export DESKTOP_SCREENSHOT_JAVA_PSK_HEX="$desktop_psk_hex"
+  export DESKTOP_SCREENSHOT_JAVA_HEADLESS_READY="$desktop_headless_ready"
+  if [[ -f "$desktop_cropped_ready" ]]; then
+    export DESKTOP_SCREENSHOT_JAVA_CROPPED_READY="$desktop_cropped_ready"
+  else
+    unset DESKTOP_SCREENSHOT_JAVA_CROPPED_READY 2>/dev/null || true
+  fi
+  if [[ -f "$desktop_graphical_ready" ]]; then
+    export DESKTOP_SCREENSHOT_JAVA_GRAPHICAL_READY="$desktop_graphical_ready"
+  else
+    unset DESKTOP_SCREENSHOT_JAVA_GRAPHICAL_READY 2>/dev/null || true
+  fi
+  if [[ -f "$desktop_graphical_header_ready" ]]; then
+    export DESKTOP_SCREENSHOT_JAVA_HEADER_READY="$desktop_graphical_header_ready"
+  else
+    unset DESKTOP_SCREENSHOT_JAVA_HEADER_READY 2>/dev/null || true
+  fi
+  if [[ -f "$desktop_graphical_cookie_ready" ]]; then
+    export DESKTOP_SCREENSHOT_JAVA_COOKIE_READY="$desktop_graphical_cookie_ready"
+  else
+    unset DESKTOP_SCREENSHOT_JAVA_COOKIE_READY 2>/dev/null || true
+  fi
+  go_interop_test -run '^TestDesktopScreenshotJavaInterop$'
+  for pid in $desktop_pids; do
+    if [[ "$pid" != "$fixture_pid" ]]; then
+      kill "$pid" >/dev/null 2>&1 || true
+      wait "$pid" >/dev/null 2>&1 || true
+    fi
+  done
+else
+  echo 'Java desktop screenshot target not compiled; skipped target interop.' >&2
 fi
 
 if command -v dotnet >/dev/null; then
@@ -218,7 +514,8 @@ if command -v dotnet >/dev/null; then
     internal/assets/dist/plugins/DbManagerPlugin.dll internal/assets/dist/plugins/DbManagerPlugin_net8.dll \
     internal/assets/dist/plugins/DbInspectorPlugin.dll internal/assets/dist/plugins/DbInspectorPlugin_net8.dll \
     internal/assets/dist/plugins/ArchivePackPlugin.dll internal/assets/dist/plugins/ArchivePackPlugin_net8.dll \
-    internal/assets/dist/plugins/ReconPlugin.dll internal/assets/dist/plugins/ReconPlugin_net8.dll
+    internal/assets/dist/plugins/ReconPlugin.dll internal/assets/dist/plugins/ReconPlugin_net8.dll \
+    internal/assets/dist/plugins/DesktopScreenshotPlugin.dll internal/assets/dist/plugins/DesktopScreenshotPlugin_net8_win.dll
   dotnet_harness tests/interop/dotnet/test/StageHarness.csproj \
     internal/assets/dist/NoOneConnector.dll internal/assets/dist/mux/NoOneMuxEngine.dll
   dotnet_harness tests/interop/dotnet/test/MuxHarness.csproj \

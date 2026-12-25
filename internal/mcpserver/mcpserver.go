@@ -492,6 +492,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 	allowPrivilege := false
 	allowJava := false
 	allowDotNet := false
+	allowDesktopScreenshot := false
 
 	if siteID != "" {
 		site, err := s.app.GetSite(ctx, siteID)
@@ -502,6 +503,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			allowPrivilege = site.Runtime == "dotnet"
 			allowJava = site.Runtime == "java"
 			allowDotNet = site.Runtime == "dotnet"
+			allowDesktopScreenshot = site.Runtime == "java" || site.Runtime == "dotnet"
 		}
 	} else {
 		sites, err := s.app.ListSites(ctx, false)
@@ -527,6 +529,9 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			if st.Runtime == "dotnet" {
 				allowDotNet = true
 			}
+			if st.Runtime == "java" || st.Runtime == "dotnet" {
+				allowDesktopScreenshot = true
+			}
 		}
 	}
 
@@ -548,6 +553,9 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 			continue
 		}
 		if spec.Category == "dotnet_container" && !allowDotNet {
+			continue
+		}
+		if spec.Name == "capture_desktop" && !allowDesktopScreenshot {
 			continue
 		}
 		filtered = append(filtered, spec)
@@ -750,6 +758,9 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 	}
 	if st.Runtime == "java" {
 		tools = append(tools, "list_java_components", "remove_java_component", "run_target_toolkit")
+	}
+	if st.Runtime == "java" || st.Runtime == "dotnet" {
+		tools = append(tools, "capture_desktop")
 	}
 	if st.Runtime == "dotnet" {
 		tools = append(tools, "list_dotnet_components", "remove_dotnet_component", "get_site_privilege_status", "elevate_site", "unelevate_site")

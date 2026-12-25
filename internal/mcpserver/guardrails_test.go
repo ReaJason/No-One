@@ -161,6 +161,7 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"start_http_download":       {"site_id": siteID, "url": "http://127.0.0.1:8080/a.txt", "dest_path": "/sandbox/a.txt"},
 		"probe_http_download":       {"site_id": siteID, "url": "http://127.0.0.1:8080/a.txt"},
 		"manage_http_download":      {"site_id": siteID, "action": "list"},
+		"capture_desktop":           {"site_id": siteID},
 		"list_java_components":      {"site_id": siteID},
 		"remove_java_component":     {"site_id": siteID, "type": "filter", "context_path": "/", "name": "TestFilter"},
 		"list_dotnet_components":    {"site_id": siteID},
@@ -969,6 +970,7 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		"dotnet.container.mvc":              {"list_dotnet_components", "remove_dotnet_component"},
 		"dotnet.container.aspnet_core":      {"list_dotnet_components", "remove_dotnet_component"},
 		assets.PluginIDArchivePack:          {"file_archive", "file_archive_list", "file_archive_extract"},
+		assets.PluginIDDesktopScreenshot:    {"capture_desktop"},
 		assets.PluginIDMemoryDump:           {"run_target_toolkit"},
 		assets.PluginIDBytecodeLoader:       {"run_target_toolkit"},
 		assets.PluginIDShiroKey:             {"run_target_toolkit"},
@@ -1277,8 +1279,8 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 59 {
-		t.Fatalf("total MCP tools = %d, want 59", got)
+	if got := len(mcpSrv.Tools()); got != 60 {
+		t.Fatalf("total MCP tools = %d, want 60", got)
 	}
 	if got := len(app.AllMCPPluginScopes()); got != 14 {
 		t.Fatalf("total MCP scopes = %d, want 14", got)

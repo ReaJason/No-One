@@ -9,8 +9,10 @@ import {
   hasTrafficProfileDrift,
   isEncodingAllowedForCarrier,
   isNativeWebSocketSite,
+  isNonBodyResponseCarrier,
   isRawWebSocketComponent,
   isRequestCarrierAllowed,
+  isSiteNonBodyResponseCarrier,
   isSoapTrafficProfileCompatible,
   isTrafficProfileCompatibleWithProtocol,
   isWebSocketEndpointUrl,
@@ -34,6 +36,21 @@ test('request carrier and encoding compatibility matrix enforces protocol rules'
   assert.equal(isEncodingAllowedForCarrier('header', 'base64url'), true);
   assert.equal(isEncodingAllowedForCarrier('cookie', 'hex'), true);
   assert.equal(isEncodingAllowedForCarrier('query', 'raw'), false);
+});
+
+test('site request and response non-body carriers remain independent', () => {
+  const profile = createBlankTrafficProfile('Carrier Matrix');
+  profile.request.carrier = { type: 'header', field_name: 'X-NNEP-Request' };
+  profile.response.carrier = { type: 'raw_body' };
+
+  assert.equal(isNonBodyResponseCarrier('header'), true);
+  assert.equal(isNonBodyResponseCarrier('cookie'), true);
+  assert.equal(isNonBodyResponseCarrier('query'), false);
+  assert.equal(isNonBodyResponseCarrier('raw_body'), false);
+  assert.equal(isSiteNonBodyResponseCarrier({ traffic_profile: profile }), false);
+
+  profile.response.carrier = { type: 'cookie', field_name: 'nnep-response' };
+  assert.equal(isSiteNonBodyResponseCarrier({ traffic_profile: profile }), true);
 });
 
 test('sanitizeTrafficProfile repairs incompatible GET body carriers and missing fields', () => {
