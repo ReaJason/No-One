@@ -511,7 +511,7 @@ export const SiteTunnelPolicyEditor = React.forwardRef<SiteTunnelPolicyEditorHan
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
-              <span className="font-mono text-caption text-muted-foreground">
+              <span className="font-mono text-2xs text-muted-foreground">
                 {updatedAt
                   ? t('tunnel_policy.updated_at', { time: formatLocalDateTime(updatedAt) })
                   : ''}
@@ -519,7 +519,7 @@ export const SiteTunnelPolicyEditor = React.forwardRef<SiteTunnelPolicyEditorHan
               <div className="flex items-center gap-2">
                 <Button
                   type="button"
-                  size="xs"
+                  size="sm"
                   variant="outline"
                   disabled={disabled || saving || resetting}
                   data-testid="tunnel-policy-reset-btn"
@@ -530,7 +530,7 @@ export const SiteTunnelPolicyEditor = React.forwardRef<SiteTunnelPolicyEditorHan
                 </Button>
                 <Button
                   type="button"
-                  size="xs"
+                  size="sm"
                   disabled={disabled || saving || resetting}
                   data-testid="tunnel-policy-save-btn"
                   onClick={() => void handleSave()}

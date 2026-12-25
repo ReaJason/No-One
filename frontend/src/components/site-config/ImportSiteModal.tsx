@@ -343,7 +343,7 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                       : t('import_site.preview_header_many', { valid: validItems.length })}
                   </span>
                   {invalidItems.length > 0 && (
-                    <span className="rounded-sm bg-destructive/15 px-2 py-1 text-caption font-medium text-destructive">
+                    <span className="rounded-sm bg-destructive/15 px-2 py-1 text-2xs font-medium text-destructive">
                       {t('import_site.preview_invalid_badge', { count: invalidItems.length })}
                     </span>
                   )}
@@ -365,14 +365,12 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                           <div className="flex min-w-0 items-center gap-2">
                             <RuntimeIcon runtime={p.runtime} />
                             <span className="truncate font-medium text-foreground">{p.name}</span>
-                            <span className="text-caption text-muted-foreground">
-                              {rtMeta.label}
-                            </span>
+                            <span className="text-2xs text-muted-foreground">{rtMeta.label}</span>
                           </div>
                           <div className="flex flex-wrap items-center gap-1">
                             {item.clears_site_proxy && (
                               <span
-                                className="rounded-sm bg-status-warn/15 px-2 py-0 text-2xs leading-4 font-medium text-status-warn"
+                                className="rounded-sm bg-status-warn/15 px-2 py-0 text-3xs leading-4 font-medium text-status-warn"
                                 data-testid={`import-clears-site-proxy-badge-${item.index}`}
                               >
                                 {t('import_site.clears_site_proxy_badge')}
@@ -380,7 +378,7 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                             )}
                             {item.conflict_site && (
                               <span
-                                className="rounded-sm bg-status-warn/15 px-2 py-0 text-2xs leading-4 font-medium text-status-warn"
+                                className="rounded-sm bg-status-warn/15 px-2 py-0 text-3xs leading-4 font-medium text-status-warn"
                                 data-testid={`import-conflict-badge-${item.index}`}
                               >
                                 {item.conflict_site.same_credential
@@ -391,7 +389,7 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                               </span>
                             )}
                             {p.group_path && p.group_path.length > 0 && (
-                              <span className="rounded-sm bg-muted px-2 py-0 text-2xs leading-4 text-muted-foreground">
+                              <span className="rounded-sm bg-muted px-2 py-0 text-3xs leading-4 text-muted-foreground">
                                 {t('import_site.source_group_badge', {
                                   path: p.group_path.join(' / '),
                                 })}
@@ -401,13 +399,13 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                         </div>
 
                         <TruncatedTooltip
-                          className="font-mono text-caption text-muted-foreground"
+                          className="font-mono text-2xs text-muted-foreground"
                           content={p.endpoint}
                         >
                           {p.endpoint}
                         </TruncatedTooltip>
 
-                        <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
                           <span className="font-mono text-foreground">
                             {item.traffic_profile_name || p.traffic_profile.name}
                             {item.contract_hash

@@ -136,7 +136,7 @@ export function OpsecSettingsPane(): React.JSX.Element {
                 <h3 className="text-sm font-semibold text-foreground">
                   {t('settings.opsec_list_title')}
                 </h3>
-                <Badge variant="outline" className="font-mono text-2xs tabular-nums">
+                <Badge variant="outline" className="font-mono text-3xs tabular-nums">
                   {noOpsecOperations.length}
                 </Badge>
               </div>
@@ -160,7 +160,7 @@ export function OpsecSettingsPane(): React.JSX.Element {
                   >
                     <div className="flex flex-wrap items-baseline gap-2">
                       <span className="text-xs font-semibold text-foreground">{label}</span>
-                      <code className="font-mono text-caption text-muted-foreground">{op.id}</code>
+                      <code className="font-mono text-2xs text-muted-foreground">{op.id}</code>
                     </div>
                     <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
                   </HairlineListItem>

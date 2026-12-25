@@ -61,7 +61,7 @@ export const PrivilegeBadge: React.FC<PrivilegeBadgeProps> = ({ view, className 
       data-testid="privilege-badge"
       data-status={status ?? 'none'}
       className={cn(
-        'inline-flex h-6 max-w-full items-center gap-2 rounded-md border px-2 text-caption font-medium',
+        'inline-flex h-6 max-w-full items-center gap-2 rounded-md border px-2 text-2xs font-medium',
         badgeTone(status),
         className
       )}

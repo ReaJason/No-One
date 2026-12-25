@@ -584,7 +584,7 @@ func TestFrontendDesignTokensAndRadiusGuardrail(t *testing.T) {
 		for idx, rawLine := range lines {
 			line := reSVGPath.ReplaceAllString(rawLine, "")
 			if m := reTextPx.FindString(line); m != "" {
-				t.Errorf("%s:%d uses arbitrary pixel font size %q; use typography tokens (text-2xs, text-caption, text-xs, text-sm)", relSlash, idx+1, m)
+				t.Errorf("%s:%d uses arbitrary pixel font size %q; use typography tokens (text-3xs, text-2xs, text-xs, text-sm)", relSlash, idx+1, m)
 			}
 			if m := reBareRounded.FindString(line); m != "" {
 				t.Errorf("%s:%d uses bare rounded class; use explicit concentric radius token (rounded-xs/sm/md/lg/xl/2xl/3xl/4xl/full)", relSlash, idx+1)
@@ -602,5 +602,133 @@ func TestFrontendDesignTokensAndRadiusGuardrail(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("walk frontend/src for design token guardrails: %v", err)
+	}
+}
+
+func TestFrontendControlScaleConsistencyGuardrail(t *testing.T) {
+	root := repoRoot(t)
+
+	// 1. Typography tokens must use cn/tailwind-merge-safe numeric t-shirt names (text-2xs / text-3xs)
+	//    rather than text-caption (which cn strips when merged with text-<color> classes).
+	cssPath := filepath.Join(root, "frontend", "src", "styles.css")
+	cssRaw, err := os.ReadFile(cssPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", cssPath, err)
+	}
+	cssSrc := string(cssRaw)
+	for _, reqTok := range []string{"--text-2xs:", "--text-3xs:"} {
+		if !strings.Contains(cssSrc, reqTok) {
+			t.Errorf("frontend/src/styles.css missing typography token %q", reqTok)
+		}
+	}
+	if strings.Contains(cssSrc, "--text-caption") {
+		t.Errorf("frontend/src/styles.css must not define --text-caption (stripped by cn when merged with color utilities); use --text-2xs / --text-3xs")
+	}
+
+	// 2. Core interactive UI primitives must default to canonical sm scale, and
+	//    SegmentedControl / TabsList sm items must share the exact compact h-6 px-2 text-2xs pill geometry.
+	primitiveChecks := []struct {
+		file     string
+		required []string
+	}{
+		{"segmented-control.tsx", []string{"size: 'sm'", "h-6 px-2 text-2xs"}},
+		{"tabs.tsx", []string{"size: 'sm'", "h-6 px-2 text-2xs"}},
+		{"button.tsx", []string{"size: 'sm'", "size = 'sm'"}},
+		{"toggle.tsx", []string{"size: 'sm'", "size = 'sm'"}},
+		{"toggle-group.tsx", []string{"size: 'sm'", "size = 'sm'"}},
+		{"input.tsx", []string{"size = 'sm'"}},
+		{"input-group.tsx", []string{"size = 'sm'"}},
+		{"native-select.tsx", []string{"size = 'sm'"}},
+		{"select.tsx", []string{"size = 'sm'"}},
+		{"combobox.tsx", []string{"size = 'sm'"}},
+	}
+	for _, tc := range primitiveChecks {
+		p := filepath.Join(root, "frontend", "src", "components", "ui", tc.file)
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		src := string(raw)
+		for _, req := range tc.required {
+			if !strings.Contains(src, req) {
+				t.Errorf("frontend/src/components/ui/%s must contain %q to enforce canonical sm scale", tc.file, req)
+			}
+		}
+	}
+
+	// 3. Scan feature components for:
+	//    - text-caption usages
+	//    - SegmentedControl / SegmentedToggleGroup / TabsList / ToggleGroup using non-sm size
+	//    - Off-grid HugeiconsIcon size={11|13|14|15|17|18|19} props or explicit size={...} inside Button/SegmentedControlItem/TabsTrigger
+	//    - ToolPageHeader actions or Dialog/AlertDialog/Sheet footers using size="xs" / size="icon-xs" buttons
+	reTextCaption := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])text-caption(?:[^A-Za-z0-9_-]|$)`)
+	reNonSmSwitcher := regexp.MustCompile(`\bsize=["'](?:xs|default|lg)["']`)
+	reOffGridIconProp := regexp.MustCompile(`<HugeiconsIcon\b[^>]*\bsize=\{(?:11|13|14|15|17|18|19)\}`)
+	reControlBlockIconSize := regexp.MustCompile(`<(?:Button|SegmentedControlItem|TabsTrigger)\b[\s\S]*?</(?:Button|SegmentedControlItem|TabsTrigger)>`)
+	reIconSizeProp := regexp.MustCompile(`<HugeiconsIcon\b[^>]*\bsize=\{`)
+	reFooterBlock := regexp.MustCompile(`<(?:DialogFooter|AlertDialogFooter|SheetFooter)\b[\s\S]*?</(?:DialogFooter|AlertDialogFooter|SheetFooter)>`)
+	reXsButton := regexp.MustCompile(`<Button\b[^>]*\bsize=["'](?:icon-)?xs["']`)
+
+	srcDir := filepath.Join(root, "frontend", "src")
+	if err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if (!strings.HasSuffix(path, ".ts") && !strings.HasSuffix(path, ".tsx")) ||
+			strings.HasSuffix(path, ".test.ts") || strings.HasSuffix(path, ".test.tsx") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		relSlash := filepath.ToSlash(rel)
+		src := string(raw)
+
+		if reTextCaption.MatchString(src) {
+			t.Errorf("%s uses text-caption (stripped by cn when combined with color utilities); use text-2xs", relSlash)
+		}
+		if m := reOffGridIconProp.FindString(src); m != "" {
+			t.Errorf("%s uses off-grid HugeiconsIcon size prop (%s); use 4px-grid className size-3/size-4 or let SSoT control govern icon size", relSlash, m)
+		}
+
+		if !strings.HasSuffix(path, ".tsx") || strings.HasPrefix(relSlash, "frontend/src/components/ui/") {
+			return nil
+		}
+
+		for _, tagName := range []string{"SegmentedControl", "SegmentedToggleGroup", "TabsList", "ToggleGroup"} {
+			for _, tag := range extractJSXOpeningTags(src, tagName) {
+				if m := reNonSmSwitcher.FindString(tag.raw); m != "" {
+					t.Errorf("%s:%d <%s> uses %s; mode switchers and tab lists must use canonical size=\"sm\"", relSlash, tag.line, tagName, m)
+				}
+			}
+		}
+
+		for _, tag := range extractJSXOpeningTags(src, "ToolPageHeader") {
+			if reXsButton.MatchString(tag.raw) {
+				t.Errorf("%s:%d <ToolPageHeader> uses xs/icon-xs Button; peer page header buttons must use size=\"sm\" / size=\"icon-sm\"", relSlash, tag.line)
+			}
+		}
+
+		for _, loc := range reFooterBlock.FindAllStringIndex(src, -1) {
+			blk := src[loc[0]:loc[1]]
+			if reXsButton.MatchString(blk) {
+				line := strings.Count(src[:loc[0]], "\n") + 1
+				t.Errorf("%s:%d footer block uses xs/icon-xs Button; peer footer actions must use size=\"sm\"", relSlash, line)
+			}
+		}
+
+		for _, loc := range reControlBlockIconSize.FindAllStringIndex(src, -1) {
+			blk := src[loc[0]:loc[1]]
+			if reIconSizeProp.MatchString(blk) {
+				line := strings.Count(src[:loc[0]], "\n") + 1
+				t.Errorf("%s:%d passes explicit size={...} on <HugeiconsIcon> inside Button/SegmentedControlItem/TabsTrigger; remove size prop so SSoT primitive governs icon size", relSlash, line)
+			}
+		}
+
+		return nil
+	}); err != nil {
+		t.Fatalf("walk frontend/src for control scale consistency guardrails: %v", err)
 	}
 }

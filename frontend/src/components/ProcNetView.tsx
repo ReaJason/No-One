@@ -1743,13 +1743,13 @@ export const ProcNetView: React.FC<Props> = ({
             {meta && meta.warnings.length > 0 && warningsDismissed && (
               <Button
                 type="button"
-                size="xs"
+                size="sm"
                 variant="outline"
                 data-testid="procnet-warnings-reopen-btn"
                 onClick={() => setWarningsDismissed(false)}
                 className="shrink-0 border-status-warn-border bg-status-warn-subtle whitespace-nowrap text-status-warn-fg hover:bg-status-warn-subtle"
               >
-                <HugeiconsIcon icon={Alert02Icon} size={11} strokeWidth={2} />
+                <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
                 <span>{t('procnet.warn_reopen_badge', { count: meta.warnings.length })}</span>
               </Button>
             )}
@@ -1768,7 +1768,7 @@ export const ProcNetView: React.FC<Props> = ({
                   setViewLayout(mode);
                 }
               }}
-              size="xs"
+              size="sm"
             >
               {(
                 (isCompactContainer
@@ -1857,7 +1857,7 @@ export const ProcNetView: React.FC<Props> = ({
                   {showSpinner && loadingMode === 'all' ? (
                     <Spinner className="size-4" />
                   ) : (
-                    <HugeiconsIcon icon={RefreshIcon} size={14} strokeWidth={2} />
+                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
                   )}
                   <span>
                     {loadingMode === 'all' ? t('procnet.scanning') : t('procnet.refresh_all')}
@@ -1921,7 +1921,7 @@ export const ProcNetView: React.FC<Props> = ({
 
           {meta?.truncated && (
             <Alert className="shrink-0 py-2">
-              <HugeiconsIcon icon={Alert02Icon} size={15} strokeWidth={2} />
+              <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4" />
               <AlertDescription>{t('procnet.truncated_banner')}</AlertDescription>
             </Alert>
           )}
@@ -1945,9 +1945,8 @@ export const ProcNetView: React.FC<Props> = ({
                     <div className="flex min-w-0 items-center gap-2">
                       <HugeiconsIcon
                         icon={Alert02Icon}
-                        size={14}
                         strokeWidth={2}
-                        className="shrink-0 text-status-warn-fg"
+                        className="size-4 shrink-0 text-status-warn-fg"
                       />
                       <span className="shrink-0 font-medium text-foreground">
                         {firstDetail.title}
@@ -2002,7 +2001,7 @@ export const ProcNetView: React.FC<Props> = ({
                         data-testid="procnet-warnings-dismiss-btn"
                         onClick={() => setWarningsDismissed(true)}
                       >
-                        <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
+                        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
                       </Button>
                     </div>
                   </div>
@@ -2052,16 +2051,15 @@ export const ProcNetView: React.FC<Props> = ({
                   <div className="flex items-center gap-2">
                     <HugeiconsIcon
                       icon={CpuIcon}
-                      size={14}
                       strokeWidth={2}
-                      className="text-muted-foreground"
+                      className="size-4 text-muted-foreground"
                     />
                     <h2 className="font-heading text-xs font-semibold text-foreground">
                       {t('procnet.panel_processes')}
                     </h2>
                     <Badge
                       variant="secondary"
-                      className="font-mono text-caption tabular-nums"
+                      className="font-mono text-2xs tabular-nums"
                       data-testid="procnet-proc-count"
                     >
                       {totalShownProcesses}
@@ -2079,7 +2077,7 @@ export const ProcNetView: React.FC<Props> = ({
                           onClick={onOpenTagSettings}
                           data-testid="procnet-tag-settings-btn"
                         >
-                          <HugeiconsIcon icon={Tag01Icon} size={12} strokeWidth={2} />
+                          <HugeiconsIcon icon={Tag01Icon} strokeWidth={2} />
                           <span>{t('procnet.tag_rules')}</span>
                         </Button>
                       </TooltipLabel>
@@ -2097,7 +2095,7 @@ export const ProcNetView: React.FC<Props> = ({
                         {showSpinner && loadingMode === 'proc' ? (
                           <Spinner className="size-3" />
                         ) : (
-                          <HugeiconsIcon icon={RefreshIcon} size={12} strokeWidth={2} />
+                          <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
                         )}
                         <span>{t('procnet.refresh_proc')}</span>
                       </Button>
@@ -2109,9 +2107,8 @@ export const ProcNetView: React.FC<Props> = ({
                   <div className="relative min-w-[160px] flex-1">
                     <HugeiconsIcon
                       icon={Search01Icon}
-                      size={13}
                       strokeWidth={2}
-                      className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
+                      className="size-4 pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
                     />
                     <Input
                       ref={procSearchInputRef}
@@ -2163,7 +2160,7 @@ export const ProcNetView: React.FC<Props> = ({
                       }}
                       data-testid="procnet-sort-risk-btn"
                     >
-                      <HugeiconsIcon icon={Sorting05Icon} size={12} strokeWidth={2} />
+                      <HugeiconsIcon icon={Sorting05Icon} strokeWidth={2} />
                       <span>{t('procnet.sort_risk')}</span>
                     </Button>
                     {anomalousCount > 0 && (
@@ -2183,14 +2180,11 @@ export const ProcNetView: React.FC<Props> = ({
                         >
                           <HugeiconsIcon
                             icon={Alert02Icon}
-                            size={12}
                             strokeWidth={2}
                             className="text-status-danger-fg"
                           />
                           <span>{t('procnet.only_anomalous')}</span>
-                          <span className="font-mono text-caption tabular-nums">
-                            {anomalousCount}
-                          </span>
+                          <span className="font-mono text-2xs tabular-nums">{anomalousCount}</span>
                           <Kbd className="h-4 min-w-4 px-1">A</Kbd>
                         </Button>
                       </TooltipLabel>
@@ -2208,7 +2202,7 @@ export const ProcNetView: React.FC<Props> = ({
                       onClick={() => setOnlyWithPorts((v) => !v)}
                       data-testid="procnet-only-with-ports-btn"
                     >
-                      <HugeiconsIcon icon={Link01Icon} size={12} strokeWidth={2} />
+                      <HugeiconsIcon icon={Link01Icon} strokeWidth={2} />
                       <span>{t('procnet.only_with_ports')}</span>
                     </Button>
                   </div>
@@ -2244,7 +2238,7 @@ export const ProcNetView: React.FC<Props> = ({
                               setSelectedTagId((prev) => (prev === rule.id ? null : rule.id))
                             }
                             className={cn(
-                              'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-caption leading-none font-medium whitespace-nowrap transition-colors',
+                              'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-2xs leading-none font-medium whitespace-nowrap transition-colors',
                               processTagBadgeClass(rule.tone),
                               active
                                 ? 'ring-2 ring-ring/50 ring-offset-1 ring-offset-card'
@@ -2258,7 +2252,7 @@ export const ProcNetView: React.FC<Props> = ({
                               )}
                             />
                             <span>{ruleLabel}</span>
-                            <span className="font-mono text-caption tabular-nums">{count}</span>
+                            <span className="font-mono text-2xs tabular-nums">{count}</span>
                           </button>
                         </TooltipLabel>
                       );
@@ -2267,7 +2261,7 @@ export const ProcNetView: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => setSelectedTagId(null)}
-                        className="ml-auto shrink-0 cursor-pointer text-caption whitespace-nowrap text-muted-foreground hover:text-foreground"
+                        className="ml-auto shrink-0 cursor-pointer text-2xs whitespace-nowrap text-muted-foreground hover:text-foreground"
                       >
                         {t('procnet.clear_tag_filter')}
                       </button>
@@ -2344,8 +2338,8 @@ export const ProcNetView: React.FC<Props> = ({
                               {procSortKey === 'pid' && (
                                 <HugeiconsIcon
                                   icon={procSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  size={11}
                                   strokeWidth={2}
+                                  className="size-3"
                                 />
                               )}
                             </button>
@@ -2368,8 +2362,8 @@ export const ProcNetView: React.FC<Props> = ({
                               {procSortKey === 'name' && (
                                 <HugeiconsIcon
                                   icon={procSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  size={11}
                                   strokeWidth={2}
+                                  className="size-3"
                                 />
                               )}
                             </button>
@@ -2393,8 +2387,8 @@ export const ProcNetView: React.FC<Props> = ({
                               {procSortKey === 'user' && (
                                 <HugeiconsIcon
                                   icon={procSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  size={11}
                                   strokeWidth={2}
+                                  className="size-3"
                                 />
                               )}
                             </button>
@@ -2418,8 +2412,8 @@ export const ProcNetView: React.FC<Props> = ({
                               {procSortKey === 'ports' && (
                                 <HugeiconsIcon
                                   icon={procSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  size={11}
                                   strokeWidth={2}
+                                  className="size-3"
                                 />
                               )}
                             </button>
@@ -2551,16 +2545,15 @@ export const ProcNetView: React.FC<Props> = ({
                   <div className="flex items-center gap-2">
                     <HugeiconsIcon
                       icon={NetworkIcon}
-                      size={14}
                       strokeWidth={2}
-                      className="text-muted-foreground"
+                      className="size-4 text-muted-foreground"
                     />
                     <h2 className="font-heading text-xs font-semibold text-foreground">
                       {t('procnet.panel_ports')}
                     </h2>
                     <Badge
                       variant="secondary"
-                      className="font-mono text-caption tabular-nums"
+                      className="font-mono text-2xs tabular-nums"
                       data-testid="procnet-port-count"
                     >
                       {totalShownPorts}
@@ -2597,7 +2590,7 @@ export const ProcNetView: React.FC<Props> = ({
                                   ? t('procnet.state_listen')
                                   : t('procnet.state_established')}
                             </span>
-                            <span className="font-mono text-caption text-muted-foreground tabular-nums">
+                            <span className="font-mono text-2xs text-muted-foreground tabular-nums">
                               {countValue}
                             </span>
                           </Button>
@@ -2617,7 +2610,7 @@ export const ProcNetView: React.FC<Props> = ({
                         {showSpinner && loadingMode === 'net' ? (
                           <Spinner className="size-3" />
                         ) : (
-                          <HugeiconsIcon icon={RefreshIcon} size={12} strokeWidth={2} />
+                          <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
                         )}
                         <span>{t('procnet.refresh_net')}</span>
                       </Button>
@@ -2629,9 +2622,8 @@ export const ProcNetView: React.FC<Props> = ({
                   <div className="relative min-w-0 flex-1">
                     <HugeiconsIcon
                       icon={Search01Icon}
-                      size={13}
                       strokeWidth={2}
-                      className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
+                      className="size-4 pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
                     />
                     <Input
                       size="sm"
@@ -2713,8 +2705,8 @@ export const ProcNetView: React.FC<Props> = ({
                               {portSortKey === 'protocol' && (
                                 <HugeiconsIcon
                                   icon={portSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  size={11}
                                   strokeWidth={2}
+                                  className="size-3"
                                 />
                               )}
                             </button>
@@ -2738,8 +2730,8 @@ export const ProcNetView: React.FC<Props> = ({
                               {portSortKey === 'local' && (
                                 <HugeiconsIcon
                                   icon={portSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  size={11}
                                   strokeWidth={2}
+                                  className="size-3"
                                 />
                               )}
                             </button>
@@ -2763,8 +2755,8 @@ export const ProcNetView: React.FC<Props> = ({
                               {portSortKey === 'remote' && (
                                 <HugeiconsIcon
                                   icon={portSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  size={11}
                                   strokeWidth={2}
+                                  className="size-3"
                                 />
                               )}
                             </button>
@@ -2788,8 +2780,8 @@ export const ProcNetView: React.FC<Props> = ({
                               {portSortKey === 'state' && (
                                 <HugeiconsIcon
                                   icon={portSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  size={11}
                                   strokeWidth={2}
+                                  className="size-3"
                                 />
                               )}
                             </button>
@@ -2813,8 +2805,8 @@ export const ProcNetView: React.FC<Props> = ({
                               {portSortKey === 'pid' && (
                                 <HugeiconsIcon
                                   icon={portSortDir === 'asc' ? ArrowUp01Icon : ArrowDown01Icon}
-                                  size={11}
                                   strokeWidth={2}
+                                  className="size-3"
                                 />
                               )}
                             </button>
@@ -2847,7 +2839,7 @@ export const ProcNetView: React.FC<Props> = ({
                                 data-testid={`procnet-port-diff-exited-${port.local_port}-${port.pid}`}
                                 className="bg-status-danger-subtle/40 text-muted-foreground opacity-80"
                               >
-                                <TableCell className="ps-3 pe-2 py-2 font-mono text-caption uppercase line-through">
+                                <TableCell className="ps-3 pe-2 py-2 font-mono text-2xs uppercase line-through">
                                   {port.protocol}
                                 </TableCell>
                                 <TableCell
@@ -2861,7 +2853,7 @@ export const ProcNetView: React.FC<Props> = ({
                                     <div>
                                       <Badge
                                         variant="outline"
-                                        className="h-5 shrink-0 border-status-danger-border bg-status-danger-subtle px-2 py-0 font-mono text-caption font-medium whitespace-nowrap text-status-danger-fg"
+                                        className="h-5 shrink-0 border-status-danger-border bg-status-danger-subtle px-2 py-0 font-mono text-2xs font-medium whitespace-nowrap text-status-danger-fg"
                                       >
                                         {t('procnet.diff_badge_exited')}
                                       </Badge>
@@ -2869,15 +2861,15 @@ export const ProcNetView: React.FC<Props> = ({
                                   </div>
                                 </TableCell>
                                 <TableCell
-                                  className="px-2 py-2 font-mono text-caption whitespace-nowrap line-through"
+                                  className="px-2 py-2 font-mono text-2xs whitespace-nowrap line-through"
                                   title={remoteEndpoint}
                                 >
                                   {remoteEndpoint}
                                 </TableCell>
-                                <TableCell className="px-2 py-2 font-mono text-caption line-through">
+                                <TableCell className="px-2 py-2 font-mono text-2xs line-through">
                                   {port.state}
                                 </TableCell>
-                                <TableCell className="ps-2 pe-3 py-2 text-right font-mono text-caption line-through">
+                                <TableCell className="ps-2 pe-3 py-2 text-right font-mono text-2xs line-through">
                                   {port.pid > 0
                                     ? `${port.pid}${port.process ? ` · ${port.process}` : ''}`
                                     : t('procnet.unknown_pid')}
@@ -2929,7 +2921,7 @@ export const ProcNetView: React.FC<Props> = ({
                             >
                               <TableCell
                                 role="gridcell"
-                                className="ps-3 pe-2 py-2 font-mono text-caption uppercase text-muted-foreground"
+                                className="ps-3 pe-2 py-2 font-mono text-2xs uppercase text-muted-foreground"
                               >
                                 {port.protocol}
                               </TableCell>
@@ -2948,7 +2940,7 @@ export const ProcNetView: React.FC<Props> = ({
                                         <Badge
                                           variant="outline"
                                           data-testid={`procnet-port-diff-new-${port.local_port}-${port.pid}`}
-                                          className="h-5 shrink-0 border-status-ok-border bg-status-ok-subtle px-2 py-0 font-mono text-caption font-medium whitespace-nowrap text-status-ok-fg"
+                                          className="h-5 shrink-0 border-status-ok-border bg-status-ok-subtle px-2 py-0 font-mono text-2xs font-medium whitespace-nowrap text-status-ok-fg"
                                         >
                                           {t('procnet.diff_badge_new')}
                                         </Badge>
@@ -2963,7 +2955,7 @@ export const ProcNetView: React.FC<Props> = ({
                                             <Badge
                                               variant="outline"
                                               data-testid="procnet-port-endpoint-badge"
-                                              className="h-5 shrink-0 border-status-info-border bg-status-info-subtle px-2 py-0 font-sans text-caption font-medium whitespace-nowrap text-status-info-fg"
+                                              className="h-5 shrink-0 border-status-info-border bg-status-info-subtle px-2 py-0 font-sans text-2xs font-medium whitespace-nowrap text-status-info-fg"
                                             >
                                               {t('procnet.endpoint_port_badge')}
                                             </Badge>
@@ -2975,7 +2967,7 @@ export const ProcNetView: React.FC<Props> = ({
                               </TableCell>
                               <TableCell
                                 role="gridcell"
-                                className="px-2 py-2 font-mono text-caption text-muted-foreground whitespace-nowrap"
+                                className="px-2 py-2 font-mono text-2xs text-muted-foreground whitespace-nowrap"
                                 title={remoteEndpoint}
                               >
                                 {remoteEndpoint}
@@ -2985,7 +2977,7 @@ export const ProcNetView: React.FC<Props> = ({
                                   variant="outline"
                                   data-testid={`procnet-port-state-${port.local_port}-${port.pid}`}
                                   className={cn(
-                                    'px-2 py-0 font-mono text-caption',
+                                    'px-2 py-0 font-mono text-2xs',
                                     stateBadgeClass(port.state)
                                   )}
                                 >
@@ -3007,7 +2999,7 @@ export const ProcNetView: React.FC<Props> = ({
                                       handleSelectPort(port.pid, true);
                                     }}
                                     className={cn(
-                                      'inline-flex max-w-[136px] items-center gap-1 rounded-md border px-2 py-1 font-mono text-caption leading-none transition-colors @[620px]:max-w-[220px]',
+                                      'inline-flex max-w-[136px] items-center gap-1 rounded-md border px-2 py-1 font-mono text-2xs leading-none transition-colors @[620px]:max-w-[220px]',
                                       isSelected
                                         ? 'border-primary bg-primary text-primary-foreground'
                                         : topPortTag &&
@@ -3027,7 +3019,11 @@ export const ProcNetView: React.FC<Props> = ({
                                         )}
                                       />
                                     ) : (
-                                      <HugeiconsIcon icon={Link01Icon} size={11} strokeWidth={2} />
+                                      <HugeiconsIcon
+                                        icon={Link01Icon}
+                                        strokeWidth={2}
+                                        className="size-3"
+                                      />
                                     )}
                                     <span className="truncate">
                                       {port.pid}
@@ -3035,7 +3031,7 @@ export const ProcNetView: React.FC<Props> = ({
                                     </span>
                                   </button>
                                 ) : (
-                                  <span className="font-mono text-caption text-muted-foreground/60">
+                                  <span className="font-mono text-2xs text-muted-foreground/60">
                                     {t('procnet.unknown_pid')}
                                   </span>
                                 )}

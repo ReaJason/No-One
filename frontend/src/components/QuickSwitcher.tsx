@@ -334,12 +334,12 @@ export const QuickSwitcher: React.FC<Props> = ({
                           <span className="min-w-0 truncate font-medium text-foreground">
                             {st.name}
                           </span>
-                          <span className="max-w-36 shrink-0 truncate text-caption text-muted-foreground">
+                          <span className="max-w-36 shrink-0 truncate text-2xs text-muted-foreground">
                             {getRuntimeMeta(st.runtime, t).label}
                             {groupLabel ? ` · ${groupLabel}` : ''}
                           </span>
                         </div>
-                        <span className="w-full min-w-0 truncate font-mono text-caption text-muted-foreground">
+                        <span className="w-full min-w-0 truncate font-mono text-2xs text-muted-foreground">
                           {st.endpoint || st.id}
                         </span>
                       </button>

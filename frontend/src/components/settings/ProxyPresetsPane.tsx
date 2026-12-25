@@ -481,7 +481,7 @@ export const ProxyPresetsPane: React.FC = () => {
               <AlertTitle>{t('settings.proxy_presets_conflict_title')}</AlertTitle>
               <AlertDescription className="flex flex-col gap-2">
                 <span>{conflictDescription}</span>
-                <div className="flex flex-wrap items-center gap-2 font-mono text-caption text-foreground">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-foreground">
                   <span>{activeConflict.latest.name}</span>
                   <span className="text-muted-foreground">{activeConflict.latest.url}</span>
                 </div>
@@ -509,7 +509,7 @@ export const ProxyPresetsPane: React.FC = () => {
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1">
-              <span className="text-caption font-medium text-muted-foreground">
+              <span className="text-2xs font-medium text-muted-foreground">
                 {t('settings.proxy_presets_field_name')}
               </span>
               <Input
@@ -527,7 +527,7 @@ export const ProxyPresetsPane: React.FC = () => {
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-caption font-medium text-muted-foreground">
+              <span className="text-2xs font-medium text-muted-foreground">
                 {t('settings.proxy_presets_field_url')}
               </span>
               <Input
@@ -543,10 +543,7 @@ export const ProxyPresetsPane: React.FC = () => {
                 data-testid="proxy-presets-input-url"
               />
               {inlineUrlError && (
-                <span
-                  className="text-caption text-destructive"
-                  data-testid="proxy-presets-url-error"
-                >
+                <span className="text-2xs text-destructive" data-testid="proxy-presets-url-error">
                   {inlineUrlError}
                 </span>
               )}
@@ -554,7 +551,7 @@ export const ProxyPresetsPane: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <p className="text-caption text-muted-foreground">
+            <p className="text-2xs text-muted-foreground">
               {t('settings.proxy_presets_creds_hint')}
             </p>
             <div className="flex items-center gap-2">
@@ -608,11 +605,11 @@ export const ProxyPresetsPane: React.FC = () => {
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold text-foreground">{preset.name}</span>
-                  <Badge variant="secondary" className="font-mono text-2xs">
+                  <Badge variant="secondary" className="font-mono text-3xs">
                     {formatProxyPresetScheme(preset.url)}
                   </Badge>
                 </div>
-                <div className="truncate font-mono text-caption text-muted-foreground">
+                <div className="truncate font-mono text-2xs text-muted-foreground">
                   {preset.url}
                 </div>
               </div>

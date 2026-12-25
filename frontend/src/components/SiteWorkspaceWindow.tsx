@@ -386,7 +386,7 @@ function renderShortcutTooltip(label: string, shortcut?: string) {
   return (
     <span className="inline-flex items-center gap-2">
       <span>{label}</span>
-      <Kbd className="h-4 min-w-4 border-border/80 bg-muted/60 text-caption leading-none">
+      <Kbd className="h-4 min-w-4 border-border/80 bg-muted/60 text-2xs leading-none">
         {renderShortcutKeys(shortcut)}
       </Kbd>
     </span>
@@ -1592,7 +1592,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     return (
       <kbd
         aria-hidden="true"
-        className="ml-auto hidden h-4 items-center rounded-sm border border-sidebar-border/80 bg-sidebar-accent/60 px-1 font-mono text-2xs font-normal leading-none text-sidebar-muted sm:inline-flex"
+        className="ml-auto hidden h-4 items-center rounded-sm border border-sidebar-border/80 bg-sidebar-accent/60 px-1 font-mono text-3xs font-normal leading-none text-sidebar-muted sm:inline-flex"
       >
         {renderShortcutKeys(shortcut)}
       </kbd>
@@ -2141,7 +2141,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 </TruncatedTooltip>
               </div>
               <span
-                className="truncate pl-4 font-mono text-caption text-sidebar-muted"
+                className="truncate pl-4 font-mono text-2xs text-sidebar-muted"
                 data-testid="site-window-runtime"
               >
                 {site ? getRuntimeMeta(site.runtime, t).label : siteId}

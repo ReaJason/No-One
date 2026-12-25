@@ -394,7 +394,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-semibold text-foreground">{t('tp.burp_title')}</span>
               <SegmentedControl
-                size="xs"
+                size="sm"
                 value={httpTab}
                 onValueChange={(next) => {
                   const target = next === 'preview' ? 'preview' : 'edit';
@@ -427,12 +427,12 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/50 bg-muted/10 px-3 py-2">
-            <p className="min-w-0 flex-1 text-caption text-muted-foreground">{t('tp.burp_hint')}</p>
+            <p className="min-w-0 flex-1 text-2xs text-muted-foreground">{t('tp.burp_hint')}</p>
             {onChangePreviewSample && (
               <div className="flex shrink-0 items-center gap-2">
                 <label
                   htmlFor="tp-preview-sample"
-                  className="text-caption whitespace-nowrap text-muted-foreground"
+                  className="text-2xs whitespace-nowrap text-muted-foreground"
                 >
                   {t('tp.preview_sample_label')}
                 </label>
@@ -454,13 +454,13 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               <div className="flex min-w-0 flex-col gap-2 p-3" data-testid="tp-http-request-pane">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="text-caption font-semibold text-foreground">
+                    <span className="text-2xs font-semibold text-foreground">
                       {t('tp.burp_req_pane')}
                     </span>
-                    <span className="rounded-sm bg-primary/10 px-2 py-0 font-mono text-2xs font-medium text-primary">
+                    <span className="rounded-sm bg-primary/10 px-2 py-0 font-mono text-3xs font-medium text-primary">
                       {isWSMode ? 'WS' : reqMethod}
                     </span>
-                    <span className="font-mono text-2xs text-muted-foreground">
+                    <span className="font-mono text-3xs text-muted-foreground">
                       {reqCarrierType}
                     </span>
                   </div>
@@ -529,13 +529,13 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               <div className="flex min-w-0 flex-col gap-2 p-3" data-testid="tp-http-response-pane">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="text-caption font-semibold text-foreground">
+                    <span className="text-2xs font-semibold text-foreground">
                       {t('tp.burp_resp_pane')}
                     </span>
-                    <span className="rounded-sm bg-status-ok/15 px-2 py-0 font-mono text-2xs font-medium text-status-ok">
+                    <span className="rounded-sm bg-status-ok/15 px-2 py-0 font-mono text-3xs font-medium text-status-ok">
                       {isWSMode ? '101' : profile.response.status_code || 200}
                     </span>
-                    <span className="font-mono text-2xs text-muted-foreground">
+                    <span className="font-mono text-3xs text-muted-foreground">
                       {respCarrierType}
                     </span>
                   </div>
@@ -608,7 +608,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               className="flex flex-col outline-none"
               data-testid="traffic-profile-preview-box"
             >
-              <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-muted/10 px-3 py-2 font-mono text-2xs text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-2 border-b border-border/60 bg-muted/10 px-3 py-2 font-mono text-3xs text-muted-foreground">
                 <span className="font-semibold text-foreground">{t('tp.preview_run_result')}</span>
                 <span className="text-foreground">
                   {t('tp.script_hash_label')} {shortContractHash(preview.contract_hash)}
@@ -637,7 +637,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               <div className="grid grid-cols-1 divide-y divide-border/70 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
                 <div className="flex min-w-0 flex-col gap-2 p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-caption font-semibold text-foreground">
+                    <span className="text-2xs font-semibold text-foreground">
                       {t('tp.burp_req_pane')}
                     </span>
                     <Button
@@ -672,7 +672,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                 </div>
                 <div className="flex min-w-0 flex-col gap-2 p-3">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-caption font-semibold text-foreground">
+                    <span className="text-2xs font-semibold text-foreground">
                       {t('tp.burp_resp_pane')}
                     </span>
                     <Button
@@ -737,11 +737,11 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         />
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
         <div className="flex items-center gap-2">
           <span id="tp-edit-mode-label">{t('tp.mode_label')}</span>
           <SegmentedControl
-            size="xs"
+            size="sm"
             aria-labelledby="tp-edit-mode-label"
             value={mode}
             onValueChange={(next) => {
@@ -766,7 +766,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           </SegmentedControl>
         </div>
         {profile && (
-          <span className="font-mono text-2xs text-muted-foreground">
+          <span className="font-mono text-3xs text-muted-foreground">
             {isWSMode ? 'WS' : profile.request.method} · {profile.request.carrier.type} (
             {profile.request.encoding}) → {profile.response.carrier.type} (
             {profile.response.encoding})
@@ -778,7 +778,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
         <div className="flex flex-col gap-3">
           {isWSMode && (
             <div
-              className="rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-caption leading-relaxed text-muted-foreground"
+              className="rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-2xs leading-relaxed text-muted-foreground"
               data-testid="tp-ws-mode-notice"
             >
               {t('tp.ws_mode_notice')}
@@ -791,7 +791,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               <Field>
                 <FieldLabel id="tp-req-method-label">{t('tp.req_method')}</FieldLabel>
                 <SegmentedControl
-                  size="xs"
+                  size="sm"
                   aria-labelledby="tp-req-method-label"
                   data-testid="tp-req-method"
                   disabled={readOnly}
@@ -862,7 +862,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             <Field>
               <FieldLabel id="tp-req-encoding-label">{t('tp.req_encoding')}</FieldLabel>
               <SegmentedControl
-                size="xs"
+                size="sm"
                 aria-labelledby="tp-req-encoding-label"
                 data-testid="tp-req-encoding"
                 disabled={readOnly}
@@ -979,7 +979,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     <FieldLabel>{t('tp.req_template')}</FieldLabel>
                     <Textarea
                       data-testid="tp-req-template"
-                      className="min-h-16 font-mono text-caption"
+                      className="min-h-16 font-mono text-2xs"
                       disabled={readOnly}
                       aria-invalid={reqTplCheck.templateErr || undefined}
                       value={profile.request.carrier.template || ''}
@@ -1000,7 +1000,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     {reqTplCheck.templateErr ? (
                       <FieldError>{t('tp.template_placeholder_error')}</FieldError>
                     ) : (
-                      <span className="text-2xs text-muted-foreground">
+                      <span className="text-3xs text-muted-foreground">
                         {t('tp.template_hint')}
                       </span>
                     )}
@@ -1011,7 +1011,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                       <Input
                         size="sm"
                         data-testid="tp-req-left-anchor"
-                        className="font-mono text-caption"
+                        className="font-mono text-2xs"
                         disabled={readOnly}
                         aria-invalid={reqTplCheck.leftErr || undefined}
                         value={profile.request.carrier.left_anchor || ''}
@@ -1034,7 +1034,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                       <Input
                         size="sm"
                         data-testid="tp-req-right-anchor"
-                        className="font-mono text-caption"
+                        className="font-mono text-2xs"
                         disabled={readOnly}
                         aria-invalid={reqTplCheck.rightErr || undefined}
                         value={profile.request.carrier.right_anchor || ''}
@@ -1062,7 +1062,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             <Field>
               <FieldLabel id="tp-resp-carrier-label">{t('tp.resp_carrier')}</FieldLabel>
               <SegmentedControl
-                size="xs"
+                size="sm"
                 aria-labelledby="tp-resp-carrier-label"
                 data-testid="tp-resp-carrier"
                 disabled={readOnly}
@@ -1096,7 +1096,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             <Field>
               <FieldLabel id="tp-resp-encoding-label">{t('tp.resp_encoding')}</FieldLabel>
               <SegmentedControl
-                size="xs"
+                size="sm"
                 aria-labelledby="tp-resp-encoding-label"
                 data-testid="tp-resp-encoding"
                 disabled={readOnly}
@@ -1208,7 +1208,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     <FieldLabel>{t('tp.resp_template')}</FieldLabel>
                     <Textarea
                       data-testid="tp-resp-template"
-                      className="min-h-16 font-mono text-caption"
+                      className="min-h-16 font-mono text-2xs"
                       disabled={readOnly}
                       aria-invalid={respTplCheck.templateErr || undefined}
                       value={profile.response.carrier.template || ''}
@@ -1229,7 +1229,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     {respTplCheck.templateErr ? (
                       <FieldError>{t('tp.template_placeholder_error')}</FieldError>
                     ) : (
-                      <span className="text-2xs text-muted-foreground">
+                      <span className="text-3xs text-muted-foreground">
                         {t('tp.template_hint')}
                       </span>
                     )}
@@ -1240,7 +1240,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                       <Input
                         size="sm"
                         data-testid="tp-resp-left-anchor"
-                        className="font-mono text-caption"
+                        className="font-mono text-2xs"
                         disabled={readOnly}
                         aria-invalid={respTplCheck.leftErr || undefined}
                         value={profile.response.carrier.left_anchor || ''}
@@ -1263,7 +1263,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                       <Input
                         size="sm"
                         data-testid="tp-resp-right-anchor"
-                        className="font-mono text-caption"
+                        className="font-mono text-2xs"
                         disabled={readOnly}
                         aria-invalid={respTplCheck.rightErr || undefined}
                         value={profile.response.carrier.right_anchor || ''}
@@ -1289,14 +1289,12 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           {/* Entry Gate Rules (Match Rules) */}
           <div className="flex flex-col gap-2 border-t border-border/50 pt-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-caption font-medium text-foreground">
-                {t('tp.match_rules')}
-              </span>
+              <span className="text-2xs font-medium text-foreground">{t('tp.match_rules')}</span>
               {!readOnly && (
                 <button
                   type="button"
                   data-testid="tp-add-match-rule-btn"
-                  className="inline-flex items-center gap-1 text-caption text-primary hover:underline"
+                  className="inline-flex items-center gap-1 text-2xs text-primary hover:underline"
                   onClick={addMatchRule}
                 >
                   <HugeiconsIcon icon={Add01Icon} strokeWidth={2} className="size-3" />
@@ -1308,7 +1306,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               <EmptyState size="row" className="px-0" title={t('tp.match_empty')} />
             ) : (
               <div className="flex flex-col gap-2" data-testid="tp-match-rules-list">
-                <div className="grid grid-cols-12 items-center gap-1 px-1 text-2xs font-medium text-muted-foreground">
+                <div className="grid grid-cols-12 items-center gap-1 px-1 text-3xs font-medium text-muted-foreground">
                   <span className="col-span-3">{t('tp.match_location')}</span>
                   <span className="col-span-3">{t('tp.match_name')}</span>
                   <span className="col-span-2">{t('tp.match_op')}</span>
@@ -1318,7 +1316,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                   <div key={idx} className="grid grid-cols-12 items-center gap-1">
                     <NativeSelect
                       size="sm"
-                      className="col-span-3 w-full text-caption"
+                      className="col-span-3 w-full text-2xs"
                       aria-label={t('tp.match_location')}
                       disabled={readOnly}
                       value={rule.location}
@@ -1334,7 +1332,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     </NativeSelect>
                     <Input
                       size="sm"
-                      className="col-span-3 font-mono text-caption"
+                      className="col-span-3 font-mono text-2xs"
                       aria-label={t('tp.match_name')}
                       placeholder={t('tp.match_name')}
                       disabled={
@@ -1345,7 +1343,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     />
                     <NativeSelect
                       size="sm"
-                      className="col-span-2 w-full text-caption"
+                      className="col-span-2 w-full text-2xs"
                       aria-label={t('tp.match_op')}
                       disabled={readOnly}
                       value={rule.op}
@@ -1361,7 +1359,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                     </NativeSelect>
                     <Input
                       size="sm"
-                      className="col-span-3 font-mono text-caption"
+                      className="col-span-3 font-mono text-2xs"
                       aria-label={t('tp.match_value')}
                       placeholder={t('tp.match_value')}
                       disabled={readOnly || rule.op === 'exists'}
@@ -1396,7 +1394,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               type="button"
               data-testid="tp-toggle-fallback-btn"
               aria-expanded={showFallback}
-              className="flex cursor-pointer items-center justify-between text-left text-caption font-medium text-muted-foreground transition-colors hover:text-foreground"
+              className="flex cursor-pointer items-center justify-between text-left text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground"
               onClick={() => setShowFallback((v) => !v)}
             >
               <span className="flex items-center gap-2">
@@ -1407,7 +1405,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                 />
                 <span>{t('tp.fallback_section')}</span>
               </span>
-              <span className="font-mono text-2xs">{profile.response.fallback_status ?? 200}</span>
+              <span className="font-mono text-3xs">{profile.response.fallback_status ?? 200}</span>
             </button>
             {showFallback && (
               <div className="grid grid-cols-2 gap-2" data-testid="tp-fallback-editor">
@@ -1450,7 +1448,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
                 <Field className="col-span-2">
                   <FieldLabel>{t('tp.fallback_body')}</FieldLabel>
                   <Textarea
-                    className="min-h-16 font-mono text-caption"
+                    className="min-h-16 font-mono text-2xs"
                     disabled={readOnly}
                     value={profile.response.fallback_body || ''}
                     onChange={(e) =>
@@ -1469,7 +1467,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
       ) : (
         <div className="flex flex-col gap-1">
           <Textarea
-            className="min-h-48 font-mono text-caption"
+            className="min-h-48 font-mono text-2xs"
             data-testid="traffic-profile-editor"
             aria-invalid={Boolean(jsonError) || undefined}
             aria-describedby={jsonError ? 'traffic-profile-json-error' : undefined}
@@ -1482,7 +1480,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
             <div
               id="traffic-profile-json-error"
               role="alert"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-caption text-destructive"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-2xs text-destructive"
               data-testid="traffic-profile-json-error"
             >
               <span className="flex min-w-0 flex-1 items-start gap-2">
@@ -1515,10 +1513,8 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
           data-testid="tp-tls-fp-section"
         >
           <div className="flex flex-col gap-1">
-            <span className="text-caption font-semibold text-foreground">
-              {t('tp.tls_fp_section')}
-            </span>
-            <p className="text-caption text-muted-foreground">{t('tp.tls_fp_hint')}</p>
+            <span className="text-2xs font-semibold text-foreground">{t('tp.tls_fp_section')}</span>
+            <p className="text-2xs text-muted-foreground">{t('tp.tls_fp_hint')}</p>
           </div>
           <Field>
             <FieldLabel htmlFor="tp-tls-fp-select">{t('modal.tls_fp_label')}</FieldLabel>
@@ -1574,7 +1570,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
               </div>
               <Textarea
                 id="tp-tls-ja3-input"
-                className="min-h-16 font-mono text-caption"
+                className="min-h-16 font-mono text-2xs"
                 data-testid="tp-tls-ja3"
                 disabled={readOnly}
                 aria-invalid={Boolean(profileJA3Err) || undefined}
@@ -1598,7 +1594,7 @@ export const TrafficProfileEditorFields: React.FC<Props> = ({
       )}
 
       {/* Warnings */}
-      <div className="flex flex-col gap-1 text-caption text-muted-foreground">
+      <div className="flex flex-col gap-1 text-2xs text-muted-foreground">
         {isNonBodyCarrier(reqCarrierType) && (
           <span className="text-status-warn">{t('tp.non_body_warning')}</span>
         )}

@@ -443,7 +443,7 @@ function SidebarGroupLabel({
     props: mergeProps<'div'>(
       {
         className: cn(
-          'flex h-6 shrink-0 items-center rounded-md px-2 text-caption font-medium tracking-[0.02em] text-sidebar-muted ring-sidebar-ring outline-hidden transition-[margin,opacity] duration-200 ease-(--nav-ease) group-data-[collapsible=icon]:-mt-6 group-data-[collapsible=icon]:opacity-0 focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0',
+          'flex h-6 shrink-0 items-center rounded-md px-2 text-2xs font-medium tracking-[0.02em] text-sidebar-muted ring-sidebar-ring outline-hidden transition-[margin,opacity] duration-200 ease-(--nav-ease) group-data-[collapsible=icon]:-mt-6 group-data-[collapsible=icon]:opacity-0 focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0',
           className
         ),
       },
@@ -652,7 +652,7 @@ function SidebarMenuBadge({ className, ...props }: React.ComponentProps<'div'>) 
       data-slot="sidebar-menu-badge"
       data-sidebar="menu-badge"
       className={cn(
-        'pointer-events-none absolute right-2 z-[1] flex h-5 min-w-5 items-center justify-center rounded-sm px-1 font-mono text-2xs font-medium text-muted-foreground tabular-nums select-none transition-colors duration-150 ease-(--nav-ease) group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-foreground peer-data-[size=default]/menu-button:top-1 peer-data-[size=lg]/menu-button:top-3 peer-data-[size=sm]/menu-button:top-1 peer-data-active/menu-button:text-sidebar-foreground',
+        'pointer-events-none absolute right-2 z-[1] flex h-5 min-w-5 items-center justify-center rounded-sm px-1 font-mono text-3xs font-medium text-muted-foreground tabular-nums select-none transition-colors duration-150 ease-(--nav-ease) group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-foreground peer-data-[size=default]/menu-button:top-1 peer-data-[size=lg]/menu-button:top-3 peer-data-[size=sm]/menu-button:top-1 peer-data-active/menu-button:text-sidebar-foreground',
         className
       )}
       {...props}

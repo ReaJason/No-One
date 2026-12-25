@@ -1129,7 +1129,7 @@ export const PortScanView: React.FC<Props> = ({
               <SegmentedControl
                 aria-label={t('portscan.mode_aria')}
                 data-testid="portscan-mode-control"
-                size="xs"
+                size="sm"
                 value={activeView}
                 onValueChange={(nextView) => {
                   setActiveView(nextView);
@@ -1163,7 +1163,7 @@ export const PortScanView: React.FC<Props> = ({
                 onClick={() => setHistoryDialogOpen(true)}
                 data-testid="portscan-history-report-btn"
               >
-                <HugeiconsIcon icon={FileSearchIcon} size={14} strokeWidth={2} />
+                <HugeiconsIcon icon={FileSearchIcon} strokeWidth={2} />
               </Button>
             </TooltipLabel>
             {history.length > 0 && (
@@ -1195,7 +1195,7 @@ export const PortScanView: React.FC<Props> = ({
                 onClick={() => void handleCopyOpen()}
                 data-testid="portscan-copy-open-btn"
               >
-                <HugeiconsIcon icon={Copy01Icon} size={14} strokeWidth={2} />
+                <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
                 <span>{t('portscan.copy_open')}</span>
               </Button>
             )}
@@ -1226,7 +1226,7 @@ export const PortScanView: React.FC<Props> = ({
                     })}`}
                   >
                     <span
-                      className="min-w-0 truncate font-mono text-caption leading-none tabular-nums text-muted-foreground"
+                      className="min-w-0 truncate font-mono text-2xs leading-none tabular-nums text-muted-foreground"
                       data-testid="portscan-cidr-preview"
                     >
                       {t('portscan.cidr_inline_summary', {
@@ -1262,7 +1262,7 @@ export const PortScanView: React.FC<Props> = ({
               className="flex min-h-6 flex-wrap items-center gap-2"
               data-testid="portscan-quick-targets"
             >
-              <span className="text-caption leading-none text-muted-foreground">
+              <span className="text-2xs leading-none text-muted-foreground">
                 {t('portscan.quick_targets')}:
               </span>
               {quickTargets.map((ip) => {
@@ -1281,7 +1281,7 @@ export const PortScanView: React.FC<Props> = ({
                       queuePreferencesPatch({ target_ip: ip }, true);
                     }}
                     className={cn(
-                      'h-6 px-2 font-mono text-caption',
+                      'h-6 px-2 font-mono text-2xs',
                       isSelected &&
                         'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
                     )}
@@ -1301,7 +1301,7 @@ export const PortScanView: React.FC<Props> = ({
                 </FieldLabel>
                 <span
                   className={cn(
-                    'shrink-0 font-mono text-caption leading-none tabular-nums',
+                    'shrink-0 font-mono text-2xs leading-none tabular-nums',
                     effectiveSelection.exceedsLimit || effectiveSelection.count === 0
                       ? 'text-destructive'
                       : 'text-muted-foreground'
@@ -1358,11 +1358,11 @@ export const PortScanView: React.FC<Props> = ({
                   type="button"
                   variant="ghost"
                   size="xs"
-                  className="h-6 px-2 text-caption text-muted-foreground hover:text-foreground"
+                  className="h-6 px-2 text-2xs text-muted-foreground hover:text-foreground"
                   onClick={() => setCatalogDialogOpen(true)}
                   data-testid="portscan-catalog-btn"
                 >
-                  <HugeiconsIcon icon={InformationCircleIcon} size={12} strokeWidth={2} />
+                  <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={2} />
                   <span>{t('portscan.catalog_preview_btn')}</span>
                 </Button>
               )}
@@ -1380,9 +1380,9 @@ export const PortScanView: React.FC<Props> = ({
                   disabled={inputsDisabled}
                   onClick={() => setOptionsOpen(true)}
                   data-testid="portscan-options-btn"
-                  className="gap-2 px-2 font-mono text-caption tabular-nums"
+                  className="gap-2 px-2 font-mono text-2xs tabular-nums"
                 >
-                  <HugeiconsIcon icon={SlidersHorizontalIcon} size={13} strokeWidth={2} />
+                  <HugeiconsIcon icon={SlidersHorizontalIcon} strokeWidth={2} />
                   <span>
                     {t('portscan.advanced_summary', {
                       timeout: displayTimeout,
@@ -1401,7 +1401,7 @@ export const PortScanView: React.FC<Props> = ({
                     onClick={handleCancel}
                     data-testid="portscan-cancel-btn"
                   >
-                    <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={2} />
+                    <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
                     <span>{t('portscan.cancel')}</span>
                   </Button>
                 </TooltipLabel>
@@ -1420,7 +1420,7 @@ export const PortScanView: React.FC<Props> = ({
                       {startBusy && showScanSpinner ? (
                         <Spinner className="size-4" />
                       ) : (
-                        <HugeiconsIcon icon={PlayIcon} size={14} strokeWidth={2} />
+                        <HugeiconsIcon icon={PlayIcon} strokeWidth={2} />
                       )}
                       <span>{startLabel}</span>
                     </Button>
@@ -1439,13 +1439,13 @@ export const PortScanView: React.FC<Props> = ({
             {catalogLoading ? (
               <Skeleton className="h-6 w-44 rounded-md" />
             ) : catalogError ? (
-              <div className="flex items-center gap-2 text-caption text-status-warn">
+              <div className="flex items-center gap-2 text-2xs text-status-warn">
                 <span>{t('portscan.catalog_load_error')}</span>
                 <Button
                   type="button"
                   variant="ghost"
                   size="xs"
-                  className="h-6 px-2 text-caption"
+                  className="h-6 px-2 text-2xs"
                   onClick={() => void loadCatalog(true)}
                 >
                   {t('portscan.catalog_retry')}
@@ -1501,11 +1501,11 @@ export const PortScanView: React.FC<Props> = ({
                           ? `${formatPresetDisplayName(selectedCategoryPreset, t)} (${selectedCategoryPreset.ports.length})`
                           : t('portscan.presets_more')}
                       </span>
-                      <HugeiconsIcon icon={ArrowDown01Icon} size={12} strokeWidth={2} />
+                      <HugeiconsIcon icon={ArrowDown01Icon} strokeWidth={2} />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start" className="w-72">
                       <DropdownMenuGroup>
-                        <DropdownMenuLabel className="text-caption font-normal text-muted-foreground">
+                        <DropdownMenuLabel className="text-2xs font-normal text-muted-foreground">
                           {t('portscan.presets_replace_hint')}
                         </DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -1523,19 +1523,18 @@ export const PortScanView: React.FC<Props> = ({
                                   {selected && (
                                     <HugeiconsIcon
                                       icon={Tick02Icon}
-                                      size={12}
                                       strokeWidth={2.2}
                                       className="text-primary"
                                     />
                                   )}
                                   <span>{formatPresetDisplayName(preset, t)}</span>
                                 </span>
-                                <span className="font-mono text-caption tabular-nums text-muted-foreground">
+                                <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                                   {preset.ports.length}
                                 </span>
                               </div>
                               {preset.description && (
-                                <span className="line-clamp-1 text-caption text-muted-foreground">
+                                <span className="line-clamp-1 text-2xs text-muted-foreground">
                                   {preset.description}
                                 </span>
                               )}
@@ -1550,7 +1549,7 @@ export const PortScanView: React.FC<Props> = ({
                             data-testid="portscan-preset-settings-btn"
                             onClick={onOpenPresetSettings}
                           >
-                            <HugeiconsIcon icon={Settings01Icon} size={13} strokeWidth={2} />
+                            <HugeiconsIcon icon={Settings01Icon} strokeWidth={2} />
                             <span>{t('portscan.manage_presets')}</span>
                           </DropdownMenuItem>
                         </>
@@ -1568,7 +1567,7 @@ export const PortScanView: React.FC<Props> = ({
                       data-testid="portscan-preset-settings-btn"
                       onClick={onOpenPresetSettings}
                     >
-                      <HugeiconsIcon icon={Settings01Icon} size={13} strokeWidth={2} />
+                      <HugeiconsIcon icon={Settings01Icon} strokeWidth={2} />
                     </Button>
                   </TooltipLabel>
                 )}
@@ -1580,10 +1579,10 @@ export const PortScanView: React.FC<Props> = ({
         {exceedsBudgetWarning && (
           <div
             role="status"
-            className="flex items-center gap-2 rounded-lg border border-status-warn-border bg-status-warn-subtle px-3 py-2 text-caption text-status-warn-fg"
+            className="flex items-center gap-2 rounded-lg border border-status-warn-border bg-status-warn-subtle px-3 py-2 text-2xs text-status-warn-fg"
             data-testid="portscan-budget-warning"
           >
-            <HugeiconsIcon icon={Alert02Icon} size={13} strokeWidth={2} className="shrink-0" />
+            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4 shrink-0" />
             <span>{t('portscan.budget_warning', { seconds: Math.ceil(worstCaseMs / 1000) })}</span>
           </div>
         )}
@@ -1611,7 +1610,7 @@ export const PortScanView: React.FC<Props> = ({
                   }}
                   data-testid="portscan-enhance-retry-btn"
                 >
-                  <HugeiconsIcon icon={RefreshIcon} size={12} strokeWidth={2} />
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
                   <span>{t('portscan.enhance_retry')}</span>
                 </Button>
               )}
@@ -1634,7 +1633,7 @@ export const PortScanView: React.FC<Props> = ({
                   onClick={() => void handleSubmitTarget()}
                   data-testid="portscan-retry-btn"
                 >
-                  <HugeiconsIcon icon={RefreshIcon} size={12} strokeWidth={2} />
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
                   <span>{t('portscan.retry_scan')}</span>
                 </Button>
               </div>
@@ -1713,7 +1712,7 @@ export const PortScanView: React.FC<Props> = ({
                     onClick={() => void reloadCidrTasks()}
                     data-testid="portscan-cidr-tasks-retry-btn"
                   >
-                    <HugeiconsIcon icon={RefreshIcon} size={12} strokeWidth={2} />
+                    <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
                     <span>{t('common.retry')}</span>
                   </Button>
                 </div>

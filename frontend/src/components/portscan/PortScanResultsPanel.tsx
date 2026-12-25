@@ -141,7 +141,7 @@ const PortScanFindingRow = React.memo(function PortScanFindingRow({
               aria-label={t('portscan.action_copy_host_port', { target: hostPort })}
               onClick={() => onCopyText(hostPort)}
             >
-              <HugeiconsIcon icon={Copy01Icon} size={13} strokeWidth={2} />
+              <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
             </Button>
           </TooltipLabel>
           {canInspectProcNet && onInspectPortInProcNet && (
@@ -153,7 +153,7 @@ const PortScanFindingRow = React.memo(function PortScanFindingRow({
                 aria-label={t('portscan.action_inspect_procnet', { port: finding.port })}
                 onClick={() => onInspectPortInProcNet(finding.port)}
               >
-                <HugeiconsIcon icon={NetworkIcon} size={13} strokeWidth={2} />
+                <HugeiconsIcon icon={NetworkIcon} strokeWidth={2} />
               </Button>
             </TooltipLabel>
           )}
@@ -166,7 +166,7 @@ const PortScanFindingRow = React.memo(function PortScanFindingRow({
                 aria-label={t('portscan.action_open_repeater', { url: httpUrl })}
                 onClick={() => onOpenPortInHttpRepeater(httpUrl)}
               >
-                <HugeiconsIcon icon={Globe02Icon} size={13} strokeWidth={2} />
+                <HugeiconsIcon icon={Globe02Icon} strokeWidth={2} />
               </Button>
             </TooltipLabel>
           )}
@@ -317,11 +317,11 @@ export const PortScanResultsPanel: React.FC<Props> = ({
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <Badge variant="outline" className="text-caption text-muted-foreground">
+            <Badge variant="outline" className="text-2xs text-muted-foreground">
               {t('portscan.stale_results_badge')}
             </Badge>
             <Button type="button" variant="outline" size="xs" onClick={onCancelScan}>
-              <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
+              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
               <span>{t('portscan.cancel')}</span>
             </Button>
           </div>
@@ -356,11 +356,11 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                 riskFilter === 'all' ? 'bg-muted/70' : 'bg-card hover:bg-muted/40'
               )}
             >
-              <span className="truncate text-caption font-medium text-muted-foreground">
+              <span className="truncate text-2xs font-medium text-muted-foreground">
                 {t('portscan.summary_open')}
               </span>
               <span
-                className="shrink-0 font-mono text-caption font-medium tabular-nums text-foreground"
+                className="shrink-0 font-mono text-2xs font-medium tabular-nums text-foreground"
                 data-testid="portscan-open-count"
               >
                 {result.summary.open_count}
@@ -377,11 +377,11 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                 riskFilter === 'critical' ? 'bg-destructive/12' : 'bg-card hover:bg-destructive/8'
               )}
             >
-              <span className="flex min-w-0 items-center gap-1 truncate text-caption font-medium text-destructive">
+              <span className="flex min-w-0 items-center gap-1 truncate text-2xs font-medium text-destructive">
                 <RiskLevelIcon level="critical" />
                 <span className="truncate">{t('portscan.summary_critical')}</span>
               </span>
-              <span className="shrink-0 font-mono text-caption font-medium tabular-nums text-destructive">
+              <span className="shrink-0 font-mono text-2xs font-medium tabular-nums text-destructive">
                 {result.summary.critical_count}
               </span>
             </button>
@@ -396,11 +396,11 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                 riskFilter === 'high' ? 'bg-status-warn/12' : 'bg-card hover:bg-status-warn/8'
               )}
             >
-              <span className="flex min-w-0 items-center gap-1 truncate text-caption font-medium text-status-warn">
+              <span className="flex min-w-0 items-center gap-1 truncate text-2xs font-medium text-status-warn">
                 <RiskLevelIcon level="high" />
                 <span className="truncate">{t('portscan.summary_high')}</span>
               </span>
-              <span className="shrink-0 font-mono text-caption font-medium tabular-nums text-status-warn">
+              <span className="shrink-0 font-mono text-2xs font-medium tabular-nums text-status-warn">
                 {result.summary.high_count}
               </span>
             </button>
@@ -415,11 +415,11 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                 riskFilter === 'medium' ? 'bg-status-info/12' : 'bg-card hover:bg-status-info/8'
               )}
             >
-              <span className="flex min-w-0 items-center gap-1 truncate text-caption font-medium text-status-info">
+              <span className="flex min-w-0 items-center gap-1 truncate text-2xs font-medium text-status-info">
                 <RiskLevelIcon level="medium" />
                 <span className="truncate">{t('portscan.summary_medium')}</span>
               </span>
-              <span className="shrink-0 font-mono text-caption font-medium tabular-nums text-status-info">
+              <span className="shrink-0 font-mono text-2xs font-medium tabular-nums text-status-info">
                 {result.summary.medium_count}
               </span>
             </button>
@@ -434,11 +434,11 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                 riskFilter === 'info' ? 'bg-muted/70' : 'bg-card hover:bg-muted/40'
               )}
             >
-              <span className="flex min-w-0 items-center gap-1 truncate text-caption font-medium text-muted-foreground">
+              <span className="flex min-w-0 items-center gap-1 truncate text-2xs font-medium text-muted-foreground">
                 <RiskLevelIcon level="info" />
                 <span className="truncate">{t('portscan.summary_info')}</span>
               </span>
-              <span className="shrink-0 font-mono text-caption font-medium tabular-nums text-foreground">
+              <span className="shrink-0 font-mono text-2xs font-medium tabular-nums text-foreground">
                 {infoCount}
               </span>
             </button>
@@ -447,7 +447,7 @@ export const PortScanResultsPanel: React.FC<Props> = ({
 
         {result.truncated && (
           <Alert className="shrink-0 rounded-lg py-2">
-            <HugeiconsIcon icon={Alert02Icon} size={15} strokeWidth={2} />
+            <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4" />
             <AlertDescription className="text-xs">
               {t('portscan.truncated_banner', {
                 checked: result.summary.checked_count,
@@ -473,7 +473,7 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                     aria-label={t('portscan.action_copy_host_port', { target: result.ip })}
                     onClick={() => void handleCopyText(result.ip)}
                   >
-                    <HugeiconsIcon icon={Copy01Icon} size={12} strokeWidth={2} />
+                    <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
                   </Button>
                 </TooltipLabel>
               </div>
@@ -481,7 +481,7 @@ export const PortScanResultsPanel: React.FC<Props> = ({
               {hasTargetDrift && (
                 <Badge
                   variant="outline"
-                  className="border-status-warn/35 bg-status-warn/10 text-caption text-status-warn"
+                  className="border-status-warn/35 bg-status-warn/10 text-2xs text-status-warn"
                   data-testid="portscan-target-drift"
                 >
                   {t('portscan.result_target_drift', { ip: result.ip })}
@@ -489,14 +489,14 @@ export const PortScanResultsPanel: React.FC<Props> = ({
               )}
 
               {staleDueToError && !scanning && (
-                <Badge variant="outline" className="text-caption text-muted-foreground">
+                <Badge variant="outline" className="text-2xs text-muted-foreground">
                   {t('portscan.stale_results_badge')}
                 </Badge>
               )}
             </div>
 
             <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
-              <div className="flex items-baseline gap-2 font-mono text-caption tabular-nums text-muted-foreground">
+              <div className="flex items-baseline gap-2 font-mono text-2xs tabular-nums text-muted-foreground">
                 <span>{`${t('portscan.summary_checked')} ${result.summary.checked_count}/${result.summary.total_requested}`}</span>
                 <span className="text-muted-foreground/50" aria-hidden="true">
                   ·
@@ -522,7 +522,7 @@ export const PortScanResultsPanel: React.FC<Props> = ({
               {result.findings.length > 0 && (
                 <div className="flex items-center gap-2">
                   {hasActiveFilter && (
-                    <span className="text-caption tabular-nums text-muted-foreground">
+                    <span className="text-2xs tabular-nums text-muted-foreground">
                       {t('portscan.filter_showing', {
                         shown: filteredFindings.length,
                         total: result.findings.length,
@@ -532,9 +532,8 @@ export const PortScanResultsPanel: React.FC<Props> = ({
                   <div className="relative w-44 sm:w-52">
                     <HugeiconsIcon
                       icon={Search01Icon}
-                      size={13}
                       strokeWidth={2}
-                      className="pointer-events-none absolute top-1/2 start-2 -translate-y-1/2 text-muted-foreground"
+                      className="size-4 pointer-events-none absolute top-1/2 start-2 -translate-y-1/2 text-muted-foreground"
                     />
                     <Input
                       size="sm"

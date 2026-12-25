@@ -1338,13 +1338,13 @@ export const SitesView: React.FC<Props> = ({
                 {selectedSites.slice(0, 6).map((site) => (
                   <li key={site.id} className="flex items-center justify-between gap-2 truncate">
                     <span className="truncate font-medium">{site.name}</span>
-                    <span className="shrink-0 font-mono text-caption text-muted-foreground">
+                    <span className="shrink-0 font-mono text-2xs text-muted-foreground">
                       {site.id}
                     </span>
                   </li>
                 ))}
                 {selectedSites.length > 6 && (
-                  <li className="text-caption text-muted-foreground">
+                  <li className="text-2xs text-muted-foreground">
                     {t('sites.bulk_delete_more', { count: selectedSites.length - 6 })}
                   </li>
                 )}

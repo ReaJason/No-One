@@ -25,7 +25,7 @@ function SelectValue({ className, ...props }: SelectPrimitive.Value.Props) {
 
 function SelectTrigger({
   className,
-  size = 'default',
+  size = 'sm',
   children,
   'aria-describedby': ariaDescribedBy,
   ...props
@@ -111,7 +111,7 @@ function SelectLabel({ className, ...props }: SelectPrimitive.GroupLabel.Props) 
   return (
     <SelectPrimitive.GroupLabel
       data-slot="select-label"
-      className={cn('px-2 py-1 text-caption font-medium text-muted-foreground', className)}
+      className={cn('px-2 py-1 text-2xs font-medium text-muted-foreground', className)}
       {...props}
     />
   );

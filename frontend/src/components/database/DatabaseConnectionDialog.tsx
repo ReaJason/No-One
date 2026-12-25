@@ -858,7 +858,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                     className="flex flex-wrap items-center gap-1 pt-1"
                     data-testid="db-discovered-endpoints"
                   >
-                    <span className="inline-flex items-center gap-1 text-caption text-muted-foreground">
+                    <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
                       <HugeiconsIcon
                         icon={FlashIcon}
                         strokeWidth={2}
@@ -872,7 +872,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                         type="button"
                         data-testid={`db-discovered-pill-${ep.port}`}
                         onClick={() => handleApplyDiscovered(ep)}
-                        className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-2xs text-foreground transition-colors hover:border-primary hover:text-primary"
+                        className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-3xs text-foreground transition-colors hover:border-primary hover:text-primary"
                       >
                         <span>{getEngineMeta(ep.engine).shortLabel}</span>
                         <span>
@@ -1110,7 +1110,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                     />
                     <span>{t('db.conn_advanced_section')}</span>
                   </span>
-                  <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
+                  <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
                     <span>{site.runtime}</span>
                   </Badge>
                 </button>
@@ -1379,7 +1379,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                     {site.runtime === 'nodejs' && (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         {engineMeta.runtimeSupport?.requires_cli_path && (
-                          <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-caption text-status-warn sm:col-span-2">
+                          <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-2xs text-status-warn sm:col-span-2">
                             {t('db.conn_runtime_cli_hint')}
                           </div>
                         )}
@@ -1570,7 +1570,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                     </span>
                   </span>
                   {testResult.mode && (
-                    <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
+                    <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
                       <span>{testResult.mode}</span>
                     </Badge>
                   )}

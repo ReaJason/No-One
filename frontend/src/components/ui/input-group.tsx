@@ -10,7 +10,7 @@ import { Textarea } from '@/components/ui/textarea';
 
 function InputGroup({
   className,
-  size = 'default',
+  size = 'sm',
   ...props
 }: React.ComponentProps<'div'> & { size?: 'sm' | 'default' }) {
   return (

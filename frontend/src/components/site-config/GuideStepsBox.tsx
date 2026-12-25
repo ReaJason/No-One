@@ -104,7 +104,7 @@ function renderInlineCode(
           <code
             role="button"
             tabIndex={0}
-            className="cursor-pointer rounded-sm bg-muted px-2 py-1 font-mono text-caption text-foreground transition-colors hover:bg-primary/15 hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+            className="cursor-pointer rounded-sm bg-muted px-2 py-1 font-mono text-2xs text-foreground transition-colors hover:bg-primary/15 hover:text-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
             onClick={() => void onCopySnippet()}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
@@ -185,7 +185,7 @@ export const GuideStepsBox: React.FC<{
         if (item.kind === 'step') {
           return (
             <div key={idx} className="flex items-start gap-3">
-              <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 font-mono text-2xs font-semibold text-primary">
+              <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-primary/15 font-mono text-3xs font-semibold text-primary">
                 {item.number}
               </span>
               <p className="min-w-0 flex-1 text-xs leading-relaxed text-muted-foreground">

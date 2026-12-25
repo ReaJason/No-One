@@ -30,11 +30,11 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
       <TableCell colSpan={colSpan} className="p-3 whitespace-normal">
         <div className="grid grid-cols-1 gap-4 text-xs md:grid-cols-2">
           <div className="flex min-w-0 flex-col gap-1">
-            <div className="text-caption font-medium text-muted-foreground">
+            <div className="text-2xs font-medium text-muted-foreground">
               {t('xfer.detail_remote_path')}
             </div>
             <div className="flex items-start gap-2">
-              <code className="min-w-0 flex-1 select-text break-all rounded-sm bg-muted/50 px-2 py-1 font-mono text-caption text-foreground">
+              <code className="min-w-0 flex-1 select-text break-all rounded-sm bg-muted/50 px-2 py-1 font-mono text-2xs text-foreground">
                 {remoteTarget}
               </code>
               <Button
@@ -55,11 +55,11 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
 
           {task.local_path && (
             <div className="flex min-w-0 flex-col gap-1">
-              <div className="text-caption font-medium text-muted-foreground">
+              <div className="text-2xs font-medium text-muted-foreground">
                 {t('xfer.detail_local_path')}
               </div>
               <div className="flex items-start gap-2">
-                <code className="min-w-0 flex-1 select-text break-all rounded-sm bg-muted/50 px-2 py-1 font-mono text-caption text-foreground">
+                <code className="min-w-0 flex-1 select-text break-all rounded-sm bg-muted/50 px-2 py-1 font-mono text-2xs text-foreground">
                   {task.local_path}
                 </code>
                 <Button
@@ -80,20 +80,20 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
           )}
 
           <div className="flex min-w-0 flex-col gap-2">
-            <div className="text-caption font-medium text-muted-foreground">
+            <div className="text-2xs font-medium text-muted-foreground">
               {t('xfer.detail_timing')}
             </div>
             <PropertyList>
               <PropertyItem
                 label={t('xfer.detail_created')}
-                valueClassName="font-mono text-caption tabular-nums"
+                valueClassName="font-mono text-2xs tabular-nums"
               >
                 {formatLocalDateTime(task.created_at)}
               </PropertyItem>
               {task.started_at && (
                 <PropertyItem
                   label={t('xfer.detail_started')}
-                  valueClassName="font-mono text-caption tabular-nums"
+                  valueClassName="font-mono text-2xs tabular-nums"
                 >
                   {formatLocalDateTime(task.started_at)}
                 </PropertyItem>
@@ -101,7 +101,7 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
               {task.finished_at && (
                 <PropertyItem
                   label={t('xfer.detail_finished')}
-                  valueClassName="font-mono text-caption tabular-nums"
+                  valueClassName="font-mono text-2xs tabular-nums"
                 >
                   {formatLocalDateTime(task.finished_at)}
                 </PropertyItem>
@@ -109,7 +109,7 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
               {duration && (
                 <PropertyItem
                   label={t('xfer.detail_duration')}
-                  valueClassName="font-mono text-caption tabular-nums text-muted-foreground"
+                  valueClassName="font-mono text-2xs tabular-nums text-muted-foreground"
                 >
                   {duration}
                 </PropertyItem>
@@ -121,13 +121,13 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
             <PropertyList>
               <PropertyItem
                 label={t('xfer.detail_task_id')}
-                valueClassName="font-mono text-caption break-all select-text"
+                valueClassName="font-mono text-2xs break-all select-text"
               >
                 {task.id}
               </PropertyItem>
               <PropertyItem
                 label={t('xfer.detail_chunk_policy')}
-                valueClassName="font-mono text-caption tabular-nums"
+                valueClassName="font-mono text-2xs tabular-nums"
               >
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span>{formatChunkSize(task.chunk_size)}</span>
@@ -166,11 +166,11 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
 
           {fullDigest && (
             <div className="flex flex-col gap-1 md:col-span-2">
-              <div className="text-caption font-medium text-muted-foreground">
+              <div className="text-2xs font-medium text-muted-foreground">
                 {t('xfer.detail_checksum')} ({algoLabel})
               </div>
               <div className="flex items-center gap-2">
-                <code className="min-w-0 flex-1 select-text break-all rounded-sm bg-muted/50 px-2 py-1 font-mono text-caption text-status-ok">
+                <code className="min-w-0 flex-1 select-text break-all rounded-sm bg-muted/50 px-2 py-1 font-mono text-2xs text-status-ok">
                   {fullDigest}
                 </code>
                 <Button
@@ -192,17 +192,17 @@ export const TransferTaskDetailRow: React.FC<Props> = ({ task, colSpan, algoLabe
 
           {(task.error_code || task.error_message) && (
             <div className="flex flex-col gap-1 md:col-span-2">
-              <div className="flex items-center gap-1 text-caption font-medium text-destructive">
+              <div className="flex items-center gap-1 text-2xs font-medium text-destructive">
                 <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} className="size-4" />
                 <span>{t('xfer.detail_error')}</span>
                 {task.error_code && (
-                  <code className="select-text rounded-sm bg-destructive/10 px-1 font-mono text-caption text-destructive">
+                  <code className="select-text rounded-sm bg-destructive/10 px-1 font-mono text-2xs text-destructive">
                     {task.error_code}
                   </code>
                 )}
               </div>
               {task.error_message && (
-                <pre className="select-text whitespace-pre-wrap break-all rounded-sm bg-destructive/5 px-2 py-2 font-mono text-caption leading-relaxed text-destructive">
+                <pre className="select-text whitespace-pre-wrap break-all rounded-sm bg-destructive/5 px-2 py-2 font-mono text-2xs leading-relaxed text-destructive">
                   {task.error_message}
                 </pre>
               )}

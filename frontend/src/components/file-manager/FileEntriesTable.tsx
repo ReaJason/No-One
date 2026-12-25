@@ -385,14 +385,14 @@ export const FileEntriesTable: React.FC<Props> = ({
                         )}
                       </TableCell>
                       {!hasActiveFile && (
-                        <TableCell className="w-px whitespace-nowrap text-caption text-muted-foreground">
+                        <TableCell className="w-px whitespace-nowrap text-2xs text-muted-foreground">
                           {typeLabel}
                         </TableCell>
                       )}
                       <TableCell
                         align="end"
                         className={cn(
-                          'w-px whitespace-nowrap font-mono text-caption tabular-nums text-muted-foreground',
+                          'w-px whitespace-nowrap font-mono text-2xs tabular-nums text-muted-foreground',
                           hasActiveFile && 'px-2'
                         )}
                       >
@@ -400,14 +400,14 @@ export const FileEntriesTable: React.FC<Props> = ({
                       </TableCell>
                       {!hasActiveFile && (
                         <TableCell
-                          className="w-px whitespace-nowrap font-mono text-caption tabular-nums text-muted-foreground"
+                          className="w-px whitespace-nowrap font-mono text-2xs tabular-nums text-muted-foreground"
                           data-testid={`fs-mtime-${entry.name}`}
                         >
                           {formatUnixMtime(entry.mtime)}
                         </TableCell>
                       )}
                       {!hasActiveFile && (
-                        <TableCell className="w-px whitespace-nowrap font-mono text-caption">
+                        <TableCell className="w-px whitespace-nowrap font-mono text-2xs">
                           {!entry.readable ? (
                             <span className="text-destructive">{t('fm.access_none')}</span>
                           ) : !entry.writable ? (
@@ -728,7 +728,7 @@ export const FileEntriesTable: React.FC<Props> = ({
         {listing && (
           <div className="flex shrink-0 items-center justify-between gap-2 pt-2">
             <span
-              className="font-mono text-caption tabular-nums text-muted-foreground"
+              className="font-mono text-2xs tabular-nums text-muted-foreground"
               data-testid="fs-page-info"
             >
               {t('common.page_label', { page: listing.page })} · {listing.page_size}{' '}

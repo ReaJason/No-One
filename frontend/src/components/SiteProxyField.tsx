@@ -111,7 +111,7 @@ export const SiteProxyField: React.FC<SiteProxyFieldProps> = ({
       <Field>
         <FieldLabel>{t('site_proxy.mode_label')}</FieldLabel>
         <SegmentedControl
-          size="xs"
+          size="sm"
           value={proxyMode}
           onValueChange={handleModeSwitch}
           aria-label={t('site_proxy.mode_label')}
@@ -144,7 +144,7 @@ export const SiteProxyField: React.FC<SiteProxyFieldProps> = ({
         >
           {proxyMode === 'direct' && (
             <p
-              className="text-caption text-muted-foreground"
+              className="text-2xs text-muted-foreground"
               data-testid="site-proxy-direct-inactive-hint"
             >
               {t('sites.proxy_direct_inactive_hint')}
@@ -200,7 +200,7 @@ export const SiteProxyField: React.FC<SiteProxyFieldProps> = ({
 
           {chain.hops.length > 0 && (
             <div className="flex flex-col gap-2" data-testid="site-proxy-chain-preview">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-muted-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-muted-foreground">
                 <span className="inline-flex items-center gap-1 font-medium text-foreground">
                   <HugeiconsIcon
                     icon={Route01Icon}

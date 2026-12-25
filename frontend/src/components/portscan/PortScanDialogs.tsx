@@ -191,20 +191,20 @@ export const PortScanOptionsDialog: React.FC<OptionsDialogProps> = ({
                     {t('portscan.enh_options_title')}
                   </span>
                   {hasActiveEnhanceOptions(draftEnhanceInput) && (
-                    <Badge variant="secondary" className="text-caption">
+                    <Badge variant="secondary" className="text-2xs">
                       {t('portscan.history_enhanced_badge')}
                     </Badge>
                   )}
                 </div>
-                <span className="text-caption text-muted-foreground">
+                <span className="text-2xs text-muted-foreground">
                   {t('portscan.enh_options_desc')}
                 </span>
               </div>
               <HugeiconsIcon
                 icon={ArrowDown01Icon}
-                size={14}
                 strokeWidth={2}
                 className={cn(
+                  'size-4',
                   'shrink-0 text-muted-foreground transition-transform duration-150',
                   enhancedOpen && 'rotate-180'
                 )}

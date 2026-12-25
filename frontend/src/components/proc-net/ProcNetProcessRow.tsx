@@ -102,7 +102,7 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
             <span className="truncate text-xs line-through">{proc.name || '-'}</span>
             <Badge
               variant="outline"
-              className="h-5 shrink-0 border-status-danger-border bg-status-danger-subtle px-2 py-0 font-mono text-caption leading-none font-medium text-status-danger-fg"
+              className="h-5 shrink-0 border-status-danger-border bg-status-danger-subtle px-2 py-0 font-mono text-2xs leading-none font-medium text-status-danger-fg"
             >
               {t('procnet.diff_badge_exited')}
             </Badge>
@@ -110,7 +110,7 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
           {exitedCommand && exitedCommand !== proc.name && (
             <div className="mt-1 inline-flex max-w-full items-center gap-1">
               <div
-                className="min-w-0 truncate font-mono text-caption line-through"
+                className="min-w-0 truncate font-mono text-2xs line-through"
                 title={exitedCommand}
               >
                 {exitedCommand}
@@ -140,12 +140,12 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
         </TableCell>
         <TableCell
           role="gridcell"
-          className="max-w-[112px] truncate font-mono text-caption"
+          className="max-w-[112px] truncate font-mono text-2xs"
           title={proc.user || undefined}
         >
           {proc.user || '-'}
         </TableCell>
-        <TableCell role="gridcell" className="text-right font-mono text-caption">
+        <TableCell role="gridcell" className="text-right font-mono text-2xs">
           -
         </TableCell>
       </TableRow>
@@ -228,7 +228,7 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
             <Badge
               variant="outline"
               data-testid={`procnet-proc-diff-new-${proc.pid}`}
-              className="h-5 shrink-0 border-status-ok-border bg-status-ok-subtle px-2 py-0 font-mono text-caption leading-none font-medium text-status-ok-fg"
+              className="h-5 shrink-0 border-status-ok-border bg-status-ok-subtle px-2 py-0 font-mono text-2xs leading-none font-medium text-status-ok-fg"
             >
               {t('procnet.diff_badge_new')}
             </Badge>
@@ -239,11 +239,11 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
                 variant="outline"
                 data-testid={`procnet-proc-heuristic-${proc.pid}`}
                 className={cn(
-                  'h-5 shrink-0 gap-1 px-2 py-0 text-caption leading-none font-medium',
+                  'h-5 shrink-0 gap-1 px-2 py-0 text-2xs leading-none font-medium',
                   processTagBadgeClass(heuristicSeverity === 'high' ? 'danger' : 'warn')
                 )}
               >
-                <HugeiconsIcon icon={Alert02Icon} size={11} strokeWidth={2} className="shrink-0" />
+                <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3 shrink-0" />
                 <span>
                   {heuristicSeverity === 'high'
                     ? t('procnet.heuristic_badge_high')
@@ -258,7 +258,7 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
               variant="outline"
               data-testid={`procnet-proc-tag-${proc.pid}-${tag.id}`}
               className={cn(
-                'h-5 max-w-full shrink-0 gap-1 px-2 py-0 text-caption leading-none font-medium',
+                'h-5 max-w-full shrink-0 gap-1 px-2 py-0 text-2xs leading-none font-medium',
                 processTagBadgeClass(tag.tone)
               )}
             >
@@ -271,7 +271,7 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
         {identifiedSoftware && (
           <div
             className={cn(
-              'mt-1 truncate text-caption',
+              'mt-1 truncate text-2xs',
               rowAccent ? 'text-foreground/75' : 'text-muted-foreground'
             )}
             title={`${identifiedSoftware.name} (${identifiedSoftware.vendor}) — ${identifiedSoftware.desc}`}
@@ -287,7 +287,7 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
           <div className="mt-1 inline-flex max-w-full items-center gap-1">
             <div
               className={cn(
-                'min-w-0 truncate font-mono text-caption',
+                'min-w-0 truncate font-mono text-2xs',
                 rowAccent ? 'text-foreground/75' : 'text-muted-foreground'
               )}
               title={fullCommand}
@@ -301,7 +301,7 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
       <TableCell
         role="gridcell"
         className={cn(
-          'max-w-[112px] truncate font-mono text-caption',
+          'max-w-[112px] truncate font-mono text-2xs',
           rowAccent ? 'text-foreground/75' : 'text-muted-foreground'
         )}
         title={proc.user || undefined}
@@ -319,17 +319,17 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
               onSelectActive(proc.pid, true);
             }}
             className={cn(
-              'inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-caption leading-none transition-colors',
+              'inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-2xs leading-none transition-colors',
               isSelected
                 ? 'border-primary bg-primary text-primary-foreground'
                 : 'border-status-info-border bg-status-info-subtle text-status-info-fg hover:bg-primary/20'
             )}
           >
-            <HugeiconsIcon icon={Link01Icon} size={11} strokeWidth={2} />
+            <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-3" />
             <span>{proc.port_count}</span>
           </button>
         ) : (
-          <span className="font-mono text-caption text-muted-foreground/50">-</span>
+          <span className="font-mono text-2xs text-muted-foreground/50">-</span>
         )}
       </TableCell>
     </TableRow>

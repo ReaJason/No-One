@@ -18,7 +18,7 @@ export const ThemeSwitcher: React.FC<Props> = ({ themeMode, resolvedDark, onChan
 
   return (
     <SegmentedControl
-      size="xs"
+      size="sm"
       value={themeMode}
       onValueChange={(next) => {
         if (next === 'system' || next === 'light' || next === 'dark') {

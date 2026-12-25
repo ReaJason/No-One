@@ -103,7 +103,7 @@ function renderCellContent(
     return (
       <span
         data-cell-kind="null"
-        className="inline-flex items-center rounded-sm bg-muted/80 px-1 font-mono text-2xs italic text-muted-foreground"
+        className="inline-flex items-center rounded-sm bg-muted/80 px-1 font-mono text-3xs italic text-muted-foreground"
       >
         NULL
       </span>
@@ -114,7 +114,7 @@ function renderCellContent(
     return (
       <span
         data-cell-kind="binary"
-        className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/50 px-1 font-mono text-2xs text-foreground"
+        className="inline-flex items-center gap-1 rounded-sm border border-border bg-muted/50 px-1 font-mono text-3xs text-foreground"
       >
         {imgMime && (
           <HugeiconsIcon icon={Image01Icon} strokeWidth={2} className="size-3 text-primary" />
@@ -127,7 +127,7 @@ function renderCellContent(
   const strVal = String(val);
   if (strVal === '') {
     return (
-      <span className="font-mono text-2xs italic text-muted-foreground/70">
+      <span className="font-mono text-3xs italic text-muted-foreground/70">
         {t('db.cell_empty_string')}
       </span>
     );
@@ -138,7 +138,7 @@ function renderCellContent(
       <Badge
         variant="outline"
         className={cn(
-          'h-4 px-1 font-mono text-2xs',
+          'h-4 px-1 font-mono text-3xs',
           truthy ? 'border-status-ok/50 text-status-ok' : 'text-muted-foreground'
         )}
       >
@@ -241,7 +241,7 @@ const DatabaseGridRow = React.memo(function DatabaseGridRow({
         isFailedRow && 'bg-destructive/20 ring-1 ring-inset ring-destructive'
       )}
     >
-      <td className="border-r border-border/60 px-2 py-1 text-center font-mono text-2xs tabular-nums text-muted-foreground">
+      <td className="border-r border-border/60 px-2 py-1 text-center font-mono text-3xs tabular-nums text-muted-foreground">
         {rIdx + 1}
         {stagedUpdate ? '*' : ''}
       </td>
@@ -338,7 +338,7 @@ const DatabaseGridRow = React.memo(function DatabaseGridRow({
                     e.preventDefault();
                     onCommitInlineEdit(null, effectiveVal !== null);
                   }}
-                  className="shrink-0 rounded-sm border border-border px-1 font-mono text-2xs text-muted-foreground hover:text-foreground"
+                  className="shrink-0 rounded-sm border border-border px-1 font-mono text-3xs text-muted-foreground hover:text-foreground"
                 >
                   NULL
                 </button>
@@ -775,7 +775,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
           </colgroup>
           <thead className="sticky top-0 z-10 border-b border-border bg-muted/85 backdrop-blur-xs">
             <tr>
-              <th className="w-10 border-r border-border/60 px-2 py-2 text-center font-mono text-2xs text-muted-foreground">
+              <th className="w-10 border-r border-border/60 px-2 py-2 text-center font-mono text-3xs text-muted-foreground">
                 #
               </th>
               <th className="w-8 border-r border-border/60 px-2 py-2 text-center">
@@ -793,7 +793,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                 />
               </th>
               {editable && (
-                <th className="w-9 border-r border-border/60 px-1 py-2 text-center font-mono text-2xs text-muted-foreground">
+                <th className="w-9 border-r border-border/60 px-1 py-2 text-center font-mono text-3xs text-muted-foreground">
                   {t('db.col_op')}
                 </th>
               )}
@@ -825,10 +825,10 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                             {col.label || col.name}
                           </span>
                           {col.foreign_key && (
-                            <span className="font-mono text-2xs text-primary">FK</span>
+                            <span className="font-mono text-3xs text-primary">FK</span>
                           )}
                         </span>
-                        <span className="truncate font-mono text-2xs text-muted-foreground">
+                        <span className="truncate font-mono text-3xs text-muted-foreground">
                           {col.native_type || col.kind || 'text'}
                         </span>
                       </span>
@@ -836,7 +836,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                         <span
                           aria-hidden="true"
                           className={cn(
-                            'shrink-0 font-mono text-2xs',
+                            'shrink-0 font-mono text-3xs',
                             isSorted ? 'text-primary' : 'text-muted-foreground/40'
                           )}
                         >
@@ -869,7 +869,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                     isFailed && 'bg-destructive/15 ring-1 ring-inset ring-destructive'
                   )}
                 >
-                  <td className="border-r border-border/60 px-2 py-1 text-center font-mono text-2xs text-status-ok">
+                  <td className="border-r border-border/60 px-2 py-1 text-center font-mono text-3xs text-status-ok">
                     +
                   </td>
                   <td className="border-r border-border/60 px-2 py-1 text-center" />
@@ -973,7 +973,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                                 e.preventDefault();
                                 commitInlineEdit(null, true);
                               }}
-                              className="shrink-0 rounded-sm border border-border px-1 font-mono text-2xs text-muted-foreground hover:text-foreground"
+                              className="shrink-0 rounded-sm border border-border px-1 font-mono text-3xs text-muted-foreground hover:text-foreground"
                             >
                               NULL
                             </button>
@@ -983,7 +983,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                         ) : (
                           <span
                             data-cell-kind="default"
-                            className="inline-flex max-w-full items-center truncate rounded-sm border border-dashed border-border/80 bg-muted/40 px-1 font-mono text-2xs italic text-muted-foreground"
+                            className="inline-flex max-w-full items-center truncate rounded-sm border border-dashed border-border/80 bg-muted/40 px-1 font-mono text-3xs italic text-muted-foreground"
                           >
                             {col.auto_increment
                               ? t('db.cell_auto_placeholder')
@@ -1076,7 +1076,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
 
       <div
         data-testid="db-grid-status-bar"
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-3 py-1 font-mono text-caption text-muted-foreground"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/20 px-3 py-1 font-mono text-2xs text-muted-foreground"
       >
         <div className="flex flex-wrap items-center gap-2 tabular-nums">
           <span>{t('db.rows_short', { count: rows.length })}</span>
@@ -1089,7 +1089,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
           {(truncated || budgetExhausted) && (
             <Badge
               variant="outline"
-              className="h-4 border-status-warn/50 px-1 text-2xs text-status-warn"
+              className="h-4 border-status-warn/50 px-1 text-3xs text-status-warn"
             >
               <span>{t('db.result_truncated')}</span>
             </Badge>

@@ -55,18 +55,25 @@ export function riskBadgeClass(level: RiskPortLevel): string {
 export function RiskLevelIcon({ level }: { level: RiskPortLevel }) {
   switch (level) {
     case 'critical':
-      return <HugeiconsIcon icon={Alert02Icon} size={11} strokeWidth={2.2} aria-hidden="true" />;
+      return (
+        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2.2} aria-hidden="true" className="size-3" />
+      );
     case 'high':
       return (
-        <HugeiconsIcon icon={AlertCircleIcon} size={11} strokeWidth={2.2} aria-hidden="true" />
+        <HugeiconsIcon
+          icon={AlertCircleIcon}
+          strokeWidth={2.2}
+          aria-hidden="true"
+          className="size-3"
+        />
       );
     case 'medium':
       return (
         <HugeiconsIcon
           icon={InformationCircleIcon}
-          size={11}
           strokeWidth={2.2}
           aria-hidden="true"
+          className="size-3"
         />
       );
     default:
@@ -87,7 +94,7 @@ export function RiskLevelBadge({
     <Badge
       variant="outline"
       className={cn(
-        'inline-flex items-center gap-1 text-caption font-medium',
+        'inline-flex items-center gap-1 text-2xs font-medium',
         riskBadgeClass(level),
         className
       )}

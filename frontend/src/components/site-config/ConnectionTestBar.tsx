@@ -52,7 +52,7 @@ export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({ state, runtime
   if (state.status === 'testing') {
     return (
       <div className="flex flex-col gap-2" data-testid="create-site-testing-progress">
-        <div className="flex items-center justify-between text-caption text-muted-foreground">
+        <div className="flex items-center justify-between text-2xs text-muted-foreground">
           <span className="flex items-center gap-2">
             <Spinner className="size-3" />
             {t('modal.testing_probe')}
@@ -77,13 +77,13 @@ export const ConnectionTestFeedback: React.FC<FeedbackProps> = ({ state, runtime
             <strong className="font-mono">{state.runtimeReported}</strong>
           </span>
           {state.rttMs !== undefined && (
-            <span className="font-mono text-caption tabular-nums text-status-ok">
+            <span className="font-mono text-2xs tabular-nums text-status-ok">
               {state.rttMs}
               {'\u00A0'}ms
             </span>
           )}
           {state.runtimeMatch === false && (
-            <span className="text-caption text-status-warn">
+            <span className="text-2xs text-status-warn">
               {t('modal.test_runtime_mismatch', { runtime: runtimeLabel })}
             </span>
           )}

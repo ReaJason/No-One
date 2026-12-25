@@ -1206,7 +1206,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-2">
         <div className="flex items-center gap-2">
           <SegmentedControl
-            size="xs"
+            size="sm"
             value={subView}
             onValueChange={onChangeSubView}
             aria-label={t('db.table_subview_aria')}
@@ -1222,7 +1222,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
             </SegmentedControlItem>
           </SegmentedControl>
           {!canEditRows && subView === 'data' && objectType === 'table' && !offlineCachedMode && (
-            <span className="text-caption text-muted-foreground">
+            <span className="text-2xs text-muted-foreground">
               {primaryKeyColumns.length === 0
                 ? t('db.readonly_no_pk_hint')
                 : t('db.readonly_mode_hint')}

@@ -694,7 +694,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
 
                 <div className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-5">
                   <div className="flex flex-col gap-1">
-                    <span className="text-caption text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t('tunnel_proxies.listen_label')}
                     </span>
                     <code
@@ -705,7 +705,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     </code>
                   </div>
                   <div className="flex flex-col gap-1">
-                    <span className="text-caption text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t('tunnel_proxies.outlet_label')}
                     </span>
                     <span className="truncate font-medium text-foreground">
@@ -713,7 +713,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     </span>
                   </div>
                   <div className="flex flex-col gap-1">
-                    <span className="text-caption text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t('tunnel_proxies.streams_label')}
                     </span>
                     <span className="font-mono tabular-nums text-foreground">
@@ -721,7 +721,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     </span>
                   </div>
                   <div className="flex flex-col gap-1">
-                    <span className="text-caption text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t('tunnel_proxies.dials_label')}
                     </span>
                     <span className="font-mono tabular-nums text-foreground">
@@ -729,7 +729,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     </span>
                   </div>
                   <div className="flex flex-col gap-1">
-                    <span className="text-caption text-muted-foreground">
+                    <span className="text-2xs text-muted-foreground">
                       {t('tunnel_proxies.traffic_label')}
                     </span>
                     <span className="font-mono tabular-nums text-foreground">

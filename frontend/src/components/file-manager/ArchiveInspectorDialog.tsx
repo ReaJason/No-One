@@ -221,7 +221,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
 
         {archivePath && (
           <div
-            className="shrink-0 truncate font-mono text-caption text-muted-foreground"
+            className="shrink-0 truncate font-mono text-2xs text-muted-foreground"
             data-testid="fs-archive-inspector-path"
           >
             {archivePath}
@@ -241,7 +241,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
               className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs"
               data-testid="fs-archive-summary"
             >
-              <span className="font-mono text-caption tabular-nums text-muted-foreground">
+              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                 {t('fm.archive_summary_meta', {
                   files: listResp.files,
                   dirs: listResp.directories,
@@ -317,7 +317,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
           </InputGroup>
           {listResp && (
             <div className="flex items-center gap-2">
-              <span className="font-mono text-caption tabular-nums text-muted-foreground">
+              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                 {t('fm.archive_entries_page', {
                   page: listResp.page,
                   shown: listResp.entries.length,
@@ -392,20 +392,20 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
                         <div className="flex flex-col gap-1">
                           <span className="break-all text-foreground">{entry.name}</span>
                           {entry.symlink_target && (
-                            <span className="inline-flex items-center gap-1 text-caption text-muted-foreground">
+                            <span className="inline-flex items-center gap-1 text-2xs text-muted-foreground">
                               <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-3" />
                               <span className="break-all">→ {entry.symlink_target}</span>
                             </span>
                           )}
                         </div>
                       </TableCell>
-                      <TableCell className="font-mono text-caption text-muted-foreground">
+                      <TableCell className="font-mono text-2xs text-muted-foreground">
                         {entry.type}
                       </TableCell>
-                      <TableCell className="text-right font-mono text-caption tabular-nums text-muted-foreground">
+                      <TableCell className="text-right font-mono text-2xs tabular-nums text-muted-foreground">
                         {fmtSize(entry.size, entry.type === 'dir')}
                       </TableCell>
-                      <TableCell className="font-mono text-caption text-muted-foreground">
+                      <TableCell className="font-mono text-2xs text-muted-foreground">
                         {entry.method || '-'}
                       </TableCell>
                       <TableCell>
@@ -413,7 +413,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
                           {entry.encrypted && (
                             <Badge
                               variant="outline"
-                              className="font-mono text-caption"
+                              className="font-mono text-2xs"
                               data-testid="fs-archive-entry-encrypted"
                             >
                               {t('fm.archive_status_encrypted')}
@@ -422,13 +422,13 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
                           {unsafe ? (
                             <Badge
                               variant="destructive"
-                              className="h-auto whitespace-normal font-mono text-caption"
+                              className="h-auto whitespace-normal font-mono text-2xs"
                               data-testid="fs-archive-unsafe-reason"
                             >
                               {entry.unsafe_reason}
                             </Badge>
                           ) : (
-                            <Badge variant="secondary" className="font-mono text-caption">
+                            <Badge variant="secondary" className="font-mono text-2xs">
                               {t('fm.archive_status_safe')}
                             </Badge>
                           )}
@@ -522,7 +522,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={extracting}
               />
-              <span className="text-caption leading-relaxed text-muted-foreground">
+              <span className="text-2xs leading-relaxed text-muted-foreground">
                 {t('fm.archive_password_hint')}
               </span>
             </Field>

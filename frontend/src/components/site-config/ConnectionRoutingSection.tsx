@@ -157,7 +157,7 @@ export const ConnectionRoutingSection = React.forwardRef<ConnectionRoutingSectio
           <HugeiconsIcon icon={Link01Icon} strokeWidth={2} className="size-4 text-primary" />
           <span className="text-xs font-semibold text-foreground">{t('routing.title')}</span>
         </div>
-        <p className="text-caption text-muted-foreground">{t('routing.desc')}</p>
+        <p className="text-2xs text-muted-foreground">{t('routing.desc')}</p>
 
         {error && (
           <Alert variant="destructive" data-testid="connection-routing-error">
@@ -204,6 +204,7 @@ export const ConnectionRoutingSection = React.forwardRef<ConnectionRoutingSectio
                 <FieldLabel htmlFor="routing-strategy">{t('routing.strategy')}</FieldLabel>
                 <NativeSelect
                   id="routing-strategy"
+                  size="sm"
                   data-testid="routing-strategy"
                   value={strategy}
                   onChange={(e) =>
@@ -238,7 +239,7 @@ export const ConnectionRoutingSection = React.forwardRef<ConnectionRoutingSectio
         )}
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-caption text-muted-foreground">{t('routing.deploy_hint')}</span>
+          <span className="text-2xs text-muted-foreground">{t('routing.deploy_hint')}</span>
           <Button
             type="button"
             size="sm"

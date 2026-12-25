@@ -68,7 +68,7 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
           {runId && (
             <code
               data-testid="plugin-run-log-id"
-              className="font-mono text-2xs text-muted-foreground"
+              className="font-mono text-3xs text-muted-foreground"
             >
               {runId}
             </code>
@@ -79,10 +79,10 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
         {logs.map((entry) => (
           <li key={entry.seq} data-testid="plugin-run-log-entry" className="flex gap-2 text-xs">
             <div className="flex w-16 shrink-0 flex-col gap-1">
-              <Badge variant="outline" className="w-fit justify-center font-mono text-2xs">
+              <Badge variant="outline" className="w-fit justify-center font-mono text-3xs">
                 {phaseLabel(entry.phase)}
               </Badge>
-              <span className="font-mono text-2xs text-muted-foreground">
+              <span className="font-mono text-3xs text-muted-foreground">
                 {offsetLabel(entry.at)}
               </span>
             </div>
@@ -96,7 +96,7 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
                 {entry.message}
               </span>
               {entry.data && Object.keys(entry.data).length > 0 && (
-                <details className="text-caption text-muted-foreground">
+                <details className="text-2xs text-muted-foreground">
                   <summary className="cursor-pointer select-none">
                     {t('plugins.runlog_data')}
                   </summary>
@@ -106,7 +106,7 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
                     viewportClassName="p-2"
                   >
                     <pre
-                      className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground"
+                      className="whitespace-pre-wrap break-all font-mono text-3xs text-foreground"
                       data-testid="plugin-run-log-data"
                     >
                       {JSON.stringify(entry.data, null, 2)}
@@ -150,9 +150,9 @@ export const PluginLiveRunStatus: React.FC<LiveProps> = ({ pluginId, startedAtMs
           className="size-4 animate-spin text-primary"
         />
         <span className="font-semibold text-foreground">{t('plugins.runlog_status_running')}</span>
-        <code className="font-mono text-caption text-muted-foreground">{pluginId}</code>
+        <code className="font-mono text-2xs text-muted-foreground">{pluginId}</code>
         <div className="ms-auto flex items-center gap-2">
-          <span className="font-mono text-caption tabular-nums text-muted-foreground">
+          <span className="font-mono text-2xs tabular-nums text-muted-foreground">
             {t('plugins.runlog_elapsed', { seconds })}
           </span>
           {onCancel && (

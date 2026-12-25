@@ -106,7 +106,7 @@ function ContextMenuLabel({ className, ...props }: ContextMenuPrimitive.GroupLab
   return (
     <ContextMenuPrimitive.GroupLabel
       data-slot="context-menu-label"
-      className={cn('px-2 py-1 text-caption font-medium text-muted-foreground', className)}
+      className={cn('px-2 py-1 text-2xs font-medium text-muted-foreground', className)}
       {...props}
     />
   );

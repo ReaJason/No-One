@@ -238,7 +238,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
                 <div className="flex items-center gap-2">
                   {renderStatusBadge(site, t)}
                   {rttMs !== undefined && site.status === 'connected' && (
-                    <span className="font-mono text-caption tabular-nums text-status-ok">
+                    <span className="font-mono text-2xs tabular-nums text-status-ok">
                       {rttMs}
                       {'\u00A0'}ms
                     </span>
@@ -406,7 +406,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
               {site.traffic_profile_hash && (
                 <PropertyItem
                   label={t('sites.inspector_contract_hash')}
-                  valueClassName="font-mono text-caption text-muted-foreground"
+                  valueClassName="font-mono text-2xs text-muted-foreground"
                 >
                   {shortContractHash(site.traffic_profile_hash)}
                 </PropertyItem>
@@ -450,7 +450,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             {canPing && (
               <Button
                 type="button"
-                size="xs"
+                size="sm"
                 variant="ghost"
                 disabled={isPinging}
                 onClick={() => onPingSite(site)}
@@ -465,7 +465,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             )}
             <Button
               type="button"
-              size="xs"
+              size="sm"
               variant="ghost"
               disabled={isBusy}
               onClick={() => onArchiveToggle(site)}
@@ -476,7 +476,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
             <DisabledTooltipWrapper reason={getShareSiteDisabledReason(site, t)}>
               <Button
                 type="button"
-                size="xs"
+                size="sm"
                 variant="ghost"
                 data-testid="inspector-share-site-btn"
                 disabled={isBusy || !canShareSite(site)}
@@ -490,7 +490,7 @@ export const SiteInspectorSheet: React.FC<Props> = ({
 
           <Button
             type="button"
-            size="xs"
+            size="sm"
             variant="outline"
             data-testid="inspector-edit-site-btn"
             onClick={() => {

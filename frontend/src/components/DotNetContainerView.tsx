@@ -126,7 +126,7 @@ function DotNetContextAttributes({
       onOpenChange={setOpen}
       className="rounded-sm border border-border/60 bg-background/60 px-2 py-1"
     >
-      <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 text-start text-caption font-medium text-foreground">
+      <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 text-start text-2xs font-medium text-foreground">
         <span>{`${title} (${attributes.length})`}</span>
         <HugeiconsIcon
           icon={ArrowDown01Icon}
@@ -140,7 +140,7 @@ function DotNetContextAttributes({
       </CollapsibleTrigger>
       <CollapsibleContent>
         {open && (
-          <div className="flex flex-col gap-1 pt-1 font-mono text-caption">
+          <div className="flex flex-col gap-1 pt-1 font-mono text-2xs">
             {attributes.map(([key, value]) => (
               <div key={key} className="break-all">
                 <span className="font-semibold text-foreground">{key}</span>
@@ -176,15 +176,15 @@ function ContextDetailsStrip({
           <span className="text-xs font-semibold text-foreground">
             {t('dc.context_details_title')}
           </span>
-          <span className="text-caption text-muted-foreground">
+          <span className="text-2xs text-muted-foreground">
             {t('dc.contexts_count', { count: contexts.length })}
           </span>
         </div>
         <HugeiconsIcon
           icon={ArrowDown01Icon}
-          size={14}
           strokeWidth={2}
           className={cn(
+            'size-4',
             'shrink-0 text-muted-foreground transition-transform duration-150',
             open && 'rotate-180'
           )}
@@ -772,7 +772,7 @@ export function DotNetContainerView({
                 {snapshot && (
                   <span
                     className={cn(
-                      'rounded-xs px-1 font-mono text-caption leading-4 tabular-nums',
+                      'rounded-xs px-1 font-mono text-2xs leading-4 tabular-nums',
                       active
                         ? 'bg-primary-foreground/15 font-semibold text-primary-foreground'
                         : 'bg-muted text-foreground/85'
@@ -796,7 +796,7 @@ export function DotNetContainerView({
         >
           <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} data-icon="inline-start" />
           {t('dc.suspicious_only')}
-          {snapshot && <span className="font-mono text-caption">{summary.suspicious_count}</span>}
+          {snapshot && <span className="font-mono text-2xs">{summary.suspicious_count}</span>}
         </Button>
 
         <div className="relative ml-auto min-w-56 flex-1">

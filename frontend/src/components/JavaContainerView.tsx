@@ -746,7 +746,7 @@ export function JavaContainerView({
                   <span
                     data-testid={`java-container-filter-count-${item}`}
                     className={cn(
-                      'rounded-xs px-1 font-mono text-caption leading-4 tabular-nums',
+                      'rounded-xs px-1 font-mono text-2xs leading-4 tabular-nums',
                       active
                         ? 'bg-primary-foreground/15 font-semibold text-primary-foreground'
                         : count > 0
@@ -790,7 +790,7 @@ export function JavaContainerView({
             <span
               data-testid="java-container-suspicious-count"
               className={cn(
-                'rounded-xs px-1 font-mono text-caption leading-4 tabular-nums',
+                'rounded-xs px-1 font-mono text-2xs leading-4 tabular-nums',
                 suspiciousOnly
                   ? 'bg-destructive/15 font-semibold text-destructive'
                   : tabCounts.suspicious > 0
@@ -1246,7 +1246,7 @@ const LazyContextMapDetails = memo(function LazyContextMapDetails({
       onOpenChange={setOpen}
       className="rounded-sm border border-border/60 bg-background/60 px-2 py-1"
     >
-      <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 text-start text-caption font-medium text-foreground">
+      <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 text-start text-2xs font-medium text-foreground">
         <span>{`${title} (${entries.length})`}</span>
         <HugeiconsIcon
           icon={ArrowDown01Icon}
@@ -1262,7 +1262,7 @@ const LazyContextMapDetails = memo(function LazyContextMapDetails({
         {open && (
           <ScrollArea
             className="max-h-28"
-            viewportClassName="flex flex-col gap-1 pt-1 pr-4 font-mono text-caption"
+            viewportClassName="flex flex-col gap-1 pt-1 pr-4 font-mono text-2xs"
           >
             {entries.map(([key, value]) => (
               <div key={key} className="break-all">
@@ -1301,15 +1301,15 @@ const ContextDetailsStrip = memo(function ContextDetailsStrip({
           <span className="text-xs font-semibold text-foreground">
             {t('jc.context_details_title')}
           </span>
-          <span className="text-caption text-muted-foreground">
+          <span className="text-2xs text-muted-foreground">
             {t('jc.contexts_count', { count: contexts.length })}
           </span>
         </div>
         <HugeiconsIcon
           icon={ArrowDown01Icon}
-          size={14}
           strokeWidth={2}
           className={cn(
+            'size-4',
             'shrink-0 text-muted-foreground transition-transform duration-150',
             open && 'rotate-180'
           )}
@@ -1350,11 +1350,11 @@ const ContextDetailsStrip = memo(function ContextDetailsStrip({
                   </div>
                   {(ctx.welcome_files?.length ?? 0) > 0 && (
                     <div className="flex flex-wrap items-center gap-1">
-                      <span className="text-caption text-muted-foreground">
+                      <span className="text-2xs text-muted-foreground">
                         {t('jc.ctx_welcome_files')}:
                       </span>
                       {(ctx.welcome_files ?? []).map((name) => (
-                        <Badge key={name} variant="outline" className="font-mono text-caption">
+                        <Badge key={name} variant="outline" className="font-mono text-2xs">
                           {name}
                         </Badge>
                       ))}

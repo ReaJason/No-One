@@ -1023,7 +1023,7 @@ export const SettingsView: React.FC<Props> = ({
                           {inUse && (
                             <span
                               data-testid={`theme-card-${card.mode}-in-use`}
-                              className="text-caption font-medium text-status-ok"
+                              className="text-2xs font-medium text-status-ok"
                             >
                               {t('settings.theme_in_use')}
                             </span>
@@ -1151,7 +1151,7 @@ export const SettingsView: React.FC<Props> = ({
                 }
                 control={
                   <SegmentedControl
-                    size="xs"
+                    size="sm"
                     value={String(appearance.textSize)}
                     onValueChange={(next) => {
                       onUpdateAppearance({ textSize: normalizeTextSize(Number(next)) });
@@ -1203,7 +1203,7 @@ export const SettingsView: React.FC<Props> = ({
                   <span className="font-heading text-xs font-semibold text-foreground">
                     {t('settings.preview_title')}
                   </span>
-                  <span className="rounded-sm bg-primary/12 px-2 py-1 font-mono text-2xs font-medium text-primary">
+                  <span className="rounded-sm bg-primary/12 px-2 py-1 font-mono text-3xs font-medium text-primary">
                     NNEP/4.0
                   </span>
                 </div>
@@ -1268,7 +1268,7 @@ export const SettingsView: React.FC<Props> = ({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <SegmentedToggleGroup
-                    size="xs"
+                    size="sm"
                     aria-labelledby="settings-xfer-chunk-label"
                     value={matchedPreset !== undefined ? [String(matchedPreset)] : []}
                     onValueChange={(next) => {
@@ -1307,7 +1307,7 @@ export const SettingsView: React.FC<Props> = ({
                         }
                       }}
                     />
-                    <span className="font-mono text-caption text-muted-foreground">KiB</span>
+                    <span className="font-mono text-2xs text-muted-foreground">KiB</span>
                   </div>
                 </div>
               </div>
@@ -1326,7 +1326,7 @@ export const SettingsView: React.FC<Props> = ({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <SegmentedToggleGroup
-                    size="xs"
+                    size="sm"
                     aria-labelledby="settings-xfer-retries-label"
                     value={matchedRetryPreset !== undefined ? [String(matchedRetryPreset)] : []}
                     onValueChange={(next) => {
@@ -1369,7 +1369,7 @@ export const SettingsView: React.FC<Props> = ({
                         }
                       }}
                     />
-                    <span className="font-mono text-caption text-muted-foreground">
+                    <span className="font-mono text-2xs text-muted-foreground">
                       {t('fm.chunk_max_retries_unit')}
                     </span>
                   </div>
@@ -1560,7 +1560,7 @@ export const SettingsView: React.FC<Props> = ({
                       variant={javagenStatus.available ? 'secondary' : 'outline'}
                       data-testid="settings-javagen-badge"
                       className={cn(
-                        'font-mono text-caption',
+                        'font-mono text-2xs',
                         javagenStatus.available
                           ? 'text-status-ok'
                           : 'border-destructive/40 text-destructive'
@@ -1592,14 +1592,14 @@ export const SettingsView: React.FC<Props> = ({
                           )}
                           {javagenStatus.java_source &&
                             JAVAGEN_SOURCE_LABEL_KEYS[javagenStatus.java_source] && (
-                              <Badge variant="outline" className="font-mono text-2xs">
+                              <Badge variant="outline" className="font-mono text-3xs">
                                 {t(JAVAGEN_SOURCE_LABEL_KEYS[javagenStatus.java_source])}
                               </Badge>
                             )}
                         </div>
                         <span
                           data-testid="settings-javagen-active-bin"
-                          className="font-mono text-caption wrap-anywhere text-muted-foreground select-text"
+                          className="font-mono text-2xs wrap-anywhere text-muted-foreground select-text"
                         >
                           {javagenStatus.java_bin}
                         </span>
@@ -1687,7 +1687,7 @@ export const SettingsView: React.FC<Props> = ({
                   <Badge
                     variant="secondary"
                     data-testid="about-version-badge"
-                    className="font-mono text-caption tabular-nums"
+                    className="font-mono text-2xs tabular-nums"
                   >
                     {displayVersionBadge}
                   </Badge>
@@ -1695,13 +1695,13 @@ export const SettingsView: React.FC<Props> = ({
                     <Badge
                       variant="outline"
                       data-testid="about-prerelease-badge"
-                      className="font-mono text-2xs"
+                      className="font-mono text-3xs"
                     >
                       {t('settings.about_prerelease_badge')}
                     </Badge>
                   )}
                   {workspace?.dev_mode && (
-                    <Badge variant="outline" className="font-mono text-2xs">
+                    <Badge variant="outline" className="font-mono text-3xs">
                       DEV
                     </Badge>
                   )}
@@ -1763,9 +1763,7 @@ export const SettingsView: React.FC<Props> = ({
                 >
                   <HugeiconsIcon icon={GithubIcon} strokeWidth={2} className="size-4 shrink-0" />
                   <span>GitHub</span>
-                  <span className="font-mono text-caption text-muted-foreground">
-                    ReaJason/No-One
-                  </span>
+                  <span className="font-mono text-2xs text-muted-foreground">ReaJason/No-One</span>
                   <HugeiconsIcon
                     icon={ArrowUpRight01Icon}
                     strokeWidth={2}
@@ -1966,13 +1964,13 @@ export const SettingsView: React.FC<Props> = ({
                           })}
                         </span>
                         {updateStatus.last_check.signed && (
-                          <Badge variant="secondary" className="font-mono text-2xs">
+                          <Badge variant="secondary" className="font-mono text-3xs">
                             {t('settings.updates_signed_badge')}
                           </Badge>
                         )}
                       </div>
                       {updateStatus.last_check.asset_name && (
-                        <span className="font-mono text-caption text-muted-foreground">
+                        <span className="font-mono text-2xs text-muted-foreground">
                           {updateStatus.last_check.asset_name}
                         </span>
                       )}

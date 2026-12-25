@@ -1024,7 +1024,7 @@ export const GeneratorView: React.FC<Props> = ({
             className="size-4 shrink-0 text-primary"
           />
           <span className="text-xs font-semibold text-foreground">{t('gen.history_title')}</span>
-          <span className="rounded-sm bg-muted px-1 py-0 font-mono text-2xs tabular-nums text-muted-foreground">
+          <span className="rounded-sm bg-muted px-1 py-0 font-mono text-3xs tabular-nums text-muted-foreground">
             {history.length}
           </span>
         </div>
@@ -1040,7 +1040,7 @@ export const GeneratorView: React.FC<Props> = ({
           </Button>
         )}
       </div>
-      <p className="shrink-0 border-b border-border/50 px-3 py-2 text-caption text-muted-foreground">
+      <p className="shrink-0 border-b border-border/50 px-3 py-2 text-2xs text-muted-foreground">
         {t('gen.history_desc')}
       </p>
       <ScrollArea
@@ -1081,13 +1081,13 @@ export const GeneratorView: React.FC<Props> = ({
                   <span className="truncate font-mono text-xs font-semibold text-foreground">
                     {entry.filename}
                   </span>
-                  <span className="rounded-sm bg-muted px-2 py-0 font-mono text-2xs text-muted-foreground">
+                  <span className="rounded-sm bg-muted px-2 py-0 font-mono text-3xs text-muted-foreground">
                     {entryRuntimeLabel}
                     {entry.profile_id ? ` · ${entry.profile_id}` : ''}
                   </span>
                   {entryIsSuo5 && (
                     <span
-                      className="rounded-sm bg-status-info/15 px-2 py-0 font-mono text-2xs font-medium text-status-info"
+                      className="rounded-sm bg-status-info/15 px-2 py-0 font-mono text-3xs font-medium text-status-info"
                       data-testid={`generator-history-suo5-${entry.id}`}
                     >
                       Suo5
@@ -1095,19 +1095,19 @@ export const GeneratorView: React.FC<Props> = ({
                   )}
                   {entry.mode === 'dotnetgen' && (
                     <span
-                      className="rounded-sm bg-primary/10 px-2 py-0 font-mono text-2xs font-medium text-primary"
+                      className="rounded-sm bg-primary/10 px-2 py-0 font-mono text-3xs font-medium text-primary"
                       data-testid={`generator-history-dotnetgen-${entry.id}`}
                     >
                       {t('gen.dotnet_history_badge')}
                     </span>
                   )}
                   {isCurrent && (
-                    <span className="rounded-sm bg-status-ok/15 px-2 py-0 text-2xs font-medium text-status-ok">
+                    <span className="rounded-sm bg-status-ok/15 px-2 py-0 text-3xs font-medium text-status-ok">
                       {t('gen.history_active')}
                     </span>
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-2 font-mono text-caption text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-muted-foreground">
                   {entryIsSuo5 ? (
                     <span>{t('gen.history_suo5_gate', { header: suo5GateHeader })}</span>
                   ) : (
@@ -1211,7 +1211,7 @@ export const GeneratorView: React.FC<Props> = ({
                   {runtime === 'java' && (
                     <Button
                       type="button"
-                      size="xs"
+                      size="sm"
                       variant="outline"
                       data-testid="generator-file-to-memory-btn"
                       disabled={!selectedProfile}
@@ -1223,7 +1223,7 @@ export const GeneratorView: React.FC<Props> = ({
                   )}
                 </div>
               </div>
-              <p className="truncate text-caption text-muted-foreground">{t('gen.subtitle')}</p>
+              <p className="truncate text-2xs text-muted-foreground">{t('gen.subtitle')}</p>
             </div>
 
             <ScrollArea
@@ -1251,7 +1251,7 @@ export const GeneratorView: React.FC<Props> = ({
                         {t('gen.profile_label')}
                       </FieldLabel>
                       {selectedProfile && (
-                        <div className="flex flex-wrap items-center gap-1 font-mono text-2xs text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-1 font-mono text-3xs text-muted-foreground">
                           <span className="rounded-sm bg-primary/10 px-1 py-0 font-medium text-primary">
                             {effectiveTrafficProtocol(selectedProfile).toUpperCase()}
                           </span>
@@ -1286,7 +1286,7 @@ export const GeneratorView: React.FC<Props> = ({
                   </Field>
 
                   {selectedProfile?.password && (
-                    <div className="flex min-h-7 items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-1 text-caption">
+                    <div className="flex min-h-7 items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-1 text-2xs">
                       <div className="flex min-w-0 items-center gap-2">
                         <HugeiconsIcon
                           icon={Key01Icon}
@@ -1333,11 +1333,11 @@ export const GeneratorView: React.FC<Props> = ({
                       <span className="text-xs font-semibold text-muted-foreground">
                         {t('gen.profile_label')}
                       </span>
-                      <span className="rounded-sm bg-muted px-2 py-0 font-mono text-2xs font-medium text-muted-foreground">
+                      <span className="rounded-sm bg-muted px-2 py-0 font-mono text-3xs font-medium text-muted-foreground">
                         {t('gen.profile_suo5_bypass_badge')}
                       </span>
                     </div>
-                    <div className="flex flex-1 items-center rounded-md bg-muted/35 px-3 py-2 text-caption leading-relaxed text-muted-foreground">
+                    <div className="flex flex-1 items-center rounded-md bg-muted/35 px-3 py-2 text-2xs leading-relaxed text-muted-foreground">
                       {t('gen.profile_suo5_bypass_desc')}
                     </div>
                   </section>
@@ -1551,7 +1551,7 @@ export const GeneratorView: React.FC<Props> = ({
             >
               <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
                 <SegmentedControl
-                  size="xs"
+                  size="sm"
                   value={outputTab}
                   onValueChange={(next) => setOutputTab(next === 'history' ? 'history' : 'result')}
                 >
@@ -1571,7 +1571,7 @@ export const GeneratorView: React.FC<Props> = ({
                   <SegmentedControlItem value="history" data-testid="generator-history-toggle-btn">
                     <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} className="size-4" />
                     <span>{t('gen.history_btn')}</span>
-                    <span className="rounded-sm bg-muted px-1 py-0 font-mono text-2xs tabular-nums text-muted-foreground">
+                    <span className="rounded-sm bg-muted px-1 py-0 font-mono text-3xs tabular-nums text-muted-foreground">
                       {history.length}
                     </span>
                   </SegmentedControlItem>
@@ -1584,7 +1584,7 @@ export const GeneratorView: React.FC<Props> = ({
                   >
                     <Button
                       type="button"
-                      size="xs"
+                      size="sm"
                       variant="outline"
                       data-testid="generator-pair-site-btn"
                       className={cn(
@@ -1610,13 +1610,13 @@ export const GeneratorView: React.FC<Props> = ({
                 ) : isSuo5Tool ? (
                   <span
                     data-testid="generator-suo5-external-badge"
-                    className="inline-flex h-6 shrink-0 items-center rounded-sm bg-muted px-2 font-mono text-2xs font-medium text-muted-foreground"
+                    className="inline-flex h-6 shrink-0 items-center rounded-sm bg-muted px-2 font-mono text-3xs font-medium text-muted-foreground"
                   >
                     {t('gen.suo5_external_badge')}
                   </span>
                 ) : null}
               </div>
-              <p className="truncate text-caption text-muted-foreground">
+              <p className="truncate text-2xs text-muted-foreground">
                 {isSuo5Tool
                   ? t('gen.suo5_pairing_note')
                   : selectedProfile
@@ -1688,7 +1688,7 @@ export const GeneratorView: React.FC<Props> = ({
                     <span className="font-medium text-foreground">
                       {t('wizard.builtin_pending_artifact_title')}
                     </span>
-                    <span className="font-mono text-caption text-muted-foreground">
+                    <span className="font-mono text-2xs text-muted-foreground">
                       {isSuo5Tool
                         ? `${runtimeMeta.label} · Suo5 · ${javaOpts.container}/${javaOpts.component}`
                         : selectedProfile
@@ -1698,7 +1698,7 @@ export const GeneratorView: React.FC<Props> = ({
                     {history.length > 0 && (
                       <Button
                         type="button"
-                        size="xs"
+                        size="sm"
                         variant="outline"
                         data-testid="generator-awaiting-open-history-btn"
                         onClick={() => setOutputTab('history')}
@@ -1733,7 +1733,7 @@ export const GeneratorView: React.FC<Props> = ({
                             </span>
                             {isActiveDirty ? (
                               <span
-                                className="inline-flex items-center gap-1 rounded-sm bg-status-warn/15 px-2 py-0 text-2xs font-medium text-status-warn"
+                                className="inline-flex items-center gap-1 rounded-sm bg-status-warn/15 px-2 py-0 text-3xs font-medium text-status-warn"
                                 data-testid="script-artifact-stale-badge"
                               >
                                 <HugeiconsIcon
@@ -1744,7 +1744,7 @@ export const GeneratorView: React.FC<Props> = ({
                                 {t('wizard.script_artifact_stale')}
                               </span>
                             ) : (
-                              <span className="rounded-sm bg-status-ok/15 px-2 py-0 text-2xs font-medium text-status-ok">
+                              <span className="rounded-sm bg-status-ok/15 px-2 py-0 text-3xs font-medium text-status-ok">
                                 {t('wizard.script_artifact_ready')}
                               </span>
                             )}
@@ -1765,7 +1765,7 @@ export const GeneratorView: React.FC<Props> = ({
                             {scriptIsSuo5 ? (
                               <span
                                 data-testid="script-suo5-badge"
-                                className="rounded-sm bg-status-info/15 px-2 py-0 font-mono text-2xs font-medium text-status-info"
+                                className="rounded-sm bg-status-info/15 px-2 py-0 font-mono text-3xs font-medium text-status-info"
                               >
                                 Suo5
                               </span>
@@ -1790,7 +1790,7 @@ export const GeneratorView: React.FC<Props> = ({
                                         }
                                       });
                                     }}
-                                    className="cursor-pointer whitespace-nowrap rounded-sm bg-primary/10 px-2 py-0 font-mono text-2xs text-primary outline-none hover:bg-primary/15 focus-visible:ring-1 focus-visible:ring-ring/50"
+                                    className="cursor-pointer whitespace-nowrap rounded-sm bg-primary/10 px-2 py-0 font-mono text-3xs text-primary outline-none hover:bg-primary/15 focus-visible:ring-1 focus-visible:ring-ring/50"
                                   >
                                     {t('tp.script_hash_label')} {shortContractHash(compiledHash)}
                                   </button>
@@ -1798,7 +1798,7 @@ export const GeneratorView: React.FC<Props> = ({
                               )
                             )}
                           </div>
-                          <div className="flex flex-wrap items-center gap-3 font-mono text-caption text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-3 font-mono text-2xs text-muted-foreground">
                             <span>{runtimeMeta.label}</span>
                             {artifactByteSize > 0 && (
                               <span data-testid="script-artifact-size">
@@ -1844,7 +1844,7 @@ export const GeneratorView: React.FC<Props> = ({
                           >
                             <Button
                               type="button"
-                              size="xs"
+                              size="sm"
                               variant="outline"
                               data-testid="create-site-copy-script"
                               disabled={isActiveDirty || scriptLoading || isBinary}
@@ -1863,7 +1863,7 @@ export const GeneratorView: React.FC<Props> = ({
                           >
                             <Button
                               type="button"
-                              size="xs"
+                              size="sm"
                               variant="default"
                               data-testid="create-site-download-script"
                               disabled={isActiveDirty || scriptLoading || downloading}
@@ -1888,7 +1888,7 @@ export const GeneratorView: React.FC<Props> = ({
                       )}
 
                       {isActiveDirty && (
-                        <p className="text-caption text-status-warn">
+                        <p className="text-2xs text-status-warn">
                           {t('wizard.script_artifact_stale_desc')}
                         </p>
                       )}
@@ -1942,7 +1942,7 @@ export const GeneratorView: React.FC<Props> = ({
                                     {art.filename}
                                   </span>
                                   {byteLen > 0 && (
-                                    <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                                    <span className="shrink-0 font-mono text-3xs text-muted-foreground">
                                       {formatBytes(byteLen)}
                                     </span>
                                   )}
@@ -1973,7 +1973,7 @@ export const GeneratorView: React.FC<Props> = ({
                             <span className="text-xs font-semibold text-foreground">
                               {t('gen.artifact_title')}
                             </span>
-                            <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                            <span className="font-mono text-3xs tabular-nums text-muted-foreground">
                               {isBinary
                                 ? t('gen.artifact_binary_badge')
                                 : textPreviewMeta.linesCount > 1
@@ -1983,7 +1983,7 @@ export const GeneratorView: React.FC<Props> = ({
                             {isBinary &&
                               binaryViewMode === 'hex' &&
                               binaryPreviewMeta?.truncated && (
-                                <span className="text-caption text-muted-foreground">
+                                <span className="text-2xs text-muted-foreground">
                                   ·{' '}
                                   {t('gen.hex_truncated_hint', {
                                     shown: formatBytes(HEX_PREVIEW_MAX_BYTES),
@@ -1997,7 +1997,7 @@ export const GeneratorView: React.FC<Props> = ({
                             {isBinary ? (
                               <>
                                 <SegmentedControl
-                                  size="xs"
+                                  size="sm"
                                   value={binaryViewMode}
                                   onValueChange={(next) =>
                                     setBinaryViewMode(next === 'base64' ? 'base64' : 'hex')
@@ -2061,7 +2061,7 @@ export const GeneratorView: React.FC<Props> = ({
                                   ? 'max-h-[42vh] min-h-40'
                                   : 'max-h-[64vh] min-h-48'
                               )}
-                              viewportClassName="p-3 pr-4 pb-4 font-mono text-caption leading-relaxed whitespace-pre text-foreground select-text"
+                              viewportClassName="p-3 pr-4 pb-4 font-mono text-2xs leading-relaxed whitespace-pre text-foreground select-text"
                               viewportProps={{ 'data-testid': 'generator-artifact-hex' }}
                               padContent={false}
                             >

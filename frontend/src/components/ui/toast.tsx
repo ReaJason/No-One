@@ -369,7 +369,7 @@ const CountdownRingIcon: React.FC<{ remainingMs: number; totalMs: number }> = ({
           strokeDashoffset={dashOffset}
         />
       </svg>
-      <span className="absolute font-mono text-2xs font-semibold tabular-nums leading-none">
+      <span className="absolute font-mono text-3xs font-semibold tabular-nums leading-none">
         {seconds}
       </span>
     </span>

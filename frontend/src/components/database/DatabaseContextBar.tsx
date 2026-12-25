@@ -195,14 +195,14 @@ export const DatabaseContextBar: React.FC<Props> = ({
               )}
               {activeConnection ? (
                 <>
-                  <Badge variant="secondary" className="h-4 px-1 font-mono text-2xs">
+                  <Badge variant="secondary" className="h-4 px-1 font-mono text-3xs">
                     <span>{engineMeta?.shortLabel}</span>
                   </Badge>
                   <span className="truncate text-xs font-medium text-foreground">
                     {activeConnection.name}
                   </span>
                   {activeConnection.read_only && (
-                    <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
+                    <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
                       <span>RO</span>
                     </Badge>
                   )}
@@ -248,12 +248,12 @@ export const DatabaseContextBar: React.FC<Props> = ({
                     >
                       <span className="flex min-w-0 flex-1 flex-col gap-0">
                         <span className="flex items-center gap-2">
-                          <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
+                          <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
                             <span>{meta.shortLabel}</span>
                           </Badge>
                           <span className="truncate font-medium text-foreground">{conn.name}</span>
                         </span>
-                        <span className="truncate font-mono text-2xs text-muted-foreground">
+                        <span className="truncate font-mono text-3xs text-muted-foreground">
                           {formatConnectionSummary(conn)}
                         </span>
                       </span>
@@ -387,7 +387,7 @@ export const DatabaseContextBar: React.FC<Props> = ({
                   <Badge
                     variant={txFailed ? 'destructive' : 'outline'}
                     className={cn(
-                      'h-6 px-2 font-mono text-caption',
+                      'h-6 px-2 font-mono text-2xs',
                       txFailed
                         ? 'border-destructive/50 bg-destructive/15 text-destructive'
                         : 'border-status-warn/50 bg-status-warn/10 text-status-warn'
@@ -446,7 +446,7 @@ export const DatabaseContextBar: React.FC<Props> = ({
             ) : (
               <Badge
                 variant="secondary"
-                className="h-6 px-2 font-mono text-caption"
+                className="h-6 px-2 font-mono text-2xs"
                 data-testid="db-mode-stateless-badge"
               >
                 <span>{t('db.mode_stateless')}</span>
@@ -516,7 +516,7 @@ export const DatabaseContextBar: React.FC<Props> = ({
               {activeExportCount > 0 && (
                 <Badge
                   variant="default"
-                  className="h-4 px-1 font-mono text-2xs"
+                  className="h-4 px-1 font-mono text-3xs"
                   data-testid="db-export-active-badge"
                 >
                   <span>{activeExportCount}</span>

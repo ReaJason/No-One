@@ -281,7 +281,7 @@ export const ProcessTagRulesPane: React.FC = () => {
           <p className="text-xs leading-relaxed text-muted-foreground">
             {t('settings.proc_tags_desc')}
           </p>
-          <p className="font-mono text-caption text-muted-foreground/90">
+          <p className="font-mono text-2xs text-muted-foreground/90">
             {t('settings.proc_tags_summary', {
               enabled: enabledCount,
               total: rules.length,
@@ -316,7 +316,7 @@ export const ProcessTagRulesPane: React.FC = () => {
             {t('settings.proc_tags_tester_title')}
           </span>
           {testInput.trim() && (
-            <span className="font-mono text-caption text-muted-foreground">
+            <span className="font-mono text-2xs text-muted-foreground">
               {testMatches.length > 0
                 ? t('settings.proc_tags_tester_hits', { count: testMatches.length })
                 : t('settings.proc_tags_tester_no_hit')}
@@ -337,7 +337,7 @@ export const ProcessTagRulesPane: React.FC = () => {
               <Badge
                 key={rule.id}
                 variant="outline"
-                className={cn('text-caption font-medium', processTagBadgeClass(rule.tone))}
+                className={cn('text-2xs font-medium', processTagBadgeClass(rule.tone))}
               >
                 <span className={cn('size-2 rounded-full', processTagDotClass(rule.tone))} />
                 <span>{formatProcessTagRuleLabel(rule, t)}</span>
@@ -353,31 +353,31 @@ export const ProcessTagRulesPane: React.FC = () => {
             {testIdentification.signature && (
               <div className="flex flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-caption font-medium text-muted-foreground">
+                  <span className="text-2xs font-medium text-muted-foreground">
                     {t('settings.proc_tags_tester_signature')}
                   </span>
                   <Badge
                     variant="outline"
                     className={cn(
-                      'text-caption font-medium',
+                      'text-2xs font-medium',
                       processTagBadgeClass(signatureCategoryTone(testIdentification.signature.cat))
                     )}
                   >
                     {localizedSignatureName(testIdentification.signature, locale)}
                   </Badge>
-                  <Badge variant="secondary" className="text-2xs">
+                  <Badge variant="secondary" className="text-3xs">
                     {localizedCategoryLabel(testIdentification.signature.cat, locale)}
                   </Badge>
-                  <span className="font-mono text-caption text-muted-foreground">
+                  <span className="font-mono text-2xs text-muted-foreground">
                     {localizedSignatureVendor(testIdentification.signature, locale)}
                   </span>
                   {testIdentification.matchType && (
-                    <span className="font-mono text-2xs text-muted-foreground/80">
+                    <span className="font-mono text-3xs text-muted-foreground/80">
                       {formatSignatureMatchType(testIdentification.matchType, t)}
                     </span>
                   )}
                 </div>
-                <p className="text-caption leading-relaxed text-muted-foreground">
+                <p className="text-2xs leading-relaxed text-muted-foreground">
                   {localizedSignatureDesc(testIdentification.signature, locale)}
                 </p>
               </div>
@@ -385,7 +385,7 @@ export const ProcessTagRulesPane: React.FC = () => {
 
             {hasTestCmdTools && (
               <div className="flex flex-col gap-1">
-                <span className="text-caption font-medium text-muted-foreground">
+                <span className="text-2xs font-medium text-muted-foreground">
                   {t('settings.proc_tags_tester_cmd_tool')}
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
@@ -393,7 +393,7 @@ export const ProcessTagRulesPane: React.FC = () => {
                     <Badge
                       key={kw.name}
                       variant="outline"
-                      className={cn('text-caption font-medium', processTagBadgeClass('warn'))}
+                      className={cn('text-2xs font-medium', processTagBadgeClass('warn'))}
                       title={localizedCmdKeywordDesc(kw, locale)}
                     >
                       <span>{localizedCmdKeywordName(kw, locale)}</span>
@@ -405,7 +405,7 @@ export const ProcessTagRulesPane: React.FC = () => {
 
             {hasTestHeuristics && (
               <div className="flex flex-col gap-1">
-                <span className="text-caption font-medium text-destructive">
+                <span className="text-2xs font-medium text-destructive">
                   {t('settings.proc_tags_tester_heuristics')}
                 </span>
                 <div className="flex flex-col gap-1">
@@ -413,7 +413,7 @@ export const ProcessTagRulesPane: React.FC = () => {
                     <div
                       key={`${flag.code}-${idx}`}
                       className={cn(
-                        'flex items-center gap-2 text-caption',
+                        'flex items-center gap-2 text-2xs',
                         flag.severity === 'high' ? 'text-destructive' : 'text-status-warn'
                       )}
                     >
@@ -449,7 +449,7 @@ export const ProcessTagRulesPane: React.FC = () => {
               {draft.label.trim() && (
                 <Badge
                   variant="outline"
-                  className={cn('ml-1 text-caption font-medium', processTagBadgeClass(draft.tone))}
+                  className={cn('ml-1 text-2xs font-medium', processTagBadgeClass(draft.tone))}
                 >
                   <span className={cn('size-2 rounded-full', processTagDotClass(draft.tone))} />
                   <span>{draft.label.trim()}</span>
@@ -469,7 +469,7 @@ export const ProcessTagRulesPane: React.FC = () => {
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1">
-              <span className="text-caption font-medium text-muted-foreground">
+              <span className="text-2xs font-medium text-muted-foreground">
                 {t('settings.proc_tags_field_label')}
               </span>
               <Input
@@ -484,7 +484,7 @@ export const ProcessTagRulesPane: React.FC = () => {
             </label>
 
             <label className="flex flex-col gap-1">
-              <span className="text-caption font-medium text-muted-foreground">
+              <span className="text-2xs font-medium text-muted-foreground">
                 {t('settings.proc_tags_field_category')}
               </span>
               <NativeSelect
@@ -508,13 +508,13 @@ export const ProcessTagRulesPane: React.FC = () => {
 
           <label className="flex flex-col gap-1">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-caption font-medium text-muted-foreground">
+              <span className="text-2xs font-medium text-muted-foreground">
                 {t('settings.proc_tags_field_pattern')}
               </span>
               {draftTestHit !== null && (
                 <span
                   className={cn(
-                    'text-caption font-medium',
+                    'text-2xs font-medium',
                     draftTestHit ? 'text-status-ok' : 'text-muted-foreground'
                   )}
                 >
@@ -534,7 +534,7 @@ export const ProcessTagRulesPane: React.FC = () => {
               data-testid="proc-tags-input-pattern"
             />
             {draftValidation && !draftValidation.valid && (
-              <span className="text-caption text-destructive" data-testid="proc-tags-pattern-error">
+              <span className="text-2xs text-destructive" data-testid="proc-tags-pattern-error">
                 {t('settings.proc_tags_invalid_regex', { error: draftValidation.error })}
               </span>
             )}
@@ -543,7 +543,7 @@ export const ProcessTagRulesPane: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-2" role="radiogroup">
-                <span className="mr-1 text-caption text-muted-foreground">
+                <span className="mr-1 text-2xs text-muted-foreground">
                   {t('settings.proc_tags_field_tone')}
                 </span>
                 {PROCESS_TAG_TONES.map((tone) => {
@@ -612,9 +612,8 @@ export const ProcessTagRulesPane: React.FC = () => {
           <div className="relative">
             <HugeiconsIcon
               icon={Search01Icon}
-              size={13}
               strokeWidth={2}
-              className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
+              className="size-4 pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
             />
             <Input
               size="sm"
@@ -638,7 +637,7 @@ export const ProcessTagRulesPane: React.FC = () => {
               data-testid="proc-tags-cat-filter-all"
             >
               <span>{t('settings.proc_tags_cat_all')}</span>
-              <span className="font-mono text-2xs opacity-75">{rules.length}</span>
+              <span className="font-mono text-3xs opacity-75">{rules.length}</span>
             </Button>
             {PROCESS_TAG_CATEGORIES.map((cat) => {
               const count = categoryCounts.get(cat) ?? 0;
@@ -653,7 +652,7 @@ export const ProcessTagRulesPane: React.FC = () => {
                   data-testid={`proc-tags-cat-filter-${cat}`}
                 >
                   <span>{t(CATEGORY_LABEL_KEYS[cat])}</span>
-                  <span className="font-mono text-2xs opacity-75">{count}</span>
+                  <span className="font-mono text-3xs opacity-75">{count}</span>
                 </Button>
               );
             })}
@@ -706,22 +705,22 @@ export const ProcessTagRulesPane: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge
                       variant="outline"
-                      className={cn('text-caption font-medium', processTagBadgeClass(rule.tone))}
+                      className={cn('text-2xs font-medium', processTagBadgeClass(rule.tone))}
                     >
                       <span className={cn('size-2 rounded-full', processTagDotClass(rule.tone))} />
                       <span>{displayLabel}</span>
                     </Badge>
-                    <Badge variant="secondary" className="text-2xs">
+                    <Badge variant="secondary" className="text-3xs">
                       {t(CATEGORY_LABEL_KEYS[rule.category])}
                     </Badge>
                     {rule.caseSensitive && (
-                      <Badge variant="outline" className="font-mono text-2xs">
+                      <Badge variant="outline" className="font-mono text-3xs">
                         Aa
                       </Badge>
                     )}
                   </div>
                   <div
-                    className="truncate font-mono text-caption text-muted-foreground"
+                    className="truncate font-mono text-2xs text-muted-foreground"
                     title={rule.pattern}
                   >
                     /{rule.pattern}/{rule.caseSensitive ? '' : 'i'}

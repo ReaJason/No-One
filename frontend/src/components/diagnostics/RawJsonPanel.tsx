@@ -148,7 +148,7 @@ export const RawJsonPanel = memo(function RawJsonPanel({
               key={sec.name}
               type="button"
               onClick={() => jumpToSection(sec.lineIndex)}
-              className="rounded-sm border border-border/70 bg-background px-2 py-1 font-mono text-caption text-muted-foreground transition-colors hover:border-border hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
+              className="rounded-sm border border-border/70 bg-background px-2 py-1 font-mono text-2xs text-muted-foreground transition-colors hover:border-border hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50 outline-none"
             >
               {sec.name}
             </button>

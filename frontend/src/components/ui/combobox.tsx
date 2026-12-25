@@ -47,7 +47,7 @@ function ComboboxInput({
   disabled = false,
   showTrigger = true,
   showClear = false,
-  size = 'default',
+  size = 'sm',
   anchorRef,
   'aria-describedby': ariaDescribedBy,
   ...props

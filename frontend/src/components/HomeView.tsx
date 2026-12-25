@@ -290,7 +290,7 @@ export const HomeView: React.FC<Props> = ({
                     <span className="bg-destructive" style={{ width: `${offlinePct}%` }} />
                   )}
                 </div>
-                <span className="text-caption text-muted-foreground">
+                <span className="text-2xs text-muted-foreground">
                   {metrics.archived > 0
                     ? t('home.kpi_sites_sub_archived', {
                         connected: metrics.connected,
@@ -337,7 +337,7 @@ export const HomeView: React.FC<Props> = ({
               >
                 {metrics.attentionSites.length}
               </span>
-              <span className="text-caption text-muted-foreground">
+              <span className="text-2xs text-muted-foreground">
                 {metrics.attentionSites.length > 0
                   ? t('home.kpi_attention_detail', {
                       offline: metrics.offline,
@@ -368,7 +368,7 @@ export const HomeView: React.FC<Props> = ({
                       key={st.id}
                       type="button"
                       onClick={() => void onEnterSite(st)}
-                      className="inline-flex max-w-28 cursor-pointer items-center gap-1 rounded-sm border border-border bg-muted/40 px-2 py-1 text-2xs font-medium text-foreground hover:border-primary/40 hover:text-primary"
+                      className="inline-flex max-w-28 cursor-pointer items-center gap-1 rounded-sm border border-border bg-muted/40 px-2 py-1 text-3xs font-medium text-foreground hover:border-primary/40 hover:text-primary"
                     >
                       <span className="size-2 shrink-0 rounded-full bg-primary" />
                       <TruncatedTooltip focusable={false} content={st.name}>
@@ -379,16 +379,14 @@ export const HomeView: React.FC<Props> = ({
                   {openSitesList.length > 3 && (
                     <span
                       data-testid="home-kpi-windows-overflow"
-                      className="inline-flex items-center rounded-sm border border-border bg-muted/60 px-2 py-1 font-mono text-2xs font-medium tabular-nums text-muted-foreground"
+                      className="inline-flex items-center rounded-sm border border-border bg-muted/60 px-2 py-1 font-mono text-3xs font-medium tabular-nums text-muted-foreground"
                     >
                       +{openSitesList.length - 3}
                     </span>
                   )}
                 </div>
               ) : (
-                <span className="text-caption text-muted-foreground">
-                  {t('home.kpi_windows_none')}
-                </span>
+                <span className="text-2xs text-muted-foreground">{t('home.kpi_windows_none')}</span>
               )}
             </div>
 
@@ -421,7 +419,7 @@ export const HomeView: React.FC<Props> = ({
                     : t('home.kpi_mcp_stopped')
                 }
                 focusable={false}
-                className="font-mono text-caption tabular-nums text-muted-foreground"
+                className="font-mono text-2xs tabular-nums text-muted-foreground"
               >
                 {mcpStatus?.running && mcpHost
                   ? t('home.kpi_mcp_running', { host: mcpHost })

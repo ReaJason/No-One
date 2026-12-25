@@ -203,16 +203,16 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
           />
           <span className="text-xs font-semibold text-foreground">{t('tp.custom_title')}</span>
         </div>
-        <span className="text-caption text-muted-foreground">{t('tp.custom_subtitle')}</span>
+        <span className="text-2xs text-muted-foreground">{t('tp.custom_subtitle')}</span>
       </div>
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
-          <span className="text-caption font-semibold text-foreground">
+          <span className="text-2xs font-semibold text-foreground">
             {t('tp.custom_request_location')}
           </span>
           <SegmentedControl
-            size="xs"
+            size="sm"
             value={requestLocation ?? ''}
             onValueChange={(next) => {
               if (!readOnly) {
@@ -276,6 +276,7 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
             </FieldLabel>
             <NativeSelect
               id="tp-custom-req-encoding"
+              size="sm"
               data-testid="tp-custom-req-encoding"
               disabled={readOnly}
               value={profile.request.encoding}
@@ -294,11 +295,11 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
         </div>
 
         <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
-          <span className="text-caption font-semibold text-foreground">
+          <span className="text-2xs font-semibold text-foreground">
             {t('tp.custom_response_location')}
           </span>
           <SegmentedControl
-            size="xs"
+            size="sm"
             value={responseLocation ?? ''}
             onValueChange={(next) => {
               if (!readOnly) applyResponseLocation(next === 'header' ? 'header' : 'body');
@@ -342,6 +343,7 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
             </FieldLabel>
             <NativeSelect
               id="tp-custom-resp-encoding"
+              size="sm"
               data-testid="tp-custom-resp-encoding"
               disabled={readOnly}
               value={profile.response.encoding}
@@ -359,15 +361,15 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
           </Field>
         </div>
       </div>
-      <p className="text-caption text-muted-foreground">{t('tp.custom_format_hint')}</p>
+      <p className="text-2xs text-muted-foreground">{t('tp.custom_format_hint')}</p>
 
       <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
         <div className="flex flex-row items-center justify-between gap-3">
           <div className="flex flex-col gap-1">
-            <span className="text-caption font-semibold text-foreground">
+            <span className="text-2xs font-semibold text-foreground">
               {t('tp.custom_random_title')}
             </span>
-            <span className="text-caption text-muted-foreground">{t('tp.custom_random_desc')}</span>
+            <span className="text-2xs text-muted-foreground">{t('tp.custom_random_desc')}</span>
           </div>
           <Switch
             data-testid="tp-custom-random-toggle"
@@ -496,7 +498,7 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
             <FieldDescription>{t('tp.custom_random_alphabet_hint')}</FieldDescription>
           </Field>
         )}
-        <p className="text-caption text-muted-foreground">{t('tp.custom_random_fresh_hint')}</p>
+        <p className="text-2xs text-muted-foreground">{t('tp.custom_random_fresh_hint')}</p>
       </div>
     </section>
   );

@@ -878,7 +878,7 @@ export const FileTransfersView: React.FC<Props> = ({
             <span>{t('xfer.settings_panel_title')}</span>
             <Badge
               variant="outline"
-              className="font-mono text-caption font-normal text-muted-foreground"
+              className="font-mono text-2xs font-normal text-muted-foreground"
               data-testid="xfer-active-config-badge"
             >
               {activeConfigSummary}
@@ -940,7 +940,7 @@ export const FileTransfersView: React.FC<Props> = ({
               >
                 <span>{pill.label}</span>
                 <span
-                  className={cn('font-mono text-caption font-semibold tabular-nums', countClass)}
+                  className={cn('font-mono text-2xs font-semibold tabular-nums', countClass)}
                   data-testid={pill.testId}
                 >
                   {pill.count}
@@ -1097,7 +1097,7 @@ export const FileTransfersView: React.FC<Props> = ({
                   ? buildTaskErrorInlineText(task, taskError.summary)
                   : '';
                 const destinationBadge = (
-                  <Badge variant="outline" className="h-5 shrink-0 px-2 text-caption">
+                  <Badge variant="outline" className="h-5 shrink-0 px-2 text-2xs">
                     {destMeta.label}
                   </Badge>
                 );
@@ -1168,7 +1168,7 @@ export const FileTransfersView: React.FC<Props> = ({
                             <div className="flex min-w-0 items-center gap-1">
                               <TruncatedTooltip
                                 content={remoteTarget}
-                                className="min-w-0 flex-1 font-mono text-caption text-muted-foreground"
+                                className="min-w-0 flex-1 font-mono text-2xs text-muted-foreground"
                               >
                                 {remoteTarget}
                               </TruncatedTooltip>
@@ -1195,7 +1195,7 @@ export const FileTransfersView: React.FC<Props> = ({
                               <div className="flex min-w-0 items-center gap-1">
                                 <TruncatedTooltip
                                   content={task.local_path}
-                                  className="min-w-0 flex-1 font-mono text-caption text-muted-foreground"
+                                  className="min-w-0 flex-1 font-mono text-2xs text-muted-foreground"
                                 >
                                   {task.local_path}
                                 </TruncatedTooltip>
@@ -1229,7 +1229,7 @@ export const FileTransfersView: React.FC<Props> = ({
                           <div className="flex flex-wrap items-center gap-1">
                             <Badge
                               variant="secondary"
-                              className="h-5 shrink-0 px-2 font-mono text-caption whitespace-nowrap tabular-nums"
+                              className="h-5 shrink-0 px-2 font-mono text-2xs whitespace-nowrap tabular-nums"
                               data-testid={`xfer-chunk-${task.id}`}
                             >
                               {formatChunkSize(task.chunk_size)}
@@ -1237,7 +1237,7 @@ export const FileTransfersView: React.FC<Props> = ({
                             <Badge
                               variant="outline"
                               className={cn(
-                                'h-5 shrink-0 px-2 font-mono text-caption whitespace-nowrap',
+                                'h-5 shrink-0 px-2 font-mono text-2xs whitespace-nowrap',
                                 !task.verify_checksum && 'border-dashed text-muted-foreground'
                               )}
                               data-testid={`xfer-algo-${task.id}`}
@@ -1249,7 +1249,7 @@ export const FileTransfersView: React.FC<Props> = ({
                             <TooltipLabel content={t('xfer.copy_checksum', { algo: algoLabel })}>
                               <button
                                 type="button"
-                                className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-sm font-mono text-caption text-status-ok hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                className="inline-flex w-fit cursor-pointer items-center gap-1 rounded-sm font-mono text-2xs text-status-ok hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 data-testid={`xfer-checksum-${task.id}`}
                                 onClick={async () => {
                                   if (await copyText(task.checksum || '')) {
@@ -1266,7 +1266,7 @@ export const FileTransfersView: React.FC<Props> = ({
                               </button>
                             </TooltipLabel>
                           ) : task.status === 'completed' && !task.verify_checksum ? (
-                            <span className="text-caption text-muted-foreground">
+                            <span className="text-2xs text-muted-foreground">
                               {t('xfer.unverified_badge')}
                             </span>
                           ) : null}
@@ -1275,7 +1275,7 @@ export const FileTransfersView: React.FC<Props> = ({
 
                       <TableCell align="end" className="align-top">
                         <div className="flex flex-col gap-1">
-                          <div className="flex items-center justify-between gap-2 font-mono text-caption tabular-nums">
+                          <div className="flex items-center justify-between gap-2 font-mono text-2xs tabular-nums">
                             <span className="truncate">
                               {fmtSize(task.transferred_bytes, false)}
                               {task.total_bytes > 0 ? ` / ${fmtSize(task.total_bytes, false)}` : ''}
@@ -1287,7 +1287,7 @@ export const FileTransfersView: React.FC<Props> = ({
                             aria-label={task.file_name}
                             indicatorClassName={progressIndicatorTone(task.status)}
                           />
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0 font-mono text-caption tabular-nums text-muted-foreground">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0 font-mono text-2xs tabular-nums text-muted-foreground">
                             <span>
                               {t('xfer.chunks_progress', {
                                 done: task.completed_chunks,
@@ -1334,7 +1334,7 @@ export const FileTransfersView: React.FC<Props> = ({
                           {timestampRef && (
                             <TooltipLabel content={formatLocalDateTime(timestampRef)}>
                               <span
-                                className="w-fit font-mono text-caption tabular-nums text-muted-foreground"
+                                className="w-fit font-mono text-2xs tabular-nums text-muted-foreground"
                                 data-testid={`xfer-time-${task.id}`}
                               >
                                 {formatRelativeTime(timestampRef, locale)}
@@ -1348,7 +1348,7 @@ export const FileTransfersView: React.FC<Props> = ({
                                 type="button"
                                 data-testid={`xfer-error-${task.id}`}
                                 onClick={() => toggleExpandTask(task.id)}
-                                className="line-clamp-2 w-full cursor-pointer text-left text-caption leading-snug break-words text-destructive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                className="line-clamp-2 w-full cursor-pointer text-left text-2xs leading-snug break-words text-destructive hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                               >
                                 {inlineErrorText}
                               </button>
@@ -1698,7 +1698,7 @@ export const FileTransfersView: React.FC<Props> = ({
                         <Badge
                           key={`${f.name}-${f.size}-${f.lastModified}-${idx}`}
                           variant="secondary"
-                          className="max-w-full gap-1 pe-1 font-mono text-caption"
+                          className="max-w-full gap-1 pe-1 font-mono text-2xs"
                           title={`${f.name} (${fmtSize(f.size, false)})`}
                         >
                           <span className="truncate">{f.name}</span>
@@ -1733,10 +1733,7 @@ export const FileTransfersView: React.FC<Props> = ({
                   </FieldLabel>
                 </div>
                 {uploadOverwrite && (
-                  <p
-                    className="text-caption text-status-warn"
-                    data-testid="xfer-upload-overwrite-warn"
-                  >
+                  <p className="text-2xs text-status-warn" data-testid="xfer-upload-overwrite-warn">
                     {t('xfer.upload_overwrite_warn')}
                   </p>
                 )}

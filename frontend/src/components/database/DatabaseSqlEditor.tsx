@@ -158,7 +158,7 @@ export const DatabaseSqlEditor: React.FC<Props> = ({
       <div
         ref={gutterRef}
         aria-hidden="true"
-        className="w-12 shrink-0 overflow-hidden border-r border-border/70 bg-muted/20 pt-3 pr-2 pb-4 text-right text-caption tabular-nums text-muted-foreground/70 select-none"
+        className="w-12 shrink-0 overflow-hidden border-r border-border/70 bg-muted/20 pt-3 pr-2 pb-4 text-right text-2xs tabular-nums text-muted-foreground/70 select-none"
       >
         {Array.from({ length: lineCount }, (_, idx) => {
           const lineNum = idx + 1;

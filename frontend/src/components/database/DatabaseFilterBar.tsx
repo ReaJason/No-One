@@ -114,7 +114,7 @@ export const DatabaseFilterBar: React.FC<Props> = ({
             onApply();
           }}
         >
-          <span className="shrink-0 font-mono text-caption text-muted-foreground">WHERE</span>
+          <span className="shrink-0 font-mono text-2xs text-muted-foreground">WHERE</span>
           <Input
             size="sm"
             value={rawWhere}
@@ -141,7 +141,7 @@ export const DatabaseFilterBar: React.FC<Props> = ({
             <div
               key={f.id}
               data-testid={`db-filter-pill-${f.column}`}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-caption"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-2xs"
             >
               <span className="font-medium text-foreground">{f.column}</span>
               <span className="text-primary">{f.operator}</span>

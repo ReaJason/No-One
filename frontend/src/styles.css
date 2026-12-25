@@ -20,10 +20,10 @@
     sans-serif
   );
   --font-mono: var(--noone-mono-font, ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace);
-  --text-2xs: 0.625rem;
+  --text-3xs: 0.625rem;
+  --text-3xs--line-height: 1rem;
+  --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
-  --text-caption: 0.6875rem;
-  --text-caption--line-height: 1rem;
   --spacing-0: var(--sp-0);
   --spacing-1: var(--sp-1);
   --spacing-2: var(--sp-2);

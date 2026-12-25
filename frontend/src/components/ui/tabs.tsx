@@ -1,8 +1,13 @@
 'use client';
 
+import * as React from 'react';
 import { Tabs as TabsPrimitive } from '@base-ui/react/tabs';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from 'cn';
+
+type TabsSize = 'sm' | 'default';
+
+const TabsSizeContext = React.createContext<TabsSize>('sm');
 
 function Tabs({ className, orientation = 'horizontal', ...props }: TabsPrimitive.Root.Props) {
   return (
@@ -16,16 +21,36 @@ function Tabs({ className, orientation = 'horizontal', ...props }: TabsPrimitive
 }
 
 const tabsListVariants = cva(
-  'group/tabs-list inline-flex w-fit items-center justify-center rounded-md p-1 text-muted-foreground group-data-horizontal/tabs:h-8 group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col data-[variant=line]:rounded-none',
+  'group/tabs-list inline-flex w-fit items-center justify-center gap-1 rounded-md p-1 text-muted-foreground group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col data-[variant=line]:rounded-none',
   {
     variants: {
       variant: {
         default: 'bg-muted',
-        line: 'gap-1 bg-transparent',
+        line: 'bg-transparent',
+      },
+      size: {
+        sm: 'group-data-horizontal/tabs:h-8',
+        default: 'group-data-horizontal/tabs:h-9',
       },
     },
     defaultVariants: {
       variant: 'default',
+      size: 'sm',
+    },
+  }
+);
+
+const tabsTriggerVariants = cva(
+  "relative inline-flex flex-1 items-center justify-center gap-1 rounded-sm border border-transparent py-0 font-medium whitespace-nowrap text-foreground/75 transition-colors group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start group-data-vertical/tabs:py-1 hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-95 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-95 dark:text-foreground/75 dark:hover:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  {
+    variants: {
+      size: {
+        sm: 'h-6 px-2 text-2xs',
+        default: 'h-7 px-3 text-xs',
+      },
+    },
+    defaultVariants: {
+      size: 'sm',
     },
   }
 );
@@ -33,24 +58,39 @@ const tabsListVariants = cva(
 function TabsList({
   className,
   variant = 'default',
+  size = 'sm',
+  children,
   ...props
 }: TabsPrimitive.List.Props & VariantProps<typeof tabsListVariants>) {
+  const resolvedSize: TabsSize = size ?? 'sm';
   return (
-    <TabsPrimitive.List
-      data-slot="tabs-list"
-      data-variant={variant}
-      className={cn(tabsListVariants({ variant }), className)}
-      {...props}
-    />
+    <TabsSizeContext.Provider value={resolvedSize}>
+      <TabsPrimitive.List
+        data-slot="tabs-list"
+        data-variant={variant}
+        data-size={resolvedSize}
+        className={cn(tabsListVariants({ variant, size: resolvedSize }), className)}
+        {...props}
+      >
+        {children}
+      </TabsPrimitive.List>
+    </TabsSizeContext.Provider>
   );
 }
 
-function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
+function TabsTrigger({
+  className,
+  size,
+  ...props
+}: TabsPrimitive.Tab.Props & VariantProps<typeof tabsTriggerVariants>) {
+  const ctxSize = React.useContext(TabsSizeContext);
+  const resolvedSize: TabsSize = size ?? ctxSize;
   return (
     <TabsPrimitive.Tab
       data-slot="tabs-trigger"
+      data-size={resolvedSize}
       className={cn(
-        "relative inline-flex h-full flex-1 items-center justify-center gap-1 rounded-sm border border-transparent px-2 py-0 text-xs font-medium whitespace-nowrap text-foreground/75 transition-colors group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start group-data-vertical/tabs:py-1 hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-95 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-95 dark:text-foreground/75 dark:hover:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        tabsTriggerVariants({ size: resolvedSize }),
         'group-data-[variant=line]/tabs-list:bg-transparent group-data-[variant=line]/tabs-list:data-active:bg-transparent dark:group-data-[variant=line]/tabs-list:data-active:border-transparent dark:group-data-[variant=line]/tabs-list:data-active:bg-transparent',
         'data-active:bg-background data-active:text-foreground dark:data-active:border-input dark:data-active:bg-input/30 dark:data-active:text-foreground',
         'after:absolute after:opacity-0 after:transition-opacity group-data-horizontal/tabs:after:inset-x-0 group-data-horizontal/tabs:after:-bottom-1 group-data-horizontal/tabs:after:border-b-2 group-data-horizontal/tabs:after:border-foreground group-data-vertical/tabs:after:inset-y-0 group-data-vertical/tabs:after:-right-1 group-data-vertical/tabs:after:border-r-2 group-data-vertical/tabs:after:border-foreground group-data-[variant=line]/tabs-list:data-active:after:opacity-100',

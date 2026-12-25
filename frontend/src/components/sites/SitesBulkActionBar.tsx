@@ -71,7 +71,7 @@ export const SitesBulkActionBar: React.FC<Props> = ({
       </span>
       {hiddenSelectedCount > 0 && (
         <span
-          className="inline-flex items-center gap-1 rounded-md bg-status-warn-subtle px-2 py-1 text-caption font-medium text-status-warn-fg"
+          className="inline-flex items-center gap-1 rounded-md bg-status-warn-subtle px-2 py-1 text-2xs font-medium text-status-warn-fg"
           data-testid="sites-bulk-hidden-count"
         >
           <span>{t('sites.bulk_hidden_count', { count: hiddenSelectedCount })}</span>

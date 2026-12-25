@@ -171,12 +171,12 @@ export const KeyValueListEditor: React.FC<Props> = ({
           />
           <span className="truncate">{title}</span>
           {activeCount > 0 && (
-            <span className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-2xs text-primary">
+            <span className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-3xs text-primary">
               {activeCount}
             </span>
           )}
           {validation.hasEmptyKey && (
-            <span className="rounded-sm bg-destructive/15 px-2 py-1 text-2xs font-medium text-destructive">
+            <span className="rounded-sm bg-destructive/15 px-2 py-1 text-3xs font-medium text-destructive">
               {t('modal.kv_invalid_badge')}
             </span>
           )}
@@ -185,7 +185,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
         {expanded && (
           <button
             type="button"
-            className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-caption font-medium text-primary hover:underline"
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-2xs font-medium text-primary hover:underline"
             data-testid={addTestId}
             onClick={onAddRow}
           >
@@ -199,12 +199,12 @@ export const KeyValueListEditor: React.FC<Props> = ({
         <div id={editorId} className="flex flex-col gap-3 pt-1" data-testid={editorTestId}>
           {presets && presets.length > 0 && onAddPreset && (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-caption text-muted-foreground">{t('modal.presets')}</span>
+              <span className="text-2xs text-muted-foreground">{t('modal.presets')}</span>
               {presets.map((preset) => (
                 <button
                   key={preset.name}
                   type="button"
-                  className="cursor-pointer rounded-sm border border-border px-2 py-1 font-mono text-2xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
+                  className="cursor-pointer rounded-sm border border-border px-2 py-1 font-mono text-3xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
                   onClick={() => onAddPreset(preset.name, preset.value)}
                 >
                   {preset.label}
@@ -214,7 +214,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
           )}
 
           {helperNote && (
-            <p id={helperId} className="text-caption text-muted-foreground">
+            <p id={helperId} className="text-2xs text-muted-foreground">
               {helperNote}
             </p>
           )}
@@ -230,7 +230,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
                   <div key={row.id} className="flex items-center gap-2">
                     <Input
                       size="sm"
-                      className="w-36 shrink-0 font-mono text-caption"
+                      className="w-36 shrink-0 font-mono text-2xs"
                       data-testid={`${rowNameTestIdPrefix}-${idx}`}
                       aria-label={nameAriaLabel}
                       aria-invalid={isEmptyKey || isDupKey || undefined}
@@ -245,7 +245,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
                     />
                     <Input
                       size="sm"
-                      className="min-w-0 flex-1 font-mono text-caption"
+                      className="min-w-0 flex-1 font-mono text-2xs"
                       data-testid={`${rowValueTestIdPrefix}-${idx}`}
                       aria-label={valueAriaLabel}
                       aria-describedby={helperNote ? helperId : undefined}
@@ -277,7 +277,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
             <p
               id={emptyErrId}
               role="alert"
-              className="text-caption text-destructive"
+              className="text-2xs text-destructive"
               data-testid={`${editorTestId}-empty-key-error`}
             >
               {t('modal.kv_empty_key_error')}
@@ -286,7 +286,7 @@ export const KeyValueListEditor: React.FC<Props> = ({
           {validation.hasDuplicateKey && (
             <p
               id={dupWarnId}
-              className="text-caption text-status-warn"
+              className="text-2xs text-status-warn"
               data-testid={`${editorTestId}-dup-key-warn`}
             >
               {t('modal.kv_duplicate_key_warn')}

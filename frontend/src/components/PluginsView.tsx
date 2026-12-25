@@ -670,7 +670,7 @@ export const PluginsView: React.FC<Props> = ({
                 <span className="text-xs font-semibold text-muted-foreground">
                   {t('plugins.ext_section_official')}
                 </span>
-                <span className="font-mono text-caption text-muted-foreground">
+                <span className="font-mono text-2xs text-muted-foreground">
                   {extensionPlugins.length}
                 </span>
               </div>
@@ -704,7 +704,7 @@ export const PluginsView: React.FC<Props> = ({
                           </span>
                           <span
                             className={cn(
-                              'shrink-0 rounded-sm px-2 py-1 font-mono text-2xs',
+                              'shrink-0 rounded-sm px-2 py-1 font-mono text-3xs',
                               item.loaded
                                 ? 'bg-status-ok-subtle text-status-ok-fg'
                                 : 'bg-muted text-muted-foreground'
@@ -713,7 +713,7 @@ export const PluginsView: React.FC<Props> = ({
                             {item.loaded ? t('plugins.staged') : t('plugins.not_loaded')}
                           </span>
                         </div>
-                        <code className="truncate font-mono text-caption text-muted-foreground">
+                        <code className="truncate font-mono text-2xs text-muted-foreground">
                           {item.plugin_id}
                         </code>
                       </button>
@@ -728,7 +728,7 @@ export const PluginsView: React.FC<Props> = ({
                 <span className="text-xs font-semibold text-muted-foreground">
                   {t('plugins.ext_section_custom')}
                 </span>
-                <span className="font-mono text-caption text-muted-foreground">
+                <span className="font-mono text-2xs text-muted-foreground">
                   {customPlugins.length}
                 </span>
               </div>
@@ -759,7 +759,7 @@ export const PluginsView: React.FC<Props> = ({
                           </code>
                           <span
                             className={cn(
-                              'shrink-0 rounded-sm px-2 py-1 font-mono text-2xs',
+                              'shrink-0 rounded-sm px-2 py-1 font-mono text-3xs',
                               item.loaded
                                 ? 'bg-status-ok-subtle text-status-ok-fg'
                                 : 'bg-muted text-muted-foreground'
@@ -768,7 +768,7 @@ export const PluginsView: React.FC<Props> = ({
                             {item.loaded ? t('plugins.staged') : t('plugins.not_loaded')}
                           </span>
                         </div>
-                        <span className="font-mono text-caption text-muted-foreground">
+                        <span className="font-mono text-2xs text-muted-foreground">
                           v{item.pluginVer}
                           {item.cachedInfo ? ` · ${formatBytes(item.cachedInfo.SizeBytes)}` : ''}
                         </span>
@@ -789,7 +789,7 @@ export const PluginsView: React.FC<Props> = ({
                     <div className="flex min-w-0 flex-col gap-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-semibold text-foreground">{activeTitle}</h3>
-                        <Badge variant="outline" className="font-mono text-caption">
+                        <Badge variant="outline" className="font-mono text-2xs">
                           {selectedPluginId}
                         </Badge>
                         {activeVersion && (
@@ -803,7 +803,7 @@ export const PluginsView: React.FC<Props> = ({
                       </div>
                       <p className="text-xs leading-relaxed text-muted-foreground">{activeDesc}</p>
                       {(selectedExtension?.variant || activeCachedInfo) && (
-                        <div className="flex flex-wrap items-center gap-3 font-mono text-caption text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-3 font-mono text-2xs text-muted-foreground">
                           {selectedExtension?.variant && <span>{selectedExtension.variant}</span>}
                           {selectedExtension && selectedExtension.size_bytes > 0 && (
                             <span>{formatBytes(selectedExtension.size_bytes)}</span>
@@ -971,7 +971,7 @@ export const PluginsView: React.FC<Props> = ({
                   </FieldDescription>
                 )}
                 {customFileName && (
-                  <span className="font-mono text-caption text-muted-foreground">
+                  <span className="font-mono text-2xs text-muted-foreground">
                     {customFileName} · {formatBytes(customPayloadBytes)}
                   </span>
                 )}

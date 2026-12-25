@@ -215,7 +215,7 @@ export function OpsecAlertHost(): React.JSX.Element | null {
               {label}
             </span>
             {currentItem.count > 1 && (
-              <span className="font-mono text-caption tabular-nums text-muted-foreground">
+              <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                 {`×${currentItem.count}`}
               </span>
             )}

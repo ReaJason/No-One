@@ -8,14 +8,14 @@ import { useFieldDescribedBy } from '@/components/ui/field';
 import { toggleVariants } from '@/components/ui/toggle';
 
 const ToggleGroupContext = React.createContext<VariantProps<typeof toggleVariants>>({
-  size: 'default',
+  size: 'sm',
   variant: 'default',
 });
 
 function ToggleGroup<Value extends string = string>({
   className,
   variant = 'default',
-  size = 'default',
+  size = 'sm',
   children,
   'aria-describedby': ariaDescribedBy,
   ...props
@@ -59,6 +59,7 @@ function ToggleGroupItem<Value extends string = string>({
       data-size={resolvedSize}
       className={cn(
         toggleVariants({ variant: resolvedVariant, size: resolvedSize }),
+        resolvedSize === 'sm' && 'h-6 min-w-6 px-2 text-2xs',
         'rounded-sm',
         className
       )}

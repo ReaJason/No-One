@@ -1988,7 +1988,7 @@ export const DatabaseView: React.FC<Props> = ({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs">
-                      <Badge variant="secondary" className="h-5 px-2 font-mono text-2xs">
+                      <Badge variant="secondary" className="h-5 px-2 font-mono text-3xs">
                         <span>{getEngineMeta(activeConnection.engine).shortLabel}</span>
                       </Badge>
                       <span className="font-medium text-foreground">{activeConnection.name}</span>

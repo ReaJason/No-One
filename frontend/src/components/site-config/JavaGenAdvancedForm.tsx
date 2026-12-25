@@ -497,7 +497,7 @@ const JavaGenTrafficGateSection: React.FC<{
           <span>{t('modal.javagen_traffic_gate')}</span>
         </span>
         <span
-          className="max-w-56 shrink-0 truncate font-mono text-2xs font-normal text-muted-foreground"
+          className="max-w-56 shrink-0 truncate font-mono text-3xs font-normal text-muted-foreground"
           data-testid="javagen-traffic-gate-badge"
         >
           {gateSummary}
@@ -787,8 +787,8 @@ const JavaGenBuildOptionsSection: React.FC<{
         <span
           className={
             customizedCount > 0
-              ? 'rounded-sm bg-primary/10 px-2 py-1 font-mono text-2xs text-primary'
-              : 'font-mono text-2xs text-muted-foreground'
+              ? 'rounded-sm bg-primary/10 px-2 py-1 font-mono text-3xs text-primary'
+              : 'font-mono text-3xs text-muted-foreground'
           }
           data-testid="javagen-build-options-badge"
         >
@@ -1015,7 +1015,7 @@ const JavaGenSuo5GateSection: React.FC<{
           <span>{t('modal.javagen_suo5_gate_title')}</span>
         </span>
         <span
-          className="max-w-56 shrink-0 truncate font-mono text-2xs font-normal text-muted-foreground"
+          className="max-w-56 shrink-0 truncate font-mono text-3xs font-normal text-muted-foreground"
           data-testid="javagen-suo5-gate-badge"
         >
           {gateSummary}
@@ -1220,7 +1220,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
               testId="javagen-shell-tool-noone"
               label={t('modal.javagen_shell_tool_noone')}
               badge={
-                <span className="shrink-0 rounded-sm bg-primary/10 px-1 py-0 font-mono text-2xs font-medium text-primary">
+                <span className="shrink-0 rounded-sm bg-primary/10 px-1 py-0 font-mono text-3xs font-medium text-primary">
                   NNEP/4.0
                 </span>
               }
@@ -1232,7 +1232,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
               testId="javagen-shell-tool-suo5"
               label={t('modal.javagen_shell_tool_suo5')}
               badge={
-                <span className="shrink-0 rounded-sm bg-muted px-1 py-0 font-mono text-2xs font-medium text-muted-foreground">
+                <span className="shrink-0 rounded-sm bg-muted px-1 py-0 font-mono text-3xs font-medium text-muted-foreground">
                   {t('modal.javagen_shell_tool_suo5_badge')}
                 </span>
               }
@@ -1364,7 +1364,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
             <FieldLabel className="text-muted-foreground">
               {t('modal.javagen_url_pattern')}
             </FieldLabel>
-            <div className="flex h-7 items-center rounded-md border border-dashed border-border/70 bg-muted/20 px-3 text-caption text-muted-foreground">
+            <div className="flex h-7 items-center rounded-md border border-dashed border-border/70 bg-muted/20 px-3 text-2xs text-muted-foreground">
               <TruncatedTooltip content={urlPatternHint} className="min-w-0 flex-1">
                 {urlPatternHint}
               </TruncatedTooltip>
@@ -1412,7 +1412,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
 
         <div className="flex flex-col gap-2">
           {isDirty && hasGenerated && (
-            <span className="text-caption text-status-warn" data-testid="javagen-dirty-hint">
+            <span className="text-2xs text-status-warn" data-testid="javagen-dirty-hint">
               {t('modal.javagen_dirty_hint')}
             </span>
           )}
@@ -1474,7 +1474,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
           {t('modal.javagen_mode')}
         </span>
         <SegmentedControl
-          size="xs"
+          size="sm"
           aria-labelledby="javagen-mode-label"
           value={javaGenMode}
           onValueChange={(next) => onChangeMode(next === 'advanced' ? 'advanced' : 'builtin')}
@@ -1497,7 +1497,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
       </div>
 
       {showJavaGenUnavailable && (
-        <span className="text-caption text-muted-foreground" data-testid="javagen-unavailable-hint">
+        <span className="text-2xs text-muted-foreground" data-testid="javagen-unavailable-hint">
           {t('modal.javagen_unavailable')}
         </span>
       )}

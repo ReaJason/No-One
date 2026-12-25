@@ -70,7 +70,7 @@ export const ErrorFeedbackPanel: React.FC<Props> = ({
 
       {error.nextSteps.length > 0 && (
         <div className="flex flex-col gap-1 pl-6" data-testid="connection-error-next-steps">
-          <span className="text-caption font-medium text-muted-foreground">
+          <span className="text-2xs font-medium text-muted-foreground">
             {t('err.next_steps_title')}
           </span>
           <ol className="flex list-decimal flex-col gap-1 pl-4 text-muted-foreground">

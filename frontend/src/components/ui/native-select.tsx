@@ -11,7 +11,7 @@ type NativeSelectProps = Omit<React.ComponentProps<'select'>, 'size'> & {
 
 function NativeSelect({
   className,
-  size = 'default',
+  size = 'sm',
   'aria-describedby': ariaDescribedBy,
   ...props
 }: NativeSelectProps) {

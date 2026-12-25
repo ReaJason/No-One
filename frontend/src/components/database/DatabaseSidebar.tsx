@@ -134,7 +134,7 @@ export const DatabaseSidebar: React.FC<Props> = ({
       <div className="flex flex-col gap-1" data-testid={`db-sidebar-group-${groupKey}`}>
         <button
           type="button"
-          className="flex items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-caption font-medium text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+          className="flex items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-2xs font-medium text-muted-foreground hover:bg-muted/50 hover:text-foreground"
           onClick={onToggle}
         >
           <span className="flex items-center gap-1">
@@ -145,7 +145,7 @@ export const DatabaseSidebar: React.FC<Props> = ({
             />
             <span>{label}</span>
           </span>
-          <span className="font-mono text-2xs tabular-nums">{items.length}</span>
+          <span className="font-mono text-3xs tabular-nums">{items.length}</span>
         </button>
         {expanded && items.length > 0 && (
           <HairlineList className="divide-y-0">
@@ -177,7 +177,7 @@ export const DatabaseSidebar: React.FC<Props> = ({
                       <span className="truncate font-mono text-xs">{item.name}</span>
                     </span>
                     {item.has_primary_key && (
-                      <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
+                      <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
                         <span>PK</span>
                       </Badge>
                     )}
@@ -200,7 +200,7 @@ export const DatabaseSidebar: React.FC<Props> = ({
       <div className="flex shrink-0 flex-col gap-2 border-b border-border/70 p-2">
         <div className="flex items-center justify-between gap-2">
           <SegmentedControl
-            size="xs"
+            size="sm"
             value={pane}
             onValueChange={setPane}
             className="flex-1"
@@ -284,7 +284,7 @@ export const DatabaseSidebar: React.FC<Props> = ({
               </div>
               <p className="leading-relaxed text-muted-foreground">{catalogError.summary}</p>
               {catalogError.technicalDetail && (
-                <p className="break-all font-mono text-2xs text-muted-foreground/90 select-text">
+                <p className="break-all font-mono text-3xs text-muted-foreground/90 select-text">
                   {catalogError.technicalDetail}
                 </p>
               )}
@@ -348,12 +348,12 @@ export const DatabaseSidebar: React.FC<Props> = ({
         ) : (
           <div className="flex flex-col gap-4">
             <div className="flex flex-col gap-1" data-testid="db-saved-queries-section">
-              <div className="flex items-center justify-between px-2 py-1 text-caption font-medium text-muted-foreground">
+              <div className="flex items-center justify-between px-2 py-1 text-2xs font-medium text-muted-foreground">
                 <span className="flex items-center gap-1">
                   <HugeiconsIcon icon={Bookmark01Icon} strokeWidth={2} className="size-3" />
                   <span>{t('db.saved_queries')}</span>
                 </span>
-                <span className="font-mono text-2xs tabular-nums">{filteredSaved.length}</span>
+                <span className="font-mono text-3xs tabular-nums">{filteredSaved.length}</span>
               </div>
               {filteredSaved.length === 0 ? (
                 <div className="px-2 py-2 text-xs text-muted-foreground">
@@ -373,7 +373,7 @@ export const DatabaseSidebar: React.FC<Props> = ({
                           <span className="truncate text-xs font-medium text-foreground">
                             {q.name}
                           </span>
-                          <span className="truncate font-mono text-2xs text-muted-foreground">
+                          <span className="truncate font-mono text-3xs text-muted-foreground">
                             {q.sql_text.replace(/\s+/g, ' ').trim()}
                           </span>
                         </button>
@@ -396,18 +396,18 @@ export const DatabaseSidebar: React.FC<Props> = ({
             </div>
 
             <div className="flex flex-col gap-1" data-testid="db-history-section">
-              <div className="flex items-center justify-between px-2 py-1 text-caption font-medium text-muted-foreground">
+              <div className="flex items-center justify-between px-2 py-1 text-2xs font-medium text-muted-foreground">
                 <span className="flex items-center gap-1">
                   <HugeiconsIcon icon={Clock01Icon} strokeWidth={2} className="size-3" />
                   <span>{t('db.query_history')}</span>
                 </span>
                 <div className="flex items-center gap-2">
-                  <span className="font-mono text-2xs tabular-nums">{filteredHistory.length}</span>
+                  <span className="font-mono text-3xs tabular-nums">{filteredHistory.length}</span>
                   {history.length > 0 && !offlineCachedMode && (
                     <button
                       type="button"
                       data-testid="db-clear-history-btn"
-                      className="text-2xs text-muted-foreground hover:text-destructive"
+                      className="text-3xs text-muted-foreground hover:text-destructive"
                       onClick={onClearHistory}
                     >
                       {t('db.clear_history')}
@@ -438,11 +438,11 @@ export const DatabaseSidebar: React.FC<Props> = ({
                                   isErr ? 'bg-destructive' : 'bg-status-ok'
                                 )}
                               />
-                              <span className="truncate font-mono text-caption text-foreground">
+                              <span className="truncate font-mono text-2xs text-foreground">
                                 {entry.sql_text.replace(/\s+/g, ' ').trim()}
                               </span>
                             </span>
-                            <span className="flex items-center gap-2 font-mono text-2xs tabular-nums text-muted-foreground">
+                            <span className="flex items-center gap-2 font-mono text-3xs tabular-nums text-muted-foreground">
                               <span>{entry.elapsed_ms ?? 0} ms</span>
                               {entry.row_count !== undefined && (
                                 <span>{t('db.rows_short', { count: entry.row_count })}</span>

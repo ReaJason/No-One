@@ -360,7 +360,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     </NativeSelect>
                     {selectedProfile && (
                       <div
-                        className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border/70 bg-muted/30 px-3 py-1 text-caption"
+                        className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border/70 bg-muted/30 px-3 py-1 text-2xs"
                         data-testid="create-site-profile-summary"
                       >
                         <span className="font-mono text-muted-foreground">
@@ -488,7 +488,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     >
                       {t('create_site.disable_opsec_label')}
                     </FieldLabel>
-                    <span className="text-caption leading-relaxed text-muted-foreground">
+                    <span className="text-2xs leading-relaxed text-muted-foreground">
                       {t('create_site.disable_opsec_desc_on')}
                     </span>
                   </div>
@@ -513,7 +513,7 @@ export const CreateSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                     <span>{t('wizard.advanced_options')}</span>
                   </span>
                   {c.advancedConfiguredCount > 0 && (
-                    <span className="rounded-sm bg-primary/15 px-2 py-0 font-mono text-2xs text-primary">
+                    <span className="rounded-sm bg-primary/15 px-2 py-0 font-mono text-3xs text-primary">
                       {c.advancedConfiguredCount}
                     </span>
                   )}

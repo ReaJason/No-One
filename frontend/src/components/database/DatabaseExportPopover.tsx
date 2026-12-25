@@ -122,7 +122,7 @@ export const DatabaseExportPopover: React.FC<Props> = ({
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-foreground">{t('db.export_title')}</span>
           {requestContext?.table && (
-            <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
+            <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
               <span>{requestContext.table}</span>
             </Badge>
           )}
@@ -176,7 +176,7 @@ export const DatabaseExportPopover: React.FC<Props> = ({
       </div>
 
       <div className="flex flex-col gap-1 p-3">
-        <div className="flex items-center justify-between text-caption font-medium text-muted-foreground">
+        <div className="flex items-center justify-between text-2xs font-medium text-muted-foreground">
           <span>{t('db.export_jobs_title')}</span>
           <span className="font-mono tabular-nums">{jobs.length}</span>
         </div>
@@ -200,7 +200,7 @@ export const DatabaseExportPopover: React.FC<Props> = ({
                     >
                       <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <div className="flex items-center gap-2">
-                          <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
+                          <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
                             <span>{job.format.toUpperCase()}</span>
                           </Badge>
                           <span className="truncate font-medium text-foreground">
@@ -214,12 +214,12 @@ export const DatabaseExportPopover: React.FC<Props> = ({
                                   ? 'secondary'
                                   : 'outline'
                             }
-                            className="h-4 px-1 font-mono text-2xs"
+                            className="h-4 px-1 font-mono text-3xs"
                           >
                             <span>{job.status}</span>
                           </Badge>
                         </div>
-                        <div className="font-mono text-2xs tabular-nums text-muted-foreground">
+                        <div className="font-mono text-3xs tabular-nums text-muted-foreground">
                           {t('db.export_job_progress', {
                             rows: job.rows_written,
                             size: formatBytes(job.bytes_written),
@@ -229,7 +229,7 @@ export const DatabaseExportPopover: React.FC<Props> = ({
                             : ''}
                         </div>
                         {job.error_message && (
-                          <div className="text-caption text-destructive">{job.error_message}</div>
+                          <div className="text-2xs text-destructive">{job.error_message}</div>
                         )}
                       </div>
 

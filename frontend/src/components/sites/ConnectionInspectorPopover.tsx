@@ -662,7 +662,7 @@ export function ConnectionInspectorPopover({
                       label={
                         <span className="flex flex-col gap-1">
                           <span>{t('ws.field_runtime_mode')}</span>
-                          <span className="text-caption text-muted-foreground">
+                          <span className="text-2xs text-muted-foreground">
                             {cap.capabilities.memory_resident
                               ? t('ws.cap_resident_hint')
                               : t('ws.cap_stateless_hint')}
@@ -684,7 +684,7 @@ export function ConnectionInspectorPopover({
                         label={
                           <span className="flex flex-col gap-1">
                             <span>{t('ws.field_cache_store')}</span>
-                            <span className="text-caption text-muted-foreground">
+                            <span className="text-2xs text-muted-foreground">
                               {t('ws.cap_cache_hint')}
                             </span>
                           </span>
@@ -701,7 +701,7 @@ export function ConnectionInspectorPopover({
                         label={
                           <span className="flex flex-col gap-1">
                             <span>{t('ws.field_reactive')}</span>
-                            <span className="text-caption text-muted-foreground">
+                            <span className="text-2xs text-muted-foreground">
                               {t('ws.cap_reactive_hint')}
                             </span>
                           </span>

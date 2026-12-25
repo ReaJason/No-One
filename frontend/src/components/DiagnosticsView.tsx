@@ -166,7 +166,7 @@ const PathField = memo(function PathField({
 
   return (
     <div className={cn('min-w-0', className)}>
-      <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
         <span>{label}</span>
         {badge}
         {path && (
@@ -311,7 +311,7 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
         className="grid grid-cols-1 gap-x-6 gap-y-3 @xl:grid-cols-2 @4xl:grid-cols-4"
       >
         <div className="min-w-0">
-          <div className="text-caption text-muted-foreground">{t('diag.hostname')}</div>
+          <div className="text-2xs text-muted-foreground">{t('diag.hostname')}</div>
           <TruncatedTooltip
             as="div"
             className="text-sm font-medium text-foreground select-text"
@@ -321,17 +321,17 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
           </TruncatedTooltip>
         </div>
         <div className="min-w-0">
-          <div className="text-caption text-muted-foreground">{t('diag.platform')}</div>
+          <div className="text-2xs text-muted-foreground">{t('diag.platform')}</div>
           <div className="truncate text-sm font-medium text-foreground">{platform}</div>
         </div>
         <div className="min-w-0">
-          <div className="text-caption text-muted-foreground">{t('diag.os_name')}</div>
+          <div className="text-2xs text-muted-foreground">{t('diag.os_name')}</div>
           <TooltipLabel content={osNameTooltip}>
             <div className="min-w-0 truncate text-sm font-medium text-foreground">{osName}</div>
           </TooltipLabel>
         </div>
         <div className="min-w-0">
-          <div className="text-caption text-muted-foreground">{t('diag.architecture')}</div>
+          <div className="text-2xs text-muted-foreground">{t('diag.architecture')}</div>
           <div className="truncate text-sm font-medium text-foreground">{archText}</div>
         </div>
       </TooltipGroup>
@@ -343,7 +343,7 @@ const OsWidget = memo(function OsWidget({ data }: { data: SysInfoSnapshotData })
       >
         {extraSpecs.map((item) => (
           <div key={item.label} className="min-w-0">
-            <div className="text-caption text-muted-foreground">{item.label}</div>
+            <div className="text-2xs text-muted-foreground">{item.label}</div>
             <TruncatedTooltip
               as="div"
               className={cn(
@@ -512,14 +512,14 @@ const ProcessWidget = memo(function ProcessWidget({
         />
 
         <div className="min-w-0">
-          <div className="text-caption text-muted-foreground">{t('diag.staging_fingerprint')}</div>
+          <div className="text-2xs text-muted-foreground">{t('diag.staging_fingerprint')}</div>
           <PropertyList className="mt-1">
-            <PropertyItem label={t('diag.field_load_mode')} valueClassName="font-mono text-caption">
+            <PropertyItem label={t('diag.field_load_mode')} valueClassName="font-mono text-2xs">
               {fmtText(caps.staging_mode, t)}
             </PropertyItem>
             <PropertyItem
               label={t('diag.field_cap_hash')}
-              valueClassName="font-mono text-caption break-all select-text"
+              valueClassName="font-mono text-2xs break-all select-text"
             >
               {fmtText(caps.capabilities_hash, t)}
             </PropertyItem>
@@ -527,7 +527,7 @@ const ProcessWidget = memo(function ProcessWidget({
               <PropertyItem
                 label={t('diag.field_instance_fp')}
                 stacked
-                valueClassName="font-mono text-caption break-all select-text"
+                valueClassName="font-mono text-2xs break-all select-text"
               >
                 {identity.instance_fingerprint}
               </PropertyItem>
@@ -537,7 +537,7 @@ const ProcessWidget = memo(function ProcessWidget({
 
         {jvmArgs && jvmArgs.length > 0 && (
           <div className="min-w-0 @2xl:col-span-2">
-            <div className="flex items-center gap-2 text-caption text-muted-foreground">
+            <div className="flex items-center gap-2 text-2xs text-muted-foreground">
               <span>{t('diag.jvm_args')}</span>
               <TooltipLabel content={t('diag.copy_jvm_args')}>
                 <button
@@ -568,7 +568,7 @@ const ProcessWidget = memo(function ProcessWidget({
 
         {configPaths && configPaths.length > 0 && (
           <div className="min-w-0 @2xl:col-span-2">
-            <div className="text-caption text-muted-foreground">{t('diag.config_paths')}</div>
+            <div className="text-2xs text-muted-foreground">{t('diag.config_paths')}</div>
             <div className="mt-1 flex flex-col gap-1">
               {configPaths.map((cfgPath) => (
                 <div key={cfgPath} className="flex flex-wrap items-center gap-2">
@@ -617,7 +617,7 @@ const ProcessWidget = memo(function ProcessWidget({
 
         {fs.open_basedir && (
           <div className="min-w-0 @2xl:col-span-2">
-            <div className="text-caption text-muted-foreground">{t('diag.php_open_basedir')}</div>
+            <div className="text-2xs text-muted-foreground">{t('diag.php_open_basedir')}</div>
             <div className="font-mono text-xs wrap-anywhere text-foreground select-text">
               {fs.open_basedir}
             </div>
@@ -1154,7 +1154,7 @@ const FileSystemWidget = memo(function FileSystemWidget({
                         </span>
                       )}
                       {m.writable === false && (
-                        <span className="shrink-0 rounded-sm bg-muted px-1 py-0 font-mono text-caption font-medium text-secondary-foreground">
+                        <span className="shrink-0 rounded-sm bg-muted px-1 py-0 font-mono text-2xs font-medium text-secondary-foreground">
                           RO
                         </span>
                       )}
@@ -1295,7 +1295,7 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
         <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @4xl:grid-cols-4">
           {capGroups.map((group) => (
             <div key={group.title} className="flex flex-col gap-2">
-              <div className="text-caption font-medium text-muted-foreground">{group.title}</div>
+              <div className="text-2xs font-medium text-muted-foreground">{group.title}</div>
               <div className="flex flex-col gap-2">
                 {group.items.map((c) => (
                   <div
@@ -2416,20 +2416,20 @@ export const DiagnosticsView: React.FC<Props> = ({
                   <TabsList aria-label={t('diag.details_tabs_aria')}>
                     <TabsTrigger value="props" data-testid="diag-tab-props">
                       {t('diag.tab_props')}
-                      <span className="ms-1 font-mono text-caption tabular-nums text-muted-foreground">
+                      <span className="ms-1 font-mono text-2xs tabular-nums text-muted-foreground">
                         {Object.keys(runtimeProps).length}
                       </span>
                     </TabsTrigger>
                     <TabsTrigger value="env" data-testid="diag-tab-env">
                       {t('diag.tab_env')}
-                      <span className="ms-1 font-mono text-caption tabular-nums text-muted-foreground">
+                      <span className="ms-1 font-mono text-2xs tabular-nums text-muted-foreground">
                         {Object.keys(envRecord).length}
                       </span>
                     </TabsTrigger>
                     <TabsTrigger value="caps" data-testid="diag-tab-caps">
                       {t('diag.tab_caps')}
                       {capabilityCountSummary && (
-                        <span className="ms-1 font-mono text-caption tabular-nums text-muted-foreground">
+                        <span className="ms-1 font-mono text-2xs tabular-nums text-muted-foreground">
                           {capabilityCountSummary}
                         </span>
                       )}
@@ -2442,7 +2442,7 @@ export const DiagnosticsView: React.FC<Props> = ({
                     <span
                       aria-hidden="true"
                       data-testid="diag-search-shortcut-kbd"
-                      className="hidden items-center gap-1 text-caption text-muted-foreground sm:inline-flex"
+                      className="hidden items-center gap-1 text-2xs text-muted-foreground sm:inline-flex"
                     >
                       <HugeiconsIcon icon={Search01Icon} strokeWidth={2} className="size-3" />
                       <Kbd>/</Kbd>

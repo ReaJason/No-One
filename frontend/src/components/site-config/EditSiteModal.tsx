@@ -699,7 +699,7 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
           </Tabs>
 
           {contractChanged && (
-            <div className="border-t border-status-warn/30 bg-status-warn/10 px-6 py-2 text-caption text-status-warn">
+            <div className="border-t border-status-warn/30 bg-status-warn/10 px-6 py-2 text-2xs text-status-warn">
               {t('modal.contract_change_warning')}
             </div>
           )}

@@ -255,7 +255,7 @@ export const ActivityFiltersBar: React.FC<Props> = ({
                       {display}
                     </TruncatedTooltip>
                     {kind === 'category' && (
-                      <Badge variant="outline" className="h-4 shrink-0 px-2 text-2xs font-normal">
+                      <Badge variant="outline" className="h-4 shrink-0 px-2 text-3xs font-normal">
                         {t('local.action_badge_category')}
                       </Badge>
                     )}

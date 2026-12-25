@@ -12,15 +12,15 @@ const toggleVariants = cva(
           'border border-input bg-transparent hover:bg-muted hover:text-foreground data-pressed:border-primary/40 data-pressed:bg-primary/10 data-pressed:text-primary',
       },
       size: {
-        default: 'h-8 min-w-8 px-2',
+        default: 'h-8 min-w-8 px-3',
         sm: 'h-7 min-w-7 px-2',
-        xs: "h-6 min-w-6 px-2 [&_svg:not([class*='size-'])]:size-3",
+        xs: "h-6 min-w-6 px-2 text-2xs [&_svg:not([class*='size-'])]:size-3",
         lg: 'h-9 min-w-9 px-3',
       },
     },
     defaultVariants: {
       variant: 'default',
-      size: 'default',
+      size: 'sm',
     },
   }
 );
@@ -28,7 +28,7 @@ const toggleVariants = cva(
 function Toggle({
   className,
   variant = 'default',
-  size = 'default',
+  size = 'sm',
   ...props
 }: TogglePrimitive.Props & VariantProps<typeof toggleVariants>) {
   return (

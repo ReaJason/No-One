@@ -87,14 +87,14 @@ export const BytecodeLoaderForm: React.FC<Props> = ({ disabled, executing, onExe
             onChange={handleClassFileChange}
           />
           {fileInfo && (
-            <FieldDescription className="font-mono text-caption">{fileInfo}</FieldDescription>
+            <FieldDescription className="font-mono text-2xs">{fileInfo}</FieldDescription>
           )}
         </Field>
 
         <Field>
           <div className="flex items-center justify-between gap-2">
             <FieldLabel htmlFor="bytecode-payload">{t('plugins.ext_bytecode_bytes')}</FieldLabel>
-            <SegmentedControl size="xs" value={encoding} onValueChange={(v) => setEncoding(v)}>
+            <SegmentedControl size="sm" value={encoding} onValueChange={(v) => setEncoding(v)}>
               <SegmentedControlItem value="b64">Base64</SegmentedControlItem>
               <SegmentedControlItem value="hex">
                 {t('plugins.ext_encoding_hex')}

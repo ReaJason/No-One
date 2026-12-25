@@ -93,7 +93,7 @@ export const TlsOptionsSection: React.FC<Props> = ({
           <span>{t('modal.tls_ca')}</span>
         </span>
         {hasCustomTls && (
-          <span className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-2xs text-primary">
+          <span className="rounded-sm bg-primary/15 px-2 py-1 font-mono text-3xs text-primary">
             {[
               tlsVerify ? t('modal.tls_badge_strict') : '',
               caCertPem.trim() ? t('modal.tls_badge_ca') : '',
@@ -153,7 +153,7 @@ export const TlsOptionsSection: React.FC<Props> = ({
               </div>
               <Textarea
                 id="create-site-tls-ja3-input"
-                className="min-h-16 font-mono text-caption"
+                className="min-h-16 font-mono text-2xs"
                 data-testid="create-site-tls-ja3"
                 aria-invalid={Boolean(ja3Err) || undefined}
                 value={tlsJa3}
@@ -184,7 +184,7 @@ export const TlsOptionsSection: React.FC<Props> = ({
             <FieldLabel htmlFor="create-site-ca-pem-input">{t('modal.ca_cert_label')}</FieldLabel>
             <Textarea
               id="create-site-ca-pem-input"
-              className="min-h-20 font-mono text-caption"
+              className="min-h-20 font-mono text-2xs"
               data-testid="create-site-ca-pem"
               value={caCertPem}
               onChange={(e) => onChangeCaCertPem(e.target.value)}

@@ -467,7 +467,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 </span>
                 {isEditorDirty && (
                   <span
-                    className="text-caption font-medium text-status-warn"
+                    className="text-2xs font-medium text-status-warn"
                     data-testid="fs-editor-dirty-badge"
                   >
                     {t('fm.unsaved_badge')}
@@ -475,7 +475,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 )}
               </div>
               <div
-                className="font-mono text-caption tabular-nums text-muted-foreground"
+                className="font-mono text-2xs tabular-nums text-muted-foreground"
                 data-testid="fs-viewer-meta"
               >
                 {fmtSize(activeFile.file_size, false)} · {activeFile.encoding} · {headerRangeLabel}
@@ -522,7 +522,7 @@ export const FileViewerPanel: React.FC<Props> = ({
 
         {offlineCachedMode && (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warn/30 bg-status-warn/5 px-2 py-1 text-caption text-status-warn"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warn/30 bg-status-warn/5 px-2 py-1 text-2xs text-status-warn"
             data-testid="fs-viewer-cached-banner"
           >
             <span>
@@ -537,7 +537,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 data-testid="fs-viewer-cached-chunk-select"
                 value={activeCachedChunkId}
                 onChange={(e) => onSelectCachedChunk(e.target.value)}
-                className="w-56 [&_select]:h-6 [&_select]:py-0 [&_select]:pr-6 [&_select]:pl-2 [&_select]:font-mono [&_select]:text-caption"
+                className="w-56 [&_select]:h-6 [&_select]:py-0 [&_select]:pr-6 [&_select]:pl-2 [&_select]:font-mono [&_select]:text-2xs"
               >
                 {cachedChunks.map((chunk) => {
                   const endOffset = chunk.offset + (chunk.response?.bytes_read ?? 0);
@@ -565,7 +565,7 @@ export const FileViewerPanel: React.FC<Props> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <SegmentedControl
-            size="xs"
+            size="sm"
             aria-label={t('fm.read_mode_aria')}
             value={pagination.effectiveMode}
             disabled={busy || offlineCachedMode}
@@ -700,7 +700,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 )}
                 {imagePreviewUrl && (
                   <SegmentedControl
-                    size="xs"
+                    size="sm"
                     aria-label={t('fm.binary_view_aria')}
                     value={binaryViewMode}
                     onValueChange={(v) => setBinaryViewMode(v === 'hex' ? 'hex' : 'image')}
@@ -738,7 +738,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                   />
                 </div>
                 {imageDims && (
-                  <span className="font-mono text-caption tabular-nums text-muted-foreground">
+                  <span className="font-mono text-2xs tabular-nums text-muted-foreground">
                     {imageDims.w} × {imageDims.h} px · {fmtSize(activeFile.file_size, false)}
                   </span>
                 )}
@@ -800,7 +800,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 <InputGroupAddon align="inline-end" className="gap-1">
                   <span
                     data-testid="fs-viewer-match-count"
-                    className="font-mono text-caption tabular-nums text-muted-foreground"
+                    className="font-mono text-2xs tabular-nums text-muted-foreground"
                   >
                     {totalPreviewMatches > 0
                       ? t('common.match_counter', {
@@ -879,7 +879,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                       data-preview-line={`L${ln.num}`}
                       className="flex gap-3 px-3 hover:bg-muted/60"
                     >
-                      <span className="min-w-10 shrink-0 select-none pr-2 text-right text-caption tabular-nums text-muted-foreground/50">
+                      <span className="min-w-10 shrink-0 select-none pr-2 text-right text-2xs tabular-nums text-muted-foreground/50">
                         {ln.num}
                       </span>
                       <span className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere">
@@ -903,7 +903,7 @@ export const FileViewerPanel: React.FC<Props> = ({
             <div className="flex min-w-0 items-center gap-2">
               {showChunkSpinner && <Spinner className="size-3 shrink-0 text-muted-foreground" />}
               <span
-                className="truncate font-mono text-caption tabular-nums text-muted-foreground"
+                className="truncate font-mono text-2xs tabular-nums text-muted-foreground"
                 data-testid="fs-chunk-info"
               >
                 {chunkSummaryLabel}
@@ -911,7 +911,7 @@ export const FileViewerPanel: React.FC<Props> = ({
               </span>
               <NativeSelect
                 size="sm"
-                className="w-24 [&_select]:h-6 [&_select]:py-0 [&_select]:pr-6 [&_select]:pl-2 [&_select]:font-mono [&_select]:text-caption [&_svg]:right-2 [&_svg]:size-3"
+                className="w-24 [&_select]:h-6 [&_select]:py-0 [&_select]:pr-6 [&_select]:pl-2 [&_select]:font-mono [&_select]:text-2xs [&_svg]:right-2 [&_svg]:size-3"
                 aria-label={t('fm.chunk_size_aria')}
                 data-testid="fs-chunk-size-select"
                 value={pagination.chunkLimit}
@@ -936,11 +936,12 @@ export const FileViewerPanel: React.FC<Props> = ({
               <div className="flex items-center gap-1">
                 <Input
                   type="text"
+                  size="sm"
                   inputMode="numeric"
                   aria-invalid={Boolean(jumpError)}
                   aria-describedby={jumpError ? 'fs-chunk-jump-error' : undefined}
                   className={cn(
-                    'h-6 w-16 px-2 font-mono text-caption tabular-nums',
+                    'h-6 w-16 px-2 font-mono text-2xs tabular-nums',
                     jumpError && 'border-destructive focus-visible:ring-destructive/40'
                   )}
                   data-testid="fs-chunk-jump-input"
@@ -975,7 +976,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 <span
                   id="fs-chunk-jump-error"
                   role="alert"
-                  className="text-2xs text-destructive"
+                  className="text-3xs text-destructive"
                   data-testid="fs-chunk-jump-error"
                 >
                   {jumpError}
@@ -999,7 +1000,7 @@ export const FileViewerPanel: React.FC<Props> = ({
                 </Button>
               </TooltipLabel>
               {pagination.effectiveMode === 'bytes' && (
-                <span className="truncate font-mono text-caption tabular-nums text-muted-foreground/80">
+                <span className="truncate font-mono text-2xs tabular-nums text-muted-foreground/80">
                   {fmtSize(pagination.rangeStart, false)}–{fmtSize(pagination.rangeEnd, false)}
                 </span>
               )}

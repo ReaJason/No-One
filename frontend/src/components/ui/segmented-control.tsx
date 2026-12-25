@@ -13,8 +13,9 @@ const segmentedControlVariants = cva(
   {
     variants: {
       size: {
-        xs: 'min-h-7',
-        sm: 'min-h-8',
+        xs: 'min-h-6',
+        sm: 'min-h-7',
+        default: 'min-h-8',
       },
     },
     defaultVariants: {
@@ -28,8 +29,9 @@ const segmentedItemVariants = cva(
   {
     variants: {
       size: {
-        xs: 'h-6 px-2 text-caption',
-        sm: 'h-7 px-3 text-xs',
+        xs: "h-5 px-2 text-3xs [&_svg:not([class*='size-'])]:size-3",
+        sm: 'h-6 px-2 text-2xs',
+        default: 'h-7 px-3 text-xs',
       },
     },
     defaultVariants: {
@@ -38,7 +40,7 @@ const segmentedItemVariants = cva(
   }
 );
 
-const SegmentedSizeContext = React.createContext<'xs' | 'sm'>('sm');
+const SegmentedSizeContext = React.createContext<'xs' | 'sm' | 'default'>('sm');
 
 function SegmentedControl<Value extends string = string>({
   className,

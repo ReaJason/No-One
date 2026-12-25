@@ -242,13 +242,13 @@ export const DatabaseQuickJumpDialog: React.FC<Props> = ({
                       {item.label}
                     </span>
                     {item.sublabel && (
-                      <span className="truncate font-mono text-2xs text-muted-foreground">
+                      <span className="truncate font-mono text-3xs text-muted-foreground">
                         {item.sublabel}
                       </span>
                     )}
                   </span>
                   {item.badge && (
-                    <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
+                    <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
                       <span>{item.badge}</span>
                     </Badge>
                   )}

@@ -447,7 +447,7 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
                       : t('tp.import_preview_many', { count: structuralValidItems.length })}
                   </span>
                   {totalInvalidCount > 0 && (
-                    <span className="rounded-sm bg-destructive/15 px-2 py-1 text-caption font-medium text-destructive">
+                    <span className="rounded-sm bg-destructive/15 px-2 py-1 text-2xs font-medium text-destructive">
                       {t('tp.import_preview_invalid_badge', { count: totalInvalidCount })}
                     </span>
                   )}
@@ -468,7 +468,7 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-2">
-                            <span className="shrink-0 rounded-sm bg-primary/10 px-1 py-0 font-mono text-2xs leading-4 font-semibold text-primary">
+                            <span className="shrink-0 rounded-sm bg-primary/10 px-1 py-0 font-mono text-3xs leading-4 font-semibold text-primary">
                               {item.protocol === 'ws' ? 'WS' : p.request.method}
                             </span>
                             <TruncatedTooltip
@@ -480,14 +480,14 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1">
-                            <span className="rounded-sm bg-muted px-2 py-0 text-2xs leading-4 text-muted-foreground">
+                            <span className="rounded-sm bg-muted px-2 py-0 text-3xs leading-4 text-muted-foreground">
                               {keepsPassword
                                 ? t('tp.import_password_included_badge')
                                 : t('tp.import_password_auto_badge')}
                             </span>
                             {planItem && planItem.action !== 'create' && (
                               <span
-                                className="rounded-sm bg-status-warn/15 px-2 py-0 text-2xs leading-4 font-medium text-status-warn"
+                                className="rounded-sm bg-status-warn/15 px-2 py-0 text-3xs leading-4 font-medium text-status-warn"
                                 data-testid={`tp-import-conflict-badge-${item.index}`}
                               >
                                 {planItem.action === 'update'
@@ -504,14 +504,14 @@ export const ImportTrafficProfileModal: React.FC<ImportTrafficProfileModalProps>
 
                         {p.description && (
                           <TruncatedTooltip
-                            className="text-caption text-muted-foreground"
+                            className="text-2xs text-muted-foreground"
                             content={p.description}
                           >
                             {p.description}
                           </TruncatedTooltip>
                         )}
 
-                        <div className="flex flex-wrap items-center gap-2 font-mono text-caption text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-muted-foreground">
                           <span className="text-foreground">
                             {p.request.carrier.type}/{p.request.encoding} →{' '}
                             {p.response.carrier.type}/{p.response.encoding}

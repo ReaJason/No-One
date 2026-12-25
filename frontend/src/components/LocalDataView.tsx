@@ -290,7 +290,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
             <h2 className="font-heading text-sm font-semibold text-foreground">
               <ZhHeadingText>{t('local.audit_log')}</ZhHeadingText>
             </h2>
-            <span className="font-mono text-caption tabular-nums text-muted-foreground">
+            <span className="font-mono text-2xs tabular-nums text-muted-foreground">
               {total} {t('common.total')}
             </span>
           </div>
@@ -487,7 +487,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                         }
                       }}
                     >
-                      <TableCell className="pl-2 font-mono text-caption tabular-nums text-muted-foreground">
+                      <TableCell className="pl-2 font-mono text-2xs tabular-nums text-muted-foreground">
                         <TooltipLabel
                           content={formatLocalDateTime(a.created_at)}
                           touchBehavior="none"
@@ -499,9 +499,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                         <div className="flex flex-col gap-1 font-mono text-xs">
                           <span className="text-foreground">{a.actor_type}</span>
                           {a.client_id && (
-                            <span className="text-caption text-muted-foreground">
-                              {a.client_id}
-                            </span>
+                            <span className="text-2xs text-muted-foreground">{a.client_id}</span>
                           )}
                         </div>
                       </TableCell>
@@ -510,7 +508,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                           <div className="flex items-center gap-2 font-mono text-xs">
                             <span>{a.action}</span>
                             {highRisk && (
-                              <Badge variant="destructive" className="h-4 gap-1 px-1 py-0 text-2xs">
+                              <Badge variant="destructive" className="h-4 gap-1 px-1 py-0 text-3xs">
                                 <HugeiconsIcon
                                   icon={Alert02Icon}
                                   strokeWidth={2}
@@ -521,7 +519,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                             )}
                           </div>
                           {a.details?.summary && (
-                            <span className="max-w-72 truncate text-caption text-muted-foreground">
+                            <span className="max-w-72 truncate text-2xs text-muted-foreground">
                               {a.details.summary}
                             </span>
                           )}
@@ -534,7 +532,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                           <div>{a.target_site_id || '-'}</div>
                         )}
                         {a.target_path && (
-                          <div className="max-w-64 truncate text-caption text-muted-foreground">
+                          <div className="max-w-64 truncate text-2xs text-muted-foreground">
                             {a.target_path}
                           </div>
                         )}
@@ -552,7 +550,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
                           <span className="text-muted-foreground">{a.result_code}</span>
                         </div>
                       </TableCell>
-                      <TableCell className="font-mono text-caption text-muted-foreground">
+                      <TableCell className="font-mono text-2xs text-muted-foreground">
                         {a.request_id}
                       </TableCell>
                       <TableCell align="end" className="pe-2">
@@ -580,7 +578,7 @@ export const LocalDataView: React.FC<Props> = ({ sites = [] }) => {
               data-testid="activity-pagination"
             >
               <span
-                className="font-mono text-caption tabular-nums text-muted-foreground"
+                className="font-mono text-2xs tabular-nums text-muted-foreground"
                 data-testid="activity-page-info"
               >
                 {t('common.page_of_total', { page, totalPages, total })}

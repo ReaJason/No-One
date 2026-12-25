@@ -111,7 +111,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
           </FieldLabel>
           <div className="flex flex-wrap items-center gap-2">
             <SegmentedToggleGroup
-              size="xs"
+              size="sm"
               aria-labelledby={`${idPrefix}-chunk-label`}
               value={matchedPreset !== undefined ? [String(matchedPreset)] : []}
               onValueChange={(next) => {
@@ -166,14 +166,14 @@ export const TransferSettingsFields: React.FC<Props> = ({
               />
               <span
                 id={`${idPrefix}-chunk-unit`}
-                className="font-mono text-caption text-muted-foreground"
+                className="font-mono text-2xs text-muted-foreground"
               >
                 KiB
               </span>
             </div>
           </div>
           {chunkClamped && (
-            <p className="text-caption text-status-warn" data-testid={`${idPrefix}-chunk-clamped`}>
+            <p className="text-2xs text-status-warn" data-testid={`${idPrefix}-chunk-clamped`}>
               {t('xfer.chunk_clamped_hint', {
                 min: MIN_CHUNK_SIZE_KIB,
                 max: MAX_CHUNK_SIZE_KIB,
@@ -229,7 +229,7 @@ export const TransferSettingsFields: React.FC<Props> = ({
         </FieldLabel>
         <div className="flex flex-wrap items-center gap-2">
           <SegmentedToggleGroup
-            size="xs"
+            size="sm"
             aria-labelledby={`${idPrefix}-retries-label`}
             value={matchedRetryPreset !== undefined ? [String(matchedRetryPreset)] : []}
             onValueChange={(next) => {
@@ -288,14 +288,14 @@ export const TransferSettingsFields: React.FC<Props> = ({
             />
             <span
               id={`${idPrefix}-retries-unit`}
-              className="font-mono text-caption text-muted-foreground"
+              className="font-mono text-2xs text-muted-foreground"
             >
               {t('fm.chunk_max_retries_unit')}
             </span>
           </div>
         </div>
         {retriesClamped && (
-          <p className="text-caption text-status-warn" data-testid={`${idPrefix}-retries-clamped`}>
+          <p className="text-2xs text-status-warn" data-testid={`${idPrefix}-retries-clamped`}>
             {t('xfer.retries_clamped_hint', {
               min: MIN_CHUNK_MAX_RETRIES,
               max: MAX_CHUNK_MAX_RETRIES,

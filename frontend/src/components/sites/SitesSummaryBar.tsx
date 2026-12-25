@@ -106,7 +106,7 @@ export const SitesSummaryBar: React.FC<Props> = ({
               />
             )}
             <span>{metric.label}</span>
-            <span className="font-mono text-2xs tabular-nums opacity-75">{metric.count}</span>
+            <span className="font-mono text-3xs tabular-nums opacity-75">{metric.count}</span>
           </RadioPrimitive.Root>
         ))}
 
@@ -122,14 +122,14 @@ export const SitesSummaryBar: React.FC<Props> = ({
           >
             <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4 shrink-0" />
             <span>{t('sites.summary_attention')}</span>
-            <span className="font-mono text-2xs tabular-nums opacity-85">{counts.attention}</span>
+            <span className="font-mono text-3xs tabular-nums opacity-85">{counts.attention}</span>
             {counts.drift > 0 && (
-              <span className="hidden text-2xs opacity-85 sm:inline">
+              <span className="hidden text-3xs opacity-85 sm:inline">
                 · {t('sites.summary_drift', { count: counts.drift })}
               </span>
             )}
             {counts.rebind > 0 && (
-              <span className="hidden text-2xs opacity-85 sm:inline">
+              <span className="hidden text-3xs opacity-85 sm:inline">
                 · {t('sites.summary_rebind', { count: counts.rebind })}
               </span>
             )}
@@ -142,7 +142,7 @@ export const SitesSummaryBar: React.FC<Props> = ({
           className="flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/20 p-2 text-xs"
           data-testid="sites-active-windows-bar"
         >
-          <span className="inline-flex items-center gap-2 text-caption text-muted-foreground">
+          <span className="inline-flex items-center gap-2 text-2xs text-muted-foreground">
             <HugeiconsIcon icon={AppWindowIcon} strokeWidth={2} className="size-4" />
             {t('sites.active_windows_label')}:
           </span>
@@ -151,7 +151,7 @@ export const SitesSummaryBar: React.FC<Props> = ({
               key={st.id}
               type="button"
               onClick={() => onFocusSite(st)}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-sm border border-border bg-background px-2 py-1 text-caption font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary"
+              className="inline-flex cursor-pointer items-center gap-2 rounded-sm border border-border bg-background px-2 py-1 text-2xs font-medium text-foreground transition-colors hover:border-primary/40 hover:text-primary"
             >
               <span
                 aria-hidden="true"

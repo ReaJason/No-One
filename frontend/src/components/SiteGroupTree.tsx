@@ -419,7 +419,7 @@ export const SiteGroupTree: React.FC<Props> = ({
               data-tree-count="true"
               data-testid={`group-count-${group.id}`}
               className={cn(
-                'shrink-0 px-1 font-mono text-2xs tabular-nums transition-colors duration-150 ease-(--nav-ease)',
+                'shrink-0 px-1 font-mono text-3xs tabular-nums transition-colors duration-150 ease-(--nav-ease)',
                 isSelected ? 'text-sidebar-foreground/80' : 'text-muted-foreground'
               )}
             >
@@ -530,7 +530,7 @@ export const SiteGroupTree: React.FC<Props> = ({
           className="mt-3 pt-1 group-data-[collapsible=icon]:hidden"
         >
           <div className="mb-1 flex items-center justify-between px-2">
-            <span className="text-caption font-medium tracking-[0.02em] text-sidebar-foreground/55">
+            <span className="text-2xs font-medium tracking-[0.02em] text-sidebar-foreground/55">
               {t('nav.groups')}
             </span>
             <TooltipLabel content={t('groups.modal_new')} side="right">
@@ -538,7 +538,7 @@ export const SiteGroupTree: React.FC<Props> = ({
                 type="button"
                 aria-label={t('groups.modal_new')}
                 onClick={() => onCreateGroup(null)}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-2 py-1 text-caption font-medium text-sidebar-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                className="inline-flex h-5 cursor-pointer items-center gap-1 rounded-sm px-2 py-0 text-2xs font-medium text-sidebar-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
                 data-testid="create-group-btn"
               >
                 <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} className="size-3" />

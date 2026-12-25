@@ -812,14 +812,14 @@ export const TrafficProfilesView: React.FC<Props> = ({
               {profile.name}
             </TruncatedTooltip>
             {!profile.builtin && (
-              <span className="shrink-0 rounded-sm bg-primary/10 px-1 py-0 text-2xs font-medium text-primary">
+              <span className="shrink-0 rounded-sm bg-primary/10 px-1 py-0 text-3xs font-medium text-primary">
                 {t('tp.custom_badge')}
               </span>
             )}
           </div>
           <span
             className={cn(
-              'shrink-0 font-mono text-2xs tabular-nums',
+              'shrink-0 font-mono text-3xs tabular-nums',
               refCount > 0 ? 'font-medium text-foreground' : 'text-muted-foreground'
             )}
           >
@@ -831,14 +831,14 @@ export const TrafficProfilesView: React.FC<Props> = ({
           <TruncatedTooltip
             as="p"
             focusable={false}
-            className="text-caption text-muted-foreground"
+            className="text-2xs text-muted-foreground"
             content={profile.description}
           >
             {profile.description}
           </TruncatedTooltip>
         )}
 
-        <div className="flex items-center justify-between gap-2 pt-1 font-mono text-2xs text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 pt-1 font-mono text-3xs text-muted-foreground">
           <div className="flex min-w-0 items-center gap-1">
             <span className="shrink-0 font-semibold text-foreground">
               {isWS ? 'WS' : profile.request.method}
@@ -855,11 +855,11 @@ export const TrafficProfilesView: React.FC<Props> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2 font-mono text-2xs tabular-nums text-muted-foreground">
+        <div className="flex items-center justify-between gap-2 font-mono text-3xs tabular-nums text-muted-foreground">
           <span>
             ↑ {formatTrafficByteLimit(reqMax)} · ↓ {formatTrafficByteLimit(respMax)}
           </span>
-          {profile.builtin && <span className="font-sans text-2xs">{t('tp.builtin_badge')}</span>}
+          {profile.builtin && <span className="font-sans text-3xs">{t('tp.builtin_badge')}</span>}
         </div>
       </div>
     );
@@ -928,7 +928,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                 >
                   <TooltipLabel content={t('common.refresh')} side="bottom">
                     <Button
-                      size="icon-xs"
+                      size="icon-sm"
                       variant="ghost"
                       aria-label={t('common.refresh')}
                       disabled={loading}
@@ -943,7 +943,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                   </TooltipLabel>
                   <TooltipLabel content={t('tp.import_json')} side="bottom">
                     <Button
-                      size="icon-xs"
+                      size="icon-sm"
                       variant="ghost"
                       aria-label={t('tp.import_json')}
                       data-testid="tp-library-import-btn"
@@ -952,7 +952,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                       <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} />
                     </Button>
                   </TooltipLabel>
-                  <Button size="xs" data-testid="tp-library-new-btn" onClick={openCreateDialog}>
+                  <Button size="sm" data-testid="tp-library-new-btn" onClick={openCreateDialog}>
                     <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
                     {t('tp.library_new_btn')}
                   </Button>
@@ -1030,10 +1030,10 @@ export const TrafficProfilesView: React.FC<Props> = ({
                     data-testid={`tp-task-section-${category}`}
                   >
                     <div className="flex items-center justify-between gap-2 px-1">
-                      <h3 className="text-caption font-semibold text-muted-foreground">
+                      <h3 className="text-2xs font-semibold text-muted-foreground">
                         <ZhHeadingText>{t(categoryLabelKey(category))}</ZhHeadingText>
                       </h3>
-                      <span className="font-mono text-2xs tabular-nums text-muted-foreground">
+                      <span className="font-mono text-3xs tabular-nums text-muted-foreground">
                         {categoryProfiles.length}
                       </span>
                     </div>
@@ -1098,7 +1098,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                       </TruncatedTooltip>
                       <span
                         className={cn(
-                          'shrink-0 rounded-sm px-2 py-0 text-caption font-medium',
+                          'shrink-0 rounded-sm px-2 py-0 text-2xs font-medium',
                           selectedProfile.builtin
                             ? 'bg-muted text-muted-foreground'
                             : 'bg-primary/10 text-primary'
@@ -1109,13 +1109,13 @@ export const TrafficProfilesView: React.FC<Props> = ({
                       {isSelectedInUse && (
                         <span
                           data-testid="tp-in-use-badge"
-                          className="shrink-0 rounded-sm bg-status-warn/15 px-2 py-0 text-caption font-medium text-status-warn"
+                          className="shrink-0 rounded-sm bg-status-warn/15 px-2 py-0 text-2xs font-medium text-status-warn"
                         >
                           {t('tp.in_use_badge', { count: selectedRefCount })}
                         </span>
                       )}
                       {isCustomDirty && (
-                        <span className="shrink-0 rounded-sm bg-status-warn/15 px-2 py-0 text-caption font-medium text-status-warn">
+                        <span className="shrink-0 rounded-sm bg-status-warn/15 px-2 py-0 text-2xs font-medium text-status-warn">
                           {t('tp.unsaved_badge')}
                         </span>
                       )}
@@ -1137,7 +1137,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                                 }
                               });
                             }}
-                            className="shrink-0 cursor-pointer rounded-sm font-mono text-caption text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
+                            className="shrink-0 cursor-pointer rounded-sm font-mono text-2xs text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50"
                           >
                             #{shortContractHash(selectedProfile.hash)}
                           </button>
@@ -1155,7 +1155,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           }
                         >
                           <Button
-                            size="xs"
+                            size="sm"
                             data-testid="tp-library-save-btn"
                             disabled={
                               isSelectedInUse ||
@@ -1173,7 +1173,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                         </DisabledTooltipWrapper>
                       )}
                       <Button
-                        size="xs"
+                        size="sm"
                         variant={isSelectedReadOnly ? 'default' : 'outline'}
                         data-testid="tp-library-preview-btn"
                         disabled={previewLoading || hasEditorValidationError}
@@ -1192,7 +1192,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                       </Button>
                       {onOpenGenerator && (
                         <Button
-                          size="xs"
+                          size="sm"
                           variant="outline"
                           data-testid="tp-open-generator-btn"
                           onClick={() => onOpenGenerator(selectedProfile.id)}
@@ -1206,7 +1206,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                         </Button>
                       )}
                       <Button
-                        size="xs"
+                        size="sm"
                         variant="ghost"
                         data-testid="tp-library-clone-btn"
                         onClick={() => openCloneDialog(parsedEditingProfile || selectedProfile)}
@@ -1215,7 +1215,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                         {t('common.clone')}
                       </Button>
                       <Button
-                        size="xs"
+                        size="sm"
                         variant="ghost"
                         data-testid="tp-library-export-btn"
                         disabled={hasEditorValidationError}
@@ -1233,7 +1233,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           }
                         >
                           <Button
-                            size="xs"
+                            size="sm"
                             variant="destructive-ghost"
                             data-testid="tp-library-delete-btn"
                             disabled={isSelectedInUse || deleting}
@@ -1335,7 +1335,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           {t('tp.password_title')}
                         </h4>
                       </div>
-                      <span className="text-caption text-muted-foreground">
+                      <span className="text-2xs text-muted-foreground">
                         {t('tp.password_desc')}
                       </span>
                     </div>
@@ -1415,13 +1415,13 @@ export const TrafficProfilesView: React.FC<Props> = ({
                     </div>
                     {selectedProfile.psk_hex && (
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
-                        <span className="text-caption text-muted-foreground">
+                        <span className="text-2xs text-muted-foreground">
                           {t('tp.password_derived_psk')}
                         </span>
                         <div className="flex min-w-0 items-center gap-2">
                           <code
                             data-testid="tp-derived-psk"
-                            className="truncate font-mono text-caption text-foreground select-text"
+                            className="truncate font-mono text-2xs text-foreground select-text"
                           >
                             {selectedProfile.psk_hex}
                           </code>
@@ -1484,7 +1484,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                             <h4 className="text-xs font-semibold text-foreground">
                               {t(categoryLabelKey(workingCategory))}
                             </h4>
-                            <span className="font-mono text-2xs text-muted-foreground">
+                            <span className="font-mono text-3xs text-muted-foreground">
                               {effectiveTrafficProtocol(workingProfile) === 'ws'
                                 ? 'WS'
                                 : workingProfile.request.method}{' '}
@@ -1497,7 +1497,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           </p>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-3 text-caption">
+                        <div className="flex flex-wrap items-center gap-3 text-2xs">
                           <span
                             className={cn(
                               'flex items-center gap-2',
@@ -1538,7 +1538,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                             <PropertyItem
                               label={t('tp.payload_limit_label')}
                               stacked
-                              valueClassName="font-mono text-caption tabular-nums"
+                              valueClassName="font-mono text-2xs tabular-nums"
                             >
                               {isNonBodyCarrier(workingProfile.request.carrier.type)
                                 ? '4\u00A0KiB'
@@ -1547,7 +1547,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                             <PropertyItem
                               label={t('tp.encoded_limit_label')}
                               stacked
-                              valueClassName="text-caption leading-relaxed"
+                              valueClassName="text-2xs leading-relaxed"
                             >
                               {isNonBodyCarrier(workingProfile.request.carrier.type)
                                 ? t('tp.task_limit_non_body')
@@ -1574,7 +1574,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           <h5 className="text-xs font-medium text-foreground">
                             {t('tp.task_deploy_label')}
                           </h5>
-                          <p className="mt-2 text-caption leading-relaxed text-pretty text-muted-foreground">
+                          <p className="mt-2 text-2xs leading-relaxed text-pretty text-muted-foreground">
                             {isNonBodyCarrier(workingProfile.request.carrier.type)
                               ? t('tp.task_deploy_non_body')
                               : t('tp.task_deploy_body')}
@@ -1584,7 +1584,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                           <h5 className="text-xs font-medium text-foreground">
                             {t('tp.task_compatibility_label')}
                           </h5>
-                          <ul className="mt-2 flex flex-col gap-1 text-caption">
+                          <ul className="mt-2 flex flex-col gap-1 text-2xs">
                             {(['bound', 'drift', 'unbound'] as const).map((state) => {
                               const count = sites.filter(
                                 (site) => getSiteCompatibility(site, workingProfile) === state
@@ -1619,14 +1619,14 @@ export const TrafficProfilesView: React.FC<Props> = ({
                         return (
                           <div className="border-t border-border/60 pt-2">
                             <div className="mb-1 flex items-center justify-between gap-2">
-                              <span className="text-caption font-medium text-foreground">
+                              <span className="text-2xs font-medium text-foreground">
                                 {t('tp.task_sites_label')}
                               </span>
                               {sites.length > linkedSites.length &&
                                 (showAllSites || linkedSites.length > 0) && (
                                   <button
                                     type="button"
-                                    className="cursor-pointer text-caption text-primary hover:underline"
+                                    className="cursor-pointer text-2xs text-primary hover:underline"
                                     onClick={() => setShowAllSites((v) => !v)}
                                   >
                                     {showAllSites
@@ -1667,7 +1667,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                                   return (
                                     <div
                                       key={site.id}
-                                      className="flex items-center justify-between gap-2 text-caption"
+                                      className="flex items-center justify-between gap-2 text-2xs"
                                     >
                                       <TruncatedTooltip
                                         className="min-w-0 text-muted-foreground"
@@ -1754,7 +1754,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                 <Field>
                   <FieldLabel id="tp-dialog-protocol-label">{t('tp.protocol_label')}</FieldLabel>
                   <SegmentedControl
-                    size="xs"
+                    size="sm"
                     aria-labelledby="tp-dialog-protocol-label"
                     data-testid="tp-library-dialog-protocol"
                     value={dialogProtocol}
@@ -1793,7 +1793,7 @@ export const TrafficProfilesView: React.FC<Props> = ({
                   value={dialogPassword}
                   onChange={(e) => setDialogPassword(e.target.value)}
                 />
-                <p className="text-caption text-muted-foreground">{t('tp.password_dialog_hint')}</p>
+                <p className="text-2xs text-muted-foreground">{t('tp.password_dialog_hint')}</p>
               </Field>
             </FieldGroup>
             <DialogFooter>

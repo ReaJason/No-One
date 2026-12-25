@@ -504,7 +504,7 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
                 <span className="truncate text-sm leading-5 font-semibold text-popover-foreground">
                   {item.title}
                 </span>
-                <span className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground">
+                <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
                   {formatNotifTimestamp(item.createdAt, locale, t('notif.just_now'))}
                 </span>
               </div>
@@ -520,7 +520,7 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
                 <Button
                   key={`${act.label}-${idx}`}
                   type="button"
-                  size="default"
+                  size="sm"
                   variant={act.primary ? 'default' : 'outline'}
                   data-testid={act.testId}
                   onClick={(e) => {
@@ -715,7 +715,7 @@ export const NotificationBell: React.FC = () => {
           {waitingCount > 0 && (
             <span
               data-testid="notification-bell-count"
-              className="absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-2xs font-semibold tabular-nums text-primary-foreground"
+              className="absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-3xs font-semibold tabular-nums text-primary-foreground"
             >
               {waitingCount > 99 ? '99+' : waitingCount}
             </span>
@@ -734,7 +734,7 @@ export const NotificationBell: React.FC = () => {
           <div className="flex items-center gap-2">
             <span className="text-xs font-semibold text-foreground">{t('notif.title')}</span>
             {waitingCount > 0 && (
-              <span className="rounded-full bg-primary/12 px-2 py-1 font-mono text-2xs leading-none font-semibold tabular-nums text-primary">
+              <span className="rounded-full bg-primary/12 px-2 py-1 font-mono text-3xs leading-none font-semibold tabular-nums text-primary">
                 {waitingCount}
               </span>
             )}
@@ -777,7 +777,7 @@ export const NotificationBell: React.FC = () => {
                           <span className="truncate text-xs font-semibold text-foreground">
                             {item.title}
                           </span>
-                          <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
+                          <span className="shrink-0 font-mono text-3xs tabular-nums text-muted-foreground">
                             {formatNotifTimestamp(item.createdAt, locale, t('notif.just_now'))}
                           </span>
                         </div>
@@ -785,7 +785,7 @@ export const NotificationBell: React.FC = () => {
                           {item.body}
                         </p>
                         {needsAction && (
-                          <span className="mt-1 inline-flex w-fit items-center rounded-sm bg-status-warn-subtle px-2 py-1 text-2xs leading-none font-medium text-status-warn-fg">
+                          <span className="mt-1 inline-flex w-fit items-center rounded-sm bg-status-warn-subtle px-2 py-1 text-3xs leading-none font-medium text-status-warn-fg">
                             {t('notif.needs_action')}
                           </span>
                         )}
@@ -830,7 +830,7 @@ export const NotificationBell: React.FC = () => {
         </ScrollArea>
 
         {permState !== 'unsupported' && (
-          <div className="flex items-center justify-between border-t border-border/80 bg-muted/20 px-4 py-2 text-caption text-muted-foreground">
+          <div className="flex items-center justify-between border-t border-border/80 bg-muted/20 px-4 py-2 text-2xs text-muted-foreground">
             {permState === 'granted' ? (
               <span>{t('notif.desktop_enabled')}</span>
             ) : permState === 'denied' ? (

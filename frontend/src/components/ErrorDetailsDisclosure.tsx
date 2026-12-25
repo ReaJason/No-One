@@ -35,7 +35,7 @@ export const ErrorDetailsDisclosure: React.FC<Props> = ({
 
   return (
     <div
-      className={cn('text-caption text-muted-foreground', className)}
+      className={cn('text-2xs text-muted-foreground', className)}
       data-testid="connection-error-details"
     >
       <button
@@ -52,7 +52,7 @@ export const ErrorDetailsDisclosure: React.FC<Props> = ({
         <span>{t('err.technical_details')}</span>
       </button>
       {open && (
-        <div className="mt-1 flex flex-col gap-2 rounded-md bg-background/70 p-3 text-left font-mono text-caption break-all text-muted-foreground select-text">
+        <div className="mt-1 flex flex-col gap-2 rounded-md bg-background/70 p-3 text-left font-mono text-2xs break-all text-muted-foreground select-text">
           <div className="flex items-center justify-between gap-2">
             <span>
               {t('err.error_code_label')}: <strong className="text-foreground">{error.code}</strong>
@@ -61,14 +61,14 @@ export const ErrorDetailsDisclosure: React.FC<Props> = ({
               type="button"
               size="xs"
               variant="ghost"
-              className="h-5 px-2 text-2xs"
+              className="h-5 px-2 text-3xs"
               onClick={handleCopy}
             >
               <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
               {t('err.copy_details')}
             </Button>
           </div>
-          <div className="whitespace-pre-wrap text-caption text-muted-foreground">
+          <div className="whitespace-pre-wrap text-2xs text-muted-foreground">
             {error.technicalDetail}
           </div>
         </div>

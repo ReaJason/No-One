@@ -73,7 +73,7 @@ const KeyValueRow: React.FC<{
     <div className="flex items-start justify-between gap-3 border-b border-border/60 py-2 text-xs last:border-b-0">
       <span className="shrink-0 text-muted-foreground">{label}</span>
       <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 break-all text-right font-mono text-caption text-foreground select-text">
+        <span className="min-w-0 break-all text-right font-mono text-2xs text-foreground select-text">
           {value}
         </span>
         {onCopy && (
@@ -100,7 +100,7 @@ const BlobBlock: React.FC<{
   const { t } = useI18n();
   return (
     <div className="flex flex-col gap-1">
-      <div className="flex items-center justify-between gap-2 text-caption text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
         <span>{label}</span>
         {value && (
           <Button
@@ -118,7 +118,7 @@ const BlobBlock: React.FC<{
         as="pre"
         orientation="both"
         className="max-h-48 rounded-md border border-border bg-muted/40"
-        viewportClassName="p-3 pr-4 pb-4 font-mono text-caption whitespace-pre-wrap break-all text-foreground"
+        viewportClassName="p-3 pr-4 pb-4 font-mono text-2xs whitespace-pre-wrap break-all text-foreground"
         padContent={false}
       >
         {value || t('common.none')}
@@ -130,14 +130,14 @@ const BlobBlock: React.FC<{
 const StringList: React.FC<{ items?: string[] }> = ({ items }) => {
   const { t } = useI18n();
   if (!items || items.length === 0) {
-    return <span className="text-caption text-muted-foreground">{t('common.none')}</span>;
+    return <span className="text-2xs text-muted-foreground">{t('common.none')}</span>;
   }
   return (
     <div className="flex flex-col gap-1">
       {items.map((item, index) => (
         <code
           key={`${index}-${item}`}
-          className="block break-all rounded-sm bg-muted/50 px-2 py-1 font-mono text-caption text-foreground"
+          className="block break-all rounded-sm bg-muted/50 px-2 py-1 font-mono text-2xs text-foreground"
         >
           {item}
         </code>
@@ -149,14 +149,14 @@ const StringList: React.FC<{ items?: string[] }> = ({ items }) => {
 const RecordsTable: React.FC<{ records: DNSRecord[] }> = ({ records }) => {
   const { t } = useI18n();
   if (records.length === 0) {
-    return <span className="text-caption text-muted-foreground">{t('common.none')}</span>;
+    return <span className="text-2xs text-muted-foreground">{t('common.none')}</span>;
   }
   return (
     <ScrollArea
       orientation="both"
       className="max-h-56 rounded-md border border-border bg-background/40"
     >
-      <Table containerClassName="overflow-visible" className="min-w-max text-caption">
+      <Table containerClassName="overflow-visible" className="min-w-max text-2xs">
         <TableHeader className="bg-muted/40">
           <TableRow>
             <TableHead className="px-2 py-2">{t('plugins.recon_field_name')}</TableHead>
@@ -311,7 +311,7 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
                   </code>
                   <Badge
                     variant={item.status === 'ok' ? 'secondary' : 'outline'}
-                    className="font-mono text-caption"
+                    className="font-mono text-2xs"
                   >
                     {item.status}
                   </Badge>
@@ -534,13 +534,13 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
         </Section>
         <Section title={t('plugins.recon_section_names')}>
           {!result.names || result.names.length === 0 ? (
-            <span className="text-caption text-muted-foreground">{t('common.none')}</span>
+            <span className="text-2xs text-muted-foreground">{t('common.none')}</span>
           ) : (
             <ScrollArea
               orientation="both"
               className="max-h-56 rounded-md border border-border bg-background/40"
             >
-              <Table containerClassName="overflow-visible" className="min-w-max text-caption">
+              <Table containerClassName="overflow-visible" className="min-w-max text-2xs">
                 <TableHeader className="bg-muted/40">
                   <TableRow>
                     <TableHead className="px-2 py-2">{t('plugins.recon_field_name')}</TableHead>
@@ -573,9 +573,9 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
         </Section>
         <Section title={t('plugins.recon_section_statistics')}>
           {!result.statistics || result.statistics.length === 0 ? (
-            <span className="text-caption text-muted-foreground">{t('common.none')}</span>
+            <span className="text-2xs text-muted-foreground">{t('common.none')}</span>
           ) : (
-            <code className="block break-all font-mono text-caption text-foreground">
+            <code className="block break-all font-mono text-2xs text-foreground">
               {result.statistics.join(', ')}
             </code>
           )}
@@ -616,13 +616,13 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
         </Section>
         <Section title={t('plugins.recon_section_bindings')}>
           {!result.bindings || result.bindings.length === 0 ? (
-            <span className="text-caption text-muted-foreground">{t('common.none')}</span>
+            <span className="text-2xs text-muted-foreground">{t('common.none')}</span>
           ) : (
             <ScrollArea
               orientation="both"
               className="max-h-56 rounded-md border border-border bg-background/40"
             >
-              <Table containerClassName="overflow-visible" className="min-w-max text-caption">
+              <Table containerClassName="overflow-visible" className="min-w-max text-2xs">
                 <TableHeader className="bg-muted/40">
                   <TableRow>
                     <TableHead className="px-2 py-2">{t('plugins.recon_field_protocol')}</TableHead>
@@ -707,7 +707,7 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
         </Section>
         <Section title={t('plugins.recon_section_frames')}>
           {!result.frames || result.frames.length === 0 ? (
-            <span className="text-caption text-muted-foreground">{t('common.none')}</span>
+            <span className="text-2xs text-muted-foreground">{t('common.none')}</span>
           ) : (
             <div className="flex flex-col gap-2">
               {result.frames.map((frame, index) => (
@@ -793,16 +793,16 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
           <span className="text-xs font-semibold text-foreground">
             {t('plugins.ext_latest_result')}
           </span>
-          <Badge variant="outline" className="text-caption">
+          <Badge variant="outline" className="text-2xs">
             {t(RECON_ACTION_LABEL_KEY[action])}
           </Badge>
           {showVulnerableBadge && (
-            <Badge variant="destructive" className="text-caption">
+            <Badge variant="destructive" className="text-2xs">
               {t('plugins.recon_field_vulnerable')}
             </Badge>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2 font-mono text-caption text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-muted-foreground">
           {backend && <span>{backend}</span>}
           {durationMs !== undefined && <span>{`${durationMs} ms`}</span>}
           <Button
@@ -846,7 +846,7 @@ export const ReconResultCard: React.FC<Props> = ({ state }) => {
           as="pre"
           orientation="both"
           className="max-h-60 rounded-md bg-muted/40"
-          viewportClassName="p-3 pr-4 pb-4 font-mono text-caption leading-relaxed text-foreground"
+          viewportClassName="p-3 pr-4 pb-4 font-mono text-2xs leading-relaxed text-foreground"
           padContent={false}
         >
           {rawJson}

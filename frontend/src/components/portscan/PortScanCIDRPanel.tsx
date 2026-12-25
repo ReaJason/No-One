@@ -55,7 +55,7 @@ function statusBadgeVariant(status: PortScanCIDRStatus): 'secondary' | 'destruct
 
 const MetricCard: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div className="flex flex-col gap-1 rounded-md border border-border bg-muted/20 p-2">
-    <span className="text-caption text-muted-foreground">{label}</span>
+    <span className="text-2xs text-muted-foreground">{label}</span>
     <span className="min-w-0 break-all font-mono text-xs font-semibold tabular-nums text-foreground">
       {value}
     </span>
@@ -67,7 +67,7 @@ const DetailRow: React.FC<{ label: string; value: string; tone?: 'destructive' }
   value,
   tone,
 }) => (
-  <div className="flex items-start justify-between gap-3 border-b border-border/50 py-1 text-caption last:border-b-0">
+  <div className="flex items-start justify-between gap-3 border-b border-border/50 py-1 text-2xs last:border-b-0">
     <span className="shrink-0 text-muted-foreground">{label}</span>
     <span
       className={cn(
@@ -110,7 +110,7 @@ const PortScanCIDRHostRow = React.memo(function PortScanCIDRHostRow({
         </button>
       </TableCell>
       <TableCell>
-        <Badge variant={isOk ? 'secondary' : 'destructive'} className="text-caption">
+        <Badge variant={isOk ? 'secondary' : 'destructive'} className="text-2xs">
           {isOk ? t('portscan.cidr_host_status_ok') : t('portscan.cidr_host_status_error')}
         </Badge>
       </TableCell>
@@ -265,7 +265,7 @@ export const CIDRReportBody: React.FC<CIDRReportBodyProps> = ({
           {t('portscan.cidr_hosts_title', { count: results.length })}
         </span>
         {results.length === 0 ? (
-          <span className="text-caption text-muted-foreground">
+          <span className="text-2xs text-muted-foreground">
             {emptyHostsLabel ?? t('portscan.cidr_no_hosts')}
           </span>
         ) : (
@@ -366,13 +366,13 @@ export const CIDRReportBody: React.FC<CIDRReportBodyProps> = ({
             </span>
             <div className="flex flex-wrap items-center gap-2">
               {selectedResult.backend && (
-                <Badge variant="outline" className="font-mono text-caption">
+                <Badge variant="outline" className="font-mono text-2xs">
                   {selectedResult.backend}
                 </Badge>
               )}
               <Badge
                 variant={selectedResult.status === 'ok' ? 'secondary' : 'destructive'}
-                className="text-caption"
+                className="text-2xs"
               >
                 {selectedResult.status === 'ok'
                   ? t('portscan.cidr_host_status_ok')
@@ -426,7 +426,7 @@ export const CIDRReportBody: React.FC<CIDRReportBodyProps> = ({
           {selectedResult.response ? (
             <PortScanResponseDetail response={selectedResult.response} t={t} />
           ) : (
-            <span className="text-caption text-muted-foreground">
+            <span className="text-2xs text-muted-foreground">
               {t('portscan.cidr_host_no_response')}
             </span>
           )}
@@ -486,17 +486,17 @@ export const PortScanCIDRPanel: React.FC<PortScanCIDRPanelProps> = ({
               onClick={onClearHistoryReport}
               data-testid="portscan-cidr-back-btn"
             >
-              <HugeiconsIcon icon={ArrowLeft01Icon} size={12} strokeWidth={2} />
+              <HugeiconsIcon icon={ArrowLeft01Icon} strokeWidth={2} />
               <span>{t('portscan.cidr_back_to_tasks')}</span>
             </Button>
             <span className="text-xs font-semibold text-foreground">
               {t('portscan.cidr_history_report_title')}
             </span>
-            <Badge variant="outline" className="text-caption">
+            <Badge variant="outline" className="text-2xs">
               {t('portscan.cidr_history_badge')}
             </Badge>
           </div>
-          <div className="flex flex-wrap items-center gap-2 font-mono text-caption text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-muted-foreground">
             <span>{historyReport.report.cidr}</span>
             <span>{formatLocalDateTime(historyReport.entry.created_at)}</span>
           </div>
@@ -538,7 +538,7 @@ export const PortScanCIDRPanel: React.FC<PortScanCIDRPanelProps> = ({
           {selectedTask && (
             <Badge
               variant={statusBadgeVariant(selectedTask.status)}
-              className="text-caption"
+              className="text-2xs"
               data-testid="portscan-cidr-task-status"
             >
               {t(CIDR_TASK_STATUS_LABEL_KEY[selectedTask.status])}
@@ -582,7 +582,7 @@ export const PortScanCIDRPanel: React.FC<PortScanCIDRPanelProps> = ({
               {isCancelling ? (
                 <Spinner className="size-3" />
               ) : (
-                <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
+                <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} />
               )}
               <span>
                 {isCancelling ? t('portscan.cidr_cancelling') : t('portscan.cidr_cancel_task')}
@@ -608,7 +608,7 @@ export const PortScanCIDRPanel: React.FC<PortScanCIDRPanelProps> = ({
       ) : (
         <>
           <div className="flex shrink-0 flex-col gap-1" data-testid="portscan-cidr-progress">
-            <div className="flex items-center justify-between gap-2 text-caption text-muted-foreground">
+            <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
               <span className="font-mono tabular-nums">
                 {t('portscan.cidr_progress_hosts', {
                   completed: selectedTask.completed_hosts,

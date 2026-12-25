@@ -254,7 +254,7 @@ function DevSessionFooterControl({
               data-testid="footer-session-status"
               data-sidebar-lamp-row="true"
               data-sidebar-lamp-tone="muted"
-              className="flex h-7 w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-caption whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+              className="flex h-7 w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-2xs whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
             />
           }
         >
@@ -278,10 +278,10 @@ function DevSessionFooterControl({
         data-testid="dev-session-popover"
         className="flex w-72 flex-col gap-3 text-xs"
       >
-        <div className="font-heading text-caption font-semibold text-foreground">
+        <div className="font-heading text-2xs font-semibold text-foreground">
           {t('auth.dev_popover_title')}
         </div>
-        <dl className="flex flex-col gap-3 text-caption">
+        <dl className="flex flex-col gap-3 text-2xs">
           <div className="flex flex-col gap-1">
             <dt className="text-muted-foreground">{t('auth.status_api')}</dt>
             <TruncatedTooltip
@@ -1035,7 +1035,7 @@ function MainControlWindow({
                   switchHubTab('mcp');
                   e.currentTarget.blur();
                 }}
-                className="flex h-7 w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-caption whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+                className="flex h-7 w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-2xs whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
               >
                 <span
                   aria-hidden="true"
@@ -1095,7 +1095,7 @@ function MainControlWindow({
             >
               <HugeiconsIcon icon={Search01Icon} strokeWidth={2} className="size-4" />
               <span className="hidden sm:inline">{t('nav.search')}</span>
-              <span className="hidden font-mono text-2xs text-muted-foreground sm:inline">
+              <span className="hidden font-mono text-3xs text-muted-foreground sm:inline">
                 {isMacPlatform ? '⌘K' : 'Ctrl+K'}
               </span>
             </Button>
@@ -1143,7 +1143,7 @@ function MainControlWindow({
                         <span className="truncate font-medium text-foreground">
                           {st?.name || id}
                         </span>
-                        <span className="font-mono text-2xs text-muted-foreground">
+                        <span className="font-mono text-3xs text-muted-foreground">
                           {st ? getRuntimeMeta(st.runtime, t).label : ''}
                         </span>
                       </DropdownMenuItem>
@@ -1686,7 +1686,7 @@ function SessionTokenGuide({
               as="pre"
               orientation="horizontal"
               className="rounded-md border border-border bg-muted/40"
-              viewportClassName="p-3 pb-4 font-mono text-caption text-foreground"
+              viewportClassName="p-3 pb-4 font-mono text-2xs text-foreground"
               padContent={false}
             >
               ./bin/noone-desktop -headless -workspace /tmp/noone-ws -static-dir frontend/dist
