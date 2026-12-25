@@ -2,6 +2,13 @@
   "channel": "preview",
   "releases": [
     {
+      "version": "0.1.1-alpha.1",
+      "tag": "v0.1.1-alpha.1",
+      "published_at": "2026-12-25T01:58:21Z",
+      "url": "https://github.com/ReaJason/No-One/releases/tag/v0.1.1-alpha.1",
+      "notes": "## Features\n\n- Add .NET advanced generator and container management ([#31](https://github.com/ReaJason/No-One/pull/31))\n\n## Bug Fixes\n\n- 统一通过 RequestDelegate 挂载 ASP.NET Core 连接器 ([#29](https://github.com/ReaJason/No-One/pull/29))\n- Mount ASP.NET Core connector from RequestDelegate"
+    },
+    {
       "version": "0.1.0-alpha.3",
       "tag": "v0.1.0-alpha.3",
       "published_at": "2026-12-23T13:55:45Z",
