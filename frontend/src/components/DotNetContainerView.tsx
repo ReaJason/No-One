@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
+  ArrowDown01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Database01Icon,
@@ -33,6 +34,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -109,6 +111,50 @@ function historyActionKey(entry: DotNetContainerHistoryEntry): I18nKey {
   return 'dc.action_list';
 }
 
+function DotNetContextAttributes({
+  title,
+  attributes,
+}: {
+  title: string;
+  attributes: ReadonlyArray<[string, string]>;
+}) {
+  const [open, setOpen] = useState(false);
+  if (attributes.length === 0) return null;
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className="rounded-sm border border-border/60 bg-background/60 px-2 py-1"
+    >
+      <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 text-start text-caption font-medium text-foreground">
+        <span>{`${title} (${attributes.length})`}</span>
+        <HugeiconsIcon
+          icon={ArrowDown01Icon}
+          size={12}
+          strokeWidth={2}
+          className={cn(
+            'shrink-0 text-muted-foreground transition-transform duration-150',
+            open && 'rotate-180'
+          )}
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        {open && (
+          <div className="flex flex-col gap-1 pt-1 font-mono text-caption">
+            {attributes.map(([key, value]) => (
+              <div key={key} className="break-all">
+                <span className="font-semibold text-foreground">{key}</span>
+                <span className="text-muted-foreground"> = </span>
+                <span className="text-foreground">{value}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
 function ContextDetailsStrip({
   contexts,
   t,
@@ -116,70 +162,75 @@ function ContextDetailsStrip({
   contexts: readonly DotNetContainerContextInfo[];
   t: TranslateFn;
 }) {
+  const [open, setOpen] = useState(true);
   if (contexts.length === 0) return null;
   return (
-    <ScrollArea
-      className="max-h-64 shrink-0 border-b border-border bg-card"
-      viewportClassName="flex flex-col gap-2 px-4 py-3"
+    <Collapsible
+      open={open}
+      onOpenChange={setOpen}
+      className="shrink-0 border-b border-border bg-card"
       data-testid="dotnet-container-context-details"
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-foreground">
-          {t('dc.context_details_title')}
-        </span>
-        <span className="text-[11px] text-muted-foreground">
-          {t('dc.contexts_count', { count: contexts.length })}
-        </span>
-      </div>
-      <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
-        {contexts.map((context) => {
-          const attributes = Object.entries(context.attributes ?? {});
-          return (
-            <div
-              key={context.application_path}
-              className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/20 p-2"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-xs font-semibold text-foreground">
-                  {context.application_path}
-                </span>
-                {context.state && <Badge variant="outline">{context.state}</Badge>}
-                {context.framework && <Badge variant="secondary">{context.framework}</Badge>}
-                {context.version && <Badge variant="outline">{context.version}</Badge>}
-              </div>
-              <div className="grid grid-cols-1 gap-1 text-xs text-muted-foreground sm:grid-cols-2">
-                {context.display_name && (
-                  <span className="break-all">
-                    {`${t('dc.detail_display_name')}: ${context.display_name}`}
-                  </span>
-                )}
-                {context.app_domain && (
-                  <span className="break-all">
-                    {`${t('dc.detail_app_domain')}: ${context.app_domain}`}
-                  </span>
-                )}
-              </div>
-              {attributes.length > 0 && (
-                <details className="rounded border border-border/60 bg-background/60 px-2 py-1">
-                  <summary className="cursor-pointer text-[11px] font-medium text-foreground">
-                    {`${t('dc.ctx_attributes')} (${attributes.length})`}
-                  </summary>
-                  <div className="flex flex-col gap-1 pt-1 font-mono text-[11px]">
-                    {attributes.map(([key, value]) => (
-                      <div key={key} className="break-all">
-                        <span className="font-semibold text-foreground">{key}</span>
-                        <span className="text-muted-foreground"> = </span>
-                        <span className="text-foreground">{value}</span>
-                      </div>
-                    ))}
+      <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 px-4 py-2 text-start transition-colors hover:bg-muted/30">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-foreground">
+            {t('dc.context_details_title')}
+          </span>
+          <span className="text-caption text-muted-foreground">
+            {t('dc.contexts_count', { count: contexts.length })}
+          </span>
+        </div>
+        <HugeiconsIcon
+          icon={ArrowDown01Icon}
+          size={14}
+          strokeWidth={2}
+          className={cn(
+            'shrink-0 text-muted-foreground transition-transform duration-150',
+            open && 'rotate-180'
+          )}
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ScrollArea
+          className="max-h-64 border-t border-border/50"
+          viewportClassName="flex flex-col gap-2 px-4 py-3"
+        >
+          <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+            {contexts.map((context) => {
+              const attributes = Object.entries(context.attributes ?? {});
+              return (
+                <div
+                  key={context.application_path}
+                  className="flex flex-col gap-1 rounded-md border border-border/70 bg-muted/20 p-2"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-xs font-semibold text-foreground">
+                      {context.application_path}
+                    </span>
+                    {context.state && <Badge variant="outline">{context.state}</Badge>}
+                    {context.framework && <Badge variant="secondary">{context.framework}</Badge>}
+                    {context.version && <Badge variant="outline">{context.version}</Badge>}
                   </div>
-                </details>
-              )}
-            </div>
-          );
-        })}
-      </div>
-    </ScrollArea>
+                  <div className="grid grid-cols-1 gap-1 text-xs text-muted-foreground sm:grid-cols-2">
+                    {context.display_name && (
+                      <span className="break-all">
+                        {`${t('dc.detail_display_name')}: ${context.display_name}`}
+                      </span>
+                    )}
+                    {context.app_domain && (
+                      <span className="break-all">
+                        {`${t('dc.detail_app_domain')}: ${context.app_domain}`}
+                      </span>
+                    )}
+                  </div>
+                  <DotNetContextAttributes title={t('dc.ctx_attributes')} attributes={attributes} />
+                </div>
+              );
+            })}
+          </div>
+        </ScrollArea>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -721,7 +772,7 @@ export function DotNetContainerView({
                 {snapshot && (
                   <span
                     className={cn(
-                      'rounded-xs px-1 font-mono text-[11px] leading-4 tabular-nums',
+                      'rounded-xs px-1 font-mono text-caption leading-4 tabular-nums',
                       active
                         ? 'bg-primary-foreground/15 font-semibold text-primary-foreground'
                         : 'bg-muted text-foreground/85'
@@ -745,24 +796,35 @@ export function DotNetContainerView({
         >
           <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} data-icon="inline-start" />
           {t('dc.suspicious_only')}
-          {snapshot && <span className="font-mono text-[11px]">{summary.suspicious_count}</span>}
+          {snapshot && <span className="font-mono text-caption">{summary.suspicious_count}</span>}
         </Button>
 
         <div className="relative ml-auto min-w-56 flex-1">
           <HugeiconsIcon
             icon={Search01Icon}
             strokeWidth={2}
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+            className="pointer-events-none absolute top-1/2 left-2 size-4 -translate-y-1/2 text-muted-foreground"
           />
           <Input
             size="sm"
             data-testid="dotnet-container-search-input"
             aria-label={t('dc.search_placeholder')}
-            className="pl-8 text-xs"
+            className={cn('pl-8 text-xs', search && 'pr-8')}
             value={search}
             placeholder={t('dc.search_placeholder')}
             onChange={(event) => setSearch(event.target.value)}
           />
+          {search && (
+            <button
+              type="button"
+              aria-label={t('dc.clear_search')}
+              data-testid="dotnet-container-search-clear"
+              onClick={() => setSearch('')}
+              className="absolute top-1/2 right-1 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <HugeiconsIcon icon={Cancel01Icon} className="size-3" strokeWidth={2} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -1132,6 +1194,7 @@ export function DotNetContainerView({
           <AlertDialogFooter>
             <AlertDialogCancel disabled={removing}>{t('dc.confirm_cancel')}</AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               disabled={!canConfirmRemove}
               data-testid="dotnet-container-confirm-action"
               onClick={(event) => {

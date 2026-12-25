@@ -677,15 +677,15 @@ export function matchProcessTagDetails(
 export function processTagBadgeClass(tone: ProcessTagTone): string {
   switch (tone) {
     case 'danger':
-      return 'border-destructive/35 bg-destructive/10 text-red-800 dark:border-destructive/40 dark:bg-destructive/15 dark:text-red-300';
+      return 'border-status-danger-border bg-status-danger-subtle text-status-danger-fg';
     case 'warn':
-      return 'border-status-warn/35 bg-status-warn/12 text-amber-800 dark:border-status-warn/40 dark:bg-status-warn/15 dark:text-amber-300';
+      return 'border-status-warn-border bg-status-warn-subtle text-status-warn-fg';
     case 'info':
-      return 'border-primary/35 bg-primary/10 text-sky-800 dark:border-primary/40 dark:bg-primary/15 dark:text-sky-300';
+      return 'border-status-info-border bg-status-info-subtle text-status-info-fg';
     case 'success':
-      return 'border-status-ok/35 bg-status-ok/10 text-emerald-800 dark:border-status-ok/40 dark:bg-status-ok/15 dark:text-emerald-300';
+      return 'border-status-ok-border bg-status-ok-subtle text-status-ok-fg';
     case 'purple':
-      return 'border-violet-500/35 bg-violet-500/10 text-violet-700 dark:border-violet-400/40 dark:bg-violet-500/15 dark:text-violet-300';
+      return 'border-cat-violet-border bg-cat-violet-subtle text-cat-violet-fg';
     default:
       return 'border-border bg-muted/70 text-foreground/80 dark:text-muted-foreground';
   }
@@ -694,15 +694,15 @@ export function processTagBadgeClass(tone: ProcessTagTone): string {
 export function processTagDotClass(tone: ProcessTagTone): string {
   switch (tone) {
     case 'danger':
-      return 'bg-destructive';
+      return 'bg-status-danger';
     case 'warn':
       return 'bg-status-warn';
     case 'info':
-      return 'bg-primary';
+      return 'bg-status-info';
     case 'success':
       return 'bg-status-ok';
     case 'purple':
-      return 'bg-violet-500';
+      return 'bg-cat-violet';
     default:
       return 'bg-muted-foreground';
   }
@@ -714,13 +714,13 @@ export function processTagRowAccentClass(
 ): string {
   const topTone = tags[0]?.tone;
   if (topTone === 'danger' || heuristicSeverity === 'high') {
-    return 'bg-destructive/[0.06] hover:bg-destructive/[0.1]';
+    return 'bg-status-danger/[0.06] hover:bg-status-danger/[0.1]';
   }
   if (topTone === 'warn' || heuristicSeverity === 'warn') {
     return 'bg-status-warn/[0.07] hover:bg-status-warn/[0.11]';
   }
   if (topTone === 'purple') {
-    return 'bg-violet-500/[0.06] hover:bg-violet-500/[0.1]';
+    return 'bg-cat-violet/[0.06] hover:bg-cat-violet/[0.1]';
   }
   return '';
 }

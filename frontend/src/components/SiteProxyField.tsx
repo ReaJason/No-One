@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { ArrowRight01Icon, Route01Icon } from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
 
 import { ProxyUrlField } from '@/components/site-config/ProxyUrlField';
 import { Badge } from '@/components/ui/badge';
@@ -132,12 +133,30 @@ export const SiteProxyField: React.FC<SiteProxyFieldProps> = ({
       </Field>
 
       {proxyMode !== 'site_proxy' ? (
-        <ProxyUrlField
-          inputId={inputId}
-          value={proxyUrl}
-          onChange={handleUrlInputChange}
-          onManagePresets={onManagePresets}
-        />
+        <div
+          className={cn(
+            'flex flex-col gap-2 rounded-xl border p-3 transition-opacity',
+            proxyMode === 'direct'
+              ? 'border-border/60 bg-muted/15 opacity-75 hover:opacity-100 focus-within:opacity-100'
+              : 'border-border bg-card'
+          )}
+          data-testid="site-proxy-external-panel"
+        >
+          {proxyMode === 'direct' && (
+            <p
+              className="text-caption text-muted-foreground"
+              data-testid="site-proxy-direct-inactive-hint"
+            >
+              {t('sites.proxy_direct_inactive_hint')}
+            </p>
+          )}
+          <ProxyUrlField
+            inputId={inputId}
+            value={proxyUrl}
+            onChange={handleUrlInputChange}
+            onManagePresets={onManagePresets}
+          />
+        </div>
       ) : (
         <div
           className="flex flex-col gap-3 rounded-xl border border-border bg-muted/20 p-4"
@@ -181,12 +200,12 @@ export const SiteProxyField: React.FC<SiteProxyFieldProps> = ({
 
           {chain.hops.length > 0 && (
             <div className="flex flex-col gap-2" data-testid="site-proxy-chain-preview">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-muted-foreground">
                 <span className="inline-flex items-center gap-1 font-medium text-foreground">
                   <HugeiconsIcon
                     icon={Route01Icon}
                     strokeWidth={2}
-                    className="size-3.5 text-primary"
+                    className="size-4 text-primary"
                   />
                   <span>{t('site_proxy.chain_label')}</span>
                 </span>

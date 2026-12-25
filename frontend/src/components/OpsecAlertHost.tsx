@@ -200,8 +200,8 @@ export function OpsecAlertHost(): React.JSX.Element | null {
           isLeaving ? 'noone-opsec-leave' : 'noone-opsec-enter'
         )}
       >
-        <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-[var(--toast-inner-control-radius)] bg-status-warn/14 text-status-warn">
-          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2.2} className="size-3.5" />
+        <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-status-warn/14 text-status-warn">
+          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2.2} className="size-4" />
         </span>
         <div
           className={cn(
@@ -215,7 +215,7 @@ export function OpsecAlertHost(): React.JSX.Element | null {
               {label}
             </span>
             {currentItem.count > 1 && (
-              <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+              <span className="font-mono text-caption tabular-nums text-muted-foreground">
                 {`×${currentItem.count}`}
               </span>
             )}
@@ -239,9 +239,9 @@ export function OpsecAlertHost(): React.JSX.Element | null {
           aria-label={t('opsec.warning_dismiss')}
           data-testid="opsec-alert-dismiss"
           onClick={dismiss}
-          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--toast-inner-control-radius)] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-4" />
         </button>
       </div>
     );

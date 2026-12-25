@@ -282,7 +282,7 @@ export const HomeView: React.FC<Props> = ({
                 </span>
               </div>
               <div className="flex flex-col gap-2">
-                <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <div className="flex h-2 w-full overflow-hidden rounded-full bg-muted">
                   {connectedPct > 0 && (
                     <span className="bg-status-ok" style={{ width: `${connectedPct}%` }} />
                   )}
@@ -290,7 +290,7 @@ export const HomeView: React.FC<Props> = ({
                     <span className="bg-destructive" style={{ width: `${offlinePct}%` }} />
                   )}
                 </div>
-                <span className="text-[11px] text-muted-foreground">
+                <span className="text-caption text-muted-foreground">
                   {metrics.archived > 0
                     ? t('home.kpi_sites_sub_archived', {
                         connected: metrics.connected,
@@ -337,7 +337,7 @@ export const HomeView: React.FC<Props> = ({
               >
                 {metrics.attentionSites.length}
               </span>
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-caption text-muted-foreground">
                 {metrics.attentionSites.length > 0
                   ? t('home.kpi_attention_detail', {
                       offline: metrics.offline,
@@ -351,7 +351,7 @@ export const HomeView: React.FC<Props> = ({
             </button>
 
             <div
-              className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-4 sm:grid sm:grid-rows-subgrid sm:row-span-3 sm:gap-3"
+              className="flex flex-col gap-2 rounded-3xl border border-border bg-card p-4 sm:grid sm:grid-rows-subgrid sm:row-span-3 sm:gap-3"
               data-testid="home-kpi-windows"
             >
               <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -362,23 +362,31 @@ export const HomeView: React.FC<Props> = ({
                 {openSitesList.length}
               </span>
               {openSitesList.length > 0 ? (
-                <div className="flex flex-wrap gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   {openSitesList.slice(0, 3).map((st) => (
                     <button
                       key={st.id}
                       type="button"
                       onClick={() => void onEnterSite(st)}
-                      className="inline-flex max-w-28 cursor-pointer items-center gap-1 rounded-sm border border-border bg-muted/40 px-2 py-1 text-[10px] font-medium text-foreground hover:border-primary/40 hover:text-primary"
+                      className="inline-flex max-w-28 cursor-pointer items-center gap-1 rounded-sm border border-border bg-muted/40 px-2 py-1 text-2xs font-medium text-foreground hover:border-primary/40 hover:text-primary"
                     >
-                      <span className="size-1.5 shrink-0 rounded-full bg-primary" />
+                      <span className="size-2 shrink-0 rounded-full bg-primary" />
                       <TruncatedTooltip focusable={false} content={st.name}>
                         {st.name}
                       </TruncatedTooltip>
                     </button>
                   ))}
+                  {openSitesList.length > 3 && (
+                    <span
+                      data-testid="home-kpi-windows-overflow"
+                      className="inline-flex items-center rounded-sm border border-border bg-muted/60 px-2 py-1 font-mono text-2xs font-medium tabular-nums text-muted-foreground"
+                    >
+                      +{openSitesList.length - 3}
+                    </span>
+                  )}
                 </div>
               ) : (
-                <span className="text-[11px] text-muted-foreground">
+                <span className="text-caption text-muted-foreground">
                   {t('home.kpi_windows_none')}
                 </span>
               )}
@@ -413,7 +421,7 @@ export const HomeView: React.FC<Props> = ({
                     : t('home.kpi_mcp_stopped')
                 }
                 focusable={false}
-                className="font-mono text-[11px] tabular-nums text-muted-foreground"
+                className="font-mono text-caption tabular-nums text-muted-foreground"
               >
                 {mcpStatus?.running && mcpHost
                   ? t('home.kpi_mcp_running', { host: mcpHost })

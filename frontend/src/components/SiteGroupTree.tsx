@@ -389,7 +389,7 @@ export const SiteGroupTree: React.FC<Props> = ({
                         : Folder01Icon
                   }
                   strokeWidth={2}
-                  className="size-3.5 shrink-0"
+                  className="size-4 shrink-0"
                 />
               </span>
               {group.is_default ? (
@@ -419,7 +419,7 @@ export const SiteGroupTree: React.FC<Props> = ({
               data-tree-count="true"
               data-testid={`group-count-${group.id}`}
               className={cn(
-                'shrink-0 px-1 font-mono text-[10px] tabular-nums transition-colors duration-150 ease-(--nav-ease)',
+                'shrink-0 px-1 font-mono text-2xs tabular-nums transition-colors duration-150 ease-(--nav-ease)',
                 isSelected ? 'text-sidebar-foreground/80' : 'text-muted-foreground'
               )}
             >
@@ -443,7 +443,7 @@ export const SiteGroupTree: React.FC<Props> = ({
                         aria-label={t('groups.more_actions_aria', { name: displayName })}
                         data-testid={`group-actions-menu-${group.id}`}
                         className={cn(
-                          'inline-flex size-5 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-[opacity,color,background-color] hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring data-popup-open:bg-sidebar-accent data-popup-open:text-foreground data-popup-open:opacity-100',
+                          'inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-[opacity,color,background-color] hover:bg-sidebar-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-sidebar-ring data-popup-open:bg-sidebar-accent data-popup-open:text-foreground data-popup-open:opacity-100',
                           isSelected
                             ? 'opacity-80'
                             : '[@media(hover:hover)]:opacity-45 [@media(hover:hover)]:group-hover/tree-row:opacity-100'
@@ -451,7 +451,7 @@ export const SiteGroupTree: React.FC<Props> = ({
                       />
                     }
                   >
-                    <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} className="size-3.5" />
+                    <HugeiconsIcon icon={MoreHorizontalIcon} strokeWidth={2} className="size-4" />
                   </DropdownMenuTrigger>
                 </TooltipLabel>
                 <DropdownMenuContent align="end" className="w-40">
@@ -494,7 +494,7 @@ export const SiteGroupTree: React.FC<Props> = ({
           >
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute top-0.5 bottom-1 w-px bg-sidebar-border/80"
+              className="pointer-events-none absolute top-1 bottom-1 w-px bg-sidebar-border/80"
               style={{ left: `${(depth - 1) * 14 + 11}px` }}
             />
 
@@ -530,7 +530,7 @@ export const SiteGroupTree: React.FC<Props> = ({
           className="mt-3 pt-1 group-data-[collapsible=icon]:hidden"
         >
           <div className="mb-1 flex items-center justify-between px-2">
-            <span className="text-[11px] font-medium tracking-[0.02em] text-sidebar-foreground/55">
+            <span className="text-caption font-medium tracking-[0.02em] text-sidebar-foreground/55">
               {t('nav.groups')}
             </span>
             <TooltipLabel content={t('groups.modal_new')} side="right">
@@ -538,7 +538,7 @@ export const SiteGroupTree: React.FC<Props> = ({
                 type="button"
                 aria-label={t('groups.modal_new')}
                 onClick={() => onCreateGroup(null)}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-2 py-1 text-[11px] font-medium text-sidebar-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-2 py-1 text-caption font-medium text-sidebar-foreground/60 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground"
                 data-testid="create-group-btn"
               >
                 <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} className="size-3" />

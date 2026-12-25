@@ -39,18 +39,25 @@ export interface SiteConfigModalProps {
   onUpdated?: (site: Site, options?: { skipAutoProbe?: boolean }) => Promise<void> | void;
   onOpenTrafficProfilesLibrary?: () => void;
   onOpenProxyPresetsSettings?: () => void;
-  onOpenGenerator?: (profileId?: string) => void;
+  onOpenGenerator?: (profileId?: string, runtime?: RuntimeType) => void;
   onSwitchToImport?: () => void;
 }
 
-export function useSiteConfigController(props: SiteConfigModalProps) {
+export interface SiteConfigControllerOptions {
+  extraDirty?: boolean;
+}
+
+export function useSiteConfigController(
+  props: SiteConfigModalProps,
+  options?: SiteConfigControllerOptions
+) {
   const { open, site = null, defaultRuntime, onUpdated } = props;
   const resetTestRef = useRef<() => void>(() => {});
   const onResetConnectionTest = useCallback(() => {
     resetTestRef.current();
   }, []);
 
-  const form = useSiteFormState(props);
+  const form = useSiteFormState({ ...props, extraDirty: options?.extraDirty });
 
   const preview = useSiteScriptPreview({
     open,
@@ -392,6 +399,7 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     handleSubmit,
     handleDownloadScript: preview.handleDownloadScript,
     handleCopyScript: preview.handleCopyScript,
+    hasUnsavedChanges: form.hasUnsavedChanges,
     requestClose: form.requestClose,
   };
 }

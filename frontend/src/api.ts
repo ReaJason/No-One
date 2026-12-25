@@ -1685,11 +1685,13 @@ export const api = {
       cache?: boolean;
       args?: Record<string, string>;
       timeout_ms?: number;
-    }
+    },
+    options?: { signal?: AbortSignal }
   ) =>
     req<PluginExecResponse>(sitePath(siteId, '/plugins/exec'), {
       method: 'POST',
       body: JSON.stringify(body),
+      signal: options?.signal,
     }),
 
   mcpStatus: () => req<MCPStatus>('/api/mcp/status'),

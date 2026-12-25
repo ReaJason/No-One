@@ -337,6 +337,7 @@ test('SiteProxyField 3-mode switching, 409 hop-upgrade confirmation, 409 site_in
       resp.request().method() === 'DELETE'
   );
   await page.getByTestId('tunnel-policy-reset-btn').click();
+  await page.getByTestId('tunnel-policy-reset-confirm-btn').click();
   const resetPolicyResp = await resetPolicyPromise;
   expect(resetPolicyResp.ok()).toBeTruthy();
   await expect(page.getByTestId('tunnel-policy-mode-select')).toHaveValue('allow_all');

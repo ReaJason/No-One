@@ -135,10 +135,10 @@ export const KeyValueList: React.FC<KeyValueListProps> = ({
                     <button
                       type="button"
                       aria-label={t('diag.kv_copy_value', { key: k })}
-                      className="inline-flex size-6 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring/50 group-hover/kv:opacity-100 outline-none"
+                      className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:ring-1 focus-visible:ring-ring/50 group-hover/kv:opacity-100 outline-none"
                       onClick={() => void handleCopyRow(k, v)}
                     >
-                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3.5" />
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-4" />
                     </button>
                   </TooltipLabel>
                 </TableCell>

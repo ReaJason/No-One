@@ -8,6 +8,7 @@ import { cn } from 'cn';
 
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useI18n } from '@/lib/i18n';
+import { isEditableKeyboardTarget } from '@/lib/keyboard';
 import { attachSidebarHighlight, attachSidebarNavlamp } from '@/lib/sidebarMotion';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -101,6 +102,7 @@ function SidebarProvider({
   // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isEditableKeyboardTarget(event.target)) return;
       if (event.key === SIDEBAR_KEYBOARD_SHORTCUT && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         toggleSidebar();
@@ -306,7 +308,7 @@ function SidebarRail({ className, ...props }: React.ComponentProps<'button'>) {
         tabIndex={-1}
         onClick={toggleSidebar}
         className={cn(
-          'absolute inset-y-0 z-20 hidden w-4 transition-all ease-linear group-data-[side=left]:-right-4 group-data-[side=right]:left-0 after:absolute after:inset-y-0 after:start-1/2 after:w-[2px] hover:after:bg-sidebar-border sm:flex ltr:-translate-x-1/2 rtl:-translate-x-1/2',
+          'absolute inset-y-0 z-20 hidden w-4 transition-[background-color,transform] ease-linear group-data-[side=left]:-right-4 group-data-[side=right]:left-0 after:absolute after:inset-y-0 after:start-1/2 after:w-px hover:after:bg-sidebar-border sm:flex ltr:-translate-x-1/2 rtl:-translate-x-1/2',
           'in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize',
           '[[data-side=left][data-state=collapsed]_&]:cursor-e-resize [[data-side=right][data-state=collapsed]_&]:cursor-w-resize',
           'group-data-[collapsible=offcanvas]:translate-x-0 group-data-[collapsible=offcanvas]:after:left-full hover:group-data-[collapsible=offcanvas]:bg-sidebar',
@@ -407,7 +409,7 @@ function SidebarContent({ className, children, ...props }: React.ComponentProps<
           hidden
           className="noone-nav-hl"
         />
-        <TooltipGroup side="right" sideOffset={6}>
+        <TooltipGroup side="right" sideOffset={4}>
           {children}
         </TooltipGroup>
       </div>
@@ -441,7 +443,7 @@ function SidebarGroupLabel({
     props: mergeProps<'div'>(
       {
         className: cn(
-          'flex h-6 shrink-0 items-center rounded-md px-2 text-[11px] font-medium tracking-[0.02em] text-sidebar-muted ring-sidebar-ring outline-hidden transition-[margin,opacity] duration-200 ease-(--nav-ease) group-data-[collapsible=icon]:-mt-6 group-data-[collapsible=icon]:opacity-0 focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0',
+          'flex h-6 shrink-0 items-center rounded-md px-2 text-caption font-medium tracking-[0.02em] text-sidebar-muted ring-sidebar-ring outline-hidden transition-[margin,opacity] duration-200 ease-(--nav-ease) group-data-[collapsible=icon]:-mt-6 group-data-[collapsible=icon]:opacity-0 focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0',
           className
         ),
       },
@@ -465,7 +467,7 @@ function SidebarGroupAction({
     props: mergeProps<'button'>(
       {
         className: cn(
-          'absolute top-3.5 right-3 flex aspect-square w-5 items-center justify-center rounded-sm p-0 text-sidebar-foreground ring-sidebar-ring outline-hidden transition-transform group-data-[collapsible=icon]:hidden after:absolute after:-inset-2 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 md:after:hidden [&>svg]:size-4 [&>svg]:shrink-0',
+          'absolute top-3 right-3 flex aspect-square w-5 items-center justify-center rounded-sm p-0 text-sidebar-foreground ring-sidebar-ring outline-hidden transition-transform group-data-[collapsible=icon]:hidden after:absolute after:-inset-2 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 md:after:hidden [&>svg]:size-4 [&>svg]:shrink-0',
           className
         ),
       },
@@ -590,7 +592,7 @@ function SidebarMenuButton({
         reason={tooltipContent}
         side={tooltipProps?.side ?? 'right'}
         align={tooltipProps?.align ?? 'center'}
-        sideOffset={tooltipProps?.sideOffset ?? 6}
+        sideOffset={tooltipProps?.sideOffset ?? 4}
         className="w-full"
       >
         {comp}
@@ -607,7 +609,7 @@ function SidebarMenuButton({
       content={tooltipContent}
       side={tooltipProps?.side ?? 'right'}
       align={tooltipProps?.align ?? 'center'}
-      sideOffset={tooltipProps?.sideOffset ?? 6}
+      sideOffset={tooltipProps?.sideOffset ?? 4}
     >
       {comp}
     </TooltipLabel>
@@ -628,7 +630,7 @@ function SidebarMenuAction({
     props: mergeProps<'button'>(
       {
         className: cn(
-          'absolute top-1.5 right-1 flex aspect-square w-5 items-center justify-center rounded-sm p-0 text-sidebar-foreground ring-sidebar-ring outline-hidden transition-transform group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[size=default]/menu-button:top-1.5 peer-data-[size=lg]/menu-button:top-2.5 peer-data-[size=sm]/menu-button:top-1 after:absolute after:-inset-2 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 md:after:hidden [&>svg]:size-4 [&>svg]:shrink-0',
+          'absolute top-1 right-1 flex aspect-square w-5 items-center justify-center rounded-sm p-0 text-sidebar-foreground ring-sidebar-ring outline-hidden transition-transform group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[size=default]/menu-button:top-1 peer-data-[size=lg]/menu-button:top-3 peer-data-[size=sm]/menu-button:top-1 after:absolute after:-inset-2 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 md:after:hidden [&>svg]:size-4 [&>svg]:shrink-0',
           showOnHover &&
             'group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 peer-data-active/menu-button:text-sidebar-accent-foreground aria-expanded:opacity-100 [@media(hover:hover)]:md:opacity-0',
           className
@@ -650,7 +652,7 @@ function SidebarMenuBadge({ className, ...props }: React.ComponentProps<'div'>) 
       data-slot="sidebar-menu-badge"
       data-sidebar="menu-badge"
       className={cn(
-        'pointer-events-none absolute right-1.5 z-[1] flex h-5 min-w-5 items-center justify-center rounded-sm px-1 font-mono text-[10px] font-medium text-muted-foreground tabular-nums select-none transition-colors duration-150 ease-(--nav-ease) group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-foreground peer-data-[size=default]/menu-button:top-1.5 peer-data-[size=lg]/menu-button:top-2.5 peer-data-[size=sm]/menu-button:top-1 peer-data-active/menu-button:text-sidebar-foreground',
+        'pointer-events-none absolute right-2 z-[1] flex h-5 min-w-5 items-center justify-center rounded-sm px-1 font-mono text-2xs font-medium text-muted-foreground tabular-nums select-none transition-colors duration-150 ease-(--nav-ease) group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-foreground peer-data-[size=default]/menu-button:top-1 peer-data-[size=lg]/menu-button:top-3 peer-data-[size=sm]/menu-button:top-1 peer-data-active/menu-button:text-sidebar-foreground',
         className
       )}
       {...props}

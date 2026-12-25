@@ -67,8 +67,9 @@ export const HostRecognitionPopover: React.FC<HostRecognitionPopoverProps> = ({
                 data-testid="procnet-host-profile"
                 title={metaSummary || undefined}
                 className={cn(
-                  'shrink-0 font-mono text-[11px] whitespace-nowrap tabular-nums',
-                  profileOpen && 'border-primary/45 bg-primary/12 text-sky-800 dark:text-sky-300'
+                  'shrink-0 font-mono text-caption whitespace-nowrap tabular-nums',
+                  profileOpen &&
+                    'border-status-info-border bg-status-info-subtle text-status-info-fg'
                 )}
               />
             }
@@ -85,14 +86,16 @@ export const HostRecognitionPopover: React.FC<HostRecognitionPopoverProps> = ({
                 <span className="text-xs font-semibold text-foreground">
                   {t('procnet.profile_title')}
                 </span>
-                <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
+                <Badge variant="secondary" className="font-mono text-caption tabular-nums">
                   {t('procnet.profile_identified_ratio', {
                     identified: hostAnalysis.identifiedCount,
                     total: hostAnalysis.totalCount,
                   })}
                 </Badge>
                 {metaSummary && (
-                  <span className="font-mono text-[11px] text-muted-foreground">{metaSummary}</span>
+                  <span className="font-mono text-caption text-muted-foreground">
+                    {metaSummary}
+                  </span>
                 )}
               </div>
               <Button
@@ -110,7 +113,11 @@ export const HostRecognitionPopover: React.FC<HostRecognitionPopoverProps> = ({
             {hostAnalysis.hostClues.length > 0 && (
               <div className="mb-2 flex flex-wrap gap-1">
                 {hostAnalysis.hostClues.map((clue) => (
-                  <Badge key={clue} variant="outline" className="text-[11px] text-muted-foreground">
+                  <Badge
+                    key={clue}
+                    variant="outline"
+                    className="text-caption text-muted-foreground"
+                  >
                     {formatHostClue(clue, t)}
                   </Badge>
                 ))}
@@ -128,8 +135,8 @@ export const HostRecognitionPopover: React.FC<HostRecognitionPopoverProps> = ({
                 const tone = signatureCategoryTone(cat);
                 return (
                   <div key={cat} className="flex flex-col gap-1 rounded-lg bg-muted/30 p-2">
-                    <div className="flex items-center gap-1 text-[11px] font-medium text-foreground">
-                      <span className={cn('size-1.5 rounded-full', processTagDotClass(tone))} />
+                    <div className="flex items-center gap-1 text-caption font-medium text-foreground">
+                      <span className={cn('size-2 rounded-full', processTagDotClass(tone))} />
                       <span>{localizedCategoryLabel(cat, locale)}</span>
                       <span className="ml-auto font-mono text-muted-foreground tabular-nums">
                         {items.length}
@@ -147,7 +154,7 @@ export const HostRecognitionPopover: React.FC<HostRecognitionPopoverProps> = ({
                               onSelectSoftware(item.processName);
                             }}
                             title={`${label} (${pickLocalizedText(locale, item.vendor, item.vendorEn)})`}
-                            className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded border border-border/70 bg-background px-2 py-0 text-[11px] text-foreground transition-colors hover:border-primary/40 hover:text-primary"
+                            className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-sm border border-border/70 bg-background px-2 py-0 text-caption text-foreground transition-colors hover:border-primary/40 hover:text-primary"
                           >
                             <span className="truncate">{label}</span>
                             {item.count > 1 && (
@@ -183,7 +190,7 @@ export const HostRecognitionPopover: React.FC<HostRecognitionPopoverProps> = ({
               aria-label={t('procnet.layers_help_aria')}
               aria-expanded={helpOpen}
               data-testid="procnet-layers-help-btn"
-              className={cn('shrink-0', helpOpen && 'bg-primary/12 text-sky-800 dark:text-sky-300')}
+              className={cn('shrink-0', helpOpen && 'bg-status-info-subtle text-status-info-fg')}
             />
           }
         >
@@ -215,10 +222,10 @@ export const HostRecognitionPopover: React.FC<HostRecognitionPopoverProps> = ({
             <li>• {t('procnet.layers_legend_tags')}</li>
           </ul>
           <div className="border-t border-border/60 pt-2">
-            <div className="mb-1 text-[11px] font-semibold text-muted-foreground">
+            <div className="mb-1 text-caption font-semibold text-muted-foreground">
               {t('procnet.shortcuts_title')}
             </div>
-            <div className="font-mono text-[11px] text-foreground/85">
+            <div className="font-mono text-caption text-foreground/85">
               {t('procnet.shortcuts_summary')}
             </div>
           </div>

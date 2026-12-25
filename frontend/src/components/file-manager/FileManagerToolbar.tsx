@@ -268,7 +268,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
                 data-testid="fs-transfer-settings-btn"
                 onClick={onOpenTransferSettings}
                 disabled={offlineCachedMode}
-                className="font-mono text-[11px] text-muted-foreground hover:text-foreground"
+                className="font-mono text-caption text-muted-foreground hover:text-foreground"
               >
                 <HugeiconsIcon
                   icon={SlidersHorizontalIcon}
@@ -313,7 +313,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
                             : 'secondary'
                       }
                       className={cn(
-                        'ms-1 h-4 px-2 font-mono text-[11px] tabular-nums',
+                        'ms-1 h-4 px-2 font-mono text-caption tabular-nums',
                         activeTransferCount === 0 &&
                           failedTransferCount === 0 &&
                           pendingExportCount > 0 &&
@@ -372,7 +372,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
                             type="button"
                             onClick={() => onNavigate(crumb.path)}
                             className={cn(
-                              'inline-flex max-w-44 shrink-0 items-center gap-1 rounded-sm px-2 py-1 font-mono text-[11px] transition-colors hover:bg-muted',
+                              'inline-flex max-w-44 shrink-0 items-center gap-1 rounded-sm px-2 py-1 font-mono text-caption transition-colors hover:bg-muted',
                               isLast
                                 ? 'font-semibold text-foreground'
                                 : 'text-muted-foreground hover:text-foreground'
@@ -389,7 +389,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
               </TooltipGroupStrip>
             </ScrollArea>
           ) : (
-            <span className="font-mono text-[11px] text-muted-foreground">-</span>
+            <span className="font-mono text-caption text-muted-foreground">-</span>
           )}
 
           <span className="sr-only" data-testid="fs-resolved-path">
@@ -414,7 +414,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
           )}
 
           <span
-            className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground"
+            className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground"
             data-testid="fs-total-count"
           >
             {t('fm.items_count', { count: listing?.total ?? 0 })}
@@ -572,7 +572,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
                 { count: clipboard.items.length }
               )}
             </span>
-            <span className="truncate font-mono text-[11px] text-muted-foreground">
+            <span className="truncate font-mono text-caption text-muted-foreground">
               {clipboard.items
                 .slice(0, 3)
                 .map((it) => it.name)

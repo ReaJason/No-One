@@ -87,7 +87,7 @@ export const BytecodeLoaderForm: React.FC<Props> = ({ disabled, executing, onExe
             onChange={handleClassFileChange}
           />
           {fileInfo && (
-            <FieldDescription className="font-mono text-[11px]">{fileInfo}</FieldDescription>
+            <FieldDescription className="font-mono text-caption">{fileInfo}</FieldDescription>
           )}
         </Field>
 

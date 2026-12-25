@@ -12,7 +12,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
           className="inline-flex items-center gap-2 text-xs font-medium text-status-ok"
           data-testid={`site-status-${site.id}`}
         >
-          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-ok" />
+          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-ok" />
           {t('sites.status_connected')}
         </span>
       );
@@ -22,7 +22,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
           className="inline-flex items-center gap-2 text-xs font-medium text-destructive"
           data-testid={`site-status-${site.id}`}
         >
-          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-destructive" />
+          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-destructive" />
           {t('sites.status_offline')}
         </span>
       );
@@ -34,7 +34,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
         >
           <span
             aria-hidden="true"
-            className="size-1.5 shrink-0 rounded-full bg-muted-foreground/40"
+            className="size-2 shrink-0 rounded-full bg-muted-foreground/40"
           />
           {t('sites.status_archived')}
         </span>
@@ -45,7 +45,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
           className="inline-flex items-center gap-2 text-xs font-medium text-status-warn"
           data-testid={`site-status-${site.id}`}
         >
-          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-warn" />
+          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-warn" />
           {t('sites.status_rebind')}
         </span>
       );
@@ -55,7 +55,7 @@ export function renderStatusBadge(site: Site, t: TranslateFn) {
           className="inline-flex items-center gap-2 text-xs font-medium text-muted-foreground"
           data-testid={`site-status-${site.id}`}
         >
-          <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-primary" />
+          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-primary" />
           {t('sites.status_pending')}
         </span>
       );

@@ -17,10 +17,10 @@ type TooltipSideOffset = TooltipPrimitive.Positioner.Props['sideOffset'];
 export type TooltipTouchBehavior = 'long-press' | 'tap' | 'none';
 
 const TOOLTIP_POPUP_CLASS =
-  'pointer-events-none z-50 inline-flex w-fit max-w-xs origin-(--transform-origin) items-center gap-1 rounded-md bg-foreground px-2 py-1 text-xs leading-snug text-background shadow-sm has-data-[slot=kbd]:pr-1 **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-sm transition-opacity duration-[140ms] ease-out data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[60ms] data-ending-style:ease-in data-instant:transition-none data-instant:duration-0';
+  'pointer-events-none z-(--z-popover) inline-flex w-fit max-w-xs origin-(--transform-origin) items-center gap-1 rounded-md bg-foreground px-2 py-1 text-xs leading-snug text-background shadow-sm has-data-[slot=kbd]:pr-1 **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-(--z-popover) **:data-[slot=kbd]:rounded-sm transition-opacity duration-[140ms] ease-out data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-[60ms] data-ending-style:ease-in data-instant:transition-none data-instant:duration-0';
 
 const TOOLTIP_ARROW_CLASS =
-  'z-50 size-2.5 translate-y-[calc(-50%-2px)] rotate-45 rounded-none bg-foreground fill-foreground data-[side=bottom]:top-1 data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-1 data-[side=inline-end]:-translate-y-1/2 data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-1 data-[side=inline-start]:-translate-y-1/2 data-[side=left]:top-1/2! data-[side=left]:-right-1 data-[side=left]:-translate-y-1/2 data-[side=right]:top-1/2! data-[side=right]:-left-1 data-[side=right]:-translate-y-1/2 data-[side=top]:-bottom-2.5';
+  'z-(--z-popover) size-2 translate-y-[calc(-50%-2px)] rotate-45 rounded-none bg-foreground fill-foreground data-[side=bottom]:top-1 data-[side=inline-end]:top-1/2! data-[side=inline-end]:-left-1 data-[side=inline-end]:-translate-y-1/2 data-[side=inline-start]:top-1/2! data-[side=inline-start]:-right-1 data-[side=inline-start]:-translate-y-1/2 data-[side=left]:top-1/2! data-[side=left]:-right-1 data-[side=left]:-translate-y-1/2 data-[side=right]:top-1/2! data-[side=right]:-left-1 data-[side=right]:-translate-y-1/2 data-[side=top]:-bottom-2';
 
 function mergeAriaDescribedBy(existing: unknown, added: string | undefined): string | undefined {
   const prev = typeof existing === 'string' ? existing.trim() : '';
@@ -359,7 +359,8 @@ function TooltipContent({
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
-        className="pointer-events-none isolate z-50"
+        collisionPadding={16}
+        className="pointer-events-none isolate z-(--z-popover)"
       >
         <TooltipPrimitive.Popup
           id={id ?? itemCtx?.popupId}
@@ -525,7 +526,8 @@ function TooltipGroup({
               align={payload?.align ?? align}
               side={payload?.side ?? side}
               sideOffset={payload?.sideOffset ?? sideOffset}
-              className="pointer-events-none isolate z-50 transition-[transform] duration-[140ms] ease-out data-instant:transition-none motion-reduce:transition-none"
+              collisionPadding={16}
+              className="pointer-events-none isolate z-(--z-popover) transition-[transform] duration-[140ms] ease-out data-instant:transition-none motion-reduce:transition-none"
             >
               <TooltipPrimitive.Popup
                 id={popupId}

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { RefreshIcon, SlidersHorizontalIcon } from '@hugeicons/core-free-icons';
 
@@ -19,8 +19,17 @@ interface Props {
 
 type RequestLocation = 'body' | 'query' | 'header';
 type ResponseLocation = 'header' | 'body';
+type RandomNumericField = 'query_params' | 'headers' | 'cookies' | 'name_length' | 'value_length';
 
 const DEFAULT_RANDOM_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+
+const RANDOM_NUMERIC_BOUNDS: Record<RandomNumericField, { min: number; max: number }> = {
+  query_params: { min: 0, max: 8 },
+  headers: { min: 0, max: 8 },
+  cookies: { min: 0, max: 8 },
+  name_length: { min: 4, max: 32 },
+  value_length: { min: 1, max: 512 },
+};
 
 function allowedRequestEncodings(location: RequestLocation): TrafficEncoding[] {
   if (location === 'body') return ['raw', 'base64', 'base64url', 'hex'];
@@ -63,6 +72,13 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
         ? 'body'
         : null;
   const random = randomSpecFrom(profile);
+  const [numericDrafts, setNumericDrafts] = useState<Partial<Record<RandomNumericField, string>>>(
+    {}
+  );
+
+  useEffect(() => {
+    setNumericDrafts({});
+  }, [profile.id, random.enabled]);
 
   function patchRequest(patch: Partial<TrafficProfile['request']>) {
     onChangeProfile({ ...profile, request: { ...profile.request, ...patch } });
@@ -73,6 +89,37 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
   function patchRandom(patch: Partial<ReturnType<typeof randomSpecFrom>>) {
     const next = { ...random, ...patch };
     patchRequest({ random: next.enabled ? next : undefined });
+  }
+
+  function handleRandomNumericChange(field: RandomNumericField, raw: string) {
+    setNumericDrafts((prev) => ({ ...prev, [field]: raw }));
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return;
+    const parsed = Number.parseInt(trimmed, 10);
+    const { min, max } = RANDOM_NUMERIC_BOUNDS[field];
+    if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+      patchRandom({ [field]: parsed });
+    }
+  }
+
+  function handleRandomNumericBlur(field: RandomNumericField) {
+    const raw = numericDrafts[field];
+    setNumericDrafts((prev) => {
+      if (!(field in prev)) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    if (raw === undefined) return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed)) return;
+    const { min, max } = RANDOM_NUMERIC_BOUNDS[field];
+    const clamped = Math.min(max, Math.max(min, parsed));
+    if (clamped !== random[field]) {
+      patchRandom({ [field]: clamped });
+    }
   }
 
   function mergeCarrierMatch(
@@ -144,7 +191,7 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
 
   return (
     <section
-      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+      className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4"
       data-testid="tp-customizer"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -156,12 +203,12 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
           />
           <span className="text-xs font-semibold text-foreground">{t('tp.custom_title')}</span>
         </div>
-        <span className="text-[11px] text-muted-foreground">{t('tp.custom_subtitle')}</span>
+        <span className="text-caption text-muted-foreground">{t('tp.custom_subtitle')}</span>
       </div>
 
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
-          <span className="text-[11px] font-semibold text-foreground">
+          <span className="text-caption font-semibold text-foreground">
             {t('tp.custom_request_location')}
           </span>
           <SegmentedControl
@@ -247,7 +294,7 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
         </div>
 
         <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
-          <span className="text-[11px] font-semibold text-foreground">
+          <span className="text-caption font-semibold text-foreground">
             {t('tp.custom_response_location')}
           </span>
           <SegmentedControl
@@ -312,15 +359,15 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
           </Field>
         </div>
       </div>
-      <p className="text-[11px] text-muted-foreground">{t('tp.custom_format_hint')}</p>
+      <p className="text-caption text-muted-foreground">{t('tp.custom_format_hint')}</p>
 
       <div className="flex flex-col gap-2 rounded-lg border border-border/80 bg-muted/20 p-3">
         <div className="flex flex-row items-center justify-between gap-3">
           <div className="flex flex-col gap-1">
-            <span className="text-[11px] font-semibold text-foreground">
+            <span className="text-caption font-semibold text-foreground">
               {t('tp.custom_random_title')}
             </span>
-            <span className="text-[11px] text-muted-foreground">{t('tp.custom_random_desc')}</span>
+            <span className="text-caption text-muted-foreground">{t('tp.custom_random_desc')}</span>
           </div>
           <Switch
             data-testid="tp-custom-random-toggle"
@@ -344,8 +391,9 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
                 max={8}
                 data-testid="tp-custom-random-query"
                 readOnly={readOnly}
-                value={random.query_params}
-                onChange={(e) => patchRandom({ query_params: Number(e.target.value) || 0 })}
+                value={numericDrafts.query_params ?? String(random.query_params)}
+                onChange={(e) => handleRandomNumericChange('query_params', e.target.value)}
+                onBlur={() => handleRandomNumericBlur('query_params')}
               />
             </Field>
             <Field>
@@ -360,8 +408,9 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
                 max={8}
                 data-testid="tp-custom-random-header"
                 readOnly={readOnly}
-                value={random.headers}
-                onChange={(e) => patchRandom({ headers: Number(e.target.value) || 0 })}
+                value={numericDrafts.headers ?? String(random.headers)}
+                onChange={(e) => handleRandomNumericChange('headers', e.target.value)}
+                onBlur={() => handleRandomNumericBlur('headers')}
               />
             </Field>
             <Field>
@@ -376,8 +425,9 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
                 max={8}
                 data-testid="tp-custom-random-cookie"
                 readOnly={readOnly}
-                value={random.cookies}
-                onChange={(e) => patchRandom({ cookies: Number(e.target.value) || 0 })}
+                value={numericDrafts.cookies ?? String(random.cookies)}
+                onChange={(e) => handleRandomNumericChange('cookies', e.target.value)}
+                onBlur={() => handleRandomNumericBlur('cookies')}
               />
             </Field>
             <Field>
@@ -392,8 +442,9 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
                 max={32}
                 data-testid="tp-custom-random-name"
                 readOnly={readOnly}
-                value={random.name_length}
-                onChange={(e) => patchRandom({ name_length: Number(e.target.value) || 0 })}
+                value={numericDrafts.name_length ?? String(random.name_length)}
+                onChange={(e) => handleRandomNumericChange('name_length', e.target.value)}
+                onBlur={() => handleRandomNumericBlur('name_length')}
               />
             </Field>
             <Field>
@@ -408,8 +459,9 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
                 max={512}
                 data-testid="tp-custom-random-value"
                 readOnly={readOnly}
-                value={random.value_length}
-                onChange={(e) => patchRandom({ value_length: Number(e.target.value) || 0 })}
+                value={numericDrafts.value_length ?? String(random.value_length)}
+                onChange={(e) => handleRandomNumericChange('value_length', e.target.value)}
+                onBlur={() => handleRandomNumericBlur('value_length')}
               />
             </Field>
           </div>
@@ -444,7 +496,7 @@ export const TrafficCustomizerPanel: React.FC<Props> = ({ profile, readOnly, onC
             <FieldDescription>{t('tp.custom_random_alphabet_hint')}</FieldDescription>
           </Field>
         )}
-        <p className="text-[11px] text-muted-foreground">{t('tp.custom_random_fresh_hint')}</p>
+        <p className="text-caption text-muted-foreground">{t('tp.custom_random_fresh_hint')}</p>
       </div>
     </section>
   );

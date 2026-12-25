@@ -2,6 +2,7 @@ import React from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   ArrowRight01Icon,
+  Cancel01Icon,
   Download01Icon,
   FolderAddIcon,
   PlusSignIcon,
@@ -11,7 +12,12 @@ import {
 } from '@hugeicons/core-free-icons';
 
 import { Button } from '@/components/ui/button';
-import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group';
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from '@/components/ui/input-group';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Spinner } from '@/components/ui/spinner';
 import { useI18n } from '@/lib/i18n';
@@ -33,9 +39,11 @@ interface Props {
   searchQuery: string;
   runtimeFilter: '' | RuntimeType;
   activityFilter: ActivityFilter;
+  hasActiveFilters?: boolean;
   onChangeSearchQuery: (q: string) => void;
   onChangeRuntimeFilter: (rt: '' | RuntimeType) => void;
   onChangeActivityFilter: (act: ActivityFilter) => void;
+  onResetFilters?: () => void;
   onSelectGroup: (groupId: string | null) => void;
   onCreateGroup: (parentId: string) => void;
   onCheckAll: () => void;
@@ -56,9 +64,11 @@ export const SitesToolbar: React.FC<Props> = ({
   searchQuery,
   runtimeFilter,
   activityFilter,
+  hasActiveFilters = false,
   onChangeSearchQuery,
   onChangeRuntimeFilter,
   onChangeActivityFilter,
+  onResetFilters,
   onSelectGroup,
   onCreateGroup,
   onCheckAll,
@@ -72,6 +82,10 @@ export const SitesToolbar: React.FC<Props> = ({
   let checkButtonLabel = t('sites.check_all');
   if (showCheckingAllSpinner) checkButtonLabel = t('sites.checking');
   else if (selectedGroup) checkButtonLabel = t('sites.check_group');
+
+  const anyFilterActive = Boolean(
+    hasActiveFilters || searchQuery.trim() || runtimeFilter || activityFilter
+  );
 
   return (
     <div className="flex flex-col gap-3">
@@ -127,6 +141,18 @@ export const SitesToolbar: React.FC<Props> = ({
                 value={searchQuery}
                 onChange={(e) => onChangeSearchQuery(e.target.value)}
               />
+              {searchQuery && (
+                <InputGroupAddon align="inline-end">
+                  <InputGroupButton
+                    size="icon-xs"
+                    aria-label={t('common.clear')}
+                    data-testid="sites-search-clear-btn"
+                    onClick={() => onChangeSearchQuery('')}
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
+                  </InputGroupButton>
+                </InputGroupAddon>
+              )}
             </InputGroup>
             <NativeSelect
               size="sm"
@@ -157,6 +183,25 @@ export const SitesToolbar: React.FC<Props> = ({
               <NativeSelectOption value="30d">{t('sites.activity_30d')}</NativeSelectOption>
               <NativeSelectOption value="none">{t('sites.activity_none')}</NativeSelectOption>
             </NativeSelect>
+            {anyFilterActive && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="sites-reset-filters-btn"
+                onClick={() => {
+                  if (onResetFilters) {
+                    onResetFilters();
+                  } else {
+                    onChangeSearchQuery('');
+                    onChangeRuntimeFilter('');
+                    onChangeActivityFilter('');
+                  }
+                }}
+              >
+                {t('common.reset_filters')}
+              </Button>
+            )}
           </div>
         )}
 

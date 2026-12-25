@@ -212,7 +212,7 @@ export const SnapshotDiffPanel = memo(function SnapshotDiffPanel({
                         <div className="flex flex-wrap items-center gap-2">
                           <span>{row.key}</span>
                           <span
-                            className={cn('font-sans text-[11px] font-medium', meta.badgeClass)}
+                            className={cn('font-sans text-caption font-medium', meta.badgeClass)}
                           >
                             {meta.badgeLabel}
                           </span>

@@ -166,14 +166,14 @@ export const TransferSettingsFields: React.FC<Props> = ({
               />
               <span
                 id={`${idPrefix}-chunk-unit`}
-                className="font-mono text-[11px] text-muted-foreground"
+                className="font-mono text-caption text-muted-foreground"
               >
                 KiB
               </span>
             </div>
           </div>
           {chunkClamped && (
-            <p className="text-[11px] text-status-warn" data-testid={`${idPrefix}-chunk-clamped`}>
+            <p className="text-caption text-status-warn" data-testid={`${idPrefix}-chunk-clamped`}>
               {t('xfer.chunk_clamped_hint', {
                 min: MIN_CHUNK_SIZE_KIB,
                 max: MAX_CHUNK_SIZE_KIB,
@@ -288,14 +288,14 @@ export const TransferSettingsFields: React.FC<Props> = ({
             />
             <span
               id={`${idPrefix}-retries-unit`}
-              className="font-mono text-[11px] text-muted-foreground"
+              className="font-mono text-caption text-muted-foreground"
             >
               {t('fm.chunk_max_retries_unit')}
             </span>
           </div>
         </div>
         {retriesClamped && (
-          <p className="text-[11px] text-status-warn" data-testid={`${idPrefix}-retries-clamped`}>
+          <p className="text-caption text-status-warn" data-testid={`${idPrefix}-retries-clamped`}>
             {t('xfer.retries_clamped_hint', {
               min: MIN_CHUNK_MAX_RETRIES,
               max: MAX_CHUNK_MAX_RETRIES,

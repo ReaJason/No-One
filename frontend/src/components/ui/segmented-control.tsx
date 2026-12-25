@@ -24,11 +24,11 @@ const segmentedControlVariants = cva(
 );
 
 const segmentedItemVariants = cva(
-  "relative inline-flex cursor-pointer items-center justify-center gap-1 rounded-sm font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none select-none after:absolute after:-inset-y-2 after:inset-x-0 hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45 data-disabled:cursor-not-allowed data-disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+  "relative inline-flex cursor-pointer items-center justify-center gap-1 rounded-sm font-medium whitespace-nowrap text-muted-foreground transition-colors outline-none select-none after:absolute after:-inset-y-2 after:inset-x-0 hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45 data-disabled:cursor-not-allowed data-disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       size: {
-        xs: 'h-6 px-2 text-[11px]',
+        xs: 'h-6 px-2 text-caption',
         sm: 'h-7 px-3 text-xs',
       },
     },

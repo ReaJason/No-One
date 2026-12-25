@@ -40,7 +40,7 @@ function resolveCategoryLabel(category: string, t: TranslateFn): string {
 
 const MetricCard: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div className="flex flex-col gap-1 rounded-md border border-border bg-muted/20 p-2">
-    <span className="text-[11px] text-muted-foreground">{label}</span>
+    <span className="text-caption text-muted-foreground">{label}</span>
     <span className="min-w-0 break-all font-mono text-xs font-semibold tabular-nums text-foreground">
       {value}
     </span>
@@ -71,7 +71,7 @@ export const PortScanResponseDetail: React.FC<Props> = ({ response, t, className
       </div>
 
       {response.backend && (
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
           <span>{t('portscan.summary_backend')}:</span>
           <span className="font-mono text-foreground">{response.backend}</span>
         </div>
@@ -94,9 +94,9 @@ export const PortScanResponseDetail: React.FC<Props> = ({ response, t, className
           {t('portscan.open_ports_list')}
         </span>
         {openPorts.length === 0 ? (
-          <span className="text-[11px] text-muted-foreground">{t('common.none')}</span>
+          <span className="text-caption text-muted-foreground">{t('common.none')}</span>
         ) : (
-          <span className="font-mono text-[11px] break-all text-foreground select-text">
+          <span className="font-mono text-caption break-all text-foreground select-text">
             {openPorts.join(', ')}
           </span>
         )}
@@ -107,7 +107,7 @@ export const PortScanResponseDetail: React.FC<Props> = ({ response, t, className
           {`${t('portscan.findings_title')} (${findings.length})`}
         </span>
         {findings.length === 0 ? (
-          <span className="text-[11px] text-muted-foreground">{t('common.none')}</span>
+          <span className="text-caption text-muted-foreground">{t('common.none')}</span>
         ) : (
           <ScrollArea
             orientation="both"

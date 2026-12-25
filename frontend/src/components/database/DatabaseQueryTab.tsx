@@ -113,6 +113,7 @@ interface Props {
   onSaveQuery: (name: string, sql: string) => Promise<void>;
   onRequestExport: (sql: string) => void;
   onSelectCell: (cell: SelectedGridCell | null) => void;
+  onCellDoubleClick?: () => void;
   onQueryExecuted: () => void;
   onSessionUpdated?: (session: DatabaseSession) => void;
   onAuthOrDriverError?: (err: unknown) => void;
@@ -140,6 +141,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
   onSaveQuery,
   onRequestExport,
   onSelectCell,
+  onCellDoubleClick,
   onQueryExecuted,
   onSessionUpdated,
   onAuthOrDriverError,
@@ -809,7 +811,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
                   data-testid={`db-query-result-tab-${idx}`}
                   onClick={() => setActiveResultIdx(idx)}
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-sm px-2 py-1 font-mono text-[11px] transition-colors',
+                    'inline-flex items-center gap-1 rounded-sm px-2 py-1 font-mono text-caption transition-colors',
                     idx === activeResultIdx
                       ? 'bg-background font-medium text-foreground shadow-xs ring-1 ring-border'
                       : 'text-muted-foreground hover:text-foreground'
@@ -817,15 +819,13 @@ export const DatabaseQueryTab: React.FC<Props> = ({
                 >
                   <span>{t('db.result_tab_label', { index: idx + 1 })}</span>
                   {isResultErr ? (
-                    <Badge variant="destructive" className="h-4 px-1 text-[9px]">
+                    <Badge variant="destructive" className="h-4 px-1 text-2xs">
                       <span>ERR</span>
                     </Badge>
                   ) : r.kind === 'update' ? (
-                    <span className="text-[10px] text-status-ok">({r.affected_rows ?? 0})</span>
+                    <span className="text-2xs text-status-ok">({r.affected_rows ?? 0})</span>
                   ) : (
-                    <span className="text-[10px] text-muted-foreground">
-                      ({r.rows?.length ?? 0})
-                    </span>
+                    <span className="text-2xs text-muted-foreground">({r.rows?.length ?? 0})</span>
                   )}
                 </button>
               );
@@ -870,7 +870,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
             <ErrorFeedbackPanel error={activeResultError} showTechnicalDetails />
             {activeExecutedSql && (
               <div className="flex flex-col gap-1">
-                <span className="text-[11px] font-medium text-muted-foreground">
+                <span className="text-caption font-medium text-muted-foreground">
                   {t('db.batch_error_statement', { index: activeResultIdx + 1 })}
                 </span>
                 <ScrollArea
@@ -946,6 +946,7 @@ export const DatabaseQueryTab: React.FC<Props> = ({
               setSelectedColIdx(cell.columnIndex);
               onSelectCell({ ...cell, tabId });
             }}
+            onCellDoubleClick={onCellDoubleClick}
             onFetchMore={handleFetchMore}
           />
         )}

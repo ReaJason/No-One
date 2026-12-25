@@ -310,7 +310,7 @@ function findTopOpenDialogPortal(): HTMLElement | null {
 }
 
 const ProgressRingIcon: React.FC = () => (
-  <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/12 text-primary">
+  <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
     <svg viewBox="0 0 20 20" className="size-4 animate-spin" aria-hidden="true">
       <circle
         cx="10"
@@ -346,7 +346,7 @@ const CountdownRingIcon: React.FC<{ remainingMs: number; totalMs: number }> = ({
   const seconds = Math.max(1, Math.ceil(remainingMs / 1000));
 
   return (
-    <span className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/10 text-primary">
+    <span className="relative inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
       <svg viewBox="0 0 22 22" className="size-5 -rotate-90" aria-hidden="true">
         <circle
           cx="11"
@@ -369,7 +369,7 @@ const CountdownRingIcon: React.FC<{ remainingMs: number; totalMs: number }> = ({
           strokeDashoffset={dashOffset}
         />
       </svg>
-      <span className="absolute font-mono text-[9px] font-semibold tabular-nums leading-none">
+      <span className="absolute font-mono text-2xs font-semibold tabular-nums leading-none">
         {seconds}
       </span>
     </span>
@@ -391,21 +391,21 @@ const ToastGlyph: React.FC<{
   }
   if (tone === 'error') {
     return (
-      <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-[var(--radius)] bg-destructive/12 text-destructive">
-        <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2.2} className="size-3.5" />
+      <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-destructive/12 text-destructive">
+        <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2.2} className="size-4" />
       </span>
     );
   }
   if (tone === 'info') {
     return (
-      <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/12 text-primary">
-        <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={2.2} className="size-3.5" />
+      <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
+        <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={2.2} className="size-4" />
       </span>
     );
   }
   return (
-    <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-[var(--radius)] bg-primary/12 text-primary">
-      <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.5} className="size-3.5" />
+    <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
+      <HugeiconsIcon icon={Tick02Icon} strokeWidth={2.5} className="size-4" />
     </span>
   );
 };
@@ -688,7 +688,7 @@ export const Toaster: React.FC = () => {
               className="noone-toast-line-out pointer-events-none absolute inset-0 flex items-center gap-1 whitespace-nowrap"
               aria-hidden="true"
             >
-              <span className="truncate text-[14px] leading-5 font-medium text-popover-foreground">
+              <span className="truncate text-sm leading-5 font-medium text-popover-foreground">
                 {state.previousContent.message}
               </span>
             </div>
@@ -699,7 +699,7 @@ export const Toaster: React.FC = () => {
             className={cn('flex min-w-0 items-center gap-1', isMorphing && 'noone-toast-line-in')}
           >
             <span
-              className="truncate text-[14px] leading-5 font-medium text-popover-foreground"
+              className="truncate text-sm leading-5 font-medium text-popover-foreground"
               title={active.message}
             >
               {active.message}
@@ -716,7 +716,7 @@ export const Toaster: React.FC = () => {
                       e.stopPropagation();
                       void handleActionClick(active);
                     }}
-                    className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--toast-inner-control-radius)] px-3 text-[13px] font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                    className="inline-flex h-7 shrink-0 cursor-pointer items-center justify-center rounded-md px-3 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                   >
                     {active.action.label}
                   </button>
@@ -730,9 +730,9 @@ export const Toaster: React.FC = () => {
                       e.stopPropagation();
                       dismissToast(active.id);
                     }}
-                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-[var(--toast-inner-control-radius)] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3.5" />
+                    <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-4" />
                   </button>
                 )}
               </div>

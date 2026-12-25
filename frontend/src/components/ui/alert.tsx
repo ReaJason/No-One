@@ -5,13 +5,18 @@ import { cn } from 'cn';
 import { applyZhHeadingBreaks } from '@/components/ui/zh-heading-text';
 
 const alertVariants = cva(
-  "group/alert relative grid w-full gap-1 rounded-md border px-4 py-3 text-left text-xs has-data-[slot=alert-action]:grid-cols-[1fr_auto] has-data-[slot=alert-action]:gap-x-3 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2 has-[>svg]:has-data-[slot=alert-action]:grid-cols-[auto_1fr_auto] *:[svg]:row-span-2 *:[svg]:translate-y-0 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
+  "group/alert relative grid w-full gap-1 rounded-xl border p-4 text-left text-xs has-data-[slot=alert-action]:grid-cols-[1fr_auto] has-data-[slot=alert-action]:gap-x-3 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2 has-[>svg]:has-data-[slot=alert-action]:grid-cols-[auto_1fr_auto] *:[svg]:row-span-2 *:[svg]:translate-y-0 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
         default: 'bg-card text-card-foreground',
         destructive:
-          'bg-card text-destructive *:data-[slot=alert-description]:text-destructive/90 *:[svg]:text-current',
+          'border-status-danger-border bg-status-danger-subtle text-status-danger-fg *:data-[slot=alert-description]:text-status-danger-fg/90 *:[svg]:text-current',
+        warning:
+          'border-status-warn-border bg-status-warn-subtle text-status-warn-fg *:data-[slot=alert-description]:text-status-warn-fg/90 *:[svg]:text-current',
+        success:
+          'border-status-ok-border bg-status-ok-subtle text-status-ok-fg *:data-[slot=alert-description]:text-status-ok-fg/90 *:[svg]:text-current',
+        info: 'border-status-info-border bg-status-info-subtle text-status-info-fg *:data-[slot=alert-description]:text-status-info-fg/90 *:[svg]:text-current',
       },
     },
     defaultVariants: {

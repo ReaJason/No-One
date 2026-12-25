@@ -105,7 +105,7 @@ function renderHighlightedText(
           data-scroll-match-index={matchIdx}
           data-current={isCurrent ? 'true' : undefined}
           className={cn(
-            'rounded px-0 text-foreground',
+            'rounded-sm px-0 text-foreground',
             isCurrent ? 'bg-primary/25 ring-1 ring-primary/60' : 'bg-status-warn/30'
           )}
         >

@@ -20,6 +20,7 @@ func TestFrontendSpatialTokensDefined(t *testing.T) {
 	src := string(raw)
 
 	requiredRootTokens := []string{
+		"--sp-0: 0px;",
 		"--sp-1: 4px;",
 		"--sp-2: 8px;",
 		"--sp-3: 12px;",
@@ -27,10 +28,23 @@ func TestFrontendSpatialTokensDefined(t *testing.T) {
 		"--sp-6: 24px;",
 		"--sp-8: 32px;",
 		"--sp-intra: var(--sp-1);",
+		"--sp-compact: var(--sp-2);",
 		"--sp-inter: var(--sp-3);",
 		"--sp-card: var(--sp-4);",
 		"--sp-section: var(--sp-6);",
 		"--sp-page: var(--sp-8);",
+		"--radius-xs: 4px;",
+		"--radius-sm: 4px;",
+		"--radius-md: 8px;",
+		"--radius-lg: 12px;",
+		"--radius-xl: 16px;",
+		"--radius-2xl: 20px;",
+		"--radius-3xl: 24px;",
+		"--radius-4xl: 32px;",
+		"--status-ok:",
+		"--status-warn:",
+		"--status-info:",
+		"--status-danger:",
 	}
 	for _, token := range requiredRootTokens {
 		if !strings.Contains(src, token) {
@@ -60,13 +74,15 @@ func TestFrontendNoOffGridOrNonTokenSpacing(t *testing.T) {
 	reSVGPath := regexp.MustCompile(`\bd="[^"]*"`)
 	reSpacingClass := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(-?(?:gap(?:-[xy])?|space-[xy]|p[trblxyse]?|m[trblxyse]?))-(\[[^\]]+\]|[0-9]+(?:\.[0-9]+)?|px)(?:[^A-Za-z0-9_-]|$)`)
 	allowedTokens := map[string]bool{
-		"0": true,
-		"1": true,
-		"2": true,
-		"3": true,
-		"4": true,
-		"6": true,
-		"8": true,
+		"0":  true,
+		"1":  true,
+		"2":  true,
+		"3":  true,
+		"4":  true,
+		"6":  true,
+		"8":  true,
+		"10": true,
+		"12": true,
 	}
 
 	if err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
@@ -95,8 +111,10 @@ func TestFrontendNoOffGridOrNonTokenSpacing(t *testing.T) {
 				}
 				prop := rest[loc[2]:loc[3]]
 				val := rest[loc[4]:loc[5]]
-				if !allowedTokens[val] {
-					t.Errorf("%s:%d uses off-grid or non-token spacing class %s-%s (allowed steps: 0, 1, 2, 3, 4, 6, 8)", filepath.ToSlash(rel), idx+1, prop, val)
+				if strings.HasPrefix(prop, "space-") || strings.HasPrefix(prop, "-space-") {
+					t.Errorf("%s:%d uses %s-%s; use flex/grid with gap-* instead of space-x/space-y", filepath.ToSlash(rel), idx+1, prop, val)
+				} else if !allowedTokens[val] {
+					t.Errorf("%s:%d uses off-grid or non-token spacing class %s-%s (allowed steps: 0, 1, 2, 3, 4, 6, 8, 10, 12)", filepath.ToSlash(rel), idx+1, prop, val)
 				}
 				advance := loc[5]
 				if advance <= 0 || advance >= len(rest) {
@@ -150,6 +168,9 @@ func TestFrontendMonotonicNestingAndFieldDescribedBy(t *testing.T) {
 		{"input.tsx", "useFieldDescribedBy"},
 		{"textarea.tsx", "useFieldDescribedBy"},
 		{"native-select.tsx", "useFieldDescribedBy"},
+		{"select.tsx", "useFieldDescribedBy"},
+		{"slider.tsx", "useFieldDescribedBy"},
+		{"toggle-group.tsx", "useFieldDescribedBy"},
 		{"checkbox.tsx", "useFieldDescribedBy"},
 		{"switch.tsx", "useFieldDescribedBy"},
 		{"combobox.tsx", "useFieldDescribedBy"},
@@ -442,6 +463,8 @@ func TestFrontendThinOverlayScrollbarGuardrail(t *testing.T) {
 		"frontend/src/components/ui/table.tsx":                   true,
 		"frontend/src/components/ui/combobox.tsx":                true,
 		"frontend/src/components/ui/dropdown-menu.tsx":           true,
+		"frontend/src/components/ui/select.tsx":                  true,
+		"frontend/src/components/ui/context-menu.tsx":            true,
 		"frontend/src/components/ui/sidebar.tsx":                 true,
 		"frontend/src/components/ui/textarea.tsx":                true,
 		"frontend/src/components/database/DatabaseSqlEditor.tsx": true,
@@ -529,5 +552,55 @@ func TestFrontendThinOverlayScrollbarGuardrail(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("walk frontend/src for scrollbar guardrails: %v", err)
+	}
+}
+
+func TestFrontendDesignTokensAndRadiusGuardrail(t *testing.T) {
+	root := repoRoot(t)
+	srcDir := filepath.Join(root, "frontend", "src")
+
+	reTextPx := regexp.MustCompile(`text-\[\d+(?:\.\d+)?px\]`)
+	reBareRounded := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])rounded(?:[^A-Za-z0-9_-]|$)`)
+	reRoundedArb := regexp.MustCompile(`rounded-\[[^\]]+\]`)
+	reHalfStep := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(?:[mp][trblxyse]?|gap(?:-[xy])?|size|w|h|min-w|min-h|max-w|max-h|top|right|bottom|left|inset(?:-[xy])?|start|end)-\d+\.5(?:[^A-Za-z0-9_-]|$)`)
+	reRawPalette := regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(?:bg|text|border|ring|fill|stroke|from|via|to)-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\d{2,3}(?:/\d+)?(?:[^A-Za-z0-9_-]|$)`)
+	reSVGPath := regexp.MustCompile(`\bd="[^"]*"`)
+
+	if err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if (!strings.HasSuffix(path, ".ts") && !strings.HasSuffix(path, ".tsx")) ||
+			strings.HasSuffix(path, ".test.ts") || strings.HasSuffix(path, ".test.tsx") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		relSlash := filepath.ToSlash(rel)
+		lines := strings.Split(string(raw), "\n")
+		for idx, rawLine := range lines {
+			line := reSVGPath.ReplaceAllString(rawLine, "")
+			if m := reTextPx.FindString(line); m != "" {
+				t.Errorf("%s:%d uses arbitrary pixel font size %q; use typography tokens (text-2xs, text-caption, text-xs, text-sm)", relSlash, idx+1, m)
+			}
+			if m := reBareRounded.FindString(line); m != "" {
+				t.Errorf("%s:%d uses bare rounded class; use explicit concentric radius token (rounded-xs/sm/md/lg/xl/2xl/3xl/4xl/full)", relSlash, idx+1)
+			}
+			if m := reRoundedArb.FindString(line); m != "" {
+				t.Errorf("%s:%d uses arbitrary radius class %q; use design token radius scale", relSlash, idx+1, m)
+			}
+			if m := reHalfStep.FindString(line); m != "" {
+				t.Errorf("%s:%d uses fractional half-step class %q; use 4px-grid integer steps", relSlash, idx+1, strings.TrimSpace(m))
+			}
+			if m := reRawPalette.FindString(line); m != "" {
+				t.Errorf("%s:%d uses raw Tailwind palette class %q; use semantic status/category design tokens", relSlash, idx+1, strings.TrimSpace(m))
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk frontend/src for design token guardrails: %v", err)
 	}
 }

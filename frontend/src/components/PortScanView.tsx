@@ -48,6 +48,7 @@ import { Field, FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
+import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import { pushToast } from '@/components/ui/toast';
@@ -745,23 +746,22 @@ export const PortScanView: React.FC<Props> = ({
     [queuePreferencesPatch]
   );
 
-  const handleTimeoutChange = useCallback(
-    (value: string) => {
-      setTimeoutMs(value);
-      const parsed = Number.parseInt(value, 10);
-      if (Number.isFinite(parsed) && parsed >= 100 && parsed <= 5000) {
-        queuePreferencesPatch({ timeout_ms: parsed });
+  const handleSaveOptions = useCallback(
+    (next: { timeoutMs: string; concurrency: string; enhanceInput: PortScanEnhanceInput }) => {
+      setTimeoutMs(next.timeoutMs);
+      setConcurrency(next.concurrency);
+      setEnhanceInput(next.enhanceInput);
+      const patch: SitePortScanPreferences = {};
+      const parsedTimeout = Number.parseInt(next.timeoutMs, 10);
+      if (Number.isFinite(parsedTimeout) && parsedTimeout >= 100 && parsedTimeout <= 5000) {
+        patch.timeout_ms = parsedTimeout;
       }
-    },
-    [queuePreferencesPatch]
-  );
-
-  const handleConcurrencyChange = useCallback(
-    (value: string) => {
-      setConcurrency(value);
-      const parsed = Number.parseInt(value, 10);
-      if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 128) {
-        queuePreferencesPatch({ concurrency: parsed });
+      const parsedConc = Number.parseInt(next.concurrency, 10);
+      if (Number.isFinite(parsedConc) && parsedConc >= 1 && parsedConc <= 128) {
+        patch.concurrency = parsedConc;
+      }
+      if (Object.keys(patch).length > 0) {
+        queuePreferencesPatch(patch, true);
       }
     },
     [queuePreferencesPatch]
@@ -1090,6 +1090,8 @@ export const PortScanView: React.FC<Props> = ({
   }
 
   const activeHistoryEntry = history.find((item) => item.id === selectedHistoryId) ?? null;
+  const showModeControl =
+    cidrTasks.length > 0 || Boolean(cidrHistoryReport) || activeView === 'cidr';
   const inputsDisabled = scanning || offlineCachedMode || cidrStarting;
   const submitDisabled = inputsDisabled || Boolean(scanBlockReason);
   const effectiveCidrTaskId = cidrTasks.some((item) => item.id === selectedCidrTaskId)
@@ -1123,6 +1125,35 @@ export const PortScanView: React.FC<Props> = ({
         }
         actions={
           <>
+            {showModeControl && (
+              <SegmentedControl
+                aria-label={t('portscan.mode_aria')}
+                data-testid="portscan-mode-control"
+                size="xs"
+                value={activeView}
+                onValueChange={(nextView) => {
+                  setActiveView(nextView);
+                  if (nextView === 'cidr' && activeCidrTask && !cidrHistoryReport) {
+                    setSelectedCidrTaskId(activeCidrTask.id);
+                  }
+                }}
+              >
+                <SegmentedControlItem value="single" data-testid="portscan-mode-single">
+                  {t('portscan.mode_single')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="cidr" data-testid="portscan-mode-cidr">
+                  {activeCidrTask && <Spinner className="size-3" />}
+                  <span>
+                    {activeCidrTask
+                      ? t('portscan.cidr_active_task_btn', {
+                          completed: activeCidrTask.completed_hosts,
+                          total: activeCidrTask.host_count,
+                        })
+                      : t('portscan.mode_cidr')}
+                  </span>
+                </SegmentedControlItem>
+              </SegmentedControl>
+            )}
             <TooltipLabel content={t('portscan.history_report_btn')}>
               <Button
                 type="button"
@@ -1145,7 +1176,7 @@ export const PortScanView: React.FC<Props> = ({
                   value={selectedHistoryId}
                   onChange={(e) => {
                     const found = history.find((item) => item.id === e.target.value);
-                    if (found) applyHistoryEntry(found, { applyFormParams: true, persist: true });
+                    if (found) applyHistoryEntry(found, { applyFormParams: false, persist: false });
                   }}
                 >
                   {history.map((item) => (
@@ -1155,28 +1186,6 @@ export const PortScanView: React.FC<Props> = ({
                   ))}
                 </NativeSelect>
               </div>
-            )}
-            {activeCidrTask && activeView !== 'cidr' && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setActiveView('cidr');
-                  setCidrHistoryReport(null);
-                  setSelectedHistoryId('');
-                  setSelectedCidrTaskId(activeCidrTask.id);
-                }}
-                data-testid="portscan-cidr-active-btn"
-              >
-                <Spinner className="size-3" />
-                <span className="font-mono text-[11px] tabular-nums">
-                  {t('portscan.cidr_active_task_btn', {
-                    completed: activeCidrTask.completed_hosts,
-                    total: activeCidrTask.host_count,
-                  })}
-                </span>
-              </Button>
             )}
             {activeView === 'single' && result && result.open_ports.length > 0 && (
               <Button
@@ -1196,7 +1205,7 @@ export const PortScanView: React.FC<Props> = ({
 
       <form
         onSubmit={(ev) => void handleSubmitTarget(ev)}
-        className="@container flex shrink-0 flex-col gap-2 rounded-lg border border-border bg-card p-3"
+        className="@container flex shrink-0 flex-col gap-2 rounded-2xl border border-border bg-card p-3"
         data-testid="portscan-form"
       >
         <div className="grid grid-cols-1 items-start gap-3 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)_auto]">
@@ -1217,7 +1226,7 @@ export const PortScanView: React.FC<Props> = ({
                     })}`}
                   >
                     <span
-                      className="min-w-0 truncate font-mono text-[11px] leading-none tabular-nums text-muted-foreground"
+                      className="min-w-0 truncate font-mono text-caption leading-none tabular-nums text-muted-foreground"
                       data-testid="portscan-cidr-preview"
                     >
                       {t('portscan.cidr_inline_summary', {
@@ -1253,7 +1262,7 @@ export const PortScanView: React.FC<Props> = ({
               className="flex min-h-6 flex-wrap items-center gap-2"
               data-testid="portscan-quick-targets"
             >
-              <span className="text-[11px] leading-none text-muted-foreground">
+              <span className="text-caption leading-none text-muted-foreground">
                 {t('portscan.quick_targets')}:
               </span>
               {quickTargets.map((ip) => {
@@ -1272,7 +1281,7 @@ export const PortScanView: React.FC<Props> = ({
                       queuePreferencesPatch({ target_ip: ip }, true);
                     }}
                     className={cn(
-                      'h-6 px-2 font-mono text-[11px]',
+                      'h-6 px-2 font-mono text-caption',
                       isSelected &&
                         'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15'
                     )}
@@ -1292,7 +1301,7 @@ export const PortScanView: React.FC<Props> = ({
                 </FieldLabel>
                 <span
                   className={cn(
-                    'shrink-0 font-mono text-[11px] leading-none tabular-nums',
+                    'shrink-0 font-mono text-caption leading-none tabular-nums',
                     effectiveSelection.exceedsLimit || effectiveSelection.count === 0
                       ? 'text-destructive'
                       : 'text-muted-foreground'
@@ -1349,7 +1358,7 @@ export const PortScanView: React.FC<Props> = ({
                   type="button"
                   variant="ghost"
                   size="xs"
-                  className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
+                  className="h-6 px-2 text-caption text-muted-foreground hover:text-foreground"
                   onClick={() => setCatalogDialogOpen(true)}
                   data-testid="portscan-catalog-btn"
                 >
@@ -1371,7 +1380,7 @@ export const PortScanView: React.FC<Props> = ({
                   disabled={inputsDisabled}
                   onClick={() => setOptionsOpen(true)}
                   data-testid="portscan-options-btn"
-                  className="gap-2 px-2 font-mono text-[11px] tabular-nums"
+                  className="gap-2 px-2 font-mono text-caption tabular-nums"
                 >
                   <HugeiconsIcon icon={SlidersHorizontalIcon} size={13} strokeWidth={2} />
                   <span>
@@ -1409,7 +1418,7 @@ export const PortScanView: React.FC<Props> = ({
                       data-testid="portscan-start-btn"
                     >
                       {startBusy && showScanSpinner ? (
-                        <Spinner className="size-3.5" />
+                        <Spinner className="size-4" />
                       ) : (
                         <HugeiconsIcon icon={PlayIcon} size={14} strokeWidth={2} />
                       )}
@@ -1430,13 +1439,13 @@ export const PortScanView: React.FC<Props> = ({
             {catalogLoading ? (
               <Skeleton className="h-6 w-44 rounded-md" />
             ) : catalogError ? (
-              <div className="flex items-center gap-2 text-[11px] text-status-warn">
+              <div className="flex items-center gap-2 text-caption text-status-warn">
                 <span>{t('portscan.catalog_load_error')}</span>
                 <Button
                   type="button"
                   variant="ghost"
                   size="xs"
-                  className="h-6 px-2 text-[11px]"
+                  className="h-6 px-2 text-caption"
                   onClick={() => void loadCatalog(true)}
                 >
                   {t('portscan.catalog_retry')}
@@ -1496,7 +1505,7 @@ export const PortScanView: React.FC<Props> = ({
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="start" className="w-72">
                       <DropdownMenuGroup>
-                        <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
+                        <DropdownMenuLabel className="text-caption font-normal text-muted-foreground">
                           {t('portscan.presets_replace_hint')}
                         </DropdownMenuLabel>
                         <DropdownMenuSeparator />
@@ -1521,12 +1530,12 @@ export const PortScanView: React.FC<Props> = ({
                                   )}
                                   <span>{formatPresetDisplayName(preset, t)}</span>
                                 </span>
-                                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                                <span className="font-mono text-caption tabular-nums text-muted-foreground">
                                   {preset.ports.length}
                                 </span>
                               </div>
                               {preset.description && (
-                                <span className="line-clamp-1 text-[11px] text-muted-foreground">
+                                <span className="line-clamp-1 text-caption text-muted-foreground">
                                   {preset.description}
                                 </span>
                               )}
@@ -1571,7 +1580,7 @@ export const PortScanView: React.FC<Props> = ({
         {exceedsBudgetWarning && (
           <div
             role="status"
-            className="flex items-center gap-2 rounded-lg border border-status-warn/35 bg-status-warn/8 px-3 py-2 text-[11px] text-status-warn"
+            className="flex items-center gap-2 rounded-lg border border-status-warn-border bg-status-warn-subtle px-3 py-2 text-caption text-status-warn-fg"
             data-testid="portscan-budget-warning"
           >
             <HugeiconsIcon icon={Alert02Icon} size={13} strokeWidth={2} className="shrink-0" />
@@ -1585,7 +1594,28 @@ export const PortScanView: React.FC<Props> = ({
             className="rounded-lg py-2"
             data-testid="portscan-enhance-error"
           >
-            <AlertDescription className="text-xs">{enhanceErrorMessage}</AlertDescription>
+            <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span>{enhanceErrorMessage}</span>
+              {!offlineCachedMode && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={inputsDisabled}
+                  onClick={() => {
+                    if (!enhanceBuild.ok) {
+                      setOptionsOpen(true);
+                      return;
+                    }
+                    void handleSubmitTarget();
+                  }}
+                  data-testid="portscan-enhance-retry-btn"
+                >
+                  <HugeiconsIcon icon={RefreshIcon} size={12} strokeWidth={2} />
+                  <span>{t('portscan.enhance_retry')}</span>
+                </Button>
+              )}
+            </AlertDescription>
           </Alert>
         )}
       </form>
@@ -1725,20 +1755,13 @@ export const PortScanView: React.FC<Props> = ({
 
       <PortScanOptionsDialog
         open={optionsOpen}
-        onOpenChange={(nextOpen) => {
-          setOptionsOpen(nextOpen);
-          if (!nextOpen) {
-            flushPendingPreferences();
-          }
-        }}
+        onOpenChange={setOptionsOpen}
         timeoutMs={timeoutMs}
         concurrency={concurrency}
         defaultConcurrency={defaultConcurrency}
         enhanceInput={enhanceInput}
         disabled={inputsDisabled}
-        onTimeoutChange={handleTimeoutChange}
-        onConcurrencyChange={handleConcurrencyChange}
-        onEnhanceInputChange={setEnhanceInput}
+        onSave={handleSaveOptions}
         t={t}
       />
 
@@ -1754,7 +1777,7 @@ export const PortScanView: React.FC<Props> = ({
         onOpenChange={setHistoryDialogOpen}
         siteId={site.id}
         onOpenEntry={(entry) => {
-          applyHistoryEntry(entry, { applyFormParams: true, persist: true });
+          applyHistoryEntry(entry, { applyFormParams: false, persist: false });
           setHistoryDialogOpen(false);
         }}
       />

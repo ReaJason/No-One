@@ -132,6 +132,7 @@ interface Props {
   onOpenSqlInQueryTab: (sql: string) => void;
   onRequestExport: (sql: string, table: string) => void;
   onSelectCell: (cell: SelectedGridCell | null) => void;
+  onCellDoubleClick?: () => void;
   onAuthOrDriverError?: (err: unknown) => void;
   onConnectionError?: (err: unknown) => void;
   onReconnectDatabase?: () => void;
@@ -171,6 +172,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
   onOpenSqlInQueryTab,
   onRequestExport,
   onSelectCell,
+  onCellDoubleClick,
   onAuthOrDriverError,
   onConnectionError,
   onReconnectDatabase,
@@ -178,6 +180,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
 }) => {
   const { t, locale } = useI18n();
   const [filters, setFilters] = useState<DatabaseFilterCondition[]>([]);
+  const [appliedFilterCount, setAppliedFilterCount] = useState(0);
   const [rawWhereMode, setRawWhereMode] = useState(false);
   const [rawWhere, setRawWhere] = useState('');
   const [sortColumn, setSortColumn] = useState<string | undefined>(undefined);
@@ -268,6 +271,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
       setDdlText('');
       setStructError(null);
       setDdlError(null);
+      setAppliedFilterCount(0);
     }
   }, [connection.id, database, schema, table]);
 
@@ -1218,7 +1222,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
             </SegmentedControlItem>
           </SegmentedControl>
           {!canEditRows && subView === 'data' && objectType === 'table' && !offlineCachedMode && (
-            <span className="text-[11px] text-muted-foreground">
+            <span className="text-caption text-muted-foreground">
               {primaryKeyColumns.length === 0
                 ? t('db.readonly_no_pk_hint')
                 : t('db.readonly_mode_hint')}
@@ -1271,6 +1275,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
             onClick={() => {
               void (async () => {
                 if (subView === 'data') {
+                  setAppliedFilterCount(filters.length);
                   await loadData(browseSql);
                   await loadCatalogForSubView('data', true);
                 } else {
@@ -1293,6 +1298,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
           <DatabaseFilterBar
             columns={enrichedColumns}
             filters={filters}
+            hasAppliedFilters={appliedFilterCount > 0}
             rawWhereMode={rawWhereMode}
             rawWhere={rawWhere}
             disabled={offlineCachedMode || dataLoading}
@@ -1304,6 +1310,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
             onChangeRawWhere={setRawWhere}
             onApply={() => {
               onPinTab();
+              setAppliedFilterCount(filters.length);
               void loadData(browseSql);
             }}
           />
@@ -1360,6 +1367,7 @@ export const DatabaseTableTab: React.FC<Props> = ({
               setSelectedColIdx(cell.columnIndex);
               onSelectCell({ ...cell, tabId });
             }}
+            onCellDoubleClick={onCellDoubleClick}
             onStageCellEdit={handleStageCellEdit}
             onStageInsertEdit={handleStageInsertEdit}
             onRemoveInsertDraft={(id) => {

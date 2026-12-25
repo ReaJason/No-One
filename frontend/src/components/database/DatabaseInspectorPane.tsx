@@ -338,14 +338,14 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                       className="flex flex-col gap-1 border-b border-border/50 pb-2 last:border-b-0"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-mono text-[11px] font-semibold text-foreground">
+                        <span className="truncate font-mono text-caption font-semibold text-foreground">
                           {colName}
                         </span>
                         <div className="flex items-center gap-1">
                           {editable && !isBin && onEditField && (
                             <button
                               type="button"
-                              className="font-mono text-[10px] text-muted-foreground hover:text-foreground"
+                              className="font-mono text-2xs text-muted-foreground hover:text-foreground"
                               onClick={() => onEditField(colName, null)}
                             >
                               NULL
@@ -438,7 +438,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                 </div>
               </div>
               {binaryCell.truncated && (
-                <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-2 py-1 text-[11px] text-status-warn">
+                <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-2 py-1 text-caption text-status-warn">
                   {t('db.cell_truncated_notice')}
                 </div>
               )}
@@ -461,7 +461,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                   as="pre"
                   orientation="both"
                   className="min-h-0 flex-1 rounded-md border border-border bg-muted/20"
-                  viewportClassName="p-2 pr-4 pb-4 font-mono text-[11px] leading-relaxed text-foreground"
+                  viewportClassName="p-2 pr-4 pb-4 font-mono text-caption leading-relaxed text-foreground"
                   padContent={false}
                 >
                   {hexDump}
@@ -546,7 +546,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
           </div>
 
           {server && (
-            <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3">
+            <div className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3">
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">{t('db.diag_server')}</span>
                 <span className="font-mono text-foreground">
@@ -573,7 +573,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                     key={cap.key}
                     variant={cap.on ? 'secondary' : 'outline'}
                     className={cn(
-                      'h-5 px-2 font-mono text-[10px]',
+                      'h-5 px-2 font-mono text-2xs',
                       cap.on ? 'text-status-ok' : 'text-muted-foreground opacity-60'
                     )}
                   >
@@ -587,7 +587,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
           {inspection && (
             <div className="flex flex-col gap-3">
               {inspection.runtime && (
-                <div className="flex flex-col gap-1 rounded-lg border border-border bg-muted/20 p-3 font-mono text-[11px]">
+                <div className="flex flex-col gap-1 rounded-lg border border-border bg-muted/20 p-3 font-mono text-caption">
                   <div>
                     {inspection.runtime.language} {inspection.runtime.version}
                     {inspection.runtime.bits !== undefined
@@ -610,7 +610,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                   {inspection.backends.map((be) => (
                     <div
                       key={be.name}
-                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-[11px]"
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-caption"
                     >
                       <span className="truncate">
                         {be.name}
@@ -618,7 +618,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                       </span>
                       <Badge
                         variant={be.available !== false ? 'secondary' : 'outline'}
-                        className="h-4 px-1 text-[10px]"
+                        className="h-4 px-1 text-2xs"
                       >
                         <span>{be.available !== false ? t('db.loaded') : t('db.missing')}</span>
                       </Badge>
@@ -628,7 +628,7 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
               )}
 
               {inspection.warnings && inspection.warnings.length > 0 && (
-                <div className="flex flex-col gap-1 rounded-md border border-status-warn/40 bg-status-warn/10 p-2 text-[11px] text-status-warn">
+                <div className="flex flex-col gap-1 rounded-md border border-status-warn/40 bg-status-warn/10 p-2 text-caption text-status-warn">
                   <span className="font-medium">{t('db.diag_warnings')}</span>
                   {inspection.warnings.map((warn, idx) => (
                     <div key={idx} className="break-words">
@@ -644,13 +644,13 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                   {inspection.jars.map((jar) => (
                     <div
                       key={jar.path}
-                      className="flex flex-col gap-1 rounded-md border border-border bg-card p-3 font-mono text-[11px]"
+                      className="flex flex-col gap-1 rounded-2xl border border-border bg-card p-3 font-mono text-caption"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate font-medium text-foreground">{jar.path}</span>
                         <Badge
                           variant={jar.compatible ? 'secondary' : 'destructive'}
-                          className="h-4 px-1 text-[10px]"
+                          className="h-4 px-1 text-2xs"
                         >
                           <span>{jar.compatible ? t('db.compatible') : t('db.incompatible')}</span>
                         </Badge>
@@ -674,12 +674,12 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
                   {inspection.candidates.map((cand) => (
                     <div
                       key={cand.driver}
-                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-[11px]"
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 px-2 py-1 font-mono text-caption"
                     >
                       <span className="truncate">{cand.driver}</span>
                       <Badge
                         variant={cand.loaded ? 'secondary' : 'outline'}
-                        className="h-4 px-1 text-[10px]"
+                        className="h-4 px-1 text-2xs"
                       >
                         <span>{cand.loaded ? t('db.loaded') : t('db.missing')}</span>
                       </Badge>
@@ -692,11 +692,11 @@ export const DatabaseInspectorPane: React.FC<Props> = ({
 
           {site.runtime === 'java' && transfers && !offlineCachedMode && (
             <div
-              className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3"
+              className="flex flex-col gap-2 rounded-2xl border border-border bg-card p-3"
               data-testid="db-driver-upload-box"
             >
               <span className="font-medium text-foreground">{t('db.driver_upload_title')}</span>
-              <p className="text-[11px] text-muted-foreground">{t('db.driver_upload_desc')}</p>
+              <p className="text-caption text-muted-foreground">{t('db.driver_upload_desc')}</p>
               <Input
                 size="sm"
                 value={driverUploadDir}

@@ -25,6 +25,7 @@ interface Props {
   selectedCount: number;
   hiddenSelectedCount: number;
   hasArchivedSelected: boolean;
+  allArchivedSelected?: boolean;
   bulkBusy: boolean;
   bulkGroupId?: string;
   groupOptions: GroupSelectOption[];
@@ -43,6 +44,7 @@ export const SitesBulkActionBar: React.FC<Props> = ({
   selectedCount,
   hiddenSelectedCount,
   hasArchivedSelected,
+  allArchivedSelected = false,
   bulkBusy,
   groupOptions,
   onArchive,
@@ -69,7 +71,7 @@ export const SitesBulkActionBar: React.FC<Props> = ({
       </span>
       {hiddenSelectedCount > 0 && (
         <span
-          className="inline-flex items-center gap-1 rounded-md bg-status-warn/15 px-2 py-1 text-[11px] font-medium text-status-warn"
+          className="inline-flex items-center gap-1 rounded-md bg-status-warn-subtle px-2 py-1 text-caption font-medium text-status-warn-fg"
           data-testid="sites-bulk-hidden-count"
         >
           <span>{t('sites.bulk_hidden_count', { count: hiddenSelectedCount })}</span>
@@ -84,10 +86,25 @@ export const SitesBulkActionBar: React.FC<Props> = ({
           </button>
         </span>
       )}
-      <Button size="xs" variant="outline" disabled={bulkBusy} onClick={onArchive}>
-        <HugeiconsIcon icon={ArchiveIcon} strokeWidth={2} data-icon="inline-start" />
-        {t('sites.bulk_archive')}
-      </Button>
+      <DisabledTooltipWrapper
+        reason={
+          allArchivedSelected
+            ? t('sites.bulk_all_archived_tip')
+            : bulkBusy
+              ? t('sites.bulk_busy_hint')
+              : undefined
+        }
+      >
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={bulkBusy || allArchivedSelected}
+          onClick={onArchive}
+        >
+          <HugeiconsIcon icon={ArchiveIcon} strokeWidth={2} data-icon="inline-start" />
+          {t('sites.bulk_archive')}
+        </Button>
+      </DisabledTooltipWrapper>
       {hasArchivedSelected && (
         <Button size="xs" variant="outline" disabled={bulkBusy} onClick={onUnarchive}>
           <HugeiconsIcon icon={ArchiveIcon} strokeWidth={2} data-icon="inline-start" />

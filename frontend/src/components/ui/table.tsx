@@ -3,14 +3,20 @@ import { cn } from 'cn';
 
 import { StickyHorizontalScrollBar } from '@/components/ui/scroll-area';
 
+type TableDensity = 'default' | 'compact';
+
+const TableDensityContext = React.createContext<TableDensity>('default');
+
 function Table({
   className,
   containerClassName,
   stickySurface = 'background',
+  density = 'default',
   ...props
 }: React.ComponentProps<'table'> & {
   containerClassName?: string;
   stickySurface?: 'background' | 'card';
+  density?: TableDensity;
 }) {
   const hostRef = React.useRef<HTMLDivElement | null>(null);
   const [containerEl, setContainerEl] = React.useState<HTMLDivElement | null>(null);
@@ -19,35 +25,44 @@ function Table({
 
   if (!managesHorizontalScroll) {
     return (
-      <div data-slot="table-container" className={cn('relative w-full', containerClassName)}>
-        <table
-          data-slot="table"
-          className={cn('w-full caption-bottom text-xs', className)}
-          {...props}
-        />
-      </div>
+      <TableDensityContext.Provider value={density}>
+        <div data-slot="table-container" className={cn('relative w-full', containerClassName)}>
+          <table
+            data-slot="table"
+            data-density={density}
+            className={cn('w-full caption-bottom text-xs', className)}
+            {...props}
+          />
+        </div>
+      </TableDensityContext.Provider>
     );
   }
 
   return (
-    <div ref={hostRef} data-slot="table-host" className="relative w-full">
-      <div
-        ref={setContainerEl}
-        data-slot="table-container"
-        className={cn('noone-scroll-viewport relative w-full overflow-x-auto', containerClassName)}
-      >
-        <table
-          data-slot="table"
-          className={cn('w-full caption-bottom text-xs', className)}
-          {...props}
+    <TableDensityContext.Provider value={density}>
+      <div ref={hostRef} data-slot="table-host" className="relative w-full">
+        <div
+          ref={setContainerEl}
+          data-slot="table-container"
+          className={cn(
+            'noone-scroll-viewport relative w-full overflow-x-auto',
+            containerClassName
+          )}
+        >
+          <table
+            data-slot="table"
+            data-density={density}
+            className={cn('w-full caption-bottom text-xs', className)}
+            {...props}
+          />
+        </div>
+        <StickyHorizontalScrollBar
+          targetElement={containerEl}
+          hostRef={hostRef}
+          surface={stickySurface}
         />
       </div>
-      <StickyHorizontalScrollBar
-        targetElement={containerEl}
-        hostRef={hostRef}
-        surface={stickySurface}
-      />
-    </div>
+    </TableDensityContext.Provider>
   );
 }
 
@@ -100,11 +115,13 @@ function TableHead({
   align = 'start',
   ...props
 }: Omit<React.ComponentProps<'th'>, 'align'> & { align?: TableAlignment }) {
+  const density = React.useContext(TableDensityContext);
   return (
     <th
       data-slot="table-head"
       className={cn(
-        'h-10 px-2 align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0',
+        'px-2 align-middle font-medium whitespace-nowrap text-foreground [&:has([role=checkbox])]:pr-0',
+        density === 'compact' ? 'h-8' : 'h-10',
         tableAlignmentClass[align],
         className
       )}
@@ -118,11 +135,13 @@ function TableCell({
   align = 'start',
   ...props
 }: Omit<React.ComponentProps<'td'>, 'align'> & { align?: TableAlignment }) {
+  const density = React.useContext(TableDensityContext);
   return (
     <td
       data-slot="table-cell"
       className={cn(
-        'p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0',
+        'align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0',
+        density === 'compact' ? 'px-2 py-1' : 'p-2',
         tableAlignmentClass[align],
         className
       )}

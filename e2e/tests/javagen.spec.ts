@@ -618,8 +618,8 @@ test.describe('Real build/javagen E2E', () => {
     await expect(page.getByTestId('javagen-generate-btn')).toContainText('Regenerate Artifact');
     await expect(page.getByTestId('script-card-regen-btn')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Regenerate Artifact' })).toHaveCount(1);
-    await expect(page.getByTestId('create-site-copy-script')).toHaveCount(0);
-    await expect(page.getByTestId('create-site-download-script')).toHaveCount(0);
+    await expect(page.getByTestId('create-site-copy-script')).toBeDisabled();
+    await expect(page.getByTestId('create-site-download-script')).toBeDisabled();
 
     const regenPromise = page.waitForResponse(
       (r) => r.url().endsWith('/api/scripts/preview') && r.request().method() === 'POST'

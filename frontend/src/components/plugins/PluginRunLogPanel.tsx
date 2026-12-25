@@ -1,9 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { AlertCircleIcon, CheckmarkCircle02Icon, Loading03Icon } from '@hugeicons/core-free-icons';
+import {
+  AlertCircleIcon,
+  Cancel01Icon,
+  CheckmarkCircle02Icon,
+  Loading03Icon,
+} from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import type { PluginRunLogEntry } from '@/types';
@@ -44,7 +50,7 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
   return (
     <section
       data-testid="plugin-run-log-panel"
-      className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+      className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -62,7 +68,7 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
           {runId && (
             <code
               data-testid="plugin-run-log-id"
-              className="font-mono text-[10px] text-muted-foreground"
+              className="font-mono text-2xs text-muted-foreground"
             >
               {runId}
             </code>
@@ -73,10 +79,10 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
         {logs.map((entry) => (
           <li key={entry.seq} data-testid="plugin-run-log-entry" className="flex gap-2 text-xs">
             <div className="flex w-16 shrink-0 flex-col gap-1">
-              <Badge variant="outline" className="w-fit justify-center font-mono text-[10px]">
+              <Badge variant="outline" className="w-fit justify-center font-mono text-2xs">
                 {phaseLabel(entry.phase)}
               </Badge>
-              <span className="font-mono text-[10px] text-muted-foreground">
+              <span className="font-mono text-2xs text-muted-foreground">
                 {offsetLabel(entry.at)}
               </span>
             </div>
@@ -90,7 +96,7 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
                 {entry.message}
               </span>
               {entry.data && Object.keys(entry.data).length > 0 && (
-                <details className="text-[11px] text-muted-foreground">
+                <details className="text-caption text-muted-foreground">
                   <summary className="cursor-pointer select-none">
                     {t('plugins.runlog_data')}
                   </summary>
@@ -100,7 +106,7 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
                     viewportClassName="p-2"
                   >
                     <pre
-                      className="whitespace-pre-wrap break-all font-mono text-[10px] text-foreground"
+                      className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground"
                       data-testid="plugin-run-log-data"
                     >
                       {JSON.stringify(entry.data, null, 2)}
@@ -119,9 +125,10 @@ export const PluginRunLogPanel: React.FC<Props> = ({ logs, status, runId, starte
 interface LiveProps {
   pluginId: string;
   startedAtMs: number;
+  onCancel?: () => void;
 }
 
-export const PluginLiveRunStatus: React.FC<LiveProps> = ({ pluginId, startedAtMs }) => {
+export const PluginLiveRunStatus: React.FC<LiveProps> = ({ pluginId, startedAtMs, onCancel }) => {
   const { t } = useI18n();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -134,7 +141,7 @@ export const PluginLiveRunStatus: React.FC<LiveProps> = ({ pluginId, startedAtMs
       data-testid="plugin-live-run-status"
       role="status"
       aria-live="polite"
-      className="flex flex-col gap-1 rounded-xl border border-primary/30 bg-primary/5 p-4 text-xs"
+      className="flex flex-col gap-2 rounded-xl border border-primary/30 bg-primary/5 p-4 text-xs"
     >
       <div className="flex flex-wrap items-center gap-2">
         <HugeiconsIcon
@@ -143,10 +150,24 @@ export const PluginLiveRunStatus: React.FC<LiveProps> = ({ pluginId, startedAtMs
           className="size-4 animate-spin text-primary"
         />
         <span className="font-semibold text-foreground">{t('plugins.runlog_status_running')}</span>
-        <code className="font-mono text-[11px] text-muted-foreground">{pluginId}</code>
-        <span className="ms-auto font-mono text-[11px] text-muted-foreground">
-          {t('plugins.runlog_elapsed', { seconds })}
-        </span>
+        <code className="font-mono text-caption text-muted-foreground">{pluginId}</code>
+        <div className="ms-auto flex items-center gap-2">
+          <span className="font-mono text-caption tabular-nums text-muted-foreground">
+            {t('plugins.runlog_elapsed', { seconds })}
+          </span>
+          {onCancel && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="plugin-cancel-request-btn"
+              onClick={onCancel}
+            >
+              <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('common.cancel_request')}
+            </Button>
+          )}
+        </div>
       </div>
       <span className="text-muted-foreground">{t('plugins.runlog_running_detail')}</span>
     </section>

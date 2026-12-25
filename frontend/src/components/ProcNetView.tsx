@@ -49,6 +49,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Kbd } from '@/components/ui/kbd';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
@@ -116,6 +117,10 @@ interface Props {
 
 type PortStateFilter = 'all' | 'LISTEN' | 'ESTABLISHED';
 
+type PortRowItem =
+  | { kind: 'active'; rowKey: string; port: PortEntry }
+  | { kind: 'exited'; rowKey: string; port: PortEntry };
+
 interface SnapshotMeta {
   os: string;
   backend: string;
@@ -145,13 +150,13 @@ function formatEndpoint(addr?: string, port?: number): string {
 function stateBadgeClass(state: string): string {
   switch (state) {
     case 'LISTEN':
-      return 'border-status-ok/30 bg-status-ok/10 text-emerald-800 dark:border-status-ok/35 dark:bg-status-ok/15 dark:text-emerald-300';
+      return 'border-status-ok-border bg-status-ok-subtle text-status-ok-fg';
     case 'ESTABLISHED':
-      return 'border-primary/30 bg-primary/10 text-sky-800 dark:border-primary/35 dark:bg-primary/15 dark:text-sky-300';
+      return 'border-status-info-border bg-status-info-subtle text-status-info-fg';
     case 'UNCONN':
-      return 'border-status-warn/35 bg-status-warn/12 text-amber-800 dark:border-status-warn/40 dark:bg-status-warn/15 dark:text-amber-300';
+      return 'border-status-warn-border bg-status-warn-subtle text-status-warn-fg';
     default:
-      return 'border-border bg-muted/60 text-foreground/80 dark:text-muted-foreground';
+      return 'border-border bg-muted/60 text-muted-foreground';
   }
 }
 
@@ -274,7 +279,6 @@ export const ProcNetView: React.FC<Props> = ({
   const [portStateFilter, setPortStateFilterState] = useState<PortStateFilter>(() =>
     initialPortFilter?.port ? 'all' : (preferences?.port_state_filter ?? 'all')
   );
-  const [portPage, setPortPage] = useState(1);
 
   const setOnlyWithPorts = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
@@ -310,9 +314,7 @@ export const ProcNetView: React.FC<Props> = ({
     if (!initialPortFilter?.port) return;
     setPortQuery(initialPortFilter.port);
     setPortStateFilter('all');
-    setPortPage(1);
   }, [initialPortFilter, setPortStateFilter]);
-  const PORT_PAGE_SIZE = 50;
 
   const [selectedPid, setSelectedPid] = useState<number | null>(null);
   const [selectedExitedProc, setSelectedExitedProc] = useState<ProcessEntry | null>(null);
@@ -1245,16 +1247,44 @@ export const ProcNetView: React.FC<Props> = ({
     [processes, selectedPid]
   );
 
-  const totalPortPages = Math.max(1, Math.ceil(filteredPorts.length / PORT_PAGE_SIZE));
-  const safePortPage = Math.min(portPage, totalPortPages);
-  const visiblePorts = useMemo(
-    () => filteredPorts.slice((safePortPage - 1) * PORT_PAGE_SIZE, safePortPage * PORT_PAGE_SIZE),
-    [filteredPorts, safePortPage]
-  );
+  const portTableItems = useMemo((): PortRowItem[] => {
+    const active: PortRowItem[] = filteredPorts.map((port) => ({
+      kind: 'active',
+      rowKey: `a:${port.id}`,
+      port,
+    }));
+    if (visibleExitedPorts.length === 0) return active;
+    const exited: PortRowItem[] = visibleExitedPorts.map((port) => ({
+      kind: 'exited',
+      rowKey: `e:${portDiffKey(port)}`,
+      port,
+    }));
+    return [...active, ...exited];
+  }, [filteredPorts, visibleExitedPorts]);
 
-  useEffect(() => {
-    setPortPage(1);
-  }, [portQuery, portStateFilter, filterPortByLinked, selectedPid]);
+  const portTableItemsRef = useRef<PortRowItem[]>(portTableItems);
+  portTableItemsRef.current = portTableItems;
+
+  const portVirtualResetKey = `${site.id}:${selectedHistoryId}:${portQuery}:${portStateFilter}:${filterPortByLinked}:${diffOnlyChanges}:${effectiveOnlyUnknownPidPorts}:${portSortKey}:${portSortDir}`;
+  const {
+    viewportCallbackRef: portViewportCallbackRef,
+    tbodyRef: portTbodyRef,
+    virtualLayout: portVirtualLayout,
+    scrollToRowIndex: scrollToPortRow,
+  } = useVirtualTableRows({
+    items: portTableItems,
+    getItemId: (item) => item.rowKey,
+    estimatedRowHeight: 44,
+    overscan: 14,
+    headerHeight: 40,
+    defaultViewportHeight: 520,
+    resetKey: portVirtualResetKey,
+  });
+
+  const visiblePortTableItems = useMemo(
+    () => portTableItems.slice(portVirtualLayout.startIndex, portVirtualLayout.endIndex),
+    [portTableItems, portVirtualLayout.endIndex, portVirtualLayout.startIndex]
+  );
 
   useEffect(() => {
     if (selectedPid === null) return;
@@ -1304,16 +1334,11 @@ export const ProcNetView: React.FC<Props> = ({
           }
         }
         if (scrollTarget.pane === 'port' || scrollTarget.pane === 'both') {
-          const idx = filteredPorts.findIndex((pt) => pt.pid === scrollTarget.pid);
+          const idx = portTableItemsRef.current.findIndex(
+            (item) => item.kind === 'active' && item.port.pid === scrollTarget.pid
+          );
           if (idx >= 0) {
-            const targetPage = Math.floor(idx / PORT_PAGE_SIZE) + 1;
-            if (targetPage !== safePortPage) {
-              setPortPage(targetPage);
-              return;
-            }
-            const firstPort = filteredPorts[idx];
-            const el = portRowRefs.current.get(firstPort.id);
-            el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            scrollToPortRow(idx, { align: 'center', flush: true });
           }
         }
       });
@@ -1322,7 +1347,7 @@ export const ProcNetView: React.FC<Props> = ({
       window.cancelAnimationFrame(raf1);
       if (raf2) window.cancelAnimationFrame(raf2);
     };
-  }, [filteredPorts, filteredProcesses, safePortPage, scrollTarget, scrollToProcRow]);
+  }, [filteredPorts, filteredProcesses, scrollTarget, scrollToPortRow, scrollToProcRow]);
 
   const handleSelectProcess = useCallback(
     (pid: number, forceJumpToPorts = false) => {
@@ -1657,9 +1682,9 @@ export const ProcNetView: React.FC<Props> = ({
       ? focusedProcRowKey
       : (procTableItems[0]?.rowKey ?? null);
   const rovingPortId =
-    focusedPortId !== null && visiblePorts.some((pt) => pt.id === focusedPortId)
+    focusedPortId !== null && portTableItems.some((item) => item.rowKey === focusedPortId)
       ? focusedPortId
-      : (visiblePorts[0]?.id ?? null);
+      : (portTableItems[0]?.rowKey ?? null);
   const totalShownProcesses = filteredProcesses.length + visibleExitedProcesses.length;
   const totalShownPorts = filteredPorts.length + visibleExitedPorts.length;
   const activeInspectorPid = selectedPid ?? selectedExitedProc?.pid ?? null;
@@ -1722,7 +1747,7 @@ export const ProcNetView: React.FC<Props> = ({
                 variant="outline"
                 data-testid="procnet-warnings-reopen-btn"
                 onClick={() => setWarningsDismissed(false)}
-                className="shrink-0 border-status-warn/40 bg-status-warn/10 whitespace-nowrap text-amber-800 hover:bg-status-warn/15 dark:text-amber-300"
+                className="shrink-0 border-status-warn-border bg-status-warn-subtle whitespace-nowrap text-status-warn-fg hover:bg-status-warn-subtle"
               >
                 <HugeiconsIcon icon={Alert02Icon} size={11} strokeWidth={2} />
                 <span>{t('procnet.warn_reopen_badge', { count: meta.warnings.length })}</span>
@@ -1805,7 +1830,7 @@ export const ProcNetView: React.FC<Props> = ({
                       className={cn(
                         'shrink-0 whitespace-nowrap',
                         effectiveCompareWithPrevious &&
-                          'border-primary/50 bg-primary/12 font-semibold text-sky-800 hover:bg-primary/15 dark:text-sky-300'
+                          'border-status-info-border bg-status-info-subtle font-semibold text-status-info-fg hover:bg-status-info-subtle'
                       )}
                       onClick={() => setCompareWithPrevious((v) => !v)}
                     >
@@ -1830,7 +1855,7 @@ export const ProcNetView: React.FC<Props> = ({
                   )}
                 >
                   {showSpinner && loadingMode === 'all' ? (
-                    <Spinner className="size-3.5" />
+                    <Spinner className="size-4" />
                   ) : (
                     <HugeiconsIcon icon={RefreshIcon} size={14} strokeWidth={2} />
                   )}
@@ -1885,7 +1910,7 @@ export const ProcNetView: React.FC<Props> = ({
                 className={cn(
                   'shrink-0 whitespace-nowrap',
                   diffOnlyChanges &&
-                    'border border-primary/50 bg-primary/12 font-semibold text-sky-800 hover:bg-primary/15 dark:text-sky-300'
+                    'border border-status-info-border bg-status-info-subtle font-semibold text-status-info-fg hover:bg-status-info-subtle'
                 )}
                 onClick={() => setDiffOnlyChanges((v) => !v)}
               >
@@ -1913,7 +1938,7 @@ export const ProcNetView: React.FC<Props> = ({
               return (
                 <div
                   role="status"
-                  className="flex shrink-0 flex-col gap-1 rounded-lg border border-status-warn/35 bg-status-warn/8 px-3 py-1 text-xs text-foreground"
+                  className="flex shrink-0 flex-col gap-1 rounded-lg border border-status-warn-border bg-status-warn-subtle px-3 py-1 text-xs text-foreground"
                   data-testid="procnet-warnings-alert"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -1922,7 +1947,7 @@ export const ProcNetView: React.FC<Props> = ({
                         icon={Alert02Icon}
                         size={14}
                         strokeWidth={2}
-                        className="shrink-0 text-amber-800 dark:text-amber-300"
+                        className="shrink-0 text-status-warn-fg"
                       />
                       <span className="shrink-0 font-medium text-foreground">
                         {firstDetail.title}
@@ -1944,7 +1969,7 @@ export const ProcNetView: React.FC<Props> = ({
                           className={cn(
                             'shrink-0 whitespace-nowrap',
                             effectiveOnlyUnknownPidPorts &&
-                              'border-primary/45 bg-primary/12 font-semibold text-sky-800 dark:text-sky-300'
+                              'border-status-info-border bg-status-info-subtle font-semibold text-status-info-fg'
                           )}
                           onClick={() => {
                             setOnlyUnknownPidPorts((v) => !v);
@@ -2036,7 +2061,7 @@ export const ProcNetView: React.FC<Props> = ({
                     </h2>
                     <Badge
                       variant="secondary"
-                      className="font-mono text-[11px] tabular-nums"
+                      className="font-mono text-caption tabular-nums"
                       data-testid="procnet-proc-count"
                     >
                       {totalShownProcesses}
@@ -2086,7 +2111,7 @@ export const ProcNetView: React.FC<Props> = ({
                       icon={Search01Icon}
                       size={13}
                       strokeWidth={2}
-                      className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+                      className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
                     />
                     <Input
                       ref={procSearchInputRef}
@@ -2104,17 +2129,17 @@ export const ProcNetView: React.FC<Props> = ({
                         aria-label={t('procnet.clear_search')}
                         data-testid="procnet-proc-search-clear"
                         onClick={() => setProcQuery('')}
-                        className="absolute top-1/2 right-1 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="absolute top-1/2 right-1 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
                       </button>
                     ) : (
-                      <kbd
+                      <Kbd
                         aria-hidden="true"
-                        className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-border/80 bg-muted/60 px-1 font-mono text-[11px] leading-none text-muted-foreground"
+                        className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2"
                       >
                         /
-                      </kbd>
+                      </Kbd>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
@@ -2126,7 +2151,7 @@ export const ProcNetView: React.FC<Props> = ({
                       className={cn(
                         'shrink-0 whitespace-nowrap',
                         procSortKey === 'risk' &&
-                          'border border-primary/45 bg-primary/12 text-sky-800 hover:bg-primary/15 dark:text-sky-300'
+                          'border border-status-info-border bg-status-info-subtle text-status-info-fg hover:bg-status-info-subtle'
                       )}
                       onClick={() => {
                         setProcSortKeyState('risk');
@@ -2153,19 +2178,20 @@ export const ProcNetView: React.FC<Props> = ({
                           className={cn(
                             'shrink-0 whitespace-nowrap',
                             effectiveOnlyAnomalous &&
-                              'border border-destructive/40 bg-destructive/12 text-red-800 hover:bg-destructive/15 dark:text-red-300'
+                              'border border-status-danger-border bg-status-danger-subtle text-status-danger-fg hover:bg-status-danger-subtle'
                           )}
                         >
                           <HugeiconsIcon
                             icon={Alert02Icon}
                             size={12}
                             strokeWidth={2}
-                            className="text-red-700 dark:text-red-300"
+                            className="text-status-danger-fg"
                           />
                           <span>{t('procnet.only_anomalous')}</span>
-                          <span className="font-mono text-[11px] tabular-nums">
+                          <span className="font-mono text-caption tabular-nums">
                             {anomalousCount}
                           </span>
+                          <Kbd className="h-4 min-w-4 px-1">A</Kbd>
                         </Button>
                       </TooltipLabel>
                     )}
@@ -2177,7 +2203,7 @@ export const ProcNetView: React.FC<Props> = ({
                       className={cn(
                         'shrink-0 whitespace-nowrap',
                         onlyWithPorts &&
-                          'border border-primary/45 bg-primary/12 text-sky-800 hover:bg-primary/15 dark:text-sky-300'
+                          'border border-status-info-border bg-status-info-subtle text-status-info-fg hover:bg-status-info-subtle'
                       )}
                       onClick={() => setOnlyWithPorts((v) => !v)}
                       data-testid="procnet-only-with-ports-btn"
@@ -2218,7 +2244,7 @@ export const ProcNetView: React.FC<Props> = ({
                               setSelectedTagId((prev) => (prev === rule.id ? null : rule.id))
                             }
                             className={cn(
-                              'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] leading-none font-medium whitespace-nowrap transition-colors',
+                              'inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-caption leading-none font-medium whitespace-nowrap transition-colors',
                               processTagBadgeClass(rule.tone),
                               active
                                 ? 'ring-2 ring-ring/50 ring-offset-1 ring-offset-card'
@@ -2227,12 +2253,12 @@ export const ProcNetView: React.FC<Props> = ({
                           >
                             <span
                               className={cn(
-                                'size-1.5 shrink-0 rounded-full',
+                                'size-2 shrink-0 rounded-full',
                                 processTagDotClass(rule.tone)
                               )}
                             />
                             <span>{ruleLabel}</span>
-                            <span className="font-mono text-[11px] tabular-nums">{count}</span>
+                            <span className="font-mono text-caption tabular-nums">{count}</span>
                           </button>
                         </TooltipLabel>
                       );
@@ -2241,7 +2267,7 @@ export const ProcNetView: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => setSelectedTagId(null)}
-                        className="ml-auto shrink-0 cursor-pointer text-[11px] whitespace-nowrap text-muted-foreground hover:text-foreground"
+                        className="ml-auto shrink-0 cursor-pointer text-caption whitespace-nowrap text-muted-foreground hover:text-foreground"
                       >
                         {t('procnet.clear_tag_filter')}
                       </button>
@@ -2534,7 +2560,7 @@ export const ProcNetView: React.FC<Props> = ({
                     </h2>
                     <Badge
                       variant="secondary"
-                      className="font-mono text-[11px] tabular-nums"
+                      className="font-mono text-caption tabular-nums"
                       data-testid="procnet-port-count"
                     >
                       {totalShownPorts}
@@ -2571,7 +2597,7 @@ export const ProcNetView: React.FC<Props> = ({
                                   ? t('procnet.state_listen')
                                   : t('procnet.state_established')}
                             </span>
-                            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                            <span className="font-mono text-caption text-muted-foreground tabular-nums">
                               {countValue}
                             </span>
                           </Button>
@@ -2605,7 +2631,7 @@ export const ProcNetView: React.FC<Props> = ({
                       icon={Search01Icon}
                       size={13}
                       strokeWidth={2}
-                      className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+                      className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
                     />
                     <Input
                       size="sm"
@@ -2622,7 +2648,7 @@ export const ProcNetView: React.FC<Props> = ({
                         aria-label={t('procnet.clear_search')}
                         data-testid="procnet-port-search-clear"
                         onClick={() => setPortQuery('')}
-                        className="absolute top-1/2 right-1 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="absolute top-1/2 right-1 inline-flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
                       </button>
@@ -2633,10 +2659,11 @@ export const ProcNetView: React.FC<Props> = ({
                 <ScrollArea
                   orientation="both"
                   className="min-h-0 flex-1"
+                  viewportRef={portViewportCallbackRef}
                   viewportClassName="pr-4 pb-4"
                   viewportProps={{ 'data-testid': 'procnet-port-scroll' }}
                 >
-                  {filteredPorts.length === 0 && visibleExitedPorts.length === 0 ? (
+                  {portTableItems.length === 0 ? (
                     <EmptyState
                       size="row"
                       announce
@@ -2794,23 +2821,84 @@ export const ProcNetView: React.FC<Props> = ({
                           </TableHead>
                         </TableRow>
                       </TableHeader>
-                      <TableBody>
-                        {visiblePorts.map((port, rowIdx) => {
+                      <TableBody ref={portTbodyRef}>
+                        {portVirtualLayout.topSpacerHeight > 0 && (
+                          <tr aria-hidden="true" className="border-0">
+                            <td
+                              colSpan={5}
+                              style={{ height: portVirtualLayout.topSpacerHeight, padding: 0 }}
+                            />
+                          </tr>
+                        )}
+                        {visiblePortTableItems.map((item, offset) => {
+                          const rowIdx = portVirtualLayout.startIndex + offset;
+                          const { port, rowKey } = item;
+                          const localEndpoint = formatEndpoint(port.local_addr, port.local_port);
+                          const remoteEndpoint = formatEndpoint(port.remote_addr, port.remote_port);
+                          if (item.kind === 'exited') {
+                            return (
+                              <TableRow
+                                key={rowKey}
+                                ref={(el) => {
+                                  if (el) portRowRefs.current.set(rowKey, el);
+                                  else portRowRefs.current.delete(rowKey);
+                                }}
+                                data-vrow-id={rowKey}
+                                data-testid={`procnet-port-diff-exited-${port.local_port}-${port.pid}`}
+                                className="bg-status-danger-subtle/40 text-muted-foreground opacity-80"
+                              >
+                                <TableCell className="ps-3 pe-2 py-2 font-mono text-caption uppercase line-through">
+                                  {port.protocol}
+                                </TableCell>
+                                <TableCell
+                                  className="px-2 py-2 font-mono text-xs"
+                                  title={localEndpoint}
+                                >
+                                  <div className="flex min-w-0 flex-col gap-1">
+                                    <span className="min-w-0 truncate line-through">
+                                      {localEndpoint}
+                                    </span>
+                                    <div>
+                                      <Badge
+                                        variant="outline"
+                                        className="h-5 shrink-0 border-status-danger-border bg-status-danger-subtle px-2 py-0 font-mono text-caption font-medium whitespace-nowrap text-status-danger-fg"
+                                      >
+                                        {t('procnet.diff_badge_exited')}
+                                      </Badge>
+                                    </div>
+                                  </div>
+                                </TableCell>
+                                <TableCell
+                                  className="px-2 py-2 font-mono text-caption whitespace-nowrap line-through"
+                                  title={remoteEndpoint}
+                                >
+                                  {remoteEndpoint}
+                                </TableCell>
+                                <TableCell className="px-2 py-2 font-mono text-caption line-through">
+                                  {port.state}
+                                </TableCell>
+                                <TableCell className="ps-2 pe-3 py-2 text-right font-mono text-caption line-through">
+                                  {port.pid > 0
+                                    ? `${port.pid}${port.process ? ` · ${port.process}` : ''}`
+                                    : t('procnet.unknown_pid')}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          }
                           const isSelected = selectedPid !== null && port.pid === selectedPid;
                           const portProcTags = port.pid > 0 ? (tagsByPid.get(port.pid) ?? []) : [];
                           const topPortTag = portProcTags[0];
-                          const localEndpoint = formatEndpoint(port.local_addr, port.local_port);
-                          const remoteEndpoint = formatEndpoint(port.remote_addr, port.remote_port);
                           return (
                             <TableRow
-                              key={port.id}
+                              key={rowKey}
                               ref={(el) => {
-                                if (el) portRowRefs.current.set(port.id, el);
-                                else portRowRefs.current.delete(port.id);
+                                if (el) portRowRefs.current.set(rowKey, el);
+                                else portRowRefs.current.delete(rowKey);
                               }}
-                              tabIndex={rovingPortId === port.id ? 0 : -1}
+                              data-vrow-id={rowKey}
+                              tabIndex={rovingPortId === rowKey ? 0 : -1}
                               aria-selected={isSelected}
-                              onFocus={() => setFocusedPortId(port.id)}
+                              onFocus={() => setFocusedPortId(rowKey)}
                               onClick={() => handleSelectPort(port.pid)}
                               onKeyDown={(ev) => {
                                 if (ev.target !== ev.currentTarget) return;
@@ -2819,16 +2907,16 @@ export const ProcNetView: React.FC<Props> = ({
                                   if (port.pid > 0) handleSelectPort(port.pid);
                                   return;
                                 }
-                                const nextIdx = nextTableRowIndex(
-                                  rowIdx,
-                                  ev.key,
-                                  visiblePorts.length
-                                );
+                                const items = portTableItemsRef.current;
+                                const nextIdx = nextTableRowIndex(rowIdx, ev.key, items.length);
                                 if (nextIdx !== null && nextIdx !== rowIdx) {
                                   ev.preventDefault();
-                                  const nextId = visiblePorts[nextIdx].id;
-                                  setFocusedPortId(nextId);
-                                  portRowRefs.current.get(nextId)?.focus();
+                                  const nextKey = items[nextIdx].rowKey;
+                                  setFocusedPortId(nextKey);
+                                  if (!portRowRefs.current.has(nextKey)) {
+                                    scrollToPortRow(nextIdx, { align: 'center', flush: true });
+                                  }
+                                  portRowRefs.current.get(nextKey)?.focus();
                                 }
                               }}
                               data-testid={`procnet-port-row-${port.local_port}-${port.pid}`}
@@ -2841,7 +2929,7 @@ export const ProcNetView: React.FC<Props> = ({
                             >
                               <TableCell
                                 role="gridcell"
-                                className="ps-3 pe-2 py-2 font-mono text-[11px] uppercase text-muted-foreground"
+                                className="ps-3 pe-2 py-2 font-mono text-caption uppercase text-muted-foreground"
                               >
                                 {port.protocol}
                               </TableCell>
@@ -2860,7 +2948,7 @@ export const ProcNetView: React.FC<Props> = ({
                                         <Badge
                                           variant="outline"
                                           data-testid={`procnet-port-diff-new-${port.local_port}-${port.pid}`}
-                                          className="h-5 shrink-0 border-status-ok/35 bg-status-ok/10 px-2 py-0 font-mono text-[11px] font-medium whitespace-nowrap text-emerald-800 dark:text-emerald-300"
+                                          className="h-5 shrink-0 border-status-ok-border bg-status-ok-subtle px-2 py-0 font-mono text-caption font-medium whitespace-nowrap text-status-ok-fg"
                                         >
                                           {t('procnet.diff_badge_new')}
                                         </Badge>
@@ -2875,7 +2963,7 @@ export const ProcNetView: React.FC<Props> = ({
                                             <Badge
                                               variant="outline"
                                               data-testid="procnet-port-endpoint-badge"
-                                              className="h-5 shrink-0 border-primary/35 bg-primary/10 px-2 py-0 font-sans text-[11px] font-medium whitespace-nowrap text-sky-800 dark:text-sky-300"
+                                              className="h-5 shrink-0 border-status-info-border bg-status-info-subtle px-2 py-0 font-sans text-caption font-medium whitespace-nowrap text-status-info-fg"
                                             >
                                               {t('procnet.endpoint_port_badge')}
                                             </Badge>
@@ -2887,7 +2975,7 @@ export const ProcNetView: React.FC<Props> = ({
                               </TableCell>
                               <TableCell
                                 role="gridcell"
-                                className="px-2 py-2 font-mono text-[11px] text-muted-foreground whitespace-nowrap"
+                                className="px-2 py-2 font-mono text-caption text-muted-foreground whitespace-nowrap"
                                 title={remoteEndpoint}
                               >
                                 {remoteEndpoint}
@@ -2897,7 +2985,7 @@ export const ProcNetView: React.FC<Props> = ({
                                   variant="outline"
                                   data-testid={`procnet-port-state-${port.local_port}-${port.pid}`}
                                   className={cn(
-                                    'px-2 py-0 font-mono text-[11px]',
+                                    'px-2 py-0 font-mono text-caption',
                                     stateBadgeClass(port.state)
                                   )}
                                 >
@@ -2919,20 +3007,20 @@ export const ProcNetView: React.FC<Props> = ({
                                       handleSelectPort(port.pid, true);
                                     }}
                                     className={cn(
-                                      'inline-flex max-w-[136px] items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] leading-none transition-colors @[620px]:max-w-[220px]',
+                                      'inline-flex max-w-[136px] items-center gap-1 rounded-md border px-2 py-1 font-mono text-caption leading-none transition-colors @[620px]:max-w-[220px]',
                                       isSelected
                                         ? 'border-primary bg-primary text-primary-foreground'
                                         : topPortTag &&
                                             (topPortTag.tone === 'danger' ||
                                               topPortTag.tone === 'warn')
                                           ? processTagBadgeClass(topPortTag.tone)
-                                          : 'border-primary/30 bg-primary/10 text-sky-800 hover:bg-primary/20 dark:text-sky-300'
+                                          : 'border-status-info-border bg-status-info-subtle text-status-info-fg hover:bg-primary/20'
                                     )}
                                   >
                                     {topPortTag ? (
                                       <span
                                         className={cn(
-                                          'size-1.5 shrink-0 rounded-full',
+                                          'size-2 shrink-0 rounded-full',
                                           isSelected
                                             ? 'bg-primary-foreground'
                                             : processTagDotClass(topPortTag.tone)
@@ -2947,7 +3035,7 @@ export const ProcNetView: React.FC<Props> = ({
                                     </span>
                                   </button>
                                 ) : (
-                                  <span className="font-mono text-[11px] text-muted-foreground/60">
+                                  <span className="font-mono text-caption text-muted-foreground/60">
                                     {t('procnet.unknown_pid')}
                                   </span>
                                 )}
@@ -2955,92 +3043,18 @@ export const ProcNetView: React.FC<Props> = ({
                             </TableRow>
                           );
                         })}
-                        {visibleExitedPorts.map((port) => {
-                          const localEndpoint = formatEndpoint(port.local_addr, port.local_port);
-                          const remoteEndpoint = formatEndpoint(port.remote_addr, port.remote_port);
-                          return (
-                            <TableRow
-                              key={`exited-${portDiffKey(port)}`}
-                              data-testid={`procnet-port-diff-exited-${port.local_port}-${port.pid}`}
-                              className="bg-destructive/[0.04] text-muted-foreground opacity-80"
-                            >
-                              <TableCell className="ps-3 pe-2 py-2 font-mono text-[11px] uppercase line-through">
-                                {port.protocol}
-                              </TableCell>
-                              <TableCell
-                                className="px-2 py-2 font-mono text-xs"
-                                title={localEndpoint}
-                              >
-                                <div className="flex min-w-0 flex-col gap-1">
-                                  <span className="min-w-0 truncate line-through">
-                                    {localEndpoint}
-                                  </span>
-                                  <div>
-                                    <Badge
-                                      variant="outline"
-                                      className="h-5 shrink-0 border-destructive/35 bg-destructive/10 px-2 py-0 font-mono text-[11px] font-medium whitespace-nowrap text-red-800 dark:text-red-300"
-                                    >
-                                      {t('procnet.diff_badge_exited')}
-                                    </Badge>
-                                  </div>
-                                </div>
-                              </TableCell>
-                              <TableCell
-                                className="px-2 py-2 font-mono text-[11px] whitespace-nowrap line-through"
-                                title={remoteEndpoint}
-                              >
-                                {remoteEndpoint}
-                              </TableCell>
-                              <TableCell className="px-2 py-2 font-mono text-[11px] line-through">
-                                {port.state}
-                              </TableCell>
-                              <TableCell className="ps-2 pe-3 py-2 text-right font-mono text-[11px] line-through">
-                                {port.pid > 0
-                                  ? `${port.pid}${port.process ? ` · ${port.process}` : ''}`
-                                  : t('procnet.unknown_pid')}
-                              </TableCell>
-                            </TableRow>
-                          );
-                        })}
+                        {portVirtualLayout.bottomSpacerHeight > 0 && (
+                          <tr aria-hidden="true" className="border-0">
+                            <td
+                              colSpan={5}
+                              style={{ height: portVirtualLayout.bottomSpacerHeight, padding: 0 }}
+                            />
+                          </tr>
+                        )}
                       </TableBody>
                     </Table>
                   )}
                 </ScrollArea>
-                {filteredPorts.length > PORT_PAGE_SIZE && (
-                  <div
-                    className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 px-3 py-2 text-xs text-muted-foreground"
-                    data-testid="procnet-port-pagination"
-                  >
-                    <span className="font-mono tabular-nums">
-                      {(safePortPage - 1) * PORT_PAGE_SIZE + 1}–
-                      {Math.min(safePortPage * PORT_PAGE_SIZE, filteredPorts.length)} /{' '}
-                      {filteredPorts.length}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={safePortPage <= 1}
-                        data-testid="procnet-port-prev-page"
-                        onClick={() => setPortPage((p) => Math.max(1, p - 1))}
-                      >
-                        {t('common.previous')}
-                      </Button>
-                      <span className="px-2 font-mono tabular-nums">
-                        {safePortPage} / {totalPortPages}
-                      </span>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={safePortPage >= totalPortPages}
-                        data-testid="procnet-port-next-page"
-                        onClick={() => setPortPage((p) => Math.min(totalPortPages, p + 1))}
-                      >
-                        {t('common.next')}
-                      </Button>
-                    </div>
-                  </div>
-                )}
               </section>
             )}
           </div>

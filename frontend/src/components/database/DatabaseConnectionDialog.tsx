@@ -173,11 +173,67 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const siteIdRef = useRef(site.id);
   siteIdRef.current = site.id;
   const overrideFieldRef = useRef<'url_override' | 'connection_string_override'>('url_override');
+  const tempCreatedConnRef = useRef<{ siteId: string; id: string } | null>(null);
+  const mutatedExistingRef = useRef<{
+    siteId: string;
+    id: string;
+    originalPayload: DatabaseConnectionInput;
+  } | null>(null);
+
+  const buildEditingSnapshot = (conn: DatabaseConnection): DatabaseConnectionInput => ({
+    name: conn.name,
+    engine: conn.engine,
+    dialect_family: conn.dialect_family,
+    host: conn.host,
+    port: conn.port,
+    path: conn.path,
+    database: conn.database,
+    schema: conn.schema,
+    username: conn.username,
+    password: conn.password,
+    charset: conn.charset,
+    ssl_mode: conn.ssl_mode,
+    ssl_verify: conn.ssl_verify,
+    ca_cert_path: conn.ca_cert_path,
+    read_only: conn.read_only,
+    connect_timeout_ms: conn.connect_timeout_ms,
+    query_timeout_ms: conn.query_timeout_ms,
+    url_override: conn.url_override,
+    connection_string_override: conn.connection_string_override,
+    properties: conn.properties,
+    notes: conn.notes,
+    oracle: conn.oracle,
+    java: conn.java,
+    php: conn.php,
+    dotnet: conn.dotnet,
+    nodejs: conn.nodejs,
+    asp: conn.asp,
+  });
+
+  const rollbackUnsavedTestChanges = () => {
+    const tempConn = tempCreatedConnRef.current;
+    if (tempConn) {
+      tempCreatedConnRef.current = null;
+      void api.deleteDatabaseConnection(tempConn.siteId, tempConn.id).catch(() => {});
+    }
+    const mutatedExisting = mutatedExistingRef.current;
+    if (mutatedExisting) {
+      mutatedExistingRef.current = null;
+      void api
+        .updateDatabaseConnection(
+          mutatedExisting.siteId,
+          mutatedExisting.id,
+          mutatedExisting.originalPayload
+        )
+        .catch(() => {});
+    }
+  };
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      rollbackUnsavedTestChanges();
     };
   }, []);
 
@@ -202,11 +258,15 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     dialogSeqRef.current++;
     setDeleteConfirmOpen(false);
     if (!open) {
+      rollbackUnsavedTestChanges();
+      setPersistedConn(null);
       setSaving(false);
       setDeleting(false);
       setTesting(false);
       return;
     }
+    tempCreatedConnRef.current = null;
+    mutatedExistingRef.current = null;
     setPersistedConn(editing ?? null);
     setSaving(false);
     setDeleting(false);
@@ -565,10 +625,17 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
 
   const handleDialogOpenChange = (nextOpen: boolean) => {
     if (!nextOpen && (saving || deleting)) return;
+    if (!nextOpen) {
+      rollbackUnsavedTestChanges();
+      setPersistedConn(null);
+    }
     onOpenChange(nextOpen);
   };
 
-  const persistConnection = async (seq: number): Promise<DatabaseConnection> => {
+  const persistConnection = async (
+    seq: number,
+    mode: 'save' | 'test'
+  ): Promise<DatabaseConnection> => {
     const payload = buildInputPayload();
     if (!payload.name) {
       throw new Error(t('db.conn_name_required'));
@@ -593,17 +660,36 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     validateTimeoutField(connectTimeoutMs);
     validateTimeoutField(queryTimeoutMs);
 
+    const targetSiteId = site.id;
     if (activeTargetConn) {
-      const res = await api.updateDatabaseConnection(site.id, activeTargetConn.id, payload);
-      if (seq === dialogSeqRef.current) {
-        setPersistedConn(res.connection);
+      if (mode === 'test' && editing && !mutatedExistingRef.current) {
+        mutatedExistingRef.current = {
+          siteId: targetSiteId,
+          id: editing.id,
+          originalPayload: buildEditingSnapshot(editing),
+        };
+      }
+      const res = await api.updateDatabaseConnection(targetSiteId, activeTargetConn.id, payload);
+      if (seq !== dialogSeqRef.current) {
+        if (mode === 'test' && mutatedExistingRef.current) {
+          rollbackUnsavedTestChanges();
+        }
+        return res.connection;
+      }
+      setPersistedConn(res.connection);
+      return res.connection;
+    }
+    const res = await api.createDatabaseConnection(targetSiteId, payload);
+    if (seq !== dialogSeqRef.current) {
+      if (mode === 'test') {
+        void api.deleteDatabaseConnection(targetSiteId, res.connection.id).catch(() => {});
       }
       return res.connection;
     }
-    const res = await api.createDatabaseConnection(site.id, payload);
-    if (seq === dialogSeqRef.current) {
-      setPersistedConn(res.connection);
+    if (mode === 'test') {
+      tempCreatedConnRef.current = { siteId: targetSiteId, id: res.connection.id };
     }
+    setPersistedConn(res.connection);
     return res.connection;
   };
 
@@ -615,8 +701,10 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     setFormError('');
     setSaving(true);
     try {
-      const wasExisting = Boolean(activeTargetConn);
-      const saved = await persistConnection(seq);
+      const wasExisting = Boolean(editing);
+      const saved = await persistConnection(seq, 'save');
+      tempCreatedConnRef.current = null;
+      mutatedExistingRef.current = null;
       if (mountedRef.current && siteIdRef.current === targetSiteId) {
         onSaved(saved);
       }
@@ -641,18 +729,14 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const handleTest = async () => {
     if (offlineCachedMode || busy) return;
     const seq = dialogSeqRef.current;
-    const targetSiteId = site.id;
     setFormError('');
     setTestResult(null);
     setTestError(null);
     setTesting(true);
     try {
-      const saved = await persistConnection(seq);
-      if (mountedRef.current && siteIdRef.current === targetSiteId) {
-        onSaved(saved);
-      }
+      const tested = await persistConnection(seq, 'test');
       if (seq !== dialogSeqRef.current) return;
-      const res = await api.testDatabaseConnection(site.id, saved.id);
+      const res = await api.testDatabaseConnection(site.id, tested.id);
       if (seq !== dialogSeqRef.current) return;
       setTestResult(res.result);
     } catch (err) {
@@ -673,6 +757,8 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     setDeleting(true);
     try {
       await api.deleteDatabaseConnection(site.id, target.id);
+      tempCreatedConnRef.current = null;
+      mutatedExistingRef.current = null;
       if (mountedRef.current && siteIdRef.current === targetSiteId) {
         onDeleted?.(target.id);
       }
@@ -698,6 +784,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
     <>
       <Dialog open={open} onOpenChange={handleDialogOpenChange}>
         <DialogContent
+          scrollable={false}
           className="flex max-h-[88vh] flex-col sm:max-w-2xl"
           data-testid="db-connection-dialog"
         >
@@ -714,7 +801,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                   disabled={offlineCachedMode || busy}
                   data-testid="db-conn-auto-discover-btn"
                   onClick={() => {
-                    onOpenChange(false);
+                    handleDialogOpenChange(false);
                     onOpenSiteInspector();
                   }}
                 >
@@ -739,7 +826,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                   <HugeiconsIcon
                     icon={Link01Icon}
                     strokeWidth={2}
-                    className="size-3.5 text-primary"
+                    className="size-4 text-primary"
                   />
                   <span>{t('db.conn_paste_title')}</span>
                 </div>
@@ -771,7 +858,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                     className="flex flex-wrap items-center gap-1 pt-1"
                     data-testid="db-discovered-endpoints"
                   >
-                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                    <span className="inline-flex items-center gap-1 text-caption text-muted-foreground">
                       <HugeiconsIcon
                         icon={FlashIcon}
                         strokeWidth={2}
@@ -785,7 +872,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                         type="button"
                         data-testid={`db-discovered-pill-${ep.port}`}
                         onClick={() => handleApplyDiscovered(ep)}
-                        className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-[10px] text-foreground transition-colors hover:border-primary hover:text-primary"
+                        className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-2xs text-foreground transition-colors hover:border-primary hover:text-primary"
                       >
                         <span>{getEngineMeta(ep.engine).shortLabel}</span>
                         <span>
@@ -1019,11 +1106,11 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                     <HugeiconsIcon
                       icon={advancedOpen ? ArrowDown01Icon : ArrowRight01Icon}
                       strokeWidth={2}
-                      className="size-3.5"
+                      className="size-4"
                     />
                     <span>{t('db.conn_advanced_section')}</span>
                   </span>
-                  <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
+                  <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
                     <span>{site.runtime}</span>
                   </Badge>
                 </button>
@@ -1292,7 +1379,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                     {site.runtime === 'nodejs' && (
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         {engineMeta.runtimeSupport?.requires_cli_path && (
-                          <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-[11px] text-status-warn sm:col-span-2">
+                          <div className="rounded-md border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-caption text-status-warn sm:col-span-2">
                             {t('db.conn_runtime_cli_hint')}
                           </div>
                         )}
@@ -1483,7 +1570,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                     </span>
                   </span>
                   {testResult.mode && (
-                    <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
+                    <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
                       <span>{testResult.mode}</span>
                     </Badge>
                   )}

@@ -57,6 +57,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PageScrollBar, ScrollArea } from '@/components/ui/scroll-area';
 import { TooltipGroup, TooltipLabel, TruncatedTooltip } from '@/components/ui/tooltip';
@@ -229,25 +230,6 @@ function DevSessionFooterControl({
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
 
   if (!workspace?.dev_mode && sessionSource !== 'dev_browser') {
     return null;
@@ -263,23 +245,22 @@ function DevSessionFooterControl({
         : t('auth.status_headless_active');
 
   return (
-    <div className="relative" ref={containerRef}>
+    <Popover open={open} onOpenChange={setOpen}>
       <TooltipLabel content={`${sessionLabel} (${apiAddress})`} side="right" disabled={open}>
-        <button
-          type="button"
-          data-testid="footer-session-status"
-          data-sidebar-lamp-row="true"
-          data-sidebar-lamp-tone="muted"
-          aria-expanded={open}
-          onClick={(e) => {
-            setOpen((v) => !v);
-            e.currentTarget.blur();
-          }}
-          className="flex h-[26px] w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-[11.5px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              data-testid="footer-session-status"
+              data-sidebar-lamp-row="true"
+              data-sidebar-lamp-tone="muted"
+              className="flex h-7 w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-caption whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+            />
+          }
         >
           <span
             aria-hidden="true"
-            className="size-[7px] shrink-0 rounded-full bg-status-ok shadow-[0_0_0_3px_color-mix(in_oklab,var(--status-ok)_16%,transparent)]"
+            className="size-2 shrink-0 rounded-full bg-status-ok shadow-[0_0_0_3px_color-mix(in_oklab,var(--status-ok)_16%,transparent)]"
           />
           <span
             data-sidebar-lamp-text="true"
@@ -287,70 +268,71 @@ function DevSessionFooterControl({
           >
             {apiHost ? `DEV ${apiHost}` : 'DEV'}
           </span>
-        </button>
+        </PopoverTrigger>
       </TooltipLabel>
 
-      {open && (
-        <div
-          data-testid="dev-session-popover"
-          className="absolute bottom-full left-0 z-30 mb-2 flex w-72 flex-col gap-3 rounded-2xl border border-border bg-popover p-4 text-xs text-popover-foreground shadow-md"
-        >
-          <div className="font-heading text-[11px] font-semibold text-foreground">
-            {t('auth.dev_popover_title')}
-          </div>
-          <dl className="flex flex-col gap-3 text-[11px]">
-            <div className="flex flex-col gap-1">
-              <dt className="text-muted-foreground">{t('auth.status_api')}</dt>
-              <TruncatedTooltip
-                as="dd"
-                data-testid="dev-popover-api-url"
-                className="font-mono text-foreground"
-                content={apiAddress}
-              >
-                {apiAddress}
-              </TruncatedTooltip>
-            </div>
-            <div className="flex flex-col gap-1">
-              <dt className="text-muted-foreground">{t('auth.status_workspace')}</dt>
-              <TruncatedTooltip
-                as="dd"
-                data-testid="dev-popover-workspace"
-                className="font-mono text-foreground"
-                content={workspace?.workspace_dir || '—'}
-              >
-                {workspace?.workspace_dir || '—'}
-              </TruncatedTooltip>
-            </div>
-            <div className="flex flex-col gap-1">
-              <dt className="text-muted-foreground">{t('auth.status_session')}</dt>
-              <dd
-                data-testid="dev-popover-session-state"
-                className="flex items-center gap-2 text-foreground"
-              >
-                <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-ok" />
-                <span className="truncate">{sessionLabel}</span>
-              </dd>
-            </div>
-          </dl>
-          {sessionSource === 'dev_browser' && onLeaveDevSession && (
-            <div className="border-t border-border pt-2">
-              <Button
-                variant="outline"
-                size="xs"
-                className="w-full"
-                data-testid="leave-dev-session-btn"
-                onClick={() => {
-                  setOpen(false);
-                  onLeaveDevSession();
-                }}
-              >
-                {t('auth.dev_leave_session')}
-              </Button>
-            </div>
-          )}
+      <PopoverContent
+        side="top"
+        align="start"
+        sideOffset={4}
+        data-testid="dev-session-popover"
+        className="flex w-72 flex-col gap-3 text-xs"
+      >
+        <div className="font-heading text-caption font-semibold text-foreground">
+          {t('auth.dev_popover_title')}
         </div>
-      )}
-    </div>
+        <dl className="flex flex-col gap-3 text-caption">
+          <div className="flex flex-col gap-1">
+            <dt className="text-muted-foreground">{t('auth.status_api')}</dt>
+            <TruncatedTooltip
+              as="dd"
+              data-testid="dev-popover-api-url"
+              className="font-mono text-foreground"
+              content={apiAddress}
+            >
+              {apiAddress}
+            </TruncatedTooltip>
+          </div>
+          <div className="flex flex-col gap-1">
+            <dt className="text-muted-foreground">{t('auth.status_workspace')}</dt>
+            <TruncatedTooltip
+              as="dd"
+              data-testid="dev-popover-workspace"
+              className="font-mono text-foreground"
+              content={workspace?.workspace_dir || '—'}
+            >
+              {workspace?.workspace_dir || '—'}
+            </TruncatedTooltip>
+          </div>
+          <div className="flex flex-col gap-1">
+            <dt className="text-muted-foreground">{t('auth.status_session')}</dt>
+            <dd
+              data-testid="dev-popover-session-state"
+              className="flex items-center gap-2 text-foreground"
+            >
+              <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-ok" />
+              <span className="truncate">{sessionLabel}</span>
+            </dd>
+          </div>
+        </dl>
+        {sessionSource === 'dev_browser' && onLeaveDevSession && (
+          <div className="border-t border-border pt-2">
+            <Button
+              variant="outline"
+              size="xs"
+              className="w-full"
+              data-testid="leave-dev-session-btn"
+              onClick={() => {
+                setOpen(false);
+                onLeaveDevSession();
+              }}
+            >
+              {t('auth.dev_leave_session')}
+            </Button>
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -1053,12 +1035,12 @@ function MainControlWindow({
                   switchHubTab('mcp');
                   e.currentTarget.blur();
                 }}
-                className="flex h-[26px] w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-[11.5px] whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
+                className="flex h-7 w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-left text-caption whitespace-nowrap text-muted-foreground transition-colors hover:bg-(--sidebar-pill) hover:text-sidebar-foreground active:bg-foreground/10 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0"
               >
                 <span
                   aria-hidden="true"
                   className={cn(
-                    'size-[7px] shrink-0 rounded-full transition-shadow duration-200',
+                    'size-2 shrink-0 rounded-full transition-shadow duration-200',
                     mcpStatus?.running
                       ? 'bg-status-ok shadow-[0_0_0_3px_color-mix(in_oklab,var(--status-ok)_16%,transparent)]'
                       : 'bg-muted-foreground/40 shadow-none'
@@ -1111,9 +1093,9 @@ function MainControlWindow({
               data-testid="quick-switcher-trigger"
               onClick={() => setQuickOpen(true)}
             >
-              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} className="size-3.5" />
+              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} className="size-4" />
               <span className="hidden sm:inline">{t('nav.search')}</span>
-              <span className="hidden font-mono text-[10px] text-muted-foreground sm:inline">
+              <span className="hidden font-mono text-2xs text-muted-foreground sm:inline">
                 {isMacPlatform ? '⌘K' : 'Ctrl+K'}
               </span>
             </Button>
@@ -1137,7 +1119,7 @@ function MainControlWindow({
                     />
                   }
                 >
-                  <HugeiconsIcon icon={AppWindowIcon} strokeWidth={2} className="size-3.5" />
+                  <HugeiconsIcon icon={AppWindowIcon} strokeWidth={2} className="size-4" />
                   <span className="tabular-nums">
                     {openWindowCount}{' '}
                     {openWindowCount === 1 ? t('nav.open_window_one') : t('nav.open_window_many')}
@@ -1161,7 +1143,7 @@ function MainControlWindow({
                         <span className="truncate font-medium text-foreground">
                           {st?.name || id}
                         </span>
-                        <span className="font-mono text-[10px] text-muted-foreground">
+                        <span className="font-mono text-2xs text-muted-foreground">
                           {st ? getRuntimeMeta(st.runtime, t).label : ''}
                         </span>
                       </DropdownMenuItem>
@@ -1222,10 +1204,10 @@ function MainControlWindow({
                 </div>
                 <div className="flex flex-col divide-y divide-border/70">
                   <div className="flex items-center gap-4 py-3">
-                    <Skeleton className="h-3.5 w-32" />
-                    <Skeleton className="h-3.5 w-20" />
-                    <Skeleton className="h-3.5 w-44" />
-                    <Skeleton className="ml-auto h-3.5 w-20" />
+                    <Skeleton className="h-4 w-32" />
+                    <Skeleton className="h-4 w-20" />
+                    <Skeleton className="h-4 w-44" />
+                    <Skeleton className="ml-auto h-4 w-20" />
                   </div>
                   {Array.from({ length: 4 }, (_, i) => (
                     <div key={i} className="flex items-center gap-4 py-3">
@@ -1704,7 +1686,7 @@ function SessionTokenGuide({
               as="pre"
               orientation="horizontal"
               className="rounded-md border border-border bg-muted/40"
-              viewportClassName="p-3 pb-4 font-mono text-[11px] text-foreground"
+              viewportClassName="p-3 pb-4 font-mono text-caption text-foreground"
               padContent={false}
             >
               ./bin/noone-desktop -headless -workspace /tmp/noone-ws -static-dir frontend/dist

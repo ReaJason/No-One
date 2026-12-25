@@ -114,11 +114,11 @@ export function UpdateHeaderButton({ currentVersion, beforeRestart }: Props) {
           <Spinner />
         ) : (
           <>
-            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-ok" />
+            <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-ok" />
             <HugeiconsIcon
               icon={Download01Icon}
               strokeWidth={2}
-              className="size-3.5 text-status-ok"
+              className="size-4 text-status-ok"
             />
           </>
         )}

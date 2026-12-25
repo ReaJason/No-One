@@ -12,6 +12,7 @@ import {
 import { cn } from 'cn';
 
 import { Button } from '@/components/ui/button';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { TooltipLabel } from '@/components/ui/tooltip';
 import { useI18n } from '@/lib/i18n';
@@ -282,14 +283,14 @@ const NotificationAvatar: React.FC<{ item: AppNotification }> = ({ item }) => {
         src={item.imageUrl}
         alt=""
         onError={() => setImgFailed(true)}
-        className="size-8 shrink-0 rounded-[var(--radius-lg)] object-cover ring-1 ring-border/60"
+        className="size-8 shrink-0 rounded-md object-cover ring-1 ring-border/60"
       />
     );
   }
 
   if (item.avatarText) {
     return (
-      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-[var(--radius-lg)] bg-primary/12 font-mono text-xs font-semibold text-primary">
+      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-primary/12 font-mono text-xs font-semibold text-primary">
         {item.avatarText.slice(0, 2).toUpperCase()}
       </span>
     );
@@ -297,27 +298,27 @@ const NotificationAvatar: React.FC<{ item: AppNotification }> = ({ item }) => {
 
   if (item.tone === 'error') {
     return (
-      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-[var(--radius-lg)] bg-destructive/12 text-destructive">
+      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-destructive/12 text-destructive">
         <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} className="size-4" />
       </span>
     );
   }
   if (item.tone === 'warning') {
     return (
-      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-[var(--radius-lg)] bg-status-warn/14 text-status-warn">
+      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-status-warn/14 text-status-warn">
         <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-4" />
       </span>
     );
   }
   if (item.tone === 'success') {
     return (
-      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-[var(--radius-lg)] bg-status-ok/14 text-status-ok">
+      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-status-ok/14 text-status-ok">
         <HugeiconsIcon icon={CheckmarkCircle02Icon} strokeWidth={2} className="size-4" />
       </span>
     );
   }
   return (
-    <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-[var(--radius-lg)] bg-primary/12 text-primary">
+    <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
       <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={2} className="size-4" />
     </span>
   );
@@ -470,8 +471,10 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
       )}
     >
       {/* macOS-style top-left close button on pointer hover / focus-within */}
-      <button
+      <Button
         type="button"
+        variant="outline"
+        size="icon-xs"
         aria-label={t('notif.close_aria')}
         data-testid={`notification-close-${item.id}`}
         onClick={(e) => {
@@ -479,14 +482,14 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
           dismissNotificationFromScreen(item.id);
         }}
         className={cn(
-          'absolute -top-2 -left-2 z-20 inline-flex size-6 cursor-pointer items-center justify-center rounded-[var(--toast-inner-control-radius)] border border-border bg-popover text-muted-foreground shadow-sm transition-opacity duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          'absolute -top-2 -left-2 z-20 bg-popover text-muted-foreground shadow-sm transition-opacity duration-150 hover:bg-muted hover:text-foreground focus-visible:opacity-100',
           hovered || expanded ? 'opacity-100' : 'pointer-events-none opacity-0'
         )}
       >
-        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2.2} className="size-3" />
-      </button>
+        <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
+      </Button>
 
-      <div className="h-full overflow-hidden rounded-[var(--notif-radius)]">
+      <div className="h-full overflow-hidden rounded-3xl">
         <div
           ref={innerRef}
           className={cn(
@@ -498,14 +501,14 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
             <NotificationAvatar item={item} />
             <div className="flex min-w-0 flex-1 flex-col gap-1">
               <div className="flex items-baseline justify-between gap-2">
-                <span className="truncate text-[14px] leading-5 font-semibold text-popover-foreground">
+                <span className="truncate text-sm leading-5 font-semibold text-popover-foreground">
                   {item.title}
                 </span>
-                <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                <span className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground">
                   {formatNotifTimestamp(item.createdAt, locale, t('notif.just_now'))}
                 </span>
               </div>
-              <p className="line-clamp-3 text-[13px] leading-5 text-muted-foreground break-words">
+              <p className="line-clamp-3 text-xs leading-5 text-muted-foreground break-words">
                 {item.body}
               </p>
             </div>
@@ -514,23 +517,19 @@ const NotificationStackCard: React.FC<StackCardProps> = ({
           {sortedActions.length > 0 && (
             <div className="flex items-center justify-end gap-2">
               {sortedActions.map((act, idx) => (
-                <button
+                <Button
                   key={`${act.label}-${idx}`}
                   type="button"
+                  size="default"
+                  variant={act.primary ? 'default' : 'outline'}
                   data-testid={act.testId}
                   onClick={(e) => {
                     e.stopPropagation();
                     void triggerNotificationAction(item.id, act);
                   }}
-                  className={cn(
-                    'inline-flex h-8 cursor-pointer items-center justify-center rounded-[var(--radius-lg)] px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                    act.primary
-                      ? 'bg-primary text-primary-foreground hover:bg-primary/90'
-                      : 'border border-border bg-background/70 text-foreground hover:bg-muted'
-                  )}
                 >
                   {act.label}
-                </button>
+                </Button>
               ))}
             </div>
           )}
@@ -647,17 +646,19 @@ export const NotificationHost: React.FC = () => {
 
             {expanded && shown.length > 1 && (
               <div className="flex justify-end pt-1">
-                <button
+                <Button
                   type="button"
+                  size="sm"
+                  variant="outline"
                   data-testid="notification-clear-all-btn"
                   onClick={() => {
                     clearScreenNotifications();
                     setExpanded(false);
                   }}
-                  className="inline-flex h-7 cursor-pointer items-center rounded-[var(--radius-xl)] border border-border bg-popover/95 px-3 text-xs font-medium text-muted-foreground shadow-sm transition-colors hover:bg-muted hover:text-foreground"
+                  className="bg-popover/95 text-muted-foreground shadow-sm"
                 >
                   {t('notif.clear_all')}
-                </button>
+                </Button>
               </div>
             )}
           </div>
@@ -676,27 +677,6 @@ export const NotificationBell: React.FC = () => {
     if (typeof Notification === 'undefined') return 'unsupported';
     return Notification.permission;
   });
-  const containerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
 
   async function handleRequestDesktopPermission() {
     if (typeof Notification === 'undefined') return;
@@ -709,159 +689,168 @@ export const NotificationBell: React.FC = () => {
   }
 
   return (
-    <div className="relative" ref={containerRef}>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) {
+          markAllNotificationsRead();
+        }
+      }}
+    >
       <TooltipLabel content={t('notif.bell_aria')} side="bottom">
-        <button
-          type="button"
-          aria-label={t('notif.bell_aria')}
-          aria-expanded={open}
-          data-testid="notification-bell-btn"
-          onClick={() => {
-            const next = !open;
-            setOpen(next);
-            if (next) {
-              markAllNotificationsRead();
-            }
-          }}
-          className="window-no-drag relative inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        <PopoverTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('notif.bell_aria')}
+              data-testid="notification-bell-btn"
+              className="window-no-drag relative text-muted-foreground hover:text-foreground"
+            />
+          }
         >
           <HugeiconsIcon icon={BellIcon} strokeWidth={2} className="size-4" />
           {waitingCount > 0 && (
             <span
               data-testid="notification-bell-count"
-              className="absolute -top-0.5 -right-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] font-semibold tabular-nums text-primary-foreground"
+              className="absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-2xs font-semibold tabular-nums text-primary-foreground"
             >
               {waitingCount > 99 ? '99+' : waitingCount}
             </span>
           )}
-        </button>
+        </PopoverTrigger>
       </TooltipLabel>
 
-      {open && (
-        <div
-          data-testid="notification-inbox"
-          className="window-no-drag absolute right-0 z-40 mt-2 flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[var(--radius-3xl)] border border-border bg-popover text-popover-foreground shadow-xl"
-        >
-          <div className="flex items-center justify-between border-b border-border/80 px-4 py-3">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-semibold text-foreground">{t('notif.title')}</span>
-              {waitingCount > 0 && (
-                <span className="rounded-full bg-primary/12 px-2 py-1 font-mono text-[10px] leading-none font-semibold tabular-nums text-primary">
-                  {waitingCount}
-                </span>
-              )}
-            </div>
-            <div className="flex items-center gap-1">
-              {items.some((item) => !item.requiresDecision || item.handled) && (
-                <Button type="button" size="xs" variant="ghost" onClick={clearHandledNotifications}>
-                  {t('notif.clear_handled')}
-                </Button>
-              )}
-            </div>
+      <PopoverContent
+        align="end"
+        side="bottom"
+        sideOffset={4}
+        data-testid="notification-inbox"
+        className="window-no-drag flex w-[360px] max-w-[calc(100vw-32px)] flex-col overflow-hidden p-0 shadow-xl"
+      >
+        <div className="flex items-center justify-between border-b border-border/80 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-semibold text-foreground">{t('notif.title')}</span>
+            {waitingCount > 0 && (
+              <span className="rounded-full bg-primary/12 px-2 py-1 font-mono text-2xs leading-none font-semibold tabular-nums text-primary">
+                {waitingCount}
+              </span>
+            )}
           </div>
+          <div className="flex items-center gap-1">
+            {items.some((item) => !item.requiresDecision || item.handled) && (
+              <Button type="button" size="xs" variant="ghost" onClick={clearHandledNotifications}>
+                {t('notif.clear_handled')}
+              </Button>
+            )}
+          </div>
+        </div>
 
-          <ScrollArea className="max-h-80" variant="menu">
-            {items.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
-                <HugeiconsIcon icon={BellIcon} strokeWidth={1.6} className="size-5 opacity-40" />
-                <span>{t('notif.empty')}</span>
-              </div>
-            ) : (
-              <ul className="divide-y divide-border/60">
-                {items.map((item) => {
-                  const needsAction = item.requiresDecision && !item.handled;
-                  const sortedActions = [...item.actions].sort(
-                    (a, b) => Number(Boolean(a.primary)) - Number(Boolean(b.primary))
-                  );
-                  return (
-                    <li
-                      key={item.id}
-                      data-testid={`notification-inbox-item-${item.id}`}
-                      className={cn(
-                        'flex flex-col gap-3 px-4 py-3 transition-colors hover:bg-muted/35',
-                        needsAction && 'bg-primary/[0.03]'
-                      )}
-                    >
-                      <div className="flex items-start gap-3">
-                        <NotificationAvatar item={item} />
-                        <div className="flex min-w-0 flex-1 flex-col gap-1">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="truncate text-[13px] font-semibold text-foreground">
-                              {item.title}
-                            </span>
-                            <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground">
-                              {formatNotifTimestamp(item.createdAt, locale, t('notif.just_now'))}
-                            </span>
-                          </div>
-                          <p className="line-clamp-3 text-xs leading-relaxed text-muted-foreground break-words">
-                            {item.body}
-                          </p>
-                          {needsAction && (
-                            <span className="mt-1 inline-flex w-fit items-center rounded-sm bg-status-warn/15 px-2 py-1 text-[10px] leading-none font-medium text-status-warn">
-                              {t('notif.needs_action')}
-                            </span>
-                          )}
+        <ScrollArea className="max-h-80" variant="menu">
+          {items.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+              <HugeiconsIcon icon={BellIcon} strokeWidth={1.6} className="size-5 opacity-40" />
+              <span>{t('notif.empty')}</span>
+            </div>
+          ) : (
+            <ul className="divide-y divide-border/60">
+              {items.map((item) => {
+                const needsAction = item.requiresDecision && !item.handled;
+                const sortedActions = [...item.actions].sort(
+                  (a, b) => Number(Boolean(a.primary)) - Number(Boolean(b.primary))
+                );
+                return (
+                  <li
+                    key={item.id}
+                    data-testid={`notification-inbox-item-${item.id}`}
+                    className={cn(
+                      'flex flex-col gap-3 p-4 transition-colors hover:bg-muted/35',
+                      needsAction && 'bg-primary/[0.03]'
+                    )}
+                  >
+                    <div className="flex items-start gap-3">
+                      <NotificationAvatar item={item} />
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-xs font-semibold text-foreground">
+                            {item.title}
+                          </span>
+                          <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
+                            {formatNotifTimestamp(item.createdAt, locale, t('notif.just_now'))}
+                          </span>
                         </div>
-                        {!needsAction && (
-                          <button
-                            type="button"
-                            aria-label={t('notif.close_aria')}
-                            onClick={() => removeNotification(item.id)}
-                            className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-                          >
-                            <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
-                          </button>
+                        <p className="line-clamp-3 text-xs leading-relaxed text-muted-foreground break-words">
+                          {item.body}
+                        </p>
+                        {needsAction && (
+                          <span className="mt-1 inline-flex w-fit items-center rounded-sm bg-status-warn-subtle px-2 py-1 text-2xs leading-none font-medium text-status-warn-fg">
+                            {t('notif.needs_action')}
+                          </span>
                         )}
                       </div>
-
-                      {sortedActions.length > 0 && (
-                        <div className="flex items-center justify-end gap-2">
-                          {sortedActions.map((act, idx) => (
-                            <Button
-                              key={`${act.label}-${idx}`}
-                              type="button"
-                              size="xs"
-                              variant={act.primary ? 'default' : 'outline'}
-                              onClick={() => {
-                                setOpen(false);
-                                void triggerNotificationAction(item.id, act);
-                              }}
-                            >
-                              {act.label}
-                            </Button>
-                          ))}
-                        </div>
+                      {!needsAction && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={t('notif.close_aria')}
+                          onClick={() => removeNotification(item.id)}
+                          className="text-muted-foreground"
+                        >
+                          <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
+                        </Button>
                       )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </ScrollArea>
+                    </div>
 
-          {permState !== 'unsupported' && (
-            <div className="flex items-center justify-between border-t border-border/80 bg-muted/20 px-4 py-2 text-[11px] text-muted-foreground">
-              {permState === 'granted' ? (
-                <span>{t('notif.desktop_enabled')}</span>
-              ) : permState === 'denied' ? (
-                <span>{t('notif.desktop_blocked')}</span>
-              ) : (
-                <>
-                  <span>{t('notif.enable_desktop')}</span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => void handleRequestDesktopPermission()}
-                  >
-                    {t('notif.enable_btn')}
-                  </Button>
-                </>
-              )}
-            </div>
+                    {sortedActions.length > 0 && (
+                      <div className="flex items-center justify-end gap-2">
+                        {sortedActions.map((act, idx) => (
+                          <Button
+                            key={`${act.label}-${idx}`}
+                            type="button"
+                            size="xs"
+                            variant={act.primary ? 'default' : 'outline'}
+                            onClick={() => {
+                              setOpen(false);
+                              void triggerNotificationAction(item.id, act);
+                            }}
+                          >
+                            {act.label}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
           )}
-        </div>
-      )}
-    </div>
+        </ScrollArea>
+
+        {permState !== 'unsupported' && (
+          <div className="flex items-center justify-between border-t border-border/80 bg-muted/20 px-4 py-2 text-caption text-muted-foreground">
+            {permState === 'granted' ? (
+              <span>{t('notif.desktop_enabled')}</span>
+            ) : permState === 'denied' ? (
+              <span>{t('notif.desktop_blocked')}</span>
+            ) : (
+              <>
+                <span>{t('notif.enable_desktop')}</span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => void handleRequestDesktopPermission()}
+                >
+                  {t('notif.enable_btn')}
+                </Button>
+              </>
+            )}
+          </div>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 };

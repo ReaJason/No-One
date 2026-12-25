@@ -51,17 +51,17 @@ interface Props {
 }
 
 const STATUS_BADGE_CLASS: Record<string, string> = {
-  queued: 'border-primary/30 bg-primary/10 text-primary',
-  running: 'border-status-ok/30 bg-status-ok/10 text-status-ok',
-  completed: 'border-status-ok/30 bg-status-ok/15 text-status-ok',
-  failed: 'border-destructive/30 bg-destructive/10 text-destructive',
-  canceling: 'border-status-warn/30 bg-status-warn/10 text-status-warn',
+  queued: 'border-status-info-border bg-status-info-subtle text-status-info-fg',
+  running: 'border-status-ok-border bg-status-ok-subtle text-status-ok-fg',
+  completed: 'border-status-ok-border bg-status-ok-subtle text-status-ok-fg',
+  failed: 'border-status-danger-border bg-status-danger-subtle text-status-danger-fg',
+  canceling: 'border-status-warn-border bg-status-warn-subtle text-status-warn-fg',
   canceled: 'border-border bg-muted text-muted-foreground',
 };
 
 const PROGRESS_INDICATOR_CLASS: Record<string, string> = {
   completed: 'bg-status-ok',
-  failed: 'bg-destructive',
+  failed: 'bg-status-danger',
   canceled: 'bg-muted-foreground/50',
 };
 
@@ -108,7 +108,7 @@ export const HttpDownloadTaskList: React.FC<Props> = ({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h4 className="text-xs font-semibold text-foreground">{t('httpdl.summary_title')}</h4>
-          {loading && <Spinner className="size-3.5 text-muted-foreground" />}
+          {loading && <Spinner className="size-4 text-muted-foreground" />}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <NativeSelect
@@ -164,7 +164,7 @@ export const HttpDownloadTaskList: React.FC<Props> = ({
             data-testid={`httpdl-summary-${item.key}`}
             className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/20 px-2 py-1"
           >
-            <span className="text-[11px] text-muted-foreground">{t(item.labelKey)}</span>
+            <span className="text-caption text-muted-foreground">{t(item.labelKey)}</span>
             <span className="font-mono text-xs font-semibold tabular-nums text-foreground">
               {item.value}
             </span>
@@ -174,7 +174,7 @@ export const HttpDownloadTaskList: React.FC<Props> = ({
 
       <div className="flex items-center justify-between gap-2">
         <h4 className="text-xs font-semibold text-foreground">{t('httpdl.tasks_title')}</h4>
-        <span className="font-mono text-[11px] text-muted-foreground">
+        <span className="font-mono text-caption text-muted-foreground">
           {t('httpdl.tasks_count', { shown: tasks.length, total: summary.total })}
         </span>
       </div>
@@ -205,7 +205,7 @@ export const HttpDownloadTaskList: React.FC<Props> = ({
                 key={task.id}
                 data-testid={`httpdl-task-${task.id}`}
                 className={cn(
-                  'flex flex-col gap-2 rounded-xl border bg-card p-3',
+                  'flex flex-col gap-2 rounded-2xl border bg-card p-3',
                   selected ? 'border-primary/60 ring-1 ring-primary/25' : 'border-border/70'
                 )}
               >
@@ -218,14 +218,14 @@ export const HttpDownloadTaskList: React.FC<Props> = ({
                     >
                       {t(HTTP_DOWNLOAD_STATUS_LABEL_KEYS[task.status] ?? 'httpdl.status_failed')}
                     </Badge>
-                    <code className="font-mono text-[11px] text-muted-foreground">{task.id}</code>
-                    <span className="font-mono text-[10px] text-muted-foreground">
+                    <code className="font-mono text-caption text-muted-foreground">{task.id}</code>
+                    <span className="font-mono text-2xs text-muted-foreground">
                       {task.mode === 'background'
                         ? t('httpdl.mode_background')
                         : t('httpdl.mode_chunked')}
                     </span>
                     {task.http_status ? (
-                      <span className="font-mono text-[10px] text-muted-foreground">
+                      <span className="font-mono text-2xs text-muted-foreground">
                         {t('httpdl.http_status')} {task.http_status}
                       </span>
                     ) : null}
@@ -243,11 +243,11 @@ export const HttpDownloadTaskList: React.FC<Props> = ({
                 </div>
 
                 <div className="flex min-w-0 flex-col gap-1">
-                  <code className="break-all font-mono text-[11px] text-foreground">
+                  <code className="break-all font-mono text-caption text-foreground">
                     {destPath || '-'}
                   </code>
                   {task.final_url && (
-                    <span className="break-all text-[11px] text-muted-foreground">
+                    <span className="break-all text-caption text-muted-foreground">
                       {task.final_url}
                     </span>
                   )}
@@ -259,7 +259,7 @@ export const HttpDownloadTaskList: React.FC<Props> = ({
                   indicatorClassName={PROGRESS_INDICATOR_CLASS[task.status] ?? 'bg-primary'}
                 />
 
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-caption tabular-nums text-muted-foreground">
                   <span>
                     {formatBytes(task.bytes_downloaded)} /{' '}
                     {task.total_bytes_known
@@ -282,7 +282,7 @@ export const HttpDownloadTaskList: React.FC<Props> = ({
 
                 {(task.error_code || task.error_message) && (
                   <div
-                    className="rounded-md border border-destructive/25 bg-destructive/5 px-2 py-1 text-[11px] text-destructive"
+                    className="rounded-lg border border-status-danger-border bg-status-danger-subtle px-2 py-1 text-caption text-status-danger-fg"
                     data-testid={`httpdl-error-${task.id}`}
                   >
                     {task.error_code && <span className="font-medium">{errorText(task)}</span>}

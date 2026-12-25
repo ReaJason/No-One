@@ -82,7 +82,7 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
       >
         <span
           className={cn(
-            'min-w-14 w-fit shrink-0 whitespace-nowrap rounded-sm px-2 py-1 text-center font-mono text-[10px] font-medium',
+            'min-w-14 w-fit shrink-0 whitespace-nowrap rounded-sm px-2 py-1 text-center font-mono text-2xs font-medium',
             effectiveError
               ? 'bg-destructive/15 text-destructive'
               : item.action === 'exec'
@@ -100,13 +100,13 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
               {item.plugin_id}
             </code>
             {item.plugin_ver && (
-              <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <span className="shrink-0 font-mono text-caption text-muted-foreground">
                 v{item.plugin_ver}
               </span>
             )}
             <span
               className={cn(
-                'hidden min-w-0 flex-1 truncate text-right text-[11px] sm:block',
+                'hidden min-w-0 flex-1 truncate text-right text-caption sm:block',
                 effectiveError ? 'text-destructive' : 'text-muted-foreground'
               )}
             >
@@ -115,18 +115,18 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
           </span>
           <span
             className={cn(
-              'mt-1 block truncate text-[11px] sm:hidden',
+              'mt-1 block truncate text-caption sm:hidden',
               effectiveError ? 'text-destructive' : 'text-muted-foreground'
             )}
           >
             {summary}
           </span>
         </span>
-        <span className="flex shrink-0 items-center gap-3 font-mono text-[11px] text-muted-foreground">
+        <span className="flex shrink-0 items-center gap-3 font-mono text-caption text-muted-foreground">
           <span
             data-testid="plugins-history-status"
             className={cn(
-              'hidden rounded-sm px-2 py-1 text-[10px] sm:inline',
+              'hidden rounded-sm px-2 py-1 text-2xs sm:inline',
               effectiveError
                 ? 'bg-destructive/15 text-destructive'
                 : 'bg-status-ok/15 text-status-ok'
@@ -143,7 +143,7 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
           <HugeiconsIcon
             icon={expanded ? ArrowDown01Icon : ArrowRight01Icon}
             strokeWidth={2}
-            className="size-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
+            className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
           />
         )}
       </button>
@@ -166,14 +166,14 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
           )}
           {request && (
             <div className="flex min-w-0 flex-col gap-1">
-              <span className="text-[11px] font-medium text-muted-foreground">
+              <span className="text-caption font-medium text-muted-foreground">
                 {t('plugins.history_request')}
               </span>
               <ScrollArea
                 as="pre"
                 orientation="both"
                 className="max-h-56 rounded-md bg-muted/30"
-                viewportClassName="noone-log-text p-3 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere text-foreground"
+                viewportClassName="noone-log-text p-3 pr-4 pb-4 text-caption whitespace-pre-wrap wrap-anywhere text-foreground"
                 padContent={false}
               >
                 {JSON.stringify(request, null, 2)}
@@ -183,14 +183,14 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
 
           {item.error_message ? (
             <div className="flex min-w-0 flex-col gap-1">
-              <span className="text-[11px] font-medium text-destructive">
+              <span className="text-caption font-medium text-destructive">
                 {t('plugins.history_error')}
               </span>
               <ScrollArea
                 as="pre"
                 orientation="both"
                 className="max-h-56 rounded-md bg-destructive/10"
-                viewportClassName="noone-log-text p-3 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere text-destructive"
+                viewportClassName="noone-log-text p-3 pr-4 pb-4 text-caption whitespace-pre-wrap wrap-anywhere text-destructive"
                 padContent={false}
               >
                 {item.error_message}
@@ -201,7 +201,7 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
               <div className="flex min-w-0 flex-col gap-1">
                 <span
                   className={cn(
-                    'text-[11px] font-medium',
+                    'text-caption font-medium',
                     !resultStatus.ok ? 'text-destructive' : 'text-muted-foreground'
                   )}
                 >
@@ -215,7 +215,7 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
                     !resultStatus.ok ? 'bg-destructive/10' : 'bg-muted/30'
                   )}
                   viewportClassName={cn(
-                    'noone-log-text p-3 pr-4 pb-4 text-[11px] whitespace-pre-wrap wrap-anywhere',
+                    'noone-log-text p-3 pr-4 pb-4 text-caption whitespace-pre-wrap wrap-anywhere',
                     !resultStatus.ok ? 'text-destructive' : 'text-foreground'
                   )}
                   padContent={false}

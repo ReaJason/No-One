@@ -79,6 +79,11 @@ export const DatabaseSqlEditor: React.FC<Props> = ({
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.currentTarget.blur();
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -93,6 +98,42 @@ export const DatabaseSqlEditor: React.FC<Props> = ({
         const ta = e.currentTarget;
         const start = ta.selectionStart;
         const end = ta.selectionEnd;
+
+        if (e.shiftKey) {
+          const lineStart = value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+          const lineEndIdx = value.indexOf('\n', end);
+          const blockEnd = lineEndIdx === -1 ? value.length : lineEndIdx;
+          const block = value.slice(lineStart, blockEnd);
+          const lines = block.split('\n');
+
+          let firstLineRemoved = 0;
+          let totalRemoved = 0;
+          const outdentedLines = lines.map((line, idx) => {
+            let removeCount = 0;
+            if (line.startsWith('  ')) {
+              removeCount = 2;
+            } else if (line.startsWith('\t') || line.startsWith(' ')) {
+              removeCount = 1;
+            }
+            if (idx === 0) firstLineRemoved = removeCount;
+            totalRemoved += removeCount;
+            return line.slice(removeCount);
+          });
+
+          if (totalRemoved === 0) return;
+
+          const next = `${value.slice(0, lineStart)}${outdentedLines.join('\n')}${value.slice(blockEnd)}`;
+          const nextStart = Math.max(lineStart, start - firstLineRemoved);
+          const nextEnd = Math.max(nextStart, end - totalRemoved);
+          onChange(next);
+          window.requestAnimationFrame(() => {
+            ta.selectionStart = nextStart;
+            ta.selectionEnd = nextEnd;
+            onCursorChange(nextStart, nextStart, nextEnd);
+          });
+          return;
+        }
+
         const next = `${value.slice(0, start)}  ${value.slice(end)}`;
         onChange(next);
         window.requestAnimationFrame(() => {
@@ -117,7 +158,7 @@ export const DatabaseSqlEditor: React.FC<Props> = ({
       <div
         ref={gutterRef}
         aria-hidden="true"
-        className="w-12 shrink-0 overflow-hidden border-r border-border/70 bg-muted/20 pt-3 pr-2 pb-4 text-right text-[11px] tabular-nums text-muted-foreground/70 select-none"
+        className="w-12 shrink-0 overflow-hidden border-r border-border/70 bg-muted/20 pt-3 pr-2 pb-4 text-right text-caption tabular-nums text-muted-foreground/70 select-none"
       >
         {Array.from({ length: lineCount }, (_, idx) => {
           const lineNum = idx + 1;

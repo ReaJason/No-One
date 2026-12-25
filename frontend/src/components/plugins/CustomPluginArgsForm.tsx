@@ -100,7 +100,7 @@ export const CustomPluginArgsForm: React.FC<Props> = ({ disabled, executing, onE
                 aria-label={t('common.delete')}
                 onClick={() => setRows((prev) => prev.filter((item) => item.id !== row.id))}
               >
-                <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} className="size-3.5" />
+                <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} className="size-4" />
               </Button>
             </div>
           ))

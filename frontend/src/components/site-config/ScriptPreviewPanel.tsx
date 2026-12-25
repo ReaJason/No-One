@@ -50,6 +50,7 @@ function decodedBase64ByteLength(b64: string): number {
 
 interface Props {
   isEdit: boolean;
+  embedded?: boolean;
   localSite: Site | null;
   runtime: RuntimeType;
   runtimeFilename: string;
@@ -95,6 +96,7 @@ interface Props {
 
 export const ScriptPreviewPanel: React.FC<Props> = ({
   isEdit,
+  embedded = false,
   localSite,
   runtime,
   runtimeFilename,
@@ -156,20 +158,11 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
     isEdit && activeSiteHash && compiledHash && activeSiteHash !== compiledHash
   );
 
-  return (
-    <ScrollArea
-      className="lg:col-span-6 lg:min-h-0"
-      viewportClassName="flex flex-col gap-3 lg:pr-4"
-      viewportProps={{ 'data-testid': 'create-site-script-panel' }}
-      padContent={false}
-    >
+  const panelBody = (
+    <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-2 text-xs font-semibold text-foreground">
-          <HugeiconsIcon
-            icon={CodeIcon}
-            strokeWidth={2}
-            className="size-3.5 text-muted-foreground"
-          />
+          <HugeiconsIcon icon={CodeIcon} strokeWidth={2} className="size-4 text-muted-foreground" />
           {t('modal.connector_script')}
           {compiledHash && (
             <TooltipLabel
@@ -178,7 +171,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
             >
               <span
                 tabIndex={0}
-                className="rounded-sm bg-primary/10 px-2 py-1 font-mono text-[10px] font-normal text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                className="rounded-sm bg-primary/10 px-2 py-1 font-mono text-2xs font-normal text-primary outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
                 data-testid="script-contract-hash"
               >
                 {t('tp.script_hash_label')} {shortContractHash(compiledHash)}
@@ -248,7 +241,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
       {/* Edit mode: explicit Online Connection Profile vs. Target Script Profile comparison & two-step sync */}
       {isEdit && localSite && (
         <div
-          className="flex flex-col gap-2 rounded-2xl border border-border/70 bg-muted/20 p-3 text-[11px]"
+          className="flex flex-col gap-2 rounded-2xl border border-border/70 bg-muted/20 p-3 text-caption"
           data-testid="edit-script-profile-status"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -267,20 +260,20 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div className="flex flex-col gap-1 rounded-md bg-background/60 px-2 py-1">
-              <span className="text-[10px] text-muted-foreground">{t('tp.online_label')}</span>
+              <span className="text-2xs text-muted-foreground">{t('tp.online_label')}</span>
               <span className="truncate font-medium text-foreground">
                 {activeSiteProfileName || '-'}
               </span>
-              <span className="font-mono text-[10px] text-muted-foreground">
+              <span className="font-mono text-2xs text-muted-foreground">
                 {activeSiteHash ? shortContractHash(activeSiteHash) : '-'}
               </span>
             </div>
             <div className="flex flex-col gap-1 rounded-md bg-background/60 px-2 py-1">
-              <span className="text-[10px] text-muted-foreground">{t('tp.target_label')}</span>
+              <span className="text-2xs text-muted-foreground">{t('tp.target_label')}</span>
               <span className="truncate font-medium text-foreground">
                 {compiledProfileName || '-'}
               </span>
-              <span className="font-mono text-[10px] text-muted-foreground">
+              <span className="font-mono text-2xs text-muted-foreground">
                 {compiledHash ? shortContractHash(compiledHash) : '-'}
               </span>
             </div>
@@ -400,7 +393,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
         </div>
       ) : script ? (
         <div className="flex flex-1 flex-col gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-caption text-muted-foreground">
             <div className="flex flex-wrap items-center gap-3">
               <span className="font-medium text-foreground">{script.filename}</span>
               {script.target_tier && (
@@ -435,7 +428,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
                 <div className="flex items-center gap-2 font-sans">
                   <label
                     htmlFor="edit-script-profile-select"
-                    className="shrink-0 text-[11px] font-medium text-muted-foreground"
+                    className="shrink-0 text-caption font-medium text-muted-foreground"
                   >
                     {t('modal.script_profile_aria')}
                   </label>
@@ -444,7 +437,7 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
                     size="sm"
                     aria-label={t('modal.script_profile_aria')}
                     data-testid="script-profile-select"
-                    className="text-[11px]"
+                    className="text-caption"
                     value={scriptProfile || script.profile || script.available_profiles[0].id}
                     onChange={(e) => onChangeScriptProfile(e.target.value)}
                   >
@@ -472,14 +465,14 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
               <GuideStepsBox
                 text={script.deploy_guide}
                 testId="deploy-guide-box"
-                maxHeightClass="max-h-72"
+                maxHeightClass={embedded ? 'max-h-none' : 'max-h-72'}
               />
             </TabsContent>
             <TabsContent value="rollback" className="flex-1">
               <GuideStepsBox
                 text={script.rollback_guide}
                 testId="rollback-guide-box"
-                maxHeightClass="max-h-72"
+                maxHeightClass={embedded ? 'max-h-none' : 'max-h-72'}
               />
             </TabsContent>
           </Tabs>
@@ -494,6 +487,25 @@ export const ScriptPreviewPanel: React.FC<Props> = ({
           retrying={scriptLoading}
         />
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <div className="flex flex-col gap-3" data-testid="create-site-script-panel">
+        {panelBody}
+      </div>
+    );
+  }
+
+  return (
+    <ScrollArea
+      className="lg:col-span-6 lg:min-h-0"
+      viewportClassName="flex flex-col gap-3 lg:pr-4"
+      viewportProps={{ 'data-testid': 'create-site-script-panel' }}
+      padContent={false}
+    >
+      {panelBody}
     </ScrollArea>
   );
 };

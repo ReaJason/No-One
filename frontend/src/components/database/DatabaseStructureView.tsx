@@ -153,7 +153,7 @@ export const DatabaseStructureView: React.FC<Props> = ({
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold text-foreground">{t('db.struct_columns')}</h3>
-          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+          <span className="font-mono text-caption tabular-nums text-muted-foreground">
             {columns.length}
           </span>
         </div>
@@ -198,17 +198,17 @@ export const DatabaseStructureView: React.FC<Props> = ({
                   <TableCell>
                     <div className="flex flex-wrap items-center gap-1">
                       {col.primary_key && (
-                        <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
+                        <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
                           <span>PK</span>
                         </Badge>
                       )}
                       {col.foreign_key && (
-                        <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
+                        <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
                           <span>FK</span>
                         </Badge>
                       )}
                       {col.auto_increment && (
-                        <Badge variant="secondary" className="h-4 px-1 font-mono text-[10px]">
+                        <Badge variant="secondary" className="h-4 px-1 font-mono text-2xs">
                           <span>AUTO</span>
                         </Badge>
                       )}
@@ -227,7 +227,7 @@ export const DatabaseStructureView: React.FC<Props> = ({
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold text-foreground">{t('db.struct_indexes')}</h3>
-          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+          <span className="font-mono text-caption tabular-nums text-muted-foreground">
             {indexes.length}
           </span>
         </div>
@@ -254,17 +254,17 @@ export const DatabaseStructureView: React.FC<Props> = ({
                   <TableCell>
                     <div className="flex items-center gap-1">
                       {idx.primary && (
-                        <Badge variant="default" className="h-4 px-1 font-mono text-[10px]">
+                        <Badge variant="default" className="h-4 px-1 font-mono text-2xs">
                           <span>PRIMARY</span>
                         </Badge>
                       )}
                       {idx.unique && (
-                        <Badge variant="outline" className="h-4 px-1 font-mono text-[10px]">
+                        <Badge variant="outline" className="h-4 px-1 font-mono text-2xs">
                           <span>UNIQUE</span>
                         </Badge>
                       )}
                       {idx.type && (
-                        <Badge variant="secondary" className="h-4 px-1 font-mono text-[10px]">
+                        <Badge variant="secondary" className="h-4 px-1 font-mono text-2xs">
                           <span>{idx.type}</span>
                         </Badge>
                       )}
@@ -280,7 +280,7 @@ export const DatabaseStructureView: React.FC<Props> = ({
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-semibold text-foreground">{t('db.struct_constraints')}</h3>
-          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+          <span className="font-mono text-caption tabular-nums text-muted-foreground">
             {constraints.length}
           </span>
         </div>
@@ -321,7 +321,7 @@ export const DatabaseStructureView: React.FC<Props> = ({
         <section className="flex flex-col gap-2">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-semibold text-foreground">{t('db.struct_triggers')}</h3>
-            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+            <span className="font-mono text-caption tabular-nums text-muted-foreground">
               {triggers.length}
             </span>
           </div>

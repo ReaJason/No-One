@@ -52,7 +52,7 @@ export const TerminalIdentitySelector: React.FC<Props> = ({
               type="button"
               aria-label={`${t('priv.identity_route')}: ${selectedLabel}`}
               data-testid="privilege-identity-route"
-              className="inline-flex h-6 max-w-64 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 font-mono text-[11px] font-semibold transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 data-popup-open:bg-muted/60"
+              className="inline-flex h-6 max-w-64 shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 font-mono text-caption font-semibold transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 data-popup-open:bg-muted/60"
             />
           }
         >
@@ -62,7 +62,7 @@ export const TerminalIdentitySelector: React.FC<Props> = ({
       </TooltipLabel>
       <DropdownMenuContent align="start" className="min-w-64">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="px-2 py-1 text-[11px]">
+          <DropdownMenuLabel className="px-2 py-1 text-caption">
             {t('priv.identity_route')}
           </DropdownMenuLabel>
           <DropdownMenuRadioGroup
@@ -86,7 +86,7 @@ export const TerminalIdentitySelector: React.FC<Props> = ({
             >
               <span className="flex min-w-0 flex-col gap-1">
                 <span className="font-medium text-foreground">{t('priv.command_original')}</span>
-                <span className="max-w-52 truncate font-mono text-[10px] text-muted-foreground">
+                <span className="max-w-52 truncate font-mono text-2xs text-muted-foreground">
                   {originalLabel}
                 </span>
               </span>
@@ -99,7 +99,7 @@ export const TerminalIdentitySelector: React.FC<Props> = ({
             >
               <span className="flex min-w-0 flex-col gap-1">
                 <span className="font-medium text-foreground">{t('priv.command_elevated')}</span>
-                <span className="max-w-52 truncate font-mono text-[10px] text-muted-foreground">
+                <span className="max-w-52 truncate font-mono text-2xs text-muted-foreground">
                   {elevatedStatus}
                 </span>
               </span>

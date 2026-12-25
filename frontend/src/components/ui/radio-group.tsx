@@ -35,7 +35,7 @@ function RadioGroupItem<Value = string>({ className, ...props }: RadioPrimitive.
         data-slot="radio-group-indicator"
         className="flex items-center justify-center"
       >
-        <span className="size-1.5 rounded-full bg-current" />
+        <span className="size-2 rounded-full bg-current" />
       </RadioPrimitive.Indicator>
     </RadioPrimitive.Root>
   );
@@ -85,13 +85,13 @@ function RadioOption<Value = string>({
         {...props}
       >
         <div className="flex items-center justify-between gap-1">
-          <span className="truncate font-heading text-[11px] leading-4 font-semibold text-foreground group-data-checked/radio-card:text-primary">
+          <span className="truncate font-heading text-caption leading-4 font-semibold text-foreground group-data-checked/radio-card:text-primary">
             {label}
           </span>
           {badge}
         </div>
         {description && (
-          <p id={descId} className="truncate text-[10px] leading-4 text-muted-foreground">
+          <p id={descId} className="truncate text-2xs leading-4 text-muted-foreground">
             {description}
           </p>
         )}
@@ -119,7 +119,7 @@ function RadioOption<Value = string>({
               aria-hidden="true"
               className="flex size-4 shrink-0 items-center justify-center rounded-full border border-input transition-colors group-data-checked/radio-card:border-primary group-data-checked/radio-card:bg-primary group-data-checked/radio-card:text-primary-foreground"
             >
-              <span className="hidden size-1.5 rounded-full bg-current group-data-checked/radio-card:block" />
+              <span className="hidden size-2 rounded-full bg-current group-data-checked/radio-card:block" />
             </span>
             <span className="truncate font-heading text-xs font-semibold text-foreground">
               {label}
@@ -128,7 +128,7 @@ function RadioOption<Value = string>({
           {badge}
         </div>
         {description && (
-          <p id={descId} className="pl-6 text-[11px] leading-relaxed text-muted-foreground">
+          <p id={descId} className="pl-6 text-caption leading-relaxed text-muted-foreground">
             {description}
           </p>
         )}
@@ -158,7 +158,7 @@ function RadioOption<Value = string>({
           {badge}
         </div>
         {description && (
-          <span id={descId} className="text-[11px] leading-relaxed text-muted-foreground">
+          <span id={descId} className="text-caption leading-relaxed text-muted-foreground">
             {description}
           </span>
         )}

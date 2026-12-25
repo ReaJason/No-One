@@ -17,7 +17,7 @@ export function ToolPageHeader({ icon, title, subtitle, badges, actions }: ToolP
       <div className="min-w-0">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h2 className="flex items-center gap-2 font-heading text-base font-semibold tracking-tight text-foreground">
-            <HugeiconsIcon icon={icon} size={17} strokeWidth={2} className="text-primary" />
+            <HugeiconsIcon icon={icon} size={16} strokeWidth={2} className="text-primary" />
             <ZhHeadingText>{title}</ZhHeadingText>
           </h2>
           {badges}

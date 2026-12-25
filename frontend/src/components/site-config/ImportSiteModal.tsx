@@ -29,6 +29,7 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Spinner } from '@/components/ui/spinner';
+import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { TruncatedTooltip } from '@/components/ui/tooltip';
 import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
@@ -285,7 +286,7 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                     {t('import_site.paste_clipboard')}
                   </Button>
                 </div>
-                <textarea
+                <Textarea
                   id="import-site-links-textarea"
                   rows={4}
                   data-testid="import-site-textarea"
@@ -296,14 +297,14 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                     if (submitError) setSubmitError('');
                   }}
                   placeholder={t('import_site.input_placeholder')}
-                  className="min-h-24 w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs leading-relaxed text-foreground transition-colors outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 dark:bg-input/30"
+                  className="min-h-24 resize-y font-mono text-xs leading-relaxed"
                 />
               </Field>
             </FieldGroup>
 
             {showParsingSpinner && (
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Spinner className="size-3.5 text-primary" />
+                <Spinner className="size-4 text-primary" />
                 <span>{t('import_site.parsing')}</span>
               </div>
             )}
@@ -342,7 +343,7 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                       : t('import_site.preview_header_many', { valid: validItems.length })}
                   </span>
                   {invalidItems.length > 0 && (
-                    <span className="rounded-sm bg-destructive/15 px-2 py-1 text-[11px] font-medium text-destructive">
+                    <span className="rounded-sm bg-destructive/15 px-2 py-1 text-caption font-medium text-destructive">
                       {t('import_site.preview_invalid_badge', { count: invalidItems.length })}
                     </span>
                   )}
@@ -364,14 +365,14 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                           <div className="flex min-w-0 items-center gap-2">
                             <RuntimeIcon runtime={p.runtime} />
                             <span className="truncate font-medium text-foreground">{p.name}</span>
-                            <span className="text-[11px] text-muted-foreground">
+                            <span className="text-caption text-muted-foreground">
                               {rtMeta.label}
                             </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-1">
                             {item.clears_site_proxy && (
                               <span
-                                className="rounded-sm bg-status-warn/15 px-2 py-0 text-[10px] leading-4 font-medium text-status-warn"
+                                className="rounded-sm bg-status-warn/15 px-2 py-0 text-2xs leading-4 font-medium text-status-warn"
                                 data-testid={`import-clears-site-proxy-badge-${item.index}`}
                               >
                                 {t('import_site.clears_site_proxy_badge')}
@@ -379,7 +380,7 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                             )}
                             {item.conflict_site && (
                               <span
-                                className="rounded-sm bg-status-warn/15 px-2 py-0 text-[10px] leading-4 font-medium text-status-warn"
+                                className="rounded-sm bg-status-warn/15 px-2 py-0 text-2xs leading-4 font-medium text-status-warn"
                                 data-testid={`import-conflict-badge-${item.index}`}
                               >
                                 {item.conflict_site.same_credential
@@ -390,7 +391,7 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                               </span>
                             )}
                             {p.group_path && p.group_path.length > 0 && (
-                              <span className="rounded-sm bg-muted px-2 py-0 text-[10px] leading-4 text-muted-foreground">
+                              <span className="rounded-sm bg-muted px-2 py-0 text-2xs leading-4 text-muted-foreground">
                                 {t('import_site.source_group_badge', {
                                   path: p.group_path.join(' / '),
                                 })}
@@ -400,13 +401,13 @@ export const ImportSiteModal: React.FC<ImportSiteModalProps> = ({
                         </div>
 
                         <TruncatedTooltip
-                          className="font-mono text-[11px] text-muted-foreground"
+                          className="font-mono text-caption text-muted-foreground"
                           content={p.endpoint}
                         >
                           {p.endpoint}
                         </TruncatedTooltip>
 
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
                           <span className="font-mono text-foreground">
                             {item.traffic_profile_name || p.traffic_profile.name}
                             {item.contract_hash

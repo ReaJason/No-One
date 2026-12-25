@@ -12,7 +12,7 @@ interface Props {
 }
 
 const MetaRow: React.FC<{ label: string; value: string }> = ({ label, value }) => (
-  <div className="flex items-start justify-between gap-3 border-b border-border/50 py-1 text-[11px] last:border-b-0">
+  <div className="flex items-start justify-between gap-3 border-b border-border/50 py-1 text-caption last:border-b-0">
     <span className="shrink-0 text-muted-foreground">{label}</span>
     <span className="min-w-0 break-all text-right font-mono text-foreground select-text">
       {value}
@@ -22,11 +22,11 @@ const MetaRow: React.FC<{ label: string; value: string }> = ({ label, value }) =
 
 const PlainTextBlock: React.FC<{ label: string; value: string }> = ({ label, value }) => (
   <div className="flex flex-col gap-1">
-    <span className="text-[11px] text-muted-foreground">{label}</span>
+    <span className="text-caption text-muted-foreground">{label}</span>
     <ScrollArea
       as="pre"
       className="max-h-32 rounded-sm border border-border bg-muted/40"
-      viewportClassName="p-2 pr-4 font-mono text-[11px] whitespace-pre-wrap break-all text-foreground select-text"
+      viewportClassName="p-2 pr-4 font-mono text-caption whitespace-pre-wrap break-all text-foreground select-text"
       padContent={false}
     >
       {value}
@@ -55,11 +55,11 @@ export const PortScanEnhancedSections: React.FC<Props> = ({ result, t, className
   return (
     <div
       data-testid="portscan-enhanced-sections"
-      className={`flex shrink-0 flex-col gap-2 rounded-lg border border-border bg-card p-3 ${className ?? ''}`}
+      className={`flex shrink-0 flex-col gap-2 rounded-2xl border border-border bg-card p-3 ${className ?? ''}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold text-foreground">{t('portscan.enh_title')}</span>
-        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2 font-mono text-caption tabular-nums text-muted-foreground">
           <span>{`${t('portscan.enh_banners')}: ${banners.length}`}</span>
           <span>{`${t('portscan.enh_fingerprints')}: ${fingerprints.length}`}</span>
           <span>{`${t('portscan.enh_udp')}: ${udpProbes.length}`}</span>
@@ -67,7 +67,7 @@ export const PortScanEnhancedSections: React.FC<Props> = ({ result, t, className
       </div>
 
       {!hasAnySection ? (
-        <span className="text-[11px] text-muted-foreground">{t('portscan.enh_empty')}</span>
+        <span className="text-caption text-muted-foreground">{t('portscan.enh_empty')}</span>
       ) : (
         <ScrollArea
           orientation="both"
@@ -78,18 +78,18 @@ export const PortScanEnhancedSections: React.FC<Props> = ({ result, t, className
         >
           {showBanners && (
             <section className="flex flex-col gap-2" data-testid="portscan-enhanced-banners">
-              <div className="text-[11px] font-semibold text-foreground">
+              <div className="text-caption font-semibold text-foreground">
                 {`${t('portscan.enh_banners')} (${banners.length})`}
               </div>
               {banners.length === 0 ? (
-                <span className="text-[11px] text-muted-foreground">{t('common.none')}</span>
+                <span className="text-caption text-muted-foreground">{t('common.none')}</span>
               ) : (
                 banners.map((item) => (
                   <div
                     key={`banner-${item.port}`}
                     className="flex flex-col gap-2 rounded-md border border-border bg-background/50 p-2"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-caption text-foreground">
                       <span className="font-semibold">
                         {`${t('portscan.enh_port')} ${item.port}`}
                       </span>
@@ -124,18 +124,18 @@ export const PortScanEnhancedSections: React.FC<Props> = ({ result, t, className
 
           {showFingerprints && (
             <section className="flex flex-col gap-2" data-testid="portscan-enhanced-fingerprints">
-              <div className="text-[11px] font-semibold text-foreground">
+              <div className="text-caption font-semibold text-foreground">
                 {`${t('portscan.enh_fingerprints')} (${fingerprints.length})`}
               </div>
               {fingerprints.length === 0 ? (
-                <span className="text-[11px] text-muted-foreground">{t('common.none')}</span>
+                <span className="text-caption text-muted-foreground">{t('common.none')}</span>
               ) : (
                 fingerprints.map((item) => (
                   <div
                     key={`fp-${item.port}-${item.service}`}
                     className="flex flex-col gap-2 rounded-md border border-border bg-background/50 p-2"
                   >
-                    <div className="font-mono text-[11px] font-semibold text-foreground">
+                    <div className="font-mono text-caption font-semibold text-foreground">
                       {`${t('portscan.enh_port')} ${item.port}`}
                     </div>
                     <div className="flex flex-col">
@@ -163,24 +163,24 @@ export const PortScanEnhancedSections: React.FC<Props> = ({ result, t, className
           {showUDP && (
             <section className="flex flex-col gap-2" data-testid="portscan-enhanced-udp">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-foreground">
+                <span className="text-caption font-semibold text-foreground">
                   {`${t('portscan.enh_udp')} (${udpProbes.length})`}
                 </span>
                 {respondedPorts.length > 0 && (
-                  <span className="font-mono text-[11px] text-muted-foreground">
+                  <span className="font-mono text-caption text-muted-foreground">
                     {`${t('portscan.enh_responded_udp')}: ${respondedPorts.join(', ')}`}
                   </span>
                 )}
               </div>
               {udpProbes.length === 0 ? (
-                <span className="text-[11px] text-muted-foreground">{t('common.none')}</span>
+                <span className="text-caption text-muted-foreground">{t('common.none')}</span>
               ) : (
                 udpProbes.map((item) => (
                   <div
                     key={`udp-${item.host ?? ''}-${item.port}`}
                     className="flex flex-col gap-2 rounded-md border border-border bg-background/50 p-2"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-caption text-foreground">
                       <span className="font-semibold">
                         {`${t('portscan.enh_port')} ${item.port}`}
                       </span>

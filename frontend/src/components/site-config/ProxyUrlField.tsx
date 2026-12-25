@@ -42,7 +42,7 @@ export const ProxyUrlField: React.FC<ProxyUrlFieldProps> = ({
         {value.trim() && (
           <button
             type="button"
-            className="cursor-pointer text-[11px] text-muted-foreground transition-colors hover:text-foreground"
+            className="cursor-pointer text-caption text-muted-foreground transition-colors hover:text-foreground"
             data-testid="clear-site-proxy-btn"
             onClick={() => onChange('')}
           >
@@ -69,7 +69,7 @@ export const ProxyUrlField: React.FC<ProxyUrlFieldProps> = ({
           aria-label={t('modal.proxy_presets_aria')}
           data-testid="proxy-presets"
         >
-          <span className="text-[11px] text-muted-foreground">{t('modal.presets')}</span>
+          <span className="text-caption text-muted-foreground">{t('modal.presets')}</span>
           {presets.map((preset) => {
             const active = matchedPreset?.id === preset.id;
             const endpointBadge = formatProxyPresetEndpointBadge(preset.url);
@@ -81,14 +81,14 @@ export const ProxyUrlField: React.FC<ProxyUrlFieldProps> = ({
                   data-testid={`proxy-preset-${preset.id}`}
                   onClick={() => onChange(preset.url)}
                   className={cn(
-                    'inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-[11px] leading-none transition-colors',
+                    'inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-1 text-caption leading-none transition-colors',
                     active
                       ? 'border-primary/40 bg-primary/10 text-primary'
                       : 'border-border bg-muted/40 text-muted-foreground hover:border-primary/40 hover:text-foreground'
                   )}
                 >
                   <span>{preset.name}</span>
-                  <span className="font-mono text-[10px] opacity-75">{endpointBadge}</span>
+                  <span className="font-mono text-2xs opacity-75">{endpointBadge}</span>
                 </button>
               </TooltipLabel>
             );
@@ -98,7 +98,7 @@ export const ProxyUrlField: React.FC<ProxyUrlFieldProps> = ({
               type="button"
               data-testid="manage-proxy-presets-btn"
               onClick={onManagePresets}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11px] leading-none text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-caption leading-none text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               <HugeiconsIcon icon={Settings01Icon} strokeWidth={2} className="size-3" />
               <span>{t('modal.manage_proxy_presets')}</span>
@@ -109,7 +109,7 @@ export const ProxyUrlField: React.FC<ProxyUrlFieldProps> = ({
       {loadErrorMessage && (
         <p
           role="alert"
-          className="text-[11px] leading-snug text-status-warn"
+          className="text-caption leading-snug text-status-warn"
           data-testid="proxy-presets-field-error"
         >
           {loadErrorMessage}

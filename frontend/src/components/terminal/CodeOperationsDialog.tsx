@@ -170,6 +170,21 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
     }
     setBusy(true);
     try {
+      const preflight = await api.fileArchiveList(site.id, {
+        archive: archive.trim(),
+        format: 'zip',
+        page: 1,
+        page_size: 1,
+      });
+      if (!preflight.safe) {
+        setError(
+          t('fm.archive_preflight_unsafe', {
+            count: preflight.violation_count,
+            first: preflight.first_violation || '',
+          })
+        );
+        return;
+      }
       const started = performance.now();
       const res = await api.fileArchiveExtract(site.id, {
         archive: archive.trim(),
@@ -239,7 +254,7 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                   <Textarea
                     id="terminal-code-op-paths"
                     data-testid="terminal-code-op-paths"
-                    className="min-h-20 font-mono text-[11px]"
+                    className="min-h-20 font-mono text-caption"
                     value={paths}
                     onChange={(e) => setPaths(e.target.value)}
                     placeholder={t('term.code_op_paths_placeholder')}
@@ -254,7 +269,7 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                   <Input
                     id="terminal-code-op-output"
                     data-testid="terminal-code-op-output"
-                    className="font-mono text-[11px]"
+                    className="font-mono text-caption"
                     value={output}
                     onChange={(e) => setOutput(e.target.value)}
                     disabled={busy}
@@ -269,7 +284,7 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                     data-testid="terminal-code-op-password"
                     type="text"
                     autoComplete="off"
-                    className="font-mono text-[11px]"
+                    className="font-mono text-caption"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={t('fm.archive_password_placeholder')}
@@ -351,7 +366,7 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                   <Input
                     id="terminal-code-op-archive"
                     data-testid="terminal-code-op-archive"
-                    className="font-mono text-[11px]"
+                    className="font-mono text-caption"
                     value={archive}
                     onChange={(e) => setArchive(e.target.value)}
                     placeholder="/tmp/noone-archive.zip"
@@ -365,7 +380,7 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                   <Input
                     id="terminal-code-op-extract-output"
                     data-testid="terminal-code-op-extract-output"
-                    className="font-mono text-[11px]"
+                    className="font-mono text-caption"
                     value={extractOutput}
                     onChange={(e) => setExtractOutput(e.target.value)}
                     disabled={busy}
@@ -381,7 +396,7 @@ export function CodeOperationsDialog({ site, cwd, operation, onOpenChange, onCom
                     data-testid="terminal-code-op-password"
                     type="text"
                     autoComplete="off"
-                    className="font-mono text-[11px]"
+                    className="font-mono text-caption"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={t('fm.archive_password_placeholder')}

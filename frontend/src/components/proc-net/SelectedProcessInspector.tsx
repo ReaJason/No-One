@@ -53,11 +53,11 @@ function formatSocketEndpoint(addr?: string, port?: number): string {
 function socketStateClass(state: string): string {
   switch (state) {
     case 'LISTEN':
-      return 'text-emerald-800 dark:text-emerald-300';
+      return 'text-status-ok-fg';
     case 'ESTABLISHED':
-      return 'text-sky-800 dark:text-sky-300';
+      return 'text-status-info-fg';
     case 'UNCONN':
-      return 'text-amber-800 dark:text-amber-300';
+      return 'text-status-warn-fg';
     default:
       return 'text-muted-foreground';
   }
@@ -308,36 +308,36 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
             <Badge
               variant="outline"
               data-testid="procnet-inspector-exited-badge"
-              className="border-destructive/35 bg-destructive/10 text-[11px] font-medium whitespace-nowrap text-red-800 dark:text-red-300"
+              className="border-status-danger-border bg-status-danger-subtle text-caption font-medium whitespace-nowrap text-status-danger-fg"
             >
               {t('procnet.inspector_exited_badge')}
             </Badge>
           )}
           <span className="text-xs font-semibold text-foreground">{proc.name || '-'}</span>
           {proc.user && (
-            <span className="font-mono text-[11px] text-muted-foreground">{proc.user}</span>
+            <span className="font-mono text-caption text-muted-foreground">{proc.user}</span>
           )}
           {proc.state && (
             <TooltipLabel content={describeProcessState(proc.state, t)}>
               <span
                 data-testid="procnet-selected-state-badge"
-                className="cursor-help font-mono text-[11px] text-muted-foreground"
+                className="cursor-help font-mono text-caption text-muted-foreground"
               >
                 {proc.state}
               </span>
             </TooltipLabel>
           )}
           {linkedPortCount > 0 && (
-            <span className="font-mono text-[11px] tabular-nums text-primary">
+            <span className="font-mono text-caption tabular-nums text-primary">
               {formatPortCountLabel(linkedPortCount, t)}
             </span>
           )}
           {tags.map((tag) => (
             <span
               key={tag.id}
-              className="inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap text-foreground"
+              className="inline-flex items-center gap-1 text-caption font-medium whitespace-nowrap text-foreground"
             >
-              <span className={cn('size-1.5 rounded-full', processTagDotClass(tag.tone))} />
+              <span className={cn('size-2 rounded-full', processTagDotClass(tag.tone))} />
               <span>{formatProcessTagRuleLabel(tag, t)}</span>
             </span>
           ))}
@@ -431,7 +431,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                   type="button"
                   data-testid="procnet-selected-ppid-btn"
                   onClick={() => onSelectPid(parentProc.pid)}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 py-0 font-mono text-[11px] whitespace-nowrap text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm px-1 py-0 font-mono text-caption whitespace-nowrap text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span>{t('procnet.ppid_label', { ppid: parentProc.pid })}</span>
                   {parentProc.name && (
@@ -442,7 +442,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                 </button>
               </TooltipLabel>
             ) : (
-              <span className="font-mono text-[11px] text-muted-foreground">
+              <span className="font-mono text-caption text-muted-foreground">
                 {t('procnet.ppid_label', { ppid: proc.ppid })}
               </span>
             ))}
@@ -452,7 +452,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
               className="flex flex-wrap items-center gap-1"
               data-testid="procnet-selected-children"
             >
-              <span className="text-[11px] font-medium text-muted-foreground">
+              <span className="text-caption font-medium text-muted-foreground">
                 {t('procnet.children_section', { count: childProcs.length })}
               </span>
               {childProcs.map((child) => (
@@ -467,7 +467,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                     type="button"
                     data-testid={`procnet-selected-child-${child.pid}`}
                     onClick={() => onSelectPid(child.pid)}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0 font-mono text-[11px] text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-sm px-1 py-0 font-mono text-caption text-foreground transition-colors hover:bg-muted hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <span className="tabular-nums">{child.pid}</span>
                     {child.name && (
@@ -497,17 +497,17 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                   className={cn(
                     'flex flex-col gap-1 rounded-lg px-3 py-2',
                     highSignalRuleMatches.some((m) => m.rule.tone === 'danger')
-                      ? 'bg-destructive/8'
-                      : 'bg-status-warn/12'
+                      ? 'bg-status-danger-subtle'
+                      : 'bg-status-warn-subtle'
                   )}
                   data-testid="procnet-selected-rule-matches"
                 >
                   <span
                     className={cn(
-                      'text-[11px] font-semibold',
+                      'text-caption font-semibold',
                       highSignalRuleMatches.some((m) => m.rule.tone === 'danger')
-                        ? 'text-red-800 dark:text-red-300'
-                        : 'text-amber-800 dark:text-amber-300'
+                        ? 'text-status-danger-fg'
+                        : 'text-status-warn-fg'
                     )}
                   >
                     {t('procnet.inspector_matched_rules_title')}
@@ -517,9 +517,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                       key={rule.id}
                       className={cn(
                         'flex flex-wrap items-center gap-2 text-xs',
-                        rule.tone === 'danger'
-                          ? 'text-red-800 dark:text-red-300'
-                          : 'text-amber-800 dark:text-amber-300'
+                        rule.tone === 'danger' ? 'text-status-danger-fg' : 'text-status-warn-fg'
                       )}
                     >
                       <HugeiconsIcon
@@ -530,7 +528,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                       />
                       <span className="font-medium">{formatProcessTagRuleLabel(rule, t)}</span>
                       {matchedText && (
-                        <code className="rounded bg-background/70 px-1 font-mono text-[11px] break-all text-foreground">
+                        <code className="rounded-sm bg-background/70 px-1 font-mono text-caption break-all text-foreground">
                           {matchedText}
                         </code>
                       )}
@@ -543,16 +541,18 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                 <div
                   className={cn(
                     'flex flex-col gap-1 rounded-lg px-3 py-2',
-                    topHeuristicSeverity === 'high' ? 'bg-destructive/8' : 'bg-status-warn/12'
+                    topHeuristicSeverity === 'high'
+                      ? 'bg-status-danger-subtle'
+                      : 'bg-status-warn-subtle'
                   )}
                   data-testid="procnet-selected-heuristics"
                 >
                   <span
                     className={cn(
-                      'text-[11px] font-semibold',
+                      'text-caption font-semibold',
                       topHeuristicSeverity === 'high'
-                        ? 'text-red-800 dark:text-red-300'
-                        : 'text-amber-800 dark:text-amber-300'
+                        ? 'text-status-danger-fg'
+                        : 'text-status-warn-fg'
                     )}
                   >
                     {t('procnet.fingerprint_heuristics')}
@@ -562,9 +562,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                       key={`${flag.code}-${idx}`}
                       className={cn(
                         'flex items-center gap-2 text-xs',
-                        flag.severity === 'high'
-                          ? 'text-red-800 dark:text-red-300'
-                          : 'text-amber-800 dark:text-amber-300'
+                        flag.severity === 'high' ? 'text-status-danger-fg' : 'text-status-warn-fg'
                       )}
                     >
                       <HugeiconsIcon
@@ -582,7 +580,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
           )}
 
           <div className="flex flex-col gap-1">
-            <div className="text-[11px] font-medium text-muted-foreground">
+            <div className="text-caption font-medium text-muted-foreground">
               {t('procnet.command_line_label')}
             </div>
             {fullCommand ? (
@@ -607,7 +605,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
               className="flex flex-col gap-1 border-t border-border/60 pt-2"
               data-testid="procnet-selected-endpoints"
             >
-              <span className="text-[11px] font-medium text-muted-foreground">
+              <span className="text-caption font-medium text-muted-foreground">
                 {t('procnet.inspector_endpoints_title', { count: linkedPorts.length })}
               </span>
               <ul>
@@ -620,7 +618,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                       key={pt.id}
                       className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-border/40 py-2 font-mono text-xs text-foreground first:border-t-0 first:pt-1 last:pb-0"
                     >
-                      <span className="text-[11px] uppercase text-muted-foreground">
+                      <span className="text-caption uppercase text-muted-foreground">
                         {pt.protocol}
                       </span>
                       <span className="font-medium select-text">{localEp}</span>
@@ -632,11 +630,11 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                           <span className="select-text">{remoteEp}</span>
                         </>
                       )}
-                      <span className={cn('text-[11px] font-medium', socketStateClass(pt.state))}>
+                      <span className={cn('text-caption font-medium', socketStateClass(pt.state))}>
                         {pt.state}
                       </span>
                       {isSiteEp && (
-                        <span className="font-sans text-[11px] font-medium text-primary">
+                        <span className="font-sans text-caption font-medium text-primary">
                           {t('procnet.endpoint_port_badge')}
                         </span>
                       )}
@@ -654,7 +652,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
             >
               {ident.signature && (
                 <div className="flex flex-col gap-2">
-                  <span className="text-[11px] font-medium text-muted-foreground">
+                  <span className="text-caption font-medium text-muted-foreground">
                     {t('procnet.fingerprint_section_title')}
                   </span>
                   <div className="flex flex-wrap items-baseline gap-2">
@@ -662,7 +660,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                       {localizedSignatureName(ident.signature, locale)}
                     </span>
                     {ident.matchType && (
-                      <span className="font-mono text-[11px] text-muted-foreground">
+                      <span className="font-mono text-caption text-muted-foreground">
                         {formatSignatureMatchType(ident.matchType, t)}
                       </span>
                     )}
@@ -677,12 +675,12 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
                     <PropertyItem
                       label={t('procnet.fingerprint_vendor')}
                       className="grid-cols-[minmax(6rem,auto)_minmax(0,1fr)]"
-                      valueClassName="font-mono text-[11px]"
+                      valueClassName="font-mono text-caption"
                     >
                       {localizedSignatureVendor(ident.signature, locale)}
                     </PropertyItem>
                   </PropertyList>
-                  <p className="text-[11px] leading-relaxed text-pretty text-muted-foreground">
+                  <p className="text-caption leading-relaxed text-pretty text-muted-foreground">
                     {localizedSignatureDesc(ident.signature, locale)}
                   </p>
                 </div>
@@ -690,7 +688,7 @@ export const SelectedProcessInspector: React.FC<SelectedProcessInspectorProps> =
 
               {ident.cmdKeywords.length > 0 && (
                 <div className="flex flex-col gap-2">
-                  <span className="text-[11px] font-medium text-muted-foreground">
+                  <span className="text-caption font-medium text-muted-foreground">
                     {t('settings.proc_tags_tester_cmd_tool')}
                   </span>
                   <ul className="flex flex-wrap gap-x-3 gap-y-1">

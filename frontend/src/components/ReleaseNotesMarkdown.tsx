@@ -22,7 +22,10 @@ function renderInlineTokens(
         return <React.Fragment key={key}>{token.text}</React.Fragment>;
       case 'code':
         return (
-          <code key={key} className="rounded bg-muted px-1 font-mono text-[11px] text-foreground">
+          <code
+            key={key}
+            className="rounded-sm bg-muted px-1 font-mono text-caption text-foreground"
+          >
             {token.text}
           </code>
         );
@@ -60,7 +63,7 @@ function renderInlineTokens(
         return (
           <span
             key={key}
-            className="ml-2 font-mono text-[11px] tabular-nums text-muted-foreground/80"
+            className="ml-2 font-mono text-caption tabular-nums text-muted-foreground/80"
           >
             {token.text}
           </span>
@@ -76,7 +79,7 @@ function renderListItemText(raw: string, keyPrefix: string): React.ReactNode {
     <>
       {renderInlineTokens(tokens, keyPrefix)}
       {version && (
-        <span className="ml-2 font-mono text-[11px] tabular-nums text-muted-foreground/75">
+        <span className="ml-2 font-mono text-caption tabular-nums text-muted-foreground/75">
           {version}
         </span>
       )}
@@ -110,7 +113,7 @@ export function ReleaseNotesMarkdown({ content, className, testId }: Props) {
               block.level === 1
                 ? 'text-sm font-semibold text-foreground'
                 : block.level === 2
-                  ? 'text-[13px] font-semibold text-foreground'
+                  ? 'text-xs font-semibold text-foreground'
                   : 'text-xs font-semibold text-foreground';
             return (
               <div key={key} className={cn('flex items-baseline gap-2', idx > 0 && 'pt-1')}>
@@ -118,7 +121,7 @@ export function ReleaseNotesMarkdown({ content, className, testId }: Props) {
                   {renderInlineTokens(parseInlineMarkdown(block.text), key)}
                 </span>
                 {block.itemCount !== undefined && (
-                  <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                  <span className="font-mono text-caption tabular-nums text-muted-foreground">
                     {block.itemCount}
                   </span>
                 )}
@@ -190,7 +193,7 @@ export function ReleaseNotesMarkdown({ content, className, testId }: Props) {
                 className="rounded-md border border-border/70 bg-muted/50"
                 viewportClassName="px-3 py-2"
               >
-                <pre className="font-mono text-[11px] leading-relaxed text-foreground">
+                <pre className="font-mono text-caption leading-relaxed text-foreground">
                   <code>{block.code}</code>
                 </pre>
               </ScrollArea>

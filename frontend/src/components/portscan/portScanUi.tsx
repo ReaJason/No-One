@@ -70,7 +70,7 @@ export function RiskLevelIcon({ level }: { level: RiskPortLevel }) {
         />
       );
     default:
-      return <span className="size-1.5 rounded-full bg-muted-foreground/70" aria-hidden="true" />;
+      return <span className="size-2 rounded-full bg-muted-foreground/70" aria-hidden="true" />;
   }
 }
 
@@ -87,7 +87,7 @@ export function RiskLevelBadge({
     <Badge
       variant="outline"
       className={cn(
-        'inline-flex items-center gap-1 text-[11px] font-medium',
+        'inline-flex items-center gap-1 text-caption font-medium',
         riskBadgeClass(level),
         className
       )}
