@@ -109,7 +109,6 @@ export interface JavaWorkbenchShellProps<TabId extends string = string> {
   onSelectHistoryId?: (id: string) => void;
   onRefillHistoryItem?: (item: JavaWorkbenchHistoryItem) => void;
   activeRunLogs?: JavaWorkbenchActiveRunLogs | null;
-  footerStrip?: React.ReactNode;
   labels: JavaWorkbenchShellLabels;
   children: React.ReactNode;
 }
@@ -142,7 +141,6 @@ export function JavaWorkbenchShell<TabId extends string = string>({
   onSelectHistoryId,
   onRefillHistoryItem,
   activeRunLogs,
-  footerStrip,
   labels,
   children,
 }: JavaWorkbenchShellProps<TabId>) {
@@ -251,7 +249,6 @@ export function JavaWorkbenchShell<TabId extends string = string>({
             viewportClassName="flex flex-col gap-3 pb-4 pr-4"
           >
             {children}
-            {footerStrip}
           </ScrollArea>
         </div>
 

@@ -1095,54 +1095,6 @@ export const JavaExecView: React.FC<Props> = ({
         Boolean(bcPayload.trim() || bcPrefill?.artifactId) &&
         !resolvedParent.error;
 
-  const footerStrip = activeEnvelope ? (
-    <section
-      data-testid="java-exec-status-strip"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-2 font-mono text-2xs text-muted-foreground"
-    >
-      <div className="flex flex-wrap items-center gap-3">
-        <span>
-          {t('je.status_plugin')}:{' '}
-          <strong className="text-foreground">
-            {activeEnvelope.plugin_id}@{activeEnvelope.plugin_ver}
-          </strong>
-        </span>
-        {activeEnvelope.layer_id && (
-          <span>
-            {t('je.status_layer')}: {activeEnvelope.layer_id}
-          </span>
-        )}
-        {activeEnvelope.run_id && (
-          <span>
-            {t('je.status_run')}: {activeEnvelope.run_id}
-          </span>
-        )}
-        {activeEnvelope.host_id && (
-          <span>
-            {t('je.status_host')}: {activeEnvelope.host_id}
-          </span>
-        )}
-        <span>
-          {t('je.status_cache')}:{' '}
-          {activeEnvelope.cache_hit ? t('je.status_hit') : t('je.status_miss')}
-        </span>
-        <span>
-          {t('je.status_duration')}: {activeEnvelope.duration_ms}ms
-        </span>
-        {activeEnvelope.truncated && (
-          <Badge variant="destructive" className="text-3xs">
-            <span className="truncate">{t('je.truncated_badge')}</span>
-          </Badge>
-        )}
-      </div>
-      {activeEnvelope.logs && activeEnvelope.logs.length > 0 && (
-        <Button type="button" size="xs" variant="ghost" onClick={() => setHistoryOpen(true)}>
-          {t('je.history_view_logs_btn', { count: String(activeEnvelope.logs.length) })}
-        </Button>
-      )}
-    </section>
-  ) : null;
-
   return (
     <>
       <JavaWorkbenchShell<JavaExecPanelId>
@@ -1182,7 +1134,6 @@ export const JavaExecView: React.FC<Props> = ({
               }
             : null
         }
-        footerStrip={footerStrip}
         labels={shellLabels}
       >
         {infoNotice && (

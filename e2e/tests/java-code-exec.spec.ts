@@ -327,10 +327,7 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
       timeout: JVM_TIMEOUT,
     });
     await expect(page.getByTestId('java-exec-result-stdout')).toContainText('e2e-stdout-line');
-    await expect(page.getByTestId('java-exec-status-strip')).toContainText('java.snippet@1.0.0');
-    await expect(page.getByTestId('java-exec-status-strip')).toContainText(
-      'java.code_exec.snippet.runner'
-    );
+    await expect(page.getByTestId('java-exec-status-strip')).toHaveCount(0);
     if (process.env.NOONE_E2E_SCREENSHOT_DIR) {
       await page.screenshot({
         path: path.join(process.env.NOONE_E2E_SCREENSHOT_DIR, 'java-exec-workbench.png'),
@@ -378,7 +375,7 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     await expect(page.getByTestId('jar-invoke-result')).toContainText('jar-e2e-ok', {
       timeout: JVM_TIMEOUT,
     });
-    await expect(page.getByTestId('java-exec-status-strip')).toContainText('java.jar@1.0.0');
+    await expect(page.getByTestId('java-exec-status-strip')).toHaveCount(0);
 
     await page.locator('[data-testid^="jar-unload-"]').first().click();
     await expect(page.locator('[data-testid^="jar-handle-"]')).toHaveCount(0, {
