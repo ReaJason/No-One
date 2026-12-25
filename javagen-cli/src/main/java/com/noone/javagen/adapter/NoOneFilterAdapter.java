@@ -38,6 +38,6 @@ public class NoOneFilterAdapter extends NoOneAdapterBase implements Filter {
 
     @Override
     public void destroy() {
-        connector = null;
+        shutdownAdapter();
     }
 }

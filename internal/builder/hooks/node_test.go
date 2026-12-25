@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -144,11 +146,19 @@ func startNodeServer(t *testing.T, source string) (string, *lockedBuffer) {
 
 func nodeHTTPExchange(t *testing.T, client *http.Client, endpoint string, wire []byte) (int, []byte) {
 	t.Helper()
+	return nodeHTTPExchangeHeaders(t, client, endpoint, wire, nil)
+}
+
+func nodeHTTPExchangeHeaders(t *testing.T, client *http.Client, endpoint string, wire []byte, headers map[string]string) (int, []byte) {
+	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(wire))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -170,6 +180,11 @@ func stageNodeCore(t *testing.T, client *http.Client, endpoint string, keys nnep
 	if len(coreBytes) > 32768 {
 		t.Fatalf("NoOneConnector.js size = %d exceeds 32768", len(coreBytes))
 	}
+	stageNodeConnectorBytes(t, client, endpoint, keys, coreBytes, nil)
+}
+
+func stageNodeConnectorBytes(t *testing.T, client *http.Client, endpoint string, keys nnep3TestKeys, coreBytes []byte, headers map[string]string) {
+	t.Helper()
 	digest := sha256.Sum256(coreBytes)
 	var transferID [8]byte
 	_, _ = rand.Read(transferID[:])
@@ -186,7 +201,7 @@ func stageNodeCore(t *testing.T, client *http.Client, endpoint string, keys nnep
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, body := nodeHTTPExchange(t, client, endpoint, wire)
+	status, body := nodeHTTPExchangeHeaders(t, client, endpoint, wire, headers)
 	if status != http.StatusOK {
 		t.Fatalf("stage core HTTP status=%d", status)
 	}
@@ -238,6 +253,236 @@ func TestNodeGeneratedHostBuiltinProfileBudget(t *testing.T) {
 			generateNodeHostWithProfile(t, moduleType, profile)
 		}
 	}
+}
+
+func TestNodeMiddlewareAddsNoCustomServerProperties(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	scriptPath := filepath.Join(t.TempDir(), "check_server_properties.js")
+	script := `const http = require('node:http');
+const middleware = require(process.argv[2]);
+const server = http.createServer(() => {});
+server.on('upgrade', () => {});
+const before = new Set(Object.getOwnPropertyNames(server));
+middleware.install(server);
+const added = Object.getOwnPropertyNames(server).filter((key) => !before.has(key));
+if (added.length) throw new Error('custom server properties: ' + added.join(','));
+if (Object.prototype.hasOwnProperty.call(server, '__nnGuard')) throw new Error('__nnGuard property was installed');
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, profile := range []traffic.TrafficProfile{traffic.DefaultTrafficProfile(), hookBuiltinTrafficProfileForTest(t, "nnep-ws-channel-v1")} {
+		filename, _ := generateNodeHostWithProfile(t, "cjs", profile)
+		output, commandErr := exec.Command(node, scriptPath, filename).CombinedOutput()
+		if commandErr != nil {
+			t.Fatalf("%s server property check failed: %v\n%s", profile.ID, commandErr, output)
+		}
+	}
+}
+
+func TestNodeMiddlewaresWithDistinctProfilesCoexist(t *testing.T) {
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node is not installed")
+	}
+	wsProfile := hookBuiltinTrafficProfileForTest(t, "nnep-ws-channel-v1")
+	defaultProfile := traffic.DefaultTrafficProfile()
+	wsFile, keys := generateNodeHostWithProfile(t, "cjs", wsProfile)
+	defaultFile, _ := generateNodeHostWithProfile(t, "cjs", defaultProfile)
+	endpoint, stderr := startNodeServer(t, fmt.Sprintf(`
+import http from 'node:http';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const wsMiddleware = require(%q);
+const defaultMiddleware = require(%q);
+const server = http.createServer((req, res) => { res.writeHead(404); res.end('miss'); });
+server.on('upgrade', (req, socket) => {
+  socket.end('HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+});
+defaultMiddleware.install(server);
+wsMiddleware.install(server);
+server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + server.address().port + '/'));
+`, wsFile, defaultFile))
+
+	if status := nodeUpgradeStatus(t, endpoint, map[string]string{"X-WS-Channel": "live", "X-NNEP-Upgrade": "pending"}); status != http.StatusForbidden {
+		t.Fatalf("matching pre-stage upgrade status=%d want 403 stderr=%s", status, stderr)
+	}
+	if status := nodeUpgradeStatus(t, endpoint, map[string]string{"X-WS-Channel": "other", "X-NNEP-Upgrade": "pending"}); status != http.StatusNoContent {
+		t.Fatalf("non-matching profile upgrade status=%d want 204 stderr=%s", status, stderr)
+	}
+	if status := nodeUpgradeStatus(t, endpoint, map[string]string{"X-WS-Channel": "live"}); status != http.StatusNoContent {
+		t.Fatalf("ordinary upgrade status=%d want 204 stderr=%s", status, stderr)
+	}
+
+	connectorBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "node", "NoOneConnector.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	connectorFor := func(tag string) []byte {
+		replaced := bytes.Replace(connectorBytes, []byte("pong: '1'"), []byte("pong: '"+tag+"'"), 1)
+		if bytes.Equal(replaced, connectorBytes) {
+			t.Fatalf("connector pong marker not found for %s", tag)
+		}
+		return replaced
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+	stageNodeConnectorBytes(t, client, endpoint, keys, connectorFor("B"), nil)
+	stageNodeConnectorBytes(t, client, endpoint, keys, connectorFor("A"), map[string]string{"X-WS-Channel": "live"})
+
+	ping := func(headers map[string]string) string {
+		t.Helper()
+		plain, encodeErr := ntlv.EncodeMap(map[string]any{"op": "ping"})
+		if encodeErr != nil {
+			t.Fatal(encodeErr)
+		}
+		wire, packErr := nnep3PackStateless(keys, nnep3ModeUnary, 0, nnep3SuiteAESGCM, plain)
+		if packErr != nil {
+			t.Fatal(packErr)
+		}
+		status, body := nodeHTTPExchangeHeaders(t, client, endpoint, wire, headers)
+		if status != http.StatusOK {
+			t.Fatalf("ping status=%d headers=%v stderr=%s", status, headers, stderr)
+		}
+		_, _, _, responsePlain, unpackErr := nnep3UnpackStatelessResp(keys, body)
+		if unpackErr != nil {
+			t.Fatal(unpackErr)
+		}
+		values, decodeErr := ntlv.DecodeMap(responsePlain)
+		if decodeErr != nil {
+			t.Fatal(decodeErr)
+		}
+		pong, _ := ntlv.GetString(values, "pong")
+		return pong
+	}
+	if pong := ping(nil); pong != "B" {
+		t.Fatalf("default middleware pong=%q want B", pong)
+	}
+	if pong := ping(map[string]string{"X-WS-Channel": "live"}); pong != "A" {
+		t.Fatalf("websocket middleware pong=%q want A", pong)
+	}
+	if pong := ping(nil); pong != "B" {
+		t.Fatalf("default middleware pong after websocket call=%q want B", pong)
+	}
+}
+
+func TestNodeDigestAwareHotReplacementTearsDownPreviousConnector(t *testing.T) {
+	filename, keys := generateNodeHostWithProfile(t, "cjs", traffic.DefaultTrafficProfile())
+	generatedBytes, err := os.ReadFile(filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instrumented := append(generatedBytes, []byte("\nglobalThis.__nnBootID=()=>bootID.toString('hex');\n")...)
+	if err := os.WriteFile(filename, instrumented, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, stderr := startNodeServer(t, fmt.Sprintf(`
+import http from 'node:http';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const middleware = require(%q);
+const server = http.createServer((req, res) => {
+  if (req.url === '/state') {
+    res.writeHead(200, {'Content-Type': 'application/json'});
+    res.end(JSON.stringify({boot: globalThis.__nnBootID(), events: globalThis.__events || []}));
+    return;
+  }
+  res.writeHead(404); res.end('miss');
+});
+middleware.install(server);
+server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + server.address().port + '/'));
+`, filename))
+	client := &http.Client{Timeout: 8 * time.Second}
+	type middlewareState struct {
+		Boot   string   `json:"boot"`
+		Events []string `json:"events"`
+	}
+	readState := func() middlewareState {
+		t.Helper()
+		resp, getErr := client.Get(endpoint + "state")
+		if getErr != nil {
+			t.Fatalf("state request: %v stderr=%s", getErr, stderr)
+		}
+		defer resp.Body.Close()
+		var state middlewareState
+		if decodeErr := json.NewDecoder(resp.Body).Decode(&state); decodeErr != nil {
+			t.Fatal(decodeErr)
+		}
+		return state
+	}
+	connectorSource := func(tag string) []byte {
+		return []byte(fmt.Sprintf(`const tag=%q;
+globalThis.__events=globalThis.__events||[];
+class NoOneConnector {
+constructor(){this.pluginCache={clear(){globalThis.__events.push(tag+':clear');}};}
+attachServer(){}
+setUpgradeGate(){}
+transportUnstage(){globalThis.__events.push(tag+':unstage');}
+handleInboundFrameAsync(){return null;}
+}
+module.exports={ NoOneConnector };
+`, tag))
+	}
+	initial := readState()
+	if len(initial.Events) != 0 {
+		t.Fatalf("initial teardown events=%v", initial.Events)
+	}
+	sourceA := connectorSource("A")
+	stageNodeConnectorBytes(t, client, endpoint, keys, sourceA, nil)
+	afterA := readState()
+	if afterA.Boot != initial.Boot || len(afterA.Events) != 0 {
+		t.Fatalf("first stage boot=%s/%s events=%v", afterA.Boot, initial.Boot, afterA.Events)
+	}
+	stageNodeConnectorBytes(t, client, endpoint, keys, sourceA, nil)
+	afterSameDigest := readState()
+	if afterSameDigest.Boot != initial.Boot || len(afterSameDigest.Events) != 0 {
+		t.Fatalf("same-digest stage boot=%s/%s events=%v", afterSameDigest.Boot, initial.Boot, afterSameDigest.Events)
+	}
+	stageNodeConnectorBytes(t, client, endpoint, keys, connectorSource("B"), nil)
+	afterB := readState()
+	if afterB.Boot == initial.Boot {
+		t.Fatal("connector hot replacement did not rotate bootID")
+	}
+	if !strings.EqualFold(strings.Join(afterB.Events, ","), "A:unstage,A:clear") {
+		t.Fatalf("hot replacement did not tear down previous connector: %v", afterB.Events)
+	}
+}
+
+func nodeUpgradeStatus(t *testing.T, endpoint string, headers map[string]string) int {
+	t.Helper()
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialTimeout("tcp", parsed.Host, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	var request strings.Builder
+	fmt.Fprintf(&request, "GET / HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n", parsed.Host)
+	for name, value := range headers {
+		fmt.Fprintf(&request, "%s: %s\r\n", name, value)
+	}
+	request.WriteString("\r\n")
+	if _, err := conn.Write([]byte(request.String())); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("upgrade response: %v", err)
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		t.Fatalf("invalid status line %q", line)
+	}
+	status, err := strconv.Atoi(fields[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status
 }
 
 func TestNodeGeneratedHostNoEagerUpgradeAPI(t *testing.T) {
@@ -302,7 +547,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			conn, resp, err := websocket.Dial(ctx, wsEndpoint, &websocket.DialOptions{
-				HTTPHeader: http.Header{"X-Nnep-Upgrade": []string{"pending"}},
+				HTTPHeader: http.Header{"X-Nnep-Upgrade": []string{"pending"}, "X-Ws-Channel": []string{"live"}},
 			})
 			if err == nil {
 				_ = conn.Close(websocket.StatusNormalClosure, "")

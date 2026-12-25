@@ -292,13 +292,14 @@ try{body=await nnBody(req);}catch(_){}
 		tp.Response.StatusCode)
 	installUpgradeGate := ""
 	if tp.EffectiveProtocol() == traffic.ProtocolWS {
-		helpers.WriteString(`function nnGuardUpgrade(server){
-if(server.__nnGuard)return;
-server.__nnGuard=true;
+		helpers.WriteString(`const guarded=new WeakSet();
+function nnGuardUpgrade(server){
+if(guarded.has(server))return;
+guarded.add(server);
 const initial=server.rawListeners('upgrade').map((fn)=>({once:typeof fn.listener==='function',fn:fn.listener||fn}));
 server.removeAllListeners('upgrade');
 const gate=(req,socket,head)=>{
-if(req.headers['x-nnep-upgrade']!==undefined&&(!connector||!connector.streamBridge)){
+if(req.headers['x-nnep-upgrade']!==undefined&&nnGate(req,true)&&(!connector||!connector.streamBridge)){
 if(!socket.destroyed)socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
 return;
 }

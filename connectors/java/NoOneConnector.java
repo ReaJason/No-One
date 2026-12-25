@@ -137,6 +137,10 @@ public final class NoOneConnector extends ClassLoader {
         if (!(ctx[0] instanceof String)) return false;
         String action = (String) ctx[0];
         if ("frame".equals(action)) return legacyFrameCall(ctx, 1);
+        if ("shutdown".equals(action)) {
+            shutdown();
+            return true;
+        }
         if ("set_host_hook".equals(action)) return false;
         if ("mux_open".equals(action) || "mux_feed".equals(action) || "mux_close".equals(action) || "mux_flush".equals(action)
                 || "mux_writable".equals(action) || "mux_duplex_up".equals(action) || "mux_open_duplex".equals(action)) {
@@ -626,6 +630,19 @@ public final class NoOneConnector extends ClassLoader {
         if (hook != null) {
             try { hook.equals(new Object[]{"uninstall_bridge"}); } catch (Throwable ignored) {}
         }
+    }
+
+    private void shutdown() {
+        synchronized (transportLock) {
+            teardownTransportLocked();
+        }
+        synchronized (pluginCache) {
+            for (Iterator it = pluginCache.values().iterator(); it.hasNext();) closePlugin(((Object[]) it.next())[3]);
+            pluginCache.clear();
+            cacheBytes = 0;
+        }
+        MAC_TL.remove();
+        CIPHER_TL.remove();
     }
 
     private Map transportResponse() {

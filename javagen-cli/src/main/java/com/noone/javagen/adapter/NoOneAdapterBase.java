@@ -26,6 +26,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
 
     protected volatile Object connector;
     private static volatile Object sharedConnector;
+    private static volatile byte[] sharedConnectorDigest;
     private static volatile Object streamBridge;
 
     protected static String cfgTrafficName;
@@ -82,14 +83,53 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     protected boolean bootstrapConnectorCommand(Object value) {
         if (!(value instanceof Object[])) return false;
         Object[] cmd = (Object[]) value;
-        if (cmd.length == 2 && "bootstrap_connector".equals(cmd[0]) && cmd[1] != null) {
+        if ((cmd.length == 2 || cmd.length == 3) && "bootstrap_connector".equals(cmd[0]) && cmd[1] != null) {
+            byte[] nextDigest = cmd.length == 3 && cmd[2] instanceof byte[] ? (byte[]) cmd[2] : null;
+            Object oldConn = null;
+            Object oldBridge = null;
             synchronized (getClass()) {
-                if (sharedConnector == null) sharedConnector = cmd[1];
+                if (sharedConnector != null && (nextDigest == null || Arrays.equals(sharedConnectorDigest, nextDigest))) {
+                    connector = sharedConnector;
+                    return true;
+                }
+                oldConn = sharedConnector;
+                oldBridge = streamBridge;
+                sharedConnector = cmd[1];
+                sharedConnectorDigest = nextDigest;
+                streamBridge = null;
                 connector = sharedConnector;
+                if (oldConn != null) {
+                    new SecureRandom().nextBytes(BOOT_ID);
+                }
+            }
+            if (oldBridge != null) {
+                try { oldBridge.equals(new Object[]{"shutdown"}); } catch (Throwable ignored) { }
+            }
+            if (oldConn != null) {
+                try { oldConn.equals(new Object[]{"shutdown"}); } catch (Throwable ignored) { }
             }
             return true;
         }
         return false;
+    }
+
+    protected void shutdownAdapter() {
+        Object oldConn;
+        Object oldBridge;
+        synchronized (getClass()) {
+            oldConn = sharedConnector != null ? sharedConnector : connector;
+            oldBridge = streamBridge;
+            sharedConnector = null;
+            sharedConnectorDigest = null;
+            streamBridge = null;
+            connector = null;
+        }
+        if (oldBridge != null) {
+            try { oldBridge.equals(new Object[]{"shutdown"}); } catch (Throwable ignored) { }
+        }
+        if (oldConn != null) {
+            try { oldConn.equals(new Object[]{"shutdown"}); } catch (Throwable ignored) { }
+        }
     }
 
     protected boolean bridgeCommand(Object value) {
@@ -273,16 +313,20 @@ public abstract class NoOneAdapterBase extends ClassLoader {
             }
             Class type = ((NoOneAdapterBase) hostHook).defineBootstrapClass(metadata, rawBytes);
             Object conn = type.getConstructor(new Class[]{byte[].class, byte[].class, Integer.TYPE, Object.class})
-                    .newInstance(new Object[]{psk, siteBaseId, Integer.valueOf(runtimeFlags), hostHook});
+                    .newInstance(new Object[]{psk, siteBaseId, Integer.valueOf(runtimeFlags), op == 2 ? null : hostHook});
             if (op == 2) {
-                byte[][] holder = new byte[1][];
-                if (!conn.equals(new Object[]{"frame", innerWire, holder,
-                        Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
-                    return bootstrapError(wire, nonce, keys, "load_failed");
+                try {
+                    byte[][] holder = new byte[1][];
+                    if (!conn.equals(new Object[]{"frame", innerWire, holder,
+                            Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
+                        return bootstrapError(wire, nonce, keys, "load_failed");
+                    }
+                    return holder[0];
+                } finally {
+                    try { conn.equals(new Object[]{"shutdown"}); } catch (Throwable ignored) { }
                 }
-                return holder[0];
             }
-            if (!hostHook.equals(new Object[]{"bootstrap_connector", conn})) {
+            if (!hostHook.equals(new Object[]{"bootstrap_connector", conn, digest})) {
                 return bootstrapError(wire, nonce, keys, "load_failed");
             }
             return response(wire, nonce, keys, 0x20, nnbs(8, 1));
@@ -400,16 +444,20 @@ public abstract class NoOneAdapterBase extends ClassLoader {
             }
             Class type = ((NoOneAdapterBase) hostHook).defineBootstrapClass(metadata, rawBytes);
             Object conn = type.getConstructor(new Class[]{byte[].class, byte[].class, Integer.TYPE, Object.class})
-                    .newInstance(new Object[]{psk, siteBaseId, Integer.valueOf(runtimeFlags), hostHook});
+                    .newInstance(new Object[]{psk, siteBaseId, Integer.valueOf(runtimeFlags), op == 2 ? null : hostHook});
             if (op == 2) {
-                byte[][] holder = new byte[1][];
-                if (!conn.equals(new Object[]{"frame", innerWire, holder,
-                        Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
-                    return bootstrapError(wire, nonce, keys, "load_failed");
+                try {
+                    byte[][] holder = new byte[1][];
+                    if (!conn.equals(new Object[]{"frame", innerWire, holder,
+                            Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
+                        return bootstrapError(wire, nonce, keys, "load_failed");
+                    }
+                    return holder[0];
+                } finally {
+                    try { conn.equals(new Object[]{"shutdown"}); } catch (Throwable ignored) { }
                 }
-                return holder[0];
             }
-            if (!hostHook.equals(new Object[]{"bootstrap_connector", conn})) {
+            if (!hostHook.equals(new Object[]{"bootstrap_connector", conn, digest})) {
                 return bootstrapError(wire, nonce, keys, "load_failed");
             }
             return response(wire, nonce, keys, 0x20, nnbs(8, 1));
@@ -426,7 +474,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         int comp = plain[6] & 255;
         byte[] transferId = Arrays.copyOfRange(plain, 8, 16);
         synchronized (TRANSFERS) {
-            if (sharedConnector != null) return Integer.valueOf(-1);
+            if (sharedConnector != null && Arrays.equals(sharedConnectorDigest, digest)) return Integer.valueOf(-1);
             long now = System.currentTimeMillis();
             int slot = -1;
             int freeSlot = -1;
@@ -1098,11 +1146,12 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     }
 
     protected Object getConnector() throws Exception {
-        Object current = connector;
-        if (current != null) return current;
-        current = sharedConnector;
-        if (current != null) connector = current;
-        return current;
+        Object shared = sharedConnector;
+        if (shared != null && shared != connector) {
+            connector = shared;
+            return shared;
+        }
+        return connector;
     }
 
     protected static boolean validUpgrade(byte[] wire) {

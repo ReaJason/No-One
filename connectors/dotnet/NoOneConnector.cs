@@ -178,8 +178,10 @@ public sealed class NoOneConnector
     {
         if (object.ReferenceEquals(this, obj)) return true;
         object[] ctx = obj as object[];
-        if (ctx == null || ctx.Length < 2) return false;
+        if (ctx == null || ctx.Length < 1) return false;
         string action = ctx[0] as string;
+        if (action == "shutdown") { UnstageTransport(); UnloadPlugins("*"); return true; }
+        if (ctx.Length < 2) return false;
         if (action == null)
         {
             byte[][] holder = ctx[1] as byte[][];

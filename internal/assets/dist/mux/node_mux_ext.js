@@ -95,6 +95,7 @@ let upgradeHandler = null;
 let closeHandler = null;
 let origServerClose = null;
 let serverCloseWrapper = null;
+let closeHookActive = false;
 let capturedListeners = [];
 let initialListeners = [];
 
@@ -2439,15 +2440,20 @@ function mount() {
     serverCloseWrapper = function close() {
       const target = origServerClose;
       const result = target.apply(this, arguments);
-      if (typeof owner.transportUnstage === 'function') owner.transportUnstage();
-      else unmount();
+      if (closeHookActive) {
+        closeHookActive = false;
+        if (typeof owner.transportUnstage === 'function') owner.transportUnstage();
+        else unmount();
+      }
       return result;
     };
     server.close = serverCloseWrapper;
+    closeHookActive = true;
   }
 }
 
 function unmount(restoreInitial) {
+  closeHookActive = false;
   if (mountedServer && serverCloseWrapper && mountedServer.close === serverCloseWrapper) {
     mountedServer.close = origServerClose;
   }

@@ -61,7 +61,7 @@ func TestJavaJSPLightweightFirstPacketContract(t *testing.T) {
 				"bridge.equals(new Object[]{\"init\", args[3]})",
 				"ClassLoader parent = getClass().getClassLoader();",
 				"new NNBridgeLoader(parent).define",
-				"application.setAttribute(NN_STREAM_ATTR, bridge);",
+				"nnStreamBridge = bridge;",
 				"new Object[]{\"is_stream\", request}",
 				"new Object[]{\"handle\", request, response}",
 				"\"nnep4/\"",
@@ -70,6 +70,16 @@ func TestJavaJSPLightweightFirstPacketContract(t *testing.T) {
 			} {
 				if !strings.Contains(generated.Content, required) {
 					t.Errorf("generated %s is missing staged bridge / NNEP3 contract %q", tc.name, required)
+				}
+			}
+			for _, forbidden := range []string{
+				"application.getAttribute",
+				"application.setAttribute",
+				"application.removeAttribute",
+				"NN_ATTR_KEY",
+			} {
+				if strings.Contains(generated.Content, forbidden) {
+					t.Errorf("generated %s contains forbidden ServletContext contract %q", tc.name, forbidden)
 				}
 			}
 			for _, unresolved := range []string{"%s", "%d", "%t", "%!("} {

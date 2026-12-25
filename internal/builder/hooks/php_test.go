@@ -7,8 +7,10 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -749,5 +751,316 @@ func TestPHPBootstrapBoundedLockTimeout(t *testing.T) {
 	}
 	if _, _, _, _, err := nnep3UnpackStatelessResp(keys, contendedResp); err == nil {
 		t.Fatal("expected contended lock timeout to fail closed without returning a valid NNEP frame")
+	}
+}
+
+func TestPHPBootstrapNoGlobalFunctionsAndNoUnmatchedStorage(t *testing.T) {
+	php, err := exec.LookPath("php")
+	if err != nil {
+		t.Skip("php is not installed")
+	}
+	pskHex := strings.Repeat("66", 32)
+	generated := GeneratePHPWithTrafficProfile(pskHex, strings.Repeat("02", 12), true, traffic.DefaultTrafficProfile())
+	tmpDir := t.TempDir()
+	cacheDir := filepath.Join(tmpDir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cliPath := filepath.Join(tmpDir, "noone_cli.php")
+	if err := os.WriteFile(cliPath, []byte(generated.Content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	invokePath := filepath.Join(tmpDir, "invoke.php")
+	code := "<?php\n" +
+		"$before = get_defined_functions()['user'];\n" +
+		"$_SERVER['REQUEST_METHOD'] = 'GET';\n" +
+		"$_SERVER['SCRIPT_FILENAME'] = " + QuotePHPString(filepath.ToSlash(cliPath)) + ";\n" +
+		"require " + QuotePHPString(filepath.ToSlash(cliPath)) + ";\n" +
+		"$after = get_defined_functions()['user'];\n" +
+		"$new = array_values(array_diff($after, $before));\n" +
+		"$dirs = array();\n" +
+		"foreach (scandir(" + QuotePHPString(filepath.ToSlash(cacheDir)) + ") as $entry) if (strpos($entry, '.nn_') === 0) $dirs[] = $entry;\n" +
+		"echo json_encode(array('new' => $new, 'dirs' => $dirs));\n"
+	if err := os.WriteFile(invokePath, []byte(code), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(php, "-d", `sys_temp_dir="`+filepath.ToSlash(cacheDir)+`"`, "-d", "apc.enable_cli=0", invokePath)
+	cmd.Env = append(os.Environ(), "TMPDIR="+cacheDir, "TMP="+cacheDir, "TEMP="+cacheDir)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("php invocation failed: %v stderr=%s", err, stderr.String())
+	}
+	var result struct {
+		New  []string `json:"new"`
+		Dirs []string `json:"dirs"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatalf("decode php result %q: %v", stdout.String(), err)
+	}
+	if len(result.New) != 0 {
+		t.Fatalf("generated PHP defined global user functions: %v", result.New)
+	}
+	if len(result.Dirs) != 0 {
+		t.Fatalf("unmatched PHP request created storage directories: %v", result.Dirs)
+	}
+}
+
+func TestPHPBootstrapConnectorDigestHotReplacementAndCoexistence(t *testing.T) {
+	php, err := exec.LookPath("php")
+	if err != nil {
+		t.Skip("php is not installed")
+	}
+	pskHex := strings.Repeat("77", 32)
+	psk, _ := hex.DecodeString(pskHex)
+	siteBaseID := nnep3DefaultSiteBaseID(psk)
+	keys := nnep3DeriveKeys(psk, siteBaseID)
+	generated := GeneratePHPWithTrafficProfile(pskHex, hex.EncodeToString(siteBaseID[:]), false, traffic.DefaultTrafficProfile())
+
+	rawPHP, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "php", "NoOneConnector.php"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	coreSrc := strings.TrimPrefix(strings.TrimSpace(string(rawPHP)), "<?php")
+	payloadOne := []byte(strings.TrimSpace(coreSrc))
+	payloadTwo := append(append([]byte(nil), payloadOne...), []byte("\n// hot-replace-variant\n")...)
+	digestOne := sha256.Sum256(payloadOne)
+	digestTwo := sha256.Sum256(payloadTwo)
+	classOne := "NN_C_" + hex.EncodeToString(digestOne[:])[:12]
+	classTwo := "NN_C_" + hex.EncodeToString(digestTwo[:])[:12]
+
+	stageFrame := func(payload []byte) []byte {
+		digest := sha256.Sum256(payload)
+		frame := make([]byte, 56)
+		copy(frame, "NNBS\x04")
+		frame[5] = 1
+		binary.BigEndian.PutUint16(frame[18:20], 1)
+		binary.BigEndian.PutUint32(frame[20:24], uint32(len(payload)))
+		copy(frame[24:56], digest[:])
+		return append(frame, payload...)
+	}
+	stageOneWire, err := nnep3PackStateless(keys, nnep3ModeUnary, nnep3FlagBootstrap, nnep3SuiteAESGCM, stageFrame(payloadOne))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stageTwoWire, err := nnep3PackStateless(keys, nnep3ModeUnary, nnep3FlagBootstrap, nnep3SuiteAESGCM, stageFrame(payloadTwo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pingPlain, err := ntlv.EncodeMap(map[string]any{"op": "ping"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pingWire, err := nnep3PackStateless(keys, nnep3ModeUnary, 0, nnep3SuiteAESGCM, pingPlain)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tmpDir := t.TempDir()
+	cacheDir := filepath.Join(tmpDir, "cache")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wirePaths := []string{
+		filepath.Join(tmpDir, "stage1.bin"),
+		filepath.Join(tmpDir, "stage2.bin"),
+		filepath.Join(tmpDir, "ping.bin"),
+	}
+	for index, wire := range [][]byte{stageOneWire, stageTwoWire, pingWire} {
+		if err := os.WriteFile(wirePaths[index], wire, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outputPaths := []string{
+		filepath.Join(tmpDir, "out1.bin"),
+		filepath.Join(tmpDir, "out2.bin"),
+		filepath.Join(tmpDir, "out3.bin"),
+	}
+
+	patched := strings.ReplaceAll(generated.Content, "exit;", "return;")
+	patched = strings.Replace(patched, `'php://input'`, `$GLOBALS['nn_req']`, 1)
+	if !strings.Contains(patched, "echo $rb;") {
+		t.Fatalf("generated PHP missing response echo anchor")
+	}
+	patched = strings.Replace(patched, "echo $rb;", `file_put_contents($GLOBALS['nn_out'], $rb);`, 1)
+	cliPath := filepath.Join(tmpDir, "noone_multi.php")
+	if err := os.WriteFile(cliPath, []byte(patched), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resultPath := filepath.Join(tmpDir, "result.json")
+	invokePath := filepath.Join(tmpDir, "invoke_multi.php")
+	code := "<?php\n" +
+		"$wires = array(" + QuotePHPString(filepath.ToSlash(wirePaths[0])) + ", " +
+		QuotePHPString(filepath.ToSlash(wirePaths[1])) + ", " +
+		QuotePHPString(filepath.ToSlash(wirePaths[2])) + ");\n" +
+		"$outs = array(" + QuotePHPString(filepath.ToSlash(outputPaths[0])) + ", " +
+		QuotePHPString(filepath.ToSlash(outputPaths[1])) + ", " +
+		QuotePHPString(filepath.ToSlash(outputPaths[2])) + ");\n" +
+		"$boots = array();\n" +
+		"for ($i = 0; $i < 3; $i++) {\n" +
+		"    $_SERVER['REQUEST_METHOD'] = 'POST';\n" +
+		"    $_SERVER['CONTENT_TYPE'] = 'application/octet-stream';\n" +
+		"    $_SERVER['CONTENT_LENGTH'] = (string) filesize($wires[$i]);\n" +
+		"    $_SERVER['SCRIPT_FILENAME'] = " + QuotePHPString(filepath.ToSlash(cliPath)) + ";\n" +
+		"    $GLOBALS['nn_req'] = $wires[$i];\n" +
+		"    $GLOBALS['nn_out'] = $outs[$i];\n" +
+		"    require " + QuotePHPString(filepath.ToSlash(cliPath)) + ";\n" +
+		"    $dirs = glob(" + QuotePHPString(filepath.ToSlash(cacheDir)) + " . '/.nn_*');\n" +
+		"    $boots[$i] = ($dirs && is_file($dirs[0] . '/boot')) ? base64_encode(file_get_contents($dirs[0] . '/boot')) : '';\n" +
+		"}\n" +
+		"$dirs = glob(" + QuotePHPString(filepath.ToSlash(cacheDir)) + " . '/.nn_*');\n" +
+		"$source = ($dirs && is_file($dirs[0] . '/source')) ? base64_encode(file_get_contents($dirs[0] . '/source')) : '';\n" +
+		"$result = array('boots' => $boots, 'source' => $source, 'c1' => class_exists(" + QuotePHPString(classOne) + ", false), 'c2' => class_exists(" + QuotePHPString(classTwo) + ", false));\n" +
+		"file_put_contents(" + QuotePHPString(filepath.ToSlash(resultPath)) + ", json_encode($result));\n"
+	if err := os.WriteFile(invokePath, []byte(code), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(php, "-d", `sys_temp_dir="`+filepath.ToSlash(cacheDir)+`"`, "-d", "apc.enable_cli=0", invokePath)
+	cmd.Env = append(os.Environ(), "TMPDIR="+cacheDir, "TMP="+cacheDir, "TEMP="+cacheDir)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("php multi-request invocation failed: %v output=%s", err, output)
+	}
+	rawResult, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Boots  []string `json:"boots"`
+		Source string   `json:"source"`
+		C1     bool     `json:"c1"`
+		C2     bool     `json:"c2"`
+	}
+	if err := json.Unmarshal(rawResult, &result); err != nil {
+		t.Fatalf("decode multi-request result %q: %v", string(rawResult), err)
+	}
+	if !result.C1 || !result.C2 {
+		t.Fatalf("connector classes did not coexist: class1=%t class2=%t", result.C1, result.C2)
+	}
+	if len(result.Boots) != 3 {
+		t.Fatalf("unexpected boot snapshots: %v", result.Boots)
+	}
+	ackOne := readFileBytes(t, outputPaths[0])
+	if _, _, _, plain, err := nnep3UnpackStatelessResp(keys, ackOne); err != nil || string(plain) != "NNBS\x04\x01\x00\x00" {
+		t.Fatalf("first stage ack failed: plain=%x err=%v", plain, err)
+	}
+	ackTwo := readFileBytes(t, outputPaths[1])
+	if _, _, _, plain, err := nnep3UnpackStatelessResp(keys, ackTwo); err != nil || string(plain) != "NNBS\x04\x01\x00\x00" {
+		t.Fatalf("second stage ack failed: plain=%x err=%v", plain, err)
+	}
+	pingResp := readFileBytes(t, outputPaths[2])
+	if _, _, _, plain, err := nnep3UnpackStatelessResp(keys, pingResp); err != nil {
+		t.Fatalf("hot-replaced connector ping unpack failed: %v", err)
+	} else {
+		values, decodeErr := ntlv.DecodeMap(plain)
+		if decodeErr != nil {
+			t.Fatal(decodeErr)
+		}
+		if pong, _ := ntlv.GetString(values, "pong"); pong != "1" {
+			t.Fatalf("hot-replaced connector ping pong = %q", pong)
+		}
+	}
+	decryptDisk := func(encoded string) []byte {
+		t.Helper()
+		raw, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) < 28 {
+			t.Fatalf("short disk blob %d", len(raw))
+		}
+		body := raw[:len(raw)-16]
+		mac := hmac.New(sha256.New, keys.E2CMac[:])
+		mac.Write(body)
+		if !hmac.Equal(mac.Sum(nil)[:16], raw[len(raw)-16:]) {
+			t.Fatal("disk blob mac mismatch")
+		}
+		stream, err := chacha20.NewUnauthenticatedCipher(keys.E2CEnc[:], body[:12])
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream.SetCounter(1)
+		plain := make([]byte, len(body)-12)
+		stream.XORKeyStream(plain, body[12:])
+		return plain
+	}
+	bootOne := decryptDisk(result.Boots[0])
+	bootTwo := decryptDisk(result.Boots[1])
+	bootThree := decryptDisk(result.Boots[2])
+	if len(bootOne) != 8 || len(bootTwo) != 8 || len(bootThree) != 8 {
+		t.Fatalf("unexpected boot lengths: %d %d %d", len(bootOne), len(bootTwo), len(bootThree))
+	}
+	if bytes.Equal(bootOne, bootTwo) {
+		t.Fatal("digest hot replacement did not rotate boot")
+	}
+	if !bytes.Equal(bootTwo, bootThree) {
+		t.Fatal("business ping unexpectedly rotated boot")
+	}
+	if storedSource := decryptDisk(result.Source); !bytes.Equal(storedSource, payloadTwo) {
+		t.Fatalf("stored connector source did not switch to the replacement digest (len=%d want=%d)", len(storedSource), len(payloadTwo))
+	}
+}
+
+func readFileBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func TestPHPBootstrapPreservesTrafficProfileStringLiterals(t *testing.T) {
+	pskHex := strings.Repeat("88", 32)
+	tp := traffic.TrafficProfile{
+		ID:   "php-literal-preservation",
+		Name: "PHP literal preservation",
+		Request: traffic.RequestSpec{
+			Method:      "POST",
+			ContentType: "application/x-www-form-urlencoded",
+			Match: []traffic.MatchRule{
+				{Location: "query", Name: "mode", Op: "exact", Value: "status"},
+			},
+			Carrier:  traffic.CarrierSpec{Type: traffic.CarrierQuery, FieldName: "mode"},
+			Encoding: traffic.EncodingBase64URL,
+		},
+		Response: traffic.ResponseSpec{
+			StatusCode:     200,
+			ContentType:    "text/plain",
+			Headers:        map[string]string{"X-Result": "plain"},
+			Carrier:        traffic.CarrierSpec{Type: traffic.CarrierRawBody},
+			Encoding:       traffic.EncodingRaw,
+			FallbackStatus: 200,
+			FallbackBody:   "headers",
+		},
+	}
+	generated := GeneratePHPWithTrafficProfile(pskHex, strings.Repeat("03", 12), false, tp)
+	for _, literal := range []string{"mode", "status", "plain", "headers"} {
+		quoted := QuotePHPString(literal)
+		if !strings.Contains(generated.Content, quoted) {
+			t.Fatalf("generated PHP altered traffic profile string %s", quoted)
+		}
+	}
+	php, err := exec.LookPath("php")
+	if err != nil {
+		t.Skip("php is not installed")
+	}
+	tmpDir := t.TempDir()
+	scriptPath := filepath.Join(tmpDir, generated.Filename)
+	if err := os.WriteFile(scriptPath, []byte(generated.Content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(php, "-l", scriptPath).CombinedOutput(); err != nil {
+		t.Fatalf("php -l: %v\n%s", err, output)
+	}
+	cmd := exec.Command(php, scriptPath)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("php execution failed: %v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	if stdout.String() != "headers" {
+		t.Fatalf("fallback body output = %q, want %q", stdout.String(), "headers")
 	}
 }

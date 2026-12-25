@@ -99,6 +99,12 @@ public final class NoOneConnector_j8 extends ClassLoader {
         if (!(c[0] instanceof String)) return false;
         String a = (String) c[0];
         if ("frame".equals(a)) return frameCall(c, 1);
+        if ("shutdown".equals(a)) {
+            synchronized (transportLock) { unstageLocked(); }
+            handlePluginCache("plugin_unload", null);
+            GCM_TL.remove(); MAC_TL.remove();
+            return true;
+        }
         if (a.startsWith("mux_")) {
             Object e = muxEngine;
             return e != null && e.equals(c);
@@ -471,7 +477,7 @@ public final class NoOneConnector_j8 extends ClassLoader {
             return r;
         }
         if ("plugin_unload".equals(op)) {
-            String id = str(req.get("plugin_id"));
+            String id = req == null ? "*" : str(req.get("plugin_id"));
             if (!"*".equals(id) && !validName(id, 64, false)) return err("invalid_plugin_id", null);
             int n = 0;
             synchronized (pluginCache) {

@@ -181,6 +181,303 @@ func TestDotNetGeneratedBootstrapSourceContract(t *testing.T) {
 	}
 }
 
+func TestDotNetBootstrapIsolationSourceContracts(t *testing.T) {
+	pskHex := strings.Repeat("19", 32)
+	siteHex := strings.Repeat("01", 12)
+	rawProfile := traffic.DefaultTrafficProfile()
+	soapProfile := hookBuiltinTrafficProfileForTest(t, "nnep-soap-v1")
+	cases := []struct {
+		name      string
+		build     func() (*BuildResult, error)
+		required  []string
+		forbidden []string
+	}{
+		{
+			name: "aspnet-core",
+			build: func() (*BuildResult, error) {
+				return GenerateDotNetWithOptions(pskHex, "isolation", siteHex, rawProfile, &DotNetOptions{TargetVersion: DotNetTargetNet8})
+			},
+			required: []string{
+				"static readonly object HandledKey=new object();",
+				"context.Items.Remove(HandledKey)",
+				"Create(raw,true,out inlineCtx)",
+				"if(inline)return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null})",
+				"if(inlineCtx!=null)((AssemblyLoadContext)inlineCtx).Unload()",
+				"Connector!=null&&Equal(ConnectorDigest,digest)",
+				"StreamHost.Uninstall()",
+				"oldConn.Equals(new object[]{\"shutdown\"})",
+			},
+			forbidden: []string{
+				`"NoOne.Management.Handled"`,
+				`"__noone"`,
+			},
+		},
+		{
+			name: "iis-ashx",
+			build: func() (*BuildResult, error) {
+				return GenerateDotNetAshxWithOptions(pskHex, "isolation", siteHex, rawProfile, &DotNetOptions{TargetVersion: DotNetTargetNet35})
+			},
+			required: []string{
+				"HostHook hook=inline?null:new HostHook();",
+				"Connector!=null&&Equal(ConnectorDigest,digest)",
+				"oldConn.Equals(new object[]{\"shutdown\"})",
+				"if(oldConn!=null)FillRandom(BootID)",
+			},
+			forbidden: []string{
+				`"NoOne.Management.Handled"`,
+				`"__noone"`,
+			},
+		},
+		{
+			name: "iis-aspx",
+			build: func() (*BuildResult, error) {
+				return GenerateDotNetAspxWithOptions(pskHex, "isolation", siteHex, rawProfile, &DotNetOptions{TargetVersion: DotNetTargetNet35})
+			},
+			required: []string{
+				"Connector!=null&&Equal(ConnectorDigest,digest)",
+				"oldConn.Equals(new object[]{\"shutdown\"})",
+				"FillRandom(BootID)",
+			},
+			forbidden: []string{
+				`"NoOne.Management.Handled"`,
+				`"__noone"`,
+			},
+		},
+		{
+			name: "iis-asmx",
+			build: func() (*BuildResult, error) {
+				return GenerateDotNetAsmxWithOptions(pskHex, "isolation", siteHex, soapProfile, &DotNetOptions{TargetVersion: DotNetTargetNet35})
+			},
+			required: []string{
+				"static readonly object HandledKey=new object();",
+				"context.Items.Remove(HandledKey)",
+				"Connector!=null&&Equal(ConnectorDigest,digest)",
+				"oldConn.Equals(new object[]{\"shutdown\"})",
+				"FillRandom(BootID)",
+			},
+			forbidden: []string{
+				`"NoOne.Management.Handled"`,
+				`"__noone"`,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			generated, err := tc.build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range tc.required {
+				if !strings.Contains(generated.Content, item) {
+					t.Errorf("generated source missing %q", item)
+				}
+			}
+			for _, item := range tc.forbidden {
+				if strings.Contains(generated.Content, item) {
+					t.Errorf("generated source retains forbidden string key %q", item)
+				}
+			}
+		})
+	}
+}
+
+func TestDotNetGeneratedHostInlineIsolationAndDigestHotReplacement(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping generated ASP.NET Core runtime isolation test in -short mode")
+	}
+	dotnetBin, err := exec.LookPath("dotnet")
+	if err != nil {
+		t.Skip("dotnet not installed")
+	}
+	artifacts := buildFreshDotNetArtifacts(t)
+	psk := bytes.Repeat([]byte{0x42}, 32)
+	siteID := testDefaultSiteBaseID(psk)
+	keys := testDeriveNnep3Keys(psk, siteID)
+	generated, err := GenerateDotNetWithOptions(hex.EncodeToString(psk), "hot-replace", hex.EncodeToString(siteID[:]), traffic.DefaultTrafficProfile(), &DotNetOptions{TargetVersion: DotNetTargetNet8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	suite := uint8(testSuiteAes128CtrHmac)
+	nowSec := uint32(time.Now().Unix())
+	pack := func(flags uint8, trace [12]byte, plain []byte) []byte {
+		wire, packErr := testPackStateless(keys, 0, flags, suite, trace, nowSec, plain)
+		if packErr != nil {
+			t.Fatal(packErr)
+		}
+		return wire
+	}
+	stageWire := func(name string, connector []byte, trace [12]byte) []byte {
+		digest := sha256.Sum256(connector)
+		plain := make([]byte, 56+len(connector))
+		copy(plain[:6], []byte{'N', 'N', 'B', 'S', 4, 1})
+		copy(plain[8:16], []byte(name))
+		binary.BigEndian.PutUint16(plain[18:20], 1)
+		binary.BigEndian.PutUint32(plain[20:24], uint32(len(connector)))
+		copy(plain[24:56], digest[:])
+		copy(plain[56:], connector)
+		return pack(testFlagBootstrap, trace, plain)
+	}
+	var traceA, traceB, traceInline [12]byte
+	copy(traceA[:], []byte("stage-a-0001"))
+	copy(traceB[:], []byte("stage-b-0001"))
+	copy(traceInline[:], []byte("inline-00001"))
+	stageA := stageWire("stage-a-", artifacts.conn8, traceA)
+	stageB := stageWire("stage-b-", artifacts.conn35, traceB)
+	stageB2 := stageWire("stage-b-", artifacts.conn35, traceB)
+	innerPlain, err := ntlv.EncodeMap(map[string]any{"op": "echo", "data": []byte("inline-isolation")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	innerWire, err := testPackStateless(keys, 0, 0, suite, traceInline, nowSec, innerPlain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inlinePayload := binary.BigEndian.AppendUint32(nil, uint32(len(artifacts.conn8)))
+	inlinePayload = append(inlinePayload, artifacts.conn8...)
+	inlinePayload = append(inlinePayload, innerWire...)
+
+	tmpDir := t.TempDir()
+	casesPath := filepath.Join(tmpDir, "cases.txt")
+	caseLines := strings.Join([]string{
+		hex.EncodeToString(stageA),
+		hex.EncodeToString(stageB),
+		hex.EncodeToString(stageB2),
+		hex.EncodeToString(inlinePayload),
+	}, "\n") + "\n"
+	if err := os.WriteFile(casesPath, []byte(caseLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	connAPath := filepath.Join(tmpDir, "conn-a.dll")
+	connBPath := filepath.Join(tmpDir, "conn-b.dll")
+	if err := os.WriteFile(connAPath, artifacts.conn8, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(connBPath, artifacts.conn35, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	program := `using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Security.Cryptography;
+using NoOne.Management;
+
+public sealed class BridgeSentinel
+{
+    public bool Shutdown;
+    public override bool Equals(object value)
+    {
+        object[] args = value as object[];
+        if (args != null && args.Length > 0 && (args[0] as string) == "shutdown") Shutdown = true;
+        return false;
+    }
+    public override int GetHashCode() { return 0; }
+}
+
+public static class Program
+{
+    static void Require(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    public static int Main(string[] args)
+    {
+        string[] lines = File.ReadAllLines(args[0]);
+        byte[] stageA = Convert.FromHexString(lines[0]);
+        byte[] stageB = Convert.FromHexString(lines[1]);
+        byte[] stageB2 = Convert.FromHexString(lines[2]);
+        byte[] inlinePayload = Convert.FromHexString(lines[3]);
+        byte[] connA = File.ReadAllBytes(args[1]);
+        byte[] connB = File.ReadAllBytes(args[2]);
+        byte[] digestA = SHA256.HashData(connA);
+        byte[] digestB = SHA256.HashData(connB);
+        Type mgmt = typeof(NoOneManagementExtensions);
+        MethodInfo process = mgmt.GetMethod("ProcessFrame", BindingFlags.NonPublic | BindingFlags.Static);
+        FieldInfo connectorField = mgmt.GetField("Connector", BindingFlags.NonPublic | BindingFlags.Static);
+        FieldInfo digestField = mgmt.GetField("ConnectorDigest", BindingFlags.NonPublic | BindingFlags.Static);
+        FieldInfo loadField = mgmt.GetField("LoadContext", BindingFlags.NonPublic | BindingFlags.Static);
+        FieldInfo bootField = mgmt.GetField("BootID", BindingFlags.NonPublic | BindingFlags.Static);
+        Type streamHost = mgmt.GetNestedType("StreamHost", BindingFlags.NonPublic | BindingFlags.Public);
+        Require(process != null && connectorField != null && digestField != null && loadField != null && bootField != null && streamHost != null, "generated members missing");
+        FieldInfo bridgeField = streamHost.GetField("_streamBridge", BindingFlags.NonPublic | BindingFlags.Static);
+        Require(bridgeField != null, "StreamHost._streamBridge missing");
+
+        byte[] ackA = (byte[])process.Invoke(null, new object[] { stageA });
+        Require(ackA != null && ackA.Length > 0, "stage A failed");
+        object connBefore = connectorField.GetValue(null);
+        AssemblyLoadContext ctxBefore = (AssemblyLoadContext)loadField.GetValue(null);
+        byte[] bootBefore = (byte[])((byte[])bootField.GetValue(null)).Clone();
+        byte[] digestBefore = (byte[])digestField.GetValue(null);
+        Require(connBefore != null && ctxBefore != null && bootBefore != null && digestBefore != null, "stage A state missing");
+        Require(digestBefore.SequenceEqual(digestA), "stage A digest mismatch");
+
+        BridgeSentinel sentinel = new BridgeSentinel();
+        bridgeField.SetValue(null, sentinel);
+        Type frameType = mgmt.GetNestedType("Frame", BindingFlags.NonPublic);
+        MethodInfo inline = mgmt.GetMethod("Inline", BindingFlags.NonPublic | BindingFlags.Static);
+        Require(frameType != null && inline != null, "inline members missing");
+        object frame = Activator.CreateInstance(frameType);
+        frameType.GetField("Mode").SetValue(frame, 0);
+        frameType.GetField("Suite").SetValue(frame, 2);
+        frameType.GetField("Worker").SetValue(frame, new byte[4]);
+        frameType.GetField("Nonce").SetValue(frame, new byte[12]);
+        frameType.GetField("Trace").SetValue(frame, new byte[12]);
+        frameType.GetField("Text").SetValue(frame, new byte[0]);
+        byte[] inlineResp = (byte[])inline.Invoke(null, new object[] { frame, inlinePayload, connA.Length, false, digestA });
+        Require(inlineResp != null && inlineResp.Length > 0, "inline execution failed");
+        Require(object.ReferenceEquals(connectorField.GetValue(null), connBefore), "inline replaced active connector");
+        Require(object.ReferenceEquals(loadField.GetValue(null), ctxBefore), "inline replaced active LoadContext");
+        Require(((byte[])bootField.GetValue(null)).SequenceEqual(bootBefore), "inline rotated BootID");
+        Require(((byte[])digestField.GetValue(null)).SequenceEqual(digestBefore), "inline changed ConnectorDigest");
+        Require(object.ReferenceEquals(bridgeField.GetValue(null), sentinel), "inline replaced StreamHost bridge");
+        Require(!sentinel.Shutdown, "inline shut down StreamHost bridge");
+
+        byte[] ackB = (byte[])process.Invoke(null, new object[] { stageB });
+        Require(ackB != null && ackB.Length > 0, "stage B failed");
+        object connAfter = connectorField.GetValue(null);
+        Require(connAfter != null && !object.ReferenceEquals(connAfter, connBefore), "stage B did not replace connector");
+        Require(!object.ReferenceEquals(loadField.GetValue(null), ctxBefore), "stage B did not replace LoadContext");
+        byte[] bootAfterB = (byte[])((byte[])bootField.GetValue(null)).Clone();
+        Require(!bootAfterB.SequenceEqual(bootBefore), "stage B did not rotate BootID");
+        Require(((byte[])digestField.GetValue(null)).SequenceEqual(digestB), "stage B digest mismatch");
+        Require(sentinel.Shutdown, "stage B did not shut down old bridge");
+        Require(bridgeField.GetValue(null) == null, "stage B did not clear old bridge");
+
+        byte[] ackB2 = (byte[])process.Invoke(null, new object[] { stageB2 });
+        Require(ackB2 != null && ackB2.Length > 0, "stage B2 failed");
+        Require(object.ReferenceEquals(connectorField.GetValue(null), connAfter), "same digest replaced connector");
+        Require(((byte[])bootField.GetValue(null)).SequenceEqual(bootAfterB), "same digest rotated BootID");
+        Console.WriteLine("ok");
+        return 0;
+    }
+}
+`
+	files := map[string]string{
+		"NoOneMiddleware.cs": generated.Content,
+		"Program.cs":         program,
+		"Harness.csproj": `<Project Sdk="Microsoft.NET.Sdk.Web">
+<PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>disable</ImplicitUsings><Nullable>disable</Nullable><EnableDefaultCompileItems>false</EnableDefaultCompileItems></PropertyGroup>
+<ItemGroup><Compile Include="NoOneMiddleware.cs" /><Compile Include="Program.cs" /></ItemGroup>
+</Project>`,
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	if output, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
+		t.Fatalf("isolation harness build failed: %v\n%s", buildErr, output)
+	}
+	output, err := exec.CommandContext(ctx, dotnetBin, filepath.Join(tmpDir, "bin", "Debug", "net8.0", "Harness.dll"), casesPath, connAPath, connBPath).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(output)) != "ok" {
+		t.Fatalf("isolation harness failed: %v\n%s", err, output)
+	}
+}
+
 func TestDotNetGeneratedIisAshxPreservesHTTPDuplex(t *testing.T) {
 	generated := GenerateDotNetAshxWithTrafficProfile(
 		strings.Repeat("19", 32),

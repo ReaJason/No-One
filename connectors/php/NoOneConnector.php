@@ -1,18 +1,24 @@
 <?php
-class NoOneBytes
-{
-    public $data;
-    public function __construct($data) { $this->data = $data; }
+if (!class_exists('NoOneBytes', false)) {
+    class NoOneBytes
+    {
+        public $data;
+        public function __construct($data) { $this->data = $data; }
+    }
 }
-class NoOneInt64
-{
-    public $value;
-    public function __construct($value) { $this->value = $value; }
+if (!class_exists('NoOneInt64', false)) {
+    class NoOneInt64
+    {
+        public $value;
+        public function __construct($value) { $this->value = $value; }
+    }
 }
-class NoOneList
-{
-    public $items;
-    public function __construct($items = array()) { $this->items = is_array($items) ? array_values($items) : array(); }
+if (!class_exists('NoOneList', false)) {
+    class NoOneList
+    {
+        public $items;
+        public function __construct($items = array()) { $this->items = is_array($items) ? array_values($items) : array(); }
+    }
 }
 class NoOneConnector
 {
@@ -93,7 +99,7 @@ class NoOneConnector
         $this->e2cMacKey = hash_hmac('sha256', "nnep4/e2c/mac\x01", $prk, true);
         $this->endpointID = $siteBaseID . "\0\0\0\0";
         $this->bootInstanceID = bin2hex(self::randomBytes(8));
-        $this->apcuPrefix = 'noone4:' . bin2hex($this->magic) . ':';
+        $this->apcuPrefix = 'noone4:' . get_class($this) . ':' . bin2hex($this->magic) . ':';
         $this->pluginCache = array();
         $this->cacheBytes = 0;
         $this->replayRing = array_fill(0, 256, null);
@@ -860,6 +866,7 @@ class NoOneConnector
     }
     private function shmStore($key, $value, $ttl = 0)
     {
+        $ttl = $ttl > 0 ? $ttl : 3600;
         if ($this->cacheMode === 'apcu') return apcu_store($key, $value, $ttl);
         if ($this->cacheMode === 'apc') return apc_store($key, $value, $ttl);
         return false;

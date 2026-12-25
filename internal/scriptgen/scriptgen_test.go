@@ -43,7 +43,7 @@ func TestGenerateAllRuntimeProfiles(t *testing.T) {
 		wantFilename string
 		wantMarker   string
 	}{
-		{"php", "", "standalone", "noone.php", "nooneBootstrapRequest"},
+		{"php", "", "standalone", "noone.php", "call_user_func(function ()"},
 		{"php", "prepend", "prepend", "noone-prepend.php", "unmatched prepend request"},
 		{"java", "", "jsp", "noone.jsp", "nnBootstrapProcess"},
 		{"java", "jsp", "jsp", "noone.jsp", "nnBootstrapProcess"},
@@ -108,8 +108,8 @@ func TestGenerateWithProfileCompilesDefaultHTTPTraffic(t *testing.T) {
 	}{
 		{"java", "jsp", "NN_Q_ENC"},
 		{"java", "jspx", "NN_Q_ENC"},
-		{"php", "standalone", "'method'"},
-		{"php", "prepend", "'method'"},
+		{"php", "standalone", "'me'"},
+		{"php", "prepend", "'me'"},
 		{"dotnet", "aspnet-core", "CfgReqMethod"},
 		{"dotnet", "iis-ashx", "CfgReqMethod"},
 		{"dotnet", "iis-aspx", "CfgReqMethod"},

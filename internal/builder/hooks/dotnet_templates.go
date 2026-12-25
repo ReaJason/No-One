@@ -36,6 +36,7 @@ static readonly byte[][] Seen = new byte[256][];
 static int SeenAt;
 static byte[] Psk, Site, Root, Magic, CipherIn, MacIn, CipherOut, MacOut, BootID;
 static volatile object Connector;
+static byte[] ConnectorDigest;
 %CONNECTOR_CONTEXT%
 static int Now() {
 return (int)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
@@ -176,7 +177,7 @@ raw = output.ToArray();
 }
 return raw.Length > 0 && raw.Length <= RawMax && Equal(Hash(raw), digest) ? raw : null;
 }
-static object Create(byte[] raw) {
+static object Create(byte[] raw, bool inline, out object context) {
 %CREATE_CONNECTOR%
 }
 static byte[] Invoke(object connector, byte[] wire) {
@@ -190,26 +191,24 @@ if (length != bundleLength || length < 1 || length > payload.Length - 4 - FrameM
 int businessLength = payload.Length - 4 - length;
 if (businessLength > 64 + 1048576) return Error(request, "chunk_invalid");
 lock (Sync) {
-object previous = Connector;
-object created = null;
+object created = null, inlineCtx = null;
 try {
 byte[] raw = Unpack(Slice(payload, 4, length), gzip, digest);
 if (raw == null) return Error(request, "digest_mismatch");
-created = Create(raw);
-Connector = created;
+created = Create(raw, true, out inlineCtx);
 byte[] response = Invoke(created, Slice(payload, 4 + length, businessLength));
 return response ?? Error(request, "load_failed");
 }
 catch { return Error(request, "load_failed"); }
 finally {
-Connector = previous;
+if (created != null) try { created.Equals(new object[]{"shutdown"}); } catch { }
 %RELEASE_CONNECTOR%
 }
 }
 }
 static byte[] StageChunk(Frame request, byte[] id, byte[] digest, int index, int count, int size, bool gzip, byte[] payload) {
 lock (Sync) {
-if (Connector != null) return Ack(request, new byte[]{78, 78, 66, 83, 4, 1, 0, 0});
+if (Connector != null && Equal(ConnectorDigest, digest)) return Ack(request, new byte[]{78, 78, 66, 83, 4, 1, 0, 0});
 DateTime now = DateTime.UtcNow;
 List<string> expired = new List<string>();
 foreach (KeyValuePair<string, Transfer> entry in Transfers) {
@@ -252,9 +251,9 @@ total += transfer.Parts[part].Length;
 if (total != size) return Error(request, "chunk_invalid");
 byte[] raw = Unpack(input.ToArray(), gzip, digest);
 if (raw == null) return Error(request, "digest_mismatch");
-object created = Create(raw);
+object nextCtx;
+object created = Create(raw, false, out nextCtx);
 %STORE_CONNECTOR%
-Connector = created;
 return Ack(request, new byte[]{78, 78, 66, 83, 4, 1, 0, 0});
 }
 }
@@ -585,7 +584,10 @@ object b=_streamBridge;if(b==null)return false;var t=new Task[1];if(!b.Equals(ne
 }
 static bool InstallBridge(string className,byte[]payload,object connector){
 lock (BridgeLock){
-if (_streamBridge!=null)return false;AssemblyLoadContext context=new AssemblyLoadContext("noone-stream-bridge",isCollectible:true);
+object previous=_streamBridge;AssemblyLoadContext previousContext=_bridgeContext;_streamBridge=null;_bridgeContext=null;
+if(previous!=null)try{previous.Equals(new object[]{"shutdown"});}catch{}
+previousContext?.Unload();
+AssemblyLoadContext context=new AssemblyLoadContext("noone-stream-bridge",isCollectible:true);
 try {
 using var input=new MemoryStream(payload,writable:false);Assembly assembly=context.LoadFromStream(input);object bridge=Activator.CreateInstance(assembly.GetType(string.IsNullOrEmpty(className)?"NoOneDotNetCoreStreamBridge":className,true));if (!bridge.Equals(new object[]{"init",connector}))throw new InvalidOperationException("stream bridge initialization failed");_bridgeContext=context;_streamBridge=bridge;return true;
 }
@@ -730,7 +732,9 @@ public override bool Equals(object value){
 object[]args=value as object[];if (args==null||args.Length==0)return false;
 string action=args[0]as string;
 if (action=="install_ashx_bridge"&&args.Length==2){
-object active=Connector;if (_streamBridge!=null||active==null||!(args[1]is Type))return false;object bridge=Activator.CreateInstance((Type)args[1]);if (!bridge.Equals(new object[]{"init",active}))return false;_streamBridge=bridge;return true;
+object active=Connector;if (active==null||!(args[1]is Type))return false;
+object previous=_streamBridge;_streamBridge=null;if(previous!=null)try{previous.Equals(new object[]{"shutdown"});}catch{}
+object bridge=Activator.CreateInstance((Type)args[1]);if (!bridge.Equals(new object[]{"init",active}))return false;_streamBridge=bridge;return true;
 }
 if (action=="uninstall_bridge"){
 object bridge=_streamBridge;_streamBridge=null;if (bridge!=null)bridge.Equals(new object[]{"shutdown"});return true;
