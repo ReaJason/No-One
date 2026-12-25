@@ -186,6 +186,39 @@ test('buildObjectRootGroups categorizes web contexts, mounted JARs, classloaders
   assert.equal(activeThreadVal, 'active_thread:1');
 });
 
+test('buildObjectRootGroups assigns unique option values for sibling Spring contexts sharing context_path', () => {
+  const roots: JavaInspectorObjectRootItem[] = [
+    {
+      kind: 'spring_context',
+      id: 'org.springframework.web.context.WebApplicationContext:/cloudrasp-vulns',
+      context_path: '/cloudrasp-vulns',
+      label: 'Root WebApplicationContext',
+      loader_id: 'webapp@1:0',
+    },
+    {
+      kind: 'spring_context',
+      id: 'org.springframework.web.context.WebApplicationContext:/cloudrasp-vulns/springmvc',
+      context_path: '/cloudrasp-vulns',
+      label: 'WebApplicationContext for namespace springmvc-servlet',
+      loader_id: 'webapp@1:0',
+    },
+  ];
+  const groups = buildObjectRootGroups(roots);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].options.length, 2);
+  const [opt0, opt1] = groups[0].options;
+  assert.notEqual(opt0.value, opt1.value);
+  assert.equal(
+    findObjectRootOptionValue(groups, {
+      rootKind: 'spring_context',
+      contextPath: '/cloudrasp-vulns',
+      contextId: opt1.contextId,
+    }),
+    opt1.value
+  );
+  assert.equal(getObjectRootOptionByValue(groups, opt1.value)?.contextId, opt1.contextId);
+});
+
 test('JAVA_INSPECTOR_OBJECT_PRESETS exposes all 5 practical investigation presets', () => {
   assert.equal(JAVA_INSPECTOR_OBJECT_PRESETS.length, 5);
   assert.deepEqual(

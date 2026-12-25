@@ -189,6 +189,7 @@ export const JavaInspectorView: React.FC<Props> = ({
   const [objRoots, setObjRoots] = useState<JavaInspectorObjectRootItem[]>([]);
   const [objRootKind, setObjRootKind] = useState('thread');
   const [objContextPath, setObjContextPath] = useState('');
+  const [objContextId, setObjContextId] = useState('');
   const [objThreadId, setObjThreadId] = useState('');
   const [objLoaderId, setObjLoaderId] = useState('');
   const [objClassFilter, setObjClassFilter] = useState('');
@@ -224,6 +225,21 @@ export const JavaInspectorView: React.FC<Props> = ({
   const autoLoadedRef = useRef<Set<string>>(new Set());
   const initialActionDoneRef = useRef(false);
   const lastBridgeNonceRef = useRef<number>(0);
+  const pendingObjectSearchRef = useRef<{ classFilter: string; match: string } | null>(null);
+  const handleObjectsSearchRef = useRef<
+    | ((overrides?: {
+        rootKind?: string;
+        contextPath?: string;
+        threadId?: string;
+        loaderId?: string;
+        classFilter?: string;
+        match?: string;
+        includeSubtypes?: boolean;
+      }) => Promise<void>)
+    | null
+  >(null);
+  const objRootKindRef = useRef(objRootKind);
+  objRootKindRef.current = objRootKind;
   const objLoaderIdRef = useRef(objLoaderId);
   objLoaderIdRef.current = objLoaderId;
   const objContextPathRef = useRef(objContextPath);
@@ -275,18 +291,48 @@ export const JavaInspectorView: React.FC<Props> = ({
         const hasLoader = parsedRoots.find(
           (r) => r.kind === 'classloader' && r.loader_id && !isBootstrapClassloaderId(r.loader_id)
         );
-        if (!objLoaderIdRef.current && !objContextPathRef.current && !objThreadIdRef.current) {
+        let effectiveKind = objRootKindRef.current;
+        let effectiveCtx = objContextPathRef.current;
+        let effectiveTid = objThreadIdRef.current;
+        let effectiveLid = objLoaderIdRef.current;
+        if (!effectiveLid && !effectiveCtx && !effectiveTid) {
           if (hasWeb) {
-            setObjRootKind(hasWeb.kind);
-            setObjContextPath(hasWeb.context_path || '/');
+            effectiveKind = hasWeb.kind;
+            effectiveCtx = hasWeb.context_path || '/';
+            setObjRootKind(effectiveKind);
+            setObjContextPath(effectiveCtx);
+            setObjContextId(hasWeb.id || '');
+            setObjLoaderId(hasWeb.loader_id || '');
           } else if (hasRunnableThread ?? hasAnyThread) {
             const th = hasRunnableThread ?? hasAnyThread;
-            setObjRootKind('thread');
-            if (th?.thread_id) setObjThreadId(String(th.thread_id));
+            effectiveKind = 'thread';
+            effectiveTid = th?.thread_id ? String(th.thread_id) : '';
+            setObjRootKind(effectiveKind);
+            if (effectiveTid) setObjThreadId(effectiveTid);
           } else if (hasLoader?.loader_id) {
-            setObjRootKind('classloader');
-            setObjLoaderId(hasLoader.loader_id);
+            effectiveKind = 'classloader';
+            effectiveLid = hasLoader.loader_id;
+            setObjRootKind(effectiveKind);
+            setObjLoaderId(effectiveLid);
           }
+        }
+        const pendingSearch = pendingObjectSearchRef.current;
+        const resolvedRootReady =
+          (effectiveKind === 'classloader' && effectiveLid.trim().length > 0) ||
+          ((effectiveKind === 'thread' || effectiveKind === 'thread_tccl') &&
+            Number(effectiveTid) > 0) ||
+          effectiveKind === 'servlet_context' ||
+          effectiveKind === 'spring_context';
+        if (pendingSearch && resolvedRootReady) {
+          pendingObjectSearchRef.current = null;
+          void handleObjectsSearchRef.current?.({
+            rootKind: effectiveKind,
+            contextPath: effectiveCtx,
+            threadId: effectiveTid,
+            loaderId: effectiveLid,
+            classFilter: pendingSearch.classFilter,
+            match: pendingSearch.match,
+          });
         }
       } else if (env.action === 'search') {
         setObjHits(asArray<JavaInspectorObjectSearchHit>(data.hits ?? data.results));
@@ -299,7 +345,22 @@ export const JavaInspectorView: React.FC<Props> = ({
       if (env.action === 'search') {
         setClsItems(asArray<JavaInspectorClassItem>(data.items ?? data.classes));
       } else if (env.action === 'info') {
-        setClsInfo(data as JavaInspectorClassInfoData);
+        const infoData = data as JavaInspectorClassInfoData;
+        setClsInfo(infoData);
+        if (infoData.class_name) {
+          setClsItems((prev) =>
+            prev.some((c) => c.class_name === infoData.class_name)
+              ? prev
+              : [
+                  {
+                    class_name: infoData.class_name,
+                    loader_id: infoData.loader_id,
+                    source: 'loaded',
+                  },
+                  ...prev,
+                ]
+          );
+        }
       } else if (env.action === 'bytecode') {
         setClsBytecode(data as unknown as JavaInspectorClassBytecodeData);
       } else if (env.action === 'decompile') {
@@ -384,17 +445,19 @@ export const JavaInspectorView: React.FC<Props> = ({
       channel: string,
       pluginLabel: string,
       fn: () => Promise<JavaInspectorEnvelope<T>>,
-      options?: { silentError?: boolean; skipApply?: boolean }
+      options?: { silentError?: boolean; skipApply?: boolean; background?: boolean }
     ): Promise<JavaInspectorEnvelope<T> | null> => {
       const nextSeq = (reqSeqRef.current[channel] ?? 0) + 1;
       reqSeqRef.current[channel] = nextSeq;
       if (!options?.silentError) {
         setErrorBanner(null);
       }
-      setRunningTasks((prev) => ({
-        ...prev,
-        [channel]: { plugin: pluginLabel, startedAt: Date.now() },
-      }));
+      if (!options?.background) {
+        setRunningTasks((prev) => ({
+          ...prev,
+          [channel]: { plugin: pluginLabel, startedAt: Date.now() },
+        }));
+      }
       try {
         const env = await fn();
         if (reqSeqRef.current[channel] !== nextSeq) return null;
@@ -415,7 +478,7 @@ export const JavaInspectorView: React.FC<Props> = ({
         onCacheSummaryChange?.();
         return null;
       } finally {
-        if (reqSeqRef.current[channel] === nextSeq) {
+        if (!options?.background && reqSeqRef.current[channel] === nextSeq) {
           setRunningTasks((prev) => {
             const next = { ...prev };
             delete next[channel];
@@ -581,12 +644,12 @@ export const JavaInspectorView: React.FC<Props> = ({
               action: 'search',
               pattern: trimmed,
               match: 'exact',
-              source: 'all',
+              source: 'loaded',
               loader_id: cleanLoader || undefined,
               page: 1,
               page_size: 50,
             }),
-          { silentError: true }
+          { silentError: true, background: true }
         ),
       ];
       if (options?.autoDecompile) {
@@ -778,6 +841,8 @@ export const JavaInspectorView: React.FC<Props> = ({
       site.id,
     ]
   );
+
+  handleObjectsSearchRef.current = handleObjectsSearch;
 
   const handleApplyObjectPreset = useCallback(
     (preset: JavaInspectorObjectPreset) => {
@@ -1060,15 +1125,26 @@ export const JavaInspectorView: React.FC<Props> = ({
         ((objRootKind === 'thread' || objRootKind === 'thread_tccl') && Number(objThreadId) > 0) ||
         objRootKind === 'servlet_context' ||
         objRootKind === 'spring_context';
-      if (hasValidRoot && !offlineCachedMode && isJavaSite) {
-        void handleObjectsSearch({ classFilter: className, match: 'contains' });
+      if (!offlineCachedMode && isJavaSite) {
+        if (hasValidRoot) {
+          pendingObjectSearchRef.current = null;
+          void handleObjectsSearch({ classFilter: className, match: 'contains' });
+        } else {
+          pendingObjectSearchRef.current = { classFilter: className, match: 'contains' };
+          if (objRoots.length === 0) {
+            autoLoadedRef.current.add('objects');
+            void handleObjectsRoots();
+          }
+        }
       }
     },
     [
+      handleObjectsRoots,
       handleObjectsSearch,
       isJavaSite,
       objLoaderId,
       objRootKind,
+      objRoots.length,
       objThreadId,
       offlineCachedMode,
       selectView,
@@ -1150,10 +1226,17 @@ export const JavaInspectorView: React.FC<Props> = ({
           objRootKind === 'servlet_context' ||
           objRootKind === 'spring_context';
         if (hasValidRoot) {
+          pendingObjectSearchRef.current = null;
           void handleObjectsSearch({ classFilter: bridgeTarget.classFilter, match: 'contains' });
-        } else if (objRoots.length === 0) {
-          autoLoadedRef.current.add('objects');
-          void handleObjectsRoots();
+        } else {
+          pendingObjectSearchRef.current = {
+            classFilter: bridgeTarget.classFilter,
+            match: 'contains',
+          };
+          if (objRoots.length === 0) {
+            autoLoadedRef.current.add('objects');
+            void handleObjectsRoots();
+          }
         }
       }
     }
@@ -1341,11 +1424,13 @@ export const JavaInspectorView: React.FC<Props> = ({
               classloaderRoots={clTreeData?.roots}
               objRootKind={objRootKind}
               objContextPath={objContextPath}
+              objContextId={objContextId}
               objThreadId={objThreadId}
               objLoaderId={objLoaderId}
               onChangeRootSelection={(patch) => {
                 if (patch.rootKind !== undefined) setObjRootKind(patch.rootKind);
                 if (patch.contextPath !== undefined) setObjContextPath(patch.contextPath);
+                if (patch.contextId !== undefined) setObjContextId(patch.contextId);
                 if (patch.threadId !== undefined) setObjThreadId(patch.threadId);
                 if (patch.loaderId !== undefined) setObjLoaderId(patch.loaderId);
               }}

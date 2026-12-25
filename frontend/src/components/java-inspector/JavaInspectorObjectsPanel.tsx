@@ -102,11 +102,13 @@ interface Props {
   classloaderRoots?: JavaInspectorClassloaderNode[];
   objRootKind: string;
   objContextPath: string;
+  objContextId?: string;
   objThreadId: string;
   objLoaderId: string;
   onChangeRootSelection: (patch: {
     rootKind?: string;
     contextPath?: string;
+    contextId?: string;
     threadId?: string;
     loaderId?: string;
   }) => void;
@@ -148,6 +150,7 @@ export const JavaInspectorObjectsPanel: React.FC<Props> = ({
   classloaderRoots,
   objRootKind,
   objContextPath,
+  objContextId = '',
   objThreadId,
   objLoaderId,
   onChangeRootSelection,
@@ -187,10 +190,11 @@ export const JavaInspectorObjectsPanel: React.FC<Props> = ({
       findObjectRootOptionValue(rootGroups, {
         rootKind: objRootKind,
         contextPath: objContextPath,
+        contextId: objContextId,
         threadId: objThreadId,
         loaderId: objLoaderId,
       }),
-    [objContextPath, objLoaderId, objRootKind, objThreadId, rootGroups]
+    [objContextId, objContextPath, objLoaderId, objRootKind, objThreadId, rootGroups]
   );
 
   const activePresetId = useMemo(() => {
@@ -231,6 +235,7 @@ export const JavaInspectorObjectsPanel: React.FC<Props> = ({
     onChangeRootSelection({
       rootKind: opt.rootKind,
       contextPath: opt.contextPath ?? '',
+      contextId: opt.contextId ?? '',
       threadId: opt.threadId ? String(opt.threadId) : '',
       loaderId: opt.loaderId ?? '',
     });

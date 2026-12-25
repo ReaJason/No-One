@@ -186,6 +186,7 @@ export interface ObjectRootOption {
   label: string;
   detail?: string;
   contextPath?: string;
+  contextId?: string;
   threadId?: number;
   loaderId?: string;
   jarId?: string;
@@ -253,13 +254,22 @@ export function buildObjectRootGroups(
     const kind = (rt.kind || '').trim().toLowerCase();
     if (kind === 'servlet_context' || kind === 'spring_context') {
       const ctxPath = (rt.context_path || '').trim();
-      const rawLabel = (rt.label || ctxPath || rt.id || kind).trim();
-      const dedupeKey = `${kind}:${ctxPath}:${rawLabel}`;
+      const ctxId = (rt.id || '').trim();
+      const rawLabel = (rt.label || ctxPath || ctxId || kind).trim();
+      const dedupeKey = `${kind}:${ctxPath}:${ctxId}:${rawLabel}`;
       if (seenWebKeys.has(dedupeKey)) continue;
       seenWebKeys.add(dedupeKey);
       const tag = kind === 'spring_context' ? 'Spring' : 'Servlet';
+      // Include a unique discriminator so sibling Spring root/servlet contexts sharing one context_path never collide.
+      const disc = (
+        ctxId ||
+        rt.loader_id ||
+        rawLabel ||
+        ctxPath ||
+        String(webContexts.length)
+      ).trim();
       webContexts.push({
-        value: `${kind}:${ctxPath || rawLabel}`,
+        value: `${kind}:${ctxPath}:${disc}`,
         group: 'web_contexts',
         rootKind: kind,
         label:
@@ -268,6 +278,7 @@ export function buildObjectRootGroups(
             : `[${tag}] ${rawLabel}`,
         detail: rt.loader_id || rt.class_name,
         contextPath: ctxPath || undefined,
+        contextId: ctxId || undefined,
         loaderId: rt.loader_id || undefined,
       });
       continue;
@@ -371,6 +382,7 @@ export function findObjectRootOptionValue(
   selection: {
     rootKind: string;
     contextPath?: string;
+    contextId?: string;
     threadId?: string | number;
     loaderId?: string;
   }
@@ -379,6 +391,7 @@ export function findObjectRootOptionValue(
   const tid = Number(selection.threadId ?? 0);
   const lid = (selection.loaderId || '').trim();
   const ctx = (selection.contextPath || '').trim();
+  const cid = (selection.contextId || '').trim();
 
   const allOptions = groups.flatMap((g) => g.options);
   if (rk === 'classloader' && lid) {
@@ -386,6 +399,18 @@ export function findObjectRootOptionValue(
     if (match) return match.value;
   }
   if (rk === 'servlet_context' || rk === 'spring_context') {
+    if (cid) {
+      const byId = allOptions.find(
+        (o) => o.rootKind === rk && (o.contextPath || '') === ctx && o.contextId === cid
+      );
+      if (byId) return byId.value;
+    }
+    if (lid) {
+      const byLoader = allOptions.find(
+        (o) => o.rootKind === rk && (o.contextPath || '') === ctx && o.loaderId === lid
+      );
+      if (byLoader) return byLoader.value;
+    }
     const exact = allOptions.find((o) => o.rootKind === rk && (o.contextPath || '') === ctx);
     if (exact) return exact.value;
     if (!ctx) {

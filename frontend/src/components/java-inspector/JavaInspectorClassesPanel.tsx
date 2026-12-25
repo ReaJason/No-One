@@ -163,6 +163,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
   const { t } = useI18n();
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [loaderFilter, setLoaderFilter] = useState('');
+  const [clMetaOpen, setClMetaOpen] = useState(false);
   const [detailTab, setDetailTab] = useState<ClassDetailTab>('overview');
 
   useEffect(() => {
@@ -497,60 +498,74 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
             </div>
           </ScrollArea>
 
-          {/* Compact selected loader metadata drawer */}
+          {/* Selected loader quick actions (always visible) + collapsible metadata drawer */}
           {selectedLoader && (
-            <details
+            <div
               className="flex shrink-0 flex-col gap-2 border-t border-border pt-2"
               data-testid="ji-cl-detail"
             >
-              <summary className="flex cursor-pointer items-center justify-between gap-2 text-2xs font-semibold text-foreground select-none">
-                <span className="truncate">{t('ji.cl_meta_title')}</span>
-                <span className="font-mono text-3xs text-muted-foreground">
-                  {selectedLoader.urls?.length ?? 0} URL
-                </span>
-              </summary>
-              <div className="flex flex-col gap-2 pt-2 text-3xs">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="truncate font-mono text-muted-foreground">
-                    {selectedLoader.loader_id}
+              <div className="flex items-center justify-between gap-1">
+                <button
+                  type="button"
+                  aria-expanded={clMetaOpen}
+                  data-testid="ji-cl-detail-toggle"
+                  onClick={() => setClMetaOpen((prev) => !prev)}
+                  className="flex min-w-0 flex-1 items-center gap-1 text-left text-2xs font-semibold text-foreground select-none hover:text-primary"
+                >
+                  <HugeiconsIcon
+                    icon={clMetaOpen ? ArrowDown01Icon : ArrowRight01Icon}
+                    strokeWidth={2}
+                    className="size-3 shrink-0 text-muted-foreground"
+                  />
+                  <span className="truncate">{t('ji.cl_meta_title')}</span>
+                  <span className="ms-auto shrink-0 font-mono text-3xs font-normal text-muted-foreground">
+                    {selectedLoader.urls?.length ?? 0} URL
                   </span>
+                </button>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={t('ji.copy_btn')}
+                  title={selectedLoader.loader_id}
+                  onClick={() => void handleCopy(selectedLoader.loader_id)}
+                >
+                  <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
+                </Button>
+              </div>
+
+              {!isBootstrapClassloaderId(selectedLoader.loader_id) && (
+                <div className="flex flex-wrap items-center gap-1">
                   <Button
                     type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={t('ji.copy_btn')}
-                    onClick={() => void handleCopy(selectedLoader.loader_id)}
+                    size="xs"
+                    variant="outline"
+                    data-testid="ji-cl-handoff-objects"
+                    onClick={() => onHandoffLoaderToObjects(selectedLoader.loader_id)}
                   >
-                    <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
+                    <span>{t('ji.cl_handoff_objects')}</span>
                   </Button>
-                </div>
-                {!isBootstrapClassloaderId(selectedLoader.loader_id) && (
-                  <div className="flex flex-wrap items-center gap-1">
+                  {onExecuteWithLoader && (
                     <Button
                       type="button"
                       size="xs"
-                      variant="outline"
-                      data-testid="ji-cl-handoff-objects"
-                      onClick={() => onHandoffLoaderToObjects(selectedLoader.loader_id)}
+                      variant="secondary"
+                      data-testid="ji-cl-exec-with-loader"
+                      onClick={() => onExecuteWithLoader(selectedLoader.loader_id)}
                     >
-                      <span>{t('ji.cl_handoff_objects')}</span>
+                      <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
+                      <span>{t('ji.cl_exec_with_loader')}</span>
                     </Button>
-                    {onExecuteWithLoader && (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="secondary"
-                        data-testid="ji-cl-exec-with-loader"
-                        onClick={() => onExecuteWithLoader(selectedLoader.loader_id)}
-                      >
-                        <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
-                        <span>{t('ji.cl_exec_with_loader')}</span>
-                      </Button>
-                    )}
-                  </div>
-                )}
-                <ScrollArea variant="compact" className="max-h-36" viewportClassName="pe-2">
-                  <div className="flex flex-col gap-1 font-mono">
+                  )}
+                </div>
+              )}
+
+              {clMetaOpen && (
+                <ScrollArea variant="compact" className="max-h-28" viewportClassName="pe-2">
+                  <div className="flex flex-col gap-1 font-mono text-3xs">
+                    <div className="break-all text-muted-foreground">
+                      {selectedLoader.loader_id}
+                    </div>
                     {selectedLoader.jar_id && (
                       <div className="break-all text-foreground">
                         {`${selectedLoader.jar_id}${selectedLoader.jar_label ? ` (${selectedLoader.jar_label})` : ''}`}
@@ -594,8 +609,8 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                     )}
                   </div>
                 </ScrollArea>
-              </div>
-            </details>
+              )}
+            </div>
           )}
         </aside>
       )}
