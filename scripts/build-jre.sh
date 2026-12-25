@@ -29,7 +29,7 @@ source "$ROOT/scripts/lib/packaging.sh"
 
 # Complete baseline module set verified by `jdeps --multi-release 17 --ignore-missing-deps --print-module-deps`
 # against javagen-cli.jar + full memshell-party-* / class-obf / server / packer runtime classpath.
-DEFAULT_JRE_MODULES="java.base,java.compiler,java.desktop,java.instrument,java.logging,java.management,java.naming,java.rmi,java.scripting,java.sql,jdk.httpserver,jdk.jfr,jdk.unsupported"
+DEFAULT_JRE_MODULES="java.base,java.compiler,java.desktop,java.instrument,java.logging,java.management,java.naming,java.net.http,java.prefs,java.rmi,java.scripting,java.security.jgss,java.sql,java.xml,jdk.crypto.ec,jdk.httpserver,jdk.jfr,jdk.unsupported"
 
 usage() {
   sed -n '3,26p' "$0" | sed 's/^# \{0,1\}//'

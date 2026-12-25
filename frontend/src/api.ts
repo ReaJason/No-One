@@ -102,6 +102,24 @@ import type {
   IssuedMCPKey,
   JavaContainerHistoryEntry,
   JavaContainerSnapshotResponse,
+  JavaBytecodeRunData,
+  JavaBytecodeRunRequest,
+  JavaExecEnvelope,
+  JavaExecHistoryEntry,
+  JavaExecProbeData,
+  JavaJARInspectRequest,
+  JavaJARInvokeRequest,
+  JavaJARLoadRequest,
+  JavaJARUnloadRequest,
+  JavaJNANativeRequest,
+  JavaJNARuntimeRequest,
+  JavaNativePERequest,
+  JavaNativeProbeRequest,
+  JavaNativeShellcodeRequest,
+  JavaSnippetCompileData,
+  JavaSnippetCompileRequest,
+  JavaSnippetRunData,
+  JavaSnippetRunRequest,
   RemoveJavaComponentInput,
   JavaGenOptions,
   JavaGenStatus,
@@ -1569,6 +1587,126 @@ export const api = {
       sitePath(siteId, `/dotnet-container/history${qs ? `?${qs}` : ''}`),
       signal ? { signal } : undefined
     );
+  },
+
+  probeJavaExec: (siteId: string, stagingPath?: string, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<JavaExecProbeData>>(sitePath(siteId, '/java-exec/probe'), {
+      method: 'POST',
+      body: JSON.stringify(stagingPath ? { staging_path: stagingPath } : {}),
+      signal,
+    }),
+  runJavaBytecode: (siteId: string, body: JavaBytecodeRunRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<JavaBytecodeRunData>>(sitePath(siteId, '/java-exec/bytecode'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  compileJavaSnippet: (siteId: string, body: JavaSnippetCompileRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<JavaSnippetCompileData>>(sitePath(siteId, '/java-exec/snippet/compile'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  runJavaSnippet: (siteId: string, body: JavaSnippetRunRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<JavaSnippetRunData>>(sitePath(siteId, '/java-exec/snippet/run'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  javaExecJNARuntime: (siteId: string, body: JavaJNARuntimeRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jna/runtime'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  javaExecJNANative: (siteId: string, body: JavaJNANativeRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jna/native'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  javaExecJARLoad: (siteId: string, body: JavaJARLoadRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jar/load'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  javaExecJARInspect: (siteId: string, body: JavaJARInspectRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jar/inspect'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  javaExecJARInvoke: (siteId: string, body: JavaJARInvokeRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jar/invoke'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  javaExecJARUnload: (siteId: string, body: JavaJARUnloadRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jar/unload'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  javaExecNativeProbe: (siteId: string, body: JavaNativeProbeRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/native/probe'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  javaExecNativeShellcode: (
+    siteId: string,
+    body: JavaNativeShellcodeRequest,
+    signal?: AbortSignal
+  ) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(
+      sitePath(siteId, '/java-exec/native/shellcode'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  javaExecNativePE: (siteId: string, body: JavaNativePERequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/native/pe'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  listJavaExecHistory: (
+    siteId: string,
+    options?: {
+      limit?: number;
+      panel?: string;
+      includeResponse?: 'all' | 'latest' | 'none';
+    },
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams();
+    if (options?.limit && options.limit > 0) params.set('limit', String(options.limit));
+    if (options?.panel && options.panel !== 'all') params.set('panel', options.panel);
+    if (options?.includeResponse) params.set('include_response', options.includeResponse);
+    const qs = params.toString();
+    return req<{ entries: JavaExecHistoryEntry[] }>(
+      sitePath(siteId, `/java-exec/history${qs ? `?${qs}` : ''}`),
+      signal ? { signal } : undefined
+    );
+  },
+  downloadJavaExecArtifact: async (
+    siteId: string,
+    artifactId: string,
+    fallbackFilename: string,
+    className?: string
+  ): Promise<SaveFileResult> => {
+    const qs = className ? `?class=${encodeURIComponent(className)}` : '';
+    const { blob, headers } = await reqBlobResponse(
+      sitePath(siteId, `/java-exec/artifacts/${encodeURIComponent(artifactId)}${qs}`)
+    );
+    const disposition = headers.get('content-disposition') || '';
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    const filename = match?.[1] || fallbackFilename;
+    return saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
   },
 
   sendSiteHttpRequest: (siteId: string, body: HttpRepeaterSendRequest, signal?: AbortSignal) =>

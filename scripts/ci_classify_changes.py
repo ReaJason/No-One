@@ -28,9 +28,12 @@ SHARED_MATRIX_HELPERS = {
 
 DESKTOP_CROSS_OS_PREFIXES = (
     "cmd/",
+    "native/",
     "packaging/",
+    "plugins/java_code_exec/",
     "scripts/lib/",
     "scripts/tools/packaging/",
+    "internal/javaexec/",
     "internal/update/",
     "internal/desktopscreenshot/",
     "internal/applog/",
@@ -43,6 +46,7 @@ DESKTOP_CROSS_OS_EXACT = {
     "scripts/build-macos.sh",
     "scripts/build-windows.sh",
     "scripts/build-linux.sh",
+    "scripts/build-native-helper.sh",
     "e2e/tests/webkit-compat.spec.ts",
     "go.mod",
     "go.sum",
@@ -140,6 +144,7 @@ STANDALONE_MATRIX_TEST_PREFIXES = (
 INTEROP_CORE_PREFIXES = (
     "cmd/",
     "connectors/",
+    "native/",
     "plugins/",
     "internal/",
     "javagen-cli/",

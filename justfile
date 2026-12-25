@@ -50,6 +50,11 @@ frontend-build:
 build-assets:
     ./scripts/build-assets.sh
 
+# 交叉编译并校验 5 平台隔离原生 helper（含 Windows x86）
+[group('build')]
+build-native-helper:
+    ./scripts/build-native-helper.sh
+
 # 构建并校验 JavaGen 分发产物（参数：[输出目录]）
 [group('build')]
 build-javagen *args:

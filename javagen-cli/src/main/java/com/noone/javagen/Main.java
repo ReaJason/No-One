@@ -48,12 +48,18 @@ public class Main {
     private static final Pattern PROBE_HEADER_NAME_PATTERN = Pattern.compile("[!#$%&'*+.^_`|~0-9A-Za-z-]+");
     private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
 
+    private static void writeUtf8Line(java.io.PrintStream stream, String line) {
+        byte[] bytes = (line + "\n").getBytes(StandardCharsets.UTF_8);
+        stream.write(bytes, 0, bytes.length);
+        stream.flush();
+    }
+
     public static void main(String[] args) {
         // Disable external plugin directory scanning in memshell-party
         System.setProperty("memshell.plugins.dir", "/nonexistent-noone-disabled");
         if (args.length > 0 && "--list-packers".equals(args[0])) {
             try {
-                System.out.println(GSON.toJson(packerCatalog()));
+                writeUtf8Line(System.out, GSON.toJson(packerCatalog()));
             } catch (Throwable t) {
                 String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                 fail(msg);
@@ -62,10 +68,35 @@ public class Main {
         }
         if (args.length > 0 && "--list-servers".equals(args[0])) {
             try {
-                System.out.println(GSON.toJson(serverCatalog()));
+                writeUtf8Line(System.out, GSON.toJson(serverCatalog()));
             } catch (Throwable t) {
                 String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                 fail(msg);
+            }
+            return;
+        }
+        if (args.length > 0 && "--compiler-info".equals(args[0])) {
+            try {
+                writeUtf8Line(System.out, GSON.toJson(SnippetCompiler.compilerInfo()));
+            } catch (Throwable t) {
+                String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                fail(msg);
+            }
+            return;
+        }
+        if (args.length > 0 && ("compile".equals(args[0]) || "--compile".equals(args[0]))) {
+            try {
+                byte[] inputBytes = readAll(System.in, 24 * 1024 * 1024);
+                String inputJson = new String(inputBytes, StandardCharsets.UTF_8).trim();
+                if (inputJson.isEmpty()) {
+                    writeUtf8Line(System.out, GSON.toJson(SnippetCompiler.CompileResponse.error("invalid_input", "empty stdin request")));
+                    return;
+                }
+                SnippetCompiler.CompileRequest req = GSON.fromJson(inputJson, SnippetCompiler.CompileRequest.class);
+                writeUtf8Line(System.out, GSON.toJson(SnippetCompiler.compile(req)));
+            } catch (Throwable t) {
+                String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                writeUtf8Line(System.out, GSON.toJson(SnippetCompiler.CompileResponse.error("compile_failed", msg)));
             }
             return;
         }
@@ -78,7 +109,7 @@ public class Main {
             }
             CliRequest req = GSON.fromJson(inputJson, CliRequest.class);
             CliResponse resp = generate(req);
-            System.out.println(GSON.toJson(resp));
+            writeUtf8Line(System.out, GSON.toJson(resp));
         } catch (Throwable t) {
             String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
             fail(msg);
@@ -1564,7 +1595,7 @@ public class Main {
     }
 
     private static void fail(String message) {
-        System.err.println("{\"error\":" + GSON.toJson(message) + "}");
+        writeUtf8Line(System.err, "{\"error\":" + GSON.toJson(message) + "}");
         System.exit(1);
     }
 }

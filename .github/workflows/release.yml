@@ -64,7 +64,10 @@ jobs:
         run: |
           set -euo pipefail
           bash -n scripts/*.sh scripts/lib/*.sh
-          CGO_ENABLED=0 go test -count=1 ./internal/guardrails/... ./internal/buildinfo/... ./internal/update/... ./scripts/tools/packaging/...
+          if [ -f internal/assets/dist/native_helper/SHA256SUMS.sig ]; then
+            export NOONE_REQUIRE_SIGNED_HELPER=1
+          fi
+          CGO_ENABLED=0 go test -count=1 ./internal/assets/... ./internal/guardrails/... ./internal/buildinfo/... ./internal/update/... ./scripts/tools/packaging/...
 
       - name: Resolve version and javagen mode
         id: meta

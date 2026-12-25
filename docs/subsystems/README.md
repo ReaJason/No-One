@@ -13,3 +13,4 @@
 | .NET Advanced Connector 模板、目标档位、单产物打包器契约与生成历史 | [.NET Advanced Generator](dotnet-generator.md) |
 | .NET 容器四层插件、组件盘点/移除、OPSEC、MCP 与离线缓存 | [.NET 容器组件管理](dotnet-container.md) |
 | 插件参数 schema、运行日志与文件归档 | [插件参数、运行日志与文件归档约定](plugin-system.md) |
+| Java 代码执行工作台、ECJ 编译、内存字节码装载与只追加历史 | [Java 代码执行（`java_exec`）](java-code-exec.md) |

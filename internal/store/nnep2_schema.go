@@ -302,10 +302,10 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["dump","info"]},"path":{"type":"string"},"live":{"type":"string"},"overwrite":{"type":"string"},"allowed_roots":{"type":"string"}}}`,
 		},
 		{
-			PluginID: "java.bytecode", Version: "1.0.0",
+			PluginID: "java.bytecode", Version: "1.1.0",
 			RiskLevel: "critical", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java"},
-			AIToolSchemaJSON:  `{"type":"object","properties":{"class_bytes_b64":{"type":"string"},"class_bytes_hex":{"type":"string"},"class_name":{"type":"string"},"method":{"type":"string"},"args":{"type":"string","description":"Newline-separated string arguments"}}}`,
+			AIToolSchemaJSON:  `{"type":"object","properties":{"class_bytes_b64":{"type":"string"},"class_bytes_hex":{"type":"string"},"class_name":{"type":"string"},"method":{"type":"string"},"args":{"type":"string","description":"Newline-separated string arguments"},"parent":{"type":"string","description":"Optional parent loader JSON: {\"kind\":\"tccl|jdk_only|jar\",\"jar_id\":\"...\"}"}}}`,
 		},
 		{
 			PluginID: "java.shiro_key", Version: "1.0.0",

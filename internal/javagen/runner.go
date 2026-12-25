@@ -320,6 +320,9 @@ func (r *Runner) runCLI(ctx context.Context, javaBin, jarPath, label string, max
 		"-XX:TieredStopAtLevel=1",
 		"-XX:+UseSerialGC",
 		"-Djava.awt.headless=true",
+		"-Dfile.encoding=UTF-8",
+		"-Dsun.stdout.encoding=UTF-8",
+		"-Dsun.stderr.encoding=UTF-8",
 		"-Dmemshell.plugins.dir=" + disabledPluginsDir,
 	}
 	if verInfo.Major == 0 || verInfo.Major >= 9 {

@@ -64,6 +64,23 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(len(json.loads(out["go_matrix"])), 4)
         self.assertEqual(json.loads(out["e2e_projects"]), ["chromium", "webkit"])
 
+    def test_test_workflow_native_helper_and_java_code_exec_triggers_cross_os(self):
+        for path in (
+            "native/helper/helper_windows.c",
+            "plugins/java_code_exec/java/JavaCodeExecJnaAdapterPlugin.java",
+            "internal/javaexec/javaexec.go",
+            "scripts/build-native-helper.sh",
+        ):
+            out = run_classifier(["--workflow", "test", "--event-name", "pull_request"], [path])
+            self.assertEqual(out["desktop_cross_os"], "true", path)
+            self.assertEqual(len(json.loads(out["go_matrix"])), 4, path)
+        interop = run_classifier(
+            ["--workflow", "interop-lab", "--event-name", "pull_request"],
+            ["native/helper/helper_posix.c"],
+        )
+        self.assertEqual(interop["run_interop"], "true")
+        self.assertEqual(interop["run_lab_integration"], "true")
+
     def test_test_workflow_schedule_enables_all_and_fuzz(self):
         out = run_classifier(["--workflow", "test", "--event-name", "schedule"])
         self.assertEqual(out["code"], "true")

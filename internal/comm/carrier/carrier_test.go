@@ -649,6 +649,7 @@ func TestGRPCStreamCarrierNativeH2FullDuplex(t *testing.T) {
 			_ = st.CloseWrite()
 			time.Sleep(50 * time.Millisecond)
 		}
+		_ = srvTransport.Close()
 		_ = serverSess.Close()
 		serverSess.Wait()
 		w.Header().Set("grpc-status", "0")
@@ -700,10 +701,11 @@ func TestGRPCStreamCarrierNativeH2FullDuplex(t *testing.T) {
 }
 
 type serverLPMTransport struct {
-	r       io.Reader
+	r       io.ReadCloser
 	w       io.Writer
 	flusher http.Flusher
 	mu      sync.Mutex
+	closed  bool
 }
 
 func (s *serverLPMTransport) ReadFrame(ctx context.Context) ([]byte, error) {
@@ -714,6 +716,9 @@ func (s *serverLPMTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 func (s *serverLPMTransport) WriteFrame(ctx context.Context, wire []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return io.ErrClosedPipe
+	}
 	if err := WriteLPMFrame(s.w, LPMFlagData, wire); err != nil {
 		return err
 	}
@@ -723,7 +728,15 @@ func (s *serverLPMTransport) WriteFrame(ctx context.Context, wire []byte) error 
 	return nil
 }
 
-func (s *serverLPMTransport) Close() error { return nil }
+func (s *serverLPMTransport) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	if s.r != nil {
+		_ = s.r.Close()
+	}
+	return nil
+}
 
 func TestHTTPDuplexTransportClosesAfterUplinkFailure(t *testing.T) {
 	keys, ep := testCarrierKeys(t)

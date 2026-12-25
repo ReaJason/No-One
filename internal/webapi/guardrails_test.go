@@ -329,6 +329,21 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/dotnet-container":                           {http.MethodPost, "/api/sites/missing-site/dotnet-container", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/dotnet-container/remove":                    {http.MethodPost, "/api/sites/missing-site/dotnet-container/remove", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/dotnet-container/history":                    {http.MethodGet, "/api/sites/missing-site/dotnet-container/history", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/java-exec/probe":                            {http.MethodPost, "/api/sites/missing-site/java-exec/probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/bytecode":                         {http.MethodPost, "/api/sites/missing-site/java-exec/bytecode", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/snippet/compile":                  {http.MethodPost, "/api/sites/missing-site/java-exec/snippet/compile", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/snippet/run":                      {http.MethodPost, "/api/sites/missing-site/java-exec/snippet/run", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/jna/runtime":                      {http.MethodPost, "/api/sites/missing-site/java-exec/jna/runtime", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/jna/native":                       {http.MethodPost, "/api/sites/missing-site/java-exec/jna/native", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/jar/load":                         {http.MethodPost, "/api/sites/missing-site/java-exec/jar/load", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/jar/inspect":                      {http.MethodPost, "/api/sites/missing-site/java-exec/jar/inspect", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/jar/invoke":                       {http.MethodPost, "/api/sites/missing-site/java-exec/jar/invoke", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/jar/unload":                       {http.MethodPost, "/api/sites/missing-site/java-exec/jar/unload", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/native/probe":                     {http.MethodPost, "/api/sites/missing-site/java-exec/native/probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/native/shellcode":                 {http.MethodPost, "/api/sites/missing-site/java-exec/native/shellcode", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-exec/native/pe":                        {http.MethodPost, "/api/sites/missing-site/java-exec/native/pe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/java-exec/history":                           {http.MethodGet, "/api/sites/missing-site/java-exec/history", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/java-exec/artifacts/{artifactId}":            {http.MethodGet, "/api/sites/missing-site/java-exec/artifacts/missing-art", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/cache/summary":                               {http.MethodGet, "/api/sites/missing-site/cache/summary", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/http-repeater":                              {http.MethodPost, "/api/sites/missing-site/http-repeater", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/http-repeater/preview":                      {http.MethodPost, "/api/sites/missing-site/http-repeater/preview", `{}`, "application/json", http.StatusNotFound, "not_found"},
@@ -948,6 +963,45 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/dotnet-container/remove": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-container/remove", []byte(`{"type":"mvc_route","application_path":"/","route_pattern":"/api/probe"}`), "application/json")
 		},
+		"POST /api/sites/{id}/java-exec/probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/probe", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/bytecode": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/bytecode", []byte(`{"class_bytes_b64":"yv66vg==","method":"run"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/snippet/compile": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/snippet/compile", []byte(`{"template":"body","body":"return \"ok\";"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/snippet/run": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/snippet/run", []byte(`{"template":"body","body":"return \"ok\";"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/jna/runtime": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/jna/runtime", []byte(`{"action":"status"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/jna/native": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/jna/native", []byte(`{"action":"list_handles"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/jar/load": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/jar/load", []byte(`{"action":"load_disk","path":"/tmp/missing.jar"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/jar/inspect": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/jar/inspect", []byte(`{"action":"list_jars"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/jar/invoke": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/jar/invoke", []byte(`{"jar_id":"jar_missing","class_name":"A","method":"run"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/jar/unload": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/jar/unload", []byte(`{"jar_id":"jar_missing"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/native/probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/native/probe", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/native/shellcode": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/native/shellcode", []byte(`{"payload_hex":"90","declared_os":"linux","declared_arch":"x86_64","declared_bits":"64"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-exec/native/pe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/native/pe", []byte(`{"payload_path":"/tmp/missing.exe"}`), "application/json")
+		},
 		"POST /api/sites/{id}/http-repeater": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/http-repeater", []byte(`{"method":"GET","url":"http://127.0.0.1:8080/health"}`), "application/json")
 		},
@@ -1323,6 +1377,19 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/java-container/remove",
 		"POST /api/sites/{id}/dotnet-container",
 		"POST /api/sites/{id}/dotnet-container/remove",
+		"POST /api/sites/{id}/java-exec/probe",
+		"POST /api/sites/{id}/java-exec/bytecode",
+		"POST /api/sites/{id}/java-exec/snippet/compile",
+		"POST /api/sites/{id}/java-exec/snippet/run",
+		"POST /api/sites/{id}/java-exec/jna/runtime",
+		"POST /api/sites/{id}/java-exec/jna/native",
+		"POST /api/sites/{id}/java-exec/jar/load",
+		"POST /api/sites/{id}/java-exec/jar/inspect",
+		"POST /api/sites/{id}/java-exec/jar/invoke",
+		"POST /api/sites/{id}/java-exec/jar/unload",
+		"POST /api/sites/{id}/java-exec/native/probe",
+		"POST /api/sites/{id}/java-exec/native/shellcode",
+		"POST /api/sites/{id}/java-exec/native/pe",
 		"POST /api/sites/{id}/http-repeater",
 		"POST /api/sites/{id}/http-downloads",
 		"POST /api/sites/{id}/http-downloads/probe",

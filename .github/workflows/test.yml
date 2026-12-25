@@ -175,21 +175,117 @@ jobs:
             e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@v6
-        if: runner.os == 'Linux' && matrix.part == ''
+        if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Cache shared Gradle wrapper and dependencies (Linux & Windows go)
+        if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-modules-v1-${{ runner.os }}-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-modules-v1-${{ runner.os }}-
+            gradle-modules-v1-
+
+      - uses: gradle/actions/setup-gradle@v6
+        if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
+        with:
+          cache-disabled: true
+
+      - name: Stage javagen payload for real-JVM Go tests (Linux & Windows)
+        if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! python3 -c "import sys; assert sys.version_info >= (3, 8)" >/dev/null 2>&1; then
+            py_bin="$(command -v python || true)"
+            if [ -z "$py_bin" ]; then
+              echo "::error::Neither working python3 nor python found"
+              exit 1
+            fi
+            shim_dir="$RUNNER_TEMP/pyshim"
+            mkdir -p "$shim_dir"
+            printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$py_bin" > "$shim_dir/python3"
+            chmod +x "$shim_dir/python3"
+            export PATH="$shim_dir:$PATH"
+          fi
+          for attempt in 1 2 3; do
+            if ./scripts/build-javagen.sh build/javagen; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "build-javagen failed (attempt $attempt); retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
 
       - uses: actions/setup-dotnet@v6
         if: runner.os == 'Linux' && matrix.part == ''
         with:
           dotnet-version: '8.0.x'
 
-      - name: Install Mono and PHP CLI (Linux)
+      - name: Install Mono, PHP CLI, and MinGW-w64 (Linux)
         if: runner.os == 'Linux' && matrix.part == ''
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mono-devel php-cli
+          sudo apt-get install -y --no-install-recommends mono-devel php-cli gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
+
+      - name: Compile and smoke-test native helper C sources (Linux)
+        if: runner.os == 'Linux' && matrix.part == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          gcc -std=c11 -Os -Wall -Wextra -Werror \
+            -o "$RUNNER_TEMP/noone-helper-linux" native/helper/helper_posix.c
+          x86_64-w64-mingw32-gcc -std=c11 -Os -Wall -Wextra -Werror \
+            -Wl,--nxcompat,--dynamicbase -Wl,--no-insert-timestamp -Wl,--image-base,0x170000000 -frandom-seed=noone-native-helper \
+            -o "$RUNNER_TEMP/noone-native-helper-windows-x86_64.exe" native/helper/helper_windows.c
+          i686-w64-mingw32-gcc -std=c11 -Os -Wall -Wextra -Werror \
+            -Wl,--nxcompat,--dynamicbase -Wl,--no-insert-timestamp -Wl,--image-base,0x0f400000 -frandom-seed=noone-native-helper \
+            -o "$RUNNER_TEMP/noone-native-helper-windows-x86.exe" native/helper/helper_windows.c
+          python3 - "$RUNNER_TEMP/noone-helper-linux" <<'PY'
+          import subprocess, sys
+          frame = b"NNHP\x01\x01\x00\x00" + (b"\x00" * 12)
+          proc = subprocess.run([sys.argv[1]], input=frame, capture_output=True, timeout=10)
+          out = proc.stdout.decode("utf-8", errors="replace")
+          err = proc.stderr.decode("utf-8", errors="replace")
+          if proc.returncode != 0 or "NNHP_OK" not in out:
+              raise SystemExit(f"Linux native helper probe failed: rc={proc.returncode} stdout={out!r} stderr={err!r}")
+          print(out.strip())
+          PY
+
+      - name: Compile and smoke-test native helper C sources (macOS)
+        if: runner.os == 'macOS' && matrix.part == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch arm64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=noone-native-helper \
+            -o "$RUNNER_TEMP/noone-native-helper-darwin-arm64" native/helper/helper_posix.c
+          ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch x86_64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=noone-native-helper \
+            -o "$RUNNER_TEMP/noone-native-helper-darwin-x86_64" native/helper/helper_posix.c
+          host_arch="$(uname -m)"
+          if [ "$host_arch" = "arm64" ] || [ "$host_arch" = "aarch64" ]; then
+            probe_bin="$RUNNER_TEMP/noone-native-helper-darwin-arm64"
+          else
+            probe_bin="$RUNNER_TEMP/noone-native-helper-darwin-x86_64"
+          fi
+          python3 - "$probe_bin" <<'PY'
+          import subprocess, sys
+          frame = b"NNHP\x01\x01\x00\x00" + (b"\x00" * 12)
+          proc = subprocess.run([sys.argv[1]], input=frame, capture_output=True, timeout=10)
+          out = proc.stdout.decode("utf-8", errors="replace")
+          err = proc.stderr.decode("utf-8", errors="replace")
+          if proc.returncode != 0 or "NNHP_OK" not in out:
+              raise SystemExit(f"macOS native helper probe failed: rc={proc.returncode} stdout={out!r} stderr={err!r}")
+          print(out.strip())
+          PY
 
       - name: Gofmt
         if: runner.os == 'Linux' && matrix.part == ''
@@ -238,7 +334,12 @@ jobs:
         shell: bash
         env:
           NOONE_REQUIRE_PHP_LINT: ${{ runner.os == 'Linux' && '1' || '' }}
-        run: CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/...
+          NOONE_JAVAGEN_DIR: ${{ (runner.os == 'Linux' || runner.os == 'Windows') && format('{0}/build/javagen', github.workspace) || '' }}
+        run: |
+          if [ -n "${NOONE_JAVAGEN_DIR:-}" ] && command -v cygpath >/dev/null 2>&1; then
+            export NOONE_JAVAGEN_DIR="$(cygpath -w "$PWD/build/javagen")"
+          fi
+          CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/...
 
       - name: Native macOS binary headless smoke test
         if: runner.os == 'macOS' && matrix.part == ''
@@ -549,6 +650,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
       - uses: pnpm/action-setup@v6
         with:
           version: 12
@@ -565,6 +670,34 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Cache shared Gradle wrapper and dependencies (e2e)
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-modules-v1-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-modules-v1-
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
+
+      - name: Stage javagen payload for real-JVM E2E
+        timeout-minutes: 15
+        run: |
+          for attempt in 1 2 3; do
+            if ./scripts/build-javagen.sh build/javagen; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "build-javagen failed (attempt $attempt); retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -616,6 +749,7 @@ jobs:
             tests/groups.spec.ts \
             tests/hover-overlays.spec.ts \
             tests/http-download.spec.ts \
+            tests/java-code-exec.spec.ts \
             tests/plugin-archive-system.spec.ts \
             tests/process-tags.spec.ts \
             tests/scrollbars.spec.ts \
