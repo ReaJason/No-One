@@ -85,23 +85,23 @@ public final class NoOneMuxEngine implements Runnable {
     private static final int DEFAULT_MAX_TOTAL_STREAMS = 128;
     private static final int DEFAULT_RESERVED_ADMIN = 8;
     private static final int DEFAULT_MAX_TUNNEL_STREAMS = 64;
-    private static final int DEFAULT_INITIAL_WINDOW = 524288;
-    private static final int DEFAULT_MAX_WINDOW = 4194304;
-    private static final int MAX_ALLOWED_WINDOW = 8388608;
-    private static final int DEFAULT_SESSION_BUFFER = 67108864;
+    private static final int DEFAULT_INITIAL_WINDOW = 16777216;
+    private static final int DEFAULT_MAX_WINDOW = 33554432;
+    private static final int MAX_ALLOWED_WINDOW = 33554432;
+    private static final int DEFAULT_SESSION_BUFFER = 1073741824;
     private static final int DEFAULT_MAX_CONNECT_CONC = 16;
     private static final int DEFAULT_MAX_CHUNK = 65536;
-    private static final long MAX_SEND_WINDOW = 33554432L;
-    private static final int STREAM_UP_HIGH = 1048576;
-    private static final int STREAM_UP_LOW = 524288;
-    private static final int SESSION_UP_HIGH = 16777216;
-    private static final int SESSION_UP_LOW = 8388608;
+    private static final long MAX_SEND_WINDOW = 134217728L;
+    private static final int STREAM_UP_HIGH = 8388608;
+    private static final int STREAM_UP_LOW = 4194304;
+    private static final int SESSION_UP_HIGH = 67108864;
+    private static final int SESSION_UP_LOW = 33554432;
     private static final int MAX_DNS_THREADS = 8;
     private static final long DNS_IDLE_MS = 30000L;
     private static final long BATCH_SLICE_NS = 2000000L;
-    private static final int BATCH_BYTE_CAP = 524288;
+    private static final int BATCH_BYTE_CAP = 1048576;
     private static final int MAX_RESET_MSG = 8192;
-    private static final int UPLOAD_RECEIVE_WINDOW = 4194304;
+    private static final int UPLOAD_RECEIVE_WINDOW = 33554432;
     private static final int UPLOAD_WINDOW_THRESHOLD = 1048576;
 
     private static final int CMD_CONNECT = 1;
@@ -480,7 +480,7 @@ public final class NoOneMuxEngine implements Runnable {
                 if (!feedFrameBuffer(s, wire, 24, wire.length)) return false;
             } else {
                 long diff = batchSeq - s.duplexNextBatchSeq;
-                if (diff < 0L || diff >= 8L) return false;
+                if (diff < 0L || diff >= 24L) return false;
                 Long bKey = new Long(batchSeq);
                 if (s.duplexReorder.containsKey(bKey)) return false;
                 s.duplexReorder.put(bKey, slice(wire, 24, wire.length - 24));
@@ -679,7 +679,7 @@ public final class NoOneMuxEngine implements Runnable {
         s.maxTunnelStreams = clamp(reqMaxTunnel == 0 ? Math.min(DEFAULT_MAX_TUNNEL_STREAMS, availTunnel) : reqMaxTunnel, 1, availTunnel);
         s.initialWindowBytes = clamp(reqInitWin == 0 ? DEFAULT_INITIAL_WINDOW : reqInitWin, 16384, MAX_ALLOWED_WINDOW);
         s.maxWindowBytes = clamp(reqMaxWin == 0 ? DEFAULT_MAX_WINDOW : reqMaxWin, s.initialWindowBytes, MAX_ALLOWED_WINDOW);
-        s.sessionBufferBytes = reqSessBuf == 0L ? DEFAULT_SESSION_BUFFER : Math.max(262144L, Math.min(134217728L, reqSessBuf));
+        s.sessionBufferBytes = reqSessBuf == 0L ? DEFAULT_SESSION_BUFFER : Math.max(262144L, Math.min(1073741824L, reqSessBuf));
         s.maxConnectConcurrency = clamp(reqMaxConn == 0 ? DEFAULT_MAX_CONNECT_CONC : reqMaxConn, 1, 64);
         s.maxChunkBytes = clamp(reqMaxChunk == 0 ? DEFAULT_MAX_CHUNK : reqMaxChunk, 4096, 262144);
         byte[] reply = new byte[29];
@@ -1307,18 +1307,18 @@ public final class NoOneMuxEngine implements Runnable {
                 st.recvInFlight = Math.max(0L, st.recvInFlight - writtenTotal);
                 st.unackedRecvBytes += writtenTotal;
                 st.consumedSinceExpand += writtenTotal;
-                if (st.recvWindow < s.maxWindowBytes && st.consumedSinceExpand >= st.recvWindow / 2L
-                        && st.peakDownQueued >= (st.recvWindow * 3L) / 4L) {
+                if (st.recvWindow < s.maxWindowBytes && st.recvInFlight <= st.recvWindow / 2L
+                        && st.consumedSinceExpand >= Math.min(st.recvWindow / 2L, 524288L)) {
                     long nextWin = Math.min((long) s.maxWindowBytes, st.recvWindow * 2L);
                     long delta = nextWin - st.recvWindow;
                     if (delta > 0L && tryReserveSessionRecvBuf(s, delta)) {
                         st.recvWindow = nextWin;
                         st.consumedSinceExpand = 0L;
-                        st.peakDownQueued = 0L;
+                        st.peakDownQueued = st.recvInFlight;
                         st.unackedRecvBytes += (int) delta;
                     }
                 }
-                int threshold = (int) Math.max(65536L, st.recvWindow / 4L);
+                int threshold = (int) Math.min(524288L, Math.max(65536L, st.recvWindow / 8L));
                 if (!st.remoteFin && st.unackedRecvBytes >= threshold) {
                     creditToSend = st.unackedRecvBytes;
                     st.unackedRecvBytes = 0;
@@ -2083,9 +2083,14 @@ public final class NoOneMuxEngine implements Runnable {
     }
 
     private void expandUploadWindow(NoOneMuxEngine s, NoOneMuxEngine st) {
-        synchronized (st) { st.recvWindow = UPLOAD_RECEIVE_WINDOW; }
+        int delta;
+        synchronized (st) {
+            if (st.recvWindow >= UPLOAD_RECEIVE_WINDOW) return;
+            delta = UPLOAD_RECEIVE_WINDOW - (int) st.recvWindow;
+            st.recvWindow = UPLOAD_RECEIVE_WINDOW;
+        }
         byte[] ack = new byte[4];
-        writeBE32(ack, 0, UPLOAD_RECEIVE_WINDOW - s.initialWindowBytes);
+        writeBE32(ack, 0, delta);
         enqueueControl(s, MODE_WINDOW, SESS_FLAG_RESPONSE, st.streamId, ack);
     }
 

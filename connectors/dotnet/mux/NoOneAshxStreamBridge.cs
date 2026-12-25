@@ -10,7 +10,7 @@ public sealed class NoOneAshxStreamBridge
     private const int MinStatelessFrame = 64;
     private const int MinSessionFrame = 25;
     private const int MaxWireFrame = 1048640;
-    private const int ReorderCap = 8;
+    private const int ReorderCap = 24;
 
     public sealed class HostAdapter
     {

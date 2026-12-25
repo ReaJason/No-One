@@ -46,21 +46,21 @@ public sealed class NoOneMuxEngine
     private const int DefaultMaxTotalStreams = 128;
     private const int DefaultReservedAdminStreams = 8;
     private const int DefaultMaxTunnelStreams = 64;
-    private const int DefaultInitialWindow = 524288;
-    private const int DefaultMaxWindow = 4194304;
-    private const int HardMaxWindow = 8388608;
-    private const int DefaultSessionBuffer = 67108864;
+    private const int DefaultInitialWindow = 16777216;
+    private const int DefaultMaxWindow = 33554432;
+    private const int HardMaxWindow = 33554432;
+    private const int DefaultSessionBuffer = 1073741824;
     private const int DefaultMaxConnectConc = 16;
     private const int DefaultMaxChunk = 65536;
     private const int MaxCoalesceBytes = 262144;
 
-    private const int UplinkHighWater = 524288;
-    private const int UplinkLowWater = 262144;
+    private const int UplinkHighWater = 8388608;
+    private const int UplinkLowWater = 4194304;
     private const int MaxBufferedNonTunnelBytes = 1048576;
-    private const long UploadReceiveWindow = 2097152;
+    private const long UploadReceiveWindow = 33554432;
     private const long UploadWindowThreshold = 524288;
-    private const long MaxSendWindow = 16777216;
-    private const int BatchMaxBytes = 524288;
+    private const long MaxSendWindow = 134217728;
+    private const int BatchMaxBytes = 1048576;
     private const long BatchMaxTicks = 2 * TimeSpan.TicksPerMillisecond;
     private const int MaxResetMsgBytes = 8192;
 
@@ -945,7 +945,7 @@ public sealed class NoOneMuxEngine
         int reqMaxTunnel = ReadBE16(plain, 9);
         int reqInitWin = (int)ReadBE32(plain, 11);
         int reqMaxWin = (int)ReadBE32(plain, 15);
-        int reqSessBuf = (int)ReadBE32(plain, 19);
+        uint reqSessBuf = ReadBE32(plain, 19);
         int reqConnConc = ReadBE16(plain, 23);
         int reqMaxChunk = (int)ReadBE32(plain, 25);
 
@@ -955,7 +955,7 @@ public sealed class NoOneMuxEngine
         int maxTunnel = reqMaxTunnel > 0 ? Math.Min(reqMaxTunnel, maxTunnelCap) : Math.Min(DefaultMaxTunnelStreams, maxTunnelCap);
         int initWin = reqInitWin > 0 ? Math.Max(65536, Math.Min(reqInitWin, HardMaxWindow)) : DefaultInitialWindow;
         int maxWin = reqMaxWin > 0 ? Math.Max(initWin, Math.Min(reqMaxWin, HardMaxWindow)) : Math.Max(initWin, DefaultMaxWindow);
-        int sessBuf = reqSessBuf > 0 ? Math.Max(1048576, Math.Min(reqSessBuf, DefaultSessionBuffer)) : DefaultSessionBuffer;
+        int sessBuf = reqSessBuf > 0 ? (int)Math.Max(1048576U, Math.Min(reqSessBuf, (uint)DefaultSessionBuffer)) : DefaultSessionBuffer;
         int connConc = reqConnConc > 0 ? Math.Max(1, Math.Min(reqConnConc, 64)) : DefaultMaxConnectConc;
         int maxChunk = reqMaxChunk > 0 ? Math.Max(4096, Math.Min(reqMaxChunk, 262144)) : DefaultMaxChunk;
 
@@ -1531,9 +1531,8 @@ public sealed class NoOneMuxEngine
                 stream.ConsumedUnacked += written;
                 stream.ConsumedSinceExpand += written;
 
-                // Adaptive window expansion: 256KiB -> 512KiB -> 1MiB -> 2MiB (up to MaxWindowBytes)
                 long win = stream.ReceiveWindow;
-                if (win < entry.MaxWindowBytes && stream.ConsumedSinceExpand >= win / 2 && stream.PeakQueued >= (win * 3) / 4)
+                if (win < entry.MaxWindowBytes && stream.ReceiveBytes <= win / 2 && stream.ConsumedSinceExpand >= Math.Min(win / 2, 524288L))
                 {
                     long nextWin = Math.Min(entry.MaxWindowBytes, win * 2);
                     long expand = nextWin - win;
@@ -1545,7 +1544,7 @@ public sealed class NoOneMuxEngine
                         creditToSend += (uint)expand;
                     }
                 }
-                long threshold = Math.Max(65536L, stream.ReceiveWindow / 4);
+                long threshold = Math.Min(524288L, Math.Max(65536L, stream.ReceiveWindow / 8));
                 if (stream.ConsumedUnacked >= threshold)
                 {
                     creditToSend += (uint)stream.ConsumedUnacked;
@@ -1924,7 +1923,7 @@ public sealed class NoOneMuxEngine
         stream.ReceiveBytes += data == null ? 0 : data.Length;
         try
         {
-            bool expanded = false;
+            long expandDelta = 0;
             if (stream.Upload == null)
             {
                 string path = GetString(stream.Args, "path");
@@ -1943,11 +1942,11 @@ public sealed class NoOneMuxEngine
                 stream.Path = path;
                 if (!final && stream.ReceiveWindow < UploadReceiveWindow)
                 {
+                    expandDelta = UploadReceiveWindow - stream.ReceiveWindow;
                     stream.ReceiveWindow = UploadReceiveWindow;
-                    expanded = true;
                 }
             }
-            if (expanded && !SendWindow(entry, stream, (uint)(UploadReceiveWindow - entry.InitialWindowBytes))) return false;
+            if (expandDelta > 0 && !SendWindow(entry, stream, (uint)expandDelta)) return false;
             if (data != null && data.Length > 0) stream.Upload.Write(data, 0, data.Length);
             if (final)
             {

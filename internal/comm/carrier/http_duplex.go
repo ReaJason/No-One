@@ -26,22 +26,24 @@ import (
 )
 
 const (
-	duplexBatchMaxBytes                    = 800 * 1024
-	duplexNonBodyBatchMax                  = 2048
-	duplexMaxSSEEventBytes                 = 8 * 1024 * 1024
-	duplexReadBufferBytes                  = 64 * 1024
-	duplexReusableBufMax                   = 512 * 1024
-	duplexDefaultConcurrency               = 3
-	duplexMaxConcurrency                   = 4
-	duplexMicroBatchWindow                 = 1500 * time.Microsecond
-	duplexMicroBatchDataTargetBytes        = 256 * 1024
-	duplexInteractiveDataMaxBytes          = 16*1024 + envelope.SessionMinFrameSize
-	duplexChannelTokenSize                 = 16
-	duplexUplinkHeaderSize                 = duplexChannelTokenSize + 8 // 16B ChannelToken + 8B BatchSeq BE
-	duplexCloseBatchSeq             uint64 = math.MaxUint64
-	maxLBDuplexDialAttempts                = 6
-	maxLBDuplexUplinkAttempts              = 8
-	maxLBDuplexUplinkBurst                 = 4
+	duplexBatchMaxBytes              = 1024 * 1024
+	duplexBase64BatchMaxBytes        = 720 * 1024
+	duplexHexBatchMaxBytes           = 384 * 1024
+	duplexNonBodyBatchMax            = 2048
+	duplexMaxSSEEventBytes           = 8 * 1024 * 1024
+	duplexReadBufferBytes            = 64 * 1024
+	duplexReusableBufMax             = 512 * 1024
+	duplexDefaultConcurrency         = 14
+	duplexMaxConcurrency             = 16
+	duplexCoalesceIdleWindow         = 1 * time.Millisecond
+	duplexCoalesceMaxWindow          = 4 * time.Millisecond
+	duplexBulkFrameMinBytes          = 4096 + envelope.SessionMinFrameSize
+	duplexChannelTokenSize           = 16
+	duplexUplinkHeaderSize           = duplexChannelTokenSize + 8 // 16B ChannelToken + 8B BatchSeq BE
+	duplexCloseBatchSeq       uint64 = math.MaxUint64
+	maxLBDuplexDialAttempts          = 6
+	maxLBDuplexUplinkAttempts        = 8
+	maxLBDuplexUplinkBurst           = 4
 )
 
 // HTTPDuplexCarrier implements NNEP/4.0 zero-double-encryption binary pipelined HTTPDuplex.
@@ -425,7 +427,6 @@ type httpDuplexTransport struct {
 	upCh           chan uplinkItem
 	pending        *uplinkItem
 	nextBatchSeq   atomic.Uint64
-	activePosts    atomic.Int32
 	doneCh         chan struct{}
 	closeOnce      sync.Once
 	wg             sync.WaitGroup
@@ -609,24 +610,31 @@ func (t *httpDuplexTransport) WriteFrame(ctx context.Context, wire []byte) error
 }
 
 func (t *httpDuplexTransport) batchLimit() int {
-	if traffic.IsBodyCarrier(t.profile.Request.Carrier.Type) {
+	if !traffic.IsBodyCarrier(t.profile.Request.Carrier.Type) {
+		return duplexNonBodyBatchMax
+	}
+	if t.profile.Request.Carrier.Type == traffic.CarrierRawBody && t.profile.Request.Encoding == traffic.EncodingRaw {
 		return duplexBatchMaxBytes
 	}
-	return duplexNonBodyBatchMax
+	if t.profile.Request.Encoding == traffic.EncodingHex {
+		return duplexHexBatchMaxBytes
+	}
+	return duplexBase64BatchMaxBytes
 }
 
-func classifyUplinkFrame(wire []byte) (isWindow, immediate bool) {
+func classifyUplinkFrame(wire []byte) (isWindow, isBulkData bool) {
 	if len(wire) == 0 {
-		return false, true
+		return false, false
 	}
 	mode := (wire[0] >> 4) & 0x0f
+	flags := wire[0] & 0x0f
 	if mode == envelope.ModeStreamWindow {
 		return true, false
 	}
 	if mode == envelope.ModeStreamData {
-		return false, len(wire) < duplexInteractiveDataMaxBytes
+		return false, (flags&envelope.SessFlagGzip) != 0 || len(wire) >= duplexBulkFrameMinBytes
 	}
-	return false, true
+	return false, false
 }
 
 func (t *httpDuplexTransport) drainQueuedFailure(err error) {
@@ -702,7 +710,7 @@ func (t *httpDuplexTransport) uplinkLoop() {
 		batch := make([]uplinkItem, 0, 16)
 		batch = append(batch, first)
 		totalBytes := duplexUplinkHeaderSize + len(first.wire)
-		allWindows, anyImmediate := classifyUplinkFrame(first.wire)
+		allWindows, hasBulkData := classifyUplinkFrame(first.wire)
 
 	drainImmediate:
 		for {
@@ -717,9 +725,9 @@ func (t *httpDuplexTransport) uplinkLoop() {
 					t.pending = &item
 					break drainImmediate
 				}
-				isWin, imm := classifyUplinkFrame(item.wire)
+				isWin, isBulk := classifyUplinkFrame(item.wire)
 				allWindows = allWindows && isWin
-				anyImmediate = anyImmediate || imm
+				hasBulkData = hasBulkData || isBulk
 				batch = append(batch, item)
 				totalBytes += len(item.wire)
 			default:
@@ -727,21 +735,27 @@ func (t *httpDuplexTransport) uplinkLoop() {
 			}
 		}
 
-		// 3. Adaptive micro-batching:
-		// - Pure WINDOW batches coalesce up to 1.5ms to avoid 1-POST-per-WINDOW amplification during downloads.
-		// - Bulk upload chunks when >=1 POST is already in flight coalesce up to 1.5ms (until 256KiB+) so sendPump
-		//   packs multiple 64KiB AEAD chunks per HTTP POST without adding any latency to idle interactive/Ping frames.
+		// 3. Sliding idle micro-batching bounded by a hard fill deadline:
+		// - Pure WINDOW batches and bulk DATA (including gzip-compressed chunks) coalesce up to limit
+		//   while frames arrive within the 1ms idle window (capped at 4ms total).
+		// - Uncompressed small interactive/control frames flush with zero coalescing delay.
 		wantCoalesce := t.pending == nil && totalBytes+envelope.SessionMinFrameSize <= limit &&
-			(allWindows || (t.activePosts.Load() > 0 && !anyImmediate && totalBytes < duplexMicroBatchDataTargetBytes))
+			(allWindows || hasBulkData)
 		if wantCoalesce {
-			if microTimer == nil {
-				microTimer = time.NewTimer(duplexMicroBatchWindow)
-			} else {
-				stopMicroTimer()
-				microTimer.Reset(duplexMicroBatchWindow)
-			}
+			deadline := time.Now().Add(duplexCoalesceMaxWindow)
 		coalesceWait:
-			for {
+			for totalBytes+envelope.SessionMinFrameSize <= limit {
+				rem := time.Until(deadline)
+				if rem <= 0 {
+					break coalesceWait
+				}
+				waitDur := min(duplexCoalesceIdleWindow, rem)
+				if microTimer == nil {
+					microTimer = time.NewTimer(waitDur)
+				} else {
+					stopMicroTimer()
+					microTimer.Reset(waitDur)
+				}
 				select {
 				case item := <-t.upCh:
 					if item.ctx != nil && item.ctx.Err() != nil {
@@ -753,15 +767,12 @@ func (t *httpDuplexTransport) uplinkLoop() {
 						t.pending = &item
 						break coalesceWait
 					}
-					isWin, imm := classifyUplinkFrame(item.wire)
+					isWin, isBulk := classifyUplinkFrame(item.wire)
 					allWindows = allWindows && isWin
-					anyImmediate = anyImmediate || imm
+					hasBulkData = hasBulkData || isBulk
 					batch = append(batch, item)
 					totalBytes += len(item.wire)
-					if !allWindows && (anyImmediate || totalBytes >= duplexMicroBatchDataTargetBytes) {
-						break coalesceWait
-					}
-					if totalBytes+envelope.SessionMinFrameSize > limit {
+					if !allWindows && !hasBulkData {
 						break coalesceWait
 					}
 				case <-microTimer.C:
@@ -799,11 +810,9 @@ func (t *httpDuplexTransport) uplinkLoop() {
 		}
 
 		batchCopy := batch
-		t.activePosts.Add(1)
 		inflight.Add(1)
 		go func(body []byte) {
 			defer func() {
-				t.activePosts.Add(-1)
 				<-sem
 				inflight.Done()
 			}()

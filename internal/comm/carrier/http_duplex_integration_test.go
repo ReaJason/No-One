@@ -92,7 +92,7 @@ func (c *serverDuplexChannel) pushBatch(batchSeq uint64, raw []byte) (int, error
 	if batchSeq < c.nextSeq {
 		return len(frames), nil
 	}
-	if batchSeq >= c.nextSeq+8 {
+	if batchSeq >= c.nextSeq+24 {
 		return 0, errors.New("reorder overflow")
 	}
 	c.reorderBuf[batchSeq] = frames

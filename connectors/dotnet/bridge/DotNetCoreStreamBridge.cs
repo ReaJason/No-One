@@ -16,7 +16,7 @@ public sealed class NoOneDotNetCoreStreamBridge
     private const int MinStatelessFrame = 64;
     private const int MinSessionFrame = 25;
     private const int MaxWireFrame = 1048640;
-    private const int ReorderCap = 8;
+    private const int ReorderCap = 24;
     private const long HighWaterBytes = 4 * 1024 * 1024;
     private const long LowWaterBytes = 2 * 1024 * 1024;
 

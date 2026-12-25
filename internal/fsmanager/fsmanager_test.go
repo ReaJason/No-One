@@ -1174,7 +1174,7 @@ func (s *testDuplexServerTransport) pushBatch(batchSeq uint64, raw []byte) error
 	if batchSeq < s.nextSeq {
 		return nil
 	}
-	if batchSeq >= s.nextSeq+8 {
+	if batchSeq >= s.nextSeq+24 {
 		return errors.New("reorder overflow")
 	}
 	if s.reorderBuf == nil {
@@ -2319,6 +2319,8 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 		return map[string]any{"status": "error", "error_code": "unknown_op"}
 	}
 
+	const firstBurstBytes = 512 * 1024
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serveTestDuplexHTTP(w, r, keys, epID, &channels, handleUnary,
 			func(ms *mux.Session, s *mux.Stream, closeDown func()) {
@@ -2330,12 +2332,12 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 					case <-r.Context().Done():
 						return
 					}
-					_, _ = s.Write(payload[:mux.DefaultInitialWindow])
+					_, _ = s.Write(payload[:firstBurstBytes])
 					_ = s.Close()
 					return
 				}
 				if dropAfterFirstChunk.Load() {
-					_, _ = s.Write(payload[:mux.DefaultInitialWindow])
+					_, _ = s.Write(payload[:firstBurstBytes])
 					select {
 					case <-firstWindowPersisted:
 					case <-r.Context().Done():
@@ -2378,7 +2380,7 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 		ChunkSize:         MaxChunkSize,
 		ChecksumAlgorithm: ChecksumSHA256,
 	}, []string{"/sandbox"}, func(p TransferProgress) {
-		if p.TransferredBytes >= mux.DefaultInitialWindow {
+		if p.TransferredBytes >= firstBurstBytes {
 			firstWindowOnce.Do(func() { close(firstWindowPersisted) })
 		}
 	})
@@ -2397,9 +2399,9 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 		orderMu.Unlock()
 		t.Fatalf("expected stat before open_stream on upgraded transport, got order=%v", orderEvents)
 	}
-	if len(unaryDownloadOffsets) == 0 || unaryDownloadOffsets[0] != mux.DefaultInitialWindow {
+	if len(unaryDownloadOffsets) == 0 || unaryDownloadOffsets[0] != firstBurstBytes {
 		orderMu.Unlock()
-		t.Fatalf("expected mid-stream unary fallback to resume at %d instead of 0, got offsets=%v", mux.DefaultInitialWindow, unaryDownloadOffsets)
+		t.Fatalf("expected mid-stream unary fallback to resume at %d instead of 0, got offsets=%v", firstBurstBytes, unaryDownloadOffsets)
 	}
 	orderMu.Unlock()
 	dropAfterFirstChunk.Store(false)

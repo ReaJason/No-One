@@ -316,7 +316,7 @@ func (s *testDuplexSrv) pushUplinkBatch(seq uint64, raw []byte) error {
 	if seq < s.nextSeq {
 		return nil
 	}
-	if seq >= s.nextSeq+8 {
+	if seq >= s.nextSeq+24 {
 		return errors.New("batch seq exceeds reorder window")
 	}
 	s.reorderBuf[seq] = frames
