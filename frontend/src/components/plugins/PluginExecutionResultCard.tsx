@@ -11,6 +11,7 @@ import {
 import { cn } from 'cn';
 
 import { formatBytes } from '@/components/diagnostics/formatters';
+import { DesktopScreenshotResult } from '@/components/plugins/DesktopScreenshotResult';
 import { extractParentDirectory, extractPluginResultOk } from '@/components/plugins/pluginCatalog';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -22,6 +23,7 @@ import type { PluginExecResponse } from '@/types';
 
 interface Props {
   response: PluginExecResponse;
+  siteId: string;
   onOpenPathInFiles?: (dirPath: string) => void;
 }
 
@@ -72,7 +74,11 @@ function KeyValueRow({
   );
 }
 
-export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPathInFiles }) => {
+export const PluginExecutionResultCard: React.FC<Props> = ({
+  response,
+  siteId,
+  onOpenPathInFiles,
+}) => {
   const { t } = useI18n();
   const [rawOpen, setRawOpen] = useState(false);
   const data = response.result ?? {};
@@ -85,6 +91,16 @@ export const PluginExecutionResultCard: React.FC<Props> = ({ response, onOpenPat
   }
 
   function renderStructuredBody() {
+    if (response.plugin_id === 'desktop.screenshot') {
+      return (
+        <DesktopScreenshotResult
+          response={response}
+          siteId={siteId}
+          onOpenPathInFiles={onOpenPathInFiles}
+        />
+      );
+    }
+
     if (!status.ok) {
       return (
         <Alert variant="destructive" data-testid="plugin-result-error">

@@ -459,6 +459,12 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'plugin:manage',
   },
   {
+    name: 'capture_desktop',
+    description: 'Probe or capture desktop PNG screenshots on Java and Windows .NET targets',
+    category: 'plugin_manage',
+    required_scope: 'plugin:manage',
+  },
+  {
     name: 'file_list',
     description: 'Paginated remote directory listing within allowed roots',
     category: 'file_read',

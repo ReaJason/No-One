@@ -1775,6 +1775,7 @@ export interface BuiltinPluginDescriptor {
   variant?: string;
   description: string;
   supported: boolean;
+  unsupported_reason?: string;
   size_bytes: number;
   loaded: boolean;
   args_schema?: PluginArgDefinition[];
@@ -2543,6 +2544,7 @@ export interface PluginActionHistoryEntry {
   plugin_ver?: string;
   duration_ms: number;
   error_message?: string;
+  has_response?: boolean;
   request?: Record<string, unknown>;
   response?: Record<string, unknown>;
 }

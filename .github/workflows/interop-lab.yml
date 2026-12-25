@@ -113,7 +113,13 @@ jobs:
       - name: Install Mono runtime, Maven, and PHP CLI (for .NET Framework 3.5 & PHP interop)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mono-devel maven php-cli
+          sudo apt-get install -y --no-install-recommends \
+            mono-devel \
+            maven \
+            php-cli \
+            xserver-xorg-core \
+            xserver-xorg-video-dummy \
+            x11-xserver-utils
 
       - name: Run Shiro real-dependency integration matrix
         timeout-minutes: 15
@@ -123,7 +129,9 @@ jobs:
 
       - name: Verify embedded connectors and plugins across 5 runtimes
         timeout-minutes: 25
-        run: ./scripts/run-interop.sh --skip-build
+        env:
+          DESKTOP_SCREENSHOT_ENABLE_GRAPHICAL: '1'
+        run: ./scripts/with-desktop-screenshot-xorg.sh -- ./scripts/run-interop.sh --skip-build
 
       - name: Verify clean rebuild of connectors and plugins
         timeout-minutes: 10

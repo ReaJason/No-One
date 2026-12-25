@@ -10,23 +10,24 @@ import (
 var ErrUnsupportedRuntime = errors.New("unsupported runtime")
 
 const (
-	PluginIDDiagSysInfo     = "diag.sys_info"
-	PluginIDFsManager       = "fs.manager"
-	PluginIDCmdExec         = "cmd.exec"
-	PluginIDPortScan        = "net.port_scan"
-	PluginIDRecon           = "net.recon"
-	PluginIDProcNet         = "sys.proc_net"
-	PluginIDHttpRepeater    = "net.http_repeater"
-	PluginIDHTTPDownload    = "net.http_download"
-	PluginIDJavaContainer   = "java.container"
-	PluginIDDotNetContainer = "dotnet.container"
-	PluginIDArchivePack     = "archive.pack"
-	PluginIDMemoryDump      = "java.memory_dump"
-	PluginIDBytecodeLoader  = "java.bytecode"
-	PluginIDShiroKey        = "java.shiro_key"
-	PluginIDPrivCore        = "priv.core"
-	PluginIDDBManager       = "db.manager"
-	PluginIDDBInspector     = "db.inspector"
+	PluginIDDiagSysInfo       = "diag.sys_info"
+	PluginIDFsManager         = "fs.manager"
+	PluginIDCmdExec           = "cmd.exec"
+	PluginIDPortScan          = "net.port_scan"
+	PluginIDRecon             = "net.recon"
+	PluginIDProcNet           = "sys.proc_net"
+	PluginIDHttpRepeater      = "net.http_repeater"
+	PluginIDHTTPDownload      = "net.http_download"
+	PluginIDJavaContainer     = "java.container"
+	PluginIDDotNetContainer   = "dotnet.container"
+	PluginIDArchivePack       = "archive.pack"
+	PluginIDMemoryDump        = "java.memory_dump"
+	PluginIDBytecodeLoader    = "java.bytecode"
+	PluginIDShiroKey          = "java.shiro_key"
+	PluginIDDesktopScreenshot = "desktop.screenshot"
+	PluginIDPrivCore          = "priv.core"
+	PluginIDDBManager         = "db.manager"
+	PluginIDDBInspector       = "db.inspector"
 )
 
 const (
@@ -333,6 +334,11 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "java5-universal", PluginID: PluginIDMemoryDump, Runtime: "java", DistPath: "dist/plugins/MemoryDumpPlugin.class", SourcePath: "plugins/memory_dump/java/MemoryDumpPlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "java5-universal", PluginID: PluginIDBytecodeLoader, Runtime: "java", DistPath: "dist/plugins/BytecodeLoaderPlugin.class", SourcePath: "plugins/bytecode_loader/java/BytecodeLoaderPlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "java5-universal", PluginID: PluginIDShiroKey, Runtime: "java", DistPath: "dist/plugins/ShiroKeyPlugin.class", SourcePath: "plugins/shiro_key/java/ShiroKeyPlugin.java", BytecodeMajor: 49, Baseline: true},
+
+	// ==================== desktop.screenshot ====================
+	{VariantID: "java5-universal", PluginID: PluginIDDesktopScreenshot, Runtime: "java", DistPath: "dist/plugins/DesktopScreenshotPlugin.class", SourcePath: "plugins/desktop_screenshot/java/DesktopScreenshotPlugin.java", BytecodeMajor: 49, Baseline: true},
+	{VariantID: "net35-windows", PluginID: PluginIDDesktopScreenshot, Runtime: "dotnet", OSFamilies: []string{OSWindows}, DistPath: "dist/plugins/DesktopScreenshotPlugin.dll", SourcePath: "plugins/desktop_screenshot/dotnet/DesktopScreenshotPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-windows", PluginID: PluginIDDesktopScreenshot, Runtime: "dotnet", MinMajor: 8, RequireCore: true, OSFamilies: []string{OSWindows}, DistPath: "dist/plugins/DesktopScreenshotPlugin_net8_win.dll", SourcePath: "plugins/desktop_screenshot/dotnet/DesktopScreenshotPlugin.cs", Entry: "NoOnePlugin"},
 
 	// ==================== db.manager ====================
 	{VariantID: "java5-universal", PluginID: PluginIDDBManager, Runtime: "java", DistPath: "dist/plugins/DbManagerPlugin.class", SourcePath: "plugins/db_manager/java/DbManagerPlugin.java", BytecodeMajor: 49, Baseline: true},

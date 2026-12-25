@@ -369,6 +369,7 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"start_http_download":       {"site_id": siteID, "url": "http://127.0.0.1:8080/a.txt", "dest_path": "/tmp/a.txt"},
 		"probe_http_download":       {"site_id": siteID, "url": "http://127.0.0.1:8080/a.txt"},
 		"manage_http_download":      {"site_id": siteID, "action": "list"},
+		"capture_desktop":           {"site_id": siteID},
 		"list_java_components":      {"site_id": siteID},
 		"remove_java_component":     {"site_id": siteID, "type": "filter", "context_path": "/", "name": "TestFilter"},
 		"list_dotnet_components":    {"site_id": siteID},

@@ -29,6 +29,7 @@ import (
 	"noone/internal/comm/mux"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
+	"noone/internal/comm/traffic"
 	"noone/internal/comm/tunnel"
 )
 
@@ -46,10 +47,14 @@ type ServerOptions struct {
 	RuntimeTier      uint8
 	RuntimeLanguage  string
 	RuntimeVersion   string
+	RuntimeOS        string
+	RuntimeArch      string
+	RuntimePathSep   string
 	BootInstanceID   string
 	StreamStaged     bool
 	Handler          Handler
 	StreamHandler    StreamHandler
+	TrafficProfile   *traffic.TrafficProfile
 	ForcePolicyEpoch *uint16 // optional override for testing PolicyEpoch mismatch resync
 }
 
@@ -178,7 +183,14 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 		return &handshake.EndpointCapabilities{
 			Status:         "ok",
 			BootInstanceID: bid,
-			Runtime:        handshake.RuntimeInfo{Language: runtimeLanguage, Version: runtimeVersion, WorkerModel: "resident"},
+			Runtime: handshake.RuntimeInfo{
+				Language:    runtimeLanguage,
+				Version:     runtimeVersion,
+				OS:          opts.RuntimeOS,
+				Arch:        opts.RuntimeArch,
+				PathSep:     opts.RuntimePathSep,
+				WorkerModel: "resident",
+			},
 			Capabilities: handshake.Capabilities{
 				MemoryResident:   true,
 				LocalCacheStore:  handshake.CacheVMContext,
@@ -697,8 +709,9 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", "application/octet-stream")
-		_, _ = w.Write(wire)
+		if err := writeHTTPFrameResponse(w, opts.TrafficProfile, wire); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 	})
 
 	var srv *httptest.Server
@@ -721,6 +734,7 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 		TLSVerify:       false,
 		PreferredSuites: suites,
 		Timeout:         5 * time.Second,
+		TrafficProfile:  opts.TrafficProfile,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -729,6 +743,60 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 	fs.Manager = manager
 	fs.Session = sess
 	return fs
+}
+
+func writeHTTPFrameResponse(w http.ResponseWriter, profile *traffic.TrafficProfile, wire []byte) error {
+	if profile == nil {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, err := w.Write(wire)
+		return err
+	}
+	p := profile.Normalized()
+	response := p.Response
+	encoded, err := traffic.EncodePayload(wire, response.Encoding)
+	if err != nil {
+		return err
+	}
+	var body []byte
+	switch response.Carrier.Type {
+	case traffic.CarrierRawBody:
+		body = encoded
+	case traffic.CarrierHeader:
+		if response.ContentType != "" {
+			w.Header().Set("Content-Type", response.ContentType)
+		}
+		for name, value := range response.Headers {
+			w.Header().Set(name, value)
+		}
+		w.Header().Set(response.Carrier.FieldName, string(encoded))
+	case traffic.CarrierCookie:
+		if response.ContentType != "" {
+			w.Header().Set("Content-Type", response.ContentType)
+		}
+		for name, value := range response.Headers {
+			w.Header().Set(name, value)
+		}
+		http.SetCookie(w, &http.Cookie{Name: response.Carrier.FieldName, Value: string(encoded)})
+	default:
+		return fmt.Errorf("unsupported response carrier %q", response.Carrier.Type)
+	}
+	if response.ContentType != "" && response.Carrier.Type == traffic.CarrierRawBody {
+		w.Header().Set("Content-Type", response.ContentType)
+	}
+	for name, value := range response.Headers {
+		if response.Carrier.Type == traffic.CarrierRawBody {
+			w.Header().Set(name, value)
+		}
+	}
+	status := response.StatusCode
+	if status == 0 {
+		status = http.StatusOK
+	}
+	w.WriteHeader(status)
+	if len(body) > 0 {
+		_, err = w.Write(body)
+	}
+	return err
 }
 
 func (fs *FullServer) handleTunnelStream(ctx context.Context, ms *mux.Session, st *mux.Stream, enabled bool) {

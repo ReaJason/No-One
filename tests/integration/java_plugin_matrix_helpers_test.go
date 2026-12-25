@@ -119,6 +119,9 @@ func runJavaMatrixFullPluginsSuite(
 	t.Run("net_recon", func(t *testing.T) {
 		assertJavaMatrixReconAllActions(t, ctx, env, actor, site.ID)
 	})
+	t.Run("desktop_screenshot", func(t *testing.T) {
+		assertJavaMatrixDesktopScreenshot(t, ctx, env, actor, site.ID)
+	})
 	t.Run("plugin_lifecycle", func(t *testing.T) {
 		assertJavaMatrixPluginLifecycle(t, ctx, env, actor, site.ID, httpPort, target.expectedPluginVariants)
 	})
@@ -1514,6 +1517,7 @@ func assertJavaMatrixPluginLifecycle(
 		assets.PluginIDShiroKey,
 		assets.PluginIDDBManager,
 		assets.PluginIDDBInspector,
+		assets.PluginIDDesktopScreenshot,
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)
@@ -1560,4 +1564,46 @@ func isFSErrorCode(err error, wantCode string) bool {
 func assertJavaMatrixReconAllActions(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
 	t.Helper()
 	assertMatrixReconAllActions(t, ctx, env, actor, siteID)
+}
+
+func assertJavaMatrixDesktopScreenshot(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {
+	t.Helper()
+	probe, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
+		BuiltinID: assets.PluginIDDesktopScreenshot,
+		Args:      map[string]string{"action": "probe"},
+	})
+	if err != nil {
+		t.Fatalf("desktop.screenshot probe: %v", err)
+	}
+	if probe.Result["ok"] != "1" || probe.Result["runtime"] != "java" {
+		t.Fatalf("desktop.screenshot probe result = %+v", probe.Result)
+	}
+	if probe.Result["supported"] == "0" && strings.TrimSpace(probe.Result["reason_code"]) == "" {
+		t.Fatalf("desktop.screenshot probe unavailable without reason_code: %+v", probe.Result)
+	}
+
+	invalid, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
+		BuiltinID: assets.PluginIDDesktopScreenshot,
+		Args:      map[string]string{"action": "invalid"},
+	})
+	if err != nil {
+		t.Fatalf("desktop.screenshot invalid action transport: %v", err)
+	}
+	if invalid.Result["ok"] != "0" || invalid.Result["error_code"] != "invalid_input" {
+		t.Fatalf("desktop.screenshot invalid action result = %+v", invalid.Result)
+	}
+
+	denied, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
+		BuiltinID: assets.PluginIDDesktopScreenshot,
+		Args: map[string]string{
+			"action":        "capture",
+			"allowed_roots": "/tmp",
+		},
+	})
+	if err != nil {
+		t.Fatalf("desktop.screenshot allowed_roots denial transport: %v", err)
+	}
+	if denied.Result["ok"] != "0" || denied.Result["error_code"] != "permission_denied" || denied.Result["reason_code"] != "path_required_for_allowed_roots" {
+		t.Fatalf("desktop.screenshot allowed_roots denial result = %+v", denied.Result)
+	}
 }

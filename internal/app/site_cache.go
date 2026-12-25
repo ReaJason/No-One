@@ -117,6 +117,13 @@ func (s *Service) QueryDotNetContainerHistory(ctx context.Context, siteID string
 }
 
 func (s *Service) GetSitePluginsCache(ctx context.Context, siteID string, limit int) (*SitePluginsCacheResponse, error) {
+	return s.QuerySitePluginsCache(ctx, siteID, store.PluginActionHistoryQuery{
+		Limit:        limit,
+		ResponseMode: store.PluginHistoryResponseAll,
+	})
+}
+
+func (s *Service) QuerySitePluginsCache(ctx context.Context, siteID string, q store.PluginActionHistoryQuery) (*SitePluginsCacheResponse, error) {
 	if _, err := s.store.GetSite(ctx, siteID); err != nil {
 		return nil, err
 	}
@@ -124,7 +131,7 @@ func (s *Service) GetSitePluginsCache(ctx context.Context, siteID string, limit 
 	if err != nil {
 		return nil, err
 	}
-	history, err := s.store.ListPluginActionHistory(ctx, siteID, limit)
+	history, err := s.store.QueryPluginActionHistory(ctx, siteID, q)
 	if err != nil {
 		return nil, err
 	}

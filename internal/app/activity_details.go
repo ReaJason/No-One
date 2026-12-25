@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"noone/internal/desktopscreenshot"
 	"noone/internal/dotnetcontainer"
 	"noone/internal/store"
 )
@@ -96,6 +97,9 @@ func errorResultDetails(err error) map[string]any {
 	}
 	if dce, ok := errors.AsType[*dotnetcontainer.Error](err); ok && strings.TrimSpace(dce.RollbackGuide) != "" {
 		out["rollback_guide"] = dce.RollbackGuide
+	}
+	if reasonCode := desktopscreenshot.ReasonCodeOf(err); reasonCode != "" {
+		out["reason_code"] = reasonCode
 	}
 	return out
 }

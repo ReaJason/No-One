@@ -177,7 +177,7 @@ export const PluginLiveRunStatus: React.FC<LiveProps> = ({ pluginId, startedAtMs
 // A small helper shared by history detail expansion. Response logs are present
 // on successful invokes; failed invokes keep their run_log in request.
 export function extractPluginRunLogs(
-  response: Record<string, unknown> | undefined,
+  response: Record<string, unknown> | null | undefined,
   request: Record<string, unknown> | undefined
 ): { logs: PluginRunLogEntry[]; runId?: string; status?: string; startedAt?: string } {
   const responseLogs = Array.isArray(response?.logs) ? (response.logs as PluginRunLogEntry[]) : [];

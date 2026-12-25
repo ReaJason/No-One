@@ -576,6 +576,14 @@ export function isSiteNonBodyCarrier(site?: Pick<Site, 'traffic_profile'> | null
   return isNonBodyCarrier(site?.traffic_profile?.request.carrier.type);
 }
 
+export function isNonBodyResponseCarrier(carrier?: TrafficCarrierType): boolean {
+  return carrier === 'header' || carrier === 'cookie';
+}
+
+export function isSiteNonBodyResponseCarrier(site?: Pick<Site, 'traffic_profile'> | null): boolean {
+  return isNonBodyResponseCarrier(site?.traffic_profile?.response.carrier.type);
+}
+
 export function createBlankTrafficProfile(
   name: string,
   description = '',

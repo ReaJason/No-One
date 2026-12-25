@@ -196,7 +196,8 @@ public final class PluginHarness extends ClassLoader {
             String dbManagerPath = args.length >= 15 ? args[14] : null;
             String dbInspectorPath = args.length >= 16 ? args[15] : null;
             String reconPath = args.length >= 17 ? args[16] : null;
-            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths, dbManagerPath, dbInspectorPath, reconPath);
+            String desktopScreenshotPath = args.length >= 18 ? args[17] : null;
+            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths, dbManagerPath, dbInspectorPath, reconPath, desktopScreenshotPath);
         }
     }
 
@@ -260,7 +261,7 @@ public final class PluginHarness extends ClassLoader {
         return out.toByteArray();
     }
 
-    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath, String[] toolkitPaths, String dbManagerPath, String dbInspectorPath, String reconPath) throws Exception {
+    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath, String[] toolkitPaths, String dbManagerPath, String dbInspectorPath, String reconPath, String desktopScreenshotPath) throws Exception {
         PluginHarness loader = new PluginHarness();
         String source = "二维 Map 参数";
         java.io.FileOutputStream file = new java.io.FileOutputStream(tempPath);
@@ -998,7 +999,131 @@ public final class PluginHarness extends ClassLoader {
             }
             verifyNetFixtureRecon(loader, recon);
         }
-        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container, db.manager, db.inspector net.recon and 5 toolkit plugins Map ABI");
+        if (desktopScreenshotPath != null) {
+            Object desktop = loader.loadAnonymousPlugin(desktopScreenshotPath);
+            args = new java.util.LinkedHashMap();
+            args.put("action", "probe");
+            out = new java.util.LinkedHashMap();
+            if (!desktop.equals(new Object[]{"exec", args, out})) throw new RuntimeException("desktop.screenshot probe Map ABI rejected");
+            if (!"1".equals(asStr(out.get("ok"))) || !"probe".equals(asStr(out.get("action"))) || !"java".equals(asStr(out.get("runtime")))) {
+                throw new RuntimeException("desktop.screenshot probe metadata mismatch: " + out);
+            }
+            String supported = asStr(out.get("supported"));
+            if (!"0".equals(supported) && !"1".equals(supported)) {
+                throw new RuntimeException("desktop.screenshot probe supported mismatch: " + out);
+            }
+            if ("0".equals(supported) && asStr(out.get("reason_code")).length() == 0) {
+                throw new RuntimeException("desktop.screenshot unavailable probe omitted reason_code: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "invalid");
+            out = new java.util.LinkedHashMap();
+            if (!desktop.equals(new Object[]{"exec", args, out})) throw new RuntimeException("desktop.screenshot invalid action ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"invalid_input".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("desktop.screenshot invalid action mismatch: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "capture");
+            args.put("allowed_roots", java.util.Arrays.asList(new String[]{new java.io.File(tempPath).getParent()}));
+            out = new java.util.LinkedHashMap();
+            if (!desktop.equals(new Object[]{"exec", args, out})) throw new RuntimeException("desktop.screenshot allowed_roots ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"permission_denied".equals(asStr(out.get("error_code")))
+                    || !"path_required_for_allowed_roots".equals(asStr(out.get("reason_code")))) {
+                throw new RuntimeException("desktop.screenshot missing output_path expected permission_denied: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "capture");
+            args.put("overwrite", "not-a-boolean");
+            out = new java.util.LinkedHashMap();
+            if (!desktop.equals(new Object[]{"exec", args, out})) throw new RuntimeException("desktop.screenshot invalid overwrite ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"invalid_input".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("desktop.screenshot invalid overwrite expected invalid_input: " + out);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "capture");
+            args.put("max_inline_bytes", "0");
+            out = new java.util.LinkedHashMap();
+            if (!desktop.equals(new Object[]{"exec", args, out})) throw new RuntimeException("desktop.screenshot max_inline_bytes ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"invalid_input".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("desktop.screenshot max_inline_bytes=0 expected invalid_input: " + out);
+            }
+
+            java.io.File desktopBase = new java.io.File(tempPath).getCanonicalFile().getParentFile();
+            long desktopTag = System.nanoTime();
+            java.io.File desktopRoot = new java.io.File(desktopBase, "desktop-screenshot-interop-" + desktopTag);
+            java.io.File outsideOutput = new java.io.File(desktopBase, "desktop-screenshot-outside-" + desktopTag + ".png");
+            java.io.File victim = new java.io.File(desktopRoot, "victim.png");
+            java.io.File targetLink = new java.io.File(desktopRoot, "target-link.png");
+            java.io.File realDir = new java.io.File(desktopRoot, "real-dir");
+            java.io.File parentLink = new java.io.File(desktopRoot, "parent-link");
+            java.io.File rootLink = new java.io.File(desktopRoot, "root-link");
+            if (!desktopRoot.mkdirs() || !realDir.mkdirs()) {
+                throw new RuntimeException("desktop.screenshot interop root setup failed");
+            }
+            java.io.FileOutputStream victimOut = new java.io.FileOutputStream(victim);
+            victimOut.write(new byte[]{1, 2, 3});
+            victimOut.close();
+            try {
+                String desktopRootPath = desktopRoot.getCanonicalPath();
+                args = new java.util.LinkedHashMap();
+                args.put("action", "capture");
+                args.put("output_path", outsideOutput.getAbsolutePath());
+                args.put("allowed_roots", java.util.Arrays.asList(new String[]{desktopRootPath}));
+                out = new java.util.LinkedHashMap();
+                if (!desktop.equals(new Object[]{"exec", args, out})) throw new RuntimeException("desktop.screenshot outside allowed_roots ABI rejected");
+                if (!"0".equals(asStr(out.get("ok"))) || !"permission_denied".equals(asStr(out.get("error_code")))
+                        || !"path_outside_allowed_roots".equals(asStr(out.get("reason_code")))) {
+                    throw new RuntimeException("desktop.screenshot outside allowed_roots mismatch: " + out);
+                }
+                if (tryCreateSymlink(targetLink, victim)) {
+                    args = new java.util.LinkedHashMap();
+                    args.put("action", "capture");
+                    args.put("output_path", targetLink.getAbsolutePath());
+                    args.put("overwrite", "1");
+                    args.put("allowed_roots", java.util.Arrays.asList(new String[]{desktopRootPath}));
+                    out = new java.util.LinkedHashMap();
+                    if (!desktop.equals(new Object[]{"exec", args, out})) throw new RuntimeException("desktop.screenshot target symlink ABI rejected");
+                    if (!"0".equals(asStr(out.get("ok"))) || !"permission_denied".equals(asStr(out.get("error_code")))) {
+                        throw new RuntimeException("desktop.screenshot target symlink expected permission_denied: " + out);
+                    }
+                } else {
+                    System.out.println("Skipped desktop.screenshot target symlink assertion (symlink unsupported)");
+                }
+                if (tryCreateSymlink(parentLink, realDir)) {
+                    args = new java.util.LinkedHashMap();
+                    args.put("action", "capture");
+                    args.put("output_path", new java.io.File(parentLink, "shot.png").getAbsolutePath());
+                    args.put("allowed_roots", java.util.Arrays.asList(new String[]{desktopRootPath}));
+                    out = new java.util.LinkedHashMap();
+                    if (!desktop.equals(new Object[]{"exec", args, out})) throw new RuntimeException("desktop.screenshot parent symlink ABI rejected");
+                    if (!"0".equals(asStr(out.get("ok"))) || !"permission_denied".equals(asStr(out.get("error_code")))) {
+                        throw new RuntimeException("desktop.screenshot parent symlink expected permission_denied: " + out);
+                    }
+                } else {
+                    System.out.println("Skipped desktop.screenshot parent symlink assertion (symlink unsupported)");
+                }
+                if (tryCreateSymlink(rootLink, desktopRoot)) {
+                    args = new java.util.LinkedHashMap();
+                    args.put("action", "capture");
+                    args.put("output_path", new java.io.File(desktopRoot, "allowed-root-shot.png").getAbsolutePath());
+                    args.put("allowed_roots", java.util.Arrays.asList(new String[]{rootLink.getAbsolutePath()}));
+                    out = new java.util.LinkedHashMap();
+                    if (!desktop.equals(new Object[]{"exec", args, out})) throw new RuntimeException("desktop.screenshot allowed root symlink ABI rejected");
+                    if (!"0".equals(asStr(out.get("ok"))) || !"permission_denied".equals(asStr(out.get("error_code")))) {
+                        throw new RuntimeException("desktop.screenshot allowed root symlink expected permission_denied: " + out);
+                    }
+                } else {
+                    System.out.println("Skipped desktop.screenshot allowed root symlink assertion (symlink unsupported)");
+                }
+            } finally {
+                deleteSymlinkQuietly(targetLink);
+                deleteSymlinkQuietly(parentLink);
+                deleteSymlinkQuietly(rootLink);
+                deleteTree(desktopRoot);
+                outsideOutput.delete();
+            }
+        }
+        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container, db.manager, db.inspector, net.recon, desktop.screenshot and 5 toolkit plugins Map ABI");
     }
 
     private static String findNetFixturePath() {
@@ -1664,6 +1789,22 @@ public final class PluginHarness extends ClassLoader {
             }
         }
         f.delete();
+    }
+
+    private static boolean tryCreateSymlink(java.io.File link, java.io.File target) {
+        try {
+            java.nio.file.Files.createSymbolicLink(link.toPath(), target.toPath());
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void deleteSymlinkQuietly(java.io.File link) {
+        try {
+            java.nio.file.Files.deleteIfExists(link.toPath());
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void putU16(ByteArrayOutputStream out, int v) {

@@ -1,39 +1,65 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons';
+import { AlertCircleIcon, ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
+import { api, formatErrorHint } from '@/api';
+import { PluginExecutionResultCard } from '@/components/plugins/PluginExecutionResultCard';
 import { extractPluginResultOk } from '@/components/plugins/pluginCatalog';
 import { PluginRunLogPanel, extractPluginRunLogs } from '@/components/plugins/PluginRunLogPanel';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { Spinner } from '@/components/ui/spinner';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useI18n } from '@/lib/i18n';
 import { formatLocalDateTime } from '@/lib/time';
-import type { PluginActionHistoryEntry } from '@/types';
+import type { PluginActionHistoryEntry, PluginExecResponse } from '@/types';
 
 const PLUGIN_HISTORY_PREVIEW_COUNT = 5;
 
-const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({ item }) => {
+function asPluginExecResponse(value: Record<string, unknown> | null): PluginExecResponse | null {
+  if (!value || typeof value.plugin_id !== 'string') return null;
+  if (!value.result || typeof value.result !== 'object' || Array.isArray(value.result)) return null;
+  return value as unknown as PluginExecResponse;
+}
+
+const PluginActionHistoryItem: React.FC<{
+  item: PluginActionHistoryEntry;
+  siteId: string;
+  onOpenPathInFiles?: (dirPath: string) => void;
+}> = ({ item, siteId, onOpenPathInFiles }) => {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  const [loadedResponse, setLoadedResponse] = useState<Record<string, unknown> | null>(
+    item.response ?? null
+  );
+  const [loadingResponse, setLoadingResponse] = useState(false);
+  const [responseError, setResponseError] = useState('');
   const detailsId = React.useId();
   const request = item.request && Object.keys(item.request).length > 0 ? item.request : null;
-  const response = item.response && Object.keys(item.response).length > 0 ? item.response : null;
+  const response = loadedResponse && Object.keys(loadedResponse).length > 0 ? loadedResponse : null;
+  const hasStoredResponse = item.has_response ?? Boolean(item.response);
+
+  useEffect(() => {
+    if (item.response && Object.keys(item.response).length > 0) {
+      setLoadedResponse(item.response);
+    }
+  }, [item.id, item.response]);
 
   const rawResult =
-    item.response?.result &&
-    typeof item.response.result === 'object' &&
-    !Array.isArray(item.response.result)
-      ? (item.response.result as Record<string, string>)
+    response?.result && typeof response.result === 'object' && !Array.isArray(response.result)
+      ? (response.result as Record<string, string>)
       : null;
   const resultStatus = extractPluginResultOk(rawResult);
   const effectiveError =
     item.error_message ||
     (!resultStatus.ok ? resultStatus.errorMessage || resultStatus.errorCode : '');
-  const runLog = extractPluginRunLogs(item.response, item.request);
-  const hasDetails = Boolean(request || response || effectiveError || runLog.logs.length > 0);
+  const runLog = extractPluginRunLogs(response, item.request);
+  const hasDetails = Boolean(
+    request || response || hasStoredResponse || effectiveError || runLog.logs.length > 0
+  );
 
   let actionLabel = t('plugins.history_action_exec');
   if (item.action === 'load') actionLabel = t('plugins.history_action_load');
@@ -44,8 +70,8 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
   if (item.action === 'load' && item.response?.AlreadyLoaded === true) {
     summary = t('plugins.history_already_loaded');
   }
-  if (item.action === 'unload' && typeof item.response?.Unloaded === 'number') {
-    summary = t('plugins.history_unloaded', { count: item.response.Unloaded });
+  if (item.action === 'unload' && typeof response?.Unloaded === 'number') {
+    summary = t('plugins.history_unloaded', { count: response.Unloaded });
   }
   if (item.action === 'exec' && rawResult) {
     if (!resultStatus.ok) {
@@ -61,10 +87,43 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
     } else {
       summary = t('plugins.history_result_keys', { count: Object.keys(rawResult).length });
     }
+  } else if (item.action === 'exec' && hasStoredResponse) {
+    summary = t('plugins.history_response_lazy');
   }
   if (item.error_message) {
     summary = item.error_message;
   }
+
+  async function loadFullResponse() {
+    setLoadingResponse(true);
+    setResponseError('');
+    try {
+      const cache = await api.getSitePluginsCache(siteId, { entryId: item.id });
+      const loaded = cache.history.find((entry) => entry.id === item.id);
+      if (loaded?.response && Object.keys(loaded.response).length > 0) {
+        setLoadedResponse(loaded.response);
+      } else {
+        setResponseError(t('plugins.history_response_missing'));
+      }
+    } catch (err) {
+      setResponseError(formatErrorHint(err));
+    } finally {
+      setLoadingResponse(false);
+    }
+  }
+
+  function handleToggle() {
+    const nextExpanded = !expanded;
+    setExpanded(nextExpanded);
+    if (nextExpanded && hasStoredResponse && !response && !loadingResponse) {
+      void loadFullResponse();
+    }
+  }
+
+  const desktopResponse =
+    item.action === 'exec' && item.plugin_id === 'desktop.screenshot'
+      ? asPluginExecResponse(response)
+      : null;
 
   return (
     <article
@@ -77,7 +136,7 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
         aria-expanded={expanded}
         aria-controls={detailsId}
         disabled={!hasDetails}
-        onClick={() => setExpanded((value) => !value)}
+        onClick={handleToggle}
         className="group flex w-full cursor-pointer items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-muted/40 focus-visible:relative focus-visible:z-10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50 disabled:cursor-default disabled:hover:bg-transparent"
       >
         <span
@@ -164,6 +223,23 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
               />
             </div>
           )}
+          {loadingResponse && (
+            <div
+              className="flex items-center gap-2 text-xs text-muted-foreground xl:col-span-2"
+              data-testid="plugins-history-response-loading"
+            >
+              <Spinner className="size-3" />
+              {t('plugins.history_loading_response')}
+            </div>
+          )}
+          {responseError && (
+            <Alert variant="destructive" className="xl:col-span-2">
+              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+              <AlertDescription className="text-xs" data-testid="plugins-history-response-error">
+                {responseError}
+              </AlertDescription>
+            </Alert>
+          )}
           {request && (
             <div className="flex min-w-0 flex-col gap-1">
               <span className="text-2xs font-medium text-muted-foreground">
@@ -181,7 +257,15 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
             </div>
           )}
 
-          {item.error_message ? (
+          {desktopResponse ? (
+            <div className="xl:col-span-2">
+              <PluginExecutionResultCard
+                response={desktopResponse}
+                siteId={siteId}
+                onOpenPathInFiles={onOpenPathInFiles}
+              />
+            </div>
+          ) : item.error_message ? (
             <div className="flex min-w-0 flex-col gap-1">
               <span className="text-2xs font-medium text-destructive">
                 {t('plugins.history_error')}
@@ -195,6 +279,13 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
               >
                 {item.error_message}
               </ScrollArea>
+            </div>
+          ) : hasStoredResponse && !response && !loadingResponse && !responseError ? (
+            <div
+              className="text-xs text-muted-foreground xl:col-span-2"
+              data-testid="plugins-history-no-response"
+            >
+              {t('plugins.history_response_missing')}
             </div>
           ) : (
             response && (
@@ -233,16 +324,20 @@ const PluginActionHistoryItem: React.FC<{ item: PluginActionHistoryEntry }> = ({
 
 interface Props {
   entries: PluginActionHistoryEntry[];
+  siteId: string;
   hasSelectedPlugin: boolean;
   scope: 'selected' | 'all';
   onScopeChange: (scope: 'selected' | 'all') => void;
+  onOpenPathInFiles?: (dirPath: string) => void;
 }
 
 export const PluginActionHistoryList: React.FC<Props> = ({
   entries,
+  siteId,
   hasSelectedPlugin,
   scope,
   onScopeChange,
+  onOpenPathInFiles,
 }) => {
   const { t } = useI18n();
   const [showAll, setShowAll] = useState(false);
@@ -288,7 +383,12 @@ export const PluginActionHistoryList: React.FC<Props> = ({
         <>
           <div className="overflow-hidden rounded-lg border border-border/70 bg-muted/10">
             {(showAll ? entries : entries.slice(0, PLUGIN_HISTORY_PREVIEW_COUNT)).map((item) => (
-              <PluginActionHistoryItem key={item.id} item={item} />
+              <PluginActionHistoryItem
+                key={item.id}
+                item={item}
+                siteId={siteId}
+                onOpenPathInFiles={onOpenPathInFiles}
+              />
             ))}
           </div>
           {entries.length > PLUGIN_HISTORY_PREVIEW_COUNT && (
