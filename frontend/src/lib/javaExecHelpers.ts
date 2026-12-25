@@ -1,3 +1,4 @@
+import type { SysInfoSnapshotData } from '../components/diagnostics/formatters';
 import type {
   JavaExecHistoryEntry,
   JavaExecPanelId,
@@ -5,18 +6,102 @@ import type {
   JavaJARParentKind,
   JavaJARParentSpec,
   JavaSnippetCompiledClass,
+  Site,
 } from '../types';
 
 export const JAVA_EXEC_PANELS: readonly JavaExecPanelId[] = ['code', 'jar', 'native'];
 
 export type JavaExecInitialActionKind =
-  | 'probe'
   | 'jar_list'
   | 'jna_status'
-  | 'native_probe'
   | 'mode_bytecode'
   | 'tab_jna'
   | 'open_history';
+
+export interface JavaTargetEnv {
+  javaVersion: string;
+  recommendedTargetRelease: number;
+  osName: string;
+  osFamily: '' | 'darwin' | 'windows' | 'linux';
+  osArch: string;
+  normalizedArch: '' | 'aarch64' | 'x86_64' | 'x86';
+  bits: '' | '64' | '32';
+  tempDir: string;
+  workDir: string;
+}
+
+export function parseJavaMajorRelease(rawVersion?: string | null, explicitMajor?: number): number {
+  let major = typeof explicitMajor === 'number' && explicitMajor > 0 ? explicitMajor : 0;
+  if (major <= 0 && rawVersion) {
+    const clean = rawVersion.trim();
+    const match = clean.match(/^(\d+)(?:\.(\d+))?/);
+    if (match) {
+      const first = Number.parseInt(match[1], 10);
+      const second = match[2] ? Number.parseInt(match[2], 10) : 0;
+      major = first === 1 && second > 0 ? second : first;
+    }
+  }
+  if (!Number.isFinite(major) || major <= 0) return 8;
+  return Math.max(8, Math.min(25, major));
+}
+
+export function deriveJavaTargetEnvFromDiagnostics(
+  site: Pick<Site, 'capabilities' | 'runtime_info'> | null | undefined,
+  snap: SysInfoSnapshotData | null | undefined
+): JavaTargetEnv {
+  const capRt = site?.capabilities?.runtime;
+  const javaVersion =
+    snap?.runtime?.language_version?.trim() ||
+    capRt?.version?.trim() ||
+    site?.runtime_info?.version?.trim() ||
+    '';
+  const recommendedTargetRelease = parseJavaMajorRelease(javaVersion, snap?.runtime?.major);
+
+  const osName = snap?.host?.os_name?.trim() || capRt?.os?.trim() || '';
+  const osLower = (snap?.host?.os_family || osName).toLowerCase();
+  let osFamily: JavaTargetEnv['osFamily'] = '';
+  if (osLower.includes('mac') || osLower.includes('darwin') || osLower.includes('os x')) {
+    osFamily = 'darwin';
+  } else if (osLower.includes('win')) {
+    osFamily = 'windows';
+  } else if (osLower.includes('linux')) {
+    osFamily = 'linux';
+  }
+
+  const osArch = snap?.host?.arch?.trim() || capRt?.arch?.trim() || '';
+  const archLower = osArch.toLowerCase();
+  let normalizedArch: JavaTargetEnv['normalizedArch'] = '';
+  if (archLower.includes('arm64') || archLower.includes('aarch64')) {
+    normalizedArch = 'aarch64';
+  } else if (archLower.includes('64') || archLower.includes('amd64')) {
+    normalizedArch = 'x86_64';
+  } else if (archLower.includes('86')) {
+    normalizedArch = 'x86';
+  }
+
+  let bits: JavaTargetEnv['bits'] = '';
+  if (snap?.runtime?.bitness === 64) {
+    bits = '64';
+  } else if (snap?.runtime?.bitness === 32) {
+    bits = '32';
+  } else if (normalizedArch === 'aarch64' || normalizedArch === 'x86_64') {
+    bits = '64';
+  } else if (normalizedArch === 'x86') {
+    bits = '32';
+  }
+
+  return {
+    javaVersion,
+    recommendedTargetRelease,
+    osName,
+    osFamily,
+    osArch,
+    normalizedArch,
+    bits,
+    tempDir: snap?.filesystem?.temp_dir?.trim() || '',
+    workDir: snap?.filesystem?.working_dir?.trim() || capRt?.work_dir?.trim() || '',
+  };
+}
 
 export function isJavaExecPanelId(raw: string | null | undefined): raw is JavaExecPanelId {
   if (!raw) return false;
@@ -69,13 +154,13 @@ export function resolveJavaExecInitialAction(
   const action = rawAction?.trim();
   switch (action) {
     case 'probe':
-      return { targetPanel: currentPanel, kind: 'probe' };
+      return { targetPanel: currentPanel, kind: null };
     case 'jar_list':
       return { targetPanel: 'jar', kind: 'jar_list' };
     case 'jna_status':
       return { targetPanel: 'native', kind: 'jna_status' };
     case 'native_probe':
-      return { targetPanel: 'native', kind: 'native_probe' };
+      return { targetPanel: 'native', kind: null };
     case 'mode_bytecode':
       return { targetPanel: 'code', kind: 'mode_bytecode' };
     case 'tab_jna':

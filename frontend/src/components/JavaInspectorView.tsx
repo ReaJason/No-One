@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api, classifyError, formatErrorMessage } from '@/api';
+import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
 import { EmptyState } from '@/components/empty/EmptyState';
 import {
   JavaInspectorClassesPanel,
@@ -65,7 +66,6 @@ import type {
   JavaInspectorObjectSearchHit,
   JavaInspectorPanelId,
   JavaInspectorPrimaryView,
-  JavaInspectorProbeData,
   JavaInspectorThreadItem,
   JavaInspectorThreadStackData,
   JavaInspectorThreadsListData,
@@ -75,6 +75,7 @@ import type {
 interface Props {
   site: Site;
   offlineCachedMode?: boolean;
+  latestSnapData?: SysInfoSnapshotData | null;
   initialPanel?: JavaInspectorPanelId;
   initialAction?: string;
   bridgeTarget?: JavaInspectorBridgeTarget | null;
@@ -152,7 +153,6 @@ export const JavaInspectorView: React.FC<Props> = ({
   const [activeView, setActiveView] = useState<JavaInspectorPrimaryView>(() =>
     normalizeJavaInspectorView(initialPanel)
   );
-  const [probeData, setProbeData] = useState<JavaInspectorProbeData | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [activeEnvelope, setActiveEnvelope] = useState<JavaInspectorEnvelope | null>(null);
@@ -224,8 +224,6 @@ export const JavaInspectorView: React.FC<Props> = ({
   const autoLoadedRef = useRef<Set<string>>(new Set());
   const initialActionDoneRef = useRef(false);
   const lastBridgeNonceRef = useRef<number>(0);
-  const probeDataRef = useRef<JavaInspectorProbeData | null>(null);
-  probeDataRef.current = probeData;
   const objLoaderIdRef = useRef(objLoaderId);
   objLoaderIdRef.current = objLoaderId;
   const objContextPathRef = useRef(objContextPath);
@@ -249,10 +247,6 @@ export const JavaInspectorView: React.FC<Props> = ({
   const applyEnvelopeData = useCallback((env: JavaInspectorEnvelope) => {
     setActiveEnvelope(env);
     const data = asRecord(env.data);
-    if (env.panel === 'runtime' && env.action === 'probe') {
-      setProbeData(data);
-      return;
-    }
     if (env.panel === 'threads') {
       if (env.action === 'list') {
         setThreadsData(data);
@@ -341,14 +335,6 @@ export const JavaInspectorView: React.FC<Props> = ({
       const entries = res.entries ?? [];
       setHistoryEntries(entries);
       if (offlineCachedMode) {
-        if (!probeDataRef.current) {
-          const probeEntry = entries.find(
-            (e) => e.panel === 'runtime' && e.action === 'probe' && e.response?.data
-          );
-          if (probeEntry?.response?.data) {
-            setProbeData(asRecord(probeEntry.response.data));
-          }
-        }
         // Hydrate latest cached snapshot per panel on offline open
         const hydrated = new Set<string>();
         for (const entry of entries) {
@@ -451,11 +437,6 @@ export const JavaInspectorView: React.FC<Props> = ({
   }, [loadHistory]);
 
   // Core action handlers
-  const handleProbe = useCallback(async () => {
-    if (!isJavaSite || offlineCachedMode) return;
-    await runChannel('probe', 'java.inspector', () => api.probeJavaInspector(site.id));
-  }, [isJavaSite, offlineCachedMode, runChannel, site.id]);
-
   const handleClassloadersTree = useCallback(async () => {
     if (!isJavaSite || offlineCachedMode) return;
     await runChannel('classloaders', 'java.inspector.classloaders', () =>
@@ -1190,14 +1171,9 @@ export const JavaInspectorView: React.FC<Props> = ({
     selectView,
   ]);
 
-  // Online first-screen auto-loading per view (skipped in offlineCachedMode)
+  // Online first-screen auto-loading per view (skipped in offlineCachedMode; environment probing lives in System Diagnostics)
   useEffect(() => {
     if (!isJavaSite || offlineCachedMode) return;
-
-    if (!autoLoadedRef.current.has('probe') && !probeDataRef.current) {
-      autoLoadedRef.current.add('probe');
-      void handleProbe();
-    }
 
     if (activeView === 'classes' && !autoLoadedRef.current.has('classes')) {
       autoLoadedRef.current.add('classes');
@@ -1217,7 +1193,6 @@ export const JavaInspectorView: React.FC<Props> = ({
     handleClassloadersTree,
     handleHeapInfo,
     handleObjectsRoots,
-    handleProbe,
     handleThreadsList,
     isJavaSite,
     offlineCachedMode,
@@ -1260,15 +1235,11 @@ export const JavaInspectorView: React.FC<Props> = ({
       className="flex h-full min-h-0 flex-1 flex-col gap-3 p-4 overflow-hidden"
       data-testid="java-inspector-view"
     >
-      {/* Top single-line runtime summary bar + 4-view segmented navigation aligned with JavaWorkbenchShell */}
+      {/* Clean single-row 4-view navigation + History & Logs drawer toggle */}
       <JavaInspectorTopBar
         activeView={activeView}
         onSelectView={(v) => selectView(v)}
-        probeData={probeData}
-        probing={Boolean(runningTasks.probe)}
-        liveDisabled={liveDisabled}
         offlineCachedMode={offlineCachedMode}
-        onProbe={() => void handleProbe()}
         historyOpen={historyOpen}
         historyCount={historyEntries.length}
         isRunning={activeTaskEntries.length > 0}

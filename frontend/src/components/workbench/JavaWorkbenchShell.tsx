@@ -5,8 +5,6 @@ import {
   ArrowTurnBackwardIcon,
   Cancel01Icon,
   HistoryIcon,
-  InformationCircleIcon,
-  RefreshIcon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
@@ -14,10 +12,8 @@ import { PluginLiveRunStatus, PluginRunLogPanel } from '@/components/plugins/Plu
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
-import { Spinner } from '@/components/ui/spinner';
 import type { PluginRunLogEntry } from '@/types';
 
 export type WorkbenchIcon = React.ComponentProps<typeof HugeiconsIcon>['icon'];
@@ -27,14 +23,6 @@ export interface JavaWorkbenchNavTab<T extends string = string> {
   label: string;
   icon?: WorkbenchIcon;
   badge?: string | number;
-  testId?: string;
-}
-
-export interface JavaWorkbenchSummaryPill {
-  id: string;
-  label: string;
-  variant?: 'default' | 'secondary' | 'outline' | 'destructive';
-  mono?: boolean;
   testId?: string;
 }
 
@@ -74,10 +62,6 @@ export interface JavaWorkbenchActiveRunLogs {
 }
 
 export interface JavaWorkbenchShellLabels {
-  detailsBtn: string;
-  detailsTitle: string;
-  probeBtn: string;
-  probingBtn: string;
   historyBtn: string;
   historyDrawerTitle: string;
   historyClose: string;
@@ -99,14 +83,6 @@ export interface JavaWorkbenchShellLabels {
 
 export interface JavaWorkbenchShellProps<TabId extends string = string> {
   testId?: string;
-  title: string;
-  summaryPills: JavaWorkbenchSummaryPill[];
-  detailsContent: React.ReactNode;
-  detailsTestId?: string;
-  probing?: boolean;
-  probeDisabled?: boolean;
-  onProbe: () => void;
-  probeTestId?: string;
   tabs: JavaWorkbenchNavTab<TabId>[];
   activeTab: TabId;
   onTabChange: (tab: TabId) => void;
@@ -140,14 +116,6 @@ export interface JavaWorkbenchShellProps<TabId extends string = string> {
 
 export function JavaWorkbenchShell<TabId extends string = string>({
   testId,
-  title,
-  summaryPills,
-  detailsContent,
-  detailsTestId,
-  probing = false,
-  probeDisabled = false,
-  onProbe,
-  probeTestId,
   tabs,
   activeTab,
   onTabChange,
@@ -194,96 +162,9 @@ export function JavaWorkbenchShell<TabId extends string = string>({
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-3 p-4" data-testid={testId}>
-      {/* Top Single-Line Runtime Summary Bar + Segmented Main View Navigation */}
+      {/* Single-Row Segmented Main View Navigation + History & Run Logs Drawer Toggle */}
       <section className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <h2 className="shrink-0 text-sm font-semibold text-foreground">{title}</h2>
-            <div className="flex min-w-0 flex-wrap items-center gap-1">
-              {summaryPills.map((pill) => (
-                <Badge
-                  key={pill.id}
-                  variant={pill.variant ?? 'outline'}
-                  className={cn('text-2xs', pill.mono && 'font-mono')}
-                  data-testid={pill.testId}
-                >
-                  <span className="truncate">{pill.label}</span>
-                </Badge>
-              ))}
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-2">
-            <Popover>
-              <PopoverTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid={detailsTestId ?? 'java-workbench-details-btn'}
-                  />
-                }
-              >
-                <HugeiconsIcon
-                  icon={InformationCircleIcon}
-                  strokeWidth={2}
-                  data-icon="inline-start"
-                />
-                {labels.detailsBtn}
-              </PopoverTrigger>
-              <PopoverContent align="end" size="sm" className="w-96 max-w-screen">
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center justify-between gap-2 border-b border-border pb-2">
-                    <span className="text-xs font-semibold text-foreground">
-                      {labels.detailsTitle}
-                    </span>
-                  </div>
-                  <ScrollArea
-                    variant="compact"
-                    className="max-h-80"
-                    viewportClassName="flex flex-col gap-2 p-1"
-                  >
-                    {detailsContent}
-                  </ScrollArea>
-                </div>
-              </PopoverContent>
-            </Popover>
-
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={probeDisabled}
-              onClick={onProbe}
-              data-testid={probeTestId}
-            >
-              {probing ? (
-                <Spinner data-icon="inline-start" />
-              ) : (
-                <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
-              )}
-              {probing ? labels.probingBtn : labels.probeBtn}
-            </Button>
-
-            <Button
-              type="button"
-              size="sm"
-              variant={historyOpen ? 'secondary' : 'outline'}
-              aria-expanded={historyOpen}
-              onClick={() => onHistoryOpenChange(!historyOpen)}
-              data-testid={historyToggleTestId ?? 'java-workbench-history-toggle'}
-            >
-              <HugeiconsIcon icon={HistoryIcon} strokeWidth={2} data-icon="inline-start" />
-              <span>{labels.historyBtn}</span>
-              <Badge variant="secondary" className="font-mono text-3xs">
-                <span className="truncate">{historyItems.length}</span>
-              </Badge>
-            </Button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
           <SegmentedControl size="sm" value={activeTab} onValueChange={onTabChange}>
             {tabs.map((tab) => {
               const active = tab.id === activeTab;
@@ -305,7 +186,24 @@ export function JavaWorkbenchShell<TabId extends string = string>({
               );
             })}
           </SegmentedControl>
-          {navRightSlot && <div className="flex items-center gap-2">{navRightSlot}</div>}
+
+          <div className="flex shrink-0 items-center gap-2">
+            {navRightSlot}
+            <Button
+              type="button"
+              size="sm"
+              variant={historyOpen ? 'secondary' : 'outline'}
+              aria-expanded={historyOpen}
+              onClick={() => onHistoryOpenChange(!historyOpen)}
+              data-testid={historyToggleTestId ?? 'java-workbench-history-toggle'}
+            >
+              <HugeiconsIcon icon={HistoryIcon} strokeWidth={2} data-icon="inline-start" />
+              <span>{labels.historyBtn}</span>
+              <Badge variant="secondary" className="font-mono text-3xs">
+                <span className="truncate">{historyItems.length}</span>
+              </Badge>
+            </Button>
+          </div>
         </div>
 
         {offlineCachedMode && (

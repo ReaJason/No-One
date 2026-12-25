@@ -42,6 +42,14 @@ export interface SysInfoSnapshotData {
         servlet_api?: string;
         dubbo_detected?: boolean;
         webflux_detected?: boolean;
+        module_access_restricted?: boolean;
+        classloader_classes_readable?: boolean;
+        thread_locals_readable?: boolean;
+        diagnostic_command?: boolean;
+        heap_dump?: boolean;
+        deadlock_detection?: boolean;
+        lock_details?: boolean;
+        thread_cpu_time?: boolean;
         input_args?: string[];
       };
       php?: {

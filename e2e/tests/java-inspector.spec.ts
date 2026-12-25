@@ -243,18 +243,35 @@ test('Java Inspector workbench: 4 auto-loading views, CFR decompile, static fiel
     });
     expect(connRes.ok).toBe(true);
 
+    // Trigger full System Diagnostics collection so diag.sys_info collects JVM introspection capabilities.
+    const collectRes = await fetch(`${server.baseURL}/api/sites/${site.id}/collect`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({ scope: 'full' }),
+    });
+    expect(collectRes.ok).toBe(true);
+
     // 1. Non-Java site hides nav item & shows unsupported-runtime empty state on direct URL.
     await page.goto(`${server.baseURL}/sites/${phpSite.id}?tab=java_inspector&mode=cached`);
     await expect(page.getByTestId('site-nav-java-inspector')).toHaveCount(0);
     await expect(page.getByTestId('java-inspector-unsupported-runtime')).toBeVisible();
 
-    // 2. Java site: open Inspector, verify single-line runtime summary & 4 consolidated tabs.
+    // 1b. System Diagnostics owns JVM environment & introspection probing (shown under Capabilities tab).
+    await page.goto(`${server.baseURL}/sites/${site.id}?tab=diagnostics`);
+    await expect(page.getByTestId('diag-tab-caps')).toBeVisible({ timeout: 20_000 });
+    await page.getByTestId('diag-tab-caps').click();
+    await expect(page.getByTestId('diag-cap-group-jvm-introspection')).toBeVisible({
+      timeout: 20_000,
+    });
+
+    // 2. Java site: open Inspector, verify clean single-row 4-view navigation without duplicate probe buttons/popovers.
     await page.goto(`${server.baseURL}/sites/${site.id}?tab=java_inspector`);
     await expect(page.getByTestId('site-nav-java-inspector')).toBeVisible();
     await expect(page.getByTestId('java-inspector-view')).toBeVisible();
-    await expect(page.getByTestId('ji-runtime-summary')).toContainText(/\d+\.\d+/, {
-      timeout: 20_000,
-    });
+    await expect(page.getByTestId('ji-probe-btn')).toHaveCount(0);
+    await expect(page.getByTestId('ji-runtime-summary')).toHaveCount(0);
+    await expect(page.getByTestId('ji-capabilities-trigger')).toHaveCount(0);
+    await expect(page.getByTestId('ji-history-drawer-btn')).toBeVisible();
     for (const navId of [
       'java-inspector-nav-classes',
       'java-inspector-nav-objects',

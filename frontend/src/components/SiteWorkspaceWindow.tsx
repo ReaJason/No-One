@@ -2228,6 +2228,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             key={site.id}
             site={site}
             offlineCachedMode={cachedMode}
+            latestSnapData={latestSnapData}
             initialPanel={javaExecPanel}
             initialAction={javaExecAction}
             bridgeTarget={javaExecTarget}
@@ -2246,6 +2247,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     javaExecMounted,
     javaExecPanel,
     javaExecTarget,
+    latestSnapData,
     site,
   ]);
 
@@ -2258,6 +2260,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             key={site.id}
             site={site}
             offlineCachedMode={cachedMode}
+            latestSnapData={latestSnapData}
             initialPanel={javaInspectorPanel}
             initialAction={javaInspectorAction}
             bridgeTarget={javaInspectorTarget}
@@ -2283,6 +2286,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     javaInspectorMounted,
     javaInspectorPanel,
     javaInspectorTarget,
+    latestSnapData,
     site,
   ]);
 

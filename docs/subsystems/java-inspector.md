@@ -38,7 +38,7 @@
 
 - 每次执行追加写入 SQLite 表 `site_java_inspector_history`（按站点裁剪，默认保留 50 条），供 `offlineCachedMode` 离线回放与 `site-nav-java-inspector-cache-count` 计数；不与 `Plugins` 历史表双写。
 - 侧边栏仅按可见顺序为前 9 项分配数字快捷键 `⌘1..⌘9` / `Ctrl+1..Ctrl+9`（不绑定 `⌘ + 字母` 快捷键）；非 Java 站点隐藏侧边栏入口，直接访问 `?tab=java_inspector` 时展示不支持提示页。
-- 外层壳层与 `JavaWorkbenchShell` 视觉对齐，采用四视图主导航（`类与加载器` / `内存对象` / `线程与锁` / `堆与内存`）加右侧可折叠「历史与运行日志」抽屉；类详情提供 `概览`、`反编译源码 (CFR)`（行号视图、警告条、一键复制、下载 `.java`/`.class`）、`静态字段`（明文值表、一键复制与跳转对象检索）与 `字节码` 四个标签页。
+- 外层壳层与 `JavaWorkbenchShell` 视觉对齐，采用单行四视图主导航（`类与加载器` / `内存对象` / `线程与锁` / `堆与内存`）加右侧可折叠「历史与运行日志」抽屉；目标 JVM 环境与自省能力矩阵（`module_access_restricted`、`classloader_classes_readable`、`thread_locals_readable`、`diagnostic_command`、`heap_dump`、`deadlock_detection`、`lock_details`、`thread_cpu_time`）收口至系统诊断（`diag.sys_info`）的完整采集并在系统诊断「能力与扩展」面板集中展示，`JavaInspectorView` 顶部栏不再重复发起环境探测或展示环境摘要浮层（后端 `POST /api/sites/{id}/java-inspector/probe` 与 MCP `inspect_java_runtime` 保持兼容）。类详情提供 `概览`、`反编译源码 (CFR)`（行号视图、警告条、一键复制、下载 `.java`/`.class`）、`静态字段`（明文值表、一键复制与跳转对象检索）与 `字节码` 四个标签页。
 - **跨工作台联动**：
   - 接收 `JavaContainerView` 组件行的「反编译检视类」与「检视组件对象」跳转；
   - 向 `JavaExecView` 输出 ClassLoader 树节点的「以此加载器执行代码」（自动绑定 `parent: { kind: "loader", loader_id }`）以及类方法行/内存对象路径的「在代码执行中构造调用」。

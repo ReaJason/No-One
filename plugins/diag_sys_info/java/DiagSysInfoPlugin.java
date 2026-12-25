@@ -7,6 +7,7 @@ import java.lang.management.MemoryUsage;
 import java.lang.management.OperatingSystemMXBean;
 import java.lang.management.RuntimeMXBean;
 import java.lang.management.ThreadMXBean;
+import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.security.Signature;
@@ -21,6 +22,10 @@ import java.util.TimeZone;
 import javax.crypto.Cipher;
 import javax.crypto.KeyAgreement;
 import javax.crypto.Mac;
+import javax.management.MBeanInfo;
+import javax.management.MBeanOperationInfo;
+import javax.management.MBeanServer;
+import javax.management.ObjectName;
 
 /**
  * NoOne Thin Diagnostic Collector Plugin (diag.sys_info v1.0.0) for Java 5 - 27+.
@@ -160,6 +165,18 @@ public final class DiagSysInfoPlugin {
             sb.append(",\"dubbo_detected\":").append(hasDubbo);
             sb.append(",\"webflux_detected\":").append(hasWebFlux);
             sb.append(",\"netty_detected\":").append(hasNetty);
+            boolean clClassesReadable = probeFieldAccessible(ClassLoader.class, "classes");
+            boolean threadLocalsReadable = probeFieldAccessible(Thread.class, "threadLocals");
+            boolean moduleRestricted = hasMethod(Class.class, "getModule", new Class[0])
+                    && (!clClassesReadable || !threadLocalsReadable);
+            sb.append(",\"module_access_restricted\":").append(moduleRestricted);
+            sb.append(",\"classloader_classes_readable\":").append(clClassesReadable);
+            sb.append(",\"thread_locals_readable\":").append(threadLocalsReadable);
+            sb.append(",\"diagnostic_command\":").append(probeDiagnosticCommand());
+            sb.append(",\"heap_dump\":").append(probeHeapDump());
+            sb.append(",\"deadlock_detection\":").append(probeDeadlockSupport(thBean));
+            sb.append(",\"lock_details\":").append(probeLockDetailsSupport(thBean));
+            sb.append(",\"thread_cpu_time\":").append(probeThreadCpuTime(thBean));
             List<String> jargs = rtBean.getInputArguments();
             if (jargs != null && !jargs.isEmpty()) { sb.append(",\"input_args\":"); jarr(sb, jargs); }
             sb.append("}}");
@@ -552,6 +569,76 @@ public final class DiagSysInfoPlugin {
             c.getDeclaredField(fldName);
             return true;
         } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean hasMethod(Class<?> owner, String name, Class<?>[] params) {
+        if (owner == null) return false;
+        try {
+            owner.getMethod(name, params);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean probeFieldAccessible(Class<?> owner, String fieldName) {
+        try {
+            Field f = owner.getDeclaredField(fieldName);
+            f.setAccessible(true);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean probeDiagnosticCommand() {
+        try {
+            MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+            ObjectName name = new ObjectName("com.sun.management:type=DiagnosticCommand");
+            if (!server.isRegistered(name)) return false;
+            MBeanInfo info = server.getMBeanInfo(name);
+            if (info == null) return false;
+            MBeanOperationInfo[] ops = info.getOperations();
+            if (ops == null) return false;
+            for (int i = 0; i < ops.length; i++) {
+                if ("gcClassHistogram".equals(ops[i].getName())) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean probeHeapDump() {
+        try {
+            MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+            ObjectName name = new ObjectName("com.sun.management:type=HotSpotDiagnostic");
+            if (server.isRegistered(name)) return true;
+        } catch (Throwable ignored) {}
+        try {
+            Class.forName("com.sun.management.HotSpotDiagnosticMXBean", false, ManagementFactory.class.getClassLoader());
+            return true;
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private static boolean probeDeadlockSupport(ThreadMXBean tb) {
+        if (tb == null) return false;
+        Class<?> tc = tb.getClass();
+        return hasMethod(tc, "findDeadlockedThreads", new Class[0])
+                || hasMethod(tc, "findMonitorDeadlockedThreads", new Class[0]);
+    }
+
+    private static boolean probeLockDetailsSupport(ThreadMXBean tb) {
+        if (tb == null) return false;
+        return hasMethod(tb.getClass(), "getThreadInfo", new Class[]{long[].class, Boolean.TYPE, Boolean.TYPE});
+    }
+
+    private static boolean probeThreadCpuTime(ThreadMXBean tb) {
+        if (tb == null) return false;
+        try {
+            return tb.isThreadCpuTimeSupported() && tb.isThreadCpuTimeEnabled();
+        } catch (Throwable ignored) {
             return false;
         }
     }

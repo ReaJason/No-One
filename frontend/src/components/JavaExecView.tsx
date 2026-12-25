@@ -21,7 +21,7 @@ import {
 import { cn } from 'cn';
 
 import { api, classifyError, formatErrorMessage } from '@/api';
-import { formatBytes } from '@/components/diagnostics/formatters';
+import { formatBytes, type SysInfoSnapshotData } from '@/components/diagnostics/formatters';
 import {
   JavaExecConfirmDialog,
   type JavaExecConfirmState,
@@ -36,7 +36,6 @@ import {
   JavaWorkbenchShell,
   type JavaWorkbenchHistoryItem,
   type JavaWorkbenchNavTab,
-  type JavaWorkbenchSummaryPill,
 } from '@/components/workbench/JavaWorkbenchShell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -54,7 +53,6 @@ import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui
 import { Input } from '@/components/ui/input';
 import { Kbd } from '@/components/ui/kbd';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
@@ -74,6 +72,7 @@ import {
   classifyJavaExecSource,
   decodeBase64Header,
   decodeHexHeader,
+  deriveJavaTargetEnvFromDiagnostics,
   detectDroppedCodeFileKind,
   formatJavaMajorVersion,
   inspectClassBytesHeader,
@@ -92,7 +91,6 @@ import type {
   JavaExecEnvelope,
   JavaExecHistoryEntry,
   JavaExecPanelId,
-  JavaExecProbeData,
   JavaJARHandle,
   JavaSnippetCompileData,
   JavaSnippetRunData,
@@ -111,6 +109,7 @@ interface ScriptPluginParamDraft {
 interface Props {
   site: Site;
   offlineCachedMode?: boolean;
+  latestSnapData?: SysInfoSnapshotData | null;
   initialPanel?: JavaExecPanelId;
   initialAction?: string;
   bridgeTarget?: JavaExecBridgeTarget | null;
@@ -130,6 +129,7 @@ function parseNonEmptyLines(raw: string): string[] {
 export const JavaExecView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
+  latestSnapData = null,
   initialPanel = 'code',
   initialAction,
   bridgeTarget,
@@ -142,8 +142,6 @@ export const JavaExecView: React.FC<Props> = ({
 
   const [panel, setPanel] = useState<JavaExecPanelId>(initialPanel);
   const [nativeSubTab, setNativeSubTab] = useState<'jna' | 'shellcode' | 'pe'>('jna');
-  const [probeData, setProbeData] = useState<JavaExecProbeData | null>(null);
-  const [probing, setProbing] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [infoNotice, setInfoNotice] = useState<{
     message: string;
@@ -162,7 +160,7 @@ export const JavaExecView: React.FC<Props> = ({
   const [mountingJar, setMountingJar] = useState(false);
   const [pendingSubAction, setPendingSubAction] = useState<Exclude<
     JavaExecInitialActionKind,
-    'probe' | 'mode_bytecode' | 'tab_jna' | 'open_history'
+    'mode_bytecode' | 'tab_jna' | 'open_history'
   > | null>(null);
 
   // History & Run Logs drawer state
@@ -223,12 +221,10 @@ export const JavaExecView: React.FC<Props> = ({
 
   const codeFileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
-  const silentProbeDoneRef = useRef(false);
   const lastBridgeNonceRef = useRef<number>(0);
 
   useEffect(() => {
     mountedRef.current = true;
-    silentProbeDoneRef.current = false;
     return () => {
       mountedRef.current = false;
     };
@@ -299,14 +295,6 @@ export const JavaExecView: React.FC<Props> = ({
         });
         if (!mountedRef.current) return;
         setHistoryEntries(res.entries ?? []);
-        if (filterPanel === 'all' && !probeData) {
-          const latestProbe = (res.entries ?? []).find(
-            (e) => e.panel === 'probe' && e.status === 'ok' && e.response?.data
-          );
-          if (latestProbe?.response?.data) {
-            setProbeData(latestProbe.response.data as JavaExecProbeData);
-          }
-        }
       } catch (err) {
         if (mountedRef.current) {
           setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
@@ -317,7 +305,7 @@ export const JavaExecView: React.FC<Props> = ({
         }
       }
     },
-    [historyFilter, locale, probeData, site.id]
+    [historyFilter, locale, site.id]
   );
 
   useEffect(() => {
@@ -335,66 +323,6 @@ export const JavaExecView: React.FC<Props> = ({
 
   const isBusy = Boolean(runningPluginId) || jarBusy || jnaBusy || nativeBusy || mountingJar;
   const controlsDisabled = offlineCachedMode || isBusy;
-
-  const handleProbe = useCallback(
-    async (silent = false) => {
-      if (offlineCachedMode) return;
-      if (!silent && isBusy) return;
-      if (!silent) {
-        setErrorBanner(null);
-        setRunningPluginId('java.code_exec.host');
-        setRunningStartedAt(Date.now());
-      }
-      setProbing(true);
-      try {
-        const env = await api.probeJavaExec(site.id);
-        if (!mountedRef.current) return;
-        setActiveEnvelope(env);
-        if (env.status === 'ok' && env.data) {
-          setProbeData(env.data);
-          if (env.data.active_jars > 0) {
-            void refreshJarHandlesSilent();
-          }
-        } else if (!silent && env.error_message) {
-          setErrorBanner(env.error_message);
-        }
-        onCacheSummaryChange?.();
-        void loadHistory(historyFilter);
-      } catch (err) {
-        if (!silent && mountedRef.current) {
-          setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
-        }
-      } finally {
-        if (mountedRef.current) {
-          setProbing(false);
-          if (!silent) {
-            setRunningPluginId(null);
-          }
-        }
-      }
-    },
-    [
-      historyFilter,
-      isBusy,
-      loadHistory,
-      locale,
-      offlineCachedMode,
-      onCacheSummaryChange,
-      refreshJarHandlesSilent,
-      site.id,
-    ]
-  );
-
-  // Silent auto-probe on mount when online to lock recommended target_release without interrupting editing
-  useEffect(() => {
-    if (offlineCachedMode || silentProbeDoneRef.current) return;
-    if (initialAction?.trim() === 'probe') {
-      silentProbeDoneRef.current = true;
-      return;
-    }
-    silentProbeDoneRef.current = true;
-    void handleProbe(true);
-  }, [handleProbe, initialAction, offlineCachedMode]);
 
   // Consume one-shot initial action hint and immediately clean the URL query param
   const actionHandledRef = useRef(false);
@@ -426,18 +354,13 @@ export const JavaExecView: React.FC<Props> = ({
       return;
     }
     if (offlineCachedMode) return;
-    if (resolved.kind === 'probe') {
-      void handleProbe(false);
-    } else if (resolved.kind === 'jna_status') {
+    if (resolved.kind === 'jna_status') {
       setNativeSubTab('jna');
       setPendingSubAction('jna_status');
-    } else if (resolved.kind === 'native_probe') {
-      setNativeSubTab('shellcode');
-      setPendingSubAction('native_probe');
     } else {
       setPendingSubAction(resolved.kind);
     }
-  }, [handleProbe, initialAction, offlineCachedMode, onPanelChange, panel]);
+  }, [initialAction, offlineCachedMode, onPanelChange, panel]);
 
   const clearPendingSubAction = useCallback(() => {
     setPendingSubAction(null);
@@ -1009,173 +932,12 @@ export const JavaExecView: React.FC<Props> = ({
     [historyEntries, selectPanel, t]
   );
 
-  // Runtime summary pills (compact single-line strip)
-  const recommendedRel = probeData?.recommended_target_release ?? 8;
-  const capabilityEntries = useMemo(
-    () => Object.entries(probeData?.capabilities ?? {}),
-    [probeData?.capabilities]
+  // Target JVM / OS / arch defaults sourced directly from System Diagnostics (latestSnapData + site capabilities)
+  const targetEnv = useMemo(
+    () => deriveJavaTargetEnvFromDiagnostics(site, latestSnapData),
+    [latestSnapData, site]
   );
-  const readyCapCount = useMemo(
-    () => capabilityEntries.filter(([, enabled]) => enabled).length,
-    [capabilityEntries]
-  );
-
-  const summaryPills = useMemo<JavaWorkbenchSummaryPill[]>(() => {
-    const pills: JavaWorkbenchSummaryPill[] = [];
-    if (probeData?.java_version) {
-      pills.push({
-        id: 'jdk',
-        label: t('je.summary_target', {
-          version: probeData.java_version,
-          release: String(probeData.recommended_target_release || recommendedRel),
-        }),
-        variant: 'secondary',
-        mono: true,
-        testId: 'java-exec-summary-jdk',
-      });
-    } else {
-      pills.push({
-        id: 'jdk',
-        label: t('je.not_probed_short'),
-        variant: 'outline',
-      });
-    }
-    if (probeData?.os_name) {
-      pills.push({
-        id: 'os',
-        label: `${probeData.os_name}/${probeData.os_arch}${
-          probeData.bits ? ` (${t('je.arch_bits', { bits: probeData.bits })})` : ''
-        }`,
-        variant: 'outline',
-        mono: true,
-      });
-    }
-    if (probeData) {
-      pills.push({
-        id: 'jars',
-        label: `${t('je.summary_jars')}: ${String(Math.max(probeData.active_jars, jarHandles.length))}`,
-        variant: 'secondary',
-        testId: 'java-exec-summary-jars',
-      });
-      pills.push({
-        id: 'jna',
-        label: `${t('je.summary_jna')}: ${probeData.jna_status || '-'}`,
-        variant: 'outline',
-        mono: true,
-        testId: 'java-exec-summary-jna',
-      });
-      if (capabilityEntries.length > 0) {
-        pills.push({
-          id: 'caps',
-          label: t('je.summary_caps', {
-            ready: String(readyCapCount),
-            total: String(capabilityEntries.length),
-          }),
-          variant: 'outline',
-          mono: true,
-        });
-      }
-      if (probeData.staging_noexec === '1' || probeData.staging_noexec === 'true') {
-        pills.push({
-          id: 'noexec',
-          label: t('je.noexec_warning'),
-          variant: 'destructive',
-          testId: 'java-exec-summary-noexec',
-        });
-      }
-    }
-    return pills;
-  }, [capabilityEntries.length, jarHandles.length, probeData, readyCapCount, recommendedRel, t]);
-
-  const detailsContent = useMemo(() => {
-    if (!probeData) {
-      return <p className="text-xs text-muted-foreground">{t('je.details_empty')}</p>;
-    }
-    return (
-      <div className="flex flex-col gap-3">
-        <PropertyList>
-          <PropertyItem label={t('je.summary_host')} valueClassName="font-mono break-all">
-            <span data-testid="java-exec-summary-host">{probeData.host_id || '-'}</span>
-          </PropertyItem>
-          <PropertyItem label={t('je.details_pid')} valueClassName="font-mono">
-            {probeData.pid || '-'}
-          </PropertyItem>
-          <PropertyItem label={t('je.details_class_ver')} valueClassName="font-mono">
-            {probeData.class_version || '-'} ({probeData.class_major || '?'})
-          </PropertyItem>
-          <PropertyItem label={t('je.details_vm')} valueClassName="break-words">
-            {probeData.java_vm_name || probeData.java_vendor || '-'}
-          </PropertyItem>
-          {probeData.java_home && (
-            <PropertyItem label={t('je.details_java_home')} valueClassName="font-mono break-all">
-              {probeData.java_home}
-            </PropertyItem>
-          )}
-          <PropertyItem label={t('je.details_compiler')} valueClassName="font-mono">
-            {probeData.compiler.available
-              ? t('je.compiler_ready', { engine: probeData.compiler.engine.toUpperCase() })
-              : t('je.compiler_unavailable')}
-          </PropertyItem>
-          {probeData.compiler.supported_releases.length > 0 && (
-            <PropertyItem label={t('je.details_supported_releases')} valueClassName="font-mono">
-              {probeData.compiler.supported_releases.join(', ')}
-            </PropertyItem>
-          )}
-          <PropertyItem label={t('je.summary_helper')}>
-            <span data-testid="java-exec-summary-helper">
-              {probeData.helper_available ? t('je.helper_ready') : t('je.helper_na')}
-            </span>
-          </PropertyItem>
-          <PropertyItem label={t('je.summary_uploads')} valueClassName="font-mono">
-            <span data-testid="java-exec-summary-uploads">{String(probeData.active_uploads)}</span>
-          </PropertyItem>
-          {probeData.staging_dir && (
-            <PropertyItem label={t('je.details_staging_dir')} valueClassName="font-mono break-all">
-              {probeData.staging_dir} (
-              {probeData.staging_writable ? t('je.meta_mode_rw') : t('je.meta_mode_ro')})
-            </PropertyItem>
-          )}
-          <PropertyItem label={t('je.details_noexec')} valueClassName="font-mono">
-            {probeData.staging_noexec || '-'}
-          </PropertyItem>
-          {probeData.tmp_dir && (
-            <PropertyItem label={t('je.details_tmp_dir')} valueClassName="font-mono break-all">
-              {probeData.tmp_dir}
-            </PropertyItem>
-          )}
-          {probeData.work_dir && (
-            <PropertyItem label={t('je.details_work_dir')} valueClassName="font-mono break-all">
-              {probeData.work_dir}
-            </PropertyItem>
-          )}
-        </PropertyList>
-
-        {capabilityEntries.length > 0 && (
-          <div className="flex flex-col gap-1 border-t border-border pt-2">
-            <span className="text-2xs font-semibold text-foreground">
-              {t('je.details_capabilities', {
-                ready: String(readyCapCount),
-                total: String(capabilityEntries.length),
-              })}
-            </span>
-            <div className="grid grid-cols-1 gap-1">
-              {capabilityEntries.map(([capKey, enabled]) => (
-                <div
-                  key={capKey}
-                  className="flex items-center justify-between gap-2 rounded-sm bg-muted/40 px-2 py-1 font-mono text-3xs"
-                >
-                  <span className="truncate text-foreground">{capKey}</span>
-                  <Badge variant={enabled ? 'secondary' : 'outline'} className="text-3xs">
-                    <span className="truncate">{enabled ? 'ON' : 'OFF'}</span>
-                  </Badge>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  }, [capabilityEntries, probeData, readyCapCount, t]);
+  const recommendedRel = targetEnv.recommendedTargetRelease;
 
   const navTabs = useMemo<JavaWorkbenchNavTab<JavaExecPanelId>[]>(
     () => [
@@ -1248,10 +1010,6 @@ export const JavaExecView: React.FC<Props> = ({
 
   const shellLabels = useMemo(
     () => ({
-      detailsBtn: t('je.details_btn'),
-      detailsTitle: t('je.details_title'),
-      probeBtn: t('je.probe_btn'),
-      probingBtn: t('je.probing'),
       historyBtn: t('je.history_drawer_btn'),
       historyDrawerTitle: t('je.history_drawer_title'),
       historyClose: t('je.history_close'),
@@ -1389,14 +1147,6 @@ export const JavaExecView: React.FC<Props> = ({
     <>
       <JavaWorkbenchShell<JavaExecPanelId>
         testId="java-exec-view"
-        title={t('je.title')}
-        summaryPills={summaryPills}
-        detailsContent={detailsContent}
-        detailsTestId="java-exec-details-btn"
-        probing={probing}
-        probeDisabled={offlineCachedMode || probing}
-        onProbe={() => void handleProbe(false)}
-        probeTestId="java-exec-probe-btn"
         tabs={navTabs}
         activeTab={panel}
         onTabChange={(next) => selectPanel(next)}
@@ -2358,13 +2108,11 @@ export const JavaExecView: React.FC<Props> = ({
                 siteId={site.id}
                 activeMode={nativeSubTab}
                 offlineCachedMode={offlineCachedMode}
-                probeData={probeData}
+                targetEnv={targetEnv}
                 onEnvelope={handlePanelEnvelope}
                 onError={setErrorBanner}
                 onRequestConfirm={setConfirmState}
                 onBusyChange={setNativeBusy}
-                initialAction={pendingSubAction === 'native_probe' ? 'native_probe' : undefined}
-                onInitialActionHandled={clearPendingSubAction}
                 prefill={nativePrefill}
               />
             )}

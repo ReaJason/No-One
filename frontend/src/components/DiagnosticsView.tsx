@@ -1227,9 +1227,22 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
   const caps = data.capabilities;
   const ext = data.extensions;
 
+  const jvmDetails = data.runtime?.details?.jvm;
+  const hasJvmIntrospection = Boolean(
+    jvmDetails &&
+    (jvmDetails.classloader_classes_readable !== undefined ||
+      jvmDetails.thread_locals_readable !== undefined ||
+      jvmDetails.diagnostic_command !== undefined ||
+      jvmDetails.heap_dump !== undefined)
+  );
+
   const capGroups = useMemo(() => {
     if (!caps) return [];
-    return [
+    const groups: Array<{
+      title: string;
+      testId?: string;
+      items: Array<{ label: string; on: boolean }>;
+    }> = [
       {
         title: t('diag.cap_group_loader'),
         items: [
@@ -1263,7 +1276,33 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
         ],
       },
     ];
-  }, [caps, t]);
+    if (hasJvmIntrospection && jvmDetails) {
+      groups.push({
+        title: t('diag.cap_group_jvm_introspection'),
+        testId: 'diag-cap-group-jvm-introspection',
+        items: [
+          {
+            label: t('diag.cap_jvm_module_unrestricted'),
+            on: jvmDetails.module_access_restricted === false,
+          },
+          {
+            label: t('diag.cap_jvm_cl_classes'),
+            on: Boolean(jvmDetails.classloader_classes_readable),
+          },
+          {
+            label: t('diag.cap_jvm_thread_locals'),
+            on: Boolean(jvmDetails.thread_locals_readable),
+          },
+          { label: t('diag.cap_jvm_diag_cmd'), on: Boolean(jvmDetails.diagnostic_command) },
+          { label: t('diag.cap_jvm_heap_dump'), on: Boolean(jvmDetails.heap_dump) },
+          { label: t('diag.cap_jvm_deadlock'), on: Boolean(jvmDetails.deadlock_detection) },
+          { label: t('diag.cap_jvm_lock_details'), on: Boolean(jvmDetails.lock_details) },
+          { label: t('diag.cap_jvm_thread_cpu'), on: Boolean(jvmDetails.thread_cpu_time) },
+        ],
+      });
+    }
+    return groups;
+  }, [caps, hasJvmIntrospection, jvmDetails, t]);
 
   const filteredModules = useMemo(() => {
     const mods = ext?.modules ?? [];
@@ -1294,7 +1333,7 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
       {capGroups.length > 0 && (
         <div className="grid grid-cols-1 gap-4 @xl:grid-cols-2 @4xl:grid-cols-4">
           {capGroups.map((group) => (
-            <div key={group.title} className="flex flex-col gap-2">
+            <div key={group.title} data-testid={group.testId} className="flex flex-col gap-2">
               <div className="text-2xs font-medium text-muted-foreground">{group.title}</div>
               <div className="flex flex-col gap-2">
                 {group.items.map((c) => (

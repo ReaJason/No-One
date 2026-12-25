@@ -178,18 +178,26 @@ type RuntimeDetails struct {
 }
 
 type JVMDetails struct {
-	VMVersion             *string  `json:"vm_version,omitempty"`
-	ClassVersion          *string  `json:"class_version,omitempty"`
-	LoadedClassCount      *int64   `json:"loaded_class_count,omitempty"`
-	ThreadPeak            *int     `json:"thread_peak,omitempty"`
-	ThreadDaemon          *int     `json:"thread_daemon,omitempty"`
-	DeadlockedThreadCount *int     `json:"deadlocked_thread_count,omitempty"`
-	ServletAPI            *string  `json:"servlet_api,omitempty"`
-	ContainerVariant      *string  `json:"container_variant,omitempty"`
-	DubboDetected         bool     `json:"dubbo_detected"`
-	WebFluxDetected       bool     `json:"webflux_detected"`
-	NettyDetected         bool     `json:"netty_detected,omitempty"`
-	InputArgs             []string `json:"input_args,omitempty"`
+	VMVersion                  *string  `json:"vm_version,omitempty"`
+	ClassVersion               *string  `json:"class_version,omitempty"`
+	LoadedClassCount           *int64   `json:"loaded_class_count,omitempty"`
+	ThreadPeak                 *int     `json:"thread_peak,omitempty"`
+	ThreadDaemon               *int     `json:"thread_daemon,omitempty"`
+	DeadlockedThreadCount      *int     `json:"deadlocked_thread_count,omitempty"`
+	ServletAPI                 *string  `json:"servlet_api,omitempty"`
+	ContainerVariant           *string  `json:"container_variant,omitempty"`
+	DubboDetected              bool     `json:"dubbo_detected"`
+	WebFluxDetected            bool     `json:"webflux_detected"`
+	NettyDetected              bool     `json:"netty_detected,omitempty"`
+	ModuleAccessRestricted     *bool    `json:"module_access_restricted,omitempty"`
+	ClassloaderClassesReadable *bool    `json:"classloader_classes_readable,omitempty"`
+	ThreadLocalsReadable       *bool    `json:"thread_locals_readable,omitempty"`
+	DiagnosticCommand          *bool    `json:"diagnostic_command,omitempty"`
+	HeapDump                   *bool    `json:"heap_dump,omitempty"`
+	DeadlockDetection          *bool    `json:"deadlock_detection,omitempty"`
+	LockDetails                *bool    `json:"lock_details,omitempty"`
+	ThreadCPUTime              *bool    `json:"thread_cpu_time,omitempty"`
+	InputArgs                  []string `json:"input_args,omitempty"`
 }
 
 type PHPDetails struct {

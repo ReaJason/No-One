@@ -12,6 +12,7 @@ import {
   classifyJavaExecSource,
   decodeBase64Header,
   decodeHexHeader,
+  deriveJavaTargetEnvFromDiagnostics,
   detectDroppedCodeFileKind,
   extractUiParentStateFromSpec,
   formatJavaMajorVersion,
@@ -21,6 +22,7 @@ import {
   parseJarIdList,
   parseJavaExecParams,
   parseJavaExecQueryParams,
+  parseJavaMajorRelease,
   resolveJavaExecInitialAction,
   shouldStageSnippetInJar,
 } from './javaExecHelpers.ts';
@@ -56,10 +58,10 @@ test('parses 3-view panel and legacy panel aliases and falls back to code', () =
   assert.deepEqual(parseJavaExecQueryParams(''), { panel: 'code' });
 });
 
-test('resolves one-shot initial actions to 3-view target panels and ignores unknown actions', () => {
+test('resolves one-shot initial actions to 3-view target panels and ignores legacy probe/unknown actions', () => {
   assert.deepEqual(resolveJavaExecInitialAction('code', 'probe'), {
     targetPanel: 'code',
-    kind: 'probe',
+    kind: null,
   });
   assert.deepEqual(resolveJavaExecInitialAction('code', 'jar_list'), {
     targetPanel: 'jar',
@@ -71,7 +73,7 @@ test('resolves one-shot initial actions to 3-view target panels and ignores unkn
   });
   assert.deepEqual(resolveJavaExecInitialAction('code', 'native_probe'), {
     targetPanel: 'native',
-    kind: 'native_probe',
+    kind: null,
   });
   assert.deepEqual(resolveJavaExecInitialAction('jar', 'mode_bytecode'), {
     targetPanel: 'code',
@@ -394,4 +396,96 @@ test('routes single-class artifacts to Bytecode and multi-class artifacts to JAR
   };
   assert.equal(canSendSnippetToBytecode(multi), false);
   assert.equal(shouldStageSnippetInJar(multi), true);
+});
+
+test('parses Java major release and derives target env from System Diagnostics with site.capabilities fallback', () => {
+  assert.equal(parseJavaMajorRelease('1.8.0_412'), 8);
+  assert.equal(parseJavaMajorRelease('17.0.10'), 17);
+  assert.equal(parseJavaMajorRelease('21'), 21);
+  assert.equal(parseJavaMajorRelease('1.5.0_22'), 8);
+  assert.equal(parseJavaMajorRelease('29.0.1'), 25);
+  assert.equal(parseJavaMajorRelease(undefined, 11), 11);
+  assert.equal(parseJavaMajorRelease(undefined), 8);
+
+  const baseCaps = {
+    memory_resident: true,
+    local_cache_store: 'memory',
+    websocket_upgrade: false,
+    http2_trailers: false,
+    chunked_streaming: true,
+  };
+  const fromSnap = deriveJavaTargetEnvFromDiagnostics(
+    {
+      capabilities: {
+        status: 'ok',
+        capabilities: baseCaps,
+        runtime: {
+          language: 'java',
+          version: '1.8.0_202',
+          os: 'Linux',
+          arch: 'x86_64',
+          work_dir: '/fallback/work',
+        },
+      },
+      runtime_info: { version: '1.8.0_202' },
+    },
+    {
+      runtime: { language_version: '17.0.11', major: 17, bitness: 64 },
+      host: { os_name: 'Mac OS X', os_family: 'darwin', arch: 'aarch64' },
+      filesystem: { temp_dir: '/var/tmp', working_dir: '/srv/app' },
+    }
+  );
+  assert.deepEqual(fromSnap, {
+    javaVersion: '17.0.11',
+    recommendedTargetRelease: 17,
+    osName: 'Mac OS X',
+    osFamily: 'darwin',
+    osArch: 'aarch64',
+    normalizedArch: 'aarch64',
+    bits: '64',
+    tempDir: '/var/tmp',
+    workDir: '/srv/app',
+  });
+
+  const fromCaps = deriveJavaTargetEnvFromDiagnostics(
+    {
+      capabilities: {
+        status: 'ok',
+        capabilities: baseCaps,
+        runtime: {
+          language: 'java',
+          version: '11.0.23',
+          os: 'Windows Server 2022',
+          arch: 'x86',
+          work_dir: 'C:\\app',
+        },
+      },
+      runtime_info: {},
+    },
+    null
+  );
+  assert.deepEqual(fromCaps, {
+    javaVersion: '11.0.23',
+    recommendedTargetRelease: 11,
+    osName: 'Windows Server 2022',
+    osFamily: 'windows',
+    osArch: 'x86',
+    normalizedArch: 'x86',
+    bits: '32',
+    tempDir: '',
+    workDir: 'C:\\app',
+  });
+
+  const emptyEnv = deriveJavaTargetEnvFromDiagnostics(null, null);
+  assert.deepEqual(emptyEnv, {
+    javaVersion: '',
+    recommendedTargetRelease: 8,
+    osName: '',
+    osFamily: '',
+    osArch: '',
+    normalizedArch: '',
+    bits: '',
+    tempDir: '',
+    workDir: '',
+  });
 });

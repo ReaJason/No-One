@@ -15,9 +15,9 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
 import { useI18n } from '@/lib/i18n';
-import { bytesToBase64 } from '@/lib/javaExecHelpers';
+import { bytesToBase64, type JavaTargetEnv } from '@/lib/javaExecHelpers';
 import { checkPEArchMismatch, parsePEHeader, type PEHeaderInfo } from '@/lib/peParser';
-import type { JavaExecEnvelope, JavaExecProbeData } from '@/types';
+import type { JavaExecEnvelope } from '@/types';
 import type { JavaExecConfirmState } from './JavaExecConfirmDialog';
 
 export interface NativePanelPrefill {
@@ -36,51 +36,19 @@ interface Props {
   siteId: string;
   activeMode: 'shellcode' | 'pe';
   offlineCachedMode: boolean;
-  probeData: JavaExecProbeData | null;
+  targetEnv: JavaTargetEnv;
   onEnvelope: (env: JavaExecEnvelope) => void;
   onError: (msg: string | null) => void;
   onRequestConfirm: (state: JavaExecConfirmState) => void;
   onAfterRun?: () => void;
   onBusyChange?: (busy: boolean) => void;
-  initialAction?: 'native_probe';
-  onInitialActionHandled?: () => void;
   prefill?: NativePanelPrefill | null;
-}
-
-interface ProbeDefaults {
-  os?: string;
-  arch?: string;
-  bits?: string;
 }
 
 function asText(value: unknown): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   return '';
-}
-
-function deriveProbeDefaults(
-  src: Record<string, unknown> | JavaExecProbeData | null
-): ProbeDefaults {
-  if (!src) return {};
-  const rec = src as Record<string, unknown>;
-  const probe = src as JavaExecProbeData;
-  const osRaw = (asText(rec.target_os) || probe.os_name || '').toLowerCase();
-  const archRaw = (asText(rec.target_arch) || probe.os_arch || '').toLowerCase();
-  const bitsRaw = asText(rec.target_bits) || probe.bits || '64';
-  const out: ProbeDefaults = {};
-  if (osRaw.includes('mac') || osRaw.includes('darwin') || osRaw.includes('os x')) {
-    out.os = 'darwin';
-  } else if (osRaw.includes('win')) {
-    out.os = 'windows';
-  } else if (osRaw.includes('linux')) {
-    out.os = 'linux';
-  }
-  if (archRaw.includes('arm64') || archRaw.includes('aarch64')) out.arch = 'aarch64';
-  else if (archRaw.includes('64') || archRaw.includes('amd64')) out.arch = 'x86_64';
-  else if (archRaw.includes('86')) out.arch = 'x86';
-  if (bitsRaw) out.bits = bitsRaw;
-  return out;
 }
 
 function isHexLike(raw: string): boolean {
@@ -92,25 +60,25 @@ export const JavaExecNativePanel: React.FC<Props> = ({
   siteId,
   activeMode,
   offlineCachedMode,
-  probeData,
+  targetEnv,
   onEnvelope,
   onError,
   onRequestConfirm,
   onAfterRun,
   onBusyChange,
-  initialAction,
-  onInitialActionHandled,
   prefill,
 }) => {
   const { t, locale } = useI18n();
   const [busy, setBusy] = useState(false);
-  const [probeResult, setProbeResult] = useState<Record<string, unknown> | null>(null);
+  const [helperVerifyResult, setHelperVerifyResult] = useState<Record<string, unknown> | null>(
+    null
+  );
 
-  // Shellcode state
+  // Shellcode state (auto-populated from System Diagnostics targetEnv)
   const [execMode, setExecMode] = useState<'helper' | 'in_process'>('helper');
-  const [declOS, setDeclOS] = useState('darwin');
-  const [declArch, setDeclArch] = useState('aarch64');
-  const [declBits, setDeclBits] = useState('64');
+  const [declOS, setDeclOS] = useState<string>(targetEnv.osFamily || 'linux');
+  const [declArch, setDeclArch] = useState<string>(targetEnv.normalizedArch || 'x86_64');
+  const [declBits, setDeclBits] = useState<string>(targetEnv.bits || '64');
   const osEditedRef = useRef(false);
   const archEditedRef = useRef(false);
   const bitsEditedRef = useRef(false);
@@ -206,64 +174,34 @@ export const JavaExecNativePanel: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    if (!probeData) return;
-    const defaults = deriveProbeDefaults(probeData);
-    if (defaults.os && !osEditedRef.current) setDeclOS(defaults.os);
-    if (defaults.arch && !archEditedRef.current) setDeclArch(defaults.arch);
-    if (defaults.bits && !bitsEditedRef.current) setDeclBits(defaults.bits);
-  }, [probeData]);
+    if (targetEnv.osFamily && !osEditedRef.current) setDeclOS(targetEnv.osFamily);
+    if (targetEnv.normalizedArch && !archEditedRef.current) setDeclArch(targetEnv.normalizedArch);
+    if (targetEnv.bits && !bitsEditedRef.current) setDeclBits(targetEnv.bits);
+  }, [targetEnv.bits, targetEnv.normalizedArch, targetEnv.osFamily]);
 
-  const fillFromProbe = useCallback((src: Record<string, unknown> | JavaExecProbeData | null) => {
-    const defaults = deriveProbeDefaults(src);
-    if (defaults.os) {
-      setDeclOS(defaults.os);
-      osEditedRef.current = false;
-    }
-    if (defaults.arch) {
-      setDeclArch(defaults.arch);
-      archEditedRef.current = false;
-    }
-    if (defaults.bits) {
-      setDeclBits(defaults.bits);
-      bitsEditedRef.current = false;
-    }
-  }, []);
-
-  const runProbe = useCallback(
-    async (verify: boolean) => {
-      if (offlineCachedMode) return;
-      const op = beginOp();
-      onError(null);
-      try {
-        const env = await api.javaExecNativeProbe(siteId, { verify_helper: verify });
-        if (!op.isCurrent()) return;
-        onEnvelope(env);
-        setProbeResult(env.data || null);
-        if (env.data) fillFromProbe(env.data);
-        if (env.status !== 'ok') {
-          onError(`${env.error_code}: ${env.error_message}`);
-        }
-      } catch (err) {
-        if (op.isCurrent()) {
-          onError(formatErrorHint(err, locale));
-        }
-      } finally {
-        op.end();
+  const handleVerifyHelper = useCallback(async () => {
+    if (offlineCachedMode) return;
+    const op = beginOp();
+    onError(null);
+    try {
+      const env = await api.javaExecNativeProbe(siteId, { verify_helper: true });
+      if (!op.isCurrent()) return;
+      onEnvelope(env);
+      setHelperVerifyResult(env.data || null);
+      if (env.status !== 'ok') {
+        onError(`${env.error_code}: ${env.error_message}`);
       }
-    },
-    [beginOp, fillFromProbe, locale, offlineCachedMode, onEnvelope, onError, siteId]
-  );
-
-  useEffect(() => {
-    if (initialAction !== 'native_probe') return;
-    onInitialActionHandled?.();
-    if (!offlineCachedMode) {
-      void runProbe(false);
+    } catch (err) {
+      if (op.isCurrent()) {
+        onError(formatErrorHint(err, locale));
+      }
+    } finally {
+      op.end();
     }
-  }, [initialAction, offlineCachedMode, onInitialActionHandled, runProbe]);
+  }, [beginOp, locale, offlineCachedMode, onEnvelope, onError, siteId]);
 
-  const targetJvmBits = asText(probeResult?.target_bits) || probeData?.bits || '';
-  const targetJvmArch = asText(probeResult?.target_arch) || probeData?.os_arch || '';
+  const targetJvmBits = targetEnv.bits || '';
+  const targetJvmArch = targetEnv.osArch || targetEnv.normalizedArch || '';
   const peMismatch = useMemo(
     () => checkPEArchMismatch(peInfo, targetJvmBits, targetJvmArch),
     [peInfo, targetJvmArch, targetJvmBits]
@@ -377,64 +315,48 @@ export const JavaExecNativePanel: React.FC<Props> = ({
 
   return (
     <div className="flex flex-col gap-3" data-testid="java-exec-native-panel">
-      <section className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-foreground">{t('je.native_probe_title')}</h3>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="native-probe-btn"
-              disabled={controlsDisabled}
-              onClick={() => void runProbe(false)}
-            >
-              {t('je.native_probe_btn')}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="native-verify-helper-btn"
-              disabled={controlsDisabled}
-              onClick={() => void runProbe(true)}
-            >
-              {t('je.native_verify_btn')}
-            </Button>
-          </div>
-        </div>
-        {probeResult && (
-          <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-muted-foreground">
-            <Badge variant={probeResult.helper_available ? 'default' : 'destructive'}>
-              <span className="truncate">{asText(probeResult.helper_platform_id) || 'helper'}</span>
-            </Badge>
-            <span>
-              {asText(probeResult.target_os)}/{asText(probeResult.target_arch)}-
-              {asText(probeResult.target_bits)}
-            </span>
-            {probeResult.stdout ? (
-              <span className="text-foreground">{asText(probeResult.stdout).trim()}</span>
-            ) : null}
-          </div>
-        )}
-      </section>
-
       {activeMode === 'shellcode' ? (
         <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <SegmentedControl
-              size="sm"
-              value={execMode}
-              disabled={controlsDisabled}
-              onValueChange={(v) => setExecMode(v === 'in_process' ? 'in_process' : 'helper')}
-            >
-              <SegmentedControlItem value="helper" data-testid="native-mode-helper">
-                {t('je.native_mode_helper')}
-              </SegmentedControlItem>
-              <SegmentedControlItem value="in_process" data-testid="native-mode-inproc">
-                {t('je.native_mode_inproc')}
-              </SegmentedControlItem>
-            </SegmentedControl>
+            <div className="flex flex-wrap items-center gap-2">
+              <SegmentedControl
+                size="sm"
+                value={execMode}
+                disabled={controlsDisabled}
+                onValueChange={(v) => setExecMode(v === 'in_process' ? 'in_process' : 'helper')}
+              >
+                <SegmentedControlItem value="helper" data-testid="native-mode-helper">
+                  {t('je.native_mode_helper')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="in_process" data-testid="native-mode-inproc">
+                  {t('je.native_mode_inproc')}
+                </SegmentedControlItem>
+              </SegmentedControl>
+              {execMode === 'helper' && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="native-verify-helper-btn"
+                  disabled={controlsDisabled}
+                  onClick={() => void handleVerifyHelper()}
+                >
+                  {t('je.native_verify_btn')}
+                </Button>
+              )}
+              {helperVerifyResult && (
+                <Badge
+                  variant={helperVerifyResult.helper_available ? 'secondary' : 'destructive'}
+                  className="font-mono text-2xs"
+                >
+                  <span className="truncate">
+                    {asText(helperVerifyResult.stdout).trim() ||
+                      asText(helperVerifyResult.helper_platform_id) ||
+                      'helper'}
+                  </span>
+                </Badge>
+              )}
+            </div>
             <div className="flex items-center gap-2">
               <input
                 ref={scFileInputRef}
@@ -456,16 +378,6 @@ export const JavaExecNativePanel: React.FC<Props> = ({
               >
                 <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
                 {t('je.native_shellcode_file_btn')}
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                data-testid="native-fill-probe-btn"
-                disabled={controlsDisabled}
-                onClick={() => fillFromProbe(probeResult || probeData)}
-              >
-                {t('je.native_fill_probe')}
               </Button>
             </div>
           </div>

@@ -299,12 +299,15 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    // Consolidated 3 primary tabs: Java Exec (code), JAR Dependencies (jar), Native & FFI (native)
+    // Consolidated 3 primary tabs: Java Exec (code), JAR Dependencies (jar), Native & FFI (native),
+    // with environment probing consolidated exclusively into System Diagnostics (zero duplicate probe buttons here).
     for (const tabId of ['java-exec-tab-code', 'java-exec-tab-jar', 'java-exec-tab-native']) {
       await expect(page.getByTestId(tabId)).toBeVisible();
     }
+    await expect(page.getByTestId('java-exec-probe-btn')).toHaveCount(0);
+    await expect(page.getByTestId('java-exec-details-btn')).toHaveCount(0);
 
-    // 2. Deep-link ?tab=java_exec&panel=snippet&action=probe maps legacy panel=snippet -> code, cleans &action=, and probes
+    // 2. Deep-link ?tab=java_exec&panel=snippet&action=probe maps legacy panel=snippet -> code and cleans &action=
     await page.goto(
       `${server.baseURL}/sites/${javaSite.id}?tab=java_exec&panel=snippet&action=probe`
     );
@@ -312,14 +315,8 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     await expect
       .poll(() => new URL(page.url()).searchParams.get('action'))
       .toBeNull();
-    await expect(page.getByTestId('java-exec-status-strip')).toContainText(
-      'java.code_exec.host@1.0.0',
-      { timeout: JVM_TIMEOUT }
-    );
-    await page.getByTestId('java-exec-details-btn').click();
-    await expect(page.getByTestId('java-exec-summary-host')).toContainText(/host_[0-9a-f]+/);
-    await expect(page.getByTestId('java-exec-summary-helper')).toContainText(/Ready|N\/A|就绪|不可用/);
-    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('java-exec-probe-btn')).toHaveCount(0);
+    await expect(page.getByTestId('java-exec-details-btn')).toHaveCount(0);
 
     // 3a. Smart auto-mode snippet with stdout/stderr capture & bytecode inspect handoff
     await page
@@ -429,10 +426,11 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
       timeout: JVM_TIMEOUT,
     });
 
-    // 5. Native & FFI -> Shellcode helper verification, isolated shellcode, and in_process checkbox-gated confirmation
+    // 5. Native & FFI -> Shellcode helper verification (no duplicate native-probe-btn), isolated shellcode, and in_process checkbox-gated confirmation
     await page.getByTestId('native-tab-shellcode').click();
     const nativePanel = page.getByTestId('java-exec-native-panel');
     await expect(nativePanel).toBeVisible();
+    await expect(page.getByTestId('native-probe-btn')).toHaveCount(0);
     await page.getByTestId('native-verify-helper-btn').click();
     await expect(nativePanel).toContainText('NNHP_OK', { timeout: JVM_TIMEOUT });
 
@@ -484,7 +482,7 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
       );
       await expect(page.getByTestId('java-exec-offline-banner')).toBeVisible();
       await expect(page.getByTestId('site-nav-java-exec-cache-count')).toBeVisible();
-      await expect(page.getByTestId('java-exec-probe-btn')).toBeDisabled();
+      await expect(page.getByTestId('java-exec-probe-btn')).toHaveCount(0);
       if (!(await page.getByTestId('java-exec-history-panel').isVisible().catch(() => false))) {
         await page.getByTestId('java-exec-history-toggle-btn').click();
       }
