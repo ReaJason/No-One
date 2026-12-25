@@ -889,3 +889,41 @@ func TestFrontendTypographySystemGuardrail(t *testing.T) {
 		t.Fatalf("walk frontend/src for typography guardrails: %v", err)
 	}
 }
+
+// TestFrontendNativeSelectGuardrail prevents duplicate ::picker-icon arrows,
+// top-aligned trigger text, and unstyled square popups when Chromium/Electron
+// webviews inject unlayered appearance: base-select rules on <select>.
+func TestFrontendNativeSelectGuardrail(t *testing.T) {
+	root := repoRoot(t)
+
+	selectPath := filepath.Join(root, "frontend", "src", "components", "ui", "native-select.tsx")
+	selectRaw, err := os.ReadFile(selectPath)
+	if err != nil {
+		t.Fatalf("read native-select.tsx: %v", err)
+	}
+	selectSrc := string(selectRaw)
+	for _, req := range []string{"items-center", "truncate"} {
+		if !strings.Contains(selectSrc, req) {
+			t.Errorf("frontend/src/components/ui/native-select.tsx missing %q on <select>", req)
+		}
+	}
+	if strings.Contains(selectSrc, "bg-[Canvas]") {
+		t.Errorf("frontend/src/components/ui/native-select.tsx must use bg-popover text-popover-foreground instead of bg-[Canvas]")
+	}
+
+	cssPath := filepath.Join(root, "frontend", "src", "styles.css")
+	cssRaw, err := os.ReadFile(cssPath)
+	if err != nil {
+		t.Fatalf("read styles.css: %v", err)
+	}
+	cssSrc := string(cssRaw)
+	for _, req := range []string{
+		"[data-slot='native-select']::picker-icon",
+		"display: none !important",
+		"[data-slot='native-select']::picker(select)",
+	} {
+		if !strings.Contains(cssSrc, req) {
+			t.Errorf("frontend/src/styles.css missing %q NativeSelect base-select compatibility rule", req)
+		}
+	}
+}

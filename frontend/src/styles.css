@@ -695,6 +695,64 @@
   max-width: var(--measure-settings);
 }
 
+/* ---- NativeSelect: suppress duplicate ::picker-icon & theme Chromium base-select popups ---- */
+
+[data-slot='native-select'],
+select.appearance-none {
+  align-items: center;
+}
+
+[data-slot='native-select']::picker-icon,
+select.appearance-none::picker-icon {
+  display: none !important;
+  content: none !important;
+}
+
+@supports (appearance: base-select) {
+  [data-slot='native-select']::picker(select) {
+    margin-block: var(--sp-1);
+    border: 1px solid var(--border);
+    border-radius: calc(var(--radius) + var(--sp-1));
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+    padding: var(--sp-1);
+    box-shadow: var(--scroll-card-shadow);
+  }
+
+  [data-slot='native-select'] option {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    border-radius: var(--radius);
+    background-color: transparent;
+    color: var(--popover-foreground);
+    padding: var(--sp-1) var(--sp-2);
+    font-size: var(--text-xs, 0.75rem);
+    line-height: 1.25rem;
+    cursor: pointer;
+  }
+
+  [data-slot='native-select'] option:hover,
+  [data-slot='native-select'] option:focus-visible {
+    background-color: var(--accent);
+    color: var(--accent-foreground);
+    outline: none;
+  }
+
+  [data-slot='native-select'] option:checked {
+    background-color: color-mix(in oklab, var(--accent) 75%, transparent);
+    color: var(--accent-foreground);
+    font-weight: 500;
+  }
+
+  [data-slot='native-select'] option::checkmark {
+    order: 1;
+    margin-left: auto;
+    color: var(--foreground);
+    font-size: var(--text-xs, 0.75rem);
+  }
+}
+
 @supports (corner-shape: superellipse(1.25)) {
   :where(*) {
     corner-shape: superellipse(1.25);
