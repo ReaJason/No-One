@@ -381,7 +381,8 @@ jobs:
             echo "::error::noone-linux-amd64 failed to start"
             exit 1
           fi
-          curl -fsS http://127.0.0.1:18791/ | grep -qi '<!doctype html>'
+          INDEX_HTML="$(curl -fsS http://127.0.0.1:18791/)"
+          grep -qi '<!doctype html>' <<<"$INDEX_HTML"
           curl -fsS http://127.0.0.1:18791/api/workspace | jq -e '.workspace_dir' >/dev/null
 
   javagen:

@@ -27,12 +27,17 @@ echo "==> 4. Starting Docker Compose 4-runtime lab"
 docker compose -f "$ROOT/lab/compose.yaml" up -d --wait
 
 echo "==> 5. Verifying normal business pages (baseline before script deployment)"
-curl -sf http://127.0.0.1:28081/ | grep -q '"business_ok":true'
-curl -sf http://127.0.0.1:28082/ | grep -q '"business_ok":true'
-curl -sfk https://127.0.0.1:28442/ | grep -q '"business_ok":true'
-curl -sf http://127.0.0.1:28084/ | grep -q '"business_ok":true'
-curl -sf http://127.0.0.1:28085/ | grep -q '"business_ok":true'
-curl -sfk https://127.0.0.1:28445/ | grep -q '"business_ok":true'
+check_business_ok() {
+  local body
+  body="$(curl "$@")"
+  grep -q '"business_ok":true' <<<"$body"
+}
+check_business_ok -sf http://127.0.0.1:28081/
+check_business_ok -sf http://127.0.0.1:28082/
+check_business_ok -sfk https://127.0.0.1:28442/
+check_business_ok -sf http://127.0.0.1:28084/
+check_business_ok -sf http://127.0.0.1:28085/
+check_business_ok -sfk https://127.0.0.1:28445/
 echo "All 4 runtime containers healthy and serving baseline business pages!"
 
 if [[ "$MODE" == "--up-only" ]]; then
