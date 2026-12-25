@@ -166,6 +166,15 @@ func TestWindowsDotNetFrameworkDesktopScreenshotArtifact(t *testing.T) {
   [string]$ReportPath
 )
 $ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+public static class NoOneNet35Invoker {
+  public static bool Exec(object plugin, Dictionary<string, object> args, Dictionary<string, object> output) {
+    return plugin.Equals(new object[] { "exec", args, output });
+  }
+}
+'@
 $asm = [System.Reflection.Assembly]::Load([System.IO.File]::ReadAllBytes($DllPath))
 $type = $asm.GetType('NoOnePlugin', $true)
 $plugin = [System.Activator]::CreateInstance($type)
@@ -175,7 +184,7 @@ function Invoke-Plugin([hashtable]$ArgsTable) {
   $argsDict = New-Object 'System.Collections.Generic.Dictionary[string,object]'
   foreach ($k in $ArgsTable.Keys) { $argsDict[$k] = $ArgsTable[$k] }
   $outDict = New-Object 'System.Collections.Generic.Dictionary[string,object]'
-  $ok = $plugin.Equals([object[]]@('exec', $argsDict, $outDict))
+  $ok = [NoOneNet35Invoker]::Exec($plugin, $argsDict, $outDict)
   if (-not $ok) { throw "NoOnePlugin.Equals returned false" }
   $res = @{}
   foreach ($kv in $outDict.GetEnumerator()) {
