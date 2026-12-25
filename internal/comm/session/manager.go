@@ -932,11 +932,24 @@ func (s *endpointSession) dialMuxSessionLocked(ctx context.Context, caps *handsh
 		}
 
 		var toClose *mux.Session
+		var zeroEP [envelope.EndpointIDSize]byte
+		var zeroSub [envelope.WorkerSubIDSize]byte
 		s.mu.Lock()
 		toClose = s.muxSess
 		s.muxSess = muxSess
 		s.activeMode = mode
 		s.activeSuite = dialed.Suite
+		if dialed.EndpointID != zeroEP {
+			if dialed.EndpointID != s.endpointID {
+				s.endpointID = dialed.EndpointID
+				if s.caps != nil {
+					s.caps.BootInstanceID = s.instances.BootInstanceID(dialed.EndpointID)
+					s.caps.Capabilities.StreamStaged = true
+				}
+			} else if bytes.Equal(dialed.EndpointID[envelope.SiteBaseIDSize:], zeroSub[:]) && s.caps != nil {
+				s.caps.BootInstanceID = ""
+			}
+		}
 		s.mu.Unlock()
 		if toClose != nil && toClose != muxSess {
 			_ = toClose.Close()

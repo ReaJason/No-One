@@ -247,9 +247,14 @@ public sealed class NoOneDotNetCoreStreamBridge
 
         lock (downlink.UplinkLock)
         {
-            if (batchSeq < downlink.NextBatchSeq || batchSeq >= downlink.NextBatchSeq + ReorderCap)
+            if (batchSeq >= downlink.NextBatchSeq + ReorderCap)
             {
                 if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return Task.CompletedTask;
+            }
+            if (batchSeq < downlink.NextBatchSeq || downlink.Reorder.ContainsKey(batchSeq))
+            {
+                if (!context.Response.HasStarted) context.Response.StatusCode = okStatus;
                 return Task.CompletedTask;
             }
             if (batchSeq == downlink.NextBatchSeq)
@@ -274,7 +279,7 @@ public sealed class NoOneDotNetCoreStreamBridge
             }
             else
             {
-                if (downlink.Reorder.ContainsKey(batchSeq) || downlink.Reorder.Count >= ReorderCap)
+                if (downlink.Reorder.Count >= ReorderCap)
                 {
                     if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return Task.CompletedTask;

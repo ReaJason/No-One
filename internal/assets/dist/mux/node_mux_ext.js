@@ -2231,8 +2231,11 @@ function handleBinaryDuplexUplink(wire, res, format) {
     session.close();
     return reject();
   }
-  if (batchSeq < session.nextBatchSeq || batchSeq >= session.nextBatchSeq + BigInt(DUPLEX_REORDER_CAP) || session.reorderBuf.has(batchSeq)) {
+  if (batchSeq >= session.nextBatchSeq + BigInt(DUPLEX_REORDER_CAP)) {
     return reject();
+  }
+  if (batchSeq < session.nextBatchSeq || session.reorderBuf.has(batchSeq)) {
+    return okResp();
   }
   const now = Math.floor(Date.now() / 1000);
   if (batchSeq === session.nextBatchSeq) {

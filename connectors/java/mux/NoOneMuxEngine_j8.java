@@ -502,9 +502,16 @@ public final class NoOneMuxEngine_j8 implements Runnable {
             closeSession(s);
             return true;
         }
+        int vOff = 24;
+        while (vOff < wire.length) {
+            if (wire.length - vOff < 25) { closeSession(s); return false; }
+            int plen = readBE32(wire, vOff + 5);
+            if (plen < 0 || plen > 1048576 || wire.length - vOff < 25 + plen) { closeSession(s); return false; }
+            vOff += 25 + plen;
+        }
         synchronized (s.duplexLock) {
             if (s.sessionClosed) return false;
-            if (Long.compareUnsigned(batchSeq, s.duplexNextBatchSeq) < 0) return false;
+            if (Long.compareUnsigned(batchSeq, s.duplexNextBatchSeq) < 0) return true;
             if (batchSeq == s.duplexNextBatchSeq) {
                 s.duplexNextBatchSeq++;
                 if (!feedFrameBuffer(s, wire, 24, wire.length)) return false;
@@ -512,7 +519,7 @@ public final class NoOneMuxEngine_j8 implements Runnable {
                 long diff = batchSeq - s.duplexNextBatchSeq;
                 if (diff < 0L || diff >= 24L) return false;
                 Long bKey = Long.valueOf(batchSeq);
-                if (s.duplexReorder.containsKey(bKey)) return false;
+                if (s.duplexReorder.containsKey(bKey)) return true;
                 s.duplexReorder.put(bKey, Arrays.copyOfRange(wire, 24, wire.length));
             }
             while (!s.duplexReorder.isEmpty()) {

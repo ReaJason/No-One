@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"noone/internal/comm/envelope"
@@ -26,24 +28,28 @@ import (
 )
 
 const (
-	duplexBatchMaxBytes              = 1024 * 1024
-	duplexBase64BatchMaxBytes        = 720 * 1024
-	duplexHexBatchMaxBytes           = 384 * 1024
-	duplexNonBodyBatchMax            = 2048
-	duplexMaxSSEEventBytes           = 8 * 1024 * 1024
-	duplexReadBufferBytes            = 64 * 1024
-	duplexReusableBufMax             = 512 * 1024
-	duplexDefaultConcurrency         = 14
-	duplexMaxConcurrency             = 16
-	duplexCoalesceIdleWindow         = 1 * time.Millisecond
-	duplexCoalesceMaxWindow          = 4 * time.Millisecond
-	duplexBulkFrameMinBytes          = 4096 + envelope.SessionMinFrameSize
-	duplexChannelTokenSize           = 16
-	duplexUplinkHeaderSize           = duplexChannelTokenSize + 8 // 16B ChannelToken + 8B BatchSeq BE
-	duplexCloseBatchSeq       uint64 = math.MaxUint64
-	maxLBDuplexDialAttempts          = 6
-	maxLBDuplexUplinkAttempts        = 8
-	maxLBDuplexUplinkBurst           = 4
+	duplexBatchMaxBytes                    = 1024 * 1024
+	duplexBase64BatchMaxBytes              = 720 * 1024
+	duplexHexBatchMaxBytes                 = 384 * 1024
+	duplexNonBodyBatchMax                  = 2048
+	duplexMaxSSEEventBytes                 = 8 * 1024 * 1024
+	duplexReadBufferBytes                  = 64 * 1024
+	duplexReusableBufMax                   = 512 * 1024
+	duplexDefaultConcurrency               = 14
+	duplexNonBodyDefaultConcurrency        = 4
+	duplexMaxConcurrency                   = 16
+	duplexSeqWindowCap                     = 18
+	duplexLBSeqWindowCap                   = 2
+	duplexCoalesceIdleWindow               = 1 * time.Millisecond
+	duplexCoalesceMaxWindow                = 4 * time.Millisecond
+	duplexBulkFrameMinBytes                = 4096 + envelope.SessionMinFrameSize
+	duplexChannelTokenSize                 = 16
+	duplexUplinkHeaderSize                 = duplexChannelTokenSize + 8 // 16B ChannelToken + 8B BatchSeq BE
+	duplexCloseBatchSeq             uint64 = math.MaxUint64
+	maxLBDuplexDialAttempts                = 6
+	maxLBDuplexUplinkAttempts              = 12
+	minLBDuplexUplinkBurst                 = 6
+	maxLBDuplexUplinkBurst                 = 8
 )
 
 // HTTPDuplexCarrier implements NNEP/4.0 zero-double-encryption binary pipelined HTTPDuplex.
@@ -87,7 +93,11 @@ func NewHTTPDuplexCarrier(cfg EndpointConfig) (*HTTPDuplexCarrier, error) {
 	}
 	conc := cfg.DuplexConcurrency
 	if conc <= 0 {
-		conc = duplexDefaultConcurrency
+		if traffic.IsBodyCarrier(profile.Request.Carrier.Type) {
+			conc = duplexDefaultConcurrency
+		} else {
+			conc = duplexNonBodyDefaultConcurrency
+		}
 	}
 	if conc > duplexMaxConcurrency {
 		conc = duplexMaxConcurrency
@@ -292,6 +302,8 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 		upCancel:       upCancel,
 		onClose:        onClose,
 		upCh:           make(chan uplinkItem, 256),
+		ackedSeqs:      make(map[uint64]struct{}),
+		seqWake:        make(chan struct{}, 1),
 		doneCh:         make(chan struct{}),
 	}
 
@@ -332,6 +344,7 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 		Transport:      transport,
 		Codec:          res.codec,
 		Suite:          res.suite,
+		EndpointID:     res.endpointID,
 		PeerMuxHello:   res.peerHello,
 		PolicyEpoch:    res.policyEpoch,
 		HasPolicyEpoch: res.hasPolicyEpoch,
@@ -426,7 +439,13 @@ type httpDuplexTransport struct {
 	onClose        func()
 	upCh           chan uplinkItem
 	pending        *uplinkItem
-	nextBatchSeq   atomic.Uint64
+	seqMu          sync.Mutex
+	nextSeq        uint64
+	minUnackedSeq  uint64
+	ackedSeqs      map[uint64]struct{}
+	seqWake        chan struct{}
+	lbMode         atomic.Bool
+	lbBurstMu      sync.Mutex
 	doneCh         chan struct{}
 	closeOnce      sync.Once
 	wg             sync.WaitGroup
@@ -654,6 +673,58 @@ func (t *httpDuplexTransport) drainQueuedFailure(err error) {
 	}
 }
 
+func (t *httpDuplexTransport) effectiveSeqWindowCap() uint64 {
+	if t.lbMode.Load() {
+		return duplexLBSeqWindowCap
+	}
+	return duplexSeqWindowCap
+}
+
+func (t *httpDuplexTransport) acquireBatchSeq() (uint64, bool) {
+	for {
+		winCap := t.effectiveSeqWindowCap()
+		t.seqMu.Lock()
+		if t.nextSeq >= duplexCloseBatchSeq-1 {
+			t.seqMu.Unlock()
+			return 0, false
+		}
+		if t.nextSeq-t.minUnackedSeq < winCap {
+			seq := t.nextSeq
+			t.nextSeq++
+			t.seqMu.Unlock()
+			return seq, true
+		}
+		t.seqMu.Unlock()
+
+		select {
+		case <-t.seqWake:
+		case <-t.doneCh:
+			return 0, false
+		}
+	}
+}
+
+func (t *httpDuplexTransport) releaseBatchSeq(seq uint64) {
+	t.seqMu.Lock()
+	t.ackedSeqs[seq] = struct{}{}
+	advanced := false
+	for {
+		if _, ok := t.ackedSeqs[t.minUnackedSeq]; !ok {
+			break
+		}
+		delete(t.ackedSeqs, t.minUnackedSeq)
+		t.minUnackedSeq++
+		advanced = true
+	}
+	t.seqMu.Unlock()
+	if advanced {
+		select {
+		case t.seqWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
 func (t *httpDuplexTransport) uplinkLoop() {
 	defer t.wg.Done()
 	defer t.drainQueuedFailure(io.ErrClosedPipe)
@@ -696,13 +767,26 @@ func (t *httpDuplexTransport) uplinkLoop() {
 			continue
 		}
 
-		// 2. Acquire pipeline concurrency slot BEFORE draining t.upCh so frames accumulate
-		// naturally in t.upCh while all concurrent HTTP POST slots are busy across network RTT.
+		// 2. Acquire pipeline concurrency slot and sequence window BEFORE draining t.upCh so
+		// frames accumulate naturally in t.upCh while concurrent HTTP POST slots or the server
+		// reorder window are full across network RTT.
 		select {
 		case sem <- struct{}{}:
 		case <-t.doneCh:
 			first.releaseSlab()
 			first.errCh <- io.ErrClosedPipe
+			return
+		}
+		batchSeq, ok := t.acquireBatchSeq()
+		if !ok {
+			<-sem
+			first.releaseSlab()
+			first.errCh <- io.ErrClosedPipe
+			select {
+			case <-t.doneCh:
+			default:
+				go func() { _ = t.Close() }()
+			}
 			return
 		}
 
@@ -778,6 +862,7 @@ func (t *httpDuplexTransport) uplinkLoop() {
 				case <-microTimer.C:
 					break coalesceWait
 				case <-t.doneCh:
+					t.releaseBatchSeq(batchSeq)
 					<-sem
 					for i := range batch {
 						batch[i].releaseSlab()
@@ -787,17 +872,6 @@ func (t *httpDuplexTransport) uplinkLoop() {
 				}
 			}
 			stopMicroTimer()
-		}
-
-		batchSeq := t.nextBatchSeq.Add(1) - 1
-		if batchSeq >= duplexCloseBatchSeq-1 {
-			<-sem
-			for i := range batch {
-				batch[i].releaseSlab()
-				batch[i].errCh <- io.ErrClosedPipe
-			}
-			go func() { _ = t.Close() }()
-			return
 		}
 
 		payload := make([]byte, totalBytes)
@@ -811,8 +885,9 @@ func (t *httpDuplexTransport) uplinkLoop() {
 
 		batchCopy := batch
 		inflight.Add(1)
-		go func(body []byte) {
+		go func(seq uint64, body []byte) {
 			defer func() {
+				t.releaseBatchSeq(seq)
 				<-sem
 				inflight.Done()
 			}()
@@ -823,7 +898,7 @@ func (t *httpDuplexTransport) uplinkLoop() {
 			if err != nil {
 				go func() { _ = t.Close() }()
 			}
-		}(payload)
+		}(batchSeq, payload)
 	}
 }
 
@@ -842,15 +917,32 @@ func (t *httpDuplexTransport) postEncodedBatch(payload []byte) error {
 	if !first.retryable || t.upCtx.Err() != nil {
 		return first.err
 	}
+	t.lbMode.Store(true)
 	lastErr := first.err
 	for attempt := 1; attempt < maxLBDuplexUplinkAttempts; attempt++ {
-		retryable, err := t.postEncodedBatchBurst(payload)
+		burstN := minLBDuplexUplinkBurst
+		if attempt >= 3 {
+			burstN = maxLBDuplexUplinkBurst
+		}
+		t.lbBurstMu.Lock()
+		retryable, err := t.postEncodedBatchBurst(payload, burstN)
+		t.lbBurstMu.Unlock()
 		if err == nil {
 			return nil
 		}
 		lastErr = err
 		if !retryable || t.upCtx.Err() != nil {
 			return lastErr
+		}
+		if attempt >= 2 {
+			backoff := min(time.Duration(attempt)*2*time.Millisecond, 12*time.Millisecond)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-timer.C:
+			case <-t.upCtx.Done():
+				timer.Stop()
+				return lastErr
+			}
 		}
 	}
 	return lastErr
@@ -861,16 +953,18 @@ type duplexUplinkAttempt struct {
 	retryable bool
 }
 
-func (t *httpDuplexTransport) postEncodedBatchAttempt(ctx context.Context, payload []byte) duplexUplinkAttempt {
-	reqCtx, cancelReq := context.WithTimeout(ctx, t.upTimeout)
-	defer cancelReq()
-	req, err := newProfileHTTPRequest(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, payload, time.Now())
-	if err != nil {
-		return duplexUplinkAttempt{err: err}
-	}
+func isTransientUplinkConnError(err error) bool {
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET)
+}
+
+func (t *httpDuplexTransport) executePreparedAttempt(req *http.Request) duplexUplinkAttempt {
 	resp, err := t.upClient.Do(req)
 	if err != nil {
-		return duplexUplinkAttempt{err: classifyNetError(err)}
+		retryable := t.upCtx.Err() == nil && req.Context().Err() == nil && isTransientUplinkConnError(err)
+		return duplexUplinkAttempt{err: classifyNetError(err), retryable: retryable}
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	_ = resp.Body.Close()
@@ -895,16 +989,47 @@ func (t *httpDuplexTransport) postEncodedBatchAttempt(ctx context.Context, paylo
 	}
 }
 
-func (t *httpDuplexTransport) postEncodedBatchBurst(payload []byte) (bool, error) {
+func (t *httpDuplexTransport) postEncodedBatchAttempt(ctx context.Context, payload []byte) duplexUplinkAttempt {
+	reqCtx, cancelReq := context.WithTimeout(ctx, t.upTimeout)
+	defer cancelReq()
+	req, err := newProfileHTTPRequest(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, payload, time.Now())
+	if err != nil {
+		return duplexUplinkAttempt{err: err}
+	}
+	return t.executePreparedAttempt(req)
+}
+
+func (t *httpDuplexTransport) postEncodedBatchBurst(payload []byte, burstN int) (bool, error) {
 	burstCtx, cancel := context.WithCancel(t.upCtx)
 	defer cancel()
-	results := make(chan duplexUplinkAttempt, maxLBDuplexUplinkBurst)
+	results := make(chan duplexUplinkAttempt, burstN)
+	startCh := make(chan struct{})
+	var readyWG sync.WaitGroup
+	readyWG.Add(burstN)
 	var wg sync.WaitGroup
-	for range maxLBDuplexUplinkBurst {
+	for range burstN {
 		wg.Go(func() {
-			results <- t.postEncodedBatchAttempt(burstCtx, payload)
+			reqCtx, cancelReq := context.WithTimeout(burstCtx, t.upTimeout)
+			defer cancelReq()
+			req, err := newProfileHTTPRequest(reqCtx, t.pickEndpoint(reqCtx), t.profile, t.customHeaders, t.customQuery, payload, time.Now())
+			readyWG.Done()
+			if err != nil {
+				results <- duplexUplinkAttempt{err: err}
+				return
+			}
+			select {
+			case <-startCh:
+			case <-burstCtx.Done():
+				results <- duplexUplinkAttempt{err: classifyNetError(burstCtx.Err())}
+				return
+			}
+			results <- t.executePreparedAttempt(req)
 		})
 	}
+	go func() {
+		readyWG.Wait()
+		close(startCh)
+	}()
 	go func() {
 		wg.Wait()
 		close(results)

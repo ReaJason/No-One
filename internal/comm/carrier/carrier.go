@@ -107,6 +107,7 @@ type DialedStream struct {
 	Transport      mux.FrameTransport
 	Codec          *envelope.SessionCodec
 	Suite          envelope.CipherSuite
+	EndpointID     [envelope.EndpointIDSize]byte
 	PeerMuxHello   *mux.MuxHello
 	PolicyEpoch    uint16
 	HasPolicyEpoch bool
@@ -395,6 +396,7 @@ func buildSessionOpenFrame(keys envelope.DerivedKeys, epID [envelope.EndpointIDS
 type sessionOpenResult struct {
 	codec          *envelope.SessionCodec
 	suite          envelope.CipherSuite
+	endpointID     [envelope.EndpointIDSize]byte
 	peerHello      *mux.MuxHello
 	policyEpoch    uint16
 	hasPolicyEpoch bool
@@ -446,6 +448,7 @@ func completeSessionOpenResponse(keys envelope.DerivedKeys, respWire []byte, cli
 	return sessionOpenResult{
 		codec:          codec,
 		suite:          resp.Suite,
+		endpointID:     hdr.EndpointID,
 		peerHello:      peerHello,
 		policyEpoch:    resp.PolicyEpoch,
 		hasPolicyEpoch: resp.HasPolicyEpoch,

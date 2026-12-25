@@ -382,9 +382,14 @@ public sealed class NoOneAshxStreamBridge
         List<byte[]> ready = new List<byte[]>();
         lock (endpoint.UplinkLock)
         {
-            if (batchSeq < endpoint.NextBatchSeq || batchSeq >= endpoint.NextBatchSeq + ReorderCap)
+            if (batchSeq >= endpoint.NextBatchSeq + ReorderCap)
             {
                 host.Status(403);
+                return true;
+            }
+            if (batchSeq < endpoint.NextBatchSeq || endpoint.Reorder.ContainsKey(batchSeq))
+            {
+                host.Status(okStatus);
                 return true;
             }
             if (batchSeq == endpoint.NextBatchSeq)
@@ -401,7 +406,7 @@ public sealed class NoOneAshxStreamBridge
             }
             else
             {
-                if (endpoint.Reorder.ContainsKey(batchSeq) || endpoint.Reorder.Count >= ReorderCap)
+                if (endpoint.Reorder.Count >= ReorderCap)
                 {
                     host.Status(403);
                     return true;

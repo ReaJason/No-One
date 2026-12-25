@@ -170,6 +170,7 @@ func (c *WebSocketCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 		Transport:      tr,
 		Codec:          res.codec,
 		Suite:          res.suite,
+		EndpointID:     res.endpointID,
 		PeerMuxHello:   res.peerHello,
 		PolicyEpoch:    res.policyEpoch,
 		HasPolicyEpoch: res.hasPolicyEpoch,
