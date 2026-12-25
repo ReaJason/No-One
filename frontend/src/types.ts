@@ -2873,6 +2873,7 @@ export interface SiteCacheSummary {
 }
 
 export type JavaInspectorPanelId = 'threads' | 'objects' | 'classes' | 'heap' | 'classloaders';
+export type JavaInspectorPrimaryView = 'classes' | 'objects' | 'threads' | 'heap';
 
 export interface JavaInspectorEnvelope<T = Record<string, unknown>> {
   entry_id?: string;
@@ -2920,10 +2921,13 @@ export interface JavaInspectorHistoryEntry {
 export interface JavaInspectorProbeData {
   java_version?: string;
   java_spec_version?: string;
+  java_vm_name?: string;
+  java_vendor?: string;
   vm_name?: string;
   vm_vendor?: string;
   runtime_name?: string;
   pid?: string;
+  start_time_ms?: number;
   uptime_ms?: number;
   os_name?: string;
   os_arch?: string;
@@ -2951,9 +2955,12 @@ export interface JavaInspectorThreadItem {
 
 export interface JavaInspectorThreadsListData {
   total?: number;
+  filtered_total?: number;
   page?: number;
   page_size?: number;
   items?: JavaInspectorThreadItem[];
+  threads?: JavaInspectorThreadItem[];
+  state_counts?: Record<string, number>;
   truncated?: boolean;
   truncated_reason?: string;
   [key: string]: unknown;
@@ -2980,6 +2987,17 @@ export interface JavaInspectorThreadStackData {
 
 export interface JavaInspectorDeadlockData {
   deadlocked_ids?: number[];
+  deadlocked_count?: number;
+  detection_mode?: string;
+  cycles?: number[][];
+  threads?: Array<
+    JavaInspectorThreadItem & {
+      lock_name?: string;
+      lock_owner_id?: number;
+      lock_owner_name?: string;
+      frames?: Array<Record<string, unknown>>;
+    }
+  >;
   deadlocks?: Array<Record<string, unknown>>;
   count?: number;
   [key: string]: unknown;
@@ -3009,11 +3027,19 @@ export interface JavaInspectorObjectPathSegment {
 
 export interface JavaInspectorObjectRootItem {
   kind: string;
+  id?: string;
   label?: string;
+  class_name?: string;
   context_path?: string;
   thread_id?: number;
   thread_name?: string;
+  state?: string;
+  group?: string;
+  tccl_loader_id?: string;
   loader_id?: string;
+  jar_id?: string;
+  jar_label?: string;
+  sources?: string[];
   available?: boolean;
   inaccessible?: boolean;
   note?: string;
@@ -3050,7 +3076,11 @@ export interface JavaInspectorClassItem {
   loader_id?: string;
   loader_class?: string;
   source?: string;
+  index_source?: string;
   location?: string;
+  code_source?: string;
+  jar_id?: string;
+  jar_label?: string;
   is_interface?: boolean;
   is_array?: boolean;
   is_proxy?: boolean;
@@ -3059,13 +3089,27 @@ export interface JavaInspectorClassItem {
 
 export interface JavaInspectorClassInfoData {
   class_name: string;
+  package_name?: string;
   super_class?: string;
+  superclass?: string;
   interfaces?: string[];
+  annotations?: string[];
   modifiers?: string;
   loader_id?: string;
   loader_class?: string;
+  resource_path?: string;
   code_source?: string;
+  protection_domain?: string;
+  bytecode_available?: boolean;
+  class_size?: number;
+  classfile_major?: number;
+  classfile_minor?: number;
+  sha256?: string;
   is_proxy?: boolean;
+  is_interface?: boolean;
+  is_enum?: boolean;
+  is_annotation?: boolean;
+  constructors?: Array<{ modifiers?: string; params?: string[]; [key: string]: unknown }>;
   fields?: Array<{ name: string; type?: string; modifiers?: string; [key: string]: unknown }>;
   methods?: Array<{
     name: string;
@@ -3074,6 +3118,7 @@ export interface JavaInspectorClassInfoData {
     modifiers?: string;
     [key: string]: unknown;
   }>;
+  linkage_errors?: string[];
   [key: string]: unknown;
 }
 
@@ -3084,6 +3129,7 @@ export interface JavaInspectorClassBytecodeData {
   size: number;
   sha256?: string;
   code_source?: string;
+  resource_path?: string;
   encoding?: string;
   classfile_major?: number;
   classfile_minor?: number;
@@ -3093,11 +3139,22 @@ export interface JavaInspectorClassBytecodeData {
 export interface JavaInspectorClassloaderNode {
   loader_id: string;
   class_name: string;
+  name?: string;
+  display_name?: string;
+  parent_id?: string;
   parent_loader_id?: string;
+  depth?: number;
   label?: string;
+  jar_id?: string;
+  jar_label?: string;
+  sources?: string[];
+  loaded_classes_count?: number;
+  loaded_classes_readable?: boolean;
   is_bootstrap?: boolean;
   urls?: string[];
-  thread_refs?: Array<{ id?: number; name?: string; [key: string]: unknown }>;
+  thread_refs?:
+    | Array<{ id?: number; name?: string; [key: string]: unknown }>
+    | { count?: number; threads?: Array<{ id?: number; name?: string; [key: string]: unknown }> };
   context_refs?: Array<string | { context_path?: string; type?: string; [key: string]: unknown }>;
   children?: JavaInspectorClassloaderNode[];
   [key: string]: unknown;
@@ -3116,6 +3173,9 @@ export interface JavaInspectorHeapInfoData {
   heap_committed?: string;
   heap_max?: string;
   non_heap_used?: string;
+  non_heap_committed?: string;
+  non_heap_max?: string;
+  object_pending_finalization_count?: string;
   jvm?: string;
   vm_name?: string;
   pools?: Array<Record<string, unknown>>;
@@ -3124,8 +3184,10 @@ export interface JavaInspectorHeapInfoData {
 }
 
 export interface JavaInspectorHeapHistogramRow {
+  rank?: number;
   class_name: string;
   display_name?: string;
+  module?: string;
   instances: number;
   bytes: number;
   [key: string]: unknown;
