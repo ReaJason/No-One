@@ -2028,12 +2028,24 @@ export interface WindowsStatus {
   open_site_ids: string[];
 }
 
+export type JavaExecParentKind =
+  | 'tccl'
+  | 'target_tccl'
+  | 'system'
+  | 'target_system'
+  | 'jdk_only'
+  | 'jar'
+  | 'jars'
+  | 'loader';
+
 export interface JavaExecParentSpec {
-  kind: 'tccl' | 'jdk_only' | 'jar';
+  kind: JavaExecParentKind;
   jar_id?: string;
+  jar_ids?: string[];
+  loader_id?: string;
 }
 
-export type JavaExecPanelId = 'bytecode' | 'snippet' | 'jna' | 'jar' | 'native' | 'history';
+export type JavaExecPanelId = 'code' | 'jar' | 'native';
 
 export interface JavaExecEnvelope<T = unknown> {
   entry_id?: string;
@@ -2072,6 +2084,9 @@ export interface JavaExecProbeData {
   java_vm_version?: string;
   java_vendor?: string;
   java_vm_name?: string;
+  java_home?: string;
+  start_time_ms?: number;
+  uptime_ms?: number;
   class_version?: string;
   class_major?: number;
   recommended_target_release: number;
@@ -2095,6 +2110,7 @@ export interface JavaExecProbeData {
   hung_exec_threads?: number;
   bytecode_loaded: boolean;
   runner_loaded: boolean;
+  capabilities?: Record<string, boolean>;
   compiler: JavaExecCompilerMatrix;
 }
 
@@ -2122,6 +2138,8 @@ export interface JavaBytecodeRunData {
   chunked_upload: boolean;
   upload_id?: string;
   result?: string;
+  stdout?: string;
+  stderr?: string;
   result_encoding?: string;
   result_type?: string;
   result_total_bytes?: number;
@@ -2159,7 +2177,8 @@ export interface JavaSnippetCompiledClass {
 }
 
 export interface JavaSnippetCompileRequest {
-  template?: 'body' | 'class';
+  template?: 'body' | 'class' | 'auto';
+  mode?: 'auto' | 'body' | 'class';
   source?: string;
   source_name?: string;
   class_name?: string;
@@ -2168,6 +2187,7 @@ export interface JavaSnippetCompileRequest {
   target_release?: number;
   classpath_jar_b64?: string;
   parent_jar_id?: string;
+  parent_jar_ids?: string[];
 }
 
 export interface JavaSnippetCompileData {
@@ -2187,6 +2207,7 @@ export interface JavaSnippetCompileData {
 }
 
 export interface JavaSnippetRunRequest extends JavaSnippetCompileRequest {
+  method?: string;
   args?: string[];
   params?: Record<string, string>;
   parent?: JavaExecParentSpec;
@@ -2197,12 +2218,16 @@ export interface JavaSnippetRunRequest extends JavaSnippetCompileRequest {
 export interface JavaSnippetRunData {
   compile: JavaSnippetCompileData;
   class_name?: string;
+  method?: string;
+  method_signature?: string;
   parent_kind?: string;
   class_major?: number;
   target_class_major?: number;
   timed_out: boolean;
   result?: string;
   buffered_output?: string;
+  stdout?: string;
+  stderr?: string;
   result_type?: string;
   result_total_bytes?: number;
   truncated: boolean;
@@ -2252,11 +2277,19 @@ export interface JavaJARHandle {
   loaded_at_ms?: string;
 }
 
-export type JavaJARParentKind = 'jdk_only' | 'target_tccl' | 'target_system' | 'jar';
+export type JavaJARParentKind =
+  | 'jdk_only'
+  | 'target_tccl'
+  | 'target_system'
+  | 'jar'
+  | 'jars'
+  | 'loader';
 
 export interface JavaJARParentSpec {
   kind: JavaJARParentKind;
   jar_id?: string;
+  jar_ids?: string[];
+  loader_id?: string;
 }
 
 export interface JavaJARLoadRequest {
@@ -2391,6 +2424,7 @@ export interface JavaNativePERequest {
   payload_hex?: string;
   payload_path?: string;
   export_name?: string;
+  arg_text?: string;
   staging_path?: string;
   timeout_ms?: number;
 }

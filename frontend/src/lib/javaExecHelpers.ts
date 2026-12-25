@@ -1,17 +1,49 @@
-import type { JavaExecPanelId, JavaSnippetCompiledClass } from '../types';
+import type {
+  JavaExecHistoryEntry,
+  JavaExecPanelId,
+  JavaExecParentSpec,
+  JavaJARParentKind,
+  JavaJARParentSpec,
+  JavaSnippetCompiledClass,
+} from '../types';
 
-export const JAVA_EXEC_PANELS: readonly JavaExecPanelId[] = [
-  'bytecode',
-  'snippet',
-  'jna',
-  'jar',
-  'native',
-  'history',
-];
+export const JAVA_EXEC_PANELS: readonly JavaExecPanelId[] = ['code', 'jar', 'native'];
+
+export type JavaExecInitialActionKind =
+  | 'probe'
+  | 'jar_list'
+  | 'jna_status'
+  | 'native_probe'
+  | 'mode_bytecode'
+  | 'tab_jna'
+  | 'open_history';
 
 export function isJavaExecPanelId(raw: string | null | undefined): raw is JavaExecPanelId {
   if (!raw) return false;
   return (JAVA_EXEC_PANELS as readonly string[]).includes(raw);
+}
+
+export function normalizeJavaExecPanel(raw?: string | null): {
+  panel: JavaExecPanelId;
+  subAction?: JavaExecInitialActionKind;
+} {
+  switch ((raw ?? '').trim()) {
+    case 'code':
+    case 'snippet':
+      return { panel: 'code' };
+    case 'bytecode':
+      return { panel: 'code', subAction: 'mode_bytecode' };
+    case 'jar':
+      return { panel: 'jar' };
+    case 'native':
+      return { panel: 'native' };
+    case 'jna':
+      return { panel: 'native', subAction: 'tab_jna' };
+    case 'history':
+      return { panel: 'code', subAction: 'open_history' };
+    default:
+      return { panel: 'code' };
+  }
 }
 
 export function parseJavaExecQueryParams(search: string): {
@@ -19,13 +51,11 @@ export function parseJavaExecQueryParams(search: string): {
   action?: string;
 } {
   const params = new URLSearchParams(search);
-  const rawPanel = params.get('panel');
-  const panel: JavaExecPanelId = isJavaExecPanelId(rawPanel) ? rawPanel : 'bytecode';
+  const { panel, subAction } = normalizeJavaExecPanel(params.get('panel'));
   const rawAction = params.get('action')?.trim();
-  return rawAction ? { panel, action: rawAction } : { panel };
+  const action = rawAction || subAction;
+  return action ? { panel, action } : { panel };
 }
-
-export type JavaExecInitialActionKind = 'probe' | 'jar_list' | 'jna_status' | 'native_probe';
 
 export interface ResolvedJavaExecInitialAction {
   targetPanel: JavaExecPanelId;
@@ -43,9 +73,15 @@ export function resolveJavaExecInitialAction(
     case 'jar_list':
       return { targetPanel: 'jar', kind: 'jar_list' };
     case 'jna_status':
-      return { targetPanel: 'jna', kind: 'jna_status' };
+      return { targetPanel: 'native', kind: 'jna_status' };
     case 'native_probe':
       return { targetPanel: 'native', kind: 'native_probe' };
+    case 'mode_bytecode':
+      return { targetPanel: 'code', kind: 'mode_bytecode' };
+    case 'tab_jna':
+      return { targetPanel: 'native', kind: 'tab_jna' };
+    case 'open_history':
+      return { targetPanel: currentPanel, kind: 'open_history' };
     default:
       return { targetPanel: currentPanel, kind: null };
   }
@@ -116,6 +152,25 @@ export function inspectClassBytesHeader(bytes: Uint8Array): ClassHeaderInfo {
   };
 }
 
+export function detectDroppedCodeFileKind(
+  filename: string,
+  bytes: Uint8Array
+): 'bytecode' | 'source' {
+  if (filename.trim().toLowerCase().endsWith('.class')) {
+    return 'bytecode';
+  }
+  if (
+    bytes.length >= 4 &&
+    bytes[0] === 0xca &&
+    bytes[1] === 0xfe &&
+    bytes[2] === 0xba &&
+    bytes[3] === 0xbe
+  ) {
+    return 'bytecode';
+  }
+  return 'source';
+}
+
 export function bytesToBase64(bytes: Uint8Array): string {
   let bin = '';
   const chunk = 8192;
@@ -152,6 +207,215 @@ export function decodeHexHeader(hex: string): ClassHeaderInfo | null {
     arr[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16);
   }
   return inspectClassBytesHeader(arr);
+}
+
+export type JavaExecUiParentMode = 'tccl' | 'system' | 'jdk_only' | 'jars' | 'loader';
+
+export interface JavaExecUiParentState {
+  mode: JavaExecUiParentMode;
+  jarIds: string[];
+  loaderId: string;
+}
+
+export function parseJarIdList(raw: string, existing?: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushToken = (tok: string) => {
+    const trimmed = tok.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  if (existing) {
+    for (const item of existing) {
+      for (const tok of item.split(/[,\r\n]+/)) {
+        pushToken(tok);
+      }
+    }
+  }
+  if (raw.trim()) {
+    for (const tok of raw.split(/[,\r\n]+/)) {
+      pushToken(tok);
+    }
+  }
+  return out;
+}
+
+export function buildJavaExecParentSpec(input: {
+  mode: JavaExecUiParentMode;
+  jarIds?: readonly string[];
+  manualJarIds?: string;
+  loaderId?: string;
+}): { spec: JavaExecParentSpec | null; error?: 'missing_jar_ids' | 'missing_loader_id' } {
+  switch (input.mode) {
+    case 'tccl':
+      return { spec: { kind: 'tccl' } };
+    case 'system':
+      return { spec: { kind: 'system' } };
+    case 'jdk_only':
+      return { spec: { kind: 'jdk_only' } };
+    case 'jars': {
+      const merged = parseJarIdList(input.manualJarIds ?? '', input.jarIds);
+      if (merged.length === 0) {
+        return { spec: null, error: 'missing_jar_ids' };
+      }
+      return { spec: { kind: 'jars', jar_ids: merged } };
+    }
+    case 'loader': {
+      const loaderId = (input.loaderId ?? '').trim();
+      if (!loaderId) {
+        return { spec: null, error: 'missing_loader_id' };
+      }
+      return { spec: { kind: 'loader', loader_id: loaderId } };
+    }
+  }
+}
+
+export function buildJavaJARParentSpec(input: {
+  mode: JavaJARParentKind;
+  jarIds?: readonly string[];
+  manualJarIds?: string;
+  loaderId?: string;
+}): { spec: JavaJARParentSpec | null; error?: 'missing_jar_ids' | 'missing_loader_id' } {
+  switch (input.mode) {
+    case 'jdk_only':
+    case 'target_tccl':
+    case 'target_system':
+      return { spec: { kind: input.mode } };
+    case 'jar':
+    case 'jars': {
+      const merged = parseJarIdList(input.manualJarIds ?? '', input.jarIds);
+      if (merged.length === 0) {
+        return { spec: null, error: 'missing_jar_ids' };
+      }
+      if (merged.length === 1 && input.mode === 'jar') {
+        return { spec: { kind: 'jar', jar_id: merged[0] } };
+      }
+      return { spec: { kind: 'jars', jar_ids: merged } };
+    }
+    case 'loader': {
+      const loaderId = (input.loaderId ?? '').trim();
+      if (!loaderId) {
+        return { spec: null, error: 'missing_loader_id' };
+      }
+      return { spec: { kind: 'loader', loader_id: loaderId } };
+    }
+  }
+}
+
+export function extractUiParentStateFromSpec(
+  rawParent?: Partial<JavaExecParentSpec> | string | null
+): JavaExecUiParentState {
+  if (!rawParent) {
+    return { mode: 'tccl', jarIds: [], loaderId: '' };
+  }
+  if (typeof rawParent === 'string') {
+    const kind = rawParent.trim().toLowerCase();
+    if (kind === 'jdk_only') return { mode: 'jdk_only', jarIds: [], loaderId: '' };
+    if (kind === 'system' || kind === 'target_system') {
+      return { mode: 'system', jarIds: [], loaderId: '' };
+    }
+    if (kind === 'jar' || kind === 'jars') return { mode: 'jars', jarIds: [], loaderId: '' };
+    if (kind === 'loader') return { mode: 'loader', jarIds: [], loaderId: '' };
+    return { mode: 'tccl', jarIds: [], loaderId: '' };
+  }
+  const kind = (rawParent.kind ?? '').trim().toLowerCase();
+  switch (kind) {
+    case 'jdk_only':
+      return { mode: 'jdk_only', jarIds: [], loaderId: '' };
+    case 'system':
+    case 'target_system':
+      return { mode: 'system', jarIds: [], loaderId: '' };
+    case 'jar':
+    case 'jars':
+      return {
+        mode: 'jars',
+        jarIds: parseJarIdList(rawParent.jar_id ?? '', rawParent.jar_ids),
+        loaderId: '',
+      };
+    case 'loader':
+      return {
+        mode: 'loader',
+        jarIds: [],
+        loaderId: (rawParent.loader_id ?? '').trim(),
+      };
+    default:
+      return { mode: 'tccl', jarIds: [], loaderId: '' };
+  }
+}
+
+export function parseJavaExecParams(raw: string): {
+  params: Record<string, string>;
+  error?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { params: {} };
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { params: {}, error: 'invalid_json_object' };
+      }
+      const out: Record<string, string> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!k.trim()) continue;
+        if (v === null || v === undefined) {
+          out[k] = '';
+        } else if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+          out[k] = String(v);
+        } else {
+          out[k] = JSON.stringify(v);
+        }
+      }
+      return { params: out };
+    } catch {
+      return { params: {}, error: 'invalid_json' };
+    }
+  }
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const clean = line.trim();
+    if (!clean) continue;
+    const eq = clean.indexOf('=');
+    if (eq <= 0) continue;
+    out[clean.slice(0, eq).trim()] = clean.slice(eq + 1).trim();
+  }
+  return { params: out };
+}
+
+export function buildJarCallTemplate(className: string, methodName?: string): string {
+  const fqcn = className.trim();
+  if (!fqcn) {
+    return 'return "ready";';
+  }
+  const lastDot = fqcn.lastIndexOf('.');
+  const hasPackage = lastDot > 0;
+  const simpleName = hasPackage ? fqcn.slice(lastDot + 1) : fqcn;
+  const method = (methodName ?? '').trim();
+  const lines: string[] = [];
+  if (hasPackage) {
+    lines.push(`import ${fqcn};`);
+    lines.push('');
+  }
+  if (method) {
+    if (hasPackage) {
+      lines.push(`Object instance = new ${simpleName}();`);
+      lines.push(`return String.valueOf(instance.${method}());`);
+    } else {
+      lines.push(`Class<?> cls = Class.forName("${fqcn}");`);
+      lines.push(`Object instance = cls.getDeclaredConstructor().newInstance();`);
+      lines.push(`return String.valueOf(cls.getMethod("${method}").invoke(instance));`);
+    }
+  } else if (hasPackage) {
+    lines.push(`Class<?> cls = ${simpleName}.class;`);
+    lines.push(`Object instance = cls.getDeclaredConstructor().newInstance();`);
+    lines.push('return String.valueOf(instance);');
+  } else {
+    lines.push(`Class<?> cls = Class.forName("${fqcn}");`);
+    lines.push('Object instance = cls.getDeclaredConstructor().newInstance();');
+    lines.push('return String.valueOf(instance);');
+  }
+  return lines.join('\n');
 }
 
 export const JAVA_EXEC_MCP_TOOL_SOURCES: readonly string[] = [
@@ -208,4 +472,178 @@ export function shouldStageSnippetInJar(
 ): boolean {
   if (!artifact) return false;
   return artifact.classes.length > 1;
+}
+
+export type JavaExecHistoryRefill =
+  | {
+      kind: 'code_source';
+      targetPanel: 'code';
+      source: string;
+      method: string;
+      argsText: string;
+      paramsText: string;
+      targetRelease: string;
+      timeoutMs: string;
+      parent: JavaExecUiParentState;
+    }
+  | {
+      kind: 'code_bytecode';
+      targetPanel: 'code';
+      className: string;
+      method: string;
+      argsText: string;
+      timeoutMs: string;
+      parent: JavaExecUiParentState;
+      artifactId?: string;
+      classBytesB64?: string;
+      classBytesHex?: string;
+    }
+  | {
+      kind: 'jar_invoke';
+      targetPanel: 'jar';
+      jarId: string;
+      className: string;
+      method: string;
+    }
+  | {
+      kind: 'native_shellcode';
+      targetPanel: 'native';
+      declaredOs: string;
+      declaredArch: string;
+      declaredBits: string;
+      executionMode: 'helper' | 'in_process';
+      payloadPath: string;
+      argText: string;
+    }
+  | {
+      kind: 'native_pe';
+      targetPanel: 'native';
+      payloadPath: string;
+      exportName: string;
+      argText: string;
+    };
+
+function asString(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return '';
+}
+
+function asStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.map((v) => asString(v)).filter((v) => v.length > 0);
+}
+
+function formatParamsForEditor(raw: unknown): string {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return '';
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length === 0) return '';
+  return entries.map(([k, v]) => `${k}=${asString(v)}`).join('\n');
+}
+
+export function mapHistoryEntryToRefill(
+  entry: Pick<JavaExecHistoryEntry, 'panel' | 'action' | 'request'> | null | undefined
+): JavaExecHistoryRefill | null {
+  if (!entry || !entry.request || typeof entry.request !== 'object') return null;
+  const req = entry.request;
+  const panel = (entry.panel ?? '').trim().toLowerCase();
+  const action = (entry.action ?? '').trim().toLowerCase();
+
+  if (panel === 'snippet' || panel === 'code') {
+    const rawSource = asString(req.source);
+    const rawBody = asString(req.body);
+    const imports = asStringArray(req.imports);
+    let source = rawSource;
+    if (!source && rawBody) {
+      const importLines = imports.map((imp) => {
+        const clean = imp.trim().replace(/;$/, '');
+        return clean.startsWith('import ') ? `${clean};` : `import ${clean};`;
+      });
+      source = importLines.length > 0 ? `${importLines.join('\n')}\n\n${rawBody}` : rawBody;
+    }
+    if (!source.trim()) return null;
+    const rawRel = Number(req.target_release);
+    const targetRelease = Number.isFinite(rawRel) && rawRel > 0 ? String(rawRel) : 'auto';
+    const rawTimeout = Number(req.timeout_ms);
+    const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? String(rawTimeout) : '10000';
+    return {
+      kind: 'code_source',
+      targetPanel: 'code',
+      source,
+      method: asString(req.method),
+      argsText: asStringArray(req.args).join('\n'),
+      paramsText: formatParamsForEditor(req.params),
+      targetRelease,
+      timeoutMs,
+      parent: extractUiParentStateFromSpec(
+        req.parent as Partial<JavaExecParentSpec> | string | null | undefined
+      ),
+    };
+  }
+
+  if (panel === 'bytecode') {
+    const className = asString(req.class_name);
+    const method = asString(req.method);
+    const argsText = asString(req.args);
+    const artifactId = asString(req.source_artifact_id || req.artifact_id) || undefined;
+    const classBytesB64 = asString(req.class_bytes_b64) || undefined;
+    const classBytesHex = asString(req.class_bytes_hex) || undefined;
+    if (!className && !method && !artifactId && !classBytesB64 && !classBytesHex) {
+      return null;
+    }
+    const rawTimeout = Number(req.timeout_ms);
+    const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? String(rawTimeout) : '30000';
+    return {
+      kind: 'code_bytecode',
+      targetPanel: 'code',
+      className,
+      method,
+      argsText,
+      timeoutMs,
+      parent: extractUiParentStateFromSpec(
+        req.parent as Partial<JavaExecParentSpec> | string | null | undefined
+      ),
+      artifactId,
+      classBytesB64,
+      classBytesHex,
+    };
+  }
+
+  if (panel === 'jar' && (action === 'invoke' || action === 'run_main')) {
+    const jarId = asString(req.jar_id);
+    if (!jarId) return null;
+    return {
+      kind: 'jar_invoke',
+      targetPanel: 'jar',
+      jarId,
+      className: asString(req.class_name),
+      method: asString(req.method) || (action === 'run_main' ? 'main' : 'run'),
+    };
+  }
+
+  if (panel === 'native' && action === 'shellcode') {
+    const modeRaw = asString(req.execution_mode).toLowerCase();
+    return {
+      kind: 'native_shellcode',
+      targetPanel: 'native',
+      declaredOs: asString(req.declared_os),
+      declaredArch: asString(req.declared_arch),
+      declaredBits: asString(req.declared_bits),
+      executionMode: modeRaw === 'in_process' ? 'in_process' : 'helper',
+      payloadPath: asString(req.payload_path),
+      argText: asString(req.arg_text),
+    };
+  }
+
+  if (panel === 'native' && action === 'pe') {
+    return {
+      kind: 'native_pe',
+      targetPanel: 'native',
+      payloadPath: asString(req.payload_path),
+      exportName: asString(req.export_name),
+      argText: asString(req.arg_text),
+    };
+  }
+
+  return null;
 }

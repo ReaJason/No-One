@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { HugeiconsIcon } from '@hugeicons/react';
+import { CodeIcon, PlayIcon, Upload01Icon } from '@hugeicons/core-free-icons';
+import { cn } from 'cn';
+
 import { api, formatErrorHint } from '@/api';
+import { formatBytes } from '@/components/diagnostics/formatters';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
@@ -9,14 +14,37 @@ import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmente
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useI18n } from '@/lib/i18n';
-import { bytesToBase64, type SnippetHandoffArtifact } from '@/lib/javaExecHelpers';
-import type {
-  JavaExecEnvelope,
-  JavaJARHandle,
-  JavaJARParentKind,
-  JavaJARParentSpec,
-} from '@/types';
+import {
+  buildJavaJARParentSpec,
+  bytesToBase64,
+  type SnippetHandoffArtifact,
+} from '@/lib/javaExecHelpers';
+import type { JavaExecEnvelope, JavaJARHandle, JavaJARParentKind } from '@/types';
 import type { JavaExecConfirmState } from './JavaExecConfirmDialog';
+
+const JAR_INLINE_THRESHOLD = 256 * 1024;
+const JAR_CHUNK_BYTES = 256 * 1024;
+
+async function computeSha256Hex(bytes: Uint8Array): Promise<string | undefined> {
+  try {
+    if (typeof crypto === 'undefined' || !crypto.subtle) return undefined;
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const digest = await crypto.subtle.digest('SHA-256', copy.buffer);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return undefined;
+  }
+}
+
+export interface JarInvokePrefill {
+  nonce: number;
+  jarId: string;
+  className: string;
+  method: string;
+}
 
 interface Props {
   siteId: string;
@@ -28,10 +56,12 @@ interface Props {
   onError: (msg: string | null) => void;
   onRequestConfirm: (state: JavaExecConfirmState) => void;
   onDownloadArtifact?: (artifact: SnippetHandoffArtifact) => void;
+  onConstructInCode?: (jarId: string, className: string) => void;
   onAfterRun?: () => void;
   onBusyChange?: (busy: boolean) => void;
   initialAction?: 'jar_list';
   onInitialActionHandled?: () => void;
+  invokePrefill?: JarInvokePrefill | null;
 }
 
 export const JavaExecJarPanel: React.FC<Props> = ({
@@ -44,10 +74,12 @@ export const JavaExecJarPanel: React.FC<Props> = ({
   onError,
   onRequestConfirm,
   onDownloadArtifact,
+  onConstructInCode,
   onAfterRun,
   onBusyChange,
   initialAction,
   onInitialActionHandled,
+  invokePrefill,
 }) => {
   const { t, locale } = useI18n();
   const [mode, setMode] = useState<'disk' | 'memory'>('memory');
@@ -55,8 +87,13 @@ export const JavaExecJarPanel: React.FC<Props> = ({
   const [label, setLabel] = useState('');
   const [jarB64, setJarB64] = useState('');
   const [parentKind, setParentKind] = useState<JavaJARParentKind>('jdk_only');
-  const [parentJarId, setParentJarId] = useState('');
+  const [parentJarIds, setParentJarIds] = useState('');
+  const [parentLoaderId, setParentLoaderId] = useState('');
   const [busy, setBusy] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ uploaded: number; total: number } | null>(
+    null
+  );
 
   const [selectedJarId, setSelectedJarId] = useState('');
   const [query, setQuery] = useState('');
@@ -71,6 +108,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
   const [invokeTimeout, setInvokeTimeout] = useState('10000');
   const [invokeResult, setInvokeResult] = useState<Record<string, unknown> | null>(null);
 
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const siteGenRef = useRef(0);
   const reqSeqRef = useRef(0);
@@ -80,8 +118,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
 
   useEffect(() => {
     mountedRef.current = true;
-    const nextGen = siteGenRef.current + 1;
-    siteGenRef.current = nextGen;
+    siteGenRef.current += 1;
     return () => {
       mountedRef.current = false;
       siteGenRef.current += 1;
@@ -90,6 +127,13 @@ export const JavaExecJarPanel: React.FC<Props> = ({
       onBusyChangeRef.current?.(false);
     };
   }, [siteId]);
+
+  useEffect(() => {
+    if (!invokePrefill) return;
+    if (invokePrefill.jarId) setSelectedJarId(invokePrefill.jarId);
+    if (invokePrefill.className) setInvokeClass(invokePrefill.className);
+    if (invokePrefill.method) setInvokeMethod(invokePrefill.method);
+  }, [invokePrefill]);
 
   const beginOp = useCallback(() => {
     const gen = siteGenRef.current;
@@ -107,6 +151,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
         activeOpsRef.current = Math.max(0, activeOpsRef.current - 1);
         if (activeOpsRef.current === 0 && mountedRef.current) {
           setBusy(false);
+          setUploadProgress(null);
           onBusyChangeRef.current?.(false);
         }
       },
@@ -114,7 +159,12 @@ export const JavaExecJarPanel: React.FC<Props> = ({
   }, []);
 
   const controlsDisabled = offlineCachedMode || busy;
-  const parentInvalid = parentKind === 'jar' && !parentJarId.trim();
+  const resolvedParent = buildJavaJARParentSpec({
+    mode: parentKind,
+    manualJarIds: parentJarIds,
+    loaderId: parentLoaderId,
+  });
+  const parentInvalid = Boolean(resolvedParent.error);
   const loadPayloadMissing = mode === 'disk' ? !diskPath.trim() : !jarB64.trim();
 
   const refreshHandles = useCallback(async () => {
@@ -147,31 +197,155 @@ export const JavaExecJarPanel: React.FC<Props> = ({
     }
   }, [initialAction, offlineCachedMode, onInitialActionHandled, refreshHandles]);
 
+  const mountMemoryBytes = useCallback(
+    async (bytes: Uint8Array, fileLabel: string) => {
+      if (offlineCachedMode || !resolvedParent.spec) return;
+      const op = beginOp();
+      onError(null);
+      try {
+        let env: JavaExecEnvelope<Record<string, unknown>>;
+        if (bytes.byteLength > JAR_INLINE_THRESHOLD) {
+          const sha256 = await computeSha256Hex(bytes);
+          if (!op.isAlive()) return;
+          setUploadProgress({ uploaded: 0, total: bytes.byteLength });
+          const beginEnv = await api.javaExecJARLoad(siteId, {
+            action: 'assemble_begin',
+            total_bytes: bytes.byteLength,
+            sha256,
+          });
+          if (!op.isAlive()) return;
+          const uploadId =
+            typeof beginEnv.data?.upload_id === 'string' ? beginEnv.data.upload_id : '';
+          if (beginEnv.status !== 'ok' || !uploadId) {
+            onEnvelope(beginEnv);
+            onError(`${beginEnv.error_code ?? 'upload_failed'}: ${beginEnv.error_message ?? ''}`);
+            return;
+          }
+          try {
+            for (let off = 0; off < bytes.byteLength; off += JAR_CHUNK_BYTES) {
+              const end = Math.min(off + JAR_CHUNK_BYTES, bytes.byteLength);
+              const chunkEnv = await api.javaExecJARLoad(siteId, {
+                action: 'assemble_append',
+                upload_id: uploadId,
+                chunk_b64: bytesToBase64(bytes.subarray(off, end)),
+              });
+              if (!op.isAlive()) return;
+              if (chunkEnv.status !== 'ok') {
+                onEnvelope(chunkEnv);
+                onError(
+                  `${chunkEnv.error_code ?? 'upload_failed'}: ${chunkEnv.error_message ?? ''}`
+                );
+                await api.javaExecJARLoad(siteId, {
+                  action: 'assemble_abort',
+                  upload_id: uploadId,
+                });
+                return;
+              }
+              setUploadProgress({ uploaded: end, total: bytes.byteLength });
+            }
+            env = await api.javaExecJARLoad(siteId, {
+              action: 'assemble_commit',
+              upload_id: uploadId,
+              label: fileLabel || undefined,
+              parent: resolvedParent.spec,
+            });
+          } catch (chunkErr) {
+            try {
+              await api.javaExecJARLoad(siteId, {
+                action: 'assemble_abort',
+                upload_id: uploadId,
+              });
+            } catch {
+              // ignore cleanup errors
+            }
+            throw chunkErr;
+          }
+        } else {
+          env = await api.javaExecJARLoad(siteId, {
+            action: 'load_memory',
+            jar_bytes_b64: bytesToBase64(bytes),
+            label: fileLabel || undefined,
+            parent: resolvedParent.spec,
+          });
+        }
+        if (!op.isCurrent()) return;
+        onEnvelope(env);
+        if (env.status === 'ok') {
+          const jid = typeof env.data?.jar_id === 'string' ? env.data.jar_id : '';
+          if (jid) setSelectedJarId(jid);
+          await refreshHandles();
+          if (!op.isAlive()) return;
+          onAfterRun?.();
+        } else {
+          onError(`${env.error_code}: ${env.error_message}`);
+        }
+      } catch (err) {
+        if (op.isCurrent()) {
+          onError(formatErrorHint(err, locale));
+        }
+      } finally {
+        op.end();
+      }
+    },
+    [
+      beginOp,
+      locale,
+      offlineCachedMode,
+      onAfterRun,
+      onEnvelope,
+      onError,
+      refreshHandles,
+      resolvedParent.spec,
+      siteId,
+    ]
+  );
+
+  const handleJarFile = useCallback(
+    async (file: File, autoMount: boolean) => {
+      if (controlsDisabled) return;
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (!mountedRef.current) return;
+      const effectiveLabel = label.trim() || file.name;
+      setLabel(effectiveLabel);
+      setMode('memory');
+      if (autoMount && !parentInvalid) {
+        await mountMemoryBytes(buf, effectiveLabel);
+      } else {
+        setJarB64(bytesToBase64(buf));
+      }
+    },
+    [controlsDisabled, label, mountMemoryBytes, parentInvalid]
+  );
+
   const handleFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || controlsDisabled) return;
-    const buf = new Uint8Array(await file.arrayBuffer());
-    if (!mountedRef.current) return;
-    setJarB64(bytesToBase64(buf));
-    if (!label) setLabel(file.name);
+    e.target.value = '';
+    if (!file) return;
+    await handleJarFile(file, true);
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragActive(false);
+    if (controlsDisabled) return;
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      void handleJarFile(file, true);
+    }
   };
 
   const runLoad = async (opts: { artifactId?: string }) => {
-    if (offlineCachedMode) return;
+    if (offlineCachedMode || !resolvedParent.spec) return;
     const op = beginOp();
     onError(null);
     try {
-      const parent: JavaJARParentSpec =
-        parentKind === 'jar' && parentJarId.trim()
-          ? { kind: 'jar', jar_id: parentJarId.trim() }
-          : { kind: parentKind };
       const env = await api.javaExecJARLoad(siteId, {
         action: opts.artifactId ? 'load_memory' : mode === 'disk' ? 'load_disk' : 'load_memory',
         path: mode === 'disk' && !opts.artifactId ? diskPath.trim() : undefined,
         jar_bytes_b64: mode === 'memory' && !opts.artifactId ? jarB64.trim() : undefined,
         artifact_id: opts.artifactId,
         label: label.trim() || undefined,
-        parent,
+        parent: resolvedParent.spec,
       });
       if (!op.isCurrent()) return;
       onEnvelope(env);
@@ -195,10 +369,10 @@ export const JavaExecJarPanel: React.FC<Props> = ({
 
   const handleLoadClick = () => {
     if (controlsDisabled) return;
-    if (mode === 'memory') {
+    if (mode === 'disk') {
       onRequestConfirm({
-        title: t('je.confirm_jar_load_mem_title'),
-        description: t('je.confirm_jar_load_mem_desc'),
+        title: t('je.confirm_jar_load_disk_title'),
+        description: t('je.confirm_jar_load_disk_desc', { path: diskPath.trim() }),
         destructive: true,
         onConfirm: () => runLoad({}),
       });
@@ -209,12 +383,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
 
   const handleLoadStaged = () => {
     if (controlsDisabled || !stagedArtifact?.artifactId) return;
-    onRequestConfirm({
-      title: t('je.confirm_jar_load_mem_title'),
-      description: t('je.confirm_jar_load_mem_desc'),
-      destructive: true,
-      onConfirm: () => runLoad({ artifactId: stagedArtifact.artifactId }),
-    });
+    void runLoad({ artifactId: stagedArtifact.artifactId });
   };
 
   const handleListClasses = async (jid?: string) => {
@@ -232,6 +401,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
       });
       if (!op.isCurrent()) return;
       onEnvelope(env);
+      setSelectedJarId(target);
       setClasses(((env.data?.classes as string[]) || []).slice());
       setResources(((env.data?.resources as string[]) || []).slice());
       const mc = typeof env.data?.main_class === 'string' ? env.data.main_class : '';
@@ -295,40 +465,46 @@ export const JavaExecJarPanel: React.FC<Props> = ({
     }
   };
 
+  const executeUnload = async (jarId: string, force: boolean) => {
+    if (offlineCachedMode) return;
+    const op = beginOp();
+    onError(null);
+    try {
+      const env = await api.javaExecJARUnload(siteId, { jar_id: jarId, force });
+      if (!op.isCurrent()) return;
+      onEnvelope(env);
+      if (env.status === 'ok') {
+        await refreshHandles();
+        if (!op.isAlive()) return;
+        onAfterRun?.();
+      } else {
+        onError(`${env.error_code}: ${env.error_message}`);
+      }
+    } catch (err) {
+      if (op.isCurrent()) {
+        onError(formatErrorHint(err, locale));
+      }
+    } finally {
+      op.end();
+    }
+  };
+
   const handleUnload = (jarId: string, force: boolean) => {
     if (controlsDisabled) return;
-    onRequestConfirm({
-      title: t('je.confirm_jar_unload_title'),
-      description: t('je.confirm_jar_unload_desc', { jarId }),
-      destructive: true,
-      onConfirm: async () => {
-        if (offlineCachedMode) return;
-        const op = beginOp();
-        onError(null);
-        try {
-          const env = await api.javaExecJARUnload(siteId, { jar_id: jarId, force });
-          if (!op.isCurrent()) return;
-          onEnvelope(env);
-          if (env.status === 'ok') {
-            await refreshHandles();
-            if (!op.isAlive()) return;
-            onAfterRun?.();
-          } else {
-            onError(`${env.error_code}: ${env.error_message}`);
-          }
-        } catch (err) {
-          if (op.isCurrent()) {
-            onError(formatErrorHint(err, locale));
-          }
-        } finally {
-          op.end();
-        }
-      },
-    });
+    if (force) {
+      onRequestConfirm({
+        title: t('je.confirm_jar_force_unload_title'),
+        description: t('je.confirm_jar_force_unload_desc', { jarId }),
+        destructive: true,
+        onConfirm: () => executeUnload(jarId, true),
+      });
+      return;
+    }
+    void executeUnload(jarId, false);
   };
 
   return (
-    <div className="flex flex-col gap-4" data-testid="java-exec-jar-panel">
+    <div className="flex flex-col gap-3" data-testid="java-exec-jar-panel">
       {stagedArtifact && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary/5 p-3 text-xs">
           <div className="flex flex-col gap-1">
@@ -344,6 +520,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
           <div className="flex flex-wrap items-center gap-2">
             {onDownloadArtifact && (
               <Button
+                type="button"
                 size="sm"
                 variant="outline"
                 data-testid="jar-download-staged-btn"
@@ -355,6 +532,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
               </Button>
             )}
             <Button
+              type="button"
               size="sm"
               data-testid="jar-load-staged-btn"
               disabled={controlsDisabled || !stagedArtifact.artifactId || parentInvalid}
@@ -370,9 +548,10 @@ export const JavaExecJarPanel: React.FC<Props> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">{t('je.jar_load_title')}</h3>
           <SegmentedControl
+            size="sm"
             value={mode}
             disabled={controlsDisabled}
-            onValueChange={(v) => setMode(v)}
+            onValueChange={(v) => setMode(v === 'disk' ? 'disk' : 'memory')}
           >
             <SegmentedControlItem value="memory" data-testid="jar-mode-memory">
               {t('je.jar_mode_memory')}
@@ -395,16 +574,60 @@ export const JavaExecJarPanel: React.FC<Props> = ({
             />
           </Field>
         ) : (
-          <div className="flex flex-col gap-2">
-            <Field>
-              <FieldLabel>{t('je.jar_file_label')}</FieldLabel>
-              <Input
+          <div className="flex flex-col gap-3">
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (!controlsDisabled) setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={handleDrop}
+              data-testid="jar-dropzone"
+              className={cn(
+                'flex flex-wrap items-center justify-between gap-3 rounded-lg border border-dashed p-3 text-xs transition-colors',
+                dragActive ? 'border-primary bg-primary/5' : 'border-border bg-muted/20'
+              )}
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <HugeiconsIcon
+                  icon={Upload01Icon}
+                  strokeWidth={2}
+                  className="size-4 shrink-0 text-muted-foreground"
+                />
+                <div className="flex min-w-0 flex-col gap-1">
+                  <span className="font-medium text-foreground">{t('je.jar_drop_title')}</span>
+                  <span className="text-2xs text-muted-foreground">{t('je.jar_drop_desc')}</span>
+                </div>
+              </div>
+              <input
+                ref={fileInputRef}
                 type="file"
                 accept=".jar,.zip"
+                className="hidden"
                 disabled={controlsDisabled}
                 onChange={(e) => void handleFilePick(e)}
+                data-testid="jar-file-input"
               />
-            </Field>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={controlsDisabled || parentInvalid}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                {t('je.jar_file_label')}
+              </Button>
+            </div>
+
+            {uploadProgress && (
+              <div className="rounded-md border border-status-info-border bg-status-info-subtle px-3 py-2 font-mono text-2xs text-status-info-fg">
+                {t('je.jar_upload_progress', {
+                  uploaded: formatBytes(uploadProgress.uploaded),
+                  total: formatBytes(uploadProgress.total),
+                })}
+              </div>
+            )}
+
             <Field>
               <FieldLabel>{t('je.jar_b64_label')}</FieldLabel>
               <Textarea
@@ -429,12 +652,13 @@ export const JavaExecJarPanel: React.FC<Props> = ({
               disabled={controlsDisabled}
             />
           </Field>
-          <Field>
+          <Field className="md:col-span-2">
             <FieldLabel>{t('je.parent_loader')}</FieldLabel>
             <SegmentedControl
+              size="sm"
               value={parentKind}
               disabled={controlsDisabled}
-              onValueChange={(v) => setParentKind(v)}
+              onValueChange={setParentKind}
             >
               <SegmentedControlItem value="jdk_only">
                 {t('je.parent_jdk_only_short')}
@@ -445,26 +669,45 @@ export const JavaExecJarPanel: React.FC<Props> = ({
               <SegmentedControlItem value="target_system">
                 {t('je.parent_system_short')}
               </SegmentedControlItem>
-              <SegmentedControlItem value="jar">{t('je.parent_jar_short')}</SegmentedControlItem>
+              <SegmentedControlItem value="jars">{t('je.parent_jar_short')}</SegmentedControlItem>
+              <SegmentedControlItem value="loader">
+                {t('je.parent_loader_id_tab')}
+              </SegmentedControlItem>
             </SegmentedControl>
           </Field>
-          {parentKind === 'jar' && (
-            <Field>
-              <FieldLabel htmlFor="jar-parent-id">{t('je.parent_jar_id_label')}</FieldLabel>
-              <Input
-                id="jar-parent-id"
-                value={parentJarId}
-                onChange={(e) => setParentJarId(e.target.value)}
-                placeholder={t('je.jar_parent_id_ph')}
-                aria-label={t('je.parent_jar_id_label')}
-                disabled={controlsDisabled}
-              />
-            </Field>
-          )}
         </div>
+
+        {(parentKind === 'jar' || parentKind === 'jars') && (
+          <Field>
+            <FieldLabel htmlFor="jar-parent-id">{t('je.parent_jar_id_label')}</FieldLabel>
+            <Input
+              id="jar-parent-id"
+              value={parentJarIds}
+              onChange={(e) => setParentJarIds(e.target.value)}
+              placeholder={t('je.parent_jars_manual_ph')}
+              aria-label={t('je.parent_jar_id_label')}
+              disabled={controlsDisabled}
+            />
+          </Field>
+        )}
+
+        {parentKind === 'loader' && (
+          <Field>
+            <FieldLabel htmlFor="jar-parent-loader-id">{t('je.parent_loader_id_label')}</FieldLabel>
+            <Input
+              id="jar-parent-loader-id"
+              value={parentLoaderId}
+              onChange={(e) => setParentLoaderId(e.target.value)}
+              placeholder={t('je.parent_loader_id_ph')}
+              className="font-mono"
+              disabled={controlsDisabled}
+            />
+          </Field>
+        )}
 
         <div className="flex items-center gap-2">
           <Button
+            type="button"
             data-testid="jar-load-btn"
             disabled={controlsDisabled || loadPayloadMissing || parentInvalid}
             onClick={handleLoadClick}
@@ -472,6 +715,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
             {t('je.jar_load_btn')}
           </Button>
           <Button
+            type="button"
             variant="outline"
             data-testid="jar-refresh-handles-btn"
             disabled={controlsDisabled}
@@ -485,7 +729,9 @@ export const JavaExecJarPanel: React.FC<Props> = ({
       <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-foreground">{t('je.jar_active_handles')}</h3>
-          <Badge variant="outline">{handles.length}</Badge>
+          <Badge variant="outline">
+            <span className="truncate">{handles.length}</span>
+          </Badge>
         </div>
         {handles.length === 0 ? (
           <p className="text-xs text-muted-foreground">{t('je.jar_no_handles')}</p>
@@ -495,31 +741,37 @@ export const JavaExecJarPanel: React.FC<Props> = ({
               <div
                 key={h.jar_id}
                 data-testid={`jar-handle-${h.jar_id}`}
-                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2 text-xs ${
+                className={cn(
+                  'flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2 text-xs',
                   selectedJarId === h.jar_id ? 'border-primary bg-primary/5' : 'border-border'
-                }`}
+                )}
               >
                 <button
                   type="button"
                   disabled={controlsDisabled}
-                  className="flex flex-1 flex-wrap items-center gap-2 text-left disabled:pointer-events-none disabled:opacity-50"
+                  className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left disabled:pointer-events-none disabled:opacity-50"
                   onClick={() => {
                     setSelectedJarId(h.jar_id);
                     if (h.main_class) setInvokeClass(h.main_class);
                   }}
                 >
                   <code className="font-mono font-semibold text-foreground">{h.jar_id}</code>
-                  <Badge variant="secondary">{h.mode}</Badge>
-                  <span>{h.label}</span>
+                  <Badge variant="secondary">
+                    <span className="truncate">{h.mode}</span>
+                  </Badge>
+                  <span className="truncate">{h.label}</span>
                   <span className="text-muted-foreground">
                     {t('je.jar_class_count_short', { count: String(h.class_count ?? 0) })}
                   </span>
                   {h.multi_release === '1' && (
-                    <Badge variant="outline">{t('je.jar_mr_badge')}</Badge>
+                    <Badge variant="outline">
+                      <span className="truncate">{t('je.jar_mr_badge')}</span>
+                    </Badge>
                   )}
                 </button>
                 <div className="flex items-center gap-1">
                   <Button
+                    type="button"
                     size="sm"
                     variant="outline"
                     disabled={controlsDisabled}
@@ -528,8 +780,9 @@ export const JavaExecJarPanel: React.FC<Props> = ({
                     {t('je.jar_list_btn')}
                   </Button>
                   <Button
+                    type="button"
                     size="sm"
-                    variant="destructive"
+                    variant="outline"
                     data-testid={`jar-unload-${h.jar_id}`}
                     disabled={controlsDisabled}
                     onClick={() => handleUnload(h.jar_id, false)}
@@ -537,8 +790,10 @@ export const JavaExecJarPanel: React.FC<Props> = ({
                     {t('je.jar_unload_btn')}
                   </Button>
                   <Button
+                    type="button"
                     size="sm"
-                    variant="ghost"
+                    variant="destructive-ghost"
+                    data-testid={`jar-force-unload-${h.jar_id}`}
                     disabled={controlsDisabled}
                     onClick={() => handleUnload(h.jar_id, true)}
                   >
@@ -573,6 +828,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
             data-testid="jar-filter-input"
           />
           <Button
+            type="button"
             variant="outline"
             data-testid="jar-list-classes-btn"
             disabled={controlsDisabled || !selectedJarId}
@@ -585,21 +841,54 @@ export const JavaExecJarPanel: React.FC<Props> = ({
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <ScrollArea
               variant="compact"
-              className="max-h-48 rounded-md border border-border"
+              className="max-h-64 rounded-md border border-border"
               viewportClassName="p-2"
             >
               <div className="flex flex-col gap-1">
-                {classes.map((cn) => (
-                  <button
-                    key={cn}
-                    type="button"
-                    disabled={controlsDisabled}
-                    data-testid="jar-class-item"
-                    className="truncate rounded-sm px-2 py-1 text-left font-mono text-2xs hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
-                    onClick={() => void handleDescribe(cn)}
+                {classes.map((clsName) => (
+                  <div
+                    key={clsName}
+                    className="flex items-center justify-between gap-2 rounded-sm px-2 py-1 hover:bg-muted/60"
                   >
-                    {cn}
-                  </button>
+                    <button
+                      type="button"
+                      disabled={controlsDisabled}
+                      data-testid="jar-class-item"
+                      className="min-w-0 flex-1 truncate text-left font-mono text-2xs text-foreground disabled:pointer-events-none disabled:opacity-50"
+                      onClick={() => void handleDescribe(clsName)}
+                    >
+                      {clsName}
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        data-testid="jar-class-fill-invoke"
+                        disabled={controlsDisabled}
+                        onClick={() => {
+                          setInvokeClass(clsName);
+                          void handleDescribe(clsName);
+                        }}
+                      >
+                        <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
+                        {t('je.jar_fill_invoke_btn')}
+                      </Button>
+                      {onConstructInCode && selectedJarId && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          data-testid="jar-class-construct-in-code"
+                          disabled={offlineCachedMode}
+                          onClick={() => onConstructInCode(selectedJarId, clsName)}
+                        >
+                          <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
+                          {t('je.jar_construct_code_btn')}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
                 ))}
                 {resources.map((rn) => (
                   <button
@@ -618,7 +907,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
             {described && (
               <ScrollArea
                 variant="compact"
-                className="max-h-48 rounded-md border border-border bg-muted/30"
+                className="max-h-64 rounded-md border border-border bg-muted/30"
                 viewportClassName="p-2"
               >
                 <pre className="whitespace-pre-wrap break-all font-mono text-3xs">
@@ -672,6 +961,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
         </Field>
         <div className="flex items-center gap-2">
           <Button
+            type="button"
             data-testid="jar-invoke-btn"
             disabled={controlsDisabled || !selectedJarId}
             onClick={() => void handleInvoke('invoke')}
@@ -679,6 +969,7 @@ export const JavaExecJarPanel: React.FC<Props> = ({
             {t('je.jar_invoke_btn')}
           </Button>
           <Button
+            type="button"
             variant="outline"
             data-testid="jar-run-main-btn"
             disabled={controlsDisabled || !selectedJarId}

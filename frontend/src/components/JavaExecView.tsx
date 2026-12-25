@@ -1,15 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
-  AlertCircleIcon,
+  ArrowDown01Icon,
+  ArrowRight01Icon,
+  CheckmarkCircle02Icon,
   CodeIcon,
+  Copy01Icon,
   Download01Icon,
-  FileScriptIcon,
-  HistoryIcon,
   Layers01Icon,
   PlayIcon,
   RefreshIcon,
-  SparklesIcon,
+  Settings01Icon,
+  Tick02Icon,
+  Upload01Icon,
   Wrench01Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
@@ -20,33 +23,48 @@ import {
   JavaExecConfirmDialog,
   type JavaExecConfirmState,
 } from '@/components/java-exec/JavaExecConfirmDialog';
-import { JavaExecJarPanel } from '@/components/java-exec/JavaExecJarPanel';
+import { JavaExecJarPanel, type JarInvokePrefill } from '@/components/java-exec/JavaExecJarPanel';
 import { JavaExecJnaPanel } from '@/components/java-exec/JavaExecJnaPanel';
-import { JavaExecNativePanel } from '@/components/java-exec/JavaExecNativePanel';
-import { PluginLiveRunStatus, PluginRunLogPanel } from '@/components/plugins/PluginRunLogPanel';
+import {
+  JavaExecNativePanel,
+  type NativePanelPrefill,
+} from '@/components/java-exec/JavaExecNativePanel';
+import {
+  JavaWorkbenchShell,
+  type JavaWorkbenchHistoryItem,
+  type JavaWorkbenchNavTab,
+  type JavaWorkbenchSummaryPill,
+} from '@/components/workbench/JavaWorkbenchShell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { Kbd } from '@/components/ui/kbd';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
-import { Spinner } from '@/components/ui/spinner';
-import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useI18n } from '@/lib/i18n';
 import {
+  buildJarCallTemplate,
+  buildJavaExecParentSpec,
   bytesToBase64,
   canSendSnippetToBytecode,
   classifyJavaExecSource,
   decodeBase64Header,
   decodeHexHeader,
+  detectDroppedCodeFileKind,
   formatJavaMajorVersion,
   inspectClassBytesHeader,
+  mapHistoryEntryToRefill,
+  parseJarIdList,
+  parseJavaExecParams,
   resolveJavaExecInitialAction,
-  shouldStageSnippetInJar,
   type ClassHeaderInfo,
   type JavaExecInitialActionKind,
+  type JavaExecUiParentMode,
   type SnippetHandoffArtifact,
 } from '@/lib/javaExecHelpers';
 import type {
@@ -70,24 +88,7 @@ interface Props {
   onCacheSummaryChange?: () => void;
 }
 
-const DEFAULT_BODY_SNIPPET = `return "user=" + System.getProperty("user.name") + " java=" + System.getProperty("java.version");`;
-const DEFAULT_CLASS_SNIPPET = `public class SnippetTask {
-    public String toString() {
-        return "java=" + System.getProperty("java.version");
-    }
-}`;
-
-function parseKeyValueLines(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq <= 0) continue;
-    out[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
-  }
-  return out;
-}
+const DEFAULT_JAVA_SOURCE = `return "user=" + System.getProperty("user.name") + " java=" + System.getProperty("java.version");`;
 
 function parseNonEmptyLines(raw: string): string[] {
   return raw
@@ -96,38 +97,27 @@ function parseNonEmptyLines(raw: string): string[] {
     .filter((line) => line.length > 0);
 }
 
-const PANEL_ITEMS: Array<{
-  id: JavaExecPanelId;
-  labelKey:
-    | 'je.panel_bytecode'
-    | 'je.panel_snippet'
-    | 'je.panel_jna'
-    | 'je.panel_jar'
-    | 'je.panel_native'
-    | 'je.panel_history';
-  icon: typeof CodeIcon;
-}> = [
-  { id: 'bytecode', labelKey: 'je.panel_bytecode', icon: CodeIcon },
-  { id: 'snippet', labelKey: 'je.panel_snippet', icon: FileScriptIcon },
-  { id: 'jna', labelKey: 'je.panel_jna', icon: SparklesIcon },
-  { id: 'jar', labelKey: 'je.panel_jar', icon: Layers01Icon },
-  { id: 'native', labelKey: 'je.panel_native', icon: Wrench01Icon },
-  { id: 'history', labelKey: 'je.panel_history', icon: HistoryIcon },
-];
-
 export const JavaExecView: React.FC<Props> = ({
   site,
   offlineCachedMode = false,
-  initialPanel = 'bytecode',
+  initialPanel = 'code',
   initialAction,
   onPanelChange,
   onCacheSummaryChange,
 }) => {
   const { t, locale } = useI18n();
+  const isMac = useMemo(() => /mac/i.test(navigator.platform || navigator.userAgent), []);
+  const runShortcutLabel = isMac ? '⌘↵' : 'Ctrl+↵';
+
   const [panel, setPanel] = useState<JavaExecPanelId>(initialPanel);
+  const [nativeSubTab, setNativeSubTab] = useState<'jna' | 'shellcode' | 'pe'>('jna');
   const [probeData, setProbeData] = useState<JavaExecProbeData | null>(null);
   const [probing, setProbing] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<{
+    message: string;
+    openJarTab?: boolean;
+  } | null>(null);
 
   // Unified envelope & live run status
   const [activeEnvelope, setActiveEnvelope] = useState<JavaExecEnvelope | null>(null);
@@ -138,56 +128,70 @@ export const JavaExecView: React.FC<Props> = ({
   const [jarBusy, setJarBusy] = useState(false);
   const [jnaBusy, setJnaBusy] = useState(false);
   const [nativeBusy, setNativeBusy] = useState(false);
+  const [mountingJar, setMountingJar] = useState(false);
   const [pendingSubAction, setPendingSubAction] = useState<Exclude<
     JavaExecInitialActionKind,
-    'probe'
+    'probe' | 'mode_bytecode' | 'tab_jna' | 'open_history'
   > | null>(null);
 
-  // Bytecode panel state
-  const [bcEncoding, setBcEncoding] = useState<'b64' | 'hex'>('b64');
-  const [bcPayload, setBcPayload] = useState('');
-  const [bcFileLabel, setBcFileLabel] = useState('');
-  const [bcClassName, setBcClassName] = useState('');
-  const [bcMethod, setBcMethod] = useState('run');
-  const [bcArgs, setBcArgs] = useState('');
-  const [bcParentKind, setBcParentKind] = useState<'tccl' | 'jdk_only' | 'jar'>('tccl');
-  const [bcParentJarId, setBcParentJarId] = useState('');
-  const [bcTimeoutMS, setBcTimeoutMS] = useState('30000');
-  const [bcHeader, setBcHeader] = useState<ClassHeaderInfo | null>(null);
-  const [bcResult, setBcResult] = useState<JavaBytecodeRunData | null>(null);
-  const [bcPrefill, setBcPrefill] = useState<{ artifactId: string; className: string } | null>(
-    null
-  );
-
-  // Snippet panel state
-  const [snMode, setSnMode] = useState<'body' | 'class'>('body');
-  const [snImports, setSnImports] = useState('');
-  const [snBody, setSnBody] = useState(DEFAULT_BODY_SNIPPET);
-  const [snSource, setSnSource] = useState(DEFAULT_CLASS_SNIPPET);
-  const [snTargetRelease, setSnTargetRelease] = useState<string>('auto');
-  const [snParentKind, setSnParentKind] = useState<'tccl' | 'jdk_only' | 'jar'>('tccl');
-  const [snParentJarId, setSnParentJarId] = useState('');
-  const [snArgs, setSnArgs] = useState('');
-  const [snParams, setSnParams] = useState('');
-  const [snTimeoutMS, setSnTimeoutMS] = useState('10000');
-  const [snAllowDefaultToString, setSnAllowDefaultToString] = useState(false);
-  const [snCompileResult, setSnCompileResult] = useState<JavaSnippetCompileData | null>(null);
-  const [snRunResult, setSnRunResult] = useState<JavaSnippetRunData | null>(null);
-  const [stagedJarArtifact, setStagedJarArtifact] = useState<SnippetHandoffArtifact | null>(null);
-
-  // History panel state
+  // History & Run Logs drawer state
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<string>('all');
   const [historyEntries, setHistoryEntries] = useState<JavaExecHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
 
+  // Main View 1: Java Exec (merged Source + Bytecode)
+  const [codeMode, setCodeMode] = useState<'source' | 'bytecode'>('source');
+  const [codeDragActive, setCodeDragActive] = useState(false);
+  const [codeSource, setCodeSource] = useState(DEFAULT_JAVA_SOURCE);
+  const [codeSourceFileName, setCodeSourceFileName] = useState('');
+  const [envOpen, setEnvOpen] = useState(false);
+
+  // Shared execution environment & parameters
+  const [parentMode, setParentMode] = useState<JavaExecUiParentMode>('tccl');
+  const [selectedJarIds, setSelectedJarIds] = useState<string[]>([]);
+  const [manualJarIds, setManualJarIds] = useState('');
+  const [parentLoaderId, setParentLoaderId] = useState('');
+  const [targetRelease, setTargetRelease] = useState<string>('auto');
+  const [timeoutMS, setTimeoutMS] = useState('10000');
+  const [methodName, setMethodName] = useState('');
+  const [argsText, setArgsText] = useState('');
+  const [paramsText, setParamsText] = useState('');
+
+  // Bytecode sub-mode state
+  const [bcEncoding, setBcEncoding] = useState<'b64' | 'hex'>('b64');
+  const [bcPayload, setBcPayload] = useState('');
+  const [bcFileLabel, setBcFileLabel] = useState('');
+  const [bcClassName, setBcClassName] = useState('');
+  const [bcHeader, setBcHeader] = useState<ClassHeaderInfo | null>(null);
+  const [bcPrefill, setBcPrefill] = useState<{ artifactId: string; className: string } | null>(
+    null
+  );
+
+  // Execution results
+  const [compileResult, setCompileResult] = useState<JavaSnippetCompileData | null>(null);
+  const [compiledSourceKey, setCompiledSourceKey] = useState<string>('');
+  const [snippetRunResult, setSnippetRunResult] = useState<JavaSnippetRunData | null>(null);
+  const [bytecodeRunResult, setBytecodeRunResult] = useState<JavaBytecodeRunData | null>(null);
+  const [stagedJarArtifact, setStagedJarArtifact] = useState<SnippetHandoffArtifact | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Cross-panel refills
+  const [jarInvokePrefill, setJarInvokePrefill] = useState<JarInvokePrefill | null>(null);
+  const [nativePrefill, setNativePrefill] = useState<NativePanelPrefill | null>(null);
+
+  const codeFileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
+  const silentProbeDoneRef = useRef(false);
+
   useEffect(() => {
     mountedRef.current = true;
+    silentProbeDoneRef.current = false;
     return () => {
       mountedRef.current = false;
     };
-  }, []);
+  }, [site.id]);
 
   const selectPanel = useCallback(
     (next: JavaExecPanelId, action?: string) => {
@@ -203,6 +207,19 @@ export const JavaExecView: React.FC<Props> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPanel]);
+
+  const refreshJarHandlesSilent = useCallback(async () => {
+    if (offlineCachedMode) return;
+    try {
+      const env = await api.javaExecJARInspect(site.id, { action: 'list_jars' });
+      if (!mountedRef.current) return;
+      if (env.status === 'ok' && Array.isArray(env.data?.jars)) {
+        setJarHandles(env.data.jars as JavaJARHandle[]);
+      }
+    } catch {
+      // ignore silent handle refresh failures
+    }
+  }, [offlineCachedMode, site.id]);
 
   const loadHistory = useCallback(
     async (filterPanel = historyFilter) => {
@@ -249,37 +266,134 @@ export const JavaExecView: React.FC<Props> = ({
     [historyFilter, loadHistory, onCacheSummaryChange]
   );
 
-  const isBusy = Boolean(runningPluginId) || probing || jarBusy || jnaBusy || nativeBusy;
+  const isBusy = Boolean(runningPluginId) || jarBusy || jnaBusy || nativeBusy || mountingJar;
   const controlsDisabled = offlineCachedMode || isBusy;
 
-  const handleProbe = useCallback(async () => {
-    if (controlsDisabled) return;
-    setErrorBanner(null);
-    setProbing(true);
-    setRunningPluginId('java.code_exec.host');
-    setRunningStartedAt(Date.now());
-    try {
-      const env = await api.probeJavaExec(site.id);
-      if (!mountedRef.current) return;
-      setActiveEnvelope(env);
-      if (env.status === 'ok' && env.data) {
-        setProbeData(env.data);
-      } else if (env.error_message) {
-        setErrorBanner(env.error_message);
+  const handleProbe = useCallback(
+    async (silent = false) => {
+      if (offlineCachedMode) return;
+      if (!silent && isBusy) return;
+      if (!silent) {
+        setErrorBanner(null);
+        setRunningPluginId('java.code_exec.host');
+        setRunningStartedAt(Date.now());
       }
-      onCacheSummaryChange?.();
-      void loadHistory(historyFilter);
-    } catch (err) {
-      if (mountedRef.current) {
-        setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+      setProbing(true);
+      try {
+        const env = await api.probeJavaExec(site.id);
+        if (!mountedRef.current) return;
+        setActiveEnvelope(env);
+        if (env.status === 'ok' && env.data) {
+          setProbeData(env.data);
+          if (env.data.active_jars > 0) {
+            void refreshJarHandlesSilent();
+          }
+        } else if (!silent && env.error_message) {
+          setErrorBanner(env.error_message);
+        }
+        onCacheSummaryChange?.();
+        void loadHistory(historyFilter);
+      } catch (err) {
+        if (!silent && mountedRef.current) {
+          setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+        }
+      } finally {
+        if (mountedRef.current) {
+          setProbing(false);
+          if (!silent) {
+            setRunningPluginId(null);
+          }
+        }
       }
-    } finally {
-      if (mountedRef.current) {
-        setProbing(false);
-        setRunningPluginId(null);
-      }
+    },
+    [
+      historyFilter,
+      isBusy,
+      loadHistory,
+      locale,
+      offlineCachedMode,
+      onCacheSummaryChange,
+      refreshJarHandlesSilent,
+      site.id,
+    ]
+  );
+
+  // Silent auto-probe on mount when online to lock recommended target_release without interrupting editing
+  useEffect(() => {
+    if (offlineCachedMode || silentProbeDoneRef.current) return;
+    if (initialAction?.trim() === 'probe') {
+      silentProbeDoneRef.current = true;
+      return;
     }
-  }, [controlsDisabled, historyFilter, loadHistory, locale, onCacheSummaryChange, site.id]);
+    silentProbeDoneRef.current = true;
+    void handleProbe(true);
+  }, [handleProbe, initialAction, offlineCachedMode]);
+
+  // Consume one-shot initial action hint and immediately clean the URL query param
+  const actionHandledRef = useRef(false);
+  useEffect(() => {
+    if (!initialAction) {
+      actionHandledRef.current = false;
+      return;
+    }
+    if (actionHandledRef.current) return;
+    actionHandledRef.current = true;
+
+    const resolved = resolveJavaExecInitialAction(panel, initialAction);
+    if (resolved.targetPanel !== panel) {
+      setPanel(resolved.targetPanel);
+    }
+    onPanelChange?.(resolved.targetPanel, undefined);
+
+    if (!resolved.kind) return;
+    if (resolved.kind === 'open_history') {
+      setHistoryOpen(true);
+      return;
+    }
+    if (resolved.kind === 'mode_bytecode') {
+      setCodeMode('bytecode');
+      return;
+    }
+    if (resolved.kind === 'tab_jna') {
+      setNativeSubTab('jna');
+      return;
+    }
+    if (offlineCachedMode) return;
+    if (resolved.kind === 'probe') {
+      void handleProbe(false);
+    } else if (resolved.kind === 'jna_status') {
+      setNativeSubTab('jna');
+      setPendingSubAction('jna_status');
+    } else if (resolved.kind === 'native_probe') {
+      setNativeSubTab('shellcode');
+      setPendingSubAction('native_probe');
+    } else {
+      setPendingSubAction(resolved.kind);
+    }
+  }, [handleProbe, initialAction, offlineCachedMode, onPanelChange, panel]);
+
+  const clearPendingSubAction = useCallback(() => {
+    setPendingSubAction(null);
+  }, []);
+
+  // Derived parent spec and validation
+  const resolvedParent = useMemo(
+    () =>
+      buildJavaExecParentSpec({
+        mode: parentMode,
+        jarIds: selectedJarIds,
+        manualJarIds,
+        loaderId: parentLoaderId,
+      }),
+    [manualJarIds, parentLoaderId, parentMode, selectedJarIds]
+  );
+
+  const effectiveSelectedJarIds = useMemo(
+    () => parseJarIdList(manualJarIds, selectedJarIds),
+    [manualJarIds, selectedJarIds]
+  );
+
+  const parsedParams = useMemo(() => parseJavaExecParams(paramsText), [paramsText]);
 
   // Derived classfile header preview
   const derivedHeader = useMemo(() => {
@@ -298,62 +412,42 @@ export const JavaExecView: React.FC<Props> = ({
     return Math.floor((clean.length * 3) / 4);
   }, [bcEncoding, bcPayload]);
 
-  const handleBytecodeFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleCodeFileLoaded = useCallback(
+    async (file: File) => {
+      if (controlsDisabled) return;
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (!mountedRef.current) return;
+      const kind = detectDroppedCodeFileKind(file.name, buf);
+      if (kind === 'bytecode') {
+        setCodeMode('bytecode');
+        setBcEncoding('b64');
+        setBcPayload(bytesToBase64(buf));
+        setBcHeader(inspectClassBytesHeader(buf));
+        setBcFileLabel(`${file.name} (${formatBytes(buf.byteLength)})`);
+        setBcPrefill(null);
+      } else {
+        setCodeMode('source');
+        setCodeSource(new TextDecoder().decode(buf));
+        setCodeSourceFileName(file.name);
+      }
+    },
+    [controlsDisabled]
+  );
+
+  const handleCodeFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
-    const buf = new Uint8Array(await file.arrayBuffer());
-    setBcEncoding('b64');
-    setBcPayload(bytesToBase64(buf));
-    setBcHeader(inspectClassBytesHeader(buf));
-    setBcFileLabel(`${file.name} (${formatBytes(buf.byteLength)})`);
-    setBcPrefill(null);
+    if (file) void handleCodeFileLoaded(file);
   };
 
-  const handleRunBytecode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (controlsDisabled) return;
-    if (!bcPayload.trim() && !bcPrefill?.artifactId) return;
-    setErrorBanner(null);
-    setRunningPluginId('java.bytecode');
-    setRunningStartedAt(Date.now());
-    try {
-      const timeoutVal = Number.parseInt(bcTimeoutMS, 10);
-      const env = await api.runJavaBytecode(site.id, {
-        class_bytes_b64: bcEncoding === 'b64' && bcPayload.trim() ? bcPayload.trim() : undefined,
-        class_bytes_hex: bcEncoding === 'hex' && bcPayload.trim() ? bcPayload.trim() : undefined,
-        artifact_id: !bcPayload.trim() && bcPrefill ? bcPrefill.artifactId : undefined,
-        artifact_class_name: !bcPayload.trim() && bcPrefill ? bcPrefill.className : undefined,
-        class_name: bcClassName.trim() || undefined,
-        method: bcMethod.trim() || 'run',
-        args: bcArgs.length > 0 ? bcArgs : undefined,
-        parent:
-          bcParentKind === 'jar'
-            ? { kind: 'jar', jar_id: bcParentJarId.trim() }
-            : { kind: bcParentKind },
-        timeout_ms: Number.isFinite(timeoutVal) && timeoutVal > 0 ? timeoutVal : undefined,
-      });
-      if (!mountedRef.current) return;
-      setActiveEnvelope(env);
-      setBcResult(env.data ?? null);
-      if (env.status === 'error' && env.error_message) {
-        setErrorBanner(env.error_message);
-      }
-      onCacheSummaryChange?.();
-      void loadHistory(historyFilter);
-    } catch (err) {
-      if (mountedRef.current) {
-        setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setRunningPluginId(null);
-      }
-    }
+  const toggleJarSelection = (jarId: string) => {
+    setSelectedJarIds((prev) =>
+      prev.includes(jarId) ? prev.filter((id) => id !== jarId) : [...prev, jarId]
+    );
   };
 
   const snippetArtifact = useMemo<SnippetHandoffArtifact | null>(() => {
-    const c = snRunResult?.compile ?? snCompileResult;
+    const c = snippetRunResult?.compile ?? compileResult;
     if (!c || !c.artifact_id || c.classes.length === 0) return null;
     const single = c.classes.length === 1 ? c.classes[0].class_bytes_b64 : undefined;
     return {
@@ -363,70 +457,112 @@ export const JavaExecView: React.FC<Props> = ({
       classes: c.classes,
       singleClassBytesB64: single,
     };
-  }, [snCompileResult, snRunResult]);
+  }, [compileResult, snippetRunResult]);
 
-  const handleCompileSnippet = async () => {
-    if (controlsDisabled) return;
+  const currentSourceKey = useMemo(
+    () =>
+      `${codeSource}\0${codeSourceFileName}\0${targetRelease}\0${
+        parentMode === 'jars' ? effectiveSelectedJarIds.join(',') : ''
+      }`,
+    [codeSource, codeSourceFileName, effectiveSelectedJarIds, parentMode, targetRelease]
+  );
+
+  const handleCompileSource = useCallback(async (): Promise<JavaSnippetCompileData | null> => {
+    if (controlsDisabled || !codeSource.trim()) return null;
+    if (resolvedParent.error) return null;
     setErrorBanner(null);
+    setInfoNotice(null);
     setRunningPluginId('java.snippet');
     setRunningStartedAt(Date.now());
     try {
-      const targetRel = snTargetRelease === 'auto' ? 0 : Number.parseInt(snTargetRelease, 10) || 0;
+      const targetRel = targetRelease === 'auto' ? 0 : Number.parseInt(targetRelease, 10) || 0;
       const env = await api.compileJavaSnippet(site.id, {
-        template: snMode,
-        imports: snMode === 'body' ? parseNonEmptyLines(snImports) : undefined,
-        body: snMode === 'body' ? snBody : undefined,
-        source: snMode === 'class' ? snSource : undefined,
+        mode: 'auto',
+        source: codeSource,
+        source_name: codeSourceFileName || undefined,
         target_release: targetRel > 0 ? targetRel : undefined,
-        parent_jar_id: snParentKind === 'jar' ? snParentJarId.trim() : undefined,
+        parent_jar_id:
+          parentMode === 'jars' && effectiveSelectedJarIds.length === 1
+            ? effectiveSelectedJarIds[0]
+            : undefined,
+        parent_jar_ids:
+          parentMode === 'jars' && effectiveSelectedJarIds.length > 0
+            ? effectiveSelectedJarIds
+            : undefined,
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current) return null;
       setActiveEnvelope(env);
-      setSnCompileResult(env.data ?? null);
-      setSnRunResult(null);
+      setCompileResult(env.data ?? null);
+      setSnippetRunResult(null);
+      if (env.status === 'ok' && env.data?.artifact_id) {
+        setCompiledSourceKey(currentSourceKey);
+      } else {
+        setCompiledSourceKey('');
+      }
       if (env.status === 'error' && env.error_message) {
         setErrorBanner(env.error_message);
       }
       onCacheSummaryChange?.();
       void loadHistory(historyFilter);
+      return env.status === 'ok' ? (env.data ?? null) : null;
     } catch (err) {
       if (mountedRef.current) {
         setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
       }
+      return null;
     } finally {
       if (mountedRef.current) {
         setRunningPluginId(null);
       }
     }
-  };
+  }, [
+    codeSource,
+    codeSourceFileName,
+    controlsDisabled,
+    currentSourceKey,
+    effectiveSelectedJarIds,
+    historyFilter,
+    loadHistory,
+    locale,
+    onCacheSummaryChange,
+    parentMode,
+    resolvedParent.error,
+    site.id,
+    targetRelease,
+  ]);
 
-  const handleRunSnippet = async () => {
-    if (controlsDisabled) return;
+  const handleRunSource = useCallback(async () => {
+    if (controlsDisabled || !codeSource.trim()) return;
+    if (!resolvedParent.spec) return;
+    if (parsedParams.error) {
+      setErrorBanner(t('je.params_invalid_json'));
+      return;
+    }
     setErrorBanner(null);
+    setInfoNotice(null);
     setRunningPluginId('java.snippet');
     setRunningStartedAt(Date.now());
     try {
-      const targetRel = snTargetRelease === 'auto' ? 0 : Number.parseInt(snTargetRelease, 10) || 0;
-      const timeoutVal = Number.parseInt(snTimeoutMS, 10);
+      const targetRel = targetRelease === 'auto' ? 0 : Number.parseInt(targetRelease, 10) || 0;
+      const timeoutVal = Number.parseInt(timeoutMS, 10);
       const env = await api.runJavaSnippet(site.id, {
-        template: snMode,
-        imports: snMode === 'body' ? parseNonEmptyLines(snImports) : undefined,
-        body: snMode === 'body' ? snBody : undefined,
-        source: snMode === 'class' ? snSource : undefined,
-        args: parseNonEmptyLines(snArgs),
-        params: parseKeyValueLines(snParams),
-        parent:
-          snParentKind === 'jar'
-            ? { kind: 'jar', jar_id: snParentJarId.trim() }
-            : { kind: snParentKind },
+        mode: 'auto',
+        source: codeSource,
+        source_name: codeSourceFileName || undefined,
+        method: methodName.trim() || undefined,
+        args: parseNonEmptyLines(argsText),
+        params: parsedParams.params,
+        parent: resolvedParent.spec,
         target_release: targetRel > 0 ? targetRel : undefined,
-        allow_default_to_string: snAllowDefaultToString,
         timeout_ms: Number.isFinite(timeoutVal) && timeoutVal > 0 ? timeoutVal : undefined,
       });
       if (!mountedRef.current) return;
       setActiveEnvelope(env);
-      setSnRunResult(env.data ?? null);
-      setSnCompileResult(env.data?.compile ?? null);
+      setSnippetRunResult(env.data ?? null);
+      setCompileResult(env.data?.compile ?? null);
+      if (env.data?.compile?.artifact_id) {
+        setCompiledSourceKey(currentSourceKey);
+      }
       if (env.status === 'error' && env.error_message) {
         setErrorBanner(env.error_message);
       }
@@ -441,314 +577,824 @@ export const JavaExecView: React.FC<Props> = ({
         setRunningPluginId(null);
       }
     }
+  }, [
+    argsText,
+    codeSource,
+    codeSourceFileName,
+    controlsDisabled,
+    currentSourceKey,
+    historyFilter,
+    loadHistory,
+    locale,
+    methodName,
+    onCacheSummaryChange,
+    parsedParams.error,
+    parsedParams.params,
+    resolvedParent.spec,
+    site.id,
+    t,
+    targetRelease,
+    timeoutMS,
+  ]);
+
+  const handleRunBytecode = useCallback(async () => {
+    if (controlsDisabled) return;
+    if (!bcPayload.trim() && !bcPrefill?.artifactId) return;
+    if (!resolvedParent.spec) return;
+    setErrorBanner(null);
+    setInfoNotice(null);
+    setRunningPluginId('java.bytecode');
+    setRunningStartedAt(Date.now());
+    try {
+      const timeoutVal = Number.parseInt(timeoutMS, 10);
+      const env = await api.runJavaBytecode(site.id, {
+        class_bytes_b64: bcEncoding === 'b64' && bcPayload.trim() ? bcPayload.trim() : undefined,
+        class_bytes_hex: bcEncoding === 'hex' && bcPayload.trim() ? bcPayload.trim() : undefined,
+        artifact_id: !bcPayload.trim() && bcPrefill ? bcPrefill.artifactId : undefined,
+        artifact_class_name: !bcPayload.trim() && bcPrefill ? bcPrefill.className : undefined,
+        class_name: bcClassName.trim() || undefined,
+        method: methodName.trim() || undefined,
+        args: argsText.length > 0 ? argsText : undefined,
+        parent: resolvedParent.spec,
+        timeout_ms: Number.isFinite(timeoutVal) && timeoutVal > 0 ? timeoutVal : undefined,
+      });
+      if (!mountedRef.current) return;
+      setActiveEnvelope(env);
+      setBytecodeRunResult(env.data ?? null);
+      if (env.status === 'error' && env.error_message) {
+        setErrorBanner(env.error_message);
+      }
+      onCacheSummaryChange?.();
+      void loadHistory(historyFilter);
+    } catch (err) {
+      if (mountedRef.current) {
+        setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setRunningPluginId(null);
+      }
+    }
+  }, [
+    argsText,
+    bcClassName,
+    bcEncoding,
+    bcPayload,
+    bcPrefill,
+    controlsDisabled,
+    historyFilter,
+    loadHistory,
+    locale,
+    methodName,
+    onCacheSummaryChange,
+    resolvedParent.spec,
+    site.id,
+    timeoutMS,
+  ]);
+
+  const handleMountMemoryJar = useCallback(async () => {
+    if (controlsDisabled || !codeSource.trim()) return;
+    setMountingJar(true);
+    setErrorBanner(null);
+    setInfoNotice(null);
+    try {
+      const canReuseArtifact =
+        Boolean(snippetArtifact?.artifactId) && compiledSourceKey === currentSourceKey;
+      let targetArtifactId = canReuseArtifact ? (snippetArtifact?.artifactId ?? '') : '';
+      let targetPrimary = canReuseArtifact ? (snippetArtifact?.primaryClass ?? '') : '';
+      if (!targetArtifactId) {
+        const compiled = await handleCompileSource();
+        if (!mountedRef.current || !compiled?.artifact_id) return;
+        targetArtifactId = compiled.artifact_id;
+        targetPrimary = compiled.primary_class ?? compiled.classes[0]?.class_name ?? 'snippet';
+      }
+      const jarLabel = `${targetPrimary.split('.').pop() || 'snippet'}.jar`;
+      const jarParent =
+        parentMode === 'jars' && effectiveSelectedJarIds.length > 0
+          ? { kind: 'jars' as const, jar_ids: effectiveSelectedJarIds }
+          : parentMode === 'loader' && parentLoaderId.trim()
+            ? { kind: 'loader' as const, loader_id: parentLoaderId.trim() }
+            : parentMode === 'system'
+              ? { kind: 'target_system' as const }
+              : parentMode === 'tccl'
+                ? { kind: 'target_tccl' as const }
+                : { kind: 'jdk_only' as const };
+      const env = await api.javaExecJARLoad(site.id, {
+        action: 'load_memory',
+        artifact_id: targetArtifactId,
+        label: jarLabel,
+        parent: jarParent,
+      });
+      if (!mountedRef.current) return;
+      setActiveEnvelope(env);
+      if (env.status === 'ok') {
+        const jid = typeof env.data?.jar_id === 'string' ? env.data.jar_id : jarLabel;
+        if (snippetArtifact) {
+          setStagedJarArtifact(snippetArtifact);
+        }
+        setInfoNotice({
+          message: t('je.mounted_jar_notice', { jarId: jid, label: jarLabel }),
+          openJarTab: true,
+        });
+        await refreshJarHandlesSilent();
+      } else {
+        setErrorBanner(`${env.error_code}: ${env.error_message}`);
+      }
+      onCacheSummaryChange?.();
+      void loadHistory(historyFilter);
+    } catch (err) {
+      if (mountedRef.current) {
+        setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+      }
+    } finally {
+      if (mountedRef.current) {
+        setMountingJar(false);
+      }
+    }
+  }, [
+    codeSource,
+    compiledSourceKey,
+    controlsDisabled,
+    currentSourceKey,
+    effectiveSelectedJarIds,
+    handleCompileSource,
+    historyFilter,
+    loadHistory,
+    locale,
+    onCacheSummaryChange,
+    parentLoaderId,
+    parentMode,
+    refreshJarHandlesSilent,
+    site.id,
+    snippetArtifact,
+    t,
+  ]);
+
+  const handlePrimaryExecute = useCallback(() => {
+    if (codeMode === 'source') {
+      void handleRunSource();
+    } else {
+      void handleRunBytecode();
+    }
+  }, [codeMode, handleRunBytecode, handleRunSource]);
+
+  const handleEditorKeyDown = (e: React.KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      handlePrimaryExecute();
+    }
   };
 
-  const handleDownloadArtifact = async (artifact: SnippetHandoffArtifact) => {
+  const handleDownloadArtifact = async (artifact: SnippetHandoffArtifact, className?: string) => {
     try {
-      const simple = artifact.primaryClass.split('.').pop() || 'snippet';
-      const fallback = artifact.classes.length > 1 ? `${simple}.jar` : `${simple}.class`;
-      await api.downloadJavaExecArtifact(site.id, artifact.artifactId, fallback);
+      const simple = (className ?? artifact.primaryClass).split('.').pop() || 'snippet';
+      const fallback =
+        className || artifact.classes.length === 1 ? `${simple}.class` : `${simple}.jar`;
+      await api.downloadJavaExecArtifact(site.id, artifact.artifactId, fallback, className);
     } catch (err) {
       setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
     }
   };
 
-  const handleSendToBytecode = () => {
+  const handleInspectInBytecode = () => {
     if (!snippetArtifact || !canSendSnippetToBytecode(snippetArtifact)) return;
     setBcEncoding('b64');
     setBcPayload(snippetArtifact.singleClassBytesB64 ?? '');
     setBcHeader(null);
     setBcClassName(snippetArtifact.primaryClass);
-    setBcMethod('toString');
     setBcFileLabel(`${snippetArtifact.primaryClass}.class`);
     setBcPrefill({
       artifactId: snippetArtifact.artifactId,
       className: snippetArtifact.primaryClass,
     });
-    selectPanel('bytecode');
+    setCodeMode('bytecode');
   };
 
-  const handleStageInJar = () => {
-    if (!snippetArtifact || !shouldStageSnippetInJar(snippetArtifact)) return;
-    setStagedJarArtifact(snippetArtifact);
-    selectPanel('jar');
-  };
-
-  const clearPendingSubAction = useCallback(() => {
-    setPendingSubAction(null);
-  }, []);
-
-  const activeCompile = snRunResult?.compile ?? snCompileResult;
-  const recommendedRel = probeData?.recommended_target_release ?? 8;
-  const selectedHistory = useMemo(
-    () => historyEntries.find((e) => e.id === selectedHistoryId) ?? historyEntries[0] ?? null,
-    [historyEntries, selectedHistoryId]
+  const handleConstructJarCallInCode = useCallback(
+    (jarId: string, className: string) => {
+      setCodeMode('source');
+      setParentMode('jars');
+      setSelectedJarIds([jarId]);
+      setManualJarIds('');
+      setCodeSource(buildJarCallTemplate(className));
+      setEnvOpen(true);
+      setInfoNotice(null);
+      selectPanel('code');
+    },
+    [selectPanel]
   );
 
-  // Consume one-shot initial action hint and immediately clean the URL query param
-  const actionHandledRef = useRef(false);
-  useEffect(() => {
-    if (!initialAction) {
-      actionHandledRef.current = false;
-      return;
+  const handleCopyText = async (key: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        if (mountedRef.current) {
+          setCopiedKey((prev) => (prev === key ? null : prev));
+        }
+      }, 1400);
+    } catch {
+      // ignore clipboard errors
     }
-    if (actionHandledRef.current) return;
-    actionHandledRef.current = true;
+  };
 
-    const resolved = resolveJavaExecInitialAction(panel, initialAction);
-    if (resolved.targetPanel !== panel) {
-      setPanel(resolved.targetPanel);
-    }
-    onPanelChange?.(resolved.targetPanel, undefined);
+  const handleRefillHistory = useCallback(
+    (item: JavaWorkbenchHistoryItem) => {
+      const entry = historyEntries.find((e) => e.id === item.id);
+      const mapped = mapHistoryEntryToRefill(entry);
+      if (!mapped) return;
+      setErrorBanner(null);
+      if (mapped.kind === 'code_source') {
+        selectPanel('code');
+        setCodeMode('source');
+        setCodeSource(mapped.source);
+        setMethodName(mapped.method);
+        setArgsText(mapped.argsText);
+        setParamsText(mapped.paramsText);
+        setTargetRelease(mapped.targetRelease);
+        setTimeoutMS(mapped.timeoutMs);
+        setParentMode(mapped.parent.mode);
+        setSelectedJarIds(mapped.parent.jarIds);
+        setManualJarIds('');
+        setParentLoaderId(mapped.parent.loaderId);
+      } else if (mapped.kind === 'code_bytecode') {
+        selectPanel('code');
+        setCodeMode('bytecode');
+        setBcClassName(mapped.className);
+        setMethodName(mapped.method);
+        setArgsText(mapped.argsText);
+        setTimeoutMS(mapped.timeoutMs);
+        setParentMode(mapped.parent.mode);
+        setSelectedJarIds(mapped.parent.jarIds);
+        setManualJarIds('');
+        setParentLoaderId(mapped.parent.loaderId);
+        if (mapped.classBytesB64) {
+          setBcEncoding('b64');
+          setBcPayload(mapped.classBytesB64);
+          setBcHeader(null);
+        } else if (mapped.classBytesHex) {
+          setBcEncoding('hex');
+          setBcPayload(mapped.classBytesHex);
+          setBcHeader(null);
+        }
+        setBcPrefill(
+          mapped.artifactId
+            ? { artifactId: mapped.artifactId, className: mapped.className || 'Snippet' }
+            : null
+        );
+      } else if (mapped.kind === 'jar_invoke') {
+        selectPanel('jar');
+        setJarInvokePrefill({
+          nonce: Date.now(),
+          jarId: mapped.jarId,
+          className: mapped.className,
+          method: mapped.method,
+        });
+      } else if (mapped.kind === 'native_shellcode') {
+        selectPanel('native');
+        setNativeSubTab('shellcode');
+        setNativePrefill({
+          nonce: Date.now(),
+          mode: 'shellcode',
+          declaredOs: mapped.declaredOs,
+          declaredArch: mapped.declaredArch,
+          declaredBits: mapped.declaredBits,
+          executionMode: mapped.executionMode,
+          payloadPath: mapped.payloadPath,
+          argText: mapped.argText,
+        });
+      } else if (mapped.kind === 'native_pe') {
+        selectPanel('native');
+        setNativeSubTab('pe');
+        setNativePrefill({
+          nonce: Date.now(),
+          mode: 'pe',
+          payloadPath: mapped.payloadPath,
+          exportName: mapped.exportName,
+          argText: mapped.argText,
+        });
+      }
+      setInfoNotice({ message: t('je.history_refilled', { id: item.id }) });
+    },
+    [historyEntries, selectPanel, t]
+  );
 
-    if (offlineCachedMode || !resolved.kind) return;
-    if (resolved.kind === 'probe') {
-      void handleProbe();
+  // Runtime summary pills (compact single-line strip)
+  const recommendedRel = probeData?.recommended_target_release ?? 8;
+  const capabilityEntries = useMemo(
+    () => Object.entries(probeData?.capabilities ?? {}),
+    [probeData?.capabilities]
+  );
+  const readyCapCount = useMemo(
+    () => capabilityEntries.filter(([, enabled]) => enabled).length,
+    [capabilityEntries]
+  );
+
+  const summaryPills = useMemo<JavaWorkbenchSummaryPill[]>(() => {
+    const pills: JavaWorkbenchSummaryPill[] = [];
+    if (probeData?.java_version) {
+      pills.push({
+        id: 'jdk',
+        label: t('je.summary_target', {
+          version: probeData.java_version,
+          release: String(probeData.recommended_target_release || recommendedRel),
+        }),
+        variant: 'secondary',
+        mono: true,
+        testId: 'java-exec-summary-jdk',
+      });
     } else {
-      setPendingSubAction(resolved.kind);
+      pills.push({
+        id: 'jdk',
+        label: t('je.not_probed_short'),
+        variant: 'outline',
+      });
     }
-  }, [handleProbe, initialAction, offlineCachedMode, onPanelChange, panel]);
+    if (probeData?.os_name) {
+      pills.push({
+        id: 'os',
+        label: `${probeData.os_name}/${probeData.os_arch}${
+          probeData.bits ? ` (${t('je.arch_bits', { bits: probeData.bits })})` : ''
+        }`,
+        variant: 'outline',
+        mono: true,
+      });
+    }
+    if (probeData) {
+      pills.push({
+        id: 'jars',
+        label: `${t('je.summary_jars')}: ${String(Math.max(probeData.active_jars, jarHandles.length))}`,
+        variant: 'secondary',
+        testId: 'java-exec-summary-jars',
+      });
+      pills.push({
+        id: 'jna',
+        label: `${t('je.summary_jna')}: ${probeData.jna_status || '-'}`,
+        variant: 'outline',
+        mono: true,
+        testId: 'java-exec-summary-jna',
+      });
+      if (capabilityEntries.length > 0) {
+        pills.push({
+          id: 'caps',
+          label: t('je.summary_caps', {
+            ready: String(readyCapCount),
+            total: String(capabilityEntries.length),
+          }),
+          variant: 'outline',
+          mono: true,
+        });
+      }
+      if (probeData.staging_noexec === '1' || probeData.staging_noexec === 'true') {
+        pills.push({
+          id: 'noexec',
+          label: t('je.noexec_warning'),
+          variant: 'destructive',
+          testId: 'java-exec-summary-noexec',
+        });
+      }
+    }
+    return pills;
+  }, [capabilityEntries.length, jarHandles.length, probeData, readyCapCount, recommendedRel, t]);
+
+  const detailsContent = useMemo(() => {
+    if (!probeData) {
+      return <p className="text-xs text-muted-foreground">{t('je.details_empty')}</p>;
+    }
+    return (
+      <div className="flex flex-col gap-3">
+        <PropertyList>
+          <PropertyItem label={t('je.summary_host')} valueClassName="font-mono break-all">
+            <span data-testid="java-exec-summary-host">{probeData.host_id || '-'}</span>
+          </PropertyItem>
+          <PropertyItem label={t('je.details_pid')} valueClassName="font-mono">
+            {probeData.pid || '-'}
+          </PropertyItem>
+          <PropertyItem label={t('je.details_class_ver')} valueClassName="font-mono">
+            {probeData.class_version || '-'} ({probeData.class_major || '?'})
+          </PropertyItem>
+          <PropertyItem label={t('je.details_vm')} valueClassName="break-words">
+            {probeData.java_vm_name || probeData.java_vendor || '-'}
+          </PropertyItem>
+          {probeData.java_home && (
+            <PropertyItem label={t('je.details_java_home')} valueClassName="font-mono break-all">
+              {probeData.java_home}
+            </PropertyItem>
+          )}
+          <PropertyItem label={t('je.details_compiler')} valueClassName="font-mono">
+            {probeData.compiler.available
+              ? t('je.compiler_ready', { engine: probeData.compiler.engine.toUpperCase() })
+              : t('je.compiler_unavailable')}
+          </PropertyItem>
+          {probeData.compiler.supported_releases.length > 0 && (
+            <PropertyItem label={t('je.details_supported_releases')} valueClassName="font-mono">
+              {probeData.compiler.supported_releases.join(', ')}
+            </PropertyItem>
+          )}
+          <PropertyItem label={t('je.summary_helper')}>
+            <span data-testid="java-exec-summary-helper">
+              {probeData.helper_available ? t('je.helper_ready') : t('je.helper_na')}
+            </span>
+          </PropertyItem>
+          <PropertyItem label={t('je.summary_uploads')} valueClassName="font-mono">
+            <span data-testid="java-exec-summary-uploads">{String(probeData.active_uploads)}</span>
+          </PropertyItem>
+          {probeData.staging_dir && (
+            <PropertyItem label={t('je.details_staging_dir')} valueClassName="font-mono break-all">
+              {probeData.staging_dir} (
+              {probeData.staging_writable ? t('je.meta_mode_rw') : t('je.meta_mode_ro')})
+            </PropertyItem>
+          )}
+          <PropertyItem label={t('je.details_noexec')} valueClassName="font-mono">
+            {probeData.staging_noexec || '-'}
+          </PropertyItem>
+          {probeData.tmp_dir && (
+            <PropertyItem label={t('je.details_tmp_dir')} valueClassName="font-mono break-all">
+              {probeData.tmp_dir}
+            </PropertyItem>
+          )}
+          {probeData.work_dir && (
+            <PropertyItem label={t('je.details_work_dir')} valueClassName="font-mono break-all">
+              {probeData.work_dir}
+            </PropertyItem>
+          )}
+        </PropertyList>
+
+        {capabilityEntries.length > 0 && (
+          <div className="flex flex-col gap-1 border-t border-border pt-2">
+            <span className="text-2xs font-semibold text-foreground">
+              {t('je.details_capabilities', {
+                ready: String(readyCapCount),
+                total: String(capabilityEntries.length),
+              })}
+            </span>
+            <div className="grid grid-cols-1 gap-1">
+              {capabilityEntries.map(([capKey, enabled]) => (
+                <div
+                  key={capKey}
+                  className="flex items-center justify-between gap-2 rounded-sm bg-muted/40 px-2 py-1 font-mono text-3xs"
+                >
+                  <span className="truncate text-foreground">{capKey}</span>
+                  <Badge variant={enabled ? 'secondary' : 'outline'} className="text-3xs">
+                    <span className="truncate">{enabled ? 'ON' : 'OFF'}</span>
+                  </Badge>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }, [capabilityEntries, probeData, readyCapCount, t]);
+
+  const navTabs = useMemo<JavaWorkbenchNavTab<JavaExecPanelId>[]>(
+    () => [
+      {
+        id: 'code',
+        label: t('je.tab_code'),
+        icon: CodeIcon,
+        testId: 'java-exec-tab-code',
+      },
+      {
+        id: 'jar',
+        label: t('je.tab_jar'),
+        icon: Layers01Icon,
+        badge: jarHandles.length > 0 ? jarHandles.length : undefined,
+        testId: 'java-exec-tab-jar',
+      },
+      {
+        id: 'native',
+        label: t('je.tab_native'),
+        icon: Wrench01Icon,
+        testId: 'java-exec-tab-native',
+      },
+    ],
+    [jarHandles.length, t]
+  );
+
+  const historyItems = useMemo<JavaWorkbenchHistoryItem[]>(
+    () =>
+      historyEntries.map((entry) => {
+        const src = classifyJavaExecSource(entry.source);
+        return {
+          id: entry.id,
+          createdAt: entry.created_at,
+          status: entry.status,
+          panel: entry.panel,
+          action: entry.action,
+          sourceLabel: src.label,
+          sourceVariant: src.variant,
+          summary: entry.target_summary || entry.plugin_id || entry.id,
+          pluginId: entry.plugin_id,
+          layerId: entry.layer_id,
+          runId: entry.run_id,
+          hostId: entry.host_id,
+          durationMs: entry.duration_ms,
+          cacheHit: entry.cache_hit,
+          truncated: entry.truncated,
+          errorCode: entry.error_code,
+          errorMessage: entry.error_message,
+          logs: entry.response?.logs,
+          request: entry.request,
+          response: entry.response,
+          canRefill: Boolean(mapHistoryEntryToRefill(entry)),
+        };
+      }),
+    [historyEntries]
+  );
+
+  const historyFilters = useMemo(
+    () => [
+      { value: 'all', label: t('je.history_filter_all') },
+      { value: 'snippet', label: t('je.panel_snippet') },
+      { value: 'bytecode', label: t('je.panel_bytecode') },
+      { value: 'jar', label: t('je.panel_jar') },
+      { value: 'jna', label: t('je.panel_jna') },
+      { value: 'native', label: t('je.panel_native') },
+      { value: 'probe', label: t('je.panel_probe') },
+    ],
+    [t]
+  );
+
+  const shellLabels = useMemo(
+    () => ({
+      detailsBtn: t('je.details_btn'),
+      detailsTitle: t('je.details_title'),
+      probeBtn: t('je.probe_btn'),
+      probingBtn: t('je.probing'),
+      historyBtn: t('je.history_drawer_btn'),
+      historyDrawerTitle: t('je.history_drawer_title'),
+      historyClose: t('je.history_close'),
+      historyRefresh: t('je.history_refresh'),
+      historyReadonlyNote: t('je.history_readonly_note'),
+      historyEmpty: t('je.history_empty'),
+      historyRefillBtn: t('je.history_refill_btn'),
+      historyTabTimeline: t('je.history_tab_timeline'),
+      historyTabActiveLogs: t('je.history_tab_active_logs'),
+      historyRequestJson: t('je.history_request_json'),
+      historyResponseJson: t('je.history_response_json'),
+      historyNoActiveLogs: t('je.history_no_active_logs'),
+      cacheHitLabel: t('je.status_hit'),
+      cacheMissLabel: t('je.status_miss'),
+      truncatedLabel: t('je.truncated_badge'),
+      offlineBanner: t('je.cached_readonly'),
+      dismissError: t('je.dismiss_error'),
+    }),
+    [t]
+  );
+
+  const activeCompile = snippetRunResult?.compile ?? compileResult;
+  const parentSummaryLabel = useMemo(() => {
+    switch (parentMode) {
+      case 'tccl':
+        return t('je.parent_tccl_short');
+      case 'system':
+        return t('je.parent_system_short');
+      case 'jdk_only':
+        return t('je.parent_jdk_only_short');
+      case 'jars':
+        return t('je.parent_selected_jars', { count: String(effectiveSelectedJarIds.length) });
+      case 'loader':
+        return parentLoaderId.trim()
+          ? t('je.parent_loader_id_tab')
+          : `${t('je.parent_loader_id_tab')}*`;
+    }
+  }, [effectiveSelectedJarIds.length, parentLoaderId, parentMode, t]);
+
+  const activeRunOutput = useMemo(() => {
+    if (codeMode === 'source' && snippetRunResult) {
+      return {
+        className: snippetRunResult.class_name,
+        method: snippetRunResult.method,
+        parentKind: snippetRunResult.parent_kind,
+        result: snippetRunResult.result,
+        stdout: snippetRunResult.stdout || snippetRunResult.buffered_output || '',
+        stderr: snippetRunResult.stderr || '',
+        exceptionClass: snippetRunResult.exception_class,
+        exceptionMessage: snippetRunResult.exception_message,
+        stackTrace: snippetRunResult.stack_trace,
+        timedOut: snippetRunResult.timed_out,
+        truncated: snippetRunResult.truncated,
+        chunkedUpload: false,
+      };
+    }
+    if (codeMode === 'bytecode' && bytecodeRunResult) {
+      return {
+        className: bytecodeRunResult.class_name,
+        method: bytecodeRunResult.method,
+        parentKind: bytecodeRunResult.parent_kind,
+        result: bytecodeRunResult.result,
+        stdout: bytecodeRunResult.stdout || '',
+        stderr: bytecodeRunResult.stderr || '',
+        exceptionClass: bytecodeRunResult.exception_class,
+        exceptionMessage: bytecodeRunResult.exception_message,
+        stackTrace: bytecodeRunResult.stack_trace,
+        timedOut: false,
+        truncated: bytecodeRunResult.truncated,
+        chunkedUpload: bytecodeRunResult.chunked_upload,
+      };
+    }
+    return null;
+  }, [bytecodeRunResult, codeMode, snippetRunResult]);
+
+  const canRunCurrent =
+    codeMode === 'source'
+      ? !controlsDisabled &&
+        Boolean(codeSource.trim()) &&
+        !resolvedParent.error &&
+        !parsedParams.error
+      : !controlsDisabled &&
+        Boolean(bcPayload.trim() || bcPrefill?.artifactId) &&
+        !resolvedParent.error;
+
+  const footerStrip = activeEnvelope ? (
+    <section
+      data-testid="java-exec-status-strip"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-2 font-mono text-2xs text-muted-foreground"
+    >
+      <div className="flex flex-wrap items-center gap-3">
+        <span>
+          {t('je.status_plugin')}:{' '}
+          <strong className="text-foreground">
+            {activeEnvelope.plugin_id}@{activeEnvelope.plugin_ver}
+          </strong>
+        </span>
+        {activeEnvelope.layer_id && (
+          <span>
+            {t('je.status_layer')}: {activeEnvelope.layer_id}
+          </span>
+        )}
+        {activeEnvelope.run_id && (
+          <span>
+            {t('je.status_run')}: {activeEnvelope.run_id}
+          </span>
+        )}
+        {activeEnvelope.host_id && (
+          <span>
+            {t('je.status_host')}: {activeEnvelope.host_id}
+          </span>
+        )}
+        <span>
+          {t('je.status_cache')}:{' '}
+          {activeEnvelope.cache_hit ? t('je.status_hit') : t('je.status_miss')}
+        </span>
+        <span>
+          {t('je.status_duration')}: {activeEnvelope.duration_ms}ms
+        </span>
+        {activeEnvelope.truncated && (
+          <Badge variant="destructive" className="text-3xs">
+            <span className="truncate">{t('je.truncated_badge')}</span>
+          </Badge>
+        )}
+      </div>
+      {activeEnvelope.logs && activeEnvelope.logs.length > 0 && (
+        <Button type="button" size="xs" variant="ghost" onClick={() => setHistoryOpen(true)}>
+          {t('je.history_view_logs_btn', { count: String(activeEnvelope.logs.length) })}
+        </Button>
+      )}
+    </section>
+  ) : null;
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col gap-3 p-4" data-testid="java-exec-view">
-      {/* Top Runtime Summary Bar */}
-      <section className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <h2 className="text-sm font-semibold text-foreground">{t('je.title')}</h2>
-            {probeData?.java_version ? (
-              <Badge variant="secondary" className="font-mono text-2xs">
-                <span className="truncate">
-                  {t('je.java_ver_badge', {
-                    version: probeData.java_version,
-                    major: String(probeData.class_major || '?'),
-                  })}
-                </span>
-              </Badge>
-            ) : (
-              <Badge variant="outline" className="text-2xs">
-                <span className="truncate">{t('je.not_probed')}</span>
-              </Badge>
-            )}
-            {probeData?.os_name && (
-              <Badge variant="outline" className="font-mono text-2xs">
-                <span className="truncate">
-                  {probeData.os_name}/{probeData.os_arch}
-                  {probeData.bits ? ` (${t('je.arch_bits', { bits: probeData.bits })})` : ''}
-                </span>
-              </Badge>
-            )}
-            {probeData && (
-              <Badge
-                variant={probeData.compiler.available ? 'secondary' : 'destructive'}
-                className="text-2xs"
-              >
-                <span className="truncate">
-                  {probeData.compiler.available
-                    ? t('je.compiler_ready', { engine: probeData.compiler.engine.toUpperCase() })
-                    : t('je.compiler_unavailable')}
-                </span>
-              </Badge>
-            )}
-            {probeData && (
-              <>
-                <Badge
+    <>
+      <JavaWorkbenchShell<JavaExecPanelId>
+        testId="java-exec-view"
+        title={t('je.title')}
+        summaryPills={summaryPills}
+        detailsContent={detailsContent}
+        detailsTestId="java-exec-details-btn"
+        probing={probing}
+        probeDisabled={offlineCachedMode || probing}
+        onProbe={() => void handleProbe(false)}
+        probeTestId="java-exec-probe-btn"
+        tabs={navTabs}
+        activeTab={panel}
+        onTabChange={(next) => selectPanel(next)}
+        offlineCachedMode={offlineCachedMode}
+        offlineBannerTestId="java-exec-offline-banner"
+        errorBanner={errorBanner}
+        errorBannerTestId="java-exec-error-banner"
+        onDismissError={() => setErrorBanner(null)}
+        liveRun={
+          runningPluginId ? { pluginId: runningPluginId, startedAtMs: runningStartedAt } : null
+        }
+        historyOpen={historyOpen}
+        onHistoryOpenChange={setHistoryOpen}
+        historyToggleTestId="java-exec-history-toggle-btn"
+        historyPanelTestId="java-exec-history-panel"
+        historyListTestId="java-exec-history-list"
+        historyDetailTestId="java-exec-history-detail"
+        historyItems={historyItems}
+        historyLoading={historyLoading}
+        historyFilter={historyFilter}
+        historyFilters={historyFilters}
+        onHistoryFilterChange={setHistoryFilter}
+        onRefreshHistory={() => void loadHistory(historyFilter)}
+        selectedHistoryId={selectedHistoryId}
+        onSelectHistoryId={setSelectedHistoryId}
+        onRefillHistoryItem={handleRefillHistory}
+        activeRunLogs={
+          activeEnvelope?.logs
+            ? {
+                logs: activeEnvelope.logs,
+                status: activeEnvelope.status === 'ok' ? 'success' : 'error',
+                runId: activeEnvelope.run_id,
+              }
+            : null
+        }
+        footerStrip={footerStrip}
+        labels={shellLabels}
+      >
+        {infoNotice && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-status-ok-border bg-status-ok-subtle px-3 py-2 text-xs text-status-ok-fg">
+            <div className="flex items-center gap-2">
+              <HugeiconsIcon
+                icon={CheckmarkCircle02Icon}
+                strokeWidth={2}
+                className="size-4 shrink-0"
+              />
+              <span>{infoNotice.message}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {infoNotice.openJarTab && (
+                <Button
+                  type="button"
+                  size="xs"
                   variant="outline"
-                  className="font-mono text-2xs"
-                  data-testid="java-exec-summary-host"
+                  onClick={() => selectPanel('jar')}
                 >
-                  <span className="truncate">
-                    {t('je.summary_host')}: {probeData.host_id || '-'}
-                  </span>
-                </Badge>
-                <Badge
-                  variant="outline"
-                  className="font-mono text-2xs"
-                  data-testid="java-exec-summary-jna"
-                >
-                  <span className="truncate">
-                    {t('je.summary_jna')}: {probeData.jna_status || '-'}
-                  </span>
-                </Badge>
-                <Badge
-                  variant="secondary"
-                  className="text-2xs"
-                  data-testid="java-exec-summary-jars"
-                >
-                  <span className="truncate">
-                    {t('je.summary_jars')}:{' '}
-                    {String(Math.max(probeData.active_jars, jarHandles.length))}
-                  </span>
-                </Badge>
-                <Badge
-                  variant="outline"
-                  className="font-mono text-2xs"
-                  data-testid="java-exec-summary-uploads"
-                >
-                  <span className="truncate">
-                    {t('je.summary_uploads')}: {String(probeData.active_uploads)}
-                  </span>
-                </Badge>
-                <Badge
-                  variant={probeData.helper_available ? 'secondary' : 'outline'}
-                  className="text-2xs"
-                  data-testid="java-exec-summary-helper"
-                >
-                  <span className="truncate">
-                    {t('je.summary_helper')}:{' '}
-                    {probeData.helper_available ? t('je.helper_ready') : t('je.helper_na')}
-                  </span>
-                </Badge>
-              </>
-            )}
-            {(probeData?.staging_noexec === '1' || probeData?.staging_noexec === 'true') && (
-              <Badge
-                variant="destructive"
-                className="text-2xs"
-                data-testid="java-exec-summary-noexec"
-              >
-                <span className="truncate">{t('je.noexec_warning')}</span>
-              </Badge>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={controlsDisabled}
-              onClick={handleProbe}
-              data-testid="java-exec-probe-btn"
-            >
-              {probing ? (
-                <Spinner data-icon="inline-start" />
-              ) : (
-                <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                  {t('je.open_jar_tab')}
+                </Button>
               )}
-              {probing ? t('je.probing') : t('je.probe_btn')}
-            </Button>
-          </div>
-        </div>
-        {offlineCachedMode && (
-          <div
-            data-testid="java-exec-offline-banner"
-            className="flex items-center gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
-          >
-            <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} className="size-4 shrink-0" />
-            <span>{t('je.cached_readonly')}</span>
+              <Button type="button" size="xs" variant="ghost" onClick={() => setInfoNotice(null)}>
+                {t('je.dismiss_error')}
+              </Button>
+            </div>
           </div>
         )}
-        {probeData?.tmp_dir && (
-          <div className="flex flex-wrap items-center gap-4 font-mono text-2xs text-muted-foreground">
-            <span>{t('je.meta_tmpdir', { path: probeData.tmp_dir })}</span>
-            {probeData.staging_dir && (
-              <span>
-                {t('je.meta_staging', {
-                  path: probeData.staging_dir,
-                  mode: probeData.staging_writable ? t('je.meta_mode_rw') : t('je.meta_mode_ro'),
-                })}
-              </span>
-            )}
-            {probeData.host_id && <span>{t('je.meta_host', { id: probeData.host_id })}</span>}
-          </div>
-        )}
-      </section>
 
-      {errorBanner && (
-        <div
-          role="alert"
-          data-testid="java-exec-error-banner"
-          className="flex items-start justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
-        >
-          <span className="break-words">{errorBanner}</span>
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-label={t('je.dismiss_error')}
-            onClick={() => setErrorBanner(null)}
-            className="shrink-0"
+        {/* MAIN VIEW 1: JAVA EXEC (MERGED SOURCE + BYTECODE) */}
+        {panel === 'code' && (
+          <section
+            className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+            data-testid="java-exec-code-panel"
+            onKeyDown={handleEditorKeyDown}
+            onDragOver={(e) => {
+              e.preventDefault();
+              if (!controlsDisabled) setCodeDragActive(true);
+            }}
+            onDragLeave={() => setCodeDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setCodeDragActive(false);
+              if (controlsDisabled) return;
+              const file = e.dataTransfer.files?.[0];
+              if (file) void handleCodeFileLoaded(file);
+            }}
           >
-            {t('je.dismiss_error')}
-          </Button>
-        </div>
-      )}
-
-      {/* Main Split Workbench */}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 md:flex-row">
-        {/* Secondary Sidebar */}
-        <aside
-          aria-label={t('je.title')}
-          className="flex shrink-0 flex-row gap-1 rounded-xl border border-border bg-card p-2 md:w-44 md:flex-col"
-        >
-          <ScrollArea
-            orientation="horizontal"
-            variant="compact"
-            className="min-w-0 flex-1 md:hidden"
-            viewportClassName="flex flex-row gap-1"
-          >
-            {PANEL_ITEMS.map((item) => {
-              const active = panel === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-testid={`java-exec-mobile-panel-${item.id}`}
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => selectPanel(item.id)}
-                  className={cn(
-                    'flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-medium transition-colors',
-                    active ? 'bg-primary text-primary-foreground' : 'text-foreground hover:bg-muted'
-                  )}
+            {/* Editor Header: Inline Source/Bytecode Switch + File Import */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <SegmentedControl
+                  size="sm"
+                  value={codeMode}
+                  disabled={controlsDisabled}
+                  onValueChange={(v) => setCodeMode(v === 'bytecode' ? 'bytecode' : 'source')}
                 >
-                  <HugeiconsIcon icon={item.icon} strokeWidth={2} className="size-4 shrink-0" />
-                  <span className="truncate">{t(item.labelKey)}</span>
-                </button>
-              );
-            })}
-          </ScrollArea>
-          <div className="hidden md:flex md:flex-col md:gap-1">
-            {PANEL_ITEMS.map((item) => {
-              const active = panel === item.id;
-              return (
-                <button
-                  key={item.id}
+                  <SegmentedControlItem value="source" data-testid="java-exec-code-mode-source">
+                    {t('je.code_mode_source')}
+                  </SegmentedControlItem>
+                  <SegmentedControlItem value="bytecode" data-testid="java-exec-code-mode-bytecode">
+                    {t('je.code_mode_bytecode')}
+                  </SegmentedControlItem>
+                </SegmentedControl>
+
+                <input
+                  ref={codeFileInputRef}
+                  type="file"
+                  accept=".java,.class"
+                  className="hidden"
+                  disabled={controlsDisabled}
+                  onChange={handleCodeFileInputChange}
+                  data-testid="java-exec-code-file-input"
+                />
+                <Button
                   type="button"
-                  data-testid={`java-exec-panel-${item.id}`}
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => selectPanel(item.id)}
-                  className={cn(
-                    'flex items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-medium transition-colors',
-                    active ? 'bg-primary text-primary-foreground' : 'text-foreground hover:bg-muted'
-                  )}
+                  size="sm"
+                  variant="outline"
+                  disabled={controlsDisabled}
+                  onClick={() => codeFileInputRef.current?.click()}
                 >
-                  <HugeiconsIcon icon={item.icon} strokeWidth={2} className="size-4 shrink-0" />
-                  <span className="min-w-0 flex-1 truncate">{t(item.labelKey)}</span>
-                </button>
-              );
-            })}
-          </div>
-        </aside>
+                  <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
+                  {t('je.code_import_file')}
+                </Button>
 
-        {/* Active Panel Content */}
-        <ScrollArea className="min-h-0 min-w-0 flex-1" viewportClassName="flex flex-col gap-3 pb-4">
-          {runningPluginId && (
-            <PluginLiveRunStatus pluginId={runningPluginId} startedAtMs={runningStartedAt} />
-          )}
-
-          {/* BYTECODE PANEL */}
-          {panel === 'bytecode' && (
-            <form
-              onSubmit={handleRunBytecode}
-              className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
-              data-testid="java-exec-bytecode-form"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-foreground">
-                    {t('je.bytecode_heading', { label: t('je.panel_bytecode') })}
-                  </h3>
-                  <p className="text-xs text-muted-foreground">{t('je.bytecode_desc')}</p>
-                </div>
-                {estimatedBytecodeLen > 512 * 1024 && (
+                {codeMode === 'source' && codeSourceFileName && (
+                  <Badge variant="outline" className="font-mono text-2xs">
+                    <span className="truncate">{codeSourceFileName}</span>
+                  </Badge>
+                )}
+                {codeMode === 'bytecode' && estimatedBytecodeLen > 512 * 1024 && (
                   <Badge variant="secondary" className="font-mono text-2xs">
                     <span className="truncate">
                       {t('je.chunked_badge', { size: formatBytes(estimatedBytecodeLen) })}
@@ -757,87 +1403,99 @@ export const JavaExecView: React.FC<Props> = ({
                 )}
               </div>
 
-              {bcPrefill && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
-                  <span className="truncate font-mono">
-                    {t('je.prefilled_from_snippet', {
-                      artifactId: bcPrefill.artifactId,
-                      className: bcPrefill.className,
-                    })}
-                  </span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={controlsDisabled}
-                    onClick={() => setBcPrefill(null)}
-                  >
-                    {t('je.clear_prefill')}
-                  </Button>
-                </div>
+              <span className="text-2xs text-muted-foreground">{t('je.code_drop_hint')}</span>
+            </div>
+
+            {/* Editor Surface */}
+            <div
+              className={cn(
+                'flex flex-col gap-3 rounded-lg border p-3 transition-colors',
+                codeDragActive ? 'border-primary bg-primary/5' : 'border-border/70 bg-background/60'
               )}
-
-              <FieldGroup>
+            >
+              {codeMode === 'source' ? (
                 <Field>
-                  <FieldLabel htmlFor="je-bc-file">{t('je.class_file')}</FieldLabel>
-                  <Input
-                    id="je-bc-file"
-                    size="sm"
-                    type="file"
-                    accept=".class"
-                    disabled={controlsDisabled}
-                    onChange={handleBytecodeFileChange}
-                    data-testid="java-exec-bytecode-file"
-                  />
-                  {(bcFileLabel || derivedHeader) && (
-                    <FieldDescription className="font-mono text-2xs">
-                      {bcFileLabel ? `${bcFileLabel} · ` : ''}
-                      {derivedHeader
-                        ? derivedHeader.valid
-                          ? t('je.class_header_valid', {
-                              release: derivedHeader.javaRelease,
-                              major: String(derivedHeader.majorVersion),
-                            })
-                          : t('je.class_header_invalid_magic', {
-                              magic: derivedHeader.magic || '?',
-                            })
-                        : ''}
-                    </FieldDescription>
-                  )}
-                </Field>
-
-                <Field>
-                  <div className="flex items-center justify-between gap-2">
-                    <FieldLabel htmlFor="je-bc-payload">{t('je.class_bytes')}</FieldLabel>
-                    <SegmentedControl
-                      disabled={controlsDisabled}
-                      value={bcEncoding}
-                      onValueChange={(v) => setBcEncoding(v === 'hex' ? 'hex' : 'b64')}
-                    >
-                      <SegmentedControlItem value="b64">
-                        {t('je.encoding_b64')}
-                      </SegmentedControlItem>
-                      <SegmentedControlItem value="hex">
-                        {t('je.encoding_hex')}
-                      </SegmentedControlItem>
-                    </SegmentedControl>
-                  </div>
+                  <FieldLabel htmlFor="je-code-editor">{t('je.code_editor_label')}</FieldLabel>
                   <Textarea
-                    id="je-bc-payload"
-                    rows={4}
+                    id="je-code-editor"
+                    rows={12}
                     className="font-mono text-xs"
                     disabled={controlsDisabled}
-                    value={bcPayload}
-                    onChange={(e) => {
-                      setBcPayload(e.target.value);
-                      setBcHeader(null);
-                    }}
-                    placeholder={bcEncoding === 'hex' ? 'cafebabe00000034...' : 'yv66vgAAADQ...'}
-                    data-testid="java-exec-bytecode-payload"
+                    value={codeSource}
+                    onChange={(e) => setCodeSource(e.target.value)}
+                    placeholder={t('je.code_editor_ph')}
+                    data-testid="java-exec-code-editor"
                   />
                 </Field>
+              ) : (
+                <FieldGroup>
+                  {bcPrefill && (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+                      <span className="truncate font-mono">
+                        {t('je.prefilled_from_snippet', {
+                          artifactId: bcPrefill.artifactId,
+                          className: bcPrefill.className,
+                        })}
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={controlsDisabled}
+                        onClick={() => setBcPrefill(null)}
+                      >
+                        {t('je.clear_prefill')}
+                      </Button>
+                    </div>
+                  )}
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field>
+                    <div className="flex items-center justify-between gap-2">
+                      <FieldLabel htmlFor="je-bc-payload">{t('je.class_bytes')}</FieldLabel>
+                      <SegmentedControl
+                        size="sm"
+                        disabled={controlsDisabled}
+                        value={bcEncoding}
+                        onValueChange={(v) => setBcEncoding(v === 'hex' ? 'hex' : 'b64')}
+                      >
+                        <SegmentedControlItem value="b64">
+                          {t('je.encoding_b64')}
+                        </SegmentedControlItem>
+                        <SegmentedControlItem value="hex">
+                          {t('je.encoding_hex')}
+                        </SegmentedControlItem>
+                      </SegmentedControl>
+                    </div>
+                    <Textarea
+                      id="je-bc-payload"
+                      rows={6}
+                      className="font-mono text-xs"
+                      disabled={controlsDisabled}
+                      value={bcPayload}
+                      onChange={(e) => {
+                        setBcPayload(e.target.value);
+                        setBcHeader(null);
+                      }}
+                      placeholder={bcEncoding === 'hex' ? 'cafebabe00000034...' : 'yv66vgAAADQ...'}
+                      data-testid="java-exec-bytecode-payload"
+                    />
+                    {(bcFileLabel || derivedHeader) && (
+                      <FieldDescription className="font-mono text-2xs">
+                        {bcFileLabel ? `${bcFileLabel} · ` : ''}
+                        {derivedHeader
+                          ? derivedHeader.valid
+                            ? t('je.class_header_valid', {
+                                release: derivedHeader.javaRelease,
+                                major: String(derivedHeader.majorVersion),
+                              })
+                            : t('je.class_header_invalid_magic', {
+                                magic: derivedHeader.magic || '?',
+                              })
+                          : ''}
+                      </FieldDescription>
+                    )}
+                  </Field>
+
                   <Field>
                     <FieldLabel htmlFor="je-bc-class">{t('je.class_name')}</FieldLabel>
                     <Input
@@ -850,791 +1508,673 @@ export const JavaExecView: React.FC<Props> = ({
                       placeholder={t('je.class_name_ph')}
                     />
                   </Field>
-                  <Field>
-                    <FieldLabel htmlFor="je-bc-method">{t('je.method_name')}</FieldLabel>
-                    <Input
-                      id="je-bc-method"
-                      size="sm"
-                      className="font-mono"
-                      disabled={controlsDisabled}
-                      value={bcMethod}
-                      onChange={(e) => setBcMethod(e.target.value)}
-                      placeholder={t('je.method_ph')}
-                    />
-                  </Field>
-                </div>
+                </FieldGroup>
+              )}
+            </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel>{t('je.parent_loader')}</FieldLabel>
-                    <SegmentedControl
-                      disabled={controlsDisabled}
-                      value={bcParentKind}
-                      onValueChange={(v) =>
-                        setBcParentKind(
-                          v === 'jdk_only' ? 'jdk_only' : v === 'jar' ? 'jar' : 'tccl'
-                        )
-                      }
-                    >
-                      <SegmentedControlItem value="tccl">
-                        {t('je.parent_tccl')}
-                      </SegmentedControlItem>
-                      <SegmentedControlItem value="jdk_only">
-                        {t('je.parent_jdk_only')}
-                      </SegmentedControlItem>
-                      <SegmentedControlItem value="jar">
-                        {t('je.parent_jar_short')}
-                      </SegmentedControlItem>
-                    </SegmentedControl>
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="je-bc-timeout">{t('je.timeout_ms')}</FieldLabel>
-                    <Input
-                      id="je-bc-timeout"
-                      size="sm"
-                      className="font-mono"
-                      disabled={controlsDisabled}
-                      value={bcTimeoutMS}
-                      onChange={(e) => setBcTimeoutMS(e.target.value)}
-                    />
-                  </Field>
-                </div>
-
-                {bcParentKind === 'jar' && (
-                  <Field>
-                    <FieldLabel htmlFor="je-bc-parent-jar">
-                      {t('je.parent_jar_id_label')}
-                    </FieldLabel>
-                    <Input
-                      id="je-bc-parent-jar"
-                      size="sm"
-                      className="font-mono"
-                      list="je-bc-parent-jar-options"
-                      disabled={controlsDisabled}
-                      value={bcParentJarId}
-                      onChange={(e) => setBcParentJarId(e.target.value)}
-                      placeholder={t('je.jar_parent_id_ph')}
-                      aria-label={t('je.parent_jar_id_label')}
-                      data-testid="java-exec-bytecode-parent-jar"
-                    />
-                    <datalist id="je-bc-parent-jar-options">
-                      {jarHandles.map((h) => (
-                        <option key={h.jar_id} value={h.jar_id} />
-                      ))}
-                    </datalist>
-                    <FieldDescription>{t('je.bytecode_parent_jar_note')}</FieldDescription>
-                  </Field>
-                )}
-
-                <Field>
-                  <FieldLabel htmlFor="je-bc-args">{t('je.method_args')}</FieldLabel>
-                  <Textarea
-                    id="je-bc-args"
-                    rows={2}
-                    className="font-mono text-xs"
-                    disabled={controlsDisabled}
-                    value={bcArgs}
-                    onChange={(e) => setBcArgs(e.target.value)}
-                  />
-                </Field>
-              </FieldGroup>
-
-              <div className="flex justify-end">
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={
-                    controlsDisabled ||
-                    (!bcPayload.trim() && !bcPrefill?.artifactId) ||
-                    (bcParentKind === 'jar' && !bcParentJarId.trim())
-                  }
-                  data-testid="java-exec-bytecode-run-btn"
+            {/* Collapsible Execution Environment & Parameters Bar */}
+            <Collapsible open={envOpen} onOpenChange={setEnvOpen}>
+              <div className="flex flex-col gap-2 rounded-lg border border-border bg-muted/20 p-3">
+                <CollapsibleTrigger
+                  className="flex w-full flex-wrap items-center justify-between gap-2 text-left text-xs"
+                  data-testid="java-exec-env-toggle"
                 >
-                  <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
-                  {runningPluginId === 'java.bytecode' ? t('je.running') : t('je.run_bytecode')}
-                </Button>
-              </div>
-
-              {bcResult && (
-                <div
-                  className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs"
-                  data-testid="java-exec-bytecode-result"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-foreground">{t('je.result_title')}</span>
-                    {bcResult.class_name && (
-                      <code className="font-mono text-2xs text-muted-foreground">
-                        {bcResult.class_name}#{bcResult.method}
-                      </code>
-                    )}
-                    {bcResult.parent_kind && (
+                  <div className="flex items-center gap-2 font-medium text-foreground">
+                    <HugeiconsIcon
+                      icon={envOpen ? ArrowDown01Icon : ArrowRight01Icon}
+                      strokeWidth={2}
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
+                    <HugeiconsIcon
+                      icon={Settings01Icon}
+                      strokeWidth={2}
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
+                    <span>{t('je.code_env_toggle')}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Badge variant="outline" className="font-mono text-3xs">
+                      <span className="truncate">{parentSummaryLabel}</span>
+                    </Badge>
+                    {codeMode === 'source' && (
                       <Badge variant="outline" className="font-mono text-3xs">
-                        {bcResult.parent_kind}
+                        <span className="truncate">
+                          {targetRelease === 'auto'
+                            ? t('je.target_auto', { release: String(recommendedRel) })
+                            : t('je.java_release_option', { release: targetRelease })}
+                        </span>
                       </Badge>
                     )}
-                    {bcResult.chunked_upload && (
-                      <Badge variant="secondary" className="text-3xs">
-                        {t('je.chunked_label')}
-                      </Badge>
-                    )}
-                    {bcResult.truncated && (
-                      <Badge variant="destructive" className="text-3xs">
-                        {t('je.truncated_badge')}
+                    <Badge variant="outline" className="font-mono text-3xs">
+                      <span className="truncate">{timeoutMS}ms</span>
+                    </Badge>
+                    {methodName.trim() && (
+                      <Badge variant="secondary" className="font-mono text-3xs">
+                        <span className="truncate">#{methodName.trim()}</span>
                       </Badge>
                     )}
                   </div>
-                  {bcResult.result !== undefined && bcResult.result !== '' && (
-                    <pre className="whitespace-pre-wrap break-all rounded-md bg-background p-2 font-mono text-xs text-foreground">
-                      {bcResult.result}
-                    </pre>
-                  )}
-                  {(bcResult.exception_class || bcResult.stack_trace) && (
-                    <div className="flex flex-col gap-1">
-                      <span className="font-semibold text-destructive">
-                        {t('je.exception_title')}: {bcResult.exception_class}{' '}
-                        {bcResult.exception_message}
-                      </span>
-                      {bcResult.stack_trace && (
-                        <ScrollArea
-                          variant="compact"
-                          className="max-h-64 rounded-md bg-destructive/5"
-                          viewportClassName="p-2"
+                </CollapsibleTrigger>
+
+                <CollapsibleContent>
+                  <div className="flex flex-col gap-3 border-t border-border/60 pt-3">
+                    {/* Parent ClassLoader */}
+                    <Field>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <FieldLabel>{t('je.parent_loader')}</FieldLabel>
+                        {parentMode === 'jars' && (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={controlsDisabled}
+                            onClick={() => void refreshJarHandlesSilent()}
+                          >
+                            <HugeiconsIcon
+                              icon={RefreshIcon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                            {t('je.jar_refresh_handles')}
+                          </Button>
+                        )}
+                      </div>
+                      <SegmentedControl
+                        size="sm"
+                        disabled={controlsDisabled}
+                        value={parentMode}
+                        onValueChange={(next) => {
+                          setParentMode(next);
+                          if (next === 'jars' && jarHandles.length === 0 && !offlineCachedMode) {
+                            void refreshJarHandlesSilent();
+                          }
+                        }}
+                      >
+                        <SegmentedControlItem value="tccl" data-testid="java-exec-parent-tccl">
+                          {t('je.parent_tccl_short')}
+                        </SegmentedControlItem>
+                        <SegmentedControlItem value="system" data-testid="java-exec-parent-system">
+                          {t('je.parent_system_short')}
+                        </SegmentedControlItem>
+                        <SegmentedControlItem
+                          value="jdk_only"
+                          data-testid="java-exec-parent-jdk-only"
                         >
-                          <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-destructive">
-                            {bcResult.stack_trace}
-                          </pre>
-                        </ScrollArea>
+                          {t('je.parent_jdk_only_short')}
+                        </SegmentedControlItem>
+                        <SegmentedControlItem value="jars" data-testid="java-exec-parent-jars">
+                          {t('je.parent_jars_label')}
+                        </SegmentedControlItem>
+                        <SegmentedControlItem value="loader" data-testid="java-exec-parent-loader">
+                          {t('je.parent_loader_id_tab')}
+                        </SegmentedControlItem>
+                      </SegmentedControl>
+                    </Field>
+
+                    {parentMode === 'jars' && (
+                      <div className="flex flex-col gap-2">
+                        {jarHandles.length > 0 ? (
+                          <div
+                            className="flex flex-wrap items-center gap-2"
+                            data-testid="java-exec-parent-jar-chips"
+                          >
+                            {jarHandles.map((h) => {
+                              const selected = selectedJarIds.includes(h.jar_id);
+                              return (
+                                <button
+                                  key={h.jar_id}
+                                  type="button"
+                                  disabled={controlsDisabled}
+                                  aria-pressed={selected}
+                                  data-testid={`java-exec-parent-jar-chip-${h.jar_id}`}
+                                  onClick={() => toggleJarSelection(h.jar_id)}
+                                  className={cn(
+                                    'inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-2xs transition-colors',
+                                    selected
+                                      ? 'border-primary bg-primary/10 text-foreground'
+                                      : 'border-border bg-background text-muted-foreground hover:bg-muted'
+                                  )}
+                                >
+                                  {selected && (
+                                    <HugeiconsIcon
+                                      icon={Tick02Icon}
+                                      strokeWidth={2}
+                                      className="size-3 shrink-0 text-primary"
+                                    />
+                                  )}
+                                  <span>{h.label || h.jar_id}</span>
+                                  <span className="text-3xs text-muted-foreground">
+                                    ({h.jar_id})
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <p className="text-2xs text-muted-foreground">
+                            {t('je.parent_jars_empty')}
+                          </p>
+                        )}
+                        <Input
+                          size="sm"
+                          className="font-mono"
+                          disabled={controlsDisabled}
+                          value={manualJarIds}
+                          onChange={(e) => setManualJarIds(e.target.value)}
+                          placeholder={t('je.parent_jars_manual_ph')}
+                          aria-label={t('je.parent_jar_id_label')}
+                          data-testid="java-exec-parent-jar-manual"
+                        />
+                      </div>
+                    )}
+
+                    {parentMode === 'loader' && (
+                      <Field>
+                        <FieldLabel htmlFor="je-parent-loader-id">
+                          {t('je.parent_loader_id_label')}
+                        </FieldLabel>
+                        <Input
+                          id="je-parent-loader-id"
+                          size="sm"
+                          className="font-mono"
+                          disabled={controlsDisabled}
+                          value={parentLoaderId}
+                          onChange={(e) => setParentLoaderId(e.target.value)}
+                          placeholder={t('je.parent_loader_id_ph')}
+                          data-testid="java-exec-parent-loader-id"
+                        />
+                      </Field>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      {codeMode === 'source' && (
+                        <Field>
+                          <FieldLabel htmlFor="je-target-release">
+                            {t('je.target_release')}
+                          </FieldLabel>
+                          <NativeSelect
+                            id="je-target-release"
+                            size="sm"
+                            className="w-full font-mono"
+                            data-testid="java-exec-target-release"
+                            disabled={controlsDisabled}
+                            value={targetRelease}
+                            onChange={(e) => setTargetRelease(e.target.value)}
+                          >
+                            <NativeSelectOption value="auto">
+                              {t('je.target_auto', { release: String(recommendedRel) })}
+                            </NativeSelectOption>
+                            {[5, 6, 7, 8, 11, 17, 21].map((rel) => (
+                              <NativeSelectOption key={rel} value={String(rel)}>
+                                {t('je.java_release_option', { release: String(rel) })}
+                              </NativeSelectOption>
+                            ))}
+                          </NativeSelect>
+                        </Field>
+                      )}
+
+                      <Field>
+                        <FieldLabel htmlFor="je-timeout">{t('je.timeout_ms')}</FieldLabel>
+                        <Input
+                          id="je-timeout"
+                          size="sm"
+                          className="font-mono"
+                          disabled={controlsDisabled}
+                          value={timeoutMS}
+                          onChange={(e) => setTimeoutMS(e.target.value)}
+                        />
+                      </Field>
+
+                      <Field className={codeMode === 'bytecode' ? 'sm:col-span-2' : undefined}>
+                        <FieldLabel htmlFor="je-method">{t('je.method_name')}</FieldLabel>
+                        <Input
+                          id="je-method"
+                          size="sm"
+                          className="font-mono"
+                          disabled={controlsDisabled}
+                          value={methodName}
+                          onChange={(e) => setMethodName(e.target.value)}
+                          placeholder={t('je.method_auto_ph')}
+                          data-testid="java-exec-method-input"
+                        />
+                      </Field>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Field>
+                        <FieldLabel htmlFor="je-args">{t('je.snippet_args')}</FieldLabel>
+                        <Textarea
+                          id="je-args"
+                          rows={2}
+                          className="font-mono text-xs"
+                          disabled={controlsDisabled}
+                          value={argsText}
+                          onChange={(e) => setArgsText(e.target.value)}
+                        />
+                      </Field>
+                      {codeMode === 'source' && (
+                        <Field>
+                          <FieldLabel htmlFor="je-params">{t('je.params_json_or_kv')}</FieldLabel>
+                          <Textarea
+                            id="je-params"
+                            rows={2}
+                            className="font-mono text-xs"
+                            disabled={controlsDisabled}
+                            value={paramsText}
+                            onChange={(e) => setParamsText(e.target.value)}
+                            placeholder={t('je.params_json_or_kv_ph')}
+                            data-testid="java-exec-params-input"
+                          />
+                          {parsedParams.error && (
+                            <FieldDescription className="text-destructive">
+                              {t('je.params_invalid_json')}
+                            </FieldDescription>
+                          )}
+                        </Field>
                       )}
                     </div>
-                  )}
-                </div>
-              )}
-            </form>
-          )}
-
-          {/* SNIPPET PANEL */}
-          {panel === 'snippet' && (
-            <section
-              className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
-              data-testid="java-exec-snippet-panel"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-foreground">
-                    {t('je.snippet_heading', { label: t('je.panel_snippet') })}
-                  </h3>
-                  <p className="text-xs text-muted-foreground">{t('je.snippet_desc')}</p>
-                </div>
-                <SegmentedControl
-                  disabled={controlsDisabled}
-                  value={snMode}
-                  onValueChange={(v) => setSnMode(v === 'class' ? 'class' : 'body')}
-                >
-                  <SegmentedControlItem value="body" data-testid="java-exec-snippet-mode-body">
-                    {t('je.snippet_mode_body')}
-                  </SegmentedControlItem>
-                  <SegmentedControlItem value="class" data-testid="java-exec-snippet-mode-class">
-                    {t('je.snippet_mode_class')}
-                  </SegmentedControlItem>
-                </SegmentedControl>
+                  </div>
+                </CollapsibleContent>
               </div>
+            </Collapsible>
 
-              <FieldGroup>
-                {snMode === 'body' && (
-                  <Field>
-                    <FieldLabel htmlFor="je-sn-imports">{t('je.snippet_imports')}</FieldLabel>
-                    <Textarea
-                      id="je-sn-imports"
-                      rows={2}
-                      className="font-mono text-xs"
-                      disabled={controlsDisabled}
-                      value={snImports}
-                      onChange={(e) => setSnImports(e.target.value)}
-                      placeholder="java.util.Properties"
-                    />
-                  </Field>
-                )}
-
-                <Field>
-                  <FieldLabel htmlFor="je-sn-editor">
-                    {snMode === 'body' ? t('je.snippet_body') : t('je.snippet_source')}
-                  </FieldLabel>
-                  <Textarea
-                    id="je-sn-editor"
-                    rows={8}
-                    className="font-mono text-xs"
-                    disabled={controlsDisabled}
-                    value={snMode === 'body' ? snBody : snSource}
-                    onChange={(e) =>
-                      snMode === 'body' ? setSnBody(e.target.value) : setSnSource(e.target.value)
-                    }
-                    data-testid="java-exec-snippet-editor"
-                  />
-                </Field>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <Field>
-                    <FieldLabel htmlFor="je-sn-release">{t('je.target_release')}</FieldLabel>
-                    <NativeSelect
-                      id="je-sn-release"
-                      size="sm"
-                      className="w-full font-mono"
-                      data-testid="java-exec-snippet-target-release"
-                      disabled={controlsDisabled}
-                      value={snTargetRelease}
-                      onChange={(e) => setSnTargetRelease(e.target.value)}
-                    >
-                      <NativeSelectOption value="auto">
-                        {t('je.target_auto', { release: String(recommendedRel) })}
-                      </NativeSelectOption>
-                      {[5, 6, 7, 8, 11, 17, 21].map((rel) => (
-                        <NativeSelectOption key={rel} value={String(rel)}>
-                          {t('je.java_release_option', { release: String(rel) })}
-                        </NativeSelectOption>
-                      ))}
-                    </NativeSelect>
-                  </Field>
-                  <Field>
-                    <FieldLabel>{t('je.parent_loader')}</FieldLabel>
-                    <SegmentedControl
-                      disabled={controlsDisabled}
-                      value={snParentKind}
-                      onValueChange={(v) =>
-                        setSnParentKind(
-                          v === 'jdk_only' ? 'jdk_only' : v === 'jar' ? 'jar' : 'tccl'
-                        )
-                      }
-                    >
-                      <SegmentedControlItem value="tccl">
-                        {t('je.parent_tccl')}
-                      </SegmentedControlItem>
-                      <SegmentedControlItem value="jdk_only">
-                        {t('je.parent_jdk_only')}
-                      </SegmentedControlItem>
-                      <SegmentedControlItem value="jar">
-                        {t('je.parent_jar_short')}
-                      </SegmentedControlItem>
-                    </SegmentedControl>
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="je-sn-timeout">{t('je.timeout_ms')}</FieldLabel>
-                    <Input
-                      id="je-sn-timeout"
-                      size="sm"
-                      className="font-mono"
-                      disabled={controlsDisabled}
-                      value={snTimeoutMS}
-                      onChange={(e) => setSnTimeoutMS(e.target.value)}
-                    />
-                  </Field>
-                </div>
-
-                {snParentKind === 'jar' && (
-                  <Field>
-                    <FieldLabel htmlFor="je-sn-parent-jar">
-                      {t('je.parent_jar_id_label')}
-                    </FieldLabel>
-                    <Input
-                      id="je-sn-parent-jar"
-                      size="sm"
-                      className="font-mono"
-                      list="je-sn-parent-jar-options"
-                      disabled={controlsDisabled}
-                      value={snParentJarId}
-                      onChange={(e) => setSnParentJarId(e.target.value)}
-                      placeholder={t('je.jar_parent_id_ph')}
-                      aria-label={t('je.parent_jar_id_label')}
-                      data-testid="java-exec-snippet-parent-jar"
-                    />
-                    <datalist id="je-sn-parent-jar-options">
-                      {jarHandles.map((h) => (
-                        <option key={h.jar_id} value={h.jar_id} />
-                      ))}
-                    </datalist>
-                  </Field>
-                )}
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel htmlFor="je-sn-args">{t('je.snippet_args')}</FieldLabel>
-                    <Textarea
-                      id="je-sn-args"
-                      rows={2}
-                      className="font-mono text-xs"
-                      disabled={controlsDisabled}
-                      value={snArgs}
-                      onChange={(e) => setSnArgs(e.target.value)}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="je-sn-params">{t('je.snippet_params')}</FieldLabel>
-                    <Textarea
-                      id="je-sn-params"
-                      rows={2}
-                      className="font-mono text-xs"
-                      disabled={controlsDisabled}
-                      value={snParams}
-                      onChange={(e) => setSnParams(e.target.value)}
-                      placeholder={t('je.params_ph')}
-                    />
-                  </Field>
-                </div>
-              </FieldGroup>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Switch
-                    checked={snAllowDefaultToString}
-                    onCheckedChange={setSnAllowDefaultToString}
-                    disabled={controlsDisabled}
-                  />
-                  <span>{t('je.allow_default_tostring')}</span>
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
+            {/* Primary & Secondary Action Buttons */}
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {codeMode === 'source' && (
+                <>
                   <Button
                     type="button"
                     size="sm"
                     variant="outline"
                     disabled={
-                      controlsDisabled ||
-                      (snMode === 'body' ? !snBody.trim() : !snSource.trim()) ||
-                      (snParentKind === 'jar' && !snParentJarId.trim())
+                      controlsDisabled || !codeSource.trim() || Boolean(resolvedParent.error)
                     }
-                    onClick={handleCompileSnippet}
-                    data-testid="java-exec-snippet-compile-btn"
+                    onClick={() => void handleCompileSource()}
+                    data-testid="java-exec-code-compile-btn"
                   >
                     {t('je.compile_only')}
                   </Button>
                   <Button
                     type="button"
                     size="sm"
+                    variant="outline"
                     disabled={
-                      controlsDisabled ||
-                      (snMode === 'body' ? !snBody.trim() : !snSource.trim()) ||
-                      (snParentKind === 'jar' && !snParentJarId.trim())
+                      controlsDisabled || !codeSource.trim() || Boolean(resolvedParent.error)
                     }
-                    onClick={handleRunSnippet}
-                    data-testid="java-exec-snippet-run-btn"
+                    onClick={() => void handleMountMemoryJar()}
+                    data-testid="java-exec-mount-jar-btn"
                   >
-                    <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
-                    {runningPluginId === 'java.snippet' ? t('je.running') : t('je.compile_and_run')}
+                    <HugeiconsIcon icon={Layers01Icon} strokeWidth={2} data-icon="inline-start" />
+                    {mountingJar ? t('je.mounting_jar') : t('je.mount_memory_jar')}
                   </Button>
-                </div>
-              </div>
+                </>
+              )}
+              <Button
+                type="button"
+                size="sm"
+                disabled={!canRunCurrent}
+                onClick={handlePrimaryExecute}
+                data-testid="java-exec-code-run-btn"
+              >
+                <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
+                <span>
+                  {runningPluginId === 'java.snippet' || runningPluginId === 'java.bytecode'
+                    ? t('je.running')
+                    : codeMode === 'source'
+                      ? t('je.compile_and_run')
+                      : t('je.run_bytecode')}
+                </span>
+                <Kbd className="ms-1 border-primary-foreground/30 bg-primary-foreground/15 text-primary-foreground">
+                  {runShortcutLabel}
+                </Kbd>
+              </Button>
+            </div>
 
-              {/* Compile Metadata & Handoff */}
-              {activeCompile && (
-                <div
-                  className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs"
-                  data-testid="java-exec-snippet-compile-info"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
+            {/* Result Panel: Return Value, Reserved stdout/stderr, Exception Stack, Compiled Classes */}
+            {activeRunOutput && (
+              <div
+                className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs"
+                data-testid="java-exec-code-result"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-foreground">{t('je.result_title')}</span>
+                    {activeRunOutput.className && (
+                      <code className="font-mono text-2xs text-muted-foreground">
+                        {activeRunOutput.className}
+                        {activeRunOutput.method ? `#${activeRunOutput.method}` : ''}
+                      </code>
+                    )}
+                    {activeRunOutput.parentKind && (
                       <Badge variant="outline" className="font-mono text-3xs">
+                        <span className="truncate">{activeRunOutput.parentKind}</span>
+                      </Badge>
+                    )}
+                    {activeRunOutput.chunkedUpload && (
+                      <Badge variant="secondary" className="text-3xs">
+                        <span className="truncate">{t('je.chunked_label')}</span>
+                      </Badge>
+                    )}
+                    {activeRunOutput.timedOut && (
+                      <Badge variant="destructive" className="text-3xs">
+                        <span className="truncate">{t('je.timed_out_badge')}</span>
+                      </Badge>
+                    )}
+                    {activeRunOutput.truncated && (
+                      <Badge variant="destructive" className="text-3xs">
+                        <span className="truncate">{t('je.truncated_badge')}</span>
+                      </Badge>
+                    )}
+                  </div>
+                  {activeRunOutput.result !== undefined && activeRunOutput.result !== '' && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => void handleCopyText('result', activeRunOutput.result ?? '')}
+                    >
+                      <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} data-icon="inline-start" />
+                      {copiedKey === 'result' ? t('je.copied_output') : t('je.copy_output')}
+                    </Button>
+                  )}
+                </div>
+
+                {activeRunOutput.result !== undefined && activeRunOutput.result !== '' && (
+                  <div className="flex flex-col gap-1">
+                    <span className="text-2xs font-medium text-muted-foreground">
+                      {t('je.result_return_value')}
+                    </span>
+                    <pre className="whitespace-pre-wrap break-all rounded-md bg-background p-2 font-mono text-xs text-foreground">
+                      {activeRunOutput.result}
+                    </pre>
+                  </div>
+                )}
+
+                {/* Reserved stdout / stderr sections */}
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                  <div
+                    className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/70 p-2"
+                    data-testid="java-exec-result-stdout"
+                  >
+                    <span className="font-mono text-3xs font-medium text-muted-foreground">
+                      {t('je.result_stdout')}
+                    </span>
+                    {activeRunOutput.stdout ? (
+                      <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground">
+                        {activeRunOutput.stdout}
+                      </pre>
+                    ) : (
+                      <span className="font-mono text-3xs text-muted-foreground">
+                        {t('je.result_stream_empty')}
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/70 p-2"
+                    data-testid="java-exec-result-stderr"
+                  >
+                    <span className="font-mono text-3xs font-medium text-muted-foreground">
+                      {t('je.result_stderr')}
+                    </span>
+                    {activeRunOutput.stderr ? (
+                      <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-destructive">
+                        {activeRunOutput.stderr}
+                      </pre>
+                    ) : (
+                      <span className="font-mono text-3xs text-muted-foreground">
+                        {t('je.result_stream_empty')}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {(activeRunOutput.exceptionClass || activeRunOutput.stackTrace) && (
+                  <div className="flex flex-col gap-1">
+                    <span className="font-semibold text-destructive">
+                      {t('je.exception_title')}: {activeRunOutput.exceptionClass}{' '}
+                      {activeRunOutput.exceptionMessage}
+                    </span>
+                    {activeRunOutput.stackTrace && (
+                      <ScrollArea
+                        variant="compact"
+                        className="max-h-64 rounded-md bg-status-danger-subtle"
+                        viewportClassName="p-2"
+                      >
+                        <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-status-danger-fg">
+                          {activeRunOutput.stackTrace}
+                        </pre>
+                      </ScrollArea>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Compiled Classes & Diagnostics */}
+            {codeMode === 'source' && activeCompile && (
+              <div
+                className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs"
+                data-testid="java-exec-compile-info"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className="font-mono text-3xs">
+                      <span className="truncate">
                         {t('je.ecj_target_badge', {
                           release: String(activeCompile.target_release),
                         })}
-                      </Badge>
-                      <span className="font-mono text-2xs text-muted-foreground">
-                        {t('je.compile_summary', {
-                          count: String(activeCompile.class_count),
-                          size: formatBytes(activeCompile.total_bytes),
-                          ms: String(activeCompile.compile_ms),
-                        })}
                       </span>
-                    </div>
-                    {snippetArtifact && (
-                      <div className="flex flex-wrap items-center gap-2">
+                    </Badge>
+                    <span className="font-mono text-2xs text-muted-foreground">
+                      {t('je.compile_summary', {
+                        count: String(activeCompile.class_count),
+                        size: formatBytes(activeCompile.total_bytes),
+                        ms: String(activeCompile.compile_ms),
+                      })}
+                    </span>
+                  </div>
+                  {snippetArtifact && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => void handleDownloadArtifact(snippetArtifact)}
+                        data-testid="java-exec-download-artifact-btn"
+                      >
+                        <HugeiconsIcon
+                          icon={Download01Icon}
+                          strokeWidth={2}
+                          data-icon="inline-start"
+                        />
+                        {t('je.download_artifact')}
+                      </Button>
+                      {canSendSnippetToBytecode(snippetArtifact) && (
                         <Button
                           type="button"
                           size="xs"
-                          variant="outline"
-                          onClick={() => handleDownloadArtifact(snippetArtifact)}
-                          data-testid="java-exec-snippet-download-btn"
+                          variant="secondary"
+                          disabled={controlsDisabled}
+                          onClick={handleInspectInBytecode}
+                          data-testid="java-exec-inspect-bytecode-btn"
                         >
-                          <HugeiconsIcon
-                            icon={Download01Icon}
-                            strokeWidth={2}
-                            data-icon="inline-start"
-                          />
-                          {t('je.download_artifact')}
+                          {t('je.switch_to_bytecode')}
                         </Button>
-                        {canSendSnippetToBytecode(snippetArtifact) && (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="secondary"
-                            disabled={controlsDisabled}
-                            onClick={handleSendToBytecode}
-                            data-testid="java-exec-send-to-bytecode-btn"
-                          >
-                            {t('je.send_to_bytecode')}
-                          </Button>
-                        )}
-                        {shouldStageSnippetInJar(snippetArtifact) && (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="secondary"
-                            disabled={controlsDisabled}
-                            onClick={handleStageInJar}
-                            data-testid="java-exec-stage-jar-btn"
-                          >
-                            {t('je.stage_in_jar')}
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {activeCompile.diagnostics.length > 0 && (
-                    <div className="flex flex-col gap-1">
-                      <span className="font-semibold text-foreground">
-                        {t('je.diagnostics_title')}
-                      </span>
-                      <ul className="flex flex-col gap-1 font-mono text-2xs">
-                        {activeCompile.diagnostics.map((d, idx) => (
-                          <li
-                            key={`${d.line}-${d.column}-${idx}`}
-                            className={cn(
-                              'rounded-sm px-2 py-1',
-                              d.kind === 'ERROR'
-                                ? 'bg-destructive/10 text-destructive'
-                                : 'bg-muted text-muted-foreground'
-                            )}
-                          >
-                            [{d.kind}] L{d.user_line || d.line}:{d.column} {d.message}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {activeCompile.generated_source && activeCompile.template === 'body' && (
-                    <details className="text-2xs text-muted-foreground">
-                      <summary className="cursor-pointer select-none">
-                        {t('je.generated_source')}
-                      </summary>
-                      <ScrollArea
-                        variant="compact"
-                        className="mt-1 max-h-56 rounded-md bg-background"
-                        viewportClassName="p-2"
-                      >
-                        <pre className="font-mono text-2xs text-foreground">
-                          {activeCompile.generated_source}
-                        </pre>
-                      </ScrollArea>
-                    </details>
-                  )}
-                </div>
-              )}
-
-              {/* Snippet Execution Result */}
-              {snRunResult && (
-                <div
-                  className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs"
-                  data-testid="java-exec-snippet-result"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-foreground">{t('je.result_title')}</span>
-                    {snRunResult.class_name && (
-                      <code className="font-mono text-2xs text-muted-foreground">
-                        {snRunResult.class_name}
-                      </code>
-                    )}
-                    {snRunResult.timed_out && (
-                      <Badge variant="destructive" className="text-3xs">
-                        {t('je.timed_out_badge')}
-                      </Badge>
-                    )}
-                    {snRunResult.truncated && (
-                      <Badge variant="destructive" className="text-3xs">
-                        {t('je.truncated_badge')}
-                      </Badge>
-                    )}
-                  </div>
-                  {snRunResult.result !== undefined && snRunResult.result !== '' && (
-                    <pre className="whitespace-pre-wrap break-all rounded-md bg-background p-2 font-mono text-xs text-foreground">
-                      {snRunResult.result}
-                    </pre>
-                  )}
-                  {snRunResult.buffered_output && (
-                    <div className="flex flex-col gap-1">
-                      <span className="text-2xs font-medium text-muted-foreground">
-                        {t('je.buffered_output')}
-                      </span>
-                      <pre className="whitespace-pre-wrap break-all rounded-md bg-background p-2 font-mono text-xs text-foreground">
-                        {snRunResult.buffered_output}
-                      </pre>
-                    </div>
-                  )}
-                  {(snRunResult.exception_class || snRunResult.stack_trace) && (
-                    <div className="flex flex-col gap-1">
-                      <span className="font-semibold text-destructive">
-                        {t('je.exception_title')}: {snRunResult.exception_class}{' '}
-                        {snRunResult.exception_message}
-                      </span>
-                      {snRunResult.stack_trace && (
-                        <ScrollArea
-                          variant="compact"
-                          className="max-h-64 rounded-md bg-destructive/5"
-                          viewportClassName="p-2"
-                        >
-                          <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-destructive">
-                            {snRunResult.stack_trace}
-                          </pre>
-                        </ScrollArea>
                       )}
                     </div>
                   )}
                 </div>
-              )}
-            </section>
-          )}
 
-          {/* JNA PANEL */}
-          {panel === 'jna' && (
-            <JavaExecJnaPanel
-              siteId={site.id}
-              offlineCachedMode={offlineCachedMode}
-              onEnvelope={handlePanelEnvelope}
-              onError={setErrorBanner}
-              onRequestConfirm={setConfirmState}
-              onBusyChange={setJnaBusy}
-              initialAction={pendingSubAction === 'jna_status' ? 'jna_status' : undefined}
-              onInitialActionHandled={clearPendingSubAction}
-            />
-          )}
-
-          {/* JAR PANEL */}
-          {panel === 'jar' && (
-            <JavaExecJarPanel
-              siteId={site.id}
-              offlineCachedMode={offlineCachedMode}
-              stagedArtifact={stagedJarArtifact}
-              handles={jarHandles}
-              onHandlesChange={setJarHandles}
-              onEnvelope={handlePanelEnvelope}
-              onError={setErrorBanner}
-              onRequestConfirm={setConfirmState}
-              onDownloadArtifact={handleDownloadArtifact}
-              onBusyChange={setJarBusy}
-              initialAction={pendingSubAction === 'jar_list' ? 'jar_list' : undefined}
-              onInitialActionHandled={clearPendingSubAction}
-            />
-          )}
-
-          {/* NATIVE PANEL */}
-          {panel === 'native' && (
-            <JavaExecNativePanel
-              siteId={site.id}
-              offlineCachedMode={offlineCachedMode}
-              probeData={probeData}
-              onEnvelope={handlePanelEnvelope}
-              onError={setErrorBanner}
-              onRequestConfirm={setConfirmState}
-              onBusyChange={setNativeBusy}
-              initialAction={pendingSubAction === 'native_probe' ? 'native_probe' : undefined}
-              onInitialActionHandled={clearPendingSubAction}
-            />
-          )}
-
-          {/* HISTORY PANEL (APPEND-ONLY, ZERO DELETE/CLEAR CONTROLS) */}
-          {panel === 'history' && (
-            <section
-              className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
-              data-testid="java-exec-history-panel"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-col gap-1">
-                  <h3 className="text-sm font-semibold text-foreground">{t('je.panel_history')}</h3>
-                  <p className="text-xs text-muted-foreground">{t('je.history_readonly_note')}</p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <SegmentedControl
-                    value={historyFilter}
-                    onValueChange={(v) => setHistoryFilter(v)}
-                  >
-                    <SegmentedControlItem value="all">
-                      {t('je.history_filter_all')}
-                    </SegmentedControlItem>
-                    <SegmentedControlItem value="bytecode">
-                      {t('je.panel_bytecode')}
-                    </SegmentedControlItem>
-                    <SegmentedControlItem value="snippet">
-                      {t('je.panel_snippet')}
-                    </SegmentedControlItem>
-                    <SegmentedControlItem value="jna">{t('je.panel_jna')}</SegmentedControlItem>
-                    <SegmentedControlItem value="jar">{t('je.panel_jar')}</SegmentedControlItem>
-                    <SegmentedControlItem value="native">
-                      {t('je.panel_native')}
-                    </SegmentedControlItem>
-                    <SegmentedControlItem value="probe">{t('je.panel_probe')}</SegmentedControlItem>
-                  </SegmentedControl>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={historyLoading}
-                    onClick={() => void loadHistory(historyFilter)}
-                  >
-                    {t('je.history_refresh')}
-                  </Button>
-                </div>
-              </div>
-
-              {historyEntries.length === 0 ? (
-                <p className="py-6 text-center text-xs text-muted-foreground">
-                  {t('je.history_empty')}
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-                  <ul className="flex flex-col gap-2" data-testid="java-exec-history-list">
-                    {historyEntries.map((entry) => {
-                      const src = classifyJavaExecSource(entry.source);
-                      const isSel = selectedHistory?.id === entry.id;
-                      return (
-                        <li key={entry.id}>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedHistoryId(entry.id)}
-                            className={cn(
-                              'flex w-full flex-col gap-1 rounded-lg border p-3 text-start text-xs transition-colors',
-                              isSel
-                                ? 'border-primary bg-primary/5'
-                                : 'border-border bg-background hover:bg-muted/40'
-                            )}
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-1">
-                                <Badge
-                                  variant={entry.status === 'ok' ? 'secondary' : 'destructive'}
-                                >
-                                  {entry.status}
-                                </Badge>
-                                <Badge variant="outline" className="font-mono text-3xs">
-                                  {entry.panel}:{entry.action}
-                                </Badge>
-                                <Badge variant={src.variant} className="text-3xs">
-                                  {src.label}
-                                </Badge>
-                              </div>
-                              <span className="font-mono text-3xs text-muted-foreground">
-                                {entry.duration_ms}ms
+                {activeCompile.classes.length > 0 && snippetArtifact && (
+                  <div className="flex flex-col gap-1" data-testid="java-exec-compiled-classes">
+                    <span className="text-2xs font-semibold text-foreground">
+                      {t('je.compiled_classes_title', {
+                        count: String(activeCompile.classes.length),
+                      })}
+                    </span>
+                    <div className="flex flex-col gap-1">
+                      {activeCompile.classes.map((cls) => (
+                        <div
+                          key={cls.class_name}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/60 bg-background px-2 py-1 font-mono text-2xs"
+                        >
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <span className="truncate text-foreground">{cls.class_name}</span>
+                            <Badge variant="outline" className="text-3xs">
+                              <span className="truncate">
+                                {formatJavaMajorVersion(cls.major_version)}
                               </span>
-                            </div>
-                            <span className="truncate font-mono text-2xs text-foreground">
-                              {entry.target_summary || entry.plugin_id || entry.id}
+                            </Badge>
+                            <span className="text-3xs text-muted-foreground">
+                              {formatBytes(cls.size_bytes)}
                             </span>
-                            <span className="font-mono text-3xs text-muted-foreground">
-                              {entry.created_at}
-                            </span>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-
-                  {selectedHistory && (
-                    <div
-                      className="flex flex-col gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs"
-                      data-testid="java-exec-history-detail"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-foreground">{selectedHistory.id}</span>
-                        {selectedHistory.run_id && (
-                          <code className="font-mono text-3xs text-muted-foreground">
-                            {selectedHistory.run_id}
-                          </code>
-                        )}
-                      </div>
-                      {selectedHistory.request && (
-                        <ScrollArea
-                          variant="compact"
-                          className="max-h-48 rounded-md bg-background"
-                          viewportClassName="p-2"
-                        >
-                          <pre className="whitespace-pre-wrap break-all font-mono text-3xs text-foreground">
-                            {JSON.stringify(selectedHistory.request, null, 2)}
-                          </pre>
-                        </ScrollArea>
-                      )}
-                      {selectedHistory.response && (
-                        <ScrollArea
-                          variant="compact"
-                          className="max-h-64 rounded-md bg-background"
-                          viewportClassName="p-2"
-                        >
-                          <pre className="whitespace-pre-wrap break-all font-mono text-3xs text-foreground">
-                            {JSON.stringify(selectedHistory.response, null, 2)}
-                          </pre>
-                        </ScrollArea>
-                      )}
+                          </div>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() =>
+                              void handleDownloadArtifact(snippetArtifact, cls.class_name)
+                            }
+                            data-testid={`java-exec-download-class-${cls.simple_name}`}
+                          >
+                            <HugeiconsIcon
+                              icon={Download01Icon}
+                              strokeWidth={2}
+                              data-icon="inline-start"
+                            />
+                            {t('je.download_class_btn')}
+                          </Button>
+                        </div>
+                      ))}
                     </div>
-                  )}
-                </div>
-              )}
-            </section>
-          )}
+                  </div>
+                )}
 
-          {/* Unified Envelope Status Strip */}
-          {activeEnvelope && (
-            <section
-              data-testid="java-exec-status-strip"
-              className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-2 font-mono text-2xs text-muted-foreground"
-            >
-              <span>
-                {t('je.status_plugin')}:{' '}
-                <strong className="text-foreground">
-                  {activeEnvelope.plugin_id}@{activeEnvelope.plugin_ver}
-                </strong>
-              </span>
-              {activeEnvelope.layer_id && (
-                <span>
-                  {t('je.status_layer')}: {activeEnvelope.layer_id}
-                </span>
-              )}
-              {activeEnvelope.run_id && (
-                <span>
-                  {t('je.status_run')}: {activeEnvelope.run_id}
-                </span>
-              )}
-              {activeEnvelope.host_id && (
-                <span>
-                  {t('je.status_host')}: {activeEnvelope.host_id}
-                </span>
-              )}
-              <span>
-                {t('je.status_cache')}:{' '}
-                {activeEnvelope.cache_hit ? t('je.status_hit') : t('je.status_miss')}
-              </span>
-              <span>
-                {t('je.status_duration')}: {activeEnvelope.duration_ms}ms
-              </span>
-              {activeEnvelope.truncated && (
-                <Badge variant="destructive" className="text-3xs">
-                  {t('je.truncated_badge')}
-                </Badge>
-              )}
-            </section>
-          )}
+                {activeCompile.diagnostics.length > 0 && (
+                  <div className="flex flex-col gap-1">
+                    <span className="font-semibold text-foreground">
+                      {t('je.diagnostics_title')}
+                    </span>
+                    <ul className="flex flex-col gap-1 font-mono text-2xs">
+                      {activeCompile.diagnostics.map((d, idx) => (
+                        <li
+                          key={`${d.line}-${d.column}-${idx}`}
+                          className={cn(
+                            'rounded-sm px-2 py-1',
+                            d.kind === 'ERROR'
+                              ? 'bg-status-danger-subtle text-status-danger-fg'
+                              : 'bg-muted text-muted-foreground'
+                          )}
+                        >
+                          [{d.kind}] L{d.user_line || d.line}:{d.column} {d.message}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
-          {/* Shared Run Log Panel */}
-          {activeEnvelope?.logs && activeEnvelope.logs.length > 0 && (
-            <PluginRunLogPanel
-              logs={activeEnvelope.logs}
-              status={activeEnvelope.status === 'ok' ? 'success' : 'error'}
-              runId={activeEnvelope.run_id}
-            />
-          )}
-        </ScrollArea>
-      </div>
+                {activeCompile.generated_source && activeCompile.template === 'body' && (
+                  <details className="text-2xs text-muted-foreground">
+                    <summary className="cursor-pointer select-none">
+                      {t('je.generated_source')}
+                    </summary>
+                    <ScrollArea
+                      variant="compact"
+                      className="mt-1 max-h-56 rounded-md bg-background"
+                      viewportClassName="p-2"
+                    >
+                      <pre className="font-mono text-2xs text-foreground">
+                        {activeCompile.generated_source}
+                      </pre>
+                    </ScrollArea>
+                  </details>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* MAIN VIEW 2: DEPENDENCIES (JAR) */}
+        {panel === 'jar' && (
+          <JavaExecJarPanel
+            siteId={site.id}
+            offlineCachedMode={offlineCachedMode}
+            stagedArtifact={stagedJarArtifact}
+            handles={jarHandles}
+            onHandlesChange={setJarHandles}
+            onEnvelope={handlePanelEnvelope}
+            onError={setErrorBanner}
+            onRequestConfirm={setConfirmState}
+            onDownloadArtifact={handleDownloadArtifact}
+            onConstructInCode={handleConstructJarCallInCode}
+            onBusyChange={setJarBusy}
+            initialAction={pendingSubAction === 'jar_list' ? 'jar_list' : undefined}
+            onInitialActionHandled={clearPendingSubAction}
+            invokePrefill={jarInvokePrefill}
+          />
+        )}
+
+        {/* MAIN VIEW 3: NATIVE & FFI (3 PARALLEL SUB-TABS: JNA | SHELLCODE | WINDOWS PE) */}
+        {panel === 'native' && (
+          <div className="flex flex-col gap-3" data-testid="java-exec-native-workbench">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SegmentedControl
+                size="sm"
+                value={nativeSubTab}
+                disabled={controlsDisabled}
+                onValueChange={(v) =>
+                  setNativeSubTab(v === 'shellcode' ? 'shellcode' : v === 'pe' ? 'pe' : 'jna')
+                }
+              >
+                <SegmentedControlItem value="jna" data-testid="native-tab-jna">
+                  {t('je.native_tab_jna')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="shellcode" data-testid="native-tab-shellcode">
+                  {t('je.native_tab_shellcode')}
+                </SegmentedControlItem>
+                <SegmentedControlItem value="pe" data-testid="native-tab-pe">
+                  {t('je.native_tab_pe')}
+                </SegmentedControlItem>
+              </SegmentedControl>
+            </div>
+
+            {nativeSubTab === 'jna' ? (
+              <JavaExecJnaPanel
+                siteId={site.id}
+                offlineCachedMode={offlineCachedMode}
+                onEnvelope={handlePanelEnvelope}
+                onError={setErrorBanner}
+                onRequestConfirm={setConfirmState}
+                onBusyChange={setJnaBusy}
+                initialAction={pendingSubAction === 'jna_status' ? 'jna_status' : undefined}
+                onInitialActionHandled={clearPendingSubAction}
+              />
+            ) : (
+              <JavaExecNativePanel
+                siteId={site.id}
+                activeMode={nativeSubTab}
+                offlineCachedMode={offlineCachedMode}
+                probeData={probeData}
+                onEnvelope={handlePanelEnvelope}
+                onError={setErrorBanner}
+                onRequestConfirm={setConfirmState}
+                onBusyChange={setNativeBusy}
+                initialAction={pendingSubAction === 'native_probe' ? 'native_probe' : undefined}
+                onInitialActionHandled={clearPendingSubAction}
+                prefill={nativePrefill}
+              />
+            )}
+          </div>
+        )}
+      </JavaWorkbenchShell>
+
       <JavaExecConfirmDialog
         state={confirmState}
         busy={isBusy}
         onClose={() => setConfirmState(null)}
       />
-    </div>
+    </>
   );
 };
 

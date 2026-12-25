@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+
 import { api, formatErrorHint } from '@/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -21,7 +22,6 @@ interface Props {
   onBusyChange?: (busy: boolean) => void;
   initialAction?: 'jna_status';
   onInitialActionHandled?: () => void;
-  compactMode?: boolean;
 }
 
 const ARG_TYPES = [
@@ -70,7 +70,6 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
   onBusyChange,
   initialAction,
   onInitialActionHandled,
-  compactMode = false,
 }) => {
   const { t, locale } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -173,14 +172,18 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
     }
   }, [initialAction, offlineCachedMode, onInitialActionHandled, runRuntime]);
 
-  const confirmUninstall = (force: boolean) => {
+  const handleUninstall = (force: boolean) => {
     if (controlsDisabled) return;
-    onRequestConfirm({
-      title: t('je.confirm_jna_uninstall_title'),
-      description: t('je.confirm_jna_uninstall_desc'),
-      destructive: true,
-      onConfirm: () => runRuntime('uninstall', force),
-    });
+    if (force) {
+      onRequestConfirm({
+        title: t('je.confirm_jna_uninstall_title'),
+        description: t('je.confirm_jna_uninstall_desc'),
+        destructive: true,
+        onConfirm: () => runRuntime('uninstall', true),
+      });
+      return;
+    }
+    void runRuntime('uninstall', false);
   };
 
   const runNative = async (body: Parameters<typeof api.javaExecJNANative>[1]) => {
@@ -212,101 +215,101 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
     }
   };
 
+  // Ordinary C-ABI invocation runs directly without a confirmation dialog (tiered confirmation).
   const handleInvoke = () => {
     if (controlsDisabled || !fnId.trim()) return;
-    onRequestConfirm({
-      title: t('je.confirm_native_invoke_title'),
-      description: t('je.confirm_native_invoke_desc', { target: symbol || fnId }),
-      destructive: true,
-      onConfirm: () =>
-        runNative({
-          action: 'invoke',
-          fn_id: fnId.trim(),
-          return_type: retType,
-          args: nativeArgs,
-          capture_last_error: captureLastErr,
-        }),
+    void runNative({
+      action: 'invoke',
+      fn_id: fnId.trim(),
+      return_type: retType,
+      args: nativeArgs,
+      capture_last_error: captureLastErr,
     });
   };
 
   return (
-    <div className="flex flex-col gap-4" data-testid="java-exec-jna-panel">
-      {!compactMode && (
-        <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-foreground">{t('je.jna_runtime_title')}</h3>
-            <div className="flex items-center gap-2">
-              <Badge variant={statusData?.installed === '1' ? 'default' : 'outline'}>
-                {displayText(statusData?.status)}
-              </Badge>
-              <Badge variant="outline">
+    <div className="flex flex-col gap-3" data-testid="java-exec-jna-panel">
+      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-foreground">{t('je.jna_runtime_title')}</h3>
+          <div className="flex items-center gap-2">
+            <Badge variant={statusData?.installed === '1' ? 'default' : 'outline'}>
+              <span className="truncate">{displayText(statusData?.status)}</span>
+            </Badge>
+            <Badge variant="outline">
+              <span className="truncate">
                 {t('je.jna_active_leases', {
                   count: displayText(statusData?.active_leases ?? 0),
                 })}
-              </Badge>
-            </div>
+              </span>
+            </Badge>
           </div>
-          <Field>
-            <FieldLabel>{t('je.jna_staging_label')}</FieldLabel>
-            <Input
-              value={stagingPath}
-              onChange={(e) => setStagingPath(e.target.value)}
-              placeholder="/tmp"
-              disabled={controlsDisabled}
-            />
-          </Field>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              data-testid="jna-install-btn"
-              disabled={controlsDisabled}
-              onClick={() => void runRuntime('install')}
-            >
-              {t('je.jna_install_btn')}
-            </Button>
-            <Button
-              variant="outline"
-              data-testid="jna-status-btn"
-              disabled={controlsDisabled}
-              onClick={() => void runRuntime('status')}
-            >
-              {t('je.jna_status_btn')}
-            </Button>
-            <Button
-              variant="outline"
-              disabled={controlsDisabled}
-              onClick={() => void runRuntime('bridge_status')}
-            >
-              {t('je.jna_bridge_btn')}
-            </Button>
-            <Button
-              variant="destructive"
-              data-testid="jna-uninstall-btn"
-              disabled={controlsDisabled}
-              onClick={() => confirmUninstall(false)}
-            >
-              {t('je.jna_uninstall_btn')}
-            </Button>
-            <Button
-              variant="ghost"
-              disabled={controlsDisabled}
-              onClick={() => confirmUninstall(true)}
-            >
-              {t('je.jna_force_uninstall_btn')}
-            </Button>
-          </div>
-          {statusData && (
-            <ScrollArea
-              variant="compact"
-              className="max-h-32 rounded-md border border-border bg-muted/30"
-              viewportClassName="p-2"
-            >
-              <pre className="whitespace-pre-wrap break-all font-mono text-3xs">
-                {JSON.stringify(statusData, null, 2)}
-              </pre>
-            </ScrollArea>
-          )}
-        </section>
-      )}
+        </div>
+        <Field>
+          <FieldLabel>{t('je.jna_staging_label')}</FieldLabel>
+          <Input
+            value={stagingPath}
+            onChange={(e) => setStagingPath(e.target.value)}
+            placeholder="/tmp"
+            disabled={controlsDisabled}
+          />
+        </Field>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            data-testid="jna-install-btn"
+            disabled={controlsDisabled}
+            onClick={() => void runRuntime('install')}
+          >
+            {t('je.jna_install_btn')}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="jna-status-btn"
+            disabled={controlsDisabled}
+            onClick={() => void runRuntime('status')}
+          >
+            {t('je.jna_status_btn')}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={controlsDisabled}
+            onClick={() => void runRuntime('bridge_status')}
+          >
+            {t('je.jna_bridge_btn')}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="jna-uninstall-btn"
+            disabled={controlsDisabled}
+            onClick={() => handleUninstall(false)}
+          >
+            {t('je.jna_uninstall_btn')}
+          </Button>
+          <Button
+            type="button"
+            variant="destructive-ghost"
+            disabled={controlsDisabled}
+            onClick={() => handleUninstall(true)}
+          >
+            {t('je.jna_force_uninstall_btn')}
+          </Button>
+        </div>
+        {statusData && (
+          <ScrollArea
+            variant="compact"
+            className="max-h-32 rounded-md border border-border bg-muted/30"
+            viewportClassName="p-2"
+          >
+            <pre className="whitespace-pre-wrap break-all font-mono text-3xs">
+              {JSON.stringify(statusData, null, 2)}
+            </pre>
+          </ScrollArea>
+        )}
+      </section>
 
       <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
         <h3 className="text-sm font-semibold text-foreground">{t('je.jna_lib_title')}</h3>
@@ -321,6 +324,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
                 disabled={controlsDisabled}
               />
               <Button
+                type="button"
                 variant="outline"
                 data-testid="jna-load-lib-btn"
                 disabled={controlsDisabled}
@@ -340,6 +344,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
                 disabled={controlsDisabled}
               />
               <Button
+                type="button"
                 variant="outline"
                 data-testid="jna-get-fn-btn"
                 disabled={controlsDisabled || !libId}
@@ -408,6 +413,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
               />
               <span className="text-xs">{t('je.jna_last_error')}</span>
               <Button
+                type="button"
                 size="sm"
                 variant="outline"
                 data-testid="jna-add-arg-btn"
@@ -466,6 +472,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           <Button
+            type="button"
             data-testid="jna-invoke-btn"
             disabled={controlsDisabled || !fnId}
             onClick={handleInvoke}
@@ -473,6 +480,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
             {t('je.jna_invoke_btn')}
           </Button>
           <Button
+            type="button"
             variant="outline"
             disabled={controlsDisabled || !libId}
             onClick={() => void runNative({ action: 'release_library', lib_id: libId })}
@@ -480,6 +488,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
             {t('je.jna_release_lib_btn')}
           </Button>
           <Button
+            type="button"
             variant="outline"
             disabled={controlsDisabled}
             onClick={() => void runNative({ action: 'list_handles' })}
@@ -489,121 +498,126 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
         </div>
       </section>
 
-      {!compactMode && (
-        <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-          <h3 className="text-sm font-semibold text-foreground">{t('je.jna_mem_title')}</h3>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <Field>
-              <FieldLabel>{t('je.jna_alloc_size')}</FieldLabel>
-              <Input
-                value={allocSize}
-                onChange={(e) => setAllocSize(e.target.value)}
-                disabled={controlsDisabled}
-              />
-            </Field>
-            <Field>
-              <FieldLabel>{t('je.jna_alloc_str')}</FieldLabel>
-              <Input
-                value={allocStr}
-                onChange={(e) => setAllocStr(e.target.value)}
-                disabled={controlsDisabled}
-              />
-            </Field>
-            <div className="flex items-end gap-2">
-              <Button
-                variant="outline"
-                disabled={controlsDisabled}
-                onClick={() => void runNative({ action: 'alloc', size: Number(allocSize) || 64 })}
-              >
-                {t('je.jna_alloc_btn')}
-              </Button>
-              <Button
-                variant="outline"
-                disabled={controlsDisabled}
-                onClick={() => void runNative({ action: 'alloc_string', value: allocStr, wide })}
-              >
-                {t('je.jna_alloc_str_btn')}
-              </Button>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 text-xs">
-            <Switch checked={wide} onCheckedChange={setWide} disabled={controlsDisabled} />
-            <span>{t('je.jna_wide_label')}</span>
-          </div>
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <Field>
-              <FieldLabel>{t('je.jna_mem_handle')}</FieldLabel>
-              <Input
-                value={memHandle}
-                onChange={(e) => setMemHandle(e.target.value)}
-                className="font-mono text-xs"
-                disabled={controlsDisabled}
-              />
-            </Field>
-            <Field>
-              <FieldLabel>{t('je.jna_write_val_label')}</FieldLabel>
-              <Input
-                value={writeVal}
-                onChange={(e) => setWriteVal(e.target.value)}
-                disabled={controlsDisabled}
-              />
-            </Field>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+      <section className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
+        <h3 className="text-sm font-semibold text-foreground">{t('je.jna_mem_title')}</h3>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <Field>
+            <FieldLabel>{t('je.jna_alloc_size')}</FieldLabel>
+            <Input
+              value={allocSize}
+              onChange={(e) => setAllocSize(e.target.value)}
+              disabled={controlsDisabled}
+            />
+          </Field>
+          <Field>
+            <FieldLabel>{t('je.jna_alloc_str')}</FieldLabel>
+            <Input
+              value={allocStr}
+              onChange={(e) => setAllocStr(e.target.value)}
+              disabled={controlsDisabled}
+            />
+          </Field>
+          <div className="flex items-end gap-2">
             <Button
-              size="sm"
+              type="button"
               variant="outline"
-              disabled={controlsDisabled || !memHandle}
-              onClick={() => void runNative({ action: 'read_string', handle_id: memHandle, wide })}
+              disabled={controlsDisabled}
+              onClick={() => void runNative({ action: 'alloc', size: Number(allocSize) || 64 })}
             >
-              {t('je.jna_read_str_btn')}
+              {t('je.jna_alloc_btn')}
             </Button>
             <Button
-              size="sm"
+              type="button"
               variant="outline"
-              disabled={controlsDisabled || !memHandle}
-              onClick={() =>
-                void runNative({ action: 'read_memory', handle_id: memHandle, length: 64 })
-              }
+              disabled={controlsDisabled}
+              onClick={() => void runNative({ action: 'alloc_string', value: allocStr, wide })}
             >
-              {t('je.jna_read_mem_btn')}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={controlsDisabled || !memHandle}
-              onClick={() =>
-                void runNative({
-                  action: 'write_string',
-                  handle_id: memHandle,
-                  value: writeVal,
-                  wide,
-                })
-              }
-            >
-              {t('je.jna_write_str_btn')}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={controlsDisabled || !memHandle}
-              onClick={() =>
-                void runNative({ action: 'write_memory', handle_id: memHandle, hex: writeVal })
-              }
-            >
-              {t('je.jna_write_mem_btn')}
-            </Button>
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={controlsDisabled || !memHandle}
-              onClick={() => void runNative({ action: 'free', handle_id: memHandle })}
-            >
-              {t('je.jna_free_btn')}
+              {t('je.jna_alloc_str_btn')}
             </Button>
           </div>
-        </section>
-      )}
+        </div>
+        <div className="flex items-center gap-2 text-xs">
+          <Switch checked={wide} onCheckedChange={setWide} disabled={controlsDisabled} />
+          <span>{t('je.jna_wide_label')}</span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <Field>
+            <FieldLabel>{t('je.jna_mem_handle')}</FieldLabel>
+            <Input
+              value={memHandle}
+              onChange={(e) => setMemHandle(e.target.value)}
+              className="font-mono text-xs"
+              disabled={controlsDisabled}
+            />
+          </Field>
+          <Field>
+            <FieldLabel>{t('je.jna_write_val_label')}</FieldLabel>
+            <Input
+              value={writeVal}
+              onChange={(e) => setWriteVal(e.target.value)}
+              disabled={controlsDisabled}
+            />
+          </Field>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={controlsDisabled || !memHandle}
+            onClick={() => void runNative({ action: 'read_string', handle_id: memHandle, wide })}
+          >
+            {t('je.jna_read_str_btn')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={controlsDisabled || !memHandle}
+            onClick={() =>
+              void runNative({ action: 'read_memory', handle_id: memHandle, length: 64 })
+            }
+          >
+            {t('je.jna_read_mem_btn')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={controlsDisabled || !memHandle}
+            onClick={() =>
+              void runNative({
+                action: 'write_string',
+                handle_id: memHandle,
+                value: writeVal,
+                wide,
+              })
+            }
+          >
+            {t('je.jna_write_str_btn')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={controlsDisabled || !memHandle}
+            onClick={() =>
+              void runNative({ action: 'write_memory', handle_id: memHandle, hex: writeVal })
+            }
+          >
+            {t('je.jna_write_mem_btn')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            disabled={controlsDisabled || !memHandle}
+            onClick={() => void runNative({ action: 'free', handle_id: memHandle })}
+          >
+            {t('je.jna_free_btn')}
+          </Button>
+        </div>
+      </section>
 
       {output && (
         <ScrollArea
