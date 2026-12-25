@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/parser"
@@ -24,6 +25,7 @@ import (
 	"noone/internal/comm/traffic"
 	"noone/internal/javaclass"
 	"noone/internal/scriptgen"
+	"noone/internal/update"
 )
 
 func repoRoot(t *testing.T) string {
@@ -1010,6 +1012,217 @@ func TestPrivChainsCoveredByBuild(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNativeHelperManifestAndBinaryHeaders(t *testing.T) {
+	root := repoRoot(t)
+	helperDir := filepath.Join(root, "internal", "assets", "dist", "native_helper")
+
+	sourcesRaw, err := os.ReadFile(filepath.Join(root, "internal", "assets", "dist", "sources.sha256"))
+	if err != nil {
+		t.Fatalf("read sources.sha256: %v", err)
+	}
+	recordedSources := make(map[string]string)
+	for line := range strings.SplitSeq(strings.TrimSpace(string(sourcesRaw)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 {
+			recordedSources[fields[1]] = strings.ToLower(fields[0])
+		}
+	}
+	assertInSources := func(relSlash string, raw []byte) string {
+		t.Helper()
+		if len(raw) == 0 {
+			t.Fatalf("%s is empty", relSlash)
+		}
+		sum := sha256.Sum256(raw)
+		actual := hex.EncodeToString(sum[:])
+		recorded, ok := recordedSources[relSlash]
+		if !ok {
+			t.Errorf("%s missing from internal/assets/dist/sources.sha256", relSlash)
+		} else if recorded != actual {
+			t.Errorf("%s sha256 in sources.sha256 = %s, actual = %s", relSlash, recorded, actual)
+		}
+		return actual
+	}
+
+	manifestRaw, err := os.ReadFile(filepath.Join(helperDir, "manifest.json"))
+	if err != nil {
+		t.Fatalf("read manifest.json: %v", err)
+	}
+	assertInSources("internal/assets/dist/native_helper/manifest.json", manifestRaw)
+
+	sumsRaw, err := os.ReadFile(filepath.Join(helperDir, "SHA256SUMS"))
+	if err != nil {
+		t.Fatalf("read SHA256SUMS: %v", err)
+	}
+	assertInSources("internal/assets/dist/native_helper/SHA256SUMS", sumsRaw)
+
+	sumsMap, err := update.ParseChecksums(string(sumsRaw))
+	if err != nil {
+		t.Fatalf("parse native_helper/SHA256SUMS: %v", err)
+	}
+
+	sigPath := filepath.Join(helperDir, "SHA256SUMS.sig")
+	if sigRaw, err := os.ReadFile(sigPath); err == nil {
+		assertInSources("internal/assets/dist/native_helper/SHA256SUMS.sig", sigRaw)
+		if _, err := update.VerifySignedChecksums(assets.NativeHelperSignatureVersion, string(sumsRaw), string(sigRaw), update.EffectivePublicKey()); err != nil {
+			t.Fatalf("verify native_helper/SHA256SUMS.sig: %v", err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat SHA256SUMS.sig: %v", err)
+	}
+
+	var manifest struct {
+		SchemaVersion int `json:"schema_version"`
+		Helpers       []struct {
+			PlatformID string `json:"platform_id"`
+			OS         string `json:"os"`
+			Arch       string `json:"arch"`
+			Bits       int    `json:"bits"`
+			Filename   string `json:"filename"`
+			Size       int    `json:"size"`
+			SHA256     string `json:"sha256"`
+		} `json:"helpers"`
+	}
+	if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+		t.Fatalf("unmarshal native_helper/manifest.json: %v", err)
+	}
+	if manifest.SchemaVersion != 1 {
+		t.Fatalf("manifest.json schema_version = %d, want 1", manifest.SchemaVersion)
+	}
+
+	type expectedPlatform struct {
+		osName     string
+		arch       string
+		bits       int
+		filename   string
+		kind       string
+		elfMachine uint16
+		machoCPU   uint32
+		peMachine  uint16
+		resolveOS  string
+		resolveCPU string
+		resolvePE  string
+	}
+	expected := map[string]expectedPlatform{
+		"darwin-arm64": {
+			osName: "darwin", arch: "arm64", bits: 64,
+			filename: "noone-native-helper-darwin-arm64",
+			kind:     "macho", machoCPU: 0x0100000c,
+			resolveOS: "Mac OS X", resolveCPU: "aarch64",
+		},
+		"darwin-x86_64": {
+			osName: "darwin", arch: "x86_64", bits: 64,
+			filename: "noone-native-helper-darwin-x86_64",
+			kind:     "macho", machoCPU: 0x01000007,
+			resolveOS: "Mac OS X", resolveCPU: "x86_64",
+		},
+		"linux-aarch64": {
+			osName: "linux", arch: "aarch64", bits: 64,
+			filename: "noone-native-helper-linux-aarch64",
+			kind:     "elf", elfMachine: 0x00b7,
+			resolveOS: "Linux", resolveCPU: "aarch64",
+		},
+		"linux-x86_64": {
+			osName: "linux", arch: "x86_64", bits: 64,
+			filename: "noone-native-helper-linux-x86_64",
+			kind:     "elf", elfMachine: 0x003e,
+			resolveOS: "Linux", resolveCPU: "amd64",
+		},
+		"windows-x86": {
+			osName: "windows", arch: "x86", bits: 32,
+			filename: "noone-native-helper-windows-x86.exe",
+			kind:     "pe", peMachine: 0x014c,
+			resolveOS: "Windows 11", resolveCPU: "amd64", resolvePE: "x86",
+		},
+		"windows-x86_64": {
+			osName: "windows", arch: "x86_64", bits: 64,
+			filename: "noone-native-helper-windows-x86_64.exe",
+			kind:     "pe", peMachine: 0x8664,
+			resolveOS: "Windows 11", resolveCPU: "amd64", resolvePE: "x86_64",
+		},
+	}
+
+	if len(manifest.Helpers) != len(expected) {
+		t.Fatalf("manifest.json helpers count = %d, want %d", len(manifest.Helpers), len(expected))
+	}
+	if len(sumsMap) != len(expected) {
+		t.Fatalf("SHA256SUMS entries count = %d, want %d", len(sumsMap), len(expected))
+	}
+
+	seen := make(map[string]bool)
+	for _, entry := range manifest.Helpers {
+		spec, ok := expected[entry.PlatformID]
+		if !ok {
+			t.Fatalf("unexpected platform_id %q in manifest.json", entry.PlatformID)
+		}
+		if seen[entry.PlatformID] {
+			t.Fatalf("duplicate platform_id %q in manifest.json", entry.PlatformID)
+		}
+		seen[entry.PlatformID] = true
+
+		if entry.OS != spec.osName || entry.Arch != spec.arch || entry.Bits != spec.bits || entry.Filename != spec.filename {
+			t.Errorf("%s manifest metadata = (%s/%s/%d/%s), want (%s/%s/%d/%s)",
+				entry.PlatformID, entry.OS, entry.Arch, entry.Bits, entry.Filename,
+				spec.osName, spec.arch, spec.bits, spec.filename)
+		}
+
+		relSlash := "internal/assets/dist/native_helper/" + entry.Filename
+		data, err := os.ReadFile(filepath.Join(helperDir, entry.Filename))
+		if err != nil {
+			t.Fatalf("read %s: %v", relSlash, err)
+		}
+		actualSHA := assertInSources(relSlash, data)
+		if entry.Size <= 0 || len(data) != entry.Size {
+			t.Errorf("%s size = %d, manifest size = %d", entry.Filename, len(data), entry.Size)
+		}
+		manifestSHA := strings.ToLower(strings.TrimSpace(entry.SHA256))
+		sumsSHA, ok := sumsMap[entry.Filename]
+		if !ok {
+			t.Errorf("%s missing from SHA256SUMS", entry.Filename)
+		}
+		if actualSHA != manifestSHA || actualSHA != sumsSHA {
+			t.Errorf("%s sha256 mismatch: actual=%s manifest=%s sums=%s", entry.Filename, actualSHA, manifestSHA, sumsSHA)
+		}
+
+		switch spec.kind {
+		case "elf":
+			if len(data) < 20 || string(data[0:4]) != "\x7fELF" {
+				t.Fatalf("%s is not an ELF binary", entry.Filename)
+			}
+			if data[4] != 2 || data[5] != 1 {
+				t.Errorf("%s ELF class/endian = (%d,%d), want (2=ELFCLASS64, 1=LSB)", entry.Filename, data[4], data[5])
+			}
+			if mach := binary.LittleEndian.Uint16(data[18:20]); mach != spec.elfMachine {
+				t.Errorf("%s ELF e_machine = 0x%x, want 0x%x", entry.Filename, mach, spec.elfMachine)
+			}
+		case "macho":
+			if len(data) < 8 || binary.LittleEndian.Uint32(data[0:4]) != 0xfeedfacf {
+				t.Fatalf("%s is not a 64-bit little-endian Mach-O binary", entry.Filename)
+			}
+			if cpu := binary.LittleEndian.Uint32(data[4:8]); cpu != spec.machoCPU {
+				t.Errorf("%s Mach-O cputype = 0x%x, want 0x%x", entry.Filename, cpu, spec.machoCPU)
+			}
+		case "pe":
+			if len(data) < 0x40 || string(data[0:2]) != "MZ" {
+				t.Fatalf("%s is not a PE MZ binary", entry.Filename)
+			}
+			peOff := int(binary.LittleEndian.Uint32(data[0x3c:0x40]))
+			if peOff < 0 || peOff+6 > len(data) || string(data[peOff:peOff+4]) != "PE\x00\x00" {
+				t.Fatalf("%s has invalid PE NT header at offset 0x%x", entry.Filename, peOff)
+			}
+			if mach := binary.LittleEndian.Uint16(data[peOff+4 : peOff+6]); mach != spec.peMachine {
+				t.Errorf("%s PE machine = 0x%x, want 0x%x", entry.Filename, mach, spec.peMachine)
+			}
+		}
+
+		resolvedBytes, resolvedPlat, resolvedSHA, err := assets.ResolveNativeHelperBinary(spec.resolveOS, spec.resolveCPU, spec.resolvePE)
+		if err != nil {
+			t.Errorf("ResolveNativeHelperBinary(%s): %v", entry.PlatformID, err)
+		} else if resolvedPlat != entry.PlatformID || resolvedSHA != actualSHA || !bytes.Equal(resolvedBytes, data) {
+			t.Errorf("ResolveNativeHelperBinary(%s) mismatch: plat=%s sha=%s len=%d", entry.PlatformID, resolvedPlat, resolvedSHA, len(resolvedBytes))
+		}
 	}
 }
 
