@@ -96,16 +96,17 @@ function runDotNetBuild(projectPath: string, outputDir: string, workDir: string)
 
 function extractHexConstant(source: string, name: string): string {
   const match = source.match(new RegExp(`const\\s+string\\s+${name}\\s*=\\s*"([0-9a-fA-F]+)"`));
-  if (!match) throw new Error(`generated ConnectorRuntime.cs did not contain ${name}`);
+  if (!match) throw new Error(`generated single-file .cs artifact did not contain ${name}`);
   return match[1].toLowerCase();
 }
 
 function buildRealHost(artifacts: GeneratedArtifact[]): BuiltHost {
-  const component = artifacts.find((artifact) => artifact.filename === 'GeneratedComponent.cs');
-  const runtime = artifacts.find((artifact) => artifact.filename === 'ConnectorRuntime.cs');
-  if (!component || !runtime) {
-    throw new Error('generated artifacts did not include GeneratedComponent.cs and ConnectorRuntime.cs');
+  if (artifacts.length !== 1 || !artifacts[0].filename.endsWith('.cs')) {
+    throw new Error(
+      `expected single self-contained .cs artifact, got: ${artifacts.map((a) => a.filename).join(', ')}`
+    );
   }
+  const singleSource = artifacts[0];
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-dotnetgen-host-'));
   try {
     fs.copyFileSync(
@@ -113,8 +114,7 @@ function buildRealHost(artifacts: GeneratedArtifact[]): BuiltHost {
       path.join(workDir, 'DotNetContainerHost.csproj')
     );
     fs.copyFileSync(path.join(HOST_FIXTURE_DIR, 'Program.cs'), path.join(workDir, 'Program.cs'));
-    fs.writeFileSync(path.join(workDir, component.filename), component.content, 'utf8');
-    fs.writeFileSync(path.join(workDir, runtime.filename), runtime.content, 'utf8');
+    fs.writeFileSync(path.join(workDir, singleSource.filename), singleSource.content, 'utf8');
     const outputDir = path.join(workDir, 'out');
     runDotNetBuild(path.join(workDir, 'DotNetContainerHost.csproj'), outputDir, workDir);
     fs.copyFileSync(
@@ -254,14 +254,33 @@ test('advanced .NET generator and live container management end to end', async (
     await expect(page.getByTestId('script-profile-option-iis-asmx')).toBeVisible();
     await page.getByTestId('dotnetgen-mode-advanced').click();
     await expect(page.getByTestId('dotnetgen-form')).toBeVisible();
+    await expect(page.getByTestId('dotnetgen-template-metadata')).toHaveCount(0);
     await expect(page.getByTestId('dotnetgen-container-select')).toHaveValue('iis_aspnet');
     await expect(page.getByTestId('dotnetgen-component-select')).toHaveValue('http_module');
     await expect(page.getByTestId('dotnetgen-target-version-select')).toHaveValue('net35');
     await expect(page.getByTestId('dotnetgen-tier-badge')).toHaveText('.NET 3.5 Baseline');
+    await expect(page.getByTestId('dotnetgen-packer-aspx')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('dotnetgen-packer-ashx')).toBeVisible();
+    await expect(page.getByTestId('dotnetgen-packer-cs')).toBeVisible();
+    await expect(page.getByTestId('dotnetgen-build-options-badge')).toHaveText('Default');
+
+    const iisPreviewPromise = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/scripts/preview') &&
+        response.request().method() === 'POST'
+    );
+    await page.getByTestId('dotnetgen-generate-btn').click();
+    const iisPreviewResponse = await iisPreviewPromise;
+    expect(iisPreviewResponse.ok()).toBeTruthy();
+    const iisPreview = (await iisPreviewResponse.json()) as ScriptPreviewPayload;
+    expect(iisPreview.script.artifacts).toHaveLength(1);
+    expect(iisPreview.script.artifacts[0].filename).toMatch(/Module\.aspx$/);
+    await expect(page.getByTestId('generator-multi-artifacts')).toHaveCount(0);
 
     await page.getByTestId('dotnetgen-container-select').selectOption('aspnet_core');
     await expect(page.getByTestId('dotnetgen-component-select')).toHaveValue('middleware');
     await expect(page.getByTestId('dotnetgen-target-version-select')).toHaveValue('net8');
+    await expect(page.getByTestId('dotnetgen-packer-cs')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('dotnetgen-tier-badge')).toHaveText('.NET 8 Modern');
 
     await page.getByTestId('dotnetgen-target-version-select').selectOption('net35');
@@ -274,17 +293,19 @@ test('advanced .NET generator and live container management end to end', async (
     await page.getByTestId('dotnetgen-target-version-select').selectOption('net8');
 
     await page.getByTestId('dotnetgen-component-select').selectOption('mvc_controller');
-    await expect(page.getByTestId('dotnetgen-action-name')).toBeVisible();
     await expect(page.getByTestId('dotnetgen-route-pattern')).toBeVisible();
+    await expect(page.getByTestId('dotnetgen-url-pattern')).toHaveCount(0);
+    await page.getByTestId('dotnetgen-build-options-toggle').click();
+    await expect(page.getByTestId('dotnetgen-action-name')).toBeVisible();
     await page.getByTestId('dotnetgen-component-select').selectOption('mvc_filter');
     await expect(page.getByTestId('dotnetgen-url-pattern')).toBeVisible();
+    await expect(page.getByTestId('dotnetgen-route-pattern')).toHaveCount(0);
     await page.getByTestId('dotnetgen-component-select').selectOption('middleware');
 
     await page.getByTestId('dotnetgen-url-pattern').fill(HOST_ENDPOINT_PATH);
-    await page.getByTestId('dotnetgen-http-methods').fill('POST');
+    await page.getByTestId('dotnetgen-auto-class-name-switch').click();
     await page.getByTestId('dotnetgen-namespace').fill(HOST_NAMESPACE);
     await page.getByTestId('dotnetgen-class-name').fill(HOST_CLASS_NAME);
-    await page.getByTestId('dotnetgen-assembly-name').fill('DotNetGeneratedHost');
     await page.getByTestId('generator-profile-select').selectOption('nnep-json-api-v1');
 
     const previewPromise = page.waitForResponse(
@@ -312,35 +333,27 @@ test('advanced .NET generator and live container management end to end', async (
       container: 'aspnet_core',
       component: 'middleware',
       target_version: 'net8',
+      packer: 'cs',
       url_pattern: HOST_ENDPOINT_PATH,
-      http_methods: ['POST'],
       namespace: HOST_NAMESPACE,
       class_name: HOST_CLASS_NAME,
-      assembly_name: 'DotNetGeneratedHost',
     });
     const preview = JSON.parse(previewResponseBody) as ScriptPreviewPayload;
     expect(preview.draft_id).toBeTruthy();
     expect(preview.script.artifacts.map((artifact) => artifact.filename)).toEqual([
-      'GeneratedComponent.cs',
-      'ConnectorRuntime.cs',
-      'GeneratedComponent.csproj',
-      'registration.fragment.cs',
-      'DEPLOYMENT.md',
-      'ROLLBACK.md',
+      `${HOST_CLASS_NAME}.cs`,
     ]);
-    for (const artifact of preview.script.artifacts) {
-      expect(artifact.encoding).toBe('utf8');
-      expect(artifact.sha256).toMatch(/^[0-9a-f]{64}$/);
-      expect(artifact.content.length).toBeGreaterThan(0);
-    }
-    const componentSource = preview.script.artifacts[0].content;
-    const runtimeSource = preview.script.artifacts[1].content;
-    expect(componentSource).toContain(`namespace ${HOST_NAMESPACE}`);
-    expect(componentSource).toContain(`public sealed class ${HOST_CLASS_NAME}`);
-    expect(componentSource).toContain(HOST_ENDPOINT_PATH);
-    expect(componentSource).toContain('public static RequestDelegate Register(RequestDelegate next)');
-    const pskHex = extractHexConstant(runtimeSource, 'Secret');
-    const siteBaseIDHex = extractHexConstant(runtimeSource, 'SiteID');
+    const singleArtifact = preview.script.artifacts[0];
+    expect(singleArtifact.encoding).toBe('utf8');
+    expect(singleArtifact.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(singleArtifact.content.length).toBeGreaterThan(0);
+    expect(singleArtifact.content).toContain(`namespace ${HOST_NAMESPACE}`);
+    expect(singleArtifact.content).toContain(`public sealed class ${HOST_CLASS_NAME}`);
+    expect(singleArtifact.content).toContain(HOST_ENDPOINT_PATH);
+    expect(singleArtifact.content).toContain('public static RequestDelegate Register(RequestDelegate next)');
+    expect(singleArtifact.content).toContain('public static class NoOneManagementExtensions');
+    const pskHex = extractHexConstant(singleArtifact.content, 'Secret');
+    const siteBaseIDHex = extractHexConstant(singleArtifact.content, 'SiteID');
     expect(pskHex).toHaveLength(64);
     expect(siteBaseIDHex).toHaveLength(24);
 
@@ -350,26 +363,25 @@ test('advanced .NET generator and live container management end to end', async (
     expect(historyAppendRequest).toMatchObject({
       runtime: 'dotnet',
       mode: 'dotnetgen',
-      profile_id: 'aspnet_core/middleware/net8',
+      profile_id: 'aspnet_core/middleware/cs',
       dotnet_options: {
         mode: 'advanced',
         container: 'aspnet_core',
         component: 'middleware',
         target_version: 'net8',
+        packer: 'cs',
       },
     });
     const savedHistory = (await historyAppendResponse.json()).entry as { id: string };
 
-    await expect(page.getByTestId('generator-multi-artifacts')).toBeVisible();
-    for (let index = 0; index < preview.script.artifacts.length; index += 1) {
-      const artifact = preview.script.artifacts[index];
-      const [download] = await Promise.all([
-        page.waitForEvent('download'),
-        page.getByTestId(`generator-download-artifact-${index}`).click(),
-      ]);
-      expect(download.suggestedFilename()).toBe(artifact.filename);
-      expect((await readDownload(download)).toString('utf8')).toBe(artifact.content);
-    }
+    await expect(page.getByTestId('dotnetgen-generate-btn')).toHaveAttribute('data-dirty', 'false');
+    await expect(page.getByTestId('generator-multi-artifacts')).toHaveCount(0);
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('create-site-download-script').click(),
+    ]);
+    expect(download.suggestedFilename()).toBe(singleArtifact.filename);
+    expect((await readDownload(download)).toString('utf8')).toBe(singleArtifact.content);
 
     await page.getByTestId('generator-history-toggle-btn').click();
     await expect(page.getByTestId(`generator-history-dotnetgen-${savedHistory.id}`)).toBeVisible();

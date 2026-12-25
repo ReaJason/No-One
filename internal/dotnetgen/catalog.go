@@ -57,32 +57,82 @@ func coreVersions() []TargetVersion {
 	}
 }
 
+func iisPackers() []PackerDefinition {
+	return []PackerDefinition{
+		{
+			ID:          PackerASPX,
+			Label:       "ASPX Injector",
+			Extension:   ".aspx",
+			Description: "Single-file ASP.NET WebForms script that installs the component in memory on first request.",
+			Default:     true,
+		},
+		{
+			ID:          PackerASHX,
+			Label:       "ASHX Injector",
+			Extension:   ".ashx",
+			Description: "Single-file ASP.NET Handler script that installs the component in memory on first request.",
+		},
+		{
+			ID:          PackerCS,
+			Label:       "Single-File C# Source",
+			Extension:   ".cs",
+			Description: "Self-contained C# compilation unit with embedded connector runtime for App_Code or build integration.",
+		},
+	}
+}
+
+func corePackers() []PackerDefinition {
+	return []PackerDefinition{
+		{
+			ID:          PackerCS,
+			Label:       "Single-File C# Source",
+			Extension:   ".cs",
+			Description: "Self-contained C# compilation unit with embedded connector runtime.",
+			Default:     true,
+		},
+	}
+}
+
+func allPackers() []PackerDefinition {
+	return iisPackers()
+}
+
+func packersForContainer(container string) []PackerDefinition {
+	if container == ContainerASPNETCore {
+		return corePackers()
+	}
+	return iisPackers()
+}
+
 func commonParameters() []ParameterDefinition {
 	return []ParameterDefinition{
 		{Name: "mode", Type: "string", Default: ModeAdvanced, Choices: []string{ModeBuiltin, ModeAdvanced}, Description: "Generator mode."},
 		{Name: "container", Type: "string", Required: true, Choices: []string{ContainerIIS, ContainerASPNETCore}, Description: "Target .NET host container."},
 		{Name: "component", Type: "string", Required: true, Description: "Advanced connector component template."},
 		{Name: "target_version", Type: "string", Description: "Connector target version selected from the template version matrix."},
+		{Name: "packer", Type: "string", Default: PackerASPX, Choices: []string{PackerASPX, PackerASHX, PackerCS}, Description: "Single-artifact output packer."},
 		{Name: "url_pattern", Type: "string", Description: "Request path accepted by the generated component."},
 		{Name: "route_pattern", Type: "string", Description: "MVC or endpoint route pattern.", AppliesTo: []string{ComponentMVCRoute, ComponentMVCController, ComponentEndpoint}},
-		{Name: "http_methods", Type: "string[]", Description: "Accepted HTTP methods."},
+		{Name: "http_methods", Type: "string[]", Description: "Accepted HTTP methods (inherits traffic profile request method when omitted)."},
 		{Name: "action_name", Type: "string", Default: "Invoke", Description: "Controller action method name.", AppliesTo: []string{ComponentMVCController}},
-		{Name: "namespace", Type: "string", Description: "Generated C# namespace."},
-		{Name: "class_name", Type: "string", Description: "Generated C# type name."},
-		{Name: "assembly_name", Type: "string", Description: "Generated assembly and project name."},
+		{Name: "namespace", Type: "string", Description: "Generated C# namespace (randomized when omitted)."},
+		{Name: "class_name", Type: "string", Description: "Generated C# type name (randomized when omitted)."},
+		{Name: "assembly_name", Type: "string", Description: "Optional assembly name override for host registration snippets."},
 		{Name: "async", Type: "boolean", Default: false, Description: "Use an asynchronous IIS handler adapter.", AppliesTo: []string{ComponentHTTPHandler}},
 	}
 }
 
+func isRouteBasedComponent(component string) bool {
+	return component == ComponentMVCRoute || component == ComponentMVCController || component == ComponentEndpoint
+}
+
 func templateUsesParameter(container, component, paramName string) bool {
+	_ = container
 	switch paramName {
 	case "url_pattern":
-		if container == ContainerASPNETCore && (component == ComponentEndpoint || component == ComponentMVCController) {
-			return false
-		}
-		return true
+		return !isRouteBasedComponent(component)
 	case "route_pattern":
-		return component == ComponentMVCRoute || component == ComponentMVCController || component == ComponentEndpoint
+		return isRouteBasedComponent(component)
 	case "action_name":
 		return component == ComponentMVCController
 	case "async":
@@ -103,19 +153,35 @@ func templateParameters(container, component string) []ParameterDefinition {
 	return filtered
 }
 
-func templateArtifacts(container, component string) []string {
-	registration := registrationFilename(Options{Container: container, Component: component})
-	return []string{
-		"GeneratedComponent.cs",
-		"ConnectorRuntime.cs",
-		"GeneratedComponent.csproj",
-		registration,
-		"DEPLOYMENT.md",
-		"ROLLBACK.md",
+func artifactExtension(packer string) string {
+	switch packer {
+	case PackerASPX:
+		return ".aspx"
+	case PackerASHX:
+		return ".ashx"
+	default:
+		return ".cs"
 	}
 }
 
+func templateArtifacts(container, component string) []string {
+	packers := packersForContainer(container)
+	ext := packers[0].Extension
+	base := defaultClassName(component)
+	if component == ComponentMVCController {
+		base = mvcControllerClassName(Options{ClassName: base})
+	}
+	return []string{base + ext}
+}
+
 func templateDefinition(container, component, label, description string, versions []TargetVersion) TemplateDefinition {
+	packers := packersForContainer(container)
+	deployGuide := "Upload the generated single-file injector, request it once to install the component in memory, remove the file from disk, and verify the NNEP/4.0 handshake."
+	rollbackGuide := "Remove the component via dotnet.container or recycle the IIS application pool; delete the injector file if it remains on disk."
+	if container == ContainerASPNETCore {
+		deployGuide = "Add the generated self-contained .cs file to the ASP.NET Core host project, apply the registration snippet from the guide, build, and verify the NNEP/4.0 handshake."
+		rollbackGuide = "Remove the registration call and generated .cs file, then rebuild and restart the host, or disable the active component via dotnet.container."
+	}
 	return TemplateDefinition{
 		ID:                    container + "/" + component,
 		Container:             container,
@@ -124,10 +190,12 @@ func templateDefinition(container, component, label, description string, version
 		Description:           description,
 		TargetVersions:        append([]TargetVersion(nil), versions...),
 		DefaultTargetVersion:  versions[0].Version,
+		Packers:               packers,
+		DefaultPacker:         packers[0].ID,
 		Parameters:            templateParameters(container, component),
 		Artifacts:             templateArtifacts(container, component),
-		DeployGuideTemplate:   "Build the generated project offline, verify the connector SHA-256, merge the host registration fragment, and verify the NNEP/4.0 handshake.",
-		RollbackGuideTemplate: "Remove the generated registration fragment, unload or delete the generated assembly, and restore the prior component registration.",
+		DeployGuideTemplate:   deployGuide,
+		RollbackGuideTemplate: rollbackGuide,
 	}
 }
 
@@ -170,21 +238,15 @@ func Catalog() CatalogResponse {
 		},
 	}
 	return CatalogResponse{
-		SchemaVersion: SchemaVersion,
-		Mode:          ModeAdvanced,
-		Containers:    containers,
-		Templates:     allTemplates,
-		Parameters:    commonParameters(),
-		Artifacts: []string{
-			"generated source",
-			"embedded connector runtime source",
-			"project configuration",
-			"host registration fragment",
-			"deployment guide",
-			"rollback guide",
-		},
-		DeployGuideTemplate:   "1. Restore dependencies into the offline build cache.\n2. Run dotnet build --configuration Release --no-restore.\n3. Verify the output assembly and connector SHA-256.\n4. Merge the registration fragment.\n5. Confirm the NNEP/4.0 handshake.",
-		RollbackGuideTemplate: "1. Remove the registration fragment.\n2. Unload or remove the generated assembly.\n3. Restore the previous component configuration.\n4. Confirm the prior request path remains healthy.",
+		SchemaVersion:         SchemaVersion,
+		Mode:                  ModeAdvanced,
+		Containers:            containers,
+		Templates:             allTemplates,
+		Packers:               allPackers(),
+		Parameters:            commonParameters(),
+		Artifacts:             []string{"single self-contained connector artifact"},
+		DeployGuideTemplate:   "1. Choose an IIS memory injector (.aspx/.ashx) or single-file C# source (.cs).\n2. Deploy or trigger the single artifact following the generated Deploy Guide.\n3. Verify the NNEP/4.0 handshake on the configured path or route.",
+		RollbackGuideTemplate: "1. Disable or remove the runtime component via dotnet.container, or remove the host registration.\n2. Delete any temporary injector file or generated source file.\n3. Confirm normal application traffic remains healthy.",
 	}
 }
 
@@ -203,23 +265,25 @@ func normalizeToken(raw string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(raw)), "-", "_")
 }
 
+func normalizePacker(raw string) string {
+	token := normalizeToken(raw)
+	switch token {
+	case "", PackerASPX, PackerASHX, PackerCS:
+		return token
+	case "aspx_injector":
+		return PackerASPX
+	case "ashx_injector":
+		return PackerASHX
+	case "cs_source", "csharp":
+		return PackerCS
+	default:
+		return token
+	}
+}
+
 func mvcControllerClassName(opts Options) string {
 	if strings.HasSuffix(opts.ClassName, "Controller") {
 		return opts.ClassName
 	}
 	return opts.ClassName + "Controller"
-}
-
-func registrationFilename(opts Options) string {
-	if opts.Container == ContainerIIS && (opts.Component == ComponentHTTPModule || opts.Component == ComponentHTTPHandler) {
-		return "registration.fragment.xml"
-	}
-	return "registration.fragment.cs"
-}
-
-func registrationContentType(filename string) string {
-	if strings.HasSuffix(filename, ".xml") {
-		return "application/xml; charset=utf-8"
-	}
-	return "text/plain; charset=utf-8"
 }

@@ -1,13 +1,11 @@
 package app
 
 import (
-	"archive/zip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -25,6 +23,7 @@ func advancedDotNetOptions(targetVersion string) *scriptgen.DotNetOptions {
 		Container:     dotnetgen.ContainerASPNETCore,
 		Component:     dotnetgen.ComponentMiddleware,
 		TargetVersion: targetVersion,
+		Packer:        dotnetgen.PackerCS,
 		RoutePattern:  "/api/dotnet-advanced",
 		HTTPMethods:   []string{"POST"},
 		Namespace:     "Lab.Web",
@@ -53,36 +52,19 @@ func advancedDotNetTrafficProfile(t *testing.T, pskHex string) traffic.TrafficPr
 	return withHash
 }
 
-func assertAdvancedArtifactHashes(t *testing.T, artifacts []scriptgen.ScriptArtifact) {
+func assertSingleAdvancedArtifactHash(t *testing.T, artifacts []scriptgen.ScriptArtifact) {
 	t.Helper()
-	if len(artifacts) != 6 {
-		t.Fatalf("advanced .NET artifacts = %d, want 6", len(artifacts))
+	if len(artifacts) != 1 {
+		t.Fatalf("advanced .NET artifacts = %d, want 1", len(artifacts))
 	}
-	seen := make(map[string]bool, len(artifacts))
-	for _, artifact := range artifacts {
-		if seen[artifact.Filename] {
-			t.Fatalf("duplicate artifact filename %q", artifact.Filename)
-		}
-		seen[artifact.Filename] = true
-		sum := sha256.Sum256([]byte(artifact.Content))
-		if got := hex.EncodeToString(sum[:]); got != artifact.SHA256 {
-			t.Errorf("artifact %s sha256 = %s, want %s", artifact.Filename, artifact.SHA256, got)
-		}
-		if artifact.ContentType == "" || artifact.Encoding != "utf8" || artifact.Content == "" {
-			t.Errorf("artifact %s is missing contract metadata: %+v", artifact.Filename, artifact)
-		}
+	artifact := artifacts[0]
+	sum := sha256.Sum256([]byte(artifact.Content))
+	if got := hex.EncodeToString(sum[:]); got != artifact.SHA256 {
+		t.Errorf("artifact %s sha256 = %s, want %s", artifact.Filename, artifact.SHA256, got)
 	}
-}
-
-func advancedArtifactContent(t *testing.T, artifacts []scriptgen.ScriptArtifact, filename string) string {
-	t.Helper()
-	for _, artifact := range artifacts {
-		if artifact.Filename == filename {
-			return artifact.Content
-		}
+	if artifact.ContentType == "" || artifact.Encoding != "utf8" || artifact.Content == "" {
+		t.Errorf("artifact %s is missing contract metadata: %+v", artifact.Filename, artifact)
 	}
-	t.Fatalf("advanced artifact %q is missing", filename)
-	return ""
 }
 
 func TestDotNetGenCatalogPreviewAndVersionFallback(t *testing.T) {
@@ -90,7 +72,7 @@ func TestDotNetGenCatalogPreviewAndVersionFallback(t *testing.T) {
 	svc := openAppForJavaGenTest(t)
 
 	catalog := svc.DotNetGenCatalog()
-	if len(catalog.Containers) != 2 || len(catalog.Templates) != 11 {
+	if len(catalog.Containers) != 2 || len(catalog.Templates) != 11 || len(catalog.Packers) != 3 {
 		t.Fatalf("catalog = %+v", catalog)
 	}
 
@@ -112,8 +94,8 @@ func TestDotNetGenCatalogPreviewAndVersionFallback(t *testing.T) {
 		t.Fatalf("preview metadata = %+v", preview)
 	}
 	script := preview.Script
-	assertAdvancedArtifactHashes(t, script.Artifacts)
-	if script.Profile != "aspnet_core/middleware" || script.TargetTier != "net8_modern" || script.PreferredCipherSuite != 1 {
+	assertSingleAdvancedArtifactHash(t, script.Artifacts)
+	if script.Profile != "aspnet_core/middleware" || script.Filename != "LabMiddleware.cs" || script.TargetTier != "net8_modern" || script.PreferredCipherSuite != 1 {
 		t.Fatalf("script metadata = %+v", script)
 	}
 	if script.TrafficProfileHash != profile.Hash || script.TrafficProfileID != profile.ID {
@@ -122,9 +104,8 @@ func TestDotNetGenCatalogPreviewAndVersionFallback(t *testing.T) {
 	if script.SiteBaseIDHex == "" || script.ConnectorSHA256 == "" {
 		t.Fatalf("missing identity metadata: base=%q connector=%q", script.SiteBaseIDHex, script.ConnectorSHA256)
 	}
-	runtimeSource := advancedArtifactContent(t, script.Artifacts, "ConnectorRuntime.cs")
-	if !strings.Contains(runtimeSource, "X-DotNet-Gate") || !strings.Contains(runtimeSource, "dotnet-open") {
-		t.Fatalf("generated runtime is missing traffic gate: %s", runtimeSource)
+	if !strings.Contains(script.Content, "X-DotNet-Gate") || !strings.Contains(script.Content, "dotnet-open") {
+		t.Fatalf("generated single artifact is missing traffic gate: %s", script.Content)
 	}
 
 	fallback, err := svc.PreviewScriptWithAllOptions(
@@ -142,8 +123,31 @@ func TestDotNetGenCatalogPreviewAndVersionFallback(t *testing.T) {
 	if fallback.Script.TargetTier != "net35_baseline" || fallback.Script.PreferredCipherSuite != 2 {
 		t.Fatalf("fallback metadata = %+v", fallback.Script)
 	}
-	if len(fallback.Script.Artifacts) != 6 || !strings.Contains(fallback.Script.Artifacts[2].Content, "<TargetFramework>net8.0</TargetFramework>") {
-		t.Fatalf("fallback changed the ASP.NET Core host target: %+v", fallback.Script.Artifacts)
+	assertSingleAdvancedArtifactHash(t, fallback.Script.Artifacts)
+	if !strings.Contains(fallback.Script.Content, "using Microsoft.AspNetCore.Http;") || !strings.Contains(fallback.Script.DeployGuide, "net35-universal") {
+		t.Fatalf("fallback changed the ASP.NET Core host contract: %+v", fallback.Script.DeployGuide)
+	}
+
+	iisInjector, err := svc.PreviewScriptWithAllOptions(
+		ctx,
+		"dotnet",
+		"",
+		"",
+		nil,
+		&scriptgen.DotNetOptions{
+			Mode:      dotnetgen.ModeAdvanced,
+			Container: dotnetgen.ContainerIIS,
+			Component: dotnetgen.ComponentVirtualPath,
+			Packer:    dotnetgen.PackerASPX,
+		},
+		&profile,
+	)
+	if err != nil {
+		t.Fatalf("PreviewScriptWithAllOptions(iis aspx): %v", err)
+	}
+	assertSingleAdvancedArtifactHash(t, iisInjector.Script.Artifacts)
+	if !strings.HasSuffix(iisInjector.Script.Filename, ".aspx") {
+		t.Fatalf("IIS aspx filename = %q, want .aspx", iisInjector.Script.Filename)
 	}
 }
 
@@ -174,7 +178,7 @@ func TestDotNetGenGenerateRotateAndDownload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateScriptWithAllOptions: %v", err)
 	}
-	assertAdvancedArtifactHashes(t, generated.Artifacts)
+	assertSingleAdvancedArtifactHash(t, generated.Artifacts)
 	if generated.TrafficProfileHash != profile.Hash || generated.TrafficProfileID != profile.ID {
 		t.Fatalf("generated traffic metadata = id %q hash %q", generated.TrafficProfileID, generated.TrafficProfileHash)
 	}
@@ -201,7 +205,7 @@ func TestDotNetGenGenerateRotateAndDownload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RotateSiteKeyWithAllOptions: %v", err)
 	}
-	assertAdvancedArtifactHashes(t, rotated.Artifacts)
+	assertSingleAdvancedArtifactHash(t, rotated.Artifacts)
 	stored, err = svc.GetSite(ctx, site.ID)
 	if err != nil {
 		t.Fatalf("GetSite after rotate: %v", err)
@@ -209,99 +213,53 @@ func TestDotNetGenGenerateRotateAndDownload(t *testing.T) {
 	if stored.PSKHex == initialPSK || stored.PSKHex == "" {
 		t.Fatalf("site PSK was not rotated")
 	}
-	rotatedRuntime := advancedArtifactContent(t, rotated.Artifacts, "ConnectorRuntime.cs")
-	if !strings.Contains(strings.ToLower(rotatedRuntime), strings.ToLower(stored.PSKHex)) {
-		t.Fatalf("rotated runtime does not contain the new site PSK")
+	if !strings.Contains(strings.ToLower(rotated.Content), strings.ToLower(stored.PSKHex)) {
+		t.Fatalf("rotated single artifact does not contain the new site PSK")
 	}
 
 	rotatedProfile := advancedDotNetTrafficProfile(t, stored.PSKHex)
-	perFile, err := svc.DownloadScriptToWorkspaceWithAllOptions(
+	downloaded, err := svc.DownloadScriptToWorkspaceWithAllOptions(
 		ctx,
 		AdminActor(),
 		site.ID,
-		"advanced/files/runtime.cs",
+		"advanced/files/LabMiddleware.cs",
 		"",
 		nil,
 		advancedDotNetOptions("net8"),
 		&rotatedProfile,
 	)
 	if err != nil {
-		t.Fatalf("DownloadScriptToWorkspaceWithAllOptions(files): %v", err)
+		t.Fatalf("DownloadScriptToWorkspaceWithAllOptions: %v", err)
 	}
-	assertDownloadedArtifacts(t, perFile)
-	if perFile.LocalPath != perFile.Artifacts[0].LocalPath || perFile.Script.TrafficProfileHash != rotatedProfile.Hash {
-		t.Fatalf("per-file download metadata = %+v", perFile)
-	}
-
-	zipped, err := svc.DownloadScriptToWorkspaceWithAllOptions(
-		ctx,
-		AdminActor(),
-		site.ID,
-		"advanced/bundle.zip",
-		"",
-		nil,
-		advancedDotNetOptions("net8"),
-		&rotatedProfile,
-	)
-	if err != nil {
-		t.Fatalf("DownloadScriptToWorkspaceWithAllOptions(zip): %v", err)
-	}
-	if !strings.HasSuffix(strings.ToLower(zipped.LocalPath), ".zip") || len(zipped.Artifacts) != 6 {
-		t.Fatalf("zip download metadata = %+v", zipped)
-	}
-	archive, err := zip.OpenReader(zipped.LocalPath)
-	if err != nil {
-		t.Fatalf("zip.OpenReader: %v", err)
-	}
-	defer archive.Close()
-	if len(archive.File) != 6 {
-		t.Fatalf("zip entries = %d, want 6", len(archive.File))
-	}
-	byName := make(map[string][]byte, len(archive.File))
-	for _, entry := range archive.File {
-		reader, err := entry.Open()
-		if err != nil {
-			t.Fatalf("open zip entry %s: %v", entry.Name, err)
-		}
-		data, readErr := io.ReadAll(reader)
-		_ = reader.Close()
-		if readErr != nil {
-			t.Fatalf("read zip entry %s: %v", entry.Name, readErr)
-		}
-		byName[entry.Name] = data
-	}
-	for _, artifact := range zipped.Artifacts {
-		sum := sha256.Sum256(byName[artifact.Filename])
-		if hex.EncodeToString(sum[:]) != artifact.SHA256 {
-			t.Errorf("zip artifact %s sha256 changed", artifact.Filename)
-		}
+	assertDownloadedSingleArtifact(t, downloaded)
+	if downloaded.LocalPath != downloaded.Artifacts[0].LocalPath || downloaded.Script.TrafficProfileHash != rotatedProfile.Hash {
+		t.Fatalf("single-file download metadata = %+v", downloaded)
 	}
 }
 
-func assertDownloadedArtifacts(t *testing.T, downloaded *DownloadedScript) {
+func assertDownloadedSingleArtifact(t *testing.T, downloaded *DownloadedScript) {
 	t.Helper()
-	if downloaded == nil || len(downloaded.Artifacts) != 6 {
-		t.Fatalf("downloaded artifacts = %+v, want 6", downloaded)
+	if downloaded == nil || len(downloaded.Artifacts) != 1 {
+		t.Fatalf("downloaded artifacts = %+v, want 1", downloaded)
 	}
-	for _, artifact := range downloaded.Artifacts {
-		raw, err := os.ReadFile(artifact.LocalPath)
-		if err != nil {
-			t.Fatalf("read downloaded artifact %s: %v", artifact.Filename, err)
-		}
-		sum := sha256.Sum256(raw)
-		if got := hex.EncodeToString(sum[:]); got != artifact.SHA256 {
-			t.Errorf("downloaded artifact %s sha256 = %s, want %s", artifact.Filename, artifact.SHA256, got)
-		}
-		if len(raw) != artifact.SizeBytes {
-			t.Errorf("downloaded artifact %s size = %d, want %d", artifact.Filename, artifact.SizeBytes, len(raw))
-		}
-		info, err := os.Stat(artifact.LocalPath)
-		if err != nil {
-			t.Fatalf("stat downloaded artifact %s: %v", artifact.Filename, err)
-		}
-		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
-			t.Errorf("downloaded artifact %s mode = %o, want 600", artifact.Filename, info.Mode().Perm())
-		}
+	artifact := downloaded.Artifacts[0]
+	raw, err := os.ReadFile(artifact.LocalPath)
+	if err != nil {
+		t.Fatalf("read downloaded artifact %s: %v", artifact.Filename, err)
+	}
+	sum := sha256.Sum256(raw)
+	if got := hex.EncodeToString(sum[:]); got != artifact.SHA256 {
+		t.Errorf("downloaded artifact %s sha256 = %s, want %s", artifact.Filename, got, artifact.SHA256)
+	}
+	if len(raw) != artifact.SizeBytes {
+		t.Errorf("downloaded artifact %s size = %d, want %d", artifact.Filename, len(raw), artifact.SizeBytes)
+	}
+	info, err := os.Stat(artifact.LocalPath)
+	if err != nil {
+		t.Fatalf("stat downloaded artifact %s: %v", artifact.Filename, err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Errorf("downloaded artifact %s mode = %o, want 600", artifact.Filename, info.Mode().Perm())
 	}
 }
 
@@ -317,11 +275,11 @@ func TestAppendGeneratorHistoryDotNetGenValidationAndPlaintext(t *testing.T) {
 	entry := store.GeneratorHistoryEntry{
 		Runtime:            "dotnet",
 		Mode:               "dotnetgen",
-		ProfileID:          "aspnet_core/middleware",
+		ProfileID:          "aspnet_core/middleware/cs",
 		TrafficProfileID:   "dotnet-advanced-profile",
 		TrafficProfileName: "DotNet advanced traffic profile",
 		TrafficProfileHash: "profile-hash",
-		Filename:           "GeneratedComponent.cs",
+		Filename:           "LabMiddleware.cs",
 		SHA256:             strings.Repeat("ab", 32),
 		ByteSize:           128,
 		DotNetOptions:      optionsJSON,
@@ -361,6 +319,12 @@ func TestAppendGeneratorHistoryDotNetGenValidationAndPlaintext(t *testing.T) {
 			name:    "invalid advanced options",
 			runtime: "dotnet",
 			options: json.RawMessage(`{"mode":"advanced","container":"aspnet_core"}`),
+			script:  scriptJSON,
+		},
+		{
+			name:    "invalid packer for aspnet_core",
+			runtime: "dotnet",
+			options: json.RawMessage(`{"mode":"advanced","container":"aspnet_core","component":"middleware","packer":"aspx"}`),
 			script:  scriptJSON,
 		},
 		{

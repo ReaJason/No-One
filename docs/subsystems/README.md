@@ -10,6 +10,6 @@
 | 五语言 `db.manager` 协议、驱动兼容、存储/MCP 边界与工作台 | [数据库管理（`db.manager`）](database-manager.md) |
 | 四语言（五产物）HTTP 下载插件、任务调度、续传校验、WebAPI/MCP/OPSEC 与工作台 | [HTTP 文件下载（`net.http_download`）](http-download.md) |
 | NNEP/4.0 通信链、五语言分级连接器、多跳拓扑与本机回环隧道代理 | [NNEP/4.0 通信链与原生隧道代理](tunnel-proxy.md) |
-| .NET Advanced Connector 模板、目标档位、六产物契约与生成历史 | [.NET Advanced Generator](dotnet-generator.md) |
+| .NET Advanced Connector 模板、目标档位、单产物打包器契约与生成历史 | [.NET Advanced Generator](dotnet-generator.md) |
 | .NET 容器四层插件、组件盘点/移除、OPSEC、MCP 与离线缓存 | [.NET 容器组件管理](dotnet-container.md) |
 | 插件参数 schema、运行日志与文件归档 | [插件参数、运行日志与文件归档约定](plugin-system.md) |
