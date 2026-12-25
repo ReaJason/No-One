@@ -128,6 +128,18 @@ func TestEnforceBuiltinPluginAllowedRoots(t *testing.T) {
 	}, roots); err == nil || deniedPath != "/etc/shadow" {
 		t.Fatalf("expected net.http_download status dest_path outside roots to be denied, path=%q err=%v", deniedPath, err)
 	}
+	if _, deniedPath, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDHTTPDownload, map[string]string{
+		"action":    "start",
+		"dest_path": `/sandbox/uploads\escaped.bin`,
+	}, roots); err == nil || deniedPath != `/sandbox/uploads\escaped.bin` {
+		t.Fatalf("expected POSIX backslash escape outside roots to be denied, path=%q err=%v", deniedPath, err)
+	}
+	if _, _, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDHTTPDownload, map[string]string{
+		"action":    "start",
+		"dest_path": "/tmp/any.bin",
+	}, []string{"/"}); err != nil {
+		t.Fatalf("expected POSIX root / allowed_roots to pass, got %v", err)
+	}
 
 	unmodified, _, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDShiroKey, map[string]string{"action": "show"}, roots)
 	if err != nil || strings.TrimSpace(unmodified["allowed_roots"]) != "" {

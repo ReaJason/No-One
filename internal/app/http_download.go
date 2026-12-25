@@ -31,19 +31,21 @@ type HTTPDownloadRetryInput struct {
 }
 
 type httpDownloadRuntime struct {
-	state           httpdownload.TaskState
-	params          httpdownload.Params
-	actor           Actor
-	ctx             context.Context
-	cancel          context.CancelFunc
-	cancelCh        chan struct{}
-	cancelOnce      sync.Once
-	done            chan struct{}
-	cancelRequested bool
-	remoteCanceling bool
-	finalized       bool
-	lastPersist     time.Time
-	persistMu       sync.Mutex
+	state            httpdownload.TaskState
+	params           httpdownload.Params
+	actor            Actor
+	ctx              context.Context
+	cancel           context.CancelFunc
+	cancelCh         chan struct{}
+	cancelOnce       sync.Once
+	done             chan struct{}
+	cancelRequested  bool
+	remoteDispatched bool
+	remoteCanceling  bool
+	finalized        bool
+	baseEvents       []httpdownload.Event
+	lastPersist      time.Time
+	persistMu        sync.Mutex
 }
 
 type httpDownloadManager struct {
@@ -51,10 +53,11 @@ type httpDownloadManager struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	mu     sync.Mutex
-	closed bool
-	tasks  map[string]*httpDownloadRuntime
-	sems   map[string]chan struct{}
+	mu          sync.Mutex
+	closed      bool
+	storeClosed bool
+	tasks       map[string]*httpDownloadRuntime
+	sems        map[string]chan struct{}
 }
 
 func newHTTPDownloadManager(svc *Service) *httpDownloadManager {
@@ -124,6 +127,12 @@ func (m *httpDownloadManager) persist(state httpdownload.TaskState) {
 	if m.svc == nil || m.svc.store == nil {
 		return
 	}
+	m.mu.Lock()
+	closed := m.storeClosed
+	m.mu.Unlock()
+	if closed {
+		return
+	}
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return
@@ -136,7 +145,7 @@ func (m *httpDownloadManager) persist(state httpdownload.TaskState) {
 }
 
 func (s *Service) HTTPDownloadPathOS(ctx context.Context, siteID string) (string, error) {
-	site, err := s.ensureHTTPDownloadSiteActive(ctx, siteID)
+	site, err := s.validateHTTPDownloadSite(ctx, siteID)
 	if err != nil {
 		return "", err
 	}
@@ -144,8 +153,13 @@ func (s *Service) HTTPDownloadPathOS(ctx context.Context, siteID string) (string
 }
 
 func (s *Service) httpDownloadPathOSForSite(ctx context.Context, site *store.Site) string {
+	pathOS, _ := s.detectHTTPDownloadPathOS(ctx, site)
+	return pathOS
+}
+
+func (s *Service) detectHTTPDownloadPathOS(ctx context.Context, site *store.Site) (string, bool) {
 	if site == nil {
-		return "linux"
+		return "linux", false
 	}
 	if rec, err := s.store.GetLatestSnapshot(ctx, site.ID); err == nil && rec != nil && strings.TrimSpace(rec.BodyJSON) != "" {
 		var snap struct {
@@ -164,27 +178,21 @@ func (s *Service) httpDownloadPathOSForSite(ctx context.Context, site *store.Sit
 			}
 			if family := assets.NormalizeOSFamily(osName, snap.Filesystem.PathSeparator); family != "" {
 				if family == assets.OSWindows {
-					return "windows"
+					return "windows", true
 				}
-				return "linux"
+				return "linux", true
 			}
 		}
 	}
 	if site.Capabilities != nil {
-		if assets.NormalizeOSFamily(site.Capabilities.Runtime.OS, site.Capabilities.Runtime.PathSep) == assets.OSWindows {
-			return "windows"
+		if family := assets.NormalizeOSFamily(site.Capabilities.Runtime.OS, site.Capabilities.Runtime.PathSep); family != "" {
+			if family == assets.OSWindows {
+				return "windows", true
+			}
+			return "linux", true
 		}
 	}
-	return "linux"
-}
-
-func httpDownloadRuntimeSupported(runtimeName string) bool {
-	switch strings.ToLower(strings.TrimSpace(runtimeName)) {
-	case "java", "php", "dotnet", "nodejs":
-		return true
-	default:
-		return false
-	}
+	return "linux", false
 }
 
 func httpDownloadModeForSite(site *store.Site) string {
@@ -203,12 +211,16 @@ func httpDownloadModeForSite(site *store.Site) string {
 }
 
 func normalizeHTTPDownloadDest(destPath, pathOS string) string {
-	value := strings.ReplaceAll(strings.TrimSpace(destPath), "\\", "/")
+	value := strings.TrimSpace(destPath)
+	isWindows := httpdownload.PathOSIsWindows(pathOS)
+	if isWindows {
+		value = strings.ReplaceAll(value, "\\", "/")
+	}
 	for strings.Contains(value, "//") && !strings.HasPrefix(value, "//") {
 		value = strings.ReplaceAll(value, "//", "/")
 	}
 	cleaned := path.Clean(value)
-	if httpdownload.PathOSIsWindows(pathOS) {
+	if isWindows {
 		return strings.ToLower(cleaned)
 	}
 	return cleaned
@@ -235,19 +247,8 @@ func (s *Service) validateHTTPDownloadSite(ctx context.Context, siteID string) (
 	if site.ArchivedAt != nil {
 		return nil, ErrSiteArchived
 	}
-	if !httpDownloadRuntimeSupported(site.Runtime) {
+	if !httpdownload.RuntimeSupported(site.Runtime) {
 		return nil, httpdownload.Errorf(httpdownload.CodeUnsupportedRuntime, "net.http_download is not available for runtime %q", site.Runtime)
-	}
-	return site, nil
-}
-
-func (s *Service) ensureHTTPDownloadSiteActive(ctx context.Context, siteID string) (*store.Site, error) {
-	site, err := s.store.GetSite(ctx, siteID)
-	if err != nil {
-		return nil, err
-	}
-	if site.ArchivedAt != nil {
-		return nil, ErrSiteArchived
 	}
 	return site, nil
 }
@@ -270,21 +271,31 @@ func (s *Service) StartHTTPDownload(ctx context.Context, actor Actor, siteID str
 	if err != nil {
 		return nil, err
 	}
-	pathOS := s.httpDownloadPathOSForSite(ctx, site)
+	pathOS, knownOS := s.detectHTTPDownloadPathOS(ctx, site)
+	if !knownOS && httpdownload.IsWindowsAbsolutePath(raw["dest_path"]) {
+		pathOS = "windows"
+	}
 	params, err := parseHTTPDownloadArgs(raw, httpdownload.ActionStart, pathOS)
 	if err != nil {
 		return nil, err
 	}
-	taskID, err := httpdownload.GenerateTaskID()
-	if err != nil {
-		return nil, err
+	taskID := params.TaskID
+	if taskID == "" {
+		taskID, err = httpdownload.GenerateTaskID()
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		if _, existingErr := s.store.GetHTTPDownloadTask(ctx, site.ID, taskID); existingErr == nil {
+			return nil, httpdownload.Errorf(httpdownload.CodeAlreadyExists, "download task %q already exists", taskID)
+		}
 	}
 	params.TaskID = taskID
 	params.Action = httpdownload.ActionStart
 	now := nowRFC3339()
 	state := httpdownload.TaskState{
 		ID: taskID, SiteID: site.ID, Status: httpdownload.StatusQueued, Mode: httpDownloadModeForSite(site),
-		Request: params.Snapshot(pathOS), PartPath: httpdownload.PartPath(params.DestPath, taskID),
+		Request: params.Snapshot(), PartPath: httpdownload.PartPath(params.DestPath, taskID),
 		TotalBytes: params.ExpectedTotalBytes, TotalBytesKnown: params.ExpectedTotalBytes > 0,
 		CreatedAt: now, UpdatedAt: now,
 	}
@@ -293,6 +304,13 @@ func (s *Service) StartHTTPDownload(ctx context.Context, actor Actor, siteID str
 	if m.closed {
 		m.mu.Unlock()
 		return nil, store.ErrNotFound
+	}
+	if existing := m.tasks[httpDownloadTaskKey(site.ID, taskID)]; existing != nil {
+		m.mu.Unlock()
+		if httpdownload.IsActiveStatus(existing.state.Status) || !existing.finalized {
+			return nil, httpdownload.Errorf(httpdownload.CodeTaskInProgress, "download task %q is already active", taskID)
+		}
+		return nil, httpdownload.Errorf(httpdownload.CodeAlreadyExists, "download task %q already exists", taskID)
 	}
 	if m.activeDestConflictLocked(site.ID, params.DestPath, pathOS, "") {
 		m.mu.Unlock()
@@ -306,7 +324,7 @@ func (s *Service) StartHTTPDownload(ctx context.Context, actor Actor, siteID str
 	m.mu.Unlock()
 	m.persist(state)
 	m.enqueue(rt)
-	s.logHTTPDownloadActivity(ctx, actor, site.ID, "net.http_download.start", params.DestPath, "allow", "queued", state)
+	s.logHTTPDownloadActivity(ctx, actor, site.ID, "net.http_download.start", params.DestPath, "allow", "queued", state, ScopeFileWrite)
 	return &state, nil
 }
 
@@ -324,9 +342,10 @@ func (s *Service) ProbeHTTPDownload(ctx context.Context, actor Actor, siteID str
 	delete(args, "slice_bytes")
 	delete(args, "slice_ms")
 	args["action"] = httpdownload.ActionProbe
-	resp, duration, err := s.invokeHTTPDownloadPlugin(ctx, site.ID, args, httpDownloadTimeoutForParams(params), false)
+	probeAuditState := httpdownload.TaskState{Request: params.Snapshot()}
+	resp, duration, err := s.invokeHTTPDownloadPlugin(ctx, site.ID, args, httpDownloadTimeoutForParams(params), nil)
 	if err != nil {
-		s.logHTTPDownloadActivity(ctx, actor, site.ID, "net.http_download.probe", params.URL, "deny", errorCodeOf(err), httpdownload.TaskState{})
+		s.logHTTPDownloadActivity(ctx, actor, site.ID, "net.http_download.probe", params.URL, "deny", errorCodeOf(err), probeAuditState, ScopePluginManage)
 		return nil, err
 	}
 	result, err := resp.Probe(params.URL, duration.Milliseconds())
@@ -334,11 +353,35 @@ func (s *Service) ProbeHTTPDownload(ctx context.Context, actor Actor, siteID str
 		return nil, err
 	}
 	if !resp.OK {
-		return nil, httpdownload.NewError(httpDownloadCode(resp.ErrorCode, httpdownload.CodeNetworkError), resp.ErrorMessage)
+		code := httpDownloadCode(resp.ErrorCode, httpdownload.CodeNetworkError)
+		msg := resp.ErrorMessage
+		location := ""
+		for _, hdr := range result.ResponseHeaders {
+			if strings.EqualFold(hdr.Name, "Location") && strings.TrimSpace(hdr.Value) != "" {
+				location = strings.TrimSpace(hdr.Value)
+				break
+			}
+		}
+		if location != "" && !strings.Contains(msg, location) {
+			if msg == "" {
+				msg = "Location: " + location
+			} else {
+				msg = msg + "; Location: " + location
+			}
+		}
+		probeAuditState.HTTPStatus = result.StatusCode
+		probeAuditState.ErrorCode = code
+		probeAuditState.ErrorMessage = msg
+		s.logHTTPDownloadActivity(ctx, actor, site.ID, "net.http_download.probe", params.URL, "deny", code, probeAuditState, ScopePluginManage)
+		return nil, &httpdownload.Error{
+			Code:       code,
+			Message:    msg,
+			HTTPStatus: result.StatusCode,
+			Location:   location,
+			Headers:    result.ResponseHeaders,
+		}
 	}
-	s.logHTTPDownloadActivity(ctx, actor, site.ID, "net.http_download.probe", params.URL, "allow", "ok", httpdownload.TaskState{
-		Request: httpdownload.RequestSnapshot{URL: params.URL, ProxyPassword: params.ProxyPassword},
-	})
+	s.logHTTPDownloadActivity(ctx, actor, site.ID, "net.http_download.probe", params.URL, "allow", "ok", probeAuditState, ScopePluginManage)
 	return &result, nil
 }
 
@@ -362,7 +405,7 @@ func (m *httpDownloadManager) runTask(rt *httpDownloadRuntime) {
 	select {
 	case sem <- struct{}{}:
 	case <-rt.cancelCh:
-		m.finalizeQueuedCanceled(rt)
+		m.handleCancellation(rt)
 		return
 	case <-m.ctx.Done():
 		m.finishTask(rt, httpdownload.StatusFailed, httpdownload.CodeInterrupted, "download interrupted during shutdown", true)
@@ -416,8 +459,16 @@ func (m *httpDownloadManager) markRunning(rt *httpDownloadRuntime) bool {
 	return true
 }
 
-func (m *httpDownloadManager) finalizeQueuedCanceled(rt *httpDownloadRuntime) {
-	m.handleCancellation(rt)
+func (m *httpDownloadManager) markRemoteDispatched(rt *httpDownloadRuntime) {
+	m.mu.Lock()
+	rt.remoteDispatched = true
+	m.mu.Unlock()
+}
+
+func (m *httpDownloadManager) wasRemoteDispatched(rt *httpDownloadRuntime) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return rt.remoteDispatched
 }
 
 func (m *httpDownloadManager) handleCancellation(rt *httpDownloadRuntime) {
@@ -425,8 +476,17 @@ func (m *httpDownloadManager) handleCancellation(rt *httpDownloadRuntime) {
 		m.finishTask(rt, httpdownload.StatusFailed, httpdownload.CodeInterrupted, "download interrupted during shutdown", true)
 		return
 	}
-	if m.claimRemoteCancel(rt) {
-		m.cancelRemoteTask(rt)
+	if m.wasRemoteDispatched(rt) && m.claimRemoteCancel(rt) {
+		if completed, completedState := m.cancelRemoteTask(rt); completed {
+			m.mu.Lock()
+			if !rt.finalized {
+				mergeHTTPDownloadState(&rt.state, completedState, rt.baseEvents)
+				rt.cancelRequested = false
+			}
+			m.mu.Unlock()
+			m.finishTaskSuccess(rt)
+			return
+		}
 	}
 	m.finishTask(rt, httpdownload.StatusCanceled, httpdownload.CodeCanceled, "download canceled", true)
 }
@@ -455,7 +515,27 @@ func (m *httpDownloadManager) finishTask(rt *httpDownloadRuntime, status, code, 
 	state := rt.state
 	m.mu.Unlock()
 	m.persistRuntime(rt)
-	m.svc.logHTTPDownloadActivity(context.Background(), rt.actor, state.SiteID, "net.http_download", state.Request.DestPath, "allow", code, state)
+	m.evictIfCurrent(rt)
+	m.logTerminalActivity(rt, code, state)
+}
+
+func (m *httpDownloadManager) evictIfCurrent(rt *httpDownloadRuntime) {
+	m.mu.Lock()
+	key := httpDownloadTaskKey(rt.state.SiteID, rt.state.ID)
+	if m.tasks[key] == rt {
+		delete(m.tasks, key)
+	}
+	m.mu.Unlock()
+}
+
+func (m *httpDownloadManager) logTerminalActivity(rt *httpDownloadRuntime, code string, state httpdownload.TaskState) {
+	m.mu.Lock()
+	closed := m.storeClosed
+	m.mu.Unlock()
+	if closed {
+		return
+	}
+	m.svc.logHTTPDownloadActivity(context.Background(), rt.actor, state.SiteID, "net.http_download", state.Request.DestPath, "allow", code, state, ScopeFileWrite)
 }
 
 func (m *httpDownloadManager) mergePluginState(rt *httpDownloadRuntime, from httpdownload.TaskState) httpdownload.TaskState {
@@ -467,11 +547,35 @@ func (m *httpDownloadManager) mergePluginState(rt *httpDownloadRuntime, from htt
 	if rt.cancelRequested {
 		from.Status = httpdownload.StatusCanceling
 	}
-	mergeHTTPDownloadState(&rt.state, from)
+	mergeHTTPDownloadState(&rt.state, from, rt.baseEvents)
+	if rt.state.Mode == httpdownload.ModeChunked {
+		rt.baseEvents = append([]httpdownload.Event(nil), rt.state.Events...)
+	}
 	return rt.state
 }
 
-func mergeHTTPDownloadState(dst *httpdownload.TaskState, src httpdownload.TaskState) {
+func mergeHTTPDownloadEvents(base, current, incoming []httpdownload.Event) []httpdownload.Event {
+	out := make([]httpdownload.Event, 0, len(base)+len(incoming))
+	seen := make(map[string]struct{}, len(base)+len(current)+len(incoming))
+	appendUnique := func(items []httpdownload.Event) {
+		for _, item := range items {
+			key := item.Timestamp + "\x00" + item.Kind + "\x00" + item.Message
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+			out = append(out, item)
+		}
+	}
+	appendUnique(base)
+	appendUnique(incoming)
+	if len(out) > 200 {
+		out = out[len(out)-200:]
+	}
+	return out
+}
+
+func mergeHTTPDownloadState(dst *httpdownload.TaskState, src httpdownload.TaskState, baseEvents []httpdownload.Event) {
 	if src.Status != "" {
 		dst.Status = src.Status
 	}
@@ -493,7 +597,7 @@ func mergeHTTPDownloadState(dst *httpdownload.TaskState, src httpdownload.TaskSt
 	dst.ChecksumVerified = src.ChecksumVerified
 	dst.ErrorCode = src.ErrorCode
 	dst.ErrorMessage = src.ErrorMessage
-	dst.Events = append([]httpdownload.Event(nil), src.Events...)
+	dst.Events = mergeHTTPDownloadEvents(baseEvents, dst.Events, src.Events)
 	dst.SpeedBytesPerSec = src.SpeedBytesPerSec
 	if src.PartPath != "" {
 		dst.PartPath = src.PartPath
@@ -572,52 +676,73 @@ func (m *httpDownloadManager) claimRemoteCancel(rt *httpDownloadRuntime) bool {
 	return true
 }
 
-func (m *httpDownloadManager) cancelRemoteTask(rt *httpDownloadRuntime) {
+func (m *httpDownloadManager) cancelRemoteTask(rt *httpDownloadRuntime) (bool, httpdownload.TaskState) {
 	state := m.taskSnapshot(rt)
 	args := m.baseControlArgs(rt, httpdownload.ActionCancel)
-	cache := state.Mode == httpdownload.ModeBackground
-	resp, _, err := m.svc.invokeHTTPDownloadPlugin(m.ctx, state.SiteID, args, 20*time.Second, cache)
+	var cacheOpt *bool
+	if state.Mode == httpdownload.ModeBackground {
+		cacheOpt = new(true)
+	}
+	resp, _, err := m.svc.invokeHTTPDownloadPlugin(m.ctx, state.SiteID, args, 5*time.Second, cacheOpt)
 	if err != nil {
 		if state.Mode == httpdownload.ModeBackground {
 			chunkArgs := m.baseControlArgs(rt, httpdownload.ActionCancel)
 			chunkArgs["slice_bytes"] = fmt.Sprintf("%d", max(state.Request.SliceBytes, httpdownload.DefaultSliceBytes))
 			chunkArgs["slice_ms"] = fmt.Sprintf("%d", max(state.Request.SliceMS, httpdownload.DefaultSliceMS))
-			_, _, _ = m.svc.invokeHTTPDownloadPlugin(m.ctx, state.SiteID, chunkArgs, 20*time.Second, false)
+			_, _, _ = m.svc.invokeHTTPDownloadPlugin(m.ctx, state.SiteID, chunkArgs, 5*time.Second, new(false))
 		}
-		return
+		return false, httpdownload.TaskState{}
 	}
-	if resp.Status == httpdownload.StatusCanceled || resp.Status == httpdownload.StatusCompleted || resp.Status == httpdownload.StatusFailed {
-		return
+	if !resp.OK && resp.ErrorCode == httpdownload.CodeTaskNotFound {
+		if state.Mode == httpdownload.ModeBackground {
+			chunkArgs := m.baseControlArgs(rt, httpdownload.ActionCancel)
+			chunkArgs["slice_bytes"] = fmt.Sprintf("%d", max(state.Request.SliceBytes, httpdownload.DefaultSliceBytes))
+			chunkArgs["slice_ms"] = fmt.Sprintf("%d", max(state.Request.SliceMS, httpdownload.DefaultSliceMS))
+			_, _, _ = m.svc.invokeHTTPDownloadPlugin(m.ctx, state.SiteID, chunkArgs, 5*time.Second, new(false))
+		}
+		return false, httpdownload.TaskState{}
+	}
+	if resp.Status == httpdownload.StatusCompleted {
+		if task, taskErr := resp.Task(); taskErr == nil {
+			return true, task
+		}
+	}
+	if resp.Status == httpdownload.StatusCanceled || resp.Status == httpdownload.StatusFailed {
+		return false, httpdownload.TaskState{}
 	}
 	if state.Mode != httpdownload.ModeBackground {
-		return
+		return false, httpdownload.TaskState{}
 	}
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
 		statusArgs := m.baseControlArgs(rt, httpdownload.ActionStatus)
-		statusResp, _, statusErr := m.svc.invokeHTTPDownloadPlugin(m.ctx, state.SiteID, statusArgs, 10*time.Second, true)
+		statusResp, _, statusErr := m.svc.invokeHTTPDownloadPlugin(m.ctx, state.SiteID, statusArgs, 5*time.Second, new(true))
 		if statusErr != nil {
-			return
+			return false, httpdownload.TaskState{}
 		}
 		if !statusResp.OK {
 			if statusResp.ErrorCode == httpdownload.CodeTaskNotFound {
 				chunkArgs := m.baseControlArgs(rt, httpdownload.ActionCancel)
 				chunkArgs["slice_bytes"] = fmt.Sprintf("%d", max(state.Request.SliceBytes, httpdownload.DefaultSliceBytes))
 				chunkArgs["slice_ms"] = fmt.Sprintf("%d", max(state.Request.SliceMS, httpdownload.DefaultSliceMS))
-				_, _, _ = m.svc.invokeHTTPDownloadPlugin(m.ctx, state.SiteID, chunkArgs, 20*time.Second, false)
-				return
+				_, _, _ = m.svc.invokeHTTPDownloadPlugin(m.ctx, state.SiteID, chunkArgs, 5*time.Second, new(false))
+				return false, httpdownload.TaskState{}
 			}
-			return
+			return false, httpdownload.TaskState{}
 		}
 		if task, stateErr := statusResp.Task(); stateErr == nil && httpdownload.IsTerminalStatus(task.Status) {
-			return
+			if task.Status == httpdownload.StatusCompleted {
+				return true, task
+			}
+			return false, httpdownload.TaskState{}
 		}
 		select {
 		case <-m.ctx.Done():
-			return
+			return false, httpdownload.TaskState{}
 		case <-time.After(150 * time.Millisecond):
 		}
 	}
+	return false, httpdownload.TaskState{}
 }
 
 func (m *httpDownloadManager) runBackground(rt *httpDownloadRuntime) {
@@ -632,7 +757,8 @@ func (m *httpDownloadManager) runBackground(rt *httpDownloadRuntime) {
 	args["expected_total_bytes"] = fmt.Sprintf("%d", rt.params.ExpectedTotalBytes)
 	args["resume_etag"] = rt.params.ResumeETag
 	args["resume_last_modified"] = rt.params.ResumeLastModified
-	resp, _, err := m.svc.invokeHTTPDownloadPlugin(rt.ctx, stateSnap.SiteID, args, httpDownloadTimeoutForParams(rt.params), true)
+	m.markRemoteDispatched(rt)
+	resp, _, err := m.svc.invokeHTTPDownloadPlugin(rt.ctx, stateSnap.SiteID, args, httpDownloadTimeoutForParams(rt.params), new(true))
 	if err != nil {
 		m.handleRunError(rt, err.Error())
 		return
@@ -675,7 +801,7 @@ func (m *httpDownloadManager) pollBackground(rt *httpDownloadRuntime) {
 		case <-time.After(interval):
 		}
 		args := m.baseControlArgs(rt, httpdownload.ActionStatus)
-		resp, _, err := m.svc.invokeHTTPDownloadPlugin(rt.ctx, m.taskSnapshot(rt).SiteID, args, 10*time.Second, true)
+		resp, _, err := m.svc.invokeHTTPDownloadPlugin(rt.ctx, m.taskSnapshot(rt).SiteID, args, 10*time.Second, new(true))
 		if err != nil {
 			if m.ctx.Err() != nil {
 				m.finishTask(rt, httpdownload.StatusFailed, httpdownload.CodeInterrupted, "download interrupted during shutdown", true)
@@ -760,7 +886,8 @@ func (m *httpDownloadManager) runChunked(rt *httpDownloadRuntime) {
 			args["resume_last_modified"] = stateSnap.LastModified
 			args["expected_total_bytes"] = fmt.Sprintf("%d", stateSnap.TotalBytes)
 		}
-		resp, _, err := m.svc.invokeHTTPDownloadPlugin(rt.ctx, stateSnap.SiteID, args, httpDownloadTimeoutForParams(rt.params), false)
+		m.markRemoteDispatched(rt)
+		resp, _, err := m.svc.invokeHTTPDownloadPlugin(rt.ctx, stateSnap.SiteID, args, httpDownloadTimeoutForParams(rt.params), nil)
 		if err != nil {
 			if m.ctx.Err() != nil {
 				m.finishTask(rt, httpdownload.StatusFailed, httpdownload.CodeInterrupted, "download interrupted during shutdown", true)
@@ -846,7 +973,8 @@ func (m *httpDownloadManager) finishTaskSuccess(rt *httpDownloadRuntime) {
 	state := rt.state
 	m.mu.Unlock()
 	m.persistRuntime(rt)
-	m.svc.logHTTPDownloadActivity(context.Background(), rt.actor, state.SiteID, "net.http_download", state.Request.DestPath, "allow", "completed", state)
+	m.evictIfCurrent(rt)
+	m.logTerminalActivity(rt, "completed", state)
 }
 
 func (m *httpDownloadManager) handlePluginFailure(rt *httpDownloadRuntime, resp httpdownload.PluginResponse) {
@@ -887,19 +1015,16 @@ func (s *Service) CancelHTTPDownload(ctx context.Context, actor Actor, siteID, t
 }
 
 func (s *Service) CancelHTTPDownloadWithRoots(ctx context.Context, actor Actor, siteID, taskID string, allowedRoots []string) (*httpdownload.TaskState, error) {
-	site, err := s.store.GetSite(ctx, siteID)
+	site, err := s.validateHTTPDownloadSite(ctx, siteID)
 	if err != nil {
 		return nil, err
-	}
-	if site.ArchivedAt != nil {
-		return nil, ErrSiteArchived
 	}
 	state, err := s.GetHTTPDownload(ctx, siteID, taskID)
 	if err != nil {
 		return nil, err
 	}
 	if httpdownload.IsTerminalStatus(state.Status) {
-		s.logHTTPDownloadActivity(ctx, actor, siteID, "net.http_download.cancel", state.Request.DestPath, "deny", httpdownload.CodeInvalidArgument, *state)
+		s.logHTTPDownloadActivity(ctx, actor, siteID, "net.http_download.cancel", state.Request.DestPath, "deny", httpdownload.CodeInvalidArgument, *state, ScopeFileWrite)
 		return nil, httpdownload.NewError(httpdownload.CodeInvalidArgument, "download task is not active")
 	}
 	pathOS := s.httpDownloadPathOSForSite(ctx, site)
@@ -940,22 +1065,13 @@ func (s *Service) CancelHTTPDownloadWithRoots(ctx context.Context, actor Actor, 
 	m.mu.Unlock()
 	rt.cancel()
 	m.persistRuntime(rt)
-	s.logHTTPDownloadActivity(ctx, actor, siteID, "net.http_download.cancel", stateCopy.Request.DestPath, "allow", "canceling", stateCopy)
+	s.logHTTPDownloadActivity(ctx, actor, siteID, "net.http_download.cancel", stateCopy.Request.DestPath, "allow", "canceling", stateCopy, ScopeFileWrite)
 	select {
 	case <-rt.done:
-	case <-time.After(3 * time.Second):
 	case <-ctx.Done():
 	}
 	finishCtx := context.WithoutCancel(ctx)
-	current, getErr := s.GetHTTPDownload(finishCtx, siteID, taskID)
-	if getErr != nil {
-		return nil, getErr
-	}
-	if httpdownload.IsActiveStatus(current.Status) {
-		m.finishTask(rt, httpdownload.StatusCanceled, httpdownload.CodeCanceled, "download canceled", true)
-		current, getErr = s.GetHTTPDownload(finishCtx, siteID, taskID)
-	}
-	return current, getErr
+	return s.GetHTTPDownload(finishCtx, siteID, taskID)
 }
 
 func (m *httpDownloadManager) runtimeFor(siteID, taskID string) *httpDownloadRuntime {
@@ -964,7 +1080,7 @@ func (m *httpDownloadManager) runtimeFor(siteID, taskID string) *httpDownloadRun
 	return m.tasks[httpDownloadTaskKey(siteID, taskID)]
 }
 
-func paramsFromHTTPDownloadState(state httpdownload.TaskState, pathOS string) httpdownload.Params {
+func paramsFromHTTPDownloadState(state httpdownload.TaskState) httpdownload.Params {
 	req := state.Request
 	params := httpdownload.DefaultParams()
 	params.Action = httpdownload.ActionStart
@@ -999,7 +1115,6 @@ func paramsFromHTTPDownloadState(state httpdownload.TaskState, pathOS string) ht
 	if params.SliceMS <= 0 {
 		params.SliceMS = httpdownload.DefaultSliceMS
 	}
-	_ = pathOS
 	return params
 }
 
@@ -1013,11 +1128,18 @@ func (s *Service) RetryHTTPDownload(ctx context.Context, actor Actor, siteID, ta
 		return nil, err
 	}
 	if state.Status != httpdownload.StatusFailed && state.Status != httpdownload.StatusCanceled {
-		s.logHTTPDownloadActivity(ctx, actor, siteID, "net.http_download.retry", state.Request.DestPath, "deny", httpdownload.CodeInvalidArgument, *state)
+		s.logHTTPDownloadActivity(ctx, actor, siteID, "net.http_download.retry", state.Request.DestPath, "deny", httpdownload.CodeInvalidArgument, *state, ScopeFileWrite)
 		return nil, httpdownload.NewError(httpdownload.CodeInvalidArgument, "only failed or canceled tasks can be retried")
 	}
-	pathOS := s.httpDownloadPathOSForSite(ctx, site)
-	params := paramsFromHTTPDownloadState(*state, pathOS)
+	if !in.Restart && (state.ResumeInvalidated || state.ErrorCode == httpdownload.CodeResumeInvalidated || state.ErrorCode == httpdownload.CodeChecksumMismatch) {
+		s.logHTTPDownloadActivity(ctx, actor, siteID, "net.http_download.retry", state.Request.DestPath, "deny", httpdownload.CodeInvalidArgument, *state, ScopeFileWrite)
+		return nil, httpdownload.Errorf(httpdownload.CodeInvalidArgument, "task requires restart=true after %s", httpDownloadCode(state.ErrorCode, httpdownload.CodeResumeInvalidated))
+	}
+	pathOS, knownOS := s.detectHTTPDownloadPathOS(ctx, site)
+	if !knownOS && httpdownload.IsWindowsAbsolutePath(state.Request.DestPath) {
+		pathOS = "windows"
+	}
+	params := paramsFromHTTPDownloadState(*state)
 	if in.Restart {
 		params.Restart = true
 		params.Resume = false
@@ -1054,9 +1176,10 @@ func (s *Service) RetryHTTPDownload(ctx context.Context, actor Actor, siteID, ta
 	}
 	now := nowRFC3339()
 	next := *state
+	next.Events = append([]httpdownload.Event(nil), state.Events...)
 	next.Status = httpdownload.StatusQueued
 	next.Mode = httpDownloadModeForSite(site)
-	next.Request = params.Snapshot(pathOS)
+	next.Request = params.Snapshot()
 	next.PartPath = httpdownload.PartPath(params.DestPath, taskID)
 	next.BytesDownloaded = 0
 	next.TotalBytes = params.ExpectedTotalBytes
@@ -1078,25 +1201,30 @@ func (s *Service) RetryHTTPDownload(ctx context.Context, actor Actor, siteID, ta
 		Timestamp: now, Level: "info", Kind: "retry", Message: "Download retry scheduled",
 		Data: map[string]string{"restart": httpdownload.BoolArg(params.Restart), "resume": httpdownload.BoolArg(params.Resume)},
 	})
+	baseEvents := append([]httpdownload.Event(nil), next.Events...)
 	m := s.httpDownloads
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return nil, store.ErrNotFound
 	}
+	if existing := m.tasks[httpDownloadTaskKey(site.ID, taskID)]; existing != nil && (!existing.finalized || httpdownload.IsActiveStatus(existing.state.Status)) {
+		m.mu.Unlock()
+		return nil, httpdownload.NewError(httpdownload.CodeTaskInProgress, "download task is already active")
+	}
 	if m.activeDestConflictLocked(site.ID, params.DestPath, pathOS, taskID) {
 		m.mu.Unlock()
 		return nil, httpdownload.NewError(httpdownload.CodeTaskInProgress, "another active download already targets this destination")
 	}
 	rt := &httpDownloadRuntime{
-		state: next, params: params, actor: actor, cancelCh: make(chan struct{}), done: make(chan struct{}),
+		state: next, params: params, actor: actor, baseEvents: baseEvents, cancelCh: make(chan struct{}), done: make(chan struct{}),
 	}
 	rt.ctx, rt.cancel = context.WithCancel(m.ctx)
 	m.tasks[httpDownloadTaskKey(site.ID, taskID)] = rt
 	m.mu.Unlock()
 	m.persist(next)
 	m.enqueue(rt)
-	s.logHTTPDownloadActivity(ctx, actor, site.ID, "net.http_download.retry", params.DestPath, "allow", "queued", next)
+	s.logHTTPDownloadActivity(ctx, actor, site.ID, "net.http_download.retry", params.DestPath, "allow", "queued", next, ScopeFileWrite)
 	return &next, nil
 }
 
@@ -1132,10 +1260,13 @@ func (m *httpDownloadManager) close() {
 		}
 		m.finishTask(rt, httpdownload.StatusFailed, httpdownload.CodeInterrupted, "download interrupted during shutdown", true)
 	}
+	m.mu.Lock()
+	m.storeClosed = true
+	m.mu.Unlock()
 }
 
 func (s *Service) ListHTTPDownloads(ctx context.Context, siteID, status string, limit, offset int) (*httpdownload.TaskListResponse, error) {
-	if _, err := s.ensureHTTPDownloadSiteActive(ctx, siteID); err != nil {
+	if _, err := s.validateHTTPDownloadSite(ctx, siteID); err != nil {
 		return nil, err
 	}
 	status = strings.ToLower(strings.TrimSpace(status))
@@ -1180,7 +1311,7 @@ func (s *Service) ListHTTPDownloads(ctx context.Context, siteID, status string, 
 }
 
 func (s *Service) GetHTTPDownload(ctx context.Context, siteID, taskID string) (*httpdownload.TaskState, error) {
-	if _, err := s.ensureHTTPDownloadSiteActive(ctx, siteID); err != nil {
+	if _, err := s.validateHTTPDownloadSite(ctx, siteID); err != nil {
 		return nil, err
 	}
 	if m := s.httpDownloads; m != nil {
@@ -1230,7 +1361,7 @@ func (s *Service) DeleteHTTPDownload(ctx context.Context, siteID, taskID string)
 }
 
 func (s *Service) ClearHTTPDownloads(ctx context.Context, siteID string) (int64, error) {
-	if _, err := s.ensureHTTPDownloadSiteActive(ctx, siteID); err != nil {
+	if _, err := s.validateHTTPDownloadSite(ctx, siteID); err != nil {
 		return 0, err
 	}
 	removed, err := s.store.ClearTerminalHTTPDownloadTasks(ctx, siteID)
@@ -1256,7 +1387,7 @@ func httpDownloadTimeoutForParams(params httpdownload.Params) time.Duration {
 	return min(timeout, 65*time.Second)
 }
 
-func (s *Service) invokeHTTPDownloadPlugin(ctx context.Context, siteID string, args map[string]string, timeout time.Duration, cache bool) (httpdownload.PluginResponse, time.Duration, error) {
+func (s *Service) invokeHTTPDownloadPlugin(ctx context.Context, siteID string, args map[string]string, timeout time.Duration, cache *bool) (httpdownload.PluginResponse, time.Duration, error) {
 	if timeout <= 0 {
 		timeout = 35 * time.Second
 	}
@@ -1276,10 +1407,9 @@ func (s *Service) invokeHTTPDownloadPlugin(ctx context.Context, siteID string, a
 	for key, value := range args {
 		pluginArgs[key] = []byte(value)
 	}
-	cacheFlag := cache
 	resp, err := call.sess.InvokePlugin(call.ctx, session.PluginExecRequest{
 		PluginID: httpdownload.PluginID, PluginVer: pluginVer, Payload: payload, Entry: entry,
-		Args: pluginArgs, TimeoutMS: uint32(timeout / time.Millisecond), Cache: &cacheFlag,
+		Args: pluginArgs, TimeoutMS: uint32(timeout / time.Millisecond), Cache: cache,
 	})
 	if err != nil {
 		code := httpdownload.CodeNetworkError
@@ -1299,10 +1429,13 @@ func (s *Service) invokeHTTPDownloadPlugin(ctx context.Context, siteID string, a
 	return decoded, time.Duration(resp.DurationMS) * time.Millisecond, nil
 }
 
-func (s *Service) logHTTPDownloadActivity(ctx context.Context, actor Actor, siteID, action, targetPath, decision, resultCode string, state httpdownload.TaskState) {
+func (s *Service) logHTTPDownloadActivity(ctx context.Context, actor Actor, siteID, action, targetPath, decision, resultCode string, state httpdownload.TaskState, requiredScope string) {
 	operation := strings.TrimPrefix(action, "net.http_download.")
 	if operation == "" || operation == action {
 		operation = action
+	}
+	if strings.TrimSpace(requiredScope) == "" {
+		requiredScope = ScopeFileWrite
 	}
 	params := map[string]any{
 		"operation": operation,
@@ -1313,7 +1446,7 @@ func (s *Service) logHTTPDownloadActivity(ctx context.Context, actor Actor, site
 		"bytes_downloaded": state.BytesDownloaded, "total_bytes": state.TotalBytes,
 		"error_code": state.ErrorCode, "error_message": state.ErrorMessage,
 	}
-	authScope := s.buildActivityAuthScope(ctx, actor, siteID, "plugin:manage", state.Request.AllowedRoots)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, requiredScope, state.Request.AllowedRoots)
 	s.logActivityWithDetails(ctx, actor, "net.http_download", siteID, targetPath, decision, resultCode, &store.ActivityDetails{
 		Summary: "HTTP download " + operation, Params: params, TargetPath: targetPath, AuthScope: authScope,
 		Result: map[string]any{

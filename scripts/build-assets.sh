@@ -413,6 +413,10 @@ do
   cp "$f" "$dist_dir/plugins/$(basename "$f")"
 done
 
+for plugin_bin in "$dist_dir"/plugins/*; do
+  check_asset_size "$plugin_bin" 262144
+done
+
 # 4. Record deterministic SHA-256 manifest of all connector, bridge & plugin sources for guardrail verification
 LC_ALL=C find connectors plugins javagen-cli/src/main/java/com/noone/javagen/bridge -type f \( -name '*.java' -o -name '*.cs' -o -name '*.csproj' -o -name '*.ashx' -o -name '*.php' -o -name '*.js' -o -name '*.asp' -o -name '*.py' -o -name '*.sh' \) \
   ! -path '*/bin/*' ! -path '*/obj/*' | LC_ALL=C sort | xargs shasum -a 256 > "$dist_dir/sources.sha256"

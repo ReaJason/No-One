@@ -98,6 +98,54 @@ func TestPathSelectionFollowsTargetOS(t *testing.T) {
 	if PathWithinAnyRoot(`C:\Data\file.bin`, []string{`C:\Data2`}, true) {
 		t.Fatal("unexpected prefix match across directory boundary")
 	}
+	if !PathWithinAnyRoot(`\\SERVER\Share\Dir\file.bin`, []string{`\\server\share`}, true) {
+		t.Fatal("expected case-insensitive Windows UNC root match")
+	}
+	if PathWithinAnyRoot(`/tmp/safe\escaped.bin`, []string{`/tmp/safe`}, false) {
+		t.Fatal("POSIX backslash must not be treated as a path separator")
+	}
+	if !PathWithinAnyRoot(`/tmp/any/file.bin`, []string{`/`}, false) {
+		t.Fatal("POSIX root / must allow absolute POSIX paths")
+	}
+}
+
+func TestValidateWindowsPathsAndAllowedRoots(t *testing.T) {
+	for _, valid := range []struct {
+		dest string
+		root string
+	}{
+		{dest: `C:\Users\admin\Downloads\pkg.zip`, root: `C:\Users\admin`},
+		{dest: `C:/Temp/pkg.zip`, root: `c:\temp`},
+		{dest: `\\fileserver\drop\sub\pkg.zip`, root: `\\FILESERVER\drop`},
+	} {
+		params, err := ParseArgs(map[string]string{
+			"url":           "https://example.com/pkg.zip",
+			"dest_path":     valid.dest,
+			"allowed_roots": valid.root,
+		}, "windows")
+		if err != nil {
+			t.Fatalf("ParseArgs(%q, root=%q) failed: %v", valid.dest, valid.root, err)
+		}
+		if params.DestPath != valid.dest {
+			t.Fatalf("DestPath = %q, want %q", params.DestPath, valid.dest)
+		}
+	}
+	for _, invalid := range []string{
+		`C:\`,
+		`\\fileserver\drop`,
+		`\\fileserver\drop\`,
+		`C:\tmp\CON.txt`,
+		`C:\tmp\com1.tar.gz`,
+		`C:\tmp\bad:name.bin`,
+		`C:\tmp\trailing. `,
+	} {
+		if err := ValidateDestPathForOS(invalid, true); !IsCode(err, CodeInvalidPath) {
+			t.Fatalf("ValidateDestPathForOS(%q, true) = %v, want invalid_path", invalid, err)
+		}
+	}
+	if _, err := ParseAllowedRootsForOS("/tmp/../etc", false); !IsCode(err, CodeInvalidArgument) {
+		t.Fatalf("ParseAllowedRootsForOS dot traversal = %v, want invalid_argument", err)
+	}
 }
 
 func TestParamsRoundTripArgs(t *testing.T) {

@@ -76,8 +76,11 @@ const (
 )
 
 type Error struct {
-	Code    string `json:"error_code"`
-	Message string `json:"error_message"`
+	Code       string        `json:"error_code"`
+	Message    string        `json:"error_message"`
+	HTTPStatus int           `json:"http_status,omitempty"`
+	Location   string        `json:"location,omitempty"`
+	Headers    []HeaderEntry `json:"headers,omitempty"`
 }
 
 func (e *Error) Error() string {
@@ -146,6 +149,15 @@ func IsTerminalStatus(status string) bool {
 func IsActiveStatus(status string) bool {
 	switch strings.TrimSpace(status) {
 	case StatusQueued, StatusRunning, StatusCanceling:
+		return true
+	default:
+		return false
+	}
+}
+
+func RuntimeSupported(runtimeName string) bool {
+	switch strings.ToLower(strings.TrimSpace(runtimeName)) {
+	case "java", "php", "dotnet", "nodejs":
 		return true
 	default:
 		return false

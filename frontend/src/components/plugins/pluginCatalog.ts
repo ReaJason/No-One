@@ -161,14 +161,20 @@ export function filterManagedHistory(
 export function extractParentDirectory(remotePath: string): string {
   const cleaned = remotePath.trim();
   if (!cleaned) return '/';
-  const isWin = /^[A-Za-z]:/.test(cleaned) || cleaned.startsWith('\\\\');
-  if (isWin) {
-    const normalized = cleaned.replace(/[\\/]+$/, '');
-    const idx = Math.max(normalized.lastIndexOf('\\'), normalized.lastIndexOf('/'));
-    if (idx <= 2) return normalized.slice(0, 3) || normalized;
-    return normalized.slice(0, idx);
+  if (cleaned.startsWith('\\\\')) {
+    const normalized = cleaned.replace(/[\\/]+$/, '').replace(/\//g, '\\');
+    const parts = normalized.slice(2).split('\\').filter(Boolean);
+    if (parts.length <= 2) return '\\\\' + parts.join('\\');
+    return '\\\\' + parts.slice(0, -1).join('\\');
   }
-  const normalized = cleaned.replace(/\/+$/, '');
+  if (/^[A-Za-z]:/.test(cleaned)) {
+    const normalized = cleaned.replace(/[\\/]+$/, '').replace(/\//g, '\\');
+    const drive = normalized.slice(0, 2);
+    const parts = normalized.slice(2).split('\\').filter(Boolean);
+    if (parts.length <= 1) return `${drive}\\`;
+    return `${drive}\\${parts.slice(0, -1).join('\\')}`;
+  }
+  const normalized = cleaned.replace(/\/+/g, '/').replace(/\/+$/, '');
   const idx = normalized.lastIndexOf('/');
   if (idx <= 0) return '/';
   return normalized.slice(0, idx);

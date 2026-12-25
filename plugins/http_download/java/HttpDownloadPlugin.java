@@ -9,6 +9,7 @@ import java.io.OutputStream;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -16,14 +17,15 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.Date;
-import java.util.HashMap;
 import java.util.Hashtable;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -32,9 +34,7 @@ import java.util.TimeZone;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.net.ssl.HostnameVerifier;
-import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.SSLContext;
-import javax.net.ssl.SSLPeerUnverifiedException;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.SSLSocketFactory;
@@ -65,6 +65,8 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
 
     private final Map tasks = new LinkedHashMap();
     private final Map runtimes = new LinkedHashMap();
+    private final Map threadTaskIds = new LinkedHashMap();
+    private long threadSeq = 0L;
     private final Object taskLock = new Object();
     private final SecureRandom random = new SecureRandom();
 
@@ -94,7 +96,13 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
     }
 
     public void run() {
-        executeBackgroundThread(Thread.currentThread().getName());
+        String threadName = Thread.currentThread().getName();
+        String taskID;
+        synchronized (taskLock) {
+            taskID = (String) threadTaskIds.remove(threadName);
+        }
+        if (taskID == null) taskID = threadName;
+        executeBackgroundThread(taskID);
     }
 
     private void handleExec(Map args, Map out, boolean nativeTypes) {
@@ -126,7 +134,7 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
                 return;
             }
             if ("list".equals(action)) {
-                fillListResponse(out, nativeTypes);
+                fillListResponse(params, out, nativeTypes);
                 return;
             }
             throw dlError("invalid_argument", "unsupported action: " + action);
@@ -588,36 +596,71 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
         return second < 0 ? rest.length() > first + 1 : second > first + 1;
     }
 
+    private static void validateWindowsSegment(String part) {
+        if (part == null || part.length() == 0) return;
+        if (".".equals(part) || "..".equals(part)) {
+            throw dlError("invalid_path", "dest_path must not contain dot traversal segments");
+        }
+        if (part.indexOf('<') >= 0 || part.indexOf('>') >= 0 || part.indexOf(':') >= 0
+            || part.indexOf('"') >= 0 || part.indexOf('|') >= 0 || part.indexOf('?') >= 0
+            || part.indexOf('*') >= 0 || part.endsWith(".") || part.endsWith(" ")) {
+            throw dlError("invalid_path", "dest_path contains characters or suffixes invalid on Windows");
+        }
+        String stem = part;
+        int dot = stem.indexOf('.');
+        if (dot >= 0) stem = stem.substring(0, dot);
+        stem = stem.trim().toUpperCase(Locale.ENGLISH);
+        if ("CON".equals(stem) || "PRN".equals(stem) || "AUX".equals(stem) || "NUL".equals(stem)
+            || (stem.length() == 4 && (stem.startsWith("COM") || stem.startsWith("LPT"))
+                && stem.charAt(3) >= '1' && stem.charAt(3) <= '9')) {
+            throw dlError("invalid_path", "dest_path uses a reserved Windows filename");
+        }
+    }
+
     private static void validateDestPath(String raw) {
         if (raw == null || raw.length() == 0) throw dlError("invalid_path", "dest_path is required");
         if (utf8Length(raw) > MAX_PATH_BYTES) throw dlError("invalid_path", "dest_path exceeds 4096 bytes");
         if (containsControl(raw)) throw dlError("invalid_path", "dest_path contains control characters");
-        if (raw.endsWith("/") || raw.endsWith("\\")) {
+        if (raw.endsWith("/") || (isWindows() && raw.endsWith("\\"))) {
             throw dlError("invalid_path", "dest_path must name a file");
         }
         boolean absolute = isWindows() ? isWindowsAbsolute(raw) : raw.startsWith("/");
         if (!absolute) throw dlError("invalid_path", "dest_path must be absolute");
-        String[] parts = raw.split("[\\\\/]+");
-        for (int i = 0; i < parts.length; i++) {
-            String part = parts[i];
-            if (part.length() == 0) continue;
-            if (".".equals(part) || "..".equals(part)) {
-                throw dlError("invalid_path", "dest_path must not contain dot traversal segments");
+        if (isWindows()) {
+            String normalized = raw.replace('/', '\\');
+            String remainder;
+            if (normalized.length() >= 3
+                && ((normalized.charAt(0) >= 'a' && normalized.charAt(0) <= 'z')
+                    || (normalized.charAt(0) >= 'A' && normalized.charAt(0) <= 'Z'))
+                && normalized.charAt(1) == ':' && normalized.charAt(2) == '\\') {
+                remainder = normalized.substring(3);
+            } else if (normalized.startsWith("\\\\")) {
+                String after = normalized.substring(2);
+                int first = after.indexOf('\\');
+                if (first <= 0) throw dlError("invalid_path", "dest_path must name a file");
+                String server = after.substring(0, first);
+                int second = after.indexOf('\\', first + 1);
+                if (second <= first + 1) throw dlError("invalid_path", "dest_path must name a file");
+                String share = after.substring(first + 1, second);
+                validateWindowsSegment(server);
+                validateWindowsSegment(share);
+                remainder = after.substring(second + 1);
+            } else {
+                throw dlError("invalid_path", "dest_path must be absolute");
             }
-            if (isWindows()) {
-                if (part.indexOf('<') >= 0 || part.indexOf('>') >= 0 || part.indexOf(':') >= 0
-                    || part.indexOf('"') >= 0 || part.indexOf('|') >= 0 || part.indexOf('?') >= 0
-                    || part.indexOf('*') >= 0 || part.endsWith(".") || part.endsWith(" ")) {
-                    throw dlError("invalid_path", "dest_path contains characters or suffixes invalid on Windows");
-                }
-                String stem = part;
-                int dot = stem.indexOf('.');
-                if (dot >= 0) stem = stem.substring(0, dot);
-                stem = stem.trim().toUpperCase(Locale.ENGLISH);
-                if ("CON".equals(stem) || "PRN".equals(stem) || "AUX".equals(stem) || "NUL".equals(stem)
-                    || (stem.length() == 4 && (stem.startsWith("COM") || stem.startsWith("LPT"))
-                        && stem.charAt(3) >= '1' && stem.charAt(3) <= '9')) {
-                    throw dlError("invalid_path", "dest_path uses a reserved Windows filename");
+            while (remainder.startsWith("\\")) remainder = remainder.substring(1);
+            if (remainder.length() == 0) throw dlError("invalid_path", "dest_path must name a file");
+            String[] parts = remainder.split("\\\\+");
+            for (int i = 0; i < parts.length; i++) {
+                validateWindowsSegment(parts[i]);
+            }
+        } else {
+            String[] parts = raw.split("/+");
+            for (int i = 0; i < parts.length; i++) {
+                String part = parts[i];
+                if (part.length() == 0) continue;
+                if (".".equals(part) || "..".equals(part)) {
+                    throw dlError("invalid_path", "dest_path must not contain dot traversal segments");
                 }
             }
         }
@@ -664,7 +707,7 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
         File current = new File(target).getAbsoluteFile();
         List tail = newList();
         for (int i = 0; i < 128; i++) {
-            if (current.exists()) {
+            if (current.exists() || pathExistsNoFollow(current)) {
                 try {
                     String real = current.getCanonicalPath();
                     for (int j = tail.size() - 1; j >= 0; j--) {
@@ -689,7 +732,7 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
     }
 
     private static String comparablePath(String value) {
-        String normalized = value == null ? "" : value.replace('\\', '/');
+        String normalized = value == null ? "" : (isWindows() ? value.replace('\\', '/') : value);
         while (normalized.length() > 1 && normalized.endsWith("/")) {
             normalized = normalized.substring(0, normalized.length() - 1);
         }
@@ -1190,7 +1233,14 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
         copyFields(fields, out, nativeTypes);
     }
 
-    private Map listFields() {
+    private Map listFields(Map params) {
+        List canonicalRoots = newList();
+        if (params != null && params.get("allowedRoots") instanceof List) {
+            List roots = (List) params.get("allowedRoots");
+            for (int i = 0; i < roots.size(); i++) {
+                canonicalRoots.add(canonicalAllowMissing(stringValue(roots.get(i))));
+            }
+        }
         List all = newList();
         int active = 0;
         int queued = 0;
@@ -1206,10 +1256,19 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
                 Map summary = new LinkedHashMap();
                 String status;
                 String errorCode;
+                String destPath = "";
                 synchronized (task) {
                     summary.putAll(task);
                     status = stringValue(task.get("status"));
                     errorCode = stringValue(task.get("error_code"));
+                    if (task.get("request") instanceof Map) {
+                        destPath = stringValue(((Map) task.get("request")).get("dest_path"));
+                    }
+                }
+                if (canonicalRoots.size() > 0 && destPath.length() > 0) {
+                    if (!withinAnyRoot(canonicalAllowMissing(destPath), canonicalRoots)) {
+                        continue;
+                    }
                 }
                 summary.put("response_headers", newList());
                 summary.put("redirects", newList());
@@ -1247,8 +1306,8 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
         return fields;
     }
 
-    private void fillListResponse(Map out, boolean nativeTypes) {
-        copyFields(listFields(), out, nativeTypes);
+    private void fillListResponse(Map params, Map out, boolean nativeTypes) {
+        copyFields(listFields(params), out, nativeTypes);
     }
 
     private Map taskById(String taskID) {
@@ -1282,6 +1341,7 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
             long start = Long.parseLong(matcher.group(1));
             long end = Long.parseLong(matcher.group(2));
             long total = "*".equals(matcher.group(3)) ? -1L : Long.parseLong(matcher.group(3));
+            if (start < 0L || end < start || (total >= 0L && end >= total)) return null;
             return mapOf("start", Long.valueOf(start), "end", Long.valueOf(end), "total", Long.valueOf(total));
         } catch (Throwable ignored) {
             return null;
@@ -1302,23 +1362,31 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
             Map header = (Map) headers.get(i);
             String name = stringValue(header.get("name")).toLowerCase(Locale.ENGLISH);
             String value = stringValue(header.get("value"));
-            if ("content-length".equals(name) && !lengthSeen) {
-                String trimmed = value.trim();
-                boolean digits = trimmed.length() > 0;
-                for (int j = 0; digits && j < trimmed.length(); j++) {
-                    char ch = trimmed.charAt(j);
-                    if (ch < '0' || ch > '9') digits = false;
+            if ("content-length".equals(name)) {
+                String[] tokens = value.split(",");
+                for (int t = 0; t < tokens.length; t++) {
+                    String trimmed = tokens[t].trim();
+                    boolean digits = trimmed.length() > 0;
+                    for (int j = 0; digits && j < trimmed.length(); j++) {
+                        char ch = trimmed.charAt(j);
+                        if (ch < '0' || ch > '9') digits = false;
+                    }
+                    if (!digits) throw dlError("network_error", "invalid Content-Length header: " + value);
+                    long parsedLen;
+                    try {
+                        parsedLen = Long.parseLong(trimmed);
+                    } catch (Throwable err) {
+                        throw dlError("network_error", "Content-Length is out of range");
+                    }
+                    if (parsedLen < 0L || parsedLen > MAX_SAFE_INTEGER) {
+                        throw dlError("network_error", "Content-Length is out of range");
+                    }
+                    if (lengthSeen && parsedLen != bodyLength) {
+                        throw dlError("network_error", "conflicting Content-Length headers");
+                    }
+                    bodyLength = parsedLen;
+                    lengthSeen = true;
                 }
-                if (!digits) throw dlError("network_error", "invalid Content-Length header: " + value);
-                try {
-                    bodyLength = Long.parseLong(trimmed);
-                } catch (Throwable err) {
-                    throw dlError("network_error", "Content-Length is out of range");
-                }
-                if (bodyLength < 0L || bodyLength > MAX_SAFE_INTEGER) {
-                    throw dlError("network_error", "Content-Length is out of range");
-                }
-                lengthSeen = true;
             } else if ("content-range".equals(name) && contentRange == null) {
                 contentRange = parseContentRange(value);
             } else if ("accept-ranges".equals(name)) {
@@ -1335,10 +1403,15 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
                 contentDisposition = value;
             }
         }
+        if (chunked) {
+            bodyLength = 0L;
+            lengthSeen = false;
+        }
         long contentLength = bodyLength;
         if (contentRange != null) {
+            acceptRanges = true;
             long total = longValue(contentRange.get("total"));
-            if (total >= 0L) contentLength = total;
+            contentLength = total >= 0L ? total : 0L;
         }
         return mapOf(
             "headers", headers,
@@ -1612,17 +1685,92 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
         return true;
     }
 
-    private static void enableSNI(SSLSocket ssl, String host) {
-        if (isIpLiteral(host)) return;
+    private static boolean configureSSLParameters(SSLSocket ssl, String host, boolean verify) {
+        boolean endpointIdEnabled = false;
         try {
-            Class sniHostName = Class.forName("javax.net.ssl.SNIHostName");
-            Constructor ctor = sniHostName.getConstructor(new Class[]{String.class});
-            Object serverName = ctor.newInstance(new Object[]{host});
-            javax.net.ssl.SSLParameters parameters = ssl.getSSLParameters();
-            Method setter = javax.net.ssl.SSLParameters.class.getMethod("setServerNames", new Class[]{List.class});
-            setter.invoke(parameters, new Object[]{Collections.singletonList(serverName)});
-            ssl.setSSLParameters(parameters);
+            Class sslParamsClass = Class.forName("javax.net.ssl.SSLParameters");
+            Method getParams = SSLSocket.class.getMethod("getSSLParameters", new Class[0]);
+            Method setParams = SSLSocket.class.getMethod("setSSLParameters", new Class[]{sslParamsClass});
+            Object parameters = getParams.invoke(ssl, new Object[0]);
+            if (parameters == null) return false;
+            boolean modified = false;
+            if (!isIpLiteral(host)) {
+                try {
+                    Class sniHostName = Class.forName("javax.net.ssl.SNIHostName");
+                    Constructor ctor = sniHostName.getConstructor(new Class[]{String.class});
+                    Object serverName = ctor.newInstance(new Object[]{host});
+                    Method setServerNames = sslParamsClass.getMethod("setServerNames", new Class[]{List.class});
+                    setServerNames.invoke(parameters, new Object[]{Collections.singletonList(serverName)});
+                    modified = true;
+                } catch (Throwable ignored) {}
+            }
+            if (verify) {
+                try {
+                    Method setEndpointId = sslParamsClass.getMethod("setEndpointIdentificationAlgorithm", new Class[]{String.class});
+                    setEndpointId.invoke(parameters, new Object[]{"HTTPS"});
+                    endpointIdEnabled = true;
+                    modified = true;
+                } catch (Throwable ignored) {}
+            }
+            if (modified) setParams.invoke(ssl, new Object[]{parameters});
         } catch (Throwable ignored) {}
+        return endpointIdEnabled;
+    }
+
+    private static boolean matchesHostnamePattern(String host, String pattern) {
+        if (host == null || pattern == null) return false;
+        String h = host.trim().toLowerCase(Locale.ENGLISH);
+        String p = pattern.trim().toLowerCase(Locale.ENGLISH);
+        while (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+        while (p.endsWith(".")) p = p.substring(0, p.length() - 1);
+        if (h.length() == 0 || p.length() == 0) return false;
+        if (h.equals(p)) return true;
+        if (!p.startsWith("*.")) return false;
+        String suffix = p.substring(1);
+        if (suffix.indexOf('.', 1) < 0) return false;
+        if (!h.endsWith(suffix) || h.length() <= suffix.length()) return false;
+        String label = h.substring(0, h.length() - suffix.length());
+        return label.indexOf('.') < 0;
+    }
+
+    private static boolean verifyCertificateHostname(String host, SSLSession session) {
+        try {
+            Certificate[] certs = session.getPeerCertificates();
+            if (certs == null || certs.length == 0 || !(certs[0] instanceof X509Certificate)) return false;
+            X509Certificate cert = (X509Certificate) certs[0];
+            boolean ip = isIpLiteral(host);
+            Collection sans = cert.getSubjectAlternativeNames();
+            boolean sawDnsSan = false;
+            if (sans != null) {
+                Iterator it = sans.iterator();
+                while (it.hasNext()) {
+                    List entry = (List) it.next();
+                    if (entry == null || entry.size() < 2) continue;
+                    Integer type = (Integer) entry.get(0);
+                    Object val = entry.get(1);
+                    if (!(val instanceof String)) continue;
+                    String text = (String) val;
+                    if (ip && type.intValue() == 7) {
+                        if (host.equalsIgnoreCase(text)) return true;
+                        try {
+                            if (InetAddress.getByName(host).equals(InetAddress.getByName(text))) return true;
+                        } catch (Throwable ignored) {}
+                    } else if (!ip && type.intValue() == 2) {
+                        sawDnsSan = true;
+                        if (matchesHostnamePattern(host, text)) return true;
+                    }
+                }
+            }
+            if (ip || sawDnsSan) return false;
+            String dn = cert.getSubjectX500Principal().getName();
+            Matcher cnMatcher = Pattern.compile("(?:^|,\\s*)CN=([^,]+)", Pattern.CASE_INSENSITIVE).matcher(dn);
+            if (cnMatcher.find()) {
+                return matchesHostnamePattern(host, cnMatcher.group(1));
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static Socket openTcp(String host, int port, int timeoutMS, boolean proxyPhase) {
@@ -1648,7 +1796,7 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
             int value = input.read();
             if (value < 0) {
                 if (buffer.size() == 0) return null;
-                break;
+                throw dlError("network_error", "unexpected EOF while reading HTTP line");
             }
             buffer.write(value);
             if (value == '\n') break;
@@ -1787,13 +1935,10 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
             }
             SSLSocket ssl = (SSLSocket) factory.createSocket(plain, host, port, true);
             ssl.setSoTimeout(intValue(params.get("readTimeoutMS")));
-            enableSNI(ssl, host);
+            boolean endpointIdEnabled = configureSSLParameters(ssl, host, verify);
             ssl.startHandshake();
-            if (verify) {
-                HostnameVerifier verifier = HttpsURLConnection.getDefaultHostnameVerifier();
-                if (!verifier.verify(host, ssl.getSession())) {
-                    throw dlError("tls_failed", "hostname verification failed for " + host);
-                }
+            if (verify && !endpointIdEnabled && !verifyCertificateHostname(host, ssl.getSession())) {
+                throw dlError("tls_failed", "hostname verification failed for " + host);
             }
             setRuntimeSocket(runtime, ssl);
             return ssl;
@@ -2028,7 +2173,10 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
         int[] total = new int[]{0};
         while (true) {
             byte[] line = readHeaderLine(input, MAX_RESPONSE_HEADER_LINE, total);
-            if (line == null || line.length == 0) return;
+            if (line == null) {
+                throw dlError("network_error", "connection closed while reading chunked trailers");
+            }
+            if (line.length == 0) return;
         }
     }
 
@@ -2207,14 +2355,22 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
         throw dlError("io_error", "atomic replace failed for " + destPath);
     }
 
-    private static void updateResponseState(Map task, URI current, int status, List responseHeaders, Map meta) {
+    private static void updateBasicResponseState(Map task, URI current, int status, List responseHeaders) {
         synchronized (task) {
             task.put("http_status", Integer.valueOf(status));
             task.put("final_url", current.toString());
             task.put("response_headers", responseHeaders);
+            task.put("updated_at", nowISO());
+        }
+    }
+
+    private static void updateValidatorState(Map task, Map meta, boolean preserveExisting) {
+        synchronized (task) {
             task.put("accept_ranges", meta.get("acceptRanges"));
-            task.put("etag", stringValue(meta.get("etag")));
-            task.put("last_modified", stringValue(meta.get("lastModified")));
+            String etag = stringValue(meta.get("etag"));
+            String lastModified = stringValue(meta.get("lastModified"));
+            if (!preserveExisting || etag.length() > 0) task.put("etag", etag);
+            if (!preserveExisting || lastModified.length() > 0) task.put("last_modified", lastModified);
             task.put("updated_at", nowISO());
         }
     }
@@ -2271,7 +2427,14 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
     }
 
     private static void validateFreshResponse(Map params, Map task, int status, Map meta) {
-        if (status != 200 && status != 206) {
+        if (status == 206) {
+            Map range = (Map) meta.get("contentRange");
+            if (range == null || longValue(range.get("start")) != 0L
+                || longValue(range.get("total")) <= 0L
+                || longValue(range.get("end")) + 1L != longValue(range.get("total"))) {
+                throw dlError("network_error", "unexpected partial 206 response without Range request");
+            }
+        } else if (status != 200) {
             throw dlError("http_status_error", "HTTP status " + status);
         }
         long contentLength = longValue(meta.get("contentLength"));
@@ -2362,7 +2525,7 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
             Map extra = new LinkedHashMap();
             if (existingOffset > 0L) {
                 extra.put("Range", "bytes=" + existingOffset + "-");
-                String resumeETag = stringValue(params.get("resumeETag"));
+                String resumeETag = stringValue(params.get("resumeETag")).trim();
                 String resumeLastModified = stringValue(params.get("resumeLastModified"));
                 if (resumeETag.length() > 0 && !resumeETag.toUpperCase(Locale.ENGLISH).startsWith("W/")) {
                     extra.put("If-Range", resumeETag);
@@ -2377,7 +2540,10 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
                 int status = intValue(response.get("status"));
                 List responseHeaders = (List) response.get("headers");
                 Map meta = (Map) response.get("meta");
-                updateResponseState(task, current, status, responseHeaders, meta);
+                updateBasicResponseState(task, current, status, responseHeaders);
+                if (stringValue(params.get("proxyURL")).length() > 0 && status == 407) {
+                    throw dlError("proxy_connect_failed", "HTTP proxy returned 407");
+                }
                 String location = stringValue(meta.get("location"));
                 if (followRedirects && isRedirectStatus(status) && location.length() > 0) {
                     if (redirectCount >= maxRedirects) {
@@ -2408,8 +2574,13 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
                 if (isRedirectStatus(status)) {
                     throw dlError("http_status_error", "HTTP redirect returned without following");
                 }
-                if (existingOffset > 0L) validateResumeResponse(params, task, status, meta, existingOffset);
-                else validateFreshResponse(params, task, status, meta);
+                if (existingOffset > 0L) {
+                    validateResumeResponse(params, task, status, meta, existingOffset);
+                    updateValidatorState(task, meta, true);
+                } else {
+                    validateFreshResponse(params, task, status, meta);
+                    updateValidatorState(task, meta, false);
+                }
 
                 FileOutputStream fileOut;
                 try {
@@ -2459,6 +2630,13 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
                     throw dlError("network_error", "downloaded size does not match expected total size");
                 }
                 String sha = hashFile(partPath);
+                if (runtimeFlag(runtime, "closeRequested")) {
+                    throw dlError("interrupted", "download interrupted by plugin unload");
+                }
+                if (runtimeFlag(runtime, "cancelRequested")) {
+                    try { unlinkPart(destCtx); } catch (Throwable ignored) {}
+                    throw dlError("canceled", "download canceled");
+                }
                 synchronized (task) {
                     task.put("sha256", sha);
                 }
@@ -2580,6 +2758,7 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
 
     private void startBackgroundTask(Map task, Map destCtx, Map runtime) {
         String now = nowISO();
+        String taskID = stringValue(task.get("id"));
         synchronized (task) {
             task.put("status", "running");
             if (stringValue(task.get("started_at")).length() == 0) task.put("started_at", now);
@@ -2589,9 +2768,24 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
             "url", stringValue(((Map) task.get("request")).get("url")),
             "dest_path", stringValue(destCtx.get("destPath"))
         ));
-        Thread thread = new Thread(this, stringValue(task.get("id")));
-        thread.setDaemon(true);
-        thread.start();
+        String threadKey;
+        synchronized (taskLock) {
+            threadSeq++;
+            threadKey = taskID + "#" + threadSeq;
+            threadTaskIds.put(threadKey, taskID);
+        }
+        try {
+            Thread thread = new Thread(this, threadKey);
+            thread.setDaemon(true);
+            thread.start();
+        } catch (Throwable err) {
+            synchronized (taskLock) {
+                threadTaskIds.remove(threadKey);
+                if (tasks.get(taskID) == task) tasks.remove(taskID);
+                if (runtimes.get(taskID) == runtime) runtimes.remove(taskID);
+            }
+            throw dlError("io_error", "failed to start download thread: " + messageOf(err));
+        }
     }
 
     private Map runStart(Map params) {
@@ -2822,6 +3016,18 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
                     redirectCount++;
                     continue;
                 }
+                if (stringValue(params.get("proxyURL")).length() > 0 && status == 407) {
+                    return mapOf(
+                        "errorCode", "proxy_connect_failed",
+                        "errorMessage", "HTTP proxy returned 407",
+                        "statusCode", Integer.valueOf(status),
+                        "finalURL", current.toString(),
+                        "meta", meta,
+                        "redirects", redirects,
+                        "method", method,
+                        "filenameHint", ""
+                    );
+                }
                 if (status < 200 || status >= 300) {
                     return mapOf(
                         "errorCode", "http_status_error",
@@ -2915,6 +3121,4 @@ public final class HttpDownloadPlugin implements Runnable, X509TrustManager, Hos
             return fields;
         }
     }
-
-    // __HTTPDL_METHODS__
 }

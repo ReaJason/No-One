@@ -55,39 +55,37 @@ type Event struct {
 }
 
 type TaskState struct {
-	ID                 string          `json:"id"`
-	SiteID             string          `json:"site_id,omitempty"`
-	Status             string          `json:"status"`
-	Mode               string          `json:"mode"`
-	Request            RequestSnapshot `json:"request"`
-	PartPath           string          `json:"part_path,omitempty"`
-	BytesDownloaded    int64           `json:"bytes_downloaded"`
-	TotalBytes         int64           `json:"total_bytes"`
-	TotalBytesKnown    bool            `json:"total_bytes_known"`
-	NextOffset         int64           `json:"next_offset"`
-	SliceCompleted     bool            `json:"slice_completed"`
-	CanRetry           bool            `json:"can_retry"`
-	ResumeInvalidated  bool            `json:"resume_invalidated"`
-	HTTPStatus         int             `json:"http_status,omitempty"`
-	FinalURL           string          `json:"final_url,omitempty"`
-	ResponseHeaders    []HeaderEntry   `json:"response_headers,omitempty"`
-	Redirects          []RedirectHop   `json:"redirects,omitempty"`
-	AcceptRanges       bool            `json:"accept_ranges"`
-	ETag               string          `json:"etag,omitempty"`
-	LastModified       string          `json:"last_modified,omitempty"`
-	SHA256             string          `json:"sha256,omitempty"`
-	ChecksumVerified   bool            `json:"checksum_verified"`
-	ErrorCode          string          `json:"error_code,omitempty"`
-	ErrorMessage       string          `json:"error_message,omitempty"`
-	Events             []Event         `json:"events,omitempty"`
-	SpeedBytesPerSec   int64           `json:"speed_bytes_per_sec"`
-	CreatedAt          string          `json:"created_at"`
-	StartedAt          string          `json:"started_at,omitempty"`
-	FinishedAt         string          `json:"finished_at,omitempty"`
-	UpdatedAt          string          `json:"updated_at"`
-	RetryCount         int             `json:"retry_count"`
-	Deleted            bool            `json:"deleted,omitempty"`
-	PersistedByControl bool            `json:"-"`
+	ID                string          `json:"id"`
+	SiteID            string          `json:"site_id,omitempty"`
+	Status            string          `json:"status"`
+	Mode              string          `json:"mode"`
+	Request           RequestSnapshot `json:"request"`
+	PartPath          string          `json:"part_path,omitempty"`
+	BytesDownloaded   int64           `json:"bytes_downloaded"`
+	TotalBytes        int64           `json:"total_bytes"`
+	TotalBytesKnown   bool            `json:"total_bytes_known"`
+	NextOffset        int64           `json:"next_offset"`
+	SliceCompleted    bool            `json:"slice_completed"`
+	CanRetry          bool            `json:"can_retry"`
+	ResumeInvalidated bool            `json:"resume_invalidated"`
+	HTTPStatus        int             `json:"http_status,omitempty"`
+	FinalURL          string          `json:"final_url,omitempty"`
+	ResponseHeaders   []HeaderEntry   `json:"response_headers,omitempty"`
+	Redirects         []RedirectHop   `json:"redirects,omitempty"`
+	AcceptRanges      bool            `json:"accept_ranges"`
+	ETag              string          `json:"etag,omitempty"`
+	LastModified      string          `json:"last_modified,omitempty"`
+	SHA256            string          `json:"sha256,omitempty"`
+	ChecksumVerified  bool            `json:"checksum_verified"`
+	ErrorCode         string          `json:"error_code,omitempty"`
+	ErrorMessage      string          `json:"error_message,omitempty"`
+	Events            []Event         `json:"events,omitempty"`
+	SpeedBytesPerSec  int64           `json:"speed_bytes_per_sec"`
+	CreatedAt         string          `json:"created_at"`
+	StartedAt         string          `json:"started_at,omitempty"`
+	FinishedAt        string          `json:"finished_at,omitempty"`
+	UpdatedAt         string          `json:"updated_at"`
+	RetryCount        int             `json:"retry_count"`
 }
 
 type TaskSummary struct {
@@ -157,7 +155,7 @@ type PluginResponse struct {
 	Raw               map[string]string
 }
 
-func (p Params) Snapshot(pathOS string) RequestSnapshot {
+func (p Params) Snapshot() RequestSnapshot {
 	return RequestSnapshot{
 		Action:             p.Action,
 		TaskID:             p.TaskID,
@@ -338,6 +336,32 @@ func parseResponseInt64(raw string) (int64, error) {
 func parseIntDefault(raw string) int {
 	value, _ := parseResponseInt64(raw)
 	return int(value)
+}
+
+func SummarizeTasks(tasks []TaskState) TaskSummary {
+	var summary TaskSummary
+	for _, task := range tasks {
+		summary.Total++
+		switch task.Status {
+		case StatusQueued:
+			summary.Queued++
+		case StatusRunning:
+			summary.Running++
+		case StatusCompleted:
+			summary.Completed++
+		case StatusFailed:
+			summary.Failed++
+			if task.ErrorCode == CodeInterrupted {
+				summary.Interrupted++
+			}
+		case StatusCanceled:
+			summary.Canceled++
+		case StatusCanceling:
+			summary.Canceling++
+		}
+	}
+	summary.Active = summary.Queued + summary.Running + summary.Canceling
+	return summary
 }
 
 func cloneStringMap(in map[string]string) map[string]string {

@@ -466,6 +466,22 @@ func TestHTTPDownloadRestartReconciliationAndRuntimeGuards(t *testing.T) {
 	if aspRec.Code != http.StatusForbidden || !containsJSONText(aspRec.Body.Bytes(), httpdownload.CodeUnsupportedRuntime) {
 		t.Fatalf("ASP start = %d body=%s", aspRec.Code, aspRec.Body.String())
 	}
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodGet, "/api/sites/" + aspSite.ID + "/http-downloads", nil},
+		{http.MethodGet, "/api/sites/" + aspSite.ID + "/http-downloads/task-1", nil},
+		{http.MethodPost, "/api/sites/" + aspSite.ID + "/http-downloads/task-1/cancel", nil},
+		{http.MethodDelete, "/api/sites/" + aspSite.ID + "/http-downloads/task-1", nil},
+		{http.MethodPost, "/api/sites/" + aspSite.ID + "/http-downloads/clear", nil},
+	} {
+		rec := doAuthedJSON(t, h, token, tc.method, tc.path, tc.body)
+		if rec.Code != http.StatusForbidden || !containsJSONText(rec.Body.Bytes(), httpdownload.CodeUnsupportedRuntime) {
+			t.Fatalf("ASP %s %s = %d body=%s, want 403 unsupported_runtime", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
 	if _, err := svc2.ArchiveSite(context.Background(), site.ID); err != nil {
 		t.Fatalf("ArchiveSite: %v", err)
 	}

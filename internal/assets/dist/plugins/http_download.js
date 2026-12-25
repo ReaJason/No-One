@@ -184,26 +184,52 @@ function isWindowsAbsolute(value) {
   return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\]+\\[^\\]+/.test(value) || /^\/\/[^/]+\/[^/]+/.test(value);
 }
 
+function validateWindowsSegment(part) {
+  if (!part) return;
+  if (part === '.' || part === '..') fail('invalid_path', 'dest_path must not contain dot traversal segments');
+  if (/[<>:"|?*]/.test(part) || part.endsWith('.') || part.endsWith(' ')) {
+    fail('invalid_path', 'dest_path contains characters or suffixes invalid on Windows');
+  }
+  const stem = part.split('.')[0].toUpperCase();
+  if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(stem)) {
+    fail('invalid_path', 'dest_path uses a reserved Windows filename');
+  }
+}
+
 function validateDestPath(raw) {
   if (!raw) fail('invalid_path', 'dest_path is required');
   if (Buffer.byteLength(raw, 'utf8') > MAX_PATH_BYTES) fail('invalid_path', 'dest_path exceeds 4096 bytes');
   if (containsControl(raw)) fail('invalid_path', 'dest_path contains control characters');
-  if (raw.endsWith('/') || raw.endsWith('\\')) fail('invalid_path', 'dest_path must name a file');
+  if (raw.endsWith('/') || (IS_WINDOWS && raw.endsWith('\\'))) fail('invalid_path', 'dest_path must name a file');
   const absolute = IS_WINDOWS ? isWindowsAbsolute(raw) : raw.startsWith('/');
   if (!absolute) fail('invalid_path', 'dest_path must be absolute');
-  const parts = raw.split(/[\\/]+/);
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    if (!part) continue;
-    if (part === '.' || part === '..') fail('invalid_path', 'dest_path must not contain dot traversal segments');
-    if (IS_WINDOWS) {
-      if (/[<>:"|?*]/.test(part) || part.endsWith('.') || part.endsWith(' ')) {
-        fail('invalid_path', 'dest_path contains characters or suffixes invalid on Windows');
+  if (IS_WINDOWS) {
+    const normalized = raw.replace(/\//g, '\\');
+    let remainder = '';
+    if (/^[A-Za-z]:\\/.test(normalized)) {
+      remainder = normalized.slice(3).replace(/^\\+/, '');
+    } else if (normalized.startsWith('\\\\')) {
+      const uncParts = normalized.slice(2).split('\\');
+      if (uncParts.length < 3 || !uncParts[0] || !uncParts[1]) {
+        fail('invalid_path', 'dest_path must name a file');
       }
-      const stem = part.split('.')[0].toUpperCase();
-      if (/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/.test(stem)) {
-        fail('invalid_path', 'dest_path uses a reserved Windows filename');
-      }
+      validateWindowsSegment(uncParts[0]);
+      validateWindowsSegment(uncParts[1]);
+      remainder = uncParts.slice(2).join('\\').replace(/^\\+/, '');
+    } else {
+      fail('invalid_path', 'dest_path must be absolute');
+    }
+    if (!remainder) fail('invalid_path', 'dest_path must name a file');
+    const parts = remainder.split(/\\+/);
+    for (let i = 0; i < parts.length; i++) {
+      validateWindowsSegment(parts[i]);
+    }
+  } else {
+    const parts = raw.split(/\/+/);
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part) continue;
+      if (part === '.' || part === '..') fail('invalid_path', 'dest_path must not contain dot traversal segments');
     }
   }
   const base = PATH_MODULE.basename(raw);
@@ -252,9 +278,13 @@ function canonicalAllowMissing(target) {
 }
 
 function comparablePath(value) {
-  let normalized = String(value).replace(/\\/g, '/');
+  let normalized = IS_WINDOWS ? String(value).replace(/\\/g, '/') : String(value);
   while (normalized.length > 1 && normalized.endsWith('/')) normalized = normalized.slice(0, -1);
-  return IS_WINDOWS ? normalized.toLowerCase() : normalized;
+  if (IS_WINDOWS) {
+    normalized = normalized.toLowerCase();
+    if (/^[a-z]:$/.test(normalized)) normalized += '/';
+  }
+  return normalized;
 }
 
 function withinRoot(candidate, root) {
@@ -466,11 +496,12 @@ function headerValue(headers, name) {
 function parseContentRange(value) {
   const match = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(String(value || '').trim());
   if (!match) return null;
-  return {
-    start: Number(match[1]),
-    end: Number(match[2]),
-    total: match[3] === '*' ? -1 : Number(match[3]),
-  };
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = match[3] === '*' ? -1 : Number(match[3]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) return null;
+  if (total >= 0 && (!Number.isSafeInteger(total) || end >= total)) return null;
+  return { start, end, total };
 }
 
 function filenameHint(url, headers) {
@@ -538,8 +569,15 @@ function classifyNetworkError(err, proxyPhase) {
   return 'network_error';
 }
 
+function stripBrackets(hostname) {
+  const s = String(hostname || '');
+  if (s.startsWith('[') && s.endsWith(']')) return s.slice(1, -1);
+  return s;
+}
+
 function tlsServername(hostname) {
-  return net.isIP(hostname) ? undefined : hostname;
+  const host = stripBrackets(hostname);
+  return net.isIP(host) ? undefined : host;
 }
 
 function codedError(code, message) {
@@ -549,7 +587,7 @@ function codedError(code, message) {
   return err;
 }
 
-function proxyConnect(params, target) {
+function proxyConnect(params, target, runtime) {
   return new Promise((resolve, reject) => {
     const proxy = new URL(params.proxyURL);
     const authority = target.hostname + ':' + (target.port || (target.protocol === 'https:' ? '443' : '80'));
@@ -565,60 +603,68 @@ function proxyConnect(params, target) {
     }, params.connectTimeoutMS);
     timer.unref();
     const req = http.request({
-      hostname: proxy.hostname,
+      hostname: stripBrackets(proxy.hostname),
       port: Number(proxy.port),
       method: 'CONNECT',
       path: authority,
       headers,
       agent: false,
     });
-    req.on('connect', (res, socket) => {
+    if (runtime) runtime.req = req;
+    req.on('connect', (res, socket, head) => {
       if (settled) { socket.destroy(); return; }
       settled = true;
       clearTimeout(timer);
+      if (runtime && runtime.req === req) runtime.req = null;
       if (res.statusCode < 200 || res.statusCode >= 300) {
         socket.destroy();
         reject(codedError('proxy_connect_failed', 'proxy CONNECT returned HTTP ' + res.statusCode));
         return;
       }
+      if (head && head.length > 0) socket.unshift(head);
       resolve(socket);
     });
     req.on('error', (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (runtime && runtime.req === req) runtime.req = null;
       reject(codedError('proxy_connect_failed', err.message));
     });
     req.end();
   });
 }
 
-async function createRequest(params, parsed, method, headers) {
+async function createRequest(params, parsed, method, headers, runtime) {
   const proxy = params.proxyURL ? new URL(params.proxyURL) : null;
-  let proxyPhase = Boolean(proxy);
   const isHTTPS = parsed.protocol === 'https:';
+  const host = stripBrackets(parsed.hostname);
   const port = Number(parsed.port || (isHTTPS ? 443 : 80));
   const requestPath = (parsed.pathname || '/') + (parsed.search || '');
 
   if (proxy && isHTTPS) {
-    const socket = await proxyConnect(params, parsed);
-    proxyPhase = false;
-    if (params.connectTimeoutMS > 0) socket.setTimeout(params.connectTimeoutMS);
+    if (runtime && runtime.closeRequested) fail('interrupted', 'download interrupted by plugin unload');
+    if (runtime && runtime.cancelRequested) fail('canceled', 'download canceled');
+    const socket = await proxyConnect(params, parsed, runtime);
+    if (runtime && runtime.closeRequested) { socket.destroy(); fail('interrupted', 'download interrupted by plugin unload'); }
+    if (runtime && runtime.cancelRequested) { socket.destroy(); fail('canceled', 'download canceled'); }
+    socket.setTimeout(0);
     const options = {
-      hostname: parsed.hostname,
+      hostname: host,
       port,
       path: requestPath,
       method,
       headers,
       maxHeaderSize: MAX_RESPONSE_HEADER_BYTES,
       rejectUnauthorized: params.verifyTLS,
-      servername: tlsServername(parsed.hostname),
+      servername: tlsServername(host),
     };
     const tlsSocket = tls.connect({
       socket,
-      servername: tlsServername(parsed.hostname),
+      servername: tlsServername(host),
       rejectUnauthorized: params.verifyTLS,
     });
+    if (runtime) runtime.socket = tlsSocket;
     await new Promise((resolve, reject) => {
       let done = false;
       const timer = setTimeout(() => {
@@ -641,6 +687,9 @@ async function createRequest(params, parsed, method, headers) {
         reject(codedError('tls_failed', err.message));
       });
     });
+    if (runtime && runtime.socket === tlsSocket) runtime.socket = null;
+    if (runtime && runtime.closeRequested) { tlsSocket.destroy(); fail('interrupted', 'download interrupted by plugin unload'); }
+    if (runtime && runtime.cancelRequested) { tlsSocket.destroy(); fail('canceled', 'download canceled'); }
     tlsSocket.setTimeout(params.readTimeoutMS);
     const agent = new https.Agent({ keepAlive: false, maxSockets: 1 });
     agent.createConnection = function (_opts, callback) {
@@ -650,7 +699,7 @@ async function createRequest(params, parsed, method, headers) {
   }
 
   const options = {
-    hostname: parsed.hostname,
+    hostname: host,
     port,
     path: requestPath,
     method,
@@ -659,7 +708,7 @@ async function createRequest(params, parsed, method, headers) {
     maxHeaderSize: MAX_RESPONSE_HEADER_BYTES,
   };
   if (proxy) {
-    options.hostname = proxy.hostname;
+    options.hostname = stripBrackets(proxy.hostname);
     options.port = Number(proxy.port);
     options.path = parsed.protocol + '//' + parsed.host + requestPath;
     const auth = basicProxyAuth(params);
@@ -667,14 +716,14 @@ async function createRequest(params, parsed, method, headers) {
   }
   if (isHTTPS) {
     options.rejectUnauthorized = params.verifyTLS;
-    options.servername = tlsServername(parsed.hostname);
+    options.servername = tlsServername(host);
     return https.request(options);
   }
   return http.request(options);
 }
 
 async function openResponse(params, parsed, method, headers, runtime) {
-  const req = await createRequest(params, parsed, method, headers);
+  const req = await createRequest(params, parsed, method, headers, runtime);
   if (runtime) runtime.req = req;
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -761,21 +810,42 @@ function requestHeaders(sourceHeaders, parsed, extra) {
 
 function responseMeta(res) {
   const headers = responseHeadersList(res.rawHeaders);
-  const rawLength = headerValue(headers, 'content-length');
+  let isChunked = false;
   let bodyLength = 0;
-  if (rawLength) {
-    if (!/^\d+$/.test(rawLength.trim())) fail('network_error', 'invalid Content-Length header: ' + rawLength);
-    bodyLength = Number(rawLength.trim());
-    if (!Number.isSafeInteger(bodyLength)) fail('network_error', 'Content-Length is out of range');
+  let hasContentLength = false;
+  for (let i = 0; i < headers.length; i++) {
+    const lower = headers[i].name.toLowerCase();
+    if (lower === 'transfer-encoding' && /chunked/i.test(headers[i].value)) {
+      isChunked = true;
+    } else if (lower === 'content-length') {
+      const tokens = headers[i].value.split(',');
+      for (let j = 0; j < tokens.length; j++) {
+        const trimmed = tokens[j].trim();
+        if (!/^\d+$/.test(trimmed)) fail('network_error', 'invalid Content-Length header: ' + headers[i].value);
+        const parsedLen = Number(trimmed);
+        if (!Number.isSafeInteger(parsedLen)) fail('network_error', 'Content-Length is out of range');
+        if (hasContentLength && parsedLen !== bodyLength) {
+          fail('network_error', 'conflicting Content-Length headers');
+        }
+        bodyLength = parsedLen;
+        hasContentLength = true;
+      }
+    }
+  }
+  if (isChunked) {
+    bodyLength = 0;
+    hasContentLength = false;
   }
   const contentRange = parseContentRange(headerValue(headers, 'content-range'));
-  const contentLength = contentRange && contentRange.total >= 0 ? contentRange.total : bodyLength;
-  const acceptRanges = /bytes/i.test(headerValue(headers, 'accept-ranges'));
+  const contentLength = contentRange ? (contentRange.total >= 0 ? contentRange.total : 0) : bodyLength;
+  const acceptRanges = /bytes/i.test(headerValue(headers, 'accept-ranges')) || Boolean(contentRange);
   const etag = headerValue(headers, 'etag');
   const lastModified = headerValue(headers, 'last-modified');
   return {
     headers,
     bodyLength,
+    hasContentLength,
+    isChunked,
     contentLength,
     acceptRanges,
     etag,
@@ -820,6 +890,9 @@ function destinationContext(params) {
   const effectiveDest = PATH_MODULE.join(parentCanonical, PATH_MODULE.basename(dest));
   if (params.allowedRoots.length) {
     const canonicalRoots = params.allowedRoots.map(canonicalAllowMissing);
+    if (!withinAnyRoot(parentCanonical, canonicalRoots)) {
+      fail('path_outside_allowed_roots', 'destination parent is outside allowed_roots');
+    }
     if (!withinAnyRoot(effectiveDest, canonicalRoots)) {
       fail('path_outside_allowed_roots', 'resolved destination path is outside allowed_roots');
     }
@@ -972,7 +1045,14 @@ async function streamBody(res, fd, sink, task, offset, deadline) {
         allowed = remainingSlice;
         limitReason = 'slice';
       }
-      await writeChunk(fd, chunk.subarray(0, allowed));
+      try {
+        await writeChunk(fd, chunk.subarray(0, allowed));
+      } catch (writeErr) {
+        stopped = true;
+        bodyError = codedError('io_error', writeErr && writeErr.message ? writeErr.message : String(writeErr));
+        res.destroy();
+        break;
+      }
       written += allowed;
       task.bytes_downloaded = offset + written;
       task.next_offset = task.bytes_downloaded;
@@ -1036,7 +1116,8 @@ async function fetchToPart(params, task, destCtx) {
     if (existingOffset > 0) {
       extra.Range = 'bytes=' + existingOffset + '-';
       rangeSent = true;
-      const strongETag = params.resumeETag && !/^W\//i.test(params.resumeETag) ? params.resumeETag : '';
+      const trimmedETag = String(params.resumeETag || '').trim();
+      const strongETag = trimmedETag && !/^W\//i.test(trimmedETag) ? trimmedETag : '';
       if (strongETag) {
         extra['If-Range'] = strongETag;
         ifRangeSent = strongETag;
@@ -1059,10 +1140,13 @@ async function fetchToPart(params, task, destCtx) {
     task.http_status = res.statusCode || 0;
     task.final_url = current.toString();
     task.response_headers = meta.headers;
-    task.accept_ranges = meta.acceptRanges;
-    task.etag = meta.etag;
-    task.last_modified = meta.lastModified;
     task.updated_at = nowISO();
+
+    if (params.proxyURL && res.statusCode === 407) {
+      res.destroy();
+      releaseHandles();
+      fail('proxy_connect_failed', 'HTTP proxy returned 407');
+    }
 
     if (params.followRedirects && REDIRECT_CODES.has(res.statusCode) && meta.location) {
       if (redirects >= params.maxRedirects) {
@@ -1122,15 +1206,27 @@ async function fetchToPart(params, task, destCtx) {
         task.resume_invalidated = true;
         fail('resume_invalidated', 'resource Last-Modified changed');
       }
+      task.accept_ranges = meta.acceptRanges;
+      if (meta.etag) task.etag = meta.etag;
+      if (meta.lastModified) task.last_modified = meta.lastModified;
       if (range.total >= 0) {
         task.total_bytes = range.total;
         task.total_bytes_known = true;
       }
     } else {
-      if (res.statusCode !== 200 && res.statusCode !== 206) {
+      if (res.statusCode === 206) {
+        const range = meta.contentRange;
+        if (!range || range.start !== 0 || range.total <= 0 || range.end + 1 !== range.total) {
+          res.destroy();
+          fail('network_error', 'unexpected partial 206 response without Range request');
+        }
+      } else if (res.statusCode !== 200) {
         res.destroy();
         fail('http_status_error', 'HTTP status ' + res.statusCode);
       }
+      task.accept_ranges = meta.acceptRanges;
+      task.etag = meta.etag;
+      task.last_modified = meta.lastModified;
       if (meta.contentLength > 0) {
         task.total_bytes = meta.contentLength;
         task.total_bytes_known = true;
@@ -1191,6 +1287,13 @@ async function fetchToPart(params, task, destCtx) {
       fail('network_error', 'downloaded size does not match expected total size');
     }
     const sha = await hashFile(destCtx.partPath);
+    if (task.runtime && task.runtime.closeRequested) {
+      fail('interrupted', 'download interrupted by plugin unload');
+    }
+    if (task.runtime && task.runtime.cancelRequested) {
+      try { unlinkPart(destCtx); } catch (_) {}
+      fail('canceled', 'download canceled');
+    }
     task.sha256 = sha;
     if (params.expectedSHA256 && sha !== params.expectedSHA256) {
       task.checksum_verified = false;
@@ -1305,12 +1408,26 @@ function errorResponse(code, message, task, extra) {
   return base;
 }
 
+function finalizeBackgroundCanceled(task, destCtx) {
+  task.status = 'canceled';
+  task.error_code = 'canceled';
+  task.error_message = 'download canceled';
+  task.finished_at = nowISO();
+  task.updated_at = task.finished_at;
+  task.can_retry = true;
+  task.speed_bytes_per_sec = 0;
+  addEvent(task, 'info', 'cancel', 'Download canceled');
+  try { unlinkPart(destCtx); } catch (_) {}
+  pruneTerminalTasks();
+  delete task.runtime;
+}
+
 function startBackgroundTask(params, task, destCtx) {
   task.status = 'running';
   task.started_at = nowISO();
   task.updated_at = task.started_at;
   addEvent(task, 'info', 'start', 'Download started', { url: params.url, dest_path: destCtx.destPath });
-  const runtime = { cancelRequested: false, closeRequested: false, req: null, res: null };
+  const runtime = { cancelRequested: false, closeRequested: false, req: null, res: null, socket: null };
   task.runtime = runtime;
   tasks.set(task.id, task);
   queueMicrotask(() => {
@@ -1320,17 +1437,7 @@ function startBackgroundTask(params, task, destCtx) {
         return;
       }
       if (runtime.cancelRequested) {
-        task.status = 'canceled';
-        task.error_code = 'canceled';
-        task.error_message = 'download canceled';
-        task.finished_at = nowISO();
-        task.updated_at = task.finished_at;
-        task.can_retry = true;
-        task.speed_bytes_per_sec = 0;
-        addEvent(task, 'info', 'cancel', 'Download canceled');
-        try { unlinkPart(destCtx); } catch (_) {}
-        pruneTerminalTasks();
-        delete task.runtime;
+        finalizeBackgroundCanceled(task, destCtx);
         return;
       }
       if (!result.terminal) {
@@ -1345,17 +1452,7 @@ function startBackgroundTask(params, task, destCtx) {
         return;
       }
       if (runtime.cancelRequested) {
-        task.status = 'canceled';
-        task.error_code = 'canceled';
-        task.error_message = 'download canceled';
-        task.finished_at = nowISO();
-        task.updated_at = task.finished_at;
-        task.can_retry = true;
-        task.speed_bytes_per_sec = 0;
-        addEvent(task, 'info', 'cancel', 'Download canceled');
-        try { unlinkPart(destCtx); } catch (_) {}
-        pruneTerminalTasks();
-        delete task.runtime;
+        finalizeBackgroundCanceled(task, destCtx);
         return;
       }
       setError(task, err.downloadCode || 'io_error', err.message);
@@ -1364,9 +1461,17 @@ function startBackgroundTask(params, task, destCtx) {
   });
 }
 
-function listResponse() {
+function listResponse(params) {
+  const canonicalRoots = params && params.allowedRoots && params.allowedRoots.length
+    ? params.allowedRoots.map(canonicalAllowMissing)
+    : [];
   const all = [];
   for (const task of tasks.values()) {
+    if (canonicalRoots.length && task.request && task.request.dest_path) {
+      if (!withinAnyRoot(canonicalAllowMissing(task.request.dest_path), canonicalRoots)) {
+        continue;
+      }
+    }
     const summary = Object.assign({}, task);
     delete summary.runtime;
     summary.response_headers = [];
@@ -1446,6 +1551,17 @@ function probeAttempt(params, method, rangeExtra) {
         redirectCount++;
         res.destroy();
         continue;
+      }
+      if (params.proxyURL && statusCode === 407) {
+        res.destroy();
+        return {
+          error: codedError('proxy_connect_failed', 'HTTP proxy returned 407'),
+          statusCode,
+          finalURL: current.toString(),
+          meta,
+          redirects,
+          method,
+        };
       }
       if (statusCode < 200 || statusCode >= 300) {
         res.destroy();
@@ -1636,6 +1752,7 @@ function runCancel(args, params) {
       task.runtime.cancelRequested = true;
       if (task.runtime.res) task.runtime.res.destroy();
       if (task.runtime.req) task.runtime.req.destroy();
+      if (task.runtime.socket) task.runtime.socket.destroy();
       return flatResponse(task);
     }
     unlinkPart(destCtx);
@@ -1663,6 +1780,7 @@ function runCancel(args, params) {
     task.runtime.cancelRequested = true;
     if (task.runtime.res) task.runtime.res.destroy();
     if (task.runtime.req) task.runtime.req.destroy();
+    if (task.runtime.socket) task.runtime.socket.destroy();
   } else {
     task.status = 'canceled';
     task.error_code = 'canceled';
@@ -1684,7 +1802,7 @@ async function handleExec(args) {
     if (params.action === 'start') return await runStart(args, params);
     if (params.action === 'status') return runStatus(args, params);
     if (params.action === 'cancel') return runCancel(args, params);
-    if (params.action === 'list') return listResponse();
+    if (params.action === 'list') return listResponse(params);
     fail('invalid_argument', 'unsupported action: ' + params.action);
   } catch (err) {
     return errorResponse(err.downloadCode || 'invalid_argument', err.message || String(err), null);
@@ -1706,6 +1824,7 @@ function closePlugin() {
       task.runtime.closeRequested = true;
       if (task.runtime.res) task.runtime.res.destroy();
       if (task.runtime.req) task.runtime.req.destroy();
+      if (task.runtime.socket) task.runtime.socket.destroy();
     }
   }
 }

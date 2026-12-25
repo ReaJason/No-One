@@ -260,3 +260,172 @@ func TestHTTPDownloadCancelAndRetryWithRestartAndMaxBytes(t *testing.T) {
 		t.Fatalf("retry completed task = %d body=%s", again.Code, again.Body.String())
 	}
 }
+
+func TestHTTPDownloadCustomTaskIDQueuedCancelProbeLocationAndRestartRequired(t *testing.T) {
+	srv, svc, token := newTestServer(t)
+	h := srv.Handler()
+	entered := make(chan string, 4)
+	release := make(chan struct{})
+	var mu sync.Mutex
+	queuedCancelCalls := 0
+	failResumeOnce := true
+
+	siteID := newHTTPDownloadTestSite(t, svc, "nodejs", "20.0.0", func(_ context.Context, args map[string]string) (map[string]string, error) {
+		taskID := args["task_id"]
+		switch args["action"] {
+		case httpdownload.ActionProbe:
+			return map[string]string{
+				"ok":            "0",
+				"error_code":    httpdownload.CodeHTTPStatusError,
+				"error_message": "HTTP status 302",
+				"http_status":   "302",
+				"final_url":     args["url"],
+				"headers_json":  `[{"name":"Location","value":"https://artifacts.internal/next.bin"}]`,
+			}, nil
+		case httpdownload.ActionStart:
+			if taskID == "queued_zero_rpc" {
+				mu.Lock()
+				queuedCancelCalls++
+				mu.Unlock()
+			}
+			if taskID == "custom_resume_inv" {
+				mu.Lock()
+				failNow := failResumeOnce
+				failResumeOnce = false
+				mu.Unlock()
+				if failNow {
+					state := httpdownload.TaskState{
+						ID: taskID, Status: httpdownload.StatusFailed, Mode: httpdownload.ModeBackground,
+						ErrorCode: httpdownload.CodeResumeInvalidated, ErrorMessage: "resource ETag changed",
+						ResumeInvalidated: true, CanRetry: true,
+						Events: []httpdownload.Event{
+							{Timestamp: "2026-01-01T00:00:00Z", Level: "error", Kind: "error", Message: "resource ETag changed"},
+						},
+					}
+					res, _ := httpDownloadStatePluginResult(state)
+					res["ok"] = "0"
+					return res, nil
+				}
+				state := httpdownload.TaskState{
+					ID: taskID, Status: httpdownload.StatusCompleted, Mode: httpdownload.ModeBackground,
+					BytesDownloaded: 16, TotalBytes: 16, TotalBytesKnown: true, NextOffset: 16, HTTPStatus: 200,
+					Events: []httpdownload.Event{
+						{Timestamp: "2026-01-01T00:00:05Z", Level: "info", Kind: "complete", Message: "Download completed"},
+					},
+				}
+				return httpDownloadStatePluginResult(state)
+			}
+			if taskID == "slot_a" || taskID == "slot_b" {
+				entered <- taskID
+				<-release
+			}
+			state := httpdownload.TaskState{
+				ID: taskID, Status: httpdownload.StatusCompleted, Mode: httpdownload.ModeBackground,
+				BytesDownloaded: 8, TotalBytes: 8, TotalBytesKnown: true, NextOffset: 8, HTTPStatus: 200,
+			}
+			return httpDownloadStatePluginResult(state)
+		case httpdownload.ActionCancel:
+			if taskID == "queued_zero_rpc" {
+				mu.Lock()
+				queuedCancelCalls++
+				mu.Unlock()
+			}
+			return httpDownloadStatePluginResult(httpdownload.TaskState{
+				ID: taskID, Status: httpdownload.StatusCanceled, Mode: httpdownload.ModeBackground,
+				ErrorCode: httpdownload.CodeCanceled, ErrorMessage: "download canceled", CanRetry: true,
+			})
+		default:
+			return httpDownloadErrorPluginResult(httpdownload.CodeInvalidArgument, "unexpected action", false), nil
+		}
+	})
+
+	// 1. Probe with follow_redirects=0 preserves Location metadata on 3xx error.
+	probeRec := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads/probe", map[string]any{
+		"url": "http://artifacts.internal/redirect", "follow_redirects": false,
+	})
+	if probeRec.Code != http.StatusBadGateway ||
+		!containsJSONText(probeRec.Body.Bytes(), `"location":"https://artifacts.internal/next.bin"`) ||
+		!containsJSONText(probeRec.Body.Bytes(), `"http_status":302`) {
+		t.Fatalf("probe 3xx error missing Location metadata: status=%d body=%s", probeRec.Code, probeRec.Body.String())
+	}
+
+	// 2. Caller-supplied task_id is honored, duplicate is rejected, resume_invalidated requires restart=true, and retry preserves events.
+	startCustom := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads", map[string]any{
+		"task_id": "custom_resume_inv", "url": "http://artifacts.internal/v2.bin", "dest_path": "/sandbox/v2.bin",
+	})
+	if startCustom.Code != http.StatusAccepted || !containsJSONText(startCustom.Body.Bytes(), `"id":"custom_resume_inv"`) {
+		t.Fatalf("custom task_id start = %d body=%s", startCustom.Code, startCustom.Body.String())
+	}
+	failed := waitHTTPDownloadStatus(t, h, token, siteID, "custom_resume_inv", httpdownload.StatusFailed)
+	if failed.ErrorCode != httpdownload.CodeResumeInvalidated {
+		t.Fatalf("expected resume_invalidated, got %+v", failed)
+	}
+	dupCustom := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads", map[string]any{
+		"task_id": "custom_resume_inv", "url": "http://artifacts.internal/v2.bin", "dest_path": "/sandbox/v2-other.bin",
+	})
+	if dupCustom.Code != http.StatusConflict || !containsJSONText(dupCustom.Body.Bytes(), httpdownload.CodeAlreadyExists) {
+		t.Fatalf("duplicate task_id = %d body=%s, want 409 already_exists", dupCustom.Code, dupCustom.Body.String())
+	}
+	retryNoRestart := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads/custom_resume_inv/retry", map[string]any{
+		"restart": false,
+	})
+	if retryNoRestart.Code != http.StatusBadRequest || !containsJSONText(retryNoRestart.Body.Bytes(), httpdownload.CodeInvalidArgument) {
+		t.Fatalf("retry without restart after resume_invalidated = %d body=%s, want 400", retryNoRestart.Code, retryNoRestart.Body.String())
+	}
+	retryRestart := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads/custom_resume_inv/retry", map[string]any{
+		"restart": true,
+	})
+	if retryRestart.Code != http.StatusAccepted {
+		t.Fatalf("retry with restart=true = %d body=%s", retryRestart.Code, retryRestart.Body.String())
+	}
+	doneCustom := waitHTTPDownloadStatus(t, h, token, siteID, "custom_resume_inv", httpdownload.StatusCompleted)
+	hasRetryEvent := false
+	hasCompleteEvent := false
+	for _, ev := range doneCustom.Events {
+		if ev.Kind == "retry" {
+			hasRetryEvent = true
+		}
+		if ev.Kind == "complete" {
+			hasCompleteEvent = true
+		}
+	}
+	if !hasRetryEvent || !hasCompleteEvent {
+		t.Fatalf("retry events were overwritten: %+v", doneCustom.Events)
+	}
+
+	// 3. Canceling a queued task sends zero remote RPCs.
+	for _, id := range []string{"slot_a", "slot_b"} {
+		rec := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads", map[string]any{
+			"task_id": id, "url": "http://artifacts.internal/" + id, "dest_path": "/sandbox/" + id,
+		})
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("start %s = %d", id, rec.Code)
+		}
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("slots did not enter plugin")
+		}
+	}
+	queuedRec := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads", map[string]any{
+		"task_id": "queued_zero_rpc", "url": "http://artifacts.internal/q", "dest_path": "/sandbox/q",
+	})
+	if queuedRec.Code != http.StatusAccepted {
+		t.Fatalf("start queued = %d", queuedRec.Code)
+	}
+	cancelQueued := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads/queued_zero_rpc/cancel", nil)
+	if cancelQueued.Code != http.StatusOK || !containsJSONText(cancelQueued.Body.Bytes(), `"status":"canceled"`) {
+		t.Fatalf("cancel queued = %d body=%s", cancelQueued.Code, cancelQueued.Body.String())
+	}
+	mu.Lock()
+	calls := queuedCancelCalls
+	mu.Unlock()
+	if calls != 0 {
+		t.Fatalf("canceling queued task sent %d remote RPCs, want 0", calls)
+	}
+	close(release)
+	waitHTTPDownloadStatus(t, h, token, siteID, "slot_a", httpdownload.StatusCompleted)
+	waitHTTPDownloadStatus(t, h, token, siteID, "slot_b", httpdownload.StatusCompleted)
+}

@@ -39,7 +39,6 @@ public sealed class NoOnePlugin
     private const int BufferSize = 64 * 1024;
     private const int MinTimeoutMS = 500;
     private const int MaxTimeoutMS = 30000;
-    private const string ErrSeparator = "\u0001";
     private static readonly bool IsWindows = Path.DirectorySeparatorChar == '\\';
 
     private readonly object taskLock = new object();
@@ -95,7 +94,6 @@ public sealed class NoOnePlugin
 #endif
         public TcpClient socketClient;
         public NetworkStream socketStream;
-        public string transportErrorCode;
     }
 
     private abstract class DlBodyReader
@@ -620,7 +618,7 @@ public sealed class NoOnePlugin
             }
             if (paramsValue.action == "list")
             {
-                CopyFields(ListFields(), outMap);
+                CopyFields(ListFields(paramsValue), outMap);
                 return;
             }
             throw Fail("invalid_argument", "unsupported action: " + paramsValue.action);
@@ -813,38 +811,79 @@ public sealed class NoOnePlugin
         return idx < 0 ? trimmed : trimmed.Substring(idx + 1);
     }
 
+    private static void ValidateWindowsSegment(string part)
+    {
+        if (string.IsNullOrEmpty(part)) return;
+        if (part == "." || part == "..")
+        {
+            throw Fail("invalid_path", "dest_path must not contain dot traversal segments");
+        }
+        if (part.IndexOfAny(new char[] { '<', '>', ':', '"', '|', '?', '*' }) >= 0
+            || part.EndsWith(".") || part.EndsWith(" "))
+        {
+            throw Fail("invalid_path", "dest_path contains characters or suffixes invalid on Windows");
+        }
+        string stem = part;
+        int dot = stem.IndexOf('.');
+        if (dot >= 0) stem = stem.Substring(0, dot);
+        stem = stem.Trim().ToUpperInvariant();
+        if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL"
+            || (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT"))
+                && stem[3] >= '1' && stem[3] <= '9'))
+        {
+            throw Fail("invalid_path", "dest_path uses a reserved Windows filename");
+        }
+    }
+
     private static void ValidateDestPath(string raw)
     {
         if (string.IsNullOrEmpty(raw)) throw Fail("invalid_path", "dest_path is required");
         if (Utf8Length(raw) > MaxPathBytes) throw Fail("invalid_path", "dest_path exceeds 4096 bytes");
         if (ContainsControl(raw)) throw Fail("invalid_path", "dest_path contains control characters");
-        if (raw.EndsWith("/") || raw.EndsWith("\\")) throw Fail("invalid_path", "dest_path must name a file");
+        if (raw.EndsWith("/") || (IsWindows && raw.EndsWith("\\"))) throw Fail("invalid_path", "dest_path must name a file");
         bool absolute = IsWindows ? IsWindowsAbsolute(raw) : raw.StartsWith("/");
         if (!absolute) throw Fail("invalid_path", "dest_path must be absolute");
-        string[] parts = raw.Split(new char[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
-        for (int i = 0; i < parts.Length; i++)
+        if (IsWindows)
         {
-            string part = parts[i];
-            if (part == "." || part == "..")
+            string normalized = raw.Replace('/', '\\');
+            string remainder;
+            if (normalized.Length >= 3 && char.IsLetter(normalized[0]) && normalized[1] == ':' && normalized[2] == '\\')
             {
-                throw Fail("invalid_path", "dest_path must not contain dot traversal segments");
+                remainder = normalized.Substring(3).TrimStart('\\');
             }
-            if (IsWindows)
+            else if (normalized.StartsWith("\\\\", StringComparison.Ordinal))
             {
-                if (part.IndexOfAny(new char[] { '<', '>', ':', '"', '|', '?', '*' }) >= 0
-                    || part.EndsWith(".") || part.EndsWith(" "))
+                string after = normalized.Substring(2);
+                int first = after.IndexOf('\\');
+                if (first <= 0) throw Fail("invalid_path", "dest_path must name a file");
+                string server = after.Substring(0, first);
+                int second = after.IndexOf('\\', first + 1);
+                if (second <= first + 1) throw Fail("invalid_path", "dest_path must name a file");
+                string share = after.Substring(first + 1, second - first - 1);
+                ValidateWindowsSegment(server);
+                ValidateWindowsSegment(share);
+                remainder = after.Substring(second + 1).TrimStart('\\');
+            }
+            else
+            {
+                throw Fail("invalid_path", "dest_path must be absolute");
+            }
+            if (remainder.Length == 0) throw Fail("invalid_path", "dest_path must name a file");
+            string[] parts = remainder.Split(new char[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                ValidateWindowsSegment(parts[i]);
+            }
+        }
+        else
+        {
+            string[] parts = raw.Split(new char[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i];
+                if (part == "." || part == "..")
                 {
-                    throw Fail("invalid_path", "dest_path contains characters or suffixes invalid on Windows");
-                }
-                string stem = part;
-                int dot = stem.IndexOf('.');
-                if (dot >= 0) stem = stem.Substring(0, dot);
-                stem = stem.Trim().ToUpperInvariant();
-                if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL"
-                    || (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT"))
-                        && stem[3] >= '1' && stem[3] <= '9'))
-                {
-                    throw Fail("invalid_path", "dest_path uses a reserved Windows filename");
+                    throw Fail("invalid_path", "dest_path must not contain dot traversal segments");
                 }
             }
         }
@@ -1170,6 +1209,17 @@ public sealed class NoOnePlugin
         }
     }
 
+    private static string PtrToStringUtf8(IntPtr ptr)
+    {
+        if (ptr == IntPtr.Zero) return "";
+        int length = 0;
+        while (length < 32767 && Marshal.ReadByte(ptr, length) != 0) length++;
+        if (length == 0) return "";
+        byte[] bytes = new byte[length];
+        Marshal.Copy(ptr, bytes, 0, length);
+        return Encoding.UTF8.GetString(bytes);
+    }
+
     private static string RealPath(string target)
     {
         if (IsWindows) return GetFullPathSafe(target, "invalid_path");
@@ -1179,7 +1229,7 @@ public sealed class NoOnePlugin
             buffer = Marshal.AllocHGlobal(32768);
             IntPtr result = NativeRealpath(target, buffer);
             if (result == IntPtr.Zero) return "";
-            return Marshal.PtrToStringAnsi(result) ?? "";
+            return PtrToStringUtf8(result);
         }
         catch (Exception)
         {
@@ -1296,7 +1346,7 @@ public sealed class NoOnePlugin
 
     private static string ComparablePath(string value)
     {
-        string normalized = (value ?? "").Replace('\\', '/');
+        string normalized = IsWindows ? (value ?? "").Replace('\\', '/') : (value ?? "");
         while (normalized.Length > 1 && normalized.EndsWith("/")) normalized = normalized.Substring(0, normalized.Length - 1);
         if (IsWindows)
         {
@@ -1757,8 +1807,16 @@ public sealed class NoOnePlugin
         CopyFields(fields, outMap);
     }
 
-    private Dictionary<string, object> ListFields()
+    private Dictionary<string, object> ListFields(DlParams paramsValue)
     {
+        List<string> canonicalRoots = new List<string>();
+        if (paramsValue != null && paramsValue.allowedRoots != null)
+        {
+            for (int i = 0; i < paramsValue.allowedRoots.Count; i++)
+            {
+                canonicalRoots.Add(CanonicalAllowMissing(paramsValue.allowedRoots[i]));
+            }
+        }
         List<object> all = new List<object>();
         int active = 0;
         int queued = 0;
@@ -1775,11 +1833,18 @@ public sealed class NoOnePlugin
                 Dictionary<string, object> summary = Map();
                 string status;
                 string errorCode;
+                string destPath = "";
                 lock (task)
                 {
                     foreach (KeyValuePair<string, object> pair in task) summary[pair.Key] = pair.Value;
                     status = StringField(task, "status");
                     errorCode = StringField(task, "error_code");
+                    Dictionary<string, object> request = task["request"] as Dictionary<string, object>;
+                    if (request != null) destPath = StringField(request, "dest_path");
+                }
+                if (canonicalRoots.Count > 0 && destPath.Length > 0)
+                {
+                    if (!WithinAnyRoot(CanonicalAllowMissing(destPath), canonicalRoots)) continue;
                 }
                 summary["response_headers"] = new List<Dictionary<string, object>>();
                 summary["redirects"] = new List<Dictionary<string, object>>();
@@ -1987,6 +2052,7 @@ public sealed class NoOnePlugin
         {
             return null;
         }
+        if (start < 0L || end < start || (total >= 0L && end >= total)) return null;
         Dictionary<string, object> range = Map();
         range["start"] = start;
         range["end"] = end;
@@ -2009,21 +2075,31 @@ public sealed class NoOnePlugin
         {
             string name = StringField(headers[i], "name").ToLowerInvariant();
             string value = StringField(headers[i], "value");
-            if (name == "content-length" && !lengthSeen)
+            if (name == "content-length")
             {
-                string trimmed = value.Trim();
-                bool digits = trimmed.Length > 0;
-                for (int j = 0; digits && j < trimmed.Length; j++)
+                string[] tokens = value.Split(',');
+                for (int t = 0; t < tokens.Length; t++)
                 {
-                    if (trimmed[j] < '0' || trimmed[j] > '9') digits = false;
+                    string trimmed = tokens[t].Trim();
+                    bool digits = trimmed.Length > 0;
+                    for (int j = 0; digits && j < trimmed.Length; j++)
+                    {
+                        if (trimmed[j] < '0' || trimmed[j] > '9') digits = false;
+                    }
+                    if (!digits) throw Fail("network_error", "invalid Content-Length header: " + value);
+                    long parsedLen;
+                    if (!long.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out parsedLen)
+                        || parsedLen < 0L || parsedLen > MaxSafeInteger)
+                    {
+                        throw Fail("network_error", "Content-Length is out of range");
+                    }
+                    if (lengthSeen && parsedLen != bodyLength)
+                    {
+                        throw Fail("network_error", "conflicting Content-Length headers");
+                    }
+                    bodyLength = parsedLen;
+                    lengthSeen = true;
                 }
-                if (!digits) throw Fail("network_error", "invalid Content-Length header: " + value);
-                if (!long.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out bodyLength)
-                    || bodyLength < 0L || bodyLength > MaxSafeInteger)
-                {
-                    throw Fail("network_error", "Content-Length is out of range");
-                }
-                lengthSeen = true;
             }
             else if (name == "content-range" && contentRange == null)
             {
@@ -2054,11 +2130,17 @@ public sealed class NoOnePlugin
                 contentDisposition = value;
             }
         }
+        if (chunked)
+        {
+            bodyLength = 0L;
+            lengthSeen = false;
+        }
         long contentLength = bodyLength;
         if (contentRange != null)
         {
+            acceptRanges = true;
             long total = ParseLongValue(contentRange["total"]);
-            if (total >= 0L) contentLength = total;
+            contentLength = total >= 0L ? total : 0L;
         }
         Dictionary<string, object> meta = Map();
         meta["headers"] = headers;
@@ -2637,9 +2719,14 @@ public sealed class NoOnePlugin
         {
             foreach (string value in header.Value)
             {
+                string text = value ?? "";
+                if (Utf8Length(header.Key) + 2 + Utf8Length(text) > MaxResponseHeaderLine)
+                {
+                    throw Fail("network_error", "HTTP response header line exceeds 16 KiB");
+                }
                 Dictionary<string, object> entry = Map();
                 entry["name"] = header.Key;
-                entry["value"] = value;
+                entry["value"] = text;
                 headers.Add(entry);
             }
         }
@@ -2647,9 +2734,14 @@ public sealed class NoOnePlugin
         {
             foreach (string value in header.Value)
             {
+                string text = value ?? "";
+                if (Utf8Length(header.Key) + 2 + Utf8Length(text) > MaxResponseHeaderLine)
+                {
+                    throw Fail("network_error", "HTTP response header line exceeds 16 KiB");
+                }
                 Dictionary<string, object> entry = Map();
                 entry["name"] = header.Key;
-                entry["value"] = value;
+                entry["value"] = text;
                 headers.Add(entry);
             }
         }
@@ -2670,7 +2762,20 @@ public sealed class NoOnePlugin
             handler.AutomaticDecompression = DecompressionMethods.None;
             handler.MaxResponseHeadersLength = 128;
             handler.ConnectTimeout = TimeSpan.FromMilliseconds(paramsValue.connectTimeoutMS);
-            handler.UseProxy = false;
+            if (paramsValue.proxyUri != null)
+            {
+                handler.UseProxy = true;
+                WebProxy proxy = new WebProxy(paramsValue.proxyUri);
+                if (paramsValue.proxyUsername.Length > 0 || paramsValue.proxyPassword.Length > 0)
+                {
+                    proxy.Credentials = new NetworkCredential(paramsValue.proxyUsername, paramsValue.proxyPassword);
+                }
+                handler.Proxy = proxy;
+            }
+            else
+            {
+                handler.UseProxy = false;
+            }
             SslClientAuthenticationOptions sslOptions = new SslClientAuthenticationOptions();
             sslOptions.RemoteCertificateValidationCallback = delegate(object sender, X509Certificate certificate,
                 X509Chain chain, SslPolicyErrors errors)
@@ -2713,6 +2818,14 @@ public sealed class NoOnePlugin
                     request.Headers.TryAddWithoutValidation(name, value);
                 }
             }
+            if (paramsValue.proxyUri != null && string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase))
+            {
+                string proxyAuth = BasicProxyAuth(paramsValue);
+                if (proxyAuth.Length > 0)
+                {
+                    request.Headers.TryAddWithoutValidation("Proxy-Authorization", proxyAuth);
+                }
+            }
             CancellationTokenSource headerWait = CancellationTokenSource.CreateLinkedTokenSource(cancelSource.Token);
             try
             {
@@ -2724,6 +2837,10 @@ public sealed class NoOnePlugin
             {
                 headerWait.Dispose();
                 request.Dispose();
+            }
+            if (paramsValue.proxyUri != null && response.StatusCode == HttpStatusCode.ProxyAuthenticationRequired)
+            {
+                throw Fail("proxy_connect_failed", "HTTP proxy returned 407");
             }
             List<Dictionary<string, object>> responseHeaders = CollectHttpHeaders(response);
             Dictionary<string, object> meta = ResponseMeta(responseHeaders);
@@ -2797,8 +2914,20 @@ public sealed class NoOnePlugin
             if (runtime != null && runtime.cancelRequested) throw Fail("canceled", "download canceled");
             if (err is DlException) throw;
             if (IsProxyTLSFailure(err)) throw Fail("tls_failed", ErrorMessageOf(err));
+            if (paramsValue.proxyUri != null)
+            {
+                HttpRequestException httpErr = err as HttpRequestException;
+                if ((httpErr != null && (httpErr.HttpRequestError == HttpRequestError.ProxyTunnelError
+                    || httpErr.HttpRequestError == HttpRequestError.ConnectionError
+                    || httpErr.HttpRequestError == HttpRequestError.NameResolutionError))
+                    || err is SocketException)
+                {
+                    throw Fail("proxy_connect_failed", ErrorMessageOf(err));
+                }
+            }
             if (err is TaskCanceledException || err is OperationCanceledException)
             {
+                if (paramsValue.proxyUri != null) throw Fail("proxy_connect_failed", "proxy connection timed out");
                 throw Fail("timeout", "request timed out");
             }
             if (IsTimeoutFailure(err)) throw Fail("timeout", ErrorMessageOf(err));
@@ -2811,12 +2940,10 @@ public sealed class NoOnePlugin
         List<KeyValuePair<string, string>> headers, DlRuntime runtime)
     {
 #if NET8_0_OR_GREATER
-        if (paramsValue.proxyUri == null)
-        {
-            return OpenHttpClientResponse(paramsValue, uri, method, headers, runtime);
-        }
-#endif
+        return OpenHttpClientResponse(paramsValue, uri, method, headers, runtime);
+#else
         return OpenRawResponse(paramsValue, uri, method, headers, runtime);
+#endif
     }
 
     private static void CloseResponse(DlResponse response)
@@ -3113,7 +3240,22 @@ public sealed class NoOnePlugin
             if (NativeMoveFileEx(partPath, destPath, flags)) return;
             throw Fail("io_error", "atomic replace failed for " + destPath);
         }
-        if (NativeRename(partPath, destPath) == 0) return;
+        try
+        {
+            if (NativeRename(partPath, destPath) == 0) return;
+        }
+        catch (DllNotFoundException)
+        {
+            if (overwrite && File.Exists(destPath)) File.Delete(destPath);
+            File.Move(partPath, destPath);
+            return;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            if (overwrite && File.Exists(destPath)) File.Delete(destPath);
+            File.Move(partPath, destPath);
+            return;
+        }
         throw Fail("io_error", "atomic replace failed for " + destPath);
 #endif
     }
@@ -3124,17 +3266,28 @@ public sealed class NoOnePlugin
     [DllImport("libc", EntryPoint = "rename", CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
     private static extern int NativeRename(string oldPath, string newPath);
 
-    private static void UpdateResponseState(Dictionary<string, object> task, Uri current, int status,
-        List<Dictionary<string, object>> responseHeaders, Dictionary<string, object> meta)
+    private static void UpdateBasicResponseState(Dictionary<string, object> task, Uri current, int status,
+        List<Dictionary<string, object>> responseHeaders)
     {
         lock (task)
         {
             task["http_status"] = status;
             task["final_url"] = current.AbsoluteUri;
             task["response_headers"] = responseHeaders;
+            task["updated_at"] = UtcNowISO();
+        }
+    }
+
+    private static void UpdateValidatorState(Dictionary<string, object> task, Dictionary<string, object> meta,
+        bool preserveExisting)
+    {
+        lock (task)
+        {
             task["accept_ranges"] = meta["acceptRanges"];
-            task["etag"] = StringField(meta, "etag");
-            task["last_modified"] = StringField(meta, "lastModified");
+            string etag = StringField(meta, "etag");
+            string lastModified = StringField(meta, "lastModified");
+            if (!preserveExisting || etag.Length > 0) task["etag"] = etag;
+            if (!preserveExisting || lastModified.Length > 0) task["last_modified"] = lastModified;
             task["updated_at"] = UtcNowISO();
         }
     }
@@ -3203,7 +3356,17 @@ public sealed class NoOnePlugin
     private static void ValidateFreshResponse(DlParams paramsValue, Dictionary<string, object> task,
         int status, Dictionary<string, object> meta)
     {
-        if (status != 200 && status != 206)
+        if (status == 206)
+        {
+            Dictionary<string, object> range = meta["contentRange"] as Dictionary<string, object>;
+            if (range == null || ParseLongValue(range["start"]) != 0L
+                || ParseLongValue(range["total"]) <= 0L
+                || ParseLongValue(range["end"]) + 1L != ParseLongValue(range["total"]))
+            {
+                throw Fail("network_error", "unexpected partial 206 response without Range request");
+            }
+        }
+        else if (status != 200)
         {
             throw Fail("http_status_error", "HTTP status " + status);
         }
@@ -3307,10 +3470,11 @@ public sealed class NoOnePlugin
             if (existingOffset > 0L)
             {
                 extra["Range"] = "bytes=" + existingOffset.ToString(CultureInfo.InvariantCulture) + "-";
-                if (paramsValue.resumeETag.Length > 0
-                    && !paramsValue.resumeETag.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
+                string trimmedETag = (paramsValue.resumeETag ?? "").Trim();
+                if (trimmedETag.Length > 0
+                    && !trimmedETag.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
                 {
-                    extra["If-Range"] = paramsValue.resumeETag;
+                    extra["If-Range"] = trimmedETag;
                 }
                 else if (paramsValue.resumeLastModified.Length > 0)
                 {
@@ -3326,7 +3490,11 @@ public sealed class NoOnePlugin
                 int status = response.status;
                 List<Dictionary<string, object>> responseHeaders = response.headers;
                 Dictionary<string, object> meta = response.meta;
-                UpdateResponseState(task, current, status, responseHeaders, meta);
+                UpdateBasicResponseState(task, current, status, responseHeaders);
+                if (paramsValue.proxyUri != null && status == 407)
+                {
+                    throw Fail("proxy_connect_failed", "HTTP proxy returned 407");
+                }
                 string location = StringField(meta, "location");
                 if (paramsValue.followRedirects && IsRedirectStatus(status) && location.Length > 0)
                 {
@@ -3370,10 +3538,12 @@ public sealed class NoOnePlugin
                 if (existingOffset > 0L)
                 {
                     ValidateResumeResponse(paramsValue, task, status, meta, existingOffset);
+                    UpdateValidatorState(task, meta, true);
                 }
                 else
                 {
                     ValidateFreshResponse(paramsValue, task, status, meta);
+                    UpdateValidatorState(task, meta, false);
                 }
                 if (PathExistsNoFollow(partPath))
                 {
@@ -3461,6 +3631,15 @@ public sealed class NoOnePlugin
                     throw Fail("network_error", "downloaded size does not match expected total size");
                 }
                 string sha = HashFile(partPath);
+                if (runtime != null && runtime.closeRequested)
+                {
+                    throw Fail("interrupted", "download interrupted by plugin unload");
+                }
+                if (runtime != null && runtime.cancelRequested)
+                {
+                    try { UnlinkPart(destCtx); } catch (Exception) { }
+                    throw Fail("canceled", "download canceled");
+                }
                 lock (task)
                 {
                     task["sha256"] = sha;
@@ -3573,10 +3752,30 @@ public sealed class NoOnePlugin
         eventData["url"] = request == null ? "" : StringField(request, "url");
         eventData["dest_path"] = destCtx.destPath;
         AddEvent(task, "info", "start", "Download started", eventData);
-        Thread thread = new Thread(delegate() { ExecuteBackgroundTask(taskID); });
-        thread.Name = taskID;
-        thread.IsBackground = true;
-        thread.Start();
+        try
+        {
+            Thread thread = new Thread(delegate() { ExecuteBackgroundTask(taskID); });
+            thread.Name = taskID;
+            thread.IsBackground = true;
+            thread.Start();
+        }
+        catch (Exception err)
+        {
+            lock (taskLock)
+            {
+                Dictionary<string, object> currentTask;
+                if (tasks.TryGetValue(taskID, out currentTask) && object.ReferenceEquals(currentTask, task))
+                {
+                    tasks.Remove(taskID);
+                }
+                DlRuntime currentRuntime;
+                if (runtimes.TryGetValue(taskID, out currentRuntime) && object.ReferenceEquals(currentRuntime, runtime))
+                {
+                    runtimes.Remove(taskID);
+                }
+            }
+            throw Fail("io_error", "failed to start download thread: " + ErrorMessageOf(err));
+        }
     }
 
     private DlResult RunStart(DlParams paramsValue)
@@ -3852,6 +4051,13 @@ public sealed class NoOnePlugin
                 result["meta"] = meta;
                 result["redirects"] = redirects;
                 result["method"] = method;
+                if (paramsValue.proxyUri != null && status == 407)
+                {
+                    result["errorCode"] = "proxy_connect_failed";
+                    result["errorMessage"] = "HTTP proxy returned 407";
+                    result["filenameHint"] = "";
+                    return result;
+                }
                 if (status < 200 || status >= 300)
                 {
                     result["errorCode"] = "http_status_error";

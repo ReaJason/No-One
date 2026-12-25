@@ -27,7 +27,7 @@ export const HttpDownloadProbeResult: React.FC<Props> = ({ result, onClose }) =>
 
   return (
     <section
-      className="flex flex-col gap-3 rounded-xl border border-primary/30 bg-primary/5 p-3"
+      className="flex flex-col gap-3 rounded-xl border border-primary/30 bg-primary/5 p-4"
       data-testid="httpdl-probe-result"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">

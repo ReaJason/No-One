@@ -1,6 +1,8 @@
 package integration_test
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -68,5 +70,35 @@ func TestHTTPDownloadPHPSourceAndNoCurlFallback(t *testing.T) {
 		if got := fileSHA256(t, destPath); got != expectedSHA {
 			t.Fatalf("PHP no-cURL %s SHA-256 = %s, want %s", transferCase.name, got, expectedSHA)
 		}
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen truncated chunked server: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 2048)
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\nabcd\r\n"))
+	}()
+	truncDest := filepath.Join(workDir, "php-no-curl-truncated.bin")
+	truncResp := downloadToTerminal(t, session, httpDownloadRuntimeCase{name: "php", background: false}, map[string]string{
+		"action":          "start",
+		"task_id":         "php-no-curl-truncated",
+		"url":             fmt.Sprintf("http://%s/truncated", ln.Addr().String()),
+		"dest_path":       truncDest,
+		"overwrite":       "1",
+		"read_timeout_ms": "5000",
+		"allowed_roots":   workDir,
+	})
+	requireHTTPDownloadError(t, truncResp, "network_error")
+	if _, statErr := os.Stat(truncDest); !os.IsNotExist(statErr) {
+		t.Fatalf("PHP no-cURL truncated chunked download created destination file: %v", statErr)
 	}
 }

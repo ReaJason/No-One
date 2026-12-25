@@ -74,7 +74,7 @@ Classic ASP 不提供变体与占位产物，插件列表返回 `supported=false
 
 - 每站点并发上限为 2 个活动任务；同站点规范化目标路径被活动任务占用时返回 `task_in_progress`（HTTP 409）。
 - 每站点保留最近 200 条终态记录；活动任务禁止删除；列表默认 200 条、最大 500 条。
-- SQLite Schema 版本为 14。`site_http_download_tasks` 保存 `id`、`site_id`、`status`、`dest_path`、`created_at`、`updated_at` 与完整 `task_json`，外键随站点删除级联清理，索引为 `idx_site_http_download_tasks_site_status_created` 与 `idx_site_http_download_tasks_site_created`。
+- SQLite Schema 版本为 15。`site_http_download_tasks` 保存 `id`、`site_id`、`status`、`dest_path`、`created_at`、`updated_at` 与完整 `task_json`，外键随站点删除级联清理，索引为 `idx_site_http_download_tasks_site_status_created` 与 `idx_site_http_download_tasks_site_created`。
 - 应用启动时对账 `queued`、`running`、`canceling` 记录，统一置为 `failed`、`error_code=interrupted`、`can_retry=true`，并保留原请求快照与 `.part`。
 - 高频 `status` 轮询与中间分片不逐次写入插件执行历史；启动、探测、取消、重试、完成与失败写入活动记录，审计与 OPSEC 映射由 WebAPI 和 MCP 层控制。
 
@@ -131,6 +131,6 @@ MCP 暴露 3 个工具，仅向 Java、PHP、.NET、Node.js 站点投影：
 ## 验证入口
 
 - 控制面与插件测试：`go test -count=1 ./internal/httpdownload ./internal/store ./internal/webapi ./internal/mcpserver ./tests/integration`；插件矩阵由 `TestHTTPDownloadPluginMatrix` 与 `TestHTTPDownloadPHPSourceAndNoCurlFallback` 覆盖。
-- 五语言互操作：`./scripts/run-interop.sh` 通过本地 HTTP 服务与 `tests/interop/http_download_interop_test.go` 验证 5 个产物；缺少运行时时由脚本报告或跳过对应环境。
+- 四语言（五产物）互操作：`./scripts/run-interop.sh` 通过本地 HTTP 服务与 `tests/interop/http_download_interop_test.go` 验证 5 个产物；缺少运行时时由脚本报告或跳过对应环境。
 - 端到端：`e2e/tests/http-download.spec.ts` 使用真实本地 NNEP 目标服务与制品 HTTP 服务，覆盖探测、重定向、明文请求/响应头、流式下载、SHA-256、失败后 Range 续传、取消、从零重启、状态筛选、删除、清理记录及文件保留。
 - CI：[`.github/workflows/test.yml`](../../.github/workflows/test.yml) 的 `e2e-headless` 在 Chromium 与 WebKit 矩阵运行 `tests/http-download.spec.ts`；文档、路由审计、MCP 静态授权与全可见策略由 `internal/guardrails`、`internal/webapi` 与 `internal/mcpserver` 护栏测试覆盖。

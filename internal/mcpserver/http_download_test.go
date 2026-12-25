@@ -138,6 +138,24 @@ func TestMCPHTTPDownloadAllowedRootsAndDynamicOPSEC(t *testing.T) {
 			state.ErrorCode = httpdownload.CodeCanceled
 			state.ErrorMessage = "download canceled"
 			state.CanRetry = true
+		case httpdownload.ActionList:
+			mu.Lock()
+			all := make([]httpdownload.TaskState, 0, len(taskStates))
+			for _, item := range taskStates {
+				all = append(all, item)
+			}
+			mu.Unlock()
+			tasksJSON, _ := json.Marshal(all)
+			rawMap := map[string][]byte{
+				"ok":         []byte("1"),
+				"tasks_json": tasksJSON,
+			}
+			encoded, _ := ntlv.EncodeLegacyMap(rawMap)
+			return map[string][]byte{
+				"status":  []byte("ok"),
+				"runtime": []byte("nodejs"),
+				"result":  encoded,
+			}, true
 		default:
 			return mcpHTTPDownloadPluginResponse(state, httpdownload.CodeInvalidArgument, "unexpected action"), true
 		}
@@ -227,8 +245,9 @@ func TestMCPHTTPDownloadAllowedRootsAndDynamicOPSEC(t *testing.T) {
 		"site_id": site.ID, "url": "http://artifacts.internal/denied.bin", "dest_path": "/tmp/denied.bin",
 	}, "allowed_roots")
 	assertToolErrorContains(t, ctx, sess, "exec_plugin", map[string]any{
-		"site_id":   site.ID,
-		"plugin_id": httpdownload.PluginID,
+		"site_id":    site.ID,
+		"plugin_id":  httpdownload.PluginID,
+		"plugin_ver": "1.0.0",
 		"args": map[string]any{
 			"action": "start", "url": "http://artifacts.internal/denied.bin", "dest_path": "/tmp/denied.bin",
 		},
@@ -263,4 +282,65 @@ func TestMCPHTTPDownloadAllowedRootsAndDynamicOPSEC(t *testing.T) {
 		!strings.Contains(retryText, "NO OPSEC") || !strings.Contains(retryText, `"retry_count":1`) {
 		t.Fatalf("manage retry output missing dynamic OPSEC or retry state: %s", retryText)
 	}
+
+	// Verify exec_plugin(action=list) filters tasks_json by allowed_roots.
+	execListText := callToolOK(t, ctx, sess, "exec_plugin", map[string]any{
+		"site_id":    site.ID,
+		"plugin_id":  httpdownload.PluginID,
+		"plugin_ver": "1.0.0",
+		"args":       map[string]any{"action": "list"},
+	})
+	if strings.Contains(execListText, outside.ID) {
+		t.Fatalf("exec_plugin list leaked outside-root task %s: %s", outside.ID, execListText)
+	}
+
+	// Verify manage_http_download(list) pagination with limit=1 preserves full in-root summary.
+	pagedListText := callToolOK(t, ctx, sess, "manage_http_download", map[string]any{
+		"site_id": site.ID, "action": "list", "limit": 1, "offset": 0,
+	})
+	if !strings.Contains(pagedListText, `"total":2`) {
+		t.Fatalf("manage list paged summary lost in-root total: %s", pagedListText)
+	}
+
+	// Verify exec_plugin requires file:write for start/cancel and file:read for status/list.
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes:       []string{app.ScopePluginManage},
+		AllowedRoots: []string{"/sandbox/uploads"},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission(plugin:manage only): %v", err)
+	}
+	assertToolErrorContains(t, ctx, sess, "exec_plugin", map[string]any{
+		"site_id":    site.ID,
+		"plugin_id":  httpdownload.PluginID,
+		"plugin_ver": "1.0.0",
+		"args": map[string]any{
+			"action": "start", "url": "http://artifacts.internal/a.bin", "dest_path": "/sandbox/uploads/a.bin",
+		},
+	}, "permission_denied")
+	assertToolErrorContains(t, ctx, sess, "exec_plugin", map[string]any{
+		"site_id":    site.ID,
+		"plugin_id":  httpdownload.PluginID,
+		"plugin_ver": "1.0.0",
+		"args":       map[string]any{"action": "list"},
+	}, "permission_denied")
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes:       []string{app.ScopePluginManage, app.ScopeFileRead},
+		AllowedRoots: []string{"/sandbox/uploads"},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission(plugin:manage+file:read): %v", err)
+	}
+	_ = callToolOK(t, ctx, sess, "exec_plugin", map[string]any{
+		"site_id":    site.ID,
+		"plugin_id":  httpdownload.PluginID,
+		"plugin_ver": "1.0.0",
+		"args":       map[string]any{"action": "list"},
+	})
+	assertToolErrorContains(t, ctx, sess, "exec_plugin", map[string]any{
+		"site_id":    site.ID,
+		"plugin_id":  httpdownload.PluginID,
+		"plugin_ver": "1.0.0",
+		"args": map[string]any{
+			"action": "start", "url": "http://artifacts.internal/a.bin", "dest_path": "/sandbox/uploads/a.bin",
+		},
+	}, "permission_denied")
 }

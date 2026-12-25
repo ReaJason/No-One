@@ -2721,6 +2721,23 @@ func writeErr(w http.ResponseWriter, err error) {
 		case httpdownload.CodeIOError:
 			status = http.StatusInternalServerError
 		}
+		if hde.HTTPStatus > 0 || hde.Location != "" || len(hde.Headers) > 0 {
+			body := map[string]any{
+				"error_code":    hde.Code,
+				"error_message": hde.Message,
+			}
+			if hde.HTTPStatus > 0 {
+				body["http_status"] = hde.HTTPStatus
+			}
+			if hde.Location != "" {
+				body["location"] = hde.Location
+			}
+			if len(hde.Headers) > 0 {
+				body["headers"] = hde.Headers
+			}
+			writeJSON(w, status, body)
+			return
+		}
 		writeErrCode(w, status, hde.Code, hde.Message)
 		return
 	}

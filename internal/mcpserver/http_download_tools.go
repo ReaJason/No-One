@@ -2,8 +2,10 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -50,6 +52,7 @@ type manageHTTPDownloadArgs struct {
 	TaskID   string `json:"task_id,omitempty" jsonschema:"Download task ID (required for get, cancel, and retry)"`
 	Status   string `json:"status,omitempty" jsonschema:"Optional status filter for list: queued, running, canceling, completed, failed, or canceled"`
 	Limit    int    `json:"limit,omitempty" jsonschema:"Optional list page size (default 200, maximum 500)"`
+	Offset   int    `json:"offset,omitempty" jsonschema:"Optional list page offset (default 0)"`
 	Restart  *bool  `json:"restart,omitempty" jsonschema:"For retry: restart from byte zero instead of resuming .part data"`
 	MaxBytes *int64 `json:"max_bytes,omitempty" jsonschema:"For retry: override the maximum download size; 0 means unlimited"`
 }
@@ -162,6 +165,16 @@ func (s *Server) startHTTPDownloadTool(ctx context.Context, req *mcp.CallToolReq
 	if pathErr != nil {
 		return s.denyBuiltinPluginPath(ctx, actor, "start_http_download", args.SiteID, app.ScopeFileWrite, assets.PluginIDHTTPDownload, deniedPath, pathErr), nil, nil
 	}
+	if len(roots) > 0 {
+		pathOS, osErr := s.app.HTTPDownloadPathOS(ctx, args.SiteID)
+		if osErr != nil {
+			return s.httpDownloadToolError(osErr), nil, nil
+		}
+		isWindows := httpdownload.PathOSIsWindows(pathOS)
+		if err := httpdownload.ValidateDestAllowedRootsForOS(strings.TrimSpace(args.DestPath), roots, isWindows); err != nil {
+			return s.denyBuiltinPluginPath(ctx, actor, "start_http_download", args.SiteID, app.ScopeFileWrite, assets.PluginIDHTTPDownload, strings.TrimSpace(args.DestPath), err), nil, nil
+		}
+	}
 	task, err := s.app.StartHTTPDownload(ctx, actor, args.SiteID, effective)
 	if err != nil {
 		return s.httpDownloadToolError(err), nil, nil
@@ -212,17 +225,37 @@ func (s *Server) listHTTPDownloadsForTool(ctx context.Context, actor app.Actor, 
 	if denied != nil {
 		return denied, nil, nil
 	}
-	list, err := s.app.ListHTTPDownloads(ctx, args.SiteID, args.Status, args.Limit, 0)
+	if len(roots) == 0 {
+		list, err := s.app.ListHTTPDownloads(ctx, args.SiteID, args.Status, args.Limit, args.Offset)
+		if err != nil {
+			return s.httpDownloadToolError(err), nil, nil
+		}
+		return nil, toMap(list), nil
+	}
+	statusFilter := strings.ToLower(strings.TrimSpace(args.Status))
+	switch statusFilter {
+	case "", httpdownload.StatusQueued, httpdownload.StatusRunning, httpdownload.StatusCompleted,
+		httpdownload.StatusFailed, httpdownload.StatusCanceling, httpdownload.StatusCanceled:
+	default:
+		return s.httpDownloadToolError(httpdownload.Errorf(httpdownload.CodeInvalidArgument, "unsupported status filter %q", statusFilter)), nil, nil
+	}
+	pathOS, pathErr := s.app.HTTPDownloadPathOS(ctx, args.SiteID)
+	if pathErr != nil {
+		return s.httpDownloadToolError(pathErr), nil, nil
+	}
+	allList, err := s.app.ListHTTPDownloads(ctx, args.SiteID, "", store.MaxHTTPDownloadListLimit, 0)
 	if err != nil {
 		return s.httpDownloadToolError(err), nil, nil
 	}
-	if len(roots) > 0 {
-		pathOS, pathErr := s.app.HTTPDownloadPathOS(ctx, args.SiteID)
-		if pathErr != nil {
-			return s.httpDownloadToolError(pathErr), nil, nil
-		}
-		list = filterHTTPDownloadTaskList(list, roots, httpdownload.PathOSIsWindows(pathOS))
+	limit := args.Limit
+	if limit <= 0 {
+		limit = store.DefaultHTTPDownloadListLimit
 	}
+	if limit > store.MaxHTTPDownloadListLimit {
+		limit = store.MaxHTTPDownloadListLimit
+	}
+	offset := max(args.Offset, 0)
+	list := filterHTTPDownloadTaskList(allList, roots, httpdownload.PathOSIsWindows(pathOS), statusFilter, limit, offset)
 	return nil, toMap(list), nil
 }
 
@@ -303,41 +336,117 @@ func (s *Server) checkHTTPDownloadTaskPath(ctx context.Context, actor app.Actor,
 	return s.denyBuiltinPluginPath(ctx, actor, toolName, siteID, requiredScope, assets.PluginIDHTTPDownload, destPath, pathErr)
 }
 
-func filterHTTPDownloadTaskList(list *httpdownload.TaskListResponse, roots []string, isWindows bool) *httpdownload.TaskListResponse {
+func filterHTTPDownloadTaskList(
+	list *httpdownload.TaskListResponse,
+	roots []string,
+	isWindows bool,
+	statusFilter string,
+	limit int,
+	offset int,
+) *httpdownload.TaskListResponse {
 	if list == nil || len(roots) == 0 {
 		return list
 	}
-	filtered := *list
-	filtered.Tasks = make([]httpdownload.TaskState, 0, len(list.Tasks))
-	var summary httpdownload.TaskSummary
+	inRoot := make([]httpdownload.TaskState, 0, len(list.Tasks))
 	for _, task := range list.Tasks {
-		if !httpdownload.PathWithinAnyRoot(task.Request.DestPath, roots, isWindows) {
-			continue
-		}
-		filtered.Tasks = append(filtered.Tasks, task)
-		summary.Total++
-		switch task.Status {
-		case httpdownload.StatusQueued:
-			summary.Queued++
-		case httpdownload.StatusRunning:
-			summary.Running++
-		case httpdownload.StatusCompleted:
-			summary.Completed++
-		case httpdownload.StatusFailed:
-			summary.Failed++
-			if task.ErrorCode == httpdownload.CodeInterrupted {
-				summary.Interrupted++
-			}
-		case httpdownload.StatusCanceled:
-			summary.Canceled++
-		case httpdownload.StatusCanceling:
-			summary.Canceling++
+		if httpdownload.PathWithinAnyRoot(task.Request.DestPath, roots, isWindows) {
+			inRoot = append(inRoot, task)
 		}
 	}
-	summary.Active = summary.Queued + summary.Running + summary.Canceling
+	summary := httpdownload.SummarizeTasks(inRoot)
+	matched := inRoot
+	if statusFilter != "" {
+		matched = make([]httpdownload.TaskState, 0, len(inRoot))
+		for _, task := range inRoot {
+			if task.Status == statusFilter {
+				matched = append(matched, task)
+			}
+		}
+	}
+	start := min(max(offset, 0), len(matched))
+	end := min(start+limit, len(matched))
+	filtered := *list
+	filtered.Tasks = matched[start:end]
 	filtered.Summary = summary
 	filtered.Total = summary.Total
+	filtered.Limit = limit
+	filtered.Offset = start
 	return &filtered
+}
+
+func (s *Server) authorizeHTTPDownloadExecPlugin(
+	ctx context.Context,
+	actor app.Actor,
+	siteID string,
+	pluginID string,
+	args map[string]string,
+) *mcp.CallToolResult {
+	if pluginID != assets.PluginIDHTTPDownload {
+		return nil
+	}
+	action := strings.ToLower(strings.TrimSpace(args["action"]))
+	if action == "" {
+		action = httpdownload.ActionStart
+	}
+	var extraScope string
+	switch action {
+	case httpdownload.ActionStart, httpdownload.ActionCancel:
+		extraScope = app.ScopeFileWrite
+	case httpdownload.ActionStatus, httpdownload.ActionList:
+		extraScope = app.ScopeFileRead
+	default:
+		return nil
+	}
+	if _, err := s.app.AuthorizeMCPPlugin(ctx, siteID, extraScope); err != nil {
+		return s.denyBuiltinPluginPath(ctx, actor, "exec_plugin", siteID, extraScope, pluginID, strings.TrimSpace(args["dest_path"]), err)
+	}
+	return nil
+}
+
+func (s *Server) filterHTTPDownloadExecPluginResult(
+	ctx context.Context,
+	siteID string,
+	pluginID string,
+	args map[string]string,
+	roots []string,
+	resp *app.ExecSitePluginResponse,
+) {
+	if pluginID != assets.PluginIDHTTPDownload || len(roots) == 0 || resp == nil || resp.Result == nil {
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(args["action"]))
+	if action != httpdownload.ActionList {
+		return
+	}
+	rawTasks := strings.TrimSpace(resp.Result["tasks_json"])
+	if rawTasks == "" {
+		return
+	}
+	var tasks []httpdownload.TaskState
+	if err := json.Unmarshal([]byte(rawTasks), &tasks); err != nil {
+		return
+	}
+	pathOS, err := s.app.HTTPDownloadPathOS(ctx, siteID)
+	isWindows := err == nil && httpdownload.PathOSIsWindows(pathOS)
+	if err != nil {
+		isWindows = slices.ContainsFunc(roots, httpdownload.IsWindowsAbsolutePath)
+	}
+	filtered := make([]httpdownload.TaskState, 0, len(tasks))
+	for _, task := range tasks {
+		if httpdownload.PathWithinAnyRoot(task.Request.DestPath, roots, isWindows) {
+			filtered = append(filtered, task)
+		}
+	}
+	if encoded, encErr := json.Marshal(filtered); encErr == nil {
+		resp.Result["tasks_json"] = string(encoded)
+	}
+	summary := httpdownload.SummarizeTasks(filtered)
+	if stateEncoded, stateErr := json.Marshal(map[string]any{
+		"tasks":   filtered,
+		"summary": summary,
+	}); stateErr == nil {
+		resp.Result["state_json"] = string(stateEncoded)
+	}
 }
 
 func (s *Server) httpDownloadToolError(err error) *mcp.CallToolResult {

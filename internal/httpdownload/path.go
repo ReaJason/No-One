@@ -6,7 +6,7 @@ import (
 )
 
 func ValidateDestPath(raw string) error {
-	isWindows := isWindowsAbsolutePath(raw)
+	isWindows := IsWindowsAbsolutePath(raw)
 	return ValidateDestPathForOS(raw, isWindows)
 }
 
@@ -48,23 +48,52 @@ func validatePOSIXDestPath(raw string) error {
 	return nil
 }
 
+func validateWindowsSegment(segment string) error {
+	if segment == "." || segment == ".." {
+		return NewError(CodeInvalidPath, "dest_path must not contain dot traversal segments")
+	}
+	if strings.ContainsAny(segment, `<>:"|?*`) || strings.HasSuffix(segment, ".") || strings.HasSuffix(segment, " ") {
+		return NewError(CodeInvalidPath, "dest_path contains characters or suffixes that are invalid on Windows")
+	}
+	if isWindowsReservedName(segment) {
+		return NewError(CodeInvalidPath, "dest_path uses a reserved Windows filename")
+	}
+	return nil
+}
+
 func validateWindowsDestPath(raw string) error {
 	normalized := strings.ReplaceAll(raw, "/", "\\")
-	for segment := range strings.SplitSeq(normalized, "\\") {
+	var remainder string
+	switch {
+	case isWindowsDrivePath(normalized):
+		remainder = strings.TrimLeft(normalized[3:], "\\")
+	case strings.HasPrefix(normalized, `\\`):
+		parts := strings.SplitN(normalized[2:], "\\", 3)
+		if len(parts) < 3 || parts[0] == "" || parts[1] == "" {
+			return NewError(CodeInvalidPath, "dest_path must name a file")
+		}
+		if err := validateWindowsSegment(parts[0]); err != nil {
+			return err
+		}
+		if err := validateWindowsSegment(parts[1]); err != nil {
+			return err
+		}
+		remainder = strings.TrimLeft(parts[2], "\\")
+	default:
+		return NewError(CodeInvalidPath, "dest_path must be absolute")
+	}
+	if remainder == "" {
+		return NewError(CodeInvalidPath, "dest_path must name a file")
+	}
+	for segment := range strings.SplitSeq(remainder, "\\") {
 		if segment == "" {
 			continue
 		}
-		if segment == "." || segment == ".." {
-			return NewError(CodeInvalidPath, "dest_path must not contain dot traversal segments")
-		}
-		if strings.ContainsAny(segment, `<>:"|?*`) || strings.HasSuffix(segment, ".") || strings.HasSuffix(segment, " ") {
-			return NewError(CodeInvalidPath, "dest_path contains characters or suffixes that are invalid on Windows")
-		}
-		if isWindowsReservedName(segment) {
-			return NewError(CodeInvalidPath, "dest_path uses a reserved Windows filename")
+		if err := validateWindowsSegment(segment); err != nil {
+			return err
 		}
 	}
-	base := windowsBase(normalized)
+	base := windowsBase(remainder)
 	if base == "." || base == ".." || base == `\` || base == "" {
 		return NewError(CodeInvalidPath, "dest_path must name a file")
 	}
@@ -120,25 +149,21 @@ func containsPathControl(value string) bool {
 	return false
 }
 
+func isWindowsDrivePath(raw string) bool {
+	return len(raw) >= 3 &&
+		((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) &&
+		raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')
+}
+
 func isAbsolutePathForOS(raw string, isWindows bool) bool {
 	if isWindows {
-		if isUNCWindowsPath(raw) {
-			return true
-		}
-		return len(raw) >= 3 &&
-			((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) &&
-			raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')
+		return IsWindowsAbsolutePath(raw)
 	}
 	return strings.HasPrefix(raw, "/")
 }
 
-func isWindowsAbsolutePath(raw string) bool {
-	if isUNCWindowsPath(raw) {
-		return true
-	}
-	return len(raw) >= 3 &&
-		((raw[0] >= 'a' && raw[0] <= 'z') || (raw[0] >= 'A' && raw[0] <= 'Z')) &&
-		raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')
+func IsWindowsAbsolutePath(raw string) bool {
+	return isUNCWindowsPath(raw) || isWindowsDrivePath(raw)
 }
 
 func isUNCWindowsPath(raw string) bool {
@@ -179,18 +204,58 @@ func normalizeComparablePath(raw string, isWindows bool) (string, bool) {
 	if raw == "" || containsPathControl(raw) {
 		return "", false
 	}
-	value := strings.ReplaceAll(raw, "\\", "/")
-	value = strings.TrimRight(value, "/")
 	if isWindows {
-		value = strings.ToLower(value)
-		if len(value) == 2 && value[1] == ':' {
-			value += "/"
+		value := strings.ReplaceAll(raw, "\\", "/")
+		switch {
+		case strings.HasPrefix(value, "//"):
+			segs, ok := cleanPathSegments(value[2:])
+			if !ok || len(segs) < 2 {
+				return "", false
+			}
+			return "//" + strings.ToLower(strings.Join(segs, "/")), true
+		case isWindowsDrivePath(value) || (len(value) == 2 && ((value[0] >= 'a' && value[0] <= 'z') || (value[0] >= 'A' && value[0] <= 'Z')) && value[1] == ':'):
+			drive := strings.ToLower(value[:2])
+			rest := ""
+			if len(value) > 2 {
+				rest = value[3:]
+			}
+			segs, ok := cleanPathSegments(rest)
+			if !ok {
+				return "", false
+			}
+			if len(segs) == 0 {
+				return drive + "/", true
+			}
+			return drive + "/" + strings.ToLower(strings.Join(segs, "/")), true
+		default:
+			return "", false
 		}
 	}
-	if value == "" {
+	if !strings.HasPrefix(raw, "/") {
 		return "", false
 	}
-	return value, true
+	segs, ok := cleanPathSegments(raw[1:])
+	if !ok {
+		return "", false
+	}
+	if len(segs) == 0 {
+		return "/", true
+	}
+	return "/" + strings.Join(segs, "/"), true
+}
+
+func cleanPathSegments(rest string) ([]string, bool) {
+	var segs []string
+	for segment := range strings.SplitSeq(rest, "/") {
+		if segment == "" {
+			continue
+		}
+		if segment == "." || segment == ".." {
+			return nil, false
+		}
+		segs = append(segs, segment)
+	}
+	return segs, true
 }
 
 func PartFileName(taskID string) string {
@@ -198,7 +263,7 @@ func PartFileName(taskID string) string {
 }
 
 func PartPath(destPath, taskID string) string {
-	if isWindowsAbsolutePath(destPath) {
+	if IsWindowsAbsolutePath(destPath) {
 		idx := strings.LastIndexAny(destPath, `/\`)
 		if idx < 0 {
 			return PartFileName(taskID)

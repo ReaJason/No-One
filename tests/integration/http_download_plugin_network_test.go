@@ -1,7 +1,11 @@
 package integration_test
 
 import (
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -205,6 +209,9 @@ func testHTTPDownloadResumeAndMaxBytes(
 	}
 	invalid := downloadToTerminal(t, session, runtimeCase, invalidArgs)
 	requireHTTPDownloadError(t, invalid, "resume_invalidated")
+	if invalid["etag"] == `"v2"` {
+		t.Fatalf("%s invalidated resume overwrote preserved ETag with new resource ETag %q", runtimeCase.name, invalid["etag"])
+	}
 	partInfo, err := os.Stat(invalidPart)
 	if err != nil || partInfo.Size() != int64(len(partial)) {
 		t.Fatalf("%s invalidated resume did not preserve part: info=%v err=%v", runtimeCase.name, partInfo, err)
@@ -250,5 +257,85 @@ func testHTTPDownloadResumeAndMaxBytes(
 	requireHTTPDownloadTerminal(t, resumedLimit, "completed")
 	if got := fileSHA256(t, limitDest); got != sha256Hex(fixture.payload) {
 		t.Fatalf("%s max_bytes resumed SHA-256 = %s, want %s", runtimeCase.name, got, sha256Hex(fixture.payload))
+	}
+}
+
+func TestHTTPDownloadJavaVerifiedTLSAndHostnameCheck(t *testing.T) {
+	keytool, err := exec.LookPath("keytool")
+	if err != nil {
+		t.Skip("keytool unavailable")
+	}
+	payload := []byte("verified-tls-java-payload")
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		if r.Method == http.MethodHead {
+			return
+		}
+		_, _ = w.Write(payload)
+	}))
+	defer tlsSrv.Close()
+
+	workDir := canonicalTempDir(t)
+	certPath := filepath.Join(workDir, "server.crt")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{
+		Type:  "CERTIFICATE",
+		Bytes: tlsSrv.Certificate().Raw,
+	}), 0o600); err != nil {
+		t.Fatalf("write cert: %v", err)
+	}
+	trustStorePath := filepath.Join(workDir, "truststore.p12")
+	importCmd := exec.Command(
+		keytool, "-importcert", "-noprompt",
+		"-alias", "test-server",
+		"-file", certPath,
+		"-keystore", trustStorePath,
+		"-storetype", "PKCS12",
+		"-storepass", "changeit",
+	)
+	if out, err := importCmd.CombinedOutput(); err != nil {
+		t.Fatalf("keytool importcert: %v\n%s", err, out)
+	}
+
+	root := repoRoot(t)
+	pluginPath := filepath.Join(root, "internal", "assets", "dist", "plugins", "HttpDownloadPlugin.class")
+	session := startHTTPDownloadSession(t, "java", pluginPath, []string{
+		"-Djavax.net.ssl.trustStore=" + trustStorePath,
+		"-Djavax.net.ssl.trustStorePassword=changeit",
+		"-Djavax.net.ssl.trustStoreType=PKCS12",
+	})
+	defer session.stop()
+
+	destPath := filepath.Join(workDir, "verified.bin")
+	res := downloadToTerminal(t, session, httpDownloadRuntimeCase{name: "java", background: true}, map[string]string{
+		"action":          "start",
+		"task_id":         "java-verified-tls",
+		"url":             tlsSrv.URL + "/ok",
+		"dest_path":       destPath,
+		"overwrite":       "1",
+		"verify_tls":      "1",
+		"read_timeout_ms": "10000",
+		"allowed_roots":   workDir,
+	})
+	requireHTTPDownloadTerminal(t, res, "completed")
+	if got := fileSHA256(t, destPath); got != sha256Hex(payload) {
+		t.Fatalf("Java verify_tls=1 trusted HTTPS SHA-256 = %s, want %s", got, sha256Hex(payload))
+	}
+
+	// httptest.NewTLSServer's default cert has SAN IP:127.0.0.1 / DNS:example.com, not DNS:localhost.
+	mismatchURL := strings.Replace(tlsSrv.URL, "127.0.0.1", "localhost", 1) + "/ok"
+	mismatchDest := filepath.Join(workDir, "mismatch.bin")
+	mismatch := downloadToTerminal(t, session, httpDownloadRuntimeCase{name: "java", background: true}, map[string]string{
+		"action":          "start",
+		"task_id":         "java-hostname-mismatch",
+		"url":             mismatchURL,
+		"dest_path":       mismatchDest,
+		"overwrite":       "1",
+		"verify_tls":      "1",
+		"read_timeout_ms": "10000",
+		"allowed_roots":   workDir,
+	})
+	requireHTTPDownloadError(t, mismatch, "tls_failed")
+	if _, statErr := os.Stat(mismatchDest); !os.IsNotExist(statErr) {
+		t.Fatalf("hostname mismatch unexpectedly created destination file: %v", statErr)
 	}
 }

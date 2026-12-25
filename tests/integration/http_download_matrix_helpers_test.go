@@ -25,6 +25,18 @@ func phpMatrixHTTPDownloadSourceURL(target phpMatrixTarget) string {
 	return strings.TrimRight(baseURL, "/") + "/" + phpMatrixBusinessName
 }
 
+func assertPHPMatrixHTTPDownload(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	target phpMatrixTarget,
+) {
+	t.Helper()
+	assertMatrixHTTPDownload(t, ctx, env, actor, siteID, phpMatrixHTTPDownloadSourceURL(target))
+}
+
 func waitMatrixHTTPDownloadTerminal(
 	t *testing.T,
 	ctx context.Context,

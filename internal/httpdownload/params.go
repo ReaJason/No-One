@@ -459,8 +459,8 @@ func ParseAllowedRootsForOS(raw string, isWindows bool) ([]string, error) {
 		if len(root) > MaxPathBytes {
 			return nil, NewError(CodeInvalidArgument, "allowed_roots path exceeds 4096 bytes")
 		}
-		if !isAbsolutePathForOS(root, isWindows) || containsPathControl(root) {
-			return nil, Errorf(CodeInvalidArgument, "allowed root %q is not an absolute path", root)
+		if _, ok := normalizeComparablePath(root, isWindows); !ok {
+			return nil, Errorf(CodeInvalidArgument, "allowed root %q is not a valid absolute path", root)
 		}
 		out = append(out, root)
 	}
@@ -473,7 +473,10 @@ func ValidateAllowedRoots(roots []string, pathOS string) error {
 
 func ValidateAllowedRootsForOS(roots []string, isWindows bool) error {
 	for _, root := range roots {
-		if len(root) > MaxPathBytes || !isAbsolutePathForOS(root, isWindows) || containsPathControl(root) {
+		if len(root) > MaxPathBytes {
+			return Errorf(CodeInvalidArgument, "allowed root %q exceeds 4096 bytes", root)
+		}
+		if _, ok := normalizeComparablePath(root, isWindows); !ok {
 			return Errorf(CodeInvalidArgument, "allowed root %q is invalid", root)
 		}
 	}

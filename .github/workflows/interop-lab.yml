@@ -110,10 +110,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Install Mono runtime and compiler (for .NET Framework 3.5 / Classic ASP.NET interop)
+      - name: Install Mono runtime, Maven, and PHP CLI (for .NET Framework 3.5 & PHP interop)
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mono-devel maven
+          sudo apt-get install -y --no-install-recommends mono-devel maven php-cli
 
       - name: Run Shiro real-dependency integration matrix
         timeout-minutes: 15
@@ -202,6 +202,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Install Mono and PHP CLI (for multi-runtime plugin integration tests)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mono-devel php-cli
 
       - name: Download staged javagen bundle
         uses: actions/download-artifact@v8

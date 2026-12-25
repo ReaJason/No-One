@@ -70,15 +70,6 @@ return function ($pluginAction, $args = array()) {
         throw new RuntimeException($code . "\x1F" . (string) $msg);
     };
 
-    $splitError = function ($e) {
-        $raw = $e instanceof Exception ? $e->getMessage() : (string) $e;
-        $pos = strpos($raw, "\x1F");
-        if ($pos === false) {
-            return array('release_download', $raw);
-        }
-        return array(substr($raw, 0, $pos), substr($raw, $pos + 1));
-    };
-
     $nowISO = function () {
         return gmdate('Y-m-d\TH:i:s') . sprintf('.%03dZ', (int) floor((microtime(true) - floor(microtime(true))) * 1000));
     };
@@ -303,7 +294,24 @@ return function ($pluginAction, $args = array()) {
         return $out;
     };
 
-    $validateDestPath = function ($raw) use ($isWindows, $maxPathBytes, $containsControl, $isWindowsAbsolute, $fail) {
+    $validateWindowsSegment = function ($part) use ($fail) {
+        if ($part === '') {
+            return;
+        }
+        if ($part === '.' || $part === '..') {
+            $fail('invalid_path', 'dest_path must not contain dot traversal segments');
+        }
+        if (preg_match('/[<>:"|?*]/', $part) || substr($part, -1) === '.' || substr($part, -1) === ' ') {
+            $fail('invalid_path', 'dest_path contains characters or suffixes invalid on Windows');
+        }
+        $dot = strpos($part, '.');
+        $stem = strtoupper($dot === false ? $part : substr($part, 0, $dot));
+        if (preg_match('/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/', $stem)) {
+            $fail('invalid_path', 'dest_path uses a reserved Windows filename');
+        }
+    };
+
+    $validateDestPath = function ($raw) use ($isWindows, $maxPathBytes, $containsControl, $isWindowsAbsolute, $validateWindowsSegment, $fail) {
         if ($raw === '') {
             $fail('invalid_path', 'dest_path is required');
         }
@@ -314,29 +322,44 @@ return function ($pluginAction, $args = array()) {
             $fail('invalid_path', 'dest_path contains control characters');
         }
         $last = substr($raw, -1);
-        if ($last === '/' || $last === '\\') {
+        if ($last === '/' || ($isWindows && $last === '\\')) {
             $fail('invalid_path', 'dest_path must name a file');
         }
         $absolute = $isWindows ? $isWindowsAbsolute($raw) : (substr($raw, 0, 1) === '/');
         if (!$absolute) {
             $fail('invalid_path', 'dest_path must be absolute');
         }
-        $parts = preg_split($isWindows ? '/[\\\\\/]+/' : '/\/+/', $raw);
-        foreach ($parts as $part) {
-            if ($part === '') {
-                continue;
-            }
-            if ($part === '.' || $part === '..') {
-                $fail('invalid_path', 'dest_path must not contain dot traversal segments');
-            }
-            if ($isWindows) {
-                if (preg_match('/[<>:"|?*]/', $part) || substr($part, -1) === '.' || substr($part, -1) === ' ') {
-                    $fail('invalid_path', 'dest_path contains characters or suffixes invalid on Windows');
+        if ($isWindows) {
+            $normalized = str_replace('/', '\\', $raw);
+            $remainder = '';
+            if (preg_match('/^[A-Za-z]:\\\\/', $normalized) === 1) {
+                $remainder = ltrim(substr($normalized, 3), '\\');
+            } elseif (substr($normalized, 0, 2) === '\\\\') {
+                $uncParts = explode('\\', substr($normalized, 2), 3);
+                if (count($uncParts) < 3 || $uncParts[0] === '' || $uncParts[1] === '') {
+                    $fail('invalid_path', 'dest_path must name a file');
                 }
-                $dot = strpos($part, '.');
-                $stem = strtoupper($dot === false ? $part : substr($part, 0, $dot));
-                if (preg_match('/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/', $stem)) {
-                    $fail('invalid_path', 'dest_path uses a reserved Windows filename');
+                $validateWindowsSegment($uncParts[0]);
+                $validateWindowsSegment($uncParts[1]);
+                $remainder = ltrim($uncParts[2], '\\');
+            } else {
+                $fail('invalid_path', 'dest_path must be absolute');
+            }
+            if ($remainder === '') {
+                $fail('invalid_path', 'dest_path must name a file');
+            }
+            $parts = explode('\\', $remainder);
+            foreach ($parts as $part) {
+                $validateWindowsSegment($part);
+            }
+        } else {
+            $parts = explode('/', $raw);
+            foreach ($parts as $part) {
+                if ($part === '') {
+                    continue;
+                }
+                if ($part === '.' || $part === '..') {
+                    $fail('invalid_path', 'dest_path must not contain dot traversal segments');
                 }
             }
         }
@@ -374,11 +397,17 @@ return function ($pluginAction, $args = array()) {
     };
 
     $comparablePath = function ($p) use ($isWindows) {
-        $n = str_replace('\\', '/', $p);
+        $n = $isWindows ? str_replace('\\', '/', $p) : (string) $p;
         while (strlen($n) > 1 && substr($n, -1) === '/') {
             $n = substr($n, 0, -1);
         }
-        return $isWindows ? strtolower($n) : $n;
+        if ($isWindows) {
+            $n = strtolower($n);
+            if (preg_match('/^[a-z]:$/', $n) === 1) {
+                $n .= '/';
+            }
+        }
+        return $n;
     };
 
     $canonicalAllowMissing = function ($p) use ($isWindows) {
@@ -760,6 +789,8 @@ return function ($pluginAction, $args = array()) {
 
     $responseMetaFromHeaders = function ($headers, $fail) use ($maxResponseHeaderBytes, $maxResponseHeaderLine) {
         $bodyLength = 0;
+        $hasContentLength = false;
+        $isChunked = false;
         $contentRange = null;
         $contentLength = 0;
         $acceptRanges = false;
@@ -770,15 +801,29 @@ return function ($pluginAction, $args = array()) {
         foreach ($headers as $h) {
             $name = strtolower($h['name']);
             $value = $h['value'];
-            if ($name === 'content-length') {
-                $t = trim($value);
-                if (!preg_match('/^[0-9]+$/', $t)) {
-                    $fail('network_error', 'invalid Content-Length header: ' . $value);
+            if ($name === 'transfer-encoding' && stripos($value, 'chunked') !== false) {
+                $isChunked = true;
+            } elseif ($name === 'content-length') {
+                foreach (explode(',', $value) as $token) {
+                    $t = trim($token);
+                    if (!preg_match('/^[0-9]+$/', $t)) {
+                        $fail('network_error', 'invalid Content-Length header: ' . $value);
+                    }
+                    $parsedLen = (float) $t > 9007199254740991 ? 9007199254740991 : (int) $t;
+                    if ($hasContentLength && $parsedLen !== $bodyLength) {
+                        $fail('network_error', 'conflicting Content-Length headers');
+                    }
+                    $bodyLength = $parsedLen;
+                    $hasContentLength = true;
                 }
-                $bodyLength = (float) $t > 9007199254740991 ? 9007199254740991 : (int) $t;
             } elseif ($name === 'content-range') {
                 if (preg_match('/^bytes\s+([0-9]+)-([0-9]+)\/([0-9]+|\*)$/i', trim($value), $m)) {
-                    $contentRange = array('start' => (int) $m[1], 'end' => (int) $m[2], 'total' => $m[3] === '*' ? -1 : (int) $m[3]);
+                    $start = (int) $m[1];
+                    $end = (int) $m[2];
+                    $total = $m[3] === '*' ? -1 : (int) $m[3];
+                    if ($start >= 0 && $end >= $start && ($total < 0 || $end < $total)) {
+                        $contentRange = array('start' => $start, 'end' => $end, 'total' => $total);
+                    }
                 }
             } elseif ($name === 'accept-ranges') {
                 $acceptRanges = stripos($value, 'bytes') !== false;
@@ -792,14 +837,21 @@ return function ($pluginAction, $args = array()) {
                 $contentDisposition = $value;
             }
         }
-        if ($contentRange !== null && $contentRange['total'] >= 0) {
-            $contentLength = $contentRange['total'];
+        if ($isChunked) {
+            $bodyLength = 0;
+            $hasContentLength = false;
+        }
+        if ($contentRange !== null) {
+            $acceptRanges = true;
+            $contentLength = $contentRange['total'] >= 0 ? $contentRange['total'] : 0;
         } else {
             $contentLength = $bodyLength;
         }
         return array(
             'headers' => $headers,
             'bodyLength' => $bodyLength,
+            'hasContentLength' => $hasContentLength,
+            'isChunked' => $isChunked,
             'contentLength' => $contentLength,
             'acceptRanges' => $acceptRanges,
             'etag' => $etag,
@@ -966,7 +1018,9 @@ return function ($pluginAction, $args = array()) {
     $canUseCurl = $canCall('curl_init') && $canCall('curl_setopt') && $canCall('curl_exec')
         && $canCall('curl_close') && $canCall('curl_errno') && $canCall('curl_error');
     $canUseSocket = $canCall('stream_socket_client') && $canCall('fwrite') && $canCall('fread')
-        && $canCall('fgets') && $canCall('fclose') && $canCall('stream_set_timeout');
+        && $canCall('fgets') && $canCall('fclose') && $canCall('stream_set_timeout')
+        && $canCall('stream_context_create') && $canCall('stream_socket_enable_crypto')
+        && $canCall('stream_get_meta_data');
 
     $classifyCurlError = function ($errno, $message, $proxyConfigured) {
         if ($proxyConfigured && stripos($message, 'CONNECT') !== false) {
@@ -1147,6 +1201,9 @@ return function ($pluginAction, $args = array()) {
                         $preError = $e;
                         $abortBody = true;
                     }
+                    if ($abortBody) {
+                        return 0;
+                    }
                 }
                 return $lineLen;
             }
@@ -1165,13 +1222,16 @@ return function ($pluginAction, $args = array()) {
             $lastDataAt = microtime(true);
             return $lineLen;
         };
-        $writeHook = function ($ch, $chunk) use (&$abortBody, &$preError, $bodyHook) {
+        $writeHook = function ($ch, $chunk) use (&$headerState, &$headerCalled, &$abortBody, &$preError, $bodyHook) {
             if ($abortBody) {
                 return 0;
             }
+            if ($headerState['skip'] || !$headerCalled) {
+                return strlen($chunk);
+            }
             return $bodyHook($chunk);
         };
-        $progressHook = function ($ch, $dlTotal, $dlNow, $ulTotal, $ulNow) use (
+        $progressHook = function ($a = 0, $b = 0, $c = 0, $d = 0, $e = 0) use (
             &$timeSlice, &$readTimedOut, &$lastDataAt, $sliceDeadline, $startedAt, $params
         ) {
             $now = microtime(true);
@@ -1311,11 +1371,14 @@ return function ($pluginAction, $args = array()) {
         }
         $contextOptions = array();
         if ($scheme === 'https') {
+            $tlsHost = trim($host, '[]');
             $contextOptions['ssl'] = array(
                 'verify_peer' => $params['verifyTLS'] ? true : false,
                 'verify_peer_name' => $params['verifyTLS'] ? true : false,
                 'allow_self_signed' => $params['verifyTLS'] ? false : true,
-                'peer_name' => $host,
+                'peer_name' => $tlsHost,
+                'CN_match' => $tlsHost,
+                'SNI_server_name' => $tlsHost,
                 'SNI_enabled' => true,
             );
         }
@@ -1367,7 +1430,17 @@ return function ($pluginAction, $args = array()) {
         }
         if ($scheme === 'https') {
             $setReadTimeout($params['connectTimeoutMS']);
-            $cryptoOk = @stream_socket_enable_crypto($sock, true, STREAM_CRYPTO_METHOD_TLS_CLIENT);
+            $cryptoMethod = STREAM_CRYPTO_METHOD_TLS_CLIENT;
+            if (defined('STREAM_CRYPTO_METHOD_TLSv1_1_CLIENT')) {
+                $cryptoMethod |= STREAM_CRYPTO_METHOD_TLSv1_1_CLIENT;
+            }
+            if (defined('STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT')) {
+                $cryptoMethod |= STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT;
+            }
+            if (defined('STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT')) {
+                $cryptoMethod |= STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
+            }
+            $cryptoOk = @stream_socket_enable_crypto($sock, true, $cryptoMethod);
             if ($cryptoOk !== true) {
                 @fclose($sock);
                 $fail('tls_failed', 'TLS handshake failed');
@@ -1411,7 +1484,7 @@ return function ($pluginAction, $args = array()) {
         }
         $status = $head['status'];
         $headers = $head['headers'];
-        while ($status === 100) {
+        while ($status >= 100 && $status < 200 && $status !== 101) {
             try {
                 $head = $readHeaderBlockFromStream($sock, $fail);
             } catch (Exception $e) {
@@ -1512,7 +1585,7 @@ return function ($pluginAction, $args = array()) {
                 $line = trim($line);
                 $semi = strpos($line, ';');
                 if ($semi !== false) {
-                    $line = substr($line, 0, $semi);
+                    $line = trim(substr($line, 0, $semi));
                 }
                 if (!preg_match('/^[0-9A-Fa-f]+$/', $line)) {
                     $networkError = 'invalid chunk size';
@@ -1520,9 +1593,19 @@ return function ($pluginAction, $args = array()) {
                 }
                 $size = hexdec($line);
                 if ($size === 0) {
+                    $trailerTotal = 0;
                     while (true) {
                         $trailer = @fgets($sock, $maxResponseHeaderLine + 2);
-                        if ($trailer === false || trim($trailer) === '') {
+                        if ($trailer === false) {
+                            $networkError = 'connection closed while reading chunked trailers';
+                            break;
+                        }
+                        $trailerTotal += strlen($trailer);
+                        if ($trailerTotal > 131072) {
+                            $networkError = 'chunked trailers exceed 128 KiB';
+                            break;
+                        }
+                        if (trim($trailer) === '') {
                             break;
                         }
                     }
@@ -1532,6 +1615,9 @@ return function ($pluginAction, $args = array()) {
                 while ($remaining > 0) {
                     $chunk = $readBodyChunk($remaining);
                     if ($chunk === -1) {
+                        if ($networkError === '' && !$sliceTimedOut) {
+                            $networkError = 'unexpected EOF in chunked response body';
+                        }
                         break 2;
                     }
                     $accepted = $onBody($chunk);
@@ -1545,7 +1631,21 @@ return function ($pluginAction, $args = array()) {
                     }
                     $remaining -= strlen($chunk);
                 }
-                @fgets($sock, 4);
+                $crlf = '';
+                while (strlen($crlf) < 2) {
+                    $part = @fread($sock, 2 - strlen($crlf));
+                    if ($part === false || $part === '') {
+                        if ($networkError === '' && !$sliceTimedOut) {
+                            $networkError = 'unexpected EOF reading chunk terminator';
+                        }
+                        break 2;
+                    }
+                    $crlf .= $part;
+                }
+                if ($crlf !== "\r\n") {
+                    $networkError = 'invalid chunk terminator';
+                    break;
+                }
             }
         } elseif ($contentLength > 0) {
             $remaining = $contentLength;
@@ -1562,6 +1662,9 @@ return function ($pluginAction, $args = array()) {
                 $setReadTimeout($waitMs);
                 $chunk = $readBodyChunk($remaining);
                 if ($chunk === -1) {
+                    if ($networkError === '' && !$sliceTimedOut) {
+                        $networkError = 'unexpected EOF before Content-Length was satisfied';
+                    }
                     break;
                 }
                 $accepted = $onBody($chunk);
@@ -1636,7 +1739,7 @@ return function ($pluginAction, $args = array()) {
 
     $fetchToPart = function ($params, &$task, $destCtx) use (
         $sendOnce, $validateURL, $originOf, $stripSensitiveHeaders, $resolveURL, $responseMetaFromHeaders,
-        $addEvent, $nowISO, $isWindows, $redirectCodes, $fail
+        $addEvent, $nowISO, $isWindows, $redirectCodes, $canCall, $fail
     ) {
         $part = $destCtx['partPath'];
         $dest = $destCtx['destPath'];
@@ -1672,8 +1775,9 @@ return function ($pluginAction, $args = array()) {
             $extra = array();
             if ($existingOffset > 0) {
                 $extra['Range'] = 'bytes=' . $existingOffset . '-';
-                $strongETag = ($params['resumeETag'] !== '' && stripos($params['resumeETag'], 'W/') !== 0)
-                    ? $params['resumeETag'] : '';
+                $trimmedETag = trim($params['resumeETag']);
+                $strongETag = ($trimmedETag !== '' && stripos($trimmedETag, 'W/') !== 0)
+                    ? $trimmedETag : '';
                 if ($strongETag !== '') {
                     $extra['If-Range'] = $strongETag;
                 } elseif ($params['resumeLastModified'] !== '') {
@@ -1698,9 +1802,9 @@ return function ($pluginAction, $args = array()) {
                 $task['http_status'] = $status;
                 $task['final_url'] = $currentURL;
                 $task['response_headers'] = $headers;
-                $task['accept_ranges'] = $meta['acceptRanges'];
-                $task['etag'] = $meta['etag'];
-                $task['last_modified'] = $meta['lastModified'];
+                if ($params['proxyURL'] !== '' && $status === 407) {
+                    $fail('proxy_connect_failed', 'HTTP proxy returned 407');
+                }
                 if ($params['followRedirects'] && isset($redirectCodes[$status]) && $meta['location'] !== '') {
                     $attempt['pendingRedirect'] = $meta['location'];
                     $attempt['redirectStatus'] = $status;
@@ -1738,14 +1842,29 @@ return function ($pluginAction, $args = array()) {
                         $task['resume_invalidated'] = true;
                         $fail('resume_invalidated', 'resource Last-Modified changed');
                     }
+                    $task['accept_ranges'] = $meta['acceptRanges'];
+                    if ($meta['etag'] !== '') {
+                        $task['etag'] = $meta['etag'];
+                    }
+                    if ($meta['lastModified'] !== '') {
+                        $task['last_modified'] = $meta['lastModified'];
+                    }
                     if ($range['total'] >= 0) {
                         $task['total_bytes'] = $range['total'];
                         $task['total_bytes_known'] = true;
                     }
                 } else {
-                    if ($status !== 200 && $status !== 206) {
+                    if ($status === 206) {
+                        $range = $meta['contentRange'];
+                        if (!is_array($range) || $range['start'] !== 0 || $range['total'] <= 0 || $range['end'] + 1 !== $range['total']) {
+                            $fail('network_error', 'unexpected partial 206 response without Range request');
+                        }
+                    } elseif ($status !== 200) {
                         $fail('http_status_error', 'HTTP status ' . $status);
                     }
+                    $task['accept_ranges'] = $meta['acceptRanges'];
+                    $task['etag'] = $meta['etag'];
+                    $task['last_modified'] = $meta['lastModified'];
                     if ($meta['contentLength'] > 0) {
                         $task['total_bytes'] = $meta['contentLength'];
                         $task['total_bytes_known'] = true;
@@ -1911,7 +2030,7 @@ return function ($pluginAction, $args = array()) {
             if (is_resource($attempt['fp'])) {
                 @fflush($attempt['fp']);
                 $syncOk = true;
-                if (function_exists('fsync')) {
+                if ($canCall('fsync')) {
                     $syncOk = @fsync($attempt['fp']);
                 }
                 @fclose($attempt['fp']);
@@ -1923,7 +2042,7 @@ return function ($pluginAction, $args = array()) {
             if (!empty($task['total_bytes_known']) && $task['total_bytes'] >= 0 && $finalSize !== $task['total_bytes']) {
                 $fail('network_error', 'downloaded size does not match expected total size');
             }
-            if (!function_exists('hash_file')) {
+            if (!$canCall('hash_file')) {
                 $fail('unsupported_feature', 'hash_file is unavailable');
             }
             $sha = @hash_file('sha256', $part);
@@ -2137,6 +2256,17 @@ return function ($pluginAction, $args = array()) {
                 return array(
                     'error' => $send['error_code'],
                     'message' => $send['error_message'],
+                    'statusCode' => $send['status'],
+                    'finalURL' => $currentURL,
+                    'meta' => $meta,
+                    'redirects' => $redirects,
+                    'method' => $method,
+                );
+            }
+            if ($params['proxyURL'] !== '' && $send['status'] === 407) {
+                return array(
+                    'error' => 'proxy_connect_failed',
+                    'message' => 'HTTP proxy returned 407',
                     'statusCode' => $send['status'],
                     'finalURL' => $currentURL,
                     'meta' => $meta,

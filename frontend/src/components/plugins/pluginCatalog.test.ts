@@ -6,6 +6,7 @@ import type { BuiltinPluginDescriptor, SitePluginsResponse } from '@/types';
 import {
   EXTENSION_PLUGIN_IDS,
   EXTENSION_PLUGIN_META,
+  extractParentDirectory,
   getExtensionPlugins,
   isExtensionDescriptor,
 } from './pluginCatalog.ts';
@@ -84,4 +85,14 @@ test('http download extension metadata matches its catalog contract', () => {
     descKey: 'plugins.ext_http_download_desc',
     defaultTimeoutMS: 30000,
   });
+});
+
+test('extractParentDirectory normalizes POSIX, drive, and UNC paths', () => {
+  assert.equal(extractParentDirectory('/tmp//dir/file.bin'), '/tmp/dir');
+  assert.equal(extractParentDirectory('///file.bin'), '/');
+  assert.equal(extractParentDirectory('C:\\\\Downloads\\\\pkg.zip'), 'C:\\Downloads');
+  assert.equal(extractParentDirectory('C:\\\\\\pkg.zip'), 'C:\\');
+  assert.equal(extractParentDirectory('\\\\server\\share\\dir\\pkg.zip'), '\\\\server\\share\\dir');
+  assert.equal(extractParentDirectory('\\\\server\\share\\pkg.zip'), '\\\\server\\share');
+  assert.equal(extractParentDirectory('\\\\server\\share'), '\\\\server\\share');
 });

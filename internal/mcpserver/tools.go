@@ -10,6 +10,7 @@ import (
 	"maps"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"noone/internal/dbmanager"
 	"noone/internal/dotnetcontainer"
 	"noone/internal/fsmanager"
+	"noone/internal/httpdownload"
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
 	"noone/internal/javagen"
@@ -1741,8 +1743,24 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 			}
 		}
 	case assets.PluginIDHTTPDownload:
-		if target := strings.TrimSpace(effective["dest_path"]); target != "" {
-			if err := checkPath(target); err != nil {
+		action := strings.ToLower(strings.TrimSpace(effective["action"]))
+		if action == "" {
+			action = httpdownload.ActionStart
+		}
+		isWindows := slices.ContainsFunc(roots, httpdownload.IsWindowsAbsolutePath)
+		target := strings.TrimSpace(effective["dest_path"])
+		if target == "" {
+			if action == httpdownload.ActionStart || action == httpdownload.ActionStatus || action == httpdownload.ActionCancel {
+				return nil, "", httpdownload.NewError(httpdownload.CodeInvalidPath, "dest_path is required when allowed_roots is configured")
+			}
+		} else {
+			if httpdownload.IsWindowsAbsolutePath(target) {
+				isWindows = true
+			}
+			if err := httpdownload.ValidateDestPathForOS(target, isWindows); err != nil {
+				return nil, target, err
+			}
+			if err := httpdownload.ValidateDestAllowedRootsForOS(target, roots, isWindows); err != nil {
 				return nil, target, err
 			}
 		}
@@ -2368,6 +2386,9 @@ func (s *Server) pluginManageTools() []ToolSpec {
 				if pathErr != nil {
 					return s.denyBuiltinPluginPath(ctx, actor, "exec_plugin", args.SiteID, app.ScopePluginManage, pluginID, deniedPath, pathErr), nil, nil
 				}
+				if extraDenied := s.authorizeHTTPDownloadExecPlugin(ctx, actor, args.SiteID, pluginID, effectiveArgs); extraDenied != nil {
+					return extraDenied, nil, nil
+				}
 				resp, err := s.app.ExecSitePlugin(ctx, actor, args.SiteID, app.ExecSitePluginInput{
 					PluginID:      args.PluginID,
 					PluginVer:     args.PluginVer,
@@ -2380,6 +2401,7 @@ func (s *Server) pluginManageTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
+				s.filterHTTPDownloadExecPluginResult(ctx, args.SiteID, pluginID, effectiveArgs, roots, resp)
 				return nil, toMap(resp), nil
 			},
 		),

@@ -71,6 +71,8 @@ export const HttpDownloadPanel: React.FC<Props> = ({
   const [taskBusyKey, setTaskBusyKey] = useState('');
   const mountedRef = useRef(true);
   const listSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
+  const probeSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -105,6 +107,15 @@ export const HttpDownloadPanel: React.FC<Props> = ({
         setTasks(res.tasks);
         setSummary(res.summary);
         setListError('');
+        setSelectedTask((prev) => {
+          if (!prev) return prev;
+          const fresh = res.tasks.find((item) => item.id === prev.id);
+          if (!fresh) return prev;
+          if (fresh.status !== prev.status || fresh.updated_at !== prev.updated_at) {
+            return fresh;
+          }
+          return prev;
+        });
       } catch (err) {
         if (!mountedRef.current || seq !== listSeqRef.current) return;
         if (!silent) setListError(describeError(err));
@@ -117,14 +128,15 @@ export const HttpDownloadPanel: React.FC<Props> = ({
 
   const loadDetail = useCallback(
     async (taskId: string, silent = false) => {
+      const seq = ++detailSeqRef.current;
       try {
         const res = await api.getSiteHttpDownload(siteId, taskId);
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current) return;
         setSelectedTask(res.task);
         setSelectedTaskId(taskId);
         if (!silent) setActionError('');
       } catch (err) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== detailSeqRef.current) return;
         if (!silent) {
           setActionError(describeError(err));
         }
@@ -135,12 +147,16 @@ export const HttpDownloadPanel: React.FC<Props> = ({
 
   useEffect(() => {
     listSeqRef.current += 1;
+    detailSeqRef.current += 1;
+    probeSeqRef.current += 1;
     setTasks([]);
     setSummary(EMPTY_SUMMARY);
     setStatusFilter('');
     setListError('');
     setSelectedTaskId(null);
     setSelectedTask(null);
+    setFormBusy('');
+    setTaskBusyKey('');
     setActionError('');
     setProbeError('');
     setProbeResult(null);
@@ -199,19 +215,22 @@ export const HttpDownloadPanel: React.FC<Props> = ({
 
   async function handleProbe(payload: PluginFormSubmitPayload) {
     if (offlineCachedMode) return;
+    const seq = ++probeSeqRef.current;
     setFormBusy('probe');
     setActionError('');
     setProbeError('');
     try {
       const result = await api.probeSiteHttpDownload(siteId, payload.args);
+      if (!mountedRef.current || seq !== probeSeqRef.current) return;
       setProbeResult(result);
       pushToast(t('httpdl.toast_probe_ok'), 'success');
     } catch (err) {
+      if (!mountedRef.current || seq !== probeSeqRef.current) return;
       const message = describeError(err);
       setProbeError(message);
       pushToast(message, 'error', 4500);
     } finally {
-      if (mountedRef.current) setFormBusy('');
+      if (mountedRef.current && seq === probeSeqRef.current) setFormBusy('');
     }
   }
 
@@ -319,6 +338,7 @@ export const HttpDownloadPanel: React.FC<Props> = ({
 
       {schema.length > 0 ? (
         <PluginSchemaForm
+          key={siteId}
           pluginId="net.http_download"
           schema={schema}
           lockedAction="start"

@@ -135,6 +135,7 @@ lint *args:
     fi
     if [ $# -eq 0 ]; then
         CGO_ENABLED=0 "$bin" run ./...
+        CGO_ENABLED=0 "$bin" run --build-tags=interop ./tests/interop/...
     else
         CGO_ENABLED=0 "$bin" run "$@"
     fi

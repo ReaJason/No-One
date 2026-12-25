@@ -251,12 +251,12 @@ func (s *httpDownloadInteropSession) readResult(timeout time.Duration) map[strin
 	out := map[string]string{}
 	parts := strings.Split(line, "\t")
 	for _, item := range parts[1:] {
-		colon := strings.IndexByte(item, ':')
-		if colon < 0 {
+		rawKey, rawVal, ok := strings.Cut(item, ":")
+		if !ok {
 			continue
 		}
-		key, keyErr := base64.StdEncoding.DecodeString(item[:colon])
-		value, valueErr := base64.StdEncoding.DecodeString(item[colon+1:])
+		key, keyErr := base64.StdEncoding.DecodeString(rawKey)
+		value, valueErr := base64.StdEncoding.DecodeString(rawVal)
 		if keyErr != nil || valueErr != nil {
 			s.t.Fatalf("%s runner protocol decode failed: key=%v value=%v", s.name, keyErr, valueErr)
 		}

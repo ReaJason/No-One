@@ -84,7 +84,7 @@ func runPHPMatrixFullPluginsSuite(
 		assertPHPMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, target)
 	})
 	t.Run("net_http_download", func(t *testing.T) {
-		assertMatrixHTTPDownload(t, ctx, env, actor, site.ID, phpMatrixHTTPDownloadSourceURL(target))
+		assertPHPMatrixHTTPDownload(t, ctx, env, actor, site.ID, target)
 	})
 	t.Run("db_manager", func(t *testing.T) {
 		assertPHPMatrixDBManagerAllActions(t, ctx, env, actor, site.ID)

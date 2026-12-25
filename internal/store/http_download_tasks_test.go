@@ -284,3 +284,38 @@ func TestHTTPDownloadTasksCascadeDeleteSite(t *testing.T) {
 		t.Fatalf("kept site task missing: %v", err)
 	}
 }
+
+func TestDatabaseSchema14To15MigrationBackup(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v14.db")
+	s1, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open initial: %v", err)
+	}
+	if _, err := s1.db.Exec(`DROP TABLE site_http_download_tasks`); err != nil {
+		t.Fatalf("drop site_http_download_tasks: %v", err)
+	}
+	if _, err := s1.db.Exec(`PRAGMA user_version = 14`); err != nil {
+		t.Fatalf("set user_version=14: %v", err)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatalf("close v14 db: %v", err)
+	}
+
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open v14->v15: %v", err)
+	}
+	defer s2.Close()
+
+	ver, err := s2.UserVersion()
+	if err != nil || ver != SchemaVersion {
+		t.Fatalf("upgraded user_version = %d err=%v, want %d", ver, err, SchemaVersion)
+	}
+	backups, err := filepath.Glob(fmt.Sprintf("%s.schema%d.*.bak", dbPath, SchemaVersion))
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected 1 schema%d backup, got %v err=%v", SchemaVersion, backups, err)
+	}
+	if _, err := s2.db.Exec(`SELECT COUNT(*) FROM site_http_download_tasks`); err != nil {
+		t.Fatalf("site_http_download_tasks missing after v14->v15 migration: %v", err)
+	}
+}

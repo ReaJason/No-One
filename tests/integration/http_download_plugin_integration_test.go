@@ -455,7 +455,9 @@ func startHTTPDownloadSession(t *testing.T, runtimeName, pluginPath string, extr
 		if out, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("compile Java runner: %v\n%s", err, out)
 		}
-		cmd = exec.Command(javaBin, "-cp", classes, "HttpDownloadRunner", pluginPath)
+		args := append([]string{}, extraArgs...)
+		args = append(args, "-cp", classes, "HttpDownloadRunner", pluginPath)
+		cmd = exec.Command(javaBin, args...)
 	case "dotnet8", "mono35":
 		cmd = prepareDotNetDownloadRunner(t, runtimeName, root, pluginPath)
 	case "php":
