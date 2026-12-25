@@ -549,7 +549,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 		if spec.Category == "privilege" && !allowPrivilege {
 			continue
 		}
-		if (spec.Category == "target_toolkit" || spec.Category == "java_container") && !allowJava {
+		if (spec.Category == "target_toolkit" || spec.Category == "java_container" || spec.Category == "java_code_exec") && !allowJava {
 			continue
 		}
 		if spec.Category == "dotnet_container" && !allowDotNet {
@@ -757,7 +757,13 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 		tools = append(tools, "start_http_download", "probe_http_download", "manage_http_download")
 	}
 	if st.Runtime == "java" {
-		tools = append(tools, "list_java_components", "remove_java_component", "run_target_toolkit")
+		tools = append(tools,
+			"list_java_components", "remove_java_component", "run_target_toolkit",
+			"inspect_java_code_exec", "run_java_bytecode", "run_java_snippet",
+			"manage_java_jna_tool", "invoke_java_native",
+			"load_java_jar", "invoke_java_jar", "unload_java_jar",
+			"execute_native_shellcode", "execute_native_pe",
+		)
 	}
 	if st.Runtime == "java" || st.Runtime == "dotnet" {
 		tools = append(tools, "capture_desktop")

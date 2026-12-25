@@ -45,6 +45,7 @@ import (
 	"noone/internal/httprepeater"
 	"noone/internal/javaclass"
 	"noone/internal/javacontainer"
+	"noone/internal/javaexec"
 	"noone/internal/javagen"
 	"noone/internal/portscan"
 	"noone/internal/privilege"
@@ -67,6 +68,9 @@ const (
 	ScopeContainerManage    = "container:manage"
 	ScopeJavaContainerRead  = ScopeContainerRead
 	ScopeJavaContainerWrite = ScopeContainerManage
+	ScopeCodeExecRead       = "codeexec:read"
+	ScopeCodeExecManage     = "codeexec:manage"
+	ScopeNativeExecute      = "native:execute"
 	ScopeFileRead           = "file:read"
 	ScopeFileWrite          = "file:write"
 	ScopeCmdExec            = "cmd:exec"
@@ -85,6 +89,9 @@ func AllMCPPluginScopes() []string {
 		ScopeHTTPRepeater,
 		ScopeJavaContainerRead,
 		ScopeJavaContainerWrite,
+		ScopeCodeExecRead,
+		ScopeCodeExecManage,
+		ScopeNativeExecute,
 		ScopeFileRead,
 		ScopeFileWrite,
 		ScopeCmdExec,
@@ -98,7 +105,7 @@ func AllMCPPluginScopes() []string {
 
 func IsHighRiskMCPScope(scope string) bool {
 	switch scope {
-	case ScopeFileWrite, ScopeCmdExec, ScopeHTTPRepeater, ScopeJavaContainerWrite, ScopePluginManage, ScopePrivManage, ScopeDBWrite:
+	case ScopeFileWrite, ScopeCmdExec, ScopeHTTPRepeater, ScopeJavaContainerWrite, ScopeCodeExecManage, ScopeNativeExecute, ScopePluginManage, ScopePrivManage, ScopeDBWrite:
 		return true
 	default:
 		return false
@@ -198,6 +205,9 @@ type Service struct {
 	cidrClosed  bool
 	cidrWG      sync.WaitGroup
 	cidrFinalMu sync.Mutex
+
+	javaExecMu        sync.Mutex
+	javaExecArtifacts map[string]map[string]*javaExecCachedArtifact
 }
 
 func (s *Service) SetSiteChangeListener(fn func(siteID string)) {
@@ -323,6 +333,11 @@ type cachedPluginClient struct {
 	dotnetPayloads        map[string]cachedPluginPayload
 	probedDotNetContainer string
 	probedDotNetLayers    []string
+	codeExecHostID        string
+	stagedHostLayers      map[string]string
+	loadedJarBytes        map[string][]byte
+	loadedJarSHA          map[string]string
+	pendingJarUploads     map[string][]byte
 }
 
 const ArchivePackPluginVer = "1.1.0"
@@ -366,7 +381,9 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return ArchivePackPluginVer, nil
 	case assets.PluginIDDesktopScreenshot:
 		return desktopscreenshot.PluginVer, nil
-	case assets.PluginIDMemoryDump, assets.PluginIDBytecodeLoader, assets.PluginIDShiroKey:
+	case assets.PluginIDBytecodeLoader:
+		return javaexec.BytecodePluginVer, nil
+	case assets.PluginIDMemoryDump, assets.PluginIDShiroKey:
 		return "1.0.0", nil
 	case privilege.PluginID:
 		return privilege.PluginVer, nil
@@ -988,18 +1005,19 @@ func Open(opts Options) (*Service, error) {
 	}
 
 	svc := &Service{
-		workspaceDir:   opts.WorkspaceDir,
-		downloadsDir:   downloadsDir,
-		store:          st,
-		lockFile:       lf,
-		pingTimeout:    pingT,
-		collectTimeout: collectT,
-		fileTimeout:    fileT,
-		pluginClients:  make(map[string]*cachedPluginClient),
-		sessions:       session.NewManager(),
-		draftPSKs:      make(map[string]draftPSKEntry),
-		evictUnsubs:    make(map[string]siteEvictSub),
-		cidrTasks:      make(map[string]*portScanCIDRTaskRuntime),
+		workspaceDir:      opts.WorkspaceDir,
+		downloadsDir:      downloadsDir,
+		store:             st,
+		lockFile:          lf,
+		pingTimeout:       pingT,
+		collectTimeout:    collectT,
+		fileTimeout:       fileT,
+		pluginClients:     make(map[string]*cachedPluginClient),
+		sessions:          session.NewManager(),
+		draftPSKs:         make(map[string]draftPSKEntry),
+		evictUnsubs:       make(map[string]siteEvictSub),
+		cidrTasks:         make(map[string]*portScanCIDRTaskRuntime),
+		javaExecArtifacts: make(map[string]map[string]*javaExecCachedArtifact),
 	}
 	tunnelSettings, err := st.GetTunnelSettings(context.Background())
 	if err != nil || tunnelSettings == nil {
@@ -1134,6 +1152,9 @@ func (s *Service) Close() error {
 	s.mu.Lock()
 	clear(s.pluginClients)
 	s.mu.Unlock()
+	s.javaExecMu.Lock()
+	clear(s.javaExecArtifacts)
+	s.javaExecMu.Unlock()
 
 	var err error
 	if s.store != nil {
@@ -1805,6 +1826,7 @@ func (s *Service) DeleteSite(ctx context.Context, siteID string) error {
 
 	s.cleanupSitePrivilege(ctx, site.ID, "site_deleted")
 	s.cleanupSiteDatabase(ctx, site.ID)
+	s.cleanupSiteJavaExecArtifacts(site.ID)
 
 	if site.ID != "" {
 		_ = os.RemoveAll(filepath.Join(s.workspaceDir, "exports", "database", site.ID))
@@ -6191,7 +6213,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{assets.PluginIDArchivePack, ArchivePackPluginVer, "Compress, list, and safely extract ZIP archives across Java, PHP, .NET, and Node.js"},
 		{assets.PluginIDDesktopScreenshot, desktopscreenshot.PluginVer, "Probe target graphical sessions and capture desktop PNG screenshots on Java and Windows .NET"},
 		{assets.PluginIDMemoryDump, "1.0.0", "Dump the Java heap to an hprof file on the target host using HotSpotDiagnosticMXBean"},
-		{assets.PluginIDBytecodeLoader, "1.0.0", "Load supplied class bytecode and invoke a method, returning the result or exception"},
+		{assets.PluginIDBytecodeLoader, javaexec.BytecodePluginVer, "Load supplied class bytecode purely in memory and invoke a method, returning the result or exception"},
 		{assets.PluginIDShiroKey, "1.0.0", "Read the live Apache Shiro rememberMe cipher key from memory and optionally replace it"},
 		{dbmanager.PluginID, dbmanager.PluginVer, "Cross-language database management, query console, catalog inspection, row mutations, and exports across all 5 runtimes"},
 		{dbmanager.InspectorPluginID, dbmanager.InspectorPluginVer, "Cross-language site database discovery for pools, framework configs, environment credentials, JDBC drivers, and local database files"},
@@ -6250,7 +6272,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 	var hiddenBytes int64
 	plugins := make([]session.CachedPluginInfo, 0, len(resp.Plugins))
 	for _, plugin := range resp.Plugins {
-		if privilege.IsInternalPluginID(plugin.PluginID) || javacontainer.IsInternalPluginID(plugin.PluginID) || dotnetcontainer.IsInternalPluginID(plugin.PluginID) {
+		if privilege.IsInternalPluginID(plugin.PluginID) || javacontainer.IsInternalPluginID(plugin.PluginID) || dotnetcontainer.IsInternalPluginID(plugin.PluginID) || javaexec.IsInternalPluginID(plugin.PluginID) {
 			hiddenCount++
 			hiddenBytes += plugin.SizeBytes
 			continue
@@ -6306,6 +6328,11 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 	if bid == dotnetcontainer.PluginID || pid == dotnetcontainer.PluginID {
 		err := fmt.Errorf("%w: dotnet.container uses the dedicated .NET container API", ErrInvalidInput)
 		s.logActivity(ctx, actor, "plugin.load", siteID, dotnetcontainer.PluginID, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	if javaexec.IsInternalPluginID(bid) || javaexec.IsInternalPluginID(pid) {
+		err := &javaexec.Error{Code: "invalid_input", Message: "internal java.code_exec layer plugin cannot be loaded directly"}
+		s.logActivity(ctx, actor, "plugin.load", siteID, pid, "deny", errorCodeOf(err))
 		return nil, err
 	}
 	if bid == "" && strings.TrimSpace(in.PayloadBase64) == "" && isKnownBuiltinPlugin(pid) {
@@ -6445,6 +6472,11 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err))
 		return nil, err
 	}
+	if javaexec.IsInternalPluginID(pid) {
+		err := &javaexec.Error{Code: "invalid_input", Message: "internal java.code_exec layer plugin cannot be unloaded directly"}
+		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err), &store.ActivityDetails{
@@ -6457,11 +6489,22 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 		return nil, err
 	}
 	defer call.cancel()
-	reqCtx, site, pc := call.ctx, call.site, call.sess
+	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
 
 	if pid == dbmanager.PluginID || pid == "*" {
 		s.closeRemoteSiteDatabaseSessions(ctx, site.ID)
 	}
+
+	s.mu.Lock()
+	var hadRunner, hadHost bool
+	if cached := s.pluginClients[site.ID]; cached != nil && cached.ep == site.Endpoint {
+		_, hadRunner = cached.javaPayloads[assets.PluginIDJavaCodeExecSnippetRunner]
+		_, hadHost = cached.javaPayloads[assets.PluginIDJavaCodeExecHost]
+		if cached.codeExecHostID != "" {
+			hadHost = true
+		}
+	}
+	s.mu.Unlock()
 
 	unloadStarted := time.Now()
 	resp, err := pc.PluginUnload(reqCtx, pid)
@@ -6480,6 +6523,16 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 				_, _ = pc.PluginUnload(reqCtx, auxID)
 			}
 		}
+		if pid == assets.PluginIDBytecodeLoader {
+			if hadRunner {
+				_, _ = pc.PluginUnload(reqCtx, assets.PluginIDJavaCodeExecSnippetRunner)
+			}
+			if hadHost {
+				_, _ = pc.PluginUnload(reqCtx, assets.PluginIDJavaCodeExecHost)
+			}
+		} else if pid != "*" && strings.EqualFold(site.Runtime, "java") && hadHost {
+			s.notifyJavaExecConsumerUnloaded(reqCtx, site, keys, pc, pid)
+		}
 		s.mu.Lock()
 		if cached := s.pluginClients[site.ID]; cached != nil {
 			if pid == "*" {
@@ -6489,12 +6542,26 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 				clear(cached.dotnetPayloads)
 				cached.probedDotNetContainer = ""
 				cached.probedDotNetLayers = nil
+				cached.codeExecHostID = ""
+				clear(cached.stagedHostLayers)
+				clear(cached.loadedJarBytes)
+				clear(cached.loadedJarSHA)
+				clear(cached.pendingJarUploads)
 			} else {
 				delete(cached.javaPayloads, pid)
 				if pid == javacontainer.PluginID {
 					for _, auxID := range javacontainer.AllInternalPluginIDs {
 						delete(cached.javaPayloads, auxID)
 					}
+				}
+				if pid == assets.PluginIDBytecodeLoader {
+					delete(cached.javaPayloads, assets.PluginIDJavaCodeExecSnippetRunner)
+					delete(cached.javaPayloads, assets.PluginIDJavaCodeExecHost)
+					cached.codeExecHostID = ""
+					clear(cached.stagedHostLayers)
+					clear(cached.loadedJarBytes)
+					clear(cached.loadedJarSHA)
+					clear(cached.pendingJarUploads)
 				}
 			}
 		}
@@ -6543,6 +6610,11 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 			s.logActivity(ctx, actor, "plugin.exec", siteID, bid, "deny", errorCodeOf(err))
 			return nil, err
 		}
+		if javaexec.IsInternalPluginID(bid) {
+			err := &javaexec.Error{Code: "invalid_input", Message: "internal java.code_exec layer plugin cannot be executed directly"}
+			s.logActivity(ctx, actor, "plugin.exec", siteID, bid, "deny", errorCodeOf(err))
+			return nil, err
+		}
 		if pid == "" {
 			pid = bid
 		} else if pid != bid {
@@ -6564,6 +6636,11 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	}
 	if dotnetcontainer.IsInternalPluginID(pid) || pid == dotnetcontainer.PluginID {
 		err := fmt.Errorf("%w: dotnet.container plugins cannot be executed through the generic plugin API", ErrInvalidInput)
+		s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	if javaexec.IsInternalPluginID(pid) {
+		err := &javaexec.Error{Code: "invalid_input", Message: "internal java.code_exec layer plugin cannot be executed directly"}
 		s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err))
 		return nil, err
 	}
@@ -6836,18 +6913,78 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		"cache":      effectiveCache,
 		"arguments":  in.Args,
 	})
+	var stagedUploadID string
+	stagedOnHost := false
+	parentKindJar := pid == assets.PluginIDBytecodeLoader && strings.EqualFold(strings.TrimSpace(in.Args["parent_kind"]), "jar")
+	if pid == assets.PluginIDBytecodeLoader {
+		actionVal := strings.ToLower(strings.TrimSpace(in.Args["action"]))
+		if actionVal == "" || actionVal == "exec" || actionVal == "invoke" || actionVal == "run" {
+			rawB64 := strings.TrimSpace(in.Args["class_bytes_b64"])
+			rawHex := strings.TrimSpace(in.Args["class_bytes_hex"])
+			if rawB64 != "" || rawHex != "" {
+				if decoded, _, decErr := javaexec.DecodeClassBytes(rawB64, rawHex, javaexec.MaxBytecodeTotalBytes); decErr == nil && len(decoded) > javaexec.MaxBytecodeInlineBytes {
+					var uid string
+					var upErr error
+					if parentKindJar {
+						uid, upErr = s.uploadChunkedBytecodeHostLayer(reqCtx, site, keys, pc, pluginVer, decoded, timeoutMS)
+					} else {
+						uid, upErr = s.uploadChunkedBytecode(reqCtx, pc, pluginVer, payload, entry, forceInline, decoded, timeoutMS)
+					}
+					if upErr != nil {
+						trace.add("error", "error", "Chunked bytecode upload failed", map[string]any{
+							"error_code":    errorCodeOf(upErr),
+							"error_message": upErr.Error(),
+						})
+						execReqRecord["run_log"] = trace.logs()
+						s.recordPluginActionHistory(site.ID, "exec", pid, pluginVer, 0, execReqRecord, nil, upErr)
+						s.recordMirroredBytecodeExecHistory(site.ID, actor, pluginVer, trace.runID, in.Args, nil, upErr)
+						s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(upErr), &store.ActivityDetails{
+							Summary:    "Plugin execution failed during chunked bytecode upload",
+							Params:     execParams,
+							TargetPath: pid,
+							Result:     errorResultDetails(upErr),
+							HighRisk:   true,
+						})
+						return nil, upErr
+					}
+					stagedUploadID = uid
+					stagedOnHost = parentKindJar
+					delete(args, "class_bytes_b64")
+					delete(args, "class_bytes_hex")
+					args["upload_id"] = []byte(uid)
+					trace.add("artifact", "info", "Staged large bytecode via chunked assembly", map[string]any{
+						"upload_id":   uid,
+						"total_bytes": len(decoded),
+						"chunk_bytes": javaexec.BytecodeChunkBytes,
+					})
+				}
+			}
+		}
+	}
 	execStarted := time.Now()
-	resp, err := pc.InvokePlugin(reqCtx, session.PluginExecRequest{
-		PluginID:    pid,
-		PluginVer:   pluginVer,
-		Payload:     payload,
-		ForceInline: forceInline,
-		Entry:       entry,
-		Args:        args,
-		TimeoutMS:   timeoutMS,
-	})
+	var resp *session.PluginExecResponse
+	if parentKindJar {
+		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, assets.PluginIDBytecodeLoader, pluginVer, args, timeoutMS)
+	} else {
+		resp, err = pc.InvokePlugin(reqCtx, session.PluginExecRequest{
+			PluginID:    pid,
+			PluginVer:   pluginVer,
+			Payload:     payload,
+			ForceInline: forceInline,
+			Entry:       entry,
+			Args:        args,
+			TimeoutMS:   timeoutMS,
+		})
+	}
 	execWallMS := time.Since(execStarted).Milliseconds()
 	if err != nil {
+		if stagedUploadID != "" {
+			if stagedOnHost {
+				s.abortChunkedBytecodeHostLayer(reqCtx, site, keys, pc, pluginVer, stagedUploadID)
+			} else {
+				s.abortChunkedBytecode(reqCtx, pc, pluginVer, payload, entry, forceInline, stagedUploadID)
+			}
+		}
 		trace.add("response", "error", "Target request failed", map[string]any{
 			"error_code":    errorCodeOf(err),
 			"error_message": err.Error(),
@@ -6859,6 +6996,9 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		})
 		execReqRecord["run_log"] = trace.logs()
 		s.recordPluginActionHistory(site.ID, "exec", pid, pluginVer, execWallMS, execReqRecord, nil, err)
+		if pid == assets.PluginIDBytecodeLoader {
+			s.recordMirroredBytecodeExecHistory(site.ID, actor, pluginVer, trace.runID, in.Args, nil, err)
+		}
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:    "Plugin execution failed",
 			Params:     execParams,
@@ -6884,6 +7024,9 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		})
 		execReqRecord["run_log"] = trace.logs()
 		s.recordPluginActionHistory(site.ID, "exec", pid, pluginVer, resp.DurationMS, execReqRecord, nil, err)
+		if pid == assets.PluginIDBytecodeLoader {
+			s.recordMirroredBytecodeExecHistory(site.ID, actor, pluginVer, trace.runID, in.Args, nil, err)
+		}
 		s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", errorCodeOf(err), &store.ActivityDetails{Summary: "Plugin execution failed", Params: execParams, TargetPath: pid, Result: errorResultDetails(err), HighRisk: true})
 		return nil, err
 	}
@@ -6941,6 +7084,9 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		Logs:       trace.logs(),
 	}
 	s.recordPluginActionHistory(site.ID, "exec", resp.PluginID, resp.PluginVer, resp.DurationMS, execReqRecord, execOut, nil)
+	if pid == assets.PluginIDBytecodeLoader {
+		s.recordMirroredBytecodeExecHistory(site.ID, actor, resp.PluginVer, trace.runID, in.Args, execOut, nil)
+	}
 	s.logActivityWithDetails(ctx, actor, "plugin.exec", site.ID, pid, "allow", "ok", &store.ActivityDetails{
 		Summary:    "Executed remote plugin",
 		Params:     execParams,
@@ -7501,6 +7647,12 @@ func errorCodeOf(err error) string {
 	}
 	if dce, ok := errors.AsType[*dotnetcontainer.Error](err); ok {
 		if code := strings.TrimSpace(dce.Code); code != "" {
+			return code
+		}
+		return "error"
+	}
+	if jee, ok := errors.AsType[*javaexec.Error](err); ok {
+		if code := strings.TrimSpace(jee.Code); code != "" {
 			return code
 		}
 		return "error"

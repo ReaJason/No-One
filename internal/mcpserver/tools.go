@@ -28,6 +28,7 @@ import (
 	"noone/internal/httpdownload"
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
+	"noone/internal/javaexec"
 	"noone/internal/javagen"
 	"noone/internal/opsec"
 	"noone/internal/portscan"
@@ -114,6 +115,7 @@ func (s *Server) toolsForOpsec(opsecEnabled bool) []ToolSpec {
 	specs = append(specs, s.httpDownloadTools()...)
 	specs = append(specs, s.javaContainerTools()...)
 	specs = append(specs, s.dotnetContainerTools()...)
+	specs = append(specs, s.javaCodeExecTools()...)
 	specs = append(specs, s.targetToolkitTools()...)
 	specs = append(specs, s.fileReadTools()...)
 	specs = append(specs, s.fileWriteTools()...)
@@ -1677,6 +1679,628 @@ func (s *Server) dotnetContainerTools() []ToolSpec {
 	}
 }
 
+type inspectJavaCodeExecArgs struct {
+	SiteID           string `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:read authorization)"`
+	Action           string `json:"action,omitempty" jsonschema:"Action: probe (default), jar_list, jar_classes, jar_describe, or native_probe"`
+	StagingPath      string `json:"staging_path,omitempty" jsonschema:"Optional target directory path to inspect for writability and Linux noexec mount flag"`
+	VerifyHelper     bool   `json:"verify_helper,omitempty" jsonschema:"When action is native_probe, stage and run the platform helper probe"`
+	JarID            string `json:"jar_id,omitempty" jsonschema:"JAR handle ID for jar_classes or jar_describe"`
+	Offset           int    `json:"offset,omitempty" jsonschema:"Pagination offset for jar_classes"`
+	Limit            int    `json:"limit,omitempty" jsonschema:"Pagination limit for jar_classes (max 500)"`
+	Query            string `json:"query,omitempty" jsonschema:"Optional substring filter for jar_classes"`
+	IncludeResources bool   `json:"include_resources,omitempty" jsonschema:"Include resource entries in jar_classes"`
+	ClassName        string `json:"class_name,omitempty" jsonschema:"Class name for jar_describe"`
+	ResourceName     string `json:"resource_name,omitempty" jsonschema:"Resource name for jar_describe"`
+}
+
+type runJavaBytecodeArgs struct {
+	SiteID            string `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
+	ClassBytesB64     string `json:"class_bytes_b64,omitempty" jsonschema:"Base64-encoded JVM .class bytes (max 2 MiB; auto-chunked above 512 KiB)"`
+	ClassBytesHex     string `json:"class_bytes_hex,omitempty" jsonschema:"Hex-encoded JVM .class bytes (max 2 MiB; auto-chunked above 512 KiB)"`
+	ArtifactID        string `json:"artifact_id,omitempty" jsonschema:"Optional cached snippet artifact ID returned by run_java_snippet"`
+	ArtifactClassName string `json:"artifact_class_name,omitempty" jsonschema:"Optional class name inside artifact_id when multi-class"`
+	ClassName         string `json:"class_name,omitempty" jsonschema:"Optional fully-qualified class name; inferred from classfile when omitted"`
+	Method            string `json:"method,omitempty" jsonschema:"Method name to invoke (defaults to run)"`
+	Args              string `json:"args,omitempty" jsonschema:"Newline-separated string arguments converted to the target method parameter types"`
+	ParentKind        string `json:"parent_kind,omitempty" jsonschema:"Parent ClassLoader policy: tccl (default), jdk_only, or jar"`
+	ParentJarID       string `json:"parent_jar_id,omitempty" jsonschema:"Required JAR handle ID when parent_kind is jar"`
+	TimeoutMS         uint32 `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (default 30000, max 180000)"`
+}
+
+type runJavaSnippetArgs struct {
+	SiteID               string            `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
+	Template             string            `json:"template,omitempty" jsonschema:"Snippet mode: body (default) or class"`
+	Mode                 string            `json:"mode,omitempty" jsonschema:"Alias of template: body (default) or class"`
+	Source               string            `json:"source,omitempty" jsonschema:"Full Java compilation unit source when template is class"`
+	SourceName           string            `json:"source_name,omitempty" jsonschema:"Optional .java filename hint for class mode"`
+	ClassName            string            `json:"class_name,omitempty" jsonschema:"Optional primary FQCN hint for class mode"`
+	Imports              []string          `json:"imports,omitempty" jsonschema:"Optional Java import lines for body mode"`
+	Body                 string            `json:"body,omitempty" jsonschema:"Java method body returning a String or printing via out/println in body mode"`
+	Args                 []string          `json:"args,omitempty" jsonschema:"Optional String[] args injected into static args field"`
+	Params               map[string]string `json:"params,omitempty" jsonschema:"Optional Map<String,String> params injected into static params field"`
+	ParentKind           string            `json:"parent_kind,omitempty" jsonschema:"Parent ClassLoader policy: tccl (default), jdk_only, or jar"`
+	ParentJarID          string            `json:"parent_jar_id,omitempty" jsonschema:"Required JAR handle ID when parent_kind is jar"`
+	ClasspathJarB64      string            `json:"classpath_jar_b64,omitempty" jsonschema:"Optional base64-encoded compile-time classpath JAR"`
+	TargetRelease        int               `json:"target_release,omitempty" jsonschema:"Optional bytecode target release (5, 6, 7, 8, 11, 17, 21); auto-aligned to target JVM when omitted"`
+	AllowDefaultToString bool              `json:"allow_default_to_string,omitempty" jsonschema:"Allow class mode snippets that do not override Object.toString()"`
+	CompileOnly          bool              `json:"compile_only,omitempty" jsonschema:"When true, compile locally with ECJ and cache the artifact without executing on the target"`
+	TimeoutMS            uint32            `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (default 10000, max 60000)"`
+}
+
+type manageJavaJNAToolArgs struct {
+	SiteID      string         `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
+	Action      string         `json:"action" jsonschema:"Action: status, install, uninstall, bridge_has, bridge_describe, bridge_acquire, bridge_invoke, bridge_release, or bridge_status"`
+	StagingPath string         `json:"staging_path,omitempty" jsonschema:"Optional writable non-noexec target directory for jnidispatch extraction"`
+	Force       bool           `json:"force,omitempty" jsonschema:"Force uninstall even if consumer leases are active"`
+	ToolID      string         `json:"tool_id,omitempty" jsonschema:"Tool provider ID (default jna)"`
+	ConsumerID  string         `json:"consumer_id,omitempty" jsonschema:"Consumer plugin ID for bridge_acquire"`
+	LeaseID     string         `json:"lease_id,omitempty" jsonschema:"Lease ID for bridge_invoke / bridge_release"`
+	ToolAction  string         `json:"tool_action,omitempty" jsonschema:"Sub-action for bridge_invoke"`
+	CallArgs    map[string]any `json:"call_args,omitempty" jsonschema:"Sub-arguments for bridge_invoke"`
+}
+
+type invokeJavaNativeArgs struct {
+	SiteID           string               `json:"site_id" jsonschema:"Target Java site ID (requires native:execute authorization)"`
+	Action           string               `json:"action" jsonschema:"Action: load_library, get_function, invoke, alloc, alloc_string, read_memory, write_memory, read_string, write_string, free, release_library, or list_handles"`
+	Library          string               `json:"library,omitempty" jsonschema:"Library name (e.g. c, kernel32, msvcrt, process) or absolute path"`
+	LibID            string               `json:"lib_id,omitempty" jsonschema:"Loaded library handle ID"`
+	Symbol           string               `json:"symbol,omitempty" jsonschema:"Exported C symbol name"`
+	CallFlags        int                  `json:"call_flags,omitempty" jsonschema:"Optional JNA call flags"`
+	FnID             string               `json:"fn_id,omitempty" jsonschema:"Resolved function handle ID"`
+	ReturnType       string               `json:"return_type,omitempty" jsonschema:"void, int8, uint8, int16, uint16, int32, uint32, int64, uint64, float, double, bool, string, wide_string, bytes, or pointer"`
+	ReturnLength     int                  `json:"return_length,omitempty" jsonschema:"Byte length when return_type is bytes"`
+	Args             []app.JavaJNAArgSpec `json:"args,omitempty" jsonschema:"Typed native call arguments"`
+	CaptureLastError bool                 `json:"capture_last_error,omitempty" jsonschema:"Capture Native.getLastError() after invoke"`
+	Size             int64                `json:"size,omitempty" jsonschema:"Allocation size in bytes (max 16 MiB single / 64 MiB host)"`
+	Wide             bool                 `json:"wide,omitempty" jsonschema:"Use wide UTF-16 string encoding"`
+	Value            string               `json:"value,omitempty" jsonschema:"String value for alloc_string / write_string"`
+	HandleID         string               `json:"handle_id,omitempty" jsonschema:"Memory or string handle ID"`
+	MemID            string               `json:"mem_id,omitempty" jsonschema:"Memory handle ID"`
+	StrID            string               `json:"str_id,omitempty" jsonschema:"String handle ID"`
+	Address          string               `json:"address,omitempty" jsonschema:"Raw hex pointer address"`
+	Offset           int64                `json:"offset,omitempty" jsonschema:"Byte offset within buffer"`
+	Length           int                  `json:"length,omitempty" jsonschema:"Byte length for read_memory"`
+	DataB64          string               `json:"data_b64,omitempty" jsonschema:"Base64 bytes for write_memory"`
+	Hex              string               `json:"hex,omitempty" jsonschema:"Hex bytes for write_memory"`
+}
+
+type loadJavaJARArgs struct {
+	SiteID      string `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
+	Action      string `json:"action,omitempty" jsonschema:"load_disk, load_memory, assemble_begin, assemble_append, assemble_commit, or assemble_abort"`
+	Path        string `json:"path,omitempty" jsonschema:"Target filesystem JAR path for load_disk (checked against allowed_roots)"`
+	JarBytesB64 string `json:"jar_bytes_b64,omitempty" jsonschema:"Base64-encoded JAR bytes for load_memory (auto-chunked > 256 KiB, max 16 MiB)"`
+	ArtifactID  string `json:"artifact_id,omitempty" jsonschema:"Cached multi-class snippet artifact ID to load as memory JAR"`
+	Label       string `json:"label,omitempty" jsonschema:"Optional display label for the JAR handle"`
+	ParentKind  string `json:"parent_kind,omitempty" jsonschema:"Parent ClassLoader: jdk_only (default), target_tccl, target_system, or jar"`
+	ParentJarID string `json:"parent_jar_id,omitempty" jsonschema:"Required parent JAR handle ID when parent_kind is jar"`
+	UploadID    string `json:"upload_id,omitempty" jsonschema:"Upload session ID for chunked assembly"`
+	TotalBytes  int    `json:"total_bytes,omitempty" jsonschema:"Total byte count for assemble_begin"`
+	SHA256      string `json:"sha256,omitempty" jsonschema:"Optional expected SHA-256 hex digest"`
+	ChunkB64    string `json:"chunk_b64,omitempty" jsonschema:"Base64 chunk bytes for assemble_append"`
+	TimeoutMS   uint32 `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds"`
+}
+
+type invokeJavaJARArgs struct {
+	SiteID     string   `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
+	Action     string   `json:"action,omitempty" jsonschema:"invoke (default) or run_main"`
+	JarID      string   `json:"jar_id" jsonschema:"Loaded JAR handle ID"`
+	ClassName  string   `json:"class_name,omitempty" jsonschema:"Target class FQCN (defaults to manifest Main-Class for run_main)"`
+	Method     string   `json:"method,omitempty" jsonschema:"Method name for invoke"`
+	Args       string   `json:"args,omitempty" jsonschema:"Newline-separated string arguments"`
+	InvokeArgs []string `json:"invoke_args,omitempty" jsonschema:"Explicit array of string arguments"`
+	TimeoutMS  uint32   `json:"timeout_ms,omitempty" jsonschema:"Execution timeout in milliseconds (default 10000, max 60000)"`
+}
+
+type unloadJavaJARArgs struct {
+	SiteID string `json:"site_id" jsonschema:"Target Java site ID (requires codeexec:manage authorization)"`
+	JarID  string `json:"jar_id" jsonschema:"Loaded JAR handle ID to unload"`
+	Force  bool   `json:"force,omitempty" jsonschema:"Force unload even if child JARs depend on it"`
+}
+
+type executeNativeShellcodeArgs struct {
+	SiteID           string `json:"site_id" jsonschema:"Target Java site ID (requires native:execute authorization)"`
+	PayloadB64       string `json:"payload_b64,omitempty" jsonschema:"Base64 shellcode bytes (max 256 KiB inline)"`
+	PayloadHex       string `json:"payload_hex,omitempty" jsonschema:"Hex shellcode bytes (max 256 KiB inline)"`
+	PayloadPath      string `json:"payload_path,omitempty" jsonschema:"Target filesystem shellcode path (max 16 MiB, checked against allowed_roots)"`
+	DeclaredOS       string `json:"declared_os" jsonschema:"Declared payload OS: linux, darwin, or windows"`
+	DeclaredArch     string `json:"declared_arch" jsonschema:"Declared payload arch: x86_64, aarch64, or x86"`
+	DeclaredBits     string `json:"declared_bits" jsonschema:"Declared payload bitness: 64 or 32"`
+	EntryOffset      int    `json:"entry_offset,omitempty" jsonschema:"Entry offset within payload"`
+	ArgText          string `json:"arg_text,omitempty" jsonschema:"Optional argument text passed to shellcode"`
+	ExecutionMode    string `json:"execution_mode,omitempty" jsonschema:"helper (isolated process, default) or in_process (JNA inside target JVM)"`
+	ConfirmInProcess bool   `json:"confirm_in_process,omitempty" jsonschema:"Required explicit confirmation when execution_mode is in_process"`
+	StagingPath      string `json:"staging_path,omitempty" jsonschema:"Optional writable non-noexec staging directory (checked against allowed_roots)"`
+	TimeoutMS        uint32 `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds (default 10000, max 60000)"`
+}
+
+type executeNativePEArgs struct {
+	SiteID      string `json:"site_id" jsonschema:"Target Java site ID (requires native:execute authorization)"`
+	PayloadB64  string `json:"payload_b64,omitempty" jsonschema:"Base64 Windows PE (.exe/.dll) bytes (max 256 KiB inline)"`
+	PayloadHex  string `json:"payload_hex,omitempty" jsonschema:"Hex Windows PE bytes (max 256 KiB inline)"`
+	PayloadPath string `json:"payload_path,omitempty" jsonschema:"Target filesystem PE path (max 16 MiB, checked against allowed_roots)"`
+	ExportName  string `json:"export_name,omitempty" jsonschema:"Optional DLL export function name to invoke after DllMain"`
+	StagingPath string `json:"staging_path,omitempty" jsonschema:"Optional writable non-noexec staging directory (checked against allowed_roots)"`
+	TimeoutMS   uint32 `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds (default 10000, max 60000)"`
+}
+
+func (s *Server) javaCodeExecTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"inspect_java_code_exec",
+			"Probe a Java target JVM for code execution metadata, inspect loaded JAR handles/classes/resources, or probe the isolated native helper. Requires codeexec:read authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecRead,
+			[]string{"java.code_exec.probe", "mcp.inspect_java_code_exec"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args inspectJavaCodeExecArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				staging := strings.TrimSpace(args.StagingPath)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "inspect_java_code_exec", args.SiteID, staging, app.ScopeCodeExecRead)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if staging != "" && len(allowedRoots) > 0 {
+					if err := fsmanager.CheckAllowedRoots(staging, allowedRoots); err != nil {
+						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.inspect_java_code_exec", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
+							Summary:    "MCP staging_path denied outside allowed_roots",
+							TargetPath: staging,
+							Params:     map[string]any{"staging_path": staging},
+							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecRead, AllowedRoots: allowedRoots},
+							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+						})
+						return errToolResult(err), nil, nil
+					}
+				}
+				act := strings.ToLower(strings.TrimSpace(args.Action))
+				var resp any
+				var err error
+				switch act {
+				case "jar_list", "list_jars":
+					resp, err = s.app.InspectJavaJAR(ctx, actor, args.SiteID, app.JavaJARInspectInput{Action: "list_jars"})
+				case "jar_classes", "list_classes":
+					resp, err = s.app.InspectJavaJAR(ctx, actor, args.SiteID, app.JavaJARInspectInput{
+						Action: "list_classes", JarID: args.JarID, Offset: args.Offset, Limit: args.Limit, Query: args.Query, IncludeResources: args.IncludeResources,
+					})
+				case "jar_describe", "describe":
+					resp, err = s.app.InspectJavaJAR(ctx, actor, args.SiteID, app.JavaJARInspectInput{
+						Action: "describe", JarID: args.JarID, ClassName: args.ClassName, ResourceName: args.ResourceName,
+					})
+				case "native_probe":
+					resp, err = s.app.ProbeNativeLoader(ctx, actor, args.SiteID, app.JavaNativeProbeInput{StagingPath: staging, VerifyHelper: args.VerifyHelper})
+				default:
+					resp, err = s.app.ProbeJavaCodeExec(ctx, actor, args.SiteID, staging)
+				}
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"run_java_bytecode",
+			"Load JVM .class bytecode purely in memory (java.bytecode v1.1.0, up to 2 MiB with automatic chunked assembly above 512 KiB) and invoke a method on a Java target with selectable parent ClassLoader and structured exception stack traces. Requires codeexec:manage authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecManage,
+			[]string{"java.code_exec.bytecode", "mcp.run_java_bytecode"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args runJavaBytecodeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				target := strings.TrimSpace(args.ClassName)
+				if target == "" {
+					target = strings.TrimSpace(args.ArtifactID)
+				}
+				if _, denied := s.authorizePluginTool(ctx, actor, "run_java_bytecode", args.SiteID, target, app.ScopeCodeExecManage); denied != nil {
+					return denied, nil, nil
+				}
+				var parent *javaexec.ParentSpec
+				if strings.TrimSpace(args.ParentKind) != "" || strings.TrimSpace(args.ParentJarID) != "" {
+					parent = &javaexec.ParentSpec{Kind: args.ParentKind, JarID: args.ParentJarID}
+				}
+				resp, err := s.app.RunJavaBytecode(ctx, actor, args.SiteID, app.JavaBytecodeRunInput{
+					ClassBytesB64:     args.ClassBytesB64,
+					ClassBytesHex:     args.ClassBytesHex,
+					ArtifactID:        args.ArtifactID,
+					ArtifactClassName: args.ArtifactClassName,
+					ClassName:         args.ClassName,
+					Method:            args.Method,
+					Args:              args.Args,
+					Parent:            parent,
+					TimeoutMS:         args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"run_java_snippet",
+			"Compile Java source locally via Eclipse ECJ (auto-aligning bytecode target_release to the target JVM) and optionally run its no-arg instance toString() on a daemon worker thread in memory on a Java target (java.snippet v1.0.0). Requires codeexec:manage authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecManage,
+			[]string{"java.code_exec.snippet.run", "mcp.run_java_snippet"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args runJavaSnippetArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "run_java_snippet", args.SiteID, strings.TrimSpace(args.ClassName), app.ScopeCodeExecManage); denied != nil {
+					return denied, nil, nil
+				}
+				if args.CompileOnly {
+					resp, err := s.app.CompileJavaSnippet(ctx, actor, args.SiteID, app.JavaSnippetCompileInput{
+						Template:        args.Template,
+						Mode:            args.Mode,
+						Source:          args.Source,
+						SourceName:      args.SourceName,
+						ClassName:       args.ClassName,
+						Imports:         args.Imports,
+						Body:            args.Body,
+						TargetRelease:   args.TargetRelease,
+						ClasspathJarB64: args.ClasspathJarB64,
+						ParentJarID:     args.ParentJarID,
+					})
+					if err != nil {
+						if errors.Is(err, store.ErrNotFound) {
+							return errToolResult(app.ErrAccessDenied), nil, nil
+						}
+						return errToolResult(err), nil, nil
+					}
+					return nil, toMap(resp), nil
+				}
+				var parent *javaexec.ParentSpec
+				if strings.TrimSpace(args.ParentKind) != "" || strings.TrimSpace(args.ParentJarID) != "" {
+					parent = &javaexec.ParentSpec{Kind: args.ParentKind, JarID: args.ParentJarID}
+				}
+				resp, err := s.app.RunJavaSnippet(ctx, actor, args.SiteID, app.JavaSnippetRunInput{
+					Template:             args.Template,
+					Mode:                 args.Mode,
+					Source:               args.Source,
+					SourceName:           args.SourceName,
+					ClassName:            args.ClassName,
+					Imports:              args.Imports,
+					Body:                 args.Body,
+					Args:                 args.Args,
+					Params:               args.Params,
+					Parent:               parent,
+					TargetRelease:        args.TargetRelease,
+					AllowDefaultToString: args.AllowDefaultToString,
+					ClasspathJarB64:      args.ClasspathJarB64,
+					TimeoutMS:            args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"manage_java_jna_tool",
+			"Install, inspect, or uninstall the slimmed JNA 5.13.0 runtime provider (java.jna v1.0.0) and manage cross-plugin tools bridge leases. Requires codeexec:manage authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecManage,
+			[]string{"java.code_exec.jna_runtime", "mcp.manage_java_jna_tool"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args manageJavaJNAToolArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				staging := strings.TrimSpace(args.StagingPath)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "manage_java_jna_tool", args.SiteID, staging, app.ScopeCodeExecManage)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if staging != "" && len(allowedRoots) > 0 {
+					if err := fsmanager.CheckAllowedRoots(staging, allowedRoots); err != nil {
+						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.manage_java_jna_tool", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
+							Summary:    "MCP JNA staging_path denied outside allowed_roots",
+							TargetPath: staging,
+							Params:     map[string]any{"staging_path": staging},
+							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecManage, AllowedRoots: allowedRoots},
+							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+							HighRisk:   true,
+						})
+						return errToolResult(err), nil, nil
+					}
+				}
+				if strings.EqualFold(strings.TrimSpace(args.Action), "bridge_invoke") {
+					toolID := strings.ToLower(strings.TrimSpace(args.ToolID))
+					if toolID == "" {
+						toolID = "jna"
+					}
+					toolAct := strings.ToLower(strings.TrimSpace(args.ToolAction))
+					if (toolID == "" || toolID == "jna") && toolAct != "status" && toolAct != "list_handles" {
+						if denied := s.authorizeJavaJNABridgeInvoke(ctx, actor, args.SiteID, toolAct); denied != nil {
+							return denied, nil, nil
+						}
+						if len(allowedRoots) > 0 && args.CallArgs != nil {
+							for _, key := range []string{"library", "name", "staging_dir"} {
+								raw, ok := args.CallArgs[key]
+								if !ok || raw == nil {
+									continue
+								}
+								candidate, ok := raw.(string)
+								if !ok {
+									continue
+								}
+								candidate = strings.TrimSpace(candidate)
+								if candidate == "" {
+									continue
+								}
+								pathLike := key == "staging_dir" || strings.ContainsAny(candidate, "/\\:") || strings.Contains(candidate, "..")
+								if !pathLike {
+									continue
+								}
+								if err := fsmanager.CheckAllowedRoots(candidate, allowedRoots); err != nil {
+									s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.manage_java_jna_tool", args.SiteID, candidate, "path_not_allowed", &store.ActivityDetails{
+										Summary:    "MCP JNA bridge_invoke " + key + " denied outside allowed_roots",
+										TargetPath: candidate,
+										Params:     map[string]any{key: candidate, "tool_action": toolAct},
+										AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
+										Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+										HighRisk:   true,
+									})
+									return errToolResult(err), nil, nil
+								}
+							}
+						}
+					}
+				}
+				resp, err := s.app.ManageJavaJNATool(ctx, actor, args.SiteID, app.JavaJNARuntimeInput{
+					Action: args.Action, StagingPath: staging, Force: args.Force, ToolID: args.ToolID,
+					ConsumerID: args.ConsumerID, LeaseID: args.LeaseID, ToolAction: args.ToolAction, CallArgs: args.CallArgs,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"invoke_java_native",
+			"Load native shared libraries, resolve C symbols, invoke typed C-ABI functions, and manage native memory buffers via JNA inside the target JVM process. Requires native:execute authorization.",
+			"java_code_exec",
+			app.ScopeNativeExecute,
+			[]string{"java.code_exec.native_library", "mcp.invoke_java_native"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args invokeJavaNativeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				libPath := strings.TrimSpace(args.Library)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "invoke_java_native", args.SiteID, libPath, app.ScopeNativeExecute)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if libPath != "" && len(allowedRoots) > 0 &&
+					(strings.Contains(libPath, "/") || strings.Contains(libPath, "\\") || strings.Contains(libPath, ":") || strings.Contains(libPath, "..")) {
+					if err := fsmanager.CheckAllowedRoots(libPath, allowedRoots); err != nil {
+						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.invoke_java_native", args.SiteID, libPath, "path_not_allowed", &store.ActivityDetails{
+							Summary:    "MCP native library path denied outside allowed_roots",
+							TargetPath: libPath,
+							Params:     map[string]any{"library": libPath},
+							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
+							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+							HighRisk:   true,
+						})
+						return errToolResult(err), nil, nil
+					}
+				}
+				resp, err := s.app.InvokeJavaJNANative(ctx, actor, args.SiteID, app.JavaJNANativeInput{
+					Action: args.Action, Library: args.Library, LibID: args.LibID, Symbol: args.Symbol,
+					CallFlags: args.CallFlags, FnID: args.FnID, ReturnType: args.ReturnType, ReturnLength: args.ReturnLength,
+					NativeArgs: args.Args, CaptureLastError: args.CaptureLastError, Size: args.Size, Wide: args.Wide,
+					Value: args.Value, HandleID: args.HandleID, MemID: args.MemID, StrID: args.StrID, Address: args.Address,
+					Offset: args.Offset, Length: args.Length, DataB64: args.DataB64, Hex: args.Hex,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"load_java_jar",
+			"Load a JAR into the Java code execution host from target disk (<= 128 MiB) or in-memory bytes/chunks (<= 16 MiB) with Multi-Release and parent ClassLoader chaining. Requires codeexec:manage authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecManage,
+			[]string{"java.code_exec.jar_load", "mcp.load_java_jar"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args loadJavaJARArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				jarPath := strings.TrimSpace(args.Path)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "load_java_jar", args.SiteID, jarPath, app.ScopeCodeExecManage)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if jarPath != "" && len(allowedRoots) > 0 {
+					if err := fsmanager.CheckAllowedRoots(jarPath, allowedRoots); err != nil {
+						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.load_java_jar", args.SiteID, jarPath, "path_not_allowed", &store.ActivityDetails{
+							Summary:    "MCP JAR path denied outside allowed_roots",
+							TargetPath: jarPath,
+							Params:     map[string]any{"path": jarPath},
+							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeCodeExecManage, AllowedRoots: allowedRoots},
+							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+							HighRisk:   true,
+						})
+						return errToolResult(err), nil, nil
+					}
+				}
+				var parent *javaexec.ParentSpec
+				if strings.TrimSpace(args.ParentKind) != "" || strings.TrimSpace(args.ParentJarID) != "" {
+					parent = &javaexec.ParentSpec{Kind: args.ParentKind, JarID: args.ParentJarID}
+				}
+				resp, err := s.app.LoadJavaJAR(ctx, actor, args.SiteID, app.JavaJARLoadInput{
+					Action: args.Action, Path: jarPath, JarBytesB64: args.JarBytesB64, ArtifactID: args.ArtifactID,
+					Label: args.Label, Parent: parent, UploadID: args.UploadID, TotalBytes: args.TotalBytes,
+					SHA256: args.SHA256, ChunkB64: args.ChunkB64, TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"invoke_java_jar",
+			"Invoke a method or run_main() (with TCCL switch/restore) inside a loaded JAR handle on a target JVM daemon worker thread. Requires codeexec:manage authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecManage,
+			[]string{"java.code_exec.jar_invoke", "mcp.invoke_java_jar"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args invokeJavaJARArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "invoke_java_jar", args.SiteID, args.JarID, app.ScopeCodeExecManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.InvokeJavaJAR(ctx, actor, args.SiteID, app.JavaJARInvokeInput{
+					Action: args.Action, JarID: args.JarID, ClassName: args.ClassName, Method: args.Method,
+					Args: args.Args, InvokeArgs: args.InvokeArgs, TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"unload_java_jar",
+			"Unload a mounted JAR handle and close its ClassLoader resources on the Java code execution host (preserves original disk files). Requires codeexec:manage authorization.",
+			"java_code_exec",
+			app.ScopeCodeExecManage,
+			[]string{"java.code_exec.jar_unload", "mcp.unload_java_jar"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args unloadJavaJARArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "unload_java_jar", args.SiteID, args.JarID, app.ScopeCodeExecManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.UnloadJavaJAR(ctx, actor, args.SiteID, app.JavaJARUnloadInput{JarID: args.JarID, Force: args.Force})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"execute_native_shellcode",
+			"Execute platform-matched shellcode via the isolated native helper process (default) or explicitly confirmed in_process JNA mode. Requires native:execute authorization.",
+			"java_code_exec",
+			app.ScopeNativeExecute,
+			[]string{"java.code_exec.native_payload", "mcp.execute_native_shellcode"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args executeNativeShellcodeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				payloadPath := strings.TrimSpace(args.PayloadPath)
+				stagingPath := strings.TrimSpace(args.StagingPath)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "execute_native_shellcode", args.SiteID, payloadPath, app.ScopeNativeExecute)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				for _, p := range []struct{ key, val string }{{"payload_path", payloadPath}, {"staging_path", stagingPath}} {
+					if p.val != "" && len(allowedRoots) > 0 {
+						if err := fsmanager.CheckAllowedRoots(p.val, allowedRoots); err != nil {
+							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.execute_native_shellcode", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
+								Summary:    "MCP shellcode " + p.key + " denied outside allowed_roots",
+								TargetPath: p.val,
+								Params:     map[string]any{p.key: p.val},
+								AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
+								Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+								HighRisk:   true,
+							})
+							return errToolResult(err), nil, nil
+						}
+					}
+				}
+				resp, err := s.app.ExecuteNativeShellcode(ctx, actor, args.SiteID, app.JavaNativeShellcodeInput{
+					PayloadB64: args.PayloadB64, PayloadHex: args.PayloadHex, PayloadPath: payloadPath,
+					DeclaredOS: args.DeclaredOS, DeclaredArch: args.DeclaredArch, DeclaredBits: args.DeclaredBits,
+					EntryOffset: args.EntryOffset, ArgText: args.ArgText, ExecutionMode: args.ExecutionMode,
+					ConfirmInProcess: args.ConfirmInProcess, StagingPath: stagingPath, TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"execute_native_pe",
+			"Execute a Windows x86/x64 PE (.exe or .dll with optional export) inside the isolated Windows native helper process. Requires native:execute authorization.",
+			"java_code_exec",
+			app.ScopeNativeExecute,
+			[]string{"java.code_exec.native_payload", "mcp.execute_native_pe"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args executeNativePEArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				payloadPath := strings.TrimSpace(args.PayloadPath)
+				stagingPath := strings.TrimSpace(args.StagingPath)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "execute_native_pe", args.SiteID, payloadPath, app.ScopeNativeExecute)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				for _, p := range []struct{ key, val string }{{"payload_path", payloadPath}, {"staging_path", stagingPath}} {
+					if p.val != "" && len(allowedRoots) > 0 {
+						if err := fsmanager.CheckAllowedRoots(p.val, allowedRoots); err != nil {
+							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.execute_native_pe", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
+								Summary:    "MCP PE " + p.key + " denied outside allowed_roots",
+								TargetPath: p.val,
+								Params:     map[string]any{p.key: p.val},
+								AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
+								Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+								HighRisk:   true,
+							})
+							return errToolResult(err), nil, nil
+						}
+					}
+				}
+				resp, err := s.app.ExecuteNativePE(ctx, actor, args.SiteID, app.JavaNativePEInput{
+					PayloadB64: args.PayloadB64, PayloadHex: args.PayloadHex, PayloadPath: payloadPath,
+					ExportName: args.ExportName, StagingPath: stagingPath, TimeoutMS: args.TimeoutMS,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
 type runTargetToolkitArgs struct {
 	SiteID    string            `json:"site_id" jsonschema:"Target Java site ID (requires per-site plugin:manage authorization)"`
 	PluginID  string            `json:"plugin_id" jsonschema:"Toolkit plugin: archive.pack, java.memory_dump, java.bytecode, or java.shiro_key"`
@@ -1836,6 +2460,13 @@ func (s *Server) denyBuiltinPluginPath(ctx context.Context, actor app.Actor, too
 		}
 	}
 	return errToolResult(&fsmanager.Error{Code: "permission_denied", Message: deniedMessage})
+}
+
+func (s *Server) authorizeJavaJNABridgeInvoke(ctx context.Context, actor app.Actor, siteID, toolAct string) *mcp.CallToolResult {
+	if _, denied := s.authorizePluginTool(ctx, actor, "manage_java_jna_tool", siteID, toolAct, app.ScopeNativeExecute); denied != nil {
+		return denied
+	}
+	return nil
 }
 
 func (s *Server) targetToolkitTools() []ToolSpec {

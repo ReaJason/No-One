@@ -460,7 +460,8 @@ export function buildSiteWindowUrl(
   siteId: string,
   tab?: SiteTab,
   filesView?: FileManagerSubView,
-  mode?: 'cached'
+  mode?: 'cached',
+  extra?: { panel?: string; action?: string }
 ): string {
   const base = `/sites/${encodeURIComponent(siteId)}`;
   const params = new URLSearchParams();
@@ -468,6 +469,10 @@ export function buildSiteWindowUrl(
     params.set('tab', tab);
     if (tab === 'files' && filesView === 'transfers') {
       params.set('view', 'transfers');
+    }
+    if (tab === 'java_exec') {
+      if (extra?.panel) params.set('panel', extra.panel);
+      if (extra?.action) params.set('action', extra.action);
     }
   }
   if (mode === 'cached') {

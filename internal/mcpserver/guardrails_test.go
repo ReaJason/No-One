@@ -166,6 +166,16 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"remove_java_component":     {"site_id": siteID, "type": "filter", "context_path": "/", "name": "TestFilter"},
 		"list_dotnet_components":    {"site_id": siteID},
 		"remove_dotnet_component":   {"site_id": siteID, "type": "mvc_route", "application_path": "/", "route_pattern": "/api/test"},
+		"inspect_java_code_exec":    {"site_id": siteID},
+		"run_java_bytecode":         {"site_id": siteID, "class_bytes_b64": "yv66vg==", "method": "run"},
+		"run_java_snippet":          {"site_id": siteID, "template": "body", "body": "return \"ok\";"},
+		"manage_java_jna_tool":      {"site_id": siteID, "action": "status"},
+		"invoke_java_native":        {"site_id": siteID, "action": "list_handles"},
+		"load_java_jar":             {"site_id": siteID, "action": "load_disk", "path": "/sandbox/a.jar"},
+		"invoke_java_jar":           {"site_id": siteID, "jar_id": "jar_1", "class_name": "A", "method": "run"},
+		"unload_java_jar":           {"site_id": siteID, "jar_id": "jar_1"},
+		"execute_native_shellcode":  {"site_id": siteID, "payload_hex": "90", "declared_os": "linux", "declared_arch": "x86_64", "declared_bits": "64"},
+		"execute_native_pe":         {"site_id": siteID, "payload_hex": "4d5a"},
 		"run_target_toolkit":        {"site_id": siteID, "plugin_id": "java.memory_dump"},
 		"file_list":                 {"site_id": siteID, "path": "/sandbox"},
 		"file_read":                 {"site_id": siteID, "path": "/sandbox/a.txt"},
@@ -972,7 +982,7 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		assets.PluginIDArchivePack:          {"file_archive", "file_archive_list", "file_archive_extract"},
 		assets.PluginIDDesktopScreenshot:    {"capture_desktop"},
 		assets.PluginIDMemoryDump:           {"run_target_toolkit"},
-		assets.PluginIDBytecodeLoader:       {"run_target_toolkit"},
+		assets.PluginIDBytecodeLoader:       {"run_target_toolkit", "run_java_bytecode"},
 		assets.PluginIDShiroKey:             {"run_target_toolkit"},
 		assets.PluginIDPrivCore:             {"get_site_privilege_status", "elevate_site", "unelevate_site"},
 		assets.PluginIDDBManager:            {"db_list_connections", "db_inspect", "db_query", "db_execute"},
@@ -1279,11 +1289,11 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 60 {
-		t.Fatalf("total MCP tools = %d, want 60", got)
+	if got := len(mcpSrv.Tools()); got != 70 {
+		t.Fatalf("total MCP tools = %d, want 70", got)
 	}
-	if got := len(app.AllMCPPluginScopes()); got != 14 {
-		t.Fatalf("total MCP scopes = %d, want 14", got)
+	if got := len(app.AllMCPPluginScopes()); got != 17 {
+		t.Fatalf("total MCP scopes = %d, want 17", got)
 	}
 	if !app.IsHighRiskMCPScope(app.ScopeDBWrite) || app.IsHighRiskMCPScope(app.ScopeDBRead) {
 		t.Fatalf("unexpected high-risk scope flags: db:write=%v db:read=%v", app.IsHighRiskMCPScope(app.ScopeDBWrite), app.IsHighRiskMCPScope(app.ScopeDBRead))

@@ -992,6 +992,7 @@ export type SiteTab =
   | 'procnet'
   | 'http_repeater'
   | 'container'
+  | 'java_exec'
   | 'plugins'
   | 'database';
 
@@ -2025,6 +2026,371 @@ export interface WindowsStatus {
   open_site_ids: string[];
 }
 
+export interface JavaExecParentSpec {
+  kind: 'tccl' | 'jdk_only' | 'jar';
+  jar_id?: string;
+}
+
+export type JavaExecPanelId = 'bytecode' | 'snippet' | 'jna' | 'jar' | 'native' | 'history';
+
+export interface JavaExecEnvelope<T = unknown> {
+  entry_id?: string;
+  panel: string;
+  action: string;
+  source?: string;
+  plugin_id: string;
+  layer_id?: string;
+  plugin_ver: string;
+  run_id?: string;
+  host_id?: string;
+  status: 'ok' | 'error';
+  target_summary?: string;
+  cache_hit: boolean;
+  duration_ms: number;
+  truncated: boolean;
+  error_code?: string;
+  error_message?: string;
+  data?: T;
+  logs?: PluginRunLogEntry[];
+}
+
+export interface JavaExecCompilerMatrix {
+  available: boolean;
+  engine: string;
+  supported_releases: number[];
+  max_source_bytes: number;
+  max_classes: number;
+  max_artifact_bytes: number;
+  reason?: string;
+}
+
+export interface JavaExecProbeData {
+  host_id?: string;
+  java_version?: string;
+  java_vm_version?: string;
+  java_vendor?: string;
+  java_vm_name?: string;
+  class_version?: string;
+  class_major?: number;
+  recommended_target_release: number;
+  pid?: string;
+  os_name?: string;
+  os_arch?: string;
+  bits?: string;
+  endian?: string;
+  tmp_dir?: string;
+  work_dir?: string;
+  staging_dir?: string;
+  staging_writable: boolean;
+  staging_noexec?: string;
+  jna_status?: string;
+  active_jars: number;
+  active_uploads: number;
+  active_jna_handles?: number;
+  active_tool_leases?: number;
+  helper_available: boolean;
+  bytecode_loaded: boolean;
+  runner_loaded: boolean;
+  compiler: JavaExecCompilerMatrix;
+}
+
+export interface JavaBytecodeRunRequest {
+  class_bytes_b64?: string;
+  class_bytes_hex?: string;
+  artifact_id?: string;
+  artifact_class_name?: string;
+  class_name?: string;
+  method?: string;
+  args?: string;
+  parent?: JavaExecParentSpec;
+  timeout_ms?: number;
+}
+
+export interface JavaBytecodeRunData {
+  class_name?: string;
+  method?: string;
+  method_signature?: string;
+  static: boolean;
+  parent_kind?: string;
+  class_major?: number;
+  target_class_major?: number;
+  class_bytes_len: number;
+  chunked_upload: boolean;
+  upload_id?: string;
+  result?: string;
+  result_encoding?: string;
+  result_type?: string;
+  result_total_bytes?: number;
+  truncated: boolean;
+  exception_class?: string;
+  exception_message?: string;
+  stack_trace?: string;
+  stack_truncated: boolean;
+  available_methods?: string;
+  expected?: string;
+  actual?: string;
+  source_artifact_id?: string;
+}
+
+export interface JavaSnippetDiagnostic {
+  kind: string;
+  line: number;
+  user_line?: number;
+  column: number;
+  code?: string;
+  message: string;
+}
+
+export interface JavaSnippetCompiledClass {
+  class_name: string;
+  simple_name: string;
+  major_version: number;
+  size_bytes: number;
+  sha256: string;
+  is_public: boolean;
+  is_interface_or_abstract: boolean;
+  has_no_arg_constructor: boolean;
+  overrides_to_string: boolean;
+  class_bytes_b64?: string;
+}
+
+export interface JavaSnippetCompileRequest {
+  template?: 'body' | 'class';
+  source?: string;
+  source_name?: string;
+  class_name?: string;
+  imports?: string[];
+  body?: string;
+  target_release?: number;
+  classpath_jar_b64?: string;
+  parent_jar_id?: string;
+}
+
+export interface JavaSnippetCompileData {
+  template: 'body' | 'class';
+  compiler_engine: string;
+  target_release: number;
+  artifact_id?: string;
+  primary_class?: string;
+  class_count: number;
+  total_bytes: number;
+  body_start_line?: number;
+  body_line_count?: number;
+  generated_source?: string;
+  diagnostics: JavaSnippetDiagnostic[];
+  classes: JavaSnippetCompiledClass[];
+  compile_ms: number;
+}
+
+export interface JavaSnippetRunRequest extends JavaSnippetCompileRequest {
+  args?: string[];
+  params?: Record<string, string>;
+  parent?: JavaExecParentSpec;
+  allow_default_to_string?: boolean;
+  timeout_ms?: number;
+}
+
+export interface JavaSnippetRunData {
+  compile: JavaSnippetCompileData;
+  class_name?: string;
+  parent_kind?: string;
+  class_major?: number;
+  target_class_major?: number;
+  timed_out: boolean;
+  result?: string;
+  buffered_output?: string;
+  result_type?: string;
+  result_total_bytes?: number;
+  truncated: boolean;
+  exception_class?: string;
+  exception_message?: string;
+  stack_trace?: string;
+  stack_truncated: boolean;
+  exec_ms: number;
+}
+
+export interface JavaExecHistoryEntry {
+  id: string;
+  site_id: string;
+  created_at: string;
+  panel: string;
+  action: string;
+  source?: string;
+  plugin_id?: string;
+  layer_id?: string;
+  plugin_ver?: string;
+  run_id?: string;
+  host_id?: string;
+  status: string;
+  target_summary?: string;
+  cache_hit: boolean;
+  duration_ms: number;
+  truncated: boolean;
+  error_code?: string;
+  error_message?: string;
+  request?: Record<string, unknown>;
+  response?: JavaExecEnvelope;
+}
+
+export interface JavaJARHandle {
+  jar_id: string;
+  mode: string;
+  label: string;
+  path?: string;
+  sha256?: string;
+  size_bytes?: string;
+  class_count?: string;
+  resource_count?: string;
+  main_class?: string;
+  multi_release?: string;
+  parent_kind?: string;
+  parent_jar_id?: string;
+  loaded_at_ms?: string;
+}
+
+export type JavaJARParentKind = 'jdk_only' | 'target_tccl' | 'target_system' | 'jar';
+
+export interface JavaJARParentSpec {
+  kind: JavaJARParentKind;
+  jar_id?: string;
+}
+
+export interface JavaJARLoadRequest {
+  action?:
+    | 'load_disk'
+    | 'load_memory'
+    | 'assemble_begin'
+    | 'assemble_append'
+    | 'assemble_commit'
+    | 'assemble_abort';
+  path?: string;
+  jar_bytes_b64?: string;
+  artifact_id?: string;
+  label?: string;
+  parent?: JavaJARParentSpec;
+  upload_id?: string;
+  total_bytes?: number;
+  sha256?: string;
+  chunk_b64?: string;
+  timeout_ms?: number;
+}
+
+export interface JavaJARInspectRequest {
+  action: 'list_jars' | 'list_classes' | 'describe';
+  jar_id?: string;
+  offset?: number;
+  limit?: number;
+  query?: string;
+  include_resources?: boolean;
+  class_name?: string;
+  resource_name?: string;
+}
+
+export interface JavaJARInvokeRequest {
+  action: 'invoke' | 'run_main';
+  jar_id: string;
+  class_name?: string;
+  method?: string;
+  args?: string;
+  invoke_args?: string[];
+  timeout_ms?: number;
+}
+
+export interface JavaJARUnloadRequest {
+  jar_id: string;
+  force?: boolean;
+}
+
+export interface JavaJNARuntimeRequest {
+  action:
+    | 'status'
+    | 'install'
+    | 'uninstall'
+    | 'bridge_has'
+    | 'bridge_describe'
+    | 'bridge_acquire'
+    | 'bridge_invoke'
+    | 'bridge_release'
+    | 'bridge_status';
+  staging_path?: string;
+  force?: boolean;
+  tool_id?: string;
+  consumer_id?: string;
+  lease_id?: string;
+  tool_action?: string;
+  call_args?: Record<string, unknown>;
+}
+
+export interface JavaJNAArgSpec {
+  type: string;
+  value: string;
+}
+
+export interface JavaJNANativeRequest {
+  action:
+    | 'load_library'
+    | 'get_function'
+    | 'invoke'
+    | 'alloc'
+    | 'alloc_string'
+    | 'read_memory'
+    | 'write_memory'
+    | 'read_string'
+    | 'write_string'
+    | 'free'
+    | 'release_library'
+    | 'list_handles';
+  library?: string;
+  lib_id?: string;
+  symbol?: string;
+  call_flags?: number;
+  fn_id?: string;
+  return_type?: string;
+  return_length?: number;
+  args?: JavaJNAArgSpec[];
+  capture_last_error?: boolean;
+  size?: number;
+  wide?: boolean;
+  value?: string;
+  handle_id?: string;
+  mem_id?: string;
+  str_id?: string;
+  address?: string;
+  offset?: number;
+  length?: number;
+  data_b64?: string;
+  hex?: string;
+}
+
+export interface JavaNativeProbeRequest {
+  staging_path?: string;
+  verify_helper?: boolean;
+}
+
+export interface JavaNativeShellcodeRequest {
+  payload_b64?: string;
+  payload_hex?: string;
+  payload_path?: string;
+  declared_os: string;
+  declared_arch: string;
+  declared_bits: string;
+  entry_offset?: number;
+  arg_text?: string;
+  execution_mode?: 'helper' | 'in_process';
+  confirm_in_process?: boolean;
+  staging_path?: string;
+  timeout_ms?: number;
+}
+
+export interface JavaNativePERequest {
+  payload_b64?: string;
+  payload_hex?: string;
+  payload_path?: string;
+  export_name?: string;
+  staging_path?: string;
+  timeout_ms?: number;
+}
+
 export interface ActivityAuthScope {
   required_scope?: string;
   scopes?: string[];
@@ -2457,6 +2823,7 @@ export interface SiteCacheSummary {
   http_repeater: number;
   java_container: number;
   dotnet_container: number;
+  java_exec?: number;
   plugins_snapshot: boolean;
   plugin_actions: number;
   database_history?: number;

@@ -520,6 +520,9 @@ func validateHistoryAndFrontendBoundaries(storeMethods []string, routes []webapi
 		if strings.Contains(lower, "dotnetcontainer") && strings.Contains(lower, "history") && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
 			violations = append(violations, fmt.Sprintf("store method %s violates append-only .NET container history policy", name))
 		}
+		if strings.Contains(lower, "javaexec") && strings.Contains(lower, "history") && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
+			violations = append(violations, fmt.Sprintf("store method %s violates append-only Java code exec history policy", name))
+		}
 		if strings.Contains(lower, "plugin") && (strings.Contains(lower, "history") || strings.Contains(lower, "cache")) && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
 			violations = append(violations, fmt.Sprintf("store method %s violates append-only plugin history policy", name))
 		}
@@ -828,8 +831,12 @@ func TestMCPProjectedToolsAndScopeFilterParity(t *testing.T) {
 		}
 		scopedListByRT[rt] = names
 
-		if rt != "java" && (slices.Contains(names, "list_java_components") || slices.Contains(names, "remove_java_component")) {
-			t.Errorf("non-java runtime %q leaked java_container tools in tools/list: %v", rt, names)
+		if rt != "java" && (slices.Contains(names, "list_java_components") || slices.Contains(names, "remove_java_component") ||
+			slices.Contains(names, "inspect_java_code_exec") || slices.Contains(names, "run_java_bytecode") || slices.Contains(names, "run_java_snippet") ||
+			slices.Contains(names, "manage_java_jna_tool") || slices.Contains(names, "invoke_java_native") ||
+			slices.Contains(names, "load_java_jar") || slices.Contains(names, "invoke_java_jar") || slices.Contains(names, "unload_java_jar") ||
+			slices.Contains(names, "execute_native_shellcode") || slices.Contains(names, "execute_native_pe")) {
+			t.Errorf("non-java runtime %q leaked java tools in tools/list: %v", rt, names)
 		}
 		if rt != "dotnet" && (slices.Contains(names, "list_dotnet_components") || slices.Contains(names, "remove_dotnet_component")) {
 			t.Errorf("non-dotnet runtime %q leaked dotnet_container tools in tools/list: %v", rt, names)

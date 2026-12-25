@@ -1,6 +1,10 @@
 import org.cyclonedx.gradle.CyclonedxDirectTask
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.zip.Deflater
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 buildscript {
     repositories {
@@ -82,6 +86,7 @@ dependencies {
     implementation("io.github.reajason:memshell-party-shelltool-suo5")
     implementation("io.github.reajason:memshell-party-packer")
     implementation("com.google.code.gson:gson:2.11.0")
+    runtimeOnly("org.eclipse.jdt:ecj:3.38.0")
 
     compileOnly("javax.servlet:javax.servlet-api:3.1.0")
     compileOnly("org.apache.tomcat:tomcat-catalina:9.0.98")
@@ -181,6 +186,63 @@ fun exportStreamBridgeClass(bytes: ByteArray, internalName: String, version: Int
     )
     node.accept(remapper)
     return writer.toByteArray()
+}
+
+val exportedSlimJnaDir = layout.buildDirectory.dir("slim-jna")
+
+val exportSlimJnaAssets by tasks.registering {
+    group = "distribution"
+    description = "Exports deterministic single-platform slimmed JNA 5.13.0 JARs for java.jna"
+    val outputDirectory = providers.gradleProperty("slimJnaOut").map { file(it) }
+        .orElse(exportedSlimJnaDir.map { it.asFile })
+    inputs.files(configurations.runtimeClasspath)
+    outputs.dir(outputDirectory)
+    doLast {
+        val jnaJar = configurations.runtimeClasspath.get().files
+            .firstOrNull { it.name.startsWith("jna-") && !it.name.startsWith("jna-platform-") && it.extension == "jar" }
+            ?: throw GradleException("Could not find locked jna-*.jar on runtimeClasspath")
+        val targetPlatforms = listOf(
+            "linux-x86-64",
+            "linux-aarch64",
+            "linux-x86",
+            "darwin-aarch64",
+            "darwin-x86-64",
+            "win32-x86-64",
+            "win32-x86",
+            "win32-aarch64",
+        )
+        val outDir = outputDirectory.get()
+        outDir.mkdirs()
+        ZipFile(jnaJar).use { zf ->
+            val allEntries = zf.entries().toList().filter { !it.isDirectory }.sortedBy { it.name }
+            for (platform in targetPlatforms) {
+                val nativePrefix = "com/sun/jna/$platform/"
+                val matched = allEntries.filter { entry ->
+                    entry.name == "META-INF/MANIFEST.MF" ||
+                        entry.name.startsWith(nativePrefix) ||
+                        (entry.name.startsWith("com/sun/jna/") &&
+                            !entry.name.contains("jnidispatch") &&
+                            (entry.name.endsWith(".class") || entry.name.endsWith(".properties")))
+                }
+                val hasNative = matched.any { it.name.startsWith(nativePrefix) && it.name.contains("jnidispatch") }
+                if (!hasNative) {
+                    throw GradleException("Missing jnidispatch native entry for platform $platform in ${jnaJar.name}")
+                }
+                val destJar = File(outDir, "jna-$platform.jar")
+                ZipOutputStream(destJar.outputStream().buffered()).use { zos ->
+                    zos.setLevel(Deflater.BEST_COMPRESSION)
+                    for (src in matched) {
+                        val dst = ZipEntry(src.name)
+                        dst.time = 0L
+                        dst.extra = null
+                        zos.putNextEntry(dst)
+                        zf.getInputStream(src).use { ins -> ins.copyTo(zos) }
+                        zos.closeEntry()
+                    }
+                }
+            }
+        }
+    }
 }
 
 val exportStreamBridges by tasks.registering {

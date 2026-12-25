@@ -824,6 +824,7 @@ public final class PluginHarness extends ClassLoader {
             if (!"0".equals(String.valueOf(out.get("ok"))) || out.get("error_code") == null) {
                 throw new RuntimeException("java.bytecode missing bytes should return structured error: " + out);
             }
+            verifyBytecodeLoaderV11AndCodeExecRunner(loader, bl, toolkitPaths[2]);
 
             Object sk = loader.loadAnonymousPlugin(toolkitPaths[3]);
             args = new java.util.LinkedHashMap();
@@ -1977,5 +1978,1329 @@ public final class PluginHarness extends ClassLoader {
         putU32(body, cdOffset);
         putU16(body, 0);
         return body.toByteArray();
+    }
+
+    private static int countTempBytecodeDirs() {
+        String tmp = System.getProperty("java.io.tmpdir", "");
+        if (tmp.length() == 0) return 0;
+        java.io.File dir = new java.io.File(tmp);
+        String[] names = dir.list();
+        if (names == null) return 0;
+        int n = 0;
+        for (int i = 0; i < names.length; i++) {
+            if (names[i].startsWith("noone-bytecode-")) n++;
+        }
+        return n;
+    }
+
+    private static byte[] buildMinimalClassBytes(String internalName, int major, String methodName, String returnValue, int padBytes) throws Exception {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        java.io.DataOutputStream d = new java.io.DataOutputStream(b);
+        d.writeInt(0xCAFEBABE);
+        d.writeShort(0);
+        d.writeShort(major);
+        d.writeShort(15); // constant_pool_count (1..14)
+        d.writeByte(7); d.writeShort(2); // #1 Class -> #2
+        d.writeByte(1); d.writeUTF(internalName); // #2
+        d.writeByte(7); d.writeShort(4); // #3 Class -> #4
+        d.writeByte(1); d.writeUTF("java/lang/Object"); // #4
+        d.writeByte(1); d.writeUTF("Code"); // #5
+        d.writeByte(1); d.writeUTF("<init>"); // #6
+        d.writeByte(1); d.writeUTF("()V"); // #7
+        d.writeByte(10); d.writeShort(3); d.writeShort(9); // #8 Methodref Object.<init>
+        d.writeByte(12); d.writeShort(6); d.writeShort(7); // #9 NameAndType <init>:()V
+        d.writeByte(1); d.writeUTF(methodName); // #10
+        d.writeByte(1); d.writeUTF("()Ljava/lang/String;"); // #11
+        d.writeByte(8); d.writeShort(13); // #12 String -> #13
+        d.writeByte(1); d.writeUTF(returnValue); // #13
+        d.writeByte(1); d.writeUTF("NoOnePad"); // #14
+
+        d.writeShort(0x0021); // ACC_PUBLIC | ACC_SUPER
+        d.writeShort(1); // this_class
+        d.writeShort(3); // super_class
+        d.writeShort(0); // interfaces
+        d.writeShort(0); // fields
+        d.writeShort(2); // methods
+
+        // <init>()V
+        d.writeShort(0x0001); // ACC_PUBLIC
+        d.writeShort(6);
+        d.writeShort(7);
+        d.writeShort(1); // Code attr
+        d.writeShort(5); // "Code"
+        d.writeInt(17);
+        d.writeShort(1); // max_stack
+        d.writeShort(1); // max_locals
+        d.writeInt(5); // code_length
+        d.writeByte(0x2A); // aload_0
+        d.writeByte(0xB7); d.writeShort(8); // invokespecial #8
+        d.writeByte(0xB1); // return
+        d.writeShort(0); // exception_table
+        d.writeShort(0); // attrs
+
+        // public String <methodName>()
+        d.writeShort(0x0001); // ACC_PUBLIC
+        d.writeShort(10);
+        d.writeShort(11);
+        d.writeShort(1); // Code attr
+        d.writeShort(5);
+        d.writeInt(15);
+        d.writeShort(1); // max_stack
+        d.writeShort(1); // max_locals
+        d.writeInt(3); // code_length
+        d.writeByte(0x12); d.writeByte(12); // ldc #12
+        d.writeByte(0xB0); // areturn
+        d.writeShort(0); // exception_table
+        d.writeShort(0); // attrs
+
+        if (padBytes > 0) {
+            d.writeShort(1); // class attrs
+            d.writeShort(14); // "NoOnePad"
+            d.writeInt(padBytes);
+            byte[] zeros = new byte[4096];
+            int rem = padBytes;
+            while (rem > 0) {
+                int step = rem < zeros.length ? rem : zeros.length;
+                d.write(zeros, 0, step);
+                rem -= step;
+            }
+        } else {
+            d.writeShort(0);
+        }
+        d.flush();
+        return b.toByteArray();
+    }
+
+    private static void verifyBytecodeLoaderV11AndCodeExecRunner(PluginHarness loader, Object bl, String bytecodePluginPath) throws Exception {
+        int beforeTmp = countTempBytecodeDirs();
+        byte[] smallClass = buildMinimalClassBytes("noone/test/MemProbe", 49, "run", "mem-ok", 0);
+        Map args = new java.util.LinkedHashMap();
+        args.put("class_bytes", smallClass);
+        args.put("method", "run");
+        args.put("parent_kind", "jdk_only");
+        Map out = new java.util.LinkedHashMap();
+        if (!bl.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.bytecode v1.1 exec rejected");
+        if (!"1".equals(String.valueOf(out.get("ok"))) || !"mem-ok".equals(String.valueOf(out.get("result"))) || !"jdk_only".equals(String.valueOf(out.get("parent_kind")))) {
+            throw new RuntimeException("java.bytecode v1.1 jdk_only mismatch: " + out);
+        }
+        int afterTmp = countTempBytecodeDirs();
+        if (afterTmp > beforeTmp) {
+            throw new RuntimeException("java.bytecode v1.1 created temp dirs in java.io.tmpdir: before=" + beforeTmp + " after=" + afterTmp);
+        }
+
+        // Unsupported future classfile major
+        byte[] futureClass = buildMinimalClassBytes("noone/test/FutureClass", 99, "run", "nope", 0);
+        args = new java.util.LinkedHashMap();
+        args.put("class_bytes", futureClass);
+        args.put("method", "run");
+        out = new java.util.LinkedHashMap();
+        if (!bl.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.bytecode future class ABI rejected");
+        if (!"0".equals(String.valueOf(out.get("ok"))) || !"class_version_unsupported".equals(String.valueOf(out.get("error_code")))) {
+            throw new RuntimeException("java.bytecode expected class_version_unsupported: " + out);
+        }
+
+        // Chunked assembly > 512 KiB
+        byte[] largeClass = buildMinimalClassBytes("noone/test/ChunkedProbe", 49, "run", "chunk-ok", 560 * 1024);
+        args = new java.util.LinkedHashMap();
+        args.put("action", "assemble_begin");
+        args.put("total_bytes", String.valueOf(largeClass.length));
+        out = new java.util.LinkedHashMap();
+        if (!bl.equals(new Object[]{"exec", args, out}) || !"1".equals(String.valueOf(out.get("ok")))) {
+            throw new RuntimeException("java.bytecode assemble_begin failed: " + out);
+        }
+        String uploadId = String.valueOf(out.get("upload_id"));
+        int chunkSize = 256 * 1024;
+        for (int off = 0; off < largeClass.length; off += chunkSize) {
+            int end = Math.min(off + chunkSize, largeClass.length);
+            byte[] part = slice(largeClass, off, end - off);
+            args = new java.util.LinkedHashMap();
+            args.put("action", "assemble_append");
+            args.put("upload_id", uploadId);
+            args.put("chunk", part);
+            out = new java.util.LinkedHashMap();
+            if (!bl.equals(new Object[]{"exec", args, out}) || !"1".equals(String.valueOf(out.get("ok")))) {
+                throw new RuntimeException("java.bytecode assemble_append failed at " + off + ": " + out);
+            }
+        }
+        args = new java.util.LinkedHashMap();
+        args.put("upload_id", uploadId);
+        args.put("method", "run");
+        out = new java.util.LinkedHashMap();
+        if (!bl.equals(new Object[]{"exec", args, out}) || !"1".equals(String.valueOf(out.get("ok"))) || !"chunk-ok".equals(String.valueOf(out.get("result")))) {
+            throw new RuntimeException("java.bytecode chunked exec failed: " + out);
+        }
+        System.out.println("Verified java.bytecode v1.1.0 in-memory defineClass, jdk_only parent, version check, and chunked assembly");
+
+        // Internal JavaCodeExecRunnerPlugin check (adjacent under dist/codeexec/)
+        java.io.File bcFile = new java.io.File(bytecodePluginPath);
+        java.io.File runnerFile = new java.io.File(bcFile.getParentFile().getParentFile(), "codeexec/JavaCodeExecRunnerPlugin.class");
+        if (runnerFile.isFile()) {
+            Object runner = loader.loadAnonymousPlugin(runnerFile.getPath());
+            args = new java.util.LinkedHashMap();
+            args.put("action", "probe");
+            out = new java.util.LinkedHashMap();
+            if (!runner.equals(new Object[]{"exec", args, out}) || !"1".equals(String.valueOf(out.get("ok"))) || out.get("host_id") == null || out.get("class_major") == null) {
+                throw new RuntimeException("JavaCodeExecRunnerPlugin probe failed: " + out);
+            }
+            byte[] snippetCls = buildMinimalClassBytes("noone/test/SnippetOk", 49, "toString", "snip-ok", 0);
+            args = new java.util.LinkedHashMap();
+            args.put("action", "run_snippet");
+            args.put("main_class", "noone.test.SnippetOk");
+            args.put("mode", "class");
+            args.put("class_count", "1");
+            args.put("class_name_0", "noone.test.SnippetOk");
+            args.put("class_bytes_0", snippetCls);
+            out = new java.util.LinkedHashMap();
+            if (!runner.equals(new Object[]{"exec", args, out}) || !"1".equals(String.valueOf(out.get("ok"))) || !"snip-ok".equals(String.valueOf(out.get("result")))) {
+                throw new RuntimeException("JavaCodeExecRunnerPlugin run_snippet failed: " + out);
+            }
+            byte[] noToStringCls = buildMinimalClassBytes("noone/test/SnippetNoTs", 49, "other", "x", 0);
+            args = new java.util.LinkedHashMap();
+            args.put("action", "run_snippet");
+            args.put("main_class", "noone.test.SnippetNoTs");
+            args.put("mode", "class");
+            args.put("class_count", "1");
+            args.put("class_name_0", "noone.test.SnippetNoTs");
+            args.put("class_bytes_0", noToStringCls);
+            out = new java.util.LinkedHashMap();
+            if (!runner.equals(new Object[]{"exec", args, out}) || !"toString_not_overridden".equals(String.valueOf(out.get("error_code")))) {
+                throw new RuntimeException("JavaCodeExecRunnerPlugin expected toString_not_overridden: " + out);
+            }
+            System.out.println("Verified JavaCodeExecRunnerPlugin probe, run_snippet, and toString_not_overridden");
+        }
+        verifyJavaCodeExecPlugins(loader, bytecodePluginPath);
+    }
+
+    private static Map hostExec(Object host, Map args) throws Exception {
+        Map out = new java.util.LinkedHashMap();
+        if (!host.equals(new Object[]{"exec", args, out})) {
+            throw new RuntimeException("JavaCodeExecHostPlugin Map ABI rejected for action " + args.get("action"));
+        }
+        return out;
+    }
+
+    private static Map hostLayerExec(Object host, String layerId, byte[] payload, Map layerArgs) throws Exception {
+        Map args = new java.util.LinkedHashMap();
+        args.put("action", "layer_exec");
+        args.put("layer_id", layerId);
+        if (payload != null) {
+            args.put("layer_payload", payload);
+            args.put("layer_sha256", sha256Raw(payload));
+        }
+        args.put("layer_args", layerArgs);
+        return hostExec(host, args);
+    }
+
+    private static Map hostToolsBridge(Object host, String action, Map subArgs) throws Exception {
+        Map args = new java.util.LinkedHashMap();
+        args.put("action", "tools_bridge");
+        args.put("sub_action", action);
+        args.put("sub_args", subArgs);
+        return hostExec(host, args);
+    }
+
+    private static String hostAssembleUpload(Object host, String purpose, byte[] data) throws Exception {
+        Map args = new java.util.LinkedHashMap();
+        args.put("action", "assemble_begin");
+        args.put("purpose", purpose);
+        args.put("total_bytes", String.valueOf(data.length));
+        args.put("sha256", hexBytes(sha256Raw(data)));
+        Map out = hostExec(host, args);
+        checkPlugin("1".equals(asStr(out.get("ok"))), "host assemble_begin failed: " + out);
+        String uploadId = asStr(out.get("upload_id"));
+        checkPlugin(uploadId.length() > 0, "host assemble_begin missing upload_id: " + out);
+        int chunkSize = 256 * 1024;
+        for (int off = 0; off < data.length; off += chunkSize) {
+            int end = Math.min(off + chunkSize, data.length);
+            Map appendArgs = new java.util.LinkedHashMap();
+            appendArgs.put("action", "assemble_append");
+            appendArgs.put("upload_id", uploadId);
+            appendArgs.put("chunk", slice(data, off, end - off));
+            Map appendOut = hostExec(host, appendArgs);
+            checkPlugin("1".equals(asStr(appendOut.get("ok"))), "host assemble_append failed at " + off + ": " + appendOut);
+        }
+        return uploadId;
+    }
+
+    private static byte[] sha256Raw(byte[] data) throws Exception {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        return md.digest(data);
+    }
+
+    private static byte[] hexDecode(String hex) {
+        int n = hex.length() / 2;
+        byte[] out = new byte[n];
+        for (int i = 0; i < n; i++) {
+            out[i] = (byte) Integer.parseInt(hex.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
+
+    private static String hexBytes(byte[] data) {
+        String alpha = "0123456789abcdef";
+        StringBuilder sb = new StringBuilder(data.length * 2);
+        for (int i = 0; i < data.length; i++) {
+            int v = data[i] & 0xff;
+            sb.append(alpha.charAt((v >>> 4) & 0xf));
+            sb.append(alpha.charAt(v & 0xf));
+        }
+        return sb.toString();
+    }
+
+    private static byte[] buildJarBytes(Map entries, String manifest) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(bos);
+        try {
+            if (manifest != null) {
+                java.util.zip.ZipEntry me = new java.util.zip.ZipEntry("META-INF/MANIFEST.MF");
+                zos.putNextEntry(me);
+                zos.write(manifest.getBytes("UTF-8"));
+                zos.closeEntry();
+            }
+            for (Iterator it = entries.keySet().iterator(); it.hasNext();) {
+                String name = String.valueOf(it.next());
+                byte[] data = (byte[]) entries.get(name);
+                java.util.zip.ZipEntry ze = new java.util.zip.ZipEntry(name);
+                zos.putNextEntry(ze);
+                zos.write(data);
+                zos.closeEntry();
+            }
+        } finally {
+            zos.close();
+        }
+        return bos.toByteArray();
+    }
+
+    private static Map compileJavaSources(Map sources) throws Exception {
+        javax.tools.JavaCompiler compiler = javax.tools.ToolProvider.getSystemJavaCompiler();
+        if (compiler == null) {
+            throw new RuntimeException("system Java compiler unavailable for harness test classes");
+        }
+        java.io.File root = new java.io.File(System.getProperty("java.io.tmpdir", "."), "noone-harness-compile-" + System.nanoTime());
+        java.io.File srcDir = new java.io.File(root, "src");
+        java.io.File outDir = new java.io.File(root, "out");
+        if (!srcDir.mkdirs() || !outDir.mkdirs()) {
+            throw new RuntimeException("cannot create harness compile dir: " + root);
+        }
+        try {
+            List sourceFiles = new java.util.ArrayList();
+            List expectedClasses = new java.util.ArrayList();
+            for (Iterator it = sources.keySet().iterator(); it.hasNext();) {
+                String rel = String.valueOf(it.next());
+                String sourceText = String.valueOf(sources.get(rel));
+                java.io.File srcFile = new java.io.File(srcDir, rel);
+                if (srcFile.getParentFile() != null) srcFile.getParentFile().mkdirs();
+                java.io.FileOutputStream fos = new java.io.FileOutputStream(srcFile);
+                try {
+                    fos.write(sourceText.getBytes("UTF-8"));
+                } finally {
+                    fos.close();
+                }
+                sourceFiles.add(srcFile);
+                expectedClasses.add(rel.substring(0, rel.length() - 5).replace('/', '.'));
+            }
+            List cmd = new java.util.ArrayList();
+            cmd.add("-d");
+            cmd.add(outDir.getAbsolutePath());
+            cmd.add("-encoding");
+            cmd.add("UTF-8");
+            for (int i = 0; i < sourceFiles.size(); i++) {
+                cmd.add(((java.io.File) sourceFiles.get(i)).getAbsolutePath());
+            }
+            ByteArrayOutputStream errOut = new ByteArrayOutputStream();
+            int rc = compiler.run(null, new ByteArrayOutputStream(), errOut, (String[]) cmd.toArray(new String[cmd.size()]));
+            if (rc != 0) {
+                throw new RuntimeException("harness Java compilation failed rc=" + rc + ": " + new String(errOut.toByteArray(), "UTF-8"));
+            }
+            Map compiled = new java.util.LinkedHashMap();
+            for (int i = 0; i < expectedClasses.size(); i++) {
+                String cn = String.valueOf(expectedClasses.get(i));
+                java.io.File cf = new java.io.File(outDir, cn.replace('.', '/') + ".class");
+                if (!cf.isFile()) {
+                    throw new RuntimeException("compiled harness class missing: " + cn);
+                }
+                compiled.put(cn, readAllBytes(cf.getAbsolutePath()));
+            }
+            return compiled;
+        } finally {
+            deleteTree(root);
+        }
+    }
+
+    private static String canonicalPath(java.io.File f) {
+        try {
+            return f.getCanonicalPath();
+        } catch (Throwable t) {
+            return f.getAbsolutePath();
+        }
+    }
+
+    private static String normalizeOsName() {
+        String s = System.getProperty("os.name", "").toLowerCase();
+        if (s.indexOf("mac") >= 0 || s.indexOf("darwin") >= 0 || s.indexOf("os x") >= 0) return "darwin";
+        if (s.indexOf("win") >= 0) return "windows";
+        if (s.indexOf("linux") >= 0) return "linux";
+        return s;
+    }
+
+    private static String normalizeArchName() {
+        String s = System.getProperty("os.arch", "").toLowerCase();
+        if ("amd64".equals(s) || "x86_64".equals(s) || "x64".equals(s)) return "x86_64";
+        if ("aarch64".equals(s) || "arm64".equals(s)) return "aarch64";
+        if ("x86".equals(s) || "i386".equals(s) || "i486".equals(s) || "i586".equals(s) || "i686".equals(s)) return "x86";
+        return s;
+    }
+
+    private static String detectBitsValue() {
+        String model = System.getProperty("sun.arch.data.model", "").trim();
+        if ("32".equals(model) || "64".equals(model)) return model;
+        String lower = System.getProperty("os.arch", "").toLowerCase();
+        if (lower.indexOf("64") >= 0) return "64";
+        return "32";
+    }
+
+    private static String jnaPlatformId(String normOs, String normArch) {
+        String key = normOs + "/" + normArch;
+        if ("linux/x86_64".equals(key)) return "linux-x86-64";
+        if ("linux/aarch64".equals(key)) return "linux-aarch64";
+        if ("linux/x86".equals(key)) return "linux-x86";
+        if ("darwin/aarch64".equals(key)) return "darwin-aarch64";
+        if ("darwin/x86_64".equals(key)) return "darwin-x86-64";
+        if ("windows/x86_64".equals(key)) return "win32-x86-64";
+        if ("windows/x86".equals(key)) return "win32-x86";
+        if ("windows/aarch64".equals(key)) return "win32-aarch64";
+        return null;
+    }
+
+    private static String nativeHelperFilename(String normOs, String normArch) {
+        String key = normOs + "/" + normArch;
+        if ("darwin/aarch64".equals(key)) return "noone-native-helper-darwin-arm64";
+        if ("darwin/x86_64".equals(key)) return "noone-native-helper-darwin-x86_64";
+        if ("linux/x86_64".equals(key)) return "noone-native-helper-linux-x86_64";
+        if ("linux/aarch64".equals(key)) return "noone-native-helper-linux-aarch64";
+        if ("windows/x86_64".equals(key)) return "noone-native-helper-windows-x86_64.exe";
+        if ("windows/x86".equals(key)) return "noone-native-helper-windows-x86.exe";
+        return null;
+    }
+
+    private static Map buildNativeShellcodeArgs(String declaredOs, String declaredArch, String declaredBits, String payloadHex, byte[] helperBytes, String helperSha, java.io.File stagingDir) {
+        Map args = new java.util.LinkedHashMap();
+        args.put("action", "exec_shellcode");
+        args.put("declared_os", declaredOs);
+        args.put("declared_arch", declaredArch);
+        args.put("declared_bits", declaredBits);
+        args.put("payload", hexDecode(payloadHex));
+        args.put("helper_bytes", helperBytes);
+        args.put("helper_sha256", helperSha);
+        args.put("staging_dir", stagingDir.getAbsolutePath());
+        args.put("timeout_ms", "10000");
+        return args;
+    }
+
+    private static final class SentinelClassLoader extends ClassLoader {
+        SentinelClassLoader(ClassLoader parent) {
+            super(parent);
+        }
+    }
+
+    private static void verifyJavaCodeExecPlugins(PluginHarness loader, String bytecodePluginPath) throws Exception {
+        java.io.File bcFile = new java.io.File(bytecodePluginPath);
+        java.io.File distDir = bcFile.getParentFile().getParentFile();
+        java.io.File codeExecDir = new java.io.File(distDir, "codeexec");
+        java.io.File hostClassFile = new java.io.File(codeExecDir, "JavaCodeExecHostPlugin.class");
+        java.io.File jarHostClassFile = new java.io.File(codeExecDir, "JavaCodeExecJarHostPlugin.class");
+        if (!hostClassFile.isFile() || !jarHostClassFile.isFile()) {
+            throw new RuntimeException("missing Java code exec host classes under " + codeExecDir);
+        }
+        Object host = loader.loadAnonymousPlugin(hostClassFile.getPath());
+        try {
+            // Host probe with default args and explicit allowed_roots
+            Map probeArgs = new java.util.LinkedHashMap();
+            probeArgs.put("action", "probe");
+            Map probeOut = hostExec(host, probeArgs);
+            checkPlugin("1".equals(asStr(probeOut.get("ok"))), "JavaCodeExecHostPlugin probe failed: " + probeOut);
+            String hostId = asStr(probeOut.get("host_id"));
+            checkPlugin(hostId.length() > 0, "JavaCodeExecHostPlugin probe missing host_id: " + probeOut);
+            String noExec = asStr(probeOut.get("staging_noexec"));
+            checkPlugin("0".equals(noExec) || "1".equals(noExec) || "unknown".equals(noExec),
+                "JavaCodeExecHostPlugin probe unexpected staging_noexec: " + probeOut);
+            int classMajor = 0;
+            try {
+                classMajor = Integer.parseInt(asStr(probeOut.get("class_major")).trim());
+            } catch (Throwable ignored) {
+            }
+            checkPlugin(classMajor >= 49, "JavaCodeExecHostPlugin probe invalid class_major: " + probeOut);
+
+            java.io.File tempStaging = new java.io.File(System.getProperty("java.io.tmpdir", "."), "noone-host-probe-" + System.nanoTime());
+            if (!tempStaging.mkdirs()) throw new RuntimeException("cannot create host probe staging dir: " + tempStaging);
+            try {
+                Map probeArgs2 = new java.util.LinkedHashMap();
+                probeArgs2.put("action", "probe");
+                probeArgs2.put("allowed_roots", tempStaging.getAbsolutePath());
+                Map probeOut2 = hostExec(host, probeArgs2);
+                checkPlugin("1".equals(asStr(probeOut2.get("ok"))), "JavaCodeExecHostPlugin probe(allowed_roots) failed: " + probeOut2);
+                checkPlugin(asStr(probeOut2.get("host_id")).length() > 0, "JavaCodeExecHostPlugin probe(allowed_roots) missing host_id: " + probeOut2);
+                String noExec2 = asStr(probeOut2.get("staging_noexec"));
+                checkPlugin("0".equals(noExec2) || "1".equals(noExec2) || "unknown".equals(noExec2),
+                    "JavaCodeExecHostPlugin probe(allowed_roots) unexpected staging_noexec: " + probeOut2);
+                String gotStaging = asStr(probeOut2.get("staging_dir"));
+                checkPlugin(canonicalPath(tempStaging).equals(canonicalPath(new java.io.File(gotStaging))),
+                    "JavaCodeExecHostPlugin probe(allowed_roots) staging_dir mismatch: got=" + gotStaging + " want=" + tempStaging.getAbsolutePath());
+            } finally {
+                deleteTree(tempStaging);
+            }
+
+            // Chunked upload assembly round-trip
+            byte[] uploadData = new byte[4097];
+            for (int i = 0; i < uploadData.length; i++) {
+                uploadData[i] = (byte) ((i * 31 + 7) & 0xff);
+            }
+            Map beginArgs = new java.util.LinkedHashMap();
+            beginArgs.put("action", "assemble_begin");
+            beginArgs.put("purpose", "jar");
+            beginArgs.put("total_bytes", String.valueOf(uploadData.length));
+            beginArgs.put("sha256", hexBytes(sha256Raw(uploadData)));
+            Map beginOut = hostExec(host, beginArgs);
+            checkPlugin("1".equals(asStr(beginOut.get("ok"))), "host assemble_begin failed: " + beginOut);
+            String uploadId = asStr(beginOut.get("upload_id"));
+            checkPlugin(uploadId.length() > 0, "host assemble_begin missing upload_id: " + beginOut);
+            int[] cuts = new int[]{0, 1234, 2500, uploadData.length};
+            for (int c = 1; c < cuts.length; c++) {
+                int off = cuts[c - 1];
+                int len = cuts[c] - off;
+                Map appendArgs = new java.util.LinkedHashMap();
+                appendArgs.put("action", "assemble_append");
+                appendArgs.put("upload_id", uploadId);
+                appendArgs.put("chunk", slice(uploadData, off, len));
+                Map appendOut = hostExec(host, appendArgs);
+                checkPlugin("1".equals(asStr(appendOut.get("ok"))), "host assemble_append failed: " + appendOut);
+                checkPlugin(String.valueOf(cuts[c]).equals(asStr(appendOut.get("received_bytes"))),
+                    "host assemble_append received_bytes mismatch: " + appendOut);
+            }
+            Object[] uploadHolder = new Object[1];
+            checkPlugin(host.equals(new Object[]{"take_upload", uploadId, uploadHolder}), "host take_upload rejected");
+            checkPlugin(uploadHolder[0] instanceof byte[] && java.util.Arrays.equals(uploadData, (byte[]) uploadHolder[0]),
+                "host take_upload bytes round-trip mismatch");
+            System.out.println("Verified JavaCodeExecHostPlugin probe, allowed_roots staging, and chunked upload round-trip");
+
+            // Stage JAR host via layer_exec and verify caching on second call
+            byte[] jarHostBytes = readAllBytes(jarHostClassFile.getAbsolutePath());
+            Map listLayerArgs = new java.util.LinkedHashMap();
+            listLayerArgs.put("action", "list_jars");
+            Map firstLayerOut = hostLayerExec(host, "java.code_exec.jar.host", jarHostBytes, listLayerArgs);
+            checkPlugin("1".equals(asStr(firstLayerOut.get("ok"))), "JAR host layer_exec first call failed: " + firstLayerOut);
+            checkPlugin("0".equals(asStr(firstLayerOut.get("layer_cache_hit"))),
+                "JAR host first layer_exec expected layer_cache_hit=0: " + firstLayerOut);
+            Map secondLayerOut = hostLayerExec(host, "java.code_exec.jar.host", jarHostBytes, listLayerArgs);
+            checkPlugin("1".equals(asStr(secondLayerOut.get("ok"))), "JAR host layer_exec second call failed: " + secondLayerOut);
+            checkPlugin("1".equals(asStr(secondLayerOut.get("layer_cache_hit"))),
+                "JAR host second layer_exec expected layer_cache_hit=1: " + secondLayerOut);
+            System.out.println("Verified JavaCodeExecHostPlugin layer_exec staging and caching");
+
+            // Compile harness test classes for JAR tests
+            Map sources = new java.util.LinkedHashMap();
+            sources.put("noone/test/JarProbe.java",
+                "package noone.test;\n" +
+                "public class JarProbe {\n" +
+                "    public String run() { return \"jar-ok\"; }\n" +
+                "    public static String add(int a, int b) { return String.valueOf(a + b); }\n" +
+                "    public static String join(String a, String b) { return a + \":\" + b; }\n" +
+                "}\n");
+            sources.put("noone/test/MainProbe.java",
+                "package noone.test;\n" +
+                "public class MainProbe {\n" +
+                "    public static void main(String[] args) {\n" +
+                "        Thread t = Thread.currentThread();\n" +
+                "        System.getProperties().put(\"noone.test.mainTccl\", t.getContextClassLoader());\n" +
+                "        System.getProperties().put(\"noone.test.mainThread\", t);\n" +
+                "        System.getProperties().put(\"noone.test.mainArgs\", args.length > 0 ? args[0] : \"\");\n" +
+                "        System.out.println(\"MainProbe-ran:\" + (args.length > 0 ? args[0] : \"\"));\n" +
+                "    }\n" +
+                "}\n");
+            sources.put("noone/test/ParentProbe.java",
+                "package noone.test;\n" +
+                "public class ParentProbe {\n" +
+                "    public static String greet() { return \"parent-ok\"; }\n" +
+                "    public String run() { return \"parent-run\"; }\n" +
+                "}\n");
+            sources.put("noone/test/ChildProbe.java",
+                "package noone.test;\n" +
+                "public class ChildProbe {\n" +
+                "    public String run() { return \"child-\" + ParentProbe.greet(); }\n" +
+                "}\n");
+            sources.put("noone/test/ParentUsingBytecode.java",
+                "package noone.test;\n" +
+                "public class ParentUsingBytecode {\n" +
+                "    public static String run() { return \"bc-\" + ParentProbe.greet(); }\n" +
+                "}\n");
+            sources.put("noone/test/ParentUsingRunner.java",
+                "package noone.test;\n" +
+                "public class ParentUsingRunner {\n" +
+                "    public String toString() { return \"runner-\" + ParentProbe.greet(); }\n" +
+                "}\n");
+            Map compiled = compileJavaSources(sources);
+
+            byte[] jarProbeClass = (byte[]) compiled.get("noone.test.JarProbe");
+            byte[] mainProbeClass = (byte[]) compiled.get("noone.test.MainProbe");
+            Map mainEntries = new java.util.LinkedHashMap();
+            mainEntries.put("noone/test/JarProbe.class", jarProbeClass);
+            mainEntries.put("noone/test/MainProbe.class", mainProbeClass);
+            byte[] mainJarBytes = buildJarBytes(mainEntries, "Manifest-Version: 1.0\r\nMain-Class: noone.test.MainProbe\r\n\r\n");
+
+            // Disk JAR load/unload preserves original file
+            java.io.File diskJar = new java.io.File(System.getProperty("java.io.tmpdir", "."), "noone-harness-disk-" + System.nanoTime() + ".jar");
+            java.io.FileOutputStream dfos = new java.io.FileOutputStream(diskJar);
+            try {
+                dfos.write(mainJarBytes);
+            } finally {
+                dfos.close();
+            }
+            try {
+                Map loadDiskArgs = new java.util.LinkedHashMap();
+                loadDiskArgs.put("action", "load_disk");
+                loadDiskArgs.put("path", diskJar.getAbsolutePath());
+                loadDiskArgs.put("label", "disk-main");
+                Map loadDiskOut = hostLayerExec(host, "java.code_exec.jar.host", null, loadDiskArgs);
+                checkPlugin("1".equals(asStr(loadDiskOut.get("ok"))) && "disk".equals(asStr(loadDiskOut.get("mode"))),
+                    "JAR host load_disk failed: " + loadDiskOut);
+                String diskJarId = asStr(loadDiskOut.get("jar_id"));
+                checkPlugin(diskJarId.length() > 0, "JAR host load_disk missing jar_id: " + loadDiskOut);
+
+                // Export classpath JAR chunk while valid
+                Map exportArgs = new java.util.LinkedHashMap();
+                exportArgs.put("action", "export_classpath_jar");
+                exportArgs.put("jar_id", diskJarId);
+                exportArgs.put("offset", "0");
+                exportArgs.put("max_bytes", "262144");
+                Map exportOut = hostLayerExec(host, "java.code_exec.jar.host", null, exportArgs);
+                checkPlugin("1".equals(asStr(exportOut.get("ok"))) && "1".equals(asStr(exportOut.get("eof")))
+                    && java.util.Arrays.equals(mainJarBytes, (byte[]) exportOut.get("chunk")),
+                    "JAR host export_classpath_jar failed: " + exportOut);
+
+                // Tamper disk JAR -> resolve_parent_loader & export_classpath_jar must return jar_digest_mismatch
+                java.io.FileOutputStream tfos = new java.io.FileOutputStream(diskJar);
+                try {
+                    tfos.write(mainJarBytes);
+                    tfos.write(new byte[]{1, 2, 3});
+                } finally {
+                    tfos.close();
+                }
+                Map tamperExportOut = hostLayerExec(host, "java.code_exec.jar.host", null, exportArgs);
+                checkPlugin("0".equals(asStr(tamperExportOut.get("ok"))) && "jar_digest_mismatch".equals(asStr(tamperExportOut.get("error_code"))),
+                    "JAR host tampered export_classpath_jar expected jar_digest_mismatch: " + tamperExportOut);
+                Object[] badLoader = new Object[1];
+                Object[] badErr = new Object[1];
+                boolean resolvedTampered = host.equals(new Object[]{"resolve_parent_loader", "jar", diskJarId, badLoader, badErr});
+                checkPlugin(!resolvedTampered && badErr[0] != null && String.valueOf(badErr[0]).startsWith("jar_digest_mismatch:"),
+                    "Host resolve_parent_loader expected jar_digest_mismatch for tampered disk JAR: " + badErr[0]);
+
+                Map unloadDiskArgs = new java.util.LinkedHashMap();
+                unloadDiskArgs.put("action", "unload");
+                unloadDiskArgs.put("jar_id", diskJarId);
+                unloadDiskArgs.put("force", "0");
+                Map unloadDiskOut = hostLayerExec(host, "java.code_exec.jar.host", null, unloadDiskArgs);
+                checkPlugin("1".equals(asStr(unloadDiskOut.get("ok"))) && "1".equals(asStr(unloadDiskOut.get("unloaded"))),
+                    "JAR host unload disk failed: " + unloadDiskOut);
+                checkPlugin(diskJar.isFile() && diskJar.length() == mainJarBytes.length + 3,
+                    "JAR host unload disk did not preserve original file");
+            } finally {
+                diskJar.delete();
+            }
+
+            // ZIP-bomb guard: single entry > 4 MiB uncompressed with compression ratio > 100
+            ByteArrayOutputStream bombBos = new ByteArrayOutputStream();
+            java.util.zip.ZipOutputStream bombZos = new java.util.zip.ZipOutputStream(bombBos);
+            try {
+                java.util.zip.ZipEntry be = new java.util.zip.ZipEntry("payload.bin");
+                bombZos.putNextEntry(be);
+                byte[] zeros = new byte[65536];
+                for (int i = 0; i < 80; i++) bombZos.write(zeros); // 5 MiB zeros
+                bombZos.closeEntry();
+            } finally {
+                bombZos.close();
+            }
+            Map bombArgs = new java.util.LinkedHashMap();
+            bombArgs.put("action", "load_memory");
+            bombArgs.put("jar_bytes", bombBos.toByteArray());
+            bombArgs.put("label", "zip-bomb.jar");
+            Map bombOut = hostLayerExec(host, "java.code_exec.jar.host", null, bombArgs);
+            checkPlugin("0".equals(asStr(bombOut.get("ok")))
+                && "zip_bomb_detected".equals(asStr(bombOut.get("error_code"))),
+                "JAR host ZIP-bomb expected zip_bomb_detected: " + bombOut);
+
+            // Memory JAR load + list_classes + describe + invoke typed args + run_main TCCL restore
+            Map loadMemArgs = new java.util.LinkedHashMap();
+            loadMemArgs.put("action", "load_memory");
+            loadMemArgs.put("jar_bytes", mainJarBytes);
+            loadMemArgs.put("label", "mem-main");
+            Map loadMemOut = hostLayerExec(host, "java.code_exec.jar.host", null, loadMemArgs);
+            checkPlugin("1".equals(asStr(loadMemOut.get("ok"))) && "memory".equals(asStr(loadMemOut.get("mode"))),
+                "JAR host load_memory failed: " + loadMemOut);
+            String memJarId = asStr(loadMemOut.get("jar_id"));
+            checkPlugin(memJarId.length() > 0, "JAR host load_memory missing jar_id: " + loadMemOut);
+
+            Map listClassesArgs = new java.util.LinkedHashMap();
+            listClassesArgs.put("action", "list_classes");
+            listClassesArgs.put("jar_id", memJarId);
+            listClassesArgs.put("limit", "50");
+            listClassesArgs.put("include_resources", "1");
+            Map listClassesOut = hostLayerExec(host, "java.code_exec.jar.host", null, listClassesArgs);
+            checkPlugin("1".equals(asStr(listClassesOut.get("ok"))), "JAR host list_classes failed: " + listClassesOut);
+            List classesList = (List) listClassesOut.get("classes");
+            checkPlugin(classesList != null && classesList.contains("noone.test.JarProbe") && classesList.contains("noone.test.MainProbe"),
+                "JAR host list_classes missing test classes: " + listClassesOut);
+
+            Map describeArgs = new java.util.LinkedHashMap();
+            describeArgs.put("action", "describe");
+            describeArgs.put("jar_id", memJarId);
+            describeArgs.put("class_name", "noone.test.JarProbe");
+            Map describeOut = hostLayerExec(host, "java.code_exec.jar.host", null, describeArgs);
+            checkPlugin("1".equals(asStr(describeOut.get("ok"))) && "class".equals(asStr(describeOut.get("kind"))),
+                "JAR host describe failed: " + describeOut);
+            int describedMajor = Integer.parseInt(asStr(describeOut.get("class_major")).trim());
+            checkPlugin(describedMajor >= 49, "JAR host describe unexpected class_major: " + describeOut);
+            List describedMethods = (List) describeOut.get("methods");
+            boolean sawAddMethod = false;
+            if (describedMethods != null) {
+                for (int i = 0; i < describedMethods.size(); i++) {
+                    if (String.valueOf(describedMethods.get(i)).indexOf("add") >= 0) sawAddMethod = true;
+                }
+            }
+            checkPlugin(sawAddMethod, "JAR host describe missing add method: " + describeOut);
+
+            List typedAddArgs = new java.util.ArrayList();
+            typedAddArgs.add("7".getBytes("UTF-8"));
+            typedAddArgs.add("5".getBytes("UTF-8"));
+            Map invokeAddArgs = new java.util.LinkedHashMap();
+            invokeAddArgs.put("action", "invoke");
+            invokeAddArgs.put("jar_id", memJarId);
+            invokeAddArgs.put("class_name", "noone.test.JarProbe");
+            invokeAddArgs.put("method", "add");
+            invokeAddArgs.put("invoke_args", typedAddArgs);
+            invokeAddArgs.put("timeout_ms", "5000");
+            Map invokeAddOut = hostLayerExec(host, "java.code_exec.jar.host", null, invokeAddArgs);
+            checkPlugin("1".equals(asStr(invokeAddOut.get("ok"))) && "12".equals(asStr(invokeAddOut.get("result"))),
+                "JAR host typed invoke_args (byte[] elements) failed: " + invokeAddOut);
+
+            List typedJoinArgs = new java.util.ArrayList();
+            typedJoinArgs.add("left".getBytes("UTF-8"));
+            typedJoinArgs.add("right".getBytes("UTF-8"));
+            Map invokeJoinArgs = new java.util.LinkedHashMap();
+            invokeJoinArgs.put("action", "invoke");
+            invokeJoinArgs.put("jar_id", memJarId);
+            invokeJoinArgs.put("class_name", "noone.test.JarProbe");
+            invokeJoinArgs.put("method", "join");
+            invokeJoinArgs.put("invoke_args", typedJoinArgs);
+            invokeJoinArgs.put("timeout_ms", "5000");
+            Map invokeJoinOut = hostLayerExec(host, "java.code_exec.jar.host", null, invokeJoinArgs);
+            checkPlugin("1".equals(asStr(invokeJoinOut.get("ok"))) && "left:right".equals(asStr(invokeJoinOut.get("result"))),
+                "JAR host string invoke_args (byte[] elements) failed: " + invokeJoinOut);
+
+            System.getProperties().remove("noone.test.mainTccl");
+            System.getProperties().remove("noone.test.mainThread");
+            System.getProperties().remove("noone.test.mainArgs");
+            ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
+            SentinelClassLoader sentinelLoader = new SentinelClassLoader(prevTccl);
+            Object capturedMainTccl = null;
+            Object capturedMainThread = null;
+            Object capturedMainArgs = null;
+            try {
+                Thread.currentThread().setContextClassLoader(sentinelLoader);
+                List mainInvokeArgs = new java.util.ArrayList();
+                mainInvokeArgs.add("arg-one".getBytes("UTF-8"));
+                Map runMainArgs = new java.util.LinkedHashMap();
+                runMainArgs.put("action", "run_main");
+                runMainArgs.put("jar_id", memJarId);
+                runMainArgs.put("invoke_args", mainInvokeArgs);
+                runMainArgs.put("timeout_ms", "5000");
+                Map runMainOut = hostLayerExec(host, "java.code_exec.jar.host", null, runMainArgs);
+                checkPlugin("1".equals(asStr(runMainOut.get("ok"))), "JAR host run_main failed: " + runMainOut);
+                capturedMainTccl = System.getProperties().get("noone.test.mainTccl");
+                capturedMainThread = System.getProperties().get("noone.test.mainThread");
+                capturedMainArgs = System.getProperties().get("noone.test.mainArgs");
+            } finally {
+                Thread.currentThread().setContextClassLoader(prevTccl);
+                System.getProperties().remove("noone.test.mainTccl");
+                System.getProperties().remove("noone.test.mainThread");
+                System.getProperties().remove("noone.test.mainArgs");
+            }
+            checkPlugin(capturedMainTccl instanceof ClassLoader && capturedMainTccl != sentinelLoader && capturedMainTccl != prevTccl,
+                "JAR host run_main did not switch TCCL to JAR loader: " + capturedMainTccl);
+            checkPlugin(capturedMainThread instanceof Thread, "JAR host run_main missing captured worker thread");
+            ClassLoader restoredTccl = ((Thread) capturedMainThread).getContextClassLoader();
+            checkPlugin(restoredTccl == sentinelLoader,
+                "JAR host run_main did not restore TCCL after return: got=" + restoredTccl + " want=" + sentinelLoader);
+            checkPlugin("arg-one".equals(String.valueOf(capturedMainArgs)),
+                "JAR host run_main args mismatch: " + capturedMainArgs);
+            System.out.println("Verified JavaCodeExecJarHostPlugin memory JAR load, inspect, typed invoke, and run_main TCCL restore");
+
+            // Multi-Release JAR resolution across JDK 8 and JDK 9+
+            byte[] mrBase = buildMinimalClassBytes("noone/test/MrProbe", 49, "ver", "v8", 0);
+            byte[] mrVersion9 = buildMinimalClassBytes("noone/test/MrProbe", 49, "ver", "v9+", 0);
+            Map mrEntries = new java.util.LinkedHashMap();
+            mrEntries.put("noone/test/MrProbe.class", mrBase);
+            mrEntries.put("META-INF/versions/9/noone/test/MrProbe.class", mrVersion9);
+            byte[] mrJarBytes = buildJarBytes(mrEntries, "Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n");
+            Map mrLoadArgs = new java.util.LinkedHashMap();
+            mrLoadArgs.put("action", "load_memory");
+            mrLoadArgs.put("jar_bytes", mrJarBytes);
+            mrLoadArgs.put("label", "mr-probe");
+            Map mrLoadOut = hostLayerExec(host, "java.code_exec.jar.host", null, mrLoadArgs);
+            checkPlugin("1".equals(asStr(mrLoadOut.get("ok"))) && "1".equals(asStr(mrLoadOut.get("multi_release"))),
+                "JAR host Multi-Release load failed: " + mrLoadOut);
+            String mrJarId = asStr(mrLoadOut.get("jar_id"));
+            Map mrInvokeArgs = new java.util.LinkedHashMap();
+            mrInvokeArgs.put("action", "invoke");
+            mrInvokeArgs.put("jar_id", mrJarId);
+            mrInvokeArgs.put("class_name", "noone.test.MrProbe");
+            mrInvokeArgs.put("method", "ver");
+            mrInvokeArgs.put("timeout_ms", "5000");
+            Map mrInvokeOut = hostLayerExec(host, "java.code_exec.jar.host", null, mrInvokeArgs);
+            String expectedMr = classMajor < 53 ? "v8" : "v9+";
+            checkPlugin("1".equals(asStr(mrInvokeOut.get("ok"))) && expectedMr.equals(asStr(mrInvokeOut.get("result"))),
+                "JAR host Multi-Release expected " + expectedMr + " on class_major=" + classMajor + ": " + mrInvokeOut);
+            Map mrUnloadArgs = new java.util.LinkedHashMap();
+            mrUnloadArgs.put("action", "unload");
+            mrUnloadArgs.put("jar_id", mrJarId);
+            mrUnloadArgs.put("force", "0");
+            checkPlugin("1".equals(asStr(hostLayerExec(host, "java.code_exec.jar.host", null, mrUnloadArgs).get("ok"))),
+                "JAR host Multi-Release unload failed");
+            System.out.println("Verified JavaCodeExecJarHostPlugin Multi-Release JAR resolution (" + expectedMr + ")");
+
+            // ZIP-slip rejection
+            Map slipEntries = new java.util.LinkedHashMap();
+            slipEntries.put("../evil.class", compiled.get("noone.test.JarProbe"));
+            byte[] slipJarBytes = buildJarBytes(slipEntries, "Manifest-Version: 1.0\r\n\r\n");
+            Map slipLoadArgs = new java.util.LinkedHashMap();
+            slipLoadArgs.put("action", "load_memory");
+            slipLoadArgs.put("jar_bytes", slipJarBytes);
+            slipLoadArgs.put("label", "zip-slip");
+            Map slipLoadOut = hostLayerExec(host, "java.code_exec.jar.host", null, slipLoadArgs);
+            checkPlugin("0".equals(asStr(slipLoadOut.get("ok"))) && "zip_slip_detected".equals(asStr(slipLoadOut.get("error_code"))),
+                "JAR host expected zip_slip_detected: " + slipLoadOut);
+            System.out.println("Verified JavaCodeExecJarHostPlugin ZIP-slip rejection");
+
+            // Parent JAR dependency chain + host-bound BytecodeLoader/Runner parent_kind=jar
+            Map parentEntries = new java.util.LinkedHashMap();
+            parentEntries.put("noone/test/ParentProbe.class", compiled.get("noone.test.ParentProbe"));
+            byte[] parentJarBytes = buildJarBytes(parentEntries, "Manifest-Version: 1.0\r\n\r\n");
+            Map childEntries = new java.util.LinkedHashMap();
+            childEntries.put("noone/test/ChildProbe.class", compiled.get("noone.test.ChildProbe"));
+            byte[] childJarBytes = buildJarBytes(childEntries, "Manifest-Version: 1.0\r\n\r\n");
+
+            Map parentLoadArgs = new java.util.LinkedHashMap();
+            parentLoadArgs.put("action", "load_memory");
+            parentLoadArgs.put("jar_bytes", parentJarBytes);
+            parentLoadArgs.put("label", "parent-probe");
+            Map parentLoadOut = hostLayerExec(host, "java.code_exec.jar.host", null, parentLoadArgs);
+            checkPlugin("1".equals(asStr(parentLoadOut.get("ok"))), "JAR host parent load failed: " + parentLoadOut);
+            String parentJarId = asStr(parentLoadOut.get("jar_id"));
+            Map childLoadArgs = new java.util.LinkedHashMap();
+            childLoadArgs.put("action", "load_memory");
+            childLoadArgs.put("jar_bytes", childJarBytes);
+            childLoadArgs.put("label", "child-probe");
+            childLoadArgs.put("parent_kind", "jar");
+            childLoadArgs.put("parent_jar_id", parentJarId);
+            Map childLoadOut = hostLayerExec(host, "java.code_exec.jar.host", null, childLoadArgs);
+            checkPlugin("1".equals(asStr(childLoadOut.get("ok")))
+                && "jar".equals(asStr(childLoadOut.get("parent_kind")))
+                && parentJarId.equals(asStr(childLoadOut.get("parent_jar_id"))),
+                "JAR host child load with parent jar failed: " + childLoadOut);
+            String childJarId = asStr(childLoadOut.get("jar_id"));
+            Map childInvokeArgs = new java.util.LinkedHashMap();
+            childInvokeArgs.put("action", "invoke");
+            childInvokeArgs.put("jar_id", childJarId);
+            childInvokeArgs.put("class_name", "noone.test.ChildProbe");
+            childInvokeArgs.put("method", "run");
+            childInvokeArgs.put("timeout_ms", "5000");
+            Map childInvokeOut = hostLayerExec(host, "java.code_exec.jar.host", null, childInvokeArgs);
+            checkPlugin("1".equals(asStr(childInvokeOut.get("ok"))) && "child-parent-ok".equals(asStr(childInvokeOut.get("result"))),
+                "JAR host child invocation with parent jar failed: " + childInvokeOut);
+
+            byte[] bytecodePluginBytes = readAllBytes(bytecodePluginPath);
+            Map bytecodeLayerArgs = new java.util.LinkedHashMap();
+            bytecodeLayerArgs.put("action", "invoke");
+            bytecodeLayerArgs.put("class_bytes", compiled.get("noone.test.ParentUsingBytecode"));
+            bytecodeLayerArgs.put("class_name", "noone.test.ParentUsingBytecode");
+            bytecodeLayerArgs.put("method", "run");
+            bytecodeLayerArgs.put("parent_kind", "jar");
+            bytecodeLayerArgs.put("parent_jar_id", parentJarId);
+            Map bytecodeLayerOut = hostLayerExec(host, "java.bytecode", bytecodePluginBytes, bytecodeLayerArgs);
+            checkPlugin("1".equals(asStr(bytecodeLayerOut.get("ok")))
+                && "bc-parent-ok".equals(asStr(bytecodeLayerOut.get("result")))
+                && "jar".equals(asStr(bytecodeLayerOut.get("parent_kind"))),
+                "Host-bound BytecodeLoaderPlugin parent_kind=jar failed: " + bytecodeLayerOut);
+
+            java.io.File runnerClassFile = new java.io.File(codeExecDir, "JavaCodeExecRunnerPlugin.class");
+            if (!runnerClassFile.isFile()) {
+                throw new RuntimeException("missing JavaCodeExecRunnerPlugin.class under " + codeExecDir);
+            }
+            byte[] runnerPluginBytes = readAllBytes(runnerClassFile.getAbsolutePath());
+            Map runnerLayerArgs = new java.util.LinkedHashMap();
+            runnerLayerArgs.put("action", "run_snippet");
+            runnerLayerArgs.put("main_class", "noone.test.ParentUsingRunner");
+            runnerLayerArgs.put("mode", "class");
+            runnerLayerArgs.put("class_count", "1");
+            runnerLayerArgs.put("class_name_0", "noone.test.ParentUsingRunner");
+            runnerLayerArgs.put("class_bytes_0", compiled.get("noone.test.ParentUsingRunner"));
+            runnerLayerArgs.put("parent_kind", "jar");
+            runnerLayerArgs.put("parent_jar_id", parentJarId);
+            runnerLayerArgs.put("timeout_ms", "5000");
+            Map runnerLayerOut = hostLayerExec(host, "java.code_exec.snippet.runner", runnerPluginBytes, runnerLayerArgs);
+            checkPlugin("1".equals(asStr(runnerLayerOut.get("ok")))
+                && "runner-parent-ok".equals(asStr(runnerLayerOut.get("result")))
+                && "jar".equals(asStr(runnerLayerOut.get("parent_kind"))),
+                "Host-bound JavaCodeExecRunnerPlugin parent_kind=jar failed: " + runnerLayerOut);
+
+            Map unloadParentBlockedArgs = new java.util.LinkedHashMap();
+            unloadParentBlockedArgs.put("action", "unload");
+            unloadParentBlockedArgs.put("jar_id", parentJarId);
+            unloadParentBlockedArgs.put("force", "0");
+            Map unloadParentBlockedOut = hostLayerExec(host, "java.code_exec.jar.host", null, unloadParentBlockedArgs);
+            checkPlugin("0".equals(asStr(unloadParentBlockedOut.get("ok")))
+                && "handle_in_use".equals(asStr(unloadParentBlockedOut.get("error_code"))),
+                "JAR host unload parent without force expected handle_in_use: " + unloadParentBlockedOut);
+            Map unloadParentForceArgs = new java.util.LinkedHashMap();
+            unloadParentForceArgs.put("action", "unload");
+            unloadParentForceArgs.put("jar_id", parentJarId);
+            unloadParentForceArgs.put("force", "1");
+            Map unloadParentForceOut = hostLayerExec(host, "java.code_exec.jar.host", null, unloadParentForceArgs);
+            checkPlugin("1".equals(asStr(unloadParentForceOut.get("ok")))
+                && "1".equals(asStr(unloadParentForceOut.get("unloaded"))),
+                "JAR host unload parent with force failed: " + unloadParentForceOut);
+            Map unloadChildArgs = new java.util.LinkedHashMap();
+            unloadChildArgs.put("action", "unload");
+            unloadChildArgs.put("jar_id", childJarId);
+            unloadChildArgs.put("force", "0");
+            checkPlugin("1".equals(asStr(hostLayerExec(host, "java.code_exec.jar.host", null, unloadChildArgs).get("ok"))),
+                "JAR host unload child failed");
+            Map unloadMemArgs = new java.util.LinkedHashMap();
+            unloadMemArgs.put("action", "unload");
+            unloadMemArgs.put("jar_id", memJarId);
+            unloadMemArgs.put("force", "0");
+            checkPlugin("1".equals(asStr(hostLayerExec(host, "java.code_exec.jar.host", null, unloadMemArgs).get("ok"))),
+                "JAR host unload memory main failed");
+            System.out.println("Verified JavaCodeExecJarHostPlugin parent JAR chaining, handle_in_use force unload, and layer classpath binding");
+
+            // JNA adapter checks (Java 6+ / class_major >= 50 and matching slim JNA JAR)
+            String normOs = normalizeOsName();
+            String normArch = normalizeArchName();
+            String bits = detectBitsValue();
+            if (classMajor >= 50) {
+                String jnaPlatform = jnaPlatformId(normOs, normArch);
+                java.io.File jnaJarFile = jnaPlatform == null ? null : new java.io.File(new java.io.File(codeExecDir, "jna"), "jna-" + jnaPlatform + ".jar");
+                java.io.File jnaClassFile = new java.io.File(codeExecDir, "JavaCodeExecJnaAdapterPlugin.class");
+                if (jnaJarFile == null || !jnaJarFile.isFile() || !jnaClassFile.isFile()) {
+                    System.out.println("Skipped JavaCodeExecJnaAdapterPlugin checks: no matching slim JNA JAR for " + normOs + "/" + normArch);
+                } else {
+                    byte[] jnaClassBytes = readAllBytes(jnaClassFile.getAbsolutePath());
+                    byte[] jnaJarBytes = readAllBytes(jnaJarFile.getAbsolutePath());
+                    java.io.File jnaStageDir = new java.io.File(System.getProperty("java.io.tmpdir", "."), "noone-jna-stage-" + System.nanoTime());
+                    if (!jnaStageDir.mkdirs()) throw new RuntimeException("cannot create JNA staging dir: " + jnaStageDir);
+                    try {
+                        Map installArgs = new java.util.LinkedHashMap();
+                        installArgs.put("action", "install");
+                        installArgs.put("platform_id", jnaPlatform);
+                        installArgs.put("staging_dir", jnaStageDir.getAbsolutePath());
+                        if (jnaJarBytes.length <= 262144) {
+                            installArgs.put("jna_jar_bytes", jnaJarBytes);
+                        } else {
+                            installArgs.put("upload_id", hostAssembleUpload(host, "jna", jnaJarBytes));
+                        }
+                        Map installOut = hostLayerExec(host, "java.code_exec.jna.adapter", jnaClassBytes, installArgs);
+                        checkPlugin("1".equals(asStr(installOut.get("ok"))) && "1".equals(asStr(installOut.get("installed"))),
+                            "JNA adapter install failed: " + installOut);
+                        String extractDir = asStr(installOut.get("extract_dir"));
+                        checkPlugin(extractDir.length() > 0 && new java.io.File(extractDir).isDirectory(),
+                            "JNA adapter install missing extract_dir: " + installOut);
+
+                        String libraryName = "windows".equals(normOs) ? "msvcrt" : "c";
+                        Map loadLibArgs = new java.util.LinkedHashMap();
+                        loadLibArgs.put("action", "load_library");
+                        loadLibArgs.put("library", libraryName);
+                        Map loadLibOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, loadLibArgs);
+                        checkPlugin("1".equals(asStr(loadLibOut.get("ok"))) && asStr(loadLibOut.get("lib_id")).length() > 0,
+                            "JNA adapter load_library failed: " + loadLibOut);
+                        String libId = asStr(loadLibOut.get("lib_id"));
+
+                        Map getFnArgs = new java.util.LinkedHashMap();
+                        getFnArgs.put("action", "get_function");
+                        getFnArgs.put("lib_id", libId);
+                        getFnArgs.put("symbol", "strlen");
+                        Map getFnOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, getFnArgs);
+                        checkPlugin("1".equals(asStr(getFnOut.get("ok"))) && asStr(getFnOut.get("fn_id")).length() > 0,
+                            "JNA adapter get_function failed: " + getFnOut);
+                        String fnId = asStr(getFnOut.get("fn_id"));
+
+                        List nativeArgs = new java.util.ArrayList();
+                        Map strlenArg = new java.util.LinkedHashMap();
+                        strlenArg.put("type", "string");
+                        strlenArg.put("value", "hello");
+                        nativeArgs.add(strlenArg);
+                        Map invokeArgs = new java.util.LinkedHashMap();
+                        invokeArgs.put("action", "invoke");
+                        invokeArgs.put("fn_id", fnId);
+                        invokeArgs.put("return_type", "64".equals(bits) ? "int64" : "int32");
+                        invokeArgs.put("native_args", nativeArgs);
+                        Map invokeOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, invokeArgs);
+                        checkPlugin("1".equals(asStr(invokeOut.get("ok"))) && "5".equals(asStr(invokeOut.get("result"))),
+                            "JNA adapter strlen invoke failed: " + invokeOut);
+
+                        Map allocArgs = new java.util.LinkedHashMap();
+                        allocArgs.put("action", "alloc");
+                        allocArgs.put("size", "16");
+                        Map allocOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, allocArgs);
+                        checkPlugin("1".equals(asStr(allocOut.get("ok"))) && asStr(allocOut.get("mem_id")).length() > 0,
+                            "JNA adapter alloc failed: " + allocOut);
+                        String memId = asStr(allocOut.get("mem_id"));
+
+                        Map writeMemArgs = new java.util.LinkedHashMap();
+                        writeMemArgs.put("action", "write_memory");
+                        writeMemArgs.put("mem_id", memId);
+                        writeMemArgs.put("hex", "68656c6c6f");
+                        Map writeMemOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, writeMemArgs);
+                        checkPlugin("1".equals(asStr(writeMemOut.get("ok"))) && "5".equals(asStr(writeMemOut.get("written"))),
+                            "JNA adapter write_memory failed: " + writeMemOut);
+
+                        Map readMemArgs = new java.util.LinkedHashMap();
+                        readMemArgs.put("action", "read_memory");
+                        readMemArgs.put("mem_id", memId);
+                        readMemArgs.put("length", "5");
+                        Map readMemOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, readMemArgs);
+                        checkPlugin("1".equals(asStr(readMemOut.get("ok"))) && "68656c6c6f".equals(asStr(readMemOut.get("hex"))),
+                            "JNA adapter read_memory failed: " + readMemOut);
+
+                        Map allocStrArgs = new java.util.LinkedHashMap();
+                        allocStrArgs.put("action", "alloc_string");
+                        allocStrArgs.put("value", "jna-str");
+                        Map allocStrOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, allocStrArgs);
+                        checkPlugin("1".equals(asStr(allocStrOut.get("ok"))) && asStr(allocStrOut.get("str_id")).length() > 0,
+                            "JNA adapter alloc_string failed: " + allocStrOut);
+                        String strId = asStr(allocStrOut.get("str_id"));
+
+                        Map readStrArgs = new java.util.LinkedHashMap();
+                        readStrArgs.put("action", "read_string");
+                        readStrArgs.put("str_id", strId);
+                        Map readStrOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, readStrArgs);
+                        checkPlugin("1".equals(asStr(readStrOut.get("ok"))) && "jna-str".equals(asStr(readStrOut.get("value"))),
+                            "JNA adapter read_string failed: " + readStrOut);
+
+                        Map freeArgs = new java.util.LinkedHashMap();
+                        freeArgs.put("action", "free");
+                        freeArgs.put("mem_id", memId);
+                        Map freeOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, freeArgs);
+                        checkPlugin("1".equals(asStr(freeOut.get("ok"))) && memId.equals(asStr(freeOut.get("freed"))),
+                            "JNA adapter free(mem_id) failed: " + freeOut);
+                        Map freeStrArgs = new java.util.LinkedHashMap();
+                        freeStrArgs.put("action", "free");
+                        freeStrArgs.put("str_id", strId);
+                        Map freeStrOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, freeStrArgs);
+                        checkPlugin("1".equals(asStr(freeStrOut.get("ok"))), "JNA adapter free(str_id) failed: " + freeStrOut);
+
+                        // JNA already_installed cross-staging_dir guard & upload drain
+                        java.io.File jnaOtherDir = new java.io.File(System.getProperty("java.io.tmpdir", "."), "noone-jna-other-" + System.nanoTime());
+                        if (!jnaOtherDir.mkdirs()) throw new RuntimeException("cannot create second JNA staging dir: " + jnaOtherDir);
+                        try {
+                            String dummyUploadId = hostAssembleUpload(host, "jna", new byte[16]);
+                            Map crossInstallArgs = new java.util.LinkedHashMap();
+                            crossInstallArgs.put("action", "install");
+                            crossInstallArgs.put("upload_id", dummyUploadId);
+                            crossInstallArgs.put("staging_dir", jnaOtherDir.getAbsolutePath());
+                            Map crossInstallOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, crossInstallArgs);
+                            checkPlugin("0".equals(asStr(crossInstallOut.get("ok")))
+                                && "handle_in_use".equals(asStr(crossInstallOut.get("error_code")))
+                                && crossInstallOut.get("extract_dir") == null,
+                                "JNA already_installed cross-staging_dir expected handle_in_use without extract_dir: " + crossInstallOut);
+                            Map statusUploadArgs = new java.util.LinkedHashMap();
+                            statusUploadArgs.put("action", "assemble_status");
+                            statusUploadArgs.put("upload_id", dummyUploadId);
+                            Map statusUploadOut = hostExec(host, statusUploadArgs);
+                            checkPlugin("0".equals(asStr(statusUploadOut.get("ok")))
+                                && "handle_not_found".equals(asStr(statusUploadOut.get("error_code"))),
+                                "JNA already_installed did not drain upload_id: " + statusUploadOut);
+                        } finally {
+                            deleteTree(jnaOtherDir);
+                        }
+
+                        // JNA cumulative 64 MiB allocation cap & free recovery
+                        List capHandles = new java.util.ArrayList();
+                        try {
+                            for (int ai = 0; ai < 4; ai++) {
+                                Map a16 = new java.util.LinkedHashMap();
+                                a16.put("action", "alloc");
+                                a16.put("size", "16777216");
+                                Map a16Out = hostLayerExec(host, "java.code_exec.jna.adapter", null, a16);
+                                checkPlugin("1".equals(asStr(a16Out.get("ok"))) && asStr(a16Out.get("mem_id")).length() > 0,
+                                    "JNA 16 MiB alloc #" + ai + " failed: " + a16Out);
+                                capHandles.add(asStr(a16Out.get("mem_id")));
+                            }
+                            Map overCap = new java.util.LinkedHashMap();
+                            overCap.put("action", "alloc");
+                            overCap.put("size", "1024");
+                            Map overCapOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, overCap);
+                            checkPlugin("0".equals(asStr(overCapOut.get("ok")))
+                                && "allocation_limit_exceeded".equals(asStr(overCapOut.get("error_code"))),
+                                "JNA cumulative >64 MiB expected allocation_limit_exceeded: " + overCapOut);
+                            Map freeFirst = new java.util.LinkedHashMap();
+                            freeFirst.put("action", "free");
+                            freeFirst.put("mem_id", String.valueOf(capHandles.remove(0)));
+                            checkPlugin("1".equals(asStr(hostLayerExec(host, "java.code_exec.jna.adapter", null, freeFirst).get("ok"))),
+                                "JNA free first 16 MiB failed");
+                            Map smallAfterFree = new java.util.LinkedHashMap();
+                            smallAfterFree.put("action", "alloc");
+                            smallAfterFree.put("size", "1024");
+                            Map smallAfterFreeOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, smallAfterFree);
+                            checkPlugin("1".equals(asStr(smallAfterFreeOut.get("ok"))) && asStr(smallAfterFreeOut.get("mem_id")).length() > 0,
+                                "JNA alloc after free failed: " + smallAfterFreeOut);
+                            capHandles.add(asStr(smallAfterFreeOut.get("mem_id")));
+                        } finally {
+                            for (int fi = 0; fi < capHandles.size(); fi++) {
+                                Map fOne = new java.util.LinkedHashMap();
+                                fOne.put("action", "free");
+                                fOne.put("mem_id", String.valueOf(capHandles.get(fi)));
+                                hostLayerExec(host, "java.code_exec.jna.adapter", null, fOne);
+                            }
+                        }
+
+                        // JNA double arg & NTLV-safe String return serialization (floor(3.75) == 3.0 / 0x4008000000000000)
+                        String mathLibName = "windows".equals(normOs) ? "msvcrt" : "m";
+                        Map mathLibArgs = new java.util.LinkedHashMap();
+                        mathLibArgs.put("action", "load_library");
+                        mathLibArgs.put("library", mathLibName);
+                        Map mathLibOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, mathLibArgs);
+                        boolean separateMathLib = false;
+                        String mathLibId = libId;
+                        if ("1".equals(asStr(mathLibOut.get("ok"))) && asStr(mathLibOut.get("lib_id")).length() > 0) {
+                            mathLibId = asStr(mathLibOut.get("lib_id"));
+                            separateMathLib = !mathLibId.equals(libId);
+                        }
+                        try {
+                            Map floorFnArgs = new java.util.LinkedHashMap();
+                            floorFnArgs.put("action", "get_function");
+                            floorFnArgs.put("lib_id", mathLibId);
+                            floorFnArgs.put("symbol", "floor");
+                            Map floorFnOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, floorFnArgs);
+                            checkPlugin("1".equals(asStr(floorFnOut.get("ok"))) && asStr(floorFnOut.get("fn_id")).length() > 0,
+                                "JNA get_function(floor) failed: " + floorFnOut);
+                            List floorArgs = new java.util.ArrayList();
+                            Map dblArg = new java.util.LinkedHashMap();
+                            dblArg.put("type", "double");
+                            dblArg.put("value", "3.75");
+                            floorArgs.add(dblArg);
+                            Map floorInvoke = new java.util.LinkedHashMap();
+                            floorInvoke.put("action", "invoke");
+                            floorInvoke.put("fn_id", asStr(floorFnOut.get("fn_id")));
+                            floorInvoke.put("return_type", "double");
+                            floorInvoke.put("native_args", floorArgs);
+                            Map floorOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, floorInvoke);
+                            checkPlugin("1".equals(asStr(floorOut.get("ok")))
+                                && floorOut.get("result") instanceof String
+                                && asStr(floorOut.get("result")).startsWith("3.0")
+                                && "0x4008000000000000".equalsIgnoreCase(asStr(floorOut.get("result_hex"))),
+                                "JNA double floor(3.75) mismatch: " + floorOut);
+                        } finally {
+                            if (separateMathLib) {
+                                Map relMath = new java.util.LinkedHashMap();
+                                relMath.put("action", "release_library");
+                                relMath.put("lib_id", mathLibId);
+                                hostLayerExec(host, "java.code_exec.jna.adapter", null, relMath);
+                            }
+                        }
+
+                        // Host exec_consumer 4-element toolsCtx ABI (positive lease + auto-reclaim, negative abi_mismatch)
+                        Map consumerSources = new java.util.LinkedHashMap();
+                        consumerSources.put("GoodConsumer.java",
+                            "import java.util.LinkedHashMap;\n" +
+                            "import java.util.Map;\n" +
+                            "public class GoodConsumer {\n" +
+                            "  public boolean equals(Object obj) {\n" +
+                            "    if (!(obj instanceof Object[])) return false;\n" +
+                            "    Object[] arr = (Object[]) obj;\n" +
+                            "    if (arr.length != 4 || !\"exec\".equals(arr[0])) return false;\n" +
+                            "    Map out = (Map) arr[2];\n" +
+                            "    Map toolsCtx = (Map) arr[3];\n" +
+                            "    Object bridge = toolsCtx.get(\"bridge\");\n" +
+                            "    Map acqArgs = new LinkedHashMap();\n" +
+                            "    acqArgs.put(\"tool_id\", \"jna\");\n" +
+                            "    acqArgs.put(\"consumer_id\", String.valueOf(toolsCtx.get(\"consumer_id\")));\n" +
+                            "    Map acqOut = new LinkedHashMap();\n" +
+                            "    if (!bridge.equals(new Object[]{\"tools\", \"acquire\", acqArgs, acqOut})) return false;\n" +
+                            "    Map invArgs = new LinkedHashMap();\n" +
+                            "    invArgs.put(\"lease_id\", String.valueOf(acqOut.get(\"lease_id\")));\n" +
+                            "    invArgs.put(\"tool_action\", \"status\");\n" +
+                            "    Map invOut = new LinkedHashMap();\n" +
+                            "    if (!bridge.equals(new Object[]{\"tools\", \"invoke\", invArgs, invOut})) return false;\n" +
+                            "    out.put(\"ok\", \"1\");\n" +
+                            "    out.put(\"lease_used\", String.valueOf(acqOut.get(\"lease_id\")));\n" +
+                            "    out.put(\"jna_installed\", String.valueOf(invOut.get(\"installed\")));\n" +
+                            "    return true;\n" +
+                            "  }\n" +
+                            "}\n");
+                        consumerSources.put("BadConsumer.java",
+                            "public class BadConsumer { public boolean equals(Object obj) { return false; } }\n");
+                        Map compiledConsumers = compileJavaSources(consumerSources);
+                        Map goodConsumerArgs = new java.util.LinkedHashMap();
+                        goodConsumerArgs.put("action", "exec_consumer");
+                        goodConsumerArgs.put("consumer_id", "harness.exec.consumer");
+                        goodConsumerArgs.put("consumer_payload", (byte[]) compiledConsumers.get("GoodConsumer"));
+                        Map goodConsumerOut = hostExec(host, goodConsumerArgs);
+                        checkPlugin("1".equals(asStr(goodConsumerOut.get("ok")))
+                            && "1".equals(asStr(goodConsumerOut.get("jna_installed")))
+                            && asStr(goodConsumerOut.get("lease_used")).length() > 0,
+                            "Host exec_consumer 4-element ABI failed: " + goodConsumerOut);
+                        Map bridgeAfterConsumer = hostToolsBridge(host, "status", new java.util.LinkedHashMap());
+                        checkPlugin("0".equals(asStr(bridgeAfterConsumer.get("active_leases"))),
+                            "Host exec_consumer did not auto-reclaim lease in finally: " + bridgeAfterConsumer);
+
+                        Map badConsumerArgs = new java.util.LinkedHashMap();
+                        badConsumerArgs.put("action", "exec_consumer");
+                        badConsumerArgs.put("consumer_id", "harness.bad.consumer");
+                        badConsumerArgs.put("consumer_payload", (byte[]) compiledConsumers.get("BadConsumer"));
+                        Map badConsumerOut = hostExec(host, badConsumerArgs);
+                        checkPlugin("0".equals(asStr(badConsumerOut.get("ok")))
+                            && "abi_mismatch".equals(asStr(badConsumerOut.get("error_code"))),
+                            "Host exec_consumer expected abi_mismatch: " + badConsumerOut);
+
+                        // Tools bridge lifecycle on host
+                        Map acquireSubArgs = new java.util.LinkedHashMap();
+                        acquireSubArgs.put("tool_id", "jna");
+                        acquireSubArgs.put("consumer_id", "harness.consumer");
+                        Map acquireOut = hostToolsBridge(host, "acquire", acquireSubArgs);
+                        checkPlugin("1".equals(asStr(acquireOut.get("ok"))) && asStr(acquireOut.get("lease_id")).length() > 0,
+                            "host tools bridge acquire failed: " + acquireOut);
+                        String leaseId = asStr(acquireOut.get("lease_id"));
+
+                        Map bridgeCallArgs = new java.util.LinkedHashMap();
+                        bridgeCallArgs.put("library", libraryName);
+                        Map bridgeInvokeSubArgs = new java.util.LinkedHashMap();
+                        bridgeInvokeSubArgs.put("tool_id", "jna");
+                        bridgeInvokeSubArgs.put("lease_id", leaseId);
+                        bridgeInvokeSubArgs.put("tool_action", "load_library");
+                        bridgeInvokeSubArgs.put("call_args", bridgeCallArgs);
+                        Map bridgeInvokeOut = hostToolsBridge(host, "invoke", bridgeInvokeSubArgs);
+                        checkPlugin("1".equals(asStr(bridgeInvokeOut.get("ok"))) && asStr(bridgeInvokeOut.get("lib_id")).length() > 0,
+                            "host tools bridge invoke load_library failed: " + bridgeInvokeOut);
+
+                        Map uninstallArgs = new java.util.LinkedHashMap();
+                        uninstallArgs.put("action", "uninstall");
+                        Map uninstallBlockedOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, uninstallArgs);
+                        checkPlugin("0".equals(asStr(uninstallBlockedOut.get("ok")))
+                            && "handle_in_use".equals(asStr(uninstallBlockedOut.get("error_code"))),
+                            "JNA adapter uninstall without force expected handle_in_use: " + uninstallBlockedOut);
+                        checkPlugin(new java.io.File(extractDir).exists(),
+                            "JNA adapter extract_dir disappeared while lease active: " + extractDir);
+
+                        Map releaseSubArgs = new java.util.LinkedHashMap();
+                        releaseSubArgs.put("lease_id", leaseId);
+                        Map releaseOut = hostToolsBridge(host, "release", releaseSubArgs);
+                        checkPlugin("1".equals(asStr(releaseOut.get("ok"))) && "1".equals(asStr(releaseOut.get("released"))),
+                            "host tools bridge release failed: " + releaseOut);
+
+                        Map uninstallOut = hostLayerExec(host, "java.code_exec.jna.adapter", null, uninstallArgs);
+                        checkPlugin("1".equals(asStr(uninstallOut.get("ok"))) && "1".equals(asStr(uninstallOut.get("uninstalled"))),
+                            "JNA adapter uninstall failed: " + uninstallOut);
+                        checkPlugin(!new java.io.File(extractDir).exists(),
+                            "JNA adapter uninstall did not clean extract_dir: " + extractDir);
+                        System.out.println("Verified JavaCodeExecJnaAdapterPlugin install, native strlen, memory/string handles, tools bridge leases, and uninstall cleanup");
+                    } finally {
+                        deleteTree(jnaStageDir);
+                    }
+                }
+            }
+
+            // Native helper checks (matching binary under dist/native_helper/)
+            String helperFilename = nativeHelperFilename(normOs, normArch);
+            java.io.File helperFile = helperFilename == null ? null : new java.io.File(new java.io.File(distDir, "native_helper"), helperFilename);
+            java.io.File nativeClassFile = new java.io.File(codeExecDir, "JavaCodeExecNativeHelperPlugin.class");
+            if (helperFile == null || !helperFile.isFile() || !nativeClassFile.isFile()) {
+                System.out.println("Skipped JavaCodeExecNativeHelperPlugin checks: no matching helper for " + normOs + "/" + normArch);
+            } else {
+                byte[] nativeClassBytes = readAllBytes(nativeClassFile.getAbsolutePath());
+                byte[] helperBytes = readAllBytes(helperFile.getAbsolutePath());
+                String helperSha = hexBytes(sha256Raw(helperBytes));
+                java.io.File helperStageDir = new java.io.File(System.getProperty("java.io.tmpdir", "."), "noone-native-stage-" + System.nanoTime());
+                if (!helperStageDir.mkdirs()) throw new RuntimeException("cannot create native helper staging dir: " + helperStageDir);
+                try {
+                    Map nativeProbeArgs = new java.util.LinkedHashMap();
+                    nativeProbeArgs.put("action", "native_probe");
+                    nativeProbeArgs.put("staging_dir", helperStageDir.getAbsolutePath());
+                    nativeProbeArgs.put("verify_helper", "1");
+                    nativeProbeArgs.put("helper_bytes", helperBytes);
+                    nativeProbeArgs.put("helper_sha256", helperSha);
+                    Map nativeProbeOut = hostLayerExec(host, "native.loader.helper", nativeClassBytes, nativeProbeArgs);
+                    checkPlugin("1".equals(asStr(nativeProbeOut.get("ok"))), "Native helper native_probe failed: " + nativeProbeOut);
+                    checkPlugin(asStr(nativeProbeOut.get("stdout")).indexOf("NNHP_OK") >= 0,
+                        "Native helper native_probe stdout missing NNHP_OK: " + nativeProbeOut);
+
+                    // Verify inspect_pe_file detects 32-bit and 64-bit PE headers
+                    for (int pi = 0; pi < 2; pi++) {
+                        boolean is64 = (pi == 1);
+                        java.io.File peTmp = new java.io.File(helperStageDir, is64 ? "pe64.bin" : "pe32.bin");
+                        byte[] peHdr = new byte[128];
+                        peHdr[0] = 'M'; peHdr[1] = 'Z';
+                        peHdr[60] = 0x40;
+                        peHdr[64] = 'P'; peHdr[65] = 'E'; peHdr[66] = 0; peHdr[67] = 0;
+                        peHdr[68] = (byte) (is64 ? 0x64 : 0x4C);
+                        peHdr[69] = (byte) (is64 ? 0x86 : 0x01);
+                        java.io.FileOutputStream pfos = new java.io.FileOutputStream(peTmp);
+                        try { pfos.write(peHdr); } finally { pfos.close(); }
+                        Map inspArgs = new java.util.LinkedHashMap();
+                        inspArgs.put("action", "inspect_pe_file");
+                        inspArgs.put("payload_path", peTmp.getAbsolutePath());
+                        Map inspOut = hostLayerExec(host, "native.loader.helper", null, inspArgs);
+                        String wantArch = is64 ? "x86_64" : "x86";
+                        checkPlugin("1".equals(asStr(inspOut.get("ok"))) && wantArch.equals(asStr(inspOut.get("pe_arch"))),
+                            "Native helper inspect_pe_file expected " + wantArch + ": " + inspOut);
+                    }
+
+                    String pluginDeclaredOs = normOs;
+                    String wrongOs = "darwin".equals(normOs) ? "linux" : ("linux".equals(normOs) ? "windows" : "linux");
+                    Map mismatchArgs = buildNativeShellcodeArgs(wrongOs, normArch, bits, "40058052c0035fd6", helperBytes, helperSha, helperStageDir);
+                    Map mismatchOut = hostLayerExec(host, "native.loader.helper", null, mismatchArgs);
+                    checkPlugin("0".equals(asStr(mismatchOut.get("ok")))
+                        && "platform_mismatch".equals(asStr(mismatchOut.get("error_code"))),
+                        "Native helper platform mismatch expected platform_mismatch: " + mismatchOut);
+
+                    String return42Hex = null;
+                    String crashHex = null;
+                    if ("aarch64".equals(normArch)) {
+                        return42Hex = "40058052c0035fd6";
+                        crashHex = "000020d4";
+                    } else if ("x86_64".equals(normArch)) {
+                        return42Hex = "b82a000000c3";
+                        crashHex = "0f0b";
+                    }
+                    if (return42Hex == null) {
+                        System.out.println("Skipped native shellcode execution checks: unsupported host arch " + normArch);
+                    } else {
+                        Map shellArgs = buildNativeShellcodeArgs(pluginDeclaredOs, normArch, bits, return42Hex, helperBytes, helperSha, helperStageDir);
+                        Map shellOut = hostLayerExec(host, "native.loader.helper", null, shellArgs);
+                        checkPlugin("1".equals(asStr(shellOut.get("ok")))
+                            && "42".equals(asStr(shellOut.get("exit_code")))
+                            && "0".equals(asStr(shellOut.get("crashed"))),
+                            "Native helper return-42 shellcode failed: " + shellOut);
+
+                        Map crashArgs = buildNativeShellcodeArgs(pluginDeclaredOs, normArch, bits, crashHex, helperBytes, helperSha, helperStageDir);
+                        Map crashOut = hostLayerExec(host, "native.loader.helper", null, crashArgs);
+                        checkPlugin("1".equals(asStr(crashOut.get("crashed"))),
+                            "Native helper crash shellcode expected crashed=1: " + crashOut);
+
+                        Map aliveArgs = new java.util.LinkedHashMap();
+                        aliveArgs.put("action", "probe");
+                        Map aliveOut = hostExec(host, aliveArgs);
+                        checkPlugin("1".equals(asStr(aliveOut.get("ok"))) && hostId.equals(asStr(aliveOut.get("host_id"))),
+                            "Host JVM probe failed after helper crash: " + aliveOut);
+                        System.out.println("Verified JavaCodeExecNativeHelperPlugin native_probe, platform mismatch, return-42 shellcode, crash isolation, and JVM liveness");
+                    }
+                } finally {
+                    deleteTree(helperStageDir);
+                }
+            }
+        } finally {
+            try {
+                host.equals(new Object[]{"close"});
+            } catch (Throwable ignored) {
+            }
+        }
     }
 }

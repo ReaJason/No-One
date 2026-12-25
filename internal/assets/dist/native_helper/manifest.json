@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "helpers": [
+    {
+      "platform_id": "darwin-arm64",
+      "os": "darwin",
+      "arch": "arm64",
+      "bits": 64,
+      "filename": "noone-native-helper-darwin-arm64",
+      "size": 34528,
+      "sha256": "00352332372ceac0093496335c88ce1f635119b229b94d6eeeda8fdc6c4d7f1b"
+    },
+    {
+      "platform_id": "darwin-x86_64",
+      "os": "darwin",
+      "arch": "x86_64",
+      "bits": 64,
+      "filename": "noone-native-helper-darwin-x86_64",
+      "size": 9432,
+      "sha256": "9f58534654b1fda5efbc33f592b5db83cb9c9f195243bf27b514337e7b8e2547"
+    },
+    {
+      "platform_id": "linux-aarch64",
+      "os": "linux",
+      "arch": "aarch64",
+      "bits": 64,
+      "filename": "noone-native-helper-linux-aarch64",
+      "size": 67176,
+      "sha256": "a23dedc95b283be5a9e056d1ff9900806911bc9b906cd797bd99168266ddb851"
+    },
+    {
+      "platform_id": "linux-x86_64",
+      "os": "linux",
+      "arch": "x86_64",
+      "bits": 64,
+      "filename": "noone-native-helper-linux-x86_64",
+      "size": 38616,
+      "sha256": "3dcf46d206fa2a7a02ed76475870b433302e1dd5519cecd026bba7440b94211e"
+    },
+    {
+      "platform_id": "windows-x86",
+      "os": "windows",
+      "arch": "x86",
+      "bits": 32,
+      "filename": "noone-native-helper-windows-x86.exe",
+      "size": 19456,
+      "sha256": "34bad80c0a38ac1ddd4477dfd4a8497fdc5ac3b50d35fa6df6001c3e3aa174a7"
+    },
+    {
+      "platform_id": "windows-x86_64",
+      "os": "windows",
+      "arch": "x86_64",
+      "bits": 64,
+      "filename": "noone-native-helper-windows-x86_64.exe",
+      "size": 20992,
+      "sha256": "78be7d163b5ae62554fba6f1fa3394f03d042b2c4075d23179cdad3e0085cdce"
+    }
+  ]
+}

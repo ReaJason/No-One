@@ -175,10 +175,42 @@ jobs:
             e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@v6
-        if: runner.os == 'Linux' && matrix.part == ''
+        if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Cache shared Gradle wrapper and dependencies (Linux go)
+        if: runner.os == 'Linux' && matrix.part == ''
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-modules-v1-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-modules-v1-
+
+      - uses: gradle/actions/setup-gradle@v6
+        if: runner.os == 'Linux' && matrix.part == ''
+        with:
+          cache-disabled: true
+
+      - name: Stage javagen payload for real-JVM Go tests (Linux)
+        if: runner.os == 'Linux' && matrix.part == ''
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if ./scripts/build-javagen.sh build/javagen; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "build-javagen failed (attempt $attempt); retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
 
       - uses: actions/setup-dotnet@v6
         if: runner.os == 'Linux' && matrix.part == ''
@@ -238,6 +270,7 @@ jobs:
         shell: bash
         env:
           NOONE_REQUIRE_PHP_LINT: ${{ runner.os == 'Linux' && '1' || '' }}
+          NOONE_JAVAGEN_DIR: ${{ runner.os == 'Linux' && format('{0}/build/javagen', github.workspace) || '' }}
         run: CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/...
 
       - name: Native macOS binary headless smoke test
@@ -549,6 +582,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
       - uses: pnpm/action-setup@v6
         with:
           version: 12
@@ -565,6 +602,34 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+
+      - name: Cache shared Gradle wrapper and dependencies (e2e)
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: gradle-modules-v1-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-modules-v1-
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
+
+      - name: Stage javagen payload for real-JVM E2E
+        timeout-minutes: 15
+        run: |
+          for attempt in 1 2 3; do
+            if ./scripts/build-javagen.sh build/javagen; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "build-javagen failed (attempt $attempt); retrying in $((attempt * 15))s..."
+            sleep $((attempt * 15))
+          done
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -616,6 +681,7 @@ jobs:
             tests/groups.spec.ts \
             tests/hover-overlays.spec.ts \
             tests/http-download.spec.ts \
+            tests/java-code-exec.spec.ts \
             tests/plugin-archive-system.spec.ts \
             tests/process-tags.spec.ts \
             tests/scrollbars.spec.ts \

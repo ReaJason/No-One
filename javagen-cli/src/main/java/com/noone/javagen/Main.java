@@ -69,6 +69,31 @@ public class Main {
             }
             return;
         }
+        if (args.length > 0 && "--compiler-info".equals(args[0])) {
+            try {
+                System.out.println(GSON.toJson(SnippetCompiler.compilerInfo()));
+            } catch (Throwable t) {
+                String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                fail(msg);
+            }
+            return;
+        }
+        if (args.length > 0 && ("compile".equals(args[0]) || "--compile".equals(args[0]))) {
+            try {
+                byte[] inputBytes = readAll(System.in, 256 * 1024);
+                String inputJson = new String(inputBytes, StandardCharsets.UTF_8).trim();
+                if (inputJson.isEmpty()) {
+                    System.out.println(GSON.toJson(SnippetCompiler.CompileResponse.error("invalid_input", "empty stdin request")));
+                    return;
+                }
+                SnippetCompiler.CompileRequest req = GSON.fromJson(inputJson, SnippetCompiler.CompileRequest.class);
+                System.out.println(GSON.toJson(SnippetCompiler.compile(req)));
+            } catch (Throwable t) {
+                String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                System.out.println(GSON.toJson(SnippetCompiler.CompileResponse.error("compile_failed", msg)));
+            }
+            return;
+        }
         try {
             byte[] inputBytes = readAll(System.in, 1024 * 1024);
             String inputJson = new String(inputBytes, StandardCharsets.UTF_8).trim();

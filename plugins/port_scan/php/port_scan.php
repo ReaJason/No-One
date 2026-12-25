@@ -182,6 +182,7 @@ return function ($action, $args) {
         return $errOut('net_disabled', 'PHP outbound socket functions are disabled by disable_functions.');
     }
 
+    sort($open);
     $packed = '';
     foreach ($open as $p) {
         $packed .= pack('n', $p);

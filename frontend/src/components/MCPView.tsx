@@ -104,6 +104,8 @@ const HIGH_RISK_SCOPES = new Set([
   'cmd:exec',
   'http:send',
   'container:manage',
+  'codeexec:manage',
+  'native:execute',
   'plugin:manage',
   'priv:manage',
   'db:write',
@@ -149,6 +151,24 @@ const PLUGIN_SCOPES: Array<{
     id: 'container:manage',
     label: 'container:manage',
     descKey: 'mcp.scope_container_manage_desc',
+    highRisk: true,
+  },
+  {
+    id: 'codeexec:read',
+    label: 'codeexec:read',
+    descKey: 'mcp.scope_codeexec_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'codeexec:manage',
+    label: 'codeexec:manage',
+    descKey: 'mcp.scope_codeexec_manage_desc',
+    highRisk: true,
+  },
+  {
+    id: 'native:execute',
+    label: 'native:execute',
+    descKey: 'mcp.scope_native_execute_desc',
     highRisk: true,
   },
   {
@@ -452,6 +472,74 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'container:manage',
   },
   {
+    name: 'inspect_java_code_exec',
+    description:
+      'Probe Java target JVM metadata, classfile major, staging writability, noexec status, and local ECJ status',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:read',
+  },
+  {
+    name: 'run_java_bytecode',
+    description:
+      'Load JVM .class bytecode purely in memory (up to 2 MiB, auto-chunked above 512 KiB) and invoke a method',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:manage',
+  },
+  {
+    name: 'run_java_snippet',
+    description:
+      'Compile Java source locally via ECJ and run toString() in memory on a target JVM daemon worker thread',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:manage',
+  },
+  {
+    name: 'manage_java_jna_tool',
+    description:
+      'Install, inspect, or uninstall the slimmed JNA runtime provider and manage cross-plugin tools bridge leases',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:manage',
+  },
+  {
+    name: 'invoke_java_native',
+    description:
+      'Load native libraries, resolve symbols, invoke typed C-ABI functions, and manage native memory via JNA',
+    category: 'java_code_exec',
+    required_scope: 'native:execute',
+  },
+  {
+    name: 'load_java_jar',
+    description:
+      'Load a disk or in-memory JAR handle into the Java code execution host with Multi-Release support',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:manage',
+  },
+  {
+    name: 'invoke_java_jar',
+    description:
+      'Invoke a method or run_main() inside a loaded JAR handle on a target JVM daemon worker thread',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:manage',
+  },
+  {
+    name: 'unload_java_jar',
+    description: 'Unload a mounted JAR handle and close its ClassLoader resources on the host',
+    category: 'java_code_exec',
+    required_scope: 'codeexec:manage',
+  },
+  {
+    name: 'execute_native_shellcode',
+    description:
+      'Execute platform-matched shellcode via isolated helper process or confirmed in-process JNA mode',
+    category: 'java_code_exec',
+    required_scope: 'native:execute',
+  },
+  {
+    name: 'execute_native_pe',
+    description: 'Execute a Windows x86/x64 PE image inside the isolated Windows native helper',
+    category: 'java_code_exec',
+    required_scope: 'native:execute',
+  },
+  {
     name: 'run_target_toolkit',
     description:
       'Run archive.pack, java.memory_dump, java.bytecode, or java.shiro_key on a Java target',
@@ -629,6 +717,24 @@ const TOOL_GROUP_ORDER: Array<{
     scope: 'container:manage',
     labelKey: 'mcp.group_container_manage',
     badge: 'container:manage',
+    tone: 'danger',
+  },
+  {
+    scope: 'codeexec:read',
+    labelKey: 'mcp.group_codeexec_read',
+    badge: 'codeexec:read',
+    tone: 'ok',
+  },
+  {
+    scope: 'codeexec:manage',
+    labelKey: 'mcp.group_codeexec_manage',
+    badge: 'codeexec:manage',
+    tone: 'danger',
+  },
+  {
+    scope: 'native:execute',
+    labelKey: 'mcp.group_native_execute',
+    badge: 'native:execute',
     tone: 'danger',
   },
   { scope: 'file:read', labelKey: 'mcp.group_file_read', badge: 'file:read', tone: 'ok' },

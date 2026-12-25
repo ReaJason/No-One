@@ -15,6 +15,7 @@ import {
   Alert02Icon,
   AppWindowIcon,
   BinocularsIcon,
+  CodeIcon,
   CommandLineIcon,
   CpuIcon,
   Database01Icon,
@@ -46,6 +47,8 @@ import { useDelayedLoading } from '@/hooks/useDelayedLoading';
 import { useSitePreferences } from '@/hooks/useSitePreferences';
 import { TabActiveProvider } from '@/hooks/useTabActive';
 import { useSiteTransfers } from '@/hooks/useSiteTransfers';
+import { parseJavaExecQueryParams } from '@/lib/javaExecHelpers';
+import type { JavaExecPanelId } from '@/types';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { ConnectionInspectorPopover } from '@/components/sites/ConnectionInspectorPopover';
 import { formatTransportLabel } from '@/components/sites/siteBadges';
@@ -165,6 +168,7 @@ const loadProcNetView = () => import('@/components/ProcNetView');
 const loadHttpRepeaterView = () => import('@/components/HttpRepeaterView');
 const loadJavaContainerView = () => import('@/components/JavaContainerView');
 const loadDotNetContainerView = () => import('@/components/DotNetContainerView');
+const loadJavaExecView = () => import('@/components/JavaExecView');
 const loadPluginsView = () => import('@/components/PluginsView');
 const loadDatabaseView = () => import('@/components/database/DatabaseView');
 const loadReconView = () => import('@/components/ReconView');
@@ -186,6 +190,9 @@ const JavaContainerView = lazy(() =>
 );
 const DotNetContainerView = lazy(() =>
   loadDotNetContainerView().then((module) => ({ default: module.DotNetContainerView }))
+);
+const JavaExecView = lazy(() =>
+  loadJavaExecView().then((module) => ({ default: module.JavaExecView }))
 );
 const PluginsView = lazy(() =>
   loadPluginsView().then((module) => ({ default: module.PluginsView }))
@@ -295,6 +302,7 @@ function canUseSiteTab(site: Site | null, tab: SiteTab, cachedMode: boolean): bo
   if (tab === 'terminal') return toolsOk && site?.runtime !== 'asp';
   if (tab === 'container')
     return toolsOk && (site?.runtime === 'java' || site?.runtime === 'dotnet');
+  if (tab === 'java_exec') return toolsOk && site?.runtime === 'java';
   return toolsOk;
 }
 
@@ -322,6 +330,7 @@ function parseInitialRoute(): InitialSiteRoute | null {
     raw === 'procnet' ||
     raw === 'http_repeater' ||
     raw === 'container' ||
+    raw === 'java_exec' ||
     raw === 'plugins' ||
     raw === 'database' ||
     raw === 'recon'
@@ -358,6 +367,7 @@ const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
   'procnet',
   'http_repeater',
   'container',
+  'java_exec',
   'plugins',
   'recon',
 ];
@@ -367,7 +377,7 @@ const MAX_WORKSPACE_NUMERIC_SHORTCUT = 9;
 function getRenderedWorkspaceTabs(runtime: Site['runtime'] | undefined): readonly SiteTab[] {
   return runtime === 'java' || runtime === 'dotnet'
     ? WORKSPACE_TAB_ORDER
-    : WORKSPACE_TAB_ORDER.filter((t) => t !== 'container');
+    : WORKSPACE_TAB_ORDER.filter((t) => t !== 'container' && t !== 'java_exec');
 }
 
 function getWorkspaceTabShortcutNumber(
@@ -441,6 +451,15 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const [filesSubView, setFilesSubView] = useState<FileManagerSubView>(
     () => initialRouteFromUrl.current?.filesView ?? 'browser'
   );
+  const initialJavaExecParams = useMemo(() => parseJavaExecQueryParams(window.location.search), []);
+  const [javaExecPanel, setJavaExecPanel] = useState<JavaExecPanelId>(initialJavaExecParams.panel);
+  const [javaExecAction, setJavaExecAction] = useState<string | undefined>(
+    initialJavaExecParams.action
+  );
+  const javaExecPanelRef = useRef<JavaExecPanelId>(javaExecPanel);
+  javaExecPanelRef.current = javaExecPanel;
+  const javaExecActionRef = useRef<string | undefined>(javaExecAction);
+  javaExecActionRef.current = javaExecAction;
   const tabRef = useRef<SiteTab>(tab);
   tabRef.current = tab;
   const filesSubViewRef = useRef<FileManagerSubView>(filesSubView);
@@ -592,7 +611,35 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             siteId,
             next,
             resolvedFilesView,
-            gateStateRef.current === 'cached' ? 'cached' : undefined
+            gateStateRef.current === 'cached' ? 'cached' : undefined,
+            next === 'java_exec'
+              ? { panel: javaExecPanelRef.current, action: javaExecActionRef.current }
+              : undefined
+          )
+        );
+      } catch {
+        // ignore history API errors
+      }
+    },
+    [siteId]
+  );
+
+  const handleJavaExecPanelChange = useCallback(
+    (panel: JavaExecPanelId, action?: string) => {
+      javaExecPanelRef.current = panel;
+      javaExecActionRef.current = action;
+      setJavaExecPanel(panel);
+      setJavaExecAction(action);
+      try {
+        window.history.replaceState(
+          null,
+          '',
+          buildSiteWindowUrl(
+            siteId,
+            'java_exec',
+            'browser',
+            gateStateRef.current === 'cached' ? 'cached' : undefined,
+            { panel, action }
           )
         );
       } catch {
@@ -959,6 +1006,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         detail?.tab === 'procnet' ||
         detail?.tab === 'http_repeater' ||
         detail?.tab === 'container' ||
+        detail?.tab === 'java_exec' ||
         detail?.tab === 'plugins' ||
         detail?.tab === 'database' ||
         detail?.tab === 'recon'
@@ -1055,6 +1103,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         loadProcNetView(),
         loadHttpRepeaterView(),
         ...(containerLoader ? [containerLoader()] : []),
+        ...(site?.runtime === 'java' ? [loadJavaExecView()] : []),
         loadPluginsView(),
         loadDatabaseView(),
         loadReconView(),
@@ -1280,6 +1329,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     procnet: t('nav.procnet'),
     http_repeater: t('nav.http_repeater'),
     container: t('nav.container'),
+    java_exec: t('nav.java_exec'),
     plugins: t('nav.plugins'),
     database: t('nav.database'),
     recon: t('nav.recon'),
@@ -1318,6 +1368,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       tab === 'procnet' ||
       tab === 'http_repeater' ||
       tab === 'container' ||
+      tab === 'java_exec' ||
       tab === 'database') &&
     !gateActive;
 
@@ -1546,6 +1597,15 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented || pendingTabSwitch !== null) return;
       const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') {
+        if (settingsOpen || hasBlockingModal() || gateActive) return;
+        if (isEditableKeyboardTarget(e.target)) return;
+        if (!canUseSiteTab(siteRef.current, 'java_exec', gateStateRef.current === 'cached')) return;
+        e.preventDefault();
+        setInspectorOpen(false);
+        switchTab('java_exec');
+        return;
+      }
       if (!mod || e.altKey || e.shiftKey) return;
 
       if (e.key === ',' && siteRef.current) {
@@ -1567,7 +1627,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       if (gateActive) return;
       if (/^[1-9]$/.test(e.key)) {
         if (isEditableKeyboardTarget(e.target)) return;
-        const renderedTabs = getRenderedWorkspaceTabs(siteRef.current?.runtime);
+        const renderedTabs = getRenderedWorkspaceTabs(siteRef.current?.runtime).filter(
+          (tabId) => tabId !== 'java_exec'
+        );
         const targetTab = renderedTabs[Number(e.key) - 1];
         if (
           targetTab &&
@@ -1630,6 +1692,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       ? (cacheSummary?.dotnet_container ?? 0)
       : (cacheSummary?.java_container ?? 0);
   const showContainerBadge = !shortcutPeekVisible && cachedMode && containerCacheCount > 0;
+  const showJavaExecBadge =
+    !shortcutPeekVisible && cachedMode && (cacheSummary?.java_exec ?? 0) > 0;
   const pluginsBadgeCount =
     (cacheSummary?.plugin_actions ?? 0) > 0 ? (cacheSummary?.plugin_actions ?? 0) : 1;
   const showPluginsBadge =
@@ -1662,6 +1726,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const procNetMounted = mountedTabs.has('procnet');
   const httpRepeaterMounted = mountedTabs.has('http_repeater');
   const containerMounted = mountedTabs.has('container');
+  const javaExecMounted = mountedTabs.has('java_exec');
   const pluginsMounted = mountedTabs.has('plugins');
   const databaseMounted = mountedTabs.has('database');
   const reconMounted = mountedTabs.has('recon');
@@ -2000,6 +2065,34 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleReconnect,
     handleRefreshCacheSummary,
     reconnecting,
+    site,
+  ]);
+
+  const javaExecPanelNode = useMemo(() => {
+    if (!site || site.runtime !== 'java' || !javaExecMounted) return null;
+    return (
+      <RouteErrorBoundary resetKey={`${site.id}:java_exec`} onGoHome={handleGoHomeDiagnostics}>
+        <Suspense fallback={<WorkspaceViewLoading />}>
+          <JavaExecView
+            key={site.id}
+            site={site}
+            offlineCachedMode={cachedMode}
+            initialPanel={javaExecPanel}
+            initialAction={javaExecAction}
+            onPanelChange={handleJavaExecPanelChange}
+            onCacheSummaryChange={handleRefreshCacheSummary}
+          />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    handleGoHomeDiagnostics,
+    handleJavaExecPanelChange,
+    handleRefreshCacheSummary,
+    javaExecAction,
+    javaExecMounted,
+    javaExecPanel,
     site,
   ]);
 
@@ -2447,6 +2540,44 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         data-testid="site-nav-container-cache-count"
                       >
                         {containerCacheCount}
+                      </SidebarMenuBadge>
+                    )}
+                  </SidebarMenuItem>
+                )}
+                {site?.runtime === 'java' && (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      isActive={!gateActive && tab === 'java_exec'}
+                      aria-current={!gateActive && tab === 'java_exec' ? 'page' : undefined}
+                      aria-keyshortcuts="Meta+Shift+E Control+Shift+E"
+                      disabled={!liveToolsEnabled}
+                      tooltip={
+                        cachedMode
+                          ? t('ws.cached_tool_tooltip')
+                          : liveToolsEnabled
+                            ? {
+                                children: renderShortcutTooltip(
+                                  t('nav.java_exec'),
+                                  `${modKeyLabel}⇧E`
+                                ),
+                              }
+                            : t('je.offline')
+                      }
+                      data-testid="site-nav-java-exec"
+                      onClick={() => switchTab('java_exec')}
+                    >
+                      <HugeiconsIcon icon={CodeIcon} strokeWidth={2} />
+                      <span>{t('nav.java_exec')}</span>
+                      {renderSidebarKbd(`${modKeyLabel}⇧E`, liveToolsEnabled && !showJavaExecBadge)}
+                    </SidebarMenuButton>
+                    {showJavaExecBadge && (
+                      <SidebarMenuBadge
+                        aria-label={t('ws.badge_cached_count', {
+                          count: cacheSummary?.java_exec ?? 0,
+                        })}
+                        data-testid="site-nav-java-exec-cache-count"
+                      >
+                        {cacheSummary?.java_exec}
                       </SidebarMenuBadge>
                     )}
                   </SidebarMenuItem>
@@ -3114,6 +3245,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     {containerPanelNode && (
                       <KeepAliveTabPanel active={tab === 'container'} viewportLocked={true}>
                         {containerPanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+
+                    {javaExecPanelNode && (
+                      <KeepAliveTabPanel active={tab === 'java_exec'} viewportLocked={true}>
+                        {javaExecPanelNode}
                       </KeepAliveTabPanel>
                     )}
 

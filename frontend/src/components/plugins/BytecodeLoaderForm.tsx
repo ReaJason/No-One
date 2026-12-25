@@ -35,6 +35,8 @@ export const BytecodeLoaderForm: React.FC<Props> = ({ disabled, executing, onExe
   const [fileInfo, setFileInfo] = useState('');
   const [className, setClassName] = useState('');
   const [methodName, setMethodName] = useState('run');
+  const [parentKind, setParentKind] = useState<'tccl' | 'jdk_only' | 'jar'>('tccl');
+  const [parentJarId, setParentJarId] = useState('');
   const [methodArgs, setMethodArgs] = useState('');
 
   async function handleClassFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -61,13 +63,23 @@ export const BytecodeLoaderForm: React.FC<Props> = ({ disabled, executing, onExe
     if (methodName.trim()) {
       args.method = methodName.trim();
     }
+    if (parentKind === 'jar') {
+      args.parent_kind = 'jar';
+      args.parent_jar_id = parentJarId.trim();
+    } else if (parentKind !== 'tccl') {
+      args.parent_kind = parentKind;
+    }
     if (methodArgs.length > 0) {
       args.args = methodArgs;
     }
     onExecute({ args, timeoutMS: 30000 });
   }
 
-  const canSubmit = !disabled && !executing && classPayload.trim().length > 0;
+  const canSubmit =
+    !disabled &&
+    !executing &&
+    classPayload.trim().length > 0 &&
+    !(parentKind === 'jar' && !parentJarId.trim());
 
   return (
     <form
@@ -139,6 +151,41 @@ export const BytecodeLoaderForm: React.FC<Props> = ({ disabled, executing, onExe
             />
           </Field>
         </div>
+
+        <Field>
+          <div className="flex items-center justify-between gap-2">
+            <FieldLabel>{t('je.parent_loader')}</FieldLabel>
+            <SegmentedControl
+              size="xs"
+              value={parentKind}
+              onValueChange={(v) =>
+                setParentKind(v === 'jdk_only' ? 'jdk_only' : v === 'jar' ? 'jar' : 'tccl')
+              }
+            >
+              <SegmentedControlItem value="tccl">{t('je.parent_tccl_short')}</SegmentedControlItem>
+              <SegmentedControlItem value="jdk_only">
+                {t('je.parent_jdk_only_short')}
+              </SegmentedControlItem>
+              <SegmentedControlItem value="jar">{t('je.parent_jar_short')}</SegmentedControlItem>
+            </SegmentedControl>
+          </div>
+        </Field>
+
+        {parentKind === 'jar' && (
+          <Field>
+            <FieldLabel htmlFor="bytecode-parent-jar">{t('je.parent_jar_id_label')}</FieldLabel>
+            <Input
+              id="bytecode-parent-jar"
+              size="sm"
+              className="font-mono"
+              data-testid="plugin-bytecode-parent-jar"
+              value={parentJarId}
+              onChange={(e) => setParentJarId(e.target.value)}
+              placeholder={t('je.jar_parent_id_ph')}
+              aria-label={t('je.parent_jar_id_label')}
+            />
+          </Field>
+        )}
 
         <Field>
           <FieldLabel htmlFor="bytecode-args">{t('plugins.ext_bytecode_args')}</FieldLabel>

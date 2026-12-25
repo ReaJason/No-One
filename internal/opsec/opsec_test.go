@@ -140,3 +140,72 @@ func TestCatalogAndRouteToolMappings(t *testing.T) {
 		t.Fatal("ToolMappings must return a defensive copy")
 	}
 }
+
+func TestJavaCodeExecOpsecCatalogRoutesAndTools(t *testing.T) {
+	opIDs := []string{
+		OperationJavaCodeExecRead,
+		OperationJavaCodeExecBytecode,
+		OperationJavaCodeExecSnippet,
+		OperationJavaCodeExecJNA,
+		OperationJavaCodeExecNativeLib,
+		OperationJavaCodeExecJARLoad,
+		OperationJavaCodeExecJARInvoke,
+		OperationJavaCodeExecJARUnload,
+		OperationJavaCodeExecNativePay,
+	}
+	for _, id := range opIDs {
+		op, ok := Lookup(id)
+		if !ok || !op.NoOpsec {
+			t.Fatalf("Lookup(%q) = %+v, %v; want registered NO OPSEC operation", id, op, ok)
+		}
+	}
+
+	routes := map[string]string{
+		"POST /api/sites/{id}/java-exec/probe":            OperationJavaCodeExecRead,
+		"POST /api/sites/{id}/java-exec/jar/inspect":      OperationJavaCodeExecRead,
+		"POST /api/sites/{id}/java-exec/native/probe":     OperationJavaCodeExecRead,
+		"POST /api/sites/{id}/java-exec/bytecode":         OperationJavaCodeExecBytecode,
+		"POST /api/sites/{id}/java-exec/snippet/compile":  OperationJavaCodeExecSnippet,
+		"POST /api/sites/{id}/java-exec/snippet/run":      OperationJavaCodeExecSnippet,
+		"POST /api/sites/{id}/java-exec/jna/runtime":      OperationJavaCodeExecJNA,
+		"POST /api/sites/{id}/java-exec/jna/native":       OperationJavaCodeExecNativeLib,
+		"POST /api/sites/{id}/java-exec/jar/load":         OperationJavaCodeExecJARLoad,
+		"POST /api/sites/{id}/java-exec/jar/invoke":       OperationJavaCodeExecJARInvoke,
+		"POST /api/sites/{id}/java-exec/jar/unload":       OperationJavaCodeExecJARUnload,
+		"POST /api/sites/{id}/java-exec/native/shellcode": OperationJavaCodeExecNativePay,
+		"POST /api/sites/{id}/java-exec/native/pe":        OperationJavaCodeExecNativePay,
+	}
+	for pat, wantID := range routes {
+		op, ok := RoutePatternOperation(pat)
+		if !ok || op.ID != wantID || !op.NoOpsec {
+			t.Fatalf("RoutePatternOperation(%q) = %+v, %v; want %q (no_opsec=true)", pat, op, ok, wantID)
+		}
+	}
+	for _, roPat := range []string{
+		"GET /api/sites/{id}/java-exec/history",
+		"GET /api/sites/{id}/java-exec/artifacts/{artifactId}",
+	} {
+		if op, ok := RoutePatternOperation(roPat); ok {
+			t.Fatalf("read-only route %q must not be classified NO OPSEC, got %+v", roPat, op)
+		}
+	}
+
+	tools := map[string]string{
+		"inspect_java_code_exec":   OperationJavaCodeExecRead,
+		"run_java_bytecode":        OperationJavaCodeExecBytecode,
+		"run_java_snippet":         OperationJavaCodeExecSnippet,
+		"manage_java_jna_tool":     OperationJavaCodeExecJNA,
+		"invoke_java_native":       OperationJavaCodeExecNativeLib,
+		"load_java_jar":            OperationJavaCodeExecJARLoad,
+		"invoke_java_jar":          OperationJavaCodeExecJARInvoke,
+		"unload_java_jar":          OperationJavaCodeExecJARUnload,
+		"execute_native_shellcode": OperationJavaCodeExecNativePay,
+		"execute_native_pe":        OperationJavaCodeExecNativePay,
+	}
+	for tool, wantID := range tools {
+		op, ok := ToolOperation(tool)
+		if !ok || op.ID != wantID || !op.NoOpsec {
+			t.Fatalf("ToolOperation(%q) = %+v, %v; want %q (no_opsec=true)", tool, op, ok, wantID)
+		}
+	}
+}

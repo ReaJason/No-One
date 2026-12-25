@@ -38,6 +38,7 @@ import (
 	"noone/internal/httpdownload"
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
+	"noone/internal/javaexec"
 	"noone/internal/javagen"
 	"noone/internal/mcpserver"
 	"noone/internal/portscan"
@@ -492,9 +493,9 @@ func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
 	_ = decodeOptionalJSON(r, &body)
 	tab := strings.TrimSpace(body.Tab)
 	switch tab {
-	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "recon", "procnet", "http_repeater", "container", "plugins", "database":
+	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "recon", "procnet", "http_repeater", "container", "java_exec", "plugins", "database":
 	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, recon, procnet, http_repeater, container, plugins, or database")
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, recon, procnet, http_repeater, container, java_exec, plugins, or database")
 		return
 	}
 	mode := strings.TrimSpace(body.Mode)
@@ -2804,6 +2805,10 @@ func writeErr(w http.ResponseWriter, err error) {
 			payload["rollback_guide"] = dce.RollbackGuide
 		}
 		writeJSON(w, status, payload)
+		return
+	}
+	if jee, ok := errors.AsType[*javaexec.Error](err); ok {
+		writeJavaExecErr(w, jee)
 		return
 	}
 	if dbe, ok := errors.AsType[*dbmanager.Error](err); ok {

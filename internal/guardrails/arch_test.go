@@ -233,6 +233,11 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		{"internal/assets/dist/mux/JakartaServletStreamBridge.class", 52, 0},
 		{"internal/assets/dist/mux/WebFluxStreamBridge.class", 52, 0},
 		{"internal/assets/dist/mux/NettyStreamBridge.class", 52, 0},
+		{"internal/assets/dist/codeexec/JavaCodeExecHostPlugin.class", 49, 0},
+		{"internal/assets/dist/codeexec/JavaCodeExecRunnerPlugin.class", 49, 0},
+		{"internal/assets/dist/codeexec/JavaCodeExecJarHostPlugin.class", 49, 0},
+		{"internal/assets/dist/codeexec/JavaCodeExecJnaAdapterPlugin.class", 49, 0},
+		{"internal/assets/dist/codeexec/JavaCodeExecNativeHelperPlugin.class", 49, 0},
 	}
 	for _, tc := range expectedCoreVersions {
 		data, err := os.ReadFile(filepath.Join(root, tc.rel))
@@ -851,9 +856,10 @@ func TestCompiledAndScriptAssetsMatchSourceManifest(t *testing.T) {
 	exts := map[string]bool{
 		".java": true, ".cs": true, ".csproj": true, ".ashx": true,
 		".php": true, ".js": true, ".asp": true, ".py": true, ".sh": true,
+		".c": true, ".h": true,
 	}
 	var current []string
-	for _, sub := range []string{"connectors", "plugins", filepath.Join("javagen-cli", "src", "main", "java", "com", "noone", "javagen", "bridge")} {
+	for _, sub := range []string{"connectors", "plugins", "native", filepath.Join("javagen-cli", "src", "main", "java", "com", "noone", "javagen", "bridge")} {
 		err := filepath.WalkDir(filepath.Join(root, sub), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -909,6 +915,38 @@ func TestCompiledAndScriptAssetsMatchSourceManifest(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("walk dist/priv: %v", err)
+	}
+	if err := filepath.WalkDir(filepath.Join(root, "internal", "assets", "dist", "codeexec"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		current = append(current, filepath.ToSlash(rel))
+		return nil
+	}); err != nil {
+		t.Fatalf("walk dist/codeexec: %v", err)
+	}
+	if err := filepath.WalkDir(filepath.Join(root, "internal", "assets", "dist", "native_helper"), func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		current = append(current, filepath.ToSlash(rel))
+		return nil
+	}); err != nil {
+		t.Fatalf("walk dist/native_helper: %v", err)
 	}
 	sort.Strings(current)
 

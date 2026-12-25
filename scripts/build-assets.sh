@@ -54,7 +54,8 @@ fi
 dist_dir="internal/assets/dist"
 rm -rf "$dist_dir/plugins"
 rm -rf "$dist_dir/priv"
-mkdir -p "$dist_dir/plugins" "$dist_dir/priv" "$dist_dir/mux"
+rm -rf "$dist_dir/codeexec"
+mkdir -p "$dist_dir/plugins" "$dist_dir/priv" "$dist_dir/mux" "$dist_dir/codeexec" "$dist_dir/codeexec/jna"
 
 compile_java_single() {
   local compiler="$1"
@@ -125,6 +126,11 @@ compile_java_single "$javac8" "1.5" "plugins/memory_dump/java/MemoryDumpPlugin.j
 compile_java_single "$javac8" "1.5" "plugins/bytecode_loader/java/BytecodeLoaderPlugin.java" "$dist_dir/plugins/BytecodeLoaderPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/shiro_key/java/ShiroKeyPlugin.java" "$dist_dir/plugins/ShiroKeyPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/desktop_screenshot/java/DesktopScreenshotPlugin.java" "$dist_dir/plugins/DesktopScreenshotPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecHostPlugin.java" "$dist_dir/codeexec/JavaCodeExecHostPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecRunnerPlugin.java" "$dist_dir/codeexec/JavaCodeExecRunnerPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecJarHostPlugin.java" "$dist_dir/codeexec/JavaCodeExecJarHostPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecJnaAdapterPlugin.java" "$dist_dir/codeexec/JavaCodeExecJnaAdapterPlugin.class"
+compile_java_single "$javac8" "1.5" "plugins/java_code_exec/java/JavaCodeExecNativeHelperPlugin.java" "$dist_dir/codeexec/JavaCodeExecNativeHelperPlugin.class"
 
 # 1b. Build JDK 8 (major 52.0) and JDK 11 (major 55.0) specialized Java business plugin variants
 compile_java_single "$modern_javac" "8"  "plugins/fs_manager/java/FsManagerPlugin_j8_unix.java"  "$dist_dir/plugins/FsManagerPlugin_j8_unix.class"
@@ -144,9 +150,20 @@ compile_java_single "$modern_javac" "11" "plugins/proc_net/java/ProcNetPlugin_j1
 compile_java_single "$modern_javac" "11" "plugins/proc_net/java/ProcNetPlugin_j11_unix.java"  "$dist_dir/plugins/ProcNetPlugin_j11_unix.class"
 compile_java_single "$modern_javac" "11" "plugins/proc_net/java/ProcNetPlugin_j11_win.java"   "$dist_dir/plugins/ProcNetPlugin_j11_win.class"
 
-# 2. Export Java host stream bridges and build .NET connectors + baseline/modern plugins
+# 2. Export Java host stream bridges, slim JNA platform JARs, and build .NET connectors + baseline/modern plugins
 mkdir -p "$work_dir/java-bridges"
-(cd javagen-cli && (./gradlew exportStreamBridges --offline --console=plain -PstreamBridgeOut="$work_dir/java-bridges" || ./gradlew exportStreamBridges --console=plain -PstreamBridgeOut="$work_dir/java-bridges"))
+gradle_java_home="${JAVA_HOME:-}"
+if [[ -z "$gradle_java_home" && -x /usr/libexec/java_home ]]; then
+  gradle_java_home="$(/usr/libexec/java_home -v 17 2>/dev/null || true)"
+fi
+(
+  cd javagen-cli
+  if [[ -n "$gradle_java_home" ]]; then
+    export JAVA_HOME="$gradle_java_home"
+  fi
+  ./gradlew exportStreamBridges exportSlimJnaAssets --offline --console=plain -PstreamBridgeOut="$work_dir/java-bridges" -PslimJnaOut="$repo_root/$dist_dir/codeexec/jna" \
+    || ./gradlew exportStreamBridges exportSlimJnaAssets --console=plain -PstreamBridgeOut="$work_dir/java-bridges" -PslimJnaOut="$repo_root/$dist_dir/codeexec/jna"
+)
 cp "$work_dir/java-bridges/ServletStreamBridge.class" "$work_dir/java-bridges/ServletStreamBridge_j8.class" \
   "$work_dir/java-bridges/JakartaServletStreamBridge.class" \
   "$work_dir/java-bridges/WebFluxStreamBridge.class" "$work_dir/java-bridges/NettyStreamBridge.class" "$dist_dir/mux/"
@@ -355,6 +372,13 @@ check_asset_size "$dist_dir/priv/PrivCorePlugin_net8_win.dll" 131072
 check_asset_size "$dist_dir/priv/PrivChainEfs.dll" 49152
 check_asset_size "$dist_dir/priv/PrivChainPrint.dll" 49152
 check_asset_size "$dist_dir/priv/PrivChainAppx.dll" 49152
+for ce_bin in "$dist_dir"/codeexec/*.class; do
+  check_asset_size "$ce_bin" 262144
+done
+if [[ ! -f "$dist_dir/native_helper/SHA256SUMS" ]]; then
+  echo "Missing $dist_dir/native_helper/SHA256SUMS; run ./scripts/build-native-helper.sh first." >&2
+  exit 1
+fi
 for jc_bin in "$dist_dir"/plugins/*Container*Plugin.class; do
   check_asset_size "$jc_bin" 28672
 done
@@ -422,10 +446,12 @@ for plugin_bin in "$dist_dir"/plugins/*; do
   check_asset_size "$plugin_bin" 262144
 done
 
-# 4. Record deterministic SHA-256 manifest of all connector, bridge & plugin sources for guardrail verification
-LC_ALL=C find connectors plugins javagen-cli/src/main/java/com/noone/javagen/bridge -type f \( -name '*.java' -o -name '*.cs' -o -name '*.csproj' -o -name '*.ashx' -o -name '*.php' -o -name '*.js' -o -name '*.asp' -o -name '*.py' -o -name '*.sh' \) \
+# 4. Record deterministic SHA-256 manifest of all connector, bridge, native helper & plugin sources for guardrail verification
+LC_ALL=C find connectors plugins native javagen-cli/src/main/java/com/noone/javagen/bridge -type f \( -name '*.java' -o -name '*.cs' -o -name '*.csproj' -o -name '*.ashx' -o -name '*.php' -o -name '*.js' -o -name '*.asp' -o -name '*.py' -o -name '*.sh' -o -name '*.c' -o -name '*.h' \) \
   ! -path '*/bin/*' ! -path '*/obj/*' | LC_ALL=C sort | xargs shasum -a 256 > "$dist_dir/sources.sha256"
 LC_ALL=C find "$dist_dir/mux" -type f | LC_ALL=C sort | xargs shasum -a 256 >> "$dist_dir/sources.sha256"
 LC_ALL=C find "$dist_dir/priv" -type f | LC_ALL=C sort | xargs shasum -a 256 >> "$dist_dir/sources.sha256"
+LC_ALL=C find "$dist_dir/codeexec" -type f | LC_ALL=C sort | xargs shasum -a 256 >> "$dist_dir/sources.sha256"
+LC_ALL=C find "$dist_dir/native_helper" -type f | LC_ALL=C sort | xargs shasum -a 256 >> "$dist_dir/sources.sha256"
 
 echo "Built connectors & multi-variant plugins into $dist_dir/"

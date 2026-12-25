@@ -486,6 +486,9 @@ func TestSOCKS5StrictRFC1928IPv4IPv6DomainHalfCloseAndErrors(t *testing.T) {
 	}
 
 	// 7. Domain ATYP=0x03 ("localhost") + pipelined payload right after SOCKS5 header.
+	waitUntil(t, 2*time.Second, "active streams drained before domain test", func() bool {
+		return tm.MetricsSnapshot().GlobalActiveStreams == 0
+	})
 	{
 		dom := "localhost"
 		addrBytes := append([]byte{byte(len(dom))}, []byte(dom)...)
@@ -507,6 +510,9 @@ func TestSOCKS5StrictRFC1928IPv4IPv6DomainHalfCloseAndErrors(t *testing.T) {
 	}
 
 	// 8. IPv6 ATYP=0x04 (::1) against real IPv6 echo server.
+	waitUntil(t, 2*time.Second, "active streams drained before IPv6 test", func() bool {
+		return tm.MetricsSnapshot().GlobalActiveStreams == 0
+	})
 	if ln6, err6 := net.Listen("tcp6", "[::1]:0"); err6 == nil {
 		_ = ln6.Close()
 		_, echo6Port, stopEcho6 := startTCPEchoServer(t, "tcp6", "[::1]:0")
