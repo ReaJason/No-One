@@ -24,6 +24,7 @@ export const EXTENSION_PLUGIN_IDS = [
   'java.shiro_key',
   'java.bytecode',
   'archive.pack',
+  'net.http_download',
 ] as const;
 
 export type ExtensionPluginId = (typeof EXTENSION_PLUGIN_IDS)[number];
@@ -59,6 +60,12 @@ export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMet
     titleKey: 'plugins.ext_archive_name',
     descKey: 'plugins.ext_archive_desc',
     defaultTimeoutMS: 60000,
+  },
+  'net.http_download': {
+    id: 'net.http_download',
+    titleKey: 'plugins.ext_http_download_name',
+    descKey: 'plugins.ext_http_download_desc',
+    defaultTimeoutMS: 30000,
   },
 };
 

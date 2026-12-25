@@ -248,6 +248,12 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"method":{"type":"string"},"url":{"type":"string"},"timeout_ms":{"type":"integer"}}}`,
 		},
 		{
+			PluginID: "net.http_download", Version: "1.0.0",
+			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["start","probe","status","cancel","list"]},"task_id":{"type":"string"},"url":{"type":"string"},"dest_path":{"type":"string"},"overwrite":{"type":"string"},"create_parents":{"type":"string"},"headers":{"type":"string"},"follow_redirects":{"type":"string"},"max_redirects":{"type":"integer"},"connect_timeout_ms":{"type":"integer"},"read_timeout_ms":{"type":"integer"},"verify_tls":{"type":"string"},"proxy_url":{"type":"string"},"proxy_username":{"type":"string"},"proxy_password":{"type":"string"},"max_bytes":{"type":"integer"},"expected_sha256":{"type":"string"},"resume":{"type":"string"},"restart":{"type":"string"},"resume_etag":{"type":"string"},"resume_last_modified":{"type":"string"},"expected_total_bytes":{"type":"integer"},"slice_bytes":{"type":"integer"},"slice_ms":{"type":"integer"},"allowed_roots":{"type":"string"}}}`,
+		},
+		{
 			PluginID: "java.container", Version: "1.1.0",
 			RiskLevel: "critical", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java"},

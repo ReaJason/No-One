@@ -86,6 +86,12 @@ import type {
   GeneratedScript,
   GeneratorHistoryAppendInput,
   GeneratorHistoryEntry,
+  HttpDownloadArgs,
+  HttpDownloadListParams,
+  HttpDownloadListResponse,
+  HttpDownloadProbeResult,
+  HttpDownloadRetryRequest,
+  HttpDownloadTask,
   HttpRepeaterHistoryRecord,
   HttpRepeaterPreviewResponse,
   HttpRepeaterSendRequest,
@@ -1595,6 +1601,54 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  startSiteHttpDownload: (siteId: string, args: HttpDownloadArgs) =>
+    req<{ task: HttpDownloadTask }>(sitePath(siteId, '/http-downloads'), {
+      method: 'POST',
+      body: JSON.stringify(args),
+    }),
+  probeSiteHttpDownload: (siteId: string, args: HttpDownloadArgs, signal?: AbortSignal) =>
+    req<HttpDownloadProbeResult>(sitePath(siteId, '/http-downloads/probe'), {
+      method: 'POST',
+      body: JSON.stringify(args),
+      signal,
+    }),
+  listSiteHttpDownloads: (
+    siteId: string,
+    params: HttpDownloadListParams = {},
+    signal?: AbortSignal
+  ) => {
+    const query = new URLSearchParams();
+    if (params.status) query.set('status', params.status);
+    if (params.limit !== undefined) query.set('limit', String(params.limit));
+    if (params.offset !== undefined) query.set('offset', String(params.offset));
+    const qs = query.toString();
+    return req<HttpDownloadListResponse>(
+      sitePath(siteId, `/http-downloads${qs ? `?${qs}` : ''}`),
+      signal ? { signal } : undefined
+    );
+  },
+  getSiteHttpDownload: (siteId: string, taskId: string, signal?: AbortSignal) =>
+    req<{ task: HttpDownloadTask }>(
+      sitePath(siteId, `/http-downloads/${encodeURIComponent(taskId)}`),
+      signal ? { signal } : undefined
+    ),
+  cancelSiteHttpDownload: (siteId: string, taskId: string) =>
+    req<{ task: HttpDownloadTask }>(
+      sitePath(siteId, `/http-downloads/${encodeURIComponent(taskId)}/cancel`),
+      { method: 'POST' }
+    ),
+  retrySiteHttpDownload: (siteId: string, taskId: string, body: HttpDownloadRetryRequest = {}) =>
+    req<{ task: HttpDownloadTask }>(
+      sitePath(siteId, `/http-downloads/${encodeURIComponent(taskId)}/retry`),
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  deleteSiteHttpDownload: (siteId: string, taskId: string) =>
+    req<{ deleted: boolean }>(sitePath(siteId, `/http-downloads/${encodeURIComponent(taskId)}`), {
+      method: 'DELETE',
+    }),
+  clearSiteHttpDownloads: (siteId: string) =>
+    req<{ cleared: number }>(sitePath(siteId, '/http-downloads/clear'), { method: 'POST' }),
 
   listSitePlugins: (siteId: string) => req<SitePluginsResponse>(sitePath(siteId, '/plugins')),
   getSitePluginsCache: (siteId: string, limit?: number) =>

@@ -17,6 +17,7 @@ const (
 	PluginIDRecon           = "net.recon"
 	PluginIDProcNet         = "sys.proc_net"
 	PluginIDHttpRepeater    = "net.http_repeater"
+	PluginIDHTTPDownload    = "net.http_download"
 	PluginIDJavaContainer   = "java.container"
 	PluginIDDotNetContainer = "dotnet.container"
 	PluginIDArchivePack     = "archive.pack"
@@ -320,6 +321,13 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "net8-universal", PluginID: PluginIDArchivePack, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/ArchivePackPlugin_net8.dll", SourcePath: "plugins/archive_pack/dotnet/ArchivePackPlugin.cs", Entry: "NoOnePlugin"},
 	{VariantID: "php53-universal", PluginID: PluginIDArchivePack, Runtime: "php", DistPath: "dist/plugins/archive_pack.php", SourcePath: "plugins/archive_pack/php/archive_pack.php", Baseline: true},
 	{VariantID: "node16-universal", PluginID: PluginIDArchivePack, Runtime: "nodejs", DistPath: "dist/plugins/archive_pack.js", SourcePath: "plugins/archive_pack/node/archive_pack.js", Baseline: true},
+
+	// ==================== net.http_download ====================
+	{VariantID: "java5-universal", PluginID: PluginIDHTTPDownload, Runtime: "java", DistPath: "dist/plugins/HttpDownloadPlugin.class", SourcePath: "plugins/http_download/java/HttpDownloadPlugin.java", BytecodeMajor: 49, Baseline: true},
+	{VariantID: "net35-universal", PluginID: PluginIDHTTPDownload, Runtime: "dotnet", DistPath: "dist/plugins/HttpDownloadPlugin.dll", SourcePath: "plugins/http_download/dotnet/HttpDownloadPlugin.cs", Entry: "NoOnePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: PluginIDHTTPDownload, Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/HttpDownloadPlugin_net8.dll", SourcePath: "plugins/http_download/dotnet/HttpDownloadPlugin.cs", Entry: "NoOnePlugin"},
+	{VariantID: "php53-universal", PluginID: PluginIDHTTPDownload, Runtime: "php", DistPath: "dist/plugins/http_download.php", SourcePath: "plugins/http_download/php/http_download.php", Baseline: true},
+	{VariantID: "node16-universal", PluginID: PluginIDHTTPDownload, Runtime: "nodejs", DistPath: "dist/plugins/http_download.js", SourcePath: "plugins/http_download/node/http_download.js", Baseline: true},
 
 	// ==================== advanced target toolkit (Java) ====================
 	{VariantID: "java5-universal", PluginID: PluginIDMemoryDump, Runtime: "java", DistPath: "dist/plugins/MemoryDumpPlugin.class", SourcePath: "plugins/memory_dump/java/MemoryDumpPlugin.java", BytecodeMajor: 49, Baseline: true},

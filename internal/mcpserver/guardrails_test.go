@@ -158,6 +158,9 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"scan_risk_ports":           {"site_id": siteID, "ip": "127.0.0.1", "ports": []int{22}},
 		"inspect_process_ports":     {"site_id": siteID, "mode": "all"},
 		"send_http_request":         {"site_id": siteID, "url": "http://127.0.0.1:8080/health"},
+		"start_http_download":       {"site_id": siteID, "url": "http://127.0.0.1:8080/a.txt", "dest_path": "/sandbox/a.txt"},
+		"probe_http_download":       {"site_id": siteID, "url": "http://127.0.0.1:8080/a.txt"},
+		"manage_http_download":      {"site_id": siteID, "action": "list"},
 		"list_java_components":      {"site_id": siteID},
 		"remove_java_component":     {"site_id": siteID, "type": "filter", "context_path": "/", "name": "TestFilter"},
 		"list_dotnet_components":    {"site_id": siteID},
@@ -959,6 +962,7 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		assets.PluginIDRecon:                {"dns_bulk", "dns_query", "tcp_probe", "icmp_probe", "udp_probe", "smb_probe", "netbios_probe", "oxid_probe", "ms17_probe"},
 		assets.PluginIDProcNet:              {"inspect_process_ports"},
 		assets.PluginIDHttpRepeater:         {"send_http_request"},
+		assets.PluginIDHTTPDownload:         {"start_http_download", "probe_http_download", "manage_http_download"},
 		assets.PluginIDJavaContainer:        {"list_java_components", "remove_java_component"},
 		"dotnet.container.probe":            {"list_dotnet_components"},
 		"dotnet.container.aspnet_framework": {"list_dotnet_components", "remove_dotnet_component"},
@@ -1273,8 +1277,8 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 56 {
-		t.Fatalf("total MCP tools = %d, want 56", got)
+	if got := len(mcpSrv.Tools()); got != 59 {
+		t.Fatalf("total MCP tools = %d, want 59", got)
 	}
 	if got := len(app.AllMCPPluginScopes()); got != 14 {
 		t.Fatalf("total MCP scopes = %d, want 14", got)

@@ -8,6 +8,7 @@
 | --- | --- |
 | 打包签名、共享靶场锁与 Windows IIS 提权实验台 | [打包分发与验证靶场](packaging-lab.md) |
 | 五语言 `db.manager` 协议、驱动兼容、存储/MCP 边界与工作台 | [数据库管理（`db.manager`）](database-manager.md) |
+| 五语言 HTTP 下载插件、任务调度、续传校验、WebAPI/MCP/OPSEC 与工作台 | [HTTP 文件下载（`net.http_download`）](http-download.md) |
 | NNEP/4.0 通信链、五语言分级连接器、多跳拓扑与本机回环隧道代理 | [NNEP/4.0 通信链与原生隧道代理](tunnel-proxy.md) |
 | .NET Advanced Connector 模板、目标档位、六产物契约与生成历史 | [.NET Advanced Generator](dotnet-generator.md) |
 | .NET 容器四层插件、组件盘点/移除、OPSEC、MCP 与离线缓存 | [.NET 容器组件管理](dotnet-container.md) |

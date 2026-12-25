@@ -332,6 +332,14 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/http-repeater/preview":                      {http.MethodPost, "/api/sites/missing-site/http-repeater/preview", `{}`, "application/json", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/http-repeater/history":                       {http.MethodGet, "/api/sites/missing-site/http-repeater/history", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/http-repeater/history":                      {http.MethodPost, "/api/sites/missing-site/http-repeater/history", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/http-downloads":                             {http.MethodPost, "/api/sites/missing-site/http-downloads", `{}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/http-downloads/probe":                       {http.MethodPost, "/api/sites/missing-site/http-downloads/probe", `{}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/http-downloads/{taskId}/cancel":             {http.MethodPost, "/api/sites/missing-site/http-downloads/missing-task/cancel", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/http-downloads/{taskId}/retry":              {http.MethodPost, "/api/sites/missing-site/http-downloads/missing-task/retry", `{}`, "application/json", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/http-downloads":                              {http.MethodGet, "/api/sites/missing-site/http-downloads", "", "", http.StatusNotFound, "not_found"},
+		"GET /api/sites/{id}/http-downloads/{taskId}":                     {http.MethodGet, "/api/sites/missing-site/http-downloads/missing-task", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/sites/{id}/http-downloads/{taskId}":                  {http.MethodDelete, "/api/sites/missing-site/http-downloads/missing-task", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/http-downloads/clear":                       {http.MethodPost, "/api/sites/missing-site/http-downloads/clear", `{}`, "application/json", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/snapshots/{runId}":                           {http.MethodGet, "/api/sites/missing-site/snapshots/missing-run", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/files/list":                                  {http.MethodGet, "/api/sites/missing-site/files/list", "", "", http.StatusNotFound, "not_found"},
 		"GET /api/sites/{id}/files/read":                                  {http.MethodGet, "/api/sites/missing-site/files/read?path=/etc/hosts", "", "", http.StatusNotFound, "not_found"},
@@ -523,6 +531,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		dbSavedQID     string
 		dbExportID     = "missing-export-job"
 		cidrTaskID     string
+		httpDlTaskID   string
 		historyEntryID string
 		tunnelProxyID  string
 	)
@@ -920,6 +929,34 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/http-repeater": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/http-repeater", []byte(`{"method":"GET","url":"http://127.0.0.1:8080/health"}`), "application/json")
 		},
+		"POST /api/sites/{id}/http-downloads": func() {
+			rec := send(http.MethodPost, "/api/sites/"+siteID+"/http-downloads", []byte(`{"url":"http://127.0.0.1:1/pkg.bin","dest_path":"/tmp/pkg.bin"}`), "application/json")
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("POST /api/sites/{id}/http-downloads status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Task struct {
+					ID string `json:"id"`
+				} `json:"task"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			httpDlTaskID = resp.Task.ID
+		},
+		"POST /api/sites/{id}/http-downloads/probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/http-downloads/probe", []byte(`{"url":"http://127.0.0.1:1/pkg.bin"}`), "application/json")
+		},
+		"POST /api/sites/{id}/http-downloads/{taskId}/cancel": func() {
+			if httpDlTaskID == "" {
+				t.Fatalf("http download task id is empty")
+			}
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/http-downloads/"+httpDlTaskID+"/cancel", nil, "")
+		},
+		"POST /api/sites/{id}/http-downloads/{taskId}/retry": func() {
+			if httpDlTaskID == "" {
+				t.Fatalf("http download task id is empty")
+			}
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/http-downloads/"+httpDlTaskID+"/retry", []byte(`{}`), "application/json")
+		},
 		"GET /api/sites/{id}/logs/tail": func() {
 			_ = send(http.MethodGet, "/api/sites/"+siteID+"/logs/tail?path=/var/log/app.log", nil, "")
 		},
@@ -1263,6 +1300,10 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/dotnet-container",
 		"POST /api/sites/{id}/dotnet-container/remove",
 		"POST /api/sites/{id}/http-repeater",
+		"POST /api/sites/{id}/http-downloads",
+		"POST /api/sites/{id}/http-downloads/probe",
+		"POST /api/sites/{id}/http-downloads/{taskId}/cancel",
+		"POST /api/sites/{id}/http-downloads/{taskId}/retry",
 		"GET /api/sites/{id}/logs/tail",
 		"GET /api/sites/{id}/plugins",
 		"POST /api/sites/{id}/plugins/load",

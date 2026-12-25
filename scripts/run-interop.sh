@@ -45,6 +45,20 @@ export NOONE_INTEROP_WORK_DIR="$work_dir"
 export NOONE_STRICT_INTEROP="1"
 export NOONE_NET_FIXTURE_CONFIG="$work_dir/net_fixture.json"
 
+http_download_artifacts=(
+  internal/assets/dist/plugins/HttpDownloadPlugin.class
+  internal/assets/dist/plugins/HttpDownloadPlugin.dll
+  internal/assets/dist/plugins/HttpDownloadPlugin_net8.dll
+  internal/assets/dist/plugins/http_download.js
+  internal/assets/dist/plugins/http_download.php
+)
+for artifact in "${http_download_artifacts[@]}"; do
+  if [[ ! -s "$artifact" ]]; then
+    echo "Missing HTTP download interop artifact: $artifact" >&2
+    exit 1
+  fi
+done
+
 "${GO_BIN:-go}" build -o "$work_dir/net-fixture" ./tests/interop/netfixturecmd
 "$work_dir/net-fixture" -config "$work_dir/net_fixture.json" >"$work_dir/net-fixture.log" 2>&1 &
 fixture_pid=$!

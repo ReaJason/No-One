@@ -83,6 +83,9 @@ func runPHPMatrixFullPluginsSuite(
 	t.Run("net_http_repeater", func(t *testing.T) {
 		assertPHPMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, target)
 	})
+	t.Run("net_http_download", func(t *testing.T) {
+		assertMatrixHTTPDownload(t, ctx, env, actor, site.ID, phpMatrixHTTPDownloadSourceURL(target))
+	})
 	t.Run("db_manager", func(t *testing.T) {
 		assertPHPMatrixDBManagerAllActions(t, ctx, env, actor, site.ID)
 	})
@@ -1121,6 +1124,7 @@ func assertPHPMatrixPluginLifecycle(
 		assets.PluginIDPortScan,
 		assets.PluginIDProcNet,
 		assets.PluginIDHttpRepeater,
+		assets.PluginIDHTTPDownload,
 		assets.PluginIDDBManager,
 		assets.PluginIDDBInspector,
 		assets.PluginIDArchivePack,

@@ -799,6 +799,9 @@ func (s *Store) migrate() error {
 	if err := s.migrateTunnelTables(); err != nil {
 		return err
 	}
+	if err := s.migrateHTTPDownloadTables(); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(
 		`UPDATE activity_log SET created_at = strftime('%Y-%m-%dT%H:%M:%f000000Z', created_at)
 		 WHERE created_at <> '' AND length(created_at) <> 30`,

@@ -282,7 +282,7 @@ func TestDatabaseSchema11To12UpgradeBackup(t *testing.T) {
 	}
 }
 
-func TestDatabaseSchema12To13MigrationBackupAndRollback(t *testing.T) {
+func TestDatabaseSchema12ToCurrentMigrationBackupAndRollback(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "v12.db")
 	s1, err := Open(dbPath)
@@ -318,6 +318,7 @@ func TestDatabaseSchema12To13MigrationBackupAndRollback(t *testing.T) {
 		`DROP TABLE tunnel_proxies`,
 		`DROP TABLE tunnel_settings`,
 		`DROP TABLE site_tunnel_policies`,
+		`DROP TABLE site_http_download_tasks`,
 		`DROP INDEX IF EXISTS idx_sites_proxy_site_id`,
 		`ALTER TABLE sites DROP COLUMN proxy_site_id`,
 		`ALTER TABLE generator_history DROP COLUMN dotnet_options_json`,
@@ -333,7 +334,7 @@ func TestDatabaseSchema12To13MigrationBackupAndRollback(t *testing.T) {
 
 	s2, err := Open(dbPath)
 	if err != nil {
-		t.Fatalf("Open v12->v13: %v", err)
+		t.Fatalf("Open v12->current: %v", err)
 	}
 	defer s2.Close()
 
@@ -358,14 +359,18 @@ func TestDatabaseSchema12To13MigrationBackupAndRollback(t *testing.T) {
 	}
 	settings, err := s2.GetTunnelSettings(ctx)
 	if err != nil || settings.DefaultConnectTimeoutMS != DefaultTunnelConnectTimeoutMS || settings.MaxHopDepth != DefaultTunnelMaxHopDepth {
-		t.Fatalf("default tunnel settings after v12->v13 = %+v err=%v", settings, err)
+		t.Fatalf("default tunnel settings after migration = %+v err=%v", settings, err)
 	}
 	hist, err := s2.ListGeneratorHistory(ctx, 10)
 	if err != nil || len(hist) != 1 || hist[0].ID != "gen-v12" || len(hist[0].DotNetOptions) != 0 {
 		t.Fatalf("migrated generator history = %+v err=%v", hist, err)
 	}
 
-	// Verify simulated v12->v13 failure caught by PRAGMA foreign_key_check rolls back to v12 backup.
+	if _, err := s2.db.Exec(`SELECT COUNT(*) FROM site_http_download_tasks`); err != nil {
+		t.Fatalf("http download task table missing after migration: %v", err)
+	}
+
+	// Verify a migration failure caught by PRAGMA foreign_key_check rolls back to the v12 backup.
 	failPath := filepath.Join(t.TempDir(), "v12-fk-fail.db")
 	sf, err := Open(failPath)
 	if err != nil {
@@ -387,6 +392,7 @@ func TestDatabaseSchema12To13MigrationBackupAndRollback(t *testing.T) {
 		`DROP TABLE tunnel_proxies`,
 		`DROP TABLE tunnel_settings`,
 		`DROP TABLE site_tunnel_policies`,
+		`DROP TABLE site_http_download_tasks`,
 		`DROP INDEX IF EXISTS idx_sites_proxy_site_id`,
 		`ALTER TABLE sites DROP COLUMN proxy_site_id`,
 		`PRAGMA user_version = 12`,
@@ -416,9 +422,9 @@ func TestDatabaseSchema12To13MigrationBackupAndRollback(t *testing.T) {
 	if err := ro.QueryRow(`PRAGMA user_version`).Scan(&restoredVer); err != nil || restoredVer != 12 {
 		t.Fatalf("restored user_version = %d err=%v, want 12", restoredVer, err)
 	}
-	var tunnelTables int
-	if err := ro.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('site_tunnel_policies','tunnel_settings','tunnel_proxies')`).Scan(&tunnelTables); err != nil || tunnelTables != 0 {
-		t.Fatalf("restored db still has %d schema13 tables, want 0 (err=%v)", tunnelTables, err)
+	var migratedTables int
+	if err := ro.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('site_tunnel_policies','tunnel_settings','tunnel_proxies','site_http_download_tasks')`).Scan(&migratedTables); err != nil || migratedTables != 0 {
+		t.Fatalf("restored db still has %d migrated tables, want 0 (err=%v)", migratedTables, err)
 	}
 	_ = ro.Close()
 }

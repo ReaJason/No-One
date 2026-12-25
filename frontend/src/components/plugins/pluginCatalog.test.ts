@@ -3,7 +3,12 @@ import test from 'node:test';
 
 import type { BuiltinPluginDescriptor, SitePluginsResponse } from '@/types';
 
-import { getExtensionPlugins, isExtensionDescriptor } from './pluginCatalog.ts';
+import {
+  EXTENSION_PLUGIN_IDS,
+  EXTENSION_PLUGIN_META,
+  getExtensionPlugins,
+  isExtensionDescriptor,
+} from './pluginCatalog.ts';
 
 function descriptor(plugin_id: string, overrides: Partial<BuiltinPluginDescriptor> = {}) {
   return {
@@ -18,10 +23,11 @@ function descriptor(plugin_id: string, overrides: Partial<BuiltinPluginDescripto
   } satisfies BuiltinPluginDescriptor;
 }
 
-test('extension plugin left catalog includes memory dump, bytecode, Shiro key and archive pack before and after loading', () => {
+test('extension plugin left catalog keeps the canonical download order before and after loading', () => {
   const builtins = [
     descriptor('cmd.exec', { category: 'builtin', loaded: true }),
     descriptor('net.recon', { category: 'builtin', loaded: true }),
+    descriptor('net.http_download'),
     descriptor('java.memory_dump'),
     descriptor('java.shiro_key'),
     descriptor('java.bytecode'),
@@ -39,6 +45,7 @@ test('extension plugin left catalog includes memory dump, bytecode, Shiro key an
     'java.shiro_key',
     'java.bytecode',
     'archive.pack',
+    'net.http_download',
     'java.unknown_extension',
   ]);
   assert.equal(before.includes('cmd.exec'), false);
@@ -64,6 +71,17 @@ test('extension descriptors fall back to known plugin IDs when category is missi
   assert.equal(isExtensionDescriptor(withoutCategory('java.bytecode')), true);
   assert.equal(isExtensionDescriptor(withoutCategory('java.shiro_key')), true);
   assert.equal(isExtensionDescriptor(withoutCategory('archive.pack')), true);
+  assert.equal(isExtensionDescriptor(withoutCategory('net.http_download')), true);
   assert.equal(isExtensionDescriptor(withoutCategory('cmd.exec')), false);
   assert.equal(isExtensionDescriptor(descriptor('cmd.exec', { category: 'builtin' })), false);
+});
+
+test('http download extension metadata matches its catalog contract', () => {
+  assert.equal(EXTENSION_PLUGIN_IDS.at(-1), 'net.http_download');
+  assert.deepEqual(EXTENSION_PLUGIN_META['net.http_download'], {
+    id: 'net.http_download',
+    titleKey: 'plugins.ext_http_download_name',
+    descKey: 'plugins.ext_http_download_desc',
+    defaultTimeoutMS: 30000,
+  });
 });

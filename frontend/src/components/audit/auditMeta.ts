@@ -21,10 +21,14 @@ export const HIGH_RISK_ACTIONS = new Set([
   'mcp.file_archive_extract',
   'mcp.exec_command',
   'mcp.send_http_request',
+  'mcp.start_http_download',
+  'mcp.probe_http_download',
+  'mcp.manage_http_download',
   'mcp.remove_java_component',
   'mcp.remove_dotnet_component',
   'java.container.remove',
   'dotnet.container.remove',
+  'net.http_download',
   'traffic_profile.update_password',
   'mcp.load_plugin',
   'mcp.unload_plugin',
@@ -57,6 +61,7 @@ export const ACTION_CATEGORY_OPTIONS: Array<{ value: string; labelKey: I18nKey }
   { value: 'privilege.*', labelKey: 'local.action_cat_privilege' },
   { value: 'traffic_profile.*', labelKey: 'local.action_cat_traffic' },
   { value: 'workspace.*', labelKey: 'local.action_cat_workspace' },
+  { value: 'net.http_download*', labelKey: 'local.action_cat_http_download' },
 ];
 
 const KNOWN_SPECIFIC_ACTIONS = [
@@ -81,6 +86,7 @@ const KNOWN_SPECIFIC_ACTIONS = [
   'portscan.preset.reset',
   'sys.proc_net',
   'net.http_repeater',
+  'net.http_download',
   'java.container.list',
   'java.container.remove',
   'dotnet.container.list',

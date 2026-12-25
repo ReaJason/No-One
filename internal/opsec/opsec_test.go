@@ -44,6 +44,35 @@ func TestCatalogAndRouteToolMappings(t *testing.T) {
 	if _, ok := ToolOperation("file_list"); ok {
 		t.Fatal("file_list tools must not be classified NO OPSEC")
 	}
+	if op, ok := ToolOperation("start_http_download"); !ok || op.ID != OperationHTTPDownload || !op.NoOpsec {
+		t.Fatalf("start_http_download tool mapping = %+v, %v", op, ok)
+	}
+	if op, ok := ToolOperation("probe_http_download"); !ok || op.ID != OperationHTTPDownload || !op.NoOpsec {
+		t.Fatalf("probe_http_download tool mapping = %+v, %v", op, ok)
+	}
+	if _, ok := ToolOperation("manage_http_download"); ok {
+		t.Fatal("manage_http_download must use dynamic per-action OPSEC classification")
+	}
+	for _, pat := range []string{
+		"POST /api/sites/{id}/http-downloads",
+		"POST /api/sites/{id}/http-downloads/probe",
+		"POST /api/sites/{id}/http-downloads/{taskId}/cancel",
+		"POST /api/sites/{id}/http-downloads/{taskId}/retry",
+	} {
+		if op, ok := RoutePatternOperation(pat); !ok || op.ID != OperationHTTPDownload || !op.NoOpsec {
+			t.Fatalf("route %q mapping = %+v, %v, want %q", pat, op, ok, OperationHTTPDownload)
+		}
+	}
+	for _, pat := range []string{
+		"GET /api/sites/{id}/http-downloads",
+		"GET /api/sites/{id}/http-downloads/{taskId}",
+		"DELETE /api/sites/{id}/http-downloads/{taskId}",
+		"POST /api/sites/{id}/http-downloads/clear",
+	} {
+		if op, ok := RoutePatternOperation(pat); ok {
+			t.Fatalf("read/cleanup route %q must not be classified NO OPSEC, got %+v", pat, op)
+		}
+	}
 	if op, ok := ToolOperation("db_query"); !ok || op.ID != OperationDatabaseQuery || !op.NoOpsec {
 		t.Fatalf("db_query tool mapping = %+v, %v", op, ok)
 	}

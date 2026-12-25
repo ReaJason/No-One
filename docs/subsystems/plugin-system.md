@@ -1,6 +1,6 @@
 # 插件参数、运行日志与文件归档约定
 
-本页记录 `plugins` 工作台与控制面的跨层约定：声明式参数 schema、一次插件运行的可观测日志，以及 `archive.pack` 文件归档的密码/等级/循环检测边界。
+本页记录 `plugins` 工作台与控制面的跨层约定：声明式参数 schema、一次插件运行的可观测日志、`archive.pack` 文件归档边界，以及 `net.http_download` 的 schema 与专用工作台接入。
 
 ## 1. 声明式参数 schema
 
@@ -15,9 +15,9 @@
 | `minimum` / `maximum` / `step` / `integer` | `number` 范围、步长和整数约束 |
 | `visible_when[]` | 依赖其他参数的条件显示规则 |
 
-`visible_when` 的每一项包含 `key`、可选的 `equals` 与 `not_equals`；同一项内为“或”，多个项之间为“且”。前端只收集当前可见字段；控制面 `normalizePluginArgs` 同样按当前可见字段应用默认值并移除隐藏字段，再执行必填、选项、布尔、数字范围与密码 UTF-8 字节长度（<= 1024 字节）校验，同时保留 `allowed_roots` / `format` 等非 schema 扩展键，因此 MCP/直调 WebAPI 也不能绕过 schema。当前 `archive.pack` 是首个使用该 schema 的插件，`action` 在 `compress / list / extract` 之间切换时分别显示源路径/输出/等级/密码/覆盖，或归档路径/分页字段，或归档路径/输出/密码/覆盖/解压上限字段。
+`visible_when` 的每一项包含 `key`、可选的 `equals` 与 `not_equals`；同一项内为“或”，多个项之间为“且”。前端只收集当前可见字段；控制面 `normalizePluginArgs` 同样按当前可见字段应用默认值并移除隐藏字段，再执行必填、选项、布尔、数字范围与密码 UTF-8 字节长度（<= 1024 字节）校验，同时保留 `allowed_roots` / `format` 等非 schema 扩展键，因此 MCP/直调 WebAPI 也不能绕过 schema。`pluginArgsSchemaFor` 当前为 `archive.pack` 与 `net.http_download` 提供服务：`archive.pack` 的 `action` 在 `compress / list / extract` 之间切换时显示对应字段；`net.http_download` 的 `action` 在 `start / probe / status / cancel / list` 之间切换时显示 URL、目标路径、覆盖、重定向、TLS、代理、限长与校验字段。
 
-定义在控制面单点维护（`PluginArgDefinition` / `pluginArgsSchemaFor`），前端只读服务端描述，不在表单中重复类型规则。新增插件时只需为 `pluginArgsSchemaFor` 增加 schema；专用文件上传等交互仍可保留 bespoke 表单覆盖。
+定义在 [`internal/app/plugin_args_schema.go`](../../internal/app/plugin_args_schema.go) 单点维护（`PluginArgDefinition` / `pluginArgsSchemaFor`），前端只读服务端描述，不在表单中重复类型规则。新增插件时只需为 `pluginArgsSchemaFor` 增加 schema；专用文件上传等交互仍可保留 bespoke 表单覆盖。`net.http_download` 在声明式表单之外提供专用下载工作台，覆盖任务列表、详情与操作区。
 
 ## 2. 插件运行日志与状态
 
@@ -45,3 +45,9 @@
 `dotnet.container` 由 `dotnet.container.probe`、`dotnet.container.aspnet_framework`、`dotnet.container.mvc` 与 `dotnet.container.aspnet_core` 四个内部层插件组成，各层提供 `net35-universal` 与 `net8-universal` 变体。公共插件列表只展示 `dotnet.container` 能力名，内部层插件不会出现在 `plugins[]` 中。控制面会拒绝通过通用插件加载、卸载、预置或执行入口直接使用 `dotnet.container` 插件族及任一内部层，读写入口固定为站点的 `.NET 容器` WebAPI、MCP 工具与工作台视图。
 
 该隔离保证容器探测与变更始终经过专用的四层聚合、权限、OPSEC、活动连接器保护与历史记录流程。详细契约见 [.NET 容器组件管理](dotnet-container.md)。
+
+## 5. HTTP 文件下载（`net.http_download`）
+
+`net.http_download` 使用声明式 schema 渲染 17 个公开参数，并通过控制器注入 `resume`、`restart`、`resume_etag`、`resume_last_modified`、`expected_total_bytes`、`slice_bytes`、`slice_ms` 与 `allowed_roots`。`PluginsView` 为该插件提供专用 `HttpDownloadPanel`，任务列表、进度、详情、探测结果与日志位于同一工作台；通用 `exec_plugin` 仍可执行 `probe`、`start`、`status`、`cancel`、`list` 动作。
+
+后台与分片模式、`.part` 与 Range 续传、SHA-256 校验、SQLite 持久化、WebAPI/MCP/OPSEC 边界和验证入口见 [HTTP 文件下载（`net.http_download`）](http-download.md)。
