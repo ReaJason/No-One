@@ -40,25 +40,29 @@ const (
 	nginxProxyPHPFileRoot = "/var/www/html"
 	nginxProxyTimeout     = 18 * time.Minute
 
-	nginxPortOnlyGETNodeWS     = 19081
-	nginxPortOnlyGETNodeDuplex = 19082
-	nginxPortOnlyGETPHP        = 19083
-	nginxPortLBNodeRoundRobin  = 19091
-	nginxPortLBNodeLeastConn   = 19092
-	nginxPortLBNodeIPHash      = 19093
-	nginxPortLBNodeHash        = 19094
-	nginxPortLBphpRoundRobin   = 19095
-	nginxPortLBphpLeastConn    = 19096
-	nginxPortLBphpIPHash       = 19097
-	nginxPortLBphpHash         = 19098
-	nginxPortCloseHTTP11Node   = 19101
-	nginxPortCloseHTTP10Node   = 19102
-	nginxPortCloseHTTP11PHP    = 19103
-	nginxPortCloseHTTP10PHP    = 19104
-	nginxPortStripStandardNode = 19111
-	nginxPortStripStrictNode   = 19112
-	nginxPortStripGETNode      = 19113
-	nginxPortStripStrictPHP    = 19114
+	nginxPortOnlyGETNodeWS                = 19081
+	nginxPortOnlyGETNodeDuplex            = 19082
+	nginxPortOnlyGETPHP                   = 19083
+	nginxPortLBNodeRoundRobin             = 19091
+	nginxPortLBNodeLeastConn              = 19092
+	nginxPortLBNodeIPHash                 = 19093
+	nginxPortLBNodeHash                   = 19094
+	nginxPortLBphpRoundRobin              = 19095
+	nginxPortLBphpLeastConn               = 19096
+	nginxPortLBphpIPHash                  = 19097
+	nginxPortLBphpHash                    = 19098
+	nginxPortCloseHTTP11Node              = 19101
+	nginxPortCloseHTTP10Node              = 19102
+	nginxPortCloseHTTP11PHP               = 19103
+	nginxPortCloseHTTP10PHP               = 19104
+	nginxPortStripStandardNode            = 19111
+	nginxPortStripStrictNode              = 19112
+	nginxPortStripGETNode                 = 19113
+	nginxPortStripStrictPHP               = 19114
+	nginxPortCascadeDefaultNode           = 19121
+	nginxPortCascadeOuterWSInnerKeepalive = 19122
+	nginxPortCascadeOuterDefaultInnerWS   = 19123
+	nginxPortCascadeDefaultPHP            = 19124
 )
 
 var nginxProxyPorts = []int{
@@ -81,6 +85,10 @@ var nginxProxyPorts = []int{
 	nginxPortStripStrictNode,
 	nginxPortStripGETNode,
 	nginxPortStripStrictPHP,
+	nginxPortCascadeDefaultNode,
+	nginxPortCascadeOuterWSInnerKeepalive,
+	nginxPortCascadeOuterDefaultInnerWS,
+	nginxPortCascadeDefaultPHP,
 }
 
 var (
@@ -309,13 +317,40 @@ function filter(r) {
 export default { filter };
 `
 
+const nginxCascadeInnerMainConf = `
+worker_processes 1;
+error_log /var/log/nginx/error.log info;
+pid /run/nginx.pid;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log /var/log/nginx/access.log;
+    sendfile on;
+    tcp_nopush on;
+    tcp_nodelay on;
+
+    map $http_upgrade $connection_upgrade {
+        default upgrade;
+        '' close;
+    }
+
+    include /etc/nginx/conf.d/*.conf;
+}
+`
+
 type nginxProxySuite struct {
-	nginx  *testcontainers.DockerContainer
-	host   string
-	ports  map[int]string
-	nodes  map[string]*testcontainers.DockerContainer
-	phps   map[string]*testcontainers.DockerContainer
-	envCtx context.Context
+	nginx        *testcontainers.DockerContainer
+	innerNginxes map[string]*testcontainers.DockerContainer
+	host         string
+	ports        map[int]string
+	nodes        map[string]*testcontainers.DockerContainer
+	phps         map[string]*testcontainers.DockerContainer
+	envCtx       context.Context
 }
 
 type nginxSiteFixture struct {
@@ -379,6 +414,9 @@ func TestNginxReverseProxyAndLoadBalancerScenarios(t *testing.T) {
 	})
 	t.Run("StripUnknownResponseHeaders", func(t *testing.T) {
 		runNginxHeaderStripScenarios(t, ctx, suite)
+	})
+	t.Run("CascadedLoadBalancers", func(t *testing.T) {
+		runNginxCascadedLoadBalancerScenarios(t, ctx, suite)
 	})
 }
 
@@ -454,6 +492,37 @@ func startNginxProxySuite(t *testing.T, ctx context.Context) *nginxProxySuite {
 		phps[name] = ctr
 	}
 
+	innerNginxes := make(map[string]*testcontainers.DockerContainer, 2)
+	for _, name := range []string{"nginx-l2-a", "nginx-l2-b"} {
+		innerOpts := []testcontainers.ContainerCustomizer{
+			tcnetwork.WithNetwork([]string{name}, network),
+			testcontainers.WithFiles(
+				testcontainers.ContainerFile{
+					Reader:            strings.NewReader(nginxCascadeInnerMainConf),
+					ContainerFilePath: "/etc/nginx/nginx.conf",
+					FileMode:          0o644,
+				},
+				testcontainers.ContainerFile{
+					Reader:            strings.NewReader(buildNginxCascadeInnerConf(name)),
+					ContainerFilePath: "/etc/nginx/conf.d/default.conf",
+					FileMode:          0o644,
+				},
+			),
+			testcontainers.WithWaitStrategy(
+				wait.ForLog("start worker process").
+					WithPollInterval(200 * time.Millisecond).
+					WithStartupTimeout(nodeMatrixStartWait),
+			),
+			testcontainers.WithLogger(tclog.TestLogger(t)),
+		}
+		ctr, runErr := testcontainers.Run(ctx, nginxProxyImage, innerOpts...)
+		testcontainers.CleanupContainer(t, ctr)
+		if runErr != nil {
+			t.Fatalf("start %s: %v\n%s", name, runErr, readContainerLogs(ctr))
+		}
+		innerNginxes[name] = ctr
+	}
+
 	exposed := make([]string, 0, len(nginxProxyPorts))
 	for _, port := range nginxProxyPorts {
 		exposed = append(exposed, strconv.Itoa(port)+"/tcp")
@@ -495,9 +564,11 @@ func startNginxProxySuite(t *testing.T, ctx context.Context) *nginxProxySuite {
 	nginx, err := testcontainers.Run(ctx, nginxProxyImage, nginxOpts...)
 	testcontainers.CleanupContainer(t, nginx)
 	if err != nil {
-		t.Fatalf("start nginx: %v\nnginx:\n%s\nnode-a:\n%s\nnode-b:\n%s\nphp-a:\n%s\nphp-b:\n%s",
+		t.Fatalf("start nginx: %v\nnginx:\n%s\nnginx-l2-a:\n%s\nnginx-l2-b:\n%s\nnode-a:\n%s\nnode-b:\n%s\nphp-a:\n%s\nphp-b:\n%s",
 			err,
 			readContainerLogs(nginx),
+			readContainerLogs(innerNginxes["nginx-l2-a"]),
+			readContainerLogs(innerNginxes["nginx-l2-b"]),
 			readContainerLogs(nodes["node-a"]),
 			readContainerLogs(nodes["node-b"]),
 			readContainerLogs(phps["php-a"]),
@@ -520,12 +591,13 @@ func startNginxProxySuite(t *testing.T, ctx context.Context) *nginxProxySuite {
 		ports[port] = mapped.Port()
 	}
 	return &nginxProxySuite{
-		nginx:  nginx,
-		host:   host,
-		ports:  ports,
-		nodes:  nodes,
-		phps:   phps,
-		envCtx: ctx,
+		nginx:        nginx,
+		innerNginxes: innerNginxes,
+		host:         host,
+		ports:        ports,
+		nodes:        nodes,
+		phps:         phps,
+		envCtx:       ctx,
 	}
 }
 
@@ -537,6 +609,12 @@ func (s *nginxProxySuite) diagnostics() string {
 	var b strings.Builder
 	b.WriteString("nginx:\n")
 	b.WriteString(readContainerLogs(s.nginx))
+	for _, name := range []string{"nginx-l2-a", "nginx-l2-b"} {
+		b.WriteString("\n")
+		b.WriteString(name)
+		b.WriteString(":\n")
+		b.WriteString(readContainerLogs(s.innerNginxes[name]))
+	}
 	for _, name := range []string{"node-a", "node-b"} {
 		b.WriteString("\n")
 		b.WriteString(name)
@@ -565,6 +643,10 @@ upstream php_round_robin { server php-a:9000 max_fails=0; server php-b:9000 max_
 upstream php_least_conn { least_conn; server php-a:9000 max_fails=0; server php-b:9000 max_fails=0; }
 upstream php_ip_hash { ip_hash; server php-a:9000 max_fails=0; server php-b:9000 max_fails=0; }
 upstream php_hash { hash $arg_shard consistent; server php-a:9000 max_fails=0; server php-b:9000 max_fails=0; }
+upstream cascade_l2_default_node { zone cascade_l2_default_node 64k; server nginx-l2-a:8080 max_fails=0; server nginx-l2-b:8080 max_fails=0; }
+upstream cascade_l2_keepalive_node { zone cascade_l2_keepalive_node 64k; least_conn; server nginx-l2-a:8081 max_fails=0; server nginx-l2-b:8081 max_fails=0; }
+upstream cascade_l2_inner_ws_node { zone cascade_l2_inner_ws_node 64k; server nginx-l2-a:8082 max_fails=0; server nginx-l2-b:8082 max_fails=0; }
+upstream cascade_l2_default_php { zone cascade_l2_default_php 64k; server nginx-l2-a:8083 max_fails=0; server nginx-l2-b:8083 max_fails=0; }
 `)
 	b.WriteString(nginxProxyServer(nginxPortOnlyGETNodeWS, "node_a_only", nginxProxyMode{
 		version: "1.1", upgrade: "$http_upgrade", connection: "$connection_upgrade", onlyGET: true,
@@ -611,7 +693,116 @@ upstream php_hash { hash $arg_shard consistent; server php-a:9000 max_fails=0; s
 		version: "1.1", upgrade: "$http_upgrade", connection: "$connection_upgrade", onlyGET: true, jsFilter: "standard_filter",
 	}))
 	b.WriteString(nginxProxyPHPServer(nginxPortStripStrictPHP, "php_a_only", nginxProxyMode{jsFilter: "strict_filter"}))
+	b.WriteString(nginxDefaultCommonProxyServer(nginxPortCascadeDefaultNode, "cascade_l2_default_node"))
+	b.WriteString(nginxProxyServer(nginxPortCascadeOuterWSInnerKeepalive, "cascade_l2_keepalive_node", nginxProxyMode{
+		version: "1.1", upgrade: "$http_upgrade", connection: "$connection_upgrade",
+	}))
+	b.WriteString(nginxDefaultCommonProxyServer(nginxPortCascadeOuterDefaultInnerWS, "cascade_l2_inner_ws_node"))
+	b.WriteString(nginxDefaultCommonProxyServer(nginxPortCascadeDefaultPHP, "cascade_l2_default_php"))
 	return b.String()
+}
+
+func nginxDefaultCommonProxyServer(port int, upstream string) string {
+	return fmt.Sprintf(`
+server {
+    listen %d;
+    server_name _;
+    location / {
+        proxy_pass http://%s;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+`, port, upstream)
+}
+
+func buildNginxCascadeInnerConf(l2Name string) string {
+	return fmt.Sprintf(`
+upstream l2_node_default { zone l2_node_default 64k; server node-a:8080 max_fails=0; server node-b:8080 max_fails=0; }
+upstream l2_node_keepalive { zone l2_node_keepalive 64k; least_conn; server node-a:8080 max_fails=0; server node-b:8080 max_fails=0; keepalive 16; }
+upstream l2_php_default { zone l2_php_default 64k; server php-a:9000 max_fails=0; server php-b:9000 max_fails=0; }
+
+server {
+    listen 8080;
+    server_name _;
+    location = /__probe {
+        add_header X-Cascade-L2 %q always;
+        proxy_pass http://l2_node_default;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+    location / {
+        proxy_pass http://l2_node_default;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+
+server {
+    listen 8081;
+    server_name _;
+    location = /__probe {
+        add_header X-Cascade-L2 %q always;
+        proxy_pass http://l2_node_keepalive;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+    location / {
+        proxy_pass http://l2_node_keepalive;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+
+server {
+    listen 8082;
+    server_name _;
+    location = /__probe {
+        add_header X-Cascade-L2 %q always;
+        proxy_pass http://l2_node_default;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+    location / {
+        proxy_pass http://l2_node_default;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+    }
+}
+
+server {
+    listen 8083;
+    server_name _;
+    location = /__probe {
+        add_header X-Cascade-L2 %q always;
+        fastcgi_pass l2_php_default;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME /var/www/html/router.php;
+        fastcgi_param SCRIPT_NAME /router.php;
+    }
+    location / {
+        fastcgi_pass l2_php_default;
+        include fastcgi_params;
+        fastcgi_param SCRIPT_FILENAME /var/www/html/router.php;
+        fastcgi_param SCRIPT_NAME /router.php;
+    }
+}
+`, l2Name, l2Name, l2Name, l2Name)
 }
 
 func nginxProxyServer(port int, upstream string, mode nginxProxyMode) string {
@@ -1940,5 +2131,243 @@ func assertNginxProtocolRejected(
 	var underlying *carrier.TransportError
 	if transportErr.Err != nil && errors.As(transportErr.Err, &underlying) && underlying.Code != carrier.ErrCodeProtocolError {
 		t.Fatalf("ConnectSite underlying code = %q, want protocol_error", underlying.Code)
+	}
+}
+
+func runNginxCascadedLoadBalancerScenarios(t *testing.T, ctx context.Context, suite *nginxProxySuite) {
+	t.Helper()
+	t.Run("DefaultProxyPass_BothTiers", func(t *testing.T) {
+		assertNginxCascadedTopologyReachable(t, ctx, suite, nginxPortCascadeDefaultNode, "node")
+		assertNginxRawWebSocketUpgradeBlocked(t, ctx, net.JoinHostPort(suite.host, suite.ports[nginxPortCascadeDefaultNode]))
+
+		t.Run("Node_SingleNodeDeployed_ExplicitWSRejectedThenHTTPDuplex", func(t *testing.T) {
+			fixture := suite.createSite(t, ctx, nginxSiteSpec{
+				name:    "nginx-cascade-default-single",
+				runtime: "nodejs",
+				profile: nginxBuiltinProfile(t, "nnep-http-raw-v1"),
+				port:    nginxPortCascadeDefaultNode,
+				deploy:  []string{"node-a"},
+			})
+			assertNginxConnected(t, ctx, fixture, "nodejs")
+			assertNginxWebSocketUpgradeRejected(t, ctx, fixture, true)
+			assertNginxTransportUpgrade(t, ctx, fixture, string(handshake.TransportHTTPDuplex), handshake.TransportHTTPDuplex)
+			assertNginxStreamWithPlugins(t, ctx, fixture, handshake.TransportHTTPDuplex, 1536*1024, 4)
+		})
+
+		t.Run("Node_MultiNodeDeployed_AutoFallbackToHTTPDuplex", func(t *testing.T) {
+			for _, profileID := range []string{"nnep-http-raw-v1", "nnep-json-api-v1"} {
+				t.Run(profileID, func(t *testing.T) {
+					fixture := suite.createSite(t, ctx, nginxSiteSpec{
+						name:    "nginx-cascade-default-multi-" + profileID,
+						runtime: "nodejs",
+						profile: nginxBuiltinProfile(t, profileID),
+						port:    nginxPortCascadeDefaultNode,
+						deploy:  []string{"node-a", "node-b"},
+					})
+					assertNginxConnected(t, ctx, fixture, "nodejs")
+					assertNginxSnapshotHostnameSpread(t, ctx, fixture, 8)
+					assertNginxTransportUpgrade(t, ctx, fixture, "auto", handshake.TransportHTTPDuplex)
+					assertNginxStreamWithPlugins(t, ctx, fixture, handshake.TransportHTTPDuplex, 256*1024, 4)
+
+					down, err := fixture.env.svc.DowngradeSiteTransport(ctx, app.AdminActor(), fixture.siteID)
+					if err != nil {
+						t.Fatalf("DowngradeSiteTransport: %v", err)
+					}
+					if down.ActiveTransport != string(handshake.TransportUnaryHTTP) {
+						t.Fatalf("transport after downgrade = %q, want %q", down.ActiveTransport, handshake.TransportUnaryHTTP)
+					}
+					assertNginxWebSocketUpgradeRejected(t, ctx, fixture, false)
+				})
+			}
+		})
+	})
+
+	t.Run("OuterWS_InnerKeepaliveNoWS", func(t *testing.T) {
+		assertNginxCascadedTopologyReachable(t, ctx, suite, nginxPortCascadeOuterWSInnerKeepalive, "node")
+		assertNginxRawWebSocketUpgradeBlocked(t, ctx, net.JoinHostPort(suite.host, suite.ports[nginxPortCascadeOuterWSInnerKeepalive]))
+
+		t.Run("Node_MultiNodeDeployed_ExplicitWSRejectedThenHTTPDuplex", func(t *testing.T) {
+			fixture := suite.createSite(t, ctx, nginxSiteSpec{
+				name:    "nginx-cascade-keepalive-multi",
+				runtime: "nodejs",
+				profile: nginxBuiltinProfile(t, "nnep-http-raw-v1"),
+				port:    nginxPortCascadeOuterWSInnerKeepalive,
+				deploy:  []string{"node-a", "node-b"},
+			})
+			assertNginxConnected(t, ctx, fixture, "nodejs")
+			assertNginxSnapshotHostnameSpread(t, ctx, fixture, 8)
+			assertNginxWebSocketUpgradeRejected(t, ctx, fixture, true)
+			assertNginxTransportUpgrade(t, ctx, fixture, string(handshake.TransportHTTPDuplex), handshake.TransportHTTPDuplex)
+			assertNginxStreamWithPlugins(t, ctx, fixture, handshake.TransportHTTPDuplex, 256*1024, 4)
+		})
+
+		t.Run("Node_SingleNodeDeployed_AutoFallbackToHTTPDuplex", func(t *testing.T) {
+			fixture := suite.createSite(t, ctx, nginxSiteSpec{
+				name:    "nginx-cascade-keepalive-auto",
+				runtime: "nodejs",
+				profile: nginxBuiltinProfile(t, "nnep-http-raw-v1"),
+				port:    nginxPortCascadeOuterWSInnerKeepalive,
+				deploy:  []string{"node-a"},
+			})
+			assertNginxConnected(t, ctx, fixture, "nodejs")
+			assertNginxTransportUpgrade(t, ctx, fixture, "auto", handshake.TransportHTTPDuplex)
+			assertNginxStreamWithPlugins(t, ctx, fixture, handshake.TransportHTTPDuplex, 128*1024, 4)
+		})
+	})
+
+	t.Run("OuterDefaultNoWS_InnerWS", func(t *testing.T) {
+		assertNginxCascadedTopologyReachable(t, ctx, suite, nginxPortCascadeOuterDefaultInnerWS, "node")
+		assertNginxRawWebSocketUpgradeBlocked(t, ctx, net.JoinHostPort(suite.host, suite.ports[nginxPortCascadeOuterDefaultInnerWS]))
+
+		t.Run("Node_SingleNodeDeployed_ExplicitWSRejectedThenHTTPDuplex", func(t *testing.T) {
+			fixture := suite.createSite(t, ctx, nginxSiteSpec{
+				name:    "nginx-cascade-outer-default-ws-rejected",
+				runtime: "nodejs",
+				profile: nginxBuiltinProfile(t, "nnep-http-raw-v1"),
+				port:    nginxPortCascadeOuterDefaultInnerWS,
+				deploy:  []string{"node-a"},
+			})
+			assertNginxConnected(t, ctx, fixture, "nodejs")
+			assertNginxWebSocketUpgradeRejected(t, ctx, fixture, true)
+			assertNginxTransportUpgrade(t, ctx, fixture, string(handshake.TransportHTTPDuplex), handshake.TransportHTTPDuplex)
+			assertNginxStreamWithPlugins(t, ctx, fixture, handshake.TransportHTTPDuplex, 128*1024, 4)
+		})
+
+		t.Run("Node_SingleNodeDeployed_AutoFallbackToHTTPDuplex", func(t *testing.T) {
+			fixture := suite.createSite(t, ctx, nginxSiteSpec{
+				name:    "nginx-cascade-outer-default-auto",
+				runtime: "nodejs",
+				profile: nginxBuiltinProfile(t, "nnep-http-raw-v1"),
+				port:    nginxPortCascadeOuterDefaultInnerWS,
+				deploy:  []string{"node-a"},
+			})
+			assertNginxConnected(t, ctx, fixture, "nodejs")
+			assertNginxTransportUpgrade(t, ctx, fixture, "auto", handshake.TransportHTTPDuplex)
+			assertNginxStreamWithPlugins(t, ctx, fixture, handshake.TransportHTTPDuplex, 128*1024, 4)
+		})
+	})
+
+	t.Run("PHPFPM_DefaultCascaded", func(t *testing.T) {
+		assertNginxCascadedTopologyReachable(t, ctx, suite, nginxPortCascadeDefaultPHP, "php")
+
+		t.Run("SingleNodeDeployed", func(t *testing.T) {
+			fixture := suite.createSite(t, ctx, nginxSiteSpec{
+				name:    "nginx-cascade-php-single",
+				runtime: "php",
+				profile: nginxBuiltinProfile(t, "nnep-http-raw-v1"),
+				port:    nginxPortCascadeDefaultPHP,
+				deploy:  []string{"php-a"},
+			})
+			assertNginxPHPFixture(t, ctx, fixture, 4)
+		})
+
+		t.Run("MultiNodeDeployed", func(t *testing.T) {
+			fixture := suite.createSite(t, ctx, nginxSiteSpec{
+				name:    "nginx-cascade-php-multi",
+				runtime: "php",
+				profile: nginxBuiltinProfile(t, "nnep-http-raw-v1"),
+				port:    nginxPortCascadeDefaultPHP,
+				deploy:  []string{"php-a", "php-b"},
+			})
+			assertNginxConnected(t, ctx, fixture, "php")
+			assertNginxSnapshotHostnameSpread(t, ctx, fixture, 8)
+			assertNginxRepeatedConnectivity(t, ctx, fixture, "php", 6)
+			assertNginxPHPStreamlessFallback(t, ctx, fixture)
+			assertNginxPluginSuite(t, ctx, fixture, "php")
+		})
+	})
+}
+
+func assertNginxCascadedTopologyReachable(
+	t *testing.T,
+	ctx context.Context,
+	s *nginxProxySuite,
+	port int,
+	backendPrefix string,
+) {
+	t.Helper()
+	seenL2 := make(map[string]bool)
+	seenBackend := make(map[string]bool)
+	client := &http.Client{Timeout: 10 * time.Second}
+	for range 48 {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.url(port)+"/__probe", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("cascaded topology probe on port %d: %v", port, err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("cascaded topology probe on port %d status=%d, want %d", port, resp.StatusCode, http.StatusOK)
+		}
+		if l2 := resp.Header.Get("X-Cascade-L2"); l2 != "" {
+			seenL2[l2] = true
+		}
+		if backend := resp.Header.Get("X-Upstream-Node"); backend != "" {
+			seenBackend[backend] = true
+		}
+		if seenL2["nginx-l2-a"] && seenL2["nginx-l2-b"] && seenBackend[backendPrefix+"-a"] && seenBackend[backendPrefix+"-b"] {
+			return
+		}
+	}
+	t.Fatalf("cascaded topology on port %d incomplete: l2=%+v backend=%+v", port, seenL2, seenBackend)
+}
+
+func assertNginxRawWebSocketUpgradeBlocked(t *testing.T, ctx context.Context, address string) {
+	t.Helper()
+	dialer := net.Dialer{Timeout: 10 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		t.Fatalf("dial raw websocket probe %s: %v", address, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	rawReq := "GET /business HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+	if _, err := io.WriteString(conn, rawReq); err != nil {
+		t.Fatalf("write raw websocket probe: %v", err)
+	}
+	headers, err := readNginxRawHeaders(conn)
+	if err != nil {
+		t.Fatalf("read raw websocket probe: %v", err)
+	}
+	upper := strings.ToUpper(headers)
+	lower := strings.ToLower(headers)
+	if !strings.HasPrefix(upper, "HTTP/1.1 200") ||
+		strings.Contains(lower, "\r\nupgrade: websocket\r\n") ||
+		strings.Contains(lower, "\r\nsec-websocket-accept:") {
+		t.Fatalf("expected cascaded proxy to block websocket upgrade with HTTP 200, got:\n%s", headers)
+	}
+}
+
+func assertNginxWebSocketUpgradeRejected(
+	t *testing.T,
+	ctx context.Context,
+	fixture *nginxSiteFixture,
+	expectFreshDial bool,
+) {
+	t.Helper()
+	_, err := fixture.env.svc.UpgradeSiteTransport(ctx, app.AdminActor(), fixture.siteID, string(handshake.TransportWebSocket))
+	if err == nil {
+		t.Fatal("UpgradeSiteTransport(websocket) unexpectedly succeeded through default cascaded Nginx")
+	}
+	var sessionErr *session.SessionError
+	if !errors.As(err, &sessionErr) || sessionErr.Code != session.ErrCodeStreamUnsupported {
+		t.Fatalf("UpgradeSiteTransport(websocket) error = %v, want stream_unsupported", err)
+	}
+	if expectFreshDial {
+		var transportErr *carrier.TransportError
+		if !errors.As(err, &transportErr) || transportErr.Code != carrier.ErrCodeUpgradeRejected {
+			t.Fatalf("UpgradeSiteTransport(websocket) underlying error = %v, want upgrade_rejected", err)
+		}
+	}
+	if active := fixture.env.svc.ActiveTransportForSite(fixture.siteID); active != string(handshake.TransportUnaryHTTP) {
+		t.Fatalf("active transport after rejected websocket upgrade = %q, want %q", active, handshake.TransportUnaryHTTP)
+	}
+	heartbeat, checkErr := fixture.env.svc.CheckConnection(ctx, app.AdminActor(), fixture.siteID)
+	if checkErr != nil || !strings.HasPrefix(heartbeat, "nodejs v22.") {
+		t.Fatalf("CheckConnection after rejected websocket upgrade runtime=%q err=%v", heartbeat, checkErr)
 	}
 }

@@ -192,15 +192,10 @@ test-integration *args:
 test-matrix-java *args:
     NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 120m -run '^(TestTomcatMatrixScriptToDiagnostics|TestJettyMatrixScriptToDiagnostics|TestGlassFishMatrixScriptToDiagnostics|TestWildFlyMatrixScriptToDiagnostics|TestResinMatrixScriptToDiagnostics|TestGeronimoMatrixScriptToDiagnostics|TestLibertyMatrixScriptToDiagnostics|TestSpringMVCMatrix|TestSpringWebFluxMatrix|TestTomcatRawWebSocketRealContainerWSAndWSS)$' "$@" ./tests/integration
 
-# 运行独立 Node.js Testcontainers 版本矩阵（不持有共享靶场锁，默认 35m 超时）
+# 运行独立 Node.js 与 Next.js RSC CVE Testcontainers 矩阵（不持有共享靶场锁，默认 45m 超时，可传 -run 指定单个套件）
 [group('test')]
 test-matrix-node *args:
-    NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 35m -run '^TestNodeMatrixScriptToDiagnostics$' "$@" ./tests/integration
-
-# 运行独立 Next.js RSC CVE-2025-55182/CVE-2025-66478 全量插件验证（不持有共享靶场锁，默认 15m 超时）
-[group('test')]
-test-matrix-nextjs-cve *args:
-    NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 15m -run '^TestNextJSRSCDeserializationCVE202555182FullPlugins$' "$@" ./tests/integration
+    NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 45m -run '^(TestNodeMatrixScriptToDiagnostics|TestNextJSRSCDeserializationCVE202555182FullPlugins)$' "$@" ./tests/integration
 
 # 运行独立 .NET (ASP.NET Core 与 Mono ASHX) Testcontainers 矩阵（不持有共享靶场锁，默认 90m 超时）
 [group('test')]
@@ -212,7 +207,7 @@ test-matrix-dotnet *args:
 test-matrix-php *args:
     NOONE_CONTAINER_MATRIX=1 go test -v -count=1 -timeout 90m -run '^(TestPHPApacheMatrixScriptToDiagnostics|TestPHPFPMMatrixScriptToDiagnostics|TestPHPCLIServerMatrixScriptToDiagnostics|TestFrankenPHPMatrixScriptToDiagnostics|TestPHPRuntimeEdgeScenarios)$' "$@" ./tests/integration
 
-# 运行真实 Docker Nginx 反向代理与负载均衡四场景集成测试（不持有共享靶场锁，默认 20m 超时）
+# 运行真实 Docker Nginx 反向代理与多级负载均衡五场景集成测试（不持有共享靶场锁，默认 20m 超时）
 [group('test')]
 test-nginx *args:
     NOONE_CONTAINER_MATRIX=1 CGO_ENABLED=0 go test -v -count=1 -timeout 20m -run '^TestNginxReverseProxyAndLoadBalancerScenarios$' "$@" ./tests/integration

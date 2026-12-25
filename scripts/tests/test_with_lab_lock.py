@@ -102,9 +102,9 @@ class LabLockTest(unittest.TestCase):
         for name in (
             "test-matrix-java",
             "test-matrix-node",
-            "test-matrix-nextjs-cve",
             "test-matrix-dotnet",
             "test-matrix-php",
+            "test-nginx",
         ):
             body = recipe_body(name)
             self.assertIn("NOONE_CONTAINER_MATRIX=1", body, name)

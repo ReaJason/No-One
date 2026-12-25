@@ -43,12 +43,7 @@ on:
         type: boolean
         default: false
       run_node_matrix:
-        description: 'Run public Testcontainers Node.js version matrix'
-        required: false
-        type: boolean
-        default: false
-      run_nextjs_cve:
-        description: 'Run Next.js RSC CVE-2025-55182/CVE-2025-66478 full-plugin case'
+        description: 'Run public Testcontainers Node.js (official version matrix & Next.js RSC CVE) matrix'
         required: false
         type: boolean
         default: false
@@ -443,10 +438,18 @@ jobs:
         run: go test -v -count=1 -timeout 45m ./tests/integration -run '^${{ matrix.test }}$'
 
   node-container-matrix:
-    name: nodejs matrix
+    name: nodejs matrix (${{ matrix.suite }})
     if: github.event_name == 'workflow_dispatch' && inputs.run_node_matrix
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: official
+            test: TestNodeMatrixScriptToDiagnostics
+          - suite: nextjs-cve
+            test: TestNextJSRSCDeserializationCVE202555182FullPlugins
     steps:
       - uses: actions/checkout@v7
 
@@ -454,29 +457,11 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Run Node.js official image matrix
+      - name: Run Node.js ${{ matrix.suite }} container matrix
         timeout-minutes: 35
         env:
           NOONE_CONTAINER_MATRIX: '1'
-        run: go test -v -count=1 -timeout 35m ./tests/integration -run '^TestNodeMatrixScriptToDiagnostics$'
-
-  nextjs-cve-case:
-    name: nextjs rsc cve
-    if: github.event_name == 'workflow_dispatch' && inputs.run_nextjs_cve
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-
-      - name: Run Next.js RSC CVE full-plugin verification
-        timeout-minutes: 15
-        env:
-          NOONE_CONTAINER_MATRIX: '1'
-        run: go test -v -count=1 -timeout 15m ./tests/integration -run '^TestNextJSRSCDeserializationCVE202555182FullPlugins$'
+        run: go test -v -count=1 -timeout 35m ./tests/integration -run '^${{ matrix.test }}$'
 
   dotnet-container-matrix:
     name: dotnet matrix (${{ matrix.suite }})
