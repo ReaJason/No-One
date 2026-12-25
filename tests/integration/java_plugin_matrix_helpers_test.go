@@ -23,6 +23,7 @@ import (
 	"noone/internal/assets"
 	"noone/internal/cmdexec"
 	"noone/internal/dbmanager"
+	"noone/internal/desktopscreenshot"
 	"noone/internal/diag"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
@@ -1502,7 +1503,6 @@ func assertJavaMatrixPluginLifecycle(
 		loadedByID[b.PluginID] = b.Loaded
 	}
 	for _, id := range []string{
-		assets.PluginIDDiagSysInfo,
 		assets.PluginIDFsManager,
 		assets.PluginIDCmdExec,
 		assets.PluginIDPortScan,
@@ -1521,6 +1521,29 @@ func assertJavaMatrixPluginLifecycle(
 	} {
 		if !loadedByID[id] {
 			t.Fatalf("expected plugin %q to be loaded in remote cache after suite: %+v", id, listResp.Builtins)
+		}
+	}
+	// The suite loads 16 public plugins plus internal java.container.probe (17 total) into a 16-slot LRU cache,
+	// so the earliest plugin (diag.sys_info) may be evicted and must reload cleanly on demand.
+	if !loadedByID[assets.PluginIDDiagSysInfo] {
+		if _, err := env.svc.LoadSitePlugin(ctx, actor, siteID, app.LoadSitePluginInput{
+			BuiltinID: assets.PluginIDDiagSysInfo,
+		}); err != nil {
+			t.Fatalf("reload evicted %s: %v", assets.PluginIDDiagSysInfo, err)
+		}
+		reloadedList, err := env.svc.ListSitePlugins(ctx, actor, siteID)
+		if err != nil {
+			t.Fatalf("ListSitePlugins(after reloading %s): %v", assets.PluginIDDiagSysInfo, err)
+		}
+		diagLoaded := false
+		for _, b := range reloadedList.Builtins {
+			if b.PluginID == assets.PluginIDDiagSysInfo && b.Loaded {
+				diagLoaded = true
+				break
+			}
+		}
+		if !diagLoaded {
+			t.Fatalf("expected plugin %q to be loaded after reload: %+v", assets.PluginIDDiagSysInfo, reloadedList.Builtins)
 		}
 	}
 
@@ -1582,28 +1605,40 @@ func assertJavaMatrixDesktopScreenshot(t *testing.T, ctx context.Context, env *t
 		t.Fatalf("desktop.screenshot probe unavailable without reason_code: %+v", probe.Result)
 	}
 
-	invalid, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
+	if _, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
 		BuiltinID: assets.PluginIDDesktopScreenshot,
 		Args:      map[string]string{"action": "invalid"},
-	})
-	if err != nil {
-		t.Fatalf("desktop.screenshot invalid action transport: %v", err)
-	}
-	if invalid.Result["ok"] != "0" || invalid.Result["error_code"] != "invalid_input" {
-		t.Fatalf("desktop.screenshot invalid action result = %+v", invalid.Result)
+	}); !errors.Is(err, app.ErrInvalidInput) {
+		t.Fatalf("desktop.screenshot invalid action error = %v, want ErrInvalidInput", err)
 	}
 
-	denied, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
+	_, err = env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
 		BuiltinID: assets.PluginIDDesktopScreenshot,
 		Args: map[string]string{
 			"action":        "capture",
 			"allowed_roots": "/tmp",
 		},
 	})
-	if err != nil {
-		t.Fatalf("desktop.screenshot allowed_roots denial transport: %v", err)
+	var dsErr *desktopscreenshot.Error
+	if !errors.As(err, &dsErr) || dsErr.Code != desktopscreenshot.CodePermissionDenied || dsErr.ReasonCode != desktopscreenshot.ReasonPathRequiredForAllowedRoots {
+		t.Fatalf("desktop.screenshot allowed_roots denial error = %v, want %s/%s", err, desktopscreenshot.CodePermissionDenied, desktopscreenshot.ReasonPathRequiredForAllowedRoots)
 	}
-	if denied.Result["ok"] != "0" || denied.Result["error_code"] != "permission_denied" || denied.Result["reason_code"] != "path_required_for_allowed_roots" {
-		t.Fatalf("desktop.screenshot allowed_roots denial result = %+v", denied.Result)
+
+	capResp, err := env.svc.ExecSitePlugin(ctx, actor, siteID, app.ExecSitePluginInput{
+		BuiltinID: assets.PluginIDDesktopScreenshot,
+		Args: map[string]string{
+			"action": "capture",
+			"inline": "1",
+		},
+	})
+	if err != nil {
+		t.Fatalf("desktop.screenshot capture transport: %v", err)
+	}
+	if probe.Result["supported"] == "0" {
+		if capResp.Result["ok"] != "0" || strings.TrimSpace(capResp.Result["error_code"]) == "" || capResp.Result["reason_code"] != probe.Result["reason_code"] {
+			t.Fatalf("desktop.screenshot headless capture result = %+v, want ok=0 reason_code=%q", capResp.Result, probe.Result["reason_code"])
+		}
+	} else if capResp.Result["ok"] != "1" || capResp.Result["mime_type"] != "image/png" {
+		t.Fatalf("desktop.screenshot graphical capture result = %+v", capResp.Result)
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"noone/internal/app"
 	"noone/internal/cmdexec"
@@ -28,6 +29,7 @@ import (
 	"noone/internal/dotnetcontainer"
 	"noone/internal/dotnetgen"
 	"noone/internal/fsmanager"
+	"noone/internal/httpdownload"
 	"noone/internal/javagen"
 	"noone/internal/recon"
 	"noone/internal/store"
@@ -502,24 +504,44 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		return rec
 	}
 
-	countActivity := func() int {
-		n, err := svc.CountActivityFiltered(ctx, store.ActivityFilter{})
-		if err != nil {
-			t.Fatalf("CountActivityFiltered: %v", err)
-		}
-		return n
-	}
-
-	latestActivityActions := func(limit int) []string {
-		items, err := svc.ListActivityFiltered(ctx, store.ActivityFilter{Limit: limit})
+	snapshotActivityIDs := func() map[string]struct{} {
+		items, err := svc.ListActivityFiltered(ctx, store.ActivityFilter{Limit: 500})
 		if err != nil {
 			t.Fatalf("ListActivityFiltered: %v", err)
 		}
-		out := make([]string, 0, len(items))
+		ids := make(map[string]struct{}, len(items))
 		for _, item := range items {
-			out = append(out, item.Action)
+			ids[item.ID] = struct{}{}
+		}
+		return ids
+	}
+
+	newActivityActions := func(beforeIDs map[string]struct{}) []string {
+		items, err := svc.ListActivityFiltered(ctx, store.ActivityFilter{Limit: 500})
+		if err != nil {
+			t.Fatalf("ListActivityFiltered: %v", err)
+		}
+		out := make([]string, 0, 4)
+		for _, item := range items {
+			if _, seen := beforeIDs[item.ID]; !seen {
+				out = append(out, item.Action)
+			}
 		}
 		return out
+	}
+
+	waitHTTPDownloadSettled := func(site, taskID string) {
+		if site == "" || taskID == "" {
+			return
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			st, err := svc.GetHTTPDownload(ctx, site, taskID)
+			if err != nil || httpdownload.IsTerminalStatus(st.Status) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 
 	var (
@@ -941,6 +963,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 			}
 			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 			httpDlTaskID = resp.Task.ID
+			waitHTTPDownloadSettled(siteID, httpDlTaskID)
 		},
 		"POST /api/sites/{id}/http-downloads/probe": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/http-downloads/probe", []byte(`{"url":"http://127.0.0.1:1/pkg.bin"}`), "application/json")
@@ -956,6 +979,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 				t.Fatalf("http download task id is empty")
 			}
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/http-downloads/"+httpDlTaskID+"/retry", []byte(`{}`), "application/json")
+			waitHTTPDownloadSettled(siteID, httpDlTaskID)
 		},
 		"GET /api/sites/{id}/logs/tail": func() {
 			_ = send(http.MethodGet, "/api/sites/"+siteID+"/logs/tail?path=/var/log/app.log", nil, "")
@@ -1354,15 +1378,13 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		if !ok {
 			t.Fatalf("executionOrder references unknown or unaudited route %s", pat)
 		}
-		before := countActivity()
+		beforeIDs := snapshotActivityIDs()
 		probes[pat]()
-		after := countActivity()
-		delta := after - before
-		if delta <= 0 {
+		recent := newActivityActions(beforeIDs)
+		if len(recent) == 0 {
 			t.Errorf("audited route %s recorded no activity log entry (expected one of %v)", pat, rt.AuditActions)
 			continue
 		}
-		recent := latestActivityActions(delta)
 		matched := false
 		for _, act := range recent {
 			if slices.Contains(rt.AuditActions, act) {

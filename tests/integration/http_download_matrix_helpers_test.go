@@ -69,6 +69,19 @@ func assertMatrixHTTPDownload(
 	sourceURL string,
 ) {
 	t.Helper()
+	assertMatrixHTTPDownloadWithMarker(t, ctx, env, actor, siteID, sourceURL, `"business_ok":true`)
+}
+
+func assertMatrixHTTPDownloadWithMarker(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+	sourceURL string,
+	wantMarker string,
+) {
+	t.Helper()
 	workDir := fmt.Sprintf("/tmp/noone-http-download-%d", time.Now().UnixNano())
 	roots := []string{workDir}
 	t.Cleanup(func() {
@@ -83,7 +96,7 @@ func assertMatrixHTTPDownload(
 	if err != nil {
 		t.Fatalf("ProbeHTTPDownload(%s): %v", sourceURL, err)
 	}
-	if probe.StatusCode != http.StatusOK || probe.ContentLength <= 0 {
+	if probe.StatusCode != http.StatusOK || probe.ContentLength < 0 || probe.ErrorCode != "" || len(probe.ResponseHeaders) == 0 {
 		t.Fatalf("ProbeHTTPDownload(%s) unexpected result: %+v", sourceURL, probe)
 	}
 
@@ -104,8 +117,11 @@ func assertMatrixHTTPDownload(
 	if final.Status != httpdownload.StatusCompleted {
 		t.Fatalf("HTTP download final state = %+v, want completed", final)
 	}
-	if final.BytesDownloaded <= 0 || final.HTTPStatus != 200 || strings.TrimSpace(final.SHA256) == "" {
+	if final.BytesDownloaded <= 0 || final.HTTPStatus != http.StatusOK || strings.TrimSpace(final.SHA256) == "" {
 		t.Fatalf("HTTP download completed state missing metadata: %+v", final)
+	}
+	if probe.ContentLength > 0 && final.BytesDownloaded != probe.ContentLength {
+		t.Fatalf("HTTP download bytes = %d, want probed Content-Length %d", final.BytesDownloaded, probe.ContentLength)
 	}
 
 	readResp, err := env.svc.FileRead(ctx, actor, siteID, fsmanager.ReadRequest{
@@ -114,8 +130,11 @@ func assertMatrixHTTPDownload(
 	if err != nil {
 		t.Fatalf("FileRead(downloaded %s): %v", destPath, err)
 	}
-	if !strings.Contains(string(readResp.Content), `"business_ok":true`) {
-		t.Fatalf("downloaded content mismatch: %q", string(readResp.Content))
+	if int64(len(readResp.Content)) != final.BytesDownloaded {
+		t.Fatalf("downloaded file size = %d, want %d", len(readResp.Content), final.BytesDownloaded)
+	}
+	if wantMarker != "" && !strings.Contains(string(readResp.Content), wantMarker) {
+		t.Fatalf("downloaded content missing %q: %q", wantMarker, string(readResp.Content))
 	}
 
 	list, err := env.svc.ListHTTPDownloads(ctx, siteID, "", 50, 0)

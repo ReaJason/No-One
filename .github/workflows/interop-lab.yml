@@ -116,8 +116,18 @@ jobs:
             xserver-xorg-video-dummy \
             x11-xserver-utils
 
+      - name: Cache Maven dependencies for Shiro integration matrix
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: shiro-m2-v1-${{ hashFiles('tests/integration/testdata/shiro_key/Pom.xml', 'tests/integration/shiro_key_integration_test.go') }}
+          restore-keys: |
+            shiro-m2-v1-
+
       - name: Run Shiro real-dependency integration matrix
         timeout-minutes: 15
+        env:
+          NOONE_SPRING_MATRIX_MAVEN_REPO: 'https://maven-central.storage-download.googleapis.com/maven2'
         run: |
           CGO_ENABLED=0 go test -v -count=1 -timeout 15m ./tests/integration \
             -run '^TestShiroKeyRealDependencyIntegration$'

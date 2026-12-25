@@ -107,7 +107,11 @@ func runNodeFullPluginsSuite(
 	})
 	t.Run("net_http_download", func(t *testing.T) {
 		sourceURL := fmt.Sprintf("http://127.0.0.1:%d%s", openPort, businessPath)
-		assertMatrixHTTPDownload(t, ctx, env, actor, siteID, sourceURL)
+		wantMarker := `"business_ok":true`
+		if businessPath != nodeMatrixBusinessPath {
+			wantMarker = "_next/static"
+		}
+		assertMatrixHTTPDownloadWithMarker(t, ctx, env, actor, siteID, sourceURL, wantMarker)
 	})
 	t.Run("db_manager", func(t *testing.T) {
 		assertNodeMatrixDBManager(t, ctx, env, actor, siteID)

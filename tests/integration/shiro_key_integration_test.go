@@ -197,31 +197,71 @@ func javaPackageName(source string) (string, error) {
 
 func runShiroKeyMavenPackage(t *testing.T, mavenBin, projectDir string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	command := exec.CommandContext(
-		ctx, mavenBin,
-		"--batch-mode",
-		"--no-transfer-progress",
-		"-Dmaven.test.skip=true",
-		"-Dstyle.color=never",
-		"package",
-	)
-	command.Dir = projectDir
-	command.Env = append(os.Environ(), "MAVEN_OPTS=-XX:TieredStopAtLevel=1 -Xmx768m")
-	output, err := command.CombinedOutput()
-	logDir := filepath.Join(projectDir, "target")
-	if mkdirErr := os.MkdirAll(logDir, 0o755); mkdirErr != nil {
-		t.Fatalf("create Maven log directory: %v", mkdirErr)
-	}
-	logPath := filepath.Join(logDir, "maven-package.log")
-	if writeErr := os.WriteFile(logPath, output, 0o644); writeErr != nil {
-		t.Fatalf("write Maven log %s: %v", logPath, writeErr)
-	}
+	const fallbackMirrorURL = "https://maven-central.storage-download.googleapis.com/maven2"
+
+	root := repoRoot(t)
+	settingsTemplatePath := filepath.Join(root, "tests", "integration", "testdata", "spring_matrix", "maven-settings.xml")
+	settingsTemplate, err := os.ReadFile(settingsTemplatePath)
 	if err != nil {
-		t.Fatalf("Maven package failed for %s: %v\n%s", projectDir, err, output)
+		t.Fatalf("read Maven settings template %s: %v", settingsTemplatePath, err)
 	}
-	t.Logf("Maven package completed; raw log: %s", logPath)
+
+	configuredRepo := strings.TrimRight(strings.TrimSpace(os.Getenv(springMatrixMavenRepoEnv)), "/")
+	mirrorCandidates := make([]string, 0, 3)
+	if configuredRepo != "" {
+		mirrorCandidates = append(mirrorCandidates, configuredRepo, configuredRepo, configuredRepo)
+	} else {
+		mirrorCandidates = append(mirrorCandidates, "", fallbackMirrorURL, fallbackMirrorURL)
+	}
+
+	logDir := filepath.Join(projectDir, "target")
+	logPath := filepath.Join(logDir, "maven-package.log")
+	var lastOutput []byte
+	var lastErr error
+	for idx, mirrorURL := range mirrorCandidates {
+		if idx > 0 {
+			time.Sleep(time.Duration(idx) * 10 * time.Second)
+		}
+		args := []string{
+			"--batch-mode",
+			"--no-transfer-progress",
+			"-Daether.syncContext.named.factory=file-lock",
+			"-Dmaven.wagon.http.retryHandler.count=3",
+			"-Dmaven.test.skip=true",
+			"-Dstyle.color=never",
+		}
+		if mirrorURL != "" {
+			settingsPath := filepath.Join(projectDir, "maven-settings.xml")
+			rendered := strings.ReplaceAll(string(settingsTemplate), "@MAVEN_REPO_URL@", mirrorURL)
+			if writeErr := os.WriteFile(settingsPath, []byte(rendered), 0o644); writeErr != nil {
+				t.Fatalf("write Maven settings %s: %v", settingsPath, writeErr)
+			}
+			args = append(args, "-s", settingsPath)
+		}
+		args = append(args, "package")
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		command := exec.CommandContext(ctx, mavenBin, args...)
+		command.Dir = projectDir
+		command.Env = append(os.Environ(), "MAVEN_OPTS=-XX:TieredStopAtLevel=1 -Xmx768m")
+		output, runErr := command.CombinedOutput()
+		cancel()
+
+		lastOutput = output
+		lastErr = runErr
+		if mkdirErr := os.MkdirAll(logDir, 0o755); mkdirErr != nil {
+			t.Fatalf("create Maven log directory: %v", mkdirErr)
+		}
+		if writeErr := os.WriteFile(logPath, output, 0o644); writeErr != nil {
+			t.Fatalf("write Maven log %s: %v", logPath, writeErr)
+		}
+		if runErr == nil {
+			t.Logf("Maven package completed (attempt %d, mirror=%q); raw log: %s", idx+1, mirrorURL, logPath)
+			return
+		}
+		t.Logf("Maven package attempt %d failed (mirror=%q): %v", idx+1, mirrorURL, runErr)
+	}
+	t.Fatalf("Maven package failed for %s after %d attempts: %v\n%s", projectDir, len(mirrorCandidates), lastErr, lastOutput)
 }
 
 func shiroKeyDependencyClasspaths(t *testing.T, projectDir string) (string, string) {

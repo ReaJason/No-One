@@ -29,7 +29,7 @@ namespace NoOneDotNetMatrixHost
 
             app.UseWebSockets();
 
-            app.Use(next => async context =>
+            ((IApplicationBuilder)app).Use(next => async context =>
             {
                 var wrapper = ResolveDeployedWrapper(deployDllPath);
                 if (wrapper != null)
