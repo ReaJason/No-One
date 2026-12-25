@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, formatErrorHint } from '@/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -20,6 +20,9 @@ interface Props {
   onError: (msg: string | null) => void;
   onRequestConfirm: (state: JavaExecConfirmState) => void;
   onAfterRun?: () => void;
+  onBusyChange?: (busy: boolean) => void;
+  initialAction?: 'native_probe';
+  onInitialActionHandled?: () => void;
 }
 
 interface ProbeDefaults {
@@ -63,10 +66,14 @@ export const JavaExecNativePanel: React.FC<Props> = ({
   onError,
   onRequestConfirm,
   onAfterRun,
+  onBusyChange,
+  initialAction,
+  onInitialActionHandled,
 }) => {
   const { t, locale } = useI18n();
   const [subTab, setSubTab] = useState<'lib' | 'shellcode' | 'pe'>('shellcode');
   const [busy, setBusy] = useState(false);
+  const [embeddedJnaBusy, setEmbeddedJnaBusy] = useState(false);
   const [probeResult, setProbeResult] = useState<Record<string, unknown> | null>(null);
   const [execMode, setExecMode] = useState<'helper' | 'in_process'>('helper');
   const [declOS, setDeclOS] = useState('darwin');
@@ -82,6 +89,53 @@ export const JavaExecNativePanel: React.FC<Props> = ({
   const [timeoutMS, setTimeoutMS] = useState('10000');
   const [helperOut, setHelperOut] = useState<Record<string, unknown> | null>(null);
 
+  const mountedRef = useRef(true);
+  const siteGenRef = useRef(0);
+  const reqSeqRef = useRef(0);
+  const activeOpsRef = useRef(0);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+
+  const panelBusy = busy || embeddedJnaBusy;
+  const controlsDisabled = offlineCachedMode || panelBusy;
+
+  useEffect(() => {
+    if (mountedRef.current) {
+      onBusyChangeRef.current?.(panelBusy);
+    }
+  }, [panelBusy]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    siteGenRef.current += 1;
+    return () => {
+      mountedRef.current = false;
+      siteGenRef.current += 1;
+      reqSeqRef.current += 1;
+      activeOpsRef.current = 0;
+      onBusyChangeRef.current?.(false);
+    };
+  }, [siteId]);
+
+  const beginOp = useCallback(() => {
+    const gen = siteGenRef.current;
+    const seq = ++reqSeqRef.current;
+    activeOpsRef.current += 1;
+    if (activeOpsRef.current === 1 && mountedRef.current) {
+      setBusy(true);
+    }
+    return {
+      isCurrent: () =>
+        mountedRef.current && siteGenRef.current === gen && reqSeqRef.current === seq,
+      end: () => {
+        activeOpsRef.current = Math.max(0, activeOpsRef.current - 1);
+        if (activeOpsRef.current === 0 && mountedRef.current) {
+          setBusy(false);
+        }
+      },
+    };
+  }, []);
+
   useEffect(() => {
     if (!probeData) return;
     const defaults = deriveProbeDefaults(probeData);
@@ -90,7 +144,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
     if (defaults.bits && !bitsEditedRef.current) setDeclBits(defaults.bits);
   }, [probeData]);
 
-  const fillFromProbe = (src: Record<string, unknown> | JavaExecProbeData | null) => {
+  const fillFromProbe = useCallback((src: Record<string, unknown> | JavaExecProbeData | null) => {
     const defaults = deriveProbeDefaults(src);
     if (defaults.os) {
       setDeclOS(defaults.os);
@@ -104,25 +158,40 @@ export const JavaExecNativePanel: React.FC<Props> = ({
       setDeclBits(defaults.bits);
       bitsEditedRef.current = false;
     }
-  };
+  }, []);
 
-  const runProbe = async (verify: boolean) => {
-    setBusy(true);
-    onError(null);
-    try {
-      const env = await api.javaExecNativeProbe(siteId, { verify_helper: verify });
-      onEnvelope(env);
-      setProbeResult(env.data || null);
-      if (env.data) fillFromProbe(env.data);
-      if (env.status !== 'ok') {
-        onError(`${env.error_code}: ${env.error_message}`);
+  const runProbe = useCallback(
+    async (verify: boolean) => {
+      if (offlineCachedMode) return;
+      const op = beginOp();
+      onError(null);
+      try {
+        const env = await api.javaExecNativeProbe(siteId, { verify_helper: verify });
+        if (!op.isCurrent()) return;
+        onEnvelope(env);
+        setProbeResult(env.data || null);
+        if (env.data) fillFromProbe(env.data);
+        if (env.status !== 'ok') {
+          onError(`${env.error_code}: ${env.error_message}`);
+        }
+      } catch (err) {
+        if (op.isCurrent()) {
+          onError(formatErrorHint(err, locale));
+        }
+      } finally {
+        op.end();
       }
-    } catch (err) {
-      onError(formatErrorHint(err, locale));
-    } finally {
-      setBusy(false);
+    },
+    [beginOp, fillFromProbe, locale, offlineCachedMode, onEnvelope, onError, siteId]
+  );
+
+  useEffect(() => {
+    if (initialAction !== 'native_probe') return;
+    onInitialActionHandled?.();
+    if (!offlineCachedMode) {
+      void runProbe(false);
     }
-  };
+  }, [initialAction, offlineCachedMode, onInitialActionHandled, runProbe]);
 
   const isHexLike = (raw: string) => {
     const clean = raw.replace(/^0x/i, '').replace(/\s+/g, '');
@@ -130,6 +199,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
   };
 
   const handleRunShellcode = () => {
+    if (controlsDisabled) return;
     const triple = `${declOS}/${declArch}/${declBits}`;
     onRequestConfirm({
       title: t('je.confirm_shellcode_title'),
@@ -137,7 +207,8 @@ export const JavaExecNativePanel: React.FC<Props> = ({
       requireCheckboxLabel: execMode === 'in_process' ? t('je.confirm_in_process_ack') : undefined,
       destructive: true,
       onConfirm: async () => {
-        setBusy(true);
+        if (offlineCachedMode) return;
+        const op = beginOp();
         onError(null);
         try {
           const raw = payloadRaw.trim();
@@ -153,6 +224,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
             confirm_in_process: execMode === 'in_process',
             timeout_ms: Number(timeoutMS) || 10000,
           });
+          if (!op.isCurrent()) return;
           onEnvelope(env);
           setHelperOut(env.data || null);
           onAfterRun?.();
@@ -160,21 +232,25 @@ export const JavaExecNativePanel: React.FC<Props> = ({
             onError(`${env.error_code}: ${env.error_message}`);
           }
         } catch (err) {
-          onError(formatErrorHint(err, locale));
+          if (op.isCurrent()) {
+            onError(formatErrorHint(err, locale));
+          }
         } finally {
-          setBusy(false);
+          op.end();
         }
       },
     });
   };
 
   const handleRunPE = () => {
+    if (controlsDisabled) return;
     onRequestConfirm({
       title: t('je.confirm_pe_title'),
       description: t('je.confirm_pe_desc'),
       destructive: true,
       onConfirm: async () => {
-        setBusy(true);
+        if (offlineCachedMode) return;
+        const op = beginOp();
         onError(null);
         try {
           const raw = payloadRaw.trim();
@@ -185,6 +261,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
             export_name: exportName.trim() || undefined,
             timeout_ms: Number(timeoutMS) || 10000,
           });
+          if (!op.isCurrent()) return;
           onEnvelope(env);
           setHelperOut(env.data || null);
           onAfterRun?.();
@@ -192,9 +269,11 @@ export const JavaExecNativePanel: React.FC<Props> = ({
             onError(`${env.error_code}: ${env.error_message}`);
           }
         } catch (err) {
-          onError(formatErrorHint(err, locale));
+          if (op.isCurrent()) {
+            onError(formatErrorHint(err, locale));
+          }
         } finally {
-          setBusy(false);
+          op.end();
         }
       },
     });
@@ -210,15 +289,16 @@ export const JavaExecNativePanel: React.FC<Props> = ({
               size="sm"
               variant="outline"
               data-testid="native-probe-btn"
-              disabled={offlineCachedMode || busy}
+              disabled={controlsDisabled}
               onClick={() => void runProbe(false)}
             >
               {t('je.native_probe_btn')}
             </Button>
             <Button
               size="sm"
+              variant="outline"
               data-testid="native-verify-helper-btn"
-              disabled={offlineCachedMode || busy}
+              disabled={controlsDisabled}
               onClick={() => void runProbe(true)}
             >
               {t('je.native_verify_btn')}
@@ -226,7 +306,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
           </div>
         </div>
         {probeResult && (
-          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-2 font-mono text-2xs text-muted-foreground">
             <Badge variant={probeResult.helper_available ? 'default' : 'destructive'}>
               {asText(probeResult.helper_platform_id) || 'helper'}
             </Badge>
@@ -241,7 +321,11 @@ export const JavaExecNativePanel: React.FC<Props> = ({
         )}
       </section>
 
-      <SegmentedControl value={subTab} onValueChange={(v) => setSubTab(v)}>
+      <SegmentedControl
+        value={subTab}
+        disabled={controlsDisabled}
+        onValueChange={(v) => setSubTab(v)}
+      >
         <SegmentedControlItem value="lib" data-testid="native-tab-lib">
           {t('je.native_tab_lib')}
         </SegmentedControlItem>
@@ -263,6 +347,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
             onError={onError}
             onRequestConfirm={onRequestConfirm}
             onAfterRun={onAfterRun}
+            onBusyChange={setEmbeddedJnaBusy}
             compactMode
           />
         </div>
@@ -276,7 +361,11 @@ export const JavaExecNativePanel: React.FC<Props> = ({
           {subTab === 'shellcode' && (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <SegmentedControl value={execMode} onValueChange={(v) => setExecMode(v)}>
+                <SegmentedControl
+                  value={execMode}
+                  disabled={controlsDisabled}
+                  onValueChange={(v) => setExecMode(v)}
+                >
                   <SegmentedControlItem value="helper" data-testid="native-mode-helper">
                     {t('je.native_mode_helper')}
                   </SegmentedControlItem>
@@ -287,6 +376,8 @@ export const JavaExecNativePanel: React.FC<Props> = ({
                 <Button
                   size="sm"
                   variant="outline"
+                  data-testid="native-fill-probe-btn"
+                  disabled={controlsDisabled}
                   onClick={() => fillFromProbe(probeResult || probeData)}
                 >
                   {t('je.native_fill_probe')}
@@ -296,6 +387,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
                 <Field>
                   <FieldLabel>{t('je.native_decl_os')}</FieldLabel>
                   <Input
+                    disabled={controlsDisabled}
                     value={declOS}
                     onChange={(e) => {
                       osEditedRef.current = true;
@@ -306,6 +398,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
                 <Field>
                   <FieldLabel>{t('je.native_decl_arch')}</FieldLabel>
                   <Input
+                    disabled={controlsDisabled}
                     value={declArch}
                     onChange={(e) => {
                       archEditedRef.current = true;
@@ -316,6 +409,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
                 <Field>
                   <FieldLabel>{t('je.native_decl_bits')}</FieldLabel>
                   <Input
+                    disabled={controlsDisabled}
                     value={declBits}
                     onChange={(e) => {
                       bitsEditedRef.current = true;
@@ -325,7 +419,11 @@ export const JavaExecNativePanel: React.FC<Props> = ({
                 </Field>
                 <Field>
                   <FieldLabel>{t('je.native_entry_offset')}</FieldLabel>
-                  <Input value={entryOffset} onChange={(e) => setEntryOffset(e.target.value)} />
+                  <Input
+                    disabled={controlsDisabled}
+                    value={entryOffset}
+                    onChange={(e) => setEntryOffset(e.target.value)}
+                  />
                 </Field>
               </div>
             </>
@@ -337,7 +435,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
               <Input
                 value={payloadPath}
                 onChange={(e) => setPayloadPath(e.target.value)}
-                disabled={offlineCachedMode}
+                disabled={controlsDisabled}
               />
             </Field>
             <Field>
@@ -345,7 +443,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
               <Input
                 value={timeoutMS}
                 onChange={(e) => setTimeoutMS(e.target.value)}
-                disabled={offlineCachedMode}
+                disabled={controlsDisabled}
               />
             </Field>
           </div>
@@ -356,7 +454,7 @@ export const JavaExecNativePanel: React.FC<Props> = ({
               <Input
                 value={exportName}
                 onChange={(e) => setExportName(e.target.value)}
-                disabled={offlineCachedMode}
+                disabled={controlsDisabled}
               />
             </Field>
           )}
@@ -370,13 +468,13 @@ export const JavaExecNativePanel: React.FC<Props> = ({
               value={payloadRaw}
               onChange={(e) => setPayloadRaw(e.target.value)}
               placeholder={declArch === 'aarch64' ? '40058052c0035fd6' : 'b82a000000c3'}
-              disabled={offlineCachedMode}
+              disabled={controlsDisabled}
             />
           </Field>
 
           <Button
             data-testid={subTab === 'shellcode' ? 'native-run-shellcode-btn' : 'native-run-pe-btn'}
-            disabled={offlineCachedMode || busy}
+            disabled={controlsDisabled}
             onClick={subTab === 'shellcode' ? handleRunShellcode : handleRunPE}
           >
             {subTab === 'shellcode' ? t('je.native_run_shellcode_btn') : t('je.native_run_pe_btn')}
@@ -404,8 +502,12 @@ export const JavaExecNativePanel: React.FC<Props> = ({
               </Badge>
             )}
           </div>
-          <ScrollArea className="max-h-48 rounded-md border border-border bg-muted/30 p-2">
-            <pre className="whitespace-pre-wrap break-all font-mono text-[11px]">
+          <ScrollArea
+            variant="compact"
+            className="max-h-48 rounded-md border border-border bg-muted/30"
+            viewportClassName="p-2"
+          >
+            <pre className="whitespace-pre-wrap break-all font-mono text-2xs">
               {JSON.stringify(helperOut, null, 2)}
             </pre>
           </ScrollArea>

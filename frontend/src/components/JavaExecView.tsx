@@ -28,6 +28,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
@@ -42,8 +43,10 @@ import {
   decodeHexHeader,
   formatJavaMajorVersion,
   inspectClassBytesHeader,
+  resolveJavaExecInitialAction,
   shouldStageSnippetInJar,
   type ClassHeaderInfo,
+  type JavaExecInitialActionKind,
   type SnippetHandoffArtifact,
 } from '@/lib/javaExecHelpers';
 import type {
@@ -132,6 +135,13 @@ export const JavaExecView: React.FC<Props> = ({
   const [runningStartedAt, setRunningStartedAt] = useState<number>(0);
   const [jarHandles, setJarHandles] = useState<JavaJARHandle[]>([]);
   const [confirmState, setConfirmState] = useState<JavaExecConfirmState | null>(null);
+  const [jarBusy, setJarBusy] = useState(false);
+  const [jnaBusy, setJnaBusy] = useState(false);
+  const [nativeBusy, setNativeBusy] = useState(false);
+  const [pendingSubAction, setPendingSubAction] = useState<Exclude<
+    JavaExecInitialActionKind,
+    'probe'
+  > | null>(null);
 
   // Bytecode panel state
   const [bcEncoding, setBcEncoding] = useState<'b64' | 'hex'>('b64');
@@ -239,7 +249,7 @@ export const JavaExecView: React.FC<Props> = ({
     [historyFilter, loadHistory, onCacheSummaryChange]
   );
 
-  const isBusy = Boolean(runningPluginId) || probing;
+  const isBusy = Boolean(runningPluginId) || probing || jarBusy || jnaBusy || nativeBusy;
   const controlsDisabled = offlineCachedMode || isBusy;
 
   const handleProbe = useCallback(async () => {
@@ -455,14 +465,18 @@ export const JavaExecView: React.FC<Props> = ({
       artifactId: snippetArtifact.artifactId,
       className: snippetArtifact.primaryClass,
     });
-    selectPanel('bytecode', 'handoff');
+    selectPanel('bytecode');
   };
 
   const handleStageInJar = () => {
     if (!snippetArtifact || !shouldStageSnippetInJar(snippetArtifact)) return;
     setStagedJarArtifact(snippetArtifact);
-    selectPanel('jar', 'staged');
+    selectPanel('jar');
   };
+
+  const clearPendingSubAction = useCallback(() => {
+    setPendingSubAction(null);
+  }, []);
 
   const activeCompile = snRunResult?.compile ?? snCompileResult;
   const recommendedRel = probeData?.recommended_target_release ?? 8;
@@ -471,15 +485,29 @@ export const JavaExecView: React.FC<Props> = ({
     [historyEntries, selectedHistoryId]
   );
 
-  // Respect initial action hint only once
+  // Consume one-shot initial action hint and immediately clean the URL query param
   const actionHandledRef = useRef(false);
   useEffect(() => {
-    if (actionHandledRef.current || !initialAction || offlineCachedMode) return;
-    actionHandledRef.current = true;
-    if (initialAction === 'probe') {
-      void handleProbe();
+    if (!initialAction) {
+      actionHandledRef.current = false;
+      return;
     }
-  }, [handleProbe, initialAction, offlineCachedMode]);
+    if (actionHandledRef.current) return;
+    actionHandledRef.current = true;
+
+    const resolved = resolveJavaExecInitialAction(panel, initialAction);
+    if (resolved.targetPanel !== panel) {
+      setPanel(resolved.targetPanel);
+    }
+    onPanelChange?.(resolved.targetPanel, undefined);
+
+    if (offlineCachedMode || !resolved.kind) return;
+    if (resolved.kind === 'probe') {
+      void handleProbe();
+    } else {
+      setPendingSubAction(resolved.kind);
+    }
+  }, [handleProbe, initialAction, offlineCachedMode, onPanelChange, panel]);
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-3 p-4" data-testid="java-exec-view">
@@ -489,7 +517,7 @@ export const JavaExecView: React.FC<Props> = ({
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold text-foreground">{t('je.title')}</h2>
             {probeData?.java_version ? (
-              <Badge variant="secondary" className="font-mono text-[11px]">
+              <Badge variant="secondary" className="font-mono text-2xs">
                 <span className="truncate">
                   {t('je.java_ver_badge', {
                     version: probeData.java_version,
@@ -498,22 +526,22 @@ export const JavaExecView: React.FC<Props> = ({
                 </span>
               </Badge>
             ) : (
-              <Badge variant="outline" className="text-[11px]">
+              <Badge variant="outline" className="text-2xs">
                 <span className="truncate">{t('je.not_probed')}</span>
               </Badge>
             )}
             {probeData?.os_name && (
-              <Badge variant="outline" className="font-mono text-[11px]">
+              <Badge variant="outline" className="font-mono text-2xs">
                 <span className="truncate">
                   {probeData.os_name}/{probeData.os_arch}
-                  {probeData.bits ? ` (${probeData.bits}-bit)` : ''}
+                  {probeData.bits ? ` (${t('je.arch_bits', { bits: probeData.bits })})` : ''}
                 </span>
               </Badge>
             )}
             {probeData && (
               <Badge
                 variant={probeData.compiler.available ? 'secondary' : 'destructive'}
-                className="text-[11px]"
+                className="text-2xs"
               >
                 <span className="truncate">
                   {probeData.compiler.available
@@ -526,7 +554,7 @@ export const JavaExecView: React.FC<Props> = ({
               <>
                 <Badge
                   variant="outline"
-                  className="font-mono text-[11px]"
+                  className="font-mono text-2xs"
                   data-testid="java-exec-summary-host"
                 >
                   <span className="truncate">
@@ -535,7 +563,7 @@ export const JavaExecView: React.FC<Props> = ({
                 </Badge>
                 <Badge
                   variant="outline"
-                  className="font-mono text-[11px]"
+                  className="font-mono text-2xs"
                   data-testid="java-exec-summary-jna"
                 >
                   <span className="truncate">
@@ -544,7 +572,7 @@ export const JavaExecView: React.FC<Props> = ({
                 </Badge>
                 <Badge
                   variant="secondary"
-                  className="text-[11px]"
+                  className="text-2xs"
                   data-testid="java-exec-summary-jars"
                 >
                   <span className="truncate">
@@ -554,7 +582,7 @@ export const JavaExecView: React.FC<Props> = ({
                 </Badge>
                 <Badge
                   variant="outline"
-                  className="font-mono text-[11px]"
+                  className="font-mono text-2xs"
                   data-testid="java-exec-summary-uploads"
                 >
                   <span className="truncate">
@@ -563,7 +591,7 @@ export const JavaExecView: React.FC<Props> = ({
                 </Badge>
                 <Badge
                   variant={probeData.helper_available ? 'secondary' : 'outline'}
-                  className="text-[11px]"
+                  className="text-2xs"
                   data-testid="java-exec-summary-helper"
                 >
                   <span className="truncate">
@@ -576,7 +604,7 @@ export const JavaExecView: React.FC<Props> = ({
             {(probeData?.staging_noexec === '1' || probeData?.staging_noexec === 'true') && (
               <Badge
                 variant="destructive"
-                className="text-[11px]"
+                className="text-2xs"
                 data-testid="java-exec-summary-noexec"
               >
                 <span className="truncate">{t('je.noexec_warning')}</span>
@@ -610,14 +638,17 @@ export const JavaExecView: React.FC<Props> = ({
           </div>
         )}
         {probeData?.tmp_dir && (
-          <div className="flex flex-wrap items-center gap-4 font-mono text-[11px] text-muted-foreground">
-            <span>tmpdir: {probeData.tmp_dir}</span>
+          <div className="flex flex-wrap items-center gap-4 font-mono text-2xs text-muted-foreground">
+            <span>{t('je.meta_tmpdir', { path: probeData.tmp_dir })}</span>
             {probeData.staging_dir && (
               <span>
-                staging: {probeData.staging_dir} ({probeData.staging_writable ? 'rw' : 'ro'})
+                {t('je.meta_staging', {
+                  path: probeData.staging_dir,
+                  mode: probeData.staging_writable ? t('je.meta_mode_rw') : t('je.meta_mode_ro'),
+                })}
               </span>
             )}
-            {probeData.host_id && <span>host: {probeData.host_id}</span>}
+            {probeData.host_id && <span>{t('je.meta_host', { id: probeData.host_id })}</span>}
           </div>
         )}
       </section>
@@ -632,10 +663,11 @@ export const JavaExecView: React.FC<Props> = ({
           <Button
             size="xs"
             variant="ghost"
+            aria-label={t('je.dismiss_error')}
             onClick={() => setErrorBanner(null)}
             className="shrink-0"
           >
-            {t('je.clear_prefill')}
+            {t('je.dismiss_error')}
           </Button>
         </div>
       )}
@@ -643,7 +675,10 @@ export const JavaExecView: React.FC<Props> = ({
       {/* Main Split Workbench */}
       <div className="flex min-h-0 flex-1 flex-col gap-3 md:flex-row">
         {/* Secondary Sidebar */}
-        <aside className="flex shrink-0 flex-row gap-1 rounded-xl border border-border bg-card p-2 md:w-44 md:flex-col">
+        <aside
+          aria-label={t('je.title')}
+          className="flex shrink-0 flex-row gap-1 rounded-xl border border-border bg-card p-2 md:w-44 md:flex-col"
+        >
           <ScrollArea
             orientation="horizontal"
             variant="compact"
@@ -656,6 +691,8 @@ export const JavaExecView: React.FC<Props> = ({
                 <button
                   key={item.id}
                   type="button"
+                  data-testid={`java-exec-mobile-panel-${item.id}`}
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => selectPanel(item.id)}
                   className={cn(
                     'flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-medium transition-colors',
@@ -676,6 +713,7 @@ export const JavaExecView: React.FC<Props> = ({
                   key={item.id}
                   type="button"
                   data-testid={`java-exec-panel-${item.id}`}
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => selectPanel(item.id)}
                   className={cn(
                     'flex items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-medium transition-colors',
@@ -711,7 +749,7 @@ export const JavaExecView: React.FC<Props> = ({
                   <p className="text-xs text-muted-foreground">{t('je.bytecode_desc')}</p>
                 </div>
                 {estimatedBytecodeLen > 512 * 1024 && (
-                  <Badge variant="secondary" className="font-mono text-[11px]">
+                  <Badge variant="secondary" className="font-mono text-2xs">
                     <span className="truncate">
                       {t('je.chunked_badge', { size: formatBytes(estimatedBytecodeLen) })}
                     </span>
@@ -731,6 +769,7 @@ export const JavaExecView: React.FC<Props> = ({
                     type="button"
                     size="xs"
                     variant="ghost"
+                    disabled={controlsDisabled}
                     onClick={() => setBcPrefill(null)}
                   >
                     {t('je.clear_prefill')}
@@ -751,12 +790,17 @@ export const JavaExecView: React.FC<Props> = ({
                     data-testid="java-exec-bytecode-file"
                   />
                   {(bcFileLabel || derivedHeader) && (
-                    <FieldDescription className="font-mono text-[11px]">
+                    <FieldDescription className="font-mono text-2xs">
                       {bcFileLabel ? `${bcFileLabel} · ` : ''}
                       {derivedHeader
                         ? derivedHeader.valid
-                          ? `CAFEBABE · ${derivedHeader.javaRelease} (major ${derivedHeader.majorVersion})`
-                          : `invalid magic (${derivedHeader.magic || '?'})`
+                          ? t('je.class_header_valid', {
+                              release: derivedHeader.javaRelease,
+                              major: String(derivedHeader.majorVersion),
+                            })
+                          : t('je.class_header_invalid_magic', {
+                              magic: derivedHeader.magic || '?',
+                            })
                         : ''}
                     </FieldDescription>
                   )}
@@ -766,11 +810,13 @@ export const JavaExecView: React.FC<Props> = ({
                   <div className="flex items-center justify-between gap-2">
                     <FieldLabel htmlFor="je-bc-payload">{t('je.class_bytes')}</FieldLabel>
                     <SegmentedControl
-                      size="xs"
+                      disabled={controlsDisabled}
                       value={bcEncoding}
                       onValueChange={(v) => setBcEncoding(v === 'hex' ? 'hex' : 'b64')}
                     >
-                      <SegmentedControlItem value="b64">Base64</SegmentedControlItem>
+                      <SegmentedControlItem value="b64">
+                        {t('je.encoding_b64')}
+                      </SegmentedControlItem>
                       <SegmentedControlItem value="hex">
                         {t('je.encoding_hex')}
                       </SegmentedControlItem>
@@ -822,7 +868,7 @@ export const JavaExecView: React.FC<Props> = ({
                   <Field>
                     <FieldLabel>{t('je.parent_loader')}</FieldLabel>
                     <SegmentedControl
-                      size="xs"
+                      disabled={controlsDisabled}
                       value={bcParentKind}
                       onValueChange={(v) =>
                         setBcParentKind(
@@ -917,22 +963,22 @@ export const JavaExecView: React.FC<Props> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-foreground">{t('je.result_title')}</span>
                     {bcResult.class_name && (
-                      <code className="font-mono text-[11px] text-muted-foreground">
+                      <code className="font-mono text-2xs text-muted-foreground">
                         {bcResult.class_name}#{bcResult.method}
                       </code>
                     )}
                     {bcResult.parent_kind && (
-                      <Badge variant="outline" className="font-mono text-[10px]">
+                      <Badge variant="outline" className="font-mono text-3xs">
                         {bcResult.parent_kind}
                       </Badge>
                     )}
                     {bcResult.chunked_upload && (
-                      <Badge variant="secondary" className="text-[10px]">
+                      <Badge variant="secondary" className="text-3xs">
                         {t('je.chunked_label')}
                       </Badge>
                     )}
                     {bcResult.truncated && (
-                      <Badge variant="destructive" className="text-[10px]">
+                      <Badge variant="destructive" className="text-3xs">
                         {t('je.truncated_badge')}
                       </Badge>
                     )}
@@ -954,7 +1000,7 @@ export const JavaExecView: React.FC<Props> = ({
                           className="max-h-64 rounded-md bg-destructive/5"
                           viewportClassName="p-2"
                         >
-                          <pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-destructive">
+                          <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-destructive">
                             {bcResult.stack_trace}
                           </pre>
                         </ScrollArea>
@@ -980,7 +1026,7 @@ export const JavaExecView: React.FC<Props> = ({
                   <p className="text-xs text-muted-foreground">{t('je.snippet_desc')}</p>
                 </div>
                 <SegmentedControl
-                  size="xs"
+                  disabled={controlsDisabled}
                   value={snMode}
                   onValueChange={(v) => setSnMode(v === 'class' ? 'class' : 'body')}
                 >
@@ -1029,27 +1075,29 @@ export const JavaExecView: React.FC<Props> = ({
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <Field>
                     <FieldLabel htmlFor="je-sn-release">{t('je.target_release')}</FieldLabel>
-                    <select
+                    <NativeSelect
                       id="je-sn-release"
+                      size="sm"
+                      className="w-full font-mono"
+                      data-testid="java-exec-snippet-target-release"
                       disabled={controlsDisabled}
                       value={snTargetRelease}
                       onChange={(e) => setSnTargetRelease(e.target.value)}
-                      className="h-8 rounded-md border border-input bg-background px-2 font-mono text-xs"
                     >
-                      <option value="auto">
+                      <NativeSelectOption value="auto">
                         {t('je.target_auto', { release: String(recommendedRel) })}
-                      </option>
+                      </NativeSelectOption>
                       {[5, 6, 7, 8, 11, 17, 21].map((rel) => (
-                        <option key={rel} value={String(rel)}>
+                        <NativeSelectOption key={rel} value={String(rel)}>
                           {t('je.java_release_option', { release: String(rel) })}
-                        </option>
+                        </NativeSelectOption>
                       ))}
-                    </select>
+                    </NativeSelect>
                   </Field>
                   <Field>
                     <FieldLabel>{t('je.parent_loader')}</FieldLabel>
                     <SegmentedControl
-                      size="xs"
+                      disabled={controlsDisabled}
                       value={snParentKind}
                       onValueChange={(v) =>
                         setSnParentKind(
@@ -1182,12 +1230,12 @@ export const JavaExecView: React.FC<Props> = ({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Badge variant="outline" className="font-mono text-[10px]">
+                      <Badge variant="outline" className="font-mono text-3xs">
                         {t('je.ecj_target_badge', {
                           release: String(activeCompile.target_release),
                         })}
                       </Badge>
-                      <span className="font-mono text-[11px] text-muted-foreground">
+                      <span className="font-mono text-2xs text-muted-foreground">
                         {t('je.compile_summary', {
                           count: String(activeCompile.class_count),
                           size: formatBytes(activeCompile.total_bytes),
@@ -1216,6 +1264,7 @@ export const JavaExecView: React.FC<Props> = ({
                             type="button"
                             size="xs"
                             variant="secondary"
+                            disabled={controlsDisabled}
                             onClick={handleSendToBytecode}
                             data-testid="java-exec-send-to-bytecode-btn"
                           >
@@ -1227,6 +1276,7 @@ export const JavaExecView: React.FC<Props> = ({
                             type="button"
                             size="xs"
                             variant="secondary"
+                            disabled={controlsDisabled}
                             onClick={handleStageInJar}
                             data-testid="java-exec-stage-jar-btn"
                           >
@@ -1242,12 +1292,12 @@ export const JavaExecView: React.FC<Props> = ({
                       <span className="font-semibold text-foreground">
                         {t('je.diagnostics_title')}
                       </span>
-                      <ul className="flex flex-col gap-1 font-mono text-[11px]">
+                      <ul className="flex flex-col gap-1 font-mono text-2xs">
                         {activeCompile.diagnostics.map((d, idx) => (
                           <li
                             key={`${d.line}-${d.column}-${idx}`}
                             className={cn(
-                              'rounded px-2 py-1',
+                              'rounded-sm px-2 py-1',
                               d.kind === 'ERROR'
                                 ? 'bg-destructive/10 text-destructive'
                                 : 'bg-muted text-muted-foreground'
@@ -1261,7 +1311,7 @@ export const JavaExecView: React.FC<Props> = ({
                   )}
 
                   {activeCompile.generated_source && activeCompile.template === 'body' && (
-                    <details className="text-[11px] text-muted-foreground">
+                    <details className="text-2xs text-muted-foreground">
                       <summary className="cursor-pointer select-none">
                         {t('je.generated_source')}
                       </summary>
@@ -1270,7 +1320,7 @@ export const JavaExecView: React.FC<Props> = ({
                         className="mt-1 max-h-56 rounded-md bg-background"
                         viewportClassName="p-2"
                       >
-                        <pre className="font-mono text-[11px] text-foreground">
+                        <pre className="font-mono text-2xs text-foreground">
                           {activeCompile.generated_source}
                         </pre>
                       </ScrollArea>
@@ -1288,17 +1338,17 @@ export const JavaExecView: React.FC<Props> = ({
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-foreground">{t('je.result_title')}</span>
                     {snRunResult.class_name && (
-                      <code className="font-mono text-[11px] text-muted-foreground">
+                      <code className="font-mono text-2xs text-muted-foreground">
                         {snRunResult.class_name}
                       </code>
                     )}
                     {snRunResult.timed_out && (
-                      <Badge variant="destructive" className="text-[10px]">
+                      <Badge variant="destructive" className="text-3xs">
                         {t('je.timed_out_badge')}
                       </Badge>
                     )}
                     {snRunResult.truncated && (
-                      <Badge variant="destructive" className="text-[10px]">
+                      <Badge variant="destructive" className="text-3xs">
                         {t('je.truncated_badge')}
                       </Badge>
                     )}
@@ -1310,7 +1360,7 @@ export const JavaExecView: React.FC<Props> = ({
                   )}
                   {snRunResult.buffered_output && (
                     <div className="flex flex-col gap-1">
-                      <span className="text-[11px] font-medium text-muted-foreground">
+                      <span className="text-2xs font-medium text-muted-foreground">
                         {t('je.buffered_output')}
                       </span>
                       <pre className="whitespace-pre-wrap break-all rounded-md bg-background p-2 font-mono text-xs text-foreground">
@@ -1330,7 +1380,7 @@ export const JavaExecView: React.FC<Props> = ({
                           className="max-h-64 rounded-md bg-destructive/5"
                           viewportClassName="p-2"
                         >
-                          <pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-destructive">
+                          <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-destructive">
                             {snRunResult.stack_trace}
                           </pre>
                         </ScrollArea>
@@ -1350,6 +1400,9 @@ export const JavaExecView: React.FC<Props> = ({
               onEnvelope={handlePanelEnvelope}
               onError={setErrorBanner}
               onRequestConfirm={setConfirmState}
+              onBusyChange={setJnaBusy}
+              initialAction={pendingSubAction === 'jna_status' ? 'jna_status' : undefined}
+              onInitialActionHandled={clearPendingSubAction}
             />
           )}
 
@@ -1365,6 +1418,9 @@ export const JavaExecView: React.FC<Props> = ({
               onError={setErrorBanner}
               onRequestConfirm={setConfirmState}
               onDownloadArtifact={handleDownloadArtifact}
+              onBusyChange={setJarBusy}
+              initialAction={pendingSubAction === 'jar_list' ? 'jar_list' : undefined}
+              onInitialActionHandled={clearPendingSubAction}
             />
           )}
 
@@ -1377,6 +1433,9 @@ export const JavaExecView: React.FC<Props> = ({
               onEnvelope={handlePanelEnvelope}
               onError={setErrorBanner}
               onRequestConfirm={setConfirmState}
+              onBusyChange={setNativeBusy}
+              initialAction={pendingSubAction === 'native_probe' ? 'native_probe' : undefined}
+              onInitialActionHandled={clearPendingSubAction}
             />
           )}
 
@@ -1393,7 +1452,6 @@ export const JavaExecView: React.FC<Props> = ({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <SegmentedControl
-                    size="xs"
                     value={historyFilter}
                     onValueChange={(v) => setHistoryFilter(v)}
                   >
@@ -1454,21 +1512,21 @@ export const JavaExecView: React.FC<Props> = ({
                                 >
                                   {entry.status}
                                 </Badge>
-                                <Badge variant="outline" className="font-mono text-[10px]">
+                                <Badge variant="outline" className="font-mono text-3xs">
                                   {entry.panel}:{entry.action}
                                 </Badge>
-                                <Badge variant={src.variant} className="text-[10px]">
+                                <Badge variant={src.variant} className="text-3xs">
                                   {src.label}
                                 </Badge>
                               </div>
-                              <span className="font-mono text-[10px] text-muted-foreground">
+                              <span className="font-mono text-3xs text-muted-foreground">
                                 {entry.duration_ms}ms
                               </span>
                             </div>
-                            <span className="truncate font-mono text-[11px] text-foreground">
+                            <span className="truncate font-mono text-2xs text-foreground">
                               {entry.target_summary || entry.plugin_id || entry.id}
                             </span>
-                            <span className="font-mono text-[10px] text-muted-foreground">
+                            <span className="font-mono text-3xs text-muted-foreground">
                               {entry.created_at}
                             </span>
                           </button>
@@ -1485,7 +1543,7 @@ export const JavaExecView: React.FC<Props> = ({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-foreground">{selectedHistory.id}</span>
                         {selectedHistory.run_id && (
-                          <code className="font-mono text-[10px] text-muted-foreground">
+                          <code className="font-mono text-3xs text-muted-foreground">
                             {selectedHistory.run_id}
                           </code>
                         )}
@@ -1496,7 +1554,7 @@ export const JavaExecView: React.FC<Props> = ({
                           className="max-h-48 rounded-md bg-background"
                           viewportClassName="p-2"
                         >
-                          <pre className="whitespace-pre-wrap break-all font-mono text-[10px] text-foreground">
+                          <pre className="whitespace-pre-wrap break-all font-mono text-3xs text-foreground">
                             {JSON.stringify(selectedHistory.request, null, 2)}
                           </pre>
                         </ScrollArea>
@@ -1507,7 +1565,7 @@ export const JavaExecView: React.FC<Props> = ({
                           className="max-h-64 rounded-md bg-background"
                           viewportClassName="p-2"
                         >
-                          <pre className="whitespace-pre-wrap break-all font-mono text-[10px] text-foreground">
+                          <pre className="whitespace-pre-wrap break-all font-mono text-3xs text-foreground">
                             {JSON.stringify(selectedHistory.response, null, 2)}
                           </pre>
                         </ScrollArea>
@@ -1523,7 +1581,7 @@ export const JavaExecView: React.FC<Props> = ({
           {activeEnvelope && (
             <section
               data-testid="java-exec-status-strip"
-              className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-2 font-mono text-[11px] text-muted-foreground"
+              className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-card px-4 py-2 font-mono text-2xs text-muted-foreground"
             >
               <span>
                 {t('je.status_plugin')}:{' '}
@@ -1554,7 +1612,7 @@ export const JavaExecView: React.FC<Props> = ({
                 {t('je.status_duration')}: {activeEnvelope.duration_ms}ms
               </span>
               {activeEnvelope.truncated && (
-                <Badge variant="destructive" className="text-[10px]">
+                <Badge variant="destructive" className="text-3xs">
                   {t('je.truncated_badge')}
                 </Badge>
               )}

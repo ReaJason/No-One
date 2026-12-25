@@ -47,7 +47,7 @@ const JDK_HOME = resolveJdkHome();
 const JAVAC_BIN = JDK_HOME ? path.join(JDK_HOME, 'bin', process.platform === 'win32' ? 'javac.exe' : 'javac') : '';
 const JAVA_BIN = JDK_HOME ? path.join(JDK_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java') : '';
 const CONNECTOR_CLASS = path.join(REPO_ROOT, 'internal', 'assets', 'dist', 'NoOneConnector.class');
-const REAL_JAVAGEN_DIR = path.join(REPO_ROOT, 'build', 'javagen');
+const REAL_JAVAGEN_DIR = process.env.NOONE_JAVAGEN_DIR || path.join(REPO_ROOT, 'build', 'javagen');
 
 const JVM_TIMEOUT = 30_000;
 const DIALOG_TIMEOUT = 30_000;
@@ -274,7 +274,7 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     expect(createNodeRes.status).toBe(201);
     const nodeSite = ((await createNodeRes.json()) as { site: { id: string } }).site;
 
-    // 1. Non-Java site hides site-nav-java-exec; Java site shows it and renders JavaExecView
+    // 1. Non-Java site hides site-nav-java-exec; Java site shows it, preserves ⌘9 on plugins, and renders JavaExecView
     await page.goto(`${server.baseURL}/sites/${nodeSite.id}`);
     await expect(page.getByTestId('site-nav-diagnostics')).toBeVisible();
     await expect(page.getByTestId('site-nav-java-exec')).toHaveCount(0);
@@ -283,16 +283,36 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     const navBtn = page.getByTestId('site-nav-java-exec');
     await expect(navBtn).toBeVisible();
     await expect(navBtn).toHaveAttribute('aria-keyshortcuts', 'Meta+Shift+E Control+Shift+E');
-    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+KeyE' : 'Control+Shift+KeyE');
+    await expect(page.getByTestId('site-nav-container')).toHaveAttribute(
+      'aria-keyshortcuts',
+      /^(Meta|Control)\+8$/
+    );
+    await expect(page.getByTestId('site-nav-plugins')).toHaveAttribute(
+      'aria-keyshortcuts',
+      /^(Meta|Control)\+9$/
+    );
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Digit9' : 'Control+Digit9');
+    await expect(page.getByTestId('site-nav-plugins')).toHaveAttribute('aria-current', 'page');
+    await page.keyboard.press(
+      process.platform === 'darwin' ? 'Meta+Shift+KeyE' : 'Control+Shift+KeyE'
+    );
     const view = page.getByTestId('java-exec-view');
     await expect(view).toBeVisible();
     const sidebarButtons = page.locator('[data-testid^="java-exec-panel-"]');
     await expect(sidebarButtons).toHaveCount(6);
     await expect(sidebarButtons.filter({ hasText: /P[234]/ })).toHaveCount(0);
 
-    // 2. Deep-link ?tab=java_exec&panel=snippet&action=probe opens Snippet and auto-probes runtime
+    // 2. Deep-link ?tab=java_exec&panel=snippet&action=probe opens Snippet, cleans one-shot &action=, and auto-probes runtime
     await page.goto(`${server.baseURL}/sites/${javaSite.id}?tab=java_exec&panel=snippet&action=probe`);
     await expect(page.getByTestId('java-exec-snippet-panel')).toBeVisible();
+    await expect(page.getByTestId('java-exec-panel-snippet')).toHaveAttribute(
+      'aria-current',
+      'page'
+    );
+    await expect
+      .poll(() => new URL(page.url()).searchParams.get('action'))
+      .toBeNull();
+    expect(new URL(page.url()).searchParams.get('panel')).toBe('snippet');
     await expect(page.getByTestId('java-exec-status-strip')).toContainText(
       'java.code_exec.host@1.0.0',
       { timeout: JVM_TIMEOUT }
@@ -447,12 +467,97 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
 
     await stopChildProcess(javaProc);
     javaProc = null;
-    await page.goto(
-      `${server.baseURL}/sites/${javaSite.id}?tab=java_exec&panel=history&mode=cached`
-    );
-    await expect(page.getByTestId('java-exec-offline-banner')).toBeVisible();
-    await expect(page.getByTestId('site-nav-java-exec-cache-count')).toContainText('13');
-    await expect(page.getByTestId('java-exec-probe-btn')).toBeDisabled();
-    await expect(page.getByTestId('java-exec-history-list').locator('li')).toHaveCount(13);
+    const offlineJavaExecPosts: string[] = [];
+    const onOfflineRequest = (req: { method: () => string; url: () => string }) => {
+      if (req.method() === 'POST' && req.url().includes(`/api/sites/${javaSite.id}/java-exec/`)) {
+        offlineJavaExecPosts.push(`${req.method()} ${req.url()}`);
+      }
+    };
+    page.on('request', onOfflineRequest);
+    try {
+      await page.goto(
+        `${server.baseURL}/sites/${javaSite.id}?tab=java_exec&panel=history&mode=cached`
+      );
+      await expect(page.getByTestId('java-exec-offline-banner')).toBeVisible();
+      await expect(page.getByTestId('site-nav-java-exec-cache-count')).toContainText('13');
+      await expect(page.getByTestId('java-exec-probe-btn')).toBeDisabled();
+      await expect(page.getByTestId('java-exec-history-list').locator('li')).toHaveCount(13);
+
+      // History filters and detail selection remain interactive in offline cached mode
+      await page
+        .getByTestId('java-exec-history-panel')
+        .getByRole('radio', { name: 'Snippet', exact: true })
+        .click();
+      await expect(page.getByTestId('java-exec-history-list').locator('li')).toHaveCount(2);
+      await page
+        .getByTestId('java-exec-history-panel')
+        .getByRole('radio', { name: 'All Panels', exact: true })
+        .click();
+      await expect(page.getByTestId('java-exec-history-list').locator('li')).toHaveCount(13);
+
+      // Every execution, probe, and form mutation control across all 5 execution panels is disabled
+      await page.getByTestId('java-exec-panel-bytecode').click();
+      await expect(page.getByTestId('java-exec-bytecode-file')).toBeDisabled();
+      await expect(page.getByTestId('java-exec-bytecode-payload')).toBeDisabled();
+      await expect(page.getByTestId('java-exec-bytecode-run-btn')).toBeDisabled();
+
+      await page.getByTestId('java-exec-panel-snippet').click();
+      await expect(page.getByTestId('java-exec-snippet-mode-body')).toBeDisabled();
+      await expect(page.getByTestId('java-exec-snippet-mode-class')).toBeDisabled();
+      await expect(page.getByTestId('java-exec-snippet-editor')).toBeDisabled();
+      await expect(page.getByTestId('java-exec-snippet-target-release')).toBeDisabled();
+      await expect(page.getByTestId('java-exec-snippet-compile-btn')).toBeDisabled();
+      await expect(page.getByTestId('java-exec-snippet-run-btn')).toBeDisabled();
+
+      await page.getByTestId('java-exec-panel-jna').click();
+      await expect(page.getByTestId('jna-install-btn')).toBeDisabled();
+      await expect(page.getByTestId('jna-status-btn')).toBeDisabled();
+      await expect(page.getByTestId('jna-uninstall-btn')).toBeDisabled();
+      await expect(page.getByTestId('jna-library-input')).toBeDisabled();
+      await expect(page.getByTestId('jna-load-lib-btn')).toBeDisabled();
+      await expect(page.getByTestId('jna-get-fn-btn')).toBeDisabled();
+      await expect(page.getByTestId('jna-return-type-select')).toBeDisabled();
+      await expect(page.getByTestId('jna-add-arg-btn')).toBeDisabled();
+      await expect(page.getByTestId('jna-arg-type-0')).toBeDisabled();
+      await expect(page.getByTestId('jna-remove-arg-0')).toBeDisabled();
+      await expect(page.getByTestId('jna-invoke-btn')).toBeDisabled();
+
+      await page.getByTestId('java-exec-panel-native').click();
+      await expect(page.getByTestId('native-probe-btn')).toBeDisabled();
+      await expect(page.getByTestId('native-verify-helper-btn')).toBeDisabled();
+      await expect(page.getByTestId('native-tab-lib')).toBeDisabled();
+      await expect(page.getByTestId('native-tab-shellcode')).toBeDisabled();
+      await expect(page.getByTestId('native-tab-pe')).toBeDisabled();
+      await expect(page.getByTestId('native-mode-helper')).toBeDisabled();
+      await expect(page.getByTestId('native-mode-inproc')).toBeDisabled();
+      await expect(page.getByTestId('native-fill-probe-btn')).toBeDisabled();
+      await expect(page.getByTestId('native-payload-input')).toBeDisabled();
+      await expect(page.getByTestId('native-run-shellcode-btn')).toBeDisabled();
+
+      // Offline deep-link ?action=jar_list&mode=cached routes to JAR panel, strips one-shot action, and fires zero POSTs
+      await page.goto(
+        `${server.baseURL}/sites/${javaSite.id}?tab=java_exec&action=jar_list&mode=cached`
+      );
+      await expect(page.getByTestId('java-exec-jar-panel')).toBeVisible();
+      await expect
+        .poll(() => new URL(page.url()).searchParams.get('action'))
+        .toBeNull();
+      expect(new URL(page.url()).searchParams.get('panel')).toBe('jar');
+      expect(new URL(page.url()).searchParams.get('mode')).toBe('cached');
+      await expect(page.getByTestId('jar-mode-memory')).toBeDisabled();
+      await expect(page.getByTestId('jar-mode-disk')).toBeDisabled();
+      await expect(page.getByTestId('jar-memory-b64')).toBeDisabled();
+      await expect(page.getByTestId('jar-load-btn')).toBeDisabled();
+      await expect(page.getByTestId('jar-refresh-handles-btn')).toBeDisabled();
+      await expect(page.getByTestId('jar-filter-input')).toBeDisabled();
+      await expect(page.getByTestId('jar-list-classes-btn')).toBeDisabled();
+      await expect(page.getByTestId('jar-invoke-class')).toBeDisabled();
+      await expect(page.getByTestId('jar-invoke-method')).toBeDisabled();
+      await expect(page.getByTestId('jar-invoke-btn')).toBeDisabled();
+      await expect(page.getByTestId('jar-run-main-btn')).toBeDisabled();
+      expect(offlineJavaExecPosts).toEqual([]);
+    } finally {
+      page.off('request', onOfflineRequest);
+    }
   });
 });

@@ -380,11 +380,16 @@ function getRenderedWorkspaceTabs(runtime: Site['runtime'] | undefined): readonl
     : WORKSPACE_TAB_ORDER.filter((t) => t !== 'container' && t !== 'java_exec');
 }
 
+// java_exec owns the dedicated Mod+Shift+E chord, so it never consumes a numeric slot.
+function getNumericShortcutTabs(runtime: Site['runtime'] | undefined): readonly SiteTab[] {
+  return getRenderedWorkspaceTabs(runtime).filter((t) => t !== 'java_exec');
+}
+
 function getWorkspaceTabShortcutNumber(
-  renderedTabs: readonly SiteTab[],
+  runtime: Site['runtime'] | undefined,
   tab: SiteTab
 ): number | null {
-  const index = renderedTabs.indexOf(tab);
+  const index = getNumericShortcutTabs(runtime).indexOf(tab);
   if (index < 0 || index >= MAX_WORKSPACE_NUMERIC_SHORTCUT) return null;
   return index + 1;
 }
@@ -483,7 +488,15 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         window.history.replaceState(
           null,
           '',
-          buildSiteWindowUrl(siteId, nextTab, nextFilesView, isCached ? 'cached' : undefined)
+          buildSiteWindowUrl(
+            siteId,
+            nextTab,
+            nextFilesView,
+            isCached ? 'cached' : undefined,
+            nextTab === 'java_exec'
+              ? { panel: javaExecPanelRef.current, action: javaExecActionRef.current }
+              : undefined
+          )
         );
       } catch {
         // ignore history API errors
@@ -1627,10 +1640,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       if (gateActive) return;
       if (/^[1-9]$/.test(e.key)) {
         if (isEditableKeyboardTarget(e.target)) return;
-        const renderedTabs = getRenderedWorkspaceTabs(siteRef.current?.runtime).filter(
-          (tabId) => tabId !== 'java_exec'
-        );
-        const targetTab = renderedTabs[Number(e.key) - 1];
+        const targetTab = getNumericShortcutTabs(siteRef.current?.runtime)[Number(e.key) - 1];
         if (
           targetTab &&
           canUseSiteTab(siteRef.current, targetTab, gateStateRef.current === 'cached')
@@ -2584,9 +2594,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 )}
                 <SidebarMenuItem>
                   {(() => {
-                    const renderedTabs = getRenderedWorkspaceTabs(site?.runtime);
                     const pluginsShortcutNum = getWorkspaceTabShortcutNumber(
-                      renderedTabs,
+                      site?.runtime,
                       'plugins'
                     );
                     const pluginsShortcutLabel =
@@ -2639,8 +2648,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 </SidebarMenuItem>
                 <SidebarMenuItem>
                   {(() => {
-                    const renderedTabs = getRenderedWorkspaceTabs(site?.runtime);
-                    const reconShortcutNum = getWorkspaceTabShortcutNumber(renderedTabs, 'recon');
+                    const reconShortcutNum = getWorkspaceTabShortcutNumber(site?.runtime, 'recon');
                     const reconShortcutLabel =
                       reconShortcutNum !== null ? `${modKeyLabel}${reconShortcutNum}` : null;
                     return (

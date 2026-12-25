@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, formatErrorHint } from '@/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Switch } from '@/components/ui/switch';
 import { useI18n } from '@/lib/i18n';
@@ -17,6 +18,9 @@ interface Props {
   onError: (msg: string | null) => void;
   onRequestConfirm: (state: JavaExecConfirmState) => void;
   onAfterRun?: () => void;
+  onBusyChange?: (busy: boolean) => void;
+  initialAction?: 'jna_status';
+  onInitialActionHandled?: () => void;
   compactMode?: boolean;
 }
 
@@ -63,6 +67,9 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
   onError,
   onRequestConfirm,
   onAfterRun,
+  onBusyChange,
+  initialAction,
+  onInitialActionHandled,
   compactMode = false,
 }) => {
   const { t, locale } = useI18n();
@@ -86,33 +93,88 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
   const [memHandle, setMemHandle] = useState('');
   const [writeVal, setWriteVal] = useState('');
 
-  const runRuntime = async (
-    action: 'status' | 'install' | 'uninstall' | 'bridge_status',
-    force = false
-  ) => {
-    setBusy(true);
-    onError(null);
-    try {
-      const env = await api.javaExecJNARuntime(siteId, {
-        action,
-        staging_path: stagingPath.trim() || undefined,
-        force,
-      });
-      onEnvelope(env);
-      setStatusData(env.data || null);
-      if (env.status === 'ok') {
-        onAfterRun?.();
-      } else {
-        onError(`${env.error_code}: ${env.error_message}`);
-      }
-    } catch (err) {
-      onError(formatErrorHint(err, locale));
-    } finally {
-      setBusy(false);
+  const mountedRef = useRef(true);
+  const siteGenRef = useRef(0);
+  const reqSeqRef = useRef(0);
+  const activeOpsRef = useRef(0);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    siteGenRef.current += 1;
+    return () => {
+      mountedRef.current = false;
+      siteGenRef.current += 1;
+      reqSeqRef.current += 1;
+      activeOpsRef.current = 0;
+      onBusyChangeRef.current?.(false);
+    };
+  }, [siteId]);
+
+  const beginOp = useCallback(() => {
+    const gen = siteGenRef.current;
+    const seq = ++reqSeqRef.current;
+    activeOpsRef.current += 1;
+    if (activeOpsRef.current === 1) {
+      if (mountedRef.current) setBusy(true);
+      onBusyChangeRef.current?.(true);
     }
-  };
+    return {
+      isCurrent: () =>
+        mountedRef.current && siteGenRef.current === gen && reqSeqRef.current === seq,
+      end: () => {
+        activeOpsRef.current = Math.max(0, activeOpsRef.current - 1);
+        if (activeOpsRef.current === 0 && mountedRef.current) {
+          setBusy(false);
+          onBusyChangeRef.current?.(false);
+        }
+      },
+    };
+  }, []);
+
+  const controlsDisabled = offlineCachedMode || busy;
+
+  const runRuntime = useCallback(
+    async (action: 'status' | 'install' | 'uninstall' | 'bridge_status', force = false) => {
+      if (offlineCachedMode) return;
+      const op = beginOp();
+      onError(null);
+      try {
+        const env = await api.javaExecJNARuntime(siteId, {
+          action,
+          staging_path: stagingPath.trim() || undefined,
+          force,
+        });
+        if (!op.isCurrent()) return;
+        onEnvelope(env);
+        setStatusData(env.data || null);
+        if (env.status === 'ok') {
+          onAfterRun?.();
+        } else {
+          onError(`${env.error_code}: ${env.error_message}`);
+        }
+      } catch (err) {
+        if (op.isCurrent()) {
+          onError(formatErrorHint(err, locale));
+        }
+      } finally {
+        op.end();
+      }
+    },
+    [beginOp, locale, offlineCachedMode, onAfterRun, onEnvelope, onError, siteId, stagingPath]
+  );
+
+  useEffect(() => {
+    if (initialAction !== 'jna_status') return;
+    onInitialActionHandled?.();
+    if (!offlineCachedMode) {
+      void runRuntime('status');
+    }
+  }, [initialAction, offlineCachedMode, onInitialActionHandled, runRuntime]);
 
   const confirmUninstall = (force: boolean) => {
+    if (controlsDisabled) return;
     onRequestConfirm({
       title: t('je.confirm_jna_uninstall_title'),
       description: t('je.confirm_jna_uninstall_desc'),
@@ -122,10 +184,12 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
   };
 
   const runNative = async (body: Parameters<typeof api.javaExecJNANative>[1]) => {
-    setBusy(true);
+    if (offlineCachedMode) return;
+    const op = beginOp();
     onError(null);
     try {
       const env = await api.javaExecJNANative(siteId, body);
+      if (!op.isCurrent()) return;
       onEnvelope(env);
       setOutput(env.data || null);
       if (env.status === 'ok') {
@@ -140,14 +204,16 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
         onError(`${env.error_code}: ${env.error_message}`);
       }
     } catch (err) {
-      onError(formatErrorHint(err, locale));
+      if (op.isCurrent()) {
+        onError(formatErrorHint(err, locale));
+      }
     } finally {
-      setBusy(false);
+      op.end();
     }
   };
 
   const handleInvoke = () => {
-    if (!fnId.trim()) return;
+    if (controlsDisabled || !fnId.trim()) return;
     onRequestConfirm({
       title: t('je.confirm_native_invoke_title'),
       description: t('je.confirm_native_invoke_desc', { target: symbol || fnId }),
@@ -186,13 +252,13 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
               value={stagingPath}
               onChange={(e) => setStagingPath(e.target.value)}
               placeholder="/tmp"
-              disabled={offlineCachedMode}
+              disabled={controlsDisabled}
             />
           </Field>
           <div className="flex flex-wrap items-center gap-2">
             <Button
               data-testid="jna-install-btn"
-              disabled={offlineCachedMode || busy}
+              disabled={controlsDisabled}
               onClick={() => void runRuntime('install')}
             >
               {t('je.jna_install_btn')}
@@ -200,14 +266,14 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
             <Button
               variant="outline"
               data-testid="jna-status-btn"
-              disabled={offlineCachedMode || busy}
+              disabled={controlsDisabled}
               onClick={() => void runRuntime('status')}
             >
               {t('je.jna_status_btn')}
             </Button>
             <Button
               variant="outline"
-              disabled={offlineCachedMode || busy}
+              disabled={controlsDisabled}
               onClick={() => void runRuntime('bridge_status')}
             >
               {t('je.jna_bridge_btn')}
@@ -215,22 +281,26 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
             <Button
               variant="destructive"
               data-testid="jna-uninstall-btn"
-              disabled={offlineCachedMode || busy}
+              disabled={controlsDisabled}
               onClick={() => confirmUninstall(false)}
             >
               {t('je.jna_uninstall_btn')}
             </Button>
             <Button
               variant="ghost"
-              disabled={offlineCachedMode || busy}
+              disabled={controlsDisabled}
               onClick={() => confirmUninstall(true)}
             >
               {t('je.jna_force_uninstall_btn')}
             </Button>
           </div>
           {statusData && (
-            <ScrollArea className="max-h-32 rounded-md border border-border bg-muted/30 p-2">
-              <pre className="whitespace-pre-wrap break-all font-mono text-[10px]">
+            <ScrollArea
+              variant="compact"
+              className="max-h-32 rounded-md border border-border bg-muted/30"
+              viewportClassName="p-2"
+            >
+              <pre className="whitespace-pre-wrap break-all font-mono text-3xs">
                 {JSON.stringify(statusData, null, 2)}
               </pre>
             </ScrollArea>
@@ -248,12 +318,12 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
                 data-testid="jna-library-input"
                 value={library}
                 onChange={(e) => setLibrary(e.target.value)}
-                disabled={offlineCachedMode}
+                disabled={controlsDisabled}
               />
               <Button
                 variant="outline"
                 data-testid="jna-load-lib-btn"
-                disabled={offlineCachedMode || busy}
+                disabled={controlsDisabled}
                 onClick={() => void runNative({ action: 'load_library', library: library.trim() })}
               >
                 {t('je.jna_load_lib_btn')}
@@ -267,12 +337,12 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
                 data-testid="jna-symbol-input"
                 value={symbol}
                 onChange={(e) => setSymbol(e.target.value)}
-                disabled={offlineCachedMode}
+                disabled={controlsDisabled}
               />
               <Button
                 variant="outline"
                 data-testid="jna-get-fn-btn"
-                disabled={offlineCachedMode || busy || !libId}
+                disabled={controlsDisabled || !libId}
                 onClick={() =>
                   void runNative({ action: 'get_function', lib_id: libId, symbol: symbol.trim() })
                 }
@@ -285,36 +355,43 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <Field>
-            <FieldLabel>lib_id</FieldLabel>
+            <FieldLabel htmlFor="jna-lib-id">lib_id</FieldLabel>
             <Input
+              id="jna-lib-id"
               value={libId}
               onChange={(e) => setLibId(e.target.value)}
               className="font-mono text-xs"
+              disabled={controlsDisabled}
             />
           </Field>
           <Field>
-            <FieldLabel>fn_id</FieldLabel>
+            <FieldLabel htmlFor="jna-fn-id">fn_id</FieldLabel>
             <Input
+              id="jna-fn-id"
               value={fnId}
               onChange={(e) => setFnId(e.target.value)}
               className="font-mono text-xs"
+              disabled={controlsDisabled}
             />
           </Field>
           <Field>
             <FieldLabel htmlFor="jna-return-type">{t('je.jna_return_type')}</FieldLabel>
-            <select
+            <NativeSelect
               id="jna-return-type"
+              size="sm"
+              className="w-full"
               aria-label={t('je.jna_return_type')}
-              className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+              data-testid="jna-return-type-select"
+              disabled={controlsDisabled}
               value={retType}
               onChange={(e) => setRetType(e.target.value)}
             >
               {RET_TYPES.map((rt) => (
-                <option key={rt} value={rt}>
+                <NativeSelectOption key={rt} value={rt}>
                   {rt}
-                </option>
+                </NativeSelectOption>
               ))}
-            </select>
+            </NativeSelect>
           </Field>
         </div>
 
@@ -324,11 +401,17 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
               {t('je.jna_native_args')}
             </span>
             <div className="flex items-center gap-2">
-              <Switch checked={captureLastErr} onCheckedChange={setCaptureLastErr} />
+              <Switch
+                checked={captureLastErr}
+                onCheckedChange={setCaptureLastErr}
+                disabled={controlsDisabled}
+              />
               <span className="text-xs">{t('je.jna_last_error')}</span>
               <Button
                 size="sm"
                 variant="outline"
+                data-testid="jna-add-arg-btn"
+                disabled={controlsDisabled}
                 onClick={() => setNativeArgs([...nativeArgs, { type: 'string', value: '' }])}
               >
                 {t('je.jna_add_arg')}
@@ -337,9 +420,12 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
           </div>
           {nativeArgs.map((arg, idx) => (
             <div key={idx} className="flex items-center gap-2">
-              <select
+              <NativeSelect
+                size="sm"
+                className="w-36 shrink-0"
                 aria-label={t('je.jna_arg_type')}
-                className="h-9 rounded-md border border-input bg-background px-2 text-xs"
+                data-testid={`jna-arg-type-${idx}`}
+                disabled={controlsDisabled}
                 value={arg.type}
                 onChange={(e) => {
                   const next = nativeArgs.slice();
@@ -348,13 +434,14 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
                 }}
               >
                 {ARG_TYPES.map((at) => (
-                  <option key={at} value={at}>
+                  <NativeSelectOption key={at} value={at}>
                     {at}
-                  </option>
+                  </NativeSelectOption>
                 ))}
-              </select>
+              </NativeSelect>
               <Input
                 aria-label={t('je.jna_native_args')}
+                disabled={controlsDisabled}
                 value={arg.value}
                 onChange={(e) => {
                   const next = nativeArgs.slice();
@@ -366,6 +453,9 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
                 type="button"
                 size="sm"
                 variant="ghost"
+                data-testid={`jna-remove-arg-${idx}`}
+                aria-label={t('je.jna_remove_arg', { index: String(idx + 1) })}
+                disabled={controlsDisabled}
                 onClick={() => setNativeArgs(nativeArgs.filter((_, i) => i !== idx))}
               >
                 ×
@@ -377,21 +467,21 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
         <div className="flex flex-wrap items-center gap-2">
           <Button
             data-testid="jna-invoke-btn"
-            disabled={offlineCachedMode || busy || !fnId}
+            disabled={controlsDisabled || !fnId}
             onClick={handleInvoke}
           >
             {t('je.jna_invoke_btn')}
           </Button>
           <Button
             variant="outline"
-            disabled={offlineCachedMode || busy || !libId}
+            disabled={controlsDisabled || !libId}
             onClick={() => void runNative({ action: 'release_library', lib_id: libId })}
           >
             {t('je.jna_release_lib_btn')}
           </Button>
           <Button
             variant="outline"
-            disabled={offlineCachedMode || busy}
+            disabled={controlsDisabled}
             onClick={() => void runNative({ action: 'list_handles' })}
           >
             {t('je.jna_list_handles_btn')}
@@ -405,23 +495,31 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <Field>
               <FieldLabel>{t('je.jna_alloc_size')}</FieldLabel>
-              <Input value={allocSize} onChange={(e) => setAllocSize(e.target.value)} />
+              <Input
+                value={allocSize}
+                onChange={(e) => setAllocSize(e.target.value)}
+                disabled={controlsDisabled}
+              />
             </Field>
             <Field>
               <FieldLabel>{t('je.jna_alloc_str')}</FieldLabel>
-              <Input value={allocStr} onChange={(e) => setAllocStr(e.target.value)} />
+              <Input
+                value={allocStr}
+                onChange={(e) => setAllocStr(e.target.value)}
+                disabled={controlsDisabled}
+              />
             </Field>
             <div className="flex items-end gap-2">
               <Button
                 variant="outline"
-                disabled={offlineCachedMode || busy}
+                disabled={controlsDisabled}
                 onClick={() => void runNative({ action: 'alloc', size: Number(allocSize) || 64 })}
               >
                 {t('je.jna_alloc_btn')}
               </Button>
               <Button
                 variant="outline"
-                disabled={offlineCachedMode || busy}
+                disabled={controlsDisabled}
                 onClick={() => void runNative({ action: 'alloc_string', value: allocStr, wide })}
               >
                 {t('je.jna_alloc_str_btn')}
@@ -429,7 +527,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
             </div>
           </div>
           <div className="flex items-center gap-2 text-xs">
-            <Switch checked={wide} onCheckedChange={setWide} />
+            <Switch checked={wide} onCheckedChange={setWide} disabled={controlsDisabled} />
             <span>{t('je.jna_wide_label')}</span>
           </div>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -439,18 +537,23 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
                 value={memHandle}
                 onChange={(e) => setMemHandle(e.target.value)}
                 className="font-mono text-xs"
+                disabled={controlsDisabled}
               />
             </Field>
             <Field>
               <FieldLabel>{t('je.jna_write_val_label')}</FieldLabel>
-              <Input value={writeVal} onChange={(e) => setWriteVal(e.target.value)} />
+              <Input
+                value={writeVal}
+                onChange={(e) => setWriteVal(e.target.value)}
+                disabled={controlsDisabled}
+              />
             </Field>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
               size="sm"
               variant="outline"
-              disabled={offlineCachedMode || busy || !memHandle}
+              disabled={controlsDisabled || !memHandle}
               onClick={() => void runNative({ action: 'read_string', handle_id: memHandle, wide })}
             >
               {t('je.jna_read_str_btn')}
@@ -458,7 +561,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
             <Button
               size="sm"
               variant="outline"
-              disabled={offlineCachedMode || busy || !memHandle}
+              disabled={controlsDisabled || !memHandle}
               onClick={() =>
                 void runNative({ action: 'read_memory', handle_id: memHandle, length: 64 })
               }
@@ -468,7 +571,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
             <Button
               size="sm"
               variant="outline"
-              disabled={offlineCachedMode || busy || !memHandle}
+              disabled={controlsDisabled || !memHandle}
               onClick={() =>
                 void runNative({
                   action: 'write_string',
@@ -483,7 +586,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
             <Button
               size="sm"
               variant="outline"
-              disabled={offlineCachedMode || busy || !memHandle}
+              disabled={controlsDisabled || !memHandle}
               onClick={() =>
                 void runNative({ action: 'write_memory', handle_id: memHandle, hex: writeVal })
               }
@@ -493,7 +596,7 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
             <Button
               size="sm"
               variant="destructive"
-              disabled={offlineCachedMode || busy || !memHandle}
+              disabled={controlsDisabled || !memHandle}
               onClick={() => void runNative({ action: 'free', handle_id: memHandle })}
             >
               {t('je.jna_free_btn')}
@@ -503,10 +606,14 @@ export const JavaExecJnaPanel: React.FC<Props> = ({
       )}
 
       {output && (
-        <ScrollArea className="max-h-48 rounded-md border border-border bg-muted/30 p-3">
+        <ScrollArea
+          variant="compact"
+          className="max-h-48 rounded-md border border-border bg-muted/30"
+          viewportClassName="p-3"
+        >
           <pre
             data-testid="jna-output"
-            className="whitespace-pre-wrap break-all font-mono text-[11px]"
+            className="whitespace-pre-wrap break-all font-mono text-2xs"
           >
             {JSON.stringify(output, null, 2)}
           </pre>

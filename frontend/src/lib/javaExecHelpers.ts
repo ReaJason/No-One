@@ -25,6 +25,32 @@ export function parseJavaExecQueryParams(search: string): {
   return rawAction ? { panel, action: rawAction } : { panel };
 }
 
+export type JavaExecInitialActionKind = 'probe' | 'jar_list' | 'jna_status' | 'native_probe';
+
+export interface ResolvedJavaExecInitialAction {
+  targetPanel: JavaExecPanelId;
+  kind: JavaExecInitialActionKind | null;
+}
+
+export function resolveJavaExecInitialAction(
+  currentPanel: JavaExecPanelId,
+  rawAction?: string | null
+): ResolvedJavaExecInitialAction {
+  const action = rawAction?.trim();
+  switch (action) {
+    case 'probe':
+      return { targetPanel: currentPanel, kind: 'probe' };
+    case 'jar_list':
+      return { targetPanel: 'jar', kind: 'jar_list' };
+    case 'jna_status':
+      return { targetPanel: 'jna', kind: 'jna_status' };
+    case 'native_probe':
+      return { targetPanel: 'native', kind: 'native_probe' };
+    default:
+      return { targetPanel: currentPanel, kind: null };
+  }
+}
+
 export interface ClassHeaderInfo {
   valid: boolean;
   magic: string;

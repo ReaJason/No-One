@@ -13,6 +13,7 @@ import {
   inspectClassBytesHeader,
   isJavaExecPanelId,
   parseJavaExecQueryParams,
+  resolveJavaExecInitialAction,
   shouldStageSnippetInJar,
 } from './javaExecHelpers.ts';
 
@@ -21,10 +22,44 @@ test('parses valid panel and action params and falls back to bytecode', () => {
     panel: 'snippet',
     action: 'compile',
   });
+  assert.deepEqual(parseJavaExecQueryParams('?tab=java_exec&panel=jar&action=%20jar_list%20'), {
+    panel: 'jar',
+    action: 'jar_list',
+  });
+  assert.deepEqual(parseJavaExecQueryParams('?tab=java_exec&panel=jna&action=%20%20'), {
+    panel: 'jna',
+  });
   assert.deepEqual(parseJavaExecQueryParams('?tab=java_exec&panel=invalid'), {
     panel: 'bytecode',
   });
   assert.deepEqual(parseJavaExecQueryParams(''), { panel: 'bytecode' });
+});
+
+test('resolves one-shot initial actions to target panels and ignores unknown actions', () => {
+  assert.deepEqual(resolveJavaExecInitialAction('snippet', 'probe'), {
+    targetPanel: 'snippet',
+    kind: 'probe',
+  });
+  assert.deepEqual(resolveJavaExecInitialAction('bytecode', 'jar_list'), {
+    targetPanel: 'jar',
+    kind: 'jar_list',
+  });
+  assert.deepEqual(resolveJavaExecInitialAction('bytecode', 'jna_status'), {
+    targetPanel: 'jna',
+    kind: 'jna_status',
+  });
+  assert.deepEqual(resolveJavaExecInitialAction('history', 'native_probe'), {
+    targetPanel: 'native',
+    kind: 'native_probe',
+  });
+  assert.deepEqual(resolveJavaExecInitialAction('snippet', 'unknown_action'), {
+    targetPanel: 'snippet',
+    kind: null,
+  });
+  assert.deepEqual(resolveJavaExecInitialAction('bytecode', undefined), {
+    targetPanel: 'bytecode',
+    kind: null,
+  });
 });
 
 test('recognizes all Java Exec panels', () => {

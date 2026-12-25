@@ -2089,6 +2089,8 @@ export interface JavaExecProbeData {
   active_jna_handles?: number;
   active_tool_leases?: number;
   helper_available: boolean;
+  helper_staged?: boolean;
+  hung_exec_threads?: number;
   bytecode_loaded: boolean;
   runner_loaded: boolean;
   compiler: JavaExecCompilerMatrix;

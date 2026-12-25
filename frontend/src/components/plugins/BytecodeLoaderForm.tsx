@@ -156,7 +156,6 @@ export const BytecodeLoaderForm: React.FC<Props> = ({ disabled, executing, onExe
           <div className="flex items-center justify-between gap-2">
             <FieldLabel>{t('je.parent_loader')}</FieldLabel>
             <SegmentedControl
-              size="xs"
               value={parentKind}
               onValueChange={(v) =>
                 setParentKind(v === 'jdk_only' ? 'jdk_only' : v === 'jar' ? 'jar' : 'tccl')
