@@ -18,7 +18,7 @@ import (
 	"noone/internal/dbmanager"
 )
 
-func buildInMemoryTestJDBCDriverJAR(t *testing.T, javaHome string, markerText string) []byte {
+func buildInMemoryTestJDBCDriverJAR(t *testing.T, javaHome, markerText string) []byte {
 	t.Helper()
 	javacName := "javac"
 	if runtime.GOOS == "windows" {

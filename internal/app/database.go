@@ -52,7 +52,7 @@ func clearDBMemJarSync(svc *Service, siteID string) {
 	dbMemJarSyncMu.Unlock()
 }
 
-func extractDriverJarIDRef(raw string) (jarID string, explicit bool, ok bool) {
+func extractDriverJarIDRef(raw string) (jarID string, explicit, ok bool) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", false, false

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -2404,10 +2405,10 @@ func (s *Service) invokeJavaJNACallOnce(
 		}
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cleanCancel()
-		for i := len(allocatedMemIDs) - 1; i >= 0; i-- {
+		for _, memID := range slices.Backward(allocatedMemIDs) {
 			freeArgs := map[string]any{
 				"action": []byte("free"),
-				"mem_id": []byte(allocatedMemIDs[i]),
+				"mem_id": []byte(memID),
 			}
 			applyAllowedRootsArg(freeArgs, allowedRoots)
 			_, _ = s.invokeJavaExecHostLayer(cleanCtx, site, keys, pc, javaexec.JNAAdapterLayerID, javaexec.JNAPluginVer, freeArgs, 10000)

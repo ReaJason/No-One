@@ -55,6 +55,7 @@ const JAVA_BIN = JDK_HOME
   ? path.join(JDK_HOME, 'bin', process.platform === 'win32' ? 'java.exe' : 'java')
   : '';
 const CONNECTOR_CLASS = path.join(REPO_ROOT, 'internal', 'assets', 'dist', 'NoOneConnector.class');
+const REAL_JAVAGEN_DIR = process.env.NOONE_JAVAGEN_DIR || path.join(REPO_ROOT, 'build', 'javagen');
 
 const REAL_NNEP_SERVER_JAVA = `
 import com.sun.net.httpserver.HttpExchange;
@@ -69,6 +70,7 @@ import java.lang.reflect.Constructor;
 import java.net.InetSocketAddress;
 
 public class E2EInspectorServer extends ClassLoader {
+    public static final String E2E_STATIC_MARKER = "inspector-static-plaintext";
     private static byte[] readFile(String path) throws Exception {
         FileInputStream in = new FileInputStream(path);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -182,19 +184,27 @@ async function fetchSessionToken(baseURL: string): Promise<string> {
   return token;
 }
 
-test('Java Inspector workbench: probe, threads, classloader handoff, heap confirm, offline replay & non-Java guard', async ({
+test('Java Inspector workbench: 4 auto-loading views, CFR decompile, static fields, presets, heap, deduplicated plugins & offline replay', async ({
   page,
 }) => {
   test.setTimeout(120_000);
-  if (!fs.existsSync(JAVAC_BIN) || !fs.existsSync(CONNECTOR_CLASS)) {
-    test.skip(true, 'JDK or NoOneConnector.class unavailable');
+  if (
+    !fs.existsSync(JAVAC_BIN) ||
+    !fs.existsSync(CONNECTOR_CLASS) ||
+    !fs.existsSync(path.join(REAL_JAVAGEN_DIR, 'javagen-cli.jar'))
+  ) {
+    test.skip(true, 'JDK, NoOneConnector.class, or build/javagen unavailable');
   }
 
   let server: HeadlessServerHandle | null = null;
   let target: { endpoint: string; proc: ChildProcess; tmpDir: string } | null = null;
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
 
   try {
-    server = await startHeadlessServer('noone-java-inspector-e2e-');
+    server = await startHeadlessServer('noone-java-inspector-e2e-', {
+      env: { NOONE_JAVAGEN_DIR: REAL_JAVAGEN_DIR },
+    });
     const token = await fetchSessionToken(server.baseURL);
     const apiHeaders = {
       'Content-Type': 'application/json',
@@ -238,11 +248,21 @@ test('Java Inspector workbench: probe, threads, classloader handoff, heap confir
     await expect(page.getByTestId('site-nav-java-inspector')).toHaveCount(0);
     await expect(page.getByTestId('java-inspector-unsupported-runtime')).toBeVisible();
 
-    // 2. Java site: open Inspector, verify probe summary card.
+    // 2. Java site: open Inspector, verify single-line runtime summary & 4 consolidated tabs.
     await page.goto(`${server.baseURL}/sites/${site.id}?tab=java_inspector`);
     await expect(page.getByTestId('site-nav-java-inspector')).toBeVisible();
     await expect(page.getByTestId('java-inspector-view')).toBeVisible();
-    await expect(page.getByTestId('ji-runtime-summary')).toContainText(/\d+\.\d+/);
+    await expect(page.getByTestId('ji-runtime-summary')).toContainText(/\d+\.\d+/, {
+      timeout: 20_000,
+    });
+    for (const navId of [
+      'java-inspector-nav-classes',
+      'java-inspector-nav-objects',
+      'java-inspector-nav-threads',
+      'java-inspector-nav-heap',
+    ]) {
+      await expect(page.getByTestId(navId)).toBeVisible();
+    }
 
     // 3. Shortcut verification: mod+8 opens container, mod+9 opens plugins, mod+j returns to inspector.
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
@@ -253,52 +273,95 @@ test('Java Inspector workbench: probe, threads, classloader handoff, heap confir
     await page.keyboard.press(`${mod}+j`);
     await expect(page.getByTestId('site-nav-java-inspector')).toHaveAttribute('aria-current', 'page');
 
-    // 4. Threads list & row stack inspection.
-    await page.getByTestId('ji-threads-run-btn').click();
+    // 4. Default Classes & Loaders view: ClassLoader tree auto-loads, loader filter binds directly,
+    // class search + CFR inline decompile + safe static fields plaintext inspection.
+    const firstLoader = page.getByTestId('ji-cl-row').first();
+    await expect(firstLoader).toBeVisible({ timeout: 20_000 });
+    await firstLoader.click();
+    await expect(page.getByTestId('ji-classes-active-loader')).toBeVisible();
+    await page.getByTestId('ji-cl-all-node').click();
+    await page.getByTestId('ji-classes-pattern-input').fill('E2EInspectorServer');
+    await page.getByTestId('ji-classes-search-btn').click();
+    const targetClassRow = page
+      .getByTestId('ji-class-row')
+      .filter({ hasText: 'E2EInspectorServer' })
+      .first();
+    await expect(targetClassRow).toBeVisible({ timeout: 20_000 });
+    await targetClassRow.click();
+    await expect(page.getByTestId('ji-class-detail')).toBeVisible();
+
+    await page.getByTestId('ji-class-tab-statics').click();
+    await expect(page.getByTestId('ji-static-field-row-E2E_STATIC_MARKER')).toContainText(
+      'inspector-static-plaintext',
+      { timeout: 15_000 }
+    );
+
+    await page.getByTestId('ji-class-tab-decompile').click();
+    await expect(page.getByTestId('ji-class-decompile-source')).toContainText(
+      'E2EInspectorServer',
+      { timeout: 30_000 }
+    );
+    await expect(page.getByText('Request is in flight.')).toHaveCount(0, { timeout: 10_000 });
+    if (process.env.NOONE_E2E_SCREENSHOT_DIR) {
+      await page.screenshot({
+        path: path.join(process.env.NOONE_E2E_SCREENSHOT_DIR, 'java-inspector-cfr.png'),
+        fullPage: false,
+      });
+    }
+
+    // 5. Objects panel: roots auto-load into visual selector, presets visible, bounded search runs.
+    await page.getByTestId('java-inspector-nav-objects').click();
+    await expect(page.getByTestId('ji-panel-objects')).toBeVisible();
+    await expect(page.getByTestId('ji-objects-presets')).toBeVisible();
+    await expect(page.getByTestId('ji-objects-root-select')).toBeVisible();
+    await page.getByTestId('ji-objects-search-btn').click();
+    await expect(page.getByTestId('ji-object-inspect-pane')).toBeVisible({ timeout: 20_000 });
+
+    // 6. Threads panel: auto-loads threads, state filter pills visible, stack inspection works.
+    await page.getByTestId('java-inspector-nav-threads').click();
+    await expect(page.getByTestId('ji-panel-threads')).toBeVisible();
+    await expect(page.getByTestId('ji-threads-state-pills')).toBeVisible();
     const firstThread = page.getByTestId('ji-thread-row').first();
-    await expect(firstThread).toBeVisible();
+    await expect(firstThread).toBeVisible({ timeout: 20_000 });
     await firstThread.click();
     await expect(page.getByTestId('ji-thread-detail')).toBeVisible();
 
-    // 5. Objects panel: discover roots and run bounded search.
-    await page.getByTestId('ji-nav-objects').click();
-    await page.getByTestId('ji-objects-roots-btn').click();
-    await expect(page.getByTestId('ji-panel-objects')).toBeVisible();
-    await page.getByTestId('ji-objects-search-btn').click();
-    await expect(page.getByTestId('ji-object-inspect-pane')).toBeVisible();
-
-    // 6. ClassLoaders tree & handoff to Classes with loader_id prefilled + class search.
-    await page.getByTestId('ji-nav-classloaders').click();
-    await page.getByTestId('ji-classloaders-run-btn').click();
-    const firstLoader = page.getByTestId('ji-cl-row').first();
-    await expect(firstLoader).toBeVisible();
-    await firstLoader.click();
-    await page.getByTestId('ji-cl-handoff-classes').click();
-    await expect(page.getByTestId('ji-classes-loader-input')).not.toHaveValue('');
-    await page.getByTestId('ji-classes-loader-input').fill('');
-    await page.getByTestId('ji-panel-classes').locator('input').first().fill('E2EInspectorServer');
-    await page.getByTestId('ji-classes-search-btn').click();
-    await expect(page.getByTestId('ji-panel-classes')).toContainText('E2EInspectorServer');
-
-    // 7. Heap info, histogram confirmation, and HPROF dump confirmation + Files handoff.
-    await page.getByTestId('ji-nav-heap').click();
-    await page.getByTestId('ji-heap-info-btn').click();
-    await expect(page.getByTestId('ji-panel-heap')).toContainText(/MB|KB|B/);
+    // 7. Heap panel: zero-pause heap info auto-loads, histogram confirm & HPROF dump dialog work.
+    await page.getByTestId('java-inspector-nav-heap').click();
+    await expect(page.getByTestId('ji-panel-heap')).toContainText(/MB|KB|B/, { timeout: 20_000 });
     await page.getByTestId('ji-heap-hist-btn').click();
     await expect(page.getByTestId('ji-heap-confirm-dialog')).toBeVisible();
     await page.getByTestId('ji-heap-confirm-btn').click();
-    await expect(page.getByTestId('ji-panel-heap')).toContainText(/java\.lang\./);
+    await expect(page.getByTestId('ji-panel-heap')).toContainText(/java\.lang\./, {
+      timeout: 20_000,
+    });
     await page.getByTestId('ji-heap-dump-btn').click();
-    await expect(page.getByTestId('ji-heap-confirm-dialog')).toBeVisible();
-    await page.getByTestId('ji-heap-confirm-btn').click();
-    await expect(page.getByTestId('ji-heap-open-files-btn')).toBeVisible();
+    await expect(page.getByTestId('ji-heap-dump-dialog')).toBeVisible();
+    await page.getByTestId('ji-heap-dump-confirm-btn').click();
+    await expect(page.getByTestId('ji-heap-open-files-btn')).toBeVisible({ timeout: 25_000 });
+
+    // Open collapsible History & Run Log drawer and verify persisted items.
+    await page.getByTestId('ji-history-drawer-btn').click();
+    await expect(page.getByTestId('ji-history-drawer')).toBeVisible();
     await expect(page.getByTestId('ji-history-item').first()).toBeVisible();
 
-    // 8. Plugins tab declarative schema form for java.memory_dump.
+    // 8. Plugins tab deduplication: java.memory_dump & java.bytecode hidden, java.shiro_key schema form & 16-slot meter shown.
     await page.getByTestId('site-nav-plugins').click();
     await expect(page.getByTestId('plugins-view')).toBeVisible();
-    await page.getByTestId('extension-plugin-java.memory_dump').click();
-    await expect(page.getByTestId('plugin-form-java.memory_dump')).toBeVisible();
+    await expect(page.getByTestId('plugins-cache-watermark')).toBeVisible();
+    await expect(page.getByTestId('extension-plugin-java.memory_dump')).toHaveCount(0);
+    await expect(page.getByTestId('extension-plugin-java.bytecode')).toHaveCount(0);
+    await expect(page.getByTestId('extension-plugin-archive.pack')).toHaveCount(0);
+    await page.getByTestId('extension-plugin-java.shiro_key').click();
+    await expect(page.getByTestId('plugin-form-java.shiro_key')).toBeVisible();
+    await page.getByTestId('plugin-schema-input-action').selectOption('set');
+    await expect(page.getByTestId('plugin-shiro-generate-btn')).toBeVisible();
+    if (process.env.NOONE_E2E_SCREENSHOT_DIR) {
+      await page.screenshot({
+        path: path.join(process.env.NOONE_E2E_SCREENSHOT_DIR, 'plugins-dedup-watermark.png'),
+        fullPage: false,
+      });
+    }
 
     // 9. Stop target JVM and verify offline cached mode replay & cache count badge.
     await stopChildProcess(target.proc);
@@ -307,8 +370,12 @@ test('Java Inspector workbench: probe, threads, classloader handoff, heap confir
     await page.goto(`${server.baseURL}/sites/${site.id}?tab=java_inspector&mode=cached`);
     await expect(page.getByTestId('site-nav-java-inspector-cache-count')).toBeVisible();
     await expect(page.getByTestId('ji-offline-banner')).toBeVisible();
-    await page.getByTestId('ji-history-item').first().click();
+    if (!(await page.getByTestId('ji-history-drawer').isVisible().catch(() => false))) {
+      await page.getByTestId('ji-history-drawer-btn').click();
+    }
     await expect(page.getByTestId('ji-history-item').first()).toBeVisible();
+    await page.getByTestId('ji-history-item').first().click();
+    expect(pageErrors).toEqual([]);
   } finally {
     if (target) {
       await stopChildProcess(target.proc);

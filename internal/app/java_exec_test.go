@@ -2997,7 +2997,7 @@ System.err.println("%s");
 return "%d";`, tagOut, tagErr, idx),
 			})
 			if rerr != nil || env == nil || env.Status != "ok" {
-				concErrs <- fmt.Errorf("worker %d failed: env=%+v err=%v", idx, env, rerr)
+				concErrs <- fmt.Errorf("worker %d failed: env=%+v err=%w", idx, env, rerr)
 				return
 			}
 			rd, ok := env.Data.(app.JavaSnippetRunData)

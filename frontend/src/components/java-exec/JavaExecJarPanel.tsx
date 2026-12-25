@@ -129,6 +129,14 @@ export const JavaExecJarPanel: React.FC<Props> = ({
   }, [siteId]);
 
   useEffect(() => {
+    if (handles.length === 0) {
+      setSelectedJarId((prev) => (prev ? '' : prev));
+      return;
+    }
+    setSelectedJarId((prev) => (handles.some((h) => h.jar_id === prev) ? prev : handles[0].jar_id));
+  }, [handles]);
+
+  useEffect(() => {
     if (!invokePrefill) return;
     if (invokePrefill.jarId) setSelectedJarId(invokePrefill.jarId);
     if (invokePrefill.className) setInvokeClass(invokePrefill.className);

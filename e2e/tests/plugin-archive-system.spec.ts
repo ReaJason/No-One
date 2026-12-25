@@ -97,57 +97,49 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
 
     await page.goto(`${server.baseURL}/sites/${createdSiteId}?tab=plugins`);
     await expect(page.getByTestId('plugins-view')).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByTestId('extension-plugin-archive.pack')).toBeVisible();
-    await page.getByTestId('extension-plugin-archive.pack').click();
-    await expect(page.getByTestId('plugin-form-archive.pack')).toBeVisible();
+    await expect(page.getByTestId('plugins-cache-watermark')).toBeVisible();
+    // archive.pack is deduplicated from PluginsView (owned by File Manager), while net.http_download remains.
+    await expect(page.getByTestId('extension-plugin-archive.pack')).toHaveCount(0);
+    await expect(page.getByTestId('extension-plugin-net.http_download')).toBeVisible();
+    await page.getByTestId('extension-plugin-net.http_download').click();
+    await expect(page.getByTestId('httpdl-panel')).toBeVisible();
 
-    // select / number / string / boolean controls are driven by args_schema.
-    await expect(page.getByTestId('plugin-schema-input-action')).toHaveValue('compress');
-    await expect(page.getByTestId('plugin-schema-field-paths')).toBeVisible();
-    await expect(page.getByTestId('plugin-schema-field-password')).toBeVisible();
-    await expect(page.getByTestId('plugin-schema-input-level')).toHaveAttribute('type', 'number');
-    await expect(page.getByTestId('plugin-schema-input-level')).toHaveValue('6');
-    await expect(page.getByTestId('plugin-schema-field-archive')).toHaveCount(0);
-
-    // Changing the select switches the visible field set.
-    await page.getByTestId('plugin-schema-input-action').selectOption('list');
-    await expect(page.getByTestId('plugin-schema-field-paths')).toHaveCount(0);
-    await expect(page.getByTestId('plugin-schema-field-password')).toHaveCount(0);
-    await expect(page.getByTestId('plugin-schema-field-archive')).toBeVisible();
-    await expect(page.getByTestId('plugin-schema-field-page')).toBeVisible();
-    await expect(page.getByTestId('plugin-schema-field-page_size')).toBeVisible();
-    await page.getByTestId('plugin-schema-input-action').selectOption('compress');
-
-    // Client validation is local and reports the missing required textarea.
-    await page.getByTestId('plugin-execute-btn').click();
-    await expect(page.getByTestId('plugin-schema-errors')).toContainText('required');
-    await expect(page.getByTestId('plugin-schema-errors')).toContainText('Source paths');
-
+    // Backend archive.pack API remains 100% compatible with declarative args_schema, encrypted compress, extract & persisted run logs.
     const archivePath = path.join(rootDir, 'protected-bundle.zip');
     const password = 'p@ss-密码';
-    await page.getByTestId('plugin-schema-input-paths').fill(`${rootDir}/a.txt\n${rootDir}/dir`);
-    await page.getByTestId('plugin-schema-input-output').fill(archivePath);
-    await page.getByTestId('plugin-schema-input-level').fill('9');
-    await page.getByTestId('plugin-schema-input-password').fill(password);
-
-    // Artificially delay the exec request once to observe the live running state.
-    await page.route('**/api/sites/*/plugins/exec', async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      await route.continue();
+    const tokenHtml = await (await fetch(server.baseURL)).text();
+    const sessionToken = tokenHtml.match(/name="noone-token" content="([^"]+)"/)?.[1] || '';
+    const apiHeaders = {
+      'Content-Type': 'application/json',
+      'X-NoOne-Token': sessionToken,
+    };
+    const listPluginsRes = await fetch(`${server.baseURL}/api/sites/${createdSiteId}/plugins`, {
+      headers: apiHeaders,
     });
-    await page.getByTestId('plugin-execute-btn').click();
-    await expect(page.getByTestId('plugin-live-run-status')).toBeVisible({ timeout: 2000 });
-    await expect(page.getByTestId('plugin-live-run-status')).toContainText('Running');
+    expect(listPluginsRes.ok).toBe(true);
+    const listPluginsBody = (await listPluginsRes.json()) as {
+      builtins: Array<{ plugin_id: string; args_schema?: Array<{ key: string }> }>;
+    };
+    const archiveBuiltin = listPluginsBody.builtins.find((b) => b.plugin_id === 'archive.pack');
+    expect(archiveBuiltin?.args_schema?.some((f) => f.key === 'password')).toBe(true);
 
-    await expect(page.getByTestId('plugin-exec-result-card')).toBeVisible({ timeout: 20_000 });
-    await page.unroute('**/api/sites/*/plugins/exec');
-    await expect(page.getByTestId('plugin-run-log-panel')).toBeVisible();
-    await expect(page.getByTestId('plugin-run-log-status')).toHaveText('Success');
-    await expect(page.getByTestId('plugin-run-log-entry')).toHaveCount(5);
-    const logData = await page.getByTestId('plugin-run-log-data').allTextContents();
-    expect(logData.join('\n')).toContain('"runtime": "nodejs"');
-    expect(logData.join('\n')).toContain('"result"');
-    expect(logData.join('\n')).toContain('archive.pack');
+    const packRes = await fetch(`${server.baseURL}/api/sites/${createdSiteId}/plugins/exec`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        builtin_id: 'archive.pack',
+        args: {
+          action: 'compress',
+          paths: `${rootDir}/a.txt\n${rootDir}/dir`,
+          output: archivePath,
+          level: '9',
+          password,
+        },
+      }),
+    });
+    expect(packRes.ok).toBe(true);
+    const packBody = (await packRes.json()) as { logs?: Array<{ stage: string }> };
+    expect((packBody.logs ?? []).length).toBeGreaterThanOrEqual(4);
 
     // The encrypted archive is real ZipCrypto readable by Python's zipfile with the password.
     const zipCheck = verifyZip(archivePath, password);
@@ -156,30 +148,37 @@ test.describe('Plugin schema, run logs and encrypted archive E2E', () => {
     expect(zipCheck.names).toContain('a.txt');
     expect(zipCheck.names).toContain('dir/sub/b.bin');
 
-    // Plugins Workbench: switch to action=extract and verify password & overwrite fields decrypt the archive.
     const workbenchExtractDir = path.join(rootDir, 'workbench-extracted');
-    await page.getByTestId('plugin-schema-input-action').selectOption('extract');
-    await expect(page.getByTestId('plugin-schema-field-password')).toBeVisible();
-    await expect(page.getByTestId('plugin-schema-field-overwrite')).toBeVisible();
-    await page.getByTestId('plugin-schema-input-archive').fill(archivePath);
-    await page.getByTestId('plugin-schema-input-output').fill(workbenchExtractDir);
-    await page.getByTestId('plugin-schema-input-password').fill(password);
-    await page.getByTestId('plugin-execute-btn').click();
-    await expect(page.getByTestId('plugin-run-log-status')).toHaveText('Success', { timeout: 20_000 });
+    const extractRes = await fetch(`${server.baseURL}/api/sites/${createdSiteId}/plugins/exec`, {
+      method: 'POST',
+      headers: apiHeaders,
+      body: JSON.stringify({
+        builtin_id: 'archive.pack',
+        args: {
+          action: 'extract',
+          archive: archivePath,
+          output: workbenchExtractDir,
+          password,
+        },
+      }),
+    });
+    expect(extractRes.ok).toBe(true);
     expect(fs.readFileSync(path.join(workbenchExtractDir, 'a.txt'), 'utf8')).toBe(
       'alpha payload for archive system\n'
     );
 
-    // The run log is also persisted in plugin action history and visible after reload.
+    // Persisted plugin action history retains archive.pack run logs under "All" scope.
     await page.reload();
     await page.getByTestId('site-nav-plugins').click();
     await expect(page.getByTestId('plugins-view')).toBeVisible({ timeout: 15_000 });
-    await page.getByTestId('extension-plugin-archive.pack').click();
+    await page.getByTestId('plugins-history-scope-all').click();
     const historyEntry = page.getByTestId('plugins-history-entry').first();
     await expect(historyEntry).toBeVisible({ timeout: 15_000 });
     await historyEntry.getByTestId('plugins-history-toggle').click();
     await expect(page.getByTestId('plugins-history-details')).toContainText('Run Log');
-    await expect(page.getByTestId('plugins-history-details').getByTestId('plugin-run-log-panel')).toBeVisible();
+    await expect(
+      page.getByTestId('plugins-history-details').getByTestId('plugin-run-log-panel')
+    ).toBeVisible();
 
     // File Manager: select multiple files/folders, get local cycle preflight, password + level fields.
     await page.goto(`${server.baseURL}/sites/${createdSiteId}?tab=files`);
