@@ -406,6 +406,25 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'http:send',
   },
   {
+    name: 'start_http_download',
+    description:
+      'Start an asynchronous HTTP/HTTPS download on the target with allowed_roots enforcement',
+    category: 'http_download',
+    required_scope: 'file:write',
+  },
+  {
+    name: 'probe_http_download',
+    description: 'Probe an HTTP/HTTPS URL from the target with HEAD and GET Range fallback',
+    category: 'http_download',
+    required_scope: 'plugin:manage',
+  },
+  {
+    name: 'manage_http_download',
+    description: 'List, inspect, cancel, or retry target-side HTTP download tasks',
+    category: 'http_download',
+    required_scope: 'file:read',
+  },
+  {
     name: 'list_java_components',
     description: 'List Servlets, Filters, Listeners, and Valves in a Java web container',
     category: 'java_container',

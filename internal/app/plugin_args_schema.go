@@ -181,6 +181,118 @@ func archivePackArgsSchema() []PluginArgDefinition {
 	}
 }
 
+func httpDownloadArgsSchema() []PluginArgDefinition {
+	return []PluginArgDefinition{
+		{
+			Key: "action", Type: PluginArgTypeSelect, Label: "plugins.schema.http_download_action",
+			Description: "plugins.schema.http_download_action_desc", Required: true, Default: "start",
+			Options: []PluginArgOption{
+				{Value: "start", Label: "plugins.schema.http_download_action_start"},
+				{Value: "probe", Label: "plugins.schema.http_download_action_probe"},
+				{Value: "status", Label: "plugins.schema.http_download_action_status"},
+				{Value: "cancel", Label: "plugins.schema.http_download_action_cancel"},
+				{Value: "list", Label: "plugins.schema.http_download_action_list"},
+			},
+		},
+		{
+			Key: "task_id", Type: PluginArgTypeString, Label: "plugins.schema.http_download_task_id",
+			Description: "plugins.schema.http_download_task_id_desc", Placeholder: "httpdl_...",
+			Required:    false,
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start", "status", "cancel"}}},
+		},
+		{
+			Key: "url", Type: PluginArgTypeString, Label: "plugins.schema.http_download_url",
+			Description: "plugins.schema.http_download_url_desc", Placeholder: "https://example.com/package.tar.gz",
+			Required:    true,
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start", "probe"}}},
+		},
+		{
+			Key: "dest_path", Type: PluginArgTypeString, Label: "plugins.schema.http_download_dest_path",
+			Description: "plugins.schema.http_download_dest_path_desc", Placeholder: "/tmp/package.tar.gz",
+			Required:    true,
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start", "status", "cancel"}}},
+		},
+		{
+			Key: "overwrite", Type: PluginArgTypeBoolean, Label: "plugins.schema.http_download_overwrite",
+			Description: "plugins.schema.http_download_overwrite_desc", Default: "0",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start"}}},
+		},
+		{
+			Key: "create_parents", Type: PluginArgTypeBoolean, Label: "plugins.schema.http_download_create_parents",
+			Description: "plugins.schema.http_download_create_parents_desc", Default: "0",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start"}}},
+		},
+		{
+			Key: "headers", Type: PluginArgTypeTextarea, Label: "plugins.schema.http_download_headers",
+			Description: "plugins.schema.http_download_headers_desc", Placeholder: "Authorization: Bearer token\nX-Custom: value",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start", "probe"}}},
+		},
+		{
+			Key: "follow_redirects", Type: PluginArgTypeBoolean, Label: "plugins.schema.http_download_follow_redirects",
+			Description: "plugins.schema.http_download_follow_redirects_desc", Default: "1",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start", "probe"}}},
+		},
+		{
+			Key: "max_redirects", Type: PluginArgTypeNumber, Label: "plugins.schema.http_download_max_redirects",
+			Description: "plugins.schema.http_download_max_redirects_desc", Default: "5",
+			Minimum: pluginArgNumber(0), Maximum: pluginArgNumber(10), Step: pluginArgNumber(1), Integer: true,
+			VisibleWhen: []PluginArgVisibility{
+				{Key: "action", Equals: []string{"start", "probe"}},
+				{Key: "follow_redirects", Equals: []string{"1", "true"}},
+			},
+		},
+		{
+			Key: "connect_timeout_ms", Type: PluginArgTypeNumber, Label: "plugins.schema.http_download_connect_timeout_ms",
+			Description: "plugins.schema.http_download_connect_timeout_ms_desc", Default: "10000",
+			Minimum: pluginArgNumber(500), Maximum: pluginArgNumber(30000), Step: pluginArgNumber(100), Integer: true,
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start", "probe"}}},
+		},
+		{
+			Key: "read_timeout_ms", Type: PluginArgTypeNumber, Label: "plugins.schema.http_download_read_timeout_ms",
+			Description: "plugins.schema.http_download_read_timeout_ms_desc", Default: "30000",
+			Minimum: pluginArgNumber(500), Maximum: pluginArgNumber(30000), Step: pluginArgNumber(100), Integer: true,
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start", "probe"}}},
+		},
+		{
+			Key: "verify_tls", Type: PluginArgTypeBoolean, Label: "plugins.schema.http_download_verify_tls",
+			Description: "plugins.schema.http_download_verify_tls_desc", Default: "1",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start", "probe"}}},
+		},
+		{
+			Key: "proxy_url", Type: PluginArgTypeString, Label: "plugins.schema.http_download_proxy_url",
+			Description: "plugins.schema.http_download_proxy_url_desc", Placeholder: "http://10.0.0.2:8080",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start", "probe"}}},
+		},
+		{
+			Key: "proxy_username", Type: PluginArgTypeString, Label: "plugins.schema.http_download_proxy_username",
+			Description: "plugins.schema.http_download_proxy_username_desc",
+			VisibleWhen: []PluginArgVisibility{
+				{Key: "action", Equals: []string{"start", "probe"}},
+				{Key: "proxy_url", NotEquals: []string{""}},
+			},
+		},
+		{
+			Key: "proxy_password", Type: PluginArgTypeString, Label: "plugins.schema.http_download_proxy_password",
+			Description: "plugins.schema.http_download_proxy_password_desc",
+			VisibleWhen: []PluginArgVisibility{
+				{Key: "action", Equals: []string{"start", "probe"}},
+				{Key: "proxy_url", NotEquals: []string{""}},
+			},
+		},
+		{
+			Key: "max_bytes", Type: PluginArgTypeNumber, Label: "plugins.schema.http_download_max_bytes",
+			Description: "plugins.schema.http_download_max_bytes_desc", Default: "0",
+			Minimum: pluginArgNumber(0), Maximum: pluginArgNumber(9007199254740991), Step: pluginArgNumber(1), Integer: true,
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start"}}},
+		},
+		{
+			Key: "expected_sha256", Type: PluginArgTypeString, Label: "plugins.schema.http_download_expected_sha256",
+			Description: "plugins.schema.http_download_expected_sha256_desc", Placeholder: "64 hexadecimal characters",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"start"}}},
+		},
+	}
+}
+
 // pluginArgsSchemaFor returns the declarative argument schema for built-in plugins
 // that support schema-driven rendering. Plugins without an entry retain their
 // bespoke form or the generic key/value custom-argument fallback.
@@ -188,6 +300,8 @@ func pluginArgsSchemaFor(pluginID string) []PluginArgDefinition {
 	switch pluginID {
 	case assets.PluginIDArchivePack:
 		return archivePackArgsSchema()
+	case assets.PluginIDHTTPDownload:
+		return httpDownloadArgsSchema()
 	default:
 		return nil
 	}

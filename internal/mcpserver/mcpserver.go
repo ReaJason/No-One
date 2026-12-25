@@ -19,6 +19,7 @@ import (
 	"noone/internal/app"
 	"noone/internal/buildinfo"
 	"noone/internal/comm/handshake"
+	"noone/internal/httpdownload"
 	"noone/internal/store"
 )
 
@@ -486,6 +487,7 @@ func IsWorkspaceControlPlaneToolCategory(category string) bool {
 func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolSpec {
 	allSpecs := s.toolsForOpsec(s.opsecEnabled(ctx))
 	allowFiles := false
+	allowHTTPDownload := false
 	allowTransport := false
 	allowPrivilege := false
 	allowJava := false
@@ -495,6 +497,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 		site, err := s.app.GetSite(ctx, siteID)
 		if err == nil && site != nil && site.ArchivedAt == nil {
 			allowFiles = site.Runtime != "asp"
+			allowHTTPDownload = httpdownload.RuntimeSupported(site.Runtime)
 			allowTransport = siteSupportsTransportControl(*site, s.app.ActiveTransportForSite(site.ID))
 			allowPrivilege = site.Runtime == "dotnet"
 			allowJava = site.Runtime == "java"
@@ -508,6 +511,9 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 		for _, st := range sites {
 			if st.Runtime != "asp" {
 				allowFiles = true
+			}
+			if httpdownload.RuntimeSupported(st.Runtime) {
+				allowHTTPDownload = true
 			}
 			if siteSupportsTransportControl(st, s.app.ActiveTransportForSite(st.ID)) {
 				allowTransport = true
@@ -527,6 +533,9 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 	filtered := make([]ToolSpec, 0, len(allSpecs))
 	for _, spec := range allSpecs {
 		if (spec.Category == "file_read" || spec.Category == "file_write" || spec.Category == "cmd_exec") && !allowFiles {
+			continue
+		}
+		if spec.Category == "http_download" && !allowHTTPDownload {
 			continue
 		}
 		if (spec.Name == "upgrade_site_transport" || spec.Name == "downgrade_site_transport") && !allowTransport {
@@ -735,6 +744,9 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 	}
 	if st.Runtime != "asp" {
 		tools = append(tools, "file_list", "file_read", "file_download", "file_archive_list", "file_write", "file_upload", "file_delete", "file_copy", "file_archive", "file_archive_extract", "exec_command")
+	}
+	if httpdownload.RuntimeSupported(st.Runtime) {
+		tools = append(tools, "start_http_download", "probe_http_download", "manage_http_download")
 	}
 	if st.Runtime == "java" {
 		tools = append(tools, "list_java_components", "remove_java_component", "run_target_toolkit")

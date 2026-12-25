@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	SchemaVersion    = 14
+	SchemaVersion    = 15
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
 
@@ -797,6 +797,9 @@ func (s *Store) migrate() error {
 		return err
 	}
 	if err := s.migrateTunnelTables(); err != nil {
+		return err
+	}
+	if err := s.migrateHTTPDownloadTables(); err != nil {
 		return err
 	}
 	if _, err := s.db.Exec(

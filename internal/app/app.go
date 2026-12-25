@@ -40,6 +40,7 @@ import (
 	"noone/internal/diag"
 	"noone/internal/dotnetcontainer"
 	"noone/internal/fsmanager"
+	"noone/internal/httpdownload"
 	"noone/internal/httprepeater"
 	"noone/internal/javaclass"
 	"noone/internal/javacontainer"
@@ -177,6 +178,7 @@ type Service struct {
 	draftPSKs     map[string]draftPSKEntry
 	draftPSKSeq   uint64
 	transfers     *transferManager
+	httpDownloads *httpDownloadManager
 	onSiteChange  func(siteID string)
 	privileges    *privilege.Manager
 	dbMgr         *dbmanager.Manager
@@ -344,6 +346,8 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return procnet.PluginVer, nil
 	case httprepeater.PluginID:
 		return httprepeater.PluginVer, nil
+	case httpdownload.PluginID:
+		return httpdownload.PluginVer, nil
 	case javacontainer.PluginID:
 		return javacontainer.PluginVer, nil
 	case dotnetcontainer.PluginID,
@@ -934,6 +938,7 @@ func Open(opts Options) (*Service, error) {
 	svc.tunnelProxies = tunnelproxy.NewManager(tunnelMgr)
 	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)
 	svc.transfers = newTransferManager(svc, opts.WorkspaceDir)
+	svc.httpDownloads = newHTTPDownloadManager(svc)
 	svc.dbMgr = dbmanager.NewManager(st, opts.WorkspaceDir)
 	if err := svc.syncBuiltinTrafficProfiles(context.Background()); err != nil {
 		_ = svc.Close()
@@ -1021,6 +1026,9 @@ func (s *Service) Close() error {
 	}
 	if s.transfers != nil {
 		s.transfers.close()
+	}
+	if s.httpDownloads != nil {
+		s.httpDownloads.close()
 	}
 	if s.tunnelProxies != nil {
 		_ = s.tunnelProxies.Close()
@@ -5979,7 +5987,8 @@ func BuiltinPluginCategory(pluginID string) string {
 	case assets.PluginIDMemoryDump,
 		assets.PluginIDBytecodeLoader,
 		assets.PluginIDShiroKey,
-		assets.PluginIDArchivePack:
+		assets.PluginIDArchivePack,
+		assets.PluginIDHTTPDownload:
 		return PluginCategoryExtension
 	default:
 		return PluginCategoryBuiltin
@@ -6083,6 +6092,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{recon.PluginID, recon.PluginVer, "Unified DNS resolution (UDP/TCP or system resolver), TCP/UDP/ICMP probes, and SMB, NetBIOS, OXID, and MS17 protocol probes across all 5 runtimes"},
 		{procnet.PluginID, procnet.PluginVer, "Process list and network port collection with PID correlation and gzip transport across all 5 runtimes"},
 		{httprepeater.PluginID, httprepeater.PluginVer, "HTTP/HTTPS request builder and repeater executing from target host across all 5 runtimes"},
+		{assets.PluginIDHTTPDownload, httpdownload.PluginVer, "Stream downloads to target disk with progress, cancellation, resume, proxy, TLS control, and SHA-256 verification across Java, PHP, .NET, and Node.js"},
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
 		{dotnetcontainer.PluginID, dotnetcontainer.PluginVer, "Layered .NET IIS, ASP.NET Core, and MVC container component inspector and runtime remover"},
 		{assets.PluginIDArchivePack, ArchivePackPluginVer, "Compress, list, and safely extract ZIP archives across Java, PHP, .NET, and Node.js"},
@@ -6716,6 +6726,8 @@ const maxAdvancedPluginExecTimeoutMS uint32 = 180000
 // toolkit calls that may legitimately take longer than the generic 10s default.
 func builtinPluginExecDefaultTimeoutMS(pluginID string) uint32 {
 	switch pluginID {
+	case assets.PluginIDHTTPDownload:
+		return 30000
 	case assets.PluginIDArchivePack:
 		return 60000
 	case assets.PluginIDMemoryDump:

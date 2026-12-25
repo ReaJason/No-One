@@ -105,6 +105,10 @@ func runNodeFullPluginsSuite(
 	t.Run("net_http_repeater", func(t *testing.T) {
 		assertNodeMatrixHTTPRepeaterAllActions(t, ctx, env, actor, siteID, openPort, businessPath)
 	})
+	t.Run("net_http_download", func(t *testing.T) {
+		sourceURL := fmt.Sprintf("http://127.0.0.1:%d%s", openPort, businessPath)
+		assertMatrixHTTPDownload(t, ctx, env, actor, siteID, sourceURL)
+	})
 	t.Run("db_manager", func(t *testing.T) {
 		assertNodeMatrixDBManager(t, ctx, env, actor, siteID)
 	})
@@ -1190,6 +1194,7 @@ func assertNodeMatrixPluginLifecycle(
 		assets.PluginIDPortScan,
 		assets.PluginIDProcNet,
 		assets.PluginIDHttpRepeater,
+		assets.PluginIDHTTPDownload,
 		assets.PluginIDDBManager,
 		assets.PluginIDDBInspector,
 		assets.PluginIDArchivePack,

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"noone/internal/dbmanager"
 	"noone/internal/dotnetcontainer"
 	"noone/internal/fsmanager"
+	"noone/internal/httpdownload"
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
 	"noone/internal/javagen"
@@ -67,7 +69,7 @@ func newToolSpec[In any](
 		Register: func(srv *mcp.Server, opsecEnabled bool) {
 			wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, map[string]any, error) {
 				res, out, err := handler(ctx, req, in)
-				return res, annotateToolOpsec(ctx, name, res, out), err
+				return res, annotateToolOpsecForInput(ctx, name, any(in), res, out), err
 			}
 			registeredDescription := description
 			if opsecEnabled {
@@ -107,6 +109,7 @@ func (s *Server) toolsForOpsec(opsecEnabled bool) []ToolSpec {
 	specs = append(specs, s.reconTools()...)
 	specs = append(specs, s.procNetTools()...)
 	specs = append(specs, s.httpRepeaterTools()...)
+	specs = append(specs, s.httpDownloadTools()...)
 	specs = append(specs, s.javaContainerTools()...)
 	specs = append(specs, s.dotnetContainerTools()...)
 	specs = append(specs, s.targetToolkitTools()...)
@@ -1680,7 +1683,8 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 		return rawArgs, "", nil
 	}
 	pid := strings.TrimSpace(pluginID)
-	if pid != assets.PluginIDArchivePack && pid != assets.PluginIDMemoryDump && pid != fsmanager.PluginID {
+	if pid != assets.PluginIDArchivePack && pid != assets.PluginIDMemoryDump &&
+		pid != assets.PluginIDHTTPDownload && pid != fsmanager.PluginID {
 		return rawArgs, "", nil
 	}
 	effective := make(map[string]string, len(rawArgs)+1)
@@ -1738,6 +1742,28 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 				}
 			}
 		}
+	case assets.PluginIDHTTPDownload:
+		action := strings.ToLower(strings.TrimSpace(effective["action"]))
+		if action == "" {
+			action = httpdownload.ActionStart
+		}
+		isWindows := slices.ContainsFunc(roots, httpdownload.IsWindowsAbsolutePath)
+		target := strings.TrimSpace(effective["dest_path"])
+		if target == "" {
+			if action == httpdownload.ActionStart || action == httpdownload.ActionStatus || action == httpdownload.ActionCancel {
+				return nil, "", httpdownload.NewError(httpdownload.CodeInvalidPath, "dest_path is required when allowed_roots is configured")
+			}
+		} else {
+			if httpdownload.IsWindowsAbsolutePath(target) {
+				isWindows = true
+			}
+			if err := httpdownload.ValidateDestPathForOS(target, isWindows); err != nil {
+				return nil, target, err
+			}
+			if err := httpdownload.ValidateDestAllowedRootsForOS(target, roots, isWindows); err != nil {
+				return nil, target, err
+			}
+		}
 	case fsmanager.PluginID:
 		for _, key := range []string{"path", "new_path", "dest_path"} {
 			if target := strings.TrimSpace(effective[key]); target != "" {
@@ -1750,10 +1776,10 @@ func enforceBuiltinPluginAllowedRoots(pluginID string, rawArgs map[string]string
 	return effective, "", nil
 }
 
-func (s *Server) denyBuiltinPluginPath(ctx context.Context, actor app.Actor, toolName, siteID, pluginID, deniedPath string, err error) *mcp.CallToolResult {
+func (s *Server) denyBuiltinPluginPath(ctx context.Context, actor app.Actor, toolName, siteID, requiredScope, pluginID, deniedPath string, err error) *mcp.CallToolResult {
 	scopes, effectiveRoots, expiresAt, expired := s.app.EffectiveSitePluginPermission(ctx, siteID)
 	authScope := &store.ActivityAuthScope{
-		RequiredScope: app.ScopePluginManage,
+		RequiredScope: requiredScope,
 		Scopes:        scopes,
 		AllowedRoots:  effectiveRoots,
 		Expired:       expired,
@@ -1801,7 +1827,7 @@ func (s *Server) targetToolkitTools() []ToolSpec {
 				}
 				effectiveArgs, deniedPath, pathErr := enforceBuiltinPluginAllowedRoots(pluginID, args.Args, roots)
 				if pathErr != nil {
-					return s.denyBuiltinPluginPath(ctx, actor, "run_target_toolkit", args.SiteID, pluginID, deniedPath, pathErr), nil, nil
+					return s.denyBuiltinPluginPath(ctx, actor, "run_target_toolkit", args.SiteID, app.ScopePluginManage, pluginID, deniedPath, pathErr), nil, nil
 				}
 				resp, err := s.app.ExecBuiltinPlugin(ctx, actor, args.SiteID, pluginID, effectiveArgs, args.TimeoutMS)
 				if err != nil {
@@ -2358,7 +2384,10 @@ func (s *Server) pluginManageTools() []ToolSpec {
 				}
 				effectiveArgs, deniedPath, pathErr := enforceBuiltinPluginAllowedRoots(pluginID, args.Args, roots)
 				if pathErr != nil {
-					return s.denyBuiltinPluginPath(ctx, actor, "exec_plugin", args.SiteID, pluginID, deniedPath, pathErr), nil, nil
+					return s.denyBuiltinPluginPath(ctx, actor, "exec_plugin", args.SiteID, app.ScopePluginManage, pluginID, deniedPath, pathErr), nil, nil
+				}
+				if extraDenied := s.authorizeHTTPDownloadExecPlugin(ctx, actor, args.SiteID, pluginID, effectiveArgs); extraDenied != nil {
+					return extraDenied, nil, nil
 				}
 				resp, err := s.app.ExecSitePlugin(ctx, actor, args.SiteID, app.ExecSitePluginInput{
 					PluginID:      args.PluginID,
@@ -2372,6 +2401,7 @@ func (s *Server) pluginManageTools() []ToolSpec {
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
+				s.filterHTTPDownloadExecPluginResult(ctx, args.SiteID, pluginID, effectiveArgs, roots, resp)
 				return nil, toMap(resp), nil
 			},
 		),

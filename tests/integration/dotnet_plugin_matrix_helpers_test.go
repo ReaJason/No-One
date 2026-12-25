@@ -60,6 +60,9 @@ func runDotNetMatrixFullPluginsSuite(
 	t.Run("net_http_repeater", func(t *testing.T) {
 		assertDotNetMatrixHTTPRepeaterAllActions(t, ctx, env, actor, siteID, expect)
 	})
+	t.Run("net_http_download", func(t *testing.T) {
+		assertMatrixHTTPDownload(t, ctx, env, actor, siteID, "http://127.0.0.1:8080"+dotnetMatrixBusinessPath)
+	})
 	t.Run("db_manager", func(t *testing.T) {
 		assertDotNetMatrixDBManager(t, ctx, env, actor, siteID)
 	})
@@ -1052,6 +1055,7 @@ func assertDotNetMatrixPluginLifecycle(
 		assets.PluginIDPortScan,
 		assets.PluginIDProcNet,
 		assets.PluginIDHttpRepeater,
+		assets.PluginIDHTTPDownload,
 		assets.PluginIDDBManager,
 		assets.PluginIDDBInspector,
 		assets.PluginIDArchivePack,

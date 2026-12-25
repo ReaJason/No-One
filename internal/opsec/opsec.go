@@ -33,6 +33,7 @@ const (
 	OperationMS17Probe             = "net.ms17_probe"
 	OperationProcNet               = "net.procnet"
 	OperationHTTPRepeater          = "net.http_repeater"
+	OperationHTTPDownload          = "net.http_download"
 	OperationTransportUpgrade      = "transport.upgrade"
 	OperationContainerList         = "java.container.list"
 	OperationContainerRemove       = "java.container.remove"
@@ -77,6 +78,7 @@ var catalog = []Operation{
 	{ID: OperationMS17Probe, Title: "MS17 SMB pipe probe", Warning: "Negotiates SMB extended security and inspects named pipe state for MS17-010 exposure; produces SMB session and pipe access logs.", NoOpsec: true},
 	{ID: OperationProcNet, Title: "Network connection table inspection", Warning: "Enumerates processes and socket tables (/proc, Win32 process/token APIs, or fallback ps/lsof/tasklist/netstat subprocesses).", NoOpsec: true},
 	{ID: OperationHTTPRepeater, Title: "HTTP request replay", Warning: "Originates outbound HTTP/HTTPS requests from the target process; leaves DNS lookups, egress connections, and upstream access logs.", NoOpsec: true},
+	{ID: OperationHTTPDownload, Title: "HTTP file download", Warning: "Originates outbound HTTP/HTTPS downloads from the target host, writes files to target disk, and produces egress traffic, filesystem modification events, and upstream access logs.", NoOpsec: true},
 	{ID: OperationTransportUpgrade, Title: "Stream transport upgrade", Warning: "Loads stream bridge extensions and upgrades the session to persistent WebSocket or HTTP duplex streaming, altering network traffic patterns.", NoOpsec: true},
 	{ID: OperationContainerList, Title: "Java container enumeration", Warning: "Loads container inspection plugins and reflectively traverses live web contexts, pipelines, and JVM agents; reads class bytecode resources.", NoOpsec: true},
 	{ID: OperationContainerRemove, Title: "Java container component removal", Warning: "Mutates a live Java container, framework mapping, or JVM agent at runtime to unregister a component; alters application routing behavior.", NoOpsec: true},
@@ -128,6 +130,10 @@ var routeOperations = map[string]string{
 	"POST /api/sites/{id}/recon/ms17-probe":                          OperationMS17Probe,
 	"POST /api/sites/{id}/procnet":                                   OperationProcNet,
 	"POST /api/sites/{id}/http-repeater":                             OperationHTTPRepeater,
+	"POST /api/sites/{id}/http-downloads":                            OperationHTTPDownload,
+	"POST /api/sites/{id}/http-downloads/probe":                      OperationHTTPDownload,
+	"POST /api/sites/{id}/http-downloads/{taskId}/cancel":            OperationHTTPDownload,
+	"POST /api/sites/{id}/http-downloads/{taskId}/retry":             OperationHTTPDownload,
 	"POST /api/sites/{id}/transport/upgrade":                         OperationTransportUpgrade,
 	"POST /api/sites/{id}/java-container":                            OperationContainerList,
 	"POST /api/sites/{id}/java-container/remove":                     OperationContainerRemove,
@@ -179,6 +185,8 @@ var toolOperations = map[string]string{
 	"ms17_probe":              OperationMS17Probe,
 	"inspect_process_ports":   OperationProcNet,
 	"send_http_request":       OperationHTTPRepeater,
+	"start_http_download":     OperationHTTPDownload,
+	"probe_http_download":     OperationHTTPDownload,
 	"upgrade_site_transport":  OperationTransportUpgrade,
 	"list_java_components":    OperationContainerList,
 	"remove_java_component":   OperationContainerRemove,

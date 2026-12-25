@@ -261,8 +261,8 @@ func TestDatabaseWebAPICRUDHistorySavedQueriesAndOpsec(t *testing.T) {
 	if dbRoutes != 34 {
 		t.Fatalf("database WebAPI routes = %d, want 34", dbRoutes)
 	}
-	if got := len(srv.Routes()); got != 193 {
-		t.Fatalf("total WebAPI routes = %d, want 193", got)
+	if got := len(srv.Routes()); got != 201 {
+		t.Fatalf("total WebAPI routes = %d, want 201", got)
 	}
 
 	// 9. Verify inspect-site route rejects malformed JSON and nonexistent sites cleanly.

@@ -273,6 +273,13 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		if major != spec.BytecodeMajor || minor != 0 {
 			t.Errorf("%s (%s) bytecode version = %d.%d, want %d.0", relDist, spec.VariantID, major, minor, spec.BytecodeMajor)
 		}
+		if spec.BytecodeMajor <= 49 {
+			for _, sym := range []string{"javax/net/ssl/SSLParameters", "javax/net/ssl/SNIHostName"} {
+				if bytes.Contains(data, []byte(sym)) {
+					t.Errorf("%s (%s) targets Java 1.5 and constant pool references post-Java-1.5 class %q", relDist, spec.VariantID, sym)
+				}
+			}
+		}
 		renamed, fqcn, err := javaclass.RandomizeClassName(data, "Plugin")
 		if err != nil || len(renamed) == 0 || !strings.HasSuffix(fqcn, "Plugin") {
 			t.Errorf("%s (%s) failed RandomizeClassName: %v", relDist, spec.VariantID, err)
@@ -361,6 +368,9 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		".isAlive(",
 		".destroyForcibly(",
 		"StandardCharsets.",
+		"import javax.net.ssl.SSLParameters",
+		"import javax.net.ssl.SNIHostName",
+		"Arrays.copyOf",
 	}
 	for _, rel := range javaSources {
 		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))

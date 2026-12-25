@@ -933,6 +933,8 @@ public sealed class NoOneConnector
         bool ephemeral = false;
         byte[] payload = GetBytes(req, "payload");
         byte[] expectedSha = GetBytes(req, "sha256");
+        bool cachePayload = GetBool(req, "cache", false);
+        if (payload != null && payload.Length > 0 && !cachePayload) entry = null;
         if (payload != null && payload.Length > 0)
         {
             byte[] actualSha = Sha256(payload);
@@ -948,7 +950,6 @@ public sealed class NoOneConnector
         }
         if (entry == null && payload != null && payload.Length > 0)
         {
-            bool cachePayload = GetBool(req, "cache", false);
             string failure = LoadOrFetchPlugin(req, cachePayload, out entry);
             if (failure != null) return Error("load_failed", failure);
             ephemeral = !cachePayload;

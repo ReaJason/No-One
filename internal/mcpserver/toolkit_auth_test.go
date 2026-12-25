@@ -101,6 +101,46 @@ func TestEnforceBuiltinPluginAllowedRoots(t *testing.T) {
 		t.Fatalf("expected fs.manager new_path outside roots to be denied, path=%q err=%v", deniedPath, err)
 	}
 
+	downloadArgs, deniedPath, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDHTTPDownload, map[string]string{
+		"action":        "start",
+		"dest_path":     "/sandbox/uploads/pkg.tar.gz",
+		"allowed_roots": "/",
+	}, roots)
+	if err != nil {
+		t.Fatalf("expected net.http_download dest_path inside roots to pass, got %v", err)
+	}
+	if downloadArgs["allowed_roots"] != "/sandbox/uploads" {
+		t.Fatalf("expected forced allowed_roots=%q on net.http_download, got %q", "/sandbox/uploads", downloadArgs["allowed_roots"])
+	}
+	if deniedPath != "" {
+		t.Fatalf("expected no denied path for valid net.http_download destination, got %q", deniedPath)
+	}
+	if _, deniedPath, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDHTTPDownload, map[string]string{
+		"action":    "start",
+		"dest_path": "/tmp/pkg.tar.gz",
+	}, roots); err == nil || deniedPath != "/tmp/pkg.tar.gz" {
+		t.Fatalf("expected net.http_download dest_path outside roots to be denied, path=%q err=%v", deniedPath, err)
+	}
+	if _, deniedPath, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDHTTPDownload, map[string]string{
+		"action":    "status",
+		"task_id":   "httpdl_test",
+		"dest_path": "/etc/shadow",
+	}, roots); err == nil || deniedPath != "/etc/shadow" {
+		t.Fatalf("expected net.http_download status dest_path outside roots to be denied, path=%q err=%v", deniedPath, err)
+	}
+	if _, deniedPath, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDHTTPDownload, map[string]string{
+		"action":    "start",
+		"dest_path": `/sandbox/uploads\escaped.bin`,
+	}, roots); err == nil || deniedPath != `/sandbox/uploads\escaped.bin` {
+		t.Fatalf("expected POSIX backslash escape outside roots to be denied, path=%q err=%v", deniedPath, err)
+	}
+	if _, _, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDHTTPDownload, map[string]string{
+		"action":    "start",
+		"dest_path": "/tmp/any.bin",
+	}, []string{"/"}); err != nil {
+		t.Fatalf("expected POSIX root / allowed_roots to pass, got %v", err)
+	}
+
 	unmodified, _, err := enforceBuiltinPluginAllowedRoots(assets.PluginIDShiroKey, map[string]string{"action": "show"}, roots)
 	if err != nil || strings.TrimSpace(unmodified["allowed_roots"]) != "" {
 		t.Fatalf("non-file toolkit plugin must not receive allowed_roots override, got %+v err=%v", unmodified, err)

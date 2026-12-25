@@ -51,6 +51,7 @@ type PluginExecRequest struct {
 	TimeoutMS            uint32
 	RequiredCapabilities []string
 	ForceInline          bool
+	Cache                *bool
 	ForceUnary           bool
 	Internal             bool
 }
@@ -166,7 +167,11 @@ func (s *endpointSession) InvokePlugin(ctx context.Context, req PluginExecReques
 	}
 
 	hasPayload := len(req.Payload) > 0
-	forceInline := req.ForceInline && hasPayload
+	cacheDisabled := req.Cache != nil && !*req.Cache
+	if cacheDisabled && !hasPayload {
+		return nil, errors.New("session: cache=false requires a plugin payload")
+	}
+	forceInline := (req.ForceInline || cacheDisabled) && hasPayload
 	canCache := !forceInline && (caps.Capabilities.MemoryResident ||
 		caps.Capabilities.LocalCacheStore == handshake.CacheAPCu ||
 		caps.Capabilities.LocalCacheStore == handshake.CacheAPC)
@@ -178,8 +183,8 @@ func (s *endpointSession) InvokePlugin(ctx context.Context, req PluginExecReques
 	}
 
 	lastEP := s.EndpointID()
-	useCached := !hasPayload || (canCache && s.instances.IsPluginStaged(lastEP, req.PluginID, req.PluginVer, expectedSHA))
-	if canCache && !useCached && hasPayload && s.hasUnverifiedRemotePlugin(lastEP, caps, req.PluginID) {
+	useCached := !cacheDisabled && (!hasPayload || (canCache && s.instances.IsPluginStaged(lastEP, req.PluginID, req.PluginVer, expectedSHA)))
+	if !cacheDisabled && canCache && !useCached && hasPayload && s.hasUnverifiedRemotePlugin(lastEP, caps, req.PluginID) {
 		switch outcome, loadErr := s.replaceStalePlugin(ctx, req, expectedSHA); {
 		case loadErr != nil:
 			return nil, loadErr
@@ -191,15 +196,15 @@ func (s *endpointSession) InvokePlugin(ctx context.Context, req PluginExecReques
 	}
 
 	// Attempt 1: send without payload if verified staged; otherwise 1-RTT Stage+Exec or Inline.
-	resp, err := s.execPluginOnce(ctx, execReq, expectedSHA, canCache, useCached)
+	resp, err := s.execPluginOnce(ctx, execReq, expectedSHA, canCache && !cacheDisabled, useCached, cacheDisabled)
 	if err != nil {
 		return nil, err
 	}
 	if !resp.OK && isRetryableStalePluginError(resp.ErrorCode) {
-		if useCached && hasPayload {
+		if useCached && hasPayload && !cacheDisabled {
 			return s.retryStalePluginExec(ctx, execReq, expectedSHA, canCache, resp)
 		}
-		if !hasPayload {
+		if !hasPayload && !cacheDisabled {
 			s.instances.ClearPlugin(resp.EndpointID, req.PluginID)
 		}
 	}
@@ -247,10 +252,10 @@ func (s *endpointSession) retryStalePluginExec(ctx context.Context, execReq Plug
 	s.instances.ClearPlugin(prev.EndpointID, execReq.PluginID)
 	if prev.ErrorCode == ErrCodePluginVersionMismatch || prev.ErrorCode == ErrCodeDigestMismatch {
 		if outcome, err := s.replaceStalePlugin(ctx, execReq, expectedSHA); err == nil && outcome == staleReplaceLoaded {
-			return s.execPluginOnce(ctx, execReq, expectedSHA, canCache, true)
+			return s.execPluginOnce(ctx, execReq, expectedSHA, canCache, true, false)
 		}
 	}
-	return s.execPluginOnce(ctx, execReq, expectedSHA, canCache, false)
+	return s.execPluginOnce(ctx, execReq, expectedSHA, canCache, false, false)
 }
 
 func effectivePluginSHA256(payload, explicitSHA []byte) []byte {
@@ -285,7 +290,7 @@ func isRetryableStalePluginError(code string) bool {
 	}
 }
 
-func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequest, verifiedSHA []byte, canCache, omitPayload bool) (*PluginExecResponse, error) {
+func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequest, verifiedSHA []byte, canCache, omitPayload, cacheDisabled bool) (*PluginExecResponse, error) {
 	var flags uint8
 	reqMap := map[string]any{
 		"op":         "plugin_exec",
@@ -293,10 +298,14 @@ func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequ
 		"plugin_ver": req.PluginVer,
 		"args":       req.Args,
 	}
-	if !canCache && len(req.Payload) > 0 {
+	switch {
+	case cacheDisabled:
 		flags |= envelope.FlagInlinePayload
 		reqMap["cache"] = false
-	} else if canCache && !omitPayload {
+	case !canCache && len(req.Payload) > 0:
+		flags |= envelope.FlagInlinePayload
+		reqMap["cache"] = false
+	case canCache && !omitPayload:
 		reqMap["cache"] = true
 	}
 	if !omitPayload && len(req.Payload) > 0 {
@@ -344,7 +353,7 @@ func (s *endpointSession) execPluginOnce(ctx context.Context, req PluginExecRequ
 		}, nil
 	}
 
-	if canCache {
+	if canCache && !cacheDisabled {
 		if len(verifiedSHA) > 0 {
 			s.instances.MarkPluginStaged(respHdr.EndpointID, req.PluginID, req.PluginVer, verifiedSHA, now)
 		} else {

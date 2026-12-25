@@ -22,12 +22,24 @@ import { Textarea } from '@/components/ui/textarea';
 import { useI18n, type I18nKey } from '@/lib/i18n';
 import type { PluginArgDefinition } from '@/types';
 
+interface SecondarySchemaAction {
+  label: string;
+  actionValue: string;
+  onClick: (payload: PluginFormSubmitPayload) => void;
+  disabled?: boolean;
+  testId?: string;
+}
+
 interface Props {
   pluginId: string;
   schema: PluginArgDefinition[];
   disabled: boolean;
   executing: boolean;
   onExecute: (payload: PluginFormSubmitPayload) => void;
+  lockedAction?: string;
+  hideActionField?: boolean;
+  submitLabel?: string;
+  secondaryAction?: SecondarySchemaAction;
 }
 
 export const PluginSchemaForm: React.FC<Props> = ({
@@ -36,12 +48,24 @@ export const PluginSchemaForm: React.FC<Props> = ({
   disabled,
   executing,
   onExecute,
+  lockedAction,
+  hideActionField = false,
+  submitLabel,
+  secondaryAction,
 }) => {
   const { t } = useI18n();
   const [values, setValues] = useState<PluginArgValues>(() => initialPluginArgValues(schema));
   const [issues, setIssues] = useState<PluginArgValidationIssue[]>([]);
 
-  const visibleFields = getVisiblePluginArgFields(schema, values);
+  function valuesForAction(actionValue?: string): PluginArgValues {
+    const resolvedAction = actionValue ?? lockedAction;
+    return resolvedAction ? { ...values, action: resolvedAction } : values;
+  }
+
+  const displayValues = valuesForAction(lockedAction);
+  const visibleFields = getVisiblePluginArgFields(schema, displayValues).filter(
+    (field) => !(hideActionField && field.key === 'action')
+  );
 
   function translate(text?: string): string {
     if (!text) return '';
@@ -84,12 +108,24 @@ export const PluginSchemaForm: React.FC<Props> = ({
     }
   }
 
+  function validateAndCollect(actionValue?: string): PluginFormSubmitPayload | null {
+    const effectiveValues = valuesForAction(actionValue);
+    const nextIssues = validatePluginArgValues(schema, effectiveValues);
+    setIssues(nextIssues);
+    if (nextIssues.length > 0) return null;
+    return { args: collectPluginArgValues(schema, effectiveValues) };
+  }
+
   function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    const nextIssues = validatePluginArgValues(schema, values);
-    setIssues(nextIssues);
-    if (nextIssues.length > 0) return;
-    onExecute({ args: collectPluginArgValues(schema, values) });
+    const payload = validateAndCollect();
+    if (payload) onExecute(payload);
+  }
+
+  function handleSecondaryAction() {
+    if (!secondaryAction) return;
+    const payload = validateAndCollect(secondaryAction.actionValue);
+    if (payload) secondaryAction.onClick(payload);
   }
 
   function renderFieldControl(field: PluginArgDefinition) {
@@ -223,7 +259,19 @@ export const PluginSchemaForm: React.FC<Props> = ({
           );
         })}
       </FieldGroup>
-      <div className="flex justify-end">
+      <div className="flex flex-wrap justify-end gap-2">
+        {secondaryAction && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={disabled || executing || secondaryAction.disabled}
+            data-testid={secondaryAction.testId ?? 'plugin-secondary-execute-btn'}
+            onClick={handleSecondaryAction}
+          >
+            {secondaryAction.label}
+          </Button>
+        )}
         <Button
           type="submit"
           size="sm"
@@ -235,7 +283,7 @@ export const PluginSchemaForm: React.FC<Props> = ({
           ) : (
             <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
           )}
-          {t('plugins.execute')}
+          {submitLabel ?? t('plugins.execute')}
         </Button>
       </div>
     </form>

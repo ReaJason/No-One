@@ -34,6 +34,7 @@ import (
 	"noone/internal/dotnetcontainer"
 	"noone/internal/dotnetgen"
 	"noone/internal/fsmanager"
+	"noone/internal/httpdownload"
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
 	"noone/internal/javagen"
@@ -2696,6 +2697,48 @@ func writeErr(w http.ResponseWriter, err error) {
 			status = http.StatusBadGateway
 		}
 		writeErrCode(w, status, hre.Code, hre.Message)
+		return
+	}
+	if hde, ok := errors.AsType[*httpdownload.Error](err); ok {
+		status := http.StatusBadRequest
+		switch hde.Code {
+		case httpdownload.CodeUnsupportedRuntime, httpdownload.CodeUnsupportedFeature,
+			httpdownload.CodePermissionDenied, httpdownload.CodePathOutsideRoots,
+			httpdownload.CodeAllowedRootsRequired:
+			status = http.StatusForbidden
+		case httpdownload.CodeTaskNotFound, httpdownload.CodePathNotFound:
+			status = http.StatusNotFound
+		case httpdownload.CodeTaskInProgress, httpdownload.CodeAlreadyExists, httpdownload.CodeTooManyTasks:
+			status = http.StatusConflict
+		case httpdownload.CodeMaxBytesExceeded, httpdownload.CodeChecksumMismatch,
+			httpdownload.CodeResumeInvalidated, httpdownload.CodeRedirectLimit:
+			status = http.StatusUnprocessableEntity
+		case httpdownload.CodeNetworkError, httpdownload.CodeTLSFailed,
+			httpdownload.CodeProxyConnectFailed, httpdownload.CodeHTTPStatusError:
+			status = http.StatusBadGateway
+		case httpdownload.CodeTimeout:
+			status = http.StatusGatewayTimeout
+		case httpdownload.CodeIOError:
+			status = http.StatusInternalServerError
+		}
+		if hde.HTTPStatus > 0 || hde.Location != "" || len(hde.Headers) > 0 {
+			body := map[string]any{
+				"error_code":    hde.Code,
+				"error_message": hde.Message,
+			}
+			if hde.HTTPStatus > 0 {
+				body["http_status"] = hde.HTTPStatus
+			}
+			if hde.Location != "" {
+				body["location"] = hde.Location
+			}
+			if len(hde.Headers) > 0 {
+				body["headers"] = hde.Headers
+			}
+			writeJSON(w, status, body)
+			return
+		}
+		writeErrCode(w, status, hde.Code, hde.Message)
 		return
 	}
 	if jce, ok := errors.AsType[*javacontainer.Error](err); ok {

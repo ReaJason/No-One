@@ -18,6 +18,7 @@ import { PluginsWireframe } from '@/components/empty/EmptyWireframes';
 import { FailedState } from '@/components/empty/FailedState';
 import { BytecodeLoaderForm } from '@/components/plugins/BytecodeLoaderForm';
 import { CustomPluginArgsForm } from '@/components/plugins/CustomPluginArgsForm';
+import { HttpDownloadPanel } from '@/components/plugins/HttpDownloadPanel';
 import { MemoryDumpForm } from '@/components/plugins/MemoryDumpForm';
 import { PluginActionHistoryList } from '@/components/plugins/PluginActionHistoryList';
 import { PluginExecutionResultCard } from '@/components/plugins/PluginExecutionResultCard';
@@ -420,6 +421,17 @@ export const PluginsView: React.FC<Props> = ({
               disabled={formDisabled}
               executing={isExecuting}
               onExecute={handleExecutePlugin}
+            />
+          );
+        case 'net.http_download':
+          return (
+            <HttpDownloadPanel
+              key={`${site.id}-${selectedExtension.plugin_id}`}
+              siteId={site.id}
+              schema={selectedExtension.args_schema ?? []}
+              disabled={formDisabled}
+              offlineCachedMode={offlineCachedMode}
+              onOpenPathInFiles={onOpenPathInFiles}
             />
           );
         default:

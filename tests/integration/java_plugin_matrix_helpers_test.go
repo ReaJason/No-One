@@ -91,6 +91,10 @@ func runJavaMatrixFullPluginsSuite(
 	t.Run("net_http_repeater", func(t *testing.T) {
 		assertJavaMatrixHTTPRepeaterAllActions(t, ctx, env, actor, site.ID, httpPort, ctr.contextPath, target.expectedPluginVariants[assets.PluginIDHttpRepeater])
 	})
+	t.Run("net_http_download", func(t *testing.T) {
+		sourceURL := fmt.Sprintf("http://127.0.0.1:%d%s/%s", httpPort, ctr.contextPath, javaMatrixBusinessName)
+		assertMatrixHTTPDownload(t, ctx, env, actor, site.ID, sourceURL)
+	})
 	t.Run("java_container", func(t *testing.T) {
 		assertJavaMatrixContainerComponents(t, ctx, env, actor, site.ID, cfg, ctr, target)
 	})
@@ -1501,6 +1505,7 @@ func assertJavaMatrixPluginLifecycle(
 		assets.PluginIDPortScan,
 		assets.PluginIDProcNet,
 		assets.PluginIDHttpRepeater,
+		assets.PluginIDHTTPDownload,
 		assets.PluginIDJavaContainer,
 		assets.PluginIDArchivePack,
 		assets.PluginIDRecon,

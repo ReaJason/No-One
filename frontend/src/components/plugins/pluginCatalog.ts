@@ -24,6 +24,7 @@ export const EXTENSION_PLUGIN_IDS = [
   'java.shiro_key',
   'java.bytecode',
   'archive.pack',
+  'net.http_download',
 ] as const;
 
 export type ExtensionPluginId = (typeof EXTENSION_PLUGIN_IDS)[number];
@@ -59,6 +60,12 @@ export const EXTENSION_PLUGIN_META: Record<ExtensionPluginId, ExtensionPluginMet
     titleKey: 'plugins.ext_archive_name',
     descKey: 'plugins.ext_archive_desc',
     defaultTimeoutMS: 60000,
+  },
+  'net.http_download': {
+    id: 'net.http_download',
+    titleKey: 'plugins.ext_http_download_name',
+    descKey: 'plugins.ext_http_download_desc',
+    defaultTimeoutMS: 30000,
   },
 };
 
@@ -154,14 +161,20 @@ export function filterManagedHistory(
 export function extractParentDirectory(remotePath: string): string {
   const cleaned = remotePath.trim();
   if (!cleaned) return '/';
-  const isWin = /^[A-Za-z]:/.test(cleaned) || cleaned.startsWith('\\\\');
-  if (isWin) {
-    const normalized = cleaned.replace(/[\\/]+$/, '');
-    const idx = Math.max(normalized.lastIndexOf('\\'), normalized.lastIndexOf('/'));
-    if (idx <= 2) return normalized.slice(0, 3) || normalized;
-    return normalized.slice(0, idx);
+  if (cleaned.startsWith('\\\\')) {
+    const normalized = cleaned.replace(/[\\/]+$/, '').replace(/\//g, '\\');
+    const parts = normalized.slice(2).split('\\').filter(Boolean);
+    if (parts.length <= 2) return '\\\\' + parts.join('\\');
+    return '\\\\' + parts.slice(0, -1).join('\\');
   }
-  const normalized = cleaned.replace(/\/+$/, '');
+  if (/^[A-Za-z]:/.test(cleaned)) {
+    const normalized = cleaned.replace(/[\\/]+$/, '').replace(/\//g, '\\');
+    const drive = normalized.slice(0, 2);
+    const parts = normalized.slice(2).split('\\').filter(Boolean);
+    if (parts.length <= 1) return `${drive}\\`;
+    return `${drive}\\${parts.slice(0, -1).join('\\')}`;
+  }
+  const normalized = cleaned.replace(/\/+/g, '/').replace(/\/+$/, '');
   const idx = normalized.lastIndexOf('/');
   if (idx <= 0) return '/';
   return normalized.slice(0, idx);
