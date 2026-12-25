@@ -50,6 +50,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       ref: ${{ steps.meta.outputs.ref }}
+      sha: ${{ steps.meta.outputs.sha }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       include_javagen: ${{ steps.meta.outputs.include_javagen }}
     steps:
@@ -104,13 +105,140 @@ jobs:
               ;;
           esac
 
+          TARGET_SHA="$(git rev-parse HEAD)"
           {
             echo "version=$VERSION"
             echo "ref=$REF"
+            echo "sha=$TARGET_SHA"
             echo "prerelease=$PRERELEASE"
             echo "include_javagen=$INCLUDE_JAVAGEN"
           } >> "$GITHUB_OUTPUT"
-          echo "Release metadata: version=$VERSION ref=$REF prerelease=$PRERELEASE include_javagen=$INCLUDE_JAVAGEN"
+          echo "Release metadata: version=$VERSION ref=$REF sha=$TARGET_SHA prerelease=$PRERELEASE include_javagen=$INCLUDE_JAVAGEN"
+
+  verify-ci:
+    name: verify commit CI gate
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check GitHub Actions CI status for release commit
+        id: ci_gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ needs.prepare.outputs.sha }}
+        run: |
+          set -euo pipefail
+          deadline=$((SECONDS + 1500))
+          while true; do
+            runs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs?head_sha=${TARGET_SHA}&per_page=100")"
+            in_progress="$(jq -r '
+              [.workflow_runs[]
+               | select(.name == "Test" or .name == "Interop & Lab Verification")
+               | select(.status == "queued" or .status == "in_progress" or .status == "waiting")]
+              | length
+            ' <<<"$runs_json")"
+            if [ "$in_progress" -gt 0 ]; then
+              if [ "$SECONDS" -ge "$deadline" ]; then
+                echo "::error::Timed out waiting for Test / Interop & Lab Verification runs on ${TARGET_SHA}"
+                exit 1
+              fi
+              echo "Waiting for ${in_progress} active CI run(s) on ${TARGET_SHA}..."
+              sleep 20
+              continue
+            fi
+
+            bad_runs="$(jq -r '
+              def latest_by_name(wf):
+                [.workflow_runs[]
+                 | select(.name == wf and .status == "completed" and .conclusion != "cancelled" and .conclusion != "skipped")]
+                | sort_by(.created_at)
+                | last // empty;
+              [latest_by_name("Test"), latest_by_name("Interop & Lab Verification")]
+              | map(select(. != null and .conclusion != "success"))
+              | .[] | "\(.name): \(.conclusion) (\(.html_url))"
+            ' <<<"$runs_json")"
+            if [ -n "$bad_runs" ]; then
+              echo "::error::Blocking release because CI failed on ${TARGET_SHA}:"
+              echo "$bad_runs"
+              exit 1
+            fi
+
+            test_ok_url="$(jq -r '
+              [.workflow_runs[]
+               | select(.name == "Test" and .status == "completed" and .conclusion == "success")]
+              | sort_by(.created_at)
+              | last.html_url // empty
+            ' <<<"$runs_json")"
+            if [ -n "$test_ok_url" ]; then
+              echo "Verified passing Test workflow on ${TARGET_SHA}: ${test_ok_url}"
+              echo "needs_inline=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
+            echo "No completed Test workflow found on ${TARGET_SHA}; running inline core verification."
+            echo "needs_inline=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          done
+
+      - uses: actions/checkout@v7
+        if: steps.ci_gate.outputs.needs_inline == 'true'
+
+      - uses: actions/setup-go@v7
+        if: steps.ci_gate.outputs.needs_inline == 'true'
+        with:
+          go-version-file: go.mod
+
+      - uses: pnpm/action-setup@v6
+        if: steps.ci_gate.outputs.needs_inline == 'true'
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v7
+        if: steps.ci_gate.outputs.needs_inline == 'true'
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - uses: actions/setup-java@v6
+        if: steps.ci_gate.outputs.needs_inline == 'true'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/setup-dotnet@v6
+        if: steps.ci_gate.outputs.needs_inline == 'true'
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Install Mono and PHP CLI for inline core regression
+        if: steps.ci_gate.outputs.needs_inline == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mono-devel php-cli
+
+      - name: Run inline core regression (Go + Frontend + 5-runtime interop)
+        if: steps.ci_gate.outputs.needs_inline == 'true'
+        run: |
+          set -euo pipefail
+          out="$(gofmt -l $(git ls-files '*.go'))"
+          if [ -n "$out" ]; then
+            echo "::error::Unformatted Go files: $out"
+            exit 1
+          fi
+          bash -n scripts/*.sh scripts/lib/*.sh
+          CGO_ENABLED=0 go vet ./...
+          CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/... ./scripts/tools/...
+          pnpm --dir frontend install --frozen-lockfile
+          pnpm --dir frontend run fmt:check
+          pnpm --dir frontend run lint
+          pnpm --dir frontend test
+          pnpm --dir frontend run check:i18n
+          pnpm --dir frontend build
+          ./scripts/run-interop.sh --skip-build
 
   package:
     name: build packages
@@ -126,10 +254,11 @@ jobs:
 
   publish:
     name: publish GitHub Release & update channels
-    needs: [prepare, package]
+    needs: [prepare, verify-ci, package]
     if: >-
       ${{ !cancelled()
       && needs.prepare.result == 'success'
+      && needs.verify-ci.result == 'success'
       && needs.package.result == 'success'
       && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
     runs-on: ubuntu-latest
@@ -173,7 +302,15 @@ jobs:
             exit 1
           fi
 
+          for f in noone-*.tar.gz; do
+            tar -tzf "$f" >/dev/null
+          done
+          for f in noone-*.zip; do
+            unzip -tq "$f" >/dev/null
+          done
+
           LC_ALL=C printf '%s\n' "${pkg_files[@]}" | LC_ALL=C sort | xargs sha256sum > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Sign SHA256SUMS.txt with Ed25519 update key

@@ -1,6 +1,9 @@
 package guardrails
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -10,7 +13,10 @@ import (
 	"testing"
 )
 
-var rePlaywrightSpecArg = regexp.MustCompile(`tests/[A-Za-z0-9._/-]+\.spec\.ts`)
+var (
+	rePlaywrightSpecArg = regexp.MustCompile(`tests/[A-Za-z0-9._/-]+\.spec\.ts`)
+	reGoTestName        = regexp.MustCompile(`\bTest[A-Za-z0-9_]+\b`)
+)
 
 func TestAllE2ESpecsCoveredByWorkflows(t *testing.T) {
 	root := repoRoot(t)
@@ -55,6 +61,154 @@ func TestAllE2ESpecsCoveredByWorkflows(t *testing.T) {
 			t.Errorf("e2e/%s is listed in both test.yml (e2e-headless) and interop-lab.yml (lab-e2e); assign it to one job", spec)
 		}
 	}
+}
+
+func TestAllContainerMatrixSuitesRegisteredInWorkflow(t *testing.T) {
+	root := repoRoot(t)
+	interopPath := filepath.Join(root, ".github", "workflows", "interop-lab.yml")
+	interopRaw, err := os.ReadFile(interopPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", interopPath, err)
+	}
+	interopContent := string(interopRaw)
+
+	languageMatrixJobs := []string{
+		"java-container-matrix",
+		"node-container-matrix",
+		"dotnet-container-matrix",
+		"php-container-matrix",
+	}
+	allDockerJobs := append(append([]string(nil), languageMatrixJobs...), "nginx-proxy-integration", "database-integration")
+
+	workflowLangSuites := make(map[string]bool)
+	workflowAllSuites := make(map[string]bool)
+	for _, jobName := range allDockerJobs {
+		lines := extractYAMLJobLines(interopContent, jobName)
+		if len(lines) == 0 {
+			t.Fatalf("%s: job %q not found", interopPath, jobName)
+		}
+		for _, rawLine := range lines {
+			line := stripYAMLComment(rawLine)
+			for _, name := range reGoTestName.FindAllString(line, -1) {
+				workflowAllSuites[name] = true
+				for _, langJob := range languageMatrixJobs {
+					if jobName == langJob {
+						workflowLangSuites[name] = true
+					}
+				}
+			}
+		}
+	}
+
+	justRaw, err := os.ReadFile(filepath.Join(root, "justfile"))
+	if err != nil {
+		t.Fatalf("read justfile: %v", err)
+	}
+	justContent := string(justRaw)
+	justLangSuites := make(map[string]bool)
+	justAllSuites := make(map[string]bool)
+	for _, recipe := range []string{"test-matrix-java", "test-matrix-node", "test-matrix-dotnet", "test-matrix-php", "test-nginx"} {
+		body := extractJustfileRecipeBody(t, justContent, recipe)
+		for _, name := range reGoTestName.FindAllString(body, -1) {
+			justAllSuites[name] = true
+			if recipe != "test-nginx" {
+				justLangSuites[name] = true
+			}
+		}
+	}
+
+	for name := range justAllSuites {
+		if !workflowAllSuites[name] {
+			t.Errorf("justfile public container matrix suite %s is not registered in .github/workflows/interop-lab.yml", name)
+		}
+	}
+	for name := range workflowLangSuites {
+		if !justLangSuites[name] {
+			t.Errorf(".github/workflows/interop-lab.yml container matrix suite %s is missing from justfile test-matrix-* recipes", name)
+		}
+	}
+
+	localProprietarySuites := map[string]bool{
+		"TestWebLogicMatrixScriptToDiagnostics":  true,
+		"TestWebSphereMatrixScriptToDiagnostics": true,
+	}
+	matrixEntryHelpers := map[string]bool{
+		"requireContainerMatrixTimeoutBudget": true,
+		"runJavaContainerMatrix":              true,
+		"runPHPContainerMatrix":               true,
+		"runSpringMatrix":                     true,
+		"runNodeMatrix":                       true,
+	}
+
+	integrationDir := filepath.Join(root, "tests", "integration")
+	entries, err := os.ReadDir(integrationDir)
+	if err != nil {
+		t.Fatalf("read %s: %v", integrationDir, err)
+	}
+	fset := token.NewFileSet()
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		if strings.HasSuffix(entry.Name(), "_local_matrix_integration_test.go") {
+			continue
+		}
+		filePath := filepath.Join(integrationDir, entry.Name())
+		parsed, parseErr := parser.ParseFile(fset, filePath, nil, 0)
+		if parseErr != nil {
+			t.Fatalf("parse %s: %v", filePath, parseErr)
+		}
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Test") {
+				continue
+			}
+			isMatrixTest := false
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				call, isCall := n.(*ast.CallExpr)
+				if !isCall {
+					return true
+				}
+				if ident, isIdent := call.Fun.(*ast.Ident); isIdent && matrixEntryHelpers[ident.Name] {
+					isMatrixTest = true
+					return false
+				}
+				return true
+			})
+			if !isMatrixTest {
+				continue
+			}
+			if !workflowAllSuites[fn.Name.Name] && !localProprietarySuites[fn.Name.Name] {
+				t.Errorf("tests/integration/%s defines container matrix test %s without registering it in .github/workflows/interop-lab.yml", entry.Name(), fn.Name.Name)
+			}
+		}
+	}
+}
+
+func extractJustfileRecipeBody(t *testing.T, content, recipe string) string {
+	t.Helper()
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	prefix := recipe + " "
+	exact := recipe + ":"
+	inRecipe := false
+	var out strings.Builder
+	for _, line := range lines {
+		if !inRecipe {
+			if strings.HasPrefix(line, prefix) || strings.HasPrefix(line, exact) {
+				inRecipe = true
+			}
+			continue
+		}
+		if line != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
+			break
+		}
+		out.WriteString(line)
+		out.WriteByte('\n')
+	}
+	if out.Len() == 0 {
+		t.Fatalf("justfile recipe %q not found", recipe)
+	}
+	return out.String()
 }
 
 func TestProtectedTestPathsOwnedByCodeowners(t *testing.T) {

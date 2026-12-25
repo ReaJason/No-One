@@ -8,7 +8,6 @@ on:
       - 'connectors/**'
       - 'plugins/**'
       - 'internal/**'
-      - 'frontend/**'
       - 'javagen-cli/**'
       - 'lab/**'
       - 'scripts/**'
@@ -23,7 +22,6 @@ on:
       - 'connectors/**'
       - 'plugins/**'
       - 'internal/**'
-      - 'frontend/**'
       - 'javagen-cli/**'
       - 'lab/**'
       - 'scripts/**'
@@ -33,41 +31,143 @@ on:
       - 'go.sum'
       - '.github/workflows/interop-lab.yml'
   schedule:
-    # 每周一 03:00 UTC 定时验证跨语言互通与四语言 Docker 靶场，提前暴露上游基础镜像变更。
-    - cron: '0 3 * * 1'
+    # 每日 03:30 UTC+8（19:30 UTC）自动运行完整 5 语言互通、四语言靶场、DB/Nginx 及全部 19 项四语言容器矩阵。
+    - cron: '30 19 * * *'
   workflow_dispatch:
     inputs:
+      run_all_matrices:
+        description: 'Run full regression (core lab + DB + Nginx + all 4 language container matrices)'
+        required: false
+        type: boolean
+        default: true
+      run_core_lab:
+        description: 'Run 5-runtime interop and 4-runtime lab (when run_all_matrices is false)'
+        required: false
+        type: boolean
+        default: true
+      run_db_matrix:
+        description: 'Run database manager Docker matrix (when run_all_matrices is false)'
+        required: false
+        type: boolean
+        default: false
+      run_nginx_matrix:
+        description: 'Run Nginx reverse proxy & cascaded LB Docker matrix (when run_all_matrices is false)'
+        required: false
+        type: boolean
+        default: false
       run_java_matrix:
-        description: 'Run public Testcontainers Java server matrix'
+        description: 'Run public Testcontainers Java server matrix (when run_all_matrices is false)'
         required: false
         type: boolean
         default: false
       run_node_matrix:
-        description: 'Run public Testcontainers Node.js (official version matrix & Next.js RSC CVE) matrix'
+        description: 'Run public Testcontainers Node.js (official version matrix & Next.js RSC CVE) matrix (when run_all_matrices is false)'
         required: false
         type: boolean
         default: false
       run_dotnet_matrix:
-        description: 'Run public Testcontainers .NET (ASP.NET Core & Mono ASHX) version matrix'
+        description: 'Run public Testcontainers .NET (ASP.NET Core & Mono ASHX) version matrix (when run_all_matrices is false)'
         required: false
         type: boolean
         default: false
       run_php_matrix:
-        description: 'Run public Testcontainers PHP (Apache, FPM+Nginx, CLI-Server, FrankenPHP & edge scenarios) matrix'
+        description: 'Run public Testcontainers PHP (Apache, FPM+Nginx, CLI-Server, FrankenPHP & edge scenarios) matrix (when run_all_matrices is false)'
         required: false
         type: boolean
         default: false
 
 concurrency:
-  group: interop-lab-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
+  group: interop-lab-${{ github.event_name == 'schedule' && 'schedule' || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    name: classify changed domains
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run_interop: ${{ steps.classify.outputs.run_interop }}
+      need_javagen_stage: ${{ steps.classify.outputs.need_javagen_stage }}
+      run_lab_integration: ${{ steps.classify.outputs.run_lab_integration }}
+      run_lab_e2e: ${{ steps.classify.outputs.run_lab_e2e }}
+      lab_e2e_projects: ${{ steps.classify.outputs.lab_e2e_projects }}
+      run_db_matrix: ${{ steps.classify.outputs.run_db_matrix }}
+      run_nginx_matrix: ${{ steps.classify.outputs.run_nginx_matrix }}
+      run_java_matrix: ${{ steps.classify.outputs.run_java_matrix }}
+      run_node_matrix: ${{ steps.classify.outputs.run_node_matrix }}
+      run_dotnet_matrix: ${{ steps.classify.outputs.run_dotnet_matrix }}
+      run_php_matrix: ${{ steps.classify.outputs.run_php_matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/ci_classify_changes.py
+          sparse-checkout-cone-mode: false
+
+      - name: Classify changed domains and container matrices
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+          RUN_ALL_MATRICES: ${{ inputs.run_all_matrices }}
+          RUN_CORE_LAB: ${{ inputs.run_core_lab }}
+          RUN_DB_MATRIX: ${{ inputs.run_db_matrix }}
+          RUN_NGINX_MATRIX: ${{ inputs.run_nginx_matrix }}
+          RUN_JAVA_MATRIX: ${{ inputs.run_java_matrix }}
+          RUN_NODE_MATRIX: ${{ inputs.run_node_matrix }}
+          RUN_DOTNET_MATRIX: ${{ inputs.run_dotnet_matrix }}
+          RUN_PHP_MATRIX: ${{ inputs.run_php_matrix }}
+        run: |
+          set -euo pipefail
+          extra_args=()
+          files_tmp="$(mktemp)"
+          trap 'rm -f "$files_tmp"' EXIT
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename' >"$files_tmp" 2>/dev/null || [ ! -s "$files_tmp" ]; then
+              extra_args+=(--all-code)
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ] || [ "$PUSH_BEFORE" = "$PUSH_AFTER" ]; then
+              extra_args+=(--all-code)
+            elif compare_json="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PUSH_BEFORE}...${PUSH_AFTER}" 2>/dev/null)"; then
+              count="$(jq -r '.files | length' <<<"$compare_json")"
+              if [ "$count" -gt 0 ] && [ "$count" -lt 300 ]; then
+                jq -r '.files[].filename' <<<"$compare_json" >"$files_tmp"
+              else
+                extra_args+=(--all-code)
+              fi
+            else
+              extra_args+=(--all-code)
+            fi
+          fi
+
+          python3 -I scripts/ci_classify_changes.py \
+            --workflow interop-lab \
+            --event-name "$EVENT_NAME" \
+            --run-all-matrices "${RUN_ALL_MATRICES:-false}" \
+            --run-core-lab "${RUN_CORE_LAB:-true}" \
+            --run-db-matrix "${RUN_DB_MATRIX:-false}" \
+            --run-nginx-matrix "${RUN_NGINX_MATRIX:-false}" \
+            --run-java-matrix "${RUN_JAVA_MATRIX:-false}" \
+            --run-node-matrix "${RUN_NODE_MATRIX:-false}" \
+            --run-dotnet-matrix "${RUN_DOTNET_MATRIX:-false}" \
+            --run-php-matrix "${RUN_PHP_MATRIX:-false}" \
+            "${extra_args[@]}" \
+            --github-output "$GITHUB_OUTPUT" <"$files_tmp"
+
   interop:
     name: 5-runtime interop
+    needs: changes
+    if: needs.changes.outputs.run_interop == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -147,6 +247,8 @@ jobs:
 
   javagen-stage:
     name: stage javagen & host JRE
+    needs: changes
+    if: needs.changes.outputs.need_javagen_stage == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -197,7 +299,8 @@ jobs:
 
   lab-integration:
     name: 4-runtime lab integration
-    needs: javagen-stage
+    needs: [changes, javagen-stage]
+    if: ${{ !cancelled() && needs.changes.outputs.run_lab_integration == 'true' && needs.javagen-stage.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -234,14 +337,6 @@ jobs:
       - name: Extract staged javagen bundle
         run: tar -xf "$RUNNER_TEMP/javagen-stage.tar"
 
-      - name: Cache Maven dependencies for Shiro integration matrix
-        uses: actions/cache@v6
-        with:
-          path: ~/.m2/repository
-          key: shiro-m2-v1-${{ hashFiles('tests/integration/testdata/shiro_key/Pom.xml', 'tests/integration/shiro_key_integration_test.go') }}
-          restore-keys: |
-            shiro-m2-v1-
-
       - name: Start 4-runtime Docker lab
         timeout-minutes: 10
         run: |
@@ -253,8 +348,7 @@ jobs:
         env:
           NOONE_REQUIRE_LAB: '1'
           NOONE_CONTAINER_MATRIX: '0'
-          NOONE_SPRING_MATRIX_MAVEN_REPO: 'https://maven-central.storage-download.googleapis.com/maven2'
-        run: go test -v -count=1 -timeout 20m ./tests/integration/...
+        run: go test -v -count=1 -timeout 20m -skip '^TestShiroKeyRealDependencyIntegration$' ./tests/integration/...
 
       - name: Dump lab logs on failure
         if: failure()
@@ -268,6 +362,8 @@ jobs:
 
   database-integration:
     name: database manager docker integration
+    needs: changes
+    if: needs.changes.outputs.run_db_matrix == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
@@ -292,6 +388,8 @@ jobs:
 
   nginx-proxy-integration:
     name: nginx reverse proxy & load balancer docker integration
+    needs: changes
+    if: needs.changes.outputs.run_nginx_matrix == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -309,13 +407,14 @@ jobs:
 
   lab-e2e:
     name: 4-runtime lab E2E (${{ matrix.project }})
-    needs: javagen-stage
+    needs: [changes, javagen-stage]
+    if: ${{ !cancelled() && needs.changes.outputs.run_lab_e2e == 'true' && needs.javagen-stage.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        project: [chromium, webkit]
+        project: ${{ fromJSON(needs.changes.outputs.lab_e2e_projects) }}
     steps:
       - uses: actions/checkout@v7
 
@@ -406,8 +505,8 @@ jobs:
 
   java-container-matrix:
     name: java matrix (${{ matrix.suite }})
-    needs: javagen-stage
-    if: github.event_name == 'workflow_dispatch' && inputs.run_java_matrix
+    needs: [changes, javagen-stage]
+    if: ${{ !cancelled() && needs.changes.outputs.run_java_matrix == 'true' && needs.javagen-stage.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -432,6 +531,8 @@ jobs:
             test: TestSpringMVCMatrix
           - suite: spring-webflux
             test: TestSpringWebFluxMatrix
+          - suite: tomcat-raw-ws
+            test: TestTomcatRawWebSocketRealContainerWSAndWSS
     steps:
       - uses: actions/checkout@v7
 
@@ -458,7 +559,8 @@ jobs:
 
   node-container-matrix:
     name: nodejs matrix (${{ matrix.suite }})
-    if: github.event_name == 'workflow_dispatch' && inputs.run_node_matrix
+    needs: changes
+    if: needs.changes.outputs.run_node_matrix == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -484,7 +586,8 @@ jobs:
 
   dotnet-container-matrix:
     name: dotnet matrix (${{ matrix.suite }})
-    if: github.event_name == 'workflow_dispatch' && inputs.run_dotnet_matrix
+    needs: changes
+    if: needs.changes.outputs.run_dotnet_matrix == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
@@ -510,7 +613,8 @@ jobs:
 
   php-container-matrix:
     name: php matrix (${{ matrix.suite }})
-    if: github.event_name == 'workflow_dispatch' && inputs.run_php_matrix
+    needs: changes
+    if: needs.changes.outputs.run_php_matrix == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:

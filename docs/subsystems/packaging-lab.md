@@ -88,18 +88,25 @@
 
 ## GitHub Actions 流水线
 
-`.github/workflows/package.yml` 为可复用工作流（`workflow_call`）：
+CI 测试与发布流水线分为四层，由 [`scripts/ci_classify_changes.py`](../../scripts/ci_classify_changes.py) 统一按变更路径与事件类型路由：
 
-- 输入：`version`、`include_javagen`、`retention_days`、`sign_artifacts`、`macos_runner`（默认 `macos-15-intel`，规避 `macOS arm64` 托管池容量限流）。
-- 可选 Secrets：macOS 签名/公证 Secrets 与 `WINDOWS_CERTIFICATE_PFX`、`WINDOWS_CERTIFICATE_PASSWORD`。
-- 任务：`javagen`（按需构建并上传 `javagen-payload`、`javagen-jres`）、`macos`（单台 `macos_runner` 执行 `build-macos.sh --arch arm64,amd64 --skip-zip`，一次性产出双架构 DMG 并逐文件上传）、`windows-desktop`（调用 `build-windows.sh --zip`，原生校验 PE 资源与无头 API 冒烟并上传 `noone-<version>-windows-amd64[-no-jre].zip`）、`cross-platform`（调用 `build-linux.sh` 构建 `linux-amd64,linux-arm64` 原生桌面归档、Linux 无头 API 冒烟与逐文件上传）。
-- 产物命名：每个交付文件独立上传为单个 artifact，artifact 名称与最终交付文件名完全一致（`noone-<version>-<arch>[-no-jre].dmg`、`noone-<version>-windows-amd64[-no-jre].zip`、`noone-<version>-linux-<arch>[-no-jre].tar.gz`，不附加嵌套子目录且设置 `compression-level: 0`）；`release.yml` 的 `publish` 阶段通过 `pattern: 'noone-*'` + `merge-multiple: true` 平铺汇聚到 `dist/`。签名步骤受 `sign_artifacts` 控制，`false` 时始终 ad-hoc/未签名。
-
-调用方：
-
-- `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、预发布标记与 javagen 模式；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 通过 `pattern: 'noone-*'` 汇聚全部单文件桌面产物，校验产物总数（10 个双变体包或 5 个无 javagen 包），生成 `SHA256SUMS.txt` 并在配置 `NOONE_UPDATE_SIGNING_KEY` 时使用 `-version`/`-sums`/`-out` 参数生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick -channel stable -allow-empty` 计算 `latest`，通过 `packaging release-notes` 生成精简 Release 说明（变更分类置顶、精简 `Install` 清单置底）并通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh`（底层复用 `packaging channel-manifests`）更新 `channels` 孤儿分支的 `stable.json`、`preview.json` 以及剥离安装样板后的 `notes-stable.json` 与 `notes-preview.json`。
-- `.github/workflows/channels.yml`：监听 Release `published/edited/deleted/prereleased/released` 事件及手动触发，保持 `channels` 分支清单与 GitHub Releases 同步。
-- `.github/workflows/build-artifacts.yml`：手动触发构建产物，版本默认读取 `mygo.json`，`sign_artifacts: false`，不传递 Secrets，产物保留 3 天，不发布 Release。
+1. **日常提交与 PR 路径分级门禁（`.github/workflows/test.yml` 与 `.github/workflows/interop-lab.yml`）**：
+   - `push` 与 `pull_request` 开启 `cancel-in-progress: true` 避免连续推送队列堆积；纯文档改动仅在 `test.yml` 运行 `docs-guardrails`（`internal/guardrails` 与 `scripts/tests`）。
+   - 常规代码提交在 `test.yml` 中运行 Linux Go 单测、`-race`、`frontend & 5-platform nogui build`（产物通过 `linux-e2e-bundle` 供 E2E 复用，避免重复编译）与 Chromium Headless E2E；仅在命中桌面壳/打包、WebKit、截图或 `javagen-cli` 路径时按需挂载 `macos-15-intel`、`windows-latest`、WebKit、Linux Xorg 图形截图与 `javagen` 任务。
+   - `interop-lab.yml` 排除纯前端改动，按变更域精确触发 `5-runtime interop`、`4-runtime lab`（排除已在 `interop` 执行过的 `TestShiroKeyRealDependencyIntegration`）、`database-integration` 与 `nginx-proxy-integration`；修改 `connectors/<lang>`、`plugins/<lang>` 或跨语言矩阵公共 helper 时自动触发对应语言的容器矩阵。
+2. **每日夜间自动全量回归与 Fuzz（`schedule`）**：
+   - `test.yml`（每日 03:00 UTC+8）自动开启全平台构建、双浏览器 E2E、Xorg 图形截图、`javagen` 以及 `fuzz`（全仓 9 个协议/路径边界 `Fuzz*` 目标各 15s）。
+   - `interop-lab.yml`（每日 03:30 UTC+8）自动开启 5 语言互通、四语言靶场、双浏览器 Lab E2E、DB/Nginx 集成及全部 19 项四语言容器矩阵（Java 10 项含 `TestTomcatRawWebSocketRealContainerWSAndWSS`、Node 2 项、.NET 2 项、PHP 5 项），并受 `TestAllContainerMatrixSuitesRegisteredInWorkflow` 静态护栏校验与 `justfile` 同步。
+3. **跨平台打包与内置 JRE/JavaGen 实弹冒烟（`.github/workflows/package.yml`）**：
+   - 输入：`version`、`include_javagen`、`retention_days`、`sign_artifacts`、`macos_runner`（默认 `macos-15-intel`，规避 `macOS arm64` 托管池容量限流）。
+   - 可选 Secrets：macOS 签名/公证 Secrets 与 `WINDOWS_CERTIFICATE_PFX`、`WINDOWS_CERTIFICATE_PASSWORD`。
+   - 任务：`javagen`（按需构建并上传 `javagen-payload`、`javagen-jres`）、`macos`（单台 `macos_runner` 执行 `build-macos.sh --arch arm64,amd64 --skip-zip`，一次性产出双架构 DMG 并逐文件上传）、`windows-desktop`（调用 `build-windows.sh --zip`，原生校验 PE 资源并解压最终 ZIP 冒烟）、`cross-platform`（调用 `build-linux.sh` 构建 `linux-amd64,linux-arm64` 原生桌面归档并解压 `.tar.gz` 冒烟）。
+   - 三端打包冒烟在启用 `include_javagen` 时均以无头模式在隔离目录启动交付二进制，通过 `/api/javagen/status` 校验标准包 `bundled_jre == true`（`-no-jre` 包 `bundled_jre == false`），并通过 `POST /api/scripts/preview` 调用内嵌 `jlink` JRE 与 `javagen-cli.jar` 真实生成一份 Tomcat Filter Base64 载荷，阻断 JRE 模块裁剪遗漏或签名/权限异常。
+   - 产物命名：每个交付文件独立上传为单个 artifact，artifact 名称与最终交付文件名完全一致（`noone-<version>-<arch>[-no-jre].dmg`、`noone-<version>-windows-amd64[-no-jre].zip`、`noone-<version>-linux-<arch>[-no-jre].tar.gz`，不附加嵌套子目录且设置 `compression-level: 0`）；`release.yml` 的 `publish` 阶段通过 `pattern: 'noone-*'` + `merge-multiple: true` 平铺汇聚到 `dist/`。签名步骤受 `sign_artifacts` 控制，`false` 时始终 ad-hoc/未签名。
+4. **发布门禁与分发调用方**：
+   - `.github/workflows/release.yml`：`prepare` 预检 shell 语法与核心 Go 护栏测试，解析 tag/手动输入版本、目标提交 SHA、预发布标记与 javagen 模式；`verify-ci` 核查目标提交在 GitHub Actions 上的 `Test` 与 `Interop & Lab Verification` 状态（运行中则等待完成，存在失败则阻断发布，若该提交尚未触发过 `Test` 则内联补跑 Go、前端与 5 语言互通核心回归）；`package` 同步构建标准版与 `-no-jre` 轻量版，输出 `macos_signed`/`macos_notarized`/`windows_signed` 状态；`publish` 依赖 `prepare`、`verify-ci` 与 `package` 全部通过，汇聚全部单文件桌面产物，校验产物总数（10 个双变体包或 5 个无 javagen 包）、校验全部 `.tar.gz`/`.zip` 归档完整性与 `sha256sum -c SHA256SUMS.txt`，在配置 `NOONE_UPDATE_SIGNING_KEY` 时生成并校验 `SHA256SUMS.txt.sig`，执行 `actions/attest-build-provenance`，使用 `semver-pick -channel stable -allow-empty` 计算 `latest`，通过 `packaging release-notes` 生成精简 Release 说明并通过草稿上传重试与资产数量断言完成发布，最后调用 `./scripts/update-channels.sh`（底层复用 `packaging channel-manifests`）更新 `channels` 孤儿分支的 `stable.json`、`preview.json` 以及 `notes-stable.json` 与 `notes-preview.json`。
+   - `.github/workflows/channels.yml`：监听 Release `published/edited/deleted/prereleased/released` 事件及手动触发，保持 `channels` 分支清单与 GitHub Releases 同步。
+   - `.github/workflows/build-artifacts.yml`：手动触发构建产物，版本默认读取 `mygo.json`，`sign_artifacts: false`，不传递 Secrets，产物保留 3 天，不发布 Release。
 
 ### 更新签名密钥初始化
 

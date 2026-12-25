@@ -4,19 +4,111 @@ on:
   push:
     branches: [master, main]
   pull_request:
+  schedule:
+    # 每日 03:00 UTC+8（19:00 UTC）全量运行跨平台构建、双浏览器 E2E、图形截图与 9 组协议 Fuzz。
+    - cron: '0 19 * * *'
   workflow_dispatch:
+    inputs:
+      full_regression:
+        description: 'Run full cross-OS, WebKit, Xorg screenshot, javagen, and fuzz suite'
+        required: false
+        type: boolean
+        default: true
 
-# 主分支推送完整跑完以便发布与回归追踪，PR 新提交自动取消旧任务。
+# push / pull_request 连续推送自动取消过时旧任务；定时巡检与手动触发使用独立并发组且不互抢取消。
 concurrency:
-  group: test-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
+  group: test-${{ github.event_name == 'schedule' && 'schedule' || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id) || github.ref) }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  changes:
+    name: classify changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      code: ${{ steps.classify.outputs.code }}
+      desktop_cross_os: ${{ steps.classify.outputs.desktop_cross_os }}
+      javagen: ${{ steps.classify.outputs.javagen }}
+      xorg_screenshot: ${{ steps.classify.outputs.xorg_screenshot }}
+      fuzz: ${{ steps.classify.outputs.fuzz }}
+      go_matrix: ${{ steps.classify.outputs.go_matrix }}
+      e2e_projects: ${{ steps.classify.outputs.e2e_projects }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/ci_classify_changes.py
+          sparse-checkout-cone-mode: false
+
+      - name: Classify changed paths
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+          FULL_REGRESSION: ${{ inputs.full_regression }}
+        run: |
+          set -euo pipefail
+          extra_args=()
+          files_tmp="$(mktemp)"
+          trap 'rm -f "$files_tmp"' EXIT
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if ! gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --jq '.[].filename' >"$files_tmp" 2>/dev/null || [ ! -s "$files_tmp" ]; then
+              extra_args+=(--all-code)
+            fi
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "0000000000000000000000000000000000000000" ] || [ "$PUSH_BEFORE" = "$PUSH_AFTER" ]; then
+              extra_args+=(--all-code)
+            elif compare_json="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${PUSH_BEFORE}...${PUSH_AFTER}" 2>/dev/null)"; then
+              count="$(jq -r '.files | length' <<<"$compare_json")"
+              if [ "$count" -gt 0 ] && [ "$count" -lt 300 ]; then
+                jq -r '.files[].filename' <<<"$compare_json" >"$files_tmp"
+              else
+                extra_args+=(--all-code)
+              fi
+            else
+              extra_args+=(--all-code)
+            fi
+          fi
+
+          python3 -I scripts/ci_classify_changes.py \
+            --workflow test \
+            --event-name "$EVENT_NAME" \
+            --full-regression "${FULL_REGRESSION:-false}" \
+            "${extra_args[@]}" \
+            --github-output "$GITHUB_OUTPUT" <"$files_tmp"
+
+  docs-guardrails:
+    name: docs & workflow guardrails
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run guardrail tests
+        run: |
+          CGO_ENABLED=0 go test -count=1 ./internal/guardrails/...
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+
   go:
     name: go (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) || '' }}${{ matrix.e2e_webkit && ', webkit e2e' || '' }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # actions: write 用于在主分支 push 结束时清理同前缀旧 Go 缓存，避免占满仓库 10GB 缓存配额。
     permissions:
       contents: read
@@ -25,13 +117,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-          - os: ubuntu-latest
-            part: race
-          - os: macos-15-intel
-            e2e_webkit: true
-          - os: windows-latest
+        include: ${{ fromJSON(needs.changes.outputs.go_matrix) }}
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -298,6 +384,8 @@ jobs:
 
   frontend-and-cross-build:
     name: frontend & 5-platform nogui build
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -385,8 +473,25 @@ jobs:
           grep -qi '<!doctype html>' <<<"$INDEX_HTML"
           curl -fsS http://127.0.0.1:18791/api/workspace | jq -e '.workspace_dir' >/dev/null
 
+      - name: Build reusable Linux headless binary for E2E jobs
+        run: |
+          mkdir -p bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/noone-desktop ./cmd/noone-desktop
+
+      - name: Upload reusable Linux E2E bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: linux-e2e-bundle
+          path: |
+            frontend/dist
+            bin/noone-desktop
+          if-no-files-found: error
+          retention-days: 1
+
   javagen:
     name: javagen-cli & distribution
+    needs: changes
+    if: needs.changes.outputs.javagen == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -433,18 +538,16 @@ jobs:
 
   e2e-headless:
     name: e2e (headless, ${{ matrix.project }})
+    needs: [changes, frontend-and-cross-build]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.frontend-and-cross-build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        project: [chromium, webkit]
+        project: ${{ fromJSON(needs.changes.outputs.e2e_projects) }}
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
 
       - uses: pnpm/action-setup@v6
         with:
@@ -454,9 +557,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: |
-            frontend/pnpm-lock.yaml
-            e2e/pnpm-lock.yaml
+          cache-dependency-path: e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@v6
         with:
@@ -472,15 +573,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends php-cli sqlite3
 
-      - name: Install frontend and e2e dependencies
-        run: |
-          pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir e2e install --frozen-lockfile
+      - name: Download reusable Linux E2E bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-e2e-bundle
+          path: .
 
-      - name: Build frontend and headless binary
+      - name: Restore binary permissions and install e2e dependencies
         run: |
-          pnpm --dir frontend build
-          CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
+          chmod +x bin/noone-desktop
+          pnpm --dir e2e install --frozen-lockfile
 
       - name: Install Playwright browser (${{ matrix.project }})
         timeout-minutes: 15
@@ -537,14 +639,12 @@ jobs:
 
   e2e-desktop-screenshot-graphical:
     name: e2e (Linux Xorg desktop screenshot)
+    needs: [changes, frontend-and-cross-build]
+    if: ${{ !cancelled() && needs.changes.outputs.xorg_screenshot == 'true' && needs.frontend-and-cross-build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
-
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
 
       - uses: pnpm/action-setup@v6
         with:
@@ -554,9 +654,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: |
-            frontend/pnpm-lock.yaml
-            e2e/pnpm-lock.yaml
+          cache-dependency-path: e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@v6
         with:
@@ -577,15 +675,16 @@ jobs:
             xserver-xorg-video-dummy \
             x11-xserver-utils
 
-      - name: Install frontend and e2e dependencies
-        run: |
-          pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir e2e install --frozen-lockfile
+      - name: Download reusable Linux E2E bundle
+        uses: actions/download-artifact@v8
+        with:
+          name: linux-e2e-bundle
+          path: .
 
-      - name: Build frontend and headless binary
+      - name: Restore binary permissions and install e2e dependencies
         run: |
-          pnpm --dir frontend build
-          CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
+          chmod +x bin/noone-desktop
+          pnpm --dir e2e install --frozen-lockfile
 
       - name: Install Playwright Chromium
         timeout-minutes: 15
@@ -611,3 +710,33 @@ jobs:
           path: e2e/test-results/
           if-no-files-found: ignore
           retention-days: 7
+
+  fuzz:
+    name: go fuzz (protocol & boundary targets)
+    needs: changes
+    if: needs.changes.outputs.fuzz == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run all Go fuzz targets (15s each)
+        run: |
+          set -euo pipefail
+          count=0
+          while IFS=: read -r file line decl; do
+            pkg="./$(dirname "$file")"
+            fn="$(printf '%s\n' "$decl" | sed -E 's/^func (Fuzz[A-Za-z0-9_]+)\(.*/\1/')"
+            echo "==> Fuzzing ${pkg} ${fn} (fuzztime=15s)"
+            CGO_ENABLED=0 go test "$pkg" -run='^$' -fuzz="^${fn}\$" -fuzztime=15s
+            count=$((count + 1))
+          done < <(grep -rnE '^func Fuzz[A-Za-z0-9_]+\(' cmd internal | sort)
+          if [ "$count" -eq 0 ]; then
+            echo "::error::No Fuzz* targets found under cmd/ or internal/"
+            exit 1
+          fi
+          echo "Completed $count Go fuzz targets."

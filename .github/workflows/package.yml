@@ -266,11 +266,13 @@ jobs:
           smoke_bin() {
             local bin="$1"
             local port="$2"
-            local ws log pid ready
-            "$bin" -version | grep -F "$VERSION"
+            local expect_bundled_jre="$3"
+            local abs_bin ws log pid ready token jg_status preview_res
+            abs_bin="$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")"
+            "$abs_bin" -version | grep -F "$VERSION"
             ws="$(mktemp -d)"
             log="$RUNNER_TEMP/noone-macos-smoke-${port}.log"
-            "$bin" -headless -workspace "$ws" -http-addr "127.0.0.1:${port}" -mcp-auto-start=false >"$log" 2>&1 &
+            (cd "$ws" && "$abs_bin" -headless -workspace "$ws" -http-addr "127.0.0.1:${port}" -dev-url "http://127.0.0.1:${port}" -mcp-auto-start=false >"$log" 2>&1) &
             pid=$!
             ready=0
             for _ in $(seq 1 30); do
@@ -289,6 +291,44 @@ jobs:
               exit 1
             fi
             curl -fsS "http://127.0.0.1:${port}/api/workspace" | jq -e --arg v "$VERSION" '.workspace_dir and .app_version == $v' >/dev/null
+
+            if [ "$expect_bundled_jre" != "-1" ]; then
+              token="$(curl -fsS -X POST "http://127.0.0.1:${port}/api/dev/session" \
+                -H "Origin: http://127.0.0.1:${port}" \
+                -H "X-NoOne-Dev-Entry: 1" | jq -er '.token')"
+              jg_status="$(curl -fsS "http://127.0.0.1:${port}/api/javagen/status" -H "X-NoOne-Token: ${token}")"
+              if [ "$expect_bundled_jre" = "1" ]; then
+                jq -e '.available == true and .bundled_jre == true and (.packers | length) > 0 and (.servers | length) > 0 and (.packers_error // "") == "" and (.servers_error // "") == ""' <<<"$jg_status" >/dev/null || {
+                  echo "Unexpected macOS javagen status: $jg_status"
+                  cat "$log"
+                  kill "$pid" 2>/dev/null || true
+                  wait "$pid" 2>/dev/null || true
+                  rm -rf "$ws"
+                  exit 1
+                }
+                preview_res="$(curl -fsS -X POST "http://127.0.0.1:${port}/api/scripts/preview" \
+                  -H "X-NoOne-Token: ${token}" \
+                  -H "Content-Type: application/json" \
+                  -d '{"runtime":"java","profile":"javagen","java_options":{"container":"tomcat","component":"filter","target_jdk":8,"packer":"Base64"}}')"
+                jq -e '.runtime == "java" and .profile == "javagen" and (.content | length) > 100 and (.sha256 | length) == 64' <<<"$preview_res" >/dev/null || {
+                  echo "Unexpected macOS javagen preview response: $preview_res"
+                  cat "$log"
+                  kill "$pid" 2>/dev/null || true
+                  wait "$pid" 2>/dev/null || true
+                  rm -rf "$ws"
+                  exit 1
+                }
+              else
+                jq -e '.bundled_jre == false' <<<"$jg_status" >/dev/null || {
+                  echo "Expected bundled_jre=false for macOS -no-jre build: $jg_status"
+                  kill "$pid" 2>/dev/null || true
+                  wait "$pid" 2>/dev/null || true
+                  rm -rf "$ws"
+                  exit 1
+                }
+              fi
+            fi
+
             kill "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
             rm -rf "$ws"
@@ -298,11 +338,13 @@ jobs:
           if [ "$(uname -m)" = "arm64" ]; then
             host_arch="arm64"
           fi
-          smoke_bin "build/darwin-${host_arch}/NoOne.app/Contents/MacOS/NoOne" 18792
           if [ "$INCLUDE_JAVAGEN" = "true" ]; then
+            smoke_bin "build/darwin-${host_arch}/NoOne.app/Contents/MacOS/NoOne" 18792 1
             test ! -e "build/no-jre/darwin-${host_arch}/NoOne.app/Contents/Resources/javagen/jre"
             test -f "build/no-jre/darwin-${host_arch}/NoOne.app/Contents/Resources/javagen/javagen-cli.jar"
-            smoke_bin "build/no-jre/darwin-${host_arch}/NoOne.app/Contents/MacOS/NoOne" 18793
+            smoke_bin "build/no-jre/darwin-${host_arch}/NoOne.app/Contents/MacOS/NoOne" 18793 0
+          else
+            smoke_bin "build/darwin-${host_arch}/NoOne.app/Contents/MacOS/NoOne" 18792 -1
           fi
 
       - name: Remove temporary signing keychain
@@ -514,18 +556,32 @@ jobs:
           INCLUDE_JAVAGEN: ${{ inputs.include_javagen }}
         run: |
           $ErrorActionPreference = 'Stop'
-          function Test-NoOneExe([string]$exe, [int]$port) {
+          function Test-NoOneZip([string]$zipPath, [int]$port, [int]$expectBundledJRE) {
+            if (-not (Test-Path $zipPath)) {
+              throw "Missing $zipPath"
+            }
+            $stage = Join-Path $env:RUNNER_TEMP "noone-win-stage-$port"
+            if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+            Expand-Archive -Path $zipPath -DestinationPath $stage -Force
+            $exeItem = Get-ChildItem -Path $stage -Filter 'NoOne.exe' -Recurse | Select-Object -First 1
+            if (-not $exeItem) {
+              throw "NoOne.exe not found inside $zipPath"
+            }
+            $exe = $exeItem.FullName
             $verOut = & $exe -version
             if ($verOut -notmatch [regex]::Escape($env:VERSION)) {
               throw "$exe -version returned '$verOut', expected $env:VERSION"
             }
             $ws = Join-Path $env:RUNNER_TEMP "noone-win-desktop-ws-$port"
+            if (Test-Path $ws) { Remove-Item -Recurse -Force $ws }
             $logOut = Join-Path $env:RUNNER_TEMP "noone-win-desktop-$port.out.log"
             $logErr = Join-Path $env:RUNNER_TEMP "noone-win-desktop-$port.err.log"
             New-Item -ItemType Directory -Force -Path $ws | Out-Null
 
+            $baseUrl = "http://127.0.0.1:$port"
             $proc = Start-Process -FilePath $exe `
-              -ArgumentList @('-headless', '-workspace', $ws, '-http-addr', "127.0.0.1:$port", '-mcp-auto-start=false') `
+              -WorkingDirectory $ws `
+              -ArgumentList @('-headless', '-workspace', $ws, '-http-addr', "127.0.0.1:$port", '-dev-url', $baseUrl, '-mcp-auto-start=false') `
               -PassThru -RedirectStandardOutput $logOut -RedirectStandardError $logErr
 
             try {
@@ -537,7 +593,7 @@ jobs:
                   throw "$exe exited prematurely with code $($proc.ExitCode)"
                 }
                 try {
-                  $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/workspace" -TimeoutSec 2
+                  $resp = Invoke-RestMethod -Uri "$baseUrl/api/workspace" -TimeoutSec 2
                   if ($resp.workspace_dir -and $resp.app_version -eq $env:VERSION) {
                     $ready = $true
                     break
@@ -548,27 +604,58 @@ jobs:
                 Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
                 throw "$exe never answered /api/workspace with app_version=$($env:VERSION)"
               }
+
+              if ($expectBundledJRE -ne -1) {
+                $sess = Invoke-RestMethod -Method Post -Uri "$baseUrl/api/dev/session" -Headers @{
+                  Origin = $baseUrl
+                  'X-NoOne-Dev-Entry' = '1'
+                } -TimeoutSec 5
+                $tokenHeaders = @{ 'X-NoOne-Token' = $sess.token }
+                $jg = Invoke-RestMethod -Uri "$baseUrl/api/javagen/status" -Headers $tokenHeaders -TimeoutSec 15
+                if ($expectBundledJRE -eq 1) {
+                  if (-not $jg.available -or -not $jg.bundled_jre -or $jg.packers.Count -le 0 -or $jg.servers.Count -le 0 -or $jg.packers_error -or $jg.servers_error) {
+                    Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+                    throw "Unexpected Windows standard javagen status: $($jg | ConvertTo-Json -Depth 5)"
+                  }
+                  $previewBody = @{
+                    runtime = 'java'
+                    profile = 'javagen'
+                    java_options = @{
+                      container = 'tomcat'
+                      component = 'filter'
+                      target_jdk = 8
+                      packer = 'Base64'
+                    }
+                  } | ConvertTo-Json -Depth 5
+                  $preview = Invoke-RestMethod -Method Post -Uri "$baseUrl/api/scripts/preview" -Headers $tokenHeaders -ContentType 'application/json' -Body $previewBody -TimeoutSec 30
+                  if ($preview.runtime -ne 'java' -or $preview.profile -ne 'javagen' -or $preview.content.Length -le 100 -or $preview.sha256.Length -ne 64) {
+                    Get-Content $logOut, $logErr -ErrorAction SilentlyContinue
+                    throw "Unexpected Windows javagen preview response: $($preview | ConvertTo-Json -Depth 4)"
+                  }
+                } else {
+                  if ($jg.bundled_jre) {
+                    throw "Expected bundled_jre=false for Windows -no-jre archive"
+                  }
+                }
+              }
             } finally {
               if (-not $proc.HasExited) {
                 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
               }
+              Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ws, $stage
             }
           }
 
-          if (-not (Test-Path "build\noone-$env:VERSION-windows-amd64.zip")) {
-            throw "Missing build\noone-$env:VERSION-windows-amd64.zip"
-          }
-          Test-NoOneExe (Join-Path $PWD 'build\windows-amd64\NoOne.exe') 18794
           if ($env:INCLUDE_JAVAGEN -eq 'true') {
-            if (-not (Test-Path "build\noone-$env:VERSION-windows-amd64-no-jre.zip")) {
-              throw "Missing build\noone-$env:VERSION-windows-amd64-no-jre.zip"
-            }
+            Test-NoOneZip (Join-Path $PWD "build\noone-$env:VERSION-windows-amd64.zip") 18794 1
             if (Test-Path 'build\no-jre\windows-amd64\javagen\jre') {
               throw 'Unexpected javagen\jre in Windows -no-jre build'
             }
-            Test-NoOneExe (Join-Path $PWD 'build\no-jre\windows-amd64\NoOne.exe') 18795
+            Test-NoOneZip (Join-Path $PWD "build\noone-$env:VERSION-windows-amd64-no-jre.zip") 18795 0
+          } else {
+            Test-NoOneZip (Join-Path $PWD "build\noone-$env:VERSION-windows-amd64.zip") 18794 -1
           }
-          Write-Output 'Windows desktop smoke check passed'
+          Write-Output 'Windows desktop archive & bundled JavaGen smoke check passed'
 
       - name: Upload Windows standard desktop ZIP
         uses: actions/upload-artifact@v7
@@ -672,8 +759,8 @@ jobs:
             local archive="$1"
             local pkg_dir_name="$2"
             local port="$3"
-            local require_javagen_ready="$4"
-            local stage ws log pid ready
+            local expect_bundled_jre="$4"
+            local stage ws log pid ready token jg_status preview_res
 
             stage="$(mktemp -d)"
             ws="$(mktemp -d)"
@@ -685,7 +772,7 @@ jobs:
             local bin="$stage/${pkg_dir_name}/noone"
             "$bin" -version | grep -F "$VERSION"
 
-            "$bin" -headless -workspace "$ws" -http-addr "127.0.0.1:${port}" -mcp-auto-start=false >"$log" 2>&1 &
+            (cd "$ws" && "$bin" -headless -workspace "$ws" -http-addr "127.0.0.1:${port}" -dev-url "http://127.0.0.1:${port}" -mcp-auto-start=false >"$log" 2>&1) &
             pid=$!
             ready=0
             for _ in $(seq 1 30); do
@@ -705,7 +792,7 @@ jobs:
             fi
             curl -fsS "http://127.0.0.1:${port}/api/workspace" | jq -e --arg v "$VERSION" '.workspace_dir and .app_version == $v' >/dev/null
 
-            if [ "$require_javagen_ready" = "1" ]; then
+            if [ "$expect_bundled_jre" != "-1" ]; then
               local jg_ok=0
               for _ in $(seq 1 30); do
                 if grep -q 'javagen runtime ready:' "$log"; then
@@ -722,6 +809,43 @@ jobs:
                 echo "::error::javagen failed to initialize in $archive"
                 exit 1
               fi
+
+              token="$(curl -fsS -X POST "http://127.0.0.1:${port}/api/dev/session" \
+                -H "Origin: http://127.0.0.1:${port}" \
+                -H "X-NoOne-Dev-Entry: 1" | jq -er '.token')"
+              jg_status="$(curl -fsS "http://127.0.0.1:${port}/api/javagen/status" -H "X-NoOne-Token: ${token}")"
+              if [ "$expect_bundled_jre" = "1" ]; then
+                jq -e '.available == true and .bundled_jre == true and (.packers | length) > 0 and (.servers | length) > 0 and (.packers_error // "") == "" and (.servers_error // "") == ""' <<<"$jg_status" >/dev/null || {
+                  echo "Unexpected Linux standard javagen status: $jg_status"
+                  cat "$log"
+                  kill "$pid" 2>/dev/null || true
+                  wait "$pid" 2>/dev/null || true
+                  rm -rf "$stage" "$ws"
+                  exit 1
+                }
+              else
+                jq -e '.available == true and .bundled_jre == false and (.packers | length) > 0 and (.servers | length) > 0 and (.packers_error // "") == "" and (.servers_error // "") == ""' <<<"$jg_status" >/dev/null || {
+                  echo "Unexpected Linux -no-jre javagen status: $jg_status"
+                  cat "$log"
+                  kill "$pid" 2>/dev/null || true
+                  wait "$pid" 2>/dev/null || true
+                  rm -rf "$stage" "$ws"
+                  exit 1
+                }
+              fi
+
+              preview_res="$(curl -fsS -X POST "http://127.0.0.1:${port}/api/scripts/preview" \
+                -H "X-NoOne-Token: ${token}" \
+                -H "Content-Type: application/json" \
+                -d '{"runtime":"java","profile":"javagen","java_options":{"container":"tomcat","component":"filter","target_jdk":8,"packer":"Base64"}}')"
+              jq -e '.runtime == "java" and .profile == "javagen" and (.content | length) > 100 and (.sha256 | length) == 64' <<<"$preview_res" >/dev/null || {
+                echo "Unexpected Linux javagen preview response: $preview_res"
+                cat "$log"
+                kill "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+                rm -rf "$stage" "$ws"
+                exit 1
+              }
             fi
 
             kill "$pid" 2>/dev/null || true
@@ -729,9 +853,11 @@ jobs:
             rm -rf "$stage" "$ws"
           }
 
-          smoke_linux_archive "build/releases/noone-${VERSION}-linux-amd64.tar.gz" "noone-${VERSION}-linux-amd64" 18793 0
           if [ "$INCLUDE_JAVAGEN" = "true" ]; then
-            smoke_linux_archive "build/releases/noone-${VERSION}-linux-amd64-no-jre.tar.gz" "noone-${VERSION}-linux-amd64-no-jre" 18794 1
+            smoke_linux_archive "build/releases/noone-${VERSION}-linux-amd64.tar.gz" "noone-${VERSION}-linux-amd64" 18793 1
+            smoke_linux_archive "build/releases/noone-${VERSION}-linux-amd64-no-jre.tar.gz" "noone-${VERSION}-linux-amd64-no-jre" 18794 0
+          else
+            smoke_linux_archive "build/releases/noone-${VERSION}-linux-amd64.tar.gz" "noone-${VERSION}-linux-amd64" 18793 -1
           fi
 
       - name: Upload linux-amd64 desktop archive
