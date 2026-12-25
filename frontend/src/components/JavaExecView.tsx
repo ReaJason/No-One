@@ -6,9 +6,12 @@ import {
   CheckmarkCircle02Icon,
   CodeIcon,
   Copy01Icon,
+  Delete02Icon,
   Download01Icon,
   Layers01Icon,
   PlayIcon,
+  PlusSignIcon,
+  PuzzleIcon,
   RefreshIcon,
   Settings01Icon,
   Tick02Icon,
@@ -37,7 +40,16 @@ import {
 } from '@/components/workbench/JavaWorkbenchShell';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Kbd } from '@/components/ui/kbd';
@@ -46,7 +58,14 @@ import { PropertyItem, PropertyList } from '@/components/ui/property-list';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Textarea } from '@/components/ui/textarea';
+import { pushToast } from '@/components/ui/toast';
 import { useI18n } from '@/lib/i18n';
+import {
+  JAVA_EXEC_RECIPES,
+  formatRecipeDefaultParams,
+  getRecipeById,
+  upsertScriptedPlugin,
+} from '@/lib/javaRecipes';
 import {
   buildJarCallTemplate,
   buildJavaExecParentSpec,
@@ -69,6 +88,7 @@ import {
 } from '@/lib/javaExecHelpers';
 import type {
   JavaBytecodeRunData,
+  JavaExecBridgeTarget,
   JavaExecEnvelope,
   JavaExecHistoryEntry,
   JavaExecPanelId,
@@ -76,14 +96,24 @@ import type {
   JavaJARHandle,
   JavaSnippetCompileData,
   JavaSnippetRunData,
+  PluginArgType,
   Site,
 } from '@/types';
+
+interface ScriptPluginParamDraft {
+  key: string;
+  label: string;
+  type: PluginArgType;
+  defaultValue: string;
+  required: boolean;
+}
 
 interface Props {
   site: Site;
   offlineCachedMode?: boolean;
   initialPanel?: JavaExecPanelId;
   initialAction?: string;
+  bridgeTarget?: JavaExecBridgeTarget | null;
   onPanelChange?: (panel: JavaExecPanelId, action?: string) => void;
   onCacheSummaryChange?: () => void;
 }
@@ -102,6 +132,7 @@ export const JavaExecView: React.FC<Props> = ({
   offlineCachedMode = false,
   initialPanel = 'code',
   initialAction,
+  bridgeTarget,
   onPanelChange,
   onCacheSummaryChange,
 }) => {
@@ -181,9 +212,19 @@ export const JavaExecView: React.FC<Props> = ({
   const [jarInvokePrefill, setJarInvokePrefill] = useState<JarInvokePrefill | null>(null);
   const [nativePrefill, setNativePrefill] = useState<NativePanelPrefill | null>(null);
 
+  // Practical templates & Save as Scripted Plugin modal state
+  const [selectedRecipeId, setSelectedRecipeId] = useState('');
+  const [saveScriptOpen, setSaveScriptOpen] = useState(false);
+  const [scriptName, setScriptName] = useState('');
+  const [scriptDesc, setScriptDesc] = useState('');
+  const [scriptMethod, setScriptMethod] = useState('');
+  const [scriptParams, setScriptParams] = useState<ScriptPluginParamDraft[]>([]);
+  const [scriptSaveError, setScriptSaveError] = useState('');
+
   const codeFileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const silentProbeDoneRef = useRef(false);
+  const lastBridgeNonceRef = useRef<number>(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -207,6 +248,32 @@ export const JavaExecView: React.FC<Props> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPanel]);
+
+  useEffect(() => {
+    if (!bridgeTarget || bridgeTarget.nonce === lastBridgeNonceRef.current) return;
+    lastBridgeNonceRef.current = bridgeTarget.nonce;
+    selectPanel('code');
+    setCodeMode('source');
+    setErrorBanner(null);
+    if (bridgeTarget.kind === 'use_loader') {
+      setParentMode('loader');
+      setParentLoaderId(bridgeTarget.loaderId);
+      setEnvOpen(true);
+      setInfoNotice({
+        message: t('je.handoff_loader_bound', { loaderId: bridgeTarget.loaderId }),
+      });
+    } else if (bridgeTarget.kind === 'construct_call') {
+      setCodeSource(bridgeTarget.source);
+      setCodeSourceFileName('');
+      setMethodName(bridgeTarget.method ?? '');
+      if (bridgeTarget.loaderId) {
+        setParentMode('loader');
+        setParentLoaderId(bridgeTarget.loaderId);
+        setEnvOpen(true);
+      }
+      setInfoNotice({ message: t('je.handoff_call_loaded') });
+    }
+  }, [bridgeTarget, selectPanel, t]);
 
   const refreshJarHandlesSilent = useCallback(async () => {
     if (offlineCachedMode) return;
@@ -784,6 +851,69 @@ export const JavaExecView: React.FC<Props> = ({
     [selectPanel]
   );
 
+  const handleApplyRecipe = (recipeId: string) => {
+    setSelectedRecipeId(recipeId);
+    if (!recipeId) return;
+    const recipe = getRecipeById(recipeId);
+    if (!recipe) return;
+    setCodeMode('source');
+    setCodeSource(recipe.source);
+    setCodeSourceFileName('');
+    setMethodName('');
+    const nextParams = formatRecipeDefaultParams(recipe.defaultParams);
+    setParamsText(nextParams);
+    if (nextParams) {
+      setEnvOpen(true);
+    }
+    setErrorBanner(null);
+    pushToast(t('je.recipe_applied_toast', { name: t(recipe.nameKey) }), 'info', 2200);
+  };
+
+  const handleOpenSaveScriptDialog = () => {
+    const activeRecipe = selectedRecipeId ? getRecipeById(selectedRecipeId) : undefined;
+    setScriptName(activeRecipe ? t(activeRecipe.nameKey) : '');
+    setScriptDesc(activeRecipe ? t(activeRecipe.descKey) : '');
+    setScriptMethod(methodName.trim());
+    const initialDrafts: ScriptPluginParamDraft[] = Object.entries(parsedParams.params).map(
+      ([k, v]) => ({
+        key: k,
+        label: k,
+        type: 'string',
+        defaultValue: v,
+        required: false,
+      })
+    );
+    setScriptParams(initialDrafts);
+    setScriptSaveError('');
+    setSaveScriptOpen(true);
+  };
+
+  const handleSaveScriptPlugin = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = scriptName.trim();
+    if (!trimmedName) {
+      setScriptSaveError(t('je.script_plugin_name_required'));
+      return;
+    }
+    upsertScriptedPlugin({
+      name: trimmedName,
+      description: scriptDesc.trim(),
+      source: codeSource,
+      method: scriptMethod.trim() || undefined,
+      args_schema: scriptParams
+        .filter((row) => row.key.trim().length > 0)
+        .map((row) => ({
+          key: row.key.trim(),
+          label: row.label.trim() || row.key.trim(),
+          type: row.type,
+          default: row.defaultValue.trim() || undefined,
+          required: row.required || undefined,
+        })),
+    });
+    setSaveScriptOpen(false);
+    pushToast(t('je.script_plugin_saved_toast', { name: trimmedName }), 'success', 2600);
+  };
+
   const handleCopyText = async (key: string, value: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -1168,8 +1298,8 @@ export const JavaExecView: React.FC<Props> = ({
         method: snippetRunResult.method,
         parentKind: snippetRunResult.parent_kind,
         result: snippetRunResult.result,
-        stdout: snippetRunResult.stdout || snippetRunResult.buffered_output || '',
-        stderr: snippetRunResult.stderr || '',
+        stdout: snippetRunResult.stdout ?? snippetRunResult.buffered_output ?? '',
+        stderr: snippetRunResult.stderr ?? '',
         exceptionClass: snippetRunResult.exception_class,
         exceptionMessage: snippetRunResult.exception_message,
         stackTrace: snippetRunResult.stack_trace,
@@ -1388,6 +1518,41 @@ export const JavaExecView: React.FC<Props> = ({
                   <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} data-icon="inline-start" />
                   {t('je.code_import_file')}
                 </Button>
+
+                {codeMode === 'source' && (
+                  <>
+                    <NativeSelect
+                      size="sm"
+                      className="w-56"
+                      aria-label={t('je.recipes_select_aria')}
+                      data-testid="java-exec-recipe-select"
+                      disabled={controlsDisabled}
+                      value={selectedRecipeId}
+                      onChange={(e) => handleApplyRecipe(e.target.value)}
+                    >
+                      <NativeSelectOption value="">
+                        {t('je.recipes_select_placeholder')}
+                      </NativeSelectOption>
+                      {JAVA_EXEC_RECIPES.map((recipe) => (
+                        <NativeSelectOption key={recipe.id} value={recipe.id}>
+                          {t(recipe.nameKey)}
+                        </NativeSelectOption>
+                      ))}
+                    </NativeSelect>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!codeSource.trim()}
+                      data-testid="java-exec-save-script-plugin-btn"
+                      onClick={handleOpenSaveScriptDialog}
+                    >
+                      <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} data-icon="inline-start" />
+                      <span>{t('je.save_script_plugin_btn')}</span>
+                    </Button>
+                  </>
+                )}
 
                 {codeMode === 'source' && codeSourceFileName && (
                   <Badge variant="outline" className="font-mono text-2xs">
@@ -1890,19 +2055,38 @@ export const JavaExecView: React.FC<Props> = ({
                   </div>
                 )}
 
-                {/* Reserved stdout / stderr sections */}
+                {/* Thread-level stdout / stderr plaintext output sections */}
                 <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                   <div
                     className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/70 p-2"
                     data-testid="java-exec-result-stdout"
                   >
-                    <span className="font-mono text-3xs font-medium text-muted-foreground">
-                      {t('je.result_stdout')}
-                    </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-3xs font-medium text-muted-foreground">
+                        {t('je.result_stdout')}
+                      </span>
+                      {activeRunOutput.stdout && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => void handleCopyText('stdout', activeRunOutput.stdout)}
+                        >
+                          <HugeiconsIcon
+                            icon={Copy01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {copiedKey === 'stdout' ? t('je.copied_output') : t('je.copy_output')}
+                        </Button>
+                      )}
+                    </div>
                     {activeRunOutput.stdout ? (
-                      <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground">
-                        {activeRunOutput.stdout}
-                      </pre>
+                      <ScrollArea variant="compact" className="max-h-56" viewportClassName="p-1">
+                        <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground">
+                          {activeRunOutput.stdout}
+                        </pre>
+                      </ScrollArea>
                     ) : (
                       <span className="font-mono text-3xs text-muted-foreground">
                         {t('je.result_stream_empty')}
@@ -1913,13 +2097,32 @@ export const JavaExecView: React.FC<Props> = ({
                     className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/70 p-2"
                     data-testid="java-exec-result-stderr"
                   >
-                    <span className="font-mono text-3xs font-medium text-muted-foreground">
-                      {t('je.result_stderr')}
-                    </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-3xs font-medium text-muted-foreground">
+                        {t('je.result_stderr')}
+                      </span>
+                      {activeRunOutput.stderr && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => void handleCopyText('stderr', activeRunOutput.stderr)}
+                        >
+                          <HugeiconsIcon
+                            icon={Copy01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {copiedKey === 'stderr' ? t('je.copied_output') : t('je.copy_output')}
+                        </Button>
+                      )}
+                    </div>
                     {activeRunOutput.stderr ? (
-                      <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-destructive">
-                        {activeRunOutput.stderr}
-                      </pre>
+                      <ScrollArea variant="compact" className="max-h-56" viewportClassName="p-1">
+                        <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-destructive">
+                          {activeRunOutput.stderr}
+                        </pre>
+                      </ScrollArea>
                     ) : (
                       <span className="font-mono text-3xs text-muted-foreground">
                         {t('je.result_stream_empty')}
@@ -2174,6 +2377,204 @@ export const JavaExecView: React.FC<Props> = ({
         busy={isBusy}
         onClose={() => setConfirmState(null)}
       />
+
+      {/* Save as Scripted Plugin Dialog */}
+      <Dialog open={saveScriptOpen} onOpenChange={setSaveScriptOpen}>
+        <DialogContent className="sm:max-w-2xl" data-testid="java-exec-save-script-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('je.save_script_plugin_title')}</DialogTitle>
+            <DialogDescription>{t('je.save_script_plugin_desc')}</DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSaveScriptPlugin} className="flex flex-col gap-4">
+            {scriptSaveError && (
+              <div
+                role="alert"
+                className="rounded-md border border-status-danger-border bg-status-danger-subtle px-3 py-2 text-xs text-status-danger-fg"
+              >
+                {scriptSaveError}
+              </div>
+            )}
+
+            <FieldGroup>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="je-script-name">{t('je.script_plugin_name')}</FieldLabel>
+                  <Input
+                    id="je-script-name"
+                    size="sm"
+                    data-testid="java-exec-script-name-input"
+                    value={scriptName}
+                    onChange={(e) => {
+                      setScriptName(e.target.value);
+                      setScriptSaveError('');
+                    }}
+                    placeholder={t('je.script_plugin_name_ph')}
+                    required
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="je-script-method">{t('je.script_plugin_method')}</FieldLabel>
+                  <Input
+                    id="je-script-method"
+                    size="sm"
+                    className="font-mono"
+                    value={scriptMethod}
+                    onChange={(e) => setScriptMethod(e.target.value)}
+                    placeholder={t('je.method_auto_ph')}
+                  />
+                </Field>
+              </div>
+              <Field>
+                <FieldLabel htmlFor="je-script-desc">{t('je.script_plugin_desc')}</FieldLabel>
+                <Input
+                  id="je-script-desc"
+                  size="sm"
+                  value={scriptDesc}
+                  onChange={(e) => setScriptDesc(e.target.value)}
+                  placeholder={t('je.script_plugin_desc_ph')}
+                />
+              </Field>
+            </FieldGroup>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">
+                  {t('je.script_plugin_params_title')}
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="java-exec-script-add-param-btn"
+                  onClick={() =>
+                    setScriptParams((prev) => [
+                      ...prev,
+                      { key: '', label: '', type: 'string', defaultValue: '', required: false },
+                    ])
+                  }
+                >
+                  <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
+                  <span>{t('je.script_plugin_add_param')}</span>
+                </Button>
+              </div>
+
+              {scriptParams.length === 0 ? (
+                <p className="rounded-md border border-dashed border-border p-3 text-2xs text-muted-foreground">
+                  {t('je.script_plugin_params_empty')}
+                </p>
+              ) : (
+                <ScrollArea
+                  variant="compact"
+                  className="max-h-52 rounded-md border border-border/70"
+                  viewportClassName="flex flex-col gap-2 p-2"
+                >
+                  {scriptParams.map((row, idx) => (
+                    <div
+                      key={idx}
+                      data-testid={`java-exec-script-param-row-${idx}`}
+                      className="grid grid-cols-1 gap-2 rounded-md border border-border/60 bg-background p-2 sm:grid-cols-[1fr_1fr_104px_1fr_auto_auto]"
+                    >
+                      <Input
+                        size="sm"
+                        className="font-mono"
+                        aria-label={t('je.script_plugin_param_key')}
+                        placeholder={t('je.script_plugin_param_key')}
+                        value={row.key}
+                        onChange={(e) => {
+                          const next = scriptParams.slice();
+                          next[idx] = { ...row, key: e.target.value };
+                          setScriptParams(next);
+                        }}
+                      />
+                      <Input
+                        size="sm"
+                        aria-label={t('je.script_plugin_param_label')}
+                        placeholder={t('je.script_plugin_param_label')}
+                        value={row.label}
+                        onChange={(e) => {
+                          const next = scriptParams.slice();
+                          next[idx] = { ...row, label: e.target.value };
+                          setScriptParams(next);
+                        }}
+                      />
+                      <NativeSelect
+                        size="sm"
+                        aria-label={t('je.script_plugin_param_type')}
+                        value={row.type}
+                        onChange={(e) => {
+                          const next = scriptParams.slice();
+                          next[idx] = { ...row, type: e.target.value as PluginArgType };
+                          setScriptParams(next);
+                        }}
+                      >
+                        <NativeSelectOption value="string">
+                          {t('je.script_param_type_string')}
+                        </NativeSelectOption>
+                        <NativeSelectOption value="textarea">
+                          {t('je.script_param_type_textarea')}
+                        </NativeSelectOption>
+                        <NativeSelectOption value="number">
+                          {t('je.script_param_type_number')}
+                        </NativeSelectOption>
+                        <NativeSelectOption value="boolean">
+                          {t('je.script_param_type_boolean')}
+                        </NativeSelectOption>
+                      </NativeSelect>
+                      <Input
+                        size="sm"
+                        className="font-mono"
+                        aria-label={t('je.script_plugin_param_default')}
+                        placeholder={t('je.script_plugin_param_default')}
+                        value={row.defaultValue}
+                        onChange={(e) => {
+                          const next = scriptParams.slice();
+                          next[idx] = { ...row, defaultValue: e.target.value };
+                          setScriptParams(next);
+                        }}
+                      />
+                      <label className="flex items-center gap-1 px-1 text-2xs text-foreground">
+                        <Checkbox
+                          checked={row.required}
+                          onCheckedChange={(checked) => {
+                            const next = scriptParams.slice();
+                            next[idx] = { ...row, required: checked };
+                            setScriptParams(next);
+                          }}
+                        />
+                        <span>{t('je.script_plugin_param_required')}</span>
+                      </label>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={t('je.script_plugin_param_remove')}
+                        onClick={() => setScriptParams(scriptParams.filter((_, i) => i !== idx))}
+                      >
+                        <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+                      </Button>
+                    </div>
+                  ))}
+                </ScrollArea>
+              )}
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setSaveScriptOpen(false)}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit" size="sm" data-testid="java-exec-script-save-submit">
+                {t('common.save')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </>
   );
 };

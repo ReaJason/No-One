@@ -4,7 +4,12 @@ import {
   Alert02Icon,
   AlertCircleIcon,
   Cancel01Icon,
+  CheckmarkCircle02Icon,
+  Copy01Icon,
   Delete02Icon,
+  Download01Icon,
+  PencilEdit01Icon,
+  PlusSignIcon,
   PuzzleIcon,
   RefreshIcon,
   Upload01Icon,
@@ -48,6 +53,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -57,21 +63,50 @@ import {
 } from '@/components/ui/dialog';
 import { Field, FieldDescription, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Progress } from '@/components/ui/progress';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
+import { Textarea } from '@/components/ui/textarea';
 import { pushToast } from '@/components/ui/toast';
 import { ZhHeadingText } from '@/components/ui/zh-heading-text';
 import { useDelayedAction, useDelayedLoading } from '@/hooks/useDelayedLoading';
+import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
+import {
+  SCRIPTED_PLUGINS_CHANGED_EVENT,
+  SCRIPTED_PLUGINS_STORAGE_KEY,
+  deleteScriptedPlugin,
+  exportScriptedPluginsJson,
+  importScriptedPluginsJson,
+  loadScriptedPlugins,
+  saveScriptedPlugins,
+  upsertScriptedPlugin,
+  type JavaScriptedPlugin,
+} from '@/lib/javaRecipes';
+import { saveFileWithPicker } from '@/lib/saveFile';
 import { formatLocalDateTime } from '@/lib/time';
 import { isSiteNonBodyCarrier, isSiteNonBodyResponseCarrier } from '@/lib/trafficProfile';
 import type {
+  JavaExecEnvelope,
+  JavaSnippetRunData,
   PluginActionHistoryEntry,
+  PluginArgType,
   PluginExecResponse,
   Site,
   SitePluginsResponse,
 } from '@/types';
+
+const SCRIPTED_PLUGIN_PREFIX = 'script:';
+
+interface EditScriptParamDraft {
+  key: string;
+  label: string;
+  type: PluginArgType;
+  defaultValue: string;
+  required: boolean;
+}
 
 interface Props {
   site: Site;
@@ -138,6 +173,21 @@ export const PluginsView: React.FC<Props> = ({
   const [lastResultByPlugin, setLastResultByPlugin] = useState<Record<string, PluginExecResponse>>(
     {}
   );
+  const [lastScriptedResultById, setLastScriptedResultById] = useState<
+    Record<string, JavaExecEnvelope<JavaSnippetRunData>>
+  >({});
+  const [scriptedPlugins, setScriptedPlugins] = useState<JavaScriptedPlugin[]>(() =>
+    site.runtime === 'java' ? loadScriptedPlugins() : []
+  );
+  const [deleteScriptedTarget, setDeleteScriptedTarget] = useState<JavaScriptedPlugin | null>(null);
+  const [editScriptedTarget, setEditScriptedTarget] = useState<JavaScriptedPlugin | null>(null);
+  const [editScriptName, setEditScriptName] = useState('');
+  const [editScriptDesc, setEditScriptDesc] = useState('');
+  const [editScriptMethod, setEditScriptMethod] = useState('');
+  const [editScriptSource, setEditScriptSource] = useState('');
+  const [editScriptParams, setEditScriptParams] = useState<EditScriptParamDraft[]>([]);
+  const [editScriptError, setEditScriptError] = useState('');
+  const scriptImportInputRef = useRef<HTMLInputElement | null>(null);
   const [shiroAction, setShiroAction] = useState<'show' | 'set'>('show');
   const [shiroGeneratedKey, setShiroGeneratedKey] = useState('');
   const [shiroFormNonce, setShiroFormNonce] = useState(0);
@@ -212,6 +262,7 @@ export const PluginsView: React.FC<Props> = ({
     setExecErrorByPlugin({});
     setExecCancelledByPlugin({});
     setLastResultByPlugin({});
+    setLastScriptedResultById({});
     setShiroAction('show');
     setShiroGeneratedKey('');
     setShiroFormNonce(0);
@@ -224,6 +275,28 @@ export const PluginsView: React.FC<Props> = ({
     };
   }, [loadPlugins]);
 
+  const isJavaSite = site.runtime === 'java';
+
+  useEffect(() => {
+    if (!isJavaSite) {
+      setScriptedPlugins([]);
+      return;
+    }
+    const refreshScripted = () => setScriptedPlugins(loadScriptedPlugins());
+    refreshScripted();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === SCRIPTED_PLUGINS_STORAGE_KEY || e.key === null) {
+        refreshScripted();
+      }
+    };
+    window.addEventListener(SCRIPTED_PLUGINS_CHANGED_EVENT, refreshScripted);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(SCRIPTED_PLUGINS_CHANGED_EVENT, refreshScripted);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [isJavaSite]);
+
   const extensionPlugins = useMemo(() => getExtensionPlugins(data), [data]);
   const customPlugins = useMemo(() => getCustomPlugins(data, actionHistory), [data, actionHistory]);
 
@@ -231,16 +304,19 @@ export const PluginsView: React.FC<Props> = ({
     const validIds = new Set<string>([
       ...extensionPlugins.map((item) => item.plugin_id),
       ...customPlugins.map((item) => item.pluginId),
+      ...scriptedPlugins.map((item) => `${SCRIPTED_PLUGIN_PREFIX}${item.id}`),
     ]);
     if (selectedPluginId && validIds.has(selectedPluginId)) return;
     if (extensionPlugins.length > 0) {
       setSelectedPluginId(extensionPlugins[0].plugin_id);
+    } else if (scriptedPlugins.length > 0) {
+      setSelectedPluginId(`${SCRIPTED_PLUGIN_PREFIX}${scriptedPlugins[0].id}`);
     } else if (customPlugins.length > 0) {
       setSelectedPluginId(customPlugins[0].pluginId);
     } else {
       setSelectedPluginId(null);
     }
-  }, [customPlugins, extensionPlugins, selectedPluginId]);
+  }, [customPlugins, extensionPlugins, scriptedPlugins, selectedPluginId]);
 
   const selectedExtension = useMemo(
     () => extensionPlugins.find((item) => item.plugin_id === selectedPluginId) ?? null,
@@ -249,6 +325,12 @@ export const PluginsView: React.FC<Props> = ({
   const selectedCustom = useMemo(
     () => customPlugins.find((item) => item.pluginId === selectedPluginId) ?? null,
     [customPlugins, selectedPluginId]
+  );
+  const selectedScripted = useMemo(
+    () =>
+      scriptedPlugins.find((item) => `${SCRIPTED_PLUGIN_PREFIX}${item.id}` === selectedPluginId) ??
+      null,
+    [scriptedPlugins, selectedPluginId]
   );
 
   useEffect(() => {
@@ -520,6 +602,167 @@ export const PluginsView: React.FC<Props> = ({
     void handleExecutePlugin(withTimeout);
   }
 
+  async function handleExecuteScriptedPlugin(payload: PluginFormSubmitPayload) {
+    if (offlineCachedMode || !selectedScripted) return;
+    const targetKey = `${SCRIPTED_PLUGIN_PREFIX}${selectedScripted.id}`;
+
+    execAbortRef.current?.abort();
+    const controller = new AbortController();
+    execAbortRef.current = controller;
+
+    setExecutingPluginId(targetKey);
+    setLiveRun({ pluginId: selectedScripted.name, startedAtMs: Date.now() });
+    setExecErrorByPlugin((prev) => ({ ...prev, [targetKey]: '' }));
+    setExecCancelledByPlugin((prev) => ({ ...prev, [targetKey]: false }));
+    try {
+      const env = await api.runJavaSnippet(
+        site.id,
+        {
+          mode: 'auto',
+          source: selectedScripted.source,
+          method: selectedScripted.method || undefined,
+          params: payload.args,
+          parent: { kind: 'tccl' },
+          ...(payload.timeoutMS ? { timeout_ms: payload.timeoutMS } : {}),
+        },
+        controller.signal
+      );
+      if (execAbortRef.current !== controller || controller.signal.aborted) return;
+      setLastScriptedResultById((prev) => ({ ...prev, [targetKey]: env }));
+      if (env.status === 'error' && env.error_message) {
+        setExecErrorByPlugin((prev) => ({ ...prev, [targetKey]: env.error_message || '' }));
+      }
+      setLiveRun(null);
+      onCacheSummaryChange?.();
+    } catch (err) {
+      if (execAbortRef.current !== controller || controller.signal.aborted) return;
+      setExecErrorByPlugin((prev) => ({ ...prev, [targetKey]: formatErrorHint(err) }));
+      setLiveRun(null);
+    } finally {
+      if (execAbortRef.current === controller) {
+        execAbortRef.current = null;
+        setExecutingPluginId(null);
+        setLiveRun((prev) => (prev && prev.pluginId === selectedScripted.name ? null : prev));
+      }
+    }
+  }
+
+  function openEditScriptedModal(item: JavaScriptedPlugin) {
+    setEditScriptedTarget(item);
+    setEditScriptName(item.name);
+    setEditScriptDesc(item.description);
+    setEditScriptMethod(item.method ?? '');
+    setEditScriptSource(item.source);
+    setEditScriptParams(
+      item.args_schema.map((arg) => ({
+        key: arg.key,
+        label: arg.label,
+        type: arg.type,
+        defaultValue: arg.default ?? '',
+        required: Boolean(arg.required),
+      }))
+    );
+    setEditScriptError('');
+  }
+
+  function handleSaveEditedScripted(event: React.FormEvent) {
+    event.preventDefault();
+    if (!editScriptedTarget) return;
+    const trimmedName = editScriptName.trim();
+    if (!trimmedName) {
+      setEditScriptError(t('je.script_plugin_name_required'));
+      return;
+    }
+    const saved = upsertScriptedPlugin({
+      id: editScriptedTarget.id,
+      name: trimmedName,
+      description: editScriptDesc.trim(),
+      source: editScriptSource,
+      method: editScriptMethod.trim() || undefined,
+      args_schema: editScriptParams
+        .filter((row) => row.key.trim().length > 0)
+        .map((row) => ({
+          key: row.key.trim(),
+          label: row.label.trim() || row.key.trim(),
+          type: row.type,
+          default: row.defaultValue.trim() || undefined,
+          required: row.required || undefined,
+        })),
+      created_at: editScriptedTarget.created_at,
+    });
+    setScriptedPlugins(loadScriptedPlugins());
+    setEditScriptedTarget(null);
+    pushToast(t('je.script_plugin_saved_toast', { name: saved.name }), 'success', 2400);
+  }
+
+  function handleConfirmDeleteScripted() {
+    if (!deleteScriptedTarget) return;
+    const removed = deleteScriptedTarget;
+    const next = deleteScriptedPlugin(removed.id);
+    setScriptedPlugins(next);
+    if (selectedPluginId === `${SCRIPTED_PLUGIN_PREFIX}${removed.id}`) {
+      setSelectedPluginId(
+        next.length > 0
+          ? `${SCRIPTED_PLUGIN_PREFIX}${next[0].id}`
+          : (extensionPlugins[0]?.plugin_id ?? customPlugins[0]?.pluginId ?? null)
+      );
+    }
+    setDeleteScriptedTarget(null);
+    pushToast(t('plugins.ext_scripted_deleted_toast', { name: removed.name }), 'info', 2200);
+  }
+
+  async function handleExportScriptedPlugins() {
+    if (scriptedPlugins.length === 0) return;
+    const content = exportScriptedPluginsJson(scriptedPlugins);
+    try {
+      const res = await saveFileWithPicker({
+        filename: 'noone-java-scripted-plugins.json',
+        content,
+        encoding: 'utf8',
+        contentType: 'application/json;charset=utf-8',
+      });
+      if (res.status === 'saved') {
+        pushToast(
+          t('plugins.ext_scripted_exported_toast', { count: scriptedPlugins.length }),
+          'success',
+          2400
+        );
+      }
+    } catch (err) {
+      pushToast(formatErrorHint(err), 'error', 3600);
+    }
+  }
+
+  async function handleImportScriptedPlugins(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const res = importScriptedPluginsJson(raw, scriptedPlugins);
+      if (res.error) {
+        pushToast(t('plugins.ext_scripted_import_failed'), 'error', 3200);
+        return;
+      }
+      saveScriptedPlugins(res.plugins);
+      setScriptedPlugins(res.plugins);
+      pushToast(
+        t('plugins.ext_scripted_imported_toast', { count: res.importedCount }),
+        'success',
+        2400
+      );
+    } catch {
+      pushToast(t('plugins.ext_scripted_import_failed'), 'error', 3200);
+    }
+  }
+
+  async function handleCopyPlaintext(text: string) {
+    if (!text) return;
+    if (await copyText(text)) {
+      pushToast(t('common.copied'), 'success', 1600);
+    }
+  }
+
   function renderSelectedForm() {
     if (!selectedPluginId) return null;
     const isExecuting = executingPluginId === selectedPluginId;
@@ -588,6 +831,35 @@ export const PluginsView: React.FC<Props> = ({
           );
       }
     }
+    if (selectedScripted) {
+      const formDisabled = offlineCachedMode || Boolean(busyKey);
+      return (
+        <div className="flex flex-col gap-3">
+          <PluginSchemaForm
+            key={`${selectedScripted.id}-${JSON.stringify(selectedScripted.args_schema)}`}
+            pluginId={selectedScripted.id}
+            schema={selectedScripted.args_schema}
+            disabled={formDisabled}
+            executing={isExecuting}
+            onExecute={handleExecuteScriptedPlugin}
+          />
+          <details className="rounded-lg border border-border/60 bg-muted/20 p-2 text-2xs">
+            <summary className="cursor-pointer select-none font-medium text-muted-foreground">
+              {t('plugins.ext_scripted_source_preview')}
+            </summary>
+            <ScrollArea
+              variant="compact"
+              className="mt-2 max-h-56 rounded-md border border-border/60 bg-background"
+              viewportClassName="p-2"
+            >
+              <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground">
+                {selectedScripted.source}
+              </pre>
+            </ScrollArea>
+          </details>
+        </div>
+      );
+    }
     if (selectedCustom) {
       const formDisabled = offlineCachedMode || !selectedCustom.loaded || Boolean(busyKey);
       return (
@@ -616,13 +888,17 @@ export const PluginsView: React.FC<Props> = ({
     ? isExtensionPluginId(selectedExtension.plugin_id)
       ? t(EXTENSION_PLUGIN_META[selectedExtension.plugin_id].titleKey)
       : selectedExtension.plugin_id
-    : selectedCustom?.pluginId || '';
+    : selectedScripted
+      ? selectedScripted.name
+      : selectedCustom?.pluginId || '';
 
   const activeDesc = selectedExtension
     ? isExtensionPluginId(selectedExtension.plugin_id)
       ? t(EXTENSION_PLUGIN_META[selectedExtension.plugin_id].descKey)
       : selectedExtension.description
-    : t('plugins.ext_custom_desc');
+    : selectedScripted
+      ? selectedScripted.description
+      : t('plugins.ext_custom_desc');
 
   const activeVersion = selectedExtension?.plugin_ver ?? selectedCustom?.pluginVer ?? '';
   const activeLoaded = selectedExtension
@@ -636,6 +912,9 @@ export const PluginsView: React.FC<Props> = ({
   const activeExecError = selectedPluginId ? execErrorByPlugin[selectedPluginId] : '';
   const activeExecCancelled = selectedPluginId !== null && execCancelledByPlugin[selectedPluginId];
   const activeExecResult = selectedPluginId ? lastResultByPlugin[selectedPluginId] : undefined;
+  const activeScriptedResult = selectedPluginId
+    ? lastScriptedResultById[selectedPluginId]
+    : undefined;
 
   return (
     <div className="flex flex-col gap-6" data-testid="plugins-view">
@@ -876,6 +1155,91 @@ export const PluginsView: React.FC<Props> = ({
               )}
             </section>
 
+            {isJavaSite && (
+              <section className="flex flex-col gap-2" data-testid="plugins-scripted-list">
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-muted-foreground">
+                      {t('plugins.ext_section_scripted')}
+                    </span>
+                    <span className="font-mono text-2xs text-muted-foreground">
+                      {scriptedPlugins.length}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <input
+                      ref={scriptImportInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={handleImportScriptedPlugins}
+                    />
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      title={t('plugins.ext_scripted_import')}
+                      aria-label={t('plugins.ext_scripted_import')}
+                      data-testid="plugins-scripted-import-btn"
+                      onClick={() => scriptImportInputRef.current?.click()}
+                    >
+                      <HugeiconsIcon icon={Upload01Icon} strokeWidth={2} />
+                    </Button>
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      disabled={scriptedPlugins.length === 0}
+                      title={t('plugins.ext_scripted_export')}
+                      aria-label={t('plugins.ext_scripted_export')}
+                      data-testid="plugins-scripted-export-btn"
+                      onClick={() => void handleExportScriptedPlugins()}
+                    >
+                      <HugeiconsIcon icon={Download01Icon} strokeWidth={2} />
+                    </Button>
+                  </div>
+                </div>
+                {scriptedPlugins.length === 0 ? (
+                  <div className="rounded-xl border border-border/70 bg-muted/20 p-3 text-xs text-muted-foreground">
+                    {t('plugins.ext_scripted_empty')}
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    {scriptedPlugins.map((item) => {
+                      const selectionKey = `${SCRIPTED_PLUGIN_PREFIX}${item.id}`;
+                      const isSelected = selectedPluginId === selectionKey;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          data-testid={`scripted-plugin-${item.id}`}
+                          onClick={() => setSelectedPluginId(selectionKey)}
+                          className={cn(
+                            'flex flex-col gap-1 rounded-xl border p-3 text-left transition-colors',
+                            isSelected
+                              ? 'border-primary/60 bg-primary/8'
+                              : 'border-border/70 bg-card hover:bg-muted/40'
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-xs font-semibold text-foreground">
+                              {item.name}
+                            </span>
+                            <span className="shrink-0 rounded-sm bg-muted px-2 py-1 font-mono text-3xs text-muted-foreground">
+                              {t('plugins.ext_scripted_badge')}
+                            </span>
+                          </div>
+                          <span className="truncate text-2xs text-muted-foreground">
+                            {item.description || item.id}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            )}
+
             <section className="flex flex-col gap-2" data-testid="plugins-custom-list">
               <div className="flex items-center justify-between px-1">
                 <span className="text-xs font-semibold text-muted-foreground">
@@ -943,14 +1307,23 @@ export const PluginsView: React.FC<Props> = ({
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-semibold text-foreground">{activeTitle}</h3>
                         <Badge variant="outline" className="font-mono text-2xs">
-                          {selectedPluginId}
+                          <span>{selectedScripted ? 'java.snippet' : selectedPluginId}</span>
                         </Badge>
+                        {selectedScripted?.method && (
+                          <Badge variant="outline" className="font-mono text-2xs">
+                            <span>#{selectedScripted.method}</span>
+                          </Badge>
+                        )}
                         {activeVersion && (
                           <span className="font-mono text-xs text-muted-foreground">
                             v{activeVersion}
                           </span>
                         )}
-                        {selectedExtension && !selectedExtension.supported ? (
+                        {selectedScripted ? (
+                          <Badge variant="secondary">
+                            <span>{t('plugins.ext_scripted_badge')}</span>
+                          </Badge>
+                        ) : selectedExtension && !selectedExtension.supported ? (
                           <Badge
                             variant="secondary"
                             className="bg-status-warn-subtle text-status-warn-fg"
@@ -979,7 +1352,37 @@ export const PluginsView: React.FC<Props> = ({
                       )}
                     </div>
 
-                    {!offlineCachedMode &&
+                    {selectedScripted ? (
+                      <div className="flex items-center gap-1">
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          data-testid={`edit-scripted-plugin-${selectedScripted.id}`}
+                          onClick={() => openEditScriptedModal(selectedScripted)}
+                        >
+                          <HugeiconsIcon
+                            icon={PencilEdit01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {t('plugins.ext_scripted_edit')}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="destructive-ghost"
+                          data-testid={`delete-scripted-plugin-${selectedScripted.id}`}
+                          onClick={() => setDeleteScriptedTarget(selectedScripted)}
+                        >
+                          <HugeiconsIcon
+                            icon={Delete02Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {t('plugins.ext_scripted_delete')}
+                        </Button>
+                      </div>
+                    ) : (
+                      !offlineCachedMode &&
                       !isEphemeral &&
                       activeLoaded &&
                       selectedExtension?.supported !== false && (
@@ -997,7 +1400,8 @@ export const PluginsView: React.FC<Props> = ({
                           />
                           {t('plugins.unload')}
                         </Button>
-                      )}
+                      )
+                    )}
                   </div>
 
                   <div className="border-t border-border/70 pt-3">
@@ -1014,13 +1418,15 @@ export const PluginsView: React.FC<Props> = ({
                   </div>
                 </div>
 
-                {liveRun && liveRun.pluginId === selectedPluginId && (
-                  <PluginLiveRunStatus
-                    pluginId={liveRun.pluginId}
-                    startedAtMs={liveRun.startedAtMs}
-                    onCancel={handleCancelExecute}
-                  />
-                )}
+                {liveRun &&
+                  (liveRun.pluginId === selectedPluginId ||
+                    (selectedScripted && liveRun.pluginId === selectedScripted.name)) && (
+                    <PluginLiveRunStatus
+                      pluginId={liveRun.pluginId}
+                      startedAtMs={liveRun.startedAtMs}
+                      onCancel={handleCancelExecute}
+                    />
+                  )}
 
                 {activeExecCancelled && !activeExecError && (
                   <Alert
@@ -1044,6 +1450,233 @@ export const PluginsView: React.FC<Props> = ({
                     <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
                     <AlertDescription className="text-xs">{activeExecError}</AlertDescription>
                   </Alert>
+                )}
+
+                {activeScriptedResult && (
+                  <>
+                    <div
+                      data-testid="plugin-scripted-result-card"
+                      className="flex flex-col gap-3 rounded-3xl border border-border bg-card p-4 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <HugeiconsIcon
+                            icon={
+                              activeScriptedResult.status === 'ok'
+                                ? CheckmarkCircle02Icon
+                                : AlertCircleIcon
+                            }
+                            strokeWidth={2}
+                            className={cn(
+                              'size-4',
+                              activeScriptedResult.status === 'ok'
+                                ? 'text-status-ok'
+                                : 'text-destructive'
+                            )}
+                          />
+                          <span className="font-semibold text-foreground">
+                            {t('plugins.ext_latest_result')}
+                          </span>
+                          {activeScriptedResult.data?.class_name && (
+                            <code className="font-mono text-2xs text-muted-foreground">
+                              {activeScriptedResult.data.class_name}
+                              {activeScriptedResult.data.method
+                                ? `#${activeScriptedResult.data.method}`
+                                : ''}
+                            </code>
+                          )}
+                        </div>
+                        <span className="font-mono text-2xs text-muted-foreground">
+                          cache_hit={activeScriptedResult.cache_hit ? '1' : '0'} ·{' '}
+                          {activeScriptedResult.duration_ms} ms
+                        </span>
+                      </div>
+
+                      {activeScriptedResult.data?.result !== undefined &&
+                        activeScriptedResult.data.result !== '' && (
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-2xs font-medium text-muted-foreground">
+                                {t('je.result_return_value')}
+                              </span>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                onClick={() =>
+                                  void handleCopyPlaintext(activeScriptedResult.data?.result ?? '')
+                                }
+                              >
+                                <HugeiconsIcon
+                                  icon={Copy01Icon}
+                                  strokeWidth={2}
+                                  data-icon="inline-start"
+                                />
+                                {t('je.copy_output')}
+                              </Button>
+                            </div>
+                            <ScrollArea
+                              variant="compact"
+                              className="max-h-64 rounded-md border border-border/60 bg-background"
+                              viewportClassName="p-2"
+                            >
+                              <pre
+                                data-testid="plugin-scripted-result-value"
+                                className="whitespace-pre-wrap break-all font-mono text-xs text-foreground"
+                              >
+                                {activeScriptedResult.data.result}
+                              </pre>
+                            </ScrollArea>
+                          </div>
+                        )}
+
+                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                        <div
+                          className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/70 p-2"
+                          data-testid="plugin-scripted-result-stdout"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-3xs font-medium text-muted-foreground">
+                              {t('je.result_stdout')}
+                            </span>
+                            {(activeScriptedResult.data?.stdout ??
+                              activeScriptedResult.data?.buffered_output) && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                onClick={() =>
+                                  void handleCopyPlaintext(
+                                    activeScriptedResult.data?.stdout ??
+                                      activeScriptedResult.data?.buffered_output ??
+                                      ''
+                                  )
+                                }
+                              >
+                                <HugeiconsIcon
+                                  icon={Copy01Icon}
+                                  strokeWidth={2}
+                                  data-icon="inline-start"
+                                />
+                                {t('je.copy_output')}
+                              </Button>
+                            )}
+                          </div>
+                          {(activeScriptedResult.data?.stdout ??
+                          activeScriptedResult.data?.buffered_output) ? (
+                            <ScrollArea
+                              variant="compact"
+                              className="max-h-56"
+                              viewportClassName="p-1"
+                            >
+                              <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-foreground">
+                                {activeScriptedResult.data?.stdout ??
+                                  activeScriptedResult.data?.buffered_output}
+                              </pre>
+                            </ScrollArea>
+                          ) : (
+                            <span className="font-mono text-3xs text-muted-foreground">
+                              {t('je.result_stream_empty')}
+                            </span>
+                          )}
+                        </div>
+
+                        <div
+                          className="flex flex-col gap-1 rounded-md border border-border/60 bg-background/70 p-2"
+                          data-testid="plugin-scripted-result-stderr"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-3xs font-medium text-muted-foreground">
+                              {t('je.result_stderr')}
+                            </span>
+                            {activeScriptedResult.data?.stderr && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                onClick={() =>
+                                  void handleCopyPlaintext(activeScriptedResult.data?.stderr ?? '')
+                                }
+                              >
+                                <HugeiconsIcon
+                                  icon={Copy01Icon}
+                                  strokeWidth={2}
+                                  data-icon="inline-start"
+                                />
+                                {t('je.copy_output')}
+                              </Button>
+                            )}
+                          </div>
+                          {activeScriptedResult.data?.stderr ? (
+                            <ScrollArea
+                              variant="compact"
+                              className="max-h-56"
+                              viewportClassName="p-1"
+                            >
+                              <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-destructive">
+                                {activeScriptedResult.data.stderr}
+                              </pre>
+                            </ScrollArea>
+                          ) : (
+                            <span className="font-mono text-3xs text-muted-foreground">
+                              {t('je.result_stream_empty')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {(activeScriptedResult.data?.exception_class ||
+                        activeScriptedResult.data?.stack_trace) && (
+                        <div className="flex flex-col gap-1">
+                          <span className="font-semibold text-destructive">
+                            {t('je.exception_title')}: {activeScriptedResult.data.exception_class}{' '}
+                            {activeScriptedResult.data.exception_message}
+                          </span>
+                          {activeScriptedResult.data.stack_trace && (
+                            <ScrollArea
+                              variant="compact"
+                              className="max-h-56 rounded-md bg-status-danger-subtle"
+                              viewportClassName="p-2"
+                            >
+                              <pre className="whitespace-pre-wrap break-all font-mono text-2xs text-status-danger-fg">
+                                {activeScriptedResult.data.stack_trace}
+                              </pre>
+                            </ScrollArea>
+                          )}
+                        </div>
+                      )}
+
+                      {(activeScriptedResult.data?.compile?.diagnostics?.length ?? 0) > 0 && (
+                        <div className="flex flex-col gap-1">
+                          <span className="font-semibold text-foreground">
+                            {t('je.diagnostics_title')}
+                          </span>
+                          <ul className="flex flex-col gap-1 font-mono text-2xs">
+                            {activeScriptedResult.data!.compile.diagnostics.map((d, idx) => (
+                              <li
+                                key={`${d.line}-${d.column}-${idx}`}
+                                className={cn(
+                                  'rounded-sm px-2 py-1',
+                                  d.kind === 'ERROR'
+                                    ? 'bg-status-danger-subtle text-status-danger-fg'
+                                    : 'bg-muted text-muted-foreground'
+                                )}
+                              >
+                                [{d.kind}] L{d.user_line || d.line}:{d.column} {d.message}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                    {activeScriptedResult.logs && activeScriptedResult.logs.length > 0 && (
+                      <PluginRunLogPanel
+                        logs={activeScriptedResult.logs}
+                        status={activeScriptedResult.status === 'ok' ? 'success' : 'error'}
+                        runId={activeScriptedResult.run_id}
+                      />
+                    )}
+                  </>
                 )}
 
                 {activeExecResult && (
@@ -1250,6 +1883,241 @@ export const PluginsView: React.FC<Props> = ({
             >
               {Boolean(busyKey) && <Spinner data-icon="inline-start" />}
               {t('plugins.unload')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Edit Scripted Plugin Dialog */}
+      <Dialog
+        open={Boolean(editScriptedTarget)}
+        onOpenChange={(open) => {
+          if (!open) setEditScriptedTarget(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-2xl" data-testid="plugins-edit-scripted-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('plugins.ext_scripted_edit_title')}</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleSaveEditedScripted} className="flex flex-col gap-4">
+            {editScriptError && (
+              <Alert variant="destructive">
+                <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
+                <AlertDescription>{editScriptError}</AlertDescription>
+              </Alert>
+            )}
+            <FieldGroup>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <Field>
+                  <FieldLabel htmlFor="edit-script-name">{t('je.script_plugin_name')}</FieldLabel>
+                  <Input
+                    id="edit-script-name"
+                    size="sm"
+                    value={editScriptName}
+                    onChange={(e) => {
+                      setEditScriptName(e.target.value);
+                      setEditScriptError('');
+                    }}
+                    required
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor="edit-script-method">
+                    {t('je.script_plugin_method')}
+                  </FieldLabel>
+                  <Input
+                    id="edit-script-method"
+                    size="sm"
+                    className="font-mono"
+                    value={editScriptMethod}
+                    onChange={(e) => setEditScriptMethod(e.target.value)}
+                  />
+                </Field>
+              </div>
+              <Field>
+                <FieldLabel htmlFor="edit-script-desc">{t('je.script_plugin_desc')}</FieldLabel>
+                <Input
+                  id="edit-script-desc"
+                  size="sm"
+                  value={editScriptDesc}
+                  onChange={(e) => setEditScriptDesc(e.target.value)}
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="edit-script-source">
+                  {t('plugins.ext_scripted_source_label')}
+                </FieldLabel>
+                <Textarea
+                  id="edit-script-source"
+                  rows={8}
+                  className="font-mono text-xs"
+                  value={editScriptSource}
+                  onChange={(e) => setEditScriptSource(e.target.value)}
+                  required
+                />
+              </Field>
+            </FieldGroup>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">
+                  {t('je.script_plugin_params_title')}
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() =>
+                    setEditScriptParams((prev) => [
+                      ...prev,
+                      { key: '', label: '', type: 'string', defaultValue: '', required: false },
+                    ])
+                  }
+                >
+                  <HugeiconsIcon icon={PlusSignIcon} strokeWidth={2} data-icon="inline-start" />
+                  <span>{t('je.script_plugin_add_param')}</span>
+                </Button>
+              </div>
+              {editScriptParams.length > 0 && (
+                <ScrollArea
+                  variant="compact"
+                  className="max-h-44 rounded-md border border-border/70"
+                  viewportClassName="flex flex-col gap-2 p-2"
+                >
+                  {editScriptParams.map((row, idx) => (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-1 gap-2 rounded-md border border-border/60 bg-background p-2 sm:grid-cols-[1fr_1fr_104px_1fr_auto_auto]"
+                    >
+                      <Input
+                        size="sm"
+                        className="font-mono"
+                        aria-label={t('je.script_plugin_param_key')}
+                        placeholder={t('je.script_plugin_param_key')}
+                        value={row.key}
+                        onChange={(e) => {
+                          const next = editScriptParams.slice();
+                          next[idx] = { ...row, key: e.target.value };
+                          setEditScriptParams(next);
+                        }}
+                      />
+                      <Input
+                        size="sm"
+                        aria-label={t('je.script_plugin_param_label')}
+                        placeholder={t('je.script_plugin_param_label')}
+                        value={row.label}
+                        onChange={(e) => {
+                          const next = editScriptParams.slice();
+                          next[idx] = { ...row, label: e.target.value };
+                          setEditScriptParams(next);
+                        }}
+                      />
+                      <NativeSelect
+                        size="sm"
+                        aria-label={t('je.script_plugin_param_type')}
+                        value={row.type}
+                        onChange={(e) => {
+                          const next = editScriptParams.slice();
+                          next[idx] = { ...row, type: e.target.value as PluginArgType };
+                          setEditScriptParams(next);
+                        }}
+                      >
+                        <NativeSelectOption value="string">
+                          {t('je.script_param_type_string')}
+                        </NativeSelectOption>
+                        <NativeSelectOption value="textarea">
+                          {t('je.script_param_type_textarea')}
+                        </NativeSelectOption>
+                        <NativeSelectOption value="number">
+                          {t('je.script_param_type_number')}
+                        </NativeSelectOption>
+                        <NativeSelectOption value="boolean">
+                          {t('je.script_param_type_boolean')}
+                        </NativeSelectOption>
+                      </NativeSelect>
+                      <Input
+                        size="sm"
+                        className="font-mono"
+                        aria-label={t('je.script_plugin_param_default')}
+                        placeholder={t('je.script_plugin_param_default')}
+                        value={row.defaultValue}
+                        onChange={(e) => {
+                          const next = editScriptParams.slice();
+                          next[idx] = { ...row, defaultValue: e.target.value };
+                          setEditScriptParams(next);
+                        }}
+                      />
+                      <label className="flex items-center gap-1 px-1 text-2xs text-foreground">
+                        <Checkbox
+                          checked={row.required}
+                          onCheckedChange={(checked) => {
+                            const next = editScriptParams.slice();
+                            next[idx] = { ...row, required: checked };
+                            setEditScriptParams(next);
+                          }}
+                        />
+                        <span>{t('je.script_plugin_param_required')}</span>
+                      </label>
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={t('je.script_plugin_param_remove')}
+                        onClick={() =>
+                          setEditScriptParams(editScriptParams.filter((_, i) => i !== idx))
+                        }
+                      >
+                        <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} />
+                      </Button>
+                    </div>
+                  ))}
+                </ScrollArea>
+              )}
+            </div>
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setEditScriptedTarget(null)}
+              >
+                {t('common.cancel')}
+              </Button>
+              <Button type="submit" size="sm" data-testid="plugins-edit-scripted-submit">
+                {t('common.save')}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete Scripted Plugin Confirmation */}
+      <AlertDialog
+        open={Boolean(deleteScriptedTarget)}
+        onOpenChange={(open) => {
+          if (!open) setDeleteScriptedTarget(null);
+        }}
+      >
+        <AlertDialogContent data-testid="plugins-delete-scripted-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t('plugins.ext_scripted_delete_title', {
+                name: deleteScriptedTarget?.name || '',
+              })}
+            </AlertDialogTitle>
+            <AlertDialogDescription>{t('plugins.ext_scripted_delete_desc')}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setDeleteScriptedTarget(null)}>
+              {t('common.cancel')}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              data-testid="plugins-confirm-delete-scripted-btn"
+              onClick={handleConfirmDeleteScripted}
+            >
+              {t('plugins.ext_scripted_delete')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

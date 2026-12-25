@@ -17,7 +17,12 @@
 
 `visible_when` 的每一项包含 `key`、可选的 `equals` 与 `not_equals`；同一项内为“或”，多个项之间为“且”。前端只收集当前可见字段；控制面 `normalizePluginArgs` 同样按当前可见字段应用默认值并移除隐藏字段，再执行必填、选项、布尔、数字范围与密码 UTF-8 字节长度（<= 1024 字节）校验，同时保留 `allowed_roots` / `format` 等非 schema 扩展键，因此 MCP/直调 WebAPI 也不能绕过 schema。`pluginArgsSchemaFor` 当前为 `archive.pack` 与 `net.http_download` 提供服务：`archive.pack` 的 `action` 在 `compress / list / extract` 之间切换时显示对应字段；`net.http_download` 的 `action` 在 `start / probe / status / cancel / list` 之间切换时显示 URL、目标路径、覆盖、重定向、TLS、代理、限长与校验字段。
 
-定义在 [`internal/app/plugin_args_schema.go`](../../internal/app/plugin_args_schema.go) 单点维护（`PluginArgDefinition` / `pluginArgsSchemaFor`），前端只读服务端描述，不在表单中重复类型规则。新增插件时只需为 `pluginArgsSchemaFor` 增加 schema；专用文件上传等交互仍可保留 bespoke 表单覆盖。当前 `archive.pack`、`net.http_download`、`desktop.screenshot` 与 `java.memory_dump`（v1.1.0，`info / histogram / dump`）均由声明式 schema 驱动渲染；`net.http_download` 在声明式表单之外提供专用下载工作台，覆盖任务列表、详情与操作区。
+定义在 [`internal/app/plugin_args_schema.go`](../../internal/app/plugin_args_schema.go) 单点维护（`PluginArgDefinition` / `pluginArgsSchemaFor`），前端只读服务端描述，不在表单中重复类型规则。新增插件时只需为 `pluginArgsSchemaFor` 增加 schema；专用文件上传等交互仍可保留 bespoke 表单覆盖。当前 `archive.pack`、`net.http_download`、`desktop.screenshot`、`java.shiro_key` 与 `java.memory_dump`（v1.1.0，`info / histogram / dump`）均由声明式 schema 驱动渲染；`net.http_download` 在声明式表单之外提供专用下载工作台，覆盖任务列表、详情与操作区。
+
+### 1.1 前端扩展目录去重、缓存水位与 Java 脚本插件
+
+- **去重目录归属**：[`pluginCatalog.ts`](../../frontend/src/components/plugins/pluginCatalog.ts) 维护 `WORKBENCH_PLUGIN_OWNERS`，将已拥有专属工作台的 `java.bytecode`（归属 `java_exec`）、`java.memory_dump`（归属 `java_inspector`）与 `archive.pack`（归属 `files`）从 `PluginsView` 扩展/自定义目录中去重（后端 `builtins[]` 仍保留以兼容 API/MCP）；顶部展示连接器 16 槽 LRU 缓存水位条（接近上限时高亮提示）。
+- **Java 脚本插件分组**：在 Java 站点的 `PluginsView` 左侧目录中新增本地工作区「脚本插件 (Scripted Plugins)」分组（存储于 `localStorage`，由 [`javaRecipes.ts`](../../frontend/src/lib/javaRecipes.ts) 管理持久化与 JSON 导入/导出）。操作者可在 `JavaExecView` 将任意 Java 片段及其自定义 `PluginArgDefinition[]` 保存为脚本插件，随后在 `PluginsView` 中统一通过 `PluginSchemaForm` 渲染参数并调用 `POST /api/sites/{id}/java-exec/snippet/run`（表单值传入 `params`）执行，明文回显返回值、`stdout`、`stderr` 与运行日志，并支持就地编辑与删除。
 
 ## 2. 插件运行日志与状态
 

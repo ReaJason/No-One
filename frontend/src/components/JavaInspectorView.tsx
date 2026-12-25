@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { HugeiconsIcon } from '@hugeicons/react';
-import { Activity01Icon, AlertCircleIcon } from '@hugeicons/core-free-icons';
 
 import { api, classifyError, formatErrorMessage } from '@/api';
 import { EmptyState } from '@/components/empty/EmptyState';
-import { JavaInspectorClassesPanel } from '@/components/java-inspector/JavaInspectorClassesPanel';
+import {
+  JavaInspectorClassesPanel,
+  type ClassDetailTab,
+} from '@/components/java-inspector/JavaInspectorClassesPanel';
 import { JavaInspectorHeapPanel } from '@/components/java-inspector/JavaInspectorHeapPanel';
 import { JavaInspectorHistoryDrawer } from '@/components/java-inspector/JavaInspectorHistoryDrawer';
 import {
@@ -17,7 +18,6 @@ import { JavaInspectorThreadsPanel } from '@/components/java-inspector/JavaInspe
 import { JavaInspectorTopBar } from '@/components/java-inspector/JavaInspectorTopBar';
 import { asArray, asRecord, asStr } from '@/components/java-inspector/shared';
 import { PluginLiveRunStatus } from '@/components/plugins/PluginRunLogPanel';
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,6 +28,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
+import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { pushToast } from '@/components/ui/toast';
@@ -42,9 +43,12 @@ import {
   type JavaInspectorObjectPreset,
   type ThreadStatePill,
 } from '@/lib/javaInspectorHelpers';
+import { buildReflectionCallTemplate } from '@/lib/javaRecipes';
 import { saveFileWithPicker } from '@/lib/saveFile';
 import type {
+  JavaInspectorBridgeTarget,
   JavaInspectorClassBytecodeData,
+  JavaInspectorClassDecompileData,
   JavaInspectorClassInfoData,
   JavaInspectorClassItem,
   JavaInspectorClassloaderNode,
@@ -73,9 +77,12 @@ interface Props {
   offlineCachedMode?: boolean;
   initialPanel?: JavaInspectorPanelId;
   initialAction?: string;
+  bridgeTarget?: JavaInspectorBridgeTarget | null;
   onPanelChange?: (panel: JavaInspectorPanelId, action?: string) => void;
   onCacheSummaryChange?: () => void;
   onNavigateToFiles?: (dirPath: string) => void;
+  onExecuteWithLoader?: (loaderId: string) => void;
+  onConstructCallInExec?: (payload: { source: string; loaderId?: string; method?: string }) => void;
 }
 
 function parseObjectRootsPayload(data: Record<string, unknown>): JavaInspectorObjectRootItem[] {
@@ -134,9 +141,12 @@ export const JavaInspectorView: React.FC<Props> = ({
   offlineCachedMode = false,
   initialPanel = 'classes',
   initialAction,
+  bridgeTarget,
   onPanelChange,
   onCacheSummaryChange,
   onNavigateToFiles,
+  onExecuteWithLoader,
+  onConstructCallInExec,
 }) => {
   const { t, locale } = useI18n();
   const [activeView, setActiveView] = useState<JavaInspectorPrimaryView>(() =>
@@ -168,6 +178,11 @@ export const JavaInspectorView: React.FC<Props> = ({
   const [selectedClass, setSelectedClass] = useState<JavaInspectorClassItem | null>(null);
   const [clsInfo, setClsInfo] = useState<JavaInspectorClassInfoData | null>(null);
   const [clsBytecode, setClsBytecode] = useState<JavaInspectorClassBytecodeData | null>(null);
+  const [clsDecompile, setClsDecompile] = useState<JavaInspectorClassDecompileData | null>(null);
+  const [detailTabRequest, setDetailTabRequest] = useState<{
+    tab: ClassDetailTab;
+    nonce: number;
+  } | null>(null);
   const [downloadingClass, setDownloadingClass] = useState(false);
 
   // View 2: Memory Objects state
@@ -208,6 +223,7 @@ export const JavaInspectorView: React.FC<Props> = ({
   const reqSeqRef = useRef<Record<string, number>>({});
   const autoLoadedRef = useRef<Set<string>>(new Set());
   const initialActionDoneRef = useRef(false);
+  const lastBridgeNonceRef = useRef<number>(0);
   const probeDataRef = useRef<JavaInspectorProbeData | null>(null);
   probeDataRef.current = probeData;
   const objLoaderIdRef = useRef(objLoaderId);
@@ -292,6 +308,8 @@ export const JavaInspectorView: React.FC<Props> = ({
         setClsInfo(data as JavaInspectorClassInfoData);
       } else if (env.action === 'bytecode') {
         setClsBytecode(data as unknown as JavaInspectorClassBytecodeData);
+      } else if (env.action === 'decompile') {
+        setClsDecompile(data as unknown as JavaInspectorClassDecompileData);
       }
       return;
     }
@@ -494,6 +512,7 @@ export const JavaInspectorView: React.FC<Props> = ({
       setSelectedClass(item);
       setClsInfo(null);
       setClsBytecode(null);
+      setClsDecompile(null);
       if (offlineCachedMode || !isJavaSite) return;
       const rawLoader = item.loader_id || clsLoaderId;
       const effectiveLoaderId = isBootstrapClassloaderId(rawLoader) ? '' : rawLoader.trim();
@@ -509,8 +528,47 @@ export const JavaInspectorView: React.FC<Props> = ({
     [clsLoaderId, isJavaSite, offlineCachedMode, runChannel, site.id]
   );
 
+  const handleDecompileClass = useCallback(
+    async (overrideTarget?: { class_name: string; loader_id?: string }) => {
+      const target = overrideTarget ?? selectedClass;
+      if (!target || offlineCachedMode || !isJavaSite) return;
+      const rawLoader = target.loader_id || clsLoaderId;
+      const effectiveLoaderId = isBootstrapClassloaderId(rawLoader) ? '' : rawLoader.trim();
+      await runChannel('classes_decompile', 'java.inspector.classes', () =>
+        api.decompileJavaClass(site.id, {
+          class_name: target.class_name,
+          loader_id: effectiveLoaderId || undefined,
+        })
+      );
+    },
+    [clsLoaderId, isJavaSite, offlineCachedMode, runChannel, selectedClass, site.id]
+  );
+
+  const handleDownloadDecompiledJava = useCallback(async () => {
+    if (!clsDecompile?.source_code) return;
+    const filename = sanitizeClassFilename(
+      clsDecompile.class_name || selectedClass?.class_name || 'Class'
+    ).replace(/\.class$/i, '.java');
+    const encodedSize = new TextEncoder().encode(clsDecompile.source_code).length;
+    try {
+      await saveFileWithPicker({
+        filename,
+        content: clsDecompile.source_code,
+        encoding: 'utf8',
+        contentType: 'text/x-java-source;charset=utf-8',
+      });
+      pushToast(
+        t('ji.classes_decompile_saved_java', { name: filename, size: encodedSize }),
+        'success',
+        2400
+      );
+    } catch (err) {
+      setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+    }
+  }, [clsDecompile, locale, selectedClass?.class_name, t]);
+
   const handleInspectClassName = useCallback(
-    async (className: string, loaderId?: string) => {
+    async (className: string, loaderId?: string, options?: { autoDecompile?: boolean }) => {
       const trimmed = className.trim();
       if (!trimmed) return;
       const cleanLoader = loaderId && !isBootstrapClassloaderId(loaderId) ? loaderId : '';
@@ -520,8 +578,12 @@ export const JavaInspectorView: React.FC<Props> = ({
       setSelectedClass({ class_name: trimmed, loader_id: cleanLoader || undefined });
       setClsInfo(null);
       setClsBytecode(null);
+      setClsDecompile(null);
+      if (options?.autoDecompile) {
+        setDetailTabRequest({ tab: 'decompile', nonce: Date.now() });
+      }
       if (offlineCachedMode || !isJavaSite) return;
-      await Promise.all([
+      const tasks: Promise<unknown>[] = [
         runChannel('classes_info', 'java.inspector.classes', () =>
           api.inspectJavaClasses(site.id, {
             action: 'info',
@@ -545,9 +607,15 @@ export const JavaInspectorView: React.FC<Props> = ({
             }),
           { silentError: true }
         ),
-      ]);
+      ];
+      if (options?.autoDecompile) {
+        tasks.push(
+          handleDecompileClass({ class_name: trimmed, loader_id: cleanLoader || undefined })
+        );
+      }
+      await Promise.all(tasks);
     },
-    [isJavaSite, offlineCachedMode, runChannel, selectView, site.id]
+    [handleDecompileClass, isJavaSite, offlineCachedMode, runChannel, selectView, site.id]
   );
 
   const handleFetchBytecode = useCallback(async () => {
@@ -567,6 +635,26 @@ export const JavaInspectorView: React.FC<Props> = ({
     if (!selectedClass || offlineCachedMode || !isJavaSite) return;
     setDownloadingClass(true);
     try {
+      if (
+        clsDecompile &&
+        clsDecompile.class_name === selectedClass.class_name &&
+        clsDecompile.bytes_base64
+      ) {
+        const bytes = base64ToUint8Array(clsDecompile.bytes_base64);
+        const filename = sanitizeClassFilename(clsDecompile.class_name);
+        await saveFileWithPicker({
+          filename,
+          content: clsDecompile.bytes_base64,
+          encoding: 'base64',
+          contentType: 'application/java-vm',
+        });
+        pushToast(
+          t('ji.classes_downloaded', { name: filename, size: bytes.length }),
+          'success',
+          2400
+        );
+        return;
+      }
       const rawLoader = selectedClass.loader_id || clsLoaderId;
       const effectiveLoaderId = isBootstrapClassloaderId(rawLoader) ? '' : rawLoader.trim();
       const env = await runChannel('classes_bytecode', 'java.inspector.classes', () =>
@@ -597,7 +685,17 @@ export const JavaInspectorView: React.FC<Props> = ({
     } finally {
       setDownloadingClass(false);
     }
-  }, [clsLoaderId, isJavaSite, locale, offlineCachedMode, runChannel, selectedClass, site.id, t]);
+  }, [
+    clsDecompile,
+    clsLoaderId,
+    isJavaSite,
+    locale,
+    offlineCachedMode,
+    runChannel,
+    selectedClass,
+    site.id,
+    t,
+  ]);
 
   const handleSelectLoader = useCallback(
     (node: JavaInspectorClassloaderNode | null) => {
@@ -1006,6 +1104,92 @@ export const JavaInspectorView: React.FC<Props> = ({
     [selectView]
   );
 
+  const handleConstructMethodCall = useCallback(
+    (payload: {
+      className: string;
+      methodName: string;
+      params?: string[];
+      modifiers?: string;
+      returnType?: string;
+      loaderId?: string;
+    }) => {
+      if (!onConstructCallInExec) return;
+      const cleanLoader =
+        payload.loaderId && !isBootstrapClassloaderId(payload.loaderId)
+          ? payload.loaderId
+          : undefined;
+      const source = buildReflectionCallTemplate({
+        className: payload.className,
+        methodName: payload.methodName,
+        params: payload.params,
+        modifiers: payload.modifiers,
+        returnType: payload.returnType,
+        loaderId: cleanLoader,
+      });
+      onConstructCallInExec({ source, loaderId: cleanLoader });
+    },
+    [onConstructCallInExec]
+  );
+
+  const handleConstructObjectCall = useCallback(
+    (payload: { className: string; objectPath: string; rootKind: string; loaderId?: string }) => {
+      if (!onConstructCallInExec) return;
+      const cleanLoader =
+        payload.loaderId && !isBootstrapClassloaderId(payload.loaderId)
+          ? payload.loaderId
+          : undefined;
+      const source = buildReflectionCallTemplate({
+        className: payload.className,
+        objectPath: payload.objectPath,
+        rootKind: payload.rootKind,
+        loaderId: cleanLoader,
+      });
+      onConstructCallInExec({ source, loaderId: cleanLoader });
+    },
+    [onConstructCallInExec]
+  );
+
+  // Consume cross-workbench bridge targets from JavaContainerView or sibling views
+  useEffect(() => {
+    if (!bridgeTarget || bridgeTarget.nonce === lastBridgeNonceRef.current) return;
+    lastBridgeNonceRef.current = bridgeTarget.nonce;
+    if (bridgeTarget.kind === 'decompile_class') {
+      void handleInspectClassName(bridgeTarget.className, bridgeTarget.loaderId, {
+        autoDecompile: true,
+      });
+    } else if (bridgeTarget.kind === 'inspect_object') {
+      setObjClassFilter(bridgeTarget.classFilter);
+      setObjLimits((prev) => ({ ...prev, match: 'contains' }));
+      selectView('objects');
+      if (!offlineCachedMode && isJavaSite) {
+        const hasValidRoot =
+          (objRootKind === 'classloader' && objLoaderId.trim().length > 0) ||
+          ((objRootKind === 'thread' || objRootKind === 'thread_tccl') &&
+            Number(objThreadId) > 0) ||
+          objRootKind === 'servlet_context' ||
+          objRootKind === 'spring_context';
+        if (hasValidRoot) {
+          void handleObjectsSearch({ classFilter: bridgeTarget.classFilter, match: 'contains' });
+        } else if (objRoots.length === 0) {
+          autoLoadedRef.current.add('objects');
+          void handleObjectsRoots();
+        }
+      }
+    }
+  }, [
+    bridgeTarget,
+    handleInspectClassName,
+    handleObjectsRoots,
+    handleObjectsSearch,
+    isJavaSite,
+    objLoaderId,
+    objRootKind,
+    objRoots.length,
+    objThreadId,
+    offlineCachedMode,
+    selectView,
+  ]);
+
   // Online first-screen auto-loading per view (skipped in offlineCachedMode)
   useEffect(() => {
     if (!isJavaSite || offlineCachedMode) return;
@@ -1073,16 +1257,17 @@ export const JavaInspectorView: React.FC<Props> = ({
 
   return (
     <div
-      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden"
+      className="flex h-full min-h-0 flex-1 flex-col gap-3 p-4 overflow-hidden"
       data-testid="java-inspector-view"
     >
-      {/* Top single-line runtime summary bar + 4-view segmented navigation */}
+      {/* Top single-line runtime summary bar + 4-view segmented navigation aligned with JavaWorkbenchShell */}
       <JavaInspectorTopBar
         activeView={activeView}
         onSelectView={(v) => selectView(v)}
         probeData={probeData}
         probing={Boolean(runningTasks.probe)}
         liveDisabled={liveDisabled}
+        offlineCachedMode={offlineCachedMode}
         onProbe={() => void handleProbe()}
         historyOpen={historyOpen}
         historyCount={historyEntries.length}
@@ -1090,23 +1275,34 @@ export const JavaInspectorView: React.FC<Props> = ({
         onToggleHistory={() => setHistoryOpen((prev) => !prev)}
       />
 
-      {/* Body split: active primary view + collapsible right History & Logs drawer */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <div className="flex min-w-0 flex-1 flex-col gap-3 p-4 overflow-hidden">
-          {offlineCachedMode && (
-            <Alert data-testid="ji-offline-banner">
-              <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} />
-              <AlertDescription className="text-xs">{t('ji.offline_banner')}</AlertDescription>
-            </Alert>
-          )}
+      {errorBanner && (
+        <div
+          role="alert"
+          data-testid="ji-error-banner"
+          className="flex shrink-0 items-start justify-between gap-2 rounded-lg border border-status-danger-border bg-status-danger-subtle px-3 py-2 text-xs text-status-danger-fg"
+        >
+          <span className="min-w-0 flex-1 font-mono break-all">{errorBanner}</span>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            aria-label={t('ji.dismiss_error')}
+            onClick={() => setErrorBanner(null)}
+            className="shrink-0"
+          >
+            {t('ji.dismiss_error')}
+          </Button>
+        </div>
+      )}
 
-          {errorBanner && (
-            <Alert variant="destructive" data-testid="ji-error-banner">
-              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-              <AlertDescription className="font-mono text-xs break-all">
-                {errorBanner}
-              </AlertDescription>
-            </Alert>
+      {/* Body split: active primary view + collapsible right History & Logs drawer */}
+      <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
+          {activeLiveTask && (
+            <PluginLiveRunStatus
+              pluginId={activeLiveTask.plugin}
+              startedAtMs={activeLiveTask.startedAt}
+            />
           )}
 
           {activeView === 'classes' && (
@@ -1129,6 +1325,7 @@ export const JavaInspectorView: React.FC<Props> = ({
               onSelectLoader={handleSelectLoader}
               onRefreshLoaders={() => void handleClassloadersTree()}
               onHandoffLoaderToObjects={handleHandoffLoaderToObjects}
+              onExecuteWithLoader={onExecuteWithLoader}
               clsPattern={clsPattern}
               onChangePattern={setClsPattern}
               clsMatch={clsMatch}
@@ -1147,13 +1344,19 @@ export const JavaInspectorView: React.FC<Props> = ({
               selectedClass={selectedClass}
               clsInfo={clsInfo}
               clsBytecode={clsBytecode}
+              clsDecompile={clsDecompile}
               loadingBytecode={Boolean(runningTasks.classes_bytecode)}
+              loadingDecompile={Boolean(runningTasks.classes_decompile)}
               downloadingClass={downloadingClass}
+              detailTabRequest={detailTabRequest}
               onSelectClass={(item) => void handleSelectClass(item)}
               onInspectClassName={(cn, lid) => void handleInspectClassName(cn, lid)}
               onFetchBytecode={() => void handleFetchBytecode()}
+              onDecompileClass={() => void handleDecompileClass()}
+              onDownloadDecompiledJava={() => void handleDownloadDecompiledJava()}
               onDownloadClass={() => void handleDownloadClass()}
               onSearchObjectsForClass={handleSearchObjectsForClass}
+              onConstructMethodCall={onConstructCallInExec ? handleConstructMethodCall : undefined}
             />
           )}
 
@@ -1195,6 +1398,7 @@ export const JavaInspectorView: React.FC<Props> = ({
               onInspectPath={(path) => void handleObjectsInspect(path)}
               onLazyExpandPath={(path) => void handleObjectsLazyExpand(path)}
               onInspectClassName={(cn) => void handleInspectClassName(cn)}
+              onConstructObjectCall={onConstructCallInExec ? handleConstructObjectCall : undefined}
             />
           )}
 
@@ -1253,13 +1457,6 @@ export const JavaInspectorView: React.FC<Props> = ({
               onNavigateToFiles={onNavigateToFiles}
               onInspectClassFromHistogram={(cn) => void handleInspectClassName(cn)}
               onSearchObjectsFromHistogram={handleSearchObjectsForClass}
-            />
-          )}
-
-          {activeLiveTask && (
-            <PluginLiveRunStatus
-              pluginId={activeLiveTask.plugin}
-              startedAtMs={activeLiveTask.startedAt}
             />
           )}
         </div>

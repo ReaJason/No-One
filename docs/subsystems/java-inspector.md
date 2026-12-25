@@ -2,18 +2,18 @@
 
 本页记录 `java.inspector` 拆分插件族、`java.memory_dump` v1.1.0 增强、安全遍历边界、MCP 权限与只追加历史的跨层约定。
 
-## 1. 插件族拆分与缓存策略
+## 1. 单槽宿主分层与缓存策略
 
-`java.inspector` 采用单一对外插件 ID 配合四个内部子层单文件 Java 1.5 插件，避免单个 `.class` 膨胀并隔离只读探测与重量级遍历：
+`java.inspector` 与 `java.memory_dump` 收口复用常驻单槽宿主 `java.code_exec.host` 桥接路由，减少对目标连接器 16 槽 LRU 缓存的占用，并按职责隔离只读探测与重量级遍历：
 
 | 层 / 插件 ID | 实现类 | 缓存策略 | 作用 |
 | --- | --- | --- | --- |
 | `java.inspector` (`java5-universal`) | `plugins/java_inspector/java/JavaInspectorProbePlugin.java` | `cache: false`（`ForceInline: true`） | 探测目标 JVM 版本与能力矩阵，不占用目标 16 槽 LRU 缓存 |
-| `java.inspector.threads` (`java5-threads`) | `plugins/java_inspector/java/JavaInspectorThreadsPlugin.java` | LRU 缓存 | 线程列表、调用栈/锁持有、死锁检测与受保护中断（`Thread.interrupt()`） |
-| `java.inspector.objects` (`java5-objects`) | `plugins/java_inspector/java/JavaInspectorObjectsPlugin.java` | LRU 缓存 | 安全根对象发现、防环引用图搜索与结构化路径详情检视 |
-| `java.inspector.classes` (`java5-classes`) | `plugins/java_inspector/java/JavaInspectorClassesPlugin.java` | LRU 缓存 | 已加载类 / classpath / fat-JAR 类查找、元数据与原始 `.class` 字节码导出 |
-| `java.inspector.classloaders` (`java5-classloaders`) | `plugins/java_inspector/java/JavaInspectorClassloadersPlugin.java` | LRU 缓存 | ClassLoader 层次树、URL、线程 TCCL 引用与容器 Context 引用 |
-| `java.memory_dump` v1.1.0 (`java5-universal`) | `plugins/memory_dump/java/MemoryDumpPlugin.java` | LRU 缓存（`extension` 分类） | 复用既有扩展插件，新增 `pools_json`/`gc_json` 与 `histogram`（`gcClassHistogram`），保留 `dump` |
+| `java.inspector.threads` (`java5-threads`) | `plugins/java_inspector/java/JavaInspectorThreadsPlugin.java` | 宿主分层 / LRU | 线程列表、调用栈/锁持有、死锁检测与受保护中断（`Thread.interrupt()`） |
+| `java.inspector.objects` (`java5-objects`) | `plugins/java_inspector/java/JavaInspectorObjectsPlugin.java` | 宿主分层 / LRU | 安全根对象发现、防环引用图搜索与结构化路径详情检视 |
+| `java.inspector.classes` (`java5-classes`) | `plugins/java_inspector/java/JavaInspectorClassesPlugin.java` | 宿主分层 / LRU | 已加载类 / classpath / fat-JAR 类查找、元数据、安全静态字段预览、分片 `.class` 字节码导出与控制面 CFR 在线反编译 |
+| `java.inspector.classloaders` (`java5-classloaders`) | `plugins/java_inspector/java/JavaInspectorClassloadersPlugin.java` | 宿主分层 / LRU | ClassLoader 层次树、URL、线程 TCCL 引用与容器 Context 引用 |
+| `java.memory_dump` v1.1.0 (`java5-universal`) | `plugins/memory_dump/java/MemoryDumpPlugin.java` | 宿主分层 / LRU | 堆池明细、`gcClassHistogram` 与 `dumpHeap`，在前端收口归属于 `java_inspector` 堆与内存视图 |
 
 内部子层（`java.inspector.*`）在 `ListSitePlugins` 中隐藏，禁止通过 `LoadSitePlugin` / `UnloadSitePlugin` / `ExecSitePlugin` 直接操作；调用 `UnloadSitePlugin("java.inspector")` 仅级联卸载 `java.inspector.*`，保留 `java.memory_dump`。
 
@@ -24,15 +24,21 @@
 - **JDK 9+ 强封装**：不使用 `Unsafe` 或 `--add-opens`；不可反射访问的模块字段标记 `inaccessible`，`ClassLoader.classes` 不可读时 probe 返回 `classloader_classes_readable: false`。
 - **全可见策略**：按 NoOne 约定，所有对象字段值、线程栈、类名、路径、字节码、历史记录与 MCP 响应均以明文原样保存与返回，不作脱敏或掩码。
 
-## 3. WebAPI、MCP 与 OPSEC
+## 3. WebAPI、CFR 在线反编译、MCP 与 OPSEC
 
-- **WebAPI（10 条路由）**：`POST /api/sites/{id}/java-inspector/{probe,threads,threads/interrupt,objects,classes,classloaders,heap/info,heap/histogram,heap/dump}` 及 `GET /api/sites/{id}/java-inspector/history`（支持 `panel` / `action` / `entry_id` / `include_response` / `limit`）。`/threads`、`/objects`、`/classes` 同时兼容扁平 JSON 与 `{"action":"...","args":{...}}` 嵌套格式；堆直方图返回 `classes` 与 `elapsed_ms`。
+- **WebAPI（10 条路由，不新增端点）**：`POST /api/sites/{id}/java-inspector/{probe,threads,threads/interrupt,objects,classes,classloaders,heap/info,heap/histogram,heap/dump}` 及 `GET /api/sites/{id}/java-inspector/history`（支持 `panel` / `action` / `entry_id` / `include_response` / `limit`）。
+  - `/classes` 新增 `action="decompile"`（控制面分片拉取主类及关联直接内部类字节码后调用本地 CFR 反编译，返回 `decompiler`、`source_code`、`warnings`、`inner_classes`、`bytes_base64`），`action="info"` 新增安全只读 `static_fields[]` 静态字段明文值预览。
+  - `/threads`、`/objects`、`/classes` 同时兼容扁平 JSON 与 `{"action":"...","args":{...}}` 嵌套格式；堆直方图返回 `classes` 与 `elapsed_ms`。
 - **MCP（9 个工具 / 2 个作用域）**：
-  - `inspector:read`：`inspect_java_runtime`、`inspect_java_threads`、`search_java_objects`、`search_java_classes`、`inspect_java_classloaders`、`inspect_java_heap`
+  - `inspector:read`：`inspect_java_runtime`、`inspect_java_threads`、`search_java_objects`、`search_java_classes`（支持 `action="decompile"`）、`inspect_java_classloaders`、`inspect_java_heap`
   - `inspector:manage`（高危）：`interrupt_java_thread`、`histogram_java_heap`、`dump_java_heap`（受 `allowed_roots` 约束）
 - **OPSEC 操作**：`java.inspector.read`、`java.inspector.thread_interrupt`、`java.inspector.heap_histogram`、`java.inspector.heap_dump`；前后端英文告警文本逐字节一致。
 
-## 4. 历史记录与前端工作台
+## 4. 历史记录、四视图工作台与跨页联动
 
 - 每次执行追加写入 SQLite 表 `site_java_inspector_history`（按站点裁剪，默认保留 50 条），供 `offlineCachedMode` 离线回放与 `site-nav-java-inspector-cache-count` 计数；不与 `Plugins` 历史表双写。
 - 工作台入口支持 `⌘J` / `Ctrl+J`，非 Java 站点隐藏侧边栏入口，直接访问 `?tab=java_inspector` 时展示不支持提示页。
+- 外层壳层与 `JavaWorkbenchShell` 视觉对齐，采用四视图主导航（`类与加载器` / `内存对象` / `线程与锁` / `堆与内存`）加右侧可折叠「历史与运行日志」抽屉；类详情提供 `概览`、`反编译源码 (CFR)`（行号视图、警告条、一键复制、下载 `.java`/`.class`）、`静态字段`（明文值表、一键复制与跳转对象检索）与 `字节码` 四个标签页。
+- **跨工作台联动**：
+  - 接收 `JavaContainerView` 组件行的「反编译检视类」与「检视组件对象」跳转；
+  - 向 `JavaExecView` 输出 ClassLoader 树节点的「以此加载器执行代码」（自动绑定 `parent: { kind: "loader", loader_id }`）以及类方法行/内存对象路径的「在代码执行中构造调用」。

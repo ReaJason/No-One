@@ -2360,11 +2360,36 @@ export interface JavaJNARuntimeRequest {
 
 export interface JavaJNAArgSpec {
   type: string;
-  value: string;
+  value?: unknown;
+  size?: number;
+  wide?: boolean;
+}
+
+export interface JavaJNACallOnceOutParam {
+  index: number;
+  type: string;
+  size: number;
+  value?: string;
+  bytes_base64?: string;
+  hex?: string;
+  utf8_preview?: string;
+}
+
+export interface JavaJNACallOnceData {
+  ok?: boolean;
+  library?: string;
+  symbol?: string;
+  return_type?: string;
+  return_value?: unknown;
+  last_error?: number;
+  auto_installed?: boolean;
+  out_params?: JavaJNACallOnceOutParam[];
+  [key: string]: unknown;
 }
 
 export interface JavaJNANativeRequest {
   action:
+    | 'call_once'
     | 'load_library'
     | 'get_function'
     | 'invoke'
@@ -2386,6 +2411,8 @@ export interface JavaJNANativeRequest {
   return_length?: number;
   args?: JavaJNAArgSpec[];
   capture_last_error?: boolean;
+  auto_install?: boolean;
+  staging_path?: string;
   size?: number;
   wide?: boolean;
   value?: string;
@@ -2398,6 +2425,33 @@ export interface JavaJNANativeRequest {
   data_b64?: string;
   hex?: string;
 }
+
+export type JavaExecBridgeTarget =
+  | {
+      kind: 'use_loader';
+      loaderId: string;
+      nonce: number;
+    }
+  | {
+      kind: 'construct_call';
+      source: string;
+      loaderId?: string;
+      method?: string;
+      nonce: number;
+    };
+
+export type JavaInspectorBridgeTarget =
+  | {
+      kind: 'decompile_class';
+      className: string;
+      loaderId?: string;
+      nonce: number;
+    }
+  | {
+      kind: 'inspect_object';
+      classFilter: string;
+      nonce: number;
+    };
 
 export interface JavaNativeProbeRequest {
   staging_path?: string;
@@ -3087,6 +3141,15 @@ export interface JavaInspectorClassItem {
   [key: string]: unknown;
 }
 
+export interface JavaInspectorStaticFieldItem {
+  name: string;
+  type: string;
+  modifiers: string;
+  value_preview: string;
+  is_null: boolean;
+  value_class?: string;
+}
+
 export interface JavaInspectorClassInfoData {
   class_name: string;
   package_name?: string;
@@ -3111,6 +3174,7 @@ export interface JavaInspectorClassInfoData {
   is_annotation?: boolean;
   constructors?: Array<{ modifiers?: string; params?: string[]; [key: string]: unknown }>;
   fields?: Array<{ name: string; type?: string; modifiers?: string; [key: string]: unknown }>;
+  static_fields?: JavaInspectorStaticFieldItem[];
   methods?: Array<{
     name: string;
     return_type?: string;
@@ -3119,6 +3183,25 @@ export interface JavaInspectorClassInfoData {
     [key: string]: unknown;
   }>;
   linkage_errors?: string[];
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorClassDecompileRequest {
+  class_name: string;
+  loader_id?: string;
+  max_bytes?: number;
+}
+
+export interface JavaInspectorClassDecompileData {
+  class_name: string;
+  loader_id?: string;
+  size: number;
+  sha256: string;
+  decompiler: string;
+  source_code: string;
+  warnings?: string[];
+  inner_classes?: string[];
+  bytes_base64?: string;
   [key: string]: unknown;
 }
 

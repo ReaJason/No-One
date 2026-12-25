@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
+  AlertCircleIcon,
   CheckmarkCircle02Icon,
   CodeIcon,
   CpuIcon,
@@ -75,6 +76,7 @@ interface Props {
   probeData: JavaInspectorProbeData | null;
   probing: boolean;
   liveDisabled: boolean;
+  offlineCachedMode?: boolean;
   onProbe: () => void;
   historyOpen: boolean;
   historyCount: number;
@@ -88,6 +90,7 @@ export const JavaInspectorTopBar: React.FC<Props> = ({
   probeData,
   probing,
   liveDisabled,
+  offlineCachedMode = false,
   onProbe,
   historyOpen,
   historyCount,
@@ -110,141 +113,151 @@ export const JavaInspectorTopBar: React.FC<Props> = ({
       : '';
 
   return (
-    <header className="flex shrink-0 flex-col border-b border-border bg-card">
-      {/* Row 1: Single-line runtime summary bar */}
+    <section className="flex shrink-0 flex-col gap-2 rounded-xl border border-border bg-card p-3">
+      {/* Row 1: Single-line runtime summary bar aligned with JavaWorkbenchShell */}
       <div
-        className="flex flex-wrap items-center justify-between gap-2 px-4 py-2"
+        className="flex flex-wrap items-center justify-between gap-2"
         data-testid="ji-runtime-summary"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {probeData ? (
-            <>
-              <Badge variant="outline" className="font-mono text-2xs">
-                <span>{probeData.java_version || '-'}</span>
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <h2 className="shrink-0 text-sm font-semibold text-foreground">{t('ji.title')}</h2>
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
+            {probeData ? (
+              <>
+                <Badge variant="secondary" className="font-mono text-2xs">
+                  <span className="truncate">{probeData.java_version || '-'}</span>
+                </Badge>
+                {probeData.pid && (
+                  <Badge variant="outline" className="font-mono text-2xs">
+                    <span className="truncate">{`PID ${probeData.pid}`}</span>
+                  </Badge>
+                )}
+                {probeData.uptime_ms !== undefined && (
+                  <Badge variant="outline" className="font-mono text-2xs">
+                    <span className="truncate">{`up ${formatUptimeMs(probeData.uptime_ms)}`}</span>
+                  </Badge>
+                )}
+                {probeData.os_name && (
+                  <Badge variant="outline" className="font-mono text-2xs">
+                    <span className="truncate">
+                      {`${probeData.os_name}${probeData.os_arch ? `/${probeData.os_arch}` : ''}`}
+                    </span>
+                  </Badge>
+                )}
+              </>
+            ) : (
+              <Badge variant="outline" className="text-2xs">
+                <span className="truncate">{probing ? t('ji.probing') : t('ji.probe_empty')}</span>
               </Badge>
-              {probeData.pid && (
-                <span className="font-mono text-2xs text-muted-foreground">
-                  {`PID ${probeData.pid}`}
-                </span>
-              )}
-              {probeData.uptime_ms !== undefined && (
-                <span className="font-mono text-2xs text-muted-foreground">
-                  {`up ${formatUptimeMs(probeData.uptime_ms)}`}
-                </span>
-              )}
-              <Popover>
-                <PopoverTrigger
-                  render={
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      data-testid="ji-capabilities-trigger"
-                    />
-                  }
-                >
-                  <HugeiconsIcon
-                    icon={
-                      capSummary.ready === capSummary.total
-                        ? CheckmarkCircle02Icon
-                        : InformationCircleIcon
-                    }
-                    strokeWidth={2}
-                    data-icon="inline-start"
-                  />
-                  <span>
-                    {t('ji.capabilities_pill', {
-                      ready: capSummary.ready,
-                      total: capSummary.total,
-                    })}
-                  </span>
-                </PopoverTrigger>
-                <PopoverContent
-                  align="start"
-                  size="sm"
-                  className="w-96"
-                  data-testid="ji-capabilities-popover"
-                >
-                  <div className="flex flex-col gap-3">
-                    <div className="flex flex-col gap-1 border-b border-border pb-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-foreground">
-                          {t('ji.capabilities_title')}
-                        </span>
-                        <Badge
-                          variant={capSummary.ready === capSummary.total ? 'success' : 'secondary'}
-                          className="font-mono text-3xs"
-                        >
-                          <span>
-                            {capSummary.ready}/{capSummary.total}
-                          </span>
-                        </Badge>
-                      </div>
-                      {(vmName || vmVendor) && (
-                        <div className="font-mono text-3xs text-muted-foreground break-all">
-                          {[vmName, vmVendor].filter(Boolean).join(' · ')}
-                        </div>
-                      )}
-                      {startTimeDisplay && (
-                        <div className="font-mono text-3xs text-muted-foreground">
-                          {startTimeDisplay}
-                        </div>
-                      )}
-                    </div>
-                    <ScrollArea variant="compact" className="max-h-72" viewportClassName="pe-2">
-                      <div className="flex flex-col gap-2">
-                        {capSummary.items.map((item) => {
-                          const meta = CAPABILITY_I18N[item.key];
-                          const statusLabel = item.inverted
-                            ? item.ok
-                              ? t('ji.capabilities_unrestricted')
-                              : t('ji.capabilities_restricted')
-                            : item.ok
-                              ? t('ji.capabilities_ok')
-                              : t('ji.capabilities_unavailable');
-                          return (
-                            <div
-                              key={item.key}
-                              className="flex items-start justify-between gap-2 rounded-md border border-border/60 bg-background p-2"
-                            >
-                              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                                <span className="text-2xs font-medium text-foreground">
-                                  {t(meta.labelKey)}
-                                </span>
-                                <span className="text-3xs text-muted-foreground">
-                                  {t(meta.descKey)}
-                                </span>
-                              </div>
-                              <Badge
-                                variant={
-                                  item.ok ? 'success' : item.inverted ? 'warning' : 'secondary'
-                                }
-                                className="text-3xs"
-                              >
-                                <HugeiconsIcon
-                                  icon={item.ok ? CheckmarkCircle02Icon : ShieldAlertIcon}
-                                  strokeWidth={2}
-                                />
-                                <span>{statusLabel}</span>
-                              </Badge>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </ScrollArea>
-                  </div>
-                </PopoverContent>
-              </Popover>
-            </>
-          ) : (
-            <span className="flex items-center gap-2 text-2xs text-muted-foreground">
-              {probing && <Spinner className="size-3" />}
-              <span>{probing ? t('ji.probing') : t('ji.probe_empty')}</span>
-            </span>
-          )}
+            )}
+          </div>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <Popover>
+            <PopoverTrigger
+              render={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="ji-capabilities-trigger"
+                />
+              }
+            >
+              <HugeiconsIcon
+                icon={
+                  probeData && capSummary.ready === capSummary.total
+                    ? CheckmarkCircle02Icon
+                    : InformationCircleIcon
+                }
+                strokeWidth={2}
+                data-icon="inline-start"
+              />
+              <span>
+                {probeData
+                  ? t('ji.capabilities_pill', {
+                      ready: capSummary.ready,
+                      total: capSummary.total,
+                    })
+                  : t('ji.capabilities_title')}
+              </span>
+            </PopoverTrigger>
+            <PopoverContent
+              align="end"
+              size="sm"
+              className="w-96 max-w-screen"
+              data-testid="ji-capabilities-popover"
+            >
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-1 border-b border-border pb-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-foreground">
+                      {t('ji.capabilities_title')}
+                    </span>
+                    <Badge
+                      variant={capSummary.ready === capSummary.total ? 'success' : 'secondary'}
+                      className="font-mono text-3xs"
+                    >
+                      <span>
+                        {capSummary.ready}/{capSummary.total}
+                      </span>
+                    </Badge>
+                  </div>
+                  {(vmName || vmVendor) && (
+                    <div className="font-mono text-3xs text-muted-foreground break-all">
+                      {[vmName, vmVendor].filter(Boolean).join(' · ')}
+                    </div>
+                  )}
+                  {startTimeDisplay && (
+                    <div className="font-mono text-3xs text-muted-foreground">
+                      {startTimeDisplay}
+                    </div>
+                  )}
+                </div>
+                <ScrollArea
+                  variant="compact"
+                  className="max-h-72"
+                  viewportClassName="flex flex-col gap-2 p-1"
+                >
+                  {capSummary.items.map((item) => {
+                    const meta = CAPABILITY_I18N[item.key];
+                    const statusLabel = item.inverted
+                      ? item.ok
+                        ? t('ji.capabilities_unrestricted')
+                        : t('ji.capabilities_restricted')
+                      : item.ok
+                        ? t('ji.capabilities_ok')
+                        : t('ji.capabilities_unavailable');
+                    return (
+                      <div
+                        key={item.key}
+                        className="flex items-start justify-between gap-2 rounded-md border border-border/60 bg-background p-2"
+                      >
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <span className="text-2xs font-medium text-foreground">
+                            {t(meta.labelKey)}
+                          </span>
+                          <span className="text-3xs text-muted-foreground">{t(meta.descKey)}</span>
+                        </div>
+                        <Badge
+                          variant={item.ok ? 'success' : item.inverted ? 'warning' : 'secondary'}
+                          className="text-3xs"
+                        >
+                          <HugeiconsIcon
+                            icon={item.ok ? CheckmarkCircle02Icon : ShieldAlertIcon}
+                            strokeWidth={2}
+                          />
+                          <span>{statusLabel}</span>
+                        </Badge>
+                      </div>
+                    );
+                  })}
+                </ScrollArea>
+              </div>
+            </PopoverContent>
+          </Popover>
+
           <Button
             type="button"
             size="sm"
@@ -254,34 +267,36 @@ export const JavaInspectorTopBar: React.FC<Props> = ({
             onClick={onProbe}
           >
             {probing ? (
-              <Spinner className="size-3" />
+              <Spinner data-icon="inline-start" />
             ) : (
               <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
             )}
             <span>{probing ? t('ji.probing') : t('ji.probe_btn')}</span>
           </Button>
+
           <Button
             type="button"
             size="sm"
             variant={historyOpen ? 'secondary' : 'outline'}
+            aria-expanded={historyOpen}
             data-testid="ji-history-drawer-btn"
             onClick={onToggleHistory}
           >
             {isRunning ? (
-              <Spinner className="size-3" />
+              <Spinner data-icon="inline-start" />
             ) : (
               <HugeiconsIcon icon={HistoryIcon} strokeWidth={2} data-icon="inline-start" />
             )}
             <span>{t('ji.history_title')}</span>
             <Badge variant="secondary" className="font-mono text-3xs">
-              <span>{historyCount}</span>
+              <span className="truncate">{historyCount}</span>
             </Badge>
           </Button>
         </div>
       </div>
 
       {/* Row 2: 4-view primary segmented navigation */}
-      <div className="flex items-center justify-between gap-2 border-t border-border/60 px-4 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
         <SegmentedControl
           size="sm"
           value={activeView}
@@ -297,6 +312,7 @@ export const JavaInspectorTopBar: React.FC<Props> = ({
               key={item.id}
               value={item.id}
               data-testid={`java-inspector-nav-${item.id}`}
+              aria-current={activeView === item.id ? 'page' : undefined}
             >
               <HugeiconsIcon icon={item.icon} strokeWidth={2} />
               <span>{t(item.labelKey)}</span>
@@ -304,6 +320,16 @@ export const JavaInspectorTopBar: React.FC<Props> = ({
           ))}
         </SegmentedControl>
       </div>
-    </header>
+
+      {offlineCachedMode && (
+        <div
+          data-testid="ji-offline-banner"
+          className="flex items-center gap-2 rounded-md border border-status-warn-border bg-status-warn-subtle px-3 py-2 text-xs text-status-warn-fg"
+        >
+          <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} className="size-4 shrink-0" />
+          <span>{t('ji.offline_banner')}</span>
+        </div>
+      )}
+    </section>
   );
 };

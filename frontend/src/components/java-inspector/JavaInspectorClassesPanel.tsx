@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
+  Alert02Icon,
   ArrowDown01Icon,
   ArrowRight01Icon,
   Cancel01Icon,
@@ -10,6 +11,7 @@ import {
   Layers01Icon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
+  PlayIcon,
   RefreshIcon,
   Search01Icon,
 } from '@hugeicons/core-free-icons';
@@ -44,13 +46,17 @@ import {
 } from '@/lib/javaInspectorHelpers';
 import type {
   JavaInspectorClassBytecodeData,
+  JavaInspectorClassDecompileData,
   JavaInspectorClassInfoData,
   JavaInspectorClassItem,
   JavaInspectorClassloaderNode,
   JavaInspectorClassloadersTreeData,
+  JavaInspectorStaticFieldItem,
 } from '@/types';
 
 import { asArray, asRecord, asStr, formatContextRef, simpleClassName } from './shared';
+
+export type ClassDetailTab = 'overview' | 'bytecode' | 'decompile' | 'statics';
 
 interface Props {
   siteId: string;
@@ -64,6 +70,7 @@ interface Props {
   onSelectLoader: (node: JavaInspectorClassloaderNode | null) => void;
   onRefreshLoaders: () => void;
   onHandoffLoaderToObjects: (loaderId: string) => void;
+  onExecuteWithLoader?: (loaderId: string) => void;
 
   clsPattern: string;
   onChangePattern: (val: string) => void;
@@ -79,14 +86,39 @@ interface Props {
   selectedClass: JavaInspectorClassItem | null;
   clsInfo: JavaInspectorClassInfoData | null;
   clsBytecode: JavaInspectorClassBytecodeData | null;
+  clsDecompile: JavaInspectorClassDecompileData | null;
   loadingBytecode: boolean;
+  loadingDecompile: boolean;
   downloadingClass: boolean;
+  detailTabRequest?: { tab: ClassDetailTab; nonce: number } | null;
   onSelectClass: (item: JavaInspectorClassItem) => void;
   onInspectClassName: (className: string, loaderId?: string) => void;
   onFetchBytecode: () => void;
+  onDecompileClass: () => void;
+  onDownloadDecompiledJava: () => void;
   onDownloadClass: () => void;
   onSearchObjectsForClass: (className: string) => void;
+  onConstructMethodCall?: (payload: {
+    className: string;
+    methodName: string;
+    params?: string[];
+    modifiers?: string;
+    returnType?: string;
+    loaderId?: string;
+  }) => void;
 }
+
+const SIMPLE_VALUE_CLASSES = new Set([
+  'java.lang.String',
+  'java.lang.Integer',
+  'java.lang.Long',
+  'java.lang.Boolean',
+  'java.lang.Short',
+  'java.lang.Byte',
+  'java.lang.Double',
+  'java.lang.Float',
+  'java.lang.Character',
+]);
 
 export const JavaInspectorClassesPanel: React.FC<Props> = ({
   siteId,
@@ -100,6 +132,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
   onSelectLoader,
   onRefreshLoaders,
   onHandoffLoaderToObjects,
+  onExecuteWithLoader,
   clsPattern,
   onChangePattern,
   clsMatch,
@@ -113,20 +146,30 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
   selectedClass,
   clsInfo,
   clsBytecode,
+  clsDecompile,
   loadingBytecode,
+  loadingDecompile,
   downloadingClass,
+  detailTabRequest,
   onSelectClass,
   onInspectClassName,
   onFetchBytecode,
+  onDecompileClass,
+  onDownloadDecompiledJava,
   onDownloadClass,
   onSearchObjectsForClass,
+  onConstructMethodCall,
 }) => {
   const { t } = useI18n();
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [loaderFilter, setLoaderFilter] = useState('');
-  const [detailTab, setDetailTab] = useState<'overview' | 'bytecode' | 'decompile' | 'statics'>(
-    'overview'
-  );
+  const [detailTab, setDetailTab] = useState<ClassDetailTab>('overview');
+
+  useEffect(() => {
+    if (detailTabRequest) {
+      setDetailTab(detailTabRequest.tab);
+    }
+  }, [detailTabRequest]);
 
   const filteredRoots = useMemo(
     () =>
@@ -170,11 +213,55 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
     }
   }, [clsBytecode?.bytes_base64]);
 
-  const staticFields = useMemo(
-    () =>
-      (clsInfo?.fields ?? []).filter((f) => (f.modifiers || '').split(/\s+/).includes('static')),
-    [clsInfo?.fields]
-  );
+  const activeDecompile = useMemo(() => {
+    if (!selectedClass || !clsDecompile) return null;
+    if (clsDecompile.class_name !== selectedClass.class_name) return null;
+    return clsDecompile;
+  }, [clsDecompile, selectedClass]);
+
+  const decompiledLines = useMemo(() => {
+    if (!activeDecompile?.source_code) return [];
+    return activeDecompile.source_code.replace(/\r\n/g, '\n').split('\n');
+  }, [activeDecompile?.source_code]);
+
+  const staticFieldRows = useMemo<JavaInspectorStaticFieldItem[]>(() => {
+    if (Array.isArray(clsInfo?.static_fields)) {
+      return clsInfo.static_fields;
+    }
+    return (clsInfo?.fields ?? [])
+      .filter((f) => (f.modifiers || '').split(/\s+/).includes('static'))
+      .map((f) => ({
+        name: f.name,
+        type: f.type || '-',
+        modifiers: f.modifiers || 'static',
+        value_preview: '-',
+        is_null: false,
+      }));
+  }, [clsInfo?.fields, clsInfo?.static_fields]);
+
+  const bytecodeUnavailable = asRecord(clsInfo).bytecode_available === false;
+
+  const handleDetailTabChange = (nextVal: string) => {
+    if (
+      nextVal !== 'overview' &&
+      nextVal !== 'bytecode' &&
+      nextVal !== 'decompile' &&
+      nextVal !== 'statics'
+    ) {
+      return;
+    }
+    setDetailTab(nextVal);
+    if (
+      nextVal === 'decompile' &&
+      selectedClass &&
+      !liveDisabled &&
+      !loadingDecompile &&
+      !bytecodeUnavailable &&
+      activeDecompile === null
+    ) {
+      onDecompileClass();
+    }
+  };
 
   const handleCopy = async (text: string) => {
     if (!text) return;
@@ -209,7 +296,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
     <div className="flex min-h-0 flex-1 gap-3 overflow-hidden" data-testid="ji-panel-classes">
       {/* Left pane: Collapsible ClassLoader hierarchy tree */}
       {treeCollapsed ? (
-        <div className="flex shrink-0 flex-col items-center gap-1 rounded-lg border border-border bg-card p-2">
+        <div className="flex shrink-0 flex-col items-center gap-1 rounded-xl border border-border bg-card p-2">
           <Button
             type="button"
             size="icon-sm"
@@ -228,7 +315,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
         </div>
       ) : (
         <aside
-          className="flex w-72 shrink-0 flex-col gap-2 rounded-lg border border-border bg-card p-3 overflow-hidden"
+          className="flex w-72 shrink-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 overflow-hidden"
           data-testid="ji-cl-tree-pane"
         >
           <div className="flex items-center justify-between gap-2">
@@ -307,6 +394,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                 const isSelected =
                   selectedLoader?.loader_id === node.loader_id ||
                   (!selectedLoader && clsLoaderId === node.loader_id);
+                const isBootstrap = isBootstrapClassloaderId(node.loader_id);
                 const ctxCount = node.context_refs?.length ?? 0;
                 const firstCtx = ctxCount > 0 ? formatContextRef(node.context_refs![0]) : '';
                 const hasJar =
@@ -329,7 +417,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                       isSelected && 'bg-muted/80 ring-1 ring-border'
                     )}
                   >
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-start gap-1">
                       {row.hasChildren ? (
                         <button
                           type="button"
@@ -385,6 +473,23 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                           </span>
                         </div>
                       </button>
+                      {!isBootstrap && onExecuteWithLoader && (
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          className="shrink-0"
+                          title={t('ji.cl_exec_with_loader')}
+                          aria-label={t('ji.cl_exec_with_loader')}
+                          data-testid={`ji-cl-row-exec-${node.loader_id}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onExecuteWithLoader(node.loader_id);
+                          }}
+                        >
+                          <HugeiconsIcon icon={PlayIcon} strokeWidth={2} />
+                        </Button>
+                      )}
                     </div>
                   </div>
                 );
@@ -420,16 +525,29 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                   </Button>
                 </div>
                 {!isBootstrapClassloaderId(selectedLoader.loader_id) && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    className="self-start"
-                    data-testid="ji-cl-handoff-objects"
-                    onClick={() => onHandoffLoaderToObjects(selectedLoader.loader_id)}
-                  >
-                    <span>{t('ji.cl_handoff_objects')}</span>
-                  </Button>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-testid="ji-cl-handoff-objects"
+                      onClick={() => onHandoffLoaderToObjects(selectedLoader.loader_id)}
+                    >
+                      <span>{t('ji.cl_handoff_objects')}</span>
+                    </Button>
+                    {onExecuteWithLoader && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="secondary"
+                        data-testid="ji-cl-exec-with-loader"
+                        onClick={() => onExecuteWithLoader(selectedLoader.loader_id)}
+                      >
+                        <HugeiconsIcon icon={PlayIcon} strokeWidth={2} data-icon="inline-start" />
+                        <span>{t('ji.cl_exec_with_loader')}</span>
+                      </Button>
+                    )}
+                  </div>
                 )}
                 <ScrollArea variant="compact" className="max-h-36" viewportClassName="pe-2">
                   <div className="flex flex-col gap-1 font-mono">
@@ -484,7 +602,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
 
       {/* Center pane: Class search bar + results table */}
       <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-hidden">
-        <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3">
+        <div className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3">
           <div className="flex flex-wrap items-center gap-2">
             <SegmentedControl
               size="sm"
@@ -586,7 +704,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
 
         <ScrollArea
           orientation="both"
-          className="min-h-0 min-w-0 flex-1 rounded-lg border border-border bg-card"
+          className="min-h-0 min-w-0 flex-1 rounded-xl border border-border bg-card"
           viewportRef={classVirtual.viewportCallbackRef}
           viewportClassName="pe-4 pb-4"
         >
@@ -645,9 +763,9 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
         </ScrollArea>
       </div>
 
-      {/* Right pane: Class details with Stage 3 reserved tabs */}
+      {/* Right pane: Class details with CFR Decompile & Live Static Fields */}
       <div
-        className="flex w-96 shrink-0 flex-col gap-3 rounded-lg border border-border bg-card p-4 overflow-hidden"
+        className="flex w-96 shrink-0 flex-col gap-3 rounded-xl border border-border bg-card p-4 overflow-hidden xl:w-[460px]"
         data-testid="ji-class-detail"
       >
         {selectedClass ? (
@@ -673,11 +791,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                   size="xs"
                   variant="outline"
                   data-testid="ji-class-download-btn"
-                  disabled={
-                    liveDisabled ||
-                    downloadingClass ||
-                    asRecord(clsInfo).bytecode_available === false
-                  }
+                  disabled={liveDisabled || downloadingClass || bytecodeUnavailable}
                   onClick={onDownloadClass}
                 >
                   <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
@@ -700,25 +814,21 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
 
             <Tabs
               value={detailTab}
-              onValueChange={(v) => {
-                if (v === 'overview' || v === 'bytecode' || v === 'decompile' || v === 'statics') {
-                  setDetailTab(v);
-                }
-              }}
+              onValueChange={handleDetailTabChange}
               className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
             >
               <TabsList size="sm" className="w-full">
                 <TabsTrigger value="overview" data-testid="ji-class-tab-overview">
                   <span>{t('ji.classes_tab_overview')}</span>
                 </TabsTrigger>
-                <TabsTrigger value="bytecode" data-testid="ji-class-tab-bytecode">
-                  <span>{t('ji.classes_tab_bytecode')}</span>
-                </TabsTrigger>
                 <TabsTrigger value="decompile" data-testid="ji-class-tab-decompile">
-                  <span>{t('ji.classes_tab_decompile')}</span>
+                  <span>{t('ji.classes_tab_decompile_cfr')}</span>
                 </TabsTrigger>
                 <TabsTrigger value="statics" data-testid="ji-class-tab-statics">
                   <span>{t('ji.classes_tab_statics')}</span>
+                </TabsTrigger>
+                <TabsTrigger value="bytecode" data-testid="ji-class-tab-bytecode">
+                  <span>{t('ji.classes_tab_bytecode')}</span>
                 </TabsTrigger>
               </TabsList>
 
@@ -822,9 +932,37 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                       </div>
                       <div className="flex flex-col gap-1 font-mono">
                         {(clsInfo.methods ?? []).map((m, i) => (
-                          <div key={i} className="break-all text-foreground">
-                            {m.modifiers ? `${m.modifiers} ` : ''}
-                            {m.return_type} {m.name}({(m.params ?? []).join(', ')})
+                          <div
+                            key={i}
+                            className="flex items-start justify-between gap-1 rounded-sm px-1 py-1 hover:bg-muted/50"
+                          >
+                            <span className="min-w-0 flex-1 break-all text-foreground">
+                              {m.modifiers ? `${m.modifiers} ` : ''}
+                              {m.return_type} {m.name}({(m.params ?? []).join(', ')})
+                            </span>
+                            {onConstructMethodCall && (
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost"
+                                className="shrink-0"
+                                title={t('ji.classes_construct_call')}
+                                aria-label={t('ji.classes_construct_call')}
+                                data-testid={`ji-method-construct-call-${m.name}`}
+                                onClick={() =>
+                                  onConstructMethodCall({
+                                    className: clsInfo.class_name,
+                                    methodName: m.name,
+                                    params: m.params,
+                                    modifiers: m.modifiers,
+                                    returnType: m.return_type,
+                                    loaderId: clsInfo.loader_id || selectedClass.loader_id,
+                                  })
+                                }
+                              >
+                                <HugeiconsIcon icon={CodeIcon} strokeWidth={2} />
+                              </Button>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -833,6 +971,268 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                     <p className="text-xs text-muted-foreground">{t('ji.classes_detail_empty')}</p>
                   )}
                 </ScrollArea>
+              </TabsContent>
+
+              <TabsContent
+                value="decompile"
+                className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
+                data-testid="ji-class-decompile-panel"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={activeDecompile ? 'outline' : 'default'}
+                      data-testid="ji-class-decompile-run-btn"
+                      disabled={liveDisabled || loadingDecompile || bytecodeUnavailable}
+                      onClick={onDecompileClass}
+                    >
+                      {loadingDecompile ? (
+                        <Spinner data-icon="inline-start" />
+                      ) : (
+                        <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
+                      )}
+                      <span>
+                        {activeDecompile
+                          ? t('ji.classes_decompile_rerun')
+                          : t('ji.classes_decompile_run')}
+                      </span>
+                    </Button>
+                    {activeDecompile?.source_code && (
+                      <>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          data-testid="ji-class-decompile-copy-btn"
+                          onClick={() => void handleCopy(activeDecompile.source_code)}
+                        >
+                          <HugeiconsIcon
+                            icon={Copy01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          <span>{t('ji.classes_decompile_copy')}</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          data-testid="ji-class-decompile-download-java-btn"
+                          onClick={onDownloadDecompiledJava}
+                        >
+                          <HugeiconsIcon
+                            icon={Download01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          <span>{t('ji.classes_decompile_download_java')}</span>
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-testid="ji-class-decompile-download-class-btn"
+                      disabled={liveDisabled || downloadingClass || bytecodeUnavailable}
+                      onClick={onDownloadClass}
+                    >
+                      <HugeiconsIcon
+                        icon={Download01Icon}
+                        strokeWidth={2}
+                        data-icon="inline-start"
+                      />
+                      <span>{t('ji.classes_download')}</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {activeDecompile && (
+                  <div className="flex flex-wrap items-center gap-1 text-3xs">
+                    <Badge variant="secondary" className="font-mono text-3xs">
+                      <span className="truncate">{activeDecompile.decompiler || 'CFR'}</span>
+                    </Badge>
+                    {activeDecompile.size > 0 && (
+                      <Badge variant="outline" className="font-mono text-3xs">
+                        <span>{activeDecompile.size} B</span>
+                      </Badge>
+                    )}
+                    {activeDecompile.sha256 && (
+                      <Badge variant="outline" className="font-mono text-3xs">
+                        <span className="truncate">{activeDecompile.sha256.slice(0, 12)}</span>
+                      </Badge>
+                    )}
+                    {(activeDecompile.inner_classes?.length ?? 0) > 0 && (
+                      <Badge variant="info" className="font-mono text-3xs">
+                        <span>
+                          {t('ji.classes_decompile_inner_classes', {
+                            count: activeDecompile.inner_classes!.length,
+                          })}
+                        </span>
+                      </Badge>
+                    )}
+                  </div>
+                )}
+
+                {activeDecompile?.warnings && activeDecompile.warnings.length > 0 && (
+                  <div
+                    data-testid="ji-class-decompile-warnings"
+                    className="flex flex-col gap-1 rounded-md border border-status-warn-border bg-status-warn-subtle p-2 text-2xs text-status-warn-fg"
+                  >
+                    <div className="flex items-center gap-1 font-semibold">
+                      <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="size-3" />
+                      <span>{t('ji.classes_decompile_warnings')}</span>
+                    </div>
+                    {activeDecompile.warnings.map((w, idx) => (
+                      <div key={idx} className="font-mono text-3xs break-words">
+                        {w}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {bytecodeUnavailable ? (
+                  <p className="text-2xs text-muted-foreground">
+                    {t('ji.classes_decompile_unavailable')}
+                  </p>
+                ) : loadingDecompile && !activeDecompile ? (
+                  <div className="flex items-center gap-2 rounded-md border border-border bg-muted/20 p-4 text-xs text-muted-foreground">
+                    <Spinner className="size-4" />
+                    <span>{t('ji.classes_decompile_loading')}</span>
+                  </div>
+                ) : activeDecompile && decompiledLines.length > 0 ? (
+                  <ScrollArea
+                    orientation="both"
+                    className="min-h-0 flex-1 rounded-md border border-border bg-background"
+                    viewportClassName="p-4"
+                  >
+                    <div
+                      className="flex flex-col font-mono text-2xs leading-relaxed"
+                      data-testid="ji-class-decompile-source"
+                    >
+                      {decompiledLines.map((line, idx) => (
+                        <div key={idx} className="flex items-start gap-3">
+                          <span
+                            aria-hidden="true"
+                            className="w-8 shrink-0 text-right font-mono tabular-nums text-muted-foreground/70 select-none"
+                          >
+                            {idx + 1}
+                          </span>
+                          <span className="whitespace-pre text-foreground">
+                            {line.length > 0 ? line : ' '}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </ScrollArea>
+                ) : (
+                  <p className="text-2xs text-muted-foreground">
+                    {t('ji.classes_decompile_empty')}
+                  </p>
+                )}
+              </TabsContent>
+
+              <TabsContent
+                value="statics"
+                className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
+                data-testid="ji-class-statics-panel"
+              >
+                <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+                  <span className="font-mono">
+                    {t('ji.classes_statics_count', { count: staticFieldRows.length })}
+                  </span>
+                </div>
+
+                {staticFieldRows.length === 0 ? (
+                  <p className="text-2xs text-muted-foreground">{t('ji.classes_statics_none')}</p>
+                ) : (
+                  <ScrollArea
+                    orientation="both"
+                    className="min-h-0 flex-1 rounded-md border border-border bg-background"
+                    viewportClassName="pe-4 pb-4"
+                  >
+                    <Table containerClassName="overflow-visible" className="min-w-[440px]">
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>{t('ji.classes_statics_col_name')}</TableHead>
+                          <TableHead>{t('ji.classes_statics_col_type')}</TableHead>
+                          <TableHead>{t('ji.classes_statics_col_modifiers')}</TableHead>
+                          <TableHead>{t('ji.classes_statics_col_value')}</TableHead>
+                          <TableHead align="end">{t('ji.classes_statics_col_actions')}</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {staticFieldRows.map((sf, idx) => {
+                          const targetSearchClass =
+                            sf.value_class && !SIMPLE_VALUE_CLASSES.has(sf.value_class)
+                              ? sf.value_class
+                              : selectedClass.class_name;
+                          return (
+                            <TableRow
+                              key={`${sf.name}:${idx}`}
+                              data-testid={`ji-static-field-row-${sf.name}`}
+                            >
+                              <TableCell className="align-top font-mono text-2xs font-medium break-all text-foreground">
+                                {sf.name}
+                              </TableCell>
+                              <TableCell className="align-top font-mono text-3xs break-all text-muted-foreground">
+                                {sf.type}
+                              </TableCell>
+                              <TableCell className="align-top font-mono text-3xs text-muted-foreground">
+                                {sf.modifiers || 'static'}
+                              </TableCell>
+                              <TableCell className="align-top font-mono text-2xs break-all text-foreground">
+                                {sf.is_null ? (
+                                  <Badge variant="outline" className="font-mono text-3xs">
+                                    <span>{t('ji.classes_statics_null')}</span>
+                                  </Badge>
+                                ) : (
+                                  <div className="flex flex-col gap-1">
+                                    <span>{sf.value_preview}</span>
+                                    {sf.value_class && sf.value_class !== sf.type && (
+                                      <span className="text-3xs text-muted-foreground">
+                                        {sf.value_class}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </TableCell>
+                              <TableCell align="end" className="align-top whitespace-nowrap">
+                                <div className="flex items-center justify-end gap-1">
+                                  <Button
+                                    type="button"
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    title={t('ji.copy_value')}
+                                    aria-label={t('ji.copy_value')}
+                                    onClick={() =>
+                                      void handleCopy(sf.is_null ? 'null' : sf.value_preview)
+                                    }
+                                  >
+                                    <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="icon-xs"
+                                    variant="ghost"
+                                    title={t('ji.classes_statics_search_objects')}
+                                    aria-label={t('ji.classes_statics_search_objects')}
+                                    data-testid={`ji-static-field-search-${sf.name}`}
+                                    onClick={() => onSearchObjectsForClass(targetSearchClass)}
+                                  >
+                                    <HugeiconsIcon icon={Search01Icon} strokeWidth={2} />
+                                  </Button>
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          );
+                        })}
+                      </TableBody>
+                    </Table>
+                  </ScrollArea>
+                )}
               </TabsContent>
 
               <TabsContent
@@ -847,11 +1247,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                         size="xs"
                         variant="outline"
                         data-testid="ji-class-fetch-bytecode-btn"
-                        disabled={
-                          liveDisabled ||
-                          loadingBytecode ||
-                          asRecord(clsInfo).bytecode_available === false
-                        }
+                        disabled={liveDisabled || loadingBytecode || bytecodeUnavailable}
                         onClick={onFetchBytecode}
                       >
                         {loadingBytecode ? (
@@ -890,70 +1286,6 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                       <p className="text-2xs text-muted-foreground">
                         {t('ji.classes_bytecode_empty')}
                       </p>
-                    )}
-                  </div>
-                </ScrollArea>
-              </TabsContent>
-
-              <TabsContent
-                value="decompile"
-                className="flex min-h-0 flex-1 flex-col overflow-hidden"
-                data-testid="ji-class-decompile-slot"
-              >
-                <div className="flex flex-col gap-2 rounded-lg border border-dashed border-border bg-muted/30 p-4 text-xs">
-                  <div className="font-semibold text-foreground">
-                    {t('ji.classes_decompile_stage3_title')}
-                  </div>
-                  <p className="text-2xs text-muted-foreground">
-                    {t('ji.classes_decompile_stage3_desc')}
-                  </p>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    className="self-start"
-                    disabled={
-                      liveDisabled ||
-                      downloadingClass ||
-                      asRecord(clsInfo).bytecode_available === false
-                    }
-                    onClick={onDownloadClass}
-                  >
-                    <HugeiconsIcon icon={Download01Icon} strokeWidth={2} data-icon="inline-start" />
-                    <span>{t('ji.classes_download')}</span>
-                  </Button>
-                </div>
-              </TabsContent>
-
-              <TabsContent
-                value="statics"
-                className="flex min-h-0 flex-1 flex-col overflow-hidden"
-                data-testid="ji-class-statics-slot"
-              >
-                <ScrollArea className="min-h-0 flex-1" viewportClassName="pe-4">
-                  <div className="flex flex-col gap-3">
-                    <div className="flex flex-col gap-1 rounded-lg border border-dashed border-border bg-muted/30 p-3 text-2xs">
-                      <div className="font-semibold text-foreground">
-                        {t('ji.classes_statics_stage3_title')}
-                      </div>
-                      <p className="text-muted-foreground">{t('ji.classes_statics_stage3_desc')}</p>
-                    </div>
-                    {staticFields.length === 0 ? (
-                      <p className="text-2xs text-muted-foreground">
-                        {t('ji.classes_statics_none')}
-                      </p>
-                    ) : (
-                      <div className="flex flex-col gap-1 font-mono text-2xs">
-                        {staticFields.map((f, idx) => (
-                          <div
-                            key={idx}
-                            className="rounded-md border border-border/60 bg-background p-2 break-all text-foreground"
-                          >
-                            {f.modifiers ? `${f.modifiers} ` : ''}
-                            {f.type} {f.name}
-                          </div>
-                        ))}
-                      </div>
                     )}
                   </div>
                 </ScrollArea>

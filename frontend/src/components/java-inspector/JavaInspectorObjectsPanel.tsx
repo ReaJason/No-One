@@ -3,6 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
+  CodeIcon,
   Copy01Icon,
   RefreshIcon,
   Search01Icon,
@@ -130,6 +131,12 @@ interface Props {
   onInspectPath: (path: JavaInspectorObjectPathSegment[]) => void;
   onLazyExpandPath: (path: JavaInspectorObjectPathSegment[]) => void;
   onInspectClassName: (className: string) => void;
+  onConstructObjectCall?: (payload: {
+    className: string;
+    objectPath: string;
+    rootKind: string;
+    loaderId?: string;
+  }) => void;
 }
 
 export const JavaInspectorObjectsPanel: React.FC<Props> = ({
@@ -164,6 +171,7 @@ export const JavaInspectorObjectsPanel: React.FC<Props> = ({
   onInspectPath,
   onLazyExpandPath,
   onInspectClassName,
+  onConstructObjectCall,
 }) => {
   const { t } = useI18n();
   const [manualRootOpen, setManualRootOpen] = useState(false);
@@ -808,6 +816,24 @@ export const JavaInspectorObjectsPanel: React.FC<Props> = ({
                           <span>{t('ji.copy_value')}</span>
                         </Button>
                       )}
+                      {onConstructObjectCall && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() =>
+                            onConstructObjectCall({
+                              className: hit.class_name || 'java.lang.Object',
+                              objectPath: pathDisplay,
+                              rootKind: objRootKind,
+                              loaderId: objLoaderId || undefined,
+                            })
+                          }
+                        >
+                          <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
+                          <span>{t('ji.objects_construct_call')}</span>
+                        </Button>
+                      )}
                     </div>
                   </div>
                 );
@@ -838,6 +864,25 @@ export const JavaInspectorObjectsPanel: React.FC<Props> = ({
               >
                 <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
               </Button>
+              {objInspectData && onConstructObjectCall && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="ji-object-construct-call-btn"
+                  onClick={() =>
+                    onConstructObjectCall({
+                      className: objInspectData.class_name || 'java.lang.Object',
+                      objectPath: formatObjectPathSegments(objInspectPath),
+                      rootKind: objRootKind,
+                      loaderId: objLoaderId || undefined,
+                    })
+                  }
+                >
+                  <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
+                  <span>{t('ji.objects_construct_call')}</span>
+                </Button>
+              )}
             </div>
           </div>
 

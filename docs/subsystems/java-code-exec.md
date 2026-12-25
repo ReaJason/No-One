@@ -217,9 +217,14 @@ Linux 上 `detectNoExec` 依次解析 `/proc/self/mountinfo` 与 `/proc/mounts`�
 | `java.code_exec.jar_unload` | Java JAR unload | `POST .../jar/unload` | `unload_java_jar` |
 | `java.code_exec.native_payload` | Native payload execution | `POST .../native/shellcode`、`POST .../native/pe` | `execute_native_shellcode`、`execute_native_pe` |
 
-### 6.5 前端工作台
+### 6.5 前端工作台、一步 JNA、实战模板与跨工作台联动
 
-[`JavaExecView.tsx`](../../frontend/src/components/JavaExecView.tsx) 与 [`java-exec/`](../../frontend/src/components/java-exec) 下的 `JavaExecJarPanel.tsx`、`JavaExecJnaPanel.tsx`、`JavaExecNativePanel.tsx`、`JavaExecConfirmDialog.tsx` 组成二级侧边栏工作台（面板 `bytecode`/`snippet`/`jna`/`jar`/`native`/`history`），仅对 Java 站点展示 `site-nav-java-exec`，采用专属 `⌘⇧E` / `Ctrl+Shift+E` 快捷键并保持全局 `⌘1..⌘9`（`container` 为 `⌘8`、`plugins` 为 `⌘9`）恒定编号；支持 `?tab=java_exec&panel=...&action=...` 深链分发（`probe`、`jar_list`、`jna_status`、`native_probe`）与一次性消费清理、离线 `?mode=cached` 全控件禁用只读回放、子面板忙碌态联动锁定确认对话框（`java-exec-confirm-dialog`）以及面板切换过期响应丢弃保护。
+[`JavaExecView.tsx`](../../frontend/src/components/JavaExecView.tsx) 基于共享壳层 [`JavaWorkbenchShell.tsx`](../../frontend/src/components/workbench/JavaWorkbenchShell.tsx) 与 [`java-exec/`](../../frontend/src/components/java-exec) 下的 `JavaExecJarPanel.tsx`、`JavaExecJnaPanel.tsx`、`JavaExecNativePanel.tsx`、`JavaExecConfirmDialog.tsx` 组成**三视图工作台**（`Java 执行` / `依赖库 (JAR)` / `原生调用`）加右侧可折叠「历史与运行日志」抽屉，仅对 Java 站点展示 `site-nav-java-exec`，采用专属 `⌘⇧E` / `Ctrl+Shift+E` 快捷键并保持全局 `⌘1..⌘9` 恒定编号：
+
+- **Java 执行（合并源码与字节码）**：默认智能 `WrapSource`（自动识别代码片段或完整类源码并提升顶层 `import`、自动探测入口方法与编译期 Servlet/Spring API Stub），支持线程级无全局污染 `stdout` / `stderr` 明文捕获与回显；工具栏内置 6 个开箱实战模板（[`javaRecipes.ts`](../../frontend/src/lib/javaRecipes.ts)）以及「保存为脚本插件」弹窗，可将任意 Java 片段及其参数 schema 持久化至本地工作区并在 `PluginsView` 的「脚本插件」分组中通过 `PluginSchemaForm` 一键参数化运行。
+- **依赖库 (JAR) 与零落盘 JDBC 驱动**：支持拖放内存挂载、父加载器多选（`jars` / `loader`）、类与方法浏览及构造调用；数据库管理配置弹窗在 Java 站点下自动静默列举已挂载 `jar_*` 句柄，点击芯片一键追加 `jar:<jar_id>` 至 `java.driver_libs` 实现目标端零落盘加载 JDBC 驱动。
+- **原生调用（JNA / Shellcode / Windows PE）**：`C-ABI (JNA)` 默认采用**一步调用 (`action="call_once"`)** 视图（支持常用库快捷选择、`out_buffer`/`out_string` 自动分配与读回、按需自动安装 JNA 与自动释放句柄，并明文渲染 `return_value`、`last_error` 与 `out_params[]` 的 UTF-8/Hex/Base64），原有的分步有状态句柄会话保留在可折叠的「高级句柄会话模式」中。
+- **跨工作台联动与深链回放**：支持 `?tab=java_exec&panel=...&action=...` 深链与旧面板别名归一化、离线 `?mode=cached` 只读回放，以及接收来自 `JavaInspectorView` 的 ClassLoader 绑定（`parent: { kind: "loader", loader_id }`）与反射调用样板预填。
 
 ## 7. 本地验证命令
 

@@ -14,6 +14,7 @@ import {
   ArrowDown01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
+  CodeIcon,
   Database01Icon,
   Delete02Icon,
   RefreshIcon,
@@ -95,6 +96,8 @@ interface Props {
   onOpenSettings?: () => void;
   onReconnect?: () => void;
   reconnecting?: boolean;
+  onDecompileClassInInspector?: (className: string) => void;
+  onInspectObjectInInspector?: (className: string) => void;
 }
 
 type TypeFilter = JavaContainerTypeFilter;
@@ -170,6 +173,8 @@ export function JavaContainerView({
   onOpenSettings,
   onReconnect,
   reconnecting = false,
+  onDecompileClassInInspector,
+  onInspectObjectInInspector,
 }: Props): React.JSX.Element {
   const { t, locale } = useI18n();
   const [snapshot, setSnapshot] = useState<JavaContainerSnapshotResponse | null>(null);
@@ -938,13 +943,13 @@ export function JavaContainerView({
               searchMatches={searchMatches}
               groupSelector="tr[data-scroll-group]"
             >
-              <Table className="min-w-[640px] table-fixed" containerClassName="overflow-visible">
+              <Table className="min-w-[760px] table-fixed" containerClassName="overflow-visible">
                 <colgroup>
                   <col style={{ width: '168px' }} />
-                  <col style={{ width: 'calc((100% - 336px) * 0.42)' }} />
-                  <col style={{ width: 'calc((100% - 336px) * 0.28)' }} />
-                  <col style={{ width: 'calc((100% - 336px) * 0.30)' }} />
-                  <col style={{ width: '168px' }} />
+                  <col style={{ width: 'calc((100% - 424px) * 0.42)' }} />
+                  <col style={{ width: 'calc((100% - 424px) * 0.28)' }} />
+                  <col style={{ width: 'calc((100% - 424px) * 0.30)' }} />
+                  <col style={{ width: '256px' }} />
                 </colgroup>
                 <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
                   <TableRow>
@@ -971,6 +976,8 @@ export function JavaContainerView({
                       t={t}
                       onSelect={handleSelectRow}
                       onRequestRemove={handleRequestRemove}
+                      onDecompileClass={onDecompileClassInInspector}
+                      onInspectObject={onInspectObjectInInspector}
                     />
                   ))}
                   {virtualLayout.bottomSpacerHeight > 0 && (
@@ -1013,6 +1020,47 @@ export function JavaContainerView({
             </div>
 
             <ScrollArea className="min-h-0 flex-1" viewportClassName="flex flex-col gap-2 p-4">
+              {(selectedComp.instance_class || selectedComp.class_name) &&
+                (onDecompileClassInInspector || onInspectObjectInInspector) && (
+                  <div className="flex flex-wrap items-center gap-2 pb-1">
+                    {onDecompileClassInInspector && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="java-container-detail-decompile-btn"
+                        onClick={() =>
+                          onDecompileClassInInspector(
+                            selectedComp.instance_class || selectedComp.class_name
+                          )
+                        }
+                      >
+                        <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
+                        <span>{t('jc.decompile_class_btn')}</span>
+                      </Button>
+                    )}
+                    {onInspectObjectInInspector && (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid="java-container-detail-inspect-obj-btn"
+                        onClick={() =>
+                          onInspectObjectInInspector(
+                            selectedComp.instance_class || selectedComp.class_name
+                          )
+                        }
+                      >
+                        <HugeiconsIcon
+                          icon={Search01Icon}
+                          strokeWidth={2}
+                          data-icon="inline-start"
+                        />
+                        <span>{t('jc.inspect_object_btn')}</span>
+                      </Button>
+                    )}
+                  </div>
+                )}
               <ContainerDetailRow
                 label={t('jc.detail_class_name')}
                 value={selectedComp.class_name || t('jc.detail_none')}
@@ -1382,6 +1430,8 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
   t,
   onSelect,
   onRequestRemove,
+  onDecompileClass,
+  onInspectObject,
 }: {
   item: IndexedJavaContainerComponent;
   active: boolean;
@@ -1390,6 +1440,8 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
   t: TranslateFn;
   onSelect: (id: string) => void;
   onRequestRemove: (comp: JavaContainerComponent) => void;
+  onDecompileClass?: (className: string) => void;
+  onInspectObject?: (className: string) => void;
 }) {
   const {
     comp,
@@ -1401,6 +1453,7 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
     valveScopeLabel,
     visibleAnomalies,
   } = item;
+  const targetClassName = comp.instance_class || comp.class_name;
 
   return (
     <TableRow
@@ -1531,12 +1584,38 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
         className="whitespace-nowrap align-top"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-end gap-1">
-          <Button size="sm" variant="ghost" onClick={() => onSelect(comp.id)}>
+        <div className="flex flex-wrap items-center justify-end gap-1">
+          {targetClassName && onDecompileClass && (
+            <Button
+              size="xs"
+              variant="ghost"
+              title={t('jc.decompile_class_btn')}
+              aria-label={t('jc.decompile_class_btn')}
+              data-testid={`java-container-decompile-${comp.type}-${comp.name}`}
+              onClick={() => onDecompileClass(targetClassName)}
+            >
+              <HugeiconsIcon icon={CodeIcon} strokeWidth={2} data-icon="inline-start" />
+              <span>{t('jc.decompile_class_short')}</span>
+            </Button>
+          )}
+          {targetClassName && onInspectObject && (
+            <Button
+              size="xs"
+              variant="ghost"
+              title={t('jc.inspect_object_btn')}
+              aria-label={t('jc.inspect_object_btn')}
+              data-testid={`java-container-inspect-obj-${comp.type}-${comp.name}`}
+              onClick={() => onInspectObject(targetClassName)}
+            >
+              <HugeiconsIcon icon={Search01Icon} strokeWidth={2} data-icon="inline-start" />
+              <span>{t('jc.inspect_object_short')}</span>
+            </Button>
+          )}
+          <Button size="xs" variant="ghost" onClick={() => onSelect(comp.id)}>
             {t('jc.inspect')}
           </Button>
           <Button
-            size="sm"
+            size="xs"
             variant="outline"
             disabled={removeDisabled}
             title={comp.is_basic ? t('jc.basic_valve_tooltip') : undefined}

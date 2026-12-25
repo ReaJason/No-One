@@ -117,6 +117,8 @@ import type {
   JavaNativeProbeRequest,
   JavaNativeShellcodeRequest,
   JavaInspectorClassBytecodeData,
+  JavaInspectorClassDecompileData,
+  JavaInspectorClassDecompileRequest,
   JavaInspectorClassInfoData,
   JavaInspectorClassItem,
   JavaInspectorClassloadersTreeData,
@@ -1643,6 +1645,12 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     }),
+  invokeJavaNative: (siteId: string, body: JavaJNANativeRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jna/native'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
   javaExecJARLoad: (siteId: string, body: JavaJARLoadRequest, signal?: AbortSignal) =>
     req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jar/load'), {
       method: 'POST',
@@ -1650,6 +1658,12 @@ export const api = {
       signal,
     }),
   javaExecJARInspect: (siteId: string, body: JavaJARInspectRequest, signal?: AbortSignal) =>
+    req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jar/inspect'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  inspectJavaJAR: (siteId: string, body: JavaJARInspectRequest, signal?: AbortSignal) =>
     req<JavaExecEnvelope<Record<string, unknown>>>(sitePath(siteId, '/java-exec/jar/inspect'), {
       method: 'POST',
       body: JSON.stringify(body),
@@ -1781,12 +1795,26 @@ export const api = {
         | { items?: JavaInspectorClassItem[]; total?: number; [key: string]: unknown }
         | JavaInspectorClassInfoData
         | JavaInspectorClassBytecodeData
+        | JavaInspectorClassDecompileData
       >
     >(sitePath(siteId, '/java-inspector/classes'), {
       method: 'POST',
       body: JSON.stringify(body),
       signal,
     }),
+  decompileJavaClass: (
+    siteId: string,
+    body: JavaInspectorClassDecompileRequest,
+    signal?: AbortSignal
+  ) =>
+    req<JavaInspectorEnvelope<JavaInspectorClassDecompileData>>(
+      sitePath(siteId, '/java-inspector/classes'),
+      {
+        method: 'POST',
+        body: JSON.stringify({ action: 'decompile', ...body }),
+        signal,
+      }
+    ),
   inspectJavaClassloaders: (
     siteId: string,
     body?: {

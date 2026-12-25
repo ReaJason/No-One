@@ -6,9 +6,11 @@ import {
   CheckmarkCircle02Icon,
   Delete02Icon,
   FlashIcon,
+  Layers01Icon,
   Link01Icon,
   Plug01Icon,
   Radar01Icon,
+  Tick02Icon,
   Wrench01Icon,
 } from '@hugeicons/core-free-icons';
 
@@ -58,6 +60,7 @@ import type {
   DatabaseDialectFamily,
   DatabaseEngine,
   DatabaseSessionResult,
+  JavaJARHandle,
   Site,
 } from '@/types';
 
@@ -120,6 +123,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [javaDriverClass, setJavaDriverClass] = useState('');
   const [javaDriverLibs, setJavaDriverLibs] = useState('');
+  const [mountedJars, setMountedJars] = useState<JavaJARHandle[]>([]);
   const [oracleAddressMode, setOracleAddressMode] = useState<'service' | 'sid'>('service');
   const [oracleLoginMode, setOracleLoginMode] = useState<'normal' | 'sysdba' | 'sysoper'>('normal');
   const [phpOdbcDsn, setPhpOdbcDsn] = useState('');
@@ -253,6 +257,29 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
       });
     return () => ctrl.abort();
   }, [open, site.id]);
+
+  useEffect(() => {
+    if (!open || site.runtime !== 'java' || offlineCachedMode || !site.id) {
+      setMountedJars([]);
+      return;
+    }
+    const ctrl = new AbortController();
+    api
+      .inspectJavaJAR(site.id, { action: 'list_jars' }, ctrl.signal)
+      .then((env) => {
+        if (!mountedRef.current || ctrl.signal.aborted) return;
+        if (env.status === 'ok' && Array.isArray(env.data?.jars)) {
+          setMountedJars(env.data.jars as JavaJARHandle[]);
+        } else {
+          setMountedJars([]);
+        }
+      })
+      .catch(() => {
+        if (!mountedRef.current || ctrl.signal.aborted) return;
+        setMountedJars([]);
+      });
+    return () => ctrl.abort();
+  }, [offlineCachedMode, open, site.id, site.runtime]);
 
   useEffect(() => {
     dialogSeqRef.current++;
@@ -1110,9 +1137,18 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                     />
                     <span>{t('db.conn_advanced_section')}</span>
                   </span>
-                  <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
-                    <span>{site.runtime}</span>
-                  </Badge>
+                  <div className="flex items-center gap-1">
+                    {site.runtime === 'java' && mountedJars.length > 0 && (
+                      <Badge variant="info" className="h-4 px-1 font-mono text-3xs">
+                        <span>
+                          {t('db.conn_java_mounted_jar_badge', { count: mountedJars.length })}
+                        </span>
+                      </Badge>
+                    )}
+                    <Badge variant="outline" className="h-4 px-1 font-mono text-3xs">
+                      <span>{site.runtime}</span>
+                    </Badge>
+                  </div>
                 </button>
 
                 {advancedOpen && (
@@ -1290,9 +1326,68 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             rows={2}
                             value={javaDriverLibs}
                             onChange={(e) => setJavaDriverLibs(e.target.value)}
-                            placeholder="/opt/drivers/mysql-connector-j.jar"
+                            placeholder="/opt/drivers/mysql-connector-j.jar&#10;jar:jar_1a2b3c4d"
                             className="font-mono text-xs"
                           />
+                          <FieldDescription>{t('db.conn_java_driver_libs_hint')}</FieldDescription>
+                          {mountedJars.length > 0 && (
+                            <div
+                              className="flex flex-col gap-1 pt-1"
+                              data-testid="db-conn-java-mounted-jars"
+                            >
+                              <span className="text-2xs font-medium text-muted-foreground">
+                                {t('db.conn_java_mounted_jars_label')}
+                              </span>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {mountedJars.map((jar) => {
+                                  const jarRef = `jar:${jar.jar_id}`;
+                                  const existingLines = javaDriverLibs
+                                    .split(/\r?\n/)
+                                    .map((line) => line.trim())
+                                    .filter(Boolean);
+                                  const alreadyAdded =
+                                    existingLines.includes(jarRef) ||
+                                    existingLines.includes(jar.jar_id);
+                                  return (
+                                    <button
+                                      key={jar.jar_id}
+                                      type="button"
+                                      disabled={alreadyAdded}
+                                      data-testid={`db-conn-mounted-jar-${jar.jar_id}`}
+                                      onClick={() => {
+                                        if (alreadyAdded) return;
+                                        const nextLines = [...existingLines, jarRef];
+                                        setJavaDriverLibs(nextLines.join('\n'));
+                                        pushToast(
+                                          t('db.conn_java_mounted_jar_added', { ref: jarRef }),
+                                          'success',
+                                          2000
+                                        );
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 font-mono text-2xs text-foreground transition-colors hover:bg-muted disabled:border-primary/40 disabled:bg-primary/10 disabled:text-primary"
+                                    >
+                                      <HugeiconsIcon
+                                        icon={alreadyAdded ? Tick02Icon : Layers01Icon}
+                                        strokeWidth={2}
+                                        className="size-3 shrink-0"
+                                      />
+                                      <span className="max-w-44 truncate">
+                                        {jar.label || jar.jar_id}
+                                      </span>
+                                      <span className="text-3xs text-muted-foreground">
+                                        ({jarRef})
+                                      </span>
+                                      {jar.mode && (
+                                        <Badge variant="outline" className="font-mono text-3xs">
+                                          <span>{jar.mode}</span>
+                                        </Badge>
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
                         </Field>
                       </>
                     )}

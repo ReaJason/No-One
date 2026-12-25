@@ -49,7 +49,12 @@ import { TabActiveProvider } from '@/hooks/useTabActive';
 import { useSiteTransfers } from '@/hooks/useSiteTransfers';
 import { parseJavaExecQueryParams } from '@/lib/javaExecHelpers';
 import { parseJavaInspectorQueryParams } from '@/lib/javaInspectorHelpers';
-import type { JavaExecPanelId, JavaInspectorPanelId } from '@/types';
+import type {
+  JavaExecBridgeTarget,
+  JavaExecPanelId,
+  JavaInspectorBridgeTarget,
+  JavaInspectorPanelId,
+} from '@/types';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { ConnectionInspectorPopover } from '@/components/sites/ConnectionInspectorPopover';
 import { formatTransportLabel } from '@/components/sites/siteBadges';
@@ -587,6 +592,10 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     path: string;
     nonce: number;
   } | null>(null);
+  const [javaInspectorTarget, setJavaInspectorTarget] = useState<JavaInspectorBridgeTarget | null>(
+    null
+  );
+  const [javaExecTarget, setJavaExecTarget] = useState<JavaExecBridgeTarget | null>(null);
   const [lastFileManagerPath, setLastFileManagerPath] = useState('');
   const [terminalSession, setTerminalSession] = useState<TerminalSessionState>(() =>
     createInitialTerminalSession()
@@ -618,6 +627,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     setLoading(true);
     setLatestSnapData(null);
     setLastFileManagerPath('');
+    setJavaInspectorTarget(null);
+    setJavaExecTarget(null);
     if (siteChanged) {
       setFilesSubView('browser');
       setVisitedTabs(new Set([tabRef.current]));
@@ -723,6 +734,79 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       }
     },
     [siteId]
+  );
+
+  const handleDecompileClassInInspector = useCallback(
+    (className: string, loaderId?: string) => {
+      const trimmed = className.trim();
+      if (!trimmed) return;
+      javaInspectorPanelRef.current = 'classes';
+      javaInspectorActionRef.current = undefined;
+      setJavaInspectorPanel('classes');
+      setJavaInspectorAction(undefined);
+      setJavaInspectorTarget({
+        kind: 'decompile_class',
+        className: trimmed,
+        loaderId,
+        nonce: Date.now(),
+      });
+      commitSwitchTab('java_inspector');
+    },
+    [commitSwitchTab]
+  );
+
+  const handleInspectObjectInInspector = useCallback(
+    (classFilter: string) => {
+      const trimmed = classFilter.trim();
+      if (!trimmed) return;
+      javaInspectorPanelRef.current = 'objects';
+      javaInspectorActionRef.current = undefined;
+      setJavaInspectorPanel('objects');
+      setJavaInspectorAction(undefined);
+      setJavaInspectorTarget({
+        kind: 'inspect_object',
+        classFilter: trimmed,
+        nonce: Date.now(),
+      });
+      commitSwitchTab('java_inspector');
+    },
+    [commitSwitchTab]
+  );
+
+  const handleExecuteWithLoaderInJavaExec = useCallback(
+    (loaderId: string) => {
+      const trimmed = loaderId.trim();
+      if (!trimmed) return;
+      javaExecPanelRef.current = 'code';
+      javaExecActionRef.current = undefined;
+      setJavaExecPanel('code');
+      setJavaExecAction(undefined);
+      setJavaExecTarget({
+        kind: 'use_loader',
+        loaderId: trimmed,
+        nonce: Date.now(),
+      });
+      commitSwitchTab('java_exec');
+    },
+    [commitSwitchTab]
+  );
+
+  const handleConstructCallInJavaExec = useCallback(
+    (payload: { source: string; loaderId?: string; method?: string }) => {
+      javaExecPanelRef.current = 'code';
+      javaExecActionRef.current = undefined;
+      setJavaExecPanel('code');
+      setJavaExecAction(undefined);
+      setJavaExecTarget({
+        kind: 'construct_call',
+        source: payload.source,
+        loaderId: payload.loaderId,
+        method: payload.method,
+        nonce: Date.now(),
+      });
+      commitSwitchTab('java_exec');
+    },
+    [commitSwitchTab]
   );
 
   const switchTab = useCallback(
@@ -2139,6 +2223,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
               onOpenSettings={handleOpenSettings}
               onReconnect={handleReconnect}
               reconnecting={reconnecting}
+              onDecompileClassInInspector={handleDecompileClassInInspector}
+              onInspectObjectInInspector={handleInspectObjectInInspector}
             />
           ) : (
             <DotNetContainerView
@@ -2157,7 +2243,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   }, [
     cachedMode,
     containerMounted,
+    handleDecompileClassInInspector,
     handleGoHomeDiagnostics,
+    handleInspectObjectInInspector,
     handleOpenSettings,
     handleReconnect,
     handleRefreshCacheSummary,
@@ -2176,6 +2264,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             offlineCachedMode={cachedMode}
             initialPanel={javaExecPanel}
             initialAction={javaExecAction}
+            bridgeTarget={javaExecTarget}
             onPanelChange={handleJavaExecPanelChange}
             onCacheSummaryChange={handleRefreshCacheSummary}
           />
@@ -2190,6 +2279,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     javaExecAction,
     javaExecMounted,
     javaExecPanel,
+    javaExecTarget,
     site,
   ]);
 
@@ -2204,9 +2294,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             offlineCachedMode={cachedMode}
             initialPanel={javaInspectorPanel}
             initialAction={javaInspectorAction}
+            bridgeTarget={javaInspectorTarget}
             onPanelChange={handleJavaInspectorPanelChange}
             onCacheSummaryChange={handleRefreshCacheSummary}
             onNavigateToFiles={canUseFm ? handleOpenPathInFiles : undefined}
+            onExecuteWithLoader={handleExecuteWithLoaderInJavaExec}
+            onConstructCallInExec={handleConstructCallInJavaExec}
           />
         </Suspense>
       </RouteErrorBoundary>
@@ -2214,6 +2307,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   }, [
     cachedMode,
     canUseFm,
+    handleConstructCallInJavaExec,
+    handleExecuteWithLoaderInJavaExec,
     handleGoHomeDiagnostics,
     handleJavaInspectorPanelChange,
     handleOpenPathInFiles,
@@ -2221,6 +2316,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     javaInspectorAction,
     javaInspectorMounted,
     javaInspectorPanel,
+    javaInspectorTarget,
     site,
   ]);
 
