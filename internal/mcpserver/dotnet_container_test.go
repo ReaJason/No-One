@@ -222,6 +222,7 @@ func TestMCPDownloadScriptAdvancedDotNetArtifactContract(t *testing.T) {
 		"container":      "aspnet_core",
 		"component":      "middleware",
 		"target_version": "net8",
+		"packer":         "cs",
 		"route_pattern":  "/api/mcp-dotnet",
 		"http_methods":   []string{"POST"},
 		"namespace":      "Lab.McpWeb",
@@ -241,8 +242,8 @@ func TestMCPDownloadScriptAdvancedDotNetArtifactContract(t *testing.T) {
 		t.Fatalf("default download_script response unexpectedly contains script content")
 	}
 	rawArtifacts, ok := omitted["artifacts"].([]any)
-	if !ok || len(rawArtifacts) != 6 {
-		t.Fatalf("download_script artifacts = %#v, want 6", omitted["artifacts"])
+	if !ok || len(rawArtifacts) != 1 {
+		t.Fatalf("download_script artifacts = %#v, want 1", omitted["artifacts"])
 	}
 	for index, rawArtifact := range rawArtifacts {
 		artifact, ok := rawArtifact.(map[string]any)
@@ -334,4 +335,14 @@ func TestMCPDownloadScriptAdvancedDotNetArtifactContract(t *testing.T) {
 			"target_version": "net35",
 		},
 	}, "unsupported_combination")
+
+	assertToolErrorContains(t, ctx, sess, "download_script", map[string]any{
+		"site_id": site.ID,
+		"dotnet_options": map[string]any{
+			"mode":      "advanced",
+			"container": "aspnet_core",
+			"component": "middleware",
+			"packer":    "aspx",
+		},
+	}, "unsupported_packer")
 }

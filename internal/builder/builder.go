@@ -64,11 +64,14 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 		return nil, fmt.Errorf("%w: unsupported runtime %q", hooks.ErrInvalidInput, req.Runtime)
 	}
 	advancedDotNet := false
+	var normalizedDotNet dotnetgen.Options
 	if runtime == "dotnet" && req.DotNetOptions != nil {
-		if _, err := dotnetgen.NormalizeOptions(req.DotNetOptions); err != nil {
+		norm, err := dotnetgen.NormalizeOptions(req.DotNetOptions)
+		if err != nil {
 			return nil, err
 		}
-		advancedDotNet = strings.EqualFold(strings.TrimSpace(req.DotNetOptions.Mode), dotnetgen.ModeAdvanced)
+		normalizedDotNet = norm
+		advancedDotNet = normalizedDotNet.Mode == dotnetgen.ModeAdvanced
 	}
 	if profile == "" {
 		profile = profiles[0].ID
@@ -91,7 +94,7 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 	}
 	if advancedDotNet {
 		validationProfile := "iis-ashx"
-		if normalized, normErr := dotnetgen.NormalizeOptions(req.DotNetOptions); normErr == nil && normalized.Container == dotnetgen.ContainerASPNETCore {
+		if normalizedDotNet.Container == dotnetgen.ContainerASPNETCore {
 			validationProfile = "aspnet-core"
 		}
 		if err := hooks.ValidateProfileForDeployment("dotnet", validationProfile, withHash); err != nil {
@@ -133,10 +136,6 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 		built = hooks.GeneratePHPWithTrafficProfile(pskHex, siteBaseIDHex, profile == "prepend", withHash)
 	case "dotnet":
 		if advancedDotNet {
-			opts, normErr := dotnetgen.NormalizeOptions(req.DotNetOptions)
-			if normErr != nil {
-				return nil, normErr
-			}
 			advancedResult, genErr := dotnetgen.Generate(dotnetgen.GenerateRequest{
 				PSKHex:         pskHex,
 				KeyTag:         hex.EncodeToString(keyTag[:6]),
@@ -149,7 +148,7 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 			}
 			targetTier = advancedResult.TargetTier
 			preferredCipherSuite = advancedResult.PreferredCipherSuite
-			connectorSHA256, err = e.dotnetConnectorSHA256(opts.TargetVersion)
+			connectorSHA256, err = e.dotnetConnectorSHA256(normalizedDotNet.TargetVersion)
 			if err != nil {
 				return nil, err
 			}

@@ -65,6 +65,7 @@ export interface SiteRuntimeInfo {
 export type DotNetTargetVersion = 'net35' | 'net45' | 'net8';
 export type DotNetGenMode = 'builtin' | 'advanced';
 export type DotNetContainer = 'iis_aspnet' | 'aspnet_core';
+export type DotNetPacker = 'aspx' | 'ashx' | 'cs';
 export type DotNetComponent =
   | 'http_module'
   | 'http_handler'
@@ -81,6 +82,7 @@ export interface DotNetGenOptions {
   container?: DotNetContainer;
   component?: DotNetComponent;
   target_version?: DotNetTargetVersion;
+  packer?: DotNetPacker;
   async?: boolean;
   url_pattern?: string;
   route_pattern?: string;
@@ -89,6 +91,14 @@ export interface DotNetGenOptions {
   namespace?: string;
   class_name?: string;
   assembly_name?: string;
+}
+
+export interface DotNetGenPackerDefinition {
+  id: DotNetPacker;
+  label: string;
+  extension: string;
+  description: string;
+  default?: boolean;
 }
 
 export interface DotNetGenTargetVersion {
@@ -119,6 +129,8 @@ export interface DotNetGenTemplateDefinition {
   description: string;
   target_versions: DotNetGenTargetVersion[];
   default_target_version: DotNetTargetVersion;
+  packers: DotNetGenPackerDefinition[];
+  default_packer: DotNetPacker;
   parameters: DotNetGenParameterDefinition[];
   artifacts: string[];
   deploy_guide_template: string;
@@ -138,6 +150,7 @@ export interface DotNetGenCatalog {
   mode: DotNetGenMode;
   containers: DotNetGenContainerDefinition[];
   templates: DotNetGenTemplateDefinition[];
+  packers: DotNetGenPackerDefinition[];
   parameters: DotNetGenParameterDefinition[];
   artifacts: string[];
   deploy_guide_template: string;

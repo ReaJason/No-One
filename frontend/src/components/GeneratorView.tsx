@@ -713,7 +713,7 @@ export const GeneratorView: React.FC<Props> = ({
         const profileSummary = isAdvancedJava
           ? `${javaOpts.container}/${javaOpts.component}/${javaOpts.packer}`
           : isAdvancedDotNet
-            ? `${dotnetOpts.container}/${dotnetOpts.component}/${dotnetOpts.target_version}`
+            ? `${dotnetOpts.container}/${dotnetOpts.component}/${dotnetOpts.packer || (dotnetOpts.container === 'aspnet_core' ? 'cs' : 'aspx')}`
             : activeBuiltin;
         const contractHash = isSuo5Tool
           ? ''
@@ -855,7 +855,11 @@ export const GeneratorView: React.FC<Props> = ({
       const nextIsAdvancedDotNet = entry.runtime === 'dotnet' && entry.mode === 'dotnetgen';
       const nextJavaOpts = normalizeJavaOptionsForState(entry.java_options ?? javaOpts);
       const nextDotNetOpts: DotNetGenOptions = nextIsAdvancedDotNet
-        ? { ...(entry.dotnet_options || defaultDotNetOptions('advanced')), mode: 'advanced' }
+        ? {
+            ...(entry.dotnet_options || defaultDotNetOptions('advanced')),
+            mode: 'advanced',
+            packer: entry.dotnet_options?.packer || 'cs',
+          }
         : defaultDotNetOptions();
 
       prevDesiredProtocolRef.current =

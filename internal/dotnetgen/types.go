@@ -12,6 +12,10 @@ const (
 	ModeBuiltin   = "builtin"
 	ModeAdvanced  = "advanced"
 
+	PackerASPX = "aspx"
+	PackerASHX = "ashx"
+	PackerCS   = "cs"
+
 	ContainerIIS           = "iis_aspnet"
 	ContainerASPNETCore    = "aspnet_core"
 	ComponentHTTPModule    = "http_module"
@@ -69,6 +73,14 @@ type TargetVersion struct {
 	Description          string `json:"description"`
 }
 
+type PackerDefinition struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Extension   string `json:"extension"`
+	Description string `json:"description"`
+	Default     bool   `json:"default,omitempty"`
+}
+
 type ParameterDefinition struct {
 	Name        string   `json:"name"`
 	Type        string   `json:"type"`
@@ -87,6 +99,8 @@ type TemplateDefinition struct {
 	Description           string                `json:"description"`
 	TargetVersions        []TargetVersion       `json:"target_versions"`
 	DefaultTargetVersion  string                `json:"default_target_version"`
+	Packers               []PackerDefinition    `json:"packers"`
+	DefaultPacker         string                `json:"default_packer"`
 	Parameters            []ParameterDefinition `json:"parameters"`
 	Artifacts             []string              `json:"artifacts"`
 	DeployGuideTemplate   string                `json:"deploy_guide_template"`
@@ -106,6 +120,7 @@ type CatalogResponse struct {
 	Mode                  string                `json:"mode"`
 	Containers            []ContainerDefinition `json:"containers"`
 	Templates             []TemplateDefinition  `json:"templates"`
+	Packers               []PackerDefinition    `json:"packers"`
 	Parameters            []ParameterDefinition `json:"parameters"`
 	Artifacts             []string              `json:"artifacts"`
 	DeployGuideTemplate   string                `json:"deploy_guide_template"`
@@ -117,6 +132,7 @@ type Options struct {
 	Container     string
 	Component     string
 	TargetVersion string
+	Packer        string
 	Async         bool
 	URLPattern    string
 	RoutePattern  string
@@ -137,6 +153,7 @@ type Artifact struct {
 
 type Result struct {
 	Profile              string
+	Packer               string
 	Filename             string
 	ContentType          string
 	Content              string

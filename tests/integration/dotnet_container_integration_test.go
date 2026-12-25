@@ -562,6 +562,7 @@ func buildAndPrepareDotNetContainerHost(
 			Container:     dotnetgen.ContainerASPNETCore,
 			Component:     dotnetgen.ComponentMiddleware,
 			TargetVersion: hooks.DotNetTargetNet8,
+			Packer:        dotnetgen.PackerCS,
 			URLPattern:    "/api/generated",
 			RoutePattern:  "/api/generated",
 			HTTPMethods:   []string{"POST"},
@@ -573,17 +574,13 @@ func buildAndPrepareDotNetContainerHost(
 	if err != nil {
 		t.Fatalf("generate ASP.NET Core middleware: %v", err)
 	}
+	if len(generated.Artifacts) != 1 {
+		t.Fatalf("expected 1 single self-contained artifact, got %d", len(generated.Artifacts))
+	}
 	hostFiles := map[string]string{
-		"RequestDelegateHost.csproj": dotNetContainerHostProject,
-		"Program.cs":                 dotNetContainerHostProgram,
-	}
-	for _, artifact := range generated.Artifacts {
-		if artifact.Filename == "GeneratedComponent.cs" || artifact.Filename == "ConnectorRuntime.cs" {
-			hostFiles[artifact.Filename] = artifact.Content
-		}
-	}
-	if len(hostFiles) != 4 {
-		t.Fatalf("generated host sources missing artifacts: %v", hostFiles)
+		"RequestDelegateHost.csproj":    dotNetContainerHostProject,
+		"Program.cs":                    dotNetContainerHostProgram,
+		generated.Artifacts[0].Filename: generated.Artifacts[0].Content,
 	}
 	hostDLL := buildDotNetRequestDelegateHost(t, ctx, dotnetBin, hostFiles)
 
@@ -677,6 +674,7 @@ func TestDotNetContainerMonoFrameworkHostIntegration(t *testing.T) {
 			Container:     dotnetgen.ContainerIIS,
 			Component:     dotnetgen.ComponentHTTPHandler,
 			TargetVersion: hooks.DotNetTargetNet35,
+			Packer:        dotnetgen.PackerCS,
 			URLPattern:    "/api/mono-handler",
 			HTTPMethods:   []string{"POST"},
 			Namespace:     "MonoLab.Generated",
@@ -687,14 +685,14 @@ func TestDotNetContainerMonoFrameworkHostIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate IIS http_handler: %v", err)
 	}
+	if len(generated.Artifacts) != 1 {
+		t.Fatalf("expected 1 single IIS artifact, got %d", len(generated.Artifacts))
+	}
 
 	workDir := t.TempDir()
-	for _, artifact := range generated.Artifacts {
-		if artifact.Filename == "GeneratedComponent.cs" || artifact.Filename == "ConnectorRuntime.cs" {
-			if writeErr := os.WriteFile(filepath.Join(workDir, artifact.Filename), []byte(artifact.Content), 0o600); writeErr != nil {
-				t.Fatalf("write %s: %v", artifact.Filename, writeErr)
-			}
-		}
+	generatedPath := filepath.Join(workDir, generated.Artifacts[0].Filename)
+	if writeErr := os.WriteFile(generatedPath, []byte(generated.Artifacts[0].Content), 0o600); writeErr != nil {
+		t.Fatalf("write %s: %v", generated.Artifacts[0].Filename, writeErr)
 	}
 	hostSrc := filepath.Join(workDir, "MonoFrameworkHost.cs")
 	if err := os.WriteFile(hostSrc, []byte(monoFrameworkContainerHostProgram), 0o600); err != nil {
@@ -707,8 +705,7 @@ func TestDotNetContainerMonoFrameworkHostIntegration(t *testing.T) {
 		"-r:System.Web.dll",
 		"-out:"+exePath,
 		hostSrc,
-		filepath.Join(workDir, "GeneratedComponent.cs"),
-		filepath.Join(workDir, "ConnectorRuntime.cs"),
+		generatedPath,
 	)
 	if out, compileErr := compile.CombinedOutput(); compileErr != nil {
 		t.Fatalf("mcs compile MonoFrameworkHost.exe: %v\n%s", compileErr, out)
@@ -812,6 +809,320 @@ func TestDotNetContainerMonoFrameworkHostIntegration(t *testing.T) {
 	}
 }
 
+func TestDotNetContainerMonoAshxInjectorIntegration(t *testing.T) {
+	monoBin, err := exec.LookPath("mono")
+	if err != nil {
+		t.Skip("mono runtime not installed")
+	}
+	mcsBin, err := exec.LookPath("mcs")
+	if err != nil {
+		t.Skip("mcs compiler not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), javaMatrixExecTimeout)
+	defer cancel()
+
+	pskBytes, err := hex.DecodeString(dotNetContainerIntegrationPSK)
+	if err != nil {
+		t.Fatalf("decode PSK: %v", err)
+	}
+	siteBaseID, err := envelope.DefaultSiteBaseID(pskBytes)
+	if err != nil {
+		t.Fatalf("derive site base ID: %v", err)
+	}
+	generated, err := dotnetgen.Generate(dotnetgen.GenerateRequest{
+		PSKHex:         dotNetContainerIntegrationPSK,
+		KeyTag:         "mono-ashx-injector",
+		SiteBaseIDHex:  hex.EncodeToString(siteBaseID[:]),
+		TrafficProfile: traffic.DefaultTrafficProfile(),
+		Options: &hooks.DotNetOptions{
+			Mode:          dotnetgen.ModeAdvanced,
+			Container:     dotnetgen.ContainerIIS,
+			Component:     dotnetgen.ComponentHTTPHandler,
+			TargetVersion: hooks.DotNetTargetNet35,
+			Packer:        dotnetgen.PackerASHX,
+			URLPattern:    "/api/mono-injected",
+			Namespace:     "MonoLab.Injected",
+			ClassName:     "MonoInjectedHandler",
+		},
+	})
+	if err != nil {
+		t.Fatalf("generate IIS ashx injector: %v", err)
+	}
+	if len(generated.Artifacts) != 1 || generated.Filename != "MonoInjectedHandler.ashx" {
+		t.Fatalf("unexpected ashx injector output: filename=%q artifacts=%d", generated.Filename, len(generated.Artifacts))
+	}
+
+	_, ashxBody, found := strings.Cut(generated.Content, "\n")
+	if !found {
+		t.Fatalf("ashx injector missing directive header")
+	}
+	workDir := t.TempDir()
+	injectorSrc := filepath.Join(workDir, "MonoInjectedHandler.cs")
+	if writeErr := os.WriteFile(injectorSrc, []byte(ashxBody), 0o600); writeErr != nil {
+		t.Fatalf("write injector source: %v", writeErr)
+	}
+	hostSrc := filepath.Join(workDir, "MonoAshxInjectorHost.cs")
+	if writeErr := os.WriteFile(hostSrc, []byte(monoAshxInjectorHostProgram), 0o600); writeErr != nil {
+		t.Fatalf("write MonoAshxInjectorHost.cs: %v", writeErr)
+	}
+	exePath := filepath.Join(workDir, "MonoAshxInjectorHost.exe")
+	compile := exec.CommandContext(
+		ctx,
+		mcsBin,
+		"-r:System.Web.dll",
+		"-r:System.Web.Routing.dll",
+		"-r:System.Web.Abstractions.dll",
+		"-out:"+exePath,
+		hostSrc,
+		injectorSrc,
+	)
+	if out, compileErr := compile.CombinedOutput(); compileErr != nil {
+		t.Fatalf("mcs compile MonoAshxInjectorHost.exe: %v\n%s", compileErr, out)
+	}
+
+	baseURL, logs := startDotNetRequestDelegateHost(t, ctx, monoBin, exePath, nil)
+	client := &http.Client{Timeout: javaMatrixExecTimeout}
+
+	triggerInjector := func(wantStatus string) {
+		t.Helper()
+		resp, reqErr := client.Get(baseURL + "/inject.ashx")
+		if reqErr != nil {
+			t.Fatalf("GET /inject.ashx: %v\n%s", reqErr, logs.String())
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"status":"`+wantStatus+`"`) {
+			t.Fatalf("GET /inject.ashx status=%d body=%q, want status %q", resp.StatusCode, string(body), wantStatus)
+		}
+	}
+	triggerInjector("installed")
+	triggerInjector("already_installed")
+
+	env := newTestEnv(t)
+	actor := app.AdminActor()
+	site, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:    "Mono ASHX Memory Injector Site",
+		Runtime: "dotnet",
+		PSKHex:  dotNetContainerIntegrationPSK,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	endpoint := baseURL + "/api/mono-injected"
+	if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
+		t.Fatalf("UpdateSite: %v", err)
+	}
+	if _, err := env.svc.ConnectSite(ctx, actor, site.ID); err != nil {
+		t.Fatalf("ConnectSite(Mono ashx injected): %v\n%s", err, logs.String())
+	}
+	inspect, err := env.svc.InspectDotNetContainer(ctx, actor, site.ID, dotnetcontainer.InspectRequest{})
+	if err != nil {
+		t.Fatalf("InspectDotNetContainer(Mono ashx injected): %v\n%s", err, logs.String())
+	}
+	injected := assertDotNetComponent(t, inspect, func(comp dotnetcontainer.ComponentEntry) bool {
+		return comp.Type == "http_handler" && comp.Name == "MonoInjectedHandler"
+	}, "injected IIS http_handler")
+	if !injected.ActiveEndpoint {
+		t.Fatalf("injected IIS http_handler active_endpoint = false: %+v", injected)
+	}
+	removed, err := env.svc.RemoveDotNetComponent(ctx, actor, site.ID, dotnetcontainer.RemoveRequest{
+		Type:            "http_handler",
+		ApplicationPath: "/",
+		Name:            "MonoInjectedHandler",
+		Force:           true,
+	})
+	if err != nil {
+		t.Fatalf("RemoveDotNetComponent(MonoInjectedHandler, force): %v", err)
+	}
+	if !removed.Removed {
+		t.Fatalf("expected MonoInjectedHandler to be removed: %+v", removed)
+	}
+	if _, err := env.svc.InspectDotNetContainer(ctx, actor, site.ID, dotnetcontainer.InspectRequest{}); err == nil {
+		t.Fatal("disabled MonoInjectedHandler still answered connector requests")
+	}
+}
+
+const monoAshxInjectorHostProgram = `using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Web;
+using System.Web.Routing;
+
+namespace MonoLab.InjectorHost
+{
+    internal sealed class HostWorkerRequest : HttpWorkerRequest
+    {
+        private readonly HttpListenerContext listenerCtx;
+        private readonly byte[] bodyBytes;
+        private readonly MemoryStream responseBody = new MemoryStream();
+        private readonly List<KeyValuePair<string, string>> responseHeaders = new List<KeyValuePair<string, string>>();
+        private int statusCode = 200;
+
+        public HostWorkerRequest(HttpListenerContext ctx, byte[] body)
+        {
+            listenerCtx = ctx;
+            bodyBytes = body ?? new byte[0];
+        }
+
+        public int StatusCode { get { return statusCode; } }
+        public byte[] ResponseBytes { get { return responseBody.ToArray(); } }
+        public List<KeyValuePair<string, string>> ResponseHeaders { get { return responseHeaders; } }
+
+        public override string GetUriPath() { return listenerCtx.Request.Url.AbsolutePath; }
+        public override string GetFilePath() { return listenerCtx.Request.Url.AbsolutePath; }
+        public override string GetPathInfo() { return ""; }
+        public override string GetQueryString() { return listenerCtx.Request.Url.Query.TrimStart('?'); }
+        public override string GetRawUrl() { return listenerCtx.Request.RawUrl; }
+        public override string GetHttpVerbName() { return listenerCtx.Request.HttpMethod; }
+        public override string GetHttpVersion() { return "HTTP/1.1"; }
+        public override string GetRemoteAddress() { return "127.0.0.1"; }
+        public override int GetRemotePort() { return 0; }
+        public override string GetLocalAddress() { return "127.0.0.1"; }
+        public override int GetLocalPort() { return listenerCtx.Request.Url.Port; }
+        public override string GetAppPath() { return "/"; }
+        public override string GetAppPathTranslated() { return AppDomain.CurrentDomain.BaseDirectory; }
+        public override byte[] GetPreloadedEntityBody() { return bodyBytes; }
+        public override int GetPreloadedEntityBodyLength() { return bodyBytes.Length; }
+        public override int GetTotalEntityBodyLength() { return bodyBytes.Length; }
+        public override bool IsEntireEntityBodyIsPreloaded() { return true; }
+        public override int ReadEntityBody(byte[] buffer, int size) { return 0; }
+        public override string GetKnownRequestHeader(int index)
+        {
+            string name = GetKnownRequestHeaderName(index);
+            return name == null ? null : listenerCtx.Request.Headers[name];
+        }
+        public override string GetUnknownRequestHeader(string name) { return listenerCtx.Request.Headers[name]; }
+        public override string[][] GetUnknownRequestHeaders()
+        {
+            List<string[]> pairs = new List<string[]>();
+            foreach (string key in listenerCtx.Request.Headers.AllKeys)
+            {
+                if (key == null || GetKnownRequestHeaderIndex(key) >= 0) continue;
+                pairs.Add(new string[] { key, listenerCtx.Request.Headers[key] ?? "" });
+            }
+            return pairs.ToArray();
+        }
+        public override void SendStatus(int code, string statusDescription) { statusCode = code; }
+        public override void SendKnownResponseHeader(int index, string value)
+        {
+            string name = GetKnownResponseHeaderName(index);
+            if (name != null) responseHeaders.Add(new KeyValuePair<string, string>(name, value ?? ""));
+        }
+        public override void SendUnknownResponseHeader(string name, string value)
+        {
+            if (!string.IsNullOrEmpty(name)) responseHeaders.Add(new KeyValuePair<string, string>(name, value ?? ""));
+        }
+        public override void SendResponseFromMemory(byte[] data, int length)
+        {
+            if (data != null && length > 0) responseBody.Write(data, 0, length);
+        }
+        public override void SendResponseFromFile(string filename, long offset, long length) { }
+        public override void SendResponseFromFile(IntPtr handle, long offset, long length) { }
+        public override void FlushResponse(bool finalFlush) { }
+        public override void EndOfRequest() { }
+    }
+
+    public static class Program
+    {
+        private static int ReserveFreePort()
+        {
+            TcpListener probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            return port;
+        }
+
+        public static void Main()
+        {
+            AppDomain.CurrentDomain.SetData(".appVPath", "/");
+            AppDomain.CurrentDomain.SetData(".appPath", AppDomain.CurrentDomain.BaseDirectory);
+            int port = ReserveFreePort();
+            HttpListener listener = new HttpListener();
+            listener.Prefixes.Add("http://127.0.0.1:" + port + "/");
+            listener.Start();
+            Console.WriteLine("READY:http://127.0.0.1:" + port);
+            Console.Out.Flush();
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try { ctx = listener.GetContext(); }
+                catch { break; }
+                Handle(ctx);
+            }
+        }
+
+        private static void Handle(HttpListenerContext ctx)
+        {
+            try
+            {
+                byte[] body;
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = ctx.Request.InputStream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+                    body = ms.ToArray();
+                }
+                HostWorkerRequest wr = new HostWorkerRequest(ctx, body);
+                HttpContext httpCtx = new HttpContext(wr);
+                HttpContext.Current = httpCtx;
+                try
+                {
+                    string path = ctx.Request.Url.AbsolutePath;
+                    if (string.Equals(path, "/inject.ashx", StringComparison.OrdinalIgnoreCase))
+                    {
+                        new MonoLab.Injected.__NoOneEntry_MonoInjectedHandler().ProcessRequest(httpCtx);
+                    }
+                    else
+                    {
+                        HttpContextWrapper wrapper = new HttpContextWrapper(httpCtx);
+                        RouteData data = RouteTable.Routes.GetRouteData(wrapper);
+                        if (data != null && data.RouteHandler != null)
+                        {
+                            IHttpHandler handler = data.RouteHandler.GetHttpHandler(new RequestContext(wrapper, data));
+                            handler.ProcessRequest(httpCtx);
+                        }
+                        else
+                        {
+                            httpCtx.Response.StatusCode = 404;
+                        }
+                    }
+                    httpCtx.Response.Flush();
+                }
+                finally
+                {
+                    HttpContext.Current = null;
+                }
+                ctx.Response.StatusCode = wr.StatusCode;
+                foreach (KeyValuePair<string, string> kv in wr.ResponseHeaders)
+                {
+                    if (string.Equals(kv.Key, "Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (string.Equals(kv.Key, "Content-Type", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ctx.Response.ContentType = kv.Value;
+                        continue;
+                    }
+                    try { ctx.Response.Headers[kv.Key] = kv.Value; } catch { }
+                }
+                byte[] outBytes = wr.ResponseBytes;
+                ctx.Response.ContentLength64 = outBytes.Length;
+                if (outBytes.Length > 0) ctx.Response.OutputStream.Write(outBytes, 0, outBytes.Length);
+                ctx.Response.OutputStream.Close();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("HOST_ERR: " + ex.ToString());
+                try { ctx.Response.StatusCode = 500; ctx.Response.OutputStream.Close(); } catch { }
+            }
+        }
+    }
+}
+`
+
 const monoFrameworkContainerHostProgram = `using System;
 using System.Collections.Generic;
 using System.IO;
@@ -864,6 +1175,8 @@ namespace MonoLab
         public List<KeyValuePair<string, string>> ResponseHeaders { get { return responseHeaders; } }
 
         public override string GetUriPath() { return listenerCtx.Request.Url.AbsolutePath; }
+        public override string GetFilePath() { return listenerCtx.Request.Url.AbsolutePath; }
+        public override string GetPathInfo() { return ""; }
         public override string GetQueryString() { return listenerCtx.Request.Url.Query.TrimStart('?'); }
         public override string GetRawUrl() { return listenerCtx.Request.RawUrl; }
         public override string GetHttpVerbName() { return listenerCtx.Request.HttpMethod; }
@@ -1003,8 +1316,9 @@ namespace MonoLab
                 if (outBytes.Length > 0) ctx.Response.OutputStream.Write(outBytes, 0, outBytes.Length);
                 ctx.Response.OutputStream.Close();
             }
-            catch
+            catch (Exception ex)
             {
+                Console.Error.WriteLine("HOST_ERR: " + ex.ToString());
                 try { ctx.Response.StatusCode = 500; ctx.Response.OutputStream.Close(); } catch { }
             }
         }

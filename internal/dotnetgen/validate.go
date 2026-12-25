@@ -39,6 +39,7 @@ func NormalizeOptions(in *hooks.DotNetOptions) (Options, error) {
 		Container:     normalizeToken(in.Container),
 		Component:     normalizeToken(in.Component),
 		TargetVersion: strings.ToLower(strings.TrimSpace(in.TargetVersion)),
+		Packer:        normalizePacker(in.Packer),
 		Async:         in.Async,
 		URLPattern:    strings.TrimSpace(in.URLPattern),
 		RoutePattern:  strings.TrimSpace(in.RoutePattern),
@@ -78,6 +79,15 @@ func NormalizeOptions(in *hooks.DotNetOptions) (Options, error) {
 		return Options{}, newError("unsupported_combination", "target_version",
 			"target_version %q is not supported by %s/%s", out.TargetVersion, out.Container, out.Component)
 	}
+	if out.Packer == "" {
+		out.Packer = tmpl.DefaultPacker
+	}
+	if !slices.ContainsFunc(tmpl.Packers, func(p PackerDefinition) bool {
+		return p.ID == out.Packer
+	}) {
+		return Options{}, newError("unsupported_packer", "packer",
+			"packer %q is not supported by %s/%s", in.Packer, out.Container, out.Component)
+	}
 	if out.Async && out.Component != ComponentHTTPHandler {
 		return Options{}, newError("invalid_parameter", "async", "async is only supported by iis_aspnet/http_handler")
 	}
@@ -90,23 +100,27 @@ func NormalizeOptions(in *hooks.DotNetOptions) (Options, error) {
 	if out.RoutePattern != "" && !validRoutePattern(out.RoutePattern) {
 		return Options{}, newError("invalid_parameter", "route_pattern", "route_pattern must be a relative or rooted route without query, fragment, traversal, or control characters")
 	}
-	if out.RoutePattern == "" {
-		if out.Component == ComponentMVCRoute || out.Component == ComponentMVCController || out.Component == ComponentEndpoint {
+	if isRouteBasedComponent(out.Component) {
+		if out.RoutePattern == "" && out.URLPattern != "" {
+			out.RoutePattern = out.URLPattern
+		}
+		if out.RoutePattern == "" {
 			out.RoutePattern = "/api/noone"
 		}
-	}
-	if out.URLPattern == "" {
-		switch {
-		case out.RoutePattern != "":
+		if out.URLPattern == "" {
 			out.URLPattern = "/" + strings.TrimPrefix(out.RoutePattern, "/")
-		case out.Component == ComponentVirtualPath:
-			out.URLPattern = "/api/noone.ashx"
-		default:
-			out.URLPattern = "/api/noone"
 		}
-	}
-	if out.Component == ComponentMVCRoute && out.RoutePattern == "" {
-		return Options{}, newError("invalid_parameter", "route_pattern", "route_pattern is required")
+	} else {
+		if out.URLPattern == "" && out.RoutePattern != "" {
+			out.URLPattern = "/" + strings.TrimPrefix(out.RoutePattern, "/")
+		}
+		if out.URLPattern == "" {
+			if out.Component == ComponentVirtualPath {
+				out.URLPattern = "/api/noone.ashx"
+			} else {
+				out.URLPattern = "/api/noone"
+			}
+		}
 	}
 	methods, err := normalizeHTTPMethods(in.HTTPMethods)
 	if err != nil {
@@ -186,22 +200,22 @@ func normalizeHTTPMethods(in []string) ([]string, error) {
 }
 
 func validateIdentifiers(out *Options) error {
-	if out.Namespace == "" {
-		out.Namespace = "NoOne.Generated"
-	}
-	for part := range strings.SplitSeq(out.Namespace, ".") {
-		if !validIdentifier(part) {
-			return newError("invalid_parameter", "namespace", "namespace contains an invalid C# identifier")
+	if out.Namespace != "" {
+		for part := range strings.SplitSeq(out.Namespace, ".") {
+			if !validIdentifier(part) {
+				return newError("invalid_parameter", "namespace", "namespace contains an invalid C# identifier")
+			}
 		}
 	}
-	if out.ClassName == "" {
-		out.ClassName = defaultClassName(out.Component)
-	}
-	if !validIdentifier(out.ClassName) {
-		return newError("invalid_parameter", "class_name", "class_name must be a valid C# identifier")
+	if out.ClassName != "" {
+		if !validIdentifier(out.ClassName) {
+			return newError("invalid_parameter", "class_name", "class_name must be a valid C# identifier")
+		}
+		if out.Component == ComponentMVCController {
+			out.ClassName = mvcControllerClassName(*out)
+		}
 	}
 	if out.Component == ComponentMVCController {
-		out.ClassName = mvcControllerClassName(*out)
 		if out.ActionName == "" {
 			out.ActionName = "Invoke"
 		}
@@ -209,10 +223,7 @@ func validateIdentifiers(out *Options) error {
 			return newError("invalid_parameter", "action_name", "action_name must be a valid C# identifier")
 		}
 	}
-	if out.AssemblyName == "" {
-		out.AssemblyName = out.ClassName
-	}
-	if !assemblyPattern.MatchString(out.AssemblyName) {
+	if out.AssemblyName != "" && !assemblyPattern.MatchString(out.AssemblyName) {
 		return newError("invalid_parameter", "assembly_name", "assembly_name contains invalid characters")
 	}
 	return nil

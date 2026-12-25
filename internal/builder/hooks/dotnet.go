@@ -23,6 +23,7 @@ type DotNetOptions struct {
 	Container     string   `json:"container,omitempty"`
 	Component     string   `json:"component,omitempty"`
 	TargetVersion string   `json:"target_version,omitempty"`
+	Packer        string   `json:"packer,omitempty"`
 	Async         bool     `json:"async,omitempty"`
 	URLPattern    string   `json:"url_pattern,omitempty"`
 	RoutePattern  string   `json:"route_pattern,omitempty"`

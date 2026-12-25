@@ -425,7 +425,7 @@ export function useSiteScriptPreview({
               ? JSON.stringify([requestDotNetOptions, selectedTrafficProfileID, targetTrafficJSON])
               : null
           );
-          if (javaOptions) {
+          if (javaOptions || requestDotNetOptions?.mode === 'advanced') {
             onEditConnectionPatch?.(gen.connection_patch);
           }
           if (!gen.profile?.startsWith('javagen:')) {
@@ -587,7 +587,7 @@ export function useSiteScriptPreview({
           ? JSON.stringify([rotateDotNetOptions, selectedTrafficProfileID, trafficProfileJSON])
           : null
       );
-      if (rotateJavaOpts) {
+      if (rotateJavaOpts || rotateDotNetOptions?.mode === 'advanced') {
         onEditConnectionPatch?.(gen.connection_patch);
       }
       setGuideTab('deploy');
