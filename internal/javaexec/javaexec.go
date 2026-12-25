@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"noone/internal/javaclass"
 )
@@ -38,27 +40,29 @@ const (
 	PanelNative   = "native"
 	PanelHistory  = "history"
 
-	MaxBytecodeInlineBytes   = 512 * 1024
-	MaxBytecodeTotalBytes    = 2 * 1024 * 1024
-	BytecodeChunkBytes       = 256 * 1024
-	MaxSnippetSourceBytes    = 64 * 1024
-	MaxSnippetClasses        = 16
-	MaxSnippetArtifactBytes  = 256 * 1024
-	DefaultSnippetTimeoutMS  = 10000
-	MaxSnippetTimeoutMS      = 60000
-	MaxJARInlineBytes        = 256 * 1024
-	MaxJARMemoryBytes        = 16 * 1024 * 1024
-	MaxJARDiskBytes          = 128 * 1024 * 1024
-	JARChunkBytes            = 256 * 1024
-	MaxJNASingleAllocBytes   = 16 * 1024 * 1024
-	MaxJNATotalAllocBytes    = 64 * 1024 * 1024
-	MaxNativeInlineBytes     = 256 * 1024
-	MaxNativeFileBytes       = 16 * 1024 * 1024
-	DefaultHelperTimeoutMS   = 10000
-	MaxHelperTimeoutMS       = 60000
-	MaxResponseBudgetBytes   = 160 * 1024
-	DefaultBytecodeTimeoutMS = 30000
-	MaxExecTimeoutMS         = 180000
+	MaxBytecodeInlineBytes    = 512 * 1024
+	MaxBytecodeTotalBytes     = 2 * 1024 * 1024
+	BytecodeChunkBytes        = 256 * 1024
+	MaxSnippetSourceBytes     = 64 * 1024
+	MaxSnippetClasses         = 16
+	MaxSnippetArtifactBytes   = 256 * 1024
+	MaxSnippetInlinePackBytes = 48 * 1024
+	MaxSnippetPackTotalBytes  = 2 * 1024 * 1024
+	DefaultSnippetTimeoutMS   = 10000
+	MaxSnippetTimeoutMS       = 60000
+	MaxJARInlineBytes         = 256 * 1024
+	MaxJARMemoryBytes         = 16 * 1024 * 1024
+	MaxJARDiskBytes           = 128 * 1024 * 1024
+	JARChunkBytes             = 256 * 1024
+	MaxJNASingleAllocBytes    = 16 * 1024 * 1024
+	MaxJNATotalAllocBytes     = 64 * 1024 * 1024
+	MaxNativeInlineBytes      = 256 * 1024
+	MaxNativeFileBytes        = 16 * 1024 * 1024
+	DefaultHelperTimeoutMS    = 10000
+	MaxHelperTimeoutMS        = 60000
+	MaxResponseBudgetBytes    = 160 * 1024
+	DefaultBytecodeTimeoutMS  = 30000
+	MaxExecTimeoutMS          = 180000
 )
 
 type Error struct {
@@ -543,35 +547,623 @@ func RecommendedTargetRelease(classMajor int) int {
 	}
 }
 
-var reImportEntry = regexp.MustCompile(`^(?:static\s+)?[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*(?:\.\*)?$`)
-
 type BodyTemplateResult struct {
-	ClassName     string
-	SimpleName    string
-	PackageName   string
-	Source        string
-	BodyStartLine int
-	BodyLineCount int
+	ClassName             string
+	SimpleName            string
+	PackageName           string
+	Source                string
+	BodyStartLine         int
+	BodyLineCount         int
+	BodyOriginalStart     int
+	BodyOriginalLineCount int
+	ExtractedImports      []string
+}
+
+type WrapSourceInput struct {
+	Mode       string
+	Source     string
+	Body       string
+	Imports    []string
+	SourceName string
+	ClassName  string
+}
+
+type WrapSourceResult struct {
+	Mode                  string
+	Source                string
+	SourceName            string
+	ClassName             string
+	SimpleName            string
+	PackageName           string
+	ExtractedImports      []string
+	BodyStartLine         int
+	BodyLineCount         int
+	BodyOriginalStart     int
+	BodyOriginalLineCount int
+}
+
+type PackedClassEntry struct {
+	ClassName string
+	Bytes     []byte
+}
+
+func isJavaIdentStart(r rune) bool {
+	return r == '_' || r == '$' || unicode.IsLetter(r)
+}
+
+func isJavaIdentPart(r rune) bool {
+	return r == '_' || r == '$' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func isASCIIJavaIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isAlpha {
+				return false
+			}
+		} else if !isAlpha && !isDigit {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidJavaIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		if i == 0 {
+			if !isJavaIdentStart(r) {
+				return false
+			}
+		} else if !isJavaIdentPart(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidImportEntry(entry string) bool {
+	s := strings.TrimSpace(entry)
+	if s == "" {
+		return false
+	}
+	if rest, ok := strings.CutPrefix(s, "static"); ok && rest != "" && (rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\r') {
+		s = strings.TrimSpace(rest)
+	}
+	if s == "" {
+		return false
+	}
+	wildcard := false
+	if before, ok := strings.CutSuffix(s, ".*"); ok {
+		wildcard = true
+		s = before
+	}
+	if s == "" {
+		return false
+	}
+	parts := strings.Split(s, ".")
+	if wildcard && len(parts) == 0 {
+		return false
+	}
+	for _, seg := range parts {
+		if !isValidJavaIdent(seg) {
+			return false
+		}
+	}
+	return true
+}
+
+func javaSkipWSAndComments(src string, pos int) int {
+	n := len(src)
+	if pos == 0 && strings.HasPrefix(src, "\uFEFF") {
+		pos += len("\uFEFF")
+	}
+	for pos < n {
+		switch src[pos] {
+		case ' ', '\t', '\r', '\n', '\f':
+			pos++
+			continue
+		case '/':
+			if pos+1 < n && src[pos+1] == '/' {
+				pos += 2
+				for pos < n && src[pos] != '\n' {
+					pos++
+				}
+				continue
+			}
+			if pos+1 < n && src[pos+1] == '*' {
+				pos += 2
+				for pos+1 < n && (src[pos] != '*' || src[pos+1] != '/') {
+					pos++
+				}
+				if pos+1 < n {
+					pos += 2
+				} else {
+					pos = n
+				}
+				continue
+			}
+		}
+		break
+	}
+	return pos
+}
+
+func javaSkipStringOrChar(src string, pos int) int {
+	n := len(src)
+	if pos >= n {
+		return pos
+	}
+	if src[pos] == '"' && pos+2 < n && src[pos+1] == '"' && src[pos+2] == '"' {
+		pos += 3
+		for pos < n {
+			if src[pos] == '\\' && pos+1 < n {
+				pos += 2
+				continue
+			}
+			if pos+2 < n && src[pos] == '"' && src[pos+1] == '"' && src[pos+2] == '"' {
+				return pos + 3
+			}
+			pos++
+		}
+		return n
+	}
+	quote := src[pos]
+	pos++
+	for pos < n {
+		if src[pos] == '\\' && pos+1 < n {
+			pos += 2
+			continue
+		}
+		if src[pos] == quote {
+			return pos + 1
+		}
+		if src[pos] == '\n' {
+			return pos + 1
+		}
+		pos++
+	}
+	return n
+}
+
+func javaReadIdent(src string, pos int) (string, int) {
+	if pos >= len(src) {
+		return "", pos
+	}
+	r, sz := utf8.DecodeRuneInString(src[pos:])
+	if !isJavaIdentStart(r) {
+		return "", pos
+	}
+	end := pos + sz
+	for end < len(src) {
+		r, sz = utf8.DecodeRuneInString(src[end:])
+		if !isJavaIdentPart(r) {
+			break
+		}
+		end += sz
+	}
+	return src[pos:end], end
+}
+
+func javaSkipAnnotation(src string, pos int) int {
+	n := len(src)
+	if pos >= n || src[pos] != '@' {
+		return pos
+	}
+	pos = javaSkipWSAndComments(src, pos+1)
+	ident, next := javaReadIdent(src, pos)
+	if ident == "" {
+		return pos
+	}
+	pos = next
+	for {
+		p := javaSkipWSAndComments(src, pos)
+		if p < n && src[p] == '.' {
+			p = javaSkipWSAndComments(src, p+1)
+			seg, after := javaReadIdent(src, p)
+			if seg == "" {
+				break
+			}
+			pos = after
+			continue
+		}
+		break
+	}
+	p := javaSkipWSAndComments(src, pos)
+	if p < n && src[p] == '(' {
+		depth := 1
+		p++
+		for p < n && depth > 0 {
+			p = javaSkipWSAndComments(src, p)
+			if p >= n {
+				break
+			}
+			switch src[p] {
+			case '"', '\'':
+				p = javaSkipStringOrChar(src, p)
+			case '(':
+				depth++
+				p++
+			case ')':
+				depth--
+				p++
+			default:
+				p++
+			}
+		}
+		return p
+	}
+	return pos
+}
+
+func javaParseImportStatement(src string, pos int) (string, int, error) {
+	n := len(src)
+	p := javaSkipWSAndComments(src, pos)
+	isStatic := false
+	tok, afterTok := javaReadIdent(src, p)
+	if tok == "static" {
+		isStatic = true
+		p = javaSkipWSAndComments(src, afterTok)
+	}
+	var qname strings.Builder
+	firstSeg, afterFirst := javaReadIdent(src, p)
+	if firstSeg == "" {
+		return "", pos, &Error{Code: "invalid_input", Message: "malformed import statement: expected type or package identifier"}
+	}
+	qname.WriteString(firstSeg)
+	p = afterFirst
+	for {
+		p = javaSkipWSAndComments(src, p)
+		if p >= n {
+			return "", pos, &Error{Code: "invalid_input", Message: "unterminated import statement (missing ';')"}
+		}
+		if src[p] == ';' {
+			p++
+			break
+		}
+		if src[p] != '.' {
+			return "", pos, &Error{Code: "invalid_input", Message: fmt.Sprintf("malformed import statement near %q", qname.String())}
+		}
+		p = javaSkipWSAndComments(src, p+1)
+		if p < n && src[p] == '*' {
+			qname.WriteString(".*")
+			p = javaSkipWSAndComments(src, p+1)
+			if p >= n || src[p] != ';' {
+				return "", pos, &Error{Code: "invalid_input", Message: "expected ';' after wildcard import"}
+			}
+			p++
+			break
+		}
+		seg, afterSeg := javaReadIdent(src, p)
+		if seg == "" {
+			return "", pos, &Error{Code: "invalid_input", Message: "malformed import statement after '.'"}
+		}
+		qname.WriteByte('.')
+		qname.WriteString(seg)
+		p = afterSeg
+	}
+	entry := qname.String()
+	if isStatic {
+		entry = "static " + entry
+	}
+	if !isValidImportEntry(entry) {
+		return "", pos, &Error{Code: "invalid_input", Message: fmt.Sprintf("invalid import statement: %q", entry)}
+	}
+	return entry, p, nil
+}
+
+func javaTryParsePackageStatement(src string, pos int) (string, int, bool) {
+	n := len(src)
+	p := javaSkipWSAndComments(src, pos)
+	firstSeg, afterFirst := javaReadIdent(src, p)
+	if firstSeg == "" {
+		return "", pos, false
+	}
+	var pkg strings.Builder
+	pkg.WriteString(firstSeg)
+	p = afterFirst
+	for {
+		p = javaSkipWSAndComments(src, p)
+		if p >= n {
+			return "", pos, false
+		}
+		if src[p] == ';' {
+			return pkg.String(), p + 1, true
+		}
+		if src[p] != '.' {
+			return "", pos, false
+		}
+		p = javaSkipWSAndComments(src, p+1)
+		seg, afterSeg := javaReadIdent(src, p)
+		if seg == "" {
+			return "", pos, false
+		}
+		pkg.WriteByte('.')
+		pkg.WriteString(seg)
+		p = afterSeg
+	}
+}
+
+func normalizeLineEndings(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+func countTextLines(norm string) int {
+	if norm == "" {
+		return 0
+	}
+	c := strings.Count(norm, "\n")
+	if !strings.HasSuffix(norm, "\n") {
+		c++
+	}
+	return c
+}
+
+// ExtractLeadingImports extracts all top-level `import [static] ...;` statements from
+// the beginning of a body snippet (skipping leading/interleaved whitespace and comments).
+// It returns the normalized import entries, remaining body text, and the 1-based line
+// number in the original normalized input where the remaining body begins.
+func ExtractLeadingImports(body string) ([]string, string, int, error) {
+	norm := normalizeLineEndings(body)
+	var hoisted []string
+	pos := 0
+	lastAfterSemi := -1
+	for {
+		p := javaSkipWSAndComments(norm, pos)
+		tok, afterTok := javaReadIdent(norm, p)
+		if tok != "import" {
+			break
+		}
+		entry, afterSemi, err := javaParseImportStatement(norm, afterTok)
+		if err != nil {
+			return nil, "", 1, err
+		}
+		hoisted = append(hoisted, entry)
+		lastAfterSemi = afterSemi
+		pos = afterSemi
+	}
+	if lastAfterSemi < 0 {
+		return nil, norm, 1, nil
+	}
+	remStart := lastAfterSemi
+	for remStart < len(norm) && (norm[remStart] == ' ' || norm[remStart] == '\t') {
+		remStart++
+	}
+	if remStart < len(norm) && norm[remStart] == '\n' {
+		remStart++
+	}
+	bodyOriginalStart := strings.Count(norm[:remStart], "\n") + 1
+	return hoisted, norm[remStart:], bodyOriginalStart, nil
+}
+
+func detectAutoSourceMode(src string) string {
+	n := len(src)
+	pos := javaSkipWSAndComments(src, 0)
+	if pos >= n {
+		return "body"
+	}
+	if tok, afterTok := javaReadIdent(src, pos); tok == "package" {
+		if _, _, ok := javaTryParsePackageStatement(src, afterTok); ok {
+			return "class"
+		}
+	}
+	// Skip leading imports (common in complete classes without a package declaration).
+	for {
+		p := javaSkipWSAndComments(src, pos)
+		tok, afterTok := javaReadIdent(src, p)
+		if tok != "import" {
+			pos = p
+			break
+		}
+		_, afterSemi, err := javaParseImportStatement(src, afterTok)
+		if err != nil {
+			return "body"
+		}
+		pos = afterSemi
+	}
+	// Skip top-level annotations and type modifiers before checking class/interface/enum.
+	for {
+		pos = javaSkipWSAndComments(src, pos)
+		if pos >= n {
+			return "body"
+		}
+		if src[pos] == '@' {
+			next := javaSkipAnnotation(src, pos)
+			if next == pos {
+				return "body"
+			}
+			pos = next
+			continue
+		}
+		tok, afterTok := javaReadIdent(src, pos)
+		switch tok {
+		case "public", "final", "abstract", "strictfp":
+			pos = afterTok
+			continue
+		case "class", "interface", "enum":
+			namePos := javaSkipWSAndComments(src, afterTok)
+			name, _ := javaReadIdent(src, namePos)
+			if name != "" {
+				return "class"
+			}
+			return "body"
+		default:
+			return "body"
+		}
+	}
+}
+
+func inspectTopLevelJavaTypes(src string) (pkgName, publicType, firstType string) {
+	n := len(src)
+	pos := 0
+	braceDepth := 0
+	parenDepth := 0
+	sawPublic := false
+	for pos < n {
+		pos = javaSkipWSAndComments(src, pos)
+		if pos >= n {
+			break
+		}
+		ch := src[pos]
+		switch ch {
+		case '"', '\'':
+			pos = javaSkipStringOrChar(src, pos)
+			if braceDepth == 0 && parenDepth == 0 {
+				sawPublic = false
+			}
+			continue
+		case '{':
+			braceDepth++
+			sawPublic = false
+			pos++
+			continue
+		case '}':
+			if braceDepth > 0 {
+				braceDepth--
+			}
+			sawPublic = false
+			pos++
+			continue
+		case '(':
+			parenDepth++
+			if braceDepth == 0 {
+				sawPublic = false
+			}
+			pos++
+			continue
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			pos++
+			continue
+		case ';':
+			sawPublic = false
+			pos++
+			continue
+		case '@':
+			if braceDepth == 0 && parenDepth == 0 {
+				next := javaSkipAnnotation(src, pos)
+				if next > pos {
+					pos = next
+					continue
+				}
+			}
+			pos++
+			continue
+		}
+		if braceDepth == 0 && parenDepth == 0 {
+			tok, afterTok := javaReadIdent(src, pos)
+			if tok != "" {
+				switch tok {
+				case "package":
+					if pkgName == "" {
+						if pkg, afterSemi, ok := javaTryParsePackageStatement(src, afterTok); ok {
+							pkgName = pkg
+							pos = afterSemi
+							sawPublic = false
+							continue
+						}
+					}
+					sawPublic = false
+					pos = afterTok
+					continue
+				case "public":
+					sawPublic = true
+					pos = afterTok
+					continue
+				case "final", "abstract", "strictfp", "static", "protected", "private":
+					pos = afterTok
+					continue
+				case "class", "interface", "enum":
+					namePos := javaSkipWSAndComments(src, afterTok)
+					typeName, afterName := javaReadIdent(src, namePos)
+					if typeName != "" {
+						if firstType == "" {
+							firstType = typeName
+						}
+						if sawPublic && publicType == "" {
+							publicType = typeName
+						}
+						pos = afterName
+					} else {
+						pos = afterTok
+					}
+					sawPublic = false
+					continue
+				default:
+					sawPublic = false
+					pos = afterTok
+					continue
+				}
+			}
+		}
+		_, sz := utf8.DecodeRuneInString(src[pos:])
+		pos += sz
+	}
+	return pkgName, publicType, firstType
 }
 
 func BuildBodySnippetSource(imports []string, body string) (*BodyTemplateResult, error) {
 	if len(body) > MaxSnippetSourceBytes {
 		return nil, &Error{Code: "source_too_large", Message: fmt.Sprintf("body exceeds limit of %d bytes", MaxSnippetSourceBytes)}
 	}
-	normImports := make([]string, 0, len(imports))
-	for _, raw := range imports {
+	normOriginal := normalizeLineEndings(body)
+	originalLineCount := countTextLines(normOriginal)
+
+	hoistedImports, remainingBody, bodyOriginalStart, err := ExtractLeadingImports(normOriginal)
+	if err != nil {
+		return nil, err
+	}
+
+	defaultImports := map[string]struct{}{
+		"java.io.PrintWriter":     {},
+		"java.io.StringWriter":    {},
+		"java.util.LinkedHashMap": {},
+		"java.util.Map":           {},
+	}
+	seenImports := make(map[string]struct{}, len(imports)+len(hoistedImports))
+	normImports := make([]string, 0, len(imports)+len(hoistedImports))
+	addImport := func(raw string) error {
 		line := strings.TrimSpace(raw)
 		if line == "" {
-			continue
+			return nil
 		}
 		line = strings.TrimSpace(strings.TrimSuffix(line, ";"))
 		if after, ok := strings.CutPrefix(line, "import "); ok {
 			line = strings.TrimSpace(after)
 		}
-		if !reImportEntry.MatchString(line) {
-			return nil, &Error{Code: "invalid_input", Message: fmt.Sprintf("invalid import statement: %q", raw)}
+		if !isValidImportEntry(line) {
+			return &Error{Code: "invalid_input", Message: fmt.Sprintf("invalid import statement: %q", raw)}
 		}
+		if _, isDefault := defaultImports[line]; isDefault {
+			return nil
+		}
+		if _, dup := seenImports[line]; dup {
+			return nil
+		}
+		seenImports[line] = struct{}{}
 		normImports = append(normImports, line)
+		return nil
+	}
+	for _, raw := range imports {
+		if err := addImport(raw); err != nil {
+			return nil, err
+		}
+	}
+	for _, raw := range hoistedImports {
+		if err := addImport(raw); err != nil {
+			return nil, err
+		}
 	}
 
 	fqcn, err := javaclass.SampleClassName("Task")
@@ -606,18 +1198,13 @@ func BuildBodySnippetSource(imports []string, body string) (*BodyTemplateResult,
 	buf.WriteString("        if (true) {\n")
 
 	bodyStartLine := strings.Count(buf.String(), "\n") + 1
-	normBody := strings.ReplaceAll(body, "\r\n", "\n")
-	normBody = strings.ReplaceAll(normBody, "\r", "\n")
-	if normBody != "" {
-		buf.WriteString(normBody)
-		if !strings.HasSuffix(normBody, "\n") {
+	if remainingBody != "" {
+		buf.WriteString(remainingBody)
+		if !strings.HasSuffix(remainingBody, "\n") {
 			buf.WriteByte('\n')
 		}
 	}
-	bodyLineCount := strings.Count(normBody, "\n")
-	if normBody != "" && !strings.HasSuffix(normBody, "\n") {
-		bodyLineCount++
-	}
+	bodyLineCount := countTextLines(remainingBody)
 
 	buf.WriteString("        }\n")
 	buf.WriteString("        return null;\n")
@@ -643,18 +1230,140 @@ func BuildBodySnippetSource(imports []string, body string) (*BodyTemplateResult,
 		return nil, &Error{Code: "source_too_large", Message: fmt.Sprintf("generated snippet source (%d bytes) exceeds limit of %d bytes", len(src), MaxSnippetSourceBytes)}
 	}
 	return &BodyTemplateResult{
-		ClassName:     fqcn,
-		SimpleName:    simpleName,
-		PackageName:   pkgName,
-		Source:        src,
-		BodyStartLine: bodyStartLine,
-		BodyLineCount: bodyLineCount,
+		ClassName:             fqcn,
+		SimpleName:            simpleName,
+		PackageName:           pkgName,
+		Source:                src,
+		BodyStartLine:         bodyStartLine,
+		BodyLineCount:         bodyLineCount,
+		BodyOriginalStart:     bodyOriginalStart,
+		BodyOriginalLineCount: originalLineCount,
+		ExtractedImports:      normImports,
 	}, nil
 }
 
-var rePublicType = regexp.MustCompile(`(?m)\bpublic\s+(?:final\s+|abstract\s+)?(?:class|interface|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
-var reAnyType = regexp.MustCompile(`(?m)\b(?:class|interface|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
-var rePackage = regexp.MustCompile(`(?m)^\s*package\s+([A-Za-z_$][A-Za-z0-9_$.]*)\s*;`)
+// WrapSource detects or applies the requested snippet mode ("auto"/"" | "body" | "class"),
+// hoists leading imports in body mode, and infers package/class/source names in class mode.
+func WrapSource(in WrapSourceInput) (*WrapSourceResult, error) {
+	mode := strings.ToLower(strings.TrimSpace(in.Mode))
+	if mode == "" {
+		mode = "auto"
+	}
+	if mode != "auto" && mode != "body" && mode != "class" {
+		return nil, &Error{
+			Code:    "invalid_input",
+			Message: fmt.Sprintf("unsupported snippet mode %q (expected auto, body, or class)", mode),
+		}
+	}
+
+	var rawCode string
+	switch mode {
+	case "body":
+		rawCode = in.Body
+		if strings.TrimSpace(rawCode) == "" {
+			rawCode = in.Source
+		}
+	case "class":
+		rawCode = in.Source
+		if strings.TrimSpace(rawCode) == "" {
+			rawCode = in.Body
+		}
+	default: // auto
+		rawCode = in.Source
+		if strings.TrimSpace(rawCode) == "" {
+			rawCode = in.Body
+		}
+	}
+
+	if strings.TrimSpace(rawCode) == "" {
+		msg := "Java source or snippet body is required"
+		switch mode {
+		case "body":
+			msg = "snippet body is required when template is 'body'"
+		case "class":
+			msg = "Java class source is required when template is 'class'"
+		}
+		return nil, &Error{Code: "invalid_source", Message: msg}
+	}
+
+	effectiveMode := mode
+	if effectiveMode == "auto" {
+		effectiveMode = detectAutoSourceMode(rawCode)
+	}
+
+	if effectiveMode == "body" {
+		built, err := BuildBodySnippetSource(in.Imports, rawCode)
+		if err != nil {
+			return nil, err
+		}
+		return &WrapSourceResult{
+			Mode:                  "body",
+			Source:                built.Source,
+			SourceName:            built.SimpleName + ".java",
+			ClassName:             built.ClassName,
+			SimpleName:            built.SimpleName,
+			PackageName:           built.PackageName,
+			ExtractedImports:      built.ExtractedImports,
+			BodyStartLine:         built.BodyStartLine,
+			BodyLineCount:         built.BodyLineCount,
+			BodyOriginalStart:     built.BodyOriginalStart,
+			BodyOriginalLineCount: built.BodyOriginalLineCount,
+		}, nil
+	}
+
+	if len(rawCode) > MaxSnippetSourceBytes {
+		return nil, &Error{Code: "source_too_large", Message: fmt.Sprintf("source size %d bytes exceeds limit of %d bytes", len(rawCode), MaxSnippetSourceBytes)}
+	}
+	pkgName, publicType, firstType := inspectTopLevelJavaTypes(rawCode)
+	primarySimple := publicType
+	if primarySimple == "" {
+		primarySimple = firstType
+	}
+	explicitClass := strings.TrimSpace(in.ClassName)
+	resolvedSourceName := strings.TrimSpace(in.SourceName)
+	if resolvedSourceName == "" {
+		switch {
+		case explicitClass != "":
+			base := explicitClass
+			if _, after, ok := strings.CutLast(explicitClass, "."); ok {
+				base = after
+			}
+			if isASCIIJavaIdent(base) {
+				resolvedSourceName = base + ".java"
+			} else {
+				resolvedSourceName = "Snippet.java"
+			}
+		case isASCIIJavaIdent(primarySimple):
+			resolvedSourceName = primarySimple + ".java"
+		default:
+			resolvedSourceName = "Snippet.java"
+		}
+	}
+	resolvedClassName := explicitClass
+	if resolvedClassName == "" {
+		base := primarySimple
+		if base == "" {
+			base = strings.TrimSuffix(resolvedSourceName, ".java")
+		}
+		if pkgName != "" {
+			resolvedClassName = pkgName + "." + base
+		} else {
+			resolvedClassName = base
+		}
+	}
+	simpleName := resolvedClassName
+	if _, after, ok := strings.CutLast(resolvedClassName, "."); ok {
+		simpleName = after
+	}
+	return &WrapSourceResult{
+		Mode:        "class",
+		Source:      rawCode,
+		SourceName:  resolvedSourceName,
+		ClassName:   resolvedClassName,
+		SimpleName:  simpleName,
+		PackageName: pkgName,
+	}, nil
+}
 
 func InferPrimarySourceName(source, explicitClassName string) string {
 	if trimmed := strings.TrimSpace(explicitClassName); trimmed != "" {
@@ -663,18 +1372,90 @@ func InferPrimarySourceName(source, explicitClassName string) string {
 		}
 		return trimmed + ".java"
 	}
-	if m := rePublicType.FindStringSubmatch(source); len(m) == 2 {
-		return m[1] + ".java"
+	_, publicType, firstType := inspectTopLevelJavaTypes(source)
+	if isASCIIJavaIdent(publicType) {
+		return publicType + ".java"
 	}
-	if m := reAnyType.FindStringSubmatch(source); len(m) == 2 {
-		return m[1] + ".java"
+	if isASCIIJavaIdent(firstType) {
+		return firstType + ".java"
 	}
 	return "Snippet.java"
 }
 
 func InferDeclaredPackage(source string) string {
-	if m := rePackage.FindStringSubmatch(source); len(m) == 2 {
-		return m[1]
+	pkgName, _, _ := inspectTopLevelJavaTypes(source)
+	return pkgName
+}
+
+// PackCompiledClasses encodes multiple compiled JVM classes into the runner binary pack format:
+// [u32 count][u16 nameLen][utf8 className][u32 byteLen][bytes]... (big-endian).
+func PackCompiledClasses(entries []PackedClassEntry) ([]byte, error) {
+	if len(entries) == 0 {
+		return nil, &Error{Code: "invalid_argument", Message: "at least one class entry is required for extra_classes_pack"}
 	}
-	return ""
+	total := 4
+	for _, e := range entries {
+		name := strings.TrimSpace(e.ClassName)
+		if name == "" {
+			return nil, &Error{Code: "invalid_argument", Message: "packed class entry missing class_name"}
+		}
+		if len(name) > 0xffff {
+			return nil, &Error{Code: "invalid_argument", Message: "packed class name exceeds uint16 length limit"}
+		}
+		if len(e.Bytes) == 0 {
+			return nil, &Error{Code: "invalid_class_bytes", Message: "packed class entry has empty bytes: " + name}
+		}
+		total += 2 + len(name) + 4 + len(e.Bytes)
+	}
+	out := make([]byte, 0, total)
+	out = binary.BigEndian.AppendUint32(out, uint32(len(entries)))
+	for _, e := range entries {
+		name := strings.TrimSpace(e.ClassName)
+		out = binary.BigEndian.AppendUint16(out, uint16(len(name)))
+		out = append(out, name...)
+		out = binary.BigEndian.AppendUint32(out, uint32(len(e.Bytes)))
+		out = append(out, e.Bytes...)
+	}
+	return out, nil
+}
+
+// UnpackCompiledClasses decodes the runner binary pack format back into class entries.
+func UnpackCompiledClasses(pack []byte) ([]PackedClassEntry, error) {
+	if len(pack) < 4 {
+		return nil, &Error{Code: "invalid_argument", Message: "truncated extra_classes_pack header"}
+	}
+	count := int(binary.BigEndian.Uint32(pack[0:4]))
+	pos := 4
+	entries := make([]PackedClassEntry, 0, min(count, 64))
+	for i := range count {
+		if pos+2 > len(pack) {
+			return nil, &Error{Code: "invalid_argument", Message: fmt.Sprintf("truncated extra_classes_pack name length at entry %d", i)}
+		}
+		nameLen := int(binary.BigEndian.Uint16(pack[pos : pos+2]))
+		pos += 2
+		if nameLen == 0 || pos+nameLen > len(pack) {
+			return nil, &Error{Code: "invalid_argument", Message: fmt.Sprintf("invalid extra_classes_pack name length at entry %d", i)}
+		}
+		name := string(pack[pos : pos+nameLen])
+		pos += nameLen
+		if pos+4 > len(pack) {
+			return nil, &Error{Code: "invalid_argument", Message: fmt.Sprintf("truncated extra_classes_pack byte length at entry %d", i)}
+		}
+		byteLen := int(binary.BigEndian.Uint32(pack[pos : pos+4]))
+		pos += 4
+		if byteLen == 0 || pos+byteLen > len(pack) {
+			return nil, &Error{Code: "invalid_class_bytes", Message: fmt.Sprintf("invalid extra_classes_pack class byte length at entry %d", i)}
+		}
+		clsBytes := make([]byte, byteLen)
+		copy(clsBytes, pack[pos:pos+byteLen])
+		pos += byteLen
+		entries = append(entries, PackedClassEntry{
+			ClassName: strings.ReplaceAll(name, "/", "."),
+			Bytes:     clsBytes,
+		})
+	}
+	if pos != len(pack) {
+		return nil, &Error{Code: "invalid_argument", Message: "trailing bytes in extra_classes_pack"}
+	}
+	return entries, nil
 }

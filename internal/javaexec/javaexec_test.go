@@ -276,3 +276,196 @@ func TestCheckAllowedRootsCrossPlatformAndSharedLibDetection(t *testing.T) {
 		}
 	}
 }
+
+func TestWrapSourceSmartModeDetectionAndImportHoisting(t *testing.T) {
+	t.Run("auto_body_with_leading_imports_and_comments", func(t *testing.T) {
+		code := `// leading comment
+import java.util.Arrays;
+/* interleaved comment */
+import static java.util.Collections.singletonList;
+import java.util.Map; // already in defaults, deduplicated
+
+String x = Arrays.asList("a", "b").toString();
+return x + ":" + singletonList("c").size();`
+		res, err := WrapSource(WrapSourceInput{
+			Mode:   "auto",
+			Source: code,
+		})
+		if err != nil {
+			t.Fatalf("WrapSource(auto body with imports): %v", err)
+		}
+		if res.Mode != "body" {
+			t.Fatalf("resolved Mode = %q, want body", res.Mode)
+		}
+		if !strings.Contains(res.Source, "import java.util.Arrays;\n") ||
+			!strings.Contains(res.Source, "import static java.util.Collections.singletonList;\n") {
+			t.Fatalf("hoisted imports missing from wrapped source:\n%s", res.Source)
+		}
+		if strings.Count(res.Source, "import java.util.Map;\n") != 1 {
+			t.Fatalf("default import java.util.Map duplicated:\n%s", res.Source)
+		}
+		evalIdx := strings.Index(res.Source, "private String __eval()")
+		if evalIdx < 0 || strings.Contains(res.Source[evalIdx:], "import ") {
+			t.Fatalf("import statement leaked inside __eval() method body:\n%s", res.Source)
+		}
+		// Line 1: // comment, 2: import Arrays, 3: /* comment */, 4: import static, 5: import Map
+		// Remaining starts on line 6 (trailing comment "// already..." stays on line 5 before \n? No, line 5 has "// already..." after ';', so remaining starts on line 5).
+		if res.BodyOriginalStart < 5 || res.BodyOriginalStart > 6 {
+			t.Fatalf("unexpected BodyOriginalStart=%d (expected 5 or 6)", res.BodyOriginalStart)
+		}
+	})
+
+	t.Run("auto_body_line_mapping_offset_exact", func(t *testing.T) {
+		code := "import java.util.List;\nimport java.util.Arrays;\n\nString ok = \"fine\";\nint broken = \"oops\";\nreturn ok;"
+		res, err := WrapSource(WrapSourceInput{
+			Mode:   "",
+			Source: code,
+		})
+		if err != nil {
+			t.Fatalf("WrapSource: %v", err)
+		}
+		if res.Mode != "body" || res.BodyOriginalStart != 3 || res.BodyOriginalLineCount != 6 {
+			t.Fatalf("unexpected line metadata: mode=%q origStart=%d origLines=%d", res.Mode, res.BodyOriginalStart, res.BodyOriginalLineCount)
+		}
+	})
+
+	t.Run("auto_class_without_explicit_mode_or_package", func(t *testing.T) {
+		code := `/* header */
+import java.util.Map;
+
+@SuppressWarnings("unchecked")
+public final class SmartDemo {
+    public String execute(Map<String, String> params) {
+        return "ok";
+    }
+}`
+		res, err := WrapSource(WrapSourceInput{
+			Mode:   "",
+			Source: code,
+		})
+		if err != nil {
+			t.Fatalf("WrapSource(auto class): %v", err)
+		}
+		if res.Mode != "class" || res.ClassName != "SmartDemo" || res.SourceName != "SmartDemo.java" || res.PackageName != "" {
+			t.Fatalf("unexpected auto class result: %+v", res)
+		}
+	})
+
+	t.Run("auto_multi_class_with_package_prefers_public_top_level", func(t *testing.T) {
+		code := `// package fake.pkg;
+/* public class FakeComment {} */
+package com.example.demo;
+
+class PackageHelper {
+    public static class NestedPublic {}
+    static String val() { return "public class FakeString {}"; }
+}
+
+public class RealEntry {
+    public String run() { return PackageHelper.val(); }
+}`
+		res, err := WrapSource(WrapSourceInput{
+			Mode:   "auto",
+			Source: code,
+		})
+		if err != nil {
+			t.Fatalf("WrapSource(multi-class with package): %v", err)
+		}
+		if res.Mode != "class" || res.PackageName != "com.example.demo" || res.ClassName != "com.example.demo.RealEntry" || res.SourceName != "RealEntry.java" {
+			t.Fatalf("unexpected multi-class result: %+v", res)
+		}
+	})
+
+	t.Run("auto_package_private_and_modifiers_and_unicode", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			code      string
+			wantClass string
+			wantSrc   string
+		}{
+			{"package_private", "class FirstOnly { public String run() { return \"1\"; } }\nclass Second {}", "FirstOnly", "FirstOnly.java"},
+			{"strictfp_class", "strictfp class StrictCalc { public String run() { return \"2\"; } }", "StrictCalc", "StrictCalc.java"},
+			{"abstract_enum", "enum Color { RED }", "Color", "Color.java"},
+			{"unicode_ident", "class 测试产物 { public String toString() { return \"ok\"; } }", "测试产物", "Snippet.java"},
+		}
+		for _, tc := range cases {
+			res, err := WrapSource(WrapSourceInput{Mode: "auto", Source: tc.code})
+			if err != nil {
+				t.Fatalf("%s: WrapSource error: %v", tc.name, err)
+			}
+			if res.Mode != "class" || res.ClassName != tc.wantClass || res.SourceName != tc.wantSrc {
+				t.Errorf("%s: got mode=%q class=%q src=%q, want class/%q/%q", tc.name, res.Mode, res.ClassName, res.SourceName, tc.wantClass, tc.wantSrc)
+			}
+		}
+	})
+
+	t.Run("explicit_body_and_class_compatibility_and_invalid_mode", func(t *testing.T) {
+		bodyRes, err := WrapSource(WrapSourceInput{
+			Mode:    "body",
+			Imports: []string{"java.util.List"},
+			Body:    "import java.util.UUID;\nreturn UUID.randomUUID().toString();",
+		})
+		if err != nil {
+			t.Fatalf("WrapSource(explicit body): %v", err)
+		}
+		if bodyRes.Mode != "body" || !strings.Contains(bodyRes.Source, "import java.util.List;\n") || !strings.Contains(bodyRes.Source, "import java.util.UUID;\n") {
+			t.Fatalf("explicit body failed to combine imports:\n%s", bodyRes.Source)
+		}
+
+		clsRes, err := WrapSource(WrapSourceInput{
+			Mode:      "class",
+			Source:    "package p; class A { public String run() { return \"x\"; } }",
+			ClassName: "p.CustomName",
+		})
+		if err != nil {
+			t.Fatalf("WrapSource(explicit class): %v", err)
+		}
+		if clsRes.Mode != "class" || clsRes.ClassName != "p.CustomName" || clsRes.SourceName != "CustomName.java" {
+			t.Fatalf("unexpected explicit class result: %+v", clsRes)
+		}
+
+		if _, err := WrapSource(WrapSourceInput{Mode: "bogus", Source: "return \"x\";"}); err == nil {
+			t.Fatal("expected error for unsupported mode")
+		} else if code, ok := IsErrorCode(err); !ok || code != "invalid_input" {
+			t.Fatalf("unsupported mode code = %q, want invalid_input", code)
+		}
+	})
+}
+
+func TestPackAndUnpackCompiledClasses(t *testing.T) {
+	entries := []PackedClassEntry{
+		{ClassName: "demo.Outer", Bytes: []byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34}},
+		{ClassName: "demo.Outer$Inner", Bytes: []byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34, 0x01, 0x02}},
+		{ClassName: "demo/Outer$1", Bytes: []byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34, 0x03}},
+	}
+	pack, err := PackCompiledClasses(entries)
+	if err != nil {
+		t.Fatalf("PackCompiledClasses: %v", err)
+	}
+	got, err := UnpackCompiledClasses(pack)
+	if err != nil {
+		t.Fatalf("UnpackCompiledClasses: %v", err)
+	}
+	if len(got) != len(entries) {
+		t.Fatalf("unpacked count = %d, want %d", len(got), len(entries))
+	}
+	if got[0].ClassName != "demo.Outer" || !bytes.Equal(got[0].Bytes, entries[0].Bytes) {
+		t.Fatalf("entry 0 mismatch: %+v", got[0])
+	}
+	if got[1].ClassName != "demo.Outer$Inner" || !bytes.Equal(got[1].Bytes, entries[1].Bytes) {
+		t.Fatalf("entry 1 mismatch: %+v", got[1])
+	}
+	if got[2].ClassName != "demo.Outer$1" || !bytes.Equal(got[2].Bytes, entries[2].Bytes) {
+		t.Fatalf("entry 2 slash normalization mismatch: %+v", got[2])
+	}
+
+	if _, err := UnpackCompiledClasses(pack[:3]); err == nil {
+		t.Fatal("expected error for truncated header")
+	}
+	if _, err := UnpackCompiledClasses(pack[:len(pack)-2]); err == nil {
+		t.Fatal("expected error for truncated payload")
+	}
+	if _, err := UnpackCompiledClasses(append(append([]byte(nil), pack...), 0x00)); err == nil {
+		t.Fatal("expected error for trailing bytes")
+	}
+}

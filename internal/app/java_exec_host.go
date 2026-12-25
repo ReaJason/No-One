@@ -129,6 +129,7 @@ type JavaNativePEInput struct {
 	PayloadHex  string `json:"payload_hex,omitempty"`
 	PayloadPath string `json:"payload_path,omitempty"`
 	ExportName  string `json:"export_name,omitempty"`
+	ArgText     string `json:"arg_text,omitempty"`
 	StagingPath string `json:"staging_path,omitempty"`
 	TimeoutMS   uint32 `json:"timeout_ms,omitempty"`
 }
@@ -2452,17 +2453,31 @@ func (s *Service) ExecuteNativePE(ctx context.Context, actor Actor, siteID strin
 	if strings.TrimSpace(in.ExportName) != "" {
 		layerArgs["export_name"] = []byte(strings.TrimSpace(in.ExportName))
 	}
+	if in.ArgText != "" {
+		layerArgs["arg_text"] = []byte(in.ArgText)
+	}
 	started := time.Now()
 	resp, err := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.NativeHelperID, javaexec.NativeLoaderVer, layerArgs, timeoutMS+6000)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.PayloadPath, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:   "Native PE execution RPC failed",
-			Params:    map[string]any{"payload_path": in.PayloadPath, "export_name": in.ExportName},
+			Params:    map[string]any{"payload_path": in.PayloadPath, "export_name": in.ExportName, "arg_text": in.ArgText},
 			AuthScope: authScope,
 			Result:    errorResultDetails(err),
 			HighRisk:  true,
 		})
 		return nil, err
+	}
+	if in.ArgText != "" {
+		if resp.Data == nil {
+			resp.Data = make(map[string]any)
+		}
+		if _, exists := resp.Data["arg_text_supported"]; !exists {
+			resp.Data["arg_text_supported"] = "0"
+		}
+		if _, exists := resp.Data["arg_text_note"]; !exists {
+			resp.Data["arg_text_note"] = "NNHP v1 PE mode only carries export_name in the arg frame; PE command-line arg_text is accepted for compatibility and not forwarded to the PE entrypoint"
+		}
 	}
 	m := ntlvStringMap(resp.Data)
 	status := "ok"
@@ -2473,6 +2488,9 @@ func (s *Service) ExecuteNativePE(ctx context.Context, actor Actor, siteID strin
 		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
 	}
 	reqSummary := map[string]any{"platform_id": platID, "payload_path": in.PayloadPath, "payload_len": len(payload), "export_name": in.ExportName}
+	if in.ArgText != "" {
+		reqSummary["arg_text"] = in.ArgText
+	}
 	env := &JavaExecEnvelope{
 		Panel:         javaexec.PanelNative,
 		Action:        "pe",

@@ -50,6 +50,8 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
     private final String targetClassName;
     private byte[] targetClassBytes;
     private final String execMethodName;
+    private final boolean execAutoMethod;
+    private final boolean execAllowDefaultToString;
     private List execArgStrings;
     private final ClassLoader execTccl;
 
@@ -66,6 +68,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
     private volatile String workerActual;
     private volatile String workerFormattedText;
     private volatile String workerResultEncoding;
+    private volatile String workerResolvedMethod;
     private volatile String workerMethodSig;
     private volatile String workerResultType;
     private volatile boolean workerIsStatic;
@@ -79,6 +82,8 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
         this.targetClassName = null;
         this.targetClassBytes = null;
         this.execMethodName = null;
+        this.execAutoMethod = false;
+        this.execAllowDefaultToString = true;
         this.execArgStrings = null;
         this.execTccl = null;
     }
@@ -89,6 +94,8 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
             String targetClassName,
             byte[] targetClassBytes,
             String execMethodName,
+            boolean execAutoMethod,
+            boolean execAllowDefaultToString,
             List execArgStrings,
             ClassLoader execTccl) {
         super(parent);
@@ -98,6 +105,8 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
         this.targetClassName = targetClassName;
         this.targetClassBytes = targetClassBytes;
         this.execMethodName = execMethodName;
+        this.execAutoMethod = execAutoMethod;
+        this.execAllowDefaultToString = execAllowDefaultToString;
         this.execArgStrings = execArgStrings;
         this.execTccl = execTccl;
     }
@@ -433,8 +442,11 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
             return;
         }
 
-        String methodName = argString(args, "method", "run").trim();
-        if (methodName.length() == 0) methodName = "run";
+        String methodName = argString(args, "method", "").trim();
+        boolean autoMethod = methodName.length() == 0 || "auto".equalsIgnoreCase(methodName);
+        if (autoMethod) methodName = "auto";
+        String allowDefaultRaw = argString(args, "allow_default_to_string", "").trim();
+        boolean allowDefaultToString = allowDefaultRaw.length() == 0 ? true : isTrueString(allowDefaultRaw);
         List argStrings = splitArgs(argString(args, "args", ""));
         if (argStrings.size() > MAX_ARGS) {
             setErr(out, "invalid_argument", "too many arguments: " + argStrings.size() + " (max " + MAX_ARGS + ")");
@@ -556,6 +568,8 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
                 className,
                 classBytes,
                 methodName,
+                autoMethod,
+                allowDefaultToString,
                 argStrings,
                 callerTccl);
         classBytes = null;
@@ -634,7 +648,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
 
         out.put("ok", "1");
         out.put("class_name", className);
-        out.put("method", methodName);
+        out.put("method", worker.workerResolvedMethod != null ? worker.workerResolvedMethod : methodName);
         out.put("method_signature", worker.workerMethodSig != null ? worker.workerMethodSig : "");
         out.put("result", resultText);
         out.put("result_encoding", worker.workerResultEncoding != null ? worker.workerResultEncoding : "text");
@@ -682,70 +696,131 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
                 return;
             }
 
-            List candidates;
-            try {
-                candidates = collectNamedMethods(loaded, execMethodName);
-            } catch (Throwable t) {
-                this.workerError = t;
-                this.workerErrCode = "invocation_failed";
-                this.workerErrMsg = "method lookup failed on " + targetClassName + ": " + describe(t);
-                return;
-            }
-            if (candidates.isEmpty()) {
-                String avail = "";
-                try {
-                    avail = cap(allPublicMethodSignatures(loaded), MAX_MESSAGE);
-                } catch (Throwable ignored) {}
-                this.workerAvailMethods = avail;
-                this.workerErrCode = "method_not_found";
-                this.workerErrMsg = "no method named '" + execMethodName + "' on " + targetClassName + "; available: " + avail;
-                return;
-            }
-
-            List matchingCount = new ArrayList();
-            for (int i = 0; i < candidates.size(); i++) {
-                Method m = (Method) candidates.get(i);
-                if (m.getParameterTypes().length == argCount) matchingCount.add(m);
-            }
-            String available = cap(joinSignatures(candidates), MAX_MESSAGE);
-            if (matchingCount.isEmpty()) {
-                String expected = parameterCounts(candidates);
-                this.workerAvailMethods = available;
-                this.workerExpected = expected;
-                this.workerActual = String.valueOf(argCount);
-                this.workerErrCode = "argument_count_mismatch";
-                this.workerErrMsg = "argument count mismatch: expected " + expected + ", actual " + argCount + "; available: " + available;
-                return;
-            }
-
             Method chosen = null;
             Object[] converted = null;
-            String unsupportedMsg = null;
-            String invalidMsg = null;
-            for (int i = 0; i < matchingCount.size(); i++) {
-                Method m = (Method) matchingCount.get(i);
+
+            if (execAutoMethod) {
+                chosen = findMethodBySignature(loaded, "execute", new Class[]{Map.class});
+                if (chosen != null) {
+                    converted = new Object[]{buildAutoParamsMap(localArgs)};
+                }
+                if (chosen == null) {
+                    chosen = findMethodBySignature(loaded, "execute", new Class[0]);
+                    if (chosen != null) converted = new Object[0];
+                }
+                if (chosen == null) {
+                    chosen = findMethodBySignature(loaded, "call", new Class[0]);
+                    if (chosen != null) converted = new Object[0];
+                }
+                if (chosen == null) {
+                    chosen = findMethodBySignature(loaded, "run", new Class[0]);
+                    if (chosen != null) converted = new Object[0];
+                }
+                if (chosen == null) {
+                    chosen = findMethodBySignature(loaded, "main", new Class[]{String[].class});
+                    if (chosen != null) converted = new Object[]{toStringArray(localArgs)};
+                }
+                if (chosen == null) {
+                    Method ts = null;
+                    try {
+                        ts = loaded.getMethod("toString", new Class[0]);
+                    } catch (Throwable ignored) {}
+                    if (ts != null && !execAllowDefaultToString && ts.getDeclaringClass() == Object.class) {
+                        this.workerErrCode = "toString_not_overridden";
+                        this.workerErrMsg = "class " + targetClassName + " does not override toString(); set allow_default_to_string=true to permit Object.toString()";
+                        return;
+                    }
+                    if (ts == null) {
+                        String avail = "";
+                        try { avail = cap(allPublicMethodSignatures(loaded), MAX_MESSAGE); } catch (Throwable ignored) {}
+                        this.workerAvailMethods = avail;
+                        this.workerErrCode = "method_not_found";
+                        this.workerErrMsg = "no entry method found on " + targetClassName + "; available: " + avail;
+                        return;
+                    }
+                    chosen = ts;
+                    converted = new Object[0];
+                }
+                localArgs = null;
+            } else {
+                List candidates;
                 try {
-                    Object[] conv = convertArguments(localArgs, m.getParameterTypes());
-                    chosen = m;
-                    converted = conv;
-                    break;
-                } catch (UnsupportedOperationException ue) {
-                    if (unsupportedMsg == null) unsupportedMsg = ue.getMessage();
-                } catch (IllegalArgumentException ie) {
-                    if (invalidMsg == null) invalidMsg = ie.getMessage();
+                    candidates = collectNamedMethods(loaded, execMethodName);
+                } catch (Throwable t) {
+                    this.workerError = t;
+                    this.workerErrCode = "invocation_failed";
+                    this.workerErrMsg = "method lookup failed on " + targetClassName + ": " + describe(t);
+                    return;
                 }
-            }
-            localArgs = null;
-            if (chosen == null) {
-                this.workerAvailMethods = available;
-                if (invalidMsg != null) {
-                    this.workerErrCode = "invalid_argument";
-                    this.workerErrMsg = invalidMsg + "; available: " + available;
-                } else {
-                    this.workerErrCode = "unsupported_argument_type";
-                    this.workerErrMsg = (unsupportedMsg != null ? unsupportedMsg : "unsupported argument type") + "; available: " + available;
+                if (candidates.isEmpty()) {
+                    String avail = "";
+                    try {
+                        avail = cap(allPublicMethodSignatures(loaded), MAX_MESSAGE);
+                    } catch (Throwable ignored) {}
+                    this.workerAvailMethods = avail;
+                    this.workerErrCode = "method_not_found";
+                    this.workerErrMsg = "no method named '" + execMethodName + "' on " + targetClassName + "; available: " + avail;
+                    return;
                 }
-                return;
+
+                List matchingCount = new ArrayList();
+                for (int i = 0; i < candidates.size(); i++) {
+                    Method m = (Method) candidates.get(i);
+                    if (m.getParameterTypes().length == argCount) matchingCount.add(m);
+                }
+                String available = cap(joinSignatures(candidates), MAX_MESSAGE);
+                String unsupportedMsg = null;
+                String invalidMsg = null;
+                if (!matchingCount.isEmpty()) {
+                    for (int i = 0; i < matchingCount.size(); i++) {
+                        Method m = (Method) matchingCount.get(i);
+                        try {
+                            Object[] conv = convertArguments(localArgs, m.getParameterTypes());
+                            chosen = m;
+                            converted = conv;
+                            break;
+                        } catch (UnsupportedOperationException ue) {
+                            if (unsupportedMsg == null) unsupportedMsg = ue.getMessage();
+                        } catch (IllegalArgumentException ie) {
+                            if (invalidMsg == null) invalidMsg = ie.getMessage();
+                        }
+                    }
+                }
+                if (chosen == null && "main".equals(execMethodName)) {
+                    Method mainM = findMethodBySignature(loaded, "main", new Class[]{String[].class});
+                    if (mainM != null) {
+                        chosen = mainM;
+                        converted = new Object[]{toStringArray(localArgs)};
+                    }
+                }
+                if (chosen == null && "execute".equals(execMethodName)) {
+                    Method execMap = findMethodBySignature(loaded, "execute", new Class[]{Map.class});
+                    if (execMap != null) {
+                        chosen = execMap;
+                        converted = new Object[]{buildAutoParamsMap(localArgs)};
+                    }
+                }
+                localArgs = null;
+                if (chosen == null) {
+                    if (matchingCount.isEmpty()) {
+                        String expected = parameterCounts(candidates);
+                        this.workerAvailMethods = available;
+                        this.workerExpected = expected;
+                        this.workerActual = String.valueOf(argCount);
+                        this.workerErrCode = "argument_count_mismatch";
+                        this.workerErrMsg = "argument count mismatch: expected " + expected + ", actual " + argCount + "; available: " + available;
+                        return;
+                    }
+                    this.workerAvailMethods = available;
+                    if (invalidMsg != null) {
+                        this.workerErrCode = "invalid_argument";
+                        this.workerErrMsg = invalidMsg + "; available: " + available;
+                    } else {
+                        this.workerErrCode = "unsupported_argument_type";
+                        this.workerErrMsg = (unsupportedMsg != null ? unsupportedMsg : "unsupported argument type") + "; available: " + available;
+                    }
+                    return;
+                }
             }
 
             boolean isStatic = Modifier.isStatic(chosen.getModifiers());
@@ -814,6 +889,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
 
             this.workerFormattedText = formatted[0];
             this.workerResultEncoding = formatted[1];
+            this.workerResolvedMethod = chosen.getName();
             this.workerMethodSig = signatureOf(chosen);
             this.workerResultType = typeName(chosen.getReturnType());
             this.workerIsStatic = isStatic;
@@ -1401,6 +1477,71 @@ public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable 
     }
 
     // ==================== Method lookup and reflection ====================
+
+    private static boolean isTrueString(String v) {
+        return "1".equals(v) || "true".equalsIgnoreCase(v) || "yes".equalsIgnoreCase(v);
+    }
+
+    private static String[] toStringArray(List items) {
+        if (items == null || items.isEmpty()) return new String[0];
+        String[] out = new String[items.size()];
+        for (int i = 0; i < items.size(); i++) {
+            Object v = items.get(i);
+            out[i] = v == null ? "" : String.valueOf(v);
+        }
+        return out;
+    }
+
+    private static Map buildAutoParamsMap(List items) {
+        Map map = new LinkedHashMap();
+        if (items == null) return map;
+        for (int i = 0; i < items.size(); i++) {
+            String line = String.valueOf(items.get(i));
+            int eq = line.indexOf('=');
+            if (eq > 0) {
+                map.put(line.substring(0, eq).trim(), line.substring(eq + 1));
+            } else if (line.length() > 0) {
+                map.put("arg" + i, line);
+            }
+        }
+        return map;
+    }
+
+    private static Method findMethodBySignature(Class cls, String name, Class[] paramTypes) {
+        if (cls == null || name == null) return null;
+        Method[] pub = cls.getMethods();
+        for (int i = 0; i < pub.length; i++) {
+            Method m = pub[i];
+            if (m.isBridge() || m.isSynthetic()) continue;
+            if (!name.equals(m.getName())) continue;
+            if (m.getDeclaringClass() == Object.class) continue;
+            if (paramsEqual(m.getParameterTypes(), paramTypes)) {
+                return m;
+            }
+        }
+        Class cur = cls;
+        while (cur != null && cur != Object.class) {
+            Method[] decl = cur.getDeclaredMethods();
+            for (int i = 0; i < decl.length; i++) {
+                Method m = decl[i];
+                if (m.isBridge() || m.isSynthetic()) continue;
+                if (!name.equals(m.getName())) continue;
+                if (paramsEqual(m.getParameterTypes(), paramTypes)) {
+                    return m;
+                }
+            }
+            cur = cur.getSuperclass();
+        }
+        return null;
+    }
+
+    private static boolean paramsEqual(Class[] a, Class[] b) {
+        if (a.length != b.length) return false;
+        for (int i = 0; i < a.length; i++) {
+            if (a[i] != b[i]) return false;
+        }
+        return true;
+    }
 
     private static List collectNamedMethods(Class cls, String name) {
         TreeMap pub = new TreeMap();

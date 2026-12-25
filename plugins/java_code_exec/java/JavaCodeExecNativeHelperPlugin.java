@@ -618,12 +618,17 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
         File bin = ensureHelperStaged(args, out);
         if (bin == null) return;
         String exportName = argString(args, "export_name", "").trim();
+        String argText = argString(args, "arg_text", "");
         byte[] argBytes = exportName.length() > 0 ? utf8Bytes(exportName) : new byte[0];
         int flags = exportName.length() > 0 ? 2 : 0;
         int timeoutMs = parseTimeoutMs(argString(args, "timeout_ms", ""));
         runHelperFrame(bin, NNHP_MODE_PE, flags, 0, payload, argBytes, timeoutMs, out);
         out.put("execution_mode", "helper");
         out.put("payload_bytes", String.valueOf(payload.length));
+        if (argText.length() > 0) {
+            out.put("arg_text_supported", "0");
+            out.put("arg_text_note", "NNHP v1 PE mode only carries export_name in the arg frame; PE command-line arg_text is not forwarded to the PE entrypoint");
+        }
     }
 
     private byte[] resolvePayload(Map args, Map out) throws Exception {

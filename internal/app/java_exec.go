@@ -154,7 +154,7 @@ type JavaSnippetClassMeta struct {
 }
 
 type JavaSnippetCompileInput struct {
-	Template        string   `json:"template,omitempty"` // body | class
+	Template        string   `json:"template,omitempty"` // auto | body | class
 	Mode            string   `json:"mode,omitempty"`     // alias of template
 	Source          string   `json:"source,omitempty"`
 	SourceName      string   `json:"source_name,omitempty"`
@@ -184,25 +184,45 @@ type JavaSnippetCompileData struct {
 }
 
 type JavaSnippetRunInput struct {
-	Template             string               `json:"template,omitempty"` // body | class
-	Mode                 string               `json:"mode,omitempty"`     // alias of template
-	Source               string               `json:"source,omitempty"`
-	SourceName           string               `json:"source_name,omitempty"`
-	ClassName            string               `json:"class_name,omitempty"`
-	Imports              []string             `json:"imports,omitempty"`
-	Body                 string               `json:"body,omitempty"`
-	Args                 []string             `json:"args,omitempty"`
-	Params               map[string]string    `json:"params,omitempty"`
-	Parent               *javaexec.ParentSpec `json:"parent,omitempty"`
-	TargetRelease        int                  `json:"target_release,omitempty"`
-	AllowDefaultToString bool                 `json:"allow_default_to_string,omitempty"`
-	ClasspathJarB64      string               `json:"classpath_jar_b64,omitempty"`
-	TimeoutMS            uint32               `json:"timeout_ms,omitempty"`
+	Template                string               `json:"template,omitempty"` // auto | body | class
+	Mode                    string               `json:"mode,omitempty"`     // alias of template
+	Source                  string               `json:"source,omitempty"`
+	SourceName              string               `json:"source_name,omitempty"`
+	ClassName               string               `json:"class_name,omitempty"`
+	Imports                 []string             `json:"imports,omitempty"`
+	Body                    string               `json:"body,omitempty"`
+	Method                  string               `json:"method,omitempty"`
+	Args                    []string             `json:"args,omitempty"`
+	Params                  map[string]string    `json:"params,omitempty"`
+	Parent                  *javaexec.ParentSpec `json:"parent,omitempty"`
+	TargetRelease           int                  `json:"target_release,omitempty"`
+	AllowDefaultToString    bool                 `json:"allow_default_to_string,omitempty"`
+	DisallowDefaultToString bool                 `json:"-"`
+	ClasspathJarB64         string               `json:"classpath_jar_b64,omitempty"`
+	TimeoutMS               uint32               `json:"timeout_ms,omitempty"`
+}
+
+func (in *JavaSnippetRunInput) UnmarshalJSON(data []byte) error {
+	type alias JavaSnippetRunInput
+	var decoded alias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var probe struct {
+		AllowDefaultToString *bool `json:"allow_default_to_string"`
+	}
+	if err := json.Unmarshal(data, &probe); err == nil && probe.AllowDefaultToString != nil && !*probe.AllowDefaultToString {
+		decoded.DisallowDefaultToString = true
+	}
+	*in = JavaSnippetRunInput(decoded)
+	return nil
 }
 
 type JavaSnippetRunData struct {
 	Compile          JavaSnippetCompileData `json:"compile"`
 	ClassName        string                 `json:"class_name,omitempty"`
+	Method           string                 `json:"method,omitempty"`
+	MethodSignature  string                 `json:"method_signature,omitempty"`
 	ParentKind       string                 `json:"parent_kind,omitempty"`
 	ClassMajor       int                    `json:"class_major,omitempty"`
 	TargetClassMajor int                    `json:"target_class_major,omitempty"`
@@ -622,8 +642,13 @@ func (s *Service) recordMirroredBytecodeExecHistory(siteID string, actor Actor, 
 	}
 	className := strings.TrimSpace(args["class_name"])
 	method := strings.TrimSpace(args["method"])
+	if out != nil {
+		if m := strings.TrimSpace(out.Result["method"]); m != "" {
+			method = m
+		}
+	}
 	if method == "" {
-		method = "run"
+		method = "auto"
 	}
 	summary := method
 	if className != "" {
@@ -953,7 +978,7 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 	}
 	method := strings.TrimSpace(in.Method)
 	if method == "" {
-		method = "run"
+		method = "auto"
 	}
 	className := strings.TrimSpace(in.ClassName)
 
@@ -1326,59 +1351,29 @@ func (s *Service) compileSnippetInternal(
 	classpathJarsB64 []string,
 	trace *pluginRunTrace,
 ) (*JavaSnippetCompileData, []javagen.SnippetCompiledClass, error) {
-	tpl := strings.ToLower(strings.TrimSpace(template))
-	if tpl == "" {
-		if strings.TrimSpace(source) != "" {
-			tpl = "class"
-		} else {
-			tpl = "body"
-		}
-	}
-	if tpl != "body" && tpl != "class" {
-		return nil, nil, &javaexec.Error{Code: "invalid_input", Message: fmt.Sprintf("unsupported snippet template %q (expected body or class)", tpl)}
-	}
 	if targetRelease <= 0 {
 		targetRelease = 8
 	}
 
-	var compileSrc, resolvedSourceName, resolvedClassName string
-	var bodyStartLine, bodyLineCount int
-	if tpl == "body" {
-		if strings.TrimSpace(body) == "" {
-			return nil, nil, &javaexec.Error{Code: "invalid_source", Message: "snippet body is required when template is 'body'"}
-		}
-		built, err := javaexec.BuildBodySnippetSource(imports, body)
-		if err != nil {
-			return nil, nil, err
-		}
-		compileSrc = built.Source
-		resolvedSourceName = built.SimpleName + ".java"
-		resolvedClassName = built.ClassName
-		bodyStartLine = built.BodyStartLine
-		bodyLineCount = built.BodyLineCount
-	} else {
-		if strings.TrimSpace(source) == "" {
-			return nil, nil, &javaexec.Error{Code: "invalid_source", Message: "Java class source is required when template is 'class'"}
-		}
-		if len(source) > javaexec.MaxSnippetSourceBytes {
-			return nil, nil, &javaexec.Error{Code: "source_too_large", Message: fmt.Sprintf("source size %d bytes exceeds limit of %d bytes", len(source), javaexec.MaxSnippetSourceBytes)}
-		}
-		compileSrc = source
-		resolvedSourceName = strings.TrimSpace(sourceName)
-		if resolvedSourceName == "" {
-			resolvedSourceName = javaexec.InferPrimarySourceName(source, className)
-		}
-		resolvedClassName = strings.TrimSpace(className)
-		if resolvedClassName == "" {
-			pkg := javaexec.InferDeclaredPackage(source)
-			base := strings.TrimSuffix(resolvedSourceName, ".java")
-			if pkg != "" {
-				resolvedClassName = pkg + "." + base
-			} else {
-				resolvedClassName = base
-			}
-		}
+	wrapped, err := javaexec.WrapSource(javaexec.WrapSourceInput{
+		Mode:       template,
+		Source:     source,
+		Body:       body,
+		Imports:    imports,
+		SourceName: sourceName,
+		ClassName:  className,
+	})
+	if err != nil {
+		return nil, nil, err
 	}
+	tpl := wrapped.Mode
+	compileSrc := wrapped.Source
+	resolvedSourceName := wrapped.SourceName
+	resolvedClassName := wrapped.ClassName
+	bodyStartLine := wrapped.BodyStartLine
+	bodyLineCount := wrapped.BodyLineCount
+	bodyOriginalStart := max(wrapped.BodyOriginalStart, 1)
+	bodyOriginalLineCount := max(wrapped.BodyOriginalLineCount, 1)
 
 	trace.add("compile", "info", "Compiling Java snippet with local ECJ", map[string]any{
 		"template":       tpl,
@@ -1413,7 +1408,7 @@ func (s *Service) compileSnippetInternal(
 		}
 		if tpl == "body" && bodyStartLine > 0 && d.Line >= bodyStartLine {
 			if d.Line <= bodyStartLine+maxBodyLines || strings.EqualFold(d.Kind, "ERROR") {
-				info.UserLine = min(d.Line-bodyStartLine+1, maxBodyLines)
+				info.UserLine = min((d.Line-bodyStartLine)+bodyOriginalStart, bodyOriginalLineCount)
 				if firstMappedUserLine == 0 && strings.EqualFold(d.Kind, "ERROR") {
 					firstMappedPhysLine = d.Line
 					firstMappedUserLine = info.UserLine
@@ -1548,10 +1543,10 @@ func resolveSnippetTemplate(template, mode string) (string, error) {
 	if resolved == "" {
 		resolved = m
 	}
-	if resolved != "" && resolved != "body" && resolved != "class" {
+	if resolved != "" && resolved != "auto" && resolved != "body" && resolved != "class" {
 		return "", &javaexec.Error{
 			Code:    "invalid_input",
-			Message: fmt.Sprintf("unsupported snippet template %q (expected body or class)", resolved),
+			Message: fmt.Sprintf("unsupported snippet template %q (expected auto, body, or class)", resolved),
 		}
 	}
 	return resolved, nil
@@ -1762,6 +1757,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		"imports":        in.Imports,
 		"body":           in.Body,
 		"source":         in.Source,
+		"method":         in.Method,
 		"args":           in.Args,
 		"params":         in.Params,
 		"parent":         parent,
@@ -1944,14 +1940,22 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		return env, nil
 	}
 
+	reqMethod := strings.TrimSpace(in.Method)
+	if reqMethod == "" {
+		reqMethod = "auto"
+	}
 	execArgs := map[string]any{
-		"action":                  []byte("run_snippet"),
-		"main_class":              []byte(compileData.PrimaryClass),
-		"mode":                    []byte(compileData.Template),
-		"allow_default_to_string": []byte(boolFlag(in.AllowDefaultToString)),
-		"parent_kind":             []byte(parent.Kind),
-		"timeout_ms":              []byte(strconv.FormatUint(uint64(timeoutMS), 10)),
-		"class_count":             []byte(strconv.Itoa(len(compiledClasses))),
+		"action":      []byte("run_snippet"),
+		"main_class":  []byte(compileData.PrimaryClass),
+		"mode":        []byte(compileData.Template),
+		"method":      []byte(reqMethod),
+		"parent_kind": []byte(parent.Kind),
+		"timeout_ms":  []byte(strconv.FormatUint(uint64(timeoutMS), 10)),
+	}
+	if in.DisallowDefaultToString {
+		execArgs["allow_default_to_string"] = []byte("0")
+	} else if in.AllowDefaultToString {
+		execArgs["allow_default_to_string"] = []byte("1")
 	}
 	applyAllowedRootsArg(execArgs, allowedRoots)
 	switch parent.Kind {
@@ -1965,13 +1969,112 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 	case "loader":
 		execArgs["parent_loader_id"] = []byte(parent.LoaderID)
 	}
-	for i, cls := range compiledClasses {
+
+	packedEntries := make([]javaexec.PackedClassEntry, 0, len(compiledClasses))
+	for _, cls := range compiledClasses {
 		rawBytes, decErr := base64.StdEncoding.DecodeString(cls.ClassBytesB64)
 		if decErr != nil {
 			return nil, fmt.Errorf("decode compiled class %s: %w", cls.ClassName, decErr)
 		}
-		execArgs[fmt.Sprintf("class_name_%d", i)] = []byte(cls.ClassName)
-		execArgs[fmt.Sprintf("class_bytes_%d", i)] = rawBytes
+		packedEntries = append(packedEntries, javaexec.PackedClassEntry{
+			ClassName: cls.ClassName,
+			Bytes:     rawBytes,
+		})
+	}
+
+	var extraUploadID string
+	if len(packedEntries) == 1 && len(packedEntries[0].Bytes) <= javaexec.MaxSnippetInlinePackBytes {
+		execArgs["class_count"] = []byte("1")
+		execArgs["class_name_0"] = []byte(packedEntries[0].ClassName)
+		execArgs["class_bytes_0"] = packedEntries[0].Bytes
+	} else {
+		packBytes, packErr := javaexec.PackCompiledClasses(packedEntries)
+		if packErr != nil {
+			return nil, packErr
+		}
+		if len(packBytes) > javaexec.MaxSnippetPackTotalBytes {
+			errCode := "artifact_too_large"
+			errMsg := fmt.Sprintf("compiled classes pack (%d bytes) exceeds 2 MiB direct-run limit; mount artifact %s as an in-memory JAR instead", len(packBytes), compileData.ArtifactID)
+			trace.add("artifact", "error", errMsg, map[string]any{
+				"artifact_id": compileData.ArtifactID,
+				"pack_bytes":  len(packBytes),
+				"class_count": len(packedEntries),
+			})
+			env := &JavaExecEnvelope{
+				Panel:         javaexec.PanelSnippet,
+				Action:        "run",
+				Source:        source,
+				PluginID:      javaexec.SnippetPluginID,
+				LayerID:       assets.PluginIDJavaCodeExecSnippetRunner,
+				PluginVer:     javaexec.SnippetPluginVer,
+				RunID:         trace.runID,
+				Status:        "error",
+				TargetSummary: compileData.PrimaryClass,
+				DurationMS:    compileData.CompileMS,
+				ErrorCode:     errCode,
+				ErrorMessage:  errMsg,
+				Data:          JavaSnippetRunData{Compile: *compileData, ClassName: compileData.PrimaryClass, ParentKind: parent.Kind},
+				Logs:          trace.logs(),
+			}
+			s.persistJavaExecHistory(site.ID, env, reqSummary)
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, compileData.PrimaryClass, "allow", errCode, &store.ActivityDetails{
+				Summary:   "Compiled snippet pack exceeds 2 MiB direct-run limit",
+				Params:    reqSummary,
+				AuthScope: authScope,
+				Result:    map[string]any{"error_code": errCode, "error_message": errMsg, "pack_bytes": len(packBytes)},
+				HighRisk:  true,
+			})
+			return env, nil
+		}
+		if len(packBytes) <= javaexec.MaxSnippetInlinePackBytes {
+			execArgs["extra_classes_pack"] = packBytes
+		} else {
+			uid, uerr := s.uploadChunkedToHost(reqCtx, site, keys, pc, "classes_pack", packBytes, timeoutMS)
+			if uerr != nil {
+				errCode := errorCodeOf(uerr)
+				errMsg := uerr.Error()
+				if je, ok := errors.AsType[*javaexec.Error](uerr); ok {
+					errMsg = je.Message
+				}
+				trace.add("artifact", "error", "Chunked classes_pack upload failed", map[string]any{
+					"error_code":    errCode,
+					"error_message": errMsg,
+					"pack_bytes":    len(packBytes),
+				})
+				env := &JavaExecEnvelope{
+					Panel:         javaexec.PanelSnippet,
+					Action:        "run",
+					Source:        source,
+					PluginID:      javaexec.SnippetPluginID,
+					LayerID:       assets.PluginIDJavaCodeExecSnippetRunner,
+					PluginVer:     javaexec.SnippetPluginVer,
+					RunID:         trace.runID,
+					Status:        "error",
+					TargetSummary: compileData.PrimaryClass,
+					DurationMS:    compileData.CompileMS,
+					ErrorCode:     errCode,
+					ErrorMessage:  errMsg,
+					Data:          JavaSnippetRunData{Compile: *compileData, ClassName: compileData.PrimaryClass, ParentKind: parent.Kind},
+					Logs:          trace.logs(),
+				}
+				s.persistJavaExecHistory(site.ID, env, reqSummary)
+				s.logActivityWithDetails(ctx, actor, actName, site.ID, compileData.PrimaryClass, "allow", errCode, &store.ActivityDetails{
+					Summary:   "Java snippet chunked classes_pack upload failed",
+					Params:    reqSummary,
+					AuthScope: authScope,
+					Result:    errorResultDetails(uerr),
+					HighRisk:  true,
+				})
+				return env, nil
+			}
+			extraUploadID = uid
+			execArgs["extra_classes_upload_id"] = []byte(uid)
+			trace.add("artifact", "info", "Uploaded compiled classes pack to host in chunks", map[string]any{
+				"upload_id":   uid,
+				"pack_bytes":  len(packBytes),
+				"class_count": len(packedEntries),
+			})
+		}
 	}
 	if len(in.Args) > 0 {
 		execArgs["snippet_args"] = []byte(strings.Join(in.Args, "\n"))
@@ -1993,6 +2096,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 	})
 	trace.add("dispatch", "info", "Executing compiled snippet on daemon worker thread", map[string]any{
 		"main_class":  compileData.PrimaryClass,
+		"method":      reqMethod,
 		"parent_kind": parent.Kind,
 		"timeout_ms":  timeoutMS,
 	})
@@ -2001,6 +2105,9 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 	resp, err := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, assets.PluginIDJavaCodeExecSnippetRunner, javaexec.SnippetPluginVer, execArgs, timeoutMS+4000)
 	execMS := time.Since(started).Milliseconds()
 	if err != nil {
+		if extraUploadID != "" {
+			s.abortHostUpload(reqCtx, site, keys, pc, extraUploadID)
+		}
 		trace.add("error", "error", "Snippet runner RPC failed", map[string]any{"error_code": errorCodeOf(err), "error_message": err.Error()})
 		s.logActivityWithDetails(ctx, actor, actName, site.ID, compileData.PrimaryClass, "allow", errorCodeOf(err), &store.ActivityDetails{
 			Summary:   "Java snippet execution failed",
@@ -2023,6 +2130,8 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 	runData := JavaSnippetRunData{
 		Compile:          *compileData,
 		ClassName:        firstNonEmpty(m["class_name"], compileData.PrimaryClass),
+		Method:           m["method"],
+		MethodSignature:  m["method_signature"],
 		ParentKind:       firstNonEmpty(m["parent_kind"], parent.Kind),
 		ClassMajor:       classMajor,
 		TargetClassMajor: targetMajor,

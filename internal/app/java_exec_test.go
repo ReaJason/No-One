@@ -551,6 +551,274 @@ func TestJavaCodeExecRealJVMAndECJ(t *testing.T) {
 		t.Fatalf("expected println-only Result set and BufferedOutput empty, got %+v", printOnlyEnv.Data)
 	}
 
+	// 5c. Smart mode="auto" (and empty mode) with leading imports in body + accurate UserLine remapping
+	autoBodyEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Mode: "auto",
+		Source: `// auto body with leading imports
+import java.util.Arrays;
+import static java.util.Collections.singletonList;
+
+return Arrays.asList("x", "y").size() + ":" + singletonList("z").get(0);`,
+	})
+	if err != nil || autoBodyEnv == nil || autoBodyEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(auto body with imports) failed: env=%+v err=%v", autoBodyEnv, err)
+	}
+	if ad, ok := autoBodyEnv.Data.(app.JavaSnippetRunData); !ok || ad.Compile.Template != "body" || ad.Result != "2:z" {
+		t.Fatalf("RunJavaSnippet(auto body with imports) unexpected data: %+v", autoBodyEnv.Data)
+	}
+	autoBodyErrEnv, err := svc.CompileJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetCompileInput{
+		Mode:   "auto",
+		Source: "import java.util.List;\nimport java.util.Arrays;\n\nString ok = \"fine\";\nint broken = \"oops\";\nreturn ok;",
+	})
+	if err != nil || autoBodyErrEnv == nil || autoBodyErrEnv.Status != "error" || autoBodyErrEnv.ErrorCode != "compile_error" {
+		t.Fatalf("CompileJavaSnippet(auto body error) expected compile_error: env=%+v err=%v", autoBodyErrEnv, err)
+	}
+	if errData, ok := autoBodyErrEnv.Data.(*app.JavaSnippetCompileData); !ok || len(errData.Diagnostics) == 0 || errData.Diagnostics[0].UserLine != 5 {
+		t.Fatalf("expected hoisted-import body error mapped to user line 5, got %+v", autoBodyErrEnv.Data)
+	}
+
+	// 5d. Multi-class one-step direct in-memory run (sibling helper + inner class + anonymous class + lambda)
+	multiRunEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Mode: "auto",
+		Source: `package smartdemo;
+import java.util.function.Function;
+
+class SiblingHelper {
+    static String tag() { return "sib"; }
+}
+interface Greeter {
+    String greet(String name);
+}
+public class SmartMulti {
+    static class NestedBox {
+        String wrap(String v) { return "[" + v + "]"; }
+    }
+    public String execute() {
+        Greeter anon = new Greeter() {
+            public String greet(String name) { return "hi-" + name; }
+        };
+        Function<String, String> lam = s -> s.toUpperCase();
+        return new NestedBox().wrap(lam.apply(anon.greet(SiblingHelper.tag())));
+    }
+}`,
+	})
+	if err != nil || multiRunEnv == nil || multiRunEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(multi-class direct) failed: env=%+v err=%v", multiRunEnv, err)
+	}
+	if md, ok := multiRunEnv.Data.(app.JavaSnippetRunData); !ok || md.Compile.Template != "class" || md.Compile.ClassCount < 4 || md.Result != "[HI-SIB]" || md.Method != "execute" {
+		t.Fatalf("RunJavaSnippet(multi-class direct) unexpected data: %+v", multiRunEnv.Data)
+	}
+
+	// 5e. Large multi-class pack (> 48 KiB) uploaded via chunked classes_pack (extra_classes_upload_id) and run in one step
+	chunkA := strings.Repeat("A", 26000)
+	chunkB := strings.Repeat("B", 26000)
+	largeMultiSrc := fmt.Sprintf(`package bigpack;
+class BigPart {
+    static String partB() { return "%s"; }
+}
+public class BigEntry {
+    public String run() {
+        String a = "%s";
+        String b = BigPart.partB();
+        return a.length() + "+" + b.length();
+    }
+}`, chunkB, chunkA)
+	largeMultiEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Mode:   "auto",
+		Source: largeMultiSrc,
+	})
+	if err != nil || largeMultiEnv == nil || largeMultiEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(large multi-class >48KiB chunked pack) failed: env=%+v err=%v", largeMultiEnv, err)
+	}
+	if ld, ok := largeMultiEnv.Data.(app.JavaSnippetRunData); !ok || ld.Compile.TotalBytes <= javaexec.MaxSnippetInlinePackBytes || ld.Result != "26000+26000" || ld.Method != "run" {
+		t.Fatalf("RunJavaSnippet(large multi-class >48KiB) unexpected data: %+v", largeMultiEnv.Data)
+	}
+
+	// 5f. Flexible entry method auto-detection priority & explicit allow_default_to_string="0" guardrail
+	entryCases := []struct {
+		name       string
+		source     string
+		args       []string
+		params     map[string]string
+		wantResult string
+		wantMethod string
+	}{
+		{
+			name: "priority_execute_map_over_others",
+			source: `import java.util.Map;
+public class P1 {
+    public String execute(Map<String, String> p) { return "execMap:" + p.get("k"); }
+    public String execute() { return "exec0"; }
+    public String call() { return "call0"; }
+    public String run() { return "run0"; }
+    public static void main(String[] a) {}
+    public String toString() { return "ts"; }
+}`,
+			params:     map[string]string{"k": "v1"},
+			wantResult: "execMap:v1",
+			wantMethod: "execute",
+		},
+		{
+			name: "priority_execute_zero_over_call_run",
+			source: `public class P2 {
+    public String execute() { return "exec0-win"; }
+    public String call() { return "call0"; }
+    public String run() { return "run0"; }
+}`,
+			wantResult: "exec0-win",
+			wantMethod: "execute",
+		},
+		{
+			name: "priority_call_over_run",
+			source: `public class P3 {
+    public String call() { return "call0-win"; }
+    public String run() { return "run0"; }
+}`,
+			wantResult: "call0-win",
+			wantMethod: "call",
+		},
+		{
+			name: "priority_run_over_main",
+			source: `public class P4 {
+    public String run() { return "run0-win"; }
+    public static void main(String[] a) {}
+}`,
+			wantResult: "run0-win",
+			wantMethod: "run",
+		},
+		{
+			name: "priority_main_static_without_noarg_ctor",
+			source: `public class P5 {
+    private P5(int unused) {}
+    public static void main(String[] a) {
+        System.setProperty("noone.test.mainArg", a.length > 0 ? a[0] : "none");
+    }
+}`,
+			args:       []string{"arg-from-main"},
+			wantResult: "null",
+			wantMethod: "main",
+		},
+		{
+			name: "fallback_overridden_toString",
+			source: `public class P6 {
+    public String toString() { return "ts-win"; }
+}`,
+			wantResult: "ts-win",
+			wantMethod: "toString",
+		},
+	}
+	for _, tc := range entryCases {
+		env, rerr := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+			Source: tc.source,
+			Args:   tc.args,
+			Params: tc.params,
+		})
+		if rerr != nil || env == nil || env.Status != "ok" {
+			t.Fatalf("RunJavaSnippet(%s) failed: env=%+v err=%v", tc.name, env, rerr)
+		}
+		rd, ok := env.Data.(app.JavaSnippetRunData)
+		if !ok || rd.Result != tc.wantResult || rd.Method != tc.wantMethod {
+			t.Fatalf("RunJavaSnippet(%s) got result=%q method=%q, want result=%q method=%q (full=%+v)", tc.name, rd.Result, rd.Method, tc.wantResult, tc.wantMethod, rd)
+		}
+	}
+	// Verify P5 main(String[]) actually received args on the remote JVM
+	checkMainProp, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Source: `return System.getProperty("noone.test.mainArg", "");`,
+	})
+	if err != nil || checkMainProp == nil || checkMainProp.Status != "ok" {
+		t.Fatalf("verify P5 main prop failed: env=%+v err=%v", checkMainProp, err)
+	}
+	if pd, ok := checkMainProp.Data.(app.JavaSnippetRunData); !ok || pd.Result != "arg-from-main" {
+		t.Fatalf("P5 main(String[]) did not receive args, prop=%+v", checkMainProp.Data)
+	}
+
+	// Explicit method override in RunJavaSnippet
+	explicitMethodEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Source: `public class CustomEntry { public String execute() { return "default"; } public String customOp(String s) { return "custom:" + s; } }`,
+		Method: "customOp",
+		Args:   []string{"ping"},
+	})
+	if err != nil || explicitMethodEnv == nil || explicitMethodEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(explicit method) failed: env=%+v err=%v", explicitMethodEnv, err)
+	}
+	if emd, ok := explicitMethodEnv.Data.(app.JavaSnippetRunData); !ok || emd.Result != "custom:ping" || emd.Method != "customOp" {
+		t.Fatalf("RunJavaSnippet(explicit method) unexpected data: %+v", explicitMethodEnv.Data)
+	}
+
+	// Default Object.toString() allowed when allow_default_to_string omitted, rejected when explicitly false
+	plainSrc := `public class PlainNoToString {}`
+	plainAllowedEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Source: plainSrc,
+	})
+	if err != nil || plainAllowedEnv == nil || plainAllowedEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(PlainNoToString default allow) failed: env=%+v err=%v", plainAllowedEnv, err)
+	}
+	if pad, ok := plainAllowedEnv.Data.(app.JavaSnippetRunData); !ok || !strings.HasPrefix(pad.Result, "PlainNoToString@") || pad.Method != "toString" {
+		t.Fatalf("RunJavaSnippet(PlainNoToString default allow) unexpected data: %+v", plainAllowedEnv.Data)
+	}
+	var explicitDisallowInput app.JavaSnippetRunInput
+	if err := json.Unmarshal([]byte(`{"mode":"class","source":"public class PlainNoToString {}","allow_default_to_string":false}`), &explicitDisallowInput); err != nil {
+		t.Fatalf("unmarshal explicit allow_default_to_string=false: %v", err)
+	}
+	plainDeniedEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, explicitDisallowInput)
+	if err != nil || plainDeniedEnv == nil || plainDeniedEnv.Status != "error" || plainDeniedEnv.ErrorCode != "toString_not_overridden" {
+		t.Fatalf("RunJavaSnippet(allow_default_to_string=false) expected toString_not_overridden: env=%+v err=%v", plainDeniedEnv, err)
+	}
+
+	// 5g. BytecodeLoaderPlugin flexible entry method auto-detection (method omitted / "auto")
+	for _, bcCase := range []struct {
+		name       string
+		source     string
+		method     string
+		args       string
+		wantResult string
+		wantMethod string
+	}{
+		{
+			name:       "bc_auto_execute_map",
+			source:     `import java.util.Map; public class BcAuto1 { public String execute(Map m) { return "bcMap:" + m.get("a"); } public String run() { return "r"; } }`,
+			method:     "",
+			args:       "a=42",
+			wantResult: "bcMap:42",
+			wantMethod: "execute",
+		},
+		{
+			name:       "bc_auto_call",
+			source:     `public class BcAuto2 { public String call() { return "bcCall"; } public String run() { return "r"; } }`,
+			method:     "auto",
+			wantResult: "bcCall",
+			wantMethod: "call",
+		},
+		{
+			name:       "bc_auto_main",
+			source:     `public class BcAuto3 { private BcAuto3(int x) {} public static void main(String[] args) {} }`,
+			method:     "",
+			args:       "x",
+			wantResult: "null",
+			wantMethod: "main",
+		},
+		{
+			name:       "bc_auto_toString",
+			source:     `public class BcAuto4 { public String toString() { return "bcTs"; } }`,
+			method:     "auto",
+			wantResult: "bcTs",
+			wantMethod: "toString",
+		},
+	} {
+		comp := compileJavaExecClass(t, ctx, svc, site.ID, bcCase.source, "")
+		bcAutoEnv, berr := svc.RunJavaBytecode(ctx, app.AdminActor(), site.ID, app.JavaBytecodeRunInput{
+			ArtifactID: comp.ArtifactID,
+			Method:     bcCase.method,
+			Args:       bcCase.args,
+		})
+		if berr != nil || bcAutoEnv == nil || bcAutoEnv.Status != "ok" {
+			t.Fatalf("RunJavaBytecode(%s) failed: env=%+v err=%v", bcCase.name, bcAutoEnv, berr)
+		}
+		if bd, ok := bcAutoEnv.Data.(app.JavaBytecodeRunData); !ok || bd.Result != bcCase.wantResult || bd.Method != bcCase.wantMethod {
+			t.Fatalf("RunJavaBytecode(%s) got result=%q method=%q, want result=%q method=%q (full=%+v)", bcCase.name, bd.Result, bd.Method, bcCase.wantResult, bcCase.wantMethod, bd)
+		}
+	}
+
 	// 6. RunJavaSnippet timeout on daemon worker thread
 	toEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
 		Template:  "body",
@@ -1978,6 +2246,7 @@ func TestJavaExecControlPlaneRemediation(t *testing.T) {
 		exportJarSHA        string
 		listJarsItems       []any
 		lastSnippetParentSH string
+		lastPEArgText       string
 		seenAllowedRoots    = map[string]string{}
 	)
 
@@ -2136,6 +2405,9 @@ func TestJavaExecControlPlaneRemediation(t *testing.T) {
 						}
 						if lid == assets.PluginIDJavaCodeExecSnippetRunner {
 							lastSnippetParentSH = ntlv.ScalarString(largs["expected_parent_jar_sha256"])
+						}
+						if lid == javaexec.NativeHelperID && lact == "exec_pe" {
+							lastPEArgText = ntlv.ScalarString(largs["arg_text"])
 						}
 						corrupt := corruptExportJAR
 						rawJar := append([]byte(nil), exportJarBytes...)
@@ -2324,8 +2596,27 @@ func TestJavaExecControlPlaneRemediation(t *testing.T) {
 	remoteOSName = "Windows Server 2022"
 	mu.Unlock()
 	_, _ = svc.ExecuteNativePE(ctx, mcpActor, site.ID, app.JavaNativePEInput{PayloadPath: "/sandbox/allowed/test.exe"})
+	// Verify JavaNativePEInput accepts optional ArgText, forwards it to exec_pe, and annotates NNHP v1 compatibility note.
+	pe64Sample := buildMinimalTestPE(true, false)
+	peArgEnv, peArgErr := svc.ExecuteNativePE(ctx, app.AdminActor(), site.ID, app.JavaNativePEInput{
+		PayloadHex: hex.EncodeToString(pe64Sample),
+		ArgText:    "--flag value",
+	})
+	if peArgErr != nil || peArgEnv == nil || peArgEnv.Status != "ok" {
+		t.Fatalf("ExecuteNativePE(with ArgText) failed: env=%+v err=%v", peArgEnv, peArgErr)
+	}
+	peArgData := javaExecDataMap(t, peArgEnv)
+	if javaExecMapString(peArgData, "arg_text_supported") != "0" || javaExecMapString(peArgData, "arg_text_note") == "" {
+		t.Fatalf("ExecuteNativePE(with ArgText) expected arg_text compatibility metadata, got %+v", peArgData)
+	}
 	mu.Lock()
+	gotPEArgText := lastPEArgText
 	remoteOSName = "Linux"
+	mu.Unlock()
+	if gotPEArgText != "--flag value" {
+		t.Fatalf("exec_pe did not receive arg_text=--flag value, got %q", gotPEArgText)
+	}
+	mu.Lock()
 	for _, key := range []string{
 		"host.probe",
 		javaexec.JARHostLayerID + ":load_disk",

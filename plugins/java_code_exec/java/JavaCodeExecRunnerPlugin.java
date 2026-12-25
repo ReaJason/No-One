@@ -1,7 +1,11 @@
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileReader;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.management.ManagementFactory;
@@ -29,8 +33,9 @@ import java.util.Map;
  */
 public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runnable {
 
-    private static final int MAX_CLASSES = 16;
-    private static final int MAX_TOTAL_BYTES = 256 * 1024;
+    private static final int MAX_CLASSES = 64;
+    private static final int MAX_TOTAL_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_PACK_BYTES = 2 * 1024 * 1024;
     private static final int DEFAULT_TIMEOUT_MS = 10000;
     private static final int MIN_TIMEOUT_MS = 100;
     private static final int MAX_TIMEOUT_MS = 60000;
@@ -76,6 +81,7 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
     private Map classBytesByName;
     private final String mainClassName;
     private final String mode;
+    private final String requestedMethod;
     private final boolean allowDefaultToString;
     private String[] snippetArgs;
     private Map snippetParams;
@@ -89,6 +95,8 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
     private volatile String resultText;
     private volatile String bufferedText;
     private volatile String returnClassName;
+    private volatile String invokedMethodName;
+    private volatile String invokedMethodSig;
     private volatile String exceptionClass;
     private volatile String exceptionMessage;
     private volatile String stackTrace;
@@ -103,7 +111,22 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         this.classBytesByName = null;
         this.mainClassName = null;
         this.mode = null;
-        this.allowDefaultToString = false;
+        this.requestedMethod = null;
+        this.allowDefaultToString = true;
+        this.snippetArgs = null;
+        this.snippetParams = null;
+    }
+
+    JavaCodeExecRunnerPlugin(ClassLoader parent, Map extraClasses) {
+        super(parent);
+        this.hostId = null;
+        this.hungLock = null;
+        this.rootOwner = null;
+        this.classBytesByName = extraClasses != null ? new LinkedHashMap(extraClasses) : new LinkedHashMap();
+        this.mainClassName = null;
+        this.mode = null;
+        this.requestedMethod = null;
+        this.allowDefaultToString = true;
         this.snippetArgs = null;
         this.snippetParams = null;
     }
@@ -114,6 +137,7 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             Map classBytesByName,
             String mainClassName,
             String mode,
+            String requestedMethod,
             boolean allowDefaultToString,
             String[] snippetArgs,
             Map snippetParams) {
@@ -124,9 +148,25 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         this.classBytesByName = classBytesByName;
         this.mainClassName = mainClassName;
         this.mode = mode;
+        this.requestedMethod = requestedMethod;
         this.allowDefaultToString = allowDefaultToString;
         this.snippetArgs = snippetArgs;
         this.snippetParams = snippetParams;
+    }
+
+    protected Class findClass(String name) throws ClassNotFoundException {
+        if (name != null && !name.startsWith("java.")) {
+            byte[] bytes = null;
+            synchronized (this) {
+                if (classBytesByName != null) {
+                    bytes = (byte[]) classBytesByName.remove(name);
+                }
+            }
+            if (bytes != null) {
+                return defineClass(name, bytes, 0, bytes.length);
+            }
+        }
+        throw new ClassNotFoundException(name);
     }
 
     protected synchronized Class loadClass(String name, boolean resolve) throws ClassNotFoundException {
@@ -138,15 +178,12 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
                 }
                 return already;
             }
-            if (classBytesByName != null) {
-                byte[] bytes = (byte[]) classBytesByName.remove(name);
-                if (bytes != null) {
-                    Class loaded = defineClass(name, bytes, 0, bytes.length);
-                    if (resolve) {
-                        resolveClass(loaded);
-                    }
-                    return loaded;
+            if (classBytesByName != null && classBytesByName.containsKey(name)) {
+                Class loaded = findClass(name);
+                if (resolve) {
+                    resolveClass(loaded);
                 }
+                return loaded;
             }
         }
         return super.loadClass(name, resolve);
@@ -487,7 +524,9 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             return;
         }
         String mode = argString(args, "mode", "body").trim().toLowerCase();
-        boolean allowDefault = isTrueString(argString(args, "allow_default_to_string", "0"));
+        String requestedMethod = argString(args, "method", "").trim();
+        String allowDefaultRaw = argString(args, "allow_default_to_string", "").trim();
+        boolean allowDefault = allowDefaultRaw.length() == 0 ? true : isTrueString(allowDefaultRaw);
         String allowedRootsRaw = extractAllowedRoots(args);
 
         synchronized (hungLock) {
@@ -615,7 +654,10 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             return;
         }
 
-        Map classBytes = extractClassMap(args);
+        Map classBytes = extractClassMap(args, out);
+        if (classBytes == null) {
+            return;
+        }
         if (classBytes.isEmpty()) {
             setErr(out, "invalid_argument", "compiled classes are required");
             return;
@@ -665,6 +707,7 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
                 classBytes,
                 mainClass,
                 mode,
+                requestedMethod,
                 allowDefault,
                 sArgs,
                 sParams);
@@ -740,6 +783,12 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         out.put("result", res);
         if (buf.length() > 0) out.put("buffered_output", buf);
         out.put("result_type", worker.returnClassName != null ? worker.returnClassName : "java.lang.String");
+        if (worker.invokedMethodName != null && worker.invokedMethodName.length() > 0) {
+            out.put("method", worker.invokedMethodName);
+        }
+        if (worker.invokedMethodSig != null && worker.invokedMethodSig.length() > 0) {
+            out.put("method_signature", worker.invokedMethodSig);
+        }
         out.put("truncated", truncated);
         out.put("timed_out", "0");
     }
@@ -761,17 +810,6 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
                 return;
             }
 
-            if ("class".equals(mode) && !allowDefaultToString) {
-                try {
-                    Method ts = mainCls.getMethod("toString", new Class[0]);
-                    if (ts.getDeclaringClass() == Object.class) {
-                        this.errorCode = "toString_not_overridden";
-                        this.errorMessage = "class " + mainClassName + " does not override toString(); set allow_default_to_string=true to permit Object.toString()";
-                        return;
-                    }
-                } catch (Throwable ignored) {}
-            }
-
             String[] localArgs;
             Map localParams;
             synchronized (this) {
@@ -780,53 +818,146 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
                 this.snippetArgs = null;
                 this.snippetParams = null;
             }
-            injectStaticField(mainCls, "args", String[].class, localArgs != null ? localArgs : new String[0]);
-            injectStaticField(mainCls, "params", Map.class, localParams != null ? localParams : new LinkedHashMap());
-            localArgs = null;
-            localParams = null;
+            if (localArgs == null) localArgs = new String[0];
+            if (localParams == null) localParams = new LinkedHashMap();
+            injectStaticField(mainCls, "args", String[].class, localArgs);
+            injectStaticField(mainCls, "params", Map.class, localParams);
 
-            Object instance;
-            try {
-                Constructor ctor = mainCls.getDeclaredConstructor(new Class[0]);
-                ctor.setAccessible(true);
-                instance = ctor.newInstance(new Object[0]);
-            } catch (NoSuchMethodException nsme) {
-                recordException(nsme);
-                this.errorCode = "constructor_not_found";
-                this.errorMessage = "no no-arg constructor on " + mainClassName;
-                return;
-            } catch (InvocationTargetException ite) {
-                Throwable cause = ite.getCause() != null ? ite.getCause() : ite;
-                recordException(cause);
-                this.errorCode = "invocation_failed";
-                this.errorMessage = "constructor threw " + describe(cause);
-                return;
-            }
+            String reqMethod = this.requestedMethod == null ? "" : this.requestedMethod.trim();
+            boolean autoMethod = reqMethod.length() == 0 || "auto".equalsIgnoreCase(reqMethod);
 
-            String output;
-            try {
-                output = instance.toString();
-            } catch (Throwable t) {
-                Throwable cause = t;
-                if (t instanceof RuntimeException && t.getCause() != null && "noone.snippet.wrap".equals(t.getMessage())) {
-                    cause = t.getCause();
+            Method chosen = null;
+            Object[] invokeArgs = null;
+            boolean useToStringFallback = false;
+
+            if (autoMethod) {
+                chosen = findMethodBySignature(mainCls, "execute", new Class[]{Map.class});
+                if (chosen != null) {
+                    invokeArgs = new Object[]{localParams};
                 }
-                recordException(cause);
-                this.errorCode = "invocation_failed";
-                this.errorMessage = "toString() threw " + describe(cause);
+                if (chosen == null) {
+                    chosen = findMethodBySignature(mainCls, "execute", new Class[0]);
+                    if (chosen != null) invokeArgs = new Object[0];
+                }
+                if (chosen == null) {
+                    chosen = findMethodBySignature(mainCls, "call", new Class[0]);
+                    if (chosen != null) invokeArgs = new Object[0];
+                }
+                if (chosen == null) {
+                    chosen = findMethodBySignature(mainCls, "run", new Class[0]);
+                    if (chosen != null) invokeArgs = new Object[0];
+                }
+                if (chosen == null) {
+                    chosen = findMethodBySignature(mainCls, "main", new Class[]{String[].class});
+                    if (chosen != null) invokeArgs = new Object[]{localArgs};
+                }
+                if (chosen == null) {
+                    useToStringFallback = true;
+                }
+            } else if ("toString".equals(reqMethod)) {
+                useToStringFallback = true;
+            } else {
+                Object[] resolved = resolveExplicitMethod(mainCls, reqMethod, localArgs, localParams);
+                if (resolved == null) {
+                    this.errorCode = "method_not_found";
+                    this.errorMessage = "no matching method named '" + reqMethod + "' on " + mainClassName;
+                    return;
+                }
+                chosen = (Method) resolved[0];
+                invokeArgs = (Object[]) resolved[1];
+            }
+
+            if (useToStringFallback) {
+                if (!"body".equals(mode) && !allowDefaultToString) {
+                    try {
+                        Method ts = mainCls.getMethod("toString", new Class[0]);
+                        if (ts.getDeclaringClass() == Object.class) {
+                            this.errorCode = "toString_not_overridden";
+                            this.errorMessage = "class " + mainClassName + " does not override toString(); set allow_default_to_string=true to permit Object.toString()";
+                            return;
+                        }
+                    } catch (Throwable ignored) {}
+                }
+
+                Object instance = instantiateNoArg(mainCls);
+                if (instance == null) {
+                    return;
+                }
+
+                String output;
+                try {
+                    output = instance.toString();
+                } catch (Throwable t) {
+                    Throwable cause = unwrapSnippetException(t);
+                    recordException(cause);
+                    this.errorCode = "invocation_failed";
+                    this.errorMessage = "toString() threw " + describe(cause);
+                    return;
+                }
+
+                String bufOut = readBufferedOutput(mainCls, instance);
+                this.resultText = output == null ? "null" : output;
+                this.bufferedText = bufOut;
+                this.returnClassName = output == null ? "null" : "java.lang.String";
+                this.invokedMethodName = "toString";
+                this.invokedMethodSig = "toString()";
+                this.ok = true;
                 return;
             }
 
-            String bufOut = "";
-            try {
-                Method m = mainCls.getMethod("__bufferedOutput", new Class[0]);
-                Object val = m.invoke(instance, new Object[0]);
-                if (val instanceof String) bufOut = (String) val;
-            } catch (Throwable ignored) {}
+            boolean isStatic = Modifier.isStatic(chosen.getModifiers());
+            Object instance = null;
+            if (!isStatic) {
+                instance = instantiateNoArg(mainCls);
+                if (instance == null) {
+                    return;
+                }
+            }
 
-            this.resultText = output == null ? "null" : output;
+            Object rawResult;
+            try {
+                try {
+                    rawResult = chosen.invoke(isStatic ? null : instance, invokeArgs);
+                } catch (IllegalAccessException iae) {
+                    chosen.setAccessible(true);
+                    rawResult = chosen.invoke(isStatic ? null : instance, invokeArgs);
+                }
+            } catch (InvocationTargetException ite) {
+                Throwable cause = unwrapSnippetException(ite.getCause() != null ? ite.getCause() : ite);
+                recordException(cause);
+                this.errorCode = "invocation_failed";
+                this.errorMessage = chosen.getName() + "() threw " + describe(cause);
+                return;
+            } catch (Throwable t) {
+                Throwable cause = unwrapSnippetException(t);
+                recordException(cause);
+                this.errorCode = "invocation_failed";
+                this.errorMessage = chosen.getName() + "() failed: " + describe(cause);
+                return;
+            }
+
+            String bufOut = instance != null ? readBufferedOutput(mainCls, instance) : "";
+            String formatted;
+            String retType;
+            if (chosen.getReturnType() == Void.TYPE) {
+                formatted = "null";
+                retType = "void";
+            } else if (rawResult == null) {
+                formatted = "null";
+                retType = typeName(chosen.getReturnType());
+            } else if (rawResult instanceof char[]) {
+                formatted = new String((char[]) rawResult);
+                retType = "char[]";
+            } else {
+                formatted = String.valueOf(rawResult);
+                retType = rawResult.getClass().getName();
+            }
+
+            this.resultText = formatted;
             this.bufferedText = bufOut;
-            this.returnClassName = output == null ? "null" : "java.lang.String";
+            this.returnClassName = retType;
+            this.invokedMethodName = chosen.getName();
+            this.invokedMethodSig = signatureOf(chosen);
             this.ok = true;
         } catch (Throwable t) {
             recordException(t);
@@ -845,6 +976,200 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             }
             this.done = true;
         }
+    }
+
+    private Object instantiateNoArg(Class mainCls) {
+        try {
+            Constructor ctor = mainCls.getDeclaredConstructor(new Class[0]);
+            ctor.setAccessible(true);
+            return ctor.newInstance(new Object[0]);
+        } catch (NoSuchMethodException nsme) {
+            recordException(nsme);
+            this.errorCode = "constructor_not_found";
+            this.errorMessage = "no no-arg constructor on " + mainClassName;
+            return null;
+        } catch (InvocationTargetException ite) {
+            Throwable cause = unwrapSnippetException(ite.getCause() != null ? ite.getCause() : ite);
+            recordException(cause);
+            this.errorCode = "invocation_failed";
+            this.errorMessage = "constructor threw " + describe(cause);
+            return null;
+        } catch (Throwable t) {
+            recordException(t);
+            this.errorCode = "constructor_not_found";
+            this.errorMessage = "cannot instantiate " + mainClassName + ": " + describe(t);
+            return null;
+        }
+    }
+
+    private static Throwable unwrapSnippetException(Throwable t) {
+        if (t instanceof RuntimeException && t.getCause() != null && "noone.snippet.wrap".equals(t.getMessage())) {
+            return t.getCause();
+        }
+        return t;
+    }
+
+    private static String readBufferedOutput(Class mainCls, Object instance) {
+        if (mainCls == null || instance == null) return "";
+        try {
+            Method m = mainCls.getMethod("__bufferedOutput", new Class[0]);
+            Object val = m.invoke(instance, new Object[0]);
+            if (val instanceof String) return (String) val;
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    private static Method findMethodBySignature(Class cls, String name, Class[] paramTypes) {
+        if (cls == null || name == null) return null;
+        Method[] pub = cls.getMethods();
+        for (int i = 0; i < pub.length; i++) {
+            Method m = pub[i];
+            if (m.isBridge() || m.isSynthetic()) continue;
+            if (!name.equals(m.getName())) continue;
+            if (m.getDeclaringClass() == Object.class) continue;
+            if (paramsEqual(m.getParameterTypes(), paramTypes)) {
+                return m;
+            }
+        }
+        Class cur = cls;
+        while (cur != null && cur != Object.class) {
+            Method[] decl = cur.getDeclaredMethods();
+            for (int i = 0; i < decl.length; i++) {
+                Method m = decl[i];
+                if (m.isBridge() || m.isSynthetic()) continue;
+                if (!name.equals(m.getName())) continue;
+                if (paramsEqual(m.getParameterTypes(), paramTypes)) {
+                    return m;
+                }
+            }
+            cur = cur.getSuperclass();
+        }
+        return null;
+    }
+
+    private static boolean paramsEqual(Class[] a, Class[] b) {
+        if (a.length != b.length) return false;
+        for (int i = 0; i < a.length; i++) {
+            if (a[i] != b[i]) return false;
+        }
+        return true;
+    }
+
+    private static Object[] resolveExplicitMethod(Class cls, String methodName, String[] localArgs, Map localParams) {
+        if ("main".equals(methodName)) {
+            Method mainM = findMethodBySignature(cls, "main", new Class[]{String[].class});
+            if (mainM != null) {
+                return new Object[]{mainM, new Object[]{localArgs}};
+            }
+        }
+        if ("execute".equals(methodName) && localArgs.length == 0) {
+            Method execMap = findMethodBySignature(cls, "execute", new Class[]{Map.class});
+            if (execMap != null) {
+                return new Object[]{execMap, new Object[]{localParams}};
+            }
+            Method execZero = findMethodBySignature(cls, "execute", new Class[0]);
+            if (execZero != null) {
+                return new Object[]{execZero, new Object[0]};
+            }
+        }
+
+        List all = new ArrayList();
+        Method[] pub = cls.getMethods();
+        for (int i = 0; i < pub.length; i++) {
+            Method m = pub[i];
+            if (!m.isBridge() && !m.isSynthetic() && methodName.equals(m.getName())) {
+                all.add(m);
+            }
+        }
+        Class cur = cls;
+        while (cur != null && cur != Object.class) {
+            Method[] decl = cur.getDeclaredMethods();
+            for (int i = 0; i < decl.length; i++) {
+                Method m = decl[i];
+                if (!m.isBridge() && !m.isSynthetic() && methodName.equals(m.getName()) && !all.contains(m)) {
+                    all.add(m);
+                }
+            }
+            cur = cur.getSuperclass();
+        }
+
+        for (int i = 0; i < all.size(); i++) {
+            Method m = (Method) all.get(i);
+            Class[] pts = m.getParameterTypes();
+            if (pts.length == localArgs.length) {
+                Object[] conv = tryConvertArgs(localArgs, pts);
+                if (conv != null) {
+                    return new Object[]{m, conv};
+                }
+            }
+        }
+        for (int i = 0; i < all.size(); i++) {
+            Method m = (Method) all.get(i);
+            Class[] pts = m.getParameterTypes();
+            if (pts.length == 1 && pts[0] == Map.class) {
+                return new Object[]{m, new Object[]{localParams}};
+            }
+            if (pts.length == 1 && pts[0] == String[].class) {
+                return new Object[]{m, new Object[]{localArgs}};
+            }
+        }
+        return null;
+    }
+
+    private static Object[] tryConvertArgs(String[] args, Class[] pts) {
+        Object[] out = new Object[pts.length];
+        for (int i = 0; i < pts.length; i++) {
+            String text = args[i] == null ? "" : args[i];
+            Class t = pts[i];
+            if ("null".equals(text) && !t.isPrimitive()) {
+                out[i] = null;
+            } else if (t == String.class || t == CharSequence.class || t == Object.class) {
+                out[i] = text;
+            } else if (t == Integer.TYPE || t == Integer.class) {
+                try { out[i] = Integer.valueOf(Integer.parseInt(text)); } catch (Throwable e) { return null; }
+            } else if (t == Long.TYPE || t == Long.class) {
+                try { out[i] = Long.valueOf(Long.parseLong(text)); } catch (Throwable e) { return null; }
+            } else if (t == Short.TYPE || t == Short.class) {
+                try { out[i] = Short.valueOf(Short.parseShort(text)); } catch (Throwable e) { return null; }
+            } else if (t == Byte.TYPE || t == Byte.class) {
+                try { out[i] = Byte.valueOf(Byte.parseByte(text)); } catch (Throwable e) { return null; }
+            } else if (t == Float.TYPE || t == Float.class) {
+                try { out[i] = Float.valueOf(Float.parseFloat(text)); } catch (Throwable e) { return null; }
+            } else if (t == Double.TYPE || t == Double.class) {
+                try { out[i] = Double.valueOf(Double.parseDouble(text)); } catch (Throwable e) { return null; }
+            } else if (t == Boolean.TYPE || t == Boolean.class) {
+                if ("true".equalsIgnoreCase(text) || "1".equals(text)) out[i] = Boolean.TRUE;
+                else if ("false".equalsIgnoreCase(text) || "0".equals(text)) out[i] = Boolean.FALSE;
+                else return null;
+            } else if (t == Character.TYPE || t == Character.class) {
+                if (text.length() != 1) return null;
+                out[i] = Character.valueOf(text.charAt(0));
+            } else {
+                return null;
+            }
+        }
+        return out;
+    }
+
+    private static String signatureOf(Method m) {
+        Class[] ps = m.getParameterTypes();
+        StringBuffer sb = new StringBuffer();
+        sb.append(m.getName()).append('(');
+        for (int i = 0; i < ps.length; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(typeName(ps[i]));
+        }
+        sb.append(')');
+        return sb.toString();
+    }
+
+    private static String typeName(Class type) {
+        if (type == null) return "null";
+        try {
+            String canonical = type.getCanonicalName();
+            if (canonical != null) return canonical;
+        } catch (Throwable ignored) {}
+        return type.getName();
     }
 
     private void recordException(Throwable t) {
@@ -1052,8 +1377,8 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
 
     // ==================== Input extraction helpers ====================
 
-    private static Map extractClassMap(Map args) {
-        Map out = new LinkedHashMap();
+    private Map extractClassMap(Map args, Map out) {
+        Map classes = new LinkedHashMap();
         Object rawMap = args.get("classes");
         if (rawMap instanceof Map) {
             Map m = (Map) rawMap;
@@ -1062,11 +1387,10 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
                 String name = String.valueOf(entry.getKey()).trim();
                 Object val = entry.getValue();
                 if (name.length() > 0 && val instanceof byte[]) {
-                    out.put(name, val);
+                    classes.put(name, val);
                 }
             }
         }
-        if (!out.isEmpty()) return out;
 
         String countRaw = argString(args, "class_count", "0").trim();
         int count = 0;
@@ -1075,10 +1399,102 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             String name = argString(args, "class_name_" + i, "").trim();
             Object val = args.get("class_bytes_" + i);
             if (name.length() > 0 && val instanceof byte[]) {
-                out.put(name, val);
+                classes.put(name, val);
             }
         }
-        return out;
+
+        Object packRaw = args.get("extra_classes_pack");
+        if (packRaw instanceof byte[] && ((byte[]) packRaw).length > 0) {
+            if (!unpackExtraClassesPack((byte[]) packRaw, classes, out)) {
+                return null;
+            }
+        }
+
+        String uploadId = argString(args, "extra_classes_upload_id", "").trim();
+        if (uploadId.length() > 0) {
+            Object host = this.hostRef;
+            if (host == null) {
+                setErr(out, "handle_not_found", "host bridge unavailable for extra_classes_upload_id: " + uploadId);
+                return null;
+            }
+            Object[] hidHolder = new Object[1];
+            try { host.equals(new Object[]{"host_id", hidHolder}); } catch (Throwable ignored) {}
+            if (hidHolder[0] != null) out.put("host_id", String.valueOf(hidHolder[0]));
+
+            Object[] holder = new Object[1];
+            host.equals(new Object[]{"take_upload", uploadId, holder});
+            byte[] uploaded = holder[0] instanceof byte[] ? (byte[]) holder[0] : null;
+            if (uploaded == null || uploaded.length == 0) {
+                setErr(out, "handle_not_found", "upload session not found, incomplete, or sha256 mismatch: " + uploadId);
+                return null;
+            }
+            if (!unpackExtraClassesPack(uploaded, classes, out)) {
+                return null;
+            }
+        }
+        return classes;
+    }
+
+    private static boolean unpackExtraClassesPack(byte[] pack, Map dest, Map out) {
+        if (pack == null || pack.length < 4) {
+            setErr(out, "invalid_argument", "malformed extra_classes_pack: truncated header");
+            return false;
+        }
+        if (pack.length > MAX_PACK_BYTES) {
+            setErr(out, "artifact_too_large", "extra_classes_pack (" + pack.length + " bytes) exceeds 2 MiB limit");
+            return false;
+        }
+        DataInputStream dis = new DataInputStream(new ByteArrayInputStream(pack));
+        try {
+            int count = dis.readInt();
+            if (count <= 0) {
+                setErr(out, "invalid_argument", "extra_classes_pack count must be positive");
+                return false;
+            }
+            if (count > MAX_CLASSES) {
+                setErr(out, "too_many_classes", "extra_classes_pack class count " + count + " exceeds limit of " + MAX_CLASSES);
+                return false;
+            }
+            int accBytes = 0;
+            for (int i = 0; i < count; i++) {
+                int nameLen = dis.readUnsignedShort();
+                if (nameLen <= 0 || nameLen > 1024) {
+                    setErr(out, "invalid_argument", "invalid class name length in extra_classes_pack");
+                    return false;
+                }
+                byte[] nameBytes = new byte[nameLen];
+                dis.readFully(nameBytes);
+                String clsName = new String(nameBytes, "UTF-8").replace('/', '.').trim();
+                if (clsName.length() == 0) {
+                    setErr(out, "invalid_argument", "empty class name in extra_classes_pack");
+                    return false;
+                }
+                int byteLen = dis.readInt();
+                if (byteLen <= 0 || byteLen > MAX_TOTAL_BYTES) {
+                    setErr(out, "invalid_class_bytes", "invalid class byte length in extra_classes_pack for " + clsName);
+                    return false;
+                }
+                accBytes += byteLen;
+                if (accBytes > MAX_TOTAL_BYTES) {
+                    setErr(out, "artifact_too_large", "unpacked class bytes exceed limit of " + MAX_TOTAL_BYTES);
+                    return false;
+                }
+                byte[] clsBytes = new byte[byteLen];
+                dis.readFully(clsBytes);
+                dest.put(clsName, clsBytes);
+            }
+            if (dis.available() != 0) {
+                setErr(out, "invalid_argument", "malformed extra_classes_pack: trailing bytes");
+                return false;
+            }
+            return true;
+        } catch (EOFException eof) {
+            setErr(out, "invalid_argument", "malformed extra_classes_pack: unexpected EOF");
+            return false;
+        } catch (IOException ioe) {
+            setErr(out, "invalid_argument", "malformed extra_classes_pack: " + describe(ioe));
+            return false;
+        }
     }
 
     private static String[] extractStringArray(Object raw) {
