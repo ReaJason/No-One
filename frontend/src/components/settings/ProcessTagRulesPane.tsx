@@ -274,14 +274,14 @@ export const ProcessTagRulesPane: React.FC = () => {
   return (
     <section data-testid="settings-pane-process_tags" className="flex max-w-[760px] flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-0 max-w-prose flex-1 flex-col gap-1">
           <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
             <ZhHeadingText>{t('settings.tab_process_tags')}</ZhHeadingText>
           </h2>
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-xs leading-relaxed font-prose text-muted-foreground">
             {t('settings.proc_tags_desc')}
           </p>
-          <p className="font-mono text-2xs text-muted-foreground/90">
+          <p className="font-mono text-2xs tabular-nums text-muted-foreground/90">
             {t('settings.proc_tags_summary', {
               enabled: enabledCount,
               total: rules.length,
@@ -316,7 +316,7 @@ export const ProcessTagRulesPane: React.FC = () => {
             {t('settings.proc_tags_tester_title')}
           </span>
           {testInput.trim() && (
-            <span className="font-mono text-2xs text-muted-foreground">
+            <span className="font-mono text-2xs tabular-nums text-muted-foreground">
               {testMatches.length > 0
                 ? t('settings.proc_tags_tester_hits', { count: testMatches.length })
                 : t('settings.proc_tags_tester_no_hit')}

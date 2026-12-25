@@ -506,7 +506,9 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
             <HugeiconsIcon icon={Route01Icon} strokeWidth={2} className="size-4 text-primary" />
             <ZhHeadingText>{t('tunnel_proxies.title')}</ZhHeadingText>
           </h2>
-          <p className="text-xs text-muted-foreground">{t('tunnel_proxies.subtitle')}</p>
+          <p className="max-w-prose text-xs leading-relaxed font-prose text-muted-foreground">
+            {t('tunnel_proxies.subtitle')}
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <Button

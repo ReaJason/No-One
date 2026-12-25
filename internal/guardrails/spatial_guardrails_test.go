@@ -784,3 +784,108 @@ func TestFrontendTableComponentUnityGuardrail(t *testing.T) {
 		t.Fatalf("walk frontend/src for table component unity guardrails: %v", err)
 	}
 }
+
+// TestFrontendTypographySystemGuardrail enforces the Cuvii-grounded typography
+// contract across tokens, font fallback metrics, line-height/descender safety,
+// proximity-based settings spacing, and small-text tracking discipline.
+func TestFrontendTypographySystemGuardrail(t *testing.T) {
+	root := repoRoot(t)
+
+	cssPath := filepath.Join(root, "frontend", "src", "styles.css")
+	cssRaw, err := os.ReadFile(cssPath)
+	if err != nil {
+		t.Fatalf("read styles.css: %v", err)
+	}
+	cssSrc := string(cssRaw)
+	for _, req := range []string{
+		"--text-3xs:",
+		"--text-2xs:",
+		"--text-xs:",
+		"--text-1xs:",
+		"--text-sm:",
+		"--text-md:",
+		"--text-base:",
+		"--text-1xs--letter-spacing:",
+		"--text-md--letter-spacing:",
+		"--text-base--letter-spacing:",
+		"--tracking-caps:",
+		"IBM Plex Sans Fallback",
+		"size-adjust:",
+		"ascent-override:",
+		"descent-override:",
+		"--measure-prose: 65ch",
+		"--measure-prose: 40ic",
+		"text-wrap: balance",
+		"text-wrap: pretty",
+		"text-autospace: normal",
+		"font-variant-numeric: tabular-nums",
+	} {
+		if !strings.Contains(cssSrc, req) {
+			t.Errorf("frontend/src/styles.css missing typography token/rule %q", req)
+		}
+	}
+
+	reHardcodedFontPx := regexp.MustCompile(`font-size:\s*\d+(?:\.\d+)?px`)
+	for idx, line := range strings.Split(cssSrc, "\n") {
+		if m := reHardcodedFontPx.FindString(line); m != "" {
+			t.Errorf("frontend/src/styles.css:%d uses hardcoded %q; use typography CSS variables", idx+1, m)
+		}
+	}
+
+	labelPath := filepath.Join(root, "frontend", "src", "components", "ui", "label.tsx")
+	labelRaw, err := os.ReadFile(labelPath)
+	if err != nil {
+		t.Fatalf("read label.tsx: %v", err)
+	}
+	if strings.Contains(string(labelRaw), "leading-none") {
+		t.Errorf("frontend/src/components/ui/label.tsx must not use leading-none (clips/crowds descenders on wrap); use leading-4")
+	}
+
+	fieldPath := filepath.Join(root, "frontend", "src", "components", "ui", "field.tsx")
+	fieldRaw, err := os.ReadFile(fieldPath)
+	if err != nil {
+		t.Fatalf("read field.tsx: %v", err)
+	}
+	if strings.Contains(string(fieldRaw), "text-xs/relaxed leading-normal") {
+		t.Errorf("frontend/src/components/ui/field.tsx combines conflicting text-xs/relaxed and leading-normal")
+	}
+
+	settingsPath := filepath.Join(root, "frontend", "src", "components", "SettingsView.tsx")
+	settingsRaw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatalf("read SettingsView.tsx: %v", err)
+	}
+	if strings.Contains(string(settingsRaw), "border = true") {
+		t.Errorf("frontend/src/components/SettingsView.tsx SettingRow must default to border = false (use 4px/24px proximity spacing instead of per-row dividers)")
+	}
+
+	reClassLiteral := regexp.MustCompile(`['"\x60]([^'"\x60]*tracking-tight(?:er)?[^'"\x60]*)['"\x60]`)
+	reSmallText := regexp.MustCompile(`(?:^|\s)text-(?:3xs|2xs|xs)(?:\s|/|$)`)
+	srcDir := filepath.Join(root, "frontend", "src")
+	if err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if (!strings.HasSuffix(path, ".ts") && !strings.HasSuffix(path, ".tsx")) ||
+			strings.HasSuffix(path, ".test.ts") || strings.HasSuffix(path, ".test.tsx") {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		relSlash := filepath.ToSlash(rel)
+		src := string(raw)
+		for _, match := range reClassLiteral.FindAllStringSubmatchIndex(src, -1) {
+			literal := src[match[2]:match[3]]
+			if reSmallText.MatchString(literal) {
+				line := strings.Count(src[:match[0]], "\n") + 1
+				t.Errorf("%s:%d pairs small font size (<=12px) with negative tracking (%q)", relSlash, line, literal)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk frontend/src for typography guardrails: %v", err)
+	}
+}

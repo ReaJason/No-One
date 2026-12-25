@@ -62,7 +62,7 @@ function EmptyTitle({ className, children, ...props }: React.ComponentProps<'div
     <div
       data-slot="empty-title"
       data-zh-breaks={segmented ? 'true' : undefined}
-      className={cn('font-heading text-sm font-medium', className)}
+      className={cn('font-heading text-sm font-semibold', className)}
       {...props}
     >
       {content}

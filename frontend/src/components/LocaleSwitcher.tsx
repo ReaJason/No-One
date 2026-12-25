@@ -34,12 +34,18 @@ export const LocaleSwitcher: React.FC = () => {
       </TooltipLabel>
       <SegmentedControlItem
         value="en"
+        lang="en"
         data-testid="locale-option-en"
         className="px-2 font-mono text-2xs"
       >
         EN
       </SegmentedControlItem>
-      <SegmentedControlItem value="zh" data-testid="locale-option-zh" className="px-2 text-2xs">
+      <SegmentedControlItem
+        value="zh"
+        lang="zh-CN"
+        data-testid="locale-option-zh"
+        className="px-2 font-sans text-2xs"
+      >
         中文
       </SegmentedControlItem>
     </SegmentedControl>

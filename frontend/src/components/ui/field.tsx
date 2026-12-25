@@ -187,7 +187,7 @@ function FieldTitle({ className, ...props }: React.ComponentProps<'div'>) {
     <div
       data-slot="field-label"
       className={cn(
-        'flex w-fit items-center gap-2 text-xs/relaxed group-data-[disabled=true]/field:opacity-50',
+        'flex w-fit items-center gap-2 text-xs leading-4 font-medium group-data-[disabled=true]/field:opacity-50',
         className
       )}
       {...props}
@@ -210,7 +210,7 @@ function FieldDescription({ className, id, ...props }: React.ComponentProps<'p'>
       id={resolvedId}
       data-slot="field-description"
       className={cn(
-        'text-xs/relaxed leading-normal font-normal text-muted-foreground [[data-variant=legend]+&]:-mt-1',
+        'text-xs/relaxed font-prose text-muted-foreground [[data-variant=legend]+&]:-mt-1',
         '[&>a]:underline [&>a]:underline-offset-4 [&>a:hover]:text-primary',
         className
       )}

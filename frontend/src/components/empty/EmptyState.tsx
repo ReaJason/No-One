@@ -138,9 +138,16 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
           </span>
         )}
         <div className="min-w-0 flex-1 break-words" {...liveProps}>
-          <div className="text-xs font-medium text-foreground">{title}</div>
+          <div data-slot="empty-title" className="text-1xs font-semibold text-foreground">
+            {title}
+          </div>
           {description && (
-            <div className="mt-1 text-xs/relaxed text-muted-foreground">{description}</div>
+            <div
+              data-slot="empty-description"
+              className="mt-1 text-xs/relaxed font-prose text-muted-foreground"
+            >
+              {description}
+            </div>
           )}
           {children}
         </div>
@@ -167,18 +174,24 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
       )}
     >
       <div />
-      <div className="flex w-full max-w-md flex-col items-center text-center">
+      <div className="flex w-full max-w-prose-narrow flex-col items-center text-center">
         {(picture || icon) && (
           <div aria-hidden="true" className="mb-4 flex justify-center">
             {picture ?? (icon && <EmptyIcon name={icon.name} tone={icon.tone} size={48} />)}
           </div>
         )}
         <div {...liveProps}>
-          <div className="font-heading text-sm font-medium text-balance text-foreground">
+          <div
+            data-slot="empty-title"
+            className="font-heading text-md font-semibold text-balance text-foreground"
+          >
             {title}
           </div>
           {description && (
-            <div className="mt-1 text-xs/relaxed text-balance text-muted-foreground">
+            <div
+              data-slot="empty-description"
+              className="mt-1 text-1xs leading-relaxed font-prose text-balance text-muted-foreground"
+            >
               {description}
             </div>
           )}

@@ -3,6 +3,20 @@
 @import 'shadcn/tailwind.css';
 @import '@fontsource-variable/ibm-plex-sans';
 
+@font-face {
+  font-family: 'IBM Plex Sans Fallback';
+  src:
+    local('BlinkMacSystemFont'), local('SF Pro Text'), local('Segoe UI'), local('Helvetica Neue'),
+    local('Arial');
+  size-adjust: 100.4%;
+  ascent-override: 102.1%;
+  descent-override: 27.4%;
+  line-gap-override: 0%;
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC,
+    U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -10,6 +24,7 @@
   --font-sans: var(
     --noone-ui-font,
     'IBM Plex Sans Variable',
+    'IBM Plex Sans Fallback',
     -apple-system,
     BlinkMacSystemFont,
     'SF Pro Text',
@@ -22,8 +37,36 @@
   --font-mono: var(--noone-mono-font, ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace);
   --text-3xs: 0.625rem;
   --text-3xs--line-height: 1rem;
+  --text-3xs--letter-spacing: 0.01em;
   --text-2xs: 0.6875rem;
   --text-2xs--line-height: 1rem;
+  --text-2xs--letter-spacing: 0.005em;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-xs--letter-spacing: 0em;
+  --text-1xs: 0.8125rem;
+  --text-1xs--line-height: 1.25rem;
+  --text-1xs--letter-spacing: -0.006em;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.25rem;
+  --text-sm--letter-spacing: -0.01em;
+  --text-md: 0.9375rem;
+  --text-md--line-height: 1.375rem;
+  --text-md--letter-spacing: -0.014em;
+  --text-base: 1rem;
+  --text-base--line-height: 1.5rem;
+  --text-base--letter-spacing: -0.018em;
+  --text-lg: 1.125rem;
+  --text-lg--line-height: 1.5rem;
+  --text-lg--letter-spacing: -0.022em;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.75rem;
+  --text-xl--letter-spacing: -0.024em;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 2rem;
+  --text-2xl--letter-spacing: -0.028em;
+  --tracking-caps: 0.07em;
+  --font-weight-prose: var(--prose-weight);
   --spacing-0: var(--sp-0);
   --spacing-1: var(--sp-1);
   --spacing-2: var(--sp-2);
@@ -143,6 +186,10 @@
   --sp-card: var(--sp-4);
   --sp-section: var(--sp-6);
   --sp-page: var(--sp-8);
+  --measure-prose: 65ch;
+  --measure-narrow: 52ch;
+  --measure-settings: 42rem;
+  --prose-weight: 450;
   --control-h-xs: 24px;
   --control-h-sm: 28px;
   --control-h-md: 32px;
@@ -252,6 +299,7 @@
 }
 
 .dark {
+  --prose-weight: 420;
   --background: oklch(0.141 0.005 285.823);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.21 0.006 285.885);
@@ -426,7 +474,7 @@
 /* ---- Appearance sliders & log/code text sizing ---- */
 
 .noone-log-text {
-  font-size: var(--noone-log-font-size, 11px);
+  font-size: var(--noone-log-font-size, var(--text-2xs));
 }
 
 .noone-range {
@@ -486,6 +534,25 @@
   }
   html {
     @apply font-sans;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-synthesis-weight: none;
+    font-feature-settings:
+      'kern' 1,
+      'liga' 1,
+      'calt' 1;
+  }
+
+  code,
+  pre,
+  kbd,
+  samp,
+  .font-mono {
+    font-feature-settings:
+      'zero' 1,
+      'calt' 1;
+    font-variant-ligatures: contextual;
   }
 
   /* Native desktop surface: keep UI chrome non-selectable and prevent WKWebView rubber-band/element ghost drags. */
@@ -515,6 +582,8 @@
   h1,
   h2,
   h3,
+  h4,
+  [data-slot='card-title'],
   [data-slot='dialog-title'],
   [data-slot='alert-dialog-title'],
   [data-slot='sheet-title'],
@@ -527,6 +596,7 @@
   /* Paragraphs, descriptions, and list items avoid lone trailing words */
   p,
   li,
+  [data-slot='card-description'],
   [data-slot='dialog-description'],
   [data-slot='alert-dialog-description'],
   [data-slot='sheet-description'],
@@ -536,12 +606,43 @@
     text-wrap: pretty;
   }
 
-  /* Table cells and explicit counters use fixed-width tabular digits */
+  /* Table cells, keyboard hints, and timestamps use fixed-width tabular digits */
   td,
   th,
+  kbd,
+  time,
+  [data-slot='kbd'],
   [data-slot='table-cell'],
   [data-slot='table-head'] {
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Open up letter spacing on all-caps labels so small uppercase glyphs stay legible */
+  .uppercase:not(input):not(textarea) {
+    letter-spacing: var(--tracking-caps);
+  }
+
+  /* Match inline monospaced code x-height optically against surrounding proportional prose */
+  :where(
+      p,
+      li,
+      dd,
+      blockquote,
+      [data-slot='field-description'],
+      [data-slot='alert-description'],
+      [data-slot='dialog-description'],
+      [data-slot='alert-dialog-description'],
+      [data-slot='card-description'],
+      [data-slot='sheet-description'],
+      [data-slot='empty-description']
+    )
+    :not(pre)
+    > code:not([class*='text-']) {
+    font-size: 0.9em;
+    border-radius: var(--radius-xs);
+    background-color: color-mix(in oklab, var(--muted) 75%, transparent);
+    padding: 0.1em 0.35em;
+    font-weight: 500;
   }
 
   /* Inline buttons, badges, tabs, segmented items, and labels stay on a single line */
@@ -559,10 +660,12 @@
     min-width: 0;
   }
 
-  /* Chinese CJK-Latin autospace and opening-bracket trim.
+  /* Chinese CJK-Latin autospace, opening-bracket trim, and 40ic prose measure.
      Keep UI descriptions left-aligned instead of text-align: justify so WebKit/Chromium
      never stretch inter-character or CJK-Latin gaps on short wrapped lines. */
   :lang(zh) {
+    --measure-prose: 40ic;
+    --measure-narrow: 32ic;
     text-autospace: normal;
     text-spacing-trim: trim-start;
   }
@@ -578,6 +681,18 @@
     overflow-wrap: anywhere;
     text-wrap: balance;
   }
+}
+
+@utility max-w-prose {
+  max-width: var(--measure-prose);
+}
+
+@utility max-w-prose-narrow {
+  max-width: var(--measure-narrow);
+}
+
+@utility max-w-settings {
+  max-width: var(--measure-settings);
 }
 
 @supports (corner-shape: superellipse(1.25)) {
@@ -1685,10 +1800,11 @@ html.noone-page-scroll-custom::-webkit-scrollbar {
   pointer-events: none;
   border-radius: 9999px;
   padding: var(--sp-2) var(--sp-3);
-  font-size: 14px;
+  font-size: var(--text-sm);
   font-weight: 600;
   line-height: 1.25;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   background-color: var(--scroll-bubble-bg);
   color: var(--scroll-bubble-fg);
   box-shadow: var(--scroll-card-shadow);
@@ -1718,14 +1834,14 @@ html.noone-page-scroll-custom::-webkit-scrollbar {
 }
 
 .noone-scroll-card-snippet {
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.5;
   color: var(--foreground);
   word-break: break-word;
 }
 
 .noone-scroll-card-title {
-  font-size: 14px;
+  font-size: var(--text-sm);
   font-weight: 600;
   line-height: 1.4;
   color: var(--foreground);
@@ -1737,7 +1853,7 @@ html.noone-page-scroll-custom::-webkit-scrollbar {
 
 .noone-scroll-card-preview {
   margin-top: var(--sp-1);
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.45;
   color: var(--muted-foreground);
   display: -webkit-box;
@@ -1752,7 +1868,7 @@ html.noone-page-scroll-custom::-webkit-scrollbar {
   margin-top: var(--sp-2);
   padding: var(--sp-1) var(--sp-2);
   border-radius: 9999px;
-  font-size: 11px;
+  font-size: var(--text-2xs);
   font-weight: 500;
   background-color: var(--muted);
   color: var(--muted-foreground);

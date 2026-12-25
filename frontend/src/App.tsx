@@ -897,7 +897,7 @@ function MainControlWindow({
         <SidebarHeader className="window-drag h-10 justify-center py-0">
           {!isDesktopWindow && (
             <div className="flex items-center px-2">
-              <span className="truncate font-heading text-xs font-semibold tracking-tight text-sidebar-foreground/80">
+              <span className="truncate font-heading text-xs font-semibold text-sidebar-foreground/80">
                 NoOne
               </span>
             </div>

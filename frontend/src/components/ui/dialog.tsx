@@ -134,7 +134,7 @@ function DialogTitle({ className, children, ...props }: DialogPrimitive.Title.Pr
     <DialogPrimitive.Title
       data-slot="dialog-title"
       data-zh-breaks={segmented ? 'true' : undefined}
-      className={cn('font-heading text-sm font-medium', className)}
+      className={cn('font-heading text-sm leading-5 font-semibold', className)}
       {...props}
     >
       {content}

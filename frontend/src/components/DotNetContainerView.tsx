@@ -690,17 +690,19 @@ export function DotNetContainerView({
               </Badge>
             )}
             {snapshot && (
-              <span className="text-xs text-muted-foreground">
+              <span className="text-xs tabular-nums whitespace-nowrap text-muted-foreground">
                 {t('dc.contexts_count', { count: summary.context_count })}
               </span>
             )}
             {snapshot && (
-              <span className="text-xs text-muted-foreground">
+              <span className="text-xs tabular-nums whitespace-nowrap text-muted-foreground">
                 {t('dc.duration_ms', { ms: snapshot.duration_ms })}
               </span>
             )}
           </div>
-          <p className="text-xs text-muted-foreground">{t('dc.subtitle')}</p>
+          <p className="max-w-prose text-xs leading-relaxed font-prose text-muted-foreground">
+            {t('dc.subtitle')}
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

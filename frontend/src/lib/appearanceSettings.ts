@@ -311,7 +311,7 @@ export function isDefaultAppearanceSettings(settings: AppearanceSettings): boole
 }
 
 const UI_FONT_FALLBACK =
-  '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif';
+  '\'IBM Plex Sans Fallback\', -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif';
 
 export function buildInterfaceFontStack(font: string): string | null {
   if (!font || font === INTERFACE_FONT_DEFAULT) {

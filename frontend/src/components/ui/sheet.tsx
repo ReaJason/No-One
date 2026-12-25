@@ -102,7 +102,7 @@ function SheetTitle({ className, children, ...props }: SheetPrimitive.Title.Prop
     <SheetPrimitive.Title
       data-slot="sheet-title"
       data-zh-breaks={segmented ? 'true' : undefined}
-      className={cn('font-heading text-sm font-medium text-foreground', className)}
+      className={cn('font-heading text-sm leading-5 font-semibold text-foreground', className)}
       {...props}
     >
       {content}

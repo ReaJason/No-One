@@ -143,7 +143,7 @@ function SettingRow({
   description,
   control,
   id,
-  border = true,
+  border = false,
 }: {
   title: React.ReactNode;
   description?: React.ReactNode;
@@ -154,16 +154,16 @@ function SettingRow({
   return (
     <div
       className={cn(
-        'grid min-h-12 grid-cols-1 items-center gap-x-6 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto]',
+        'grid grid-cols-1 items-center gap-x-6 gap-y-2 sm:grid-cols-[minmax(0,1fr)_auto]',
         border && 'border-b border-border/70 pb-4'
       )}
     >
       <div className="flex min-w-0 flex-col gap-1">
-        <div id={id} className="text-xs font-semibold text-foreground">
+        <div id={id} className="text-1xs font-medium text-foreground">
           {title}
         </div>
         {description && (
-          <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
+          <p className="text-xs leading-relaxed font-prose text-muted-foreground">{description}</p>
         )}
       </div>
       <div className="flex shrink-0 items-center sm:col-start-2 sm:row-span-2 sm:justify-self-end">
@@ -920,13 +920,13 @@ export const SettingsView: React.FC<Props> = ({
         {activeTab === 'appearance' && (
           <section
             data-testid="settings-pane-appearance"
-            className="flex max-w-[652px] flex-col gap-6"
+            className="flex max-w-settings flex-col gap-6"
           >
             <h2 className="flex min-h-7 items-center font-heading text-base font-semibold tracking-tight text-foreground">
               <ZhHeadingText>{t('settings.tab_appearance')}</ZhHeadingText>
             </h2>
 
-            <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-6">
               <SettingRow
                 id="settings-lang-label"
                 title={t('settings.language_title')}
@@ -948,17 +948,22 @@ export const SettingsView: React.FC<Props> = ({
                       <HugeiconsIcon icon={ComputerIcon} strokeWidth={2} className="size-4" />
                       <span>{t('settings.language_system')}</span>
                     </SegmentedControlItem>
-                    <SegmentedControlItem value="en" data-testid="locale-option-en">
+                    <SegmentedControlItem value="en" lang="en" data-testid="locale-option-en">
                       {t('settings.language_en')}
                     </SegmentedControlItem>
-                    <SegmentedControlItem value="zh" data-testid="locale-option-zh">
+                    <SegmentedControlItem
+                      value="zh"
+                      lang="zh-CN"
+                      data-testid="locale-option-zh"
+                      className="font-sans"
+                    >
                       {t('settings.language_zh')}
                     </SegmentedControlItem>
                   </SegmentedControl>
                 }
               />
 
-              <div className="flex flex-col gap-4 border-b border-border/70 pb-6">
+              <div className="flex flex-col gap-4">
                 <SettingRow
                   id="settings-theme-label"
                   title={t('settings.theme_title')}
@@ -1247,22 +1252,22 @@ export const SettingsView: React.FC<Props> = ({
         {activeTab === 'transfers' && (
           <section
             data-testid="settings-pane-transfers"
-            className="flex max-w-[652px] flex-col gap-6"
+            className="flex max-w-settings flex-col gap-6"
           >
             <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
               <ZhHeadingText>{t('settings.tab_transfers')}</ZhHeadingText>
             </h2>
 
-            <div className="flex flex-col gap-4">
-              <div className="flex flex-col gap-3 border-b border-border/70 pb-4">
+            <div className="flex flex-col gap-6">
+              <div className="flex flex-col gap-3">
                 <div className="flex flex-col gap-1">
                   <div
                     id="settings-xfer-chunk-label"
-                    className="text-xs font-semibold text-foreground"
+                    className="text-1xs font-medium text-foreground"
                   >
                     {t('fm.chunk_size_label')}
                   </div>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
+                  <p className="text-xs leading-relaxed font-prose text-muted-foreground">
                     {t('fm.chunk_size_hint')}
                   </p>
                 </div>
@@ -1312,15 +1317,15 @@ export const SettingsView: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="flex flex-col gap-3 border-b border-border/70 pb-4">
+              <div className="flex flex-col gap-3">
                 <div className="flex flex-col gap-1">
                   <div
                     id="settings-xfer-retries-label"
-                    className="text-xs font-semibold text-foreground"
+                    className="text-1xs font-medium text-foreground"
                   >
                     {t('fm.chunk_max_retries_label')}
                   </div>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
+                  <p className="text-xs leading-relaxed font-prose text-muted-foreground">
                     {t('fm.chunk_max_retries_hint')}
                   </p>
                 </div>
@@ -1480,7 +1485,7 @@ export const SettingsView: React.FC<Props> = ({
         {activeTab === 'portscan' && (
           <section
             data-testid="settings-pane-portscan"
-            className="flex max-w-[652px] flex-col gap-6"
+            className="flex max-w-settings flex-col gap-6"
           >
             <RiskPortPresetsSettings />
           </section>
@@ -1489,13 +1494,13 @@ export const SettingsView: React.FC<Props> = ({
         {activeTab === 'workspace' && (
           <section
             data-testid="settings-pane-workspace"
-            className="flex max-w-[652px] flex-col gap-6"
+            className="flex max-w-settings flex-col gap-6"
           >
             <h2 className="font-heading text-base font-semibold tracking-tight text-foreground">
               <ZhHeadingText>{t('settings.tab_workspace')}</ZhHeadingText>
             </h2>
 
-            <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-4">
+            <TooltipGroup side="top" sideOffset={4} className="flex flex-col gap-6">
               {workspace && (
                 <>
                   <WorkspacePathRow
@@ -1676,7 +1681,7 @@ export const SettingsView: React.FC<Props> = ({
         )}
 
         {activeTab === 'about' && (
-          <section data-testid="settings-pane-about" className="flex max-w-[652px] flex-col gap-6">
+          <section data-testid="settings-pane-about" className="flex max-w-settings flex-col gap-6">
             <div className="flex items-center gap-4">
               <NoOneBrandMark />
               <div className="flex min-w-0 flex-col gap-1">
@@ -1793,9 +1798,9 @@ export const SettingsView: React.FC<Props> = ({
 
             <div
               data-testid="settings-updates-section"
-              className="flex flex-col gap-3 rounded-3xl border border-border/80 bg-card p-4"
+              className="flex flex-col gap-4 rounded-3xl border border-border/80 bg-card p-6"
             >
-              <div className="text-xs font-semibold text-foreground">
+              <div className="text-sm font-semibold text-foreground">
                 {t('settings.updates_title')}
               </div>
 
@@ -1831,13 +1836,15 @@ export const SettingsView: React.FC<Props> = ({
                 }
               />
 
-              <div className="flex flex-col gap-2 border-b border-border/70 pb-4">
-                <div className="text-xs font-semibold text-foreground">
-                  {t('settings.updates_proxy_title')}
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-1">
+                  <div className="text-1xs font-medium text-foreground">
+                    {t('settings.updates_proxy_title')}
+                  </div>
+                  <p className="text-xs leading-relaxed font-prose text-muted-foreground">
+                    {t('settings.updates_proxy_desc')}
+                  </p>
                 </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {t('settings.updates_proxy_desc')}
-                </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     size="sm"

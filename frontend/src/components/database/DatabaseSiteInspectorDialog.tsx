@@ -441,7 +441,7 @@ export const DatabaseSiteInspectorDialog: React.FC<Props> = ({
                       className="flex flex-col gap-2"
                     >
                       <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-1">
-                        <h3 className="text-xs font-semibold tracking-tight text-foreground">
+                        <h3 className="text-xs font-semibold text-foreground">
                           {t(GROUP_LABEL_KEY[group.key])}
                         </h3>
                         <Badge variant="secondary" className="h-4 px-2 font-mono text-3xs">
