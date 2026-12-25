@@ -455,6 +455,49 @@ func TestDesktopScreenshotHistoryResponseModes(t *testing.T) {
 	if stored.Result["image_base64"] != pngBase64 || strings.Contains(string(stored.Logs), pngBase64) {
 		t.Fatalf("stored response result/logs mismatch: %+v logs=%s", stored.Result, stored.Logs)
 	}
+	var storedLogs []PluginRunLogEntry
+	if err := json.Unmarshal(stored.Logs, &storedLogs); err != nil {
+		t.Fatalf("decode stored logs: %v", err)
+	}
+	foundResponseMeta := false
+	for _, entry := range storedLogs {
+		if entry.Phase != "response" {
+			continue
+		}
+		resMap, ok := entry.Data["result"].(map[string]any)
+		if !ok {
+			t.Fatalf("response log missing result metadata map: %+v", entry.Data)
+		}
+		if resMap["path"] != "/tmp/history.png" || resMap["sha256"] != strings.Repeat("a", 64) {
+			t.Fatalf("response log result metadata = %+v", resMap)
+		}
+		if _, hasB64 := resMap["image_base64"]; hasB64 {
+			t.Fatalf("response log duplicated image_base64: %+v", resMap)
+		}
+		foundResponseMeta = true
+	}
+	if !foundResponseMeta {
+		t.Fatalf("response phase log entry missing: %+v", storedLogs)
+	}
+
+	fixture.setResponse(map[string]string{
+		"ok":            "0",
+		"action":        "capture",
+		"runtime":       "java",
+		"error_code":    "capability_unavailable",
+		"error_message": "JVM is headless",
+		"reason_code":   "headless_jvm",
+	})
+	if _, err := svc.ExecSitePlugin(ctx, AdminActor(), fixture.siteID, ExecSitePluginInput{
+		BuiltinID: assets.PluginIDDesktopScreenshot,
+		Args: map[string]string{
+			"action":      "capture",
+			"output_path": "/tmp/headless-fail.png",
+			"inline":      "0",
+		},
+	}); err != nil {
+		t.Fatalf("headless capture execution: %v", err)
+	}
 
 	none, err := svc.QuerySitePluginsCache(ctx, fixture.siteID, store.PluginActionHistoryQuery{
 		Limit:        10,
@@ -463,13 +506,21 @@ func TestDesktopScreenshotHistoryResponseModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QuerySitePluginsCache(none): %v", err)
 	}
-	if len(none.History) != 2 {
-		t.Fatalf("none history entries = %d, want 2", len(none.History))
+	if len(none.History) != 3 {
+		t.Fatalf("none history entries = %d, want 3", len(none.History))
 	}
 	for _, entry := range none.History {
 		if !entry.HasResponse || len(entry.Response) != 0 {
 			t.Fatalf("none-mode entry retained response: %+v", entry)
 		}
+	}
+	if none.History[0].ResultOK != "0" ||
+		none.History[0].ResultErrorCode != "capability_unavailable" ||
+		none.History[0].ResultErrorMessage != "JVM is headless" {
+		t.Fatalf("none-mode failed entry summary = %+v", none.History[0])
+	}
+	if none.History[1].ResultOK != "1" || none.History[2].ResultOK != "1" {
+		t.Fatalf("none-mode ok summaries = %+v, %+v", none.History[1], none.History[2])
 	}
 
 	latest, err := svc.QuerySitePluginsCache(ctx, fixture.siteID, store.PluginActionHistoryQuery{
@@ -479,9 +530,9 @@ func TestDesktopScreenshotHistoryResponseModes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QuerySitePluginsCache(latest): %v", err)
 	}
-	if len(latest.History[0].Response) == 0 || len(latest.History[1].Response) != 0 {
-		t.Fatalf("latest mode responses: newest=%d older=%d",
-			len(latest.History[0].Response), len(latest.History[1].Response))
+	if len(latest.History[0].Response) == 0 || len(latest.History[1].Response) != 0 || len(latest.History[2].Response) != 0 {
+		t.Fatalf("latest mode responses: newest=%d middle=%d older=%d",
+			len(latest.History[0].Response), len(latest.History[1].Response), len(latest.History[2].Response))
 	}
 
 	byID, err := svc.QuerySitePluginsCache(ctx, fixture.siteID, store.PluginActionHistoryQuery{
@@ -492,5 +543,48 @@ func TestDesktopScreenshotHistoryResponseModes(t *testing.T) {
 	}
 	if len(byID.History) != 1 || len(byID.History[0].Response) == 0 {
 		t.Fatalf("entry_id history = %+v", byID.History)
+	}
+}
+
+func TestDesktopScreenshotLoadSitePluginPreflightRejectsWithoutDispatch(t *testing.T) {
+	cases := []struct {
+		name     string
+		runtime  string
+		osName   string
+		pathSep  string
+		version  string
+		input    LoadSitePluginInput
+		wantCode string
+	}{
+		{"php-builtin", "php", "Linux", "/", "8.3.6", LoadSitePluginInput{BuiltinID: assets.PluginIDDesktopScreenshot}, desktopscreenshot.CodeUnsupportedRuntime},
+		{"nodejs-plugin-id", "nodejs", "Linux", "/", "20.0.0", LoadSitePluginInput{PluginID: assets.PluginIDDesktopScreenshot}, desktopscreenshot.CodeUnsupportedRuntime},
+		{"asp-builtin", "asp", "Windows", `\`, "5.8", LoadSitePluginInput{BuiltinID: assets.PluginIDDesktopScreenshot}, desktopscreenshot.CodeUnsupportedRuntime},
+		{"dotnet-linux", "dotnet", "Linux", "/", "8.0.0", LoadSitePluginInput{BuiltinID: assets.PluginIDDesktopScreenshot}, desktopscreenshot.CodeUnsupportedPlatform},
+		{"dotnet-unknown-os", "dotnet", "", "", "8.0.0", LoadSitePluginInput{PluginID: assets.PluginIDDesktopScreenshot}, desktopscreenshot.CodeUnsupportedPlatform},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := newTestService(t)
+			fixture := newDesktopConnectorFixture(t, svc, tc.runtime, tc.osName, tc.pathSep, tc.version)
+			_, err := svc.LoadSitePlugin(context.Background(), AdminActor(), fixture.siteID, tc.input)
+			var target *desktopscreenshot.Error
+			if !errors.As(err, &target) || target.Code != tc.wantCode {
+				t.Fatalf("LoadSitePlugin error = %v, want %s", err, tc.wantCode)
+			}
+			if fixture.requests.Load() != 0 {
+				t.Fatalf("rejected LoadSitePlugin dispatched %d requests, want 0", fixture.requests.Load())
+			}
+			activities, err := svc.ListActivityFiltered(context.Background(), store.ActivityFilter{
+				SiteID: fixture.siteID,
+				Action: "plugin.load",
+				Limit:  10,
+			})
+			if err != nil {
+				t.Fatalf("ListActivityFiltered: %v", err)
+			}
+			if len(activities) == 0 || activities[0].Decision != "deny" || activities[0].ResultCode != tc.wantCode {
+				t.Fatalf("audit entries = %+v", activities)
+			}
+		})
 	}
 }

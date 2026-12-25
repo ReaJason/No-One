@@ -1,4 +1,4 @@
-import { api, isDesktopRuntime } from '../api.ts';
+import { ApiError, api, isDesktopRuntime } from '../api.ts';
 
 export interface SaveFilePayload {
   filename: string;
@@ -84,21 +84,27 @@ export async function saveBlobWithPicker(
   filename: string,
   blob: Blob,
   contentType?: string,
-  options?: { preferAnchorFallback?: boolean }
+  options?: { preferAnchorFallback?: boolean; skipDesktopBridge?: boolean }
 ): Promise<SaveFileResult> {
   const safeName = sanitizeSuggestedFilename(filename);
   const resolvedType = contentType || blob.type || 'application/octet-stream';
-  if (isDesktopRuntime()) {
-    const content = await blobToBase64(blob);
-    const res = await api.saveDesktopFile({
-      filename: safeName,
-      content,
-      encoding: 'base64',
-    });
-    if (res.canceled || !res.saved) {
-      return { status: 'canceled' };
+  if (isDesktopRuntime() && !options?.skipDesktopBridge) {
+    try {
+      const content = await blobToBase64(blob);
+      const res = await api.saveDesktopFile({
+        filename: safeName,
+        content,
+        encoding: 'base64',
+      });
+      if (res.canceled || !res.saved) {
+        return { status: 'canceled' };
+      }
+      return { status: 'saved', path: res.path };
+    } catch (err) {
+      if (!(err instanceof ApiError && err.code === 'desktop_unavailable')) {
+        throw err;
+      }
     }
-    return { status: 'saved', path: res.path };
   }
 
   const showSaveFilePicker = (window as Window & { showSaveFilePicker?: ShowSaveFilePickerFn })
@@ -134,16 +140,23 @@ export async function saveBlobWithPicker(
 }
 
 export async function saveFileWithPicker(payload: SaveFilePayload): Promise<SaveFileResult> {
+  const safeName = sanitizeSuggestedFilename(payload.filename);
   if (isDesktopRuntime()) {
-    const res = await api.saveDesktopFile({
-      filename: payload.filename,
-      content: payload.content,
-      encoding: payload.encoding,
-    });
-    if (res.canceled || !res.saved) {
-      return { status: 'canceled' };
+    try {
+      const res = await api.saveDesktopFile({
+        filename: safeName,
+        content: payload.content,
+        encoding: payload.encoding,
+      });
+      if (res.canceled || !res.saved) {
+        return { status: 'canceled' };
+      }
+      return { status: 'saved', path: res.path };
+    } catch (err) {
+      if (!(err instanceof ApiError && err.code === 'desktop_unavailable')) {
+        throw err;
+      }
     }
-    return { status: 'saved', path: res.path };
   }
 
   const blob = buildBlob(payload);
@@ -154,8 +167,8 @@ export async function saveFileWithPicker(payload: SaveFilePayload): Promise<Save
   if (showSaveFilePicker && !navigator.webdriver) {
     try {
       const handle = await showSaveFilePicker({
-        suggestedName: payload.filename,
-        types: buildPickerTypes(payload.filename, payload.contentType),
+        suggestedName: safeName,
+        types: buildPickerTypes(safeName, payload.contentType),
       });
       const writable = await handle.createWritable();
       await writable.write(blob);
@@ -169,6 +182,6 @@ export async function saveFileWithPicker(payload: SaveFilePayload): Promise<Save
     }
   }
 
-  triggerAnchorDownload(payload.filename, blob);
+  triggerAnchorDownload(safeName, blob);
   return { status: 'saved' };
 }

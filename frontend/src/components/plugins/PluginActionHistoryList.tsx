@@ -52,7 +52,17 @@ const PluginActionHistoryItem: React.FC<{
     response?.result && typeof response.result === 'object' && !Array.isArray(response.result)
       ? (response.result as Record<string, string>)
       : null;
-  const resultStatus = extractPluginResultOk(rawResult);
+  const summaryResult =
+    rawResult ??
+    (item.result_ok || item.result_status || item.result_error_code || item.result_error_message
+      ? {
+          ...(item.result_ok ? { ok: item.result_ok } : {}),
+          ...(item.result_status ? { status: item.result_status } : {}),
+          ...(item.result_error_code ? { error_code: item.result_error_code } : {}),
+          ...(item.result_error_message ? { error_message: item.result_error_message } : {}),
+        }
+      : null);
+  const resultStatus = extractPluginResultOk(summaryResult);
   const effectiveError =
     item.error_message ||
     (!resultStatus.ok ? resultStatus.errorMessage || resultStatus.errorCode : '');
@@ -67,7 +77,7 @@ const PluginActionHistoryItem: React.FC<{
 
   let summary = t('plugins.history_success');
   if (item.action === 'load') summary = t('plugins.history_loaded');
-  if (item.action === 'load' && item.response?.AlreadyLoaded === true) {
+  if (item.action === 'load' && response?.AlreadyLoaded === true) {
     summary = t('plugins.history_already_loaded');
   }
   if (item.action === 'unload' && typeof response?.Unloaded === 'number') {
@@ -87,6 +97,10 @@ const PluginActionHistoryItem: React.FC<{
     } else {
       summary = t('plugins.history_result_keys', { count: Object.keys(rawResult).length });
     }
+  } else if (item.action === 'exec' && !resultStatus.ok) {
+    summary = resultStatus.errorCode
+      ? `[${resultStatus.errorCode}] ${resultStatus.errorMessage || ''}`.trim()
+      : resultStatus.errorMessage || t('plugins.ext_result_failed');
   } else if (item.action === 'exec' && hasStoredResponse) {
     summary = t('plugins.history_response_lazy');
   }
@@ -262,6 +276,7 @@ const PluginActionHistoryItem: React.FC<{
               <PluginExecutionResultCard
                 response={desktopResponse}
                 siteId={siteId}
+                compact
                 onOpenPathInFiles={onOpenPathInFiles}
               />
             </div>
@@ -381,7 +396,7 @@ export const PluginActionHistoryList: React.FC<Props> = ({
         </div>
       ) : (
         <>
-          <div className="overflow-hidden rounded-lg border border-border/70 bg-muted/10">
+          <div className="overflow-hidden rounded-2xl border border-border/70 bg-muted/10">
             {(showAll ? entries : entries.slice(0, PLUGIN_HISTORY_PREVIEW_COUNT)).map((item) => (
               <PluginActionHistoryItem
                 key={item.id}

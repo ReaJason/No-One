@@ -203,6 +203,35 @@ func TestQueryPluginActionHistoryResponseModesAndSiteIsolation(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "unsupported plugin history response mode") {
 		t.Fatalf("unknown mode error = %v", err)
 	}
+
+	appendPluginHistory(t, s, PluginActionHistoryEntry{
+		ID:         "hist-target-failed",
+		SiteID:     "site-history-a",
+		CreatedAt:  "2026-01-01T00:06:00Z",
+		Action:     "exec",
+		PluginID:   "desktop.screenshot",
+		PluginVer:  "1.0.0",
+		DurationMS: 12,
+		Request:    json.RawMessage(`{"args":{"action":"capture"}}`),
+		Response:   json.RawMessage(`{"result":{"ok":"0","error_code":"capability_unavailable","error_message":"JVM is headless"}}`),
+	})
+	noneWithFail, err := s.QueryPluginActionHistory(ctx, "site-history-a", PluginActionHistoryQuery{
+		Limit:        10,
+		ResponseMode: PluginHistoryResponseNone,
+	})
+	if err != nil {
+		t.Fatalf("QueryPluginActionHistory(none, failed): %v", err)
+	}
+	if len(noneWithFail) == 0 || noneWithFail[0].ID != "hist-target-failed" ||
+		noneWithFail[0].ResultOK != "0" ||
+		noneWithFail[0].ResultErrorCode != "capability_unavailable" ||
+		noneWithFail[0].ResultErrorMessage != "JVM is headless" ||
+		len(noneWithFail[0].Response) != 0 {
+		t.Fatalf("none-mode target failure summary = %+v", noneWithFail[0])
+	}
+	if noneWithFail[2].ResultOK != "1" {
+		t.Fatalf("none-mode success summary = %+v", noneWithFail[2])
+	}
 }
 
 func TestQueryPluginActionHistoryRejectsInvalidStoredJSON(t *testing.T) {

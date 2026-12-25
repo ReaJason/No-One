@@ -2953,6 +2953,7 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'plugins.runlog_status_error': '失败',
   'plugins.runlog_phase_prepare': '准备',
   'plugins.runlog_phase_artifact': '载荷准备',
+  'plugins.runlog_phase_carrier': '载体保护',
   'plugins.runlog_phase_dispatch': '发送请求',
   'plugins.runlog_phase_response': '目标响应',
   'plugins.runlog_phase_complete': '完成',

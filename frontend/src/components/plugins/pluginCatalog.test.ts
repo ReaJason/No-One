@@ -7,8 +7,10 @@ import {
   EXTENSION_PLUGIN_IDS,
   EXTENSION_PLUGIN_META,
   extractParentDirectory,
+  extractPluginResultOk,
   getExtensionPlugins,
   isExtensionDescriptor,
+  unsupportedReasonKey,
 } from './pluginCatalog.ts';
 
 function descriptor(plugin_id: string, overrides: Partial<BuiltinPluginDescriptor> = {}) {
@@ -107,4 +109,28 @@ test('extractParentDirectory normalizes POSIX, drive, and UNC paths', () => {
   assert.equal(extractParentDirectory('\\\\server\\share\\dir\\pkg.zip'), '\\\\server\\share\\dir');
   assert.equal(extractParentDirectory('\\\\server\\share\\pkg.zip'), '\\\\server\\share');
   assert.equal(extractParentDirectory('\\\\server\\share'), '\\\\server\\share');
+});
+
+test('unsupportedReasonKey maps known reasons and falls back to unknown', () => {
+  assert.equal(unsupportedReasonKey('unsupported_runtime'), 'plugins.unsupported_reason_runtime');
+  assert.equal(unsupportedReasonKey('unsupported_platform'), 'plugins.unsupported_reason_platform');
+  assert.equal(unsupportedReasonKey('target_os_unknown'), 'plugins.unsupported_reason_os_unknown');
+  assert.equal(unsupportedReasonKey(''), 'plugins.unsupported_reason_unknown');
+  assert.equal(unsupportedReasonKey(undefined), 'plugins.unsupported_reason_unknown');
+});
+
+test('extractPluginResultOk recognizes lazy summary failure metadata', () => {
+  assert.deepEqual(
+    extractPluginResultOk({
+      ok: '0',
+      error_code: 'capability_unavailable',
+      error_message: 'JVM is headless',
+    }),
+    {
+      ok: false,
+      errorCode: 'capability_unavailable',
+      errorMessage: 'JVM is headless',
+    }
+  );
+  assert.deepEqual(extractPluginResultOk({ ok: '1' }), { ok: true });
 });

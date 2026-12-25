@@ -23,7 +23,7 @@
 
 `POST /api/sites/{id}/plugins/exec` 的成功响应增加 `run_id`、`status`、`started_at`、`finished_at` 与 `logs[]`。每个日志条目有单调 `seq`、UTC 时间 `at`、`phase`、`level`、英文原始 `message` 和可选 `data`。
 
-阶段顺序：`prepare`（参数准备/校验）→ `artifact`（内置载荷就绪，含 variant/字节数）→ `dispatch`（向目标发送 `plugin_exec`，含 runtime、timeout、参数）→ `response`（目标响应：runtime/cache_hit/duration_ms/result）→ `complete` 或 `error`。目标错误/传输错误会把 `run_log` 放进 action history 的 request；成功时日志随 response 持久化。UI 在运行中展示 `Running + 已耗时` 的 live 状态条；完成后在结果卡下方显示时间线、可展开的步骤数据、`Run ID` 和状态徽章；历史详情展开后复用同一时间线。
+阶段顺序：`prepare`（参数准备/校验）→ `artifact`（内置载荷就绪，含 variant/字节数）→ 可选 `carrier`（Non-Body 响应载体强制关闭内联时记录）→ `dispatch`（向目标发送 `plugin_exec`，含 runtime、timeout、参数）→ `response`（目标响应：runtime/cache_hit/duration_ms/result）→ `complete` 或 `error`。对于 `desktop.screenshot` 含内联图像的响应，`response` 日志保留除 `image_base64` 外的完整 `result` 标量元数据，完整明文 `image_base64` 保存在响应顶层 `result.image_base64`，避免单条历史记录双倍存储大体积图像。目标错误/传输错误会把 `run_log` 放进 action history 的 request；成功时日志随 response 持久化。UI 在运行中展示 `Running + 已耗时` 的 live 状态条；完成后在结果卡下方显示时间线、可展开的步骤数据、`Run ID` 和状态徽章；历史详情展开后复用同一时间线。
 
 日志不执行脱敏；参数、目标响应与结果均按 NoOne 全可见策略保存和返回。
 
@@ -68,7 +68,7 @@
 
 `GET /api/sites/{id}/plugins` 对五个运行时均返回该插件描述符。Java 目标返回 `supported=true`；Windows .NET 目标返回 `supported=true` 与匹配变体；PHP、Node.js、Classic ASP 返回 `supported=false`、`size_bytes=0`、`unsupported_reason=unsupported_runtime`；非 Windows .NET 返回 `unsupported_reason=unsupported_platform`；.NET 目标无法从握手能力或诊断快照解析 OS 时返回 `unsupported_reason=target_os_unknown`。
 
-通用插件执行、MCP `exec_plugin` 与 MCP `capture_desktop` 在发送目标请求前完成运行时与变体预检。不支持的运行时返回 `unsupported_runtime`；.NET 非 Windows 目标或 OS 未知目标返回 `unsupported_platform`。预检拒绝不向目标发送网络请求。
+通用插件加载（`POST /api/sites/{id}/plugins/load`）、通用插件执行、MCP `load_plugin` / `exec_plugin` 与 MCP `capture_desktop` 在发送目标请求前完成运行时与变体预检。不支持的运行时返回 `unsupported_runtime`；.NET 非 Windows 目标或 OS 未知目标返回 `unsupported_platform`。预检拒绝不向目标发送网络请求。
 
 ### 参数与声明式 schema
 
@@ -124,7 +124,7 @@
 | `path_required_for_allowed_roots` | `permission_denied` | 配置 `allowed_roots` 时未提供 `output_path` |
 | `path_outside_allowed_roots` | `permission_denied` | `output_path` 位于允许根之外 |
 
-Java 通过反射延迟解析 `java.awt.*` 与 `javax.imageio.ImageIO`。缺少 `java.desktop` 的 `jlink` 裁剪 JRE 能完成插件类加载并返回 `desktop_module_missing`。macOS 的 `probe` 在 `permission_hint` 中说明 AWT 初始化可能显示 Dock 图标、改变焦点或触发 Screen Recording TCC 提示；捕获被 TCC 拒绝时返回 `permission_denied` 与 `screen_capture_permission_denied`。
+Java 通过反射延迟解析 `java.awt.*` 与 `javax.imageio.ImageIO`。缺少 `java.desktop` 的 `jlink` 裁剪 JRE 能完成插件类加载并返回 `desktop_module_missing`。macOS 的 `probe` 读取 `apple.awt.UIElement` 系统属性状态并在 `permission_hint` 中提示 Dock 图标、焦点变化与 Screen Recording TCC 权限影响；Linux Wayland 会话在 `permission_hint` 中提示 X11/XWayland 混成器隔离限制；捕获被 TCC 拒绝时返回 `permission_denied` 与 `screen_capture_permission_denied`。
 
 .NET 通过 `ProcessIdToSessionId`、窗口站可见标志、`OpenInputDesktop` 与输入桌面名称识别 Session 0、非交互窗口站、不可访问输入桌面、锁屏与 UAC 安全桌面。`probe` 返回 `supported=0`、`available=0` 与对应原因码；`capture` 返回 `unsupported_session`。GDI 捕获使用 `BitBlt` 的 `SRCCOPY | CAPTUREBLT` 包含分层窗口，PNG 由纯托管流式编码写入，不依赖 `System.Drawing.Common` 或外部包。
 
@@ -145,7 +145,7 @@ PNG 先写入目标目录内的唯一 `.part` 文件，完成刷新后原子移�
 | 参数 | 行为 |
 | --- | --- |
 | 缺省或 `include_response=all` | 返回请求、日志与完整响应 |
-| `include_response=none` | 返回元数据、请求与 `has_response`，省略 `response`；前端列表首屏使用此模式 |
+| `include_response=none` | 返回元数据、请求、`has_response` 与结果状态摘要（`result_ok`、`result_status`、`result_error_code`、`result_error_message`），省略完整 `response`；前端列表首屏使用此模式 |
 | `include_response=latest` | 返回条目列表，仅填充最新一条具有响应的条目，并跳过更新的无响应条目 |
 | `entry_id=<id>` | 仅返回当前站点中该 ID 的单条记录与完整明文响应；ID 属于其他站点或不存在时返回未找到 |
 

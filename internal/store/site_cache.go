@@ -136,17 +136,21 @@ type PluginSnapshotCacheEntry struct {
 }
 
 type PluginActionHistoryEntry struct {
-	ID           string          `json:"id"`
-	SiteID       string          `json:"site_id"`
-	CreatedAt    string          `json:"created_at"`
-	Action       string          `json:"action"` // load | exec | unload
-	PluginID     string          `json:"plugin_id"`
-	PluginVer    string          `json:"plugin_ver,omitempty"`
-	DurationMS   int64           `json:"duration_ms"`
-	ErrorMessage string          `json:"error_message,omitempty"`
-	HasResponse  bool            `json:"has_response"`
-	Request      json.RawMessage `json:"request,omitempty"`
-	Response     json.RawMessage `json:"response,omitempty"`
+	ID                 string          `json:"id"`
+	SiteID             string          `json:"site_id"`
+	CreatedAt          string          `json:"created_at"`
+	Action             string          `json:"action"` // load | exec | unload
+	PluginID           string          `json:"plugin_id"`
+	PluginVer          string          `json:"plugin_ver,omitempty"`
+	DurationMS         int64           `json:"duration_ms"`
+	ErrorMessage       string          `json:"error_message,omitempty"`
+	HasResponse        bool            `json:"has_response"`
+	ResultOK           string          `json:"result_ok,omitempty"`
+	ResultStatus       string          `json:"result_status,omitempty"`
+	ResultErrorCode    string          `json:"result_error_code,omitempty"`
+	ResultErrorMessage string          `json:"result_error_message,omitempty"`
+	Request            json.RawMessage `json:"request,omitempty"`
+	Response           json.RawMessage `json:"response,omitempty"`
 }
 
 type PluginHistoryResponseMode string
@@ -1532,12 +1536,18 @@ func (s *Store) AppendPluginActionHistory(ctx context.Context, entry PluginActio
 	return &entry, nil
 }
 
+const pluginHistorySummarySelectColumns = `
+		        CASE WHEN response_json != '' AND json_valid(response_json) THEN COALESCE(CAST(json_extract(response_json, '$.result.ok') AS TEXT), '') ELSE '' END,
+		        CASE WHEN response_json != '' AND json_valid(response_json) THEN COALESCE(CAST(json_extract(response_json, '$.result.status') AS TEXT), '') ELSE '' END,
+		        CASE WHEN response_json != '' AND json_valid(response_json) THEN COALESCE(CAST(json_extract(response_json, '$.result.error_code') AS TEXT), '') ELSE '' END,
+		        CASE WHEN response_json != '' AND json_valid(response_json) THEN COALESCE(CAST(json_extract(response_json, '$.result.error_message') AS TEXT), CAST(json_extract(response_json, '$.result.error') AS TEXT), '') ELSE '' END`
+
 func (s *Store) ListPluginActionHistory(ctx context.Context, siteID string, limit int) ([]PluginActionHistoryEntry, error) {
 	if limit <= 0 || limit > MaxPluginHistoryLimit {
 		limit = DefaultPluginHistoryLimit
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json, response_json
+		`SELECT id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json, response_json,`+pluginHistorySummarySelectColumns+`
 		 FROM site_plugin_history
 		 WHERE site_id = ?
 		 ORDER BY created_at DESC, id DESC
@@ -1559,6 +1569,7 @@ func (s *Store) ListPluginActionHistory(ctx context.Context, siteID string, limi
 		if err := rows.Scan(
 			&item.ID, &item.SiteID, &item.CreatedAt, &item.Action, &item.PluginID,
 			&item.PluginVer, &item.DurationMS, &item.ErrorMessage, &reqJSON, &respJSON,
+			&item.ResultOK, &item.ResultStatus, &item.ResultErrorCode, &item.ResultErrorMessage,
 		); err != nil {
 			return nil, err
 		}
@@ -1619,7 +1630,7 @@ func (s *Store) getPluginActionHistoryByID(ctx context.Context, siteID, entryID 
 		respJSON string
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json, response_json
+		`SELECT id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json, response_json,`+pluginHistorySummarySelectColumns+`
 		 FROM site_plugin_history
 		 WHERE site_id = ? AND id = ?
 		 LIMIT 1`,
@@ -1627,6 +1638,7 @@ func (s *Store) getPluginActionHistoryByID(ctx context.Context, siteID, entryID 
 	).Scan(
 		&item.ID, &item.SiteID, &item.CreatedAt, &item.Action, &item.PluginID,
 		&item.PluginVer, &item.DurationMS, &item.ErrorMessage, &reqJSON, &respJSON,
+		&item.ResultOK, &item.ResultStatus, &item.ResultErrorCode, &item.ResultErrorMessage,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
@@ -1656,7 +1668,7 @@ func (s *Store) listPluginActionHistoryMetas(ctx context.Context, siteID string,
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, site_id, created_at, action, plugin_id, plugin_ver, duration_ms, error_message, request_json,
-		        CASE WHEN response_json != '' THEN 1 ELSE 0 END
+		        CASE WHEN response_json != '' THEN 1 ELSE 0 END,`+pluginHistorySummarySelectColumns+`
 		 FROM site_plugin_history
 		 WHERE site_id = ?
 		 ORDER BY created_at DESC, id DESC
@@ -1678,6 +1690,7 @@ func (s *Store) listPluginActionHistoryMetas(ctx context.Context, siteID string,
 		if err := rows.Scan(
 			&item.ID, &item.SiteID, &item.CreatedAt, &item.Action, &item.PluginID,
 			&item.PluginVer, &item.DurationMS, &item.ErrorMessage, &reqJSON, &hasRespInt,
+			&item.ResultOK, &item.ResultStatus, &item.ResultErrorCode, &item.ResultErrorMessage,
 		); err != nil {
 			return nil, err
 		}

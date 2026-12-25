@@ -379,6 +379,21 @@ func builtinPluginVersion(pluginID string) (string, error) {
 	}
 }
 
+func desktopScreenshotTargetSupportError(runtime string, target assets.TargetProfile) error {
+	runtimeName := strings.ToLower(strings.TrimSpace(runtime))
+	switch runtimeName {
+	case "java":
+		return nil
+	case "dotnet":
+		if target.OSFamily != assets.OSWindows {
+			return desktopscreenshot.NewUnsupportedPlatform(runtime, target.OSFamily)
+		}
+		return nil
+	default:
+		return desktopscreenshot.NewUnsupportedRuntime(runtime)
+	}
+}
+
 func desktopScreenshotDescriptorUnsupportedReason(runtime string, target assets.TargetProfile) string {
 	switch strings.ToLower(strings.TrimSpace(runtime)) {
 	case "java":
@@ -413,12 +428,18 @@ func (s *Service) preflightDesktopScreenshotExec(ctx context.Context, siteID, pl
 	if err != nil {
 		return err
 	}
-	if runtimeName == "dotnet" && target.OSFamily != assets.OSWindows {
-		return desktopscreenshot.NewUnsupportedPlatform(site.Runtime, target.OSFamily)
+	if err := desktopScreenshotTargetSupportError(site.Runtime, target); err != nil {
+		return err
 	}
 	if _, err := assets.ResolvePluginArtifact(pluginID, target); err != nil {
-		if runtimeName == "dotnet" && errors.Is(err, assets.ErrUnsupportedRuntime) {
-			return desktopscreenshot.NewUnsupportedPlatform(site.Runtime, target.OSFamily)
+		if errors.Is(err, assets.ErrUnsupportedRuntime) {
+			if targetErr := desktopScreenshotTargetSupportError(site.Runtime, target); targetErr != nil {
+				return targetErr
+			}
+			if runtimeName == "dotnet" {
+				return desktopscreenshot.NewUnsupportedPlatform(site.Runtime, target.OSFamily)
+			}
+			return desktopscreenshot.NewUnsupportedRuntime(site.Runtime)
 		}
 		return err
 	}
@@ -6287,6 +6308,28 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 		s.logActivity(ctx, actor, "plugin.load", siteID, dotnetcontainer.PluginID, "deny", errorCodeOf(err))
 		return nil, err
 	}
+	if bid == "" && strings.TrimSpace(in.PayloadBase64) == "" && isKnownBuiltinPlugin(pid) {
+		bid = pid
+	}
+	if bid != "" {
+		if preErr := s.preflightDesktopScreenshotExec(ctx, siteID, bid); preErr != nil {
+			pluginVer, _ := builtinPluginVersion(bid)
+			loadParams := map[string]any{
+				"plugin_id":  bid,
+				"plugin_ver": pluginVer,
+				"builtin_id": bid,
+			}
+			s.recordPluginActionHistory(siteID, "load", bid, pluginVer, 0, loadParams, nil, preErr)
+			s.logActivityWithDetails(ctx, actor, "plugin.load", siteID, bid, "deny", errorCodeOf(preErr), &store.ActivityDetails{
+				Summary:    "Plugin load unsupported for target",
+				Params:     loadParams,
+				TargetPath: bid,
+				Result:     errorResultDetails(preErr),
+				HighRisk:   true,
+			})
+			return nil, preErr
+		}
+	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
 	if err != nil {
 		s.logActivity(ctx, actor, "plugin.load", siteID, "", "deny", errorCodeOf(err))
@@ -6306,6 +6349,12 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 				return nil, err
 			}
 			if errors.Is(err, assets.ErrUnsupportedRuntime) {
+				if bid == assets.PluginIDDesktopScreenshot {
+					if targetErr := desktopScreenshotTargetSupportError(site.Runtime, assets.TargetProfile{}); targetErr != nil {
+						return nil, targetErr
+					}
+					return nil, desktopscreenshot.NewUnsupportedPlatform(site.Runtime, "")
+				}
 				return nil, fmt.Errorf("%w: builtin %s not supported for runtime %s", ErrInvalidInput, bid, site.Runtime)
 			}
 			return nil, err
@@ -6589,6 +6638,34 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		return nil, normErr
 	}
 	in.Args = normalizedArgs
+	recordRejectedExec := func(targetPath, summary string, authScope *store.ActivityAuthScope, extraParams map[string]any, rejErr error) {
+		params := map[string]any{
+			"builtin_id": bid,
+			"plugin_id":  pid,
+			"plugin_ver": pluginVer,
+			"arg_keys":   sortedMapKeys(in.Args),
+			"run_id":     trace.runID,
+		}
+		maps.Copy(params, extraParams)
+		s.recordPluginActionHistory(siteID, "exec", pid, pluginVer, 0, map[string]any{
+			"plugin_id":  pid,
+			"plugin_ver": pluginVer,
+			"builtin_id": bid,
+			"args":       in.Args,
+			"cache":      effectiveCache,
+			"timeout_ms": timeoutMS,
+			"run_id":     trace.runID,
+			"run_log":    trace.logs(),
+		}, nil, rejErr)
+		s.logActivityWithDetails(ctx, actor, "plugin.exec", siteID, targetPath, "deny", errorCodeOf(rejErr), &store.ActivityDetails{
+			Summary:    summary,
+			Params:     params,
+			TargetPath: targetPath,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(rejErr),
+			HighRisk:   true,
+		})
+	}
 	if bid != "" {
 		if preErr := s.preflightDesktopScreenshotExec(ctx, siteID, bid); preErr != nil {
 			trace.add("error", "error", "Plugin execution rejected before target dispatch", map[string]any{
@@ -6596,30 +6673,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 				"error_code":    errorCodeOf(preErr),
 				"error_message": preErr.Error(),
 			})
-			preParams := map[string]any{
-				"builtin_id": bid,
-				"plugin_id":  pid,
-				"plugin_ver": pluginVer,
-				"arg_keys":   sortedMapKeys(in.Args),
-				"run_id":     trace.runID,
-			}
-			s.recordPluginActionHistory(siteID, "exec", pid, pluginVer, 0, map[string]any{
-				"plugin_id":  pid,
-				"plugin_ver": pluginVer,
-				"builtin_id": bid,
-				"args":       in.Args,
-				"cache":      effectiveCache,
-				"timeout_ms": timeoutMS,
-				"run_id":     trace.runID,
-				"run_log":    trace.logs(),
-			}, nil, preErr)
-			s.logActivityWithDetails(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(preErr), &store.ActivityDetails{
-				Summary:    "Plugin execution unsupported for target",
-				Params:     preParams,
-				TargetPath: pid,
-				Result:     errorResultDetails(preErr),
-				HighRisk:   true,
-			})
+			recordRejectedExec(pid, "Plugin execution unsupported for target", nil, nil, preErr)
 			return nil, preErr
 		}
 	}
@@ -6633,33 +6687,17 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 				"error_message": pathErr.Error(),
 			})
 			outputPath := strings.TrimSpace(in.Args["output_path"])
-			s.recordPluginActionHistory(siteID, "exec", pid, pluginVer, 0, map[string]any{
-				"plugin_id":  pid,
-				"plugin_ver": pluginVer,
-				"builtin_id": bid,
-				"args":       in.Args,
-				"cache":      effectiveCache,
-				"timeout_ms": timeoutMS,
-				"run_id":     trace.runID,
-				"run_log":    trace.logs(),
-			}, nil, pathErr)
-			s.logActivityWithDetails(ctx, actor, "plugin.exec", siteID, outputPath, "deny", errorCodeOf(pathErr), &store.ActivityDetails{
-				Summary: "Desktop screenshot path rejected by allowed_roots boundary",
-				Params: map[string]any{
-					"builtin_id":    bid,
-					"plugin_id":     pid,
-					"plugin_ver":    pluginVer,
+			recordRejectedExec(
+				outputPath,
+				"Desktop screenshot path rejected by allowed_roots boundary",
+				s.buildActivityAuthScope(ctx, actor, siteID, ScopePluginManage, allowedRoots),
+				map[string]any{
 					"output_path":   outputPath,
 					"reason_code":   desktopscreenshot.ReasonCodeOf(pathErr),
 					"error_message": pathErr.Error(),
-					"arg_keys":      sortedMapKeys(in.Args),
-					"run_id":        trace.runID,
 				},
-				TargetPath: outputPath,
-				AuthScope:  s.buildActivityAuthScope(ctx, actor, siteID, ScopePluginManage, allowedRoots),
-				Result:     errorResultDetails(pathErr),
-				HighRisk:   true,
-			})
+				pathErr,
+			)
 			return nil, pathErr
 		}
 	}
@@ -6708,12 +6746,13 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		payload, entry, pluginVer, variantID, err = s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, bid)
 		if err != nil {
 			if errors.Is(err, assets.ErrUnsupportedRuntime) {
-				switch {
-				case bid == assets.PluginIDDesktopScreenshot && strings.EqualFold(site.Runtime, "dotnet"):
-					err = desktopscreenshot.NewUnsupportedPlatform(site.Runtime, "")
-				case bid == assets.PluginIDDesktopScreenshot:
-					err = desktopscreenshot.NewUnsupportedRuntime(site.Runtime)
-				default:
+				if bid == assets.PluginIDDesktopScreenshot {
+					if targetErr := desktopScreenshotTargetSupportError(site.Runtime, assets.TargetProfile{}); targetErr != nil {
+						err = targetErr
+					} else {
+						err = desktopscreenshot.NewUnsupportedPlatform(site.Runtime, "")
+					}
+				} else {
 					err = fmt.Errorf("%w: builtin %s not supported for runtime %s", ErrInvalidInput, bid, site.Runtime)
 				}
 			}
@@ -6871,7 +6910,17 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		"duration_ms": resp.DurationMS,
 		"result_keys": sortedMapKeys(outMap),
 	}
-	if bid != assets.PluginIDDesktopScreenshot {
+	if bid == assets.PluginIDDesktopScreenshot && outMap["image_base64"] != "" {
+		// Avoid duplicating large inline PNG Base64 inside logs; the verbatim image_base64 remains in Result.
+		logResult := make(map[string]string, len(outMap)-1)
+		for k, v := range outMap {
+			if k == "image_base64" {
+				continue
+			}
+			logResult[k] = v
+		}
+		responseLog["result"] = logResult
+	} else {
 		responseLog["result"] = outMap
 	}
 	trace.add("response", "success", "Received response from target", responseLog)

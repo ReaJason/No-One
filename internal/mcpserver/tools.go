@@ -539,7 +539,7 @@ type captureDesktopArgs struct {
 	SiteID         string `json:"site_id" jsonschema:"Target Java or Windows .NET site ID (requires per-site plugin:manage authorization)"`
 	Action         string `json:"action,omitempty" jsonschema:"Action: probe (default) or capture"`
 	Target         string `json:"target,omitempty" jsonschema:"Capture target: primary (default), all, or display"`
-	DisplayIndex   int    `json:"display_index,omitempty" jsonschema:"Display index from probe when target is display (0-32)"`
+	DisplayIndex   *int   `json:"display_index,omitempty" jsonschema:"Display index from probe when target is display (0-32)"`
 	OutputPath     string `json:"output_path,omitempty" jsonschema:"Explicit target PNG path; omitted writes a runtime temporary file when allowed_roots is not configured"`
 	Overwrite      bool   `json:"overwrite,omitempty" jsonschema:"Allow replacing an existing regular PNG file"`
 	Inline         bool   `json:"inline,omitempty" jsonschema:"Return complete Base64 PNG data and an MCP image content block (default false)"`
@@ -2514,8 +2514,8 @@ func buildCaptureDesktopArgs(args captureDesktopArgs) map[string]string {
 	if target := strings.TrimSpace(args.Target); target != "" {
 		out["target"] = target
 	}
-	if args.DisplayIndex != 0 {
-		out["display_index"] = strconv.Itoa(args.DisplayIndex)
+	if args.DisplayIndex != nil {
+		out["display_index"] = strconv.Itoa(*args.DisplayIndex)
 	}
 	if outputPath := strings.TrimSpace(args.OutputPath); outputPath != "" {
 		out["output_path"] = outputPath

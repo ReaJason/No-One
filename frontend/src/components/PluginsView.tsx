@@ -587,12 +587,9 @@ export const PluginsView: React.FC<Props> = ({
       )}
 
       {nonBodyResponseCarrier && (
-        <Alert
-          className="border-status-warn/40 bg-status-warn/10"
-          data-testid="plugins-desktop-non-body-response-warning"
-        >
-          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="text-status-warn" />
-          <AlertDescription className="text-xs text-status-warn">
+        <Alert variant="warning" data-testid="plugins-desktop-non-body-response-warning">
+          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+          <AlertDescription>
             {t('plugins.desktop_non_body_response_warning', { carrier: responseCarrierType })}
           </AlertDescription>
         </Alert>
@@ -816,7 +813,10 @@ export const PluginsView: React.FC<Props> = ({
                           </span>
                         )}
                         {selectedExtension && !selectedExtension.supported ? (
-                          <Badge variant="secondary" className="text-status-warn">
+                          <Badge
+                            variant="secondary"
+                            className="bg-status-warn-subtle text-status-warn-fg"
+                          >
                             {t('plugins.unsupported_badge')}
                           </Badge>
                         ) : (
@@ -864,16 +864,9 @@ export const PluginsView: React.FC<Props> = ({
 
                   <div className="border-t border-border/70 pt-3">
                     {selectedExtension && !selectedExtension.supported ? (
-                      <Alert
-                        className="border-status-warn/40 bg-status-warn/10"
-                        data-testid="extension-plugin-unsupported"
-                      >
-                        <HugeiconsIcon
-                          icon={Alert02Icon}
-                          strokeWidth={2}
-                          className="text-status-warn"
-                        />
-                        <AlertDescription className="text-xs text-status-warn">
+                      <Alert variant="warning" data-testid="extension-plugin-unsupported">
+                        <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
+                        <AlertDescription>
                           {t(unsupportedReasonKey(selectedExtension.unsupported_reason))}
                         </AlertDescription>
                       </Alert>

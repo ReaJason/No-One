@@ -17,6 +17,7 @@ import type { PluginRunLogEntry } from '@/types';
 const PHASE_KEYS: Record<string, I18nKey> = {
   prepare: 'plugins.runlog_phase_prepare',
   artifact: 'plugins.runlog_phase_artifact',
+  carrier: 'plugins.runlog_phase_carrier',
   dispatch: 'plugins.runlog_phase_dispatch',
   response: 'plugins.runlog_phase_response',
   complete: 'plugins.runlog_phase_complete',

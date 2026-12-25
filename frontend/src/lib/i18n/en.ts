@@ -2967,6 +2967,7 @@ export const EN_MESSAGES = {
   'plugins.runlog_status_error': 'Failed',
   'plugins.runlog_phase_prepare': 'Prepare',
   'plugins.runlog_phase_artifact': 'Artifact',
+  'plugins.runlog_phase_carrier': 'Carrier',
   'plugins.runlog_phase_dispatch': 'Send',
   'plugins.runlog_phase_response': 'Target response',
   'plugins.runlog_phase_complete': 'Complete',

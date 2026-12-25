@@ -11,8 +11,8 @@ import {
 } from '@hugeicons/core-free-icons';
 
 import { ApiError, api, formatErrorHint } from '@/api';
-import { formatBytes } from '@/components/diagnostics/formatters';
 import { getRemoteBaseName } from '@/components/file-manager/pathUtils';
+import { KeyValueRow, parseNumericBytes } from '@/components/plugins/PluginExecutionResultCard';
 import { extractParentDirectory } from '@/components/plugins/pluginCatalog';
 import {
   AlertDialog,
@@ -39,8 +39,10 @@ import {
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import { useI18n } from '@/lib/i18n';
-import { saveBlobWithPicker } from '@/lib/saveFile';
+import { saveFileWithPicker } from '@/lib/saveFile';
 import type { PluginExecResponse } from '@/types';
+
+type BusyAction = '' | 'preview' | 'save-local' | 'workspace' | 'browser' | 'delete';
 
 interface Props {
   response: PluginExecResponse;
@@ -80,49 +82,8 @@ function decodeBase64(encoded: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-function formatBytesValue(raw?: string): string {
-  if (!raw) return '-';
-  const value = Number(raw);
-  if (!Number.isFinite(value) || value < 0) return raw;
-  return formatBytes(value);
-}
-
 function isPrimary(display: DesktopDisplay): boolean {
   return display.primary === 1 || display.primary === true;
-}
-
-function FieldRow({
-  label,
-  value,
-  onCopy,
-}: {
-  label: string;
-  value?: string;
-  onCopy?: () => void;
-}) {
-  const { t } = useI18n();
-  if (value === undefined || value === '') return null;
-  return (
-    <div className="flex items-start justify-between gap-3 border-b border-border/60 py-2 text-xs last:border-b-0">
-      <span className="shrink-0 text-muted-foreground">{label}</span>
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 break-all text-right font-mono text-2xs text-foreground select-text">
-          {value}
-        </span>
-        {onCopy && (
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label={t('common.copy')}
-            onClick={onCopy}
-          >
-            <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} />
-          </Button>
-        )}
-      </div>
-    </div>
-  );
 }
 
 function transferTerminal(status: string): boolean {
@@ -160,7 +121,7 @@ export const DesktopScreenshotResult: React.FC<Props> = ({
   const [fileUrl, setFileUrl] = useState('');
   const [previewError, setPreviewError] = useState('');
   const [previewLoading, setPreviewLoading] = useState(false);
-  const [busy, setBusy] = useState('');
+  const [busy, setBusy] = useState<BusyAction>('');
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleted, setDeleted] = useState(false);
   const data = response.result ?? {};
@@ -227,8 +188,12 @@ export const DesktopScreenshotResult: React.FC<Props> = ({
   async function saveInlineToLocal() {
     setBusy('save-local');
     try {
-      const blob = new Blob([decodeBase64(imageBase64)], { type: 'image/png' });
-      const saved = await saveBlobWithPicker(filename, blob, 'image/png');
+      const saved = await saveFileWithPicker({
+        filename,
+        content: imageBase64,
+        encoding: 'base64',
+        contentType: 'image/png',
+      });
       if (saved.status === 'saved') {
         pushToast(
           saved.path
@@ -253,25 +218,14 @@ export const DesktopScreenshotResult: React.FC<Props> = ({
         save_as: filename,
       });
       await waitForTransfer(siteId, transfer.id, transfer.status);
-      try {
-        const saved = await api.exportFileTransferArtifact(siteId, transfer.id, filename);
-        if (saved.status === 'saved') {
-          pushToast(
-            saved.path
-              ? t('plugins.desktop_toast_saved_local_path', { name: filename, path: saved.path })
-              : t('plugins.desktop_toast_saved_local', { name: filename }),
-            'success'
-          );
-        }
-      } catch (err) {
-        if (err instanceof ApiError && err.code === 'desktop_unavailable') {
-          const saved = await api.fileDownloadBrowser(siteId, remotePath);
-          if (saved.status === 'saved') {
-            pushToast(t('plugins.desktop_toast_saved_local', { name: filename }), 'success');
-          }
-          return;
-        }
-        throw err;
+      const saved = await api.exportFileTransferArtifact(siteId, transfer.id, filename);
+      if (saved.status === 'saved') {
+        pushToast(
+          saved.path
+            ? t('plugins.desktop_toast_saved_local_path', { name: filename, path: saved.path })
+            : t('plugins.desktop_toast_saved_local', { name: filename }),
+          'success'
+        );
       }
     } catch (err) {
       pushToast(formatErrorHint(err), 'error', 5000);
@@ -340,61 +294,99 @@ export const DesktopScreenshotResult: React.FC<Props> = ({
       )}
 
       {isProbe && data.available === '0' && (
-        <Alert
-          className="border-status-warn/40 bg-status-warn/10"
-          data-testid="desktop-probe-unavailable"
-        >
-          <AlertDescription className="text-xs text-status-warn">
-            {t('plugins.desktop_probe_unavailable')}
-          </AlertDescription>
+        <Alert variant="warning" data-testid="desktop-probe-unavailable">
+          <AlertDescription>{t('plugins.desktop_probe_unavailable')}</AlertDescription>
         </Alert>
       )}
 
       {isProbe && data.permission_hint && (
-        <Alert className="border-status-warn/40 bg-status-warn/10">
-          <AlertDescription className="text-xs text-status-warn">
-            {data.permission_hint}
-          </AlertDescription>
+        <Alert variant="warning">
+          <AlertDescription>{data.permission_hint}</AlertDescription>
         </Alert>
       )}
 
       {isProbe ? (
         <div className="flex flex-col gap-3">
           <div className="grid gap-x-6 md:grid-cols-2">
-            <FieldRow label={t('plugins.desktop_field_runtime')} value={data.runtime} />
-            <FieldRow
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_runtime')}
+              value={data.runtime}
+            />
+            <KeyValueRow
+              hideIfEmpty
               label={t('plugins.desktop_field_language_version')}
               value={data.language_version}
             />
-            <FieldRow label={t('plugins.desktop_field_os')} value={data.os_name} />
-            <FieldRow label={t('plugins.desktop_field_arch')} value={data.os_arch} />
-            <FieldRow label={t('plugins.desktop_field_supported')} value={data.supported} />
-            <FieldRow label={t('plugins.desktop_field_available')} value={data.available} />
-            <FieldRow label={t('plugins.desktop_field_headless')} value={data.headless} />
-            <FieldRow
+            <KeyValueRow hideIfEmpty label={t('plugins.desktop_field_os')} value={data.os_name} />
+            <KeyValueRow hideIfEmpty label={t('plugins.desktop_field_arch')} value={data.os_arch} />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_supported')}
+              value={data.supported}
+            />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_available')}
+              value={data.available}
+            />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_headless')}
+              value={data.headless}
+            />
+            <KeyValueRow
+              hideIfEmpty
               label={t('plugins.desktop_field_module')}
               value={data.desktop_module_present}
             />
-            <FieldRow label={t('plugins.desktop_field_session_state')} value={data.session_state} />
-            <FieldRow label={t('plugins.desktop_field_reason')} value={data.reason_code} />
-            <FieldRow label={t('plugins.desktop_field_display_count')} value={data.display_count} />
-            <FieldRow label={t('plugins.desktop_field_dpi_source')} value={data.dpi_source} />
-            <FieldRow label={t('plugins.desktop_field_session_id')} value={data.session_id} />
-            <FieldRow
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_session_state')}
+              value={data.session_state}
+            />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_reason')}
+              value={data.reason_code}
+            />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_display_count')}
+              value={data.display_count}
+            />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_dpi_source')}
+              value={data.dpi_source}
+            />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_session_id')}
+              value={data.session_id}
+            />
+            <KeyValueRow
+              hideIfEmpty
               label={t('plugins.desktop_field_window_station')}
               value={data.interactive_window_station}
             />
-            <FieldRow
+            <KeyValueRow
+              hideIfEmpty
               label={t('plugins.desktop_field_input_desktop')}
               value={data.input_desktop_accessible}
             />
-            <FieldRow
+            <KeyValueRow
+              hideIfEmpty
               label={t('plugins.desktop_field_input_desktop_name')}
               value={data.input_desktop_name}
             />
-            <FieldRow label={t('plugins.desktop_field_duration')} value={data.duration_ms} />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_duration')}
+              value={data.duration_ms}
+            />
           </div>
-          <ScrollArea orientation="both" className="rounded-lg border border-border/70">
+          <ScrollArea orientation="both" className="rounded-md border border-border/70">
             <Table
               density="compact"
               containerClassName="overflow-visible"
@@ -443,43 +435,88 @@ export const DesktopScreenshotResult: React.FC<Props> = ({
       ) : (
         <div className="flex flex-col gap-3">
           <div className="grid gap-x-6 md:grid-cols-2">
-            <FieldRow label={t('plugins.desktop_field_target')} value={data.target} />
-            <FieldRow label={t('plugins.desktop_field_display_index')} value={data.display_index} />
-            <FieldRow
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_target')}
+              value={data.target}
+            />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_display_index')}
+              value={data.display_index}
+            />
+            <KeyValueRow
+              hideIfEmpty
               label={t('plugins.desktop_field_dimensions')}
               value={data.width && data.height ? `${data.width} × ${data.height}` : ''}
             />
-            <FieldRow label={t('plugins.desktop_field_dpi')} value={data.dpi} />
-            <FieldRow label={t('plugins.desktop_field_scale')} value={data.scale_factor} />
-            <FieldRow label={t('plugins.desktop_field_dpi_source')} value={data.dpi_source} />
-            <FieldRow
+            <KeyValueRow hideIfEmpty label={t('plugins.desktop_field_dpi')} value={data.dpi} />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_scale')}
+              value={data.scale_factor}
+            />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_dpi_source')}
+              value={data.dpi_source}
+            />
+            <KeyValueRow
+              hideIfEmpty
               label={t('plugins.desktop_field_path')}
               value={remotePath}
               onCopy={remotePath ? () => void copyValue(remotePath) : undefined}
             />
-            <FieldRow label={t('plugins.desktop_field_temporary')} value={data.temporary} />
-            <FieldRow
-              label={t('plugins.desktop_field_file_size')}
-              value={formatBytesValue(data.file_size)}
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_temporary')}
+              value={data.temporary}
             />
-            <FieldRow
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_file_size')}
+              value={data.file_size ? parseNumericBytes(data.file_size) : ''}
+            />
+            <KeyValueRow
+              hideIfEmpty
               label={t('plugins.desktop_field_sha256')}
               value={data.sha256}
               onCopy={data.sha256 ? () => void copyValue(data.sha256) : undefined}
             />
-            <FieldRow label={t('plugins.desktop_field_inline')} value={data.inline_included} />
-            <FieldRow
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_inline')}
+              value={data.inline_included}
+            />
+            <KeyValueRow
+              hideIfEmpty
               label={t('plugins.desktop_field_inline_reason')}
               value={data.inline_skipped_reason}
             />
-            <FieldRow label={t('plugins.desktop_field_max_inline')} value={data.max_inline_bytes} />
-            <FieldRow label={t('plugins.desktop_field_captured_at')} value={data.captured_at} />
-            <FieldRow label={t('plugins.desktop_field_duration')} value={data.duration_ms} />
-            <FieldRow label={t('plugins.desktop_field_reason')} value={data.reason_code} />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_max_inline')}
+              value={data.max_inline_bytes}
+            />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_captured_at')}
+              value={data.captured_at}
+            />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_duration')}
+              value={data.duration_ms}
+            />
+            <KeyValueRow
+              hideIfEmpty
+              label={t('plugins.desktop_field_reason')}
+              value={data.reason_code}
+            />
           </div>
 
           {(inlineUrl || fileUrl) && (
-            <div className="overflow-hidden rounded-lg border border-border/70 bg-muted/20">
+            <div className="overflow-hidden rounded-md border border-border/70 bg-muted/20">
               <img
                 src={inlineUrl || fileUrl}
                 alt={t('plugins.desktop_preview_alt')}
@@ -584,10 +621,8 @@ export const DesktopScreenshotResult: React.FC<Props> = ({
           )}
 
           {deleted && (
-            <Alert className="border-status-warn/40 bg-status-warn/10">
-              <AlertDescription className="text-xs text-status-warn">
-                {t('plugins.desktop_deleted_notice')}
-              </AlertDescription>
+            <Alert variant="warning">
+              <AlertDescription>{t('plugins.desktop_deleted_notice')}</AlertDescription>
             </Alert>
           )}
 

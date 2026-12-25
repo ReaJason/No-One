@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.IO.Compression;
@@ -196,7 +197,7 @@ public sealed class NoOnePlugin
 
     private static void RunExec(Dictionary<string, byte[]> args, Dictionary<string, byte[]> output)
     {
-        long started = Environment.TickCount;
+        Stopwatch started = Stopwatch.StartNew();
         string action = ArgStr(args, "action", "probe").Trim().ToLowerInvariant();
         if (action.Length == 0) action = "probe";
         if (action == "probe")
@@ -213,7 +214,7 @@ public sealed class NoOnePlugin
         }
     }
 
-    private static void RunProbe(Dictionary<string, byte[]> output, long started)
+    private static void RunProbe(Dictionary<string, byte[]> output, Stopwatch started)
     {
         if (!IsWindows)
         {
@@ -405,7 +406,7 @@ public sealed class NoOnePlugin
         }
     }
 
-    private static void RunCapture(Dictionary<string, byte[]> args, Dictionary<string, byte[]> output, long started)
+    private static void RunCapture(Dictionary<string, byte[]> args, Dictionary<string, byte[]> output, Stopwatch started)
     {
         string target = ArgStr(args, "target", "primary").Trim().ToLowerInvariant();
         if (target != "primary" && target != "all" && target != "display")
@@ -523,6 +524,7 @@ public sealed class NoOnePlugin
         IntPtr previousDpi = SetPerMonitorDpiAwareness();
         FileStream partStream = null;
         string partPath = null;
+        CapturedImage image = null;
         try
         {
             List<MonitorRecord> monitors = EnumDisplays();
@@ -610,8 +612,8 @@ public sealed class NoOnePlugin
             string dir = string.IsNullOrEmpty(parent) ? "." : parent;
             partPath = Path.Combine(dir, "." + Path.GetFileName(fullOutput) + "."
                 + DateTime.UtcNow.Ticks.ToString("x", CultureInfo.InvariantCulture) + ".part");
-            capturedImage image = CaptureRect(rect);
             partStream = new FileStream(partPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize);
+            image = CaptureRect(rect);
             WritePng(partStream, image);
             FlushFileBuffers(partStream.SafeFileHandle.DangerousGetHandle());
             partStream.Close();
@@ -688,6 +690,11 @@ public sealed class NoOnePlugin
         }
         finally
         {
+            if (image != null && image.Pixels != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(image.Pixels);
+                image.Pixels = IntPtr.Zero;
+            }
             if (partStream != null)
             {
                 try { partStream.Close(); } catch { }
@@ -700,7 +707,7 @@ public sealed class NoOnePlugin
         }
     }
 
-    private sealed class capturedImage
+    private sealed class CapturedImage
     {
         public int Width;
         public int Height;
@@ -736,7 +743,7 @@ public sealed class NoOnePlugin
         protected override void Dispose(bool disposing) { }
     }
 
-    private static capturedImage CaptureRect(PngRect rect)
+    private static CapturedImage CaptureRect(PngRect rect)
     {
         if (rect.Width <= 0 || rect.Height <= 0)
         {
@@ -791,7 +798,7 @@ public sealed class NoOnePlugin
             {
                 if (!copied) Marshal.FreeHGlobal(pixels);
             }
-            capturedImage result = new capturedImage();
+            CapturedImage result = new CapturedImage();
             result.Width = rect.Width;
             result.Height = rect.Height;
             result.Stride = rect.Width * 4;
@@ -873,7 +880,7 @@ public sealed class NoOnePlugin
         }
     }
 
-    private static void WritePng(Stream target, capturedImage image)
+    private static void WritePng(Stream target, CapturedImage image)
     {
         try
         {
@@ -999,40 +1006,32 @@ public sealed class NoOnePlugin
     private static List<MonitorRecord> EnumDisplays()
     {
         List<MonitorRecord> monitors = new List<MonitorRecord>();
-        IntPtr previousDpi = SetPerMonitorDpiAwareness();
-        try
+        MonitorEnumProc callback = delegate(IntPtr hMonitor, IntPtr hdc, ref NativeRect rect, IntPtr data)
         {
-            MonitorEnumProc callback = delegate(IntPtr hMonitor, IntPtr hdc, ref NativeRect rect, IntPtr data)
+            MonitorRecord record = new MonitorRecord();
+            record.Index = monitors.Count;
+            record.Handle = hMonitor;
+            record.X = rect.Left;
+            record.Y = rect.Top;
+            record.Width = rect.Right - rect.Left;
+            record.Height = rect.Bottom - rect.Top;
+            record.Id = "display-" + record.Index.ToString(CultureInfo.InvariantCulture);
+            MonitorInfoEx info = new MonitorInfoEx();
+            info.Size = Marshal.SizeOf(typeof(MonitorInfoEx));
+            if (GetMonitorInfo(hMonitor, ref info))
             {
-                MonitorRecord record = new MonitorRecord();
-                record.Index = monitors.Count;
-                record.Handle = hMonitor;
-                record.X = rect.Left;
-                record.Y = rect.Top;
-                record.Width = rect.Right - rect.Left;
-                record.Height = rect.Bottom - rect.Top;
-                record.Id = "display-" + record.Index.ToString(CultureInfo.InvariantCulture);
-                MonitorInfoEx info = new MonitorInfoEx();
-                info.Size = Marshal.SizeOf(typeof(MonitorInfoEx));
-                if (GetMonitorInfo(hMonitor, ref info))
-                {
-                    record.Primary = (info.Flags & MonitorInfoFlagPrimary) != 0;
-                    record.X = info.Monitor.Left;
-                    record.Y = info.Monitor.Top;
-                    record.Width = info.Monitor.Right - info.Monitor.Left;
-                    record.Height = info.Monitor.Bottom - info.Monitor.Top;
-                    if (!string.IsNullOrEmpty(info.Device)) record.Id = info.Device;
-                }
-                monitors.Add(record);
-                return true;
-            };
-            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
-            GC.KeepAlive(callback);
-        }
-        finally
-        {
-            RestoreDpiAwareness(previousDpi);
-        }
+                record.Primary = (info.Flags & MonitorInfoFlagPrimary) != 0;
+                record.X = info.Monitor.Left;
+                record.Y = info.Monitor.Top;
+                record.Width = info.Monitor.Right - info.Monitor.Left;
+                record.Height = info.Monitor.Bottom - info.Monitor.Top;
+                if (!string.IsNullOrEmpty(info.Device)) record.Id = info.Device;
+            }
+            monitors.Add(record);
+            return true;
+        };
+        EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
+        GC.KeepAlive(callback);
         ApplyMonitorDpi(monitors);
         return monitors;
     }
@@ -1345,7 +1344,9 @@ public sealed class NoOnePlugin
         string[] reserved = new string[] {
             "CON", "PRN", "AUX", "NUL",
             "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+            "COM\u00B9", "COM\u00B2", "COM\u00B3",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+            "LPT\u00B9", "LPT\u00B2", "LPT\u00B3"
         };
         for (int i = 0; i < reserved.Length; i++)
         {
@@ -1495,8 +1496,14 @@ public sealed class NoOnePlugin
             if (proc == IntPtr.Zero) return IntPtr.Zero;
             SetThreadDpiAwarenessContextProc setDpi = (SetThreadDpiAwarenessContextProc)Marshal.GetDelegateForFunctionPointer(
                 proc, typeof(SetThreadDpiAwarenessContextProc));
-            IntPtr previous = setDpi(new IntPtr(-4));
-            return previous;
+            // Win10 1703+ supports Per-Monitor V2 (-4); Win10 1607 / Server 2016 supports Per-Monitor (-3) and System (-2).
+            IntPtr[] candidates = new IntPtr[] { new IntPtr(-4), new IntPtr(-3), new IntPtr(-2) };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                IntPtr previous = setDpi(candidates[i]);
+                if (previous != IntPtr.Zero) return previous;
+            }
+            return IntPtr.Zero;
         }
         catch
         {
@@ -1587,7 +1594,7 @@ public sealed class NoOnePlugin
         output[key] = Encoding.UTF8.GetBytes(value ?? "");
     }
 
-    private static void SetCaptureErr(Dictionary<string, byte[]> output, string code, string message, string reasonCode, long started)
+    private static void SetCaptureErr(Dictionary<string, byte[]> output, string code, string message, string reasonCode, Stopwatch started)
     {
         PutStr(output, "ok", "0");
         PutStr(output, "action", "capture");
@@ -1598,9 +1605,9 @@ public sealed class NoOnePlugin
         PutStr(output, "duration_ms", ElapsedMS(started));
     }
 
-    private static string ElapsedMS(long started)
+    private static string ElapsedMS(Stopwatch started)
     {
-        long elapsed = Environment.TickCount - started;
+        long elapsed = started != null ? started.ElapsedMilliseconds : 0;
         if (elapsed < 0) elapsed = 0;
         return elapsed.ToString(CultureInfo.InvariantCulture);
     }
@@ -1625,7 +1632,7 @@ public sealed class NoOnePlugin
     [DllImport("user32.dll")]
     private static extern int ReleaseDC(IntPtr window, IntPtr dc);
 
-    [DllImport("user32.dll")]
+    [DllImport("gdi32.dll")]
     private static extern int GetDeviceCaps(IntPtr dc, int index);
 
     [DllImport("gdi32.dll", SetLastError = true)]

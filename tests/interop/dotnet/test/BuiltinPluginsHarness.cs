@@ -554,10 +554,50 @@ public static class BuiltinPluginsHarness
                         string realDir = Path.Combine(root, "desktop-real-dir-" + tag);
                         string dirLink = Path.Combine(root, "desktop-dir-link-" + tag);
                         string rootLink = Path.Combine(root, "desktop-root-link-" + tag);
+                        string dirJunction = Path.Combine(root, "desktop-dir-junction-" + tag);
+                        string rootJunction = Path.Combine(root, "desktop-root-junction-" + tag);
                         File.WriteAllBytes(victimFile, new byte[] { 1, 2, 3 });
                         Directory.CreateDirectory(realDir);
                         try
                         {
+                            bool dirJunctionCreated = CreateWindowsJunction(dirJunction, realDir);
+                            if (!dirJunctionCreated)
+                            {
+                                Console.Error.WriteLine("desktop.screenshot failed to create NTFS junction for directory assertion");
+                                return 124;
+                            }
+                            argsMap = new Dictionary<string, object>
+                            {
+                                { "action", "capture" }, { "output_path", Path.Combine(dirJunction, "shot.png") },
+                                { "allowed_roots", root }
+                            };
+                            output = new Dictionary<string, object>();
+                            if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 125;
+                            if (!Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "permission_denied"))
+                            {
+                                Console.Error.WriteLine("desktop.screenshot NTFS junction parent expected permission_denied");
+                                return 126;
+                            }
+
+                            bool rootJunctionCreated = CreateWindowsJunction(rootJunction, root);
+                            if (!rootJunctionCreated)
+                            {
+                                Console.Error.WriteLine("desktop.screenshot failed to create NTFS junction for allowed_roots assertion");
+                                return 127;
+                            }
+                            argsMap = new Dictionary<string, object>
+                            {
+                                { "action", "capture" }, { "output_path", Path.Combine(root, "desktop-junction-root-shot-" + tag + ".png") },
+                                { "allowed_roots", rootJunction }
+                            };
+                            output = new Dictionary<string, object>();
+                            if (!plugin.Equals(new object[] { "exec", argsMap, output })) return 128;
+                            if (!Equals(OutStr(output, "ok"), "0") || !Equals(OutStr(output, "error_code"), "permission_denied"))
+                            {
+                                Console.Error.WriteLine("desktop.screenshot NTFS junction allowed_root expected permission_denied");
+                                return 129;
+                            }
+
                             bool fileLinkCreated = false;
                             try
                             {
@@ -641,6 +681,8 @@ public static class BuiltinPluginsHarness
                             try { File.Delete(fileLink); } catch { }
                             try { Directory.Delete(dirLink); } catch { }
                             try { Directory.Delete(rootLink); } catch { }
+                            try { Directory.Delete(dirJunction); } catch { }
+                            try { Directory.Delete(rootJunction); } catch { }
                         }
                     }
 
@@ -1415,6 +1457,28 @@ public static class BuiltinPluginsHarness
             }
         }
         return ~crc;
+    }
+
+    private static bool CreateWindowsJunction(string linkPath, string targetDir)
+    {
+        try
+        {
+            using (var proc = new System.Diagnostics.Process())
+            {
+                proc.StartInfo.FileName = "cmd.exe";
+                proc.StartInfo.Arguments = "/c mklink /J \"" + linkPath + "\" \"" + targetDir + "\"";
+                proc.StartInfo.UseShellExecute = false;
+                proc.StartInfo.RedirectStandardOutput = true;
+                proc.StartInfo.RedirectStandardError = true;
+                proc.Start();
+                proc.WaitForExit(15000);
+                return proc.ExitCode == 0 && Directory.Exists(linkPath);
+            }
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private sealed class Sink

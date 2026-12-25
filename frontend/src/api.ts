@@ -1170,15 +1170,23 @@ export const api = {
     filename: string,
     options?: { autoTrigger?: boolean }
   ): Promise<{ status: 'saved' | 'canceled'; path?: string }> => {
+    let skipDesktopBridge = false;
     if (isDesktopRuntime()) {
-      const res = await req<{ saved: boolean; canceled: boolean; path?: string }>(
-        sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}/save-desktop`),
-        { method: 'POST' }
-      );
-      if (res.canceled || !res.saved) {
-        return { status: 'canceled' };
+      try {
+        const res = await req<{ saved: boolean; canceled: boolean; path?: string }>(
+          sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}/save-desktop`),
+          { method: 'POST' }
+        );
+        if (res.canceled || !res.saved) {
+          return { status: 'canceled' };
+        }
+        return { status: 'saved', path: res.path };
+      } catch (err) {
+        if (!(err instanceof ApiError && err.code === 'desktop_unavailable')) {
+          throw err;
+        }
+        skipDesktopBridge = true;
       }
-      return { status: 'saved', path: res.path };
     }
     const { blob, headers } = await reqBlobResponse(
       sitePath(siteId, `/files/transfers/${encodeURIComponent(taskId)}/artifact`)
@@ -1189,6 +1197,7 @@ export const api = {
       headers.get('content-type') || undefined,
       {
         preferAnchorFallback: Boolean(options?.autoTrigger),
+        skipDesktopBridge,
       }
     );
   },

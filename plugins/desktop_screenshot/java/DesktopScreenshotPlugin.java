@@ -54,6 +54,12 @@ public final class DesktopScreenshotPlugin {
     private static final Method FILE_TO_PATH;
     private static final Method FILES_MOVE;
     private static final Method FILE_IS_SYMLINK;
+    private static final Method FILES_READ_ATTRS;
+    private static final Class BASIC_ATTRS_CLASS;
+    private static final Method ATTR_IS_SYMLINK;
+    private static final Method ATTR_IS_OTHER;
+    private static final Method ATTR_IS_REGULAR_FILE;
+    private static final Object NOFOLLOW_OPTIONS;
     private static final Object COPY_OPTION_ATOMIC_MOVE;
     private static final Object COPY_OPTION_REPLACE_EXISTING;
     private static final Class COPY_OPTION_CLASS;
@@ -66,6 +72,12 @@ public final class DesktopScreenshotPlugin {
         Object replaceExisting = null;
         Class copyOptionClass = null;
         Method fileIsSymlink = null;
+        Method filesReadAttrs = null;
+        Class basicAttrsClass = null;
+        Method attrIsSymlink = null;
+        Method attrIsOther = null;
+        Method attrIsRegularFile = null;
+        Object noFollowOptions = null;
         try {
             Class pathClass = Class.forName("java.nio.file.Path");
             Class filesClass = Class.forName("java.nio.file.Files");
@@ -84,13 +96,33 @@ public final class DesktopScreenshotPlugin {
             Class pathClass = Class.forName("java.nio.file.Path");
             Class filesClass = Class.forName("java.nio.file.Files");
             fileIsSymlink = filesClass.getMethod("isSymbolicLink", new Class[]{pathClass});
+            basicAttrsClass = Class.forName("java.nio.file.attribute.BasicFileAttributes");
+            Class linkOptionClass = Class.forName("java.nio.file.LinkOption");
+            noFollowOptions = Array.newInstance(linkOptionClass, 1);
+            Array.set(noFollowOptions, 0, Enum.valueOf((Class) linkOptionClass, "NOFOLLOW_LINKS"));
+            filesReadAttrs = filesClass.getMethod("readAttributes",
+                    new Class[]{pathClass, Class.class, noFollowOptions.getClass()});
+            attrIsSymlink = basicAttrsClass.getMethod("isSymbolicLink", new Class[0]);
+            attrIsOther = basicAttrsClass.getMethod("isOther", new Class[0]);
+            attrIsRegularFile = basicAttrsClass.getMethod("isRegularFile", new Class[0]);
         } catch (Throwable ignored) {
-            fileIsSymlink = null;
+            filesReadAttrs = null;
+            basicAttrsClass = null;
+            attrIsSymlink = null;
+            attrIsOther = null;
+            attrIsRegularFile = null;
+            noFollowOptions = null;
         }
         HAS_NIO = hasNio;
         FILE_TO_PATH = fileToPath;
         FILES_MOVE = filesMove;
         FILE_IS_SYMLINK = fileIsSymlink;
+        FILES_READ_ATTRS = filesReadAttrs;
+        BASIC_ATTRS_CLASS = basicAttrsClass;
+        ATTR_IS_SYMLINK = attrIsSymlink;
+        ATTR_IS_OTHER = attrIsOther;
+        ATTR_IS_REGULAR_FILE = attrIsRegularFile;
+        NOFOLLOW_OPTIONS = noFollowOptions;
         COPY_OPTION_CLASS = copyOptionClass;
         COPY_OPTION_ATOMIC_MOVE = atomicMove;
         COPY_OPTION_REPLACE_EXISTING = replaceExisting;
@@ -395,7 +427,7 @@ public final class DesktopScreenshotPlugin {
                     failCapture(out, "already_exists", "output file already exists: " + outputFile.getPath(), "", started);
                     return;
                 }
-                if (!outputFile.isFile() || isSymlink(outputFile)) {
+                if (!isRegularFileNoFollow(outputFile) || isSymlink(outputFile)) {
                     failCapture(out, "invalid_input",
                             "overwrite only permits replacing a regular file: " + outputFile.getPath(), "", started);
                     return;
@@ -591,8 +623,7 @@ public final class DesktopScreenshotPlugin {
         env[E_SUPPORTED] = Boolean.FALSE;
         env[E_AVAILABLE] = Boolean.FALSE;
         env[E_REASON] = "";
-        env[E_PERMISSION_HINT] = isMac()
-                ? "macOS may show a Dock icon, change focus, or trigger a Screen Recording TCC permission prompt." : "";
+        env[E_PERMISSION_HINT] = buildPermissionHint();
         env[E_DPI_SOURCE] = "unknown";
         env[E_DISPLAYS] = new ArrayList();
         env[E_DEVICES] = new ArrayList();
@@ -606,7 +637,7 @@ public final class DesktopScreenshotPlugin {
             env[E_REASON] = "headless_jvm";
             return env;
         }
-        if (isLinux() && isBlank(System.getenv("DISPLAY")) && isBlank(System.getenv("WAYLAND_DISPLAY"))) {
+        if (isLinux() && isBlank(safeEnv("DISPLAY")) && isBlank(safeEnv("WAYLAND_DISPLAY"))) {
             env[E_REASON] = "no_display";
             return env;
         }
@@ -673,7 +704,13 @@ public final class DesktopScreenshotPlugin {
             try {
                 Object transform = call(configuration, "getDefaultTransform", new Object[0]);
                 double scale = Math.max(doubleCall(transform, "getScaleX"), doubleCall(transform, "getScaleY"));
-                if (scale > 0.0) d[D_SCALE] = String.valueOf(scale);
+                if (scale > 0.0) {
+                    d[D_SCALE] = String.valueOf(scale);
+                    if (Math.abs(scale - 1.0) > 0.01 && Math.abs((((double) dpi) / 96.0) - scale) > 0.05) {
+                        d[D_DPI] = String.valueOf((int) Math.round(96.0 * scale));
+                        d[D_DPI_SOURCE] = "awt_transform";
+                    }
+                }
             } catch (Throwable ignored) {
             }
             if (parseInt(d[D_WIDTH], 0) <= 0 || parseInt(d[D_HEIGHT], 0) <= 0) {
@@ -879,7 +916,11 @@ public final class DesktopScreenshotPlugin {
         if (path.endsWith("/") || path.endsWith("\\")) {
             return "path must name a file";
         }
-        String base = new File(path).getName();
+        if (isWindows() && isWindowsDevicePath(path)) {
+            return "device paths are not permitted";
+        }
+        int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        String base = slash >= 0 ? path.substring(slash + 1) : path;
         if (base.length() == 0 || ".".equals(base) || "..".equals(base)) {
             return "path has an invalid filename";
         }
@@ -887,13 +928,11 @@ public final class DesktopScreenshotPlugin {
             if (base.endsWith(".") || base.endsWith(" ")) {
                 return "Windows filenames cannot end with a dot or space";
             }
-            String[] reserved = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5",
-                    "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"};
-            String stem = base;
-            int dot = stem.indexOf('.');
-            if (dot >= 0) stem = stem.substring(0, dot);
-            for (int i = 0; i < reserved.length; i++) {
-                if (reserved[i].equalsIgnoreCase(stem)) return "path uses a reserved Windows filename";
+            if (hasInvalidWindowsFilenameChars(base)) {
+                return "path contains invalid Windows filename characters";
+            }
+            if (isReservedWindowsName(base)) {
+                return "path uses a reserved Windows filename";
             }
         }
         return null;
@@ -902,22 +941,65 @@ public final class DesktopScreenshotPlugin {
     private static String validateAllowedRootPath(String path) {
         String control = validateControlChars(path);
         if (control != null) return control;
+        if (isWindows() && isWindowsDevicePath(path)) {
+            return "device paths are not permitted";
+        }
         if (isRootPath(path)) return null;
         String trimmed = path;
         while (trimmed.length() > 1 && (trimmed.endsWith("/") || trimmed.endsWith("\\"))) {
             trimmed = trimmed.substring(0, trimmed.length() - 1);
         }
         if (isWindows()) {
-            int slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-            String base = slash >= 0 ? trimmed.substring(slash + 1) : trimmed;
-            if (base.length() == 0 || ".".equals(base) || "..".equals(base)) {
-                return "allowed_roots entry has an invalid path";
-            }
-            if (base.endsWith(".") || base.endsWith(" ")) {
-                return "Windows path segments cannot end with a dot or space";
+            String normalized = trimmed.replace('/', '\\');
+            String[] parts = normalized.split("\\\\");
+            for (int i = 0; i < parts.length; i++) {
+                String part = parts[i];
+                if (part.length() == 0) continue;
+                if (i == 0 && part.length() == 2 && part.charAt(1) == ':') continue;
+                if (".".equals(part) || "..".equals(part)) continue;
+                if (part.endsWith(".") || part.endsWith(" ")) {
+                    return "Windows path segments cannot end with a dot or space";
+                }
+                if (hasInvalidWindowsFilenameChars(part)) {
+                    return "path contains invalid Windows filename characters";
+                }
             }
         }
         return null;
+    }
+
+    private static boolean isWindowsDevicePath(String path) {
+        return path.startsWith("\\\\.\\") || path.startsWith("\\\\?\\")
+                || path.startsWith("//./") || path.startsWith("//?/");
+    }
+
+    private static boolean hasInvalidWindowsFilenameChars(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\'
+                    || c == '|' || c == '?' || c == '*') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isReservedWindowsName(String base) {
+        String stem = base;
+        int dot = stem.indexOf('.');
+        if (dot >= 0) stem = stem.substring(0, dot);
+        stem = stem.trim();
+        String[] reserved = {
+                "CON", "PRN", "AUX", "NUL",
+                "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                "COM\u00b9", "COM\u00b2", "COM\u00b3",
+                "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+                "LPT\u00b9", "LPT\u00b2", "LPT\u00b3"
+        };
+        for (int i = 0; i < reserved.length; i++) {
+            if (reserved[i].equalsIgnoreCase(stem)) return true;
+        }
+        return false;
     }
 
     private static boolean isRootPath(String path) {
@@ -1027,8 +1109,31 @@ public final class DesktopScreenshotPlugin {
             File abs = file.getAbsoluteFile();
             if (FILE_TO_PATH != null && FILE_IS_SYMLINK != null) {
                 Object path = invoke(FILE_TO_PATH, abs, new Object[0]);
-                Object result = invoke(FILE_IS_SYMLINK, null, new Object[]{path});
-                if (result instanceof Boolean) return ((Boolean) result).booleanValue();
+                Object symResult = invoke(FILE_IS_SYMLINK, null, new Object[]{path});
+                if (symResult instanceof Boolean && ((Boolean) symResult).booleanValue()) {
+                    return true;
+                }
+                if (FILES_READ_ATTRS != null && BASIC_ATTRS_CLASS != null && NOFOLLOW_OPTIONS != null) {
+                    try {
+                        Object attrs = invoke(FILES_READ_ATTRS, null,
+                                new Object[]{path, BASIC_ATTRS_CLASS, NOFOLLOW_OPTIONS});
+                        Object isSym = ATTR_IS_SYMLINK != null
+                                ? invoke(ATTR_IS_SYMLINK, attrs, new Object[0]) : null;
+                        if (isSym instanceof Boolean && ((Boolean) isSym).booleanValue()) {
+                            return true;
+                        }
+                        if (isWindows() && ATTR_IS_OTHER != null) {
+                            // OpenJDK WindowsFileAttributes.isOther() is true for NTFS junctions, reparse points, and devices.
+                            Object isOther = invoke(ATTR_IS_OTHER, attrs, new Object[0]);
+                            if (isOther instanceof Boolean && ((Boolean) isOther).booleanValue()) {
+                                return true;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        return false;
+                    }
+                }
+                return false;
             }
             String name = abs.getName();
             if (name == null || name.length() == 0 || ".".equals(name) || "..".equals(name)) return false;
@@ -1040,6 +1145,23 @@ public final class DesktopScreenshotPlugin {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    private static boolean isRegularFileNoFollow(File file) {
+        if (file == null) return false;
+        if (FILE_TO_PATH != null && FILES_READ_ATTRS != null && BASIC_ATTRS_CLASS != null
+                && NOFOLLOW_OPTIONS != null && ATTR_IS_REGULAR_FILE != null) {
+            try {
+                Object path = invoke(FILE_TO_PATH, file.getAbsoluteFile(), new Object[0]);
+                Object attrs = invoke(FILES_READ_ATTRS, null,
+                        new Object[]{path, BASIC_ATTRS_CLASS, NOFOLLOW_OPTIONS});
+                Object regular = invoke(ATTR_IS_REGULAR_FILE, attrs, new Object[0]);
+                return regular instanceof Boolean && ((Boolean) regular).booleanValue();
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+        return file.isFile();
     }
 
     private static String normalizeForCompare(String path) {
@@ -1261,9 +1383,38 @@ public final class DesktopScreenshotPlugin {
         return s.length() > 0 ? s : def;
     }
 
+    private static String buildPermissionHint() {
+        if (isMac()) {
+            String uiElement = safeProperty("apple.awt.UIElement").trim();
+            if ("true".equalsIgnoreCase(uiElement)) {
+                return "macOS apple.awt.UIElement=true is enabled (Dock icon and focus changes suppressed); Screen Recording TCC permission prompt may still trigger.";
+            }
+            String current = uiElement.length() == 0 ? "unset" : uiElement;
+            return "macOS apple.awt.UIElement is not enabled (current=" + current
+                    + "); AWT initialization may show a Dock icon, change focus, or trigger a Screen Recording TCC permission prompt.";
+        }
+        if (isLinux()) {
+            String wayland = safeEnv("WAYLAND_DISPLAY");
+            String sessionType = safeEnv("XDG_SESSION_TYPE").trim();
+            if (!isBlank(wayland) || "wayland".equalsIgnoreCase(sessionType)) {
+                return "Wayland session detected; AWT Robot relies on X11/XWayland and Wayland compositor isolation may restrict or blank non-XWayland windows.";
+            }
+        }
+        return "";
+    }
+
     private static String safeProperty(String key) {
         try {
             String v = System.getProperty(key);
+            return v == null ? "" : v;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static String safeEnv(String key) {
+        try {
+            String v = System.getenv(key);
             return v == null ? "" : v;
         } catch (Throwable t) {
             return "";

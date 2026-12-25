@@ -2545,6 +2545,10 @@ export interface PluginActionHistoryEntry {
   duration_ms: number;
   error_message?: string;
   has_response?: boolean;
+  result_ok?: string;
+  result_status?: string;
+  result_error_code?: string;
+  result_error_message?: string;
   request?: Record<string, unknown>;
   response?: Record<string, unknown>;
 }
