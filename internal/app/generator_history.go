@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 
+	"noone/internal/builder/hooks"
+	"noone/internal/dotnetgen"
 	"noone/internal/store"
 )
 
@@ -24,8 +26,8 @@ func (s *Service) AppendGeneratorHistory(ctx context.Context, entry store.Genera
 		return nil, fmt.Errorf("%w: runtime must be one of java, php, dotnet, nodejs, asp", ErrInvalidInput)
 	}
 	entry.Mode = strings.ToLower(strings.TrimSpace(entry.Mode))
-	if entry.Mode != "builtin" && entry.Mode != "javagen" {
-		return nil, fmt.Errorf("%w: mode must be builtin or javagen", ErrInvalidInput)
+	if entry.Mode != "builtin" && entry.Mode != "javagen" && entry.Mode != "dotnetgen" {
+		return nil, fmt.Errorf("%w: mode must be builtin, javagen, or dotnetgen", ErrInvalidInput)
 	}
 	entry.Filename = strings.TrimSpace(entry.Filename)
 	entry.SHA256 = strings.ToLower(strings.TrimSpace(entry.SHA256))
@@ -40,6 +42,21 @@ func (s *Service) AppendGeneratorHistory(ctx context.Context, entry store.Genera
 	}
 	if err := validateOptionalJSONField(entry.DotNetOptions, "dotnet_options"); err != nil {
 		return nil, err
+	}
+	if entry.Mode == "dotnetgen" {
+		if entry.Runtime != "dotnet" {
+			return nil, fmt.Errorf("%w: dotnetgen history requires runtime dotnet", ErrInvalidInput)
+		}
+		if len(entry.DotNetOptions) == 0 {
+			return nil, fmt.Errorf("%w: dotnetgen history requires dotnet_options", ErrInvalidInput)
+		}
+		var options hooks.DotNetOptions
+		if err := json.Unmarshal(entry.DotNetOptions, &options); err != nil {
+			return nil, fmt.Errorf("%w: dotnet_options must be a JSON object: %w", ErrInvalidInput, err)
+		}
+		if _, err := dotnetgen.NormalizeForHistory(&options); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		}
 	}
 	return s.store.AppendGeneratorHistory(ctx, entry, store.DefaultGeneratorHistoryLimit)
 }

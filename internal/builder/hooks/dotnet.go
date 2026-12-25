@@ -19,7 +19,18 @@ const (
 )
 
 type DotNetOptions struct {
-	TargetVersion string `json:"target_version"`
+	Mode          string   `json:"mode,omitempty"`
+	Container     string   `json:"container,omitempty"`
+	Component     string   `json:"component,omitempty"`
+	TargetVersion string   `json:"target_version,omitempty"`
+	Async         bool     `json:"async,omitempty"`
+	URLPattern    string   `json:"url_pattern,omitempty"`
+	RoutePattern  string   `json:"route_pattern,omitempty"`
+	HTTPMethods   []string `json:"http_methods,omitempty"`
+	ActionName    string   `json:"action_name,omitempty"`
+	Namespace     string   `json:"namespace,omitempty"`
+	ClassName     string   `json:"class_name,omitempty"`
+	AssemblyName  string   `json:"assembly_name,omitempty"`
 }
 
 func ResolveDotNetTargetVersion(profile string, opts *DotNetOptions) (string, error) {
@@ -567,7 +578,10 @@ using (MemoryStream input=new MemoryStream(raw,false))
 {
 Assembly assembly=LoadContext.LoadFromStream(input);
 Type connectorType=assembly.GetType("NoOneConnector",true);
-return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,new StreamHost.HostHook()});
+StreamHost.HostHook hook=new StreamHost.HostHook();
+object connector=Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,hook});
+hook.Bind(connector,SiteID);
+return connector;
 }`, `StreamHost.Uninstall();`, `StreamHost.Uninstall();
 if(LoadContext!=null)LoadContext.Unload();
 LoadContext=null;`, needReqChunk, needRespPull)
@@ -633,8 +647,10 @@ using System.Reflection;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 namespace NoOne.Management
 {
 public static class NoOneManagementExtensions
@@ -646,11 +662,19 @@ const int FrameMin=64;
 const int WireMax=%d;
 const string CfgReqMethod=%s;
 const string HandledKey="NoOne.Management.Handled";
-%spublic static RequestDelegate UseNoOneManagement(this RequestDelegate next){if(next==null)throw new ArgumentNullException(nameof(next));return context=>HandleAsync(context,()=>next(context));}
+%spublic static void RegisterContainerComponent(object component){StreamHost.RegisterContainerComponent(component,SiteID);}
+public static void RegisterManagedContainerComponent(object component){StreamHost.RegisterManagedContainerComponent(component,SiteID);}
+public static object[] ContainerRegistrationSnapshot(){return StreamHost.ContainerRegistrationSnapshot();}
+public static bool ContainerSetEnabled(object component,bool enabled){return StreamHost.ContainerSetEnabled(component,enabled);}
+public static bool ContainerRemoveRegistration(object component){return StreamHost.ContainerRemoveRegistration(component);}
+public static RequestDelegate UseNoOneManagement(this RequestDelegate next){if(next==null)throw new ArgumentNullException(nameof(next));return context=>HandleAsync(context,()=>next(context));}
 public static async Task HandleAsync(HttpContext context,Func<Task>next)
 {
 if(context.Items.ContainsKey(HandledKey)){await next();return;}
 context.Items[HandledKey]=true;
+HttpContext previousContext=StreamHost.CurrentContext.Value;
+StreamHost.CurrentContext.Value=context;
+try {
 bool isStream=StreamHost.IsStream(context);
 %sif (!CheckGate(%s)){await next();return;}
 if (isStream&&await StreamHost.HandleStream(context,next))return;
@@ -669,6 +693,8 @@ return;
 }
 }
 %sawait next();
+}
+finally {StreamHost.CurrentContext.Value=previousContext;}
 }
 static object[] DuplexFormat(){return %s;}
 static async Task WriteResponse(HttpContext context,byte[]outWire)
@@ -744,7 +770,10 @@ func GenerateDotNetAshxWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traf
 	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
 	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, false, "", `Assembly assembly=Assembly.Load(raw);
 Type connectorType=assembly.GetType("NoOneConnector",true);
-return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,new HostHook()});`, "", "", needReqChunk, needRespPull)
+HostHook hook=new HostHook();
+object connector=Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,hook});
+hook.Bind(connector,SiteID);
+return connector;`, "", "", needReqChunk, needRespPull)
 
 	fbType := ""
 	if tp.Response.FallbackContentType != "" {
@@ -785,7 +814,10 @@ const string CfgReqMethod=%s;
 public bool IsReusable{get{return true;}}
 public void ProcessRequest(HttpContext context)
 {
-Process(context);
+HttpContext previous=_containerContext;
+_containerContext=context;
+try {Process(context);}
+finally {_containerContext=previous;}
 }
 %s%s
 %s%s%s}

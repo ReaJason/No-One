@@ -176,11 +176,16 @@ func validateBuiltinCapabilityParity(in builtinCapabilityParityInput) []string {
 			}
 		}
 
-		if pluginID == assets.PluginIDPrivCore {
+		switch {
+		case pluginID == assets.PluginIDPrivCore:
 			if _, exposed := in.listPluginVers[pluginID]; exposed {
 				violations = append(violations, "internal plugin priv.core must be excluded from ListSitePlugins")
 			}
-		} else {
+		case isInternalDotNetContainerPlugin(pluginID):
+			if _, exposed := in.listPluginVers[pluginID]; exposed {
+				violations = append(violations, fmt.Sprintf("internal plugin %q must be excluded from ListSitePlugins", pluginID))
+			}
+		default:
 			listedVer, exposed := in.listPluginVers[pluginID]
 			if !exposed {
 				violations = append(violations, fmt.Sprintf("business builtin plugin %q missing from ListSitePlugins", pluginID))
@@ -204,7 +209,7 @@ func validateBuiltinCapabilityParity(in builtinCapabilityParityInput) []string {
 			} else if size > limit {
 				violations = append(violations, fmt.Sprintf("variant %s (%s) payload size %d exceeds %d bytes", v.VariantID, v.DistPath, size, limit))
 			}
-			if pluginID != assets.PluginIDPrivCore && !coveredRTs[v.Runtime] {
+			if pluginID != assets.PluginIDPrivCore && !isInternalDotNetContainerPlugin(pluginID) && !coveredRTs[v.Runtime] {
 				coveredRTs[v.Runtime] = true
 				interopCorpus := in.interopTextByRT[v.Runtime]
 				baseFile := filepath.Base(v.DistPath)
@@ -215,6 +220,10 @@ func validateBuiltinCapabilityParity(in builtinCapabilityParityInput) []string {
 		}
 	}
 	return violations
+}
+
+func isInternalDotNetContainerPlugin(pluginID string) bool {
+	return strings.HasPrefix(pluginID, assets.PluginIDDotNetContainer+".")
 }
 
 func collectInteropCorpus(t *testing.T, root string) map[string]string {
@@ -507,6 +516,9 @@ func validateHistoryAndFrontendBoundaries(storeMethods []string, routes []webapi
 		}
 		if strings.Contains(lower, "javacontainer") && strings.Contains(lower, "history") && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
 			violations = append(violations, fmt.Sprintf("store method %s violates append-only Java container history policy", name))
+		}
+		if strings.Contains(lower, "dotnetcontainer") && strings.Contains(lower, "history") && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
+			violations = append(violations, fmt.Sprintf("store method %s violates append-only .NET container history policy", name))
 		}
 		if strings.Contains(lower, "plugin") && (strings.Contains(lower, "history") || strings.Contains(lower, "cache")) && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
 			violations = append(violations, fmt.Sprintf("store method %s violates append-only plugin history policy", name))
@@ -818,6 +830,9 @@ func TestMCPProjectedToolsAndScopeFilterParity(t *testing.T) {
 
 		if rt != "java" && (slices.Contains(names, "list_java_components") || slices.Contains(names, "remove_java_component")) {
 			t.Errorf("non-java runtime %q leaked java_container tools in tools/list: %v", rt, names)
+		}
+		if rt != "dotnet" && (slices.Contains(names, "list_dotnet_components") || slices.Contains(names, "remove_dotnet_component")) {
+			t.Errorf("non-dotnet runtime %q leaked dotnet_container tools in tools/list: %v", rt, names)
 		}
 	}
 

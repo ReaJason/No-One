@@ -63,9 +63,85 @@ export interface SiteRuntimeInfo {
 }
 
 export type DotNetTargetVersion = 'net35' | 'net45' | 'net8';
+export type DotNetGenMode = 'builtin' | 'advanced';
+export type DotNetContainer = 'iis_aspnet' | 'aspnet_core';
+export type DotNetComponent =
+  | 'http_module'
+  | 'http_handler'
+  | 'mvc_route'
+  | 'mvc_controller'
+  | 'mvc_filter'
+  | 'virtual_path_provider'
+  | 'middleware'
+  | 'endpoint'
+  | 'startup_filter';
 
 export interface DotNetGenOptions {
-  target_version: DotNetTargetVersion;
+  mode?: DotNetGenMode;
+  container?: DotNetContainer;
+  component?: DotNetComponent;
+  target_version?: DotNetTargetVersion;
+  async?: boolean;
+  url_pattern?: string;
+  route_pattern?: string;
+  http_methods?: string[];
+  action_name?: string;
+  namespace?: string;
+  class_name?: string;
+  assembly_name?: string;
+}
+
+export interface DotNetGenTargetVersion {
+  version: DotNetTargetVersion;
+  default: boolean;
+  target_tier: ScriptTargetTier;
+  preferred_cipher_suite: number;
+  connector_variant: string;
+  fallback?: boolean;
+  description: string;
+}
+
+export interface DotNetGenParameterDefinition {
+  name: string;
+  type: string;
+  required?: boolean;
+  default?: unknown;
+  choices?: string[];
+  description: string;
+  applies_to?: string[];
+}
+
+export interface DotNetGenTemplateDefinition {
+  id: string;
+  container: DotNetContainer;
+  component: DotNetComponent;
+  display_name: string;
+  description: string;
+  target_versions: DotNetGenTargetVersion[];
+  default_target_version: DotNetTargetVersion;
+  parameters: DotNetGenParameterDefinition[];
+  artifacts: string[];
+  deploy_guide_template: string;
+  rollback_guide_template: string;
+}
+
+export interface DotNetGenContainerDefinition {
+  id: DotNetContainer;
+  label: string;
+  default_target_version: DotNetTargetVersion;
+  target_versions: DotNetGenTargetVersion[];
+  components: DotNetGenTemplateDefinition[];
+}
+
+export interface DotNetGenCatalog {
+  schema_version: string;
+  mode: DotNetGenMode;
+  containers: DotNetGenContainerDefinition[];
+  templates: DotNetGenTemplateDefinition[];
+  parameters: DotNetGenParameterDefinition[];
+  artifacts: string[];
+  deploy_guide_template: string;
+  rollback_guide_template: string;
 }
 
 export type ScriptTargetTier =
@@ -444,7 +520,7 @@ export interface GeneratorHistoryEntry {
   id: string;
   created_at: string;
   runtime: RuntimeType;
-  mode: 'builtin' | 'javagen';
+  mode: 'builtin' | 'javagen' | 'dotnetgen';
   profile_id?: string;
   traffic_profile_id?: string;
   traffic_profile_name?: string;
@@ -459,7 +535,7 @@ export interface GeneratorHistoryEntry {
 
 export interface GeneratorHistoryAppendInput {
   runtime: RuntimeType;
-  mode: 'builtin' | 'javagen';
+  mode: 'builtin' | 'javagen' | 'dotnetgen';
   profile_id?: string;
   traffic_profile_id?: string;
   traffic_profile_name?: string;
@@ -477,11 +553,14 @@ export interface GeneratorSessionSnapshot {
   runtime: RuntimeType;
   scriptProfile: string;
   dotnetTargetVersion?: DotNetTargetVersion;
+  dotnetGenMode: 'builtin' | 'advanced';
+  dotnetOpts: DotNetGenOptions;
   javaGenMode: 'builtin' | 'advanced';
   javaOpts: JavaGenOptions;
   script: GeneratedScript | null;
   generatedBuiltinKey: string | null;
   generatedJavaOptsKey: string | null;
+  generatedDotNetOptsKey: string | null;
   draftState: { id: string; profileKey: string } | null;
   activeHistoryId: string | null;
   outputTab?: 'result' | 'history';
@@ -2004,6 +2083,123 @@ export interface JavaContainerContextInfo {
   effective_minor_version?: number;
 }
 
+export type DotNetContainerComponentType =
+  | 'http_module'
+  | 'http_handler'
+  | 'http_handler_factory'
+  | 'mvc_route'
+  | 'mvc_controller'
+  | 'mvc_action'
+  | 'mvc_filter'
+  | 'virtual_path_provider'
+  | 'middleware'
+  | 'endpoint'
+  | 'startup_filter';
+
+export interface DotNetContainerContextInfo {
+  application_path: string;
+  state?: string;
+  display_name?: string;
+  framework?: string;
+  version?: string;
+  app_domain?: string;
+  attributes?: Record<string, string>;
+}
+
+export interface DotNetContainerComponent {
+  id: string;
+  type: DotNetContainerComponentType;
+  application_path: string;
+  scope: string;
+  name: string;
+  class_name: string;
+  assembly_name?: string;
+  assembly_path?: string;
+  assembly_on_disk: boolean;
+  declared: boolean;
+  runtime_registered: boolean;
+  is_dynamic: boolean;
+  order: number;
+  url_pattern?: string;
+  route_pattern?: string;
+  http_methods?: string[];
+  removal_mode: 'remove' | 'disable' | 'readonly';
+  active_endpoint: boolean;
+  suspicious: boolean;
+  anomaly_reasons?: string[];
+}
+
+export interface DotNetContainerSummary {
+  context_count: number;
+  total_count: number;
+  http_module_count: number;
+  http_handler_count: number;
+  http_handler_factory_count: number;
+  mvc_route_count: number;
+  mvc_controller_count: number;
+  mvc_action_count: number;
+  mvc_filter_count: number;
+  virtual_path_provider_count: number;
+  middleware_count: number;
+  endpoint_count: number;
+  startup_filter_count: number;
+  suspicious_count: number;
+  counts_by_type: Record<string, number>;
+}
+
+export interface DotNetContainerSnapshotResponse {
+  container_type: DotNetContainer | 'unknown';
+  server_info: string;
+  duration_ms: number;
+  removed?: boolean;
+  contexts: DotNetContainerContextInfo[];
+  components: DotNetContainerComponent[];
+  summary: DotNetContainerSummary;
+}
+
+export interface InspectDotNetContainerInput {
+  application_path?: string;
+  container_type?: DotNetContainer | 'unknown';
+}
+
+export interface RemoveDotNetComponentInput {
+  type: DotNetContainerComponentType;
+  application_path: string;
+  scope?: string;
+  name?: string;
+  class_name?: string;
+  url_pattern?: string;
+  route_pattern?: string;
+  force?: boolean;
+}
+
+export interface DotNetContainerHistoryEntry {
+  id: string;
+  site_id: string;
+  created_at: string;
+  action: string;
+  target_summary?: string;
+  container_type?: string;
+  server_info?: string;
+  total_count: number;
+  http_module_count: number;
+  http_handler_count: number;
+  http_handler_factory_count: number;
+  mvc_route_count: number;
+  mvc_controller_count: number;
+  mvc_action_count: number;
+  mvc_filter_count: number;
+  virtual_path_provider_count: number;
+  middleware_count: number;
+  endpoint_count: number;
+  startup_filter_count: number;
+  suspicious_count: number;
+  duration_ms: number;
+  error_message?: string;
+  has_response?: boolean;
+  response?: DotNetContainerSnapshotResponse;
+}
+
 export interface JavaContainerComponent {
   id: string;
   type: JavaContainerComponentType;
@@ -2104,6 +2300,7 @@ export interface SiteCacheSummary {
   proc_net: number;
   http_repeater: number;
   java_container: number;
+  dotnet_container: number;
   plugins_snapshot: boolean;
   plugin_actions: number;
   database_history?: number;

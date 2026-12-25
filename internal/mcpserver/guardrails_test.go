@@ -160,6 +160,8 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"send_http_request":         {"site_id": siteID, "url": "http://127.0.0.1:8080/health"},
 		"list_java_components":      {"site_id": siteID},
 		"remove_java_component":     {"site_id": siteID, "type": "filter", "context_path": "/", "name": "TestFilter"},
+		"list_dotnet_components":    {"site_id": siteID},
+		"remove_dotnet_component":   {"site_id": siteID, "type": "mvc_route", "application_path": "/", "route_pattern": "/api/test"},
 		"run_target_toolkit":        {"site_id": siteID, "plugin_id": "java.memory_dump"},
 		"file_list":                 {"site_id": siteID, "path": "/sandbox"},
 		"file_read":                 {"site_id": siteID, "path": "/sandbox/a.txt"},
@@ -950,21 +952,25 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 	}
 
 	builtinPluginMCPTools := map[string][]string{
-		assets.PluginIDDiagSysInfo:    {"collect_snapshot"},
-		assets.PluginIDFsManager:      {"file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete", "file_copy"},
-		assets.PluginIDCmdExec:        {"exec_command"},
-		assets.PluginIDPortScan:       {"scan_risk_ports"},
-		assets.PluginIDRecon:          {"dns_bulk", "dns_query", "tcp_probe", "icmp_probe", "udp_probe", "smb_probe", "netbios_probe", "oxid_probe", "ms17_probe"},
-		assets.PluginIDProcNet:        {"inspect_process_ports"},
-		assets.PluginIDHttpRepeater:   {"send_http_request"},
-		assets.PluginIDJavaContainer:  {"list_java_components", "remove_java_component"},
-		assets.PluginIDArchivePack:    {"file_archive", "file_archive_list", "file_archive_extract"},
-		assets.PluginIDMemoryDump:     {"run_target_toolkit"},
-		assets.PluginIDBytecodeLoader: {"run_target_toolkit"},
-		assets.PluginIDShiroKey:       {"run_target_toolkit"},
-		assets.PluginIDPrivCore:       {"get_site_privilege_status", "elevate_site", "unelevate_site"},
-		assets.PluginIDDBManager:      {"db_list_connections", "db_inspect", "db_query", "db_execute"},
-		assets.PluginIDDBInspector:    {"db_inspect"},
+		assets.PluginIDDiagSysInfo:          {"collect_snapshot"},
+		assets.PluginIDFsManager:            {"file_list", "file_read", "file_download", "file_write", "file_upload", "file_delete", "file_copy"},
+		assets.PluginIDCmdExec:              {"exec_command"},
+		assets.PluginIDPortScan:             {"scan_risk_ports"},
+		assets.PluginIDRecon:                {"dns_bulk", "dns_query", "tcp_probe", "icmp_probe", "udp_probe", "smb_probe", "netbios_probe", "oxid_probe", "ms17_probe"},
+		assets.PluginIDProcNet:              {"inspect_process_ports"},
+		assets.PluginIDHttpRepeater:         {"send_http_request"},
+		assets.PluginIDJavaContainer:        {"list_java_components", "remove_java_component"},
+		"dotnet.container.probe":            {"list_dotnet_components"},
+		"dotnet.container.aspnet_framework": {"list_dotnet_components", "remove_dotnet_component"},
+		"dotnet.container.mvc":              {"list_dotnet_components", "remove_dotnet_component"},
+		"dotnet.container.aspnet_core":      {"list_dotnet_components", "remove_dotnet_component"},
+		assets.PluginIDArchivePack:          {"file_archive", "file_archive_list", "file_archive_extract"},
+		assets.PluginIDMemoryDump:           {"run_target_toolkit"},
+		assets.PluginIDBytecodeLoader:       {"run_target_toolkit"},
+		assets.PluginIDShiroKey:             {"run_target_toolkit"},
+		assets.PluginIDPrivCore:             {"get_site_privilege_status", "elevate_site", "unelevate_site"},
+		assets.PluginIDDBManager:            {"db_list_connections", "db_inspect", "db_query", "db_execute"},
+		assets.PluginIDDBInspector:          {"db_inspect"},
 	}
 
 	sess := connectMCP(t, st.URL, issued.Token)
@@ -1267,8 +1273,8 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 54 {
-		t.Fatalf("total MCP tools = %d, want 54", got)
+	if got := len(mcpSrv.Tools()); got != 56 {
+		t.Fatalf("total MCP tools = %d, want 56", got)
 	}
 	if got := len(app.AllMCPPluginScopes()); got != 14 {
 		t.Fatalf("total MCP scopes = %d, want 14", got)

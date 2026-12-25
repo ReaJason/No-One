@@ -89,6 +89,7 @@ func (s *Server) Routes() []RouteSpec {
 
 		{Method: http.MethodGet, Path: "/api/javagen/status", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleJavaGenStatus},
 		{Method: http.MethodPut, Path: "/api/javagen/config", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"settings.javagen.update"}, Handler: s.handleUpdateJavaGenConfig},
+		{Method: http.MethodGet, Path: "/api/dotnetgen/catalog", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleDotNetGenCatalog},
 		{Method: http.MethodPost, Path: "/api/scripts/preview", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handlePreviewScript},
 		{Method: http.MethodPost, Path: "/api/scripts/file-to-memory", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleConvertFileToMemory},
 		{Method: http.MethodGet, Path: "/api/generator/history", Category: "sites", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListGeneratorHistory},
@@ -147,6 +148,9 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodPost, Path: "/api/sites/{id}/java-container", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"java.container.list"}, Handler: s.handleInspectJavaContainer},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/java-container/remove", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"java.container.remove"}, Handler: s.handleRemoveJavaComponent},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/java-container/history", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListJavaContainerHistory},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/dotnet-container", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"dotnet.container.list"}, Handler: s.handleInspectDotNetContainer},
+		{Method: http.MethodPost, Path: "/api/sites/{id}/dotnet-container/remove", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"dotnet.container.remove"}, Handler: s.handleRemoveDotNetComponent},
+		{Method: http.MethodGet, Path: "/api/sites/{id}/dotnet-container/history", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleListDotNetContainerHistory},
 		{Method: http.MethodGet, Path: "/api/sites/{id}/cache/summary", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetSiteCacheSummary},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/http-repeater", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"net.http_repeater"}, Handler: s.handleHTTPRepeater},
 		{Method: http.MethodPost, Path: "/api/sites/{id}/http-repeater/preview", Category: "diagnostics", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handlePreviewHTTPRepeater},

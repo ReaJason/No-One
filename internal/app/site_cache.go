@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"noone/internal/dotnetcontainer"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
@@ -99,6 +100,20 @@ func (s *Service) QueryJavaContainerHistory(ctx context.Context, siteID string, 
 		return nil, err
 	}
 	return s.store.QueryJavaContainerHistory(ctx, siteID, q)
+}
+
+func (s *Service) ListDotNetContainerHistory(ctx context.Context, siteID string, limit int) ([]store.DotNetContainerHistoryEntry, error) {
+	return s.QueryDotNetContainerHistory(ctx, siteID, store.DotNetContainerHistoryQuery{
+		Limit:        limit,
+		ResponseMode: store.DotNetContainerHistoryResponseAll,
+	})
+}
+
+func (s *Service) QueryDotNetContainerHistory(ctx context.Context, siteID string, q store.DotNetContainerHistoryQuery) ([]store.DotNetContainerHistoryEntry, error) {
+	if _, err := s.store.GetSite(ctx, siteID); err != nil {
+		return nil, err
+	}
+	return s.store.QueryDotNetContainerHistory(ctx, siteID, q)
 }
 
 func (s *Service) GetSitePluginsCache(ctx context.Context, siteID string, limit int) (*SitePluginsCacheResponse, error) {
@@ -363,6 +378,51 @@ func (s *Service) recordJavaContainerHistory(siteID, action, targetSummary strin
 	}
 	if _, err := s.store.AppendJavaContainerHistory(context.Background(), entry, store.DefaultJavaContainerHistoryLimit); err != nil {
 		log.Printf("recordJavaContainerHistory: persist history for site %s: %v", siteID, err)
+	}
+}
+
+func (s *Service) recordDotNetContainerHistory(siteID, action, targetSummary string, resp *dotnetcontainer.SnapshotResponse, opErr error) {
+	if siteID == "" {
+		return
+	}
+	if _, err := s.store.GetSite(context.Background(), siteID); err != nil {
+		return
+	}
+	entry := store.DotNetContainerHistoryEntry{
+		ID:            newID("dcnt"),
+		SiteID:        siteID,
+		CreatedAt:     time.Now().UTC().Format(time.RFC3339Nano),
+		Action:        action,
+		TargetSummary: targetSummary,
+	}
+	if resp != nil {
+		entry.ContainerType = resp.ContainerType
+		entry.ServerInfo = resp.ServerInfo
+		entry.TotalCount = resp.Summary.TotalCount
+		entry.HTTPModuleCount = resp.Summary.HTTPModuleCount
+		entry.HTTPHandlerCount = resp.Summary.HTTPHandlerCount
+		entry.HTTPHandlerFactoryCount = resp.Summary.HTTPHandlerFactoryCount
+		entry.MVCRouteCount = resp.Summary.MVCRouteCount
+		entry.MVCControllerCount = resp.Summary.MVCControllerCount
+		entry.MVCActionCount = resp.Summary.MVCActionCount
+		entry.MVCFilterCount = resp.Summary.MVCFilterCount
+		entry.VirtualPathProviderCount = resp.Summary.VirtualPathProviderCount
+		entry.MiddlewareCount = resp.Summary.MiddlewareCount
+		entry.EndpointCount = resp.Summary.EndpointCount
+		entry.StartupFilterCount = resp.Summary.StartupFilterCount
+		entry.SuspiciousCount = resp.Summary.SuspiciousCount
+		entry.DurationMS = resp.DurationMS
+		raw, err := json.Marshal(resp)
+		if err != nil {
+			log.Printf("recordDotNetContainerHistory: marshal response for site %s: %v", siteID, err)
+			return
+		}
+		entry.Response = raw
+	} else if opErr != nil {
+		entry.ErrorMessage = opErr.Error()
+	}
+	if _, err := s.store.AppendDotNetContainerHistory(context.Background(), entry, store.DefaultDotNetContainerHistoryLimit); err != nil {
+		log.Printf("recordDotNetContainerHistory: persist history for site %s: %v", siteID, err)
 	}
 }
 

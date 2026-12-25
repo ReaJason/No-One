@@ -549,7 +549,7 @@ public sealed class NoOneConnector
         if (op == "plugin_unload")
         {
             string pluginId = GetString(req, "plugin_id");
-            if (IsInternalPluginId(pluginId)) return Error("internal_plugin", "priv.core cannot be unloaded through generic plugin APIs");
+            if (IsInternalPluginId(pluginId)) return Error("internal_plugin", "internal plugin cannot be unloaded through generic plugin APIs");
             return Success(Map().A("unloaded", UnloadPlugins(pluginId)));
         }
         return Error("unknown_op", "unsupported");
@@ -902,7 +902,9 @@ public sealed class NoOneConnector
         string id = GetString(req, "plugin_id");
         string ver = GetString(req, "plugin_ver");
         if (IsInternalPluginId(id) && !GetBool(req, "internal", false))
-            return Error("internal_plugin", "priv.core cannot be loaded through generic plugin APIs");
+            return Error("internal_plugin", IsPrivilegeInternalPluginId(id)
+                ? "priv.core cannot be loaded through generic plugin APIs"
+                : "internal plugin cannot be loaded through generic plugin APIs");
         byte[] payload = GetBytes(req, "payload");
         if (IsValidId(id) && IsValidIdentifier(ver, 32) && payload != null && payload.Length > 0 && payload.Length <= MaxPayloadBytes)
         {
@@ -925,7 +927,7 @@ public sealed class NoOneConnector
         string id = GetString(req, "plugin_id");
         if (!IsValidId(id)) return Error("invalid_plugin_id", "invalid plugin_id");
         if (IsInternalPluginId(id) && !GetBool(req, "internal", false))
-            return Error("internal_plugin", "priv.core cannot be invoked through generic plugin APIs");
+            return Error("internal_plugin", "internal plugin cannot be invoked through generic plugin APIs");
         string ver = GetString(req, "plugin_ver");
         PluginEntry entry = LookupPlugin(id, ver);
         bool ephemeral = false;
@@ -957,7 +959,10 @@ public sealed class NoOneConnector
         Stopwatch sw = Stopwatch.StartNew();
         try
         {
-            if (!entry.Instance.Equals(new object[] { "exec", args, o })) return Error("abi_mismatch", "plugin rejected nested NTLV ABI");
+            object[] invocation = IsDotNetContainerInternalPluginId(id)
+                ? new object[] { "exec", args, o, _hostHook }
+                : new object[] { "exec", args, o };
+            if (!entry.Instance.Equals(invocation)) return Error("abi_mismatch", "plugin rejected nested NTLV ABI");
         }
         catch (Exception ex) { return Error("exec_failed", DescribeError(ex)); }
         finally { if (ephemeral) DisposeEntry(entry); }
@@ -1033,7 +1038,7 @@ public sealed class NoOneConnector
                 if (id == "*")
                 {
                     PluginEntry removed = _cache[key];
-                    if (removed != null && string.Equals(removed.Id, "priv.core", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (removed != null && IsInternalPluginId(removed.Id)) continue;
                     dispose.Add(removed);
                     RemoveEntry(key, removed);
                 }
@@ -1167,8 +1172,17 @@ public sealed class NoOneConnector
     private static bool IsValidId(string s) { return IsValidIdentifier(s, 64); }
     private static bool IsInternalPluginId(string id)
     {
+        return IsPrivilegeInternalPluginId(id) || IsDotNetContainerInternalPluginId(id);
+    }
+    private static bool IsPrivilegeInternalPluginId(string id)
+    {
         return string.Equals(id, "priv.core", StringComparison.OrdinalIgnoreCase)
             || (id != null && id.StartsWith("priv.core@", StringComparison.OrdinalIgnoreCase));
+    }
+    private static bool IsDotNetContainerInternalPluginId(string id)
+    {
+        return string.Equals(id, "dotnet.container", StringComparison.OrdinalIgnoreCase)
+            || (id != null && id.StartsWith("dotnet.container.", StringComparison.OrdinalIgnoreCase));
     }
     private static bool IsValidIdentifier(string s, int max)
     {

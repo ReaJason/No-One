@@ -10,21 +10,22 @@ import (
 var ErrUnsupportedRuntime = errors.New("unsupported runtime")
 
 const (
-	PluginIDDiagSysInfo    = "diag.sys_info"
-	PluginIDFsManager      = "fs.manager"
-	PluginIDCmdExec        = "cmd.exec"
-	PluginIDPortScan       = "net.port_scan"
-	PluginIDRecon          = "net.recon"
-	PluginIDProcNet        = "sys.proc_net"
-	PluginIDHttpRepeater   = "net.http_repeater"
-	PluginIDJavaContainer  = "java.container"
-	PluginIDArchivePack    = "archive.pack"
-	PluginIDMemoryDump     = "java.memory_dump"
-	PluginIDBytecodeLoader = "java.bytecode"
-	PluginIDShiroKey       = "java.shiro_key"
-	PluginIDPrivCore       = "priv.core"
-	PluginIDDBManager      = "db.manager"
-	PluginIDDBInspector    = "db.inspector"
+	PluginIDDiagSysInfo     = "diag.sys_info"
+	PluginIDFsManager       = "fs.manager"
+	PluginIDCmdExec         = "cmd.exec"
+	PluginIDPortScan        = "net.port_scan"
+	PluginIDRecon           = "net.recon"
+	PluginIDProcNet         = "sys.proc_net"
+	PluginIDHttpRepeater    = "net.http_repeater"
+	PluginIDJavaContainer   = "java.container"
+	PluginIDDotNetContainer = "dotnet.container"
+	PluginIDArchivePack     = "archive.pack"
+	PluginIDMemoryDump      = "java.memory_dump"
+	PluginIDBytecodeLoader  = "java.bytecode"
+	PluginIDShiroKey        = "java.shiro_key"
+	PluginIDPrivCore        = "priv.core"
+	PluginIDDBManager       = "db.manager"
+	PluginIDDBInspector     = "db.inspector"
 )
 
 const (
@@ -302,6 +303,16 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "java5-spring-webflux", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"spring_webflux"}, DistPath: "dist/plugins/SpringWebFluxContainerPlugin.class", SourcePath: "plugins/java_container/java/SpringWebFluxContainerPlugin.java", BytecodeMajor: 49},
 	{VariantID: "java5-netty", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"netty"}, DistPath: "dist/plugins/NettyContainerPlugin.class", SourcePath: "plugins/java_container/java/NettyContainerPlugin.java", BytecodeMajor: 49},
 	{VariantID: "java5-agent", PluginID: PluginIDJavaContainer, Runtime: "java", JavaContainers: []string{"agent"}, DistPath: "dist/plugins/JavaAgentContainerPlugin.class", SourcePath: "plugins/java_container/java/JavaAgentContainerPlugin.java", BytecodeMajor: 49},
+
+	// ==================== dotnet.container (internal runtime inspection layers) ====================
+	{VariantID: "net35-universal", PluginID: "dotnet.container.probe", Runtime: "dotnet", DistPath: "dist/plugins/DotNetContainerProbePlugin.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerProbePlugin.cs", Entry: "DotNetContainerProbePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: "dotnet.container.probe", Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetContainerProbePlugin_net8.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerProbePlugin.cs", Entry: "DotNetContainerProbePlugin"},
+	{VariantID: "net35-universal", PluginID: "dotnet.container.aspnet_framework", Runtime: "dotnet", DistPath: "dist/plugins/DotNetContainerAspNetFrameworkPlugin.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPlugin.cs", Entry: "DotNetContainerAspNetFrameworkPlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: "dotnet.container.aspnet_framework", Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetContainerAspNetFrameworkPlugin_net8.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerAspNetFrameworkPlugin.cs", Entry: "DotNetContainerAspNetFrameworkPlugin"},
+	{VariantID: "net35-universal", PluginID: "dotnet.container.mvc", Runtime: "dotnet", DistPath: "dist/plugins/DotNetContainerMvcPlugin.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerMvcPlugin.cs", Entry: "DotNetContainerMvcPlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: "dotnet.container.mvc", Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetContainerMvcPlugin_net8.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerMvcPlugin.cs", Entry: "DotNetContainerMvcPlugin"},
+	{VariantID: "net35-universal", PluginID: "dotnet.container.aspnet_core", Runtime: "dotnet", DistPath: "dist/plugins/DotNetContainerAspNetCorePlugin.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.cs", Entry: "DotNetContainerAspNetCorePlugin", Baseline: true},
+	{VariantID: "net8-universal", PluginID: "dotnet.container.aspnet_core", Runtime: "dotnet", MinMajor: 8, RequireCore: true, DistPath: "dist/plugins/DotNetContainerAspNetCorePlugin_net8.dll", SourcePath: "plugins/dotnet_container/dotnet/DotNetContainerAspNetCorePlugin.cs", Entry: "DotNetContainerAspNetCorePlugin"},
 
 	// ==================== archive.pack ====================
 	{VariantID: "java5-universal", PluginID: PluginIDArchivePack, Runtime: "java", DistPath: "dist/plugins/ArchivePackPlugin.class", SourcePath: "plugins/archive_pack/java/ArchivePackPlugin.java", BytecodeMajor: 49, Baseline: true},

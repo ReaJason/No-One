@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -103,12 +104,20 @@ func TestBuiltinPluginsCoveredByFullPluginIntegrationSuites(t *testing.T) {
 			}
 			supportedIDs := sortedMapKeys(supported)
 			expectedPluginIDs := make([]string, 0, len(supportedIDs))
+			internalDotNetPluginIDs := make([]string, 0)
 			for _, pluginID := range supportedIDs {
 				if matrix.targetOS != "" && !pluginVariantsSupportOS(supported[pluginID], matrix.targetOS) {
 					assertWindowsOnlyPluginSuiteCoverage(t, root, matrix.runtime, pluginID)
 					continue
 				}
+				if isInternalDotNetContainerPlugin(pluginID) {
+					internalDotNetPluginIDs = append(internalDotNetPluginIDs, pluginID)
+					continue
+				}
 				expectedPluginIDs = append(expectedPluginIDs, pluginID)
+			}
+			if matrix.runtime == "dotnet" {
+				assertDotNetContainerPluginSuiteCoverage(t, root, internalDotNetPluginIDs)
 			}
 
 			// 1. Every expectedPluginVariants map covers every builtin plugin for this runtime with a valid variant ID.
@@ -171,6 +180,36 @@ func TestBuiltinPluginsCoveredByFullPluginIntegrationSuites(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func assertDotNetContainerPluginSuiteCoverage(t *testing.T, root string, pluginIDs []string) {
+	t.Helper()
+	rel := "tests/integration/dotnet_container_integration_test.go"
+	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	text := string(raw)
+	for _, pluginID := range pluginIDs {
+		constName := map[string]string{
+			"dotnet.container.probe":            "InternalProbePluginID",
+			"dotnet.container.aspnet_framework": "InternalAspNetFrameworkID",
+			"dotnet.container.mvc":              "InternalMVCID",
+			"dotnet.container.aspnet_core":      "InternalAspNetCoreID",
+		}[pluginID]
+		if constName == "" {
+			t.Errorf("internal .NET container plugin %q has no integration coverage mapping", pluginID)
+			continue
+		}
+		if !strings.Contains(text, "dotnetcontainer."+constName) {
+			t.Errorf("%s does not reference dotnetcontainer.%s for internal plugin %q", rel, constName, pluginID)
+		}
+	}
+	for _, symbol := range []string{"InspectDotNetContainer", "RemoveDotNetComponent"} {
+		if !strings.Contains(text, symbol) {
+			t.Errorf("%s does not exercise %s for dotnet.container", rel, symbol)
+		}
 	}
 }
 

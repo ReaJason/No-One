@@ -254,6 +254,30 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"context_path":{"type":"string"},"type":{"type":"string","enum":["servlet","filter","listener","valve","customizer","websocket","interceptor","controller","webflux_filter","webflux_handler_method","webflux_handler_function","netty_handler","agent"]},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"force":{"type":"boolean"}}}`,
 		},
 		{
+			PluginID: "dotnet.container.probe", Version: "1.0.0",
+			RiskLevel: "read_only", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"dotnet"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["probe","list"]}}}`,
+		},
+		{
+			PluginID: "dotnet.container.aspnet_framework", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"dotnet"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"application_path":{"type":"string"},"type":{"type":"string"},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"url_pattern":{"type":"string"},"route_pattern":{"type":"string"},"force":{"type":"boolean"}}}`,
+		},
+		{
+			PluginID: "dotnet.container.mvc", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"dotnet"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"application_path":{"type":"string"},"type":{"type":"string"},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"url_pattern":{"type":"string"},"route_pattern":{"type":"string"},"force":{"type":"boolean"}}}`,
+		},
+		{
+			PluginID: "dotnet.container.aspnet_core", Version: "1.0.0",
+			RiskLevel: "critical", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"dotnet"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["list","remove"]},"application_path":{"type":"string"},"type":{"type":"string"},"scope":{"type":"string"},"name":{"type":"string"},"class_name":{"type":"string"},"url_pattern":{"type":"string"},"route_pattern":{"type":"string"},"force":{"type":"boolean"}}}`,
+		},
+		{
 			PluginID: "archive.pack", Version: "1.1.0",
 			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java", "php", "dotnet", "nodejs"},

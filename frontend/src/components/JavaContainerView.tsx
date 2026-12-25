@@ -13,7 +13,6 @@ import {
   Alert02Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
-  Copy01Icon,
   Database01Icon,
   Delete02Icon,
   RefreshIcon,
@@ -22,6 +21,10 @@ import {
 import { cn } from 'cn';
 
 import { api, classifyError, type AppError } from '@/api';
+import {
+  ContainerDetailList,
+  ContainerDetailRow,
+} from '@/components/container/ContainerInspectorShared';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
@@ -997,7 +1000,7 @@ export function JavaContainerView({
             </div>
 
             <ScrollArea className="min-h-0 flex-1" viewportClassName="flex flex-col gap-2 p-4">
-              <DetailRow
+              <ContainerDetailRow
                 label={t('jc.detail_class_name')}
                 value={selectedComp.class_name || t('jc.detail_none')}
                 onCopy={
@@ -1008,41 +1011,44 @@ export function JavaContainerView({
                 copyLabel={t('jc.copy')}
               />
               {selectedComp.instance_class && (
-                <DetailRow
+                <ContainerDetailRow
                   label={t('jc.detail_instance_class')}
                   value={selectedComp.instance_class}
                   onCopy={() => void handleCopy(selectedComp.instance_class || '')}
                   copyLabel={t('jc.copy')}
                 />
               )}
-              <DetailRow label={t('jc.detail_context')} value={selectedComp.context_path} />
-              <DetailRow label={t('jc.detail_scope')} value={selectedComp.scope} />
-              <DetailRow label={t('jc.detail_order')} value={String(selectedComp.order)} />
-              <DetailRow
+              <ContainerDetailRow
+                label={t('jc.detail_context')}
+                value={selectedComp.context_path}
+              />
+              <ContainerDetailRow label={t('jc.detail_scope')} value={selectedComp.scope} />
+              <ContainerDetailRow label={t('jc.detail_order')} value={String(selectedComp.order)} />
+              <ContainerDetailRow
                 label={t('jc.detail_class_on_disk')}
                 value={selectedComp.class_on_disk ? t('jc.detail_yes') : t('jc.detail_no')}
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('jc.detail_declared')}
                 value={selectedComp.declared ? t('jc.detail_yes') : t('jc.detail_no')}
               />
               {selectedComp.listener_kind && (
-                <DetailRow
+                <ContainerDetailRow
                   label={t('jc.detail_listener_kind')}
                   value={selectedComp.listener_kind}
                 />
               )}
               {selectedComp.type === 'servlet' && (
-                <DetailRow
+                <ContainerDetailRow
                   label={t('jc.detail_load_on_startup')}
                   value={String(selectedComp.load_on_startup)}
                 />
               )}
-              <DetailRow
+              <ContainerDetailRow
                 label={t('jc.detail_async')}
                 value={selectedComp.async_supported ? t('jc.detail_yes') : t('jc.detail_no')}
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('jc.detail_class_loader')}
                 value={selectedComp.class_loader || t('jc.detail_none')}
                 onCopy={
@@ -1052,7 +1058,7 @@ export function JavaContainerView({
                 }
                 copyLabel={t('jc.copy')}
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('jc.detail_code_source')}
                 value={selectedComp.code_source || t('jc.detail_none')}
                 onCopy={
@@ -1064,7 +1070,7 @@ export function JavaContainerView({
               />
 
               {selectedComp.class_sha256 && (
-                <DetailRow
+                <ContainerDetailRow
                   label={t('jc.detail_class_sha256')}
                   value={selectedComp.class_sha256}
                   onCopy={() => void handleCopy(selectedComp.class_sha256 || '')}
@@ -1072,38 +1078,38 @@ export function JavaContainerView({
                 />
               )}
               {(selectedComp.class_size ?? 0) > 0 && (
-                <DetailRow
+                <ContainerDetailRow
                   label={t('jc.detail_class_size')}
                   value={`${selectedComp.class_size} B`}
                 />
               )}
               {(selectedComp.class_major_version ?? 0) > 0 && (
-                <DetailRow
+                <ContainerDetailRow
                   label={t('jc.detail_class_major_version')}
                   value={String(selectedComp.class_major_version)}
                 />
               )}
 
               {(selectedComp.url_patterns?.length ?? 0) > 0 && (
-                <DetailList
+                <ContainerDetailList
                   label={t('jc.detail_url_patterns')}
                   items={selectedComp.url_patterns ?? []}
                 />
               )}
               {(selectedComp.servlet_names?.length ?? 0) > 0 && (
-                <DetailList
+                <ContainerDetailList
                   label={t('jc.detail_servlet_names')}
                   items={selectedComp.servlet_names ?? []}
                 />
               )}
               {(selectedComp.dispatchers?.length ?? 0) > 0 && (
-                <DetailList
+                <ContainerDetailList
                   label={t('jc.detail_dispatchers')}
                   items={selectedComp.dispatchers ?? []}
                 />
               )}
               {(selectedComp.interfaces?.length ?? 0) > 0 && (
-                <DetailList
+                <ContainerDetailList
                   label={t('jc.detail_interfaces')}
                   items={selectedComp.interfaces ?? []}
                 />
@@ -1473,48 +1479,3 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
     </TableRow>
   );
 });
-
-function DetailRow({
-  label,
-  value,
-  onCopy,
-  copyLabel,
-}: {
-  label: string;
-  value: string;
-  onCopy?: () => void;
-  copyLabel?: string;
-}) {
-  return (
-    <div className="flex flex-col gap-1 border-b border-border/60 pb-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        {onCopy && (
-          <Button size="icon-sm" variant="ghost" aria-label={copyLabel} onClick={onCopy}>
-            <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3" />
-          </Button>
-        )}
-      </div>
-      <span className="select-text break-all font-mono text-xs text-foreground">{value}</span>
-    </div>
-  );
-}
-
-function DetailList({ label, items }: { label: string; items: string[] }) {
-  return (
-    <div className="flex flex-col gap-1 border-b border-border/60 pb-2">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <div className="flex flex-wrap gap-1">
-        {items.map((item) => (
-          <Badge
-            key={item}
-            variant="outline"
-            className="h-auto min-h-5 max-w-full py-1 font-mono text-xs whitespace-normal break-all select-text"
-          >
-            {item}
-          </Badge>
-        ))}
-      </div>
-    </div>
-  );
-}

@@ -34,6 +34,7 @@ export interface SiteConfigModalProps {
   defaultTrafficProfile?: TrafficProfile;
   hideTrafficProfileSelector?: boolean;
   defaultConnectionPatch?: ConnectionPatch;
+  defaultDraftId?: string;
   onCreated?: (site: Site, options: { enterAfter: boolean }) => Promise<void> | void;
   onUpdated?: (site: Site, options?: { skipAutoProbe?: boolean }) => Promise<void> | void;
   onOpenTrafficProfilesLibrary?: () => void;
@@ -60,6 +61,7 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     runtime: form.runtime,
     setRuntime: form.setRuntime,
     defaultRuntime,
+    defaultDraftId: props.defaultDraftId,
     headerRows: form.headerRows,
     queryParamRows: form.queryParamRows,
     trafficProfileJSON: form.trafficProfileJSON,
@@ -340,6 +342,13 @@ export function useSiteConfigController(props: SiteConfigModalProps) {
     isJavaOptsDirty: preview.isJavaOptsDirty,
     generatedJavaOptsKey: preview.generatedJavaOptsKey,
     setGeneratedJavaOptsKey: preview.setGeneratedJavaOptsKey,
+    dotnetGenMode: preview.dotnetGenMode,
+    setDotnetGenMode: preview.setDotnetGenMode,
+    dotnetOpts: preview.dotnetOpts,
+    setDotnetOpts: preview.setDotnetOpts,
+    isDotNetOptsDirty: preview.isDotNetOptsDirty,
+    generatedDotNetOptsKey: preview.generatedDotNetOptsKey,
+    setGeneratedDotNetOptsKey: preview.setGeneratedDotNetOptsKey,
     isBuiltinDirty: preview.isBuiltinDirty,
     generatedBuiltinKey: preview.generatedBuiltinKey,
     setGeneratedBuiltinKey: preview.setGeneratedBuiltinKey,

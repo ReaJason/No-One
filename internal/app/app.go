@@ -38,6 +38,7 @@ import (
 	"noone/internal/comm/tunnel"
 	"noone/internal/dbmanager"
 	"noone/internal/diag"
+	"noone/internal/dotnetcontainer"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
 	"noone/internal/javaclass"
@@ -60,8 +61,10 @@ const (
 	ScopePortScan           = "port:scan"
 	ScopeProcNet            = "proc:read"
 	ScopeHTTPRepeater       = "http:send"
-	ScopeJavaContainerRead  = "container:read"
-	ScopeJavaContainerWrite = "container:manage"
+	ScopeContainerRead      = "container:read"
+	ScopeContainerManage    = "container:manage"
+	ScopeJavaContainerRead  = ScopeContainerRead
+	ScopeJavaContainerWrite = ScopeContainerManage
 	ScopeFileRead           = "file:read"
 	ScopeFileWrite          = "file:write"
 	ScopeCmdExec            = "cmd:exec"
@@ -303,17 +306,20 @@ func (s *Service) deleteDraftPSK(draftID string) {
 	s.mu.Unlock()
 }
 
-type cachedJavaPluginPayload struct {
+type cachedPluginPayload struct {
 	variantID string
 	payload   []byte
 }
 
 type cachedPluginClient struct {
-	keyHash             string
-	ep                  string
-	javaPayloads        map[string]cachedJavaPluginPayload
-	probedJavaContainer string
-	probedJavaLayers    []string
+	keyHash               string
+	ep                    string
+	javaPayloads          map[string]cachedPluginPayload
+	probedJavaContainer   string
+	probedJavaLayers      []string
+	dotnetPayloads        map[string]cachedPluginPayload
+	probedDotNetContainer string
+	probedDotNetLayers    []string
 }
 
 const ArchivePackPluginVer = "1.1.0"
@@ -340,6 +346,12 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		return httprepeater.PluginVer, nil
 	case javacontainer.PluginID:
 		return javacontainer.PluginVer, nil
+	case dotnetcontainer.PluginID,
+		dotnetcontainer.InternalProbePluginID,
+		dotnetcontainer.InternalAspNetFrameworkID,
+		dotnetcontainer.InternalMVCID,
+		dotnetcontainer.InternalAspNetCoreID:
+		return dotnetcontainer.PluginVer, nil
 	case assets.PluginIDArchivePack:
 		return ArchivePackPluginVer, nil
 	case assets.PluginIDMemoryDump, assets.PluginIDBytecodeLoader, assets.PluginIDShiroKey:
@@ -554,19 +566,19 @@ func (s *Service) resolveBuiltinPluginArtifact(ctx context.Context, site *store.
 		cur = &cachedPluginClient{
 			keyHash:      kh,
 			ep:           site.Endpoint,
-			javaPayloads: make(map[string]cachedJavaPluginPayload),
+			javaPayloads: make(map[string]cachedPluginPayload),
 		}
 		s.pluginClients[site.ID] = cur
 	}
 	if cur.javaPayloads == nil {
-		cur.javaPayloads = make(map[string]cachedJavaPluginPayload)
+		cur.javaPayloads = make(map[string]cachedPluginPayload)
 	}
 	if existing, ok := cur.javaPayloads[pluginID]; ok && existing.variantID == variantID && len(existing.payload) > 0 {
 		out := append([]byte(nil), existing.payload...)
 		s.mu.Unlock()
 		return out, entry, pluginVer, variantID, nil
 	}
-	cur.javaPayloads[pluginID] = cachedJavaPluginPayload{
+	cur.javaPayloads[pluginID] = cachedPluginPayload{
 		variantID: variantID,
 		payload:   append([]byte(nil), renamed...),
 	}
@@ -601,19 +613,19 @@ func (s *Service) resolveJavaContainerVariantPayload(site *store.Site, keys enve
 		cur = &cachedPluginClient{
 			keyHash:      kh,
 			ep:           site.Endpoint,
-			javaPayloads: make(map[string]cachedJavaPluginPayload),
+			javaPayloads: make(map[string]cachedPluginPayload),
 		}
 		s.pluginClients[site.ID] = cur
 	}
 	if cur.javaPayloads == nil {
-		cur.javaPayloads = make(map[string]cachedJavaPluginPayload)
+		cur.javaPayloads = make(map[string]cachedPluginPayload)
 	}
 	if existing, ok := cur.javaPayloads[cacheSlotID]; ok && existing.variantID == variantID && len(existing.payload) > 0 {
 		out := append([]byte(nil), existing.payload...)
 		s.mu.Unlock()
 		return out, resolved.Spec.Entry, nil
 	}
-	cur.javaPayloads[cacheSlotID] = cachedJavaPluginPayload{
+	cur.javaPayloads[cacheSlotID] = cachedPluginPayload{
 		variantID: variantID,
 		payload:   append([]byte(nil), renamed...),
 	}
@@ -2249,6 +2261,7 @@ type DownloadedArtifact struct {
 	Filename    string `json:"filename"`
 	ContentType string `json:"content_type"`
 	Encoding    string `json:"encoding"`
+	Content     string `json:"content"`
 	LocalPath   string `json:"local_path"`
 	SizeBytes   int    `json:"size_bytes"`
 	SHA256      string `json:"sha256"`
@@ -2441,6 +2454,7 @@ func writeGeneratedArtifactsToWorkspace(scriptsDir, siteID, saveAs string, gen *
 				Filename:    item.filename,
 				ContentType: item.meta.ContentType,
 				Encoding:    item.meta.Encoding,
+				Content:     item.meta.Content,
 				LocalPath:   safeDest,
 				SizeBytes:   len(item.data),
 				SHA256:      item.meta.SHA256,
@@ -2463,6 +2477,7 @@ func writeGeneratedArtifactsToWorkspace(scriptsDir, siteID, saveAs string, gen *
 				Filename:    item.filename,
 				ContentType: item.meta.ContentType,
 				Encoding:    item.meta.Encoding,
+				Content:     item.meta.Content,
 				LocalPath:   safeDest,
 				SizeBytes:   len(item.data),
 				SHA256:      item.meta.SHA256,
@@ -2511,6 +2526,7 @@ func writeGeneratedArtifactsToWorkspace(scriptsDir, siteID, saveAs string, gen *
 			Filename:    item.filename,
 			ContentType: item.meta.ContentType,
 			Encoding:    item.meta.Encoding,
+			Content:     item.meta.Content,
 			LocalPath:   destPaths[i],
 			SizeBytes:   len(item.data),
 			SHA256:      item.meta.SHA256,
@@ -6068,6 +6084,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{procnet.PluginID, procnet.PluginVer, "Process list and network port collection with PID correlation and gzip transport across all 5 runtimes"},
 		{httprepeater.PluginID, httprepeater.PluginVer, "HTTP/HTTPS request builder and repeater executing from target host across all 5 runtimes"},
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
+		{dotnetcontainer.PluginID, dotnetcontainer.PluginVer, "Layered .NET IIS, ASP.NET Core, and MVC container component inspector and runtime remover"},
 		{assets.PluginIDArchivePack, ArchivePackPluginVer, "Compress, list, and safely extract ZIP archives across Java, PHP, .NET, and Node.js"},
 		{assets.PluginIDMemoryDump, "1.0.0", "Dump the Java heap to an hprof file on the target host using HotSpotDiagnosticMXBean"},
 		{assets.PluginIDBytecodeLoader, "1.0.0", "Load supplied class bytecode and invoke a method, returning the result or exception"},
@@ -6076,6 +6093,18 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{dbmanager.InspectorPluginID, dbmanager.InspectorPluginVer, "Cross-language site database discovery for pools, framework configs, environment credentials, JDBC drivers, and local database files"},
 	}
 	for _, sp := range specs {
+		if sp.id == dotnetcontainer.PluginID {
+			supported := strings.EqualFold(site.Runtime, "dotnet")
+			builtins = append(builtins, BuiltinPluginDescriptor{
+				PluginID:    sp.id,
+				PluginVer:   sp.ver,
+				Category:    BuiltinPluginCategory(sp.id),
+				Description: sp.desc,
+				Supported:   supported,
+				Loaded:      supported,
+			})
+			continue
+		}
 		resolvedArt, aerr := assets.ResolvePluginArtifact(sp.id, target)
 		if aerr != nil && !errors.Is(aerr, assets.ErrUnsupportedRuntime) {
 			s.logActivity(ctx, actor, "plugin.list", site.ID, "", "allow", errorCodeOf(aerr))
@@ -6104,7 +6133,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 	var hiddenBytes int64
 	plugins := make([]session.CachedPluginInfo, 0, len(resp.Plugins))
 	for _, plugin := range resp.Plugins {
-		if privilege.IsInternalPluginID(plugin.PluginID) || javacontainer.IsInternalPluginID(plugin.PluginID) {
+		if privilege.IsInternalPluginID(plugin.PluginID) || javacontainer.IsInternalPluginID(plugin.PluginID) || dotnetcontainer.IsInternalPluginID(plugin.PluginID) {
 			hiddenCount++
 			hiddenBytes += plugin.SizeBytes
 			continue
@@ -6146,6 +6175,20 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 	if javacontainer.IsInternalPluginID(bid) || javacontainer.IsInternalPluginID(pid) {
 		err := fmt.Errorf("%w: internal java.container layer plugin cannot be loaded directly", ErrInvalidInput)
 		s.logActivity(ctx, actor, "plugin.load", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	if dotnetcontainer.IsInternalPluginID(bid) || dotnetcontainer.IsInternalPluginID(pid) {
+		err := fmt.Errorf("%w: internal dotnet.container layer plugin cannot be loaded directly", ErrInvalidInput)
+		targetID := pid
+		if targetID == "" {
+			targetID = bid
+		}
+		s.logActivity(ctx, actor, "plugin.load", siteID, targetID, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	if bid == dotnetcontainer.PluginID || pid == dotnetcontainer.PluginID {
+		err := fmt.Errorf("%w: dotnet.container uses the dedicated .NET container API", ErrInvalidInput)
+		s.logActivity(ctx, actor, "plugin.load", siteID, dotnetcontainer.PluginID, "deny", errorCodeOf(err))
 		return nil, err
 	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
@@ -6247,6 +6290,16 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err))
 		return nil, err
 	}
+	if dotnetcontainer.IsInternalPluginID(pid) {
+		err := fmt.Errorf("%w: internal dotnet.container layer plugin cannot be unloaded directly", ErrInvalidInput)
+		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	if pid == dotnetcontainer.PluginID {
+		err := fmt.Errorf("%w: dotnet.container uses the dedicated .NET container API", ErrInvalidInput)
+		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err), &store.ActivityDetails{
@@ -6277,12 +6330,20 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 				_, _ = pc.PluginUnload(reqCtx, auxID)
 			}
 		}
+		if pid == "*" {
+			for _, auxID := range dotnetcontainer.AllInternalPluginIDs {
+				_, _ = pc.PluginUnload(reqCtx, auxID)
+			}
+		}
 		s.mu.Lock()
 		if cached := s.pluginClients[site.ID]; cached != nil {
 			if pid == "*" {
 				clear(cached.javaPayloads)
 				cached.probedJavaContainer = ""
 				cached.probedJavaLayers = nil
+				clear(cached.dotnetPayloads)
+				cached.probedDotNetContainer = ""
+				cached.probedDotNetLayers = nil
 			} else {
 				delete(cached.javaPayloads, pid)
 				if pid == javacontainer.PluginID {
@@ -6332,6 +6393,11 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 			s.logActivity(ctx, actor, "plugin.exec", siteID, bid, "deny", errorCodeOf(err))
 			return nil, err
 		}
+		if dotnetcontainer.IsInternalPluginID(bid) || bid == dotnetcontainer.PluginID {
+			err := fmt.Errorf("%w: dotnet.container plugins cannot be executed through the generic plugin API", ErrInvalidInput)
+			s.logActivity(ctx, actor, "plugin.exec", siteID, bid, "deny", errorCodeOf(err))
+			return nil, err
+		}
 		if pid == "" {
 			pid = bid
 		} else if pid != bid {
@@ -6348,6 +6414,11 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	}
 	if javacontainer.IsInternalPluginID(pid) {
 		err := fmt.Errorf("%w: internal java.container layer plugin cannot be executed directly", ErrInvalidInput)
+		s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	if dotnetcontainer.IsInternalPluginID(pid) || pid == dotnetcontainer.PluginID {
+		err := fmt.Errorf("%w: dotnet.container plugins cannot be executed through the generic plugin API", ErrInvalidInput)
 		s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err))
 		return nil, err
 	}
@@ -7164,6 +7235,12 @@ func errorCodeOf(err error) string {
 	}
 	if jce, ok := errors.AsType[*javacontainer.Error](err); ok {
 		if code := strings.TrimSpace(jce.Code); code != "" {
+			return code
+		}
+		return "error"
+	}
+	if dce, ok := errors.AsType[*dotnetcontainer.Error](err); ok {
+		if code := strings.TrimSpace(dce.Code); code != "" {
 			return code
 		}
 		return "error"

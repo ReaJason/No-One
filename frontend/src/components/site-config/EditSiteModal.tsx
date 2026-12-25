@@ -519,9 +519,42 @@ export const EditSiteModal: React.FC<SiteConfigModalProps> = (props) => {
                       c.scriptProfile,
                       null,
                       undefined,
-                      ver
+                      ver,
+                      null
                     );
                   }}
+                  dotnetGenMode={c.dotnetGenMode}
+                  dotnetOpts={c.dotnetOpts}
+                  isDotNetOptsDirty={c.isDotNetOptsDirty}
+                  hasGeneratedDotNetOpts={c.generatedDotNetOptsKey !== null}
+                  onChangeDotNetMode={(nextMode) => {
+                    c.setDotnetGenMode(nextMode);
+                    c.setGeneratedDotNetOptsKey(null);
+                    c.setScript(null);
+                    if (nextMode === 'builtin') {
+                      void c.refreshPreviewForRuntime(
+                        'dotnet',
+                        false,
+                        c.scriptProfile,
+                        null,
+                        undefined,
+                        c.dotnetTargetVersion,
+                        null
+                      );
+                    }
+                  }}
+                  onChangeDotNetOpts={c.setDotnetOpts}
+                  onGenerateDotNetArtifact={() =>
+                    void c.refreshPreviewForRuntime(
+                      'dotnet',
+                      false,
+                      undefined,
+                      null,
+                      undefined,
+                      undefined,
+                      c.dotnetOpts
+                    )
+                  }
                   guideTab={c.guideTab}
                   onGuideTabChange={c.setGuideTab}
                   rotatingKey={c.rotatingKey}

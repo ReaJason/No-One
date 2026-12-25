@@ -11,8 +11,17 @@ type BuildResult struct {
 	DeployGuide     string
 	RollbackGuide   string
 	SHA256          string
+	Artifacts       []Artifact
 	TrafficProfile  *traffic.TrafficProfile
 	ConnectionPatch *ConnectionPatch
+}
+
+type Artifact struct {
+	Filename    string
+	ContentType string
+	Encoding    string
+	Content     string
+	SHA256      string
 }
 
 type ConnectionPatch struct {

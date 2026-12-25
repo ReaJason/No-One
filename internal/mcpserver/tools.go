@@ -20,6 +20,7 @@ import (
 	"noone/internal/cmdexec"
 	"noone/internal/comm/traffic"
 	"noone/internal/dbmanager"
+	"noone/internal/dotnetcontainer"
 	"noone/internal/fsmanager"
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
@@ -107,6 +108,7 @@ func (s *Server) toolsForOpsec(opsecEnabled bool) []ToolSpec {
 	specs = append(specs, s.procNetTools()...)
 	specs = append(specs, s.httpRepeaterTools()...)
 	specs = append(specs, s.javaContainerTools()...)
+	specs = append(specs, s.dotnetContainerTools()...)
 	specs = append(specs, s.targetToolkitTools()...)
 	specs = append(specs, s.fileReadTools()...)
 	specs = append(specs, s.fileWriteTools()...)
@@ -195,7 +197,7 @@ type downloadScriptArgs struct {
 	SaveAs           string                   `json:"save_as,omitempty" jsonschema:"Optional relative path inside workspace downloads/scripts directory (defaults to <site_id>/<filename>)"`
 	Profile          string                   `json:"profile,omitempty" jsonschema:"Optional deployment profile ID"`
 	JavaOptions      *javagen.JavaOptions     `json:"java_options,omitempty" jsonschema:"Optional advanced Java generation options (container, component, server_version, target_jdk, debug, by_pass_java_module, shrink, lambda_suffix, static_initialize, injector_helper_class_name, obfuscation, obfuscation_scope, packer, url_pattern, class_name, traffic_match, traffic_profile, probe ({enabled, method: ResponseBody|ResponseHeader, resp_header_name})); components include javax and Jakarta variants (e.g. Filter/JakartaFilter, Valve/JakartaValve, Listener/JakartaListener, Servlet/JakartaServlet, Interceptor/JakartaInterceptor, ControllerHandler/JakartaControllerHandler, RawWebSocket/JakartaRawWebSocket), agent injectors, Jetty Customizer, and Spring WebFlux WebFilter/NettyHandler/HandlerMethod/HandlerFunction"`
-	DotNetOptions    *scriptgen.DotNetOptions `json:"dotnet_options,omitempty" jsonschema:"Optional .NET target version options ({target_version: net35 | net45 | net8})"`
+	DotNetOptions    *scriptgen.DotNetOptions `json:"dotnet_options,omitempty" jsonschema:"Optional .NET options. Builtin mode accepts target_version. Advanced mode accepts mode, container, component, target_version, async, url_pattern, route_pattern, http_methods, action_name, namespace, class_name, and assembly_name"`
 	TrafficProfile   *traffic.TrafficProfile  `json:"traffic_profile,omitempty" jsonschema:"Optional explicit target HTTP traffic profile for script compilation without mutating the site active profile"`
 	TrafficProfileID string                   `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
 	IncludeContent   bool                     `json:"include_content,omitempty" jsonschema:"If true, also include the full script text in the tool response (default false; script is always written to local_path)"`
@@ -698,6 +700,7 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 					"local_path":             dl.LocalPath,
 					"size_bytes":             dl.SizeBytes,
 					"sha256":                 dl.Script.SHA256,
+					"site_base_id_hex":       dl.Script.SiteBaseIDHex,
 					"target_tier":            dl.Script.TargetTier,
 					"preferred_cipher_suite": dl.Script.PreferredCipherSuite,
 					"deploy_guide":           dl.Script.DeployGuide,
@@ -716,7 +719,22 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 					}(),
 				}
 				if len(dl.Artifacts) > 0 {
-					out["artifacts"] = dl.Artifacts
+					artifacts := make([]map[string]any, len(dl.Artifacts))
+					for index, artifact := range dl.Artifacts {
+						item := map[string]any{
+							"filename":     artifact.Filename,
+							"content_type": artifact.ContentType,
+							"encoding":     artifact.Encoding,
+							"local_path":   artifact.LocalPath,
+							"size_bytes":   artifact.SizeBytes,
+							"sha256":       artifact.SHA256,
+						}
+						if args.IncludeContent {
+							item["content"] = artifact.Content
+						}
+						artifacts[index] = item
+					}
+					out["artifacts"] = artifacts
 				}
 				if dl.Script.ConnectorSHA256 != "" {
 					out["connector_sha256"] = dl.Script.ConnectorSHA256
@@ -1548,6 +1566,88 @@ func (s *Server) javaContainerTools() []ToolSpec {
 					Name:        args.Name,
 					ClassName:   args.ClassName,
 					Force:       args.Force,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
+type listDotNetComponentsArgs struct {
+	SiteID          string `json:"site_id" jsonschema:"Target .NET site ID (requires per-site container:read authorization)"`
+	ApplicationPath string `json:"application_path,omitempty" jsonschema:"Optional application path filter (defaults to '/')"`
+	ContainerType   string `json:"container_type,omitempty" jsonschema:"Optional detected host filter: iis_aspnet, aspnet_core, or unknown"`
+}
+
+type removeDotNetComponentArgs struct {
+	SiteID          string `json:"site_id" jsonschema:"Target .NET site ID (requires per-site container:manage authorization)"`
+	Type            string `json:"type" jsonschema:"Component type: http_module, http_handler, http_handler_factory, mvc_route, mvc_controller, mvc_action, mvc_filter, virtual_path_provider, middleware, endpoint, or startup_filter"`
+	ApplicationPath string `json:"application_path" jsonschema:"Application path (e.g. '/' or '/app')"`
+	Scope           string `json:"scope,omitempty" jsonschema:"Optional component scope such as application, host, pipeline, module, handler, route, controller, filter, middleware, endpoint, startup, or provider"`
+	Name            string `json:"name,omitempty" jsonschema:"Component name locator"`
+	ClassName       string `json:"class_name,omitempty" jsonschema:"Component class name locator"`
+	URLPattern      string `json:"url_pattern,omitempty" jsonschema:"URL pattern locator"`
+	RoutePattern    string `json:"route_pattern,omitempty" jsonschema:"Route pattern locator"`
+	Force           bool   `json:"force,omitempty" jsonschema:"Force removal when the component serves the active NoOne connector session (warning: disconnects the endpoint)"`
+}
+
+func (s *Server) dotnetContainerTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"list_dotnet_components",
+			"List active IIS / ASP.NET Framework and ASP.NET Core components through the split dotnet.container plugin (requires container:read authorization).",
+			"dotnet_container",
+			app.ScopeContainerRead,
+			[]string{"dotnet.container.list", "mcp.list_dotnet_components"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args listDotNetComponentsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "list_dotnet_components", args.SiteID, strings.TrimSpace(args.ApplicationPath), app.ScopeContainerRead); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.InspectDotNetContainer(ctx, actor, args.SiteID, dotnetcontainer.InspectRequest{
+					ApplicationPath: args.ApplicationPath,
+					ContainerType:   args.ContainerType,
+				})
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"remove_dotnet_component",
+			"Remove or disable a mutable runtime .NET container component through the split dotnet.container plugin (requires container:manage authorization).",
+			"dotnet_container",
+			app.ScopeContainerManage,
+			[]string{"dotnet.container.remove", "mcp.remove_dotnet_component"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args removeDotNetComponentArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				target := strings.TrimSpace(args.Type) + ":" + strings.TrimSpace(args.ApplicationPath) + ":" + strings.TrimSpace(args.Name+args.ClassName+args.RoutePattern+args.URLPattern)
+				if _, denied := s.authorizePluginTool(ctx, actor, "remove_dotnet_component", args.SiteID, target, app.ScopeContainerManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.RemoveDotNetComponent(ctx, actor, args.SiteID, dotnetcontainer.RemoveRequest{
+					Type:            args.Type,
+					ApplicationPath: args.ApplicationPath,
+					Scope:           args.Scope,
+					Name:            args.Name,
+					ClassName:       args.ClassName,
+					URLPattern:      args.URLPattern,
+					RoutePattern:    args.RoutePattern,
+					Force:           args.Force,
 				})
 				if err != nil {
 					if errors.Is(err, store.ErrNotFound) {

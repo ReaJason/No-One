@@ -4,46 +4,50 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"sort"
 	"strings"
 
+	"noone/internal/dotnetcontainer"
 	"noone/internal/store"
 )
 
 var highRiskActions = map[string]bool{
-	"file.write":               true,
-	"file.upload":              true,
-	"file.delete":              true,
-	"file.rename":              true,
-	"file.copy":                true,
-	"file.mkdir":               true,
-	"file.setattr":             true,
-	"file.archive":             true,
-	"file.archive.extract":     true,
-	"mcp.file_write":           true,
-	"mcp.file_upload":          true,
-	"mcp.file_delete":          true,
-	"mcp.file_copy":            true,
-	"mcp.file_archive":         true,
-	"mcp.file_archive_extract": true,
-	"mcp.exec_command":         true,
-	"mcp.send_http_request":    true,
-	"mcp.load_plugin":          true,
-	"mcp.unload_plugin":        true,
-	"mcp.exec_plugin":          true,
-	"cmd.exec":                 true,
-	"site.rotate_key":          true,
-	"site.share":               true,
-	"site.delete":              true,
-	"mcp_key.generate":         true,
-	"mcp_key.rotate":           true,
-	"mcp_key.enable":           true,
-	"mcp_key.disable":          true,
-	"mcp_site_perm.update":     true,
-	"mcp_site_perm.revoke":     true,
-	"plugin.load":              true,
-	"plugin.unload":            true,
-	"plugin.exec":              true,
+	"file.write":                  true,
+	"file.upload":                 true,
+	"file.delete":                 true,
+	"file.rename":                 true,
+	"file.copy":                   true,
+	"file.mkdir":                  true,
+	"file.setattr":                true,
+	"file.archive":                true,
+	"file.archive.extract":        true,
+	"mcp.file_write":              true,
+	"mcp.file_upload":             true,
+	"mcp.file_delete":             true,
+	"mcp.file_copy":               true,
+	"mcp.file_archive":            true,
+	"mcp.file_archive_extract":    true,
+	"mcp.exec_command":            true,
+	"mcp.send_http_request":       true,
+	"mcp.load_plugin":             true,
+	"mcp.unload_plugin":           true,
+	"mcp.exec_plugin":             true,
+	"cmd.exec":                    true,
+	"site.rotate_key":             true,
+	"site.share":                  true,
+	"site.delete":                 true,
+	"mcp_key.generate":            true,
+	"mcp_key.rotate":              true,
+	"mcp_key.enable":              true,
+	"mcp_key.disable":             true,
+	"mcp_site_perm.update":        true,
+	"mcp_site_perm.revoke":        true,
+	"plugin.load":                 true,
+	"plugin.unload":               true,
+	"plugin.exec":                 true,
+	"dotnet.container.remove":     true,
+	"mcp.remove_dotnet_component": true,
 }
 
 func IsHighRiskAction(action string) bool {
@@ -86,10 +90,14 @@ func errorResultDetails(err error) map[string]any {
 	if err == nil {
 		return nil
 	}
-	return map[string]any{
+	out := map[string]any{
 		"error_code":    errorCodeOf(err),
 		"error_message": summarizeText(err.Error(), 240),
 	}
+	if dce, ok := errors.AsType[*dotnetcontainer.Error](err); ok && strings.TrimSpace(dce.RollbackGuide) != "" {
+		out["rollback_guide"] = dce.RollbackGuide
+	}
+	return out
 }
 
 func (s *Service) buildActivityAuthScope(ctx context.Context, actor Actor, siteID, requiredScope string, effectiveRoots []string) *store.ActivityAuthScope {

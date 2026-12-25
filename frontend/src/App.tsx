@@ -396,6 +396,7 @@ function MainControlWindow({
   >(undefined);
   const [generatorProfileId, setGeneratorProfileId] = useState<string | null>(null);
   const [generatorProfileJumpNonce, setGeneratorProfileJumpNonce] = useState(0);
+  const [generatorDraftConsumedNonce, setGeneratorDraftConsumedNonce] = useState(0);
   const [generatorSession, setGeneratorSession] = useState<GeneratorSessionSnapshot | null>(null);
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [pairModalDefaults, setPairModalDefaults] = useState<{
@@ -403,6 +404,7 @@ function MainControlWindow({
     profileId?: string;
     trafficProfile?: TrafficProfile;
     connectionPatch?: ConnectionPatch;
+    draftId?: string;
   }>({});
   const [pendingGlobalSearch, setPendingGlobalSearch] = useState<{
     query: string;
@@ -1324,15 +1326,17 @@ function MainControlWindow({
                     <GeneratorView
                       initialProfileId={generatorProfileId}
                       profileJumpNonce={generatorProfileJumpNonce}
+                      draftConsumedNonce={generatorDraftConsumedNonce}
                       sessionSnapshot={generatorSession}
                       onSessionSnapshotChange={setGeneratorSession}
                       pairModalOpen={pairModalOpen}
-                      onPairSite={(rt, profileId, connectionPatch, trafficProfile) => {
+                      onPairSite={(rt, profileId, connectionPatch, trafficProfile, draftId) => {
                         setPairModalDefaults({
                           runtime: rt,
                           profileId,
                           trafficProfile,
                           connectionPatch,
+                          draftId,
                         });
                         setPairModalOpen(true);
                       }}
@@ -1398,11 +1402,14 @@ function MainControlWindow({
         defaultTrafficProfile={pairModalDefaults.trafficProfile}
         hideTrafficProfileSelector
         defaultConnectionPatch={pairModalDefaults.connectionPatch}
+        defaultDraftId={pairModalDefaults.draftId}
         onOpenProxyPresetsSettings={() => {
           setSettingsTab('proxy_presets');
           switchHubTab('settings');
         }}
         onCreated={async (created, { enterAfter }) => {
+          setGeneratorSession((prev) => (prev ? { ...prev, draftState: null } : prev));
+          setGeneratorDraftConsumedNonce((n) => n + 1);
           await refreshAll(created.id);
           if (enterAfter) {
             await handleEnterSite(created);

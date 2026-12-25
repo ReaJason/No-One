@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.Loader;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 
 namespace NoOne.Management
 {
@@ -15,9 +18,29 @@ namespace NoOne.Management
         private const string HandledItemKey = "NoOne.Management.Handled";
         private static Lazy<object> Connector = new Lazy<object>(LoadConnector);
         private static readonly object BridgeLock = new object();
+        private static readonly object ContainerLock = new object();
+        private static readonly List<ContainerRegistration> ContainerRegistrations = new List<ContainerRegistration>();
+        private static readonly AsyncLocal<HttpContext> CurrentContext = new AsyncLocal<HttpContext>();
         private static object _streamBridge;
         private static AssemblyLoadContext _bridgeContext;
+        private static volatile string SiteBaseID = "";
         private readonly RequestDelegate next;
+
+        internal sealed class ContainerRegistration
+        {
+            internal readonly object Component;
+            internal readonly bool ActiveEndpoint;
+            internal bool Managed;
+            internal readonly string SiteBaseID;
+
+            internal ContainerRegistration(object component, bool activeEndpoint, bool managed, string siteBaseID)
+            {
+                Component = component;
+                ActiveEndpoint = activeEndpoint;
+                Managed = managed;
+                SiteBaseID = siteBaseID ?? "";
+            }
+        }
 
         public NoOneMiddleware(RequestDelegate next)
         {
@@ -36,10 +59,100 @@ namespace NoOne.Management
 
         public static object CreateConnector(byte[] psk, byte[] siteBaseId, byte[] assemblyBytes)
         {
+            string siteBaseID = BitConverter.ToString(siteBaseId).Replace("-", "").ToLowerInvariant();
             var context = new AssemblyLoadContext("noone-endpoint", isCollectible: true);
             using var stream = new MemoryStream(assemblyBytes, writable: false);
             var assembly = context.LoadFromStream(stream);
-            return Activator.CreateInstance(assembly.GetType("NoOneConnector", true), new object[] { psk, siteBaseId, RuntimeFlagsDotNetCore, new HostHook() });
+            var hook = new HostHook();
+            object connector = Activator.CreateInstance(
+                assembly.GetType("NoOneConnector", true),
+                new object[] { psk, siteBaseId, RuntimeFlagsDotNetCore, hook });
+            hook.Bind(connector, siteBaseID);
+            SiteBaseID = siteBaseID;
+            return connector;
+        }
+
+        public static void RegisterContainerComponent(object component)
+        {
+            RegisterContainerComponent(component, false);
+        }
+
+        public static void RegisterManagedContainerComponent(object component)
+        {
+            RegisterContainerComponent(component, true);
+        }
+
+        private static void RegisterContainerComponent(object component, bool managed)
+        {
+            if (component == null) return;
+            string siteBaseID = CurrentSiteBaseID().ToLowerInvariant();
+            lock (ContainerLock)
+            {
+                for (int i = 0; i < ContainerRegistrations.Count; i++)
+                {
+                    if (!object.ReferenceEquals(ContainerRegistrations[i].Component, component)) continue;
+                    if (managed) ContainerRegistrations[i].Managed = true;
+                    return;
+                }
+                ContainerRegistrations.Add(new ContainerRegistration(component, false, managed, siteBaseID));
+            }
+        }
+
+        public static object[] ContainerRegistrationSnapshot()
+        {
+            return ContainerRegistrationSnapshot(null);
+        }
+
+        private static object[] ContainerRegistrationSnapshot(HostHook requester)
+        {
+            object activeConnector = Connector.IsValueCreated ? Connector.Value : null;
+            string activeSiteBaseID = requester == null ? "" : requester.SiteBaseID;
+            bool requesterActive = requester != null
+                && object.ReferenceEquals(requester.BoundConnector, activeConnector);
+            lock (ContainerLock)
+            {
+                object[] items = new object[ContainerRegistrations.Count];
+                for (int i = 0; i < items.Length; i++)
+                {
+                    ContainerRegistration current = ContainerRegistrations[i];
+                    bool active = requesterActive
+                        && current.Managed
+                        && string.Equals(current.SiteBaseID, activeSiteBaseID, StringComparison.OrdinalIgnoreCase);
+                    items[i] = new ContainerRegistration(current.Component, active, current.Managed, current.SiteBaseID);
+                }
+                return items;
+            }
+        }
+
+        private static string CurrentSiteBaseID()
+        {
+            if (!string.IsNullOrEmpty(SiteBaseID)) return SiteBaseID;
+            string configured = Environment.GetEnvironmentVariable("NOONE_SITE_BASE_ID_HEX") ?? "";
+            return configured.Length == 24 ? configured : "";
+        }
+
+        public static bool ContainerSetEnabled(object component, bool enabled)
+        {
+            if (component == null) return false;
+            PropertyInfo property = component.GetType().GetProperty("Enabled", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            if (property == null || !property.CanWrite || property.PropertyType != typeof(bool)) return false;
+            property.SetValue(component, enabled, null);
+            return true;
+        }
+
+        public static bool ContainerRemoveRegistration(object component)
+        {
+            if (component == null) return false;
+            lock (ContainerLock)
+            {
+                for (int i = 0; i < ContainerRegistrations.Count; i++)
+                {
+                    if (!object.ReferenceEquals(ContainerRegistrations[i].Component, component)) continue;
+                    ContainerRegistrations.RemoveAt(i);
+                    return true;
+                }
+                return false;
+            }
         }
 
         private static object LoadConnector()
@@ -47,6 +160,7 @@ namespace NoOne.Management
             string pskHex = Environment.GetEnvironmentVariable("NOONE_PSK_HEX") ?? "";
             string baseHex = Environment.GetEnvironmentVariable("NOONE_SITE_BASE_ID_HEX") ?? "";
             if (pskHex.Length != 64 || baseHex.Length != 24) throw new InvalidOperationException("NoOne connector identity is not configured");
+            SiteBaseID = baseHex;
             string path = File.Exists("NoOneConnector_net8.dll") ? "NoOneConnector_net8.dll" : "NoOneConnector.dll";
             return CreateConnector(Convert.FromHexString(pskHex), Convert.FromHexString(baseHex), File.ReadAllBytes(path));
         }
@@ -69,6 +183,20 @@ namespace NoOne.Management
         {
             if (context == null) throw new ArgumentNullException(nameof(context));
             if (next == null) throw new InvalidOperationException("NoOne middleware pipeline is not configured");
+            HttpContext previous = CurrentContext.Value;
+            CurrentContext.Value = context;
+            try
+            {
+                await InvokePipelineAsync(context, next);
+            }
+            finally
+            {
+                CurrentContext.Value = previous;
+            }
+        }
+
+        private static async Task InvokePipelineAsync(HttpContext context, RequestDelegate next)
+        {
             if (context.Items.ContainsKey(HandledItemKey))
             {
                 await next(context);
@@ -185,11 +313,57 @@ namespace NoOne.Management
 
         private sealed class HostHook
         {
+            private object boundConnector;
+            private string siteBaseID = "";
+
+            internal object BoundConnector { get { return boundConnector; } }
+            internal string SiteBaseID { get { return siteBaseID; } }
+
+            internal void Bind(object connector, string value)
+            {
+                boundConnector = connector;
+                siteBaseID = value ?? "";
+            }
+
             public override bool Equals(object value)
             {
                 if (!(value is object[] args) || args.Length == 0) return false;
                 if (args[0] as string == "install_bridge" && args.Length == 4) return InstallBridge(args[1] as string, args[2] as byte[], args[3]);
                 if (args[0] as string == "uninstall_bridge") { UninstallBridge(); return true; }
+                if (args[0] as string == "container_context" && args.Length == 2 && args[1] is object[])
+                {
+                    object[] output = (object[])args[1];
+                    if (output.Length < 2) return false;
+                    HttpContext context = CurrentContext.Value;
+                    output[0] = context;
+                    output[1] = context == null ? null : context.RequestServices;
+                    return context != null;
+                }
+                if (args[0] as string == "container_registrations" && args.Length == 2 && args[1] is object[])
+                {
+                    object[] output = (object[])args[1];
+                    if (output.Length < 1) return false;
+                    output[0] = ContainerRegistrationSnapshot(this);
+                    return true;
+                }
+                if (args[0] as string == "container_host_kind" && args.Length == 2 && args[1] is object[])
+                {
+                    object[] output = (object[])args[1];
+                    if (output.Length < 2) return false;
+                    output[0] = "aspnet_core";
+                    output[1] = siteBaseID.Length == 0 ? CurrentSiteBaseID() : siteBaseID;
+                    return true;
+                }
+                if (args[0] as string == "container_enable" && args.Length == 3) return ContainerSetEnabled(args[1], args[2] is bool && (bool)args[2]);
+                if (args[0] as string == "container_remove_registration" && args.Length == 2) return ContainerRemoveRegistration(args[1]);
+                if (args[0] as string == "container_endpoint_sources" && args.Length == 2 && args[1] is object[])
+                {
+                    object[] output = (object[])args[1];
+                    HttpContext context = CurrentContext.Value;
+                    if (context == null || output.Length < 1) return false;
+                    output[0] = context.RequestServices.GetService(typeof(IEnumerable<EndpointDataSource>));
+                    return output[0] != null;
+                }
                 return false;
             }
             public override int GetHashCode() { return 0; }
