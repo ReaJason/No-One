@@ -296,10 +296,16 @@ func (s *Store) seedBuiltinCapabilities() error {
 			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["probe","capture"],"default":"probe"},"target":{"type":"string","enum":["primary","all","display"],"default":"primary"},"display_index":{"type":"integer","minimum":0,"maximum":32,"default":0},"output_path":{"type":"string"},"overwrite":{"type":"boolean","default":false},"inline":{"type":"boolean","default":false},"max_inline_bytes":{"type":"integer","minimum":1024,"maximum":524288,"default":262144},"allowed_roots":{"type":"string"}},"required":["action"]}`,
 		},
 		{
-			PluginID: "java.memory_dump", Version: "1.0.0",
+			PluginID: "java.inspector", Version: "1.0.0",
 			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
 			SupportedRuntimes: []string{"java"},
-			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["dump","info"]},"path":{"type":"string"},"live":{"type":"string"},"overwrite":{"type":"string"},"allowed_roots":{"type":"string"}}}`,
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["probe"]}}}`,
+		},
+		{
+			PluginID: "java.memory_dump", Version: "1.1.0",
+			RiskLevel: "mutating", ExecutionMode: "in_process_payload",
+			SupportedRuntimes: []string{"java"},
+			AIToolSchemaJSON:  `{"type":"object","properties":{"action":{"type":"string","enum":["info","histogram","dump"]},"top":{"type":"integer","minimum":1,"maximum":1000},"all_objects":{"type":"string"},"class_filter":{"type":"string"},"path":{"type":"string"},"live":{"type":"string"},"overwrite":{"type":"string"},"allowed_roots":{"type":"string"}}}`,
 		},
 		{
 			PluginID: "java.bytecode", Version: "1.1.0",

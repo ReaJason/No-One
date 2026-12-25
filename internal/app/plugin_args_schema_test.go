@@ -139,3 +139,71 @@ func TestNormalizePluginArgsRejectsInvalidTypedValues(t *testing.T) {
 		t.Fatalf("custom plugin args should bypass typed validation: %+v err=%v", got, err)
 	}
 }
+
+func TestMemoryDumpArgSchemaAndNormalization(t *testing.T) {
+	schema := pluginArgsSchemaFor(assets.PluginIDMemoryDump)
+	if len(schema) == 0 {
+		t.Fatal("java.memory_dump must expose an argument schema")
+	}
+	var actionField *PluginArgDefinition
+	for i := range schema {
+		if schema[i].Key == "action" {
+			actionField = &schema[i]
+			break
+		}
+	}
+	if actionField == nil || actionField.Default != "info" || len(actionField.Options) != 3 {
+		t.Fatalf("unexpected memory_dump action field: %+v", actionField)
+	}
+
+	infoArgs, err := normalizePluginArgs(assets.PluginIDMemoryDump, map[string]string{
+		"path":        "/tmp/ignored.hprof",
+		"top":         "50",
+		"all_objects": "0",
+	})
+	if err != nil {
+		t.Fatalf("default info args rejected: %v", err)
+	}
+	if infoArgs["action"] != "info" {
+		t.Fatalf("expected default action=info, got %+v", infoArgs)
+	}
+	for _, hidden := range []string{"path", "top", "all_objects", "class_filter", "live", "overwrite", "timeout_ms"} {
+		if _, ok := infoArgs[hidden]; ok {
+			t.Fatalf("hidden field %q should be stripped for action=info: %+v", hidden, infoArgs)
+		}
+	}
+
+	histArgs, err := normalizePluginArgs(assets.PluginIDMemoryDump, map[string]string{
+		"action":       "histogram",
+		"class_filter": "java.lang.",
+	})
+	if err != nil {
+		t.Fatalf("histogram args rejected: %v", err)
+	}
+	if histArgs["top"] != "100" || histArgs["all_objects"] != "1" || histArgs["class_filter"] != "java.lang." {
+		t.Fatalf("unexpected histogram defaults: %+v", histArgs)
+	}
+	if _, err := normalizePluginArgs(assets.PluginIDMemoryDump, map[string]string{
+		"action": "histogram",
+		"top":    "2000",
+	}); err == nil || !strings.Contains(err.Error(), "1000") {
+		t.Fatalf("expected top > 1000 rejection, got %v", err)
+	}
+
+	dumpArgs, err := normalizePluginArgs(assets.PluginIDMemoryDump, map[string]string{
+		"action": "dump",
+		"path":   "/tmp/out.hprof",
+	})
+	if err != nil {
+		t.Fatalf("dump args rejected: %v", err)
+	}
+	if dumpArgs["live"] != "1" || dumpArgs["overwrite"] != "1" || dumpArgs["path"] != "/tmp/out.hprof" || dumpArgs["timeout_ms"] != "180000" {
+		t.Fatalf("unexpected dump defaults: %+v", dumpArgs)
+	}
+	if _, err := normalizePluginArgs(assets.PluginIDMemoryDump, map[string]string{
+		"action":     "dump",
+		"timeout_ms": "9999",
+	}); err == nil || !strings.Contains(err.Error(), "10000") {
+		t.Fatalf("expected timeout_ms < 10000 rejection, got %v", err)
+	}
+}

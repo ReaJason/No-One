@@ -20,6 +20,7 @@ const (
 	PluginIDHTTPDownload      = "net.http_download"
 	PluginIDJavaContainer     = "java.container"
 	PluginIDDotNetContainer   = "dotnet.container"
+	PluginIDJavaInspector     = "java.inspector"
 	PluginIDArchivePack       = "archive.pack"
 	PluginIDMemoryDump        = "java.memory_dump"
 	PluginIDBytecodeLoader    = "java.bytecode"
@@ -330,6 +331,13 @@ var builtinPluginVariants = []PluginVariantSpec{
 	{VariantID: "php53-universal", PluginID: PluginIDHTTPDownload, Runtime: "php", DistPath: "dist/plugins/http_download.php", SourcePath: "plugins/http_download/php/http_download.php", Baseline: true},
 	{VariantID: "node16-universal", PluginID: PluginIDHTTPDownload, Runtime: "nodejs", DistPath: "dist/plugins/http_download.js", SourcePath: "plugins/http_download/node/http_download.js", Baseline: true},
 
+	// ==================== java.inspector (single-class Java 5 split layers) ====================
+	{VariantID: "java5-universal", PluginID: PluginIDJavaInspector, Runtime: "java", DistPath: "dist/plugins/JavaInspectorProbePlugin.class", SourcePath: "plugins/java_inspector/java/JavaInspectorProbePlugin.java", BytecodeMajor: 49, Baseline: true},
+	{VariantID: "java5-threads", PluginID: PluginIDJavaInspector, Runtime: "java", DistPath: "dist/plugins/JavaInspectorThreadsPlugin.class", SourcePath: "plugins/java_inspector/java/JavaInspectorThreadsPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-objects", PluginID: PluginIDJavaInspector, Runtime: "java", DistPath: "dist/plugins/JavaInspectorObjectsPlugin.class", SourcePath: "plugins/java_inspector/java/JavaInspectorObjectsPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-classes", PluginID: PluginIDJavaInspector, Runtime: "java", DistPath: "dist/plugins/JavaInspectorClassesPlugin.class", SourcePath: "plugins/java_inspector/java/JavaInspectorClassesPlugin.java", BytecodeMajor: 49},
+	{VariantID: "java5-classloaders", PluginID: PluginIDJavaInspector, Runtime: "java", DistPath: "dist/plugins/JavaInspectorClassloadersPlugin.class", SourcePath: "plugins/java_inspector/java/JavaInspectorClassloadersPlugin.java", BytecodeMajor: 49},
+
 	// ==================== advanced target toolkit (Java) ====================
 	{VariantID: "java5-universal", PluginID: PluginIDMemoryDump, Runtime: "java", DistPath: "dist/plugins/MemoryDumpPlugin.class", SourcePath: "plugins/memory_dump/java/MemoryDumpPlugin.java", BytecodeMajor: 49, Baseline: true},
 	{VariantID: "java5-universal", PluginID: PluginIDBytecodeLoader, Runtime: "java", DistPath: "dist/plugins/BytecodeLoaderPlugin.class", SourcePath: "plugins/bytecode_loader/java/BytecodeLoaderPlugin.java", BytecodeMajor: 49, Baseline: true},
@@ -477,7 +485,8 @@ func ResolveBaselinePluginArtifact(pluginID, runtime string) (ResolvedPluginArti
 func ResolvePluginArtifact(pluginID string, target TargetProfile) (ResolvedPluginArtifact, error) {
 	rt := strings.ToLower(strings.TrimSpace(target.Runtime))
 	// diag.sys_info collects initial target telemetry before a verified snapshot exists and must always run the minimum-version universal baseline.
-	if pluginID == PluginIDDiagSysInfo {
+	// java.inspector uses its baseline probe artifact when resolved directly; individual layers are selected via ResolvePluginVariantByID.
+	if pluginID == PluginIDDiagSysInfo || pluginID == PluginIDJavaInspector {
 		return ResolveBaselinePluginArtifact(pluginID, rt)
 	}
 	var best *PluginVariantSpec

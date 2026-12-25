@@ -176,6 +176,15 @@ func pluginToolArgsForSite(siteID string) map[string]map[string]any {
 		"unload_java_jar":           {"site_id": siteID, "jar_id": "jar_1"},
 		"execute_native_shellcode":  {"site_id": siteID, "payload_hex": "90", "declared_os": "linux", "declared_arch": "x86_64", "declared_bits": "64"},
 		"execute_native_pe":         {"site_id": siteID, "payload_hex": "4d5a"},
+		"inspect_java_runtime":      {"site_id": siteID},
+		"inspect_java_threads":      {"site_id": siteID, "action": "list"},
+		"interrupt_java_thread":     {"site_id": siteID, "thread_id": 123},
+		"search_java_objects":       {"site_id": siteID, "action": "roots"},
+		"search_java_classes":       {"site_id": siteID, "action": "search", "pattern": "java.lang.String"},
+		"inspect_java_classloaders": {"site_id": siteID},
+		"inspect_java_heap":         {"site_id": siteID},
+		"histogram_java_heap":       {"site_id": siteID, "top": 20},
+		"dump_java_heap":            {"site_id": siteID, "path": "/sandbox/dump.hprof"},
 		"run_target_toolkit":        {"site_id": siteID, "plugin_id": "java.memory_dump"},
 		"file_list":                 {"site_id": siteID, "path": "/sandbox"},
 		"file_read":                 {"site_id": siteID, "path": "/sandbox/a.txt"},
@@ -979,9 +988,10 @@ func TestBuiltinPluginsCoveredByMCPTools(t *testing.T) {
 		"dotnet.container.aspnet_framework": {"list_dotnet_components", "remove_dotnet_component"},
 		"dotnet.container.mvc":              {"list_dotnet_components", "remove_dotnet_component"},
 		"dotnet.container.aspnet_core":      {"list_dotnet_components", "remove_dotnet_component"},
+		assets.PluginIDJavaInspector:        {"inspect_java_runtime", "inspect_java_threads", "interrupt_java_thread", "search_java_objects", "search_java_classes", "inspect_java_classloaders"},
 		assets.PluginIDArchivePack:          {"file_archive", "file_archive_list", "file_archive_extract"},
 		assets.PluginIDDesktopScreenshot:    {"capture_desktop"},
-		assets.PluginIDMemoryDump:           {"run_target_toolkit"},
+		assets.PluginIDMemoryDump:           {"run_target_toolkit", "inspect_java_heap", "histogram_java_heap", "dump_java_heap"},
 		assets.PluginIDBytecodeLoader:       {"run_target_toolkit", "run_java_bytecode"},
 		assets.PluginIDShiroKey:             {"run_target_toolkit"},
 		assets.PluginIDPrivCore:             {"get_site_privilege_status", "elevate_site", "unelevate_site"},
@@ -1289,11 +1299,11 @@ func TestMCPDatabaseToolsCountReadOnlyAndAllowedRoots(t *testing.T) {
 	if dbTools != 4 {
 		t.Fatalf("database MCP tools = %d, want 4", dbTools)
 	}
-	if got := len(mcpSrv.Tools()); got != 70 {
-		t.Fatalf("total MCP tools = %d, want 70", got)
+	if got := len(mcpSrv.Tools()); got != 79 {
+		t.Fatalf("total MCP tools = %d, want 79", got)
 	}
-	if got := len(app.AllMCPPluginScopes()); got != 17 {
-		t.Fatalf("total MCP scopes = %d, want 17", got)
+	if got := len(app.AllMCPPluginScopes()); got != 19 {
+		t.Fatalf("total MCP scopes = %d, want 19", got)
 	}
 	if !app.IsHighRiskMCPScope(app.ScopeDBWrite) || app.IsHighRiskMCPScope(app.ScopeDBRead) {
 		t.Fatalf("unexpected high-risk scope flags: db:write=%v db:read=%v", app.IsHighRiskMCPScope(app.ScopeDBWrite), app.IsHighRiskMCPScope(app.ScopeDBRead))

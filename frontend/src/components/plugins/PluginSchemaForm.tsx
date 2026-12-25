@@ -39,6 +39,8 @@ interface Props {
   lockedAction?: string;
   hideActionField?: boolean;
   submitLabel?: string;
+  submitTestId?: string;
+  submitVariant?: 'default' | 'outline' | 'destructive';
   secondaryAction?: SecondarySchemaAction;
 }
 
@@ -51,6 +53,8 @@ export const PluginSchemaForm: React.FC<Props> = ({
   lockedAction,
   hideActionField = false,
   submitLabel,
+  submitTestId,
+  submitVariant = 'default',
   secondaryAction,
 }) => {
   const { t } = useI18n();
@@ -275,8 +279,9 @@ export const PluginSchemaForm: React.FC<Props> = ({
         <Button
           type="submit"
           size="sm"
+          variant={submitVariant}
           disabled={disabled || executing}
-          data-testid="plugin-execute-btn"
+          data-testid={submitTestId ?? 'plugin-execute-btn'}
         >
           {executing ? (
             <Spinner data-icon="inline-start" />

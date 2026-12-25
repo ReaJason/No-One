@@ -523,6 +523,9 @@ func validateHistoryAndFrontendBoundaries(storeMethods []string, routes []webapi
 		if strings.Contains(lower, "javaexec") && strings.Contains(lower, "history") && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
 			violations = append(violations, fmt.Sprintf("store method %s violates append-only Java code exec history policy", name))
 		}
+		if strings.Contains(lower, "javainspector") && strings.Contains(lower, "history") && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
+			violations = append(violations, fmt.Sprintf("store method %s violates append-only Java inspector history policy", name))
+		}
 		if strings.Contains(lower, "plugin") && (strings.Contains(lower, "history") || strings.Contains(lower, "cache")) && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
 			violations = append(violations, fmt.Sprintf("store method %s violates append-only plugin history policy", name))
 		}

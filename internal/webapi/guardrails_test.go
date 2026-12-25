@@ -329,6 +329,16 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/sites/{id}/dotnet-container":                           {http.MethodPost, "/api/sites/missing-site/dotnet-container", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/dotnet-container/remove":                    {http.MethodPost, "/api/sites/missing-site/dotnet-container/remove", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"GET /api/sites/{id}/dotnet-container/history":                    {http.MethodGet, "/api/sites/missing-site/dotnet-container/history", "", "", http.StatusNotFound, "not_found"},
+		"POST /api/sites/{id}/java-inspector/probe":                       {http.MethodPost, "/api/sites/missing-site/java-inspector/probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-inspector/threads":                     {http.MethodPost, "/api/sites/missing-site/java-inspector/threads", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-inspector/threads/interrupt":           {http.MethodPost, "/api/sites/missing-site/java-inspector/threads/interrupt", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-inspector/objects":                     {http.MethodPost, "/api/sites/missing-site/java-inspector/objects", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-inspector/classes":                     {http.MethodPost, "/api/sites/missing-site/java-inspector/classes", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-inspector/classloaders":                {http.MethodPost, "/api/sites/missing-site/java-inspector/classloaders", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-inspector/heap/info":                   {http.MethodPost, "/api/sites/missing-site/java-inspector/heap/info", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-inspector/heap/histogram":              {http.MethodPost, "/api/sites/missing-site/java-inspector/heap/histogram", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"POST /api/sites/{id}/java-inspector/heap/dump":                   {http.MethodPost, "/api/sites/missing-site/java-inspector/heap/dump", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"GET /api/sites/{id}/java-inspector/history":                      {http.MethodGet, "/api/sites/missing-site/java-inspector/history", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/sites/{id}/java-exec/probe":                            {http.MethodPost, "/api/sites/missing-site/java-exec/probe", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/bytecode":                         {http.MethodPost, "/api/sites/missing-site/java-exec/bytecode", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"POST /api/sites/{id}/java-exec/snippet/compile":                  {http.MethodPost, "/api/sites/missing-site/java-exec/snippet/compile", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
@@ -963,6 +973,33 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/dotnet-container/remove": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/dotnet-container/remove", []byte(`{"type":"mvc_route","application_path":"/","route_pattern":"/api/probe"}`), "application/json")
 		},
+		"POST /api/sites/{id}/java-inspector/probe": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-inspector/probe", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-inspector/threads": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-inspector/threads", []byte(`{"action":"list"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-inspector/threads/interrupt": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-inspector/threads/interrupt", []byte(`{"thread_id":999999}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-inspector/objects": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-inspector/objects", []byte(`{"action":"roots"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-inspector/classes": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-inspector/classes", []byte(`{"action":"search","pattern":"java.lang.String"}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-inspector/classloaders": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-inspector/classloaders", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-inspector/heap/info": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-inspector/heap/info", []byte(`{}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-inspector/heap/histogram": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-inspector/heap/histogram", []byte(`{"top":10}`), "application/json")
+		},
+		"POST /api/sites/{id}/java-inspector/heap/dump": func() {
+			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-inspector/heap/dump", []byte(`{}`), "application/json")
+		},
 		"POST /api/sites/{id}/java-exec/probe": func() {
 			_ = send(http.MethodPost, "/api/sites/"+siteID+"/java-exec/probe", []byte(`{}`), "application/json")
 		},
@@ -1377,6 +1414,15 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/sites/{id}/java-container/remove",
 		"POST /api/sites/{id}/dotnet-container",
 		"POST /api/sites/{id}/dotnet-container/remove",
+		"POST /api/sites/{id}/java-inspector/probe",
+		"POST /api/sites/{id}/java-inspector/threads",
+		"POST /api/sites/{id}/java-inspector/threads/interrupt",
+		"POST /api/sites/{id}/java-inspector/objects",
+		"POST /api/sites/{id}/java-inspector/classes",
+		"POST /api/sites/{id}/java-inspector/classloaders",
+		"POST /api/sites/{id}/java-inspector/heap/info",
+		"POST /api/sites/{id}/java-inspector/heap/histogram",
+		"POST /api/sites/{id}/java-inspector/heap/dump",
 		"POST /api/sites/{id}/java-exec/probe",
 		"POST /api/sites/{id}/java-exec/bytecode",
 		"POST /api/sites/{id}/java-exec/snippet/compile",

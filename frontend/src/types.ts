@@ -993,6 +993,7 @@ export type SiteTab =
   | 'http_repeater'
   | 'container'
   | 'java_exec'
+  | 'java_inspector'
   | 'plugins'
   | 'database';
 
@@ -2826,6 +2827,7 @@ export interface SiteCacheSummary {
   java_container: number;
   dotnet_container: number;
   java_exec?: number;
+  java_inspector?: number;
   plugins_snapshot: boolean;
   plugin_actions: number;
   database_history?: number;
@@ -2833,6 +2835,286 @@ export interface SiteCacheSummary {
   database_exports?: number;
   total_records: number;
   latest_at?: string;
+}
+
+export type JavaInspectorPanelId = 'threads' | 'objects' | 'classes' | 'heap' | 'classloaders';
+
+export interface JavaInspectorEnvelope<T = Record<string, unknown>> {
+  entry_id?: string;
+  panel: string;
+  action: string;
+  plugin_id: string;
+  layer_id?: string;
+  plugin_ver: string;
+  run_id?: string;
+  status: 'ok' | 'error';
+  cache_hit: boolean;
+  started_at?: string;
+  finished_at?: string;
+  duration_ms: number;
+  truncated: boolean;
+  truncated_reason?: string;
+  error_code?: string;
+  error_message?: string;
+  data?: T;
+  logs?: PluginRunLogEntry[];
+}
+
+export interface JavaInspectorHistoryEntry {
+  id: string;
+  site_id: string;
+  created_at: string;
+  panel: string;
+  action: string;
+  plugin_id: string;
+  layer_id?: string;
+  plugin_ver: string;
+  run_id?: string;
+  status: string;
+  target_summary?: string;
+  cache_hit: boolean;
+  duration_ms: number;
+  truncated: boolean;
+  truncated_reason?: string;
+  error_code?: string;
+  error_message?: string;
+  request?: Record<string, unknown>;
+  response?: JavaInspectorEnvelope;
+}
+
+export interface JavaInspectorProbeData {
+  java_version?: string;
+  java_spec_version?: string;
+  vm_name?: string;
+  vm_vendor?: string;
+  runtime_name?: string;
+  pid?: string;
+  uptime_ms?: number;
+  os_name?: string;
+  os_arch?: string;
+  capabilities?: Record<string, boolean>;
+  notes?: string[];
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorThreadItem {
+  id: number;
+  name: string;
+  state: string;
+  daemon?: boolean;
+  priority?: number;
+  alive?: boolean;
+  interrupted?: boolean;
+  group?: string;
+  tccl_class?: string;
+  tccl_loader_id?: string;
+  cpu_time_ns?: number;
+  protected?: boolean;
+  protected_reason?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorThreadsListData {
+  total?: number;
+  page?: number;
+  page_size?: number;
+  items?: JavaInspectorThreadItem[];
+  truncated?: boolean;
+  truncated_reason?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorThreadStackData {
+  thread?: JavaInspectorThreadItem & {
+    lock_name?: string;
+    lock_owner_id?: number;
+    lock_owner_name?: string;
+    frames?: Array<{
+      class_name?: string;
+      method_name?: string;
+      file_name?: string;
+      line_number?: number;
+      native?: boolean;
+      [key: string]: unknown;
+    }>;
+    locked_monitors?: Array<Record<string, unknown>>;
+    locked_synchronizers?: Array<Record<string, unknown>>;
+  };
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorDeadlockData {
+  deadlocked_ids?: number[];
+  deadlocks?: Array<Record<string, unknown>>;
+  count?: number;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorThreadInterruptData {
+  id: number;
+  name?: string;
+  previous_state?: string;
+  current_state?: string;
+  interrupted?: boolean;
+  alive?: boolean;
+  reason?: string;
+  monitor_block_note?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorObjectPathSegment {
+  type: string;
+  name?: string;
+  index?: number;
+  key_type?: string;
+  value?: string;
+  side?: string;
+  unstable?: boolean;
+}
+
+export interface JavaInspectorObjectRootItem {
+  kind: string;
+  label?: string;
+  context_path?: string;
+  thread_id?: number;
+  thread_name?: string;
+  loader_id?: string;
+  available?: boolean;
+  inaccessible?: boolean;
+  note?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorObjectSearchHit {
+  class_name?: string;
+  identity_hash?: string;
+  preview?: string;
+  depth?: number;
+  path?: JavaInspectorObjectPathSegment[];
+  path_display?: string;
+  matched_field?: string;
+  matched_value?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorObjectFieldItem {
+  name: string;
+  declaring_class?: string;
+  type?: string;
+  value?: string;
+  kind?: string;
+  static?: boolean;
+  inaccessible?: boolean;
+  expandable?: boolean;
+  segment?: JavaInspectorObjectPathSegment;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorClassItem {
+  class_name: string;
+  loader_id?: string;
+  loader_class?: string;
+  source?: string;
+  location?: string;
+  is_interface?: boolean;
+  is_array?: boolean;
+  is_proxy?: boolean;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorClassInfoData {
+  class_name: string;
+  super_class?: string;
+  interfaces?: string[];
+  modifiers?: string;
+  loader_id?: string;
+  loader_class?: string;
+  code_source?: string;
+  is_proxy?: boolean;
+  fields?: Array<{ name: string; type?: string; modifiers?: string; [key: string]: unknown }>;
+  methods?: Array<{
+    name: string;
+    return_type?: string;
+    params?: string[];
+    modifiers?: string;
+    [key: string]: unknown;
+  }>;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorClassBytecodeData {
+  class_name: string;
+  loader_id?: string;
+  bytes_base64: string;
+  size: number;
+  sha256?: string;
+  code_source?: string;
+  encoding?: string;
+  classfile_major?: number;
+  classfile_minor?: number;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorClassloaderNode {
+  loader_id: string;
+  class_name: string;
+  parent_loader_id?: string;
+  label?: string;
+  is_bootstrap?: boolean;
+  urls?: string[];
+  thread_refs?: Array<{ id?: number; name?: string; [key: string]: unknown }>;
+  context_refs?: Array<string | { context_path?: string; type?: string; [key: string]: unknown }>;
+  children?: JavaInspectorClassloaderNode[];
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorClassloadersTreeData {
+  roots?: JavaInspectorClassloaderNode[];
+  total_loaders?: number;
+  truncated?: boolean;
+  truncated_reason?: string;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorHeapInfoData {
+  heap_used?: string;
+  heap_committed?: string;
+  heap_max?: string;
+  non_heap_used?: string;
+  jvm?: string;
+  vm_name?: string;
+  pools?: Array<Record<string, unknown>>;
+  gc?: Array<Record<string, unknown>>;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorHeapHistogramRow {
+  class_name: string;
+  display_name?: string;
+  instances: number;
+  bytes: number;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorHeapHistogramData {
+  classes?: JavaInspectorHeapHistogramRow[];
+  entries?: JavaInspectorHeapHistogramRow[];
+  rows?: JavaInspectorHeapHistogramRow[];
+  total_instances?: number;
+  total_bytes?: number;
+  all_objects?: boolean;
+  class_filter?: string;
+  elapsed_ms?: number;
+  duration_ms?: number;
+  [key: string]: unknown;
+}
+
+export interface JavaInspectorHeapDumpData {
+  path?: string;
+  file_size?: string;
+  sha256?: string;
+  live?: boolean;
+  [key: string]: unknown;
 }
 
 export interface CachedFSDirEntry {

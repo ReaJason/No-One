@@ -197,7 +197,8 @@ public final class PluginHarness extends ClassLoader {
             String dbInspectorPath = args.length >= 16 ? args[15] : null;
             String reconPath = args.length >= 17 ? args[16] : null;
             String desktopScreenshotPath = args.length >= 18 ? args[17] : null;
-            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths, dbManagerPath, dbInspectorPath, reconPath, desktopScreenshotPath);
+            String javaInspectorPath = args.length >= 19 ? args[18] : null;
+            verifyOfficialPluginMapAbi(args[2], args[3], args[4], args[5], portScanPath, procNetPath, httpRepPath, javaContainerPath, toolkitPaths, dbManagerPath, dbInspectorPath, reconPath, desktopScreenshotPath, javaInspectorPath);
         }
     }
 
@@ -209,6 +210,17 @@ public final class PluginHarness extends ClassLoader {
         while ((n = gis.read(buf)) != -1) out.write(buf, 0, n);
         gis.close();
         return out.toByteArray();
+    }
+
+    private static String decodeInspectorGzipJson(Map out) throws Exception {
+        Object dObj = out.get("d");
+        if (dObj == null) return "";
+        byte[] raw = dObj instanceof byte[] ? (byte[]) dObj : String.valueOf(dObj).getBytes("UTF-8");
+        String z = out.get("z") instanceof byte[] ? new String((byte[]) out.get("z"), "UTF-8") : String.valueOf(out.get("z") != null ? out.get("z") : "");
+        if ("g".equals(z)) {
+            raw = gunzip(raw);
+        }
+        return new String(raw, "UTF-8");
     }
 
     private static String decodeDbResultJson(Map out) throws Exception {
@@ -261,7 +273,7 @@ public final class PluginHarness extends ClassLoader {
         return out.toByteArray();
     }
 
-    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath, String[] toolkitPaths, String dbManagerPath, String dbInspectorPath, String reconPath, String desktopScreenshotPath) throws Exception {
+    private static void verifyOfficialPluginMapAbi(String fsPath, String cmdPath, String diagPath, String tempPath, String portScanPath, String procNetPath, String httpRepPath, String javaContainerPath, String[] toolkitPaths, String dbManagerPath, String dbInspectorPath, String reconPath, String desktopScreenshotPath, String javaInspectorPath) throws Exception {
         PluginHarness loader = new PluginHarness();
         String source = "二维 Map 参数";
         java.io.FileOutputStream file = new java.io.FileOutputStream(tempPath);
@@ -815,6 +827,19 @@ public final class PluginHarness extends ClassLoader {
             if (!"0".equals(String.valueOf(out.get("ok"))) || !"permission_denied".equals(String.valueOf(out.get("error_code")))) {
                 throw new RuntimeException("java.memory_dump allowed_roots deny mismatch: " + out);
             }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "histogram");
+            args.put("top", "10");
+            args.put("all_objects", "1");
+            out = new java.util.LinkedHashMap();
+            if (!md.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.memory_dump histogram Map ABI rejected");
+            if (!"1".equals(String.valueOf(out.get("ok")))) {
+                throw new RuntimeException("java.memory_dump histogram failed: " + out);
+            }
+            String histJson = decodeInspectorGzipJson(out);
+            if (histJson.indexOf("\"classes\"") < 0 || histJson.indexOf("\"elapsed_ms\"") < 0) {
+                throw new RuntimeException("java.memory_dump histogram payload missing classes/elapsed_ms: " + histJson);
+            }
 
             Object bl = loader.loadAnonymousPlugin(toolkitPaths[2]);
             args = new java.util.LinkedHashMap();
@@ -1124,7 +1149,28 @@ public final class PluginHarness extends ClassLoader {
                 outsideOutput.delete();
             }
         }
-        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container, db.manager, db.inspector, net.recon, desktop.screenshot and 5 toolkit plugins Map ABI");
+        if (javaInspectorPath != null) {
+            Object ji = loader.loadAnonymousPlugin(javaInspectorPath);
+            args = new java.util.LinkedHashMap();
+            args.put("action", "probe");
+            out = new java.util.LinkedHashMap();
+            if (!ji.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.inspector probe Map ABI rejected");
+            if (!"1".equals(asStr(out.get("ok")))) {
+                throw new RuntimeException("java.inspector probe failed: " + out);
+            }
+            String probeJson = decodeInspectorGzipJson(out);
+            if (probeJson.indexOf("\"capabilities\"") < 0) {
+                throw new RuntimeException("java.inspector probe missing capabilities: " + probeJson);
+            }
+            args = new java.util.LinkedHashMap();
+            args.put("action", "bogus");
+            out = new java.util.LinkedHashMap();
+            if (!ji.equals(new Object[]{"exec", args, out})) throw new RuntimeException("java.inspector bogus Map ABI rejected");
+            if (!"0".equals(asStr(out.get("ok"))) || !"invalid_action".equals(asStr(out.get("error_code")))) {
+                throw new RuntimeException("java.inspector invalid action mismatch: " + out);
+            }
+        }
+        System.out.println("Verified fs.manager, cmd.exec, diag.sys_info, net.port_scan, sys.proc_net, net.http_repeater, java.container, java.inspector, db.manager, db.inspector, net.recon, desktop.screenshot and 5 toolkit plugins Map ABI");
     }
 
     private static String findNetFixturePath() {

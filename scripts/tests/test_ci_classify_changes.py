@@ -127,6 +127,20 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(out["run_dotnet_matrix"], "false")
         self.assertEqual(out["run_php_matrix"], "false")
 
+    def test_interop_lab_java_inspector_triggers_java_matrix(self):
+        for path in (
+            "plugins/java_inspector/java/JavaInspectorThreadsPlugin.java",
+            "plugins/memory_dump/java/MemoryDumpPlugin.java",
+            "internal/javainspector/javainspector.go",
+        ):
+            out = run_classifier(
+                ["--workflow", "interop-lab", "--event-name", "pull_request"],
+                [path],
+            )
+            self.assertEqual(out["run_interop"], "true", path)
+            self.assertEqual(out["run_java_matrix"], "true", path)
+            self.assertEqual(out["need_javagen_stage"], "true", path)
+
     def test_interop_lab_php_connector_triggers_php_matrix_only(self):
         out = run_classifier(
             ["--workflow", "interop-lab", "--event-name", "pull_request"],

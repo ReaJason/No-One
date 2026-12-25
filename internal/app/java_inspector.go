@@ -1,0 +1,835 @@
+package app
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strconv"
+	"strings"
+	"time"
+
+	"noone/internal/assets"
+	"noone/internal/comm/envelope"
+	"noone/internal/comm/ntlv"
+	"noone/internal/comm/session"
+	"noone/internal/fsmanager"
+	"noone/internal/javaclass"
+	"noone/internal/javainspector"
+	"noone/internal/store"
+)
+
+// JavaInspectorEnvelope is the unified response envelope across all Java Inspector panels.
+type JavaInspectorEnvelope struct {
+	EntryID         string              `json:"entry_id,omitempty"`
+	Panel           string              `json:"panel"`
+	Action          string              `json:"action"`
+	PluginID        string              `json:"plugin_id"`
+	LayerID         string              `json:"layer_id,omitempty"`
+	PluginVer       string              `json:"plugin_ver"`
+	RunID           string              `json:"run_id,omitempty"`
+	Status          string              `json:"status"` // ok | error
+	CacheHit        bool                `json:"cache_hit"`
+	StartedAt       string              `json:"started_at,omitempty"`
+	FinishedAt      string              `json:"finished_at,omitempty"`
+	DurationMS      int64               `json:"duration_ms"`
+	Truncated       bool                `json:"truncated"`
+	TruncatedReason string              `json:"truncated_reason,omitempty"`
+	ErrorCode       string              `json:"error_code,omitempty"`
+	ErrorMessage    string              `json:"error_message,omitempty"`
+	Data            any                 `json:"data,omitempty"`
+	Logs            []PluginRunLogEntry `json:"logs,omitempty"`
+}
+
+func (s *Service) resolveJavaInspectorLayerPayload(site *store.Site, keys envelope.DerivedKeys, layerID string) ([]byte, string, error) {
+	variantID := javainspector.VariantForLayer(layerID)
+	if variantID == "" {
+		return nil, "", &javainspector.Error{Code: "invalid_input", Message: "unknown java.inspector layer: " + layerID}
+	}
+	resolved, err := assets.ResolvePluginVariantByID(assets.PluginIDJavaInspector, "java", variantID)
+	if err != nil {
+		return nil, "", err
+	}
+	if layerID == javainspector.PluginID {
+		// Probe plugin runs inline (cache: false) so randomization per site isn't cached permanently in target LRU.
+		renamed, _, rerr := javaclass.RandomizeClassName(resolved.Payload, "Plugin")
+		if rerr != nil {
+			return nil, "", fmt.Errorf("randomize java.inspector probe: %w", rerr)
+		}
+		return renamed, variantID, nil
+	}
+
+	kh := hex.EncodeToString(keys.Magic[:])
+	s.mu.Lock()
+	if cur := s.pluginClients[site.ID]; cur != nil && cur.keyHash == kh && cur.ep == site.Endpoint {
+		if cached, ok := cur.javaPayloads[layerID]; ok && cached.variantID == variantID && len(cached.payload) > 0 {
+			out := append([]byte(nil), cached.payload...)
+			s.mu.Unlock()
+			return out, variantID, nil
+		}
+	}
+	s.mu.Unlock()
+
+	renamed, _, err := javaclass.RandomizeClassName(resolved.Payload, "Plugin")
+	if err != nil {
+		return nil, "", fmt.Errorf("randomize java.inspector layer %s: %w", layerID, err)
+	}
+
+	s.mu.Lock()
+	cur := s.pluginClients[site.ID]
+	if cur == nil || cur.keyHash != kh || cur.ep != site.Endpoint {
+		cur = &cachedPluginClient{
+			keyHash:      kh,
+			ep:           site.Endpoint,
+			javaPayloads: make(map[string]cachedPluginPayload),
+		}
+		s.pluginClients[site.ID] = cur
+	}
+	if cur.javaPayloads == nil {
+		cur.javaPayloads = make(map[string]cachedPluginPayload)
+	}
+	if existing, ok := cur.javaPayloads[layerID]; ok && existing.variantID == variantID && len(existing.payload) > 0 {
+		out := append([]byte(nil), existing.payload...)
+		s.mu.Unlock()
+		return out, variantID, nil
+	}
+	cur.javaPayloads[layerID] = cachedPluginPayload{
+		variantID: variantID,
+		payload:   append([]byte(nil), renamed...),
+	}
+	s.mu.Unlock()
+	return renamed, variantID, nil
+}
+
+func (s *Service) persistJavaInspectorHistory(siteID string, env *JavaInspectorEnvelope, targetSummary string, reqObj any) {
+	if s.store == nil || siteID == "" || env == nil {
+		return
+	}
+	if env.EntryID == "" {
+		env.EntryID = newID("jinsp")
+	}
+	var reqRaw, respRaw json.RawMessage
+	if reqObj != nil {
+		if b, err := json.Marshal(reqObj); err == nil {
+			reqRaw = b
+		}
+	}
+	if b, err := json.Marshal(env); err == nil {
+		respRaw = b
+	}
+	entry := store.JavaInspectorHistoryEntry{
+		ID:              env.EntryID,
+		SiteID:          siteID,
+		CreatedAt:       time.Now().UTC().Format(time.RFC3339Nano),
+		Panel:           env.Panel,
+		Action:          env.Action,
+		PluginID:        env.PluginID,
+		LayerID:         env.LayerID,
+		PluginVer:       env.PluginVer,
+		RunID:           env.RunID,
+		Status:          env.Status,
+		TargetSummary:   summarizeText(targetSummary, 160),
+		CacheHit:        env.CacheHit,
+		DurationMS:      env.DurationMS,
+		Truncated:       env.Truncated,
+		TruncatedReason: env.TruncatedReason,
+		ErrorCode:       env.ErrorCode,
+		ErrorMessage:    env.ErrorMessage,
+		Request:         reqRaw,
+		Response:        respRaw,
+	}
+	if _, err := s.store.AppendJavaInspectorHistory(context.Background(), entry, store.DefaultJavaInspectorHistoryLimit); err != nil {
+		log.Printf("app: persist java inspector history for %s: %v", siteID, err)
+	}
+}
+
+func (s *Service) ListJavaInspectorHistory(ctx context.Context, siteID string, query store.JavaInspectorHistoryQuery) ([]store.JavaInspectorHistoryEntry, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(site.Runtime, "java") {
+		return nil, &javainspector.Error{
+			Code:    "unsupported_runtime",
+			Message: fmt.Sprintf("java.inspector is only available for java sites (got %q)", site.Runtime),
+		}
+	}
+	return s.store.ListJavaInspectorHistory(ctx, siteID, query)
+}
+
+type javaInspectorExecSpec struct {
+	Panel         string
+	Action        string
+	ActivityName  string
+	RequiredScope string
+	HighRisk      bool
+	PluginID      string
+	LayerID       string
+	PluginVer     string
+	ForceInline   bool
+	TimeoutMS     uint32
+	TargetSummary string
+	RequestBody   any
+	Args          map[string]any
+	Decode        func(data map[string]any) (decoded any, truncated bool, truncatedReason string, err error)
+}
+
+func (s *Service) runJavaInspectorLayer(ctx context.Context, actor Actor, siteID string, spec javaInspectorExecSpec) (*JavaInspectorEnvelope, error) {
+	if spec.PluginID == "" {
+		spec.PluginID = javainspector.PluginID
+	}
+	if spec.PluginVer == "" {
+		spec.PluginVer = javainspector.PluginVer
+	}
+	if spec.TimeoutMS == 0 {
+		spec.TimeoutMS = javainspector.DefaultReadTimeoutMS
+	}
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, spec.RequiredScope, nil)
+	trace := newPluginRunTrace()
+	trace.add("prepare", "info", fmt.Sprintf("Preparing Java Inspector %s.%s", spec.Panel, spec.Action), map[string]any{
+		"plugin_id":  spec.PluginID,
+		"layer_id":   spec.LayerID,
+		"plugin_ver": spec.PluginVer,
+		"inline":     spec.ForceInline,
+		"timeout_ms": spec.TimeoutMS,
+	})
+
+	preSite, preErr := s.store.GetSite(ctx, siteID)
+	if preErr != nil {
+		s.logActivityWithDetails(ctx, actor, spec.ActivityName, siteID, spec.TargetSummary, "deny", errorCodeOf(preErr), &store.ActivityDetails{
+			Summary:    fmt.Sprintf("Java Inspector %s.%s site lookup failed", spec.Panel, spec.Action),
+			Params:     map[string]any{"panel": spec.Panel, "action": spec.Action, "request": spec.RequestBody},
+			TargetPath: spec.TargetSummary,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(preErr),
+			HighRisk:   spec.HighRisk,
+		})
+		return nil, preErr
+	}
+	if !strings.EqualFold(preSite.Runtime, "java") {
+		uErr := &javainspector.Error{
+			Code:    "unsupported_runtime",
+			Message: fmt.Sprintf("java.inspector is only available for java sites (got %q)", preSite.Runtime),
+		}
+		s.logActivityWithDetails(ctx, actor, spec.ActivityName, preSite.ID, spec.TargetSummary, "deny", uErr.Code, &store.ActivityDetails{
+			Summary:   fmt.Sprintf("Java Inspector %s.%s rejected for non-Java site", spec.Panel, spec.Action),
+			Params:    map[string]any{"panel": spec.Panel, "action": spec.Action, "runtime": preSite.Runtime},
+			AuthScope: authScope,
+			Result:    errorResultDetails(uErr),
+			HighRisk:  spec.HighRisk,
+		})
+		return nil, uErr
+	}
+
+	callTimeout := max(s.fileTimeout, time.Duration(spec.TimeoutMS)*time.Millisecond+15*time.Second)
+	call, err := s.newRemotePluginClient(ctx, siteID, callTimeout)
+	if err != nil {
+		trace.add("error", "error", "Failed to acquire remote plugin client", map[string]any{"error_code": errorCodeOf(err), "error_message": err.Error()})
+		failEnv := &JavaInspectorEnvelope{
+			Panel:        spec.Panel,
+			Action:       spec.Action,
+			PluginID:     spec.PluginID,
+			LayerID:      spec.LayerID,
+			PluginVer:    spec.PluginVer,
+			RunID:        trace.runID,
+			Status:       "error",
+			StartedAt:    trace.startedAtText(),
+			FinishedAt:   trace.finishedAtText(),
+			ErrorCode:    errorCodeOf(err),
+			ErrorMessage: err.Error(),
+			Logs:         trace.logs(),
+		}
+		s.persistJavaInspectorHistory(preSite.ID, failEnv, spec.TargetSummary, spec.RequestBody)
+		s.logActivityWithDetails(ctx, actor, spec.ActivityName, preSite.ID, spec.TargetSummary, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:    fmt.Sprintf("Java Inspector %s.%s denied or failed", spec.Panel, spec.Action),
+			Params:     map[string]any{"panel": spec.Panel, "action": spec.Action, "request": spec.RequestBody},
+			TargetPath: spec.TargetSummary,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   spec.HighRisk,
+		})
+		return failEnv, err
+	}
+	defer call.cancel()
+	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+
+	var (
+		payload   []byte
+		entry     string
+		variantID string
+	)
+	if spec.PluginID == assets.PluginIDMemoryDump {
+		payload, entry, spec.PluginVer, variantID, err = s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, assets.PluginIDMemoryDump)
+	} else {
+		payload, variantID, err = s.resolveJavaInspectorLayerPayload(site, keys, spec.LayerID)
+	}
+	if err != nil {
+		trace.add("error", "error", "Failed to resolve plugin artifact", map[string]any{"error_code": errorCodeOf(err), "error_message": err.Error()})
+		failEnv := &JavaInspectorEnvelope{
+			Panel:        spec.Panel,
+			Action:       spec.Action,
+			PluginID:     spec.PluginID,
+			LayerID:      spec.LayerID,
+			PluginVer:    spec.PluginVer,
+			RunID:        trace.runID,
+			Status:       "error",
+			StartedAt:    trace.startedAtText(),
+			FinishedAt:   trace.finishedAtText(),
+			ErrorCode:    errorCodeOf(err),
+			ErrorMessage: err.Error(),
+			Logs:         trace.logs(),
+		}
+		s.persistJavaInspectorHistory(site.ID, failEnv, spec.TargetSummary, spec.RequestBody)
+		s.logActivityWithDetails(ctx, actor, spec.ActivityName, site.ID, spec.TargetSummary, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   fmt.Sprintf("Java Inspector %s.%s artifact error", spec.Panel, spec.Action),
+			Params:    map[string]any{"panel": spec.Panel, "action": spec.Action, "layer_id": spec.LayerID},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  spec.HighRisk,
+		})
+		return failEnv, err
+	}
+
+	trace.add("artifact", "info", "Plugin artifact ready", map[string]any{
+		"plugin_id":     spec.PluginID,
+		"layer_id":      spec.LayerID,
+		"plugin_ver":    spec.PluginVer,
+		"variant":       variantID,
+		"payload_bytes": len(payload),
+		"cache":         !spec.ForceInline,
+	})
+	trace.add("dispatch", "info", "Dispatching inspector request to target JVM", map[string]any{
+		"layer_id":   spec.LayerID,
+		"timeout_ms": spec.TimeoutMS,
+		"inline":     spec.ForceInline,
+	})
+
+	execStart := time.Now()
+	resp, err := pc.InvokePlugin(reqCtx, session.PluginExecRequest{
+		PluginID:    spec.LayerID,
+		PluginVer:   spec.PluginVer,
+		Payload:     payload,
+		ForceInline: spec.ForceInline,
+		Entry:       entry,
+		Args:        spec.Args,
+		TimeoutMS:   spec.TimeoutMS,
+	})
+	wallMS := time.Since(execStart).Milliseconds()
+
+	env := &JavaInspectorEnvelope{
+		Panel:      spec.Panel,
+		Action:     spec.Action,
+		PluginID:   spec.PluginID,
+		LayerID:    spec.LayerID,
+		PluginVer:  spec.PluginVer,
+		RunID:      trace.runID,
+		StartedAt:  trace.startedAtText(),
+		DurationMS: wallMS,
+	}
+
+	if err != nil {
+		trace.add("response", "error", "Target RPC failed", map[string]any{"error_code": errorCodeOf(err), "error_message": err.Error(), "duration_ms": wallMS})
+		trace.add("error", "error", "Java Inspector execution failed", map[string]any{"error_code": errorCodeOf(err)})
+		env.Status = "error"
+		env.ErrorCode = errorCodeOf(err)
+		env.ErrorMessage = err.Error()
+		env.FinishedAt = trace.finishedAtText()
+		env.Logs = trace.logs()
+		s.persistJavaInspectorHistory(site.ID, env, spec.TargetSummary, spec.RequestBody)
+		s.logActivityWithDetails(ctx, actor, spec.ActivityName, site.ID, spec.TargetSummary, "allow", env.ErrorCode, &store.ActivityDetails{
+			Summary:    fmt.Sprintf("Java Inspector %s.%s failed", spec.Panel, spec.Action),
+			Params:     map[string]any{"panel": spec.Panel, "action": spec.Action, "request": spec.RequestBody},
+			TargetPath: spec.TargetSummary,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+			HighRisk:   spec.HighRisk,
+		})
+		return env, err
+	}
+
+	env.CacheHit = resp.CacheHit
+	if resp.DurationMS > 0 {
+		env.DurationMS = resp.DurationMS
+	}
+
+	if !resp.OK {
+		pErr := &session.PluginError{Code: resp.ErrorCode, Detail: resp.ErrorMessage, Runtime: resp.Runtime}
+		trace.add("response", "error", "Target returned plugin error", map[string]any{"error_code": pErr.Code, "error_message": pErr.Detail, "duration_ms": env.DurationMS})
+		trace.add("error", "error", "Java Inspector execution failed", map[string]any{"error_code": pErr.Code})
+		env.Status = "error"
+		env.ErrorCode = pErr.Code
+		env.ErrorMessage = pErr.Error()
+		env.FinishedAt = trace.finishedAtText()
+		env.Logs = trace.logs()
+		s.persistJavaInspectorHistory(site.ID, env, spec.TargetSummary, spec.RequestBody)
+		s.logActivityWithDetails(ctx, actor, spec.ActivityName, site.ID, spec.TargetSummary, "allow", env.ErrorCode, &store.ActivityDetails{
+			Summary:    fmt.Sprintf("Java Inspector %s.%s plugin error", spec.Panel, spec.Action),
+			Params:     map[string]any{"panel": spec.Panel, "action": spec.Action, "request": spec.RequestBody},
+			TargetPath: spec.TargetSummary,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(pErr),
+			HighRisk:   spec.HighRisk,
+		})
+		return env, pErr
+	}
+
+	decoded, trunc, truncReason, decErr := spec.Decode(resp.Data)
+	if decErr != nil {
+		errCode := errorCodeOf(decErr)
+		errMsg := decErr.Error()
+		var errData any
+		if je, ok := errors.AsType[*javainspector.Error](decErr); ok {
+			errMsg = je.Message
+			if len(je.Details) > 0 {
+				errData = je.Details
+			}
+		}
+		decision := "allow"
+		if errCode == "permission_denied" || errCode == "protected_thread" {
+			decision = "deny"
+		}
+		trace.add("response", "error", "Target returned error result", map[string]any{"error_code": errCode, "error_message": errMsg, "duration_ms": env.DurationMS})
+		trace.add("error", "error", "Java Inspector action failed", map[string]any{"error_code": errCode})
+		env.Status = "error"
+		env.ErrorCode = errCode
+		env.ErrorMessage = errMsg
+		env.Data = errData
+		env.FinishedAt = trace.finishedAtText()
+		env.Logs = trace.logs()
+		s.persistJavaInspectorHistory(site.ID, env, spec.TargetSummary, spec.RequestBody)
+		s.logActivityWithDetails(ctx, actor, spec.ActivityName, site.ID, spec.TargetSummary, decision, errCode, &store.ActivityDetails{
+			Summary:    fmt.Sprintf("Java Inspector %s.%s returned error", spec.Panel, spec.Action),
+			Params:     map[string]any{"panel": spec.Panel, "action": spec.Action, "request": spec.RequestBody},
+			TargetPath: spec.TargetSummary,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(decErr),
+			HighRisk:   spec.HighRisk,
+		})
+		return env, decErr
+	}
+
+	trace.add("response", "success", "Received response from target JVM", map[string]any{
+		"cache_hit":        env.CacheHit,
+		"duration_ms":      env.DurationMS,
+		"truncated":        trunc,
+		"truncated_reason": truncReason,
+	})
+	trace.add("complete", "success", fmt.Sprintf("Java Inspector %s.%s completed", spec.Panel, spec.Action), map[string]any{
+		"duration_ms": env.DurationMS,
+	})
+
+	env.Status = "ok"
+	env.Truncated = trunc
+	env.TruncatedReason = truncReason
+	env.Data = decoded
+	env.FinishedAt = trace.finishedAtText()
+	env.Logs = trace.logs()
+	s.persistJavaInspectorHistory(site.ID, env, spec.TargetSummary, spec.RequestBody)
+	s.logActivityWithDetails(ctx, actor, spec.ActivityName, site.ID, spec.TargetSummary, "allow", "ok", &store.ActivityDetails{
+		Summary:    fmt.Sprintf("Java Inspector %s.%s succeeded", spec.Panel, spec.Action),
+		Params:     map[string]any{"panel": spec.Panel, "action": spec.Action, "request": spec.RequestBody},
+		TargetPath: spec.TargetSummary,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"entry_id":    env.EntryID,
+			"layer_id":    env.LayerID,
+			"cache_hit":   env.CacheHit,
+			"duration_ms": env.DurationMS,
+			"truncated":   env.Truncated,
+		},
+		HighRisk: spec.HighRisk,
+	})
+	return env, nil
+}
+
+func decodeInspectorJSON(data map[string]any) (any, bool, string, error) {
+	return javainspector.DecodeJSONPayload(data)
+}
+
+func (s *Service) inspectorActivityName(actor Actor, webName, mcpName string) string {
+	if actor.Type == "mcp" {
+		return mcpName
+	}
+	return webName
+}
+
+// ==================== Public panel methods ====================
+
+func (s *Service) ProbeJavaInspector(ctx context.Context, actor Actor, siteID string) (*JavaInspectorEnvelope, error) {
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelRuntime,
+		Action:        "probe",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.probe", "mcp.inspect_java_runtime"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.PluginID,
+		ForceInline:   true, // MUST NOT occupy a 16-slot connector LRU cache slot
+		TimeoutMS:     javainspector.DefaultReadTimeoutMS,
+		TargetSummary: "runtime",
+		RequestBody:   map[string]any{"action": "probe"},
+		Args:          map[string]any{"action": []byte("probe")},
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) InspectJavaThreadsList(ctx context.Context, actor Actor, siteID string, req javainspector.ThreadsListRequest) (*JavaInspectorEnvelope, error) {
+	args, err := javainspector.EncodeThreadsListArgs(req)
+	if err != nil {
+		s.logActivity(ctx, actor, s.inspectorActivityName(actor, "java.inspector.threads", "mcp.inspect_java_threads"), siteID, "list", "deny", errorCodeOf(err))
+		return nil, err
+	}
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelThreads,
+		Action:        "list",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.threads", "mcp.inspect_java_threads"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.InternalThreadsID,
+		TargetSummary: firstNonEmpty(req.NameContains, req.State, "all"),
+		RequestBody:   req,
+		Args:          args,
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) InspectJavaThreadStack(ctx context.Context, actor Actor, siteID string, req javainspector.ThreadsStackRequest) (*JavaInspectorEnvelope, error) {
+	args, err := javainspector.EncodeThreadsStackArgs(req)
+	if err != nil {
+		s.logActivity(ctx, actor, s.inspectorActivityName(actor, "java.inspector.threads", "mcp.inspect_java_threads"), siteID, "stack", "deny", errorCodeOf(err))
+		return nil, err
+	}
+	target := req.ThreadName
+	if req.ThreadID > 0 {
+		target = strconv.FormatInt(req.ThreadID, 10)
+	}
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelThreads,
+		Action:        "stack",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.threads", "mcp.inspect_java_threads"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.InternalThreadsID,
+		TargetSummary: target,
+		RequestBody:   req,
+		Args:          args,
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) InspectJavaThreadDeadlocks(ctx context.Context, actor Actor, siteID string, req javainspector.ThreadsDeadlockRequest) (*JavaInspectorEnvelope, error) {
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelThreads,
+		Action:        "deadlock",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.threads", "mcp.inspect_java_threads"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.InternalThreadsID,
+		TargetSummary: "deadlock",
+		RequestBody:   req,
+		Args:          javainspector.EncodeThreadsDeadlockArgs(req),
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) InterruptJavaThread(ctx context.Context, actor Actor, siteID string, req javainspector.ThreadInterruptRequest) (*JavaInspectorEnvelope, error) {
+	args, err := javainspector.EncodeThreadInterruptArgs(req)
+	if err != nil {
+		s.logActivity(ctx, actor, s.inspectorActivityName(actor, "java.inspector.thread_interrupt", "mcp.interrupt_java_thread"), siteID, strconv.FormatInt(req.ThreadID, 10), "deny", errorCodeOf(err))
+		return nil, err
+	}
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelThreads,
+		Action:        "interrupt",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.thread_interrupt", "mcp.interrupt_java_thread"),
+		RequiredScope: ScopeJavaInspectorManage,
+		HighRisk:      true,
+		LayerID:       javainspector.InternalThreadsID,
+		TargetSummary: strconv.FormatInt(req.ThreadID, 10),
+		RequestBody:   req,
+		Args:          args,
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) InspectJavaObjectRoots(ctx context.Context, actor Actor, siteID string) (*JavaInspectorEnvelope, error) {
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelObjects,
+		Action:        "roots",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.objects", "mcp.search_java_objects"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.InternalObjectsID,
+		TargetSummary: "roots",
+		RequestBody:   map[string]any{"action": "roots"},
+		Args:          map[string]any{"action": []byte("roots")},
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) SearchJavaObjects(ctx context.Context, actor Actor, siteID string, req javainspector.ObjectsSearchRequest) (*JavaInspectorEnvelope, error) {
+	args, err := javainspector.EncodeObjectsSearchArgs(req)
+	if err != nil {
+		s.logActivity(ctx, actor, s.inspectorActivityName(actor, "java.inspector.objects", "mcp.search_java_objects"), siteID, req.RootKind, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	timeoutMS := javainspector.DefaultReadTimeoutMS
+	if req.TimeoutMS > 0 {
+		timeoutMS = max(timeoutMS, uint32(req.TimeoutMS)+5000)
+	}
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelObjects,
+		Action:        "search",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.objects", "mcp.search_java_objects"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.InternalObjectsID,
+		TimeoutMS:     timeoutMS,
+		TargetSummary: firstNonEmpty(req.ClassFilter, req.FieldFilter, req.RootKind),
+		RequestBody:   req,
+		Args:          args,
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) InspectJavaObject(ctx context.Context, actor Actor, siteID string, req javainspector.ObjectsInspectRequest) (*JavaInspectorEnvelope, error) {
+	args, err := javainspector.EncodeObjectsInspectArgs(req)
+	if err != nil {
+		s.logActivity(ctx, actor, s.inspectorActivityName(actor, "java.inspector.objects", "mcp.search_java_objects"), siteID, req.RootKind, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelObjects,
+		Action:        "inspect",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.objects", "mcp.search_java_objects"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.InternalObjectsID,
+		TargetSummary: req.RootKind,
+		RequestBody:   req,
+		Args:          args,
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) SearchJavaClasses(ctx context.Context, actor Actor, siteID string, req javainspector.ClassesSearchRequest) (*JavaInspectorEnvelope, error) {
+	args, err := javainspector.EncodeClassesSearchArgs(req)
+	if err != nil {
+		s.logActivity(ctx, actor, s.inspectorActivityName(actor, "java.inspector.classes", "mcp.search_java_classes"), siteID, req.Pattern, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelClasses,
+		Action:        "search",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.classes", "mcp.search_java_classes"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.InternalClassesID,
+		TargetSummary: req.Pattern,
+		RequestBody:   req,
+		Args:          args,
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) GetJavaClassInfo(ctx context.Context, actor Actor, siteID string, req javainspector.ClassesInfoRequest) (*JavaInspectorEnvelope, error) {
+	args, err := javainspector.EncodeClassesInfoArgs(req)
+	if err != nil {
+		s.logActivity(ctx, actor, s.inspectorActivityName(actor, "java.inspector.classes", "mcp.search_java_classes"), siteID, req.ClassName, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelClasses,
+		Action:        "info",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.classes", "mcp.search_java_classes"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.InternalClassesID,
+		TargetSummary: req.ClassName,
+		RequestBody:   req,
+		Args:          args,
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) GetJavaClassBytecode(ctx context.Context, actor Actor, siteID string, req javainspector.ClassesBytecodeRequest) (*JavaInspectorEnvelope, error) {
+	args, err := javainspector.EncodeClassesBytecodeArgs(req)
+	if err != nil {
+		s.logActivity(ctx, actor, s.inspectorActivityName(actor, "java.inspector.classes", "mcp.search_java_classes"), siteID, req.ClassName, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelClasses,
+		Action:        "bytecode",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.classes", "mcp.search_java_classes"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.InternalClassesID,
+		TargetSummary: req.ClassName,
+		RequestBody:   req,
+		Args:          args,
+		Decode: func(data map[string]any) (any, bool, string, error) {
+			bc, berr := javainspector.DecodeBytecodeResponse(data)
+			return bc, false, "", berr
+		},
+	})
+}
+
+func (s *Service) InspectJavaClassloaders(ctx context.Context, actor Actor, siteID string, req javainspector.ClassloadersTreeRequest) (*JavaInspectorEnvelope, error) {
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelClassloaders,
+		Action:        "tree",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.classloaders", "mcp.inspect_java_classloaders"),
+		RequiredScope: ScopeJavaInspectorRead,
+		LayerID:       javainspector.InternalClassloadersID,
+		TargetSummary: firstNonEmpty(req.FocusLoaderID, "tree"),
+		RequestBody:   req,
+		Args:          javainspector.EncodeClassloadersTreeArgs(req),
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) InspectJavaHeapInfo(ctx context.Context, actor Actor, siteID string) (*JavaInspectorEnvelope, error) {
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelHeap,
+		Action:        "info",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.heap_info", "mcp.inspect_java_heap"),
+		RequiredScope: ScopeJavaInspectorRead,
+		PluginID:      assets.PluginIDMemoryDump,
+		LayerID:       assets.PluginIDMemoryDump,
+		PluginVer:     javainspector.MemoryDumpPluginVer,
+		TimeoutMS:     javainspector.DefaultReadTimeoutMS,
+		TargetSummary: "info",
+		RequestBody:   map[string]any{"action": "info"},
+		Args:          map[string]any{"action": []byte("info")},
+		Decode: func(data map[string]any) (any, bool, string, error) {
+			if strings.TrimSpace(ntlv.ScalarString(data["ok"])) == "0" {
+				return nil, false, "", &javainspector.Error{
+					Code:    firstNonEmpty(strings.TrimSpace(ntlv.ScalarString(data["error_code"])), "heap_error"),
+					Message: firstNonEmpty(strings.TrimSpace(ntlv.ScalarString(data["error_message"])), "heap info failed"),
+				}
+			}
+			out := make(map[string]any, len(data))
+			for k, v := range data {
+				str := ntlv.ScalarString(v)
+				if (k == "pools_json" || k == "gc_json") && str != "" {
+					var parsed any
+					if json.Unmarshal([]byte(str), &parsed) == nil {
+						out[strings.TrimSuffix(k, "_json")] = parsed
+					}
+				}
+				out[k] = str
+			}
+			return out, false, "", nil
+		},
+	})
+}
+
+func (s *Service) HistogramJavaHeap(ctx context.Context, actor Actor, siteID string, req javainspector.HeapHistogramRequest) (*JavaInspectorEnvelope, error) {
+	top := req.Top
+	if top == 0 {
+		top = 100
+	}
+	if top < 1 || top > 1000 {
+		err := &javainspector.Error{Code: "invalid_input", Message: "top must be between 1 and 1000"}
+		s.logActivity(ctx, actor, s.inspectorActivityName(actor, "java.inspector.heap_histogram", "mcp.histogram_java_heap"), siteID, "histogram", "deny", err.Code)
+		return nil, err
+	}
+	allObj := true
+	if req.AllObjects != nil {
+		allObj = *req.AllObjects
+	}
+	args := map[string]any{
+		"action":      []byte("histogram"),
+		"top":         []byte(strconv.Itoa(top)),
+		"all_objects": []byte("0"),
+	}
+	if allObj {
+		args["all_objects"] = []byte("1")
+	}
+	if cf := strings.TrimSpace(req.ClassFilter); cf != "" {
+		args["class_filter"] = []byte(cf)
+	}
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelHeap,
+		Action:        "histogram",
+		ActivityName:  s.inspectorActivityName(actor, "java.inspector.heap_histogram", "mcp.histogram_java_heap"),
+		RequiredScope: ScopeJavaInspectorManage,
+		HighRisk:      true,
+		PluginID:      assets.PluginIDMemoryDump,
+		LayerID:       assets.PluginIDMemoryDump,
+		PluginVer:     javainspector.MemoryDumpPluginVer,
+		TimeoutMS:     javainspector.DefaultHistogramTimeoutMS,
+		TargetSummary: firstNonEmpty(strings.TrimSpace(req.ClassFilter), fmt.Sprintf("top=%d", top)),
+		RequestBody:   map[string]any{"top": top, "all_objects": allObj, "class_filter": req.ClassFilter},
+		Args:          args,
+		Decode:        decodeInspectorJSON,
+	})
+}
+
+func (s *Service) DumpJavaHeap(ctx context.Context, actor Actor, siteID string, req javainspector.HeapDumpRequest) (*JavaInspectorEnvelope, error) {
+	actName := s.inspectorActivityName(actor, "java.inspector.heap_dump", "mcp.dump_java_heap")
+	timeoutMS, err := javainspector.NormalizeHeapDumpTimeoutMS(req.TimeoutMS)
+	if err != nil {
+		s.logActivity(ctx, actor, actName, siteID, req.Path, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	path := strings.TrimSpace(req.Path)
+	if len(req.AllowedRoots) > 0 && path != "" {
+		if rerr := fsmanager.CheckAllowedRoots(path, req.AllowedRoots); rerr != nil {
+			authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeJavaInspectorManage, req.AllowedRoots)
+			s.logActivityWithDetails(ctx, actor, actName, siteID, path, "deny", "permission_denied", &store.ActivityDetails{
+				Summary:    "Heap dump path outside allowed_roots",
+				Params:     map[string]any{"path": path, "timeout_ms": timeoutMS},
+				TargetPath: path,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(rerr),
+				HighRisk:   true,
+			})
+			return nil, &javainspector.Error{Code: "permission_denied", Message: rerr.Error()}
+		}
+	}
+	live := true
+	if req.Live != nil {
+		live = *req.Live
+	}
+	overwrite := true
+	if req.Overwrite != nil {
+		overwrite = *req.Overwrite
+	}
+	args := map[string]any{
+		"action":    []byte("dump"),
+		"live":      []byte("0"),
+		"overwrite": []byte("0"),
+	}
+	if live {
+		args["live"] = []byte("1")
+	}
+	if overwrite {
+		args["overwrite"] = []byte("1")
+	}
+	if path != "" {
+		args["path"] = []byte(path)
+	}
+	if len(req.AllowedRoots) > 0 {
+		args["allowed_roots"] = []byte(strings.Join(req.AllowedRoots, "\n"))
+	}
+	return s.runJavaInspectorLayer(ctx, actor, siteID, javaInspectorExecSpec{
+		Panel:         javainspector.PanelHeap,
+		Action:        "dump",
+		ActivityName:  actName,
+		RequiredScope: ScopeJavaInspectorManage,
+		HighRisk:      true,
+		PluginID:      assets.PluginIDMemoryDump,
+		LayerID:       assets.PluginIDMemoryDump,
+		PluginVer:     javainspector.MemoryDumpPluginVer,
+		TimeoutMS:     timeoutMS,
+		TargetSummary: firstNonEmpty(path, "auto"),
+		RequestBody:   map[string]any{"path": path, "live": live, "overwrite": overwrite, "timeout_ms": timeoutMS},
+		Args:          args,
+		Decode: func(data map[string]any) (any, bool, string, error) {
+			if strings.TrimSpace(ntlv.ScalarString(data["ok"])) == "0" {
+				return nil, false, "", &javainspector.Error{
+					Code:    firstNonEmpty(strings.TrimSpace(ntlv.ScalarString(data["error_code"])), "io_error"),
+					Message: firstNonEmpty(strings.TrimSpace(ntlv.ScalarString(data["error_message"])), "heap dump failed"),
+				}
+			}
+			out := make(map[string]any, len(data))
+			for k, v := range data {
+				out[k] = ntlv.ScalarString(v)
+			}
+			return out, false, "", nil
+		},
+	})
+}

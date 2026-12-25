@@ -29,6 +29,7 @@ import (
 	"noone/internal/httprepeater"
 	"noone/internal/javacontainer"
 	"noone/internal/javagen"
+	"noone/internal/javainspector"
 	"noone/internal/portscan"
 	"noone/internal/procnet"
 )
@@ -98,6 +99,9 @@ func runJavaMatrixFullPluginsSuite(
 	})
 	t.Run("java_container", func(t *testing.T) {
 		assertJavaMatrixContainerComponents(t, ctx, env, actor, site.ID, cfg, ctr, target)
+	})
+	t.Run("java_inspector", func(t *testing.T) {
+		assertJavaMatrixJavaInspector(t, ctx, env, actor, site.ID)
 	})
 	t.Run("archive_pack", func(t *testing.T) {
 		assertJavaMatrixArchivePack(t, ctx, env, actor, site.ID)
@@ -1546,6 +1550,9 @@ func assertJavaMatrixPluginLifecycle(
 			t.Fatalf("expected plugin %q to be loaded after reload: %+v", assets.PluginIDDiagSysInfo, reloadedList.Builtins)
 		}
 	}
+	if loadedByID[assets.PluginIDJavaInspector] {
+		t.Fatalf("expected inline probe plugin %q to occupy 0 cache slots after suite unload", assets.PluginIDJavaInspector)
+	}
 
 	// Unload one plugin, confirm eviction, explicitly LoadSitePlugin(builtin_id), then re-execute.
 	unloadResp, err := env.svc.UnloadSitePlugin(ctx, actor, siteID, assets.PluginIDPortScan)
@@ -1582,6 +1589,40 @@ func assertJavaMatrixPluginLifecycle(
 func isFSErrorCode(err error, wantCode string) bool {
 	var fe *fsmanager.Error
 	return errors.As(err, &fe) && fe.Code == wantCode
+}
+
+func assertJavaMatrixJavaInspector(
+	t *testing.T,
+	ctx context.Context,
+	env *testEnv,
+	actor app.Actor,
+	siteID string,
+) {
+	t.Helper()
+	// 1. Inline probe occupies 0 connector cache slots.
+	probe, err := env.svc.ProbeJavaInspector(ctx, actor, siteID)
+	if err != nil || probe == nil || probe.Status != "ok" {
+		t.Fatalf("ProbeJavaInspector: env=%+v err=%v", probe, err)
+	}
+	// 2. Load 2 layers at a time so total cached plugins never exceed the 16-slot LRU (14 existing + 2 = 16).
+	if envRes, err := env.svc.InspectJavaThreadsList(ctx, actor, siteID, javainspector.ThreadsListRequest{PageSize: 10}); err != nil || envRes.Status != "ok" {
+		t.Fatalf("InspectJavaThreadsList: env=%+v err=%v", envRes, err)
+	}
+	if envRes, err := env.svc.SearchJavaClasses(ctx, actor, siteID, javainspector.ClassesSearchRequest{Pattern: "java.lang.String", Match: "exact", PageSize: 5}); err != nil || envRes.Status != "ok" {
+		t.Fatalf("SearchJavaClasses: env=%+v err=%v", envRes, err)
+	}
+	if _, err := env.svc.UnloadSitePlugin(ctx, actor, siteID, assets.PluginIDJavaInspector); err != nil {
+		t.Fatalf("UnloadSitePlugin(java.inspector batch 1): %v", err)
+	}
+	if envRes, err := env.svc.InspectJavaObjectRoots(ctx, actor, siteID); err != nil || envRes.Status != "ok" {
+		t.Fatalf("InspectJavaObjectRoots: env=%+v err=%v", envRes, err)
+	}
+	if envRes, err := env.svc.InspectJavaClassloaders(ctx, actor, siteID, javainspector.ClassloadersTreeRequest{}); err != nil || envRes.Status != "ok" {
+		t.Fatalf("InspectJavaClassloaders: env=%+v err=%v", envRes, err)
+	}
+	if _, err := env.svc.UnloadSitePlugin(ctx, actor, siteID, assets.PluginIDJavaInspector); err != nil {
+		t.Fatalf("UnloadSitePlugin(java.inspector batch 2): %v", err)
+	}
 }
 
 func assertJavaMatrixReconAllActions(t *testing.T, ctx context.Context, env *testEnv, actor app.Actor, siteID string) {

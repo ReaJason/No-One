@@ -14,3 +14,4 @@
 | .NET 容器四层插件、组件盘点/移除、OPSEC、MCP 与离线缓存 | [.NET 容器组件管理](dotnet-container.md) |
 | 插件参数 schema、运行日志与文件归档 | [插件参数、运行日志与文件归档约定](plugin-system.md) |
 | Java 代码执行工作台、ECJ 编译、内存字节码装载与只追加历史 | [Java 代码执行（`java_exec`）](java-code-exec.md) |
+| Java 运行时检视拆分插件族、安全遍历、堆直方图/转储与 MCP 工具 | [Java 运行时检视（`java_inspector`）](java-inspector.md) |

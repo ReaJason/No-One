@@ -106,6 +106,7 @@ const HIGH_RISK_SCOPES = new Set([
   'container:manage',
   'codeexec:manage',
   'native:execute',
+  'inspector:manage',
   'plugin:manage',
   'priv:manage',
   'db:write',
@@ -169,6 +170,18 @@ const PLUGIN_SCOPES: Array<{
     id: 'native:execute',
     label: 'native:execute',
     descKey: 'mcp.scope_native_execute_desc',
+    highRisk: true,
+  },
+  {
+    id: 'inspector:read',
+    label: 'inspector:read',
+    descKey: 'mcp.scope_inspector_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'inspector:manage',
+    label: 'inspector:manage',
+    descKey: 'mcp.scope_inspector_manage_desc',
     highRisk: true,
   },
   {
@@ -540,6 +553,68 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'native:execute',
   },
   {
+    name: 'inspect_java_runtime',
+    description:
+      'Probe a Java target JVM for Java Inspector capabilities (inline, does not consume LRU cache slots)',
+    category: 'java_inspector',
+    required_scope: 'inspector:read',
+  },
+  {
+    name: 'inspect_java_threads',
+    description:
+      'Inspect Java threads (list, stack trace, or deadlock detection) via java.inspector.threads',
+    category: 'java_inspector',
+    required_scope: 'inspector:read',
+  },
+  {
+    name: 'interrupt_java_thread',
+    description:
+      'Send Thread.interrupt() to a non-protected target JVM thread (current/container/system threads blocked)',
+    category: 'java_inspector',
+    required_scope: 'inspector:manage',
+  },
+  {
+    name: 'search_java_objects',
+    description:
+      'Discover object roots, search object graphs safely, or inspect an object by structured path',
+    category: 'java_inspector',
+    required_scope: 'inspector:read',
+  },
+  {
+    name: 'search_java_classes',
+    description:
+      'Search loaded/classpath classes, inspect class metadata, or fetch raw class bytecode (base64)',
+    category: 'java_inspector',
+    required_scope: 'inspector:read',
+  },
+  {
+    name: 'inspect_java_classloaders',
+    description:
+      'Inspect the target JVM ClassLoader hierarchy tree, URLs, thread TCCL refs, and container context refs',
+    category: 'java_inspector',
+    required_scope: 'inspector:read',
+  },
+  {
+    name: 'inspect_java_heap',
+    description:
+      'Inspect target JVM heap/memory pool/GC summary via java.memory_dump v1.1.0 info action',
+    category: 'java_inspector',
+    required_scope: 'inspector:read',
+  },
+  {
+    name: 'histogram_java_heap',
+    description: 'Run HotSpot DiagnosticCommand.gcClassHistogram via java.memory_dump v1.1.0',
+    category: 'java_inspector',
+    required_scope: 'inspector:manage',
+  },
+  {
+    name: 'dump_java_heap',
+    description:
+      'Dump target JVM heap to an .hprof file via java.memory_dump v1.1.0 (enforces allowed_roots)',
+    category: 'java_inspector',
+    required_scope: 'inspector:manage',
+  },
+  {
     name: 'run_target_toolkit',
     description:
       'Run archive.pack, java.memory_dump, java.bytecode, or java.shiro_key on a Java target',
@@ -735,6 +810,18 @@ const TOOL_GROUP_ORDER: Array<{
     scope: 'native:execute',
     labelKey: 'mcp.group_native_execute',
     badge: 'native:execute',
+    tone: 'danger',
+  },
+  {
+    scope: 'inspector:read',
+    labelKey: 'mcp.group_inspector_read',
+    badge: 'inspector:read',
+    tone: 'ok',
+  },
+  {
+    scope: 'inspector:manage',
+    labelKey: 'mcp.group_inspector_manage',
+    badge: 'inspector:manage',
     tone: 'danger',
   },
   { scope: 'file:read', labelKey: 'mcp.group_file_read', badge: 'file:read', tone: 'ok' },

@@ -30,6 +30,7 @@ import (
 	"noone/internal/javacontainer"
 	"noone/internal/javaexec"
 	"noone/internal/javagen"
+	"noone/internal/javainspector"
 	"noone/internal/opsec"
 	"noone/internal/portscan"
 	"noone/internal/privilege"
@@ -116,6 +117,7 @@ func (s *Server) toolsForOpsec(opsecEnabled bool) []ToolSpec {
 	specs = append(specs, s.javaContainerTools()...)
 	specs = append(specs, s.dotnetContainerTools()...)
 	specs = append(specs, s.javaCodeExecTools()...)
+	specs = append(specs, s.javaInspectorTools()...)
 	specs = append(specs, s.targetToolkitTools()...)
 	specs = append(specs, s.fileReadTools()...)
 	specs = append(specs, s.fileWriteTools()...)
@@ -2336,6 +2338,514 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 					if errors.Is(err, store.ErrNotFound) {
 						return errToolResult(app.ErrAccessDenied), nil, nil
 					}
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+	}
+}
+
+type inspectJavaRuntimeArgs struct {
+	SiteID string `json:"site_id" jsonschema:"Target Java site ID (requires inspector:read authorization)"`
+}
+
+type inspectJavaThreadsArgs struct {
+	SiteID        string `json:"site_id" jsonschema:"Target Java site ID (requires inspector:read authorization)"`
+	Action        string `json:"action,omitempty" jsonschema:"Operation: list (default), stack, or deadlock"`
+	NameContains  string `json:"name_contains,omitempty" jsonschema:"Optional substring filter on thread name for list"`
+	State         string `json:"state,omitempty" jsonschema:"Optional thread state filter for list (RUNNABLE, BLOCKED, WAITING, TIMED_WAITING, NEW, TERMINATED)"`
+	Daemon        *bool  `json:"daemon,omitempty" jsonschema:"Optional daemon filter for list"`
+	GroupContains string `json:"group_contains,omitempty" jsonschema:"Optional thread group substring filter for list"`
+	Sort          string `json:"sort,omitempty" jsonschema:"Optional sort field for list: id, name, or cpu_time"`
+	Page          int    `json:"page,omitempty" jsonschema:"1-indexed page number for list"`
+	PageSize      int    `json:"page_size,omitempty" jsonschema:"Page size for list (default 100, max 500)"`
+	ThreadID      int64  `json:"thread_id,omitempty" jsonschema:"Target thread ID for stack"`
+	ThreadName    string `json:"thread_name,omitempty" jsonschema:"Target thread name for stack when thread_id is omitted"`
+	MaxFrames     int    `json:"max_frames,omitempty" jsonschema:"Max stack frames for stack/deadlock"`
+	IncludeLocks  *bool  `json:"include_locks,omitempty" jsonschema:"Include lock/monitor metadata for stack"`
+	IncludeStacks *bool  `json:"include_stacks,omitempty" jsonschema:"Include thread stacks in deadlock report"`
+}
+
+type interruptJavaThreadArgs struct {
+	SiteID   string `json:"site_id" jsonschema:"Target Java site ID (requires inspector:manage authorization)"`
+	ThreadID int64  `json:"thread_id" jsonschema:"Target thread ID to interrupt (protected/current/container threads are blocked)"`
+	Reason   string `json:"reason,omitempty" jsonschema:"Optional operator reason recorded in audit history"`
+}
+
+type searchJavaObjectsArgs struct {
+	SiteID             string                            `json:"site_id" jsonschema:"Target Java site ID (requires inspector:read authorization)"`
+	Action             string                            `json:"action,omitempty" jsonschema:"Operation: roots (default), search, or inspect"`
+	RootKind           string                            `json:"root_kind,omitempty" jsonschema:"Root kind for search/inspect: servlet_context, spring_context, thread, thread_tccl, or classloader"`
+	ContextPath        string                            `json:"context_path,omitempty" jsonschema:"Optional servlet or spring context path"`
+	ThreadID           int64                             `json:"thread_id,omitempty" jsonschema:"Optional thread ID for thread/thread_tccl root"`
+	ThreadName         string                            `json:"thread_name,omitempty" jsonschema:"Optional thread name for thread/thread_tccl root"`
+	LoaderID           string                            `json:"loader_id,omitempty" jsonschema:"Optional ClassLoader ID for classloader root"`
+	ClassFilter        string                            `json:"class_filter,omitempty" jsonschema:"Class name filter for search"`
+	Match              string                            `json:"match,omitempty" jsonschema:"Match mode: glob (default), contains, prefix, or exact"`
+	IncludeSubtypes    bool                              `json:"include_subtypes,omitempty" jsonschema:"Match subtypes in search"`
+	FieldFilter        string                            `json:"field_filter,omitempty" jsonschema:"Field name filter for search"`
+	ValueFilter        string                            `json:"value_filter,omitempty" jsonschema:"Scalar field value filter for search"`
+	ValueMatch         string                            `json:"value_match,omitempty" jsonschema:"Value match mode: contains (default), equals, or prefix"`
+	IncludeMetaObjects bool                              `json:"include_meta_objects,omitempty" jsonschema:"Include Class/ClassLoader meta-objects in search"`
+	MaxDepth           int                               `json:"max_depth,omitempty" jsonschema:"Max traversal depth for search"`
+	MaxNodes           int                               `json:"max_nodes,omitempty" jsonschema:"Max visited nodes for search"`
+	MaxResults         int                               `json:"max_results,omitempty" jsonschema:"Max results returned for search"`
+	MaxFields          int                               `json:"max_fields,omitempty" jsonschema:"Max fields returned for inspect"`
+	MaxArrayLength     int                               `json:"max_array_length,omitempty" jsonschema:"Max array elements previewed"`
+	MaxStringLength    int                               `json:"max_string_length,omitempty" jsonschema:"Max string length previewed"`
+	TimeoutMS          int                               `json:"timeout_ms,omitempty" jsonschema:"Traversal timeout in milliseconds"`
+	Path               []javainspector.ObjectPathSegment `json:"path,omitempty" jsonschema:"Structured path segments for inspect"`
+}
+
+type searchJavaClassesArgs struct {
+	SiteID     string `json:"site_id" jsonschema:"Target Java site ID (requires inspector:read authorization)"`
+	Action     string `json:"action,omitempty" jsonschema:"Operation: search (default), info, or bytecode"`
+	Pattern    string `json:"pattern,omitempty" jsonschema:"Class name pattern for search"`
+	Match      string `json:"match,omitempty" jsonschema:"Match mode: contains (default), exact, prefix, or glob"`
+	ClassName  string `json:"class_name,omitempty" jsonschema:"Fully qualified class name for info/bytecode"`
+	LoaderID   string `json:"loader_id,omitempty" jsonschema:"Optional ClassLoader ID disambiguator"`
+	Source     string `json:"source,omitempty" jsonschema:"Search source: all (default), loaded, observed, or classpath"`
+	Page       int    `json:"page,omitempty" jsonschema:"1-indexed page number for search"`
+	PageSize   int    `json:"page_size,omitempty" jsonschema:"Page size for search"`
+	MaxMembers int    `json:"max_members,omitempty" jsonschema:"Max fields/methods for info"`
+	MaxBytes   int    `json:"max_bytes,omitempty" jsonschema:"Max raw bytecode size in bytes for bytecode"`
+}
+
+type inspectJavaClassloadersArgs struct {
+	SiteID             string `json:"site_id" jsonschema:"Target Java site ID (requires inspector:read authorization)"`
+	FocusLoaderID      string `json:"focus_loader_id,omitempty" jsonschema:"Optional ClassLoader ID to focus subtree"`
+	IncludeURLs        *bool  `json:"include_urls,omitempty" jsonschema:"Include URLClassLoader URLs"`
+	IncludeThreadRefs  *bool  `json:"include_thread_refs,omitempty" jsonschema:"Include thread TCCL references"`
+	IncludeContextRefs *bool  `json:"include_context_refs,omitempty" jsonschema:"Include container context references"`
+	MaxDepth           int    `json:"max_depth,omitempty" jsonschema:"Max tree depth"`
+	MaxNodes           int    `json:"max_nodes,omitempty" jsonschema:"Max tree nodes"`
+	MaxURLsPerLoader   int    `json:"max_urls_per_loader,omitempty" jsonschema:"Max URLs per loader"`
+}
+
+type inspectJavaHeapArgs struct {
+	SiteID string `json:"site_id" jsonschema:"Target Java site ID (requires inspector:read authorization)"`
+}
+
+type histogramJavaHeapArgs struct {
+	SiteID      string `json:"site_id" jsonschema:"Target Java site ID (requires inspector:manage authorization)"`
+	Top         int    `json:"top,omitempty" jsonschema:"Max classes to return (default 100, max 1000)"`
+	AllObjects  *bool  `json:"all_objects,omitempty" jsonschema:"Include unreachable objects (default true; false omits -all and triggers a Full GC pause)"`
+	ClassFilter string `json:"class_filter,omitempty" jsonschema:"Optional class name substring filter"`
+}
+
+type dumpJavaHeapArgs struct {
+	SiteID    string `json:"site_id" jsonschema:"Target Java site ID (requires inspector:manage authorization)"`
+	Path      string `json:"path,omitempty" jsonschema:"Optional output .hprof path on target filesystem"`
+	Live      *bool  `json:"live,omitempty" jsonschema:"Dump only live objects (default true)"`
+	Overwrite *bool  `json:"overwrite,omitempty" jsonschema:"Overwrite existing output file (default true)"`
+	TimeoutMS uint32 `json:"timeout_ms,omitempty" jsonschema:"Dump timeout in milliseconds (10000..600000, default 180000)"`
+}
+
+func (s *Server) ensureJavaInspectorSite(ctx context.Context, actor app.Actor, toolName, siteID, targetPath, requiredScope string) *mcp.CallToolResult {
+	st, err := s.app.GetSite(ctx, siteID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp."+toolName, siteID, targetPath, "access_denied", &store.ActivityDetails{
+				Summary:    "MCP java inspector target site not found",
+				TargetPath: targetPath,
+				AuthScope:  &store.ActivityAuthScope{RequiredScope: requiredScope},
+				Result:     map[string]any{"error_code": "access_denied"},
+			})
+			return errToolResult(app.ErrAccessDenied)
+		}
+		return errToolResult(err)
+	}
+	if !strings.EqualFold(st.Runtime, "java") {
+		uErr := &javainspector.Error{
+			Code:    "unsupported_runtime",
+			Message: fmt.Sprintf("java.inspector is only available for java sites (got %q)", st.Runtime),
+		}
+		s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp."+toolName, siteID, targetPath, uErr.Code, &store.ActivityDetails{
+			Summary:    "MCP java inspector rejected for non-Java site",
+			TargetPath: targetPath,
+			Params:     map[string]any{"runtime": st.Runtime},
+			AuthScope:  &store.ActivityAuthScope{RequiredScope: requiredScope},
+			Result:     map[string]any{"error_code": uErr.Code, "error_message": uErr.Message},
+		})
+		return errToolResult(uErr)
+	}
+	return nil
+}
+
+func (s *Server) javaInspectorTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"inspect_java_runtime",
+			"Probe a Java target JVM for Java Inspector capabilities (inline, does not occupy connector LRU cache slots). Requires inspector:read authorization.",
+			"java_inspector",
+			app.ScopeJavaInspectorRead,
+			[]string{"java.inspector.probe", "mcp.inspect_java_runtime"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args inspectJavaRuntimeArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "inspect_java_runtime", args.SiteID, "runtime", app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				if denied := s.ensureJavaInspectorSite(ctx, actor, "inspect_java_runtime", args.SiteID, "runtime", app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.ProbeJavaInspector(ctx, actor, args.SiteID)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"inspect_java_threads",
+			"Inspect Java threads (list, stack trace, or deadlock detection) via java.inspector.threads. Requires inspector:read authorization.",
+			"java_inspector",
+			app.ScopeJavaInspectorRead,
+			[]string{"java.inspector.threads", "mcp.inspect_java_threads"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args inspectJavaThreadsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "inspect_java_threads", args.SiteID, "threads", app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				if denied := s.ensureJavaInspectorSite(ctx, actor, "inspect_java_threads", args.SiteID, "threads", app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				action := strings.ToLower(strings.TrimSpace(args.Action))
+				if action == "" {
+					action = "list"
+				}
+				var (
+					resp *app.JavaInspectorEnvelope
+					err  error
+				)
+				switch action {
+				case "list":
+					resp, err = s.app.InspectJavaThreadsList(ctx, actor, args.SiteID, javainspector.ThreadsListRequest{
+						NameContains:  args.NameContains,
+						State:         args.State,
+						Daemon:        args.Daemon,
+						GroupContains: args.GroupContains,
+						Sort:          args.Sort,
+						Page:          args.Page,
+						PageSize:      args.PageSize,
+					})
+				case "stack":
+					resp, err = s.app.InspectJavaThreadStack(ctx, actor, args.SiteID, javainspector.ThreadsStackRequest{
+						ThreadID:     args.ThreadID,
+						ThreadName:   args.ThreadName,
+						MaxFrames:    args.MaxFrames,
+						IncludeLocks: args.IncludeLocks,
+					})
+				case "deadlock":
+					resp, err = s.app.InspectJavaThreadDeadlocks(ctx, actor, args.SiteID, javainspector.ThreadsDeadlockRequest{
+						IncludeStacks: args.IncludeStacks,
+						MaxFrames:     args.MaxFrames,
+					})
+				default:
+					s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.inspect_java_threads", args.SiteID, action, "invalid_action", &store.ActivityDetails{
+						Summary:    "MCP inspect_java_threads rejected invalid action",
+						TargetPath: action,
+						AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeJavaInspectorRead},
+						Result:     map[string]any{"error_code": "invalid_action"},
+					})
+					return errToolResult(&javainspector.Error{Code: "invalid_action", Message: "action must be list, stack, or deadlock"}), nil, nil
+				}
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"interrupt_java_thread",
+			"Send Thread.interrupt() to a non-protected target JVM thread (current/container/system threads are blocked). Requires inspector:manage authorization.",
+			"java_inspector",
+			app.ScopeJavaInspectorManage,
+			[]string{"java.inspector.thread_interrupt", "mcp.interrupt_java_thread"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args interruptJavaThreadArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "interrupt_java_thread", args.SiteID, fmt.Sprintf("thread:%d", args.ThreadID), app.ScopeJavaInspectorManage); denied != nil {
+					return denied, nil, nil
+				}
+				if denied := s.ensureJavaInspectorSite(ctx, actor, "interrupt_java_thread", args.SiteID, fmt.Sprintf("thread:%d", args.ThreadID), app.ScopeJavaInspectorManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.InterruptJavaThread(ctx, actor, args.SiteID, javainspector.ThreadInterruptRequest{
+					ThreadID: args.ThreadID,
+					Reason:   args.Reason,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"search_java_objects",
+			"Discover object roots, search the JVM object graph safely (without invoking app getters/toString/equals/hashCode), or inspect an object by structured path via java.inspector.objects. Requires inspector:read authorization.",
+			"java_inspector",
+			app.ScopeJavaInspectorRead,
+			[]string{"java.inspector.objects", "mcp.search_java_objects"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args searchJavaObjectsArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "search_java_objects", args.SiteID, args.RootKind, app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				if denied := s.ensureJavaInspectorSite(ctx, actor, "search_java_objects", args.SiteID, args.RootKind, app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				action := strings.ToLower(strings.TrimSpace(args.Action))
+				if action == "" {
+					action = "roots"
+				}
+				var (
+					resp *app.JavaInspectorEnvelope
+					err  error
+				)
+				switch action {
+				case "roots":
+					resp, err = s.app.InspectJavaObjectRoots(ctx, actor, args.SiteID)
+				case "search":
+					resp, err = s.app.SearchJavaObjects(ctx, actor, args.SiteID, javainspector.ObjectsSearchRequest{
+						RootKind:           args.RootKind,
+						ContextPath:        args.ContextPath,
+						ThreadID:           args.ThreadID,
+						ThreadName:         args.ThreadName,
+						LoaderID:           args.LoaderID,
+						ClassFilter:        args.ClassFilter,
+						Match:              args.Match,
+						IncludeSubtypes:    args.IncludeSubtypes,
+						FieldFilter:        args.FieldFilter,
+						ValueFilter:        args.ValueFilter,
+						ValueMatch:         args.ValueMatch,
+						IncludeMetaObjects: args.IncludeMetaObjects,
+						MaxDepth:           args.MaxDepth,
+						MaxNodes:           args.MaxNodes,
+						MaxResults:         args.MaxResults,
+						MaxArrayLength:     args.MaxArrayLength,
+						MaxStringLength:    args.MaxStringLength,
+						TimeoutMS:          args.TimeoutMS,
+					})
+				case "inspect":
+					resp, err = s.app.InspectJavaObject(ctx, actor, args.SiteID, javainspector.ObjectsInspectRequest{
+						RootKind:        args.RootKind,
+						ContextPath:     args.ContextPath,
+						ThreadID:        args.ThreadID,
+						ThreadName:      args.ThreadName,
+						LoaderID:        args.LoaderID,
+						Path:            args.Path,
+						MaxFields:       args.MaxFields,
+						MaxArrayLength:  args.MaxArrayLength,
+						MaxStringLength: args.MaxStringLength,
+					})
+				default:
+					s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.search_java_objects", args.SiteID, action, "invalid_action", &store.ActivityDetails{
+						Summary:    "MCP search_java_objects rejected invalid action",
+						TargetPath: action,
+						AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeJavaInspectorRead},
+						Result:     map[string]any{"error_code": "invalid_action"},
+					})
+					return errToolResult(&javainspector.Error{Code: "invalid_action", Message: "action must be roots, search, or inspect"}), nil, nil
+				}
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"search_java_classes",
+			"Search loaded/classpath classes, inspect class metadata, or fetch raw class bytecode (base64) via java.inspector.classes. Requires inspector:read authorization.",
+			"java_inspector",
+			app.ScopeJavaInspectorRead,
+			[]string{"java.inspector.classes", "mcp.search_java_classes"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args searchJavaClassesArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				targetPath := strings.TrimSpace(args.ClassName)
+				if targetPath == "" {
+					targetPath = strings.TrimSpace(args.Pattern)
+				}
+				if _, denied := s.authorizePluginTool(ctx, actor, "search_java_classes", args.SiteID, targetPath, app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				if denied := s.ensureJavaInspectorSite(ctx, actor, "search_java_classes", args.SiteID, targetPath, app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				action := strings.ToLower(strings.TrimSpace(args.Action))
+				if action == "" {
+					action = "search"
+				}
+				var (
+					resp *app.JavaInspectorEnvelope
+					err  error
+				)
+				switch action {
+				case "search":
+					resp, err = s.app.SearchJavaClasses(ctx, actor, args.SiteID, javainspector.ClassesSearchRequest{
+						Pattern:  args.Pattern,
+						Match:    args.Match,
+						LoaderID: args.LoaderID,
+						Source:   args.Source,
+						Page:     args.Page,
+						PageSize: args.PageSize,
+					})
+				case "info":
+					resp, err = s.app.GetJavaClassInfo(ctx, actor, args.SiteID, javainspector.ClassesInfoRequest{
+						ClassName:  args.ClassName,
+						LoaderID:   args.LoaderID,
+						MaxMembers: args.MaxMembers,
+					})
+				case "bytecode":
+					resp, err = s.app.GetJavaClassBytecode(ctx, actor, args.SiteID, javainspector.ClassesBytecodeRequest{
+						ClassName: args.ClassName,
+						LoaderID:  args.LoaderID,
+						MaxBytes:  args.MaxBytes,
+					})
+				default:
+					s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.search_java_classes", args.SiteID, action, "invalid_action", &store.ActivityDetails{
+						Summary:    "MCP search_java_classes rejected invalid action",
+						TargetPath: action,
+						AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeJavaInspectorRead},
+						Result:     map[string]any{"error_code": "invalid_action"},
+					})
+					return errToolResult(&javainspector.Error{Code: "invalid_action", Message: "action must be search, info, or bytecode"}), nil, nil
+				}
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"inspect_java_classloaders",
+			"Inspect the target JVM ClassLoader hierarchy tree, URLs, thread TCCL refs, and container context refs via java.inspector.classloaders. Requires inspector:read authorization.",
+			"java_inspector",
+			app.ScopeJavaInspectorRead,
+			[]string{"java.inspector.classloaders", "mcp.inspect_java_classloaders"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args inspectJavaClassloadersArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "inspect_java_classloaders", args.SiteID, args.FocusLoaderID, app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				if denied := s.ensureJavaInspectorSite(ctx, actor, "inspect_java_classloaders", args.SiteID, args.FocusLoaderID, app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.InspectJavaClassloaders(ctx, actor, args.SiteID, javainspector.ClassloadersTreeRequest{
+					FocusLoaderID:      args.FocusLoaderID,
+					IncludeURLs:        args.IncludeURLs,
+					IncludeThreadRefs:  args.IncludeThreadRefs,
+					IncludeContextRefs: args.IncludeContextRefs,
+					MaxDepth:           args.MaxDepth,
+					MaxNodes:           args.MaxNodes,
+					MaxURLsPerLoader:   args.MaxURLsPerLoader,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"inspect_java_heap",
+			"Inspect target JVM heap/memory pool/GC summary via java.memory_dump v1.1.0 info action. Requires inspector:read authorization.",
+			"java_inspector",
+			app.ScopeJavaInspectorRead,
+			[]string{"java.inspector.heap_info", "mcp.inspect_java_heap"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args inspectJavaHeapArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "inspect_java_heap", args.SiteID, "heap:info", app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				if denied := s.ensureJavaInspectorSite(ctx, actor, "inspect_java_heap", args.SiteID, "heap:info", app.ScopeJavaInspectorRead); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.InspectJavaHeapInfo(ctx, actor, args.SiteID)
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"histogram_java_heap",
+			"Run HotSpot DiagnosticCommand.gcClassHistogram via java.memory_dump v1.1.0 (all_objects defaults to true; false omits -all and triggers a Full GC pause). Requires inspector:manage authorization.",
+			"java_inspector",
+			app.ScopeJavaInspectorManage,
+			[]string{"java.inspector.heap_histogram", "mcp.histogram_java_heap"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args histogramJavaHeapArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizePluginTool(ctx, actor, "histogram_java_heap", args.SiteID, "heap:histogram", app.ScopeJavaInspectorManage); denied != nil {
+					return denied, nil, nil
+				}
+				if denied := s.ensureJavaInspectorSite(ctx, actor, "histogram_java_heap", args.SiteID, "heap:histogram", app.ScopeJavaInspectorManage); denied != nil {
+					return denied, nil, nil
+				}
+				resp, err := s.app.HistogramJavaHeap(ctx, actor, args.SiteID, javainspector.HeapHistogramRequest{
+					Top:         args.Top,
+					AllObjects:  args.AllObjects,
+					ClassFilter: args.ClassFilter,
+				})
+				if err != nil {
+					return errToolResult(err), nil, nil
+				}
+				return nil, toMap(resp), nil
+			},
+		),
+		newToolSpec(
+			"dump_java_heap",
+			"Dump target JVM heap to an .hprof file via java.memory_dump v1.1.0 (enforces allowed_roots when configured; live and overwrite default to true). Requires inspector:manage authorization.",
+			"java_inspector",
+			app.ScopeJavaInspectorManage,
+			[]string{"java.inspector.heap_dump", "mcp.dump_java_heap"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args dumpJavaHeapArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				path := strings.TrimSpace(args.Path)
+				allowedRoots, denied := s.authorizePluginTool(ctx, actor, "dump_java_heap", args.SiteID, path, app.ScopeJavaInspectorManage)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if denied := s.ensureJavaInspectorSite(ctx, actor, "dump_java_heap", args.SiteID, path, app.ScopeJavaInspectorManage); denied != nil {
+					return denied, nil, nil
+				}
+				if len(allowedRoots) > 0 && path != "" {
+					if err := fsmanager.CheckAllowedRoots(path, allowedRoots); err != nil {
+						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.dump_java_heap", args.SiteID, path, "permission_denied", &store.ActivityDetails{
+							Summary:    "MCP heap dump path denied outside allowed_roots",
+							TargetPath: path,
+							Params:     map[string]any{"path": path},
+							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeJavaInspectorManage, AllowedRoots: allowedRoots},
+							Result:     map[string]any{"error_code": "permission_denied", "error_message": err.Error()},
+							HighRisk:   true,
+						})
+						return errToolResult(&javainspector.Error{Code: "permission_denied", Message: err.Error()}), nil, nil
+					}
+				}
+				resp, err := s.app.DumpJavaHeap(ctx, actor, args.SiteID, javainspector.HeapDumpRequest{
+					Path:         path,
+					Live:         args.Live,
+					Overwrite:    args.Overwrite,
+					TimeoutMS:    args.TimeoutMS,
+					AllowedRoots: allowedRoots,
+				})
+				if err != nil {
 					return errToolResult(err), nil, nil
 				}
 				return nil, toMap(resp), nil

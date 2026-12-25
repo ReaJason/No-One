@@ -549,7 +549,7 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 		if spec.Category == "privilege" && !allowPrivilege {
 			continue
 		}
-		if (spec.Category == "target_toolkit" || spec.Category == "java_container" || spec.Category == "java_code_exec") && !allowJava {
+		if (spec.Category == "target_toolkit" || spec.Category == "java_container" || spec.Category == "java_code_exec" || spec.Category == "java_inspector") && !allowJava {
 			continue
 		}
 		if spec.Category == "dotnet_container" && !allowDotNet {
@@ -763,6 +763,9 @@ func projectedToolsForSite(st store.Site, activeTransport string) []string {
 			"manage_java_jna_tool", "invoke_java_native",
 			"load_java_jar", "invoke_java_jar", "unload_java_jar",
 			"execute_native_shellcode", "execute_native_pe",
+			"inspect_java_runtime", "inspect_java_threads", "interrupt_java_thread",
+			"search_java_objects", "search_java_classes", "inspect_java_classloaders",
+			"inspect_java_heap", "histogram_java_heap", "dump_java_heap",
 		)
 	}
 	if st.Runtime == "java" || st.Runtime == "dotnet" {
