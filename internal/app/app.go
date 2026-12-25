@@ -319,6 +319,21 @@ func (s *Service) deleteDraftPSK(draftID string) {
 	s.mu.Unlock()
 }
 
+const (
+	maxPendingJarUploadsPerSite = 4
+	pendingJarUploadTTL         = 10 * time.Minute
+)
+
+type pendingJarUploadSession struct {
+	mu          sync.Mutex
+	buf         []byte
+	totalBytes  int
+	expectedSHA string
+	createdAt   time.Time
+	expiresAt   time.Time
+	closed      bool
+}
+
 type cachedPluginPayload struct {
 	variantID string
 	payload   []byte
@@ -337,7 +352,8 @@ type cachedPluginClient struct {
 	stagedHostLayers      map[string]string
 	loadedJarBytes        map[string][]byte
 	loadedJarSHA          map[string]string
-	pendingJarUploads     map[string][]byte
+	loadedJarDiskPath     map[string]string
+	pendingJarUploads     map[string]*pendingJarUploadSession
 }
 
 const ArchivePackPluginVer = "1.1.0"
@@ -5666,7 +5682,7 @@ func (s *Service) CollectProcNet(ctx context.Context, actor Actor, siteID string
 		return nil, normErr
 	}
 
-	timeout := max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+6*time.Second)
+	timeout := max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+8*time.Second)
 	call, err := s.newRemotePluginClient(ctx, siteID, timeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "sys.proc_net", siteID, mode, "deny", errorCodeOf(err), &store.ActivityDetails{
@@ -6522,20 +6538,101 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 			for _, auxID := range dotnetcontainer.AllInternalPluginIDs {
 				_, _ = pc.PluginUnload(reqCtx, auxID)
 			}
+			s.cleanupSiteJavaExecArtifacts(site.ID)
 		}
-		if pid == assets.PluginIDBytecodeLoader {
+		switch pid {
+		case javaexec.SnippetPluginID:
 			if hadRunner {
 				_, _ = pc.PluginUnload(reqCtx, assets.PluginIDJavaCodeExecSnippetRunner)
 			}
 			if hadHost {
+				_, _ = s.invokeJavaExecHost(reqCtx, site, keys, pc, map[string]any{
+					"action":   []byte("layer_unload"),
+					"layer_id": []byte(javaexec.RunnerLayerID),
+				}, 10000)
+			}
+			s.cleanupSiteJavaExecArtifacts(site.ID)
+		case javaexec.JARPluginID:
+			if hadHost {
+				_, _ = s.invokeJavaExecHost(reqCtx, site, keys, pc, map[string]any{
+					"action":   []byte("layer_unload"),
+					"layer_id": []byte(javaexec.JARHostLayerID),
+					"force":    []byte("1"),
+				}, 10000)
+			}
+		case javaexec.JNAPluginID:
+			if hadHost {
+				_, _ = s.invokeJavaExecHost(reqCtx, site, keys, pc, map[string]any{
+					"action":   []byte("layer_unload"),
+					"layer_id": []byte(javaexec.JNAAdapterLayerID),
+					"force":    []byte("1"),
+				}, 15000)
+			}
+		case javaexec.NativeLoaderPluginID:
+			if hadHost {
+				_, _ = s.invokeJavaExecHost(reqCtx, site, keys, pc, map[string]any{
+					"action":   []byte("layer_unload"),
+					"layer_id": []byte(javaexec.NativeHelperID),
+					"force":    []byte("1"),
+				}, 15000)
+			}
+		case assets.PluginIDBytecodeLoader:
+			var unloadEmptyHost bool
+			if hadHost {
+				luResp, luErr := s.invokeJavaExecHost(reqCtx, site, keys, pc, map[string]any{
+					"action":   []byte("layer_unload"),
+					"layer_id": []byte(assets.PluginIDBytecodeLoader),
+				}, 10000)
+				if luErr == nil && luResp != nil && luResp.OK {
+					luMap := ntlvStringMap(luResp.Data)
+					if luMap["ok"] == "1" &&
+						luMap["remaining_layers"] == "0" &&
+						luMap["active_jars"] == "0" &&
+						luMap["active_uploads"] == "0" &&
+						luMap["active_tools"] == "0" {
+						s.mu.Lock()
+						if cached := s.pluginClients[site.ID]; cached != nil {
+							delete(cached.javaPayloads, assets.PluginIDBytecodeLoader)
+							delete(cached.stagedHostLayers, assets.PluginIDBytecodeLoader)
+							prunePendingJarUploadsLocked(cached, time.Now())
+							unloadEmptyHost = len(cached.stagedHostLayers) == 0 &&
+								len(cached.loadedJarBytes) == 0 &&
+								len(cached.loadedJarSHA) == 0 &&
+								len(cached.pendingJarUploads) == 0
+						} else {
+							unloadEmptyHost = true
+						}
+						s.mu.Unlock()
+					}
+				}
+			}
+			if unloadEmptyHost {
 				_, _ = pc.PluginUnload(reqCtx, assets.PluginIDJavaCodeExecHost)
 			}
-		} else if pid != "*" && strings.EqualFold(site.Runtime, "java") && hadHost {
-			s.notifyJavaExecConsumerUnloaded(reqCtx, site, keys, pc, pid)
+			s.mu.Lock()
+			if cached := s.pluginClients[site.ID]; cached != nil {
+				delete(cached.javaPayloads, assets.PluginIDBytecodeLoader)
+				delete(cached.stagedHostLayers, assets.PluginIDBytecodeLoader)
+				if unloadEmptyHost {
+					delete(cached.javaPayloads, assets.PluginIDJavaCodeExecHost)
+					cached.codeExecHostID = ""
+					clear(cached.stagedHostLayers)
+					clear(cached.loadedJarBytes)
+					clear(cached.loadedJarSHA)
+					clear(cached.loadedJarDiskPath)
+					closeAndClearPendingJarUploadsLocked(cached)
+				}
+			}
+			s.mu.Unlock()
+		default:
+			if pid != "*" && strings.EqualFold(site.Runtime, "java") && hadHost {
+				s.notifyJavaExecConsumerUnloaded(reqCtx, site, keys, pc, pid)
+			}
 		}
 		s.mu.Lock()
 		if cached := s.pluginClients[site.ID]; cached != nil {
-			if pid == "*" {
+			switch pid {
+			case "*":
 				clear(cached.javaPayloads)
 				cached.probedJavaContainer = ""
 				cached.probedJavaLayers = nil
@@ -6546,22 +6643,36 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 				clear(cached.stagedHostLayers)
 				clear(cached.loadedJarBytes)
 				clear(cached.loadedJarSHA)
-				clear(cached.pendingJarUploads)
-			} else {
+				clear(cached.loadedJarDiskPath)
+				closeAndClearPendingJarUploadsLocked(cached)
+			case javaexec.SnippetPluginID:
+				delete(cached.javaPayloads, pid)
+				delete(cached.javaPayloads, assets.PluginIDJavaCodeExecSnippetRunner)
+				delete(cached.stagedHostLayers, javaexec.RunnerLayerID)
+			case javaexec.JARPluginID:
+				delete(cached.javaPayloads, pid)
+				delete(cached.javaPayloads, javaexec.JARHostLayerID)
+				delete(cached.stagedHostLayers, javaexec.JARHostLayerID)
+				clear(cached.loadedJarBytes)
+				clear(cached.loadedJarSHA)
+				clear(cached.loadedJarDiskPath)
+				closeAndClearPendingJarUploadsLocked(cached)
+			case javaexec.JNAPluginID:
+				delete(cached.javaPayloads, pid)
+				delete(cached.javaPayloads, javaexec.JNAAdapterLayerID)
+				delete(cached.stagedHostLayers, javaexec.JNAAdapterLayerID)
+			case javaexec.NativeLoaderPluginID:
+				delete(cached.javaPayloads, pid)
+				delete(cached.javaPayloads, javaexec.NativeHelperID)
+				delete(cached.stagedHostLayers, javaexec.NativeHelperID)
+			case assets.PluginIDBytecodeLoader:
+				// Handled above with conditional empty-host check.
+			default:
 				delete(cached.javaPayloads, pid)
 				if pid == javacontainer.PluginID {
 					for _, auxID := range javacontainer.AllInternalPluginIDs {
 						delete(cached.javaPayloads, auxID)
 					}
-				}
-				if pid == assets.PluginIDBytecodeLoader {
-					delete(cached.javaPayloads, assets.PluginIDJavaCodeExecSnippetRunner)
-					delete(cached.javaPayloads, assets.PluginIDJavaCodeExecHost)
-					cached.codeExecHostID = ""
-					clear(cached.stagedHostLayers)
-					clear(cached.loadedJarBytes)
-					clear(cached.loadedJarSHA)
-					clear(cached.pendingJarUploads)
 				}
 			}
 		}
@@ -6663,11 +6774,21 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	entry := strings.TrimSpace(in.Entry)
 	forceInline := hasInlinePayload && !in.Cache
 	timeoutMS := in.TimeoutMS
-	if timeoutMS == 0 && bid != "" {
-		timeoutMS = builtinPluginExecDefaultTimeoutMS(bid)
+	if timeoutMS == 0 && pid == assets.PluginIDBytecodeLoader {
+		if rawTO := strings.TrimSpace(in.Args["timeout_ms"]); rawTO != "" {
+			if parsed, perr := strconv.ParseUint(rawTO, 10, 32); perr == nil && parsed > 0 {
+				timeoutMS = uint32(parsed)
+			}
+		}
+	}
+	if timeoutMS == 0 && (bid != "" || pid == assets.PluginIDBytecodeLoader) {
+		timeoutMS = builtinPluginExecDefaultTimeoutMS(pid)
 	}
 	if timeoutMS == 0 {
 		timeoutMS = 10000
+	}
+	if pid == assets.PluginIDBytecodeLoader && timeoutMS < 100 {
+		timeoutMS = 100
 	}
 	if timeoutMS > maxAdvancedPluginExecTimeoutMS {
 		timeoutMS = maxAdvancedPluginExecTimeoutMS
@@ -6790,7 +6911,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	if bid != "" {
 		execParams["builtin_id"] = bid
 	}
-	timeout := max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+6*time.Second)
+	timeout := max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+8*time.Second)
 	call, err := s.newRemotePluginClient(ctx, siteID, timeout)
 	if err != nil {
 		trace.add("error", "error", "Failed to initialize remote plugin client", map[string]any{
@@ -6916,9 +7037,19 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	var stagedUploadID string
 	stagedOnHost := false
 	parentKindJar := pid == assets.PluginIDBytecodeLoader && strings.EqualFold(strings.TrimSpace(in.Args["parent_kind"]), "jar")
+	rpcTimeoutMS := timeoutMS
 	if pid == assets.PluginIDBytecodeLoader {
+		rpcTimeoutMS = timeoutMS + 4000
 		actionVal := strings.ToLower(strings.TrimSpace(in.Args["action"]))
 		if actionVal == "" || actionVal == "exec" || actionVal == "invoke" || actionVal == "run" {
+			args["timeout_ms"] = []byte(strconv.FormatUint(uint64(timeoutMS), 10))
+			if parentKindJar {
+				if parentJarID := strings.TrimSpace(in.Args["parent_jar_id"]); parentJarID != "" && args["expected_parent_jar_sha256"] == nil {
+					if expectedSHA := s.lookupLoadedJarSHA(site.ID, parentJarID); expectedSHA != "" {
+						args["expected_parent_jar_sha256"] = []byte(expectedSHA)
+					}
+				}
+			}
 			rawB64 := strings.TrimSpace(in.Args["class_bytes_b64"])
 			rawHex := strings.TrimSpace(in.Args["class_bytes_hex"])
 			if rawB64 != "" || rawHex != "" {
@@ -6964,7 +7095,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	execStarted := time.Now()
 	var resp *session.PluginExecResponse
 	if parentKindJar {
-		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, assets.PluginIDBytecodeLoader, pluginVer, args, timeoutMS)
+		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, assets.PluginIDBytecodeLoader, pluginVer, args, rpcTimeoutMS)
 	} else {
 		resp, err = pc.InvokePlugin(reqCtx, session.PluginExecRequest{
 			PluginID:    pid,
@@ -6973,7 +7104,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 			ForceInline: forceInline,
 			Entry:       entry,
 			Args:        args,
-			TimeoutMS:   timeoutMS,
+			TimeoutMS:   rpcTimeoutMS,
 		})
 	}
 	execWallMS := time.Since(execStarted).Milliseconds()

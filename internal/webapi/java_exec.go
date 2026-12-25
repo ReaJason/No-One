@@ -3,10 +3,11 @@ package webapi
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"noone/internal/app"
 	"noone/internal/javaexec"
@@ -280,6 +281,29 @@ func (s *Server) handleListJavaExecHistory(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
 }
 
+// SanitizeJavaExecArtifactFilename strips path separators and ASCII control bytes
+// (0x00-0x1F, 0x7F) before formatting an attachment Content-Disposition header.
+func SanitizeJavaExecArtifactFilename(filename string) string {
+	cleaned := filename
+	if !utf8.ValidString(cleaned) {
+		cleaned = strings.ToValidUTF8(cleaned, "")
+	}
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for i := 0; i < len(cleaned); i++ {
+		ch := cleaned[i]
+		if ch == '/' || ch == '\\' || ch <= 0x1f || ch == 0x7f {
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	safe := strings.TrimSpace(b.String())
+	if safe == "" || safe == "." || safe == ".." {
+		return "artifact.class"
+	}
+	return safe
+}
+
 func (s *Server) handleGetJavaExecArtifact(w http.ResponseWriter, r *http.Request) {
 	filename, contentType, data, err := s.app.GetJavaExecArtifact(
 		r.Context(),
@@ -291,14 +315,13 @@ func (s *Server) handleGetJavaExecArtifact(w http.ResponseWriter, r *http.Reques
 		writeErr(w, err)
 		return
 	}
-	safe := strings.ReplaceAll(filename, "\"", "")
-	safe = strings.ReplaceAll(safe, "\r", "")
-	safe = strings.ReplaceAll(safe, "\n", "")
-	if safe == "" {
-		safe = "artifact.class"
+	safe := SanitizeJavaExecArtifactFilename(filename)
+	disp := mime.FormatMediaType("attachment", map[string]string{"filename": safe})
+	if disp == "" {
+		disp = `attachment; filename="artifact.class"`
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", safe))
+	w.Header().Set("Content-Disposition", disp)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)

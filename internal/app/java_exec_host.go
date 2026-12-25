@@ -16,7 +16,6 @@ import (
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
-	"noone/internal/fsmanager"
 	"noone/internal/javaclass"
 	"noone/internal/javaexec"
 	"noone/internal/store"
@@ -168,6 +167,9 @@ func (s *Service) resolveCodeExecLayerPayload(site *store.Site, keys envelope.De
 func (s *Service) ensureCachedPluginClientLocked(site *store.Site, kh string) *cachedPluginClient {
 	cur := s.pluginClients[site.ID]
 	if cur == nil || cur.keyHash != kh || cur.ep != site.Endpoint {
+		if cur != nil {
+			closeAndClearPendingJarUploadsLocked(cur)
+		}
 		cur = &cachedPluginClient{
 			keyHash:           kh,
 			ep:                site.Endpoint,
@@ -175,7 +177,8 @@ func (s *Service) ensureCachedPluginClientLocked(site *store.Site, kh string) *c
 			stagedHostLayers:  make(map[string]string),
 			loadedJarBytes:    make(map[string][]byte),
 			loadedJarSHA:      make(map[string]string),
-			pendingJarUploads: make(map[string][]byte),
+			loadedJarDiskPath: make(map[string]string),
+			pendingJarUploads: make(map[string]*pendingJarUploadSession),
 		}
 		s.pluginClients[site.ID] = cur
 	}
@@ -191,10 +194,112 @@ func (s *Service) ensureCachedPluginClientLocked(site *store.Site, kh string) *c
 	if cur.loadedJarSHA == nil {
 		cur.loadedJarSHA = make(map[string]string)
 	}
+	if cur.loadedJarDiskPath == nil {
+		cur.loadedJarDiskPath = make(map[string]string)
+	}
 	if cur.pendingJarUploads == nil {
-		cur.pendingJarUploads = make(map[string][]byte)
+		cur.pendingJarUploads = make(map[string]*pendingJarUploadSession)
 	}
 	return cur
+}
+
+func prunePendingJarUploadsLocked(cur *cachedPluginClient, now time.Time) {
+	if cur == nil || len(cur.pendingJarUploads) == 0 {
+		return
+	}
+	for uid, sess := range cur.pendingJarUploads {
+		if sess == nil || sess.closed || !now.Before(sess.expiresAt) {
+			if sess != nil {
+				sess.closed = true
+			}
+			delete(cur.pendingJarUploads, uid)
+		}
+	}
+}
+
+func closeAndClearPendingJarUploadsLocked(cur *cachedPluginClient) {
+	if cur == nil || len(cur.pendingJarUploads) == 0 {
+		return
+	}
+	for _, sess := range cur.pendingJarUploads {
+		if sess != nil {
+			sess.closed = true
+		}
+	}
+	clear(cur.pendingJarUploads)
+}
+
+func (s *Service) pruneSitePendingJarUploads(siteID string, now time.Time) {
+	if siteID == "" {
+		return
+	}
+	s.mu.Lock()
+	if cur := s.pluginClients[siteID]; cur != nil {
+		prunePendingJarUploadsLocked(cur, now)
+	}
+	s.mu.Unlock()
+}
+
+func allowedRootsFromScope(authScope *store.ActivityAuthScope) []string {
+	if authScope == nil || len(authScope.AllowedRoots) == 0 {
+		return nil
+	}
+	return authScope.AllowedRoots
+}
+
+func applyAllowedRootsArg(args map[string]any, allowedRoots []string) {
+	if len(allowedRoots) > 0 && args != nil {
+		args["allowed_roots"] = []byte(strings.Join(allowedRoots, "\n"))
+	}
+}
+
+func decisionForJavaExecCode(errCode string) string {
+	if errCode == "path_not_allowed" {
+		return "deny"
+	}
+	return "allow"
+}
+
+func decodeJARUploadChunk(chunkB64 string) ([]byte, error) {
+	var b strings.Builder
+	b.Grow(len(chunkB64))
+	for i := 0; i < len(chunkB64); i++ {
+		switch chunkB64[i] {
+		case ' ', '\t', '\r', '\n':
+		default:
+			b.WriteByte(chunkB64[i])
+		}
+	}
+	clean := b.String()
+	if clean == "" {
+		return nil, &javaexec.Error{Code: "invalid_input", Message: "chunk_b64 must not be empty"}
+	}
+	raw, err := base64.StdEncoding.DecodeString(clean)
+	if err != nil {
+		return nil, &javaexec.Error{Code: "invalid_input", Message: "invalid base64 chunk_b64: " + err.Error()}
+	}
+	if len(raw) == 0 {
+		return nil, &javaexec.Error{Code: "invalid_input", Message: "decoded chunk_b64 is empty"}
+	}
+	if len(raw) > javaexec.JARChunkBytes {
+		return nil, &javaexec.Error{
+			Code:    "payload_too_large",
+			Message: fmt.Sprintf("chunk size %d exceeds limit of %d bytes", len(raw), javaexec.JARChunkBytes),
+		}
+	}
+	return raw, nil
+}
+
+func isValidOptionalSHA256Hex(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	if len(trimmed) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(trimmed)
+	return err == nil
 }
 
 func (s *Service) invokeJavaExecHost(
@@ -230,7 +335,8 @@ func (s *Service) invokeJavaExecHost(
 			clear(cur.stagedHostLayers)
 			clear(cur.loadedJarBytes)
 			clear(cur.loadedJarSHA)
-			clear(cur.pendingJarUploads)
+			clear(cur.loadedJarDiskPath)
+			closeAndClearPendingJarUploadsLocked(cur)
 		}
 		cur.codeExecHostID = hid
 		s.mu.Unlock()
@@ -434,7 +540,13 @@ func (s *Service) lookupLoadedJarSHA(siteID, jarID string) string {
 	return ""
 }
 
+const memoryJarSentinelPath = ":memory:"
+
 func (s *Service) rememberLoadedJarSHA(site *store.Site, keys envelope.DerivedKeys, jarID, sha string) {
+	s.rememberLoadedJarMeta(site, keys, jarID, sha, "")
+}
+
+func (s *Service) rememberLoadedJarMeta(site *store.Site, keys envelope.DerivedKeys, jarID, sha, diskPath string) {
 	if jarID == "" || sha == "" {
 		return
 	}
@@ -442,10 +554,17 @@ func (s *Service) rememberLoadedJarSHA(site *store.Site, keys envelope.DerivedKe
 	s.mu.Lock()
 	cur := s.ensureCachedPluginClientLocked(site, kh)
 	cur.loadedJarSHA[jarID] = strings.ToLower(strings.TrimSpace(sha))
+	if diskPath != "" {
+		cur.loadedJarDiskPath[jarID] = diskPath
+	}
 	s.mu.Unlock()
 }
 
 func (s *Service) rememberLoadedJarBytes(site *store.Site, keys envelope.DerivedKeys, jarID string, raw []byte, sha string) {
+	s.rememberLoadedJarBytesWithSource(site, keys, jarID, raw, sha, "")
+}
+
+func (s *Service) rememberLoadedJarBytesWithSource(site *store.Site, keys envelope.DerivedKeys, jarID string, raw []byte, sha, sourcePath string) {
 	if jarID == "" || len(raw) == 0 || len(raw) > javaexec.MaxJARMemoryBytes {
 		return
 	}
@@ -457,6 +576,9 @@ func (s *Service) rememberLoadedJarBytes(site *store.Site, keys envelope.Derived
 		sha = javaexec.SHA256Hex(raw)
 	}
 	cur.loadedJarSHA[jarID] = strings.ToLower(strings.TrimSpace(sha))
+	if sourcePath != "" {
+		cur.loadedJarDiskPath[jarID] = sourcePath
+	}
 	s.mu.Unlock()
 }
 
@@ -465,8 +587,107 @@ func (s *Service) forgetLoadedJarBytes(siteID, jarID string) {
 	if cur := s.pluginClients[siteID]; cur != nil {
 		delete(cur.loadedJarBytes, jarID)
 		delete(cur.loadedJarSHA, jarID)
+		delete(cur.loadedJarDiskPath, jarID)
 	}
 	s.mu.Unlock()
+}
+
+func (s *Service) checkCachedDiskJarAllowedRoots(siteID, jarID string, allowedRoots []string) error {
+	if len(allowedRoots) == 0 || siteID == "" || jarID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	var diskPath string
+	if cur := s.pluginClients[siteID]; cur != nil {
+		diskPath = cur.loadedJarDiskPath[jarID]
+	}
+	s.mu.Unlock()
+	if diskPath == "" || diskPath == memoryJarSentinelPath {
+		return nil
+	}
+	return javaexec.CheckAllowedRoots(diskPath, allowedRoots)
+}
+
+func (s *Service) isKnownAllowedJarHandle(siteID, jarID string, allowedRoots []string) bool {
+	if len(allowedRoots) == 0 {
+		return true
+	}
+	s.mu.Lock()
+	var diskPath string
+	if cur := s.pluginClients[siteID]; cur != nil {
+		diskPath = cur.loadedJarDiskPath[jarID]
+	}
+	s.mu.Unlock()
+	if diskPath == "" {
+		return false
+	}
+	if diskPath == memoryJarSentinelPath {
+		return true
+	}
+	return javaexec.CheckAllowedRoots(diskPath, allowedRoots) == nil
+}
+
+func (s *Service) lookupParentJarSHAFromHost(
+	ctx context.Context,
+	site *store.Site,
+	keys envelope.DerivedKeys,
+	pc session.EndpointSession,
+	jarID string,
+	allowedRoots []string,
+) (string, error) {
+	trimmed := strings.TrimSpace(jarID)
+	if trimmed == "" {
+		return "", &javaexec.Error{Code: "invalid_argument", Message: "parent.jar_id is required"}
+	}
+	layerArgs := map[string]any{"action": []byte("list_jars")}
+	applyAllowedRootsArg(layerArgs, allowedRoots)
+	resp, err := s.invokeJavaExecHostLayer(ctx, site, keys, pc, javaexec.JARHostLayerID, javaexec.JARPluginVer, layerArgs, 15000)
+	if err != nil {
+		return "", err
+	}
+	m := ntlvStringMap(resp.Data)
+	if !resp.OK || m["ok"] == "0" {
+		return "", &javaexec.Error{
+			Code:    firstNonEmpty(resp.ErrorCode, m["error_code"], "jar_inspect_failed"),
+			Message: firstNonEmpty(resp.ErrorMessage, m["error_message"], "failed to inspect loaded JAR handles"),
+		}
+	}
+	rawList, _ := resp.Data["jars"].([]any)
+	for _, item := range rawList {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(ntlv.ScalarString(entry["jar_id"])) != trimmed {
+			continue
+		}
+		mode := strings.ToLower(strings.TrimSpace(ntlv.ScalarString(entry["mode"])))
+		jarPath := strings.TrimSpace(ntlv.ScalarString(entry["path"]))
+		sha := strings.ToLower(strings.TrimSpace(ntlv.ScalarString(entry["sha256"])))
+		sourceMarker := memoryJarSentinelPath
+		if mode == "disk" {
+			sourceMarker = jarPath
+			if len(allowedRoots) > 0 {
+				if cerr := javaexec.CheckAllowedRoots(jarPath, allowedRoots); cerr != nil {
+					return "", cerr
+				}
+			}
+		}
+		if sha != "" {
+			s.rememberLoadedJarMeta(site, keys, trimmed, sha, sourceMarker)
+		}
+		return sha, nil
+	}
+	return "", &javaexec.Error{Code: "handle_not_found", Message: "JAR handle not found on host: " + trimmed}
+}
+
+func (s *Service) resolveParentJarSHAForSite(ctx context.Context, siteID, jarID string, allowedRoots []string) (string, error) {
+	call, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
+	if err != nil {
+		return "", err
+	}
+	defer call.cancel()
+	return s.lookupParentJarSHAFromHost(call.ctx, call.site, call.keys, call.sess, jarID, allowedRoots)
 }
 
 func (s *Service) fetchOrLookupLoadedJarForCompile(
@@ -475,24 +696,36 @@ func (s *Service) fetchOrLookupLoadedJarForCompile(
 	keys envelope.DerivedKeys,
 	pc session.EndpointSession,
 	jarID string,
+	allowedRoots []string,
 ) ([]byte, string, error) {
 	trimmed := strings.TrimSpace(jarID)
 	if trimmed == "" {
 		return nil, "", nil
 	}
+	if err := s.checkCachedDiskJarAllowedRoots(site.ID, trimmed, allowedRoots); err != nil {
+		return nil, "", err
+	}
+	if len(allowedRoots) > 0 && !s.isKnownAllowedJarHandle(site.ID, trimmed, allowedRoots) {
+		if _, err := s.lookupParentJarSHAFromHost(ctx, site, keys, pc, trimmed, allowedRoots); err != nil {
+			return nil, "", err
+		}
+	}
 	if raw, sha := s.lookupLoadedJarBytes(site.ID, trimmed); len(raw) > 0 {
 		return raw, sha, nil
 	}
+	expectedCachedSHA := strings.ToLower(strings.TrimSpace(s.lookupLoadedJarSHA(site.ID, trimmed)))
 	var assembled bytes.Buffer
 	offset := 0
 	var sha string
 	for {
-		resp, err := s.invokeJavaExecHostLayer(ctx, site, keys, pc, javaexec.JARHostLayerID, javaexec.JARPluginVer, map[string]any{
+		layerArgs := map[string]any{
 			"action":    []byte("export_classpath_jar"),
 			"jar_id":    []byte(trimmed),
 			"offset":    []byte(strconv.Itoa(offset)),
 			"max_bytes": []byte(strconv.Itoa(javaexec.JARChunkBytes)),
-		}, 20000)
+		}
+		applyAllowedRootsArg(layerArgs, allowedRoots)
+		resp, err := s.invokeJavaExecHostLayer(ctx, site, keys, pc, javaexec.JARHostLayerID, javaexec.JARPluginVer, layerArgs, 20000)
 		if err != nil {
 			return nil, "", err
 		}
@@ -519,29 +752,54 @@ func (s *Service) fetchOrLookupLoadedJarForCompile(
 		}
 	}
 	out := assembled.Bytes()
+	actualSHA := javaexec.SHA256Hex(out)
+	if sha != "" && actualSHA != sha {
+		return nil, "", &javaexec.Error{
+			Code:    "jar_digest_mismatch",
+			Message: fmt.Sprintf("exported JAR sha256 mismatch (expected %s, got %s)", sha, actualSHA),
+		}
+	}
+	if expectedCachedSHA != "" && actualSHA != expectedCachedSHA {
+		return nil, "", &javaexec.Error{
+			Code:    "jar_digest_mismatch",
+			Message: fmt.Sprintf("exported JAR sha256 mismatch against loaded handle (expected %s, got %s)", expectedCachedSHA, actualSHA),
+		}
+	}
+	if sha == "" {
+		sha = actualSHA
+	}
 	if len(out) > 0 {
 		s.rememberLoadedJarBytes(site, keys, trimmed, out, sha)
 	}
 	return out, sha, nil
 }
 
-func (s *Service) resolveLoadedJarForCompile(ctx context.Context, siteID, jarID string) ([]byte, string, error) {
+func (s *Service) resolveLoadedJarForCompile(ctx context.Context, siteID, jarID string, allowedRoots []string) ([]byte, string, error) {
 	trimmed := strings.TrimSpace(jarID)
 	if trimmed == "" {
 		return nil, "", nil
 	}
-	if raw, sha := s.lookupLoadedJarBytes(siteID, trimmed); len(raw) > 0 {
-		return raw, sha, nil
+	if err := s.checkCachedDiskJarAllowedRoots(siteID, trimmed, allowedRoots); err != nil {
+		return nil, "", err
+	}
+	if len(allowedRoots) == 0 {
+		if raw, sha := s.lookupLoadedJarBytes(siteID, trimmed); len(raw) > 0 {
+			return raw, sha, nil
+		}
+	} else if s.isKnownAllowedJarHandle(siteID, trimmed, allowedRoots) {
+		if raw, sha := s.lookupLoadedJarBytes(siteID, trimmed); len(raw) > 0 {
+			return raw, sha, nil
+		}
+	}
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		return nil, "", err
 	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
 	if err != nil {
 		return nil, "", err
 	}
 	defer call.cancel()
-	if !strings.EqualFold(call.site.Runtime, "java") {
-		return nil, "", &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.jar is only available for java sites (got %q)", call.site.Runtime)}
-	}
-	return s.fetchOrLookupLoadedJarForCompile(call.ctx, call.site, call.keys, call.sess, trimmed)
+	return s.fetchOrLookupLoadedJarForCompile(call.ctx, call.site, call.keys, call.sess, trimmed, allowedRoots)
 }
 
 func (s *Service) probeTargetPlatformForCodeExec(ctx context.Context, site *store.Site, keys envelope.DerivedKeys, pc session.EndpointSession, stagingPath string, allowedRoots []string) (map[string]string, error) {
@@ -549,24 +807,24 @@ func (s *Service) probeTargetPlatformForCodeExec(ctx context.Context, site *stor
 	if strings.TrimSpace(stagingPath) != "" {
 		args["staging_path"] = []byte(strings.TrimSpace(stagingPath))
 	}
-	if len(allowedRoots) > 0 {
-		args["allowed_roots"] = []byte(strings.Join(allowedRoots, "\n"))
-	}
+	applyAllowedRootsArg(args, allowedRoots)
 	resp, err := s.invokeJavaExecHost(ctx, site, keys, pc, args, 10000)
 	if err != nil {
 		return nil, err
 	}
 	m := ntlvStringMap(resp.Data)
+	if !resp.OK || m["ok"] == "0" {
+		errCode := firstNonEmpty(resp.ErrorCode, m["error_code"], "probe_failed")
+		errMsg := firstNonEmpty(resp.ErrorMessage, m["error_message"], "target probe failed")
+		return nil, &javaexec.Error{Code: errCode, Message: errMsg}
+	}
 	if len(allowedRoots) > 0 {
-		effectiveStaging := strings.TrimSpace(stagingPath)
-		if effectiveStaging == "" {
-			effectiveStaging = strings.TrimSpace(m["staging_dir"])
+		remoteStaging := strings.TrimSpace(m["staging_dir"])
+		if remoteStaging == "" {
+			return nil, &javaexec.Error{Code: "path_not_allowed", Message: "path outside allowed_roots: no staging directory within allowed_roots"}
 		}
-		if effectiveStaging == "" {
-			return nil, &fsmanager.Error{Code: "path_not_allowed", Message: "path outside allowed_roots: no writable staging directory within allowed_roots"}
-		}
-		if err := fsmanager.CheckAllowedRoots(effectiveStaging, allowedRoots); err != nil {
-			return nil, err
+		if cerr := javaexec.CheckAllowedRoots(remoteStaging, allowedRoots); cerr != nil {
+			return nil, cerr
 		}
 	}
 	return m, nil
@@ -593,6 +851,16 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 		actName = "mcp.load_java_jar"
 	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeCodeExecManage, nil)
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, in.Path, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JAR load rejected",
+			Params:    map[string]any{"action": action, "path": in.Path},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
 	trace := newPluginRunTrace()
 	timeoutMS := in.TimeoutMS
 	if timeoutMS == 0 {
@@ -609,106 +877,304 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 	}
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
-	if !strings.EqualFold(site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.jar is only available for java sites (got %q)", site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.Path, "deny", uErr.Code, &store.ActivityDetails{Summary: "JAR load rejected for non-Java site", Params: map[string]any{"action": action}, AuthScope: authScope, Result: errorResultDetails(uErr), HighRisk: true})
-		return nil, uErr
-	}
+	allowedRoots := allowedRootsFromScope(authScope)
 
 	if action == "assemble_begin" || action == "assemble_append" || action == "assemble_abort" {
-		var uploadChunk []byte
-		hostArgs := map[string]any{"action": []byte(action)}
+		kh := hex.EncodeToString(keys.Magic[:])
+		reqMeta := map[string]any{"action": action, "upload_id": strings.TrimSpace(in.UploadID), "total_bytes": in.TotalBytes}
+		logUploadFail := func(target string, opErr error) {
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, target, "allow", errorCodeOf(opErr), &store.ActivityDetails{
+				Summary:   "JAR upload " + action + " failed",
+				Params:    reqMeta,
+				AuthScope: authScope,
+				Result:    errorResultDetails(opErr),
+				HighRisk:  true,
+			})
+		}
+
 		switch action {
 		case "assemble_begin":
-			hostArgs["purpose"] = []byte("jar")
-			hostArgs["total_bytes"] = []byte(strconv.Itoa(in.TotalBytes))
-			if in.SHA256 != "" {
-				hostArgs["sha256"] = []byte(in.SHA256)
+			if in.TotalBytes <= 0 {
+				ierr := &javaexec.Error{Code: "invalid_argument", Message: "total_bytes must be positive"}
+				logUploadFail(action, ierr)
+				return nil, ierr
 			}
+			if in.TotalBytes > javaexec.MaxJARMemoryBytes {
+				perr := &javaexec.Error{Code: "payload_too_large", Message: fmt.Sprintf("total_bytes %d exceeds limit of %d bytes", in.TotalBytes, javaexec.MaxJARMemoryBytes)}
+				logUploadFail(action, perr)
+				return nil, perr
+			}
+			if !isValidOptionalSHA256Hex(in.SHA256) {
+				serr := &javaexec.Error{Code: "invalid_argument", Message: "sha256 must be a 64-character hex digest"}
+				logUploadFail(action, serr)
+				return nil, serr
+			}
+			now := time.Now()
+			s.mu.Lock()
+			cur := s.ensureCachedPluginClientLocked(site, kh)
+			prunePendingJarUploadsLocked(cur, now)
+			activeCount := len(cur.pendingJarUploads)
+			s.mu.Unlock()
+			if activeCount >= maxPendingJarUploadsPerSite {
+				qerr := &javaexec.Error{Code: "too_many_uploads", Message: fmt.Sprintf("too many active JAR upload sessions (max %d)", maxPendingJarUploadsPerSite)}
+				logUploadFail(action, qerr)
+				return nil, qerr
+			}
+
+			hostArgs := map[string]any{
+				"action":      []byte("assemble_begin"),
+				"purpose":     []byte("jar"),
+				"total_bytes": []byte(strconv.Itoa(in.TotalBytes)),
+			}
+			if strings.TrimSpace(in.SHA256) != "" {
+				hostArgs["sha256"] = []byte(strings.ToLower(strings.TrimSpace(in.SHA256)))
+			}
+			resp, rerr := s.invokeJavaExecHost(reqCtx, site, keys, pc, hostArgs, timeoutMS)
+			if rerr != nil {
+				logUploadFail(action, rerr)
+				return nil, rerr
+			}
+			m := ntlvStringMap(resp.Data)
+			status := "ok"
+			errCode, errMsg := "", ""
+			if !resp.OK || m["ok"] == "0" {
+				status = "error"
+				errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "upload_failed")
+				errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
+			}
+			uid := firstNonEmpty(strings.TrimSpace(m["upload_id"]), strings.TrimSpace(in.UploadID))
+			if status == "ok" && uid != "" {
+				now = time.Now()
+				var overQuota bool
+				s.mu.Lock()
+				cur = s.ensureCachedPluginClientLocked(site, kh)
+				prunePendingJarUploadsLocked(cur, now)
+				if _, exists := cur.pendingJarUploads[uid]; !exists && len(cur.pendingJarUploads) >= maxPendingJarUploadsPerSite {
+					overQuota = true
+				} else {
+					cur.pendingJarUploads[uid] = &pendingJarUploadSession{
+						buf:         make([]byte, 0, min(in.TotalBytes, 65536)),
+						totalBytes:  in.TotalBytes,
+						expectedSHA: strings.ToLower(strings.TrimSpace(in.SHA256)),
+						createdAt:   now,
+						expiresAt:   now.Add(pendingJarUploadTTL),
+					}
+				}
+				s.mu.Unlock()
+				if overQuota {
+					s.abortHostUpload(reqCtx, site, keys, pc, uid)
+					qerr := &javaexec.Error{Code: "too_many_uploads", Message: fmt.Sprintf("too many active JAR upload sessions (max %d)", maxPendingJarUploadsPerSite)}
+					logUploadFail(uid, qerr)
+					return nil, qerr
+				}
+			}
+			targetSummary := firstNonEmpty(uid, action)
+			env := &JavaExecEnvelope{
+				Panel:         javaexec.PanelJAR,
+				Action:        action,
+				Source:        source,
+				PluginID:      javaexec.JARPluginID,
+				LayerID:       javaexec.HostPluginID,
+				PluginVer:     javaexec.JARPluginVer,
+				RunID:         trace.runID,
+				HostID:        m["host_id"],
+				Status:        status,
+				TargetSummary: targetSummary,
+				CacheHit:      resp.CacheHit,
+				DurationMS:    resp.DurationMS,
+				ErrorCode:     errCode,
+				ErrorMessage:  errMsg,
+				Data:          resp.Data,
+				Logs:          trace.logs(),
+			}
+			s.persistJavaExecHistory(site.ID, env, reqMeta)
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+				Summary:   "JAR upload session started: " + targetSummary,
+				Params:    reqMeta,
+				AuthScope: authScope,
+				Result:    map[string]any{"status": status, "upload_id": uid, "error_code": errCode},
+				HighRisk:  true,
+			})
+			return env, nil
+
 		case "assemble_append":
-			chunk, _, derr := javaexec.DecodeClassBytes(in.ChunkB64, "", javaexec.MaxJARMemoryBytes)
+			uid := strings.TrimSpace(in.UploadID)
+			if uid == "" {
+				ierr := &javaexec.Error{Code: "invalid_argument", Message: "upload_id is required"}
+				logUploadFail(action, ierr)
+				return nil, ierr
+			}
+			chunk, derr := decodeJARUploadChunk(in.ChunkB64)
 			if derr != nil {
+				logUploadFail(uid, derr)
 				return nil, derr
 			}
-			uploadChunk = chunk
-			hostArgs["upload_id"] = []byte(strings.TrimSpace(in.UploadID))
-			hostArgs["chunk"] = chunk
-		default:
-			hostArgs["upload_id"] = []byte(strings.TrimSpace(in.UploadID))
-		}
-		resp, err := s.invokeJavaExecHost(reqCtx, site, keys, pc, hostArgs, timeoutMS)
-		if err != nil {
-			return nil, err
-		}
-		m := ntlvStringMap(resp.Data)
-		status := "ok"
-		errCode, errMsg := "", ""
-		if !resp.OK || m["ok"] == "0" {
-			status = "error"
-			errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "upload_failed")
-			errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
-		}
-		switch action {
-		case "assemble_begin":
+			now := time.Now()
+			s.mu.Lock()
+			cur := s.ensureCachedPluginClientLocked(site, kh)
+			prunePendingJarUploadsLocked(cur, now)
+			sess := cur.pendingJarUploads[uid]
+			s.mu.Unlock()
+			if sess == nil {
+				herr := &javaexec.Error{Code: "handle_not_found", Message: "upload session not found or expired: " + uid}
+				logUploadFail(uid, herr)
+				return nil, herr
+			}
+
+			sess.mu.Lock()
+			defer sess.mu.Unlock()
+
+			now = time.Now()
+			s.mu.Lock()
+			expiredOrClosed := sess.closed || !now.Before(sess.expiresAt)
+			if expiredOrClosed {
+				sess.closed = true
+				if c := s.pluginClients[site.ID]; c != nil && c.pendingJarUploads[uid] == sess {
+					delete(c.pendingJarUploads, uid)
+				}
+			}
+			s.mu.Unlock()
+			if expiredOrClosed {
+				herr := &javaexec.Error{Code: "handle_not_found", Message: "upload session expired or closed: " + uid}
+				logUploadFail(uid, herr)
+				return nil, herr
+			}
+			if len(sess.buf)+len(chunk) > sess.totalBytes {
+				perr := &javaexec.Error{
+					Code:    "payload_too_large",
+					Message: fmt.Sprintf("appended bytes (%d) exceed declared total_bytes (%d)", len(sess.buf)+len(chunk), sess.totalBytes),
+				}
+				logUploadFail(uid, perr)
+				return nil, perr
+			}
+
+			resp, rerr := s.invokeJavaExecHost(reqCtx, site, keys, pc, map[string]any{
+				"action":    []byte("assemble_append"),
+				"upload_id": []byte(uid),
+				"chunk":     chunk,
+			}, timeoutMS)
+			if rerr != nil {
+				logUploadFail(uid, rerr)
+				return nil, rerr
+			}
+			m := ntlvStringMap(resp.Data)
+			status := "ok"
+			errCode, errMsg := "", ""
+			if !resp.OK || m["ok"] == "0" {
+				status = "error"
+				errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "upload_failed")
+				errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
+			}
 			if status == "ok" {
-				uid := strings.TrimSpace(m["upload_id"])
-				if uid == "" {
-					uid = strings.TrimSpace(in.UploadID)
-				}
-				if uid != "" {
-					kh := hex.EncodeToString(keys.Magic[:])
-					s.mu.Lock()
-					cur := s.ensureCachedPluginClientLocked(site, kh)
-					cur.pendingJarUploads[uid] = nil
-					s.mu.Unlock()
-				}
-			}
-		case "assemble_append":
-			uid := strings.TrimSpace(in.UploadID)
-			if uid != "" {
-				kh := hex.EncodeToString(keys.Magic[:])
 				s.mu.Lock()
-				cur := s.ensureCachedPluginClientLocked(site, kh)
-				if status == "ok" {
-					cur.pendingJarUploads[uid] = append(cur.pendingJarUploads[uid], uploadChunk...)
-				} else {
-					delete(cur.pendingJarUploads, uid)
+				if !sess.closed {
+					if c := s.pluginClients[site.ID]; c != nil && c.pendingJarUploads[uid] == sess {
+						sess.buf = append(sess.buf, chunk...)
+						sess.expiresAt = time.Now().Add(pendingJarUploadTTL)
+					}
+				}
+				s.mu.Unlock()
+				trace.add("artifact", "info", "Appended JAR upload chunk", map[string]any{"upload_id": uid, "chunk_bytes": len(chunk)})
+			} else if errCode == "handle_not_found" || errCode == "upload_expired" {
+				sess.buf = nil
+				s.mu.Lock()
+				sess.closed = true
+				if c := s.pluginClients[site.ID]; c != nil && c.pendingJarUploads[uid] == sess {
+					delete(c.pendingJarUploads, uid)
 				}
 				s.mu.Unlock()
 			}
-		case "assemble_abort":
+			env := &JavaExecEnvelope{
+				Panel:         javaexec.PanelJAR,
+				Action:        action,
+				Source:        source,
+				PluginID:      javaexec.JARPluginID,
+				LayerID:       javaexec.HostPluginID,
+				PluginVer:     javaexec.JARPluginVer,
+				RunID:         trace.runID,
+				HostID:        m["host_id"],
+				Status:        status,
+				TargetSummary: uid,
+				CacheHit:      resp.CacheHit,
+				DurationMS:    resp.DurationMS,
+				ErrorCode:     errCode,
+				ErrorMessage:  errMsg,
+				Data:          resp.Data,
+				Logs:          trace.logs(),
+			}
+			if status == "error" {
+				s.persistJavaExecHistory(site.ID, env, reqMeta)
+				s.logActivityWithDetails(ctx, actor, actName, site.ID, uid, "allow", errCode, &store.ActivityDetails{
+					Summary:   "JAR upload chunk append failed: " + uid,
+					Params:    reqMeta,
+					AuthScope: authScope,
+					Result:    map[string]any{"status": status, "upload_id": uid, "error_code": errCode, "error_message": errMsg},
+					HighRisk:  true,
+				})
+			}
+			return env, nil
+
+		default: // assemble_abort
 			uid := strings.TrimSpace(in.UploadID)
-			if uid != "" {
-				kh := hex.EncodeToString(keys.Magic[:])
-				s.mu.Lock()
-				cur := s.ensureCachedPluginClientLocked(site, kh)
+			s.mu.Lock()
+			cur := s.ensureCachedPluginClientLocked(site, kh)
+			prunePendingJarUploadsLocked(cur, time.Now())
+			sess := cur.pendingJarUploads[uid]
+			if sess != nil {
+				sess.closed = true
 				delete(cur.pendingJarUploads, uid)
-				s.mu.Unlock()
 			}
+			s.mu.Unlock()
+			if sess != nil {
+				sess.mu.Lock()
+				sess.buf = nil
+				sess.mu.Unlock()
+			}
+			resp, rerr := s.invokeJavaExecHost(reqCtx, site, keys, pc, map[string]any{
+				"action":    []byte("assemble_abort"),
+				"upload_id": []byte(uid),
+			}, timeoutMS)
+			if rerr != nil {
+				logUploadFail(firstNonEmpty(uid, action), rerr)
+				return nil, rerr
+			}
+			m := ntlvStringMap(resp.Data)
+			status := "ok"
+			errCode, errMsg := "", ""
+			if !resp.OK || m["ok"] == "0" {
+				status = "error"
+				errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "upload_failed")
+				errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
+			}
+			targetSummary := firstNonEmpty(uid, action)
+			env := &JavaExecEnvelope{
+				Panel:         javaexec.PanelJAR,
+				Action:        action,
+				Source:        source,
+				PluginID:      javaexec.JARPluginID,
+				LayerID:       javaexec.HostPluginID,
+				PluginVer:     javaexec.JARPluginVer,
+				RunID:         trace.runID,
+				HostID:        m["host_id"],
+				Status:        status,
+				TargetSummary: targetSummary,
+				CacheHit:      resp.CacheHit,
+				DurationMS:    resp.DurationMS,
+				ErrorCode:     errCode,
+				ErrorMessage:  errMsg,
+				Data:          resp.Data,
+				Logs:          trace.logs(),
+			}
+			s.persistJavaExecHistory(site.ID, env, reqMeta)
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+				Summary:   "Aborted JAR upload session " + targetSummary,
+				Params:    reqMeta,
+				AuthScope: authScope,
+				Result:    map[string]any{"status": status, "upload_id": uid, "error_code": errCode},
+				HighRisk:  true,
+			})
+			return env, nil
 		}
-		env := &JavaExecEnvelope{
-			Panel:         javaexec.PanelJAR,
-			Action:        action,
-			Source:        source,
-			PluginID:      javaexec.JARPluginID,
-			LayerID:       javaexec.HostPluginID,
-			PluginVer:     javaexec.JARPluginVer,
-			RunID:         trace.runID,
-			HostID:        m["host_id"],
-			Status:        status,
-			TargetSummary: firstNonEmpty(m["upload_id"], in.UploadID, action),
-			CacheHit:      resp.CacheHit,
-			DurationMS:    resp.DurationMS,
-			ErrorCode:     errCode,
-			ErrorMessage:  errMsg,
-			Data:          resp.Data,
-			Logs:          trace.logs(),
-		}
-		// Issue #20: intermediate assemble_append chunks do NOT spam site_java_exec_history.
-		if action != "assemble_append" || status == "error" {
-			s.persistJavaExecHistory(site.ID, env, map[string]any{"action": action, "upload_id": in.UploadID, "total_bytes": in.TotalBytes})
-		}
-		return env, nil
 	}
 
 	parent, err := javaexec.NormalizeJARParentSpec(in.Parent)
@@ -719,6 +1185,7 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 	layerArgs := map[string]any{
 		"parent_kind": []byte(parent.Kind),
 	}
+	applyAllowedRootsArg(layerArgs, allowedRoots)
 	if parent.JarID != "" {
 		layerArgs["parent_jar_id"] = []byte(parent.JarID)
 	}
@@ -774,6 +1241,13 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 			if len(memRaw) > javaexec.MaxJARInlineBytes {
 				uid, uerr := s.uploadChunkedToHost(reqCtx, site, keys, pc, "jar", memRaw, timeoutMS)
 				if uerr != nil {
+					s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "allow", errorCodeOf(uerr), &store.ActivityDetails{
+						Summary:   "JAR chunked upload failed",
+						Params:    reqSummary,
+						AuthScope: authScope,
+						Result:    errorResultDetails(uerr),
+						HighRisk:  true,
+					})
 					return nil, uerr
 				}
 				autoChunkedUploadID = uid
@@ -788,24 +1262,42 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 		return nil, &javaexec.Error{Code: "invalid_argument", Message: fmt.Sprintf("unsupported jar load action %q", action)}
 	}
 
-	resp, err := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.JARHostLayerID, javaexec.JARPluginVer, layerArgs, timeoutMS)
-	if err != nil {
-		return nil, err
-	}
-	durMS := time.Since(started).Milliseconds()
-	m := ntlvStringMap(resp.Data)
 	var pendingUploadRaw []byte
 	if (action == "load_memory" || action == "assemble_commit") && strings.TrimSpace(in.UploadID) != "" {
 		uid := strings.TrimSpace(in.UploadID)
 		kh := hex.EncodeToString(keys.Magic[:])
 		s.mu.Lock()
 		cur := s.ensureCachedPluginClientLocked(site, kh)
-		if cur.pendingJarUploads != nil {
-			pendingUploadRaw = cur.pendingJarUploads[uid]
+		prunePendingJarUploadsLocked(cur, time.Now())
+		sess := cur.pendingJarUploads[uid]
+		if sess != nil {
+			sess.closed = true
 			delete(cur.pendingJarUploads, uid)
 		}
 		s.mu.Unlock()
+		if sess != nil {
+			sess.mu.Lock()
+			if len(sess.buf) > 0 {
+				pendingUploadRaw = append([]byte(nil), sess.buf...)
+			}
+			sess.buf = nil
+			sess.mu.Unlock()
+		}
 	}
+
+	resp, err := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.JARHostLayerID, javaexec.JARPluginVer, layerArgs, timeoutMS)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JAR load RPC failed",
+			Params:    reqSummary,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
+	durMS := time.Since(started).Milliseconds()
+	m := ntlvStringMap(resp.Data)
 	if autoChunkedUploadID != "" {
 		if resp.Data == nil {
 			resp.Data = make(map[string]any)
@@ -823,13 +1315,16 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
 		trace.add("response", "error", "JAR load failed", map[string]any{"error_code": errCode, "error_message": errMsg})
 	} else {
+		remoteSHA := strings.ToLower(strings.TrimSpace(m["sha256"]))
 		switch {
 		case len(memRaw) > 0:
-			s.rememberLoadedJarBytes(site, keys, m["jar_id"], memRaw, m["sha256"])
-		case len(pendingUploadRaw) > 0:
-			s.rememberLoadedJarBytes(site, keys, m["jar_id"], pendingUploadRaw, m["sha256"])
-		case action == "load_disk" && m["sha256"] != "":
-			s.rememberLoadedJarSHA(site, keys, m["jar_id"], m["sha256"])
+			s.rememberLoadedJarBytesWithSource(site, keys, m["jar_id"], memRaw, remoteSHA, memoryJarSentinelPath)
+		case len(pendingUploadRaw) > 0 && remoteSHA != "" && javaexec.SHA256Hex(pendingUploadRaw) == remoteSHA:
+			s.rememberLoadedJarBytesWithSource(site, keys, m["jar_id"], pendingUploadRaw, remoteSHA, memoryJarSentinelPath)
+		case (action == "load_memory" || action == "assemble_commit") && remoteSHA != "":
+			s.rememberLoadedJarMeta(site, keys, m["jar_id"], remoteSHA, memoryJarSentinelPath)
+		case action == "load_disk" && remoteSHA != "":
+			s.rememberLoadedJarMeta(site, keys, m["jar_id"], remoteSHA, firstNonEmpty(strings.TrimSpace(m["path"]), strings.TrimSpace(in.Path)))
 		}
 		targetSummary = firstNonEmpty(m["jar_id"], targetSummary)
 		trace.add("response", "success", "JAR handle mounted on host", map[string]any{"jar_id": m["jar_id"], "class_count": m["class_count"], "multi_release": m["multi_release"]})
@@ -854,7 +1349,7 @@ func (s *Service) LoadJavaJAR(ctx context.Context, actor Actor, siteID string, i
 		Logs:          trace.logs(),
 	}
 	s.persistJavaExecHistory(site.ID, env, reqSummary)
-	s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+	s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary:   "Loaded JAR " + targetSummary,
 		Params:    reqSummary,
 		AuthScope: authScope,
@@ -869,7 +1364,36 @@ func (s *Service) InspectJavaJAR(ctx context.Context, actor Actor, siteID string
 	if action == "" {
 		action = "list_jars"
 	}
+	actName := "java.code_exec.jar_inspect"
+	if actor.Type == "mcp" {
+		actName = "mcp.inspect_java_code_exec"
+	}
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeCodeExecRead, nil)
+	params := map[string]any{"action": action, "jar_id": in.JarID, "class_name": in.ClassName, "resource_name": in.ResourceName}
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, in.JarID, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JAR inspect rejected",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+	allowedRoots := allowedRootsFromScope(authScope)
+	if strings.TrimSpace(in.JarID) != "" && action != "list_jars" {
+		if cerr := s.checkCachedDiskJarAllowedRoots(siteID, strings.TrimSpace(in.JarID), allowedRoots); cerr != nil {
+			s.logActivityWithDetails(ctx, actor, actName, siteID, strings.TrimSpace(in.JarID), "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "JAR inspect denied outside allowed_roots",
+				TargetPath: strings.TrimSpace(in.JarID),
+				Params:     params,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(cerr),
+			})
+			return nil, cerr
+		}
+	}
 	layerArgs := map[string]any{"action": []byte(action)}
+	applyAllowedRootsArg(layerArgs, allowedRoots)
 	if in.JarID != "" {
 		layerArgs["jar_id"] = []byte(strings.TrimSpace(in.JarID))
 	}
@@ -893,19 +1417,20 @@ func (s *Service) InspectJavaJAR(ctx context.Context, actor Actor, siteID string
 	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
 	if err != nil {
-		s.logActivityWithDetails(ctx, actor, "java.code_exec.jar_inspect", siteID, in.JarID, "deny", errorCodeOf(err), &store.ActivityDetails{Summary: "JAR inspect denied", Params: map[string]any{"action": action, "jar_id": in.JarID}, Result: errorResultDetails(err)})
+		s.logActivityWithDetails(ctx, actor, actName, siteID, in.JarID, "deny", errorCodeOf(err), &store.ActivityDetails{Summary: "JAR inspect denied", Params: params, AuthScope: authScope, Result: errorResultDetails(err)})
 		return nil, err
 	}
 	defer call.cancel()
-	if !strings.EqualFold(call.site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.jar is only available for java sites (got %q)", call.site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, "java.code_exec.jar_inspect", call.site.ID, in.JarID, "deny", uErr.Code, &store.ActivityDetails{Summary: "JAR inspect rejected for non-Java site", Params: map[string]any{"action": action}, Result: errorResultDetails(uErr)})
-		return nil, uErr
-	}
 	trace := newPluginRunTrace()
 	started := time.Now()
 	resp, err := s.invokeJavaExecHostLayer(call.ctx, call.site, call.keys, call.sess, javaexec.JARHostLayerID, javaexec.JARPluginVer, layerArgs, 15000)
 	if err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, call.site.ID, in.JarID, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JAR inspect RPC failed",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
 		return nil, err
 	}
 	m := ntlvStringMap(resp.Data)
@@ -916,6 +1441,7 @@ func (s *Service) InspectJavaJAR(ctx context.Context, actor Actor, siteID string
 		errCode = firstNonEmpty(resp.ErrorCode, m["error_code"], "jar_inspect_failed")
 		errMsg = firstNonEmpty(resp.ErrorMessage, m["error_message"])
 	}
+	targetSummary := firstNonEmpty(in.ClassName, in.ResourceName, in.JarID, action)
 	env := &JavaExecEnvelope{
 		Panel:         javaexec.PanelJAR,
 		Action:        action,
@@ -926,7 +1452,7 @@ func (s *Service) InspectJavaJAR(ctx context.Context, actor Actor, siteID string
 		RunID:         trace.runID,
 		HostID:        m["host_id"],
 		Status:        status,
-		TargetSummary: firstNonEmpty(in.ClassName, in.ResourceName, in.JarID, action),
+		TargetSummary: targetSummary,
 		CacheHit:      m["layer_cache_hit"] == "1",
 		DurationMS:    time.Since(started).Milliseconds(),
 		ErrorCode:     errCode,
@@ -934,6 +1460,12 @@ func (s *Service) InspectJavaJAR(ctx context.Context, actor Actor, siteID string
 		Data:          resp.Data,
 		Logs:          trace.logs(),
 	}
+	s.logActivityWithDetails(ctx, actor, actName, call.site.ID, targetSummary, decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+		Summary:   "Inspected JAR " + targetSummary,
+		Params:    params,
+		AuthScope: authScope,
+		Result:    map[string]any{"status": status, "action": action, "error_code": errCode},
+	})
 	return env, nil
 }
 
@@ -954,12 +1486,36 @@ func (s *Service) InvokeJavaJAR(ctx context.Context, actor Actor, siteID string,
 		actName = "mcp.invoke_java_jar"
 	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeCodeExecManage, nil)
+	reqSummary := map[string]any{"action": action, "jar_id": in.JarID, "class_name": in.ClassName, "method": in.Method}
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, in.JarID, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JAR invoke rejected",
+			Params:    reqSummary,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
+	allowedRoots := allowedRootsFromScope(authScope)
+	if cerr := s.checkCachedDiskJarAllowedRoots(siteID, strings.TrimSpace(in.JarID), allowedRoots); cerr != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, strings.TrimSpace(in.JarID), "deny", "path_not_allowed", &store.ActivityDetails{
+			Summary:    "JAR invoke denied outside allowed_roots",
+			TargetPath: strings.TrimSpace(in.JarID),
+			Params:     reqSummary,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(cerr),
+			HighRisk:   true,
+		})
+		return nil, cerr
+	}
 	trace := newPluginRunTrace()
 	layerArgs := map[string]any{
 		"action":     []byte(action),
 		"jar_id":     []byte(strings.TrimSpace(in.JarID)),
 		"timeout_ms": []byte(strconv.FormatUint(uint64(timeoutMS), 10)),
 	}
+	applyAllowedRootsArg(layerArgs, allowedRoots)
 	if in.ClassName != "" {
 		layerArgs["class_name"] = []byte(strings.TrimSpace(in.ClassName))
 	}
@@ -974,20 +1530,21 @@ func (s *Service) InvokeJavaJAR(ctx context.Context, actor Actor, siteID string,
 
 	call, err := s.newRemotePluginClient(ctx, siteID, max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+8*time.Second))
 	if err != nil {
-		s.logActivityWithDetails(ctx, actor, actName, siteID, in.JarID, "deny", errorCodeOf(err), &store.ActivityDetails{Summary: "JAR invoke denied", Params: map[string]any{"action": action, "jar_id": in.JarID}, AuthScope: authScope, Result: errorResultDetails(err), HighRisk: true})
+		s.logActivityWithDetails(ctx, actor, actName, siteID, in.JarID, "deny", errorCodeOf(err), &store.ActivityDetails{Summary: "JAR invoke denied", Params: reqSummary, AuthScope: authScope, Result: errorResultDetails(err), HighRisk: true})
 		return nil, err
 	}
 	defer call.cancel()
-	if !strings.EqualFold(call.site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.jar is only available for java sites (got %q)", call.site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, actName, call.site.ID, in.JarID, "deny", uErr.Code, &store.ActivityDetails{Summary: "JAR invoke rejected for non-Java site", Params: map[string]any{"action": action}, AuthScope: authScope, Result: errorResultDetails(uErr), HighRisk: true})
-		return nil, uErr
-	}
-	reqSummary := map[string]any{"action": action, "jar_id": in.JarID, "class_name": in.ClassName, "method": in.Method}
 	trace.add("dispatch", "info", "Invoking JAR entry", reqSummary)
 	started := time.Now()
 	resp, err := s.invokeJavaExecHostLayer(call.ctx, call.site, call.keys, call.sess, javaexec.JARHostLayerID, javaexec.JARPluginVer, layerArgs, timeoutMS+4000)
 	if err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, call.site.ID, in.JarID, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JAR invoke RPC failed",
+			Params:    reqSummary,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
 		return nil, err
 	}
 	m := ntlvStringMap(resp.Data)
@@ -1025,7 +1582,7 @@ func (s *Service) InvokeJavaJAR(ctx context.Context, actor Actor, siteID string,
 		Logs:          trace.logs(),
 	}
 	s.persistJavaExecHistory(call.site.ID, env, reqSummary)
-	s.logActivityWithDetails(ctx, actor, actName, call.site.ID, target, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+	s.logActivityWithDetails(ctx, actor, actName, call.site.ID, target, decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary: "Invoked JAR " + target, Params: reqSummary, AuthScope: authScope,
 		Result: map[string]any{"status": status, "error_code": errCode}, HighRisk: true,
 	})
@@ -1038,8 +1595,18 @@ func (s *Service) UnloadJavaJAR(ctx context.Context, actor Actor, siteID string,
 		actName = "mcp.unload_java_jar"
 	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeCodeExecManage, nil)
-	trace := newPluginRunTrace()
 	jarID := strings.TrimSpace(in.JarID)
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, jarID, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JAR unload rejected",
+			Params:    map[string]any{"jar_id": jarID, "force": in.Force},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
+	trace := newPluginRunTrace()
 	if jarID == "" {
 		return nil, &javaexec.Error{Code: "invalid_argument", Message: "jar_id is required"}
 	}
@@ -1049,11 +1616,6 @@ func (s *Service) UnloadJavaJAR(ctx context.Context, actor Actor, siteID string,
 		return nil, err
 	}
 	defer call.cancel()
-	if !strings.EqualFold(call.site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.jar is only available for java sites (got %q)", call.site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, actName, call.site.ID, jarID, "deny", uErr.Code, &store.ActivityDetails{Summary: "JAR unload rejected for non-Java site", Params: map[string]any{"jar_id": jarID}, AuthScope: authScope, Result: errorResultDetails(uErr), HighRisk: true})
-		return nil, uErr
-	}
 	started := time.Now()
 	resp, err := s.invokeJavaExecHostLayer(call.ctx, call.site, call.keys, call.sess, javaexec.JARHostLayerID, javaexec.JARPluginVer, map[string]any{
 		"action": []byte("unload"),
@@ -1061,6 +1623,13 @@ func (s *Service) UnloadJavaJAR(ctx context.Context, actor Actor, siteID string,
 		"force":  []byte(boolFlag(in.Force)),
 	}, 15000)
 	if err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, call.site.ID, jarID, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JAR unload RPC failed",
+			Params:    map[string]any{"jar_id": jarID, "force": in.Force},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
 		return nil, err
 	}
 	m := ntlvStringMap(resp.Data)
@@ -1110,6 +1679,16 @@ func (s *Service) ManageJavaJNATool(ctx context.Context, actor Actor, siteID str
 		actName = "mcp.manage_java_jna_tool"
 	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeCodeExecManage, nil)
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, action, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JNA runtime action rejected",
+			Params:    map[string]any{"action": action},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
 	trace := newPluginRunTrace()
 	call, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
 	if err != nil {
@@ -1118,16 +1697,13 @@ func (s *Service) ManageJavaJNATool(ctx context.Context, actor Actor, siteID str
 	}
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
-	if !strings.EqualFold(site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.jna is only available for java sites (got %q)", site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, action, "deny", uErr.Code, &store.ActivityDetails{Summary: "JNA runtime action rejected for non-Java site", Params: map[string]any{"action": action}, AuthScope: authScope, Result: errorResultDetails(uErr), HighRisk: true})
-		return nil, uErr
-	}
+	allowedRoots := allowedRootsFromScope(authScope)
 	started := time.Now()
 	var resp *session.PluginExecResponse
 
 	if sub, ok := strings.CutPrefix(action, "bridge_"); ok {
 		subArgs := map[string]any{}
+		applyAllowedRootsArg(subArgs, allowedRoots)
 		if in.ToolID != "" {
 			subArgs["tool_id"] = []byte(in.ToolID)
 		} else {
@@ -1142,8 +1718,15 @@ func (s *Service) ManageJavaJNATool(ctx context.Context, actor Actor, siteID str
 		if in.ToolAction != "" {
 			subArgs["tool_action"] = []byte(in.ToolAction)
 		}
-		if len(in.CallArgs) > 0 {
-			subArgs["call_args"] = toNTLVMap(in.CallArgs)
+		if len(in.CallArgs) > 0 || len(allowedRoots) > 0 {
+			callArgsCopy := make(map[string]any, len(in.CallArgs)+1)
+			maps.Copy(callArgsCopy, in.CallArgs)
+			if len(allowedRoots) > 0 {
+				callArgsCopy["allowed_roots"] = strings.Join(allowedRoots, "\n")
+			}
+			if len(callArgsCopy) > 0 {
+				subArgs["call_args"] = toNTLVMap(callArgsCopy)
+			}
 		}
 		resp, err = s.invokeJavaExecHost(reqCtx, site, keys, pc, map[string]any{
 			"action":     []byte("tools_bridge"),
@@ -1152,17 +1735,16 @@ func (s *Service) ManageJavaJNATool(ctx context.Context, actor Actor, siteID str
 		}, 15000)
 	} else {
 		layerArgs := map[string]any{"action": []byte(action)}
+		applyAllowedRootsArg(layerArgs, allowedRoots)
 		if action == "install" {
-			var allowedRoots []string
-			if authScope != nil {
-				allowedRoots = authScope.AllowedRoots
-			}
 			if len(allowedRoots) > 0 {
-				if stResp, stErr := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.JNAAdapterLayerID, javaexec.JNAPluginVer, map[string]any{"action": []byte("status")}, 10000); stErr == nil && stResp != nil && stResp.OK {
+				statusArgs := map[string]any{"action": []byte("status")}
+				applyAllowedRootsArg(statusArgs, allowedRoots)
+				if stResp, stErr := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.JNAAdapterLayerID, javaexec.JNAPluginVer, statusArgs, 10000); stErr == nil && stResp != nil && stResp.OK {
 					sm := ntlvStringMap(stResp.Data)
 					if sm["installed"] == "1" {
 						if existingDir := firstNonEmpty(sm["extract_dir"], sm["staging_dir"]); existingDir != "" {
-							if cerr := fsmanager.CheckAllowedRoots(existingDir, allowedRoots); cerr != nil {
+							if cerr := javaexec.CheckAllowedRoots(existingDir, allowedRoots); cerr != nil {
 								s.logActivityWithDetails(ctx, actor, actName, site.ID, existingDir, "deny", "path_not_allowed", &store.ActivityDetails{
 									Summary:    "Existing JNA installation is outside allowed_roots",
 									TargetPath: existingDir,
@@ -1171,7 +1753,7 @@ func (s *Service) ManageJavaJNATool(ctx context.Context, actor Actor, siteID str
 									Result:     map[string]any{"error_code": "path_not_allowed", "error_message": cerr.Error()},
 									HighRisk:   true,
 								})
-								return nil, &javaexec.Error{Code: "path_not_allowed", Message: cerr.Error()}
+								return nil, cerr
 							}
 						}
 					}
@@ -1179,16 +1761,39 @@ func (s *Service) ManageJavaJNATool(ctx context.Context, actor Actor, siteID str
 			}
 			probe, perr := s.probeTargetPlatformForCodeExec(reqCtx, site, keys, pc, in.StagingPath, allowedRoots)
 			if perr != nil {
+				code := errorCodeOf(perr)
+				s.logActivityWithDetails(ctx, actor, actName, site.ID, firstNonEmpty(in.StagingPath, action), decisionForJavaExecCode(code), code, &store.ActivityDetails{
+					Summary:   "JNA runtime target probe failed",
+					Params:    map[string]any{"action": action, "staging_path": in.StagingPath},
+					AuthScope: authScope,
+					Result:    errorResultDetails(perr),
+					HighRisk:  true,
+				})
 				return nil, perr
 			}
 			jarBytes, platID, _, jerr := assets.ResolveSlimJNAJar(probe["os_name"], probe["os_arch"])
 			if jerr != nil {
-				return nil, &javaexec.Error{Code: "unsupported_platform", Message: jerr.Error()}
+				uerr := &javaexec.Error{Code: "unsupported_platform", Message: jerr.Error()}
+				s.logActivityWithDetails(ctx, actor, actName, site.ID, action, "allow", uerr.Code, &store.ActivityDetails{
+					Summary:   "JNA runtime platform unsupported",
+					Params:    map[string]any{"action": action, "os_name": probe["os_name"], "os_arch": probe["os_arch"]},
+					AuthScope: authScope,
+					Result:    errorResultDetails(uerr),
+					HighRisk:  true,
+				})
+				return nil, uerr
 			}
 			trace.add("artifact", "info", "Resolved slimmed JNA JAR for target platform", map[string]any{"platform_id": platID, "size_bytes": len(jarBytes)})
 			if len(jarBytes) > javaexec.MaxJARInlineBytes {
 				uid, uerr := s.uploadChunkedToHost(reqCtx, site, keys, pc, "jna", jarBytes, 20000)
 				if uerr != nil {
+					s.logActivityWithDetails(ctx, actor, actName, site.ID, action, "allow", errorCodeOf(uerr), &store.ActivityDetails{
+						Summary:   "JNA runtime chunked upload failed",
+						Params:    map[string]any{"action": action},
+						AuthScope: authScope,
+						Result:    errorResultDetails(uerr),
+						HighRisk:  true,
+					})
 					return nil, uerr
 				}
 				layerArgs["upload_id"] = []byte(uid)
@@ -1207,6 +1812,13 @@ func (s *Service) ManageJavaJNATool(ctx context.Context, actor Actor, siteID str
 		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.JNAAdapterLayerID, javaexec.JNAPluginVer, layerArgs, 30000)
 	}
 	if err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, action, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JNA runtime RPC failed",
+			Params:    map[string]any{"action": action, "force": in.Force},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
 		return nil, err
 	}
 	m := ntlvStringMap(resp.Data)
@@ -1238,7 +1850,7 @@ func (s *Service) ManageJavaJNATool(ctx context.Context, actor Actor, siteID str
 	if action != "status" && action != "bridge_status" && action != "bridge_has" {
 		s.persistJavaExecHistory(site.ID, env, map[string]any{"action": action, "force": in.Force, "staging_path": in.StagingPath})
 	}
-	s.logActivityWithDetails(ctx, actor, actName, site.ID, action, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+	s.logActivityWithDetails(ctx, actor, actName, site.ID, action, decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary: "JNA runtime action " + action, Params: map[string]any{"action": action, "force": in.Force}, AuthScope: authScope,
 		Result: map[string]any{"status": status, "error_code": errCode}, HighRisk: true,
 	})
@@ -1247,16 +1859,27 @@ func (s *Service) ManageJavaJNATool(ctx context.Context, actor Actor, siteID str
 
 func (s *Service) InvokeJavaJNANative(ctx context.Context, actor Actor, siteID string, in JavaJNANativeInput) (*JavaExecEnvelope, error) {
 	action := strings.ToLower(strings.TrimSpace(in.Action))
-	if action == "" {
-		return nil, &javaexec.Error{Code: "invalid_argument", Message: "action is required"}
-	}
 	actName := "java.code_exec.native_library"
 	if actor.Type == "mcp" {
 		actName = "mcp.invoke_java_native"
 	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeNativeExecute, nil)
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, action, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JNA native action rejected",
+			Params:    map[string]any{"action": action},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
+	if action == "" {
+		return nil, &javaexec.Error{Code: "invalid_argument", Message: "action is required"}
+	}
 	trace := newPluginRunTrace()
 	layerArgs := map[string]any{"action": []byte(action)}
+	applyAllowedRootsArg(layerArgs, allowedRootsFromScope(authScope))
 	if in.Library != "" {
 		layerArgs["library"] = []byte(in.Library)
 	}
@@ -1334,14 +1957,16 @@ func (s *Service) InvokeJavaJNANative(ctx context.Context, actor Actor, siteID s
 		return nil, err
 	}
 	defer call.cancel()
-	if !strings.EqualFold(call.site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.jna is only available for java sites (got %q)", call.site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, actName, call.site.ID, action, "deny", uErr.Code, &store.ActivityDetails{Summary: "JNA native action rejected for non-Java site", Params: map[string]any{"action": action}, AuthScope: authScope, Result: errorResultDetails(uErr), HighRisk: true})
-		return nil, uErr
-	}
 	started := time.Now()
 	resp, err := s.invokeJavaExecHostLayer(call.ctx, call.site, call.keys, call.sess, javaexec.JNAAdapterLayerID, javaexec.JNAPluginVer, layerArgs, 30000)
 	if err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, call.site.ID, action, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JNA native RPC failed",
+			Params:    map[string]any{"action": action, "library": in.Library},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
 		return nil, err
 	}
 	m := ntlvStringMap(resp.Data)
@@ -1374,7 +1999,7 @@ func (s *Service) InvokeJavaJNANative(ctx context.Context, actor Actor, siteID s
 	if action != "list_handles" {
 		s.persistJavaExecHistory(call.site.ID, env, map[string]any{"action": action, "target": target, "return_type": in.ReturnType})
 	}
-	s.logActivityWithDetails(ctx, actor, actName, call.site.ID, target, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+	s.logActivityWithDetails(ctx, actor, actName, call.site.ID, target, decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary: "JNA native " + action + " on " + target, Params: map[string]any{"action": action, "target": target}, AuthScope: authScope,
 		Result: map[string]any{"status": status, "error_code": errCode}, HighRisk: true,
 	})
@@ -1384,30 +2009,44 @@ func (s *Service) InvokeJavaJNANative(ctx context.Context, actor Actor, siteID s
 // ==================== Phase 4: native.loader Service Methods ====================
 
 func (s *Service) ProbeNativeLoader(ctx context.Context, actor Actor, siteID string, in JavaNativeProbeInput) (*JavaExecEnvelope, error) {
+	actName := "java.code_exec.native_probe"
+	if actor.Type == "mcp" {
+		actName = "mcp.inspect_java_code_exec"
+	}
 	trace := newPluginRunTrace()
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeCodeExecRead, nil)
+	params := map[string]any{"staging_path": in.StagingPath, "verify_helper": in.VerifyHelper}
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, in.StagingPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Native probe rejected",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.fileTimeout)
 	if err != nil {
-		s.logActivityWithDetails(ctx, actor, "java.code_exec.native_probe", siteID, in.StagingPath, "deny", errorCodeOf(err), &store.ActivityDetails{Summary: "Native probe denied", Params: map[string]any{"staging_path": in.StagingPath}, AuthScope: authScope, Result: errorResultDetails(err)})
+		s.logActivityWithDetails(ctx, actor, actName, siteID, in.StagingPath, "deny", errorCodeOf(err), &store.ActivityDetails{Summary: "Native probe denied", Params: params, AuthScope: authScope, Result: errorResultDetails(err)})
 		return nil, err
 	}
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
-	if !strings.EqualFold(site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("native.loader is only available for java sites (got %q)", site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, "java.code_exec.native_probe", site.ID, in.StagingPath, "deny", uErr.Code, &store.ActivityDetails{Summary: "Native probe rejected for non-Java site", AuthScope: authScope, Result: errorResultDetails(uErr)})
-		return nil, uErr
-	}
-	var allowedRoots []string
-	if authScope != nil {
-		allowedRoots = authScope.AllowedRoots
-	}
+	allowedRoots := allowedRootsFromScope(authScope)
 	probe, err := s.probeTargetPlatformForCodeExec(reqCtx, site, keys, pc, in.StagingPath, allowedRoots)
 	if err != nil {
+		code := errorCodeOf(err)
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.StagingPath, decisionForJavaExecCode(code), code, &store.ActivityDetails{
+			Summary:   "Native probe platform check failed",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
 		return nil, err
 	}
 	helperBin, platID, helperSHA, herr := assets.ResolveNativeHelperBinary(probe["os_name"], probe["os_arch"], "")
 	layerArgs := map[string]any{"action": []byte("native_probe")}
+	applyAllowedRootsArg(layerArgs, allowedRoots)
 	if strings.TrimSpace(in.StagingPath) != "" {
 		layerArgs["staging_dir"] = []byte(strings.TrimSpace(in.StagingPath))
 	} else if probe["staging_dir"] != "" {
@@ -1421,6 +2060,12 @@ func (s *Service) ProbeNativeLoader(ctx context.Context, actor Actor, siteID str
 	started := time.Now()
 	resp, err := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.NativeHelperID, javaexec.NativeLoaderVer, layerArgs, 20000)
 	if err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.StagingPath, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Native probe RPC failed",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
 		return nil, err
 	}
 	m := ntlvStringMap(resp.Data)
@@ -1458,10 +2103,31 @@ func (s *Service) ProbeNativeLoader(ctx context.Context, actor Actor, siteID str
 		Data:          outData,
 		Logs:          trace.logs(),
 	}
+	s.logActivityWithDetails(ctx, actor, actName, site.ID, firstNonEmpty(in.StagingPath, platID), decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+		Summary:   "Probed isolated native loader (" + firstNonEmpty(platID, "unknown") + ")",
+		Params:    params,
+		AuthScope: authScope,
+		Result:    map[string]any{"status": status, "platform_id": platID, "helper_available": herr == nil, "error_code": errCode},
+	})
 	return env, nil
 }
 
 func (s *Service) ExecuteNativeShellcode(ctx context.Context, actor Actor, siteID string, in JavaNativeShellcodeInput) (*JavaExecEnvelope, error) {
+	actName := "java.code_exec.native_payload"
+	if actor.Type == "mcp" {
+		actName = "mcp.execute_native_shellcode"
+	}
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeNativeExecute, nil)
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, in.PayloadPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Native payload execution rejected",
+			Params:    map[string]any{"payload_path": in.PayloadPath},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
 	mode := strings.ToLower(strings.TrimSpace(in.ExecutionMode))
 	if mode == "" {
 		mode = "helper"
@@ -1492,11 +2158,6 @@ func (s *Service) ExecuteNativeShellcode(ctx context.Context, actor Actor, siteI
 		}
 	}
 
-	actName := "java.code_exec.native_payload"
-	if actor.Type == "mcp" {
-		actName = "mcp.execute_native_shellcode"
-	}
-	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeNativeExecute, nil)
 	trace := newPluginRunTrace()
 	call, err := s.newRemotePluginClient(ctx, siteID, max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+10*time.Second))
 	if err != nil {
@@ -1505,25 +2166,33 @@ func (s *Service) ExecuteNativeShellcode(ctx context.Context, actor Actor, siteI
 	}
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
-	if !strings.EqualFold(site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("native.loader is only available for java sites (got %q)", site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.PayloadPath, "deny", uErr.Code, &store.ActivityDetails{Summary: "Native payload execution rejected for non-Java site", AuthScope: authScope, Result: errorResultDetails(uErr), HighRisk: true})
-		return nil, uErr
-	}
-	var allowedRoots []string
-	if authScope != nil {
-		allowedRoots = authScope.AllowedRoots
-	}
+	allowedRoots := allowedRootsFromScope(authScope)
 	probe, err := s.probeTargetPlatformForCodeExec(reqCtx, site, keys, pc, in.StagingPath, allowedRoots)
 	if err != nil {
+		code := errorCodeOf(err)
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, firstNonEmpty(in.StagingPath, in.PayloadPath), decisionForJavaExecCode(code), code, &store.ActivityDetails{
+			Summary:   "Native payload target probe failed",
+			Params:    map[string]any{"execution_mode": mode, "staging_path": in.StagingPath},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
 		return nil, err
 	}
 	tgtOS, tgtArch, tgtBits := javaexec.NormalizePlatformTriple(probe["os_name"], probe["os_arch"], probe["bits"])
 	if tgtOS != declOS || tgtArch != declArch || tgtBits != declBits {
-		return nil, &javaexec.Error{
+		merr := &javaexec.Error{
 			Code:    "platform_mismatch",
 			Message: fmt.Sprintf("declared platform %s/%s/%s does not match target %s/%s/%s", declOS, declArch, declBits, tgtOS, tgtArch, tgtBits),
 		}
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.PayloadPath, "allow", merr.Code, &store.ActivityDetails{
+			Summary:   "Native payload platform mismatch",
+			Params:    map[string]any{"declared_os": declOS, "declared_arch": declArch, "declared_bits": declBits},
+			AuthScope: authScope,
+			Result:    errorResultDetails(merr),
+			HighRisk:  true,
+		})
+		return nil, merr
 	}
 
 	started := time.Now()
@@ -1542,15 +2211,25 @@ func (s *Service) ExecuteNativeShellcode(ctx context.Context, actor Actor, siteI
 				return nil, ierr
 			}
 		}
-		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.JNAAdapterLayerID, javaexec.JNAPluginVer, map[string]any{
+		inProcArgs := map[string]any{
 			"action":       []byte("exec_in_process_shellcode"),
 			"payload":      payload,
 			"entry_offset": []byte(strconv.Itoa(in.EntryOffset)),
-		}, timeoutMS+4000)
+		}
+		applyAllowedRootsArg(inProcArgs, allowedRoots)
+		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.JNAAdapterLayerID, javaexec.JNAPluginVer, inProcArgs, timeoutMS+4000)
 	} else {
 		helperBin, _, helperSHA, herr := assets.ResolveNativeHelperBinary(probe["os_name"], probe["os_arch"], "")
 		if herr != nil {
-			return nil, &javaexec.Error{Code: "helper_not_available", Message: herr.Error()}
+			nerr := &javaexec.Error{Code: "helper_not_available", Message: herr.Error()}
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, in.PayloadPath, "allow", nerr.Code, &store.ActivityDetails{
+				Summary:   "Native helper binary unavailable",
+				Params:    map[string]any{"execution_mode": mode},
+				AuthScope: authScope,
+				Result:    errorResultDetails(nerr),
+				HighRisk:  true,
+			})
+			return nil, nerr
 		}
 		layerArgs := map[string]any{
 			"action":        []byte("exec_shellcode"),
@@ -1562,6 +2241,7 @@ func (s *Service) ExecuteNativeShellcode(ctx context.Context, actor Actor, siteI
 			"helper_bytes":  helperBin,
 			"helper_sha256": []byte(helperSHA),
 		}
+		applyAllowedRootsArg(layerArgs, allowedRoots)
 		if strings.TrimSpace(in.StagingPath) != "" {
 			layerArgs["staging_dir"] = []byte(strings.TrimSpace(in.StagingPath))
 		} else if probe["staging_dir"] != "" {
@@ -1578,6 +2258,13 @@ func (s *Service) ExecuteNativeShellcode(ctx context.Context, actor Actor, siteI
 		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.NativeHelperID, javaexec.NativeLoaderVer, layerArgs, timeoutMS+6000)
 	}
 	if err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.PayloadPath, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Native payload execution RPC failed",
+			Params:    map[string]any{"execution_mode": mode, "payload_path": in.PayloadPath},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
 		return nil, err
 	}
 	m := ntlvStringMap(resp.Data)
@@ -1609,7 +2296,7 @@ func (s *Service) ExecuteNativeShellcode(ctx context.Context, actor Actor, siteI
 		Logs:          trace.logs(),
 	}
 	s.persistJavaExecHistory(site.ID, env, reqSummary)
-	s.logActivityWithDetails(ctx, actor, actName, site.ID, env.TargetSummary, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+	s.logActivityWithDetails(ctx, actor, actName, site.ID, env.TargetSummary, decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary: "Executed native shellcode (" + mode + ")", Params: reqSummary, AuthScope: authScope,
 		Result: map[string]any{"status": status, "exit_code": m["exit_code"], "crashed": m["crashed"], "error_code": errCode}, HighRisk: true,
 	})
@@ -1617,6 +2304,21 @@ func (s *Service) ExecuteNativeShellcode(ctx context.Context, actor Actor, siteI
 }
 
 func (s *Service) ExecuteNativePE(ctx context.Context, actor Actor, siteID string, in JavaNativePEInput) (*JavaExecEnvelope, error) {
+	actName := "java.code_exec.native_payload"
+	if actor.Type == "mcp" {
+		actName = "mcp.execute_native_pe"
+	}
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeNativeExecute, nil)
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, in.PayloadPath, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Native PE execution rejected",
+			Params:    map[string]any{"payload_path": in.PayloadPath},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
 	timeoutMS := in.TimeoutMS
 	if timeoutMS == 0 {
 		timeoutMS = javaexec.DefaultHelperTimeoutMS
@@ -1637,11 +2339,6 @@ func (s *Service) ExecuteNativePE(ctx context.Context, actor Actor, siteID strin
 			return nil, err
 		}
 	}
-	actName := "java.code_exec.native_payload"
-	if actor.Type == "mcp" {
-		actName = "mcp.execute_native_pe"
-	}
-	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeNativeExecute, nil)
 	trace := newPluginRunTrace()
 	call, err := s.newRemotePluginClient(ctx, siteID, max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+10*time.Second))
 	if err != nil {
@@ -1650,43 +2347,76 @@ func (s *Service) ExecuteNativePE(ctx context.Context, actor Actor, siteID strin
 	}
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
-	if !strings.EqualFold(site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("native.loader is only available for java sites (got %q)", site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.PayloadPath, "deny", uErr.Code, &store.ActivityDetails{Summary: "Native payload execution rejected for non-Java site", AuthScope: authScope, Result: errorResultDetails(uErr), HighRisk: true})
-		return nil, uErr
-	}
-	var allowedRoots []string
-	if authScope != nil {
-		allowedRoots = authScope.AllowedRoots
-	}
+	allowedRoots := allowedRootsFromScope(authScope)
 	probe, err := s.probeTargetPlatformForCodeExec(reqCtx, site, keys, pc, in.StagingPath, allowedRoots)
 	if err != nil {
+		code := errorCodeOf(err)
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, firstNonEmpty(in.StagingPath, in.PayloadPath), decisionForJavaExecCode(code), code, &store.ActivityDetails{
+			Summary:   "Native PE target probe failed",
+			Params:    map[string]any{"payload_path": in.PayloadPath, "staging_path": in.StagingPath},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
 		return nil, err
 	}
 	tgtOS, _, _ := javaexec.NormalizePlatformTriple(probe["os_name"], probe["os_arch"], probe["bits"])
 	if tgtOS != "windows" {
-		return nil, &javaexec.Error{Code: "unsupported_platform", Message: fmt.Sprintf("Windows PE execution requires a Windows target JVM (detected: %s)", tgtOS)}
+		uerr := &javaexec.Error{Code: "unsupported_platform", Message: fmt.Sprintf("Windows PE execution requires a Windows target JVM (detected: %s)", tgtOS)}
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.PayloadPath, "allow", uerr.Code, &store.ActivityDetails{
+			Summary:   "Windows PE rejected on non-Windows target",
+			Params:    map[string]any{"target_os": tgtOS, "payload_path": in.PayloadPath},
+			AuthScope: authScope,
+			Result:    errorResultDetails(uerr),
+			HighRisk:  true,
+		})
+		return nil, uerr
 	}
 	if peArch == "" && strings.TrimSpace(in.PayloadPath) != "" {
-		inspResp, ierr := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.NativeHelperID, javaexec.NativeLoaderVer, map[string]any{
+		inspArgs := map[string]any{
 			"action":       []byte("inspect_pe_file"),
 			"payload_path": []byte(strings.TrimSpace(in.PayloadPath)),
-		}, 15000)
+		}
+		applyAllowedRootsArg(inspArgs, allowedRoots)
+		inspResp, ierr := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.NativeHelperID, javaexec.NativeLoaderVer, inspArgs, 15000)
 		if ierr != nil {
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, in.PayloadPath, "allow", errorCodeOf(ierr), &store.ActivityDetails{
+				Summary:   "Remote PE inspection RPC failed",
+				Params:    map[string]any{"payload_path": in.PayloadPath},
+				AuthScope: authScope,
+				Result:    errorResultDetails(ierr),
+				HighRisk:  true,
+			})
 			return nil, ierr
 		}
 		im := ntlvStringMap(inspResp.Data)
 		if !inspResp.OK || im["ok"] == "0" {
-			return nil, &javaexec.Error{
+			perr := &javaexec.Error{
 				Code:    firstNonEmpty(inspResp.ErrorCode, im["error_code"], "invalid_payload"),
 				Message: firstNonEmpty(inspResp.ErrorMessage, im["error_message"], "failed to inspect remote PE header"),
 			}
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, in.PayloadPath, decisionForJavaExecCode(perr.Code), perr.Code, &store.ActivityDetails{
+				Summary:   "Remote PE inspection rejected",
+				Params:    map[string]any{"payload_path": in.PayloadPath},
+				AuthScope: authScope,
+				Result:    errorResultDetails(perr),
+				HighRisk:  true,
+			})
+			return nil, perr
 		}
 		peArch = strings.TrimSpace(im["pe_arch"])
 	}
 	helperBin, platID, helperSHA, herr := assets.ResolveNativeHelperBinary(probe["os_name"], probe["os_arch"], peArch)
 	if herr != nil {
-		return nil, &javaexec.Error{Code: "helper_not_available", Message: herr.Error()}
+		nerr := &javaexec.Error{Code: "helper_not_available", Message: herr.Error()}
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.PayloadPath, "allow", nerr.Code, &store.ActivityDetails{
+			Summary:   "Windows native helper unavailable",
+			Params:    map[string]any{"pe_arch": peArch},
+			AuthScope: authScope,
+			Result:    errorResultDetails(nerr),
+			HighRisk:  true,
+		})
+		return nil, nerr
 	}
 	layerArgs := map[string]any{
 		"action":        []byte("exec_pe"),
@@ -1694,6 +2424,7 @@ func (s *Service) ExecuteNativePE(ctx context.Context, actor Actor, siteID strin
 		"helper_bytes":  helperBin,
 		"helper_sha256": []byte(helperSHA),
 	}
+	applyAllowedRootsArg(layerArgs, allowedRoots)
 	if strings.TrimSpace(in.StagingPath) != "" {
 		layerArgs["staging_dir"] = []byte(strings.TrimSpace(in.StagingPath))
 	} else if probe["staging_dir"] != "" {
@@ -1710,6 +2441,13 @@ func (s *Service) ExecuteNativePE(ctx context.Context, actor Actor, siteID strin
 	started := time.Now()
 	resp, err := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.NativeHelperID, javaexec.NativeLoaderVer, layerArgs, timeoutMS+6000)
 	if err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.PayloadPath, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Native PE execution RPC failed",
+			Params:    map[string]any{"payload_path": in.PayloadPath, "export_name": in.ExportName},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
 		return nil, err
 	}
 	m := ntlvStringMap(resp.Data)
@@ -1741,7 +2479,7 @@ func (s *Service) ExecuteNativePE(ctx context.Context, actor Actor, siteID strin
 		Logs:          trace.logs(),
 	}
 	s.persistJavaExecHistory(site.ID, env, reqSummary)
-	s.logActivityWithDetails(ctx, actor, actName, site.ID, env.TargetSummary, "allow", firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
+	s.logActivityWithDetails(ctx, actor, actName, site.ID, env.TargetSummary, decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary: "Executed Windows PE via isolated helper", Params: reqSummary, AuthScope: authScope,
 		Result: map[string]any{"status": status, "exit_code": m["exit_code"], "error_code": errCode}, HighRisk: true,
 	})

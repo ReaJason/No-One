@@ -139,6 +139,18 @@ func TestBuildBodySnippetSourceAndRecommendedRelease(t *testing.T) {
 	if _, err := BuildBodySnippetSource([]string{"java.util.List; System.exit(0)"}, "return \"x\";"); err == nil {
 		t.Fatal("expected malicious import rejection")
 	}
+	if !strings.Contains(res.Source, "private boolean __usedSwFallback;") ||
+		!strings.Contains(res.Source, "return __usedSwFallback ? \"\" : __sw.toString();") {
+		t.Fatalf("expected __usedSwFallback deduplication guard in generated source:\n%s", res.Source)
+	}
+
+	crRes, err := BuildBodySnippetSource(nil, "println(\"a\");\rprintln(\"b\");\r\nprintln(\"c\");")
+	if err != nil {
+		t.Fatalf("BuildBodySnippetSource(CR/CRLF): %v", err)
+	}
+	if crRes.BodyLineCount != 3 || strings.Contains(crRes.Source, "\r") {
+		t.Fatalf("CR/CRLF normalization failed: BodyLineCount=%d hasCR=%v", crRes.BodyLineCount, strings.Contains(crRes.Source, "\r"))
+	}
 
 	relCases := map[int]int{
 		0: 8, 49: 5, 50: 6, 51: 7, 52: 8, 54: 8, 55: 11, 61: 17, 65: 21,
@@ -146,6 +158,89 @@ func TestBuildBodySnippetSourceAndRecommendedRelease(t *testing.T) {
 	for major, want := range relCases {
 		if got := RecommendedTargetRelease(major); got != want {
 			t.Errorf("RecommendedTargetRelease(%d) = %d, want %d", major, got, want)
+		}
+	}
+}
+
+func TestCheckAllowedRootsCrossPlatformAndSharedLibDetection(t *testing.T) {
+	if err := CheckAllowedRoots("relative/path", nil); err != nil {
+		t.Fatalf("empty allowedRoots should allow any path, got %v", err)
+	}
+
+	// POSIX case-sensitive containment
+	posixRoots := []string{"/srv/sandbox"}
+	for _, okPath := range []string{"/srv/sandbox", "/srv/sandbox/", "/srv/sandbox/sub/app.jar"} {
+		if err := CheckAllowedRoots(okPath, posixRoots); err != nil {
+			t.Errorf("POSIX expected allow for %q: %v", okPath, err)
+		}
+	}
+	for _, badPath := range []string{
+		"", "   ", "evil.jar", "sub/evil.jar",
+		"/srv/sandbox2/app.jar", "/SRV/SANDBOX/app.jar",
+		"/srv/sandbox/../outside/app.jar", `/srv/sandbox\..\outside/app.jar`,
+		"/srv/sandbox/bad\x00.jar",
+	} {
+		err := CheckAllowedRoots(badPath, posixRoots)
+		if code, ok := IsErrorCode(err); !ok || code != "path_not_allowed" {
+			t.Errorf("POSIX expected path_not_allowed for %q, got %v", badPath, err)
+		}
+	}
+	if err := CheckAllowedRoots("/var/tmp/stage", []string{"/"}); err != nil {
+		t.Errorf("POSIX root / should allow /var/tmp/stage: %v", err)
+	}
+
+	// Windows drive case-insensitive containment
+	winDriveRoots := []string{`C:\Lab\Allowed`}
+	for _, okPath := range []string{
+		`C:\Lab\Allowed`, `c:\lab\allowed\sub\tool.dll`, `C:/LAB/ALLOWED/sub`, `\\?\C:\lab\allowed\x.jar`,
+	} {
+		if err := CheckAllowedRoots(okPath, winDriveRoots); err != nil {
+			t.Errorf("WinDrive expected allow for %q: %v", okPath, err)
+		}
+	}
+	for _, badPath := range []string{
+		`C:\Lab\Allowed2\tool.dll`, `D:\Lab\Allowed\tool.dll`,
+		`C:tool.dll`, `tool.dll`, `C:\Lab\Allowed\..\..\Windows\System32\kernel32.dll`,
+	} {
+		err := CheckAllowedRoots(badPath, winDriveRoots)
+		if code, ok := IsErrorCode(err); !ok || code != "path_not_allowed" {
+			t.Errorf("WinDrive expected path_not_allowed for %q, got %v", badPath, err)
+		}
+	}
+
+	// Windows UNC case-insensitive containment
+	uncRoots := []string{`\\FileSrv\BlueTeam\Allowed`}
+	for _, okPath := range []string{
+		`\\filesrv\blueteam\allowed`,
+		`\\FILESRV\BLUETEAM\Allowed\staging\jna.dll`,
+		`//filesrv/blueteam/allowed/sub/a.jar`,
+		`\\?\UNC\filesrv\blueteam\allowed\sub`,
+	} {
+		if err := CheckAllowedRoots(okPath, uncRoots); err != nil {
+			t.Errorf("UNC expected allow for %q: %v", okPath, err)
+		}
+	}
+	for _, badPath := range []string{
+		`\\filesrv\blueteam\allowed2\a.jar`,
+		`\\filesrv\blueteam\other\a.jar`,
+		`\\filesrv\blueteam\allowed\..\..\other_share\a.jar`,
+		`\\othersrv\blueteam\allowed\a.jar`,
+		`/filesrv/blueteam/allowed/a.jar`,
+	} {
+		err := CheckAllowedRoots(badPath, uncRoots)
+		if code, ok := IsErrorCode(err); !ok || code != "path_not_allowed" {
+			t.Errorf("UNC expected path_not_allowed for %q, got %v", badPath, err)
+		}
+	}
+
+	for _, bare := range []string{"", "c", "msvcrt", "kernel32", "process"} {
+		if IsSharedLibraryOrPathLike(bare) {
+			t.Errorf("IsSharedLibraryOrPathLike(%q) = true, want false", bare)
+		}
+	}
+	for _, pathOrExt := range []string{"evil.dll", "EVIL.DLL", "libfoo.so", "LibFoo.DYLIB", "/tmp/lib", `C:\lib`, "../lib"} {
+		if !IsSharedLibraryOrPathLike(pathOrExt) {
+			t.Errorf("IsSharedLibraryOrPathLike(%q) = false, want true", pathOrExt)
 		}
 	}
 }

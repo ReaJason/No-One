@@ -84,7 +84,11 @@ type JavaExecProbeData struct {
 	JNAStatus                string                     `json:"jna_status,omitempty"`
 	ActiveJARs               int                        `json:"active_jars"`
 	ActiveUploads            int                        `json:"active_uploads"`
+	ActiveJNAHandles         int                        `json:"active_jna_handles"`
+	ActiveToolLeases         int                        `json:"active_tool_leases"`
 	HelperAvailable          bool                       `json:"helper_available"`
+	HelperStaged             bool                       `json:"helper_staged"`
+	HungExecThreads          int                        `json:"hung_exec_threads"`
 	BytecodeLoaded           bool                       `json:"bytecode_loaded"`
 	RunnerLoaded             bool                       `json:"runner_loaded"`
 	Compiler                 javagen.CompilerMatrixInfo `json:"compiler"`
@@ -294,8 +298,22 @@ func (s *Service) lookupJavaExecArtifact(siteID, artifactID string) (*javaExecCa
 	return entry, true
 }
 
+func (s *Service) requireJavaSite(ctx context.Context, siteID string) (*store.Site, error) {
+	site, err := s.store.GetSite(ctx, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.EqualFold(site.Runtime, "java") {
+		return nil, &javaexec.Error{
+			Code:    "unsupported_runtime",
+			Message: fmt.Sprintf("java_exec is only available for java sites (got %q)", site.Runtime),
+		}
+	}
+	return site, nil
+}
+
 func (s *Service) GetJavaExecArtifact(ctx context.Context, siteID, artifactID, className string) (filename, contentType string, data []byte, err error) {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
 		return "", "", nil, err
 	}
 	artID := strings.TrimSpace(artifactID)
@@ -595,13 +613,16 @@ func (s *Service) persistJavaExecHistory(siteID string, env *JavaExecEnvelope, r
 			reqRaw = b
 		}
 	}
+	id := newID("jex")
+	env.EntryID = id
 	respRaw, err := json.Marshal(env)
 	if err != nil {
+		env.EntryID = ""
 		log.Printf("persistJavaExecHistory: marshal response for site %s: %v", siteID, err)
 		return
 	}
 	entry := store.JavaExecHistoryEntry{
-		ID:            newID("jex"),
+		ID:            id,
 		SiteID:        siteID,
 		CreatedAt:     nowRFC3339(),
 		Panel:         env.Panel,
@@ -624,10 +645,11 @@ func (s *Service) persistJavaExecHistory(siteID string, env *JavaExecEnvelope, r
 	}
 	saved, err := s.store.AppendJavaExecHistory(context.Background(), entry, store.DefaultJavaExecHistoryLimit)
 	if err != nil {
+		env.EntryID = ""
 		log.Printf("persistJavaExecHistory: append history for site %s: %v", siteID, err)
 		return
 	}
-	if saved != nil {
+	if saved != nil && saved.ID != "" {
 		env.EntryID = saved.ID
 	}
 }
@@ -698,7 +720,7 @@ func (s *Service) recordMirroredBytecodeExecHistory(siteID string, actor Actor, 
 }
 
 func (s *Service) ListJavaExecHistory(ctx context.Context, siteID string, q store.JavaExecHistoryQuery) ([]store.JavaExecHistoryEntry, error) {
-	if _, err := s.store.GetSite(ctx, siteID); err != nil {
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
 		return nil, err
 	}
 	return s.store.ListJavaExecHistory(ctx, siteID, q)
@@ -722,6 +744,16 @@ func (s *Service) ProbeJavaCodeExec(ctx context.Context, actor Actor, siteID, st
 	if staging != "" {
 		params["staging_path"] = staging
 	}
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, staging, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Java code execution probe rejected",
+			Params:    params,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+		})
+		return nil, err
+	}
+	s.pruneSitePendingJarUploads(siteID, time.Now())
 	trace.add("prepare", "info", "Preparing Java code execution runtime probe", params)
 
 	call, err := s.newRemotePluginClient(ctx, siteID, max(s.pingTimeout, 12*time.Second))
@@ -738,17 +770,6 @@ func (s *Service) ProbeJavaCodeExec(ctx context.Context, actor Actor, siteID, st
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
 
-	if !strings.EqualFold(site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java_exec is only available for java sites (got %q)", site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, staging, "deny", uErr.Code, &store.ActivityDetails{
-			Summary:   "Java code execution probe rejected for non-Java site",
-			Params:    params,
-			AuthScope: authScope,
-			Result:    errorResultDetails(uErr),
-		})
-		return nil, uErr
-	}
-
 	trace.add("artifact", "info", "Prepared internal Java code execution host", map[string]any{
 		"plugin_id":  assets.PluginIDJavaCodeExecHost,
 		"plugin_ver": "1.0.0",
@@ -759,9 +780,8 @@ func (s *Service) ProbeJavaCodeExec(ctx context.Context, actor Actor, siteID, st
 	if staging != "" {
 		execArgs["staging_path"] = []byte(staging)
 	}
-	if authScope != nil && len(authScope.AllowedRoots) > 0 {
-		execArgs["allowed_roots"] = []byte(strings.Join(authScope.AllowedRoots, "\n"))
-	}
+	allowedRoots := allowedRootsFromScope(authScope)
+	applyAllowedRootsArg(execArgs, allowedRoots)
 
 	trace.add("dispatch", "info", "Probing target JVM runtime and staging directory", nil)
 	started := time.Now()
@@ -781,6 +801,20 @@ func (s *Service) ProbeJavaCodeExec(ctx context.Context, actor Actor, siteID, st
 	if !resp.OK || m["ok"] == "0" {
 		errCode := firstNonEmpty(resp.ErrorCode, m["error_code"], "probe_failed")
 		errMsg := firstNonEmpty(resp.ErrorMessage, m["error_message"])
+		if errCode == "path_not_allowed" {
+			pErr := &javaexec.Error{
+				Code:    "path_not_allowed",
+				Message: firstNonEmpty(errMsg, "path outside allowed_roots"),
+			}
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, staging, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "Java code execution probe staging_dir denied outside allowed_roots",
+				TargetPath: staging,
+				Params:     params,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(pErr),
+			})
+			return nil, pErr
+		}
 		trace.add("response", "error", "Target probe returned error", map[string]any{"error_code": errCode, "error_message": errMsg})
 		env := &JavaExecEnvelope{
 			Panel:        "probe",
@@ -806,9 +840,27 @@ func (s *Service) ProbeJavaCodeExec(ctx context.Context, actor Actor, siteID, st
 		})
 		return env, nil
 	}
+	if len(allowedRoots) > 0 {
+		remoteStaging := strings.TrimSpace(m["staging_dir"])
+		if cerr := javaexec.CheckAllowedRoots(remoteStaging, allowedRoots); cerr != nil {
+			deniedTarget := firstNonEmpty(remoteStaging, staging)
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, deniedTarget, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "Java code execution probe staging_dir denied outside allowed_roots",
+				TargetPath: deniedTarget,
+				Params:     params,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(cerr),
+			})
+			return nil, cerr
+		}
+	}
 	classMajor, _ := strconv.Atoi(m["class_major"])
 	activeJARs, _ := strconv.Atoi(m["active_jars"])
 	activeUploads, _ := strconv.Atoi(m["active_uploads"])
+	activeJNAHandles, _ := strconv.Atoi(m["active_jna_handles"])
+	activeToolLeases, _ := strconv.Atoi(m["active_tool_leases"])
+	hungExecThreads, _ := strconv.Atoi(m["hung_exec_threads"])
+	helperStaged := m["helper_staged"] == "1"
 	bytecodeLoaded := false
 	runnerLoaded := true
 	if listResp, lerr := pc.PluginList(reqCtx); lerr == nil && listResp != nil {
@@ -846,7 +898,11 @@ func (s *Service) ProbeJavaCodeExec(ctx context.Context, actor Actor, siteID, st
 		JNAStatus:                m["jna_status"],
 		ActiveJARs:               activeJARs,
 		ActiveUploads:            activeUploads,
-		HelperAvailable:          helperErr == nil || m["helper_staged"] == "1",
+		ActiveJNAHandles:         activeJNAHandles,
+		ActiveToolLeases:         activeToolLeases,
+		HelperAvailable:          helperErr == nil || helperStaged,
+		HelperStaged:             helperStaged,
+		HungExecThreads:          hungExecThreads,
 		BytecodeLoaded:           bytecodeLoaded,
 		RunnerLoaded:             runnerLoaded,
 		Compiler:                 javagen.DefaultRunner().CompilerMatrix(),
@@ -904,6 +960,16 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 		actName = "mcp.run_java_bytecode"
 	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeCodeExecManage, nil)
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, strings.TrimSpace(in.ClassName), "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Java bytecode execution rejected",
+			Params:    map[string]any{"class_name": in.ClassName, "method": in.Method},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
 	trace := newPluginRunTrace()
 
 	parent, err := javaexec.NormalizeParentSpec(in.Parent)
@@ -972,6 +1038,9 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 	if timeoutMS == 0 {
 		timeoutMS = javaexec.DefaultBytecodeTimeoutMS
 	}
+	if timeoutMS < 100 {
+		timeoutMS = 100
+	}
 	if timeoutMS > javaexec.MaxExecTimeoutMS {
 		timeoutMS = javaexec.MaxExecTimeoutMS
 	}
@@ -988,7 +1057,7 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 	}
 	trace.add("prepare", "info", "Validated bytecode execution request", reqSummary)
 
-	callTimeout := max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+6*time.Second)
+	callTimeout := max(s.fileTimeout, time.Duration(timeoutMS)*time.Millisecond+8*time.Second)
 	call, err := s.newRemotePluginClient(ctx, siteID, callTimeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, actName, siteID, className, "deny", errorCodeOf(err), &store.ActivityDetails{
@@ -1003,18 +1072,6 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
 
-	if !strings.EqualFold(site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.bytecode is only available for java sites (got %q)", site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, className, "deny", uErr.Code, &store.ActivityDetails{
-			Summary:   "Java bytecode execution rejected for non-Java site",
-			Params:    reqSummary,
-			AuthScope: authScope,
-			Result:    errorResultDetails(uErr),
-			HighRisk:  true,
-		})
-		return nil, uErr
-	}
-
 	payload, entry, pluginVer, variantID, err := s.resolveBuiltinPluginArtifact(reqCtx, site, keys, pc, assets.PluginIDBytecodeLoader)
 	if err != nil {
 		return nil, err
@@ -1026,13 +1083,46 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 		"payload_bytes": len(payload),
 	})
 
+	allowedRoots := allowedRootsFromScope(authScope)
 	execArgs := map[string]any{
 		"method":      []byte(method),
 		"parent_kind": []byte(parent.Kind),
+		"timeout_ms":  []byte(strconv.FormatUint(uint64(timeoutMS), 10)),
 	}
 	if parent.JarID != "" {
 		execArgs["parent_jar_id"] = []byte(parent.JarID)
-		if expectedSHA := s.lookupLoadedJarSHA(site.ID, parent.JarID); expectedSHA != "" {
+		applyAllowedRootsArg(execArgs, allowedRoots)
+		if cerr := s.checkCachedDiskJarAllowedRoots(site.ID, parent.JarID, allowedRoots); cerr != nil {
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, parent.JarID, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "Java bytecode parent JAR outside allowed_roots",
+				TargetPath: parent.JarID,
+				Params:     reqSummary,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(cerr),
+				HighRisk:   true,
+			})
+			return nil, cerr
+		}
+		expectedSHA := s.lookupLoadedJarSHA(site.ID, parent.JarID)
+		if expectedSHA == "" || (len(allowedRoots) > 0 && !s.isKnownAllowedJarHandle(site.ID, parent.JarID, allowedRoots)) {
+			hostSHA, herr := s.lookupParentJarSHAFromHost(reqCtx, site, keys, pc, parent.JarID, allowedRoots)
+			if herr != nil {
+				if code, _ := javaexec.IsErrorCode(herr); code == "path_not_allowed" {
+					s.logActivityWithDetails(ctx, actor, actName, site.ID, parent.JarID, "deny", "path_not_allowed", &store.ActivityDetails{
+						Summary:    "Java bytecode parent JAR outside allowed_roots",
+						TargetPath: parent.JarID,
+						Params:     reqSummary,
+						AuthScope:  authScope,
+						Result:     errorResultDetails(herr),
+						HighRisk:   true,
+					})
+					return nil, herr
+				}
+			} else if hostSHA != "" {
+				expectedSHA = hostSHA
+			}
+		}
+		if expectedSHA != "" {
 			execArgs["expected_parent_jar_sha256"] = []byte(expectedSHA)
 		}
 	}
@@ -1099,9 +1189,10 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 		"chunked":    chunked,
 	})
 	started := time.Now()
+	rpcTimeoutMS := timeoutMS + 4000
 	var resp *session.PluginExecResponse
 	if parent.Kind == "jar" {
-		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, assets.PluginIDBytecodeLoader, pluginVer, execArgs, timeoutMS)
+		resp, err = s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, assets.PluginIDBytecodeLoader, pluginVer, execArgs, rpcTimeoutMS)
 	} else {
 		resp, err = pc.InvokePlugin(reqCtx, session.PluginExecRequest{
 			PluginID:  assets.PluginIDBytecodeLoader,
@@ -1109,7 +1200,7 @@ func (s *Service) RunJavaBytecode(ctx context.Context, actor Actor, siteID strin
 			Payload:   payload,
 			Entry:     entry,
 			Args:      execArgs,
-			TimeoutMS: timeoutMS,
+			TimeoutMS: rpcTimeoutMS,
 		})
 	}
 	durMS := time.Since(started).Milliseconds()
@@ -1317,6 +1408,8 @@ func (s *Service) compileSnippetInternal(
 		return nil, nil, err
 	}
 
+	maxBodyLines := max(bodyLineCount, 1)
+	var firstMappedPhysLine, firstMappedUserLine int
 	diags := make([]JavaSnippetDiagnosticInfo, 0, len(cliResp.Diagnostics))
 	for _, d := range cliResp.Diagnostics {
 		info := JavaSnippetDiagnosticInfo{
@@ -1326,10 +1419,25 @@ func (s *Service) compileSnippetInternal(
 			Code:    d.Code,
 			Message: d.Message,
 		}
-		if tpl == "body" && bodyStartLine > 0 && d.Line >= bodyStartLine && d.Line < bodyStartLine+max(bodyLineCount, 1) {
-			info.UserLine = d.Line - bodyStartLine + 1
+		if tpl == "body" && bodyStartLine > 0 && d.Line >= bodyStartLine {
+			if d.Line <= bodyStartLine+maxBodyLines || strings.EqualFold(d.Kind, "ERROR") {
+				info.UserLine = min(d.Line-bodyStartLine+1, maxBodyLines)
+				if firstMappedUserLine == 0 && strings.EqualFold(d.Kind, "ERROR") {
+					firstMappedPhysLine = d.Line
+					firstMappedUserLine = info.UserLine
+				}
+			}
 		}
 		diags = append(diags, info)
+	}
+	if firstMappedUserLine == 0 {
+		for _, d := range diags {
+			if d.UserLine > 0 {
+				firstMappedPhysLine = d.Line
+				firstMappedUserLine = d.UserLine
+				break
+			}
+		}
 	}
 
 	data := &JavaSnippetCompileData{
@@ -1348,12 +1456,18 @@ func (s *Service) compileSnippetInternal(
 	}
 
 	if !cliResp.OK {
-		trace.add("compile", "error", firstNonEmpty(cliResp.ErrorMessage, "ECJ compilation failed"), map[string]any{
+		errMsg := firstNonEmpty(cliResp.ErrorMessage, "compilation failed")
+		if firstMappedUserLine > 0 && firstMappedPhysLine > 0 {
+			physPrefix := fmt.Sprintf("line %d:", firstMappedPhysLine)
+			userPrefix := fmt.Sprintf("line %d:", firstMappedUserLine)
+			errMsg = strings.Replace(errMsg, physPrefix, userPrefix, 1)
+		}
+		trace.add("compile", "error", firstNonEmpty(errMsg, "ECJ compilation failed"), map[string]any{
 			"error_code":       cliResp.ErrorCode,
 			"diagnostic_count": len(diags),
 			"compile_ms":       cliResp.DurationMS,
 		})
-		return data, nil, &javaexec.Error{Code: firstNonEmpty(cliResp.ErrorCode, "compile_error"), Message: firstNonEmpty(cliResp.ErrorMessage, "compilation failed")}
+		return data, nil, &javaexec.Error{Code: firstNonEmpty(cliResp.ErrorCode, "compile_error"), Message: errMsg}
 	}
 
 	// Ensure PrimaryClass matches one of the emitted classes.
@@ -1452,58 +1566,95 @@ func resolveSnippetTemplate(template, mode string) (string, error) {
 }
 
 func (s *Service) CompileJavaSnippet(ctx context.Context, actor Actor, siteID string, in JavaSnippetCompileInput) (*JavaExecEnvelope, error) {
-	resolvedTpl, err := resolveSnippetTemplate(in.Template, in.Mode)
-	if err != nil {
-		return nil, err
-	}
-	in.Template = resolvedTpl
 	source := "java_exec"
 	actName := "java.code_exec.snippet.compile"
 	if actor.Type == "mcp" {
 		source = "run_java_snippet"
 		actName = "mcp.run_java_snippet"
 	}
-	site, err := s.store.GetSite(ctx, siteID)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeCodeExecManage, nil)
+	site, err := s.requireJavaSite(ctx, siteID)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, actName, siteID, in.ClassName, "deny", errorCodeOf(err), &store.ActivityDetails{
-			Summary: "Java snippet compilation denied",
+			Summary: "Java snippet compilation rejected",
 			Params: map[string]any{
 				"template":       in.Template,
 				"target_release": in.TargetRelease,
 				"compile_only":   true,
 			},
-			Result: errorResultDetails(err),
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
 		})
 		return nil, err
 	}
-	if !strings.EqualFold(site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.snippet is only available for java sites (got %q)", site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.ClassName, "deny", uErr.Code, &store.ActivityDetails{
-			Summary: "Java snippet compilation rejected for non-Java site",
-			Params: map[string]any{
-				"template":       in.Template,
-				"target_release": in.TargetRelease,
-				"compile_only":   true,
-			},
-			Result: errorResultDetails(uErr),
-		})
-		return nil, uErr
+	resolvedTpl, err := resolveSnippetTemplate(in.Template, in.Mode)
+	if err != nil {
+		return nil, err
 	}
+	in.Template = resolvedTpl
 	targetRelease := in.TargetRelease
 	if targetRelease <= 0 {
 		targetRelease = s.inferSiteDefaultTargetRelease(site)
 	}
+	allowedRoots := allowedRootsFromScope(authScope)
 	trace := newPluginRunTrace()
 	var cpJars []string
+	totalCPBytes := 0
 	if strings.TrimSpace(in.ClasspathJarB64) != "" {
-		cpJars = append(cpJars, strings.TrimSpace(in.ClasspathJarB64))
-	} else if strings.TrimSpace(in.ParentJarID) != "" {
-		raw, _, jerr := s.resolveLoadedJarForCompile(ctx, site.ID, strings.TrimSpace(in.ParentJarID))
-		if jerr != nil {
-			return nil, jerr
+		rawCP, _, derr := javaexec.DecodeClassBytes(in.ClasspathJarB64, "", javaexec.MaxJARMemoryBytes)
+		if derr != nil {
+			return nil, derr
 		}
-		if len(raw) > 0 {
-			cpJars = append(cpJars, base64.StdEncoding.EncodeToString(raw))
+		cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawCP))
+		totalCPBytes += len(rawCP)
+	}
+	if parentJarID := strings.TrimSpace(in.ParentJarID); parentJarID != "" {
+		if len(cpJars) == 0 {
+			raw, _, jerr := s.resolveLoadedJarForCompile(ctx, site.ID, parentJarID, allowedRoots)
+			if jerr != nil {
+				if code, _ := javaexec.IsErrorCode(jerr); code == "path_not_allowed" {
+					s.logActivityWithDetails(ctx, actor, actName, site.ID, parentJarID, "deny", "path_not_allowed", &store.ActivityDetails{
+						Summary:    "Java snippet parent JAR denied outside allowed_roots",
+						TargetPath: parentJarID,
+						Params:     map[string]any{"parent_jar_id": parentJarID, "compile_only": true},
+						AuthScope:  authScope,
+						Result:     errorResultDetails(jerr),
+					})
+				}
+				return nil, jerr
+			}
+			if len(raw) > 0 {
+				cpJars = append(cpJars, base64.StdEncoding.EncodeToString(raw))
+			}
+		} else {
+			if cerr := s.checkCachedDiskJarAllowedRoots(site.ID, parentJarID, allowedRoots); cerr != nil {
+				s.logActivityWithDetails(ctx, actor, actName, site.ID, parentJarID, "deny", "path_not_allowed", &store.ActivityDetails{
+					Summary:    "Java snippet parent JAR denied outside allowed_roots",
+					TargetPath: parentJarID,
+					Params:     map[string]any{"parent_jar_id": parentJarID, "compile_only": true},
+					AuthScope:  authScope,
+					Result:     errorResultDetails(cerr),
+				})
+				return nil, cerr
+			}
+			if len(allowedRoots) > 0 && !s.isKnownAllowedJarHandle(site.ID, parentJarID, allowedRoots) {
+				if _, herr := s.resolveParentJarSHAForSite(ctx, site.ID, parentJarID, allowedRoots); herr != nil {
+					if code, _ := javaexec.IsErrorCode(herr); code == "path_not_allowed" {
+						s.logActivityWithDetails(ctx, actor, actName, site.ID, parentJarID, "deny", "path_not_allowed", &store.ActivityDetails{
+							Summary:    "Java snippet parent JAR denied outside allowed_roots",
+							TargetPath: parentJarID,
+							Params:     map[string]any{"parent_jar_id": parentJarID, "compile_only": true},
+							AuthScope:  authScope,
+							Result:     errorResultDetails(herr),
+						})
+					}
+					return nil, herr
+				}
+			}
+			if rawParent, _ := s.lookupLoadedJarBytes(site.ID, parentJarID); len(rawParent) > 0 &&
+				totalCPBytes+len(rawParent) <= javaexec.MaxJARMemoryBytes && len(cpJars) < 4 {
+				cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawParent))
+			}
 		}
 	}
 	compileData, _, compileErr := s.compileSnippetInternal(ctx, site.ID, in.Template, in.Imports, in.Body, in.Source, in.SourceName, in.ClassName, targetRelease, cpJars, trace)
@@ -1574,11 +1725,6 @@ func (s *Service) CompileJavaSnippet(ctx context.Context, actor Actor, siteID st
 }
 
 func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string, in JavaSnippetRunInput) (*JavaExecEnvelope, error) {
-	resolvedTpl, err := resolveSnippetTemplate(in.Template, in.Mode)
-	if err != nil {
-		return nil, err
-	}
-	in.Template = resolvedTpl
 	source := "java_exec"
 	actName := "java.code_exec.snippet.run"
 	if actor.Type == "mcp" {
@@ -1586,6 +1732,21 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		actName = "mcp.run_java_snippet"
 	}
 	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeCodeExecManage, nil)
+	if _, err := s.requireJavaSite(ctx, siteID); err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, in.ClassName, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "Java snippet execution rejected",
+			Params:    map[string]any{"template": in.Template, "class_name": in.ClassName},
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
+	resolvedTpl, err := resolveSnippetTemplate(in.Template, in.Mode)
+	if err != nil {
+		return nil, err
+	}
+	in.Template = resolvedTpl
 	trace := newPluginRunTrace()
 
 	parent, err := javaexec.NormalizeParentSpec(in.Parent)
@@ -1634,18 +1795,6 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 	defer call.cancel()
 	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
 
-	if !strings.EqualFold(site.Runtime, "java") {
-		uErr := &javaexec.Error{Code: "unsupported_runtime", Message: fmt.Sprintf("java.snippet is only available for java sites (got %q)", site.Runtime)}
-		s.logActivityWithDetails(ctx, actor, actName, site.ID, in.ClassName, "deny", uErr.Code, &store.ActivityDetails{
-			Summary:   "Java snippet execution rejected for non-Java site",
-			Params:    reqSummary,
-			AuthScope: authScope,
-			Result:    errorResultDetails(uErr),
-			HighRisk:  true,
-		})
-		return nil, uErr
-	}
-
 	runnerPayload, err := s.resolveJavaCodeExecRunnerPayload(site, keys)
 	if err != nil {
 		return nil, err
@@ -1664,7 +1813,9 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		}
 	}
 
+	allowedRoots := allowedRootsFromScope(authScope)
 	var cpJars []string
+	totalCPBytes := 0
 	var expectedParentJarSHA string
 	if strings.TrimSpace(in.ClasspathJarB64) != "" {
 		rawCP, _, derr := javaexec.DecodeClassBytes(in.ClasspathJarB64, "", javaexec.MaxJARMemoryBytes)
@@ -1672,11 +1823,22 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 			return nil, derr
 		}
 		cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawCP))
-		expectedParentJarSHA = javaexec.SHA256Hex(rawCP)
-	} else if parent.Kind == "jar" {
-		rawCP, sha, jerr := s.fetchOrLookupLoadedJarForCompile(reqCtx, site, keys, pc, parent.JarID)
-		if jerr != nil {
+		totalCPBytes += len(rawCP)
+	}
+	if parent.Kind == "jar" {
+		returnParentErrEnvelope := func(jerr error) (*JavaExecEnvelope, error) {
 			errCode := errorCodeOf(jerr)
+			if errCode == "path_not_allowed" {
+				s.logActivityWithDetails(ctx, actor, actName, site.ID, parent.JarID, "deny", "path_not_allowed", &store.ActivityDetails{
+					Summary:    "Java snippet parent JAR denied outside allowed_roots",
+					TargetPath: parent.JarID,
+					Params:     reqSummary,
+					AuthScope:  authScope,
+					Result:     errorResultDetails(jerr),
+					HighRisk:   true,
+				})
+				return nil, jerr
+			}
 			if errCode == "jar_digest_mismatch" || errCode == "handle_not_found" {
 				errMsg := jerr.Error()
 				if je, ok := errors.AsType[*javaexec.Error](jerr); ok {
@@ -1709,9 +1871,35 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 			}
 			return nil, jerr
 		}
-		if len(rawCP) > 0 {
-			cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawCP))
-			expectedParentJarSHA = sha
+
+		if len(cpJars) == 0 {
+			rawCP, sha, jerr := s.fetchOrLookupLoadedJarForCompile(reqCtx, site, keys, pc, parent.JarID, allowedRoots)
+			if jerr != nil {
+				return returnParentErrEnvelope(jerr)
+			}
+			if len(rawCP) > 0 {
+				cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawCP))
+				expectedParentJarSHA = sha
+			}
+		} else {
+			if cerr := s.checkCachedDiskJarAllowedRoots(site.ID, parent.JarID, allowedRoots); cerr != nil {
+				return returnParentErrEnvelope(cerr)
+			}
+			rawParent, cachedSHA := s.lookupLoadedJarBytes(site.ID, parent.JarID)
+			if cachedSHA == "" {
+				cachedSHA = s.lookupLoadedJarSHA(site.ID, parent.JarID)
+			}
+			if cachedSHA == "" || (len(allowedRoots) > 0 && !s.isKnownAllowedJarHandle(site.ID, parent.JarID, allowedRoots)) {
+				hostSHA, herr := s.lookupParentJarSHAFromHost(reqCtx, site, keys, pc, parent.JarID, allowedRoots)
+				if herr != nil {
+					return returnParentErrEnvelope(herr)
+				}
+				cachedSHA = hostSHA
+			}
+			if len(rawParent) > 0 && totalCPBytes+len(rawParent) <= javaexec.MaxJARMemoryBytes && len(cpJars) < 4 {
+				cpJars = append(cpJars, base64.StdEncoding.EncodeToString(rawParent))
+			}
+			expectedParentJarSHA = cachedSHA
 		}
 	}
 
@@ -1761,6 +1949,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		"timeout_ms":              []byte(strconv.FormatUint(uint64(timeoutMS), 10)),
 		"class_count":             []byte(strconv.Itoa(len(compiledClasses))),
 	}
+	applyAllowedRootsArg(execArgs, allowedRoots)
 	if parent.JarID != "" {
 		execArgs["parent_jar_id"] = []byte(parent.JarID)
 		if expectedParentJarSHA != "" {

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -17,16 +18,28 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"noone/internal/app"
 	"noone/internal/assets"
 	"noone/internal/comm/ntlv"
+	"noone/internal/comm/sessiontest"
 	"noone/internal/javaexec"
 	"noone/internal/javagen"
 	"noone/internal/store"
 )
+
+func evalRealTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if realDir, err := filepath.EvalSymlinks(dir); err == nil && realDir != "" {
+		return realDir
+	}
+	return dir
+}
 
 func repoRootForJavaExecTest(t *testing.T) string {
 	t.Helper()
@@ -361,6 +374,7 @@ func TestJavaCodeExecRealJVMAndECJ(t *testing.T) {
 	}
 
 	jdk17 := resolveTestJDKHome(t)
+	t.Setenv("JAVA_HOME", jdk17)
 
 	psk := bytes.Repeat([]byte{0x42}, 32)
 	endpoint := startRealJavaNNEPServer(t, jdk17, psk)
@@ -437,6 +451,25 @@ func TestJavaCodeExecRealJVMAndECJ(t *testing.T) {
 	if !ok || len(badData.Diagnostics) == 0 || badData.Diagnostics[0].UserLine != 2 {
 		t.Fatalf("expected diagnostic user_line=2, got %+v", badEnv.Data)
 	}
+	if !strings.HasPrefix(badEnv.ErrorMessage, "line 2:") {
+		t.Fatalf("expected top-level ErrorMessage remapped to user line 2, got %q", badEnv.ErrorMessage)
+	}
+
+	// 3a. Unclosed brace & standalone \r body diagnostic clamping + ErrorMessage line rewrite (N13)
+	unclosedEnv, err := svc.CompileJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetCompileInput{
+		Template: "body",
+		Body:     "String a = \"x\";\rif (a != null) {\rreturn a;",
+	})
+	if err != nil || unclosedEnv == nil || unclosedEnv.Status != "error" {
+		t.Fatalf("CompileJavaSnippet(unclosed brace) expected error env, got env=%+v err=%v", unclosedEnv, err)
+	}
+	unclosedData, ok := unclosedEnv.Data.(*app.JavaSnippetCompileData)
+	if !ok || len(unclosedData.Diagnostics) == 0 || unclosedData.Diagnostics[0].UserLine < 1 || unclosedData.Diagnostics[0].UserLine > 3 {
+		t.Fatalf("expected unclosed brace UserLine clamped into [1..3], got %+v", unclosedEnv.Data)
+	}
+	if !strings.Contains(unclosedEnv.ErrorMessage, fmt.Sprintf("line %d:", unclosedData.Diagnostics[0].UserLine)) {
+		t.Fatalf("expected unclosed brace ErrorMessage rewritten to line %d:, got %q", unclosedData.Diagnostics[0].UserLine, unclosedEnv.ErrorMessage)
+	}
 
 	// 3b. Snippet mode alias ("mode" works identically to "template", conflicts/invalid rejected)
 	modeEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
@@ -503,6 +536,18 @@ func TestJavaCodeExecRealJVMAndECJ(t *testing.T) {
 	runData, ok := runEnv.Data.(app.JavaSnippetRunData)
 	if !ok || runData.Result != "ret=val" || !strings.Contains(runData.BufferedOutput, "buf=hello") {
 		t.Fatalf("unexpected snippet output: %+v", runEnv.Data)
+	}
+
+	// 5b. Body mode with println only (no non-null return) must NOT duplicate output in BufferedOutput (N13)
+	printOnlyEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Template: "body",
+		Body:     `println("only-println-once");`,
+	})
+	if err != nil || printOnlyEnv == nil || printOnlyEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(println-only) failed: env=%+v err=%v", printOnlyEnv, err)
+	}
+	if pd, ok := printOnlyEnv.Data.(app.JavaSnippetRunData); !ok || !strings.Contains(pd.Result, "only-println-once") || pd.BufferedOutput != "" {
+		t.Fatalf("expected println-only Result set and BufferedOutput empty, got %+v", printOnlyEnv.Data)
 	}
 
 	// 6. RunJavaSnippet timeout on daemon worker thread
@@ -606,6 +651,12 @@ func TestJavaCodeExecRealJVMAndECJ(t *testing.T) {
 		}
 		if len(h.Response) == 0 {
 			t.Fatalf("include_response=all returned empty response for %s", h.ID)
+		}
+		var persistedEnv struct {
+			EntryID string `json:"entry_id"`
+		}
+		if uerr := json.Unmarshal(h.Response, &persistedEnv); uerr != nil || persistedEnv.EntryID != h.ID {
+			t.Fatalf("history %s response_json entry_id = %q (err=%v), want %q", h.ID, persistedEnv.EntryID, uerr, h.ID)
 		}
 	}
 	if !sawPlugins || !sawToolkit {
@@ -810,6 +861,7 @@ func TestJavaCodeExecPhases2To4RealJVM(t *testing.T) {
 	}
 
 	jdk17 := resolveTestJDKHome(t)
+	t.Setenv("JAVA_HOME", jdk17)
 
 	psk := bytes.Repeat([]byte{0x5a}, 32)
 	endpoint := startRealJavaNNEPServer(t, jdk17, psk)
@@ -840,7 +892,7 @@ func TestJavaCodeExecPhases2To4RealJVM(t *testing.T) {
 	})
 
 	// load_disk + parent compile/run via export_classpath_jar + live jar_digest_mismatch + verify file survives UnloadJavaJAR
-	jarPath := filepath.Join(t.TempDir(), "mathutil.jar")
+	jarPath := filepath.Join(evalRealTempDir(t), "mathutil.jar")
 	if err := os.WriteFile(jarPath, mathJarBytes, 0o600); err != nil {
 		t.Fatalf("write disk jar: %v", err)
 	}
@@ -1224,17 +1276,27 @@ func TestJavaCodeExecPhases2To4RealJVM(t *testing.T) {
 	if err != nil || truncEnv == nil || truncEnv.Status != "ok" || !truncEnv.Truncated {
 		t.Fatalf("InvokeJavaJAR(BigOut) expected truncated=true: env=%+v err=%v", truncEnv, err)
 	}
-	// Host unload rotates host_id -> old jar_id returns handle_not_found
+	// UnloadSitePlugin(java.bytecode) must NOT tear down shared host while resJarID is still active (C11).
 	oldHostID := truncEnv.HostID
 	if _, uerr := svc.UnloadSitePlugin(ctx, app.AdminActor(), site.ID, assets.PluginIDBytecodeLoader); uerr != nil {
 		t.Fatalf("UnloadSitePlugin(java.bytecode) failed: %v", uerr)
+	}
+	stillAliveEnv, err := svc.InvokeJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARInvokeInput{
+		JarID: resJarID, ClassName: "BigOut", Method: "emit",
+	})
+	if err != nil || stillAliveEnv == nil || stillAliveEnv.Status != "ok" {
+		t.Fatalf("expected active JAR %s to survive UnloadSitePlugin(java.bytecode): env=%+v err=%v", resJarID, stillAliveEnv, err)
+	}
+	// Full plugin unload ("*") unloads host -> rotates host_id -> old jar_id returns handle_not_found.
+	if _, uerr := svc.UnloadSitePlugin(ctx, app.AdminActor(), site.ID, "*"); uerr != nil {
+		t.Fatalf("UnloadSitePlugin(*) failed: %v", uerr)
 	}
 	newProbeEnv, err := svc.ProbeJavaCodeExec(ctx, app.AdminActor(), site.ID, "")
 	if err != nil || newProbeEnv == nil || newProbeEnv.Status != "ok" {
 		t.Fatalf("ProbeJavaCodeExec after host unload failed: env=%+v err=%v", newProbeEnv, err)
 	}
 	if oldHostID != "" && newProbeEnv.HostID == oldHostID {
-		t.Fatalf("expected host_id rotation after host unload, still %q", newProbeEnv.HostID)
+		t.Fatalf("expected host_id rotation after full host unload, still %q", newProbeEnv.HostID)
 	}
 	staleEnv, err := svc.InvokeJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARInvokeInput{
 		JarID: resJarID, ClassName: "BigOut", Method: "emit",
@@ -1244,7 +1306,7 @@ func TestJavaCodeExecPhases2To4RealJVM(t *testing.T) {
 	}
 
 	// ==================== Phase 3: java.jna & tools bridge ====================
-	jnaStageDir := filepath.Join(t.TempDir(), "jna-stage")
+	jnaStageDir := filepath.Join(evalRealTempDir(t), "jna-stage")
 	if err := os.MkdirAll(jnaStageDir, 0o700); err != nil {
 		t.Fatalf("mkdir jna stage: %v", err)
 	}
@@ -1414,7 +1476,7 @@ func TestJavaCodeExecPhases2To4RealJVM(t *testing.T) {
 	_, _ = svc.ManageJavaJNATool(ctx, app.AdminActor(), site.ID, app.JavaJNARuntimeInput{Action: "uninstall", Force: true})
 
 	// MCP allowed_roots with empty staging_path must stage inside allowed_roots (never /tmp).
-	mcpSandboxDir := filepath.Join(t.TempDir(), "mcp-sandbox")
+	mcpSandboxDir := filepath.Join(evalRealTempDir(t), "mcp-sandbox")
 	if err := os.MkdirAll(mcpSandboxDir, 0o700); err != nil {
 		t.Fatalf("mkdir mcp sandbox: %v", err)
 	}
@@ -1449,7 +1511,7 @@ func TestJavaCodeExecPhases2To4RealJVM(t *testing.T) {
 	}
 	_, _ = svc.ManageJavaJNATool(ctx, mcpActor, site.ID, app.JavaJNARuntimeInput{Action: "uninstall", Force: true})
 
-	nonexistentRoot := filepath.Join(t.TempDir(), "no-such-root")
+	nonexistentRoot := filepath.Join(evalRealTempDir(t), "no-such-root")
 	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
 		Scopes:       []string{app.ScopeCodeExecRead, app.ScopeCodeExecManage, app.ScopeNativeExecute},
 		AllowedRoots: []string{nonexistentRoot},
@@ -1723,4 +1785,661 @@ func TestJavaCodeExecWindowsNativeRealJVM(t *testing.T) {
 		t.Fatalf("Windows remote payload_path PE32 EXE failed: env=%+v err=%v", pe32Env, err)
 	}
 	_, _ = svc.UnloadSitePlugin(ctx, app.AdminActor(), site.ID, "*")
+}
+
+func TestJavaExecControlPlaneRemediation(t *testing.T) {
+	ctx := context.Background()
+	svc, err := app.Open(app.Options{WorkspaceDir: evalRealTempDir(t)})
+	if err != nil {
+		t.Fatalf("app.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	// 1. Offline non-Java site rejects all 15 service methods locally with unsupported_runtime (no network dial).
+	nonJavaSite, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:     "Offline-NonJava",
+		Runtime:  "php",
+		Endpoint: "http://127.0.0.1:1/unreachable",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(php): %v", err)
+	}
+	assertUnsupportedRT := func(name string, err error) {
+		t.Helper()
+		if code, ok := javaexec.IsErrorCode(err); !ok || code != "unsupported_runtime" {
+			t.Fatalf("%s on non-Java site err=%v, want unsupported_runtime", name, err)
+		}
+	}
+	_, _, _, err = svc.GetJavaExecArtifact(ctx, nonJavaSite.ID, "jeart_1", "")
+	assertUnsupportedRT("GetJavaExecArtifact", err)
+	_, err = svc.ListJavaExecHistory(ctx, nonJavaSite.ID, store.JavaExecHistoryQuery{Limit: 10})
+	assertUnsupportedRT("ListJavaExecHistory", err)
+	_, err = svc.ProbeJavaCodeExec(ctx, app.AdminActor(), nonJavaSite.ID, "")
+	assertUnsupportedRT("ProbeJavaCodeExec", err)
+	_, err = svc.RunJavaBytecode(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaBytecodeRunInput{ClassBytesHex: "cafebabe"})
+	assertUnsupportedRT("RunJavaBytecode", err)
+	_, err = svc.CompileJavaSnippet(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaSnippetCompileInput{Template: "body", Body: `return "x";`})
+	assertUnsupportedRT("CompileJavaSnippet", err)
+	_, err = svc.RunJavaSnippet(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaSnippetRunInput{Template: "body", Body: `return "x";`})
+	assertUnsupportedRT("RunJavaSnippet", err)
+	_, err = svc.LoadJavaJAR(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaJARLoadInput{Action: "load_disk", Path: "/tmp/a.jar"})
+	assertUnsupportedRT("LoadJavaJAR", err)
+	_, err = svc.InspectJavaJAR(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaJARInspectInput{Action: "list_jars"})
+	assertUnsupportedRT("InspectJavaJAR", err)
+	_, err = svc.InvokeJavaJAR(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaJARInvokeInput{JarID: "jar_1"})
+	assertUnsupportedRT("InvokeJavaJAR", err)
+	_, err = svc.UnloadJavaJAR(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaJARUnloadInput{JarID: "jar_1"})
+	assertUnsupportedRT("UnloadJavaJAR", err)
+	_, err = svc.ManageJavaJNATool(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaJNARuntimeInput{Action: "status"})
+	assertUnsupportedRT("ManageJavaJNATool", err)
+	_, err = svc.InvokeJavaJNANative(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaJNANativeInput{Action: "list_handles"})
+	assertUnsupportedRT("InvokeJavaJNANative", err)
+	_, err = svc.ProbeNativeLoader(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaNativeProbeInput{})
+	assertUnsupportedRT("ProbeNativeLoader", err)
+	_, err = svc.ExecuteNativeShellcode(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaNativeShellcodeInput{PayloadHex: "90", DeclaredOS: "linux", DeclaredArch: "x86_64", DeclaredBits: "64"})
+	assertUnsupportedRT("ExecuteNativeShellcode", err)
+	_, err = svc.ExecuteNativePE(ctx, app.AdminActor(), nonJavaSite.ID, app.JavaNativePEInput{PayloadPath: "/tmp/a.exe"})
+	assertUnsupportedRT("ExecuteNativePE", err)
+
+	// 2. Real NNEP/4.0 protocol harness for timeout propagation, remote staging_dir allowed_roots re-verification,
+	// pendingJarUploads session limits/256KiB cap, ClasspathJarB64 decoupling, export digest verification, and fine-grained UnloadSitePlugin.
+	var (
+		mu                  sync.Mutex
+		remoteStagingDir    = "/sandbox/allowed/stage"
+		remoteOSName        = "Linux"
+		remoteOSArch        = "x86_64"
+		uploadSeq           atomic.Int32
+		lastBytecodeTOArg   string
+		lastBytecodeWireTO  int32
+		lastLayerUnloadID   string
+		lastLayerUnloadForc string
+		hostUnloadedCount   int
+		hostActiveJARs      = "0"
+		hostRemainingLayers = "0"
+		corruptExportJAR    bool
+		exportJarBytes      []byte
+		exportJarSHA        string
+		listJarsItems       []any
+		lastSnippetParentSH string
+		seenAllowedRoots    = map[string]string{}
+	)
+
+	psk := bytes.Repeat([]byte{0x77}, 32)
+	nnepSrv := sessiontest.NewFullServer(t, sessiontest.ServerOptions{
+		PSK:              psk,
+		RuntimeLanguage:  "java",
+		RuntimeVersion:   "17.0.10",
+		EnableWebSocket:  false,
+		EnableHTTPDuplex: false,
+		Handler: func(_ context.Context, req map[string]any) map[string]any {
+			op, _ := ntlv.GetString(req, "op")
+			switch op {
+			case "plugin_list":
+				return map[string]any{"status": "ok", "runtime": "java", "cache_mode": "memory", "plugins": []any{}}
+			case "plugin_load":
+				pid, _ := ntlv.GetString(req, "plugin_id")
+				pver, _ := ntlv.GetString(req, "plugin_ver")
+				return map[string]any{"status": "ok", "runtime": "java", "plugin_id": pid, "plugin_ver": pver}
+			case "plugin_unload":
+				pid, _ := ntlv.GetString(req, "plugin_id")
+				mu.Lock()
+				if pid == assets.PluginIDJavaCodeExecHost {
+					hostUnloadedCount++
+				}
+				mu.Unlock()
+				return map[string]any{"status": "ok", "runtime": "java", "unloaded": int32(1)}
+			case "plugin_exec":
+				pid, _ := ntlv.GetString(req, "plugin_id")
+				wireTO, _ := ntlv.GetInt32(req, "timeout_ms")
+				args, _ := req["args"].(map[string]any)
+				if pid == assets.PluginIDBytecodeLoader {
+					mu.Lock()
+					lastBytecodeTOArg = ntlv.ScalarString(args["timeout_ms"])
+					lastBytecodeWireTO = wireTO
+					mu.Unlock()
+					return map[string]any{
+						"status":  "ok",
+						"runtime": "java",
+						"data": map[string]any{
+							"ok":         "1",
+							"class_name": "Demo",
+							"method":     "run",
+							"result":     "ok",
+						},
+					}
+				}
+				if pid == assets.PluginIDJavaCodeExecSnippetRunner {
+					mu.Lock()
+					lastSnippetParentSH = ntlv.ScalarString(args["expected_parent_jar_sha256"])
+					if ar := ntlv.ScalarString(args["allowed_roots"]); ar != "" {
+						seenAllowedRoots["snippet.runner"] = ar
+					}
+					mu.Unlock()
+					return map[string]any{
+						"status":  "ok",
+						"runtime": "java",
+						"data":    map[string]any{"ok": "1", "result": "snippet-ok"},
+					}
+				}
+				if pid == assets.PluginIDJavaCodeExecHost {
+					act := ntlv.ScalarString(args["action"])
+					switch act {
+					case "probe":
+						mu.Lock()
+						sd := remoteStagingDir
+						osn := remoteOSName
+						osa := remoteOSArch
+						if ar := ntlv.ScalarString(args["allowed_roots"]); ar != "" {
+							seenAllowedRoots["host.probe"] = ar
+						}
+						mu.Unlock()
+						return map[string]any{
+							"status":  "ok",
+							"runtime": "java",
+							"data": map[string]any{
+								"ok":                 "1",
+								"host_id":            "host_test_1",
+								"java_version":       "17.0.10",
+								"class_version":      "61.0",
+								"class_major":        "61",
+								"os_name":            osn,
+								"os_arch":            osa,
+								"bits":               "64",
+								"staging_dir":        sd,
+								"staging_writable":   "1",
+								"staging_noexec":     "0",
+								"jna_status":         "installed",
+								"active_jars":        "2",
+								"active_uploads":     "1",
+								"active_jna_handles": "3",
+								"active_tool_leases": "1",
+								"helper_staged":      "1",
+								"hung_exec_threads":  "4",
+							},
+						}
+					case "assemble_begin":
+						uid := fmt.Sprintf("upl_%d", uploadSeq.Add(1))
+						return map[string]any{
+							"status":  "ok",
+							"runtime": "java",
+							"data":    map[string]any{"ok": "1", "host_id": "host_test_1", "upload_id": uid},
+						}
+					case "assemble_append", "assemble_abort":
+						return map[string]any{
+							"status":  "ok",
+							"runtime": "java",
+							"data":    map[string]any{"ok": "1", "host_id": "host_test_1", "upload_id": ntlv.ScalarString(args["upload_id"])},
+						}
+					case "tools_bridge":
+						subArgs, _ := args["sub_args"].(map[string]any)
+						callArgs, _ := subArgs["call_args"].(map[string]any)
+						mu.Lock()
+						if ar := ntlv.ScalarString(subArgs["allowed_roots"]); ar != "" {
+							seenAllowedRoots["tools_bridge"] = ar
+						}
+						if ar := ntlv.ScalarString(callArgs["allowed_roots"]); ar != "" {
+							seenAllowedRoots["tools_bridge.call_args"] = ar
+						}
+						mu.Unlock()
+						return map[string]any{
+							"status":  "ok",
+							"runtime": "java",
+							"data":    map[string]any{"ok": "1", "host_id": "host_test_1"},
+						}
+					case "layer_unload":
+						mu.Lock()
+						lastLayerUnloadID = ntlv.ScalarString(args["layer_id"])
+						lastLayerUnloadForc = ntlv.ScalarString(args["force"])
+						remLayers := hostRemainingLayers
+						actJars := hostActiveJARs
+						mu.Unlock()
+						return map[string]any{
+							"status":  "ok",
+							"runtime": "java",
+							"data": map[string]any{
+								"ok":               "1",
+								"host_id":          "host_test_1",
+								"remaining_layers": remLayers,
+								"active_jars":      actJars,
+								"active_uploads":   "0",
+								"active_tools":     "0",
+							},
+						}
+					case "layer_exec":
+						lid := ntlv.ScalarString(args["layer_id"])
+						largs, _ := args["layer_args"].(map[string]any)
+						lact := ntlv.ScalarString(largs["action"])
+						mu.Lock()
+						if ar := ntlv.ScalarString(largs["allowed_roots"]); ar != "" {
+							seenAllowedRoots[lid+":"+lact] = ar
+						}
+						if lid == assets.PluginIDBytecodeLoader {
+							lastBytecodeTOArg = ntlv.ScalarString(largs["timeout_ms"])
+							lastBytecodeWireTO = wireTO
+						}
+						if lid == assets.PluginIDJavaCodeExecSnippetRunner {
+							lastSnippetParentSH = ntlv.ScalarString(largs["expected_parent_jar_sha256"])
+						}
+						corrupt := corruptExportJAR
+						rawJar := append([]byte(nil), exportJarBytes...)
+						expSHA := exportJarSHA
+						jarsSnapshot := append([]any(nil), listJarsItems...)
+						mu.Unlock()
+
+						if lid == javaexec.JARHostLayerID {
+							switch lact {
+							case "load_memory":
+								return map[string]any{
+									"status":  "ok",
+									"runtime": "java",
+									"data": map[string]any{
+										"ok":      "1",
+										"host_id": "host_test_1",
+										"jar_id":  "jar_mem_1",
+										"mode":    "memory",
+										"sha256":  expSHA,
+									},
+								}
+							case "list_jars":
+								return map[string]any{
+									"status":  "ok",
+									"runtime": "java",
+									"data": map[string]any{
+										"ok":      "1",
+										"host_id": "host_test_1",
+										"jars":    jarsSnapshot,
+										"count":   strconv.Itoa(len(jarsSnapshot)),
+									},
+								}
+							case "export_classpath_jar":
+								chunkOut := rawJar
+								if corrupt && len(chunkOut) > 0 {
+									chunkOut = append([]byte(nil), chunkOut...)
+									chunkOut[0] ^= 0xff
+								}
+								return map[string]any{
+									"status":  "ok",
+									"runtime": "java",
+									"data": map[string]any{
+										"ok":      "1",
+										"host_id": "host_test_1",
+										"sha256":  expSHA,
+										"chunk":   chunkOut,
+										"eof":     "1",
+									},
+								}
+							}
+						}
+						return map[string]any{
+							"status":  "ok",
+							"runtime": "java",
+							"data":    map[string]any{"ok": "1", "host_id": "host_test_1"},
+						}
+					}
+				}
+			}
+			return map[string]any{"status": "error", "error_code": "unexpected_op"}
+		},
+	})
+	defer nnepSrv.HTTPServer.Close()
+
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:             "NNEP-Java-Remediation",
+		Runtime:          "java",
+		Endpoint:         nnepSrv.HTTPServer.URL,
+		PSKHex:           hex.EncodeToString(psk),
+		TrafficProfileID: "nnep-http-raw-v1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite(java): %v", err)
+	}
+
+	// 2a. Probe fields (L1): active_jna_handles, active_tool_leases, helper_staged, hung_exec_threads
+	probeEnv, err := svc.ProbeJavaCodeExec(ctx, app.AdminActor(), site.ID, "")
+	if err != nil || probeEnv == nil || probeEnv.Status != "ok" {
+		t.Fatalf("ProbeJavaCodeExec failed: env=%+v err=%v", probeEnv, err)
+	}
+	pd, ok := probeEnv.Data.(app.JavaExecProbeData)
+	if !ok || pd.ActiveJNAHandles != 3 || pd.ActiveToolLeases != 1 || !pd.HelperStaged || pd.HungExecThreads != 4 {
+		t.Fatalf("ProbeJavaCodeExec missing L1 fields: %+v", probeEnv.Data)
+	}
+
+	// 2b. Bytecode timeout propagation (H1): RunJavaBytecode & ExecSitePlugin pass timeout_ms and wire TimeoutMS = timeout_ms + 4000
+	minClass := []byte{0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x34}
+	if _, err := svc.RunJavaBytecode(ctx, app.AdminActor(), site.ID, app.JavaBytecodeRunInput{
+		ClassBytesB64: base64.StdEncoding.EncodeToString(minClass),
+		ClassName:     "Demo",
+		Method:        "run",
+		TimeoutMS:     1500,
+	}); err != nil {
+		t.Fatalf("RunJavaBytecode: %v", err)
+	}
+	mu.Lock()
+	gotArgTO, gotWireTO := lastBytecodeTOArg, lastBytecodeWireTO
+	mu.Unlock()
+	if gotArgTO != "1500" || gotWireTO != 5500 {
+		t.Fatalf("RunJavaBytecode timeout propagation: arg=%q wire=%d, want arg=1500 wire=5500", gotArgTO, gotWireTO)
+	}
+
+	if _, err := svc.ExecSitePlugin(ctx, app.AdminActor(), site.ID, app.ExecSitePluginInput{
+		BuiltinID: assets.PluginIDBytecodeLoader,
+		PluginID:  assets.PluginIDBytecodeLoader,
+		Args: map[string]string{
+			"class_bytes_b64": base64.StdEncoding.EncodeToString(minClass),
+			"class_name":      "Demo",
+			"method":          "run",
+		},
+		TimeoutMS: 2200,
+	}); err != nil {
+		t.Fatalf("ExecSitePlugin(java.bytecode): %v", err)
+	}
+	mu.Lock()
+	gotArgTO, gotWireTO = lastBytecodeTOArg, lastBytecodeWireTO
+	mu.Unlock()
+	if gotArgTO != "2200" || gotWireTO != 6200 {
+		t.Fatalf("ExecSitePlugin(java.bytecode) timeout propagation: arg=%q wire=%d, want arg=2200 wire=6200", gotArgTO, gotWireTO)
+	}
+
+	// 2c. ProbeJavaCodeExec & probeTargetPlatformForCodeExec post-return remoteStaging verification (H2) + Windows UNC case-insensitivity + full-layer allowed_roots forwarding (C12)
+	mcpActor := app.Actor{Type: "mcp", ClientID: "mcp-h2-c12"}
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes:       []string{app.ScopeCodeExecRead, app.ScopeCodeExecManage, app.ScopeNativeExecute},
+		AllowedRoots: []string{"/sandbox/allowed"},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission(POSIX): %v", err)
+	}
+	// Even when caller passes explicit stagingPath="/sandbox/allowed/link" inside allowed_roots, if remote host resolves symlink to "/outside/escaped", control plane MUST deny!
+	mu.Lock()
+	remoteStagingDir = "/outside/escaped"
+	mu.Unlock()
+	if _, err := svc.ProbeJavaCodeExec(ctx, mcpActor, site.ID, "/sandbox/allowed/link"); err == nil {
+		t.Fatal("expected ProbeJavaCodeExec to reject remote staging_dir outside allowed_roots")
+	} else if code, ok := javaexec.IsErrorCode(err); !ok || code != "path_not_allowed" {
+		t.Fatalf("ProbeJavaCodeExec err=%v, want path_not_allowed", err)
+	}
+	if _, err := svc.ManageJavaJNATool(ctx, mcpActor, site.ID, app.JavaJNARuntimeInput{
+		Action:      "install",
+		StagingPath: "/sandbox/allowed/link",
+	}); err == nil {
+		t.Fatal("expected ManageJavaJNATool(install) to reject remote staging_dir outside allowed_roots")
+	} else if code, ok := javaexec.IsErrorCode(err); !ok || code != "path_not_allowed" {
+		t.Fatalf("ManageJavaJNATool(install) err=%v, want path_not_allowed", err)
+	}
+
+	// Windows UNC allowed_roots case-insensitive allow & out-of-share reject
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes:       []string{app.ScopeCodeExecRead, app.ScopeCodeExecManage, app.ScopeNativeExecute},
+		AllowedRoots: []string{`\\FileSrv\BlueShare\Allowed`},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission(UNC): %v", err)
+	}
+	mu.Lock()
+	remoteStagingDir = `\\filesrv\blueshare\allowed\sub`
+	mu.Unlock()
+	if uncProbe, uerr := svc.ProbeJavaCodeExec(ctx, mcpActor, site.ID, ""); uerr != nil || uncProbe.Status != "ok" {
+		t.Fatalf("UNC case-insensitive ProbeJavaCodeExec failed: env=%+v err=%v", uncProbe, uerr)
+	}
+	mu.Lock()
+	remoteStagingDir = `\\filesrv\othershare\sub`
+	mu.Unlock()
+	if _, uerr := svc.ProbeJavaCodeExec(ctx, mcpActor, site.ID, ""); uerr == nil {
+		t.Fatal("expected UNC out-of-share staging_dir rejection")
+	}
+
+	// Verify allowed_roots forwarding across all layers
+	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
+		Scopes:       []string{app.ScopeCodeExecRead, app.ScopeCodeExecManage, app.ScopeNativeExecute},
+		AllowedRoots: []string{"/sandbox/allowed"},
+	}); err != nil {
+		t.Fatalf("SetMCPSitePermission(reset POSIX): %v", err)
+	}
+	mu.Lock()
+	remoteStagingDir = "/sandbox/allowed/stage"
+	mu.Unlock()
+	_, _ = svc.LoadJavaJAR(ctx, mcpActor, site.ID, app.JavaJARLoadInput{Action: "load_disk", Path: "/sandbox/allowed/a.jar"})
+	_, _ = svc.InspectJavaJAR(ctx, mcpActor, site.ID, app.JavaJARInspectInput{Action: "list_jars"})
+	_, _ = svc.InvokeJavaJAR(ctx, mcpActor, site.ID, app.JavaJARInvokeInput{JarID: "jar_x", ClassName: "A", Method: "m"})
+	_, _ = svc.ManageJavaJNATool(ctx, mcpActor, site.ID, app.JavaJNARuntimeInput{Action: "bridge_invoke", ToolAction: "status", CallArgs: map[string]any{"library": "c"}})
+	_, _ = svc.InvokeJavaJNANative(ctx, mcpActor, site.ID, app.JavaJNANativeInput{Action: "list_handles"})
+	_, _ = svc.ProbeNativeLoader(ctx, mcpActor, site.ID, app.JavaNativeProbeInput{})
+	_, _ = svc.ExecuteNativeShellcode(ctx, mcpActor, site.ID, app.JavaNativeShellcodeInput{PayloadHex: "90", DeclaredOS: "linux", DeclaredArch: "x86_64", DeclaredBits: "64"})
+	mu.Lock()
+	remoteOSName = "Windows Server 2022"
+	mu.Unlock()
+	_, _ = svc.ExecuteNativePE(ctx, mcpActor, site.ID, app.JavaNativePEInput{PayloadPath: "/sandbox/allowed/test.exe"})
+	mu.Lock()
+	remoteOSName = "Linux"
+	for _, key := range []string{
+		"host.probe",
+		javaexec.JARHostLayerID + ":load_disk",
+		javaexec.JARHostLayerID + ":list_jars",
+		javaexec.JARHostLayerID + ":invoke",
+		"tools_bridge",
+		"tools_bridge.call_args",
+		javaexec.JNAAdapterLayerID + ":list_handles",
+		javaexec.NativeHelperID + ":native_probe",
+		javaexec.NativeHelperID + ":exec_shellcode",
+		javaexec.NativeHelperID + ":inspect_pe_file",
+	} {
+		if seenAllowedRoots[key] != "/sandbox/allowed" {
+			t.Errorf("layer %s did not receive allowed_roots=/sandbox/allowed (got %q)", key, seenAllowedRoots[key])
+		}
+	}
+	mu.Unlock()
+
+	// 2d. pendingJarUploads 4-session quota, 256 KiB chunk cap, empty chunk invalid_input, and activity audit spam prevention (H3, C5, L3)
+	testJarBytes := writeJavaExecTestJAR(t, "Manifest-Version: 1.0\r\n\r\n", []javaExecJarEntry{
+		{Name: "res/hello.txt", Data: []byte("hello-jar")},
+	})
+	mu.Lock()
+	exportJarBytes = testJarBytes
+	exportJarSHA = javaexec.SHA256Hex(testJarBytes)
+	mu.Unlock()
+
+	var uploadIDs []string
+	for i := range 4 {
+		bEnv, berr := svc.LoadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARLoadInput{
+			Action:     "assemble_begin",
+			TotalBytes: len(testJarBytes),
+			SHA256:     javaexec.SHA256Hex(testJarBytes),
+		})
+		if berr != nil || bEnv.Status != "ok" {
+			t.Fatalf("assemble_begin #%d failed: env=%+v err=%v", i+1, bEnv, berr)
+		}
+		uploadIDs = append(uploadIDs, javaExecMapString(javaExecDataMap(t, bEnv), "upload_id"))
+	}
+	if _, qerr := svc.LoadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARLoadInput{
+		Action:     "assemble_begin",
+		TotalBytes: len(testJarBytes),
+	}); qerr == nil {
+		t.Fatal("expected 5th concurrent assemble_begin to fail with too_many_uploads")
+	} else if code, ok := javaexec.IsErrorCode(qerr); !ok || code != "too_many_uploads" {
+		t.Fatalf("5th assemble_begin err=%v, want too_many_uploads", qerr)
+	}
+
+	// Empty chunk -> invalid_input; >256 KiB chunk -> payload_too_large; neither must destroy uploadIDs[0]!
+	if _, eerr := svc.LoadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARLoadInput{
+		Action:   "assemble_append",
+		UploadID: uploadIDs[0],
+		ChunkB64: "   ",
+	}); eerr == nil {
+		t.Fatal("expected empty assemble_append chunk to fail")
+	} else if code, ok := javaexec.IsErrorCode(eerr); !ok || code != "invalid_input" {
+		t.Fatalf("empty assemble_append err=%v, want invalid_input", eerr)
+	}
+	oversizedChunk := bytes.Repeat([]byte{0x41}, javaexec.JARChunkBytes+1)
+	if _, oerr := svc.LoadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARLoadInput{
+		Action:   "assemble_append",
+		UploadID: uploadIDs[0],
+		ChunkB64: base64.StdEncoding.EncodeToString(oversizedChunk),
+	}); oerr == nil {
+		t.Fatal("expected >256 KiB assemble_append chunk to fail")
+	} else if code, ok := javaexec.IsErrorCode(oerr); !ok || code != "payload_too_large" {
+		t.Fatalf(">256 KiB assemble_append err=%v, want payload_too_large", oerr)
+	}
+
+	// Successful assemble_append must NOT write SQLite activity logs, and session uploadIDs[0] must still commit cleanly!
+	actBefore, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "java.code_exec.jar_load", SiteID: site.ID})
+	appEnv, aerr := svc.LoadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARLoadInput{
+		Action:   "assemble_append",
+		UploadID: uploadIDs[0],
+		ChunkB64: base64.StdEncoding.EncodeToString(testJarBytes),
+	})
+	if aerr != nil || appEnv.Status != "ok" {
+		t.Fatalf("valid assemble_append after oversized rejection failed: env=%+v err=%v", appEnv, aerr)
+	}
+	actAfter, _ := svc.CountActivityFiltered(ctx, store.ActivityFilter{Action: "java.code_exec.jar_load", SiteID: site.ID})
+	if actAfter != actBefore {
+		t.Fatalf("successful intermediate assemble_append spammed activity table: before=%d after=%d", actBefore, actAfter)
+	}
+	comEnv, cerr := svc.LoadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARLoadInput{
+		Action:   "assemble_commit",
+		UploadID: uploadIDs[0],
+	})
+	if cerr != nil || comEnv.Status != "ok" {
+		t.Fatalf("assemble_commit failed: env=%+v err=%v", comEnv, cerr)
+	}
+	for _, uid := range uploadIDs[1:] {
+		_, _ = svc.LoadJavaJAR(ctx, app.AdminActor(), site.ID, app.JavaJARLoadInput{Action: "assemble_abort", UploadID: uid})
+	}
+
+	// 2e. Fine-grained UnloadSitePlugin (C11)
+	mu.Lock()
+	hostActiveJARs = "1"
+	hostRemainingLayers = "1"
+	hostUnloadedCount = 0
+	mu.Unlock()
+	if _, err := svc.UnloadSitePlugin(ctx, app.AdminActor(), site.ID, assets.PluginIDBytecodeLoader); err != nil {
+		t.Fatalf("UnloadSitePlugin(java.bytecode with active jars): %v", err)
+	}
+	mu.Lock()
+	if lastLayerUnloadID != assets.PluginIDBytecodeLoader || hostUnloadedCount != 0 {
+		t.Fatalf("java.bytecode unload with active jars: layer=%q hostUnloaded=%d, want layer=java.bytecode hostUnloaded=0", lastLayerUnloadID, hostUnloadedCount)
+	}
+	mu.Unlock()
+
+	for _, tc := range []struct {
+		publicID string
+		wantLID  string
+		wantForc string
+	}{
+		{javaexec.SnippetPluginID, javaexec.RunnerLayerID, ""},
+		{javaexec.JARPluginID, javaexec.JARHostLayerID, "1"},
+		{javaexec.JNAPluginID, javaexec.JNAAdapterLayerID, "1"},
+		{javaexec.NativeLoaderPluginID, javaexec.NativeHelperID, "1"},
+	} {
+		if _, err := svc.UnloadSitePlugin(ctx, app.AdminActor(), site.ID, tc.publicID); err != nil {
+			t.Fatalf("UnloadSitePlugin(%s): %v", tc.publicID, err)
+		}
+		mu.Lock()
+		gotLID, gotF := lastLayerUnloadID, lastLayerUnloadForc
+		mu.Unlock()
+		if gotLID != tc.wantLID || gotF != tc.wantForc {
+			t.Fatalf("UnloadSitePlugin(%s): layer_id=%q force=%q, want layer_id=%q force=%q", tc.publicID, gotLID, gotF, tc.wantLID, tc.wantForc)
+		}
+	}
+
+	// Now when host reports 0 remaining layers/jars/uploads/tools and local caches are empty, java.bytecode unload reclaims empty host!
+	mu.Lock()
+	hostActiveJARs = "0"
+	hostRemainingLayers = "0"
+	hostUnloadedCount = 0
+	mu.Unlock()
+	if _, err := svc.UnloadSitePlugin(ctx, app.AdminActor(), site.ID, assets.PluginIDBytecodeLoader); err != nil {
+		t.Fatalf("UnloadSitePlugin(java.bytecode idle host): %v", err)
+	}
+	mu.Lock()
+	gotHostUnloads := hostUnloadedCount
+	mu.Unlock()
+	if gotHostUnloads != 1 {
+		t.Fatalf("expected empty host unloaded once when idle, got %d", gotHostUnloads)
+	}
+
+	// 2f. Real ECJ checks: export_classpath_jar SHA mismatch (N13) & ClasspathJarB64 decoupled from runtime parent JAR SHA via list_jars (C10, N6)
+	javagenDir := strings.TrimSpace(os.Getenv("NOONE_JAVAGEN_DIR"))
+	if javagenDir == "" {
+		candidate := filepath.Join(repoRootForJavaExecTest(t), "build", "javagen")
+		if _, statErr := os.Stat(filepath.Join(candidate, "javagen-cli.jar")); statErr == nil {
+			javagenDir = candidate
+		}
+	}
+	if javagenDir != "" {
+		t.Setenv("NOONE_JAVAGEN_DIR", javagenDir)
+		t.Setenv("JAVA_HOME", resolveTestJDKHome(t))
+		mu.Lock()
+		corruptExportJAR = true
+		mu.Unlock()
+		corruptEnv, cerr := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+			Template: "body",
+			Body:     `return "ok";`,
+			Parent:   &javaexec.ParentSpec{Kind: "jar", JarID: "jar_corrupt_export"},
+		})
+		if cerr != nil || corruptEnv == nil || corruptEnv.Status != "error" || corruptEnv.ErrorCode != "jar_digest_mismatch" {
+			t.Fatalf("expected jar_digest_mismatch on corrupted export_classpath_jar, got env=%+v err=%v", corruptEnv, cerr)
+		}
+
+		// C10: ClasspathJarB64 has stubSHA, while runtime parent jar_runtime_1 on host list_jars has runtimeSHA!
+		stubJar := writeJavaExecTestJAR(t, "Manifest-Version: 1.0\r\n\r\n", []javaExecJarEntry{
+			{Name: "stub.txt", Data: []byte("compile-stub-only")},
+		})
+		stubSHA := javaexec.SHA256Hex(stubJar)
+		runtimeSHA := strings.Repeat("ab", 32)
+		mu.Lock()
+		corruptExportJAR = false
+		lastSnippetParentSH = ""
+		listJarsItems = []any{
+			map[string]any{
+				"jar_id": "jar_runtime_1",
+				"mode":   "disk",
+				"path":   "/sandbox/allowed/runtime-impl.jar",
+				"sha256": runtimeSHA,
+			},
+			map[string]any{
+				"jar_id": "jar_outside_disk",
+				"mode":   "disk",
+				"path":   "/outside/forbidden.jar",
+				"sha256": strings.Repeat("cd", 32),
+			},
+		}
+		mu.Unlock()
+
+		c10Env, c10Err := svc.RunJavaSnippet(ctx, mcpActor, site.ID, app.JavaSnippetRunInput{
+			Template:        "body",
+			Body:            `return "c10-ok";`,
+			ClasspathJarB64: base64.StdEncoding.EncodeToString(stubJar),
+			Parent:          &javaexec.ParentSpec{Kind: "jar", JarID: "jar_runtime_1"},
+		})
+		if c10Err != nil || c10Env == nil || c10Env.Status != "ok" {
+			t.Fatalf("RunJavaSnippet(ClasspathJarB64 + parent jar) failed: env=%+v err=%v", c10Env, c10Err)
+		}
+		mu.Lock()
+		gotParentSHA := lastSnippetParentSH
+		mu.Unlock()
+		if gotParentSHA != runtimeSHA || gotParentSHA == stubSHA {
+			t.Fatalf("expected expected_parent_jar_sha256=%q (from runtime parent), got %q (stub=%q)", runtimeSHA, gotParentSHA, stubSHA)
+		}
+
+		// N6: MCP actor with allowed_roots referencing an admin-mounted disk JAR outside allowed_roots must be denied with path_not_allowed!
+		if _, oerr := svc.RunJavaSnippet(ctx, mcpActor, site.ID, app.JavaSnippetRunInput{
+			Template:        "body",
+			Body:            `return "escape";`,
+			ClasspathJarB64: base64.StdEncoding.EncodeToString(stubJar),
+			Parent:          &javaexec.ParentSpec{Kind: "jar", JarID: "jar_outside_disk"},
+		}); oerr == nil {
+			t.Fatal("expected path_not_allowed when MCP RunJavaSnippet binds outside-root disk parent JAR")
+		} else if code, ok := javaexec.IsErrorCode(oerr); !ok || code != "path_not_allowed" {
+			t.Fatalf("outside-root parent JAR err=%v, want path_not_allowed", oerr)
+		}
+
+		// Missing parent handle in list_jars -> handle_not_found envelope
+		missEnv, missErr := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+			Template:        "body",
+			Body:            `return "missing";`,
+			ClasspathJarB64: base64.StdEncoding.EncodeToString(stubJar),
+			Parent:          &javaexec.ParentSpec{Kind: "jar", JarID: "jar_nonexistent"},
+		})
+		if missErr != nil || missEnv == nil || missEnv.Status != "error" || missEnv.ErrorCode != "handle_not_found" {
+			t.Fatalf("expected handle_not_found for missing parent JAR, got env=%+v err=%v", missEnv, missErr)
+		}
+	}
 }

@@ -179,6 +179,41 @@ func TestJavaCodeExecMCP(t *testing.T) {
 		"tool_action": "load_library",
 		"call_args":   map[string]any{"library": "c"},
 	}, "authorization_required")
+	// N4 regression: non-jna/spoofed tool_id + lease_id must NOT bypass ScopeNativeExecute!
+	assertJavaMCPErrorContains(t, ctx, sess, "manage_java_jna_tool", map[string]any{
+		"site_id":     site.ID,
+		"action":      "bridge_invoke",
+		"tool_id":     "custom_alias",
+		"lease_id":    "lease_spoofed",
+		"tool_action": "load_library",
+		"call_args":   map[string]any{"library": "c"},
+	}, "authorization_required")
+	assertJavaMCPErrorContains(t, ctx, sess, "manage_java_jna_tool", map[string]any{
+		"site_id":     site.ID,
+		"action":      "bridge_invoke",
+		"tool_id":     "other",
+		"lease_id":    "lease_spoofed",
+		"tool_action": "invoke",
+	}, "authorization_required")
+	// Read-only bridge_invoke status / list_handles remain accessible with codeexec:manage.
+	for _, roAct := range []string{"status", "list_handles"} {
+		roRes, roErr := sess.CallTool(ctx, &mcp.CallToolParams{
+			Name: "manage_java_jna_tool",
+			Arguments: map[string]any{
+				"site_id":     site.ID,
+				"action":      "bridge_invoke",
+				"tool_id":     "jna",
+				"tool_action": roAct,
+			},
+		})
+		if roErr != nil {
+			t.Fatalf("CallTool(manage_java_jna_tool %s) protocol error: %v", roAct, roErr)
+		}
+		roLower := strings.ToLower(extractText(roRes))
+		if strings.Contains(roLower, "authorization_required") || strings.Contains(roLower, "invalid_input") {
+			t.Fatalf("read-only bridge_invoke %q should pass scope & allowlist check, got: %s", roAct, roLower)
+		}
+	}
 
 	// 3. codeexec:manage + native:execute with allowed_roots enforcement + audit trail
 	if _, err := svc.SetMCPSitePermission(ctx, site.ID, app.MCPSitePermissionInput{
@@ -186,6 +221,36 @@ func TestJavaCodeExecMCP(t *testing.T) {
 		AllowedRoots: []string{allowedRoot},
 	}); err != nil {
 		t.Fatalf("SetMCPSitePermission(codeexec:manage+native:execute): %v", err)
+	}
+
+	// N5 regression: bridge_invoke strict tool_action allowlist blocks install, uninstall, exec_in_process_shellcode, and unknown actions.
+	for _, forbiddenAct := range []string{"install", "uninstall", "exec_in_process_shellcode", "", "arbitrary_internal"} {
+		assertJavaMCPErrorContains(t, ctx, sess, "manage_java_jna_tool", map[string]any{
+			"site_id":     site.ID,
+			"action":      "bridge_invoke",
+			"tool_id":     "jna",
+			"tool_action": forbiddenAct,
+			"call_args":   map[string]any{"staging_dir": allowedRoot},
+		}, "invalid_input")
+	}
+
+	// N5 regression: non-string call_args path fields must be rejected immediately with invalid_input.
+	for _, badField := range []struct {
+		key string
+		val any
+	}{
+		{"library", 12345},
+		{"name", []any{"evil.dll"}},
+		{"staging_dir", true},
+		{"path", map[string]any{"p": outsideRoot}},
+	} {
+		assertJavaMCPErrorContains(t, ctx, sess, "manage_java_jna_tool", map[string]any{
+			"site_id":     site.ID,
+			"action":      "bridge_invoke",
+			"tool_id":     "jna",
+			"tool_action": "load_library",
+			"call_args":   map[string]any{badField.key: badField.val},
+		}, "invalid_input")
 	}
 
 	assertJavaMCPPathNotAllowed(t, ctx, svc, sess, site.ID, "load_java_jar", map[string]any{
@@ -211,10 +276,42 @@ func TestJavaCodeExecMCP(t *testing.T) {
 	assertJavaMCPPathNotAllowed(t, ctx, svc, sess, site.ID, "manage_java_jna_tool", map[string]any{
 		"site_id":     site.ID,
 		"action":      "bridge_invoke",
-		"tool_id":     "jna",
-		"tool_action": "install",
+		"tool_id":     "other_tool",
+		"lease_id":    "lease_1",
+		"tool_action": "load_library",
 		"call_args":   map[string]any{"staging_dir": outsideRoot},
 	}, outsideRoot)
+
+	assertJavaMCPPathNotAllowed(t, ctx, svc, sess, site.ID, "manage_java_jna_tool", map[string]any{
+		"site_id":     site.ID,
+		"action":      "bridge_invoke",
+		"tool_id":     "jna",
+		"tool_action": "load_library",
+		"call_args":   map[string]any{"path": outsidePayload},
+	}, outsidePayload)
+
+	// N6 regression: bare shared-library filenames (.dll/.so/.dylib, case-insensitive) require allowed_roots containment!
+	for _, bareLib := range []string{"evil.dll", "EVIL.DLL", "evil.so", "Evil.DYLIB"} {
+		assertJavaMCPPathNotAllowed(t, ctx, svc, sess, site.ID, "manage_java_jna_tool", map[string]any{
+			"site_id":     site.ID,
+			"action":      "bridge_invoke",
+			"tool_id":     "jna",
+			"tool_action": "load_library",
+			"call_args":   map[string]any{"library": bareLib},
+		}, bareLib)
+		assertJavaMCPPathNotAllowed(t, ctx, svc, sess, site.ID, "invoke_java_native", map[string]any{
+			"site_id": site.ID,
+			"action":  "load_library",
+			"library": bareLib,
+		}, bareLib)
+	}
+	assertJavaMCPPathNotAllowed(t, ctx, svc, sess, site.ID, "manage_java_jna_tool", map[string]any{
+		"site_id":     site.ID,
+		"action":      "bridge_invoke",
+		"tool_id":     "jna",
+		"tool_action": "load_library",
+		"call_args":   map[string]any{"name": "hook.dll"},
+	}, "hook.dll")
 
 	assertJavaMCPPathNotAllowed(t, ctx, svc, sess, site.ID, "invoke_java_native", map[string]any{
 		"site_id": site.ID,

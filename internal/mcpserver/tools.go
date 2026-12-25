@@ -1823,6 +1823,41 @@ type executeNativePEArgs struct {
 	TimeoutMS   uint32 `json:"timeout_ms,omitempty" jsonschema:"Timeout in milliseconds (default 10000, max 60000)"`
 }
 
+var allowedJNABridgeToolActions = map[string]bool{
+	"status":          true,
+	"list_handles":    true,
+	"load_library":    true,
+	"get_function":    true,
+	"invoke":          true,
+	"alloc":           true,
+	"alloc_string":    true,
+	"read_memory":     true,
+	"write_memory":    true,
+	"read_string":     true,
+	"write_string":    true,
+	"free":            true,
+	"release_library": true,
+}
+
+func checkJavaExecMCPAllowedRoots(candidate string, allowedRoots []string) error {
+	if len(allowedRoots) == 0 {
+		return nil
+	}
+	if err := javaexec.CheckAllowedRoots(candidate, allowedRoots); err != nil {
+		return err
+	}
+	hasUNCRoot := slices.ContainsFunc(allowedRoots, func(r string) bool {
+		trimmed := strings.TrimSpace(r)
+		return strings.HasPrefix(trimmed, `\\`)
+	})
+	if !hasUNCRoot {
+		if err := fsmanager.CheckAllowedRoots(candidate, allowedRoots); err != nil {
+			return &javaexec.Error{Code: "path_not_allowed", Message: "path outside allowed_roots: " + err.Error()}
+		}
+	}
+	return nil
+}
+
 func (s *Server) javaCodeExecTools() []ToolSpec {
 	return []ToolSpec{
 		newToolSpec(
@@ -1841,7 +1876,7 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				if staging != "" && len(allowedRoots) > 0 {
-					if err := fsmanager.CheckAllowedRoots(staging, allowedRoots); err != nil {
+					if err := checkJavaExecMCPAllowedRoots(staging, allowedRoots); err != nil {
 						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.inspect_java_code_exec", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
 							Summary:    "MCP staging_path denied outside allowed_roots",
 							TargetPath: staging,
@@ -2000,7 +2035,7 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				if staging != "" && len(allowedRoots) > 0 {
-					if err := fsmanager.CheckAllowedRoots(staging, allowedRoots); err != nil {
+					if err := checkJavaExecMCPAllowedRoots(staging, allowedRoots); err != nil {
 						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.manage_java_jna_tool", args.SiteID, staging, "path_not_allowed", &store.ActivityDetails{
 							Summary:    "MCP JNA staging_path denied outside allowed_roots",
 							TargetPath: staging,
@@ -2013,44 +2048,53 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 					}
 				}
 				if strings.EqualFold(strings.TrimSpace(args.Action), "bridge_invoke") {
-					toolID := strings.ToLower(strings.TrimSpace(args.ToolID))
-					if toolID == "" {
-						toolID = "jna"
-					}
 					toolAct := strings.ToLower(strings.TrimSpace(args.ToolAction))
-					if (toolID == "" || toolID == "jna") && toolAct != "status" && toolAct != "list_handles" {
+					if !allowedJNABridgeToolActions[toolAct] {
+						return errToolResult(&javaexec.Error{
+							Code:    "invalid_input",
+							Message: fmt.Sprintf("unsupported or restricted bridge_invoke tool_action %q", args.ToolAction),
+						}), nil, nil
+					}
+					if toolAct != "status" && toolAct != "list_handles" {
 						if denied := s.authorizeJavaJNABridgeInvoke(ctx, actor, args.SiteID, toolAct); denied != nil {
 							return denied, nil, nil
 						}
-						if len(allowedRoots) > 0 && args.CallArgs != nil {
-							for _, key := range []string{"library", "name", "staging_dir"} {
-								raw, ok := args.CallArgs[key]
-								if !ok || raw == nil {
-									continue
+					}
+					if args.CallArgs != nil {
+						for _, key := range []string{"library", "name", "staging_dir", "path"} {
+							raw, ok := args.CallArgs[key]
+							if !ok || raw == nil {
+								continue
+							}
+							candidate, ok := raw.(string)
+							if !ok {
+								return errToolResult(&javaexec.Error{
+									Code:    "invalid_input",
+									Message: fmt.Sprintf("call_args.%s must be a string", key),
+								}), nil, nil
+							}
+							candidate = strings.TrimSpace(candidate)
+							if candidate == "" || len(allowedRoots) == 0 {
+								continue
+							}
+							pathLike := key == "staging_dir" || key == "path" || javaexec.IsSharedLibraryOrPathLike(candidate)
+							if !pathLike {
+								continue
+							}
+							if err := checkJavaExecMCPAllowedRoots(candidate, allowedRoots); err != nil {
+								reqScope := app.ScopeNativeExecute
+								if toolAct == "status" || toolAct == "list_handles" {
+									reqScope = app.ScopeCodeExecManage
 								}
-								candidate, ok := raw.(string)
-								if !ok {
-									continue
-								}
-								candidate = strings.TrimSpace(candidate)
-								if candidate == "" {
-									continue
-								}
-								pathLike := key == "staging_dir" || strings.ContainsAny(candidate, "/\\:") || strings.Contains(candidate, "..")
-								if !pathLike {
-									continue
-								}
-								if err := fsmanager.CheckAllowedRoots(candidate, allowedRoots); err != nil {
-									s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.manage_java_jna_tool", args.SiteID, candidate, "path_not_allowed", &store.ActivityDetails{
-										Summary:    "MCP JNA bridge_invoke " + key + " denied outside allowed_roots",
-										TargetPath: candidate,
-										Params:     map[string]any{key: candidate, "tool_action": toolAct},
-										AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
-										Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
-										HighRisk:   true,
-									})
-									return errToolResult(err), nil, nil
-								}
+								s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.manage_java_jna_tool", args.SiteID, candidate, "path_not_allowed", &store.ActivityDetails{
+									Summary:    "MCP JNA bridge_invoke " + key + " denied outside allowed_roots",
+									TargetPath: candidate,
+									Params:     map[string]any{key: candidate, "tool_action": toolAct},
+									AuthScope:  &store.ActivityAuthScope{RequiredScope: reqScope, AllowedRoots: allowedRoots},
+									Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+									HighRisk:   true,
+								})
+								return errToolResult(err), nil, nil
 							}
 						}
 					}
@@ -2083,9 +2127,8 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 				if denied != nil {
 					return denied, nil, nil
 				}
-				if libPath != "" && len(allowedRoots) > 0 &&
-					(strings.Contains(libPath, "/") || strings.Contains(libPath, "\\") || strings.Contains(libPath, ":") || strings.Contains(libPath, "..")) {
-					if err := fsmanager.CheckAllowedRoots(libPath, allowedRoots); err != nil {
+				if libPath != "" && len(allowedRoots) > 0 && javaexec.IsSharedLibraryOrPathLike(libPath) {
+					if err := checkJavaExecMCPAllowedRoots(libPath, allowedRoots); err != nil {
 						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.invoke_java_native", args.SiteID, libPath, "path_not_allowed", &store.ActivityDetails{
 							Summary:    "MCP native library path denied outside allowed_roots",
 							TargetPath: libPath,
@@ -2129,7 +2172,7 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 					return denied, nil, nil
 				}
 				if jarPath != "" && len(allowedRoots) > 0 {
-					if err := fsmanager.CheckAllowedRoots(jarPath, allowedRoots); err != nil {
+					if err := checkJavaExecMCPAllowedRoots(jarPath, allowedRoots); err != nil {
 						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.load_java_jar", args.SiteID, jarPath, "path_not_allowed", &store.ActivityDetails{
 							Summary:    "MCP JAR path denied outside allowed_roots",
 							TargetPath: jarPath,
@@ -2226,7 +2269,7 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 				}
 				for _, p := range []struct{ key, val string }{{"payload_path", payloadPath}, {"staging_path", stagingPath}} {
 					if p.val != "" && len(allowedRoots) > 0 {
-						if err := fsmanager.CheckAllowedRoots(p.val, allowedRoots); err != nil {
+						if err := checkJavaExecMCPAllowedRoots(p.val, allowedRoots); err != nil {
 							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.execute_native_shellcode", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
 								Summary:    "MCP shellcode " + p.key + " denied outside allowed_roots",
 								TargetPath: p.val,
@@ -2272,7 +2315,7 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 				}
 				for _, p := range []struct{ key, val string }{{"payload_path", payloadPath}, {"staging_path", stagingPath}} {
 					if p.val != "" && len(allowedRoots) > 0 {
-						if err := fsmanager.CheckAllowedRoots(p.val, allowedRoots); err != nil {
+						if err := checkJavaExecMCPAllowedRoots(p.val, allowedRoots); err != nil {
 							s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.execute_native_pe", args.SiteID, p.val, "path_not_allowed", &store.ActivityDetails{
 								Summary:    "MCP PE " + p.key + " denied outside allowed_roots",
 								TargetPath: p.val,
