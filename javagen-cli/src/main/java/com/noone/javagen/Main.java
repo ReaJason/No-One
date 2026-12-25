@@ -80,7 +80,7 @@ public class Main {
         }
         if (args.length > 0 && ("compile".equals(args[0]) || "--compile".equals(args[0]))) {
             try {
-                byte[] inputBytes = readAll(System.in, 256 * 1024);
+                byte[] inputBytes = readAll(System.in, 24 * 1024 * 1024);
                 String inputJson = new String(inputBytes, StandardCharsets.UTF_8).trim();
                 if (inputJson.isEmpty()) {
                     System.out.println(GSON.toJson(SnippetCompiler.CompileResponse.error("invalid_input", "empty stdin request")));

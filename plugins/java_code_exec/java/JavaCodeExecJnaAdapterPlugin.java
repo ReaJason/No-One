@@ -5,31 +5,27 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.math.BigInteger;
+import java.nio.ByteOrder;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * NoOne JNA tool provider plugin (java.code_exec.jna.adapter v1.0.0) backing java.jna v1.0.0
- * and Phase 4a shared library invocation / Phase 4b optional in_process shellcode.
+ * NoOne JNA tool provider plugin (java.code_exec.jna.adapter v1.0.0) backing java.jna v1.0.0.
  *
- * Zero compile-time JNA dependency: loads the single-platform slimmed JNA 5.13.0 JAR bytes
- * directly in memory via defineClass, extracts jnidispatch into a verified writable non-noexec
- * staging directory, and accesses com.sun.jna.* purely via reflection.
- *
- * IMPORTANT: Never inserts Float or Double objects into NTLV output Maps (always serializes
- * floating-point results as String + optional IEEE-754 bits as Long).
- *
- * Single top-level class, Java 1.5 compatible (major 49.0), zero inner/anonymous classes.
+ * Single top-level class, Java 1.5 compatible (major 49.0), zero inner/anonymous/synthetic classes.
  */
 public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
 
@@ -37,6 +33,48 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
     private static final long MAX_TOTAL_ALLOC_BYTES = 64L * 1024L * 1024L;
     private static final int MAX_MEMORY_READ_BYTES = 128 * 1024;
     private static final String HEX = "0123456789abcdef";
+
+    private static final BigInteger BI_ZERO = BigInteger.ZERO;
+    private static final BigInteger BI_ONE = BigInteger.ONE;
+    private static final BigInteger BI_TWO_POW_64 = BigInteger.ONE.shiftLeft(64);
+    private static final BigInteger BI_UINT64_MAX = BI_TWO_POW_64.subtract(BigInteger.ONE);
+    private static final BigInteger BI_INT8_MIN = BigInteger.valueOf(-128L);
+    private static final BigInteger BI_INT8_MAX = BigInteger.valueOf(127L);
+    private static final BigInteger BI_UINT8_MAX = BigInteger.valueOf(255L);
+    private static final BigInteger BI_INT16_MIN = BigInteger.valueOf(-32768L);
+    private static final BigInteger BI_INT16_MAX = BigInteger.valueOf(32767L);
+    private static final BigInteger BI_UINT16_MAX = BigInteger.valueOf(65535L);
+    private static final BigInteger BI_INT32_MIN = BigInteger.valueOf((long) Integer.MIN_VALUE);
+    private static final BigInteger BI_INT32_MAX = BigInteger.valueOf((long) Integer.MAX_VALUE);
+    private static final BigInteger BI_UINT32_MAX = BigInteger.valueOf(0xFFFFFFFFL);
+    private static final BigInteger BI_INT64_MIN = BigInteger.valueOf(Long.MIN_VALUE);
+    private static final BigInteger BI_INT64_MAX = BigInteger.valueOf(Long.MAX_VALUE);
+
+    private static final Method NIO_FILE_TO_PATH;
+    private static final Method NIO_PATH_TO_REAL;
+    private static final Method NIO_FILES_IS_SYMLINK;
+    private static final Object NIO_EMPTY_LINK_OPTS;
+
+    static {
+        Method f2p = null;
+        Method p2r = null;
+        Method isSym = null;
+        Object emptyOpts = null;
+        try {
+            Class pathCls = Class.forName("java.nio.file.Path");
+            Class filesCls = Class.forName("java.nio.file.Files");
+            Class linkOptCls = Class.forName("java.nio.file.LinkOption");
+            Object opts = Array.newInstance(linkOptCls, 0);
+            f2p = File.class.getMethod("toPath", new Class[0]);
+            p2r = pathCls.getMethod("toRealPath", new Class[]{opts.getClass()});
+            isSym = filesCls.getMethod("isSymbolicLink", new Class[]{pathCls});
+            emptyOpts = opts;
+        } catch (Throwable ignored) {}
+        NIO_FILE_TO_PATH = f2p;
+        NIO_PATH_TO_REAL = p2r;
+        NIO_FILES_IS_SYMLINK = isSym;
+        NIO_EMPTY_LINK_OPTS = emptyOpts;
+    }
 
     // Dispatcher role
     private volatile Object hostRef;
@@ -52,15 +90,17 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
     private volatile Class clsPointer;
     private volatile Class clsMemory;
     private volatile Class clsWString;
-    private final Map libs;      // lib_id -> NativeLibrary
-    private final Map libNames;  // lib_id -> String
-    private final Map funcs;     // fn_id -> Object[]{Function, lib_id, symbol}
-    private final Map mems;      // mem_id / str_id -> Object[]{Memory, Long size, String kind}
+    private volatile int wcharSize;
+    private volatile int pointerSize;
+    private final Map libs;
+    private final Map libNames;
+    private final Map funcs;
+    private final Map mems;
     private long totalAllocated;
 
     // ClassLoader role
-    private final Map jarClasses;   // fqcn -> byte[]
-    private final Map jarResources; // path -> byte[]
+    private final Map jarClasses;
+    private final Map jarResources;
 
     public JavaCodeExecJnaAdapterPlugin() {
         super();
@@ -73,9 +113,11 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         this.platformId = "";
         this.jnaVersion = "";
         this.stagingDirPath = "";
+        this.wcharSize = 2;
+        this.pointerSize = 8;
     }
 
-    private JavaCodeExecJnaAdapterPlugin(ClassLoader parent, Map jarClasses, Map jarResources) {
+    JavaCodeExecJnaAdapterPlugin(ClassLoader parent, Map jarClasses, Map jarResources) {
         super(parent);
         this.libs = null;
         this.libNames = null;
@@ -125,7 +167,7 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             out.put("installed", installed ? "1" : "0");
             out.put("jna_version", jnaVersion);
             out.put("platform_id", platformId);
-            out.put("actions", "status,load_library,get_function,invoke,alloc,alloc_string,read_memory,write_memory,read_string,write_string,free,release_library,list_handles,exec_in_process_shellcode");
+            out.put("actions", "status,load_library,get_function,invoke,alloc,alloc_string,read_memory,write_memory,read_string,write_string,free,release_library,list_handles");
             return true;
         }
         if ("tool_init".equals(cmd) && ctx.length >= 4 && ctx[3] instanceof Map) {
@@ -138,10 +180,7 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             return true;
         }
         if ("tool_call".equals(cmd) && ctx.length >= 6 && ctx[4] instanceof Map && ctx[5] instanceof Map) {
-            String subAction = String.valueOf(ctx[3]);
-            Map callArgs = new LinkedHashMap((Map) ctx[4]);
-            callArgs.put("action", subAction);
-            runExec(callArgs, (Map) ctx[5]);
+            handleToolCall(stringVal(ctx[3]), (Map) ctx[4], (Map) ctx[5]);
             return true;
         }
         if ("tool_release_lease".equals(cmd) && ctx.length >= 3 && ctx[2] instanceof List) {
@@ -153,6 +192,33 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             return true;
         }
         return false;
+    }
+
+    private void handleToolCall(String rawSubAction, Map rawCallArgs, Map out) {
+        String subAction = rawSubAction == null ? "" : rawSubAction.trim().toLowerCase();
+        if (!isAllowedBridgeAction(subAction)) {
+            setErr(out, "invalid_argument", "restricted or unsupported JNA bridge tool_action: " + subAction);
+            return;
+        }
+        Map callArgs = new LinkedHashMap(rawCallArgs);
+        callArgs.put("action", subAction);
+        runExec(callArgs, out);
+    }
+
+    private static boolean isAllowedBridgeAction(String act) {
+        return "status".equals(act)
+                || "list_handles".equals(act)
+                || "load_library".equals(act)
+                || "get_function".equals(act)
+                || "invoke".equals(act)
+                || "alloc".equals(act)
+                || "alloc_string".equals(act)
+                || "read_memory".equals(act)
+                || "write_memory".equals(act)
+                || "read_string".equals(act)
+                || "write_string".equals(act)
+                || "free".equals(act)
+                || "release_library".equals(act);
     }
 
     private void runExec(Map args, Map out) {
@@ -265,7 +331,7 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         out.put("jna_version", jnaVersion);
         out.put("platform_id", platformId);
         out.put("staging_dir", stagingDirPath);
-        out.put("extract_dir", extractDir != null ? extractDir.getAbsolutePath() : "");
+        out.put("extract_dir", extractDir != null ? extractDir.getPath() : "");
         out.put("library_count", String.valueOf(libCnt));
         out.put("function_count", String.valueOf(fnCnt));
         out.put("memory_count", String.valueOf(memCnt));
@@ -278,6 +344,12 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
 
     private synchronized void handleInstall(Map args, Map out) throws Exception {
         String uploadId = argString(args, "upload_id", "").trim();
+        String allowedRootsRaw = extractAllowedRoots(args);
+        boolean restricted = hasAllowedRoots(allowedRootsRaw);
+        String reqStaging = argString(args, "staging_dir", "").trim();
+        if (reqStaging.length() == 0) {
+            reqStaging = argString(args, "staging_path", "").trim();
+        }
         Object host = hostRef;
         if (installed) {
             if (uploadId.length() > 0 && host != null) {
@@ -285,17 +357,21 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
                     host.equals(new Object[]{"take_upload", uploadId, new Object[1]});
                 } catch (Throwable ignored) {}
             }
-            String reqStaging = argString(args, "staging_dir", "").trim();
-            if (reqStaging.length() > 0 && extractDir != null) {
-                boolean insideRequested;
-                try {
-                    String reqBase = new File(reqStaging).getCanonicalPath();
-                    String curPath = extractDir.getCanonicalPath();
-                    insideRequested = curPath.equals(reqBase) || curPath.startsWith(reqBase + File.separator);
-                } catch (Throwable t) {
-                    insideRequested = false;
+            if (restricted) {
+                if (reqStaging.length() > 0 && canonicalizeWithinAllowedRoots(reqStaging, allowedRootsRaw) == null) {
+                    setErr(out, "path_not_allowed", "staging_dir outside allowed_roots: " + reqStaging);
+                    return;
                 }
-                if (!insideRequested) {
+                String curExtract = extractDir != null ? extractDir.getPath() : stagingDirPath;
+                if (curExtract == null || curExtract.length() == 0 || canonicalizeWithinAllowedRoots(curExtract, allowedRootsRaw) == null) {
+                    setErr(out, "path_not_allowed", "JNA runtime is installed outside allowed_roots");
+                    return;
+                }
+            }
+            if (reqStaging.length() > 0 && extractDir != null) {
+                String reqBase = canonicalizePath(reqStaging);
+                String curPath = canonicalizePath(extractDir.getPath());
+                if (reqBase == null || curPath == null || !pathWithinRoot(curPath, reqBase)) {
                     setErr(out, "handle_in_use", "JNA runtime is already installed in another staging directory; uninstall first");
                     return;
                 }
@@ -322,8 +398,29 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             return;
         }
 
-        String staging = argString(args, "staging_dir", "").trim();
-        if (staging.length() == 0) staging = System.getProperty("java.io.tmpdir", "");
+        String staging;
+        if (restricted) {
+            if (reqStaging.length() > 0) {
+                String canon = canonicalizeWithinAllowedRoots(reqStaging, allowedRootsRaw);
+                if (canon == null) {
+                    setErr(out, "path_not_allowed", "staging_dir outside allowed_roots: " + reqStaging);
+                    return;
+                }
+                staging = canon;
+            } else {
+                File selected = selectAllowedRootStaging(allowedRootsRaw);
+                if (selected == null) {
+                    setErr(out, "path_not_allowed", "no valid staging directory within allowed_roots");
+                    return;
+                }
+                staging = selected.getPath();
+            }
+        } else {
+            String rawStaging = reqStaging.length() > 0 ? reqStaging : System.getProperty("java.io.tmpdir", "");
+            String canon = canonicalizePath(rawStaging);
+            staging = canon != null ? canon : rawStaging;
+        }
+
         File stagingDir = new File(staging);
         if (!stagingDir.isDirectory() || !probeWritable(stagingDir)) {
             setErr(out, "staging_not_writable", "staging directory is not writable: " + staging);
@@ -353,6 +450,10 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             while ((ze = zis.getNextEntry()) != null) {
                 if (ze.isDirectory()) continue;
                 String name = ze.getName();
+                if (name.indexOf("..") >= 0 || name.indexOf('\0') >= 0) {
+                    setErr(out, "invalid_jna_jar", "unsafe JNA JAR entry: " + name);
+                    return;
+                }
                 byte[] data = readAllBytes(zis);
                 if (name.endsWith(".class")) {
                     String fqcn = name.substring(0, name.length() - 6).replace('/', '.');
@@ -361,10 +462,20 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
                     resources.put(name, data);
                     if (name.indexOf("jnidispatch") >= 0) {
                         nativeBytes = data;
-                        int slash = name.lastIndexOf('/');
-                        nativeFileName = slash >= 0 ? name.substring(slash + 1) : name;
-                        if (detectedPlatform.length() == 0 && name.startsWith("com/sun/jna/")) {
-                            String rest = name.substring("com/sun/jna/".length());
+                        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+                        String baseName = slash >= 0 ? name.substring(slash + 1) : name;
+                        if (baseName.length() == 0
+                                || baseName.indexOf('/') >= 0
+                                || baseName.indexOf('\\') >= 0
+                                || baseName.indexOf("..") >= 0
+                                || baseName.indexOf('\0') >= 0) {
+                            setErr(out, "invalid_jna_jar", "unsafe jnidispatch filename: " + name);
+                            return;
+                        }
+                        nativeFileName = baseName;
+                        String normEntry = name.replace('\\', '/');
+                        if (detectedPlatform.length() == 0 && normEntry.startsWith("com/sun/jna/")) {
+                            String rest = normEntry.substring("com/sun/jna/".length());
                             int s2 = rest.indexOf('/');
                             if (s2 > 0) detectedPlatform = rest.substring(0, s2);
                         }
@@ -381,8 +492,12 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
 
         File dir = new File(stagingDir, "noone-jna-" + hostId + "-" + randomHex(3));
         if (!dir.mkdirs() && !dir.isDirectory()) {
-            setErr(out, "staging_not_writable", "cannot create JNA extract dir: " + dir.getAbsolutePath());
+            setErr(out, "staging_not_writable", "cannot create JNA extract dir: " + dir.getPath());
             return;
+        }
+        String canonExtract = canonicalizePath(dir.getPath());
+        if (canonExtract != null) {
+            dir = new File(canonExtract);
         }
         File nativeFile = new File(dir, nativeFileName);
         FileOutputStream fos = new FileOutputStream(nativeFile);
@@ -391,7 +506,6 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         } finally {
             fos.close();
         }
-        // Make readable/executable on Unix (best-effort reflection for Java 5 compat)
         try {
             Method m = File.class.getMethod("setExecutable", new Class[]{Boolean.TYPE, Boolean.TYPE});
             m.invoke(nativeFile, new Object[]{Boolean.TRUE, Boolean.TRUE});
@@ -406,8 +520,8 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         String prevTmpDir = System.getProperty("jna.tmpdir");
         String prevNoUnpack = System.getProperty("jna.nounpack");
         try {
-            System.setProperty("jna.boot.library.path", dir.getAbsolutePath());
-            System.setProperty("jna.tmpdir", dir.getAbsolutePath());
+            System.setProperty("jna.boot.library.path", dir.getPath());
+            System.setProperty("jna.tmpdir", dir.getPath());
             System.setProperty("jna.nounpack", "true");
 
             Class nCls = Class.forName("com.sun.jna.Native", true, loader);
@@ -417,9 +531,20 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             Class mCls = Class.forName("com.sun.jna.Memory", true, loader);
             Class wCls = Class.forName("com.sun.jna.WString", true, loader);
 
-            // Force jnidispatch load right now to verify noexec/architecture compatibility
             Method getPtrSize = nCls.getMethod("getNativeSize", new Class[]{Class.class});
-            getPtrSize.invoke(null, new Object[]{pCls});
+            Object ptrSizeObj = getPtrSize.invoke(null, new Object[]{pCls});
+            int detectedPtrSize = (ptrSizeObj instanceof Number) ? ((Number) ptrSizeObj).intValue() : 8;
+            if (detectedPtrSize != 4 && detectedPtrSize != 8) {
+                try {
+                    int ps = nCls.getField("POINTER_SIZE").getInt(null);
+                    if (ps == 4 || ps == 8) detectedPtrSize = ps;
+                } catch (Throwable ignored) {}
+            }
+            int detectedWcharSize = 2;
+            try {
+                int ws = nCls.getField("WCHAR_SIZE").getInt(null);
+                if (ws == 2 || ws == 4) detectedWcharSize = ws;
+            } catch (Throwable ignored) {}
 
             String ver = "5.13.0";
             try {
@@ -435,8 +560,10 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             this.clsPointer = pCls;
             this.clsMemory = mCls;
             this.clsWString = wCls;
+            this.pointerSize = detectedPtrSize;
+            this.wcharSize = detectedWcharSize;
             this.extractDir = dir;
-            this.stagingDirPath = stagingDir.getAbsolutePath();
+            this.stagingDirPath = stagingDir.getPath();
             this.platformId = detectedPlatform;
             this.jnaVersion = ver;
             this.installed = true;
@@ -545,23 +672,49 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
     private void handleLoadLibrary(Map args, Map out) throws Exception {
         String libSpec = argString(args, "library", "").trim();
         if (libSpec.length() == 0) libSpec = argString(args, "name", "").trim();
-        if (libSpec.length() == 0) {
-            setErr(out, "invalid_argument", "library name or path is required");
+        if (libSpec.length() == 0 || libSpec.indexOf('\0') >= 0) {
+            setErr(out, "invalid_argument", "valid library name or path is required");
             return;
         }
+        String allowedRootsRaw = extractAllowedRoots(args);
+        boolean restricted = hasAllowedRoots(allowedRootsRaw);
+        boolean hasPathChars = libSpec.indexOf('/') >= 0
+                || libSpec.indexOf('\\') >= 0
+                || libSpec.indexOf(':') >= 0
+                || libSpec.indexOf("..") >= 0;
+        String lowerLib = libSpec.toLowerCase(Locale.ENGLISH);
+        boolean hasExplicitExt = lowerLib.endsWith(".dll") || lowerLib.endsWith(".so") || lowerLib.endsWith(".dylib");
+        String effectiveSpec = libSpec;
+        if (restricted && (hasPathChars || hasExplicitExt)) {
+            String canonLib = canonicalizeWithinAllowedRoots(libSpec, allowedRootsRaw);
+            if (canonLib == null) {
+                setErr(out, "path_not_allowed", "library path outside allowed_roots: " + libSpec);
+                return;
+            }
+            effectiveSpec = canonLib;
+        } else if (hasPathChars) {
+            String canonLib = canonicalizePath(libSpec);
+            if (canonLib != null) {
+                effectiveSpec = canonLib;
+            }
+        }
+
         Object nl;
-        if ("process".equalsIgnoreCase(libSpec) || "__process__".equalsIgnoreCase(libSpec)) {
+        if ("process".equalsIgnoreCase(effectiveSpec) || "__process__".equalsIgnoreCase(effectiveSpec)) {
             Method gp = clsNativeLibrary.getMethod("getProcess", new Class[0]);
             nl = gp.invoke(null, new Object[0]);
         } else {
             Method gi = clsNativeLibrary.getMethod("getInstance", new Class[]{String.class});
-            nl = gi.invoke(null, new Object[]{libSpec});
+            nl = gi.invoke(null, new Object[]{effectiveSpec});
         }
         String libId = "lib_" + randomHex(8);
-        String resolvedName = libSpec;
+        String resolvedName = effectiveSpec;
         try {
             Object f = clsNativeLibrary.getMethod("getFile", new Class[0]).invoke(nl, new Object[0]);
-            if (f instanceof File) resolvedName = ((File) f).getAbsolutePath();
+            if (f instanceof File) {
+                String c = canonicalizePath(((File) f).getPath());
+                resolvedName = c != null ? c : ((File) f).getAbsolutePath();
+            }
         } catch (Throwable ignored) {}
         synchronized (this) {
             libs.put(libId, nl);
@@ -586,7 +739,13 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             setErr(out, "handle_not_found", "library handle not found: " + libId);
             return;
         }
-        int callFlags = parseInt(argString(args, "call_flags", "0"), 0);
+        String rawFlags = argString(args, "call_flags", "0").trim();
+        BigInteger flagsBi = parseCheckedBigInt(rawFlags.length() == 0 ? "0" : rawFlags, BI_INT32_MIN, BI_INT32_MAX);
+        if (flagsBi == null) {
+            setErr(out, "invalid_argument", "invalid call_flags: " + rawFlags);
+            return;
+        }
+        int callFlags = flagsBi.intValue();
         Object fn;
         if (callFlags != 0) {
             Method gf = clsNativeLibrary.getMethod("getFunction", new Class[]{String.class, Integer.TYPE});
@@ -668,12 +827,15 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             long uval = val & 0xFFFFFFFFL;
             resultStr = String.valueOf(uval);
             resultHex = "0x" + Long.toHexString(uval);
-        } else if ("int64".equals(retType) || "long".equals(retType) || "uint64".equals(retType)) {
+        } else if ("int64".equals(retType) || "long".equals(retType)) {
             long val = ((Long) clsFunction.getMethod("invokeLong", new Class[]{Object[].class}).invoke(fn, new Object[]{jnaArgs})).longValue();
             resultStr = String.valueOf(val);
             resultHex = "0x" + Long.toHexString(val);
+        } else if ("uint64".equals(retType)) {
+            long val = ((Long) clsFunction.getMethod("invokeLong", new Class[]{Object[].class}).invoke(fn, new Object[]{jnaArgs})).longValue();
+            resultStr = val >= 0L ? String.valueOf(val) : BigInteger.valueOf(val).add(BI_TWO_POW_64).toString();
+            resultHex = "0x" + Long.toHexString(val);
         } else if ("float".equals(retType)) {
-            // Serialize as String only (NTLV does not support Float/Double)!
             float val = ((Float) clsFunction.getMethod("invokeFloat", new Class[]{Object[].class}).invoke(fn, new Object[]{jnaArgs})).floatValue();
             resultStr = Float.toString(val);
             resultHex = "0x" + Integer.toHexString(Float.floatToRawIntBits(val));
@@ -696,8 +858,14 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             resultStr = "0x" + Long.toHexString(addr);
             resultHex = resultStr;
         } else if ("bytes".equals(retType)) {
+            String rawRetLen = argString(args, "return_length", "0").trim();
+            BigInteger retLenBi = parseCheckedBigInt(rawRetLen.length() == 0 ? "0" : rawRetLen, BI_ZERO, BI_INT32_MAX);
+            if (retLenBi == null) {
+                setErr(out, "invalid_argument", "invalid return_length: " + rawRetLen);
+                return;
+            }
+            int retLen = retLenBi.intValue();
             Object p = clsFunction.getMethod("invokePointer", new Class[]{Object[].class}).invoke(fn, new Object[]{jnaArgs});
-            int retLen = parseInt(argString(args, "return_length", "0"), 0);
             if (p != null && retLen > 0) {
                 int capped = Math.min(retLen, MAX_MEMORY_READ_BYTES);
                 byte[] buf = (byte[]) clsPointer.getMethod("getByteArray", new Class[]{Long.TYPE, Integer.TYPE}).invoke(p, new Object[]{new Long(0L), new Integer(capped)});
@@ -730,20 +898,73 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
     private Object convertJnaArg(String type, Object val, Map out) throws Exception {
         String s = val == null ? "" : (val instanceof byte[] ? new String((byte[]) val, "UTF-8") : String.valueOf(val));
         if ("null".equals(type)) return null;
-        if ("int8".equals(type) || "uint8".equals(type) || "byte".equals(type)) return new Byte((byte) parseLong(s, 0L));
-        if ("int16".equals(type) || "uint16".equals(type) || "short".equals(type)) return new Short((short) parseLong(s, 0L));
-        if ("int32".equals(type) || "int".equals(type) || "uint32".equals(type)) return new Integer((int) parseLong(s, 0L));
-        if ("int64".equals(type) || "long".equals(type) || "uint64".equals(type)) return new Long(parseLong(s, 0L));
-        if ("float".equals(type)) return Float.valueOf(s.trim());
-        if ("double".equals(type)) return Double.valueOf(s.trim());
-        if ("bool".equals(type) || "boolean".equals(type)) return new Integer(isTrue(s) ? 1 : 0);
+        if ("int8".equals(type) || "byte".equals(type)) {
+            BigInteger bi = parseCheckedBigInt(s, BI_INT8_MIN, BI_INT8_MAX);
+            if (bi == null) { setErr(out, "invalid_argument", "invalid int8 value: " + s); return null; }
+            return new Byte((byte) bi.intValue());
+        }
+        if ("uint8".equals(type)) {
+            BigInteger bi = parseCheckedBigInt(s, BI_ZERO, BI_UINT8_MAX);
+            if (bi == null) { setErr(out, "invalid_argument", "invalid uint8 value: " + s); return null; }
+            return new Byte((byte) bi.intValue());
+        }
+        if ("int16".equals(type) || "short".equals(type)) {
+            BigInteger bi = parseCheckedBigInt(s, BI_INT16_MIN, BI_INT16_MAX);
+            if (bi == null) { setErr(out, "invalid_argument", "invalid int16 value: " + s); return null; }
+            return new Short((short) bi.intValue());
+        }
+        if ("uint16".equals(type)) {
+            BigInteger bi = parseCheckedBigInt(s, BI_ZERO, BI_UINT16_MAX);
+            if (bi == null) { setErr(out, "invalid_argument", "invalid uint16 value: " + s); return null; }
+            return new Short((short) bi.intValue());
+        }
+        if ("int32".equals(type) || "int".equals(type)) {
+            BigInteger bi = parseCheckedBigInt(s, BI_INT32_MIN, BI_INT32_MAX);
+            if (bi == null) { setErr(out, "invalid_argument", "invalid int32 value: " + s); return null; }
+            return new Integer(bi.intValue());
+        }
+        if ("uint32".equals(type)) {
+            BigInteger bi = parseCheckedBigInt(s, BI_ZERO, BI_UINT32_MAX);
+            if (bi == null) { setErr(out, "invalid_argument", "invalid uint32 value: " + s); return null; }
+            return new Integer((int) bi.longValue());
+        }
+        if ("int64".equals(type) || "long".equals(type)) {
+            BigInteger bi = parseCheckedBigInt(s, BI_INT64_MIN, BI_INT64_MAX);
+            if (bi == null) { setErr(out, "invalid_argument", "invalid int64 value: " + s); return null; }
+            return new Long(bi.longValue());
+        }
+        if ("uint64".equals(type)) {
+            BigInteger bi = parseCheckedBigInt(s, BI_ZERO, BI_UINT64_MAX);
+            if (bi == null) { setErr(out, "invalid_argument", "invalid uint64 value: " + s); return null; }
+            return new Long(bi.longValue());
+        }
+        if ("float".equals(type)) {
+            String tf = s.trim();
+            if (tf.length() == 0) { setErr(out, "invalid_argument", "invalid float value"); return null; }
+            try { return Float.valueOf(tf); }
+            catch (NumberFormatException nfe) { setErr(out, "invalid_argument", "invalid float value: " + s); return null; }
+        }
+        if ("double".equals(type)) {
+            String td = s.trim();
+            if (td.length() == 0) { setErr(out, "invalid_argument", "invalid double value"); return null; }
+            try { return Double.valueOf(td); }
+            catch (NumberFormatException nfe) { setErr(out, "invalid_argument", "invalid double value: " + s); return null; }
+        }
+        if ("bool".equals(type) || "boolean".equals(type)) {
+            String tb = s.trim();
+            if ("1".equals(tb) || "true".equalsIgnoreCase(tb) || "yes".equalsIgnoreCase(tb)) return new Integer(1);
+            if ("0".equals(tb) || "false".equalsIgnoreCase(tb) || "no".equalsIgnoreCase(tb)) return new Integer(0);
+            setErr(out, "invalid_argument", "invalid boolean value: " + s);
+            return null;
+        }
         if ("string".equals(type)) return s;
         if ("wide_string".equals(type)) {
             return clsWString.getConstructor(new Class[]{String.class}).newInstance(new Object[]{s});
         }
         if ("bytes".equals(type)) {
             if (val instanceof byte[]) return val;
-            return decodeBytesFlexible(s);
+            byte[] decoded = decodeBytesChecked(s, out);
+            return decoded;
         }
         if ("pointer".equals(type)) {
             String trimmed = s.trim();
@@ -759,8 +980,12 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
                 }
                 return rec[0];
             }
-            long addr = parseLong(trimmed, 0L);
-            return clsPointer.getConstructor(new Class[]{Long.TYPE}).newInstance(new Object[]{new Long(addr)});
+            BigInteger addrBi = parseCheckedBigInt(trimmed, BI_ONE, BI_UINT64_MAX);
+            if (addrBi == null) {
+                setErr(out, "invalid_argument", "invalid pointer address: " + trimmed);
+                return null;
+            }
+            return clsPointer.getConstructor(new Class[]{Long.TYPE}).newInstance(new Object[]{new Long(addrBi.longValue())});
         }
         setErr(out, "invalid_argument", "unsupported native arg type: " + type);
         return null;
@@ -770,44 +995,75 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
 
     private void handleAlloc(Map args, Map out, boolean isString) throws Exception {
         long size;
-        byte[] initBytes = null;
+        byte[] initUtf8 = null;
         boolean wide = isTrue(argString(args, "wide", "0"));
         String initStr = argString(args, "value", "");
+        int ws = this.wcharSize == 4 ? 4 : 2;
         if (isString) {
-            byte[] encoded = wide ? initStr.getBytes("UTF-16LE") : utf8Bytes(initStr);
-            int nullBytes = wide ? 2 : 1;
-            size = encoded.length + nullBytes;
-            initBytes = new byte[(int) size];
-            System.arraycopy(encoded, 0, initBytes, 0, encoded.length);
+            if (wide) {
+                size = ((long) initStr.length() + 1L) * (long) ws;
+            } else {
+                initUtf8 = utf8Bytes(initStr);
+                size = (long) initUtf8.length + 1L;
+            }
         } else {
-            size = parseLong(argString(args, "size", "0"), 0L);
-            if (size <= 0L) {
-                setErr(out, "invalid_argument", "alloc size must be > 0");
+            BigInteger sizeBi = parseCheckedBigInt(argString(args, "size", ""), BI_ONE, BI_INT64_MAX);
+            if (sizeBi == null) {
+                setErr(out, "invalid_argument", "alloc size must be a positive integer");
                 return;
             }
+            size = sizeBi.longValue();
         }
         if (size > MAX_SINGLE_ALLOC_BYTES) {
             setErr(out, "allocation_limit_exceeded", "single allocation " + size + " exceeds 16 MiB limit");
             return;
         }
         synchronized (this) {
-            if (totalAllocated + size > MAX_TOTAL_ALLOC_BYTES) {
+            if (!installed) {
+                setErr(out, "jna_not_installed", "JNA runtime is not installed");
+                return;
+            }
+            if (size > MAX_TOTAL_ALLOC_BYTES - totalAllocated) {
                 setErr(out, "allocation_limit_exceeded", "total host allocations would exceed 64 MiB limit");
                 return;
             }
-        }
-        Constructor ctor = clsMemory.getConstructor(new Class[]{Long.TYPE});
-        Object mem = ctor.newInstance(new Object[]{new Long(size)});
-        if (initBytes != null) {
-            clsMemory.getMethod("write", new Class[]{Long.TYPE, byte[].class, Integer.TYPE, Integer.TYPE})
-                    .invoke(mem, new Object[]{new Long(0L), initBytes, new Integer(0), new Integer(initBytes.length)});
-        } else {
-            clsMemory.getMethod("clear", new Class[0]).invoke(mem, new Object[0]);
-        }
-        String id = (isString ? "str_" : "mem_") + randomHex(8);
-        synchronized (this) {
-            mems.put(id, new Object[]{mem, new Long(size), isString ? (wide ? "wide_string" : "string") : "memory"});
             totalAllocated += size;
+        }
+
+        Object mem = null;
+        boolean committed = false;
+        String id = (isString ? "str_" : "mem_") + randomHex(8);
+        try {
+            Constructor ctor = clsMemory.getConstructor(new Class[]{Long.TYPE});
+            mem = ctor.newInstance(new Object[]{new Long(size)});
+            clsMemory.getMethod("clear", new Class[0]).invoke(mem, new Object[0]);
+            if (isString) {
+                if (wide) {
+                    clsMemory.getMethod("setWideString", new Class[]{Long.TYPE, String.class})
+                            .invoke(mem, new Object[]{new Long(0L), initStr});
+                } else if (initUtf8 != null && initUtf8.length > 0) {
+                    clsMemory.getMethod("write", new Class[]{Long.TYPE, byte[].class, Integer.TYPE, Integer.TYPE})
+                            .invoke(mem, new Object[]{new Long(0L), initUtf8, new Integer(0), new Integer(initUtf8.length)});
+                }
+            }
+            synchronized (this) {
+                if (!installed) {
+                    setErr(out, "jna_not_installed", "JNA runtime uninstalled during allocation");
+                    return;
+                }
+                mems.put(id, new Object[]{mem, new Long(size), isString ? (wide ? "wide_string" : "string") : "memory"});
+                committed = true;
+            }
+        } finally {
+            if (!committed) {
+                synchronized (this) {
+                    totalAllocated -= size;
+                    if (totalAllocated < 0L) totalAllocated = 0L;
+                }
+                if (mem != null) {
+                    try { mem.getClass().getMethod("close", new Class[0]).invoke(mem, new Object[0]); } catch (Throwable ignored) {}
+                }
+            }
         }
         long addr = pointerNativeValue(mem);
         out.put("ok", "1");
@@ -817,7 +1073,7 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         out.put("address", "0x" + Long.toHexString(addr));
     }
 
-    private Object resolvePointer(Map args, Map out, long[] maxLenHolder) throws Exception {
+    private Object resolvePointer(Map args, Map out, long[] capHolder, boolean[] isHandleHolder) throws Exception {
         String id = argString(args, "mem_id", "").trim();
         if (id.length() == 0) id = argString(args, "str_id", "").trim();
         if (id.length() == 0) id = argString(args, "handle_id", "").trim();
@@ -828,33 +1084,65 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
                 setErr(out, "handle_not_found", "memory handle not found: " + id);
                 return null;
             }
-            if (maxLenHolder != null) maxLenHolder[0] = ((Long) rec[1]).longValue();
+            if (capHolder != null) capHolder[0] = ((Long) rec[1]).longValue();
+            if (isHandleHolder != null) isHandleHolder[0] = true;
             return rec[0];
         }
         String addrRaw = argString(args, "address", "").trim();
         if (addrRaw.length() > 0) {
-            long addr = parseLong(addrRaw, 0L);
-            if (addr == 0L) {
-                setErr(out, "invalid_argument", "non-zero address required");
+            BigInteger addrBi = parseCheckedBigInt(addrRaw, BI_ONE, BI_UINT64_MAX);
+            if (addrBi == null) {
+                setErr(out, "invalid_argument", "valid non-zero address required: " + addrRaw);
                 return null;
             }
-            if (maxLenHolder != null) maxLenHolder[0] = MAX_MEMORY_READ_BYTES;
-            return clsPointer.getConstructor(new Class[]{Long.TYPE}).newInstance(new Object[]{new Long(addr)});
+            if (capHolder != null) capHolder[0] = MAX_MEMORY_READ_BYTES;
+            if (isHandleHolder != null) isHandleHolder[0] = false;
+            return clsPointer.getConstructor(new Class[]{Long.TYPE}).newInstance(new Object[]{new Long(addrBi.longValue())});
         }
         setErr(out, "invalid_argument", "mem_id, str_id, or address is required");
         return null;
     }
 
     private void handleReadMemory(Map args, Map out) throws Exception {
-        long[] maxLen = new long[1];
-        Object ptr = resolvePointer(args, out, maxLen);
+        long[] capHolder = new long[1];
+        boolean[] isHandle = new boolean[1];
+        Object ptr = resolvePointer(args, out, capHolder, isHandle);
         if (ptr == null) return;
-        long offset = parseLong(argString(args, "offset", "0"), 0L);
-        int len = parseInt(argString(args, "length", String.valueOf(Math.min(maxLen[0], 256L))), 64);
-        if (len < 0) len = 0;
-        if (len > MAX_MEMORY_READ_BYTES) len = MAX_MEMORY_READ_BYTES;
-        byte[] buf = (byte[]) clsPointer.getMethod("getByteArray", new Class[]{Long.TYPE, Integer.TYPE})
-                .invoke(ptr, new Object[]{new Long(offset), new Integer(len)});
+
+        String rawOff = argString(args, "offset", "0").trim();
+        BigInteger offBi = parseCheckedBigInt(rawOff.length() == 0 ? "0" : rawOff, BI_ZERO, BI_INT64_MAX);
+        if (offBi == null) {
+            setErr(out, "invalid_argument", "invalid offset: " + rawOff);
+            return;
+        }
+        long offset = offBi.longValue();
+        long cap = capHolder[0];
+        if (isHandle[0] && (offset < 0L || offset > cap)) {
+            setErr(out, "invalid_argument", "memory read offset out of bounds (offset=" + offset + ", capacity=" + cap + ")");
+            return;
+        }
+
+        String rawLen = argString(args, "length", "").trim();
+        long len;
+        if (rawLen.length() == 0) {
+            len = isHandle[0] ? Math.min(cap - offset, 256L) : 64L;
+        } else {
+            BigInteger lenBi = parseCheckedBigInt(rawLen, BI_ZERO, BI_INT64_MAX);
+            if (lenBi == null) {
+                setErr(out, "invalid_argument", "invalid length: " + rawLen);
+                return;
+            }
+            len = lenBi.longValue();
+        }
+        if (isHandle[0] && (offset < 0L || len < 0L || offset > cap || len > cap - offset)) {
+            setErr(out, "invalid_argument", "memory read out of bounds (offset=" + offset + ", length=" + len + ", capacity=" + cap + ")");
+            return;
+        }
+        int readLen = len > (long) MAX_MEMORY_READ_BYTES ? MAX_MEMORY_READ_BYTES : (int) len;
+        byte[] buf = readLen == 0
+                ? new byte[0]
+                : (byte[]) clsPointer.getMethod("getByteArray", new Class[]{Long.TYPE, Integer.TYPE})
+                        .invoke(ptr, new Object[]{new Long(offset), new Integer(readLen)});
         out.put("ok", "1");
         out.put("length", String.valueOf(buf.length));
         out.put("hex", hexEncode(buf));
@@ -862,12 +1150,44 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
     }
 
     private void handleWriteMemory(Map args, Map out) throws Exception {
-        Object ptr = resolvePointer(args, out, null);
+        long[] capHolder = new long[1];
+        boolean[] isHandle = new boolean[1];
+        Object ptr = resolvePointer(args, out, capHolder, isHandle);
         if (ptr == null) return;
-        long offset = parseLong(argString(args, "offset", "0"), 0L);
-        byte[] data = args.get("data") instanceof byte[] ? (byte[]) args.get("data") : decodeBytesFlexible(argString(args, "hex", argString(args, "data_b64", "")));
+
+        String rawOff = argString(args, "offset", "0").trim();
+        BigInteger offBi = parseCheckedBigInt(rawOff.length() == 0 ? "0" : rawOff, BI_ZERO, BI_INT64_MAX);
+        if (offBi == null) {
+            setErr(out, "invalid_argument", "invalid offset: " + rawOff);
+            return;
+        }
+        long offset = offBi.longValue();
+
+        byte[] data;
+        if (args.get("data") instanceof byte[]) {
+            data = (byte[]) args.get("data");
+        } else {
+            String hexRaw = argString(args, "hex", "").trim();
+            String b64Raw = argString(args, "data_b64", "").trim();
+            if (hexRaw.length() > 0) {
+                data = decodeHexStrict(hexRaw, out);
+                if (data == null) return;
+            } else if (b64Raw.length() > 0) {
+                data = decodeBase64Strict(b64Raw, out);
+                if (data == null) return;
+            } else {
+                setErr(out, "invalid_argument", "data, hex, or data_b64 payload is required");
+                return;
+            }
+        }
         if (data == null || data.length == 0) {
-            setErr(out, "invalid_argument", "data bytes or hex payload required");
+            setErr(out, "invalid_argument", "non-empty data payload required");
+            return;
+        }
+        long len = (long) data.length;
+        long cap = capHolder[0];
+        if (isHandle[0] && (offset < 0L || len < 0L || offset > cap || len > cap - offset)) {
+            setErr(out, "invalid_argument", "memory write out of bounds (offset=" + offset + ", length=" + len + ", capacity=" + cap + ")");
             return;
         }
         clsPointer.getMethod("write", new Class[]{Long.TYPE, byte[].class, Integer.TYPE, Integer.TYPE})
@@ -877,30 +1197,132 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
     }
 
     private void handleReadString(Map args, Map out) throws Exception {
-        Object ptr = resolvePointer(args, out, null);
+        long[] capHolder = new long[1];
+        boolean[] isHandle = new boolean[1];
+        Object ptr = resolvePointer(args, out, capHolder, isHandle);
         if (ptr == null) return;
-        long offset = parseLong(argString(args, "offset", "0"), 0L);
+
+        String rawOff = argString(args, "offset", "0").trim();
+        BigInteger offBi = parseCheckedBigInt(rawOff.length() == 0 ? "0" : rawOff, BI_ZERO, BI_INT64_MAX);
+        if (offBi == null) {
+            setErr(out, "invalid_argument", "invalid offset: " + rawOff);
+            return;
+        }
+        long offset = offBi.longValue();
         boolean wide = isTrue(argString(args, "wide", "0"));
-        Object res;
-        if (wide) {
-            res = clsPointer.getMethod("getWideString", new Class[]{Long.TYPE}).invoke(ptr, new Object[]{new Long(offset)});
+        int ws = this.wcharSize == 4 ? 4 : 2;
+        int unit = wide ? ws : 1;
+
+        int scanLen;
+        if (isHandle[0]) {
+            long cap = capHolder[0];
+            if (offset < 0L || offset > cap || (long) unit > cap - offset) {
+                setErr(out, "invalid_argument", "read_string offset out of bounds (offset=" + offset + ", capacity=" + cap + ")");
+                return;
+            }
+            long avail = cap - offset;
+            scanLen = (int) Math.min(avail, (long) MAX_MEMORY_READ_BYTES);
         } else {
-            res = clsPointer.getMethod("getString", new Class[]{Long.TYPE, String.class}).invoke(ptr, new Object[]{new Long(offset), "UTF-8"});
+            String rawMax = argString(args, "max_bytes", "4096").trim();
+            BigInteger maxBi = parseCheckedBigInt(rawMax.length() == 0 ? "4096" : rawMax, BI_ONE, BigInteger.valueOf((long) MAX_MEMORY_READ_BYTES));
+            scanLen = maxBi != null ? maxBi.intValue() : 4096;
+        }
+
+        byte[] raw = (byte[]) clsPointer.getMethod("getByteArray", new Class[]{Long.TYPE, Integer.TYPE})
+                .invoke(ptr, new Object[]{new Long(offset), new Integer(scanLen)});
+        boolean foundNull = false;
+        String decoded;
+        if (!wide) {
+            int end = raw.length;
+            for (int i = 0; i < raw.length; i++) {
+                if (raw[i] == 0) {
+                    end = i;
+                    foundNull = true;
+                    break;
+                }
+            }
+            decoded = new String(raw, 0, end, "UTF-8");
+        } else {
+            boolean bigEndian = ByteOrder.nativeOrder().equals(ByteOrder.BIG_ENDIAN);
+            StringBuffer sb = new StringBuffer();
+            if (ws == 4) {
+                for (int i = 0; i + 4 <= raw.length; i += 4) {
+                    int cp;
+                    if (bigEndian) {
+                        cp = ((raw[i] & 0xFF) << 24)
+                                | ((raw[i + 1] & 0xFF) << 16)
+                                | ((raw[i + 2] & 0xFF) << 8)
+                                | (raw[i + 3] & 0xFF);
+                    } else {
+                        cp = (raw[i] & 0xFF)
+                                | ((raw[i + 1] & 0xFF) << 8)
+                                | ((raw[i + 2] & 0xFF) << 16)
+                                | ((raw[i + 3] & 0xFF) << 24);
+                    }
+                    if (cp == 0) {
+                        foundNull = true;
+                        break;
+                    }
+                    if (cp >= 0 && cp <= 0x10FFFF) {
+                        sb.append(Character.toChars(cp));
+                    } else {
+                        sb.append('\uFFFD');
+                    }
+                }
+            } else {
+                for (int i = 0; i + 2 <= raw.length; i += 2) {
+                    int cu;
+                    if (bigEndian) {
+                        cu = ((raw[i] & 0xFF) << 8) | (raw[i + 1] & 0xFF);
+                    } else {
+                        cu = (raw[i] & 0xFF) | ((raw[i + 1] & 0xFF) << 8);
+                    }
+                    if (cu == 0) {
+                        foundNull = true;
+                        break;
+                    }
+                    sb.append((char) cu);
+                }
+            }
+            decoded = sb.toString();
         }
         out.put("ok", "1");
-        out.put("value", res == null ? "" : String.valueOf(res));
+        out.put("value", decoded);
+        out.put("terminated", foundNull ? "1" : "0");
     }
 
     private void handleWriteString(Map args, Map out) throws Exception {
-        Object ptr = resolvePointer(args, out, null);
+        long[] capHolder = new long[1];
+        boolean[] isHandle = new boolean[1];
+        Object ptr = resolvePointer(args, out, capHolder, isHandle);
         if (ptr == null) return;
-        long offset = parseLong(argString(args, "offset", "0"), 0L);
+
+        String rawOff = argString(args, "offset", "0").trim();
+        BigInteger offBi = parseCheckedBigInt(rawOff.length() == 0 ? "0" : rawOff, BI_ZERO, BI_INT64_MAX);
+        if (offBi == null) {
+            setErr(out, "invalid_argument", "invalid offset: " + rawOff);
+            return;
+        }
+        long offset = offBi.longValue();
         boolean wide = isTrue(argString(args, "wide", "0"));
         String val = argString(args, "value", "");
+        int ws = this.wcharSize == 4 ? 4 : 2;
+        byte[] utf8 = wide ? null : utf8Bytes(val);
+        long needed = wide ? (((long) val.length() + 1L) * (long) ws) : ((long) utf8.length + 1L);
+
+        long cap = capHolder[0];
+        if (isHandle[0] && (offset < 0L || needed < 0L || offset > cap || needed > cap - offset)) {
+            setErr(out, "invalid_argument", "write_string out of bounds (offset=" + offset + ", needed=" + needed + ", capacity=" + cap + ")");
+            return;
+        }
         if (wide) {
-            clsPointer.getMethod("setWideString", new Class[]{Long.TYPE, String.class}).invoke(ptr, new Object[]{new Long(offset), val});
+            clsPointer.getMethod("setWideString", new Class[]{Long.TYPE, String.class})
+                    .invoke(ptr, new Object[]{new Long(offset), val});
         } else {
-            clsPointer.getMethod("setString", new Class[]{Long.TYPE, String.class, String.class}).invoke(ptr, new Object[]{new Long(offset), val, "UTF-8"});
+            byte[] withNull = new byte[utf8.length + 1];
+            System.arraycopy(utf8, 0, withNull, 0, utf8.length);
+            clsPointer.getMethod("write", new Class[]{Long.TYPE, byte[].class, Integer.TYPE, Integer.TYPE})
+                    .invoke(ptr, new Object[]{new Long(offset), withNull, new Integer(0), new Integer(withNull.length)});
         }
         out.put("ok", "1");
         out.put("value", val);
@@ -992,17 +1414,28 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
 
     // ==================== Phase 4b optional in-process shellcode ====================
 
+    private static Object sizeArg(long v, int ptrSize) {
+        return ptrSize == 4 ? (Object) new Integer((int) v) : (Object) new Long(v);
+    }
+
     private void handleInProcessShellcode(Map args, Map out) throws Exception {
         byte[] payload = args.get("payload") instanceof byte[] ? (byte[]) args.get("payload") : null;
         if (payload == null || payload.length == 0) {
             setErr(out, "invalid_argument", "shellcode payload bytes required");
             return;
         }
-        int entryOffset = parseInt(argString(args, "entry_offset", "0"), 0);
+        String rawEntry = argString(args, "entry_offset", "0").trim();
+        BigInteger entryBi = parseCheckedBigInt(rawEntry.length() == 0 ? "0" : rawEntry, BI_ZERO, BI_INT32_MAX);
+        if (entryBi == null) {
+            setErr(out, "invalid_argument", "invalid entry_offset: " + rawEntry);
+            return;
+        }
+        int entryOffset = entryBi.intValue();
         if (entryOffset < 0 || entryOffset >= payload.length) {
             setErr(out, "invalid_argument", "entry_offset out of bounds");
             return;
         }
+        int ptrSize = this.pointerSize == 4 ? 4 : 8;
         String normOs = normalizeOs(System.getProperty("os.name", ""));
         Method getInst = clsNativeLibrary.getMethod("getInstance", new Class[]{String.class});
         Method getFunc = clsNativeLibrary.getMethod("getFunction", new Class[]{String.class});
@@ -1015,37 +1448,62 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         Method shareM = clsPointer.getMethod("share", new Class[]{Long.TYPE});
 
         if ("windows".equals(normOs)) {
-            Object k32 = getInst.invoke(null, new Object[]{"kernel32"});
+            Object k32;
+            if (ptrSize == 4 && jnaLoader != null) {
+                Map opts = new LinkedHashMap();
+                try {
+                    Class libCls = Class.forName("com.sun.jna.Library", true, jnaLoader);
+                    Class stdCls = Class.forName("com.sun.jna.win32.StdCallLibrary", true, jnaLoader);
+                    opts.put(libCls.getField("OPTION_CALLING_CONVENTION").get(null),
+                            stdCls.getField("STDCALL_CONVENTION").get(null));
+                    opts.put(libCls.getField("OPTION_FUNCTION_MAPPER").get(null),
+                            stdCls.getField("FUNCTION_MAPPER").get(null));
+                } catch (Throwable ignored) {}
+                Method getInstOpts = clsNativeLibrary.getMethod("getInstance", new Class[]{String.class, Map.class});
+                k32 = getInstOpts.invoke(null, new Object[]{"kernel32", opts});
+            } else {
+                k32 = getInst.invoke(null, new Object[]{"kernel32"});
+            }
             Object vAlloc = getFunc.invoke(k32, new Object[]{"VirtualAlloc"});
             Object vProt = getFunc.invoke(k32, new Object[]{"VirtualProtect"});
             Object vFree = getFunc.invoke(k32, new Object[]{"VirtualFree"});
             Object fCache = getFunc.invoke(k32, new Object[]{"FlushInstructionCache"});
             Object curProc = getFunc.invoke(k32, new Object[]{"GetCurrentProcess"});
-            Object mem = invokePtr.invoke(vAlloc, new Object[]{new Object[]{null, new Long(payload.length), new Integer(0x3000), new Integer(0x04)}});
+            Object mem = invokePtr.invoke(vAlloc, new Object[]{new Object[]{null, sizeArg((long) payload.length, ptrSize), new Integer(0x3000), new Integer(0x04)}});
             if (mem == null || pointerNativeValue(mem) == 0L) {
                 setErr(out, "mem_protect_failed", "VirtualAlloc RW failed");
                 return;
             }
+            Object oldProt = null;
             try {
                 writeM.invoke(mem, new Object[]{new Long(0L), payload, new Integer(0), new Integer(payload.length)});
                 Object procH = invokePtr.invoke(curProc, new Object[]{new Object[0]});
-                invokeInt.invoke(fCache, new Object[]{new Object[]{procH, mem, new Long(payload.length)}});
-                Object oldProt = clsMemory.getConstructor(new Class[]{Long.TYPE}).newInstance(new Object[]{new Long(4L)});
-                invokeInt.invoke(vProt, new Object[]{new Object[]{mem, new Long(payload.length), new Integer(0x20), oldProt}});
+                invokeInt.invoke(fCache, new Object[]{new Object[]{procH, mem, sizeArg((long) payload.length, ptrSize)}});
+                oldProt = clsMemory.getConstructor(new Class[]{Long.TYPE}).newInstance(new Object[]{new Long(4L)});
+                int vpOk = ((Integer) invokeInt.invoke(vProt, new Object[]{new Object[]{mem, sizeArg((long) payload.length, ptrSize), new Integer(0x20), oldProt}})).intValue();
+                if (vpOk == 0) {
+                    setErr(out, "mem_protect_failed", "VirtualProtect RX failed");
+                    return;
+                }
                 Object entryPtr = shareM.invoke(mem, new Object[]{new Long(entryOffset)});
                 Object scFn = getFnPtr.invoke(null, new Object[]{entryPtr});
-                long rc = ((Long) invokeLong.invoke(scFn, new Object[]{new Object[]{null, new Long(0L)}})).longValue();
+                long rc = ptrSize == 4
+                        ? (long) ((Integer) invokeInt.invoke(scFn, new Object[]{new Object[]{null, sizeArg(0L, ptrSize)}})).intValue()
+                        : ((Long) invokeLong.invoke(scFn, new Object[]{new Object[]{null, sizeArg(0L, ptrSize)}})).longValue();
                 out.put("ok", "1");
                 out.put("execution_mode", "in_process");
                 out.put("exit_code", String.valueOf((int) (rc & 0xFFL)));
                 out.put("return_value", String.valueOf(rc));
             } finally {
-                invokeInt.invoke(vFree, new Object[]{new Object[]{mem, new Long(0L), new Integer(0x8000)}});
+                if (oldProt != null) {
+                    try { oldProt.getClass().getMethod("close", new Class[0]).invoke(oldProt, new Object[0]); } catch (Throwable ignored) {}
+                }
+                try { invokeInt.invoke(vFree, new Object[]{new Object[]{mem, sizeArg(0L, ptrSize), new Integer(0x8000)}}); } catch (Throwable ignored) {}
             }
             return;
         }
 
-        // POSIX (Linux / macOS)
+        // POSIX (Linux / macOS): standard W^X mmap(RW) + mprotect(RX) only (no JNI-unsafe MAP_JIT toggle)
         Object libc = getInst.invoke(null, new Object[]{"c"});
         Object mmapFn = getFunc.invoke(libc, new Object[]{"mmap"});
         Object mprotFn = getFunc.invoke(libc, new Object[]{"mprotect"});
@@ -1053,106 +1511,390 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         long pageSize = 16384L;
         long allocLen = ((payload.length + pageSize - 1L) / pageSize) * pageSize;
         boolean isMac = "darwin".equals(normOs);
-        String osArch = System.getProperty("os.arch", "").toLowerCase();
-        boolean macArm64 = isMac && ("aarch64".equals(osArch) || "arm64".equals(osArch));
         int mapFlags = isMac ? 0x1002 : 0x22;
-        Object mem = null;
-        long addr = -1L;
-        boolean usedJit = false;
-        boolean writtenAndProtected = false;
-
-        if (macArm64) {
-            mem = invokePtr.invoke(mmapFn, new Object[]{new Object[]{null, new Long(allocLen), new Integer(3), new Integer(mapFlags), new Integer(-1), new Long(0L)}});
-            addr = mem == null ? -1L : pointerNativeValue(mem);
-            boolean mapped = !(addr == -1L || addr == 0L);
-            boolean rxOk = false;
-            if (mapped) {
-                try {
-                    writeM.invoke(mem, new Object[]{new Long(0L), payload, new Integer(0), new Integer(payload.length)});
-                    try {
-                        Object ic = getFunc.invoke(libc, new Object[]{"sys_icache_invalidate"});
-                        invokeVoid.invoke(ic, new Object[]{new Object[]{mem, new Long(payload.length)}});
-                    } catch (Throwable ignored) {}
-                    int prc = ((Integer) invokeInt.invoke(mprotFn, new Object[]{new Object[]{mem, new Long(allocLen), new Integer(5)}})).intValue();
-                    rxOk = (prc == 0);
-                } catch (Throwable ignored) {
-                    rxOk = false;
-                }
-            }
-            if (rxOk) {
-                writtenAndProtected = true;
-            } else {
-                if (mapped) {
-                    try { invokeInt.invoke(munmapFn, new Object[]{new Object[]{mem, new Long(allocLen)}}); } catch (Throwable ignored) {}
-                }
-                mem = invokePtr.invoke(mmapFn, new Object[]{new Object[]{null, new Long(allocLen), new Integer(7), new Integer(0x1802), new Integer(-1), new Long(0L)}});
-                addr = mem == null ? -1L : pointerNativeValue(mem);
-                if (addr == -1L || addr == 0L) {
-                    setErr(out, "mem_protect_failed", "mmap/mprotect RX and MAP_JIT fallback failed");
-                    return;
-                }
-                usedJit = true;
-            }
-        } else {
-            mem = invokePtr.invoke(mmapFn, new Object[]{new Object[]{null, new Long(allocLen), new Integer(3), new Integer(mapFlags), new Integer(-1), new Long(0L)}});
-            addr = mem == null ? -1L : pointerNativeValue(mem);
-            if (addr == -1L || addr == 0L) {
-                setErr(out, "mem_protect_failed", "mmap RW failed");
-                return;
-            }
+        Object mem = invokePtr.invoke(mmapFn, new Object[]{new Object[]{
+            null,
+            sizeArg(allocLen, ptrSize),
+            new Integer(3),
+            new Integer(mapFlags),
+            new Integer(-1),
+            sizeArg(0L, ptrSize)
+        }});
+        long addr = mem == null ? -1L : pointerNativeValue(mem);
+        if (addr == -1L || addr == 0L || (ptrSize == 4 && (addr & 0xFFFFFFFFL) == 0xFFFFFFFFL)) {
+            setErr(out, "mem_protect_failed", "mmap RW failed");
+            return;
         }
         try {
-            if (usedJit) {
-                Object jitProtectFn = null;
-                try { jitProtectFn = getFunc.invoke(libc, new Object[]{"pthread_jit_write_protect_np"}); } catch (Throwable ignored) {}
-                try {
-                    if (jitProtectFn != null) {
-                        try { invokeVoid.invoke(jitProtectFn, new Object[]{new Object[]{new Integer(0)}}); } catch (Throwable ignored) {}
-                    }
-                    writeM.invoke(mem, new Object[]{new Long(0L), payload, new Integer(0), new Integer(payload.length)});
+            try {
+                writeM.invoke(mem, new Object[]{new Long(0L), payload, new Integer(0), new Integer(payload.length)});
+                if (isMac) {
                     try {
                         Object ic = getFunc.invoke(libc, new Object[]{"sys_icache_invalidate"});
-                        invokeVoid.invoke(ic, new Object[]{new Object[]{mem, new Long(payload.length)}});
+                        invokeVoid.invoke(ic, new Object[]{new Object[]{mem, sizeArg((long) payload.length, ptrSize)}});
                     } catch (Throwable ignored) {}
-                    if (jitProtectFn != null) {
-                        try { invokeVoid.invoke(jitProtectFn, new Object[]{new Object[]{new Integer(1)}}); } catch (Throwable ignored) {}
-                    }
-                } catch (Throwable t) {
-                    setErr(out, "mem_protect_failed", "MAP_JIT shellcode write failed: " + String.valueOf(t.getMessage()));
+                }
+                int prc = ((Integer) invokeInt.invoke(mprotFn, new Object[]{new Object[]{mem, sizeArg(allocLen, ptrSize), new Integer(5)}})).intValue();
+                if (prc != 0) {
+                    setErr(out, "mem_protect_failed", "mprotect RX failed rc=" + prc);
                     return;
                 }
-            } else if (!writtenAndProtected) {
-                try {
-                    writeM.invoke(mem, new Object[]{new Long(0L), payload, new Integer(0), new Integer(payload.length)});
-                    if (isMac) {
-                        try {
-                            Object ic = getFunc.invoke(libc, new Object[]{"sys_icache_invalidate"});
-                            invokeVoid.invoke(ic, new Object[]{new Object[]{mem, new Long(payload.length)}});
-                        } catch (Throwable ignored) {}
-                    }
-                    int prc = ((Integer) invokeInt.invoke(mprotFn, new Object[]{new Object[]{mem, new Long(allocLen), new Integer(5)}})).intValue();
-                    if (prc != 0) {
-                        setErr(out, "mem_protect_failed", "mprotect RX failed rc=" + prc);
-                        return;
-                    }
-                } catch (Throwable t) {
-                    setErr(out, "mem_protect_failed", "shellcode memory write failed: " + String.valueOf(t.getMessage()));
-                    return;
-                }
+            } catch (Throwable t) {
+                setErr(out, "mem_protect_failed", "shellcode memory write/protect failed: " + String.valueOf(t.getMessage()));
+                return;
             }
             Object entryPtr = shareM.invoke(mem, new Object[]{new Long(entryOffset)});
             Object scFn = getFnPtr.invoke(null, new Object[]{entryPtr});
-            long rc = ((Long) invokeLong.invoke(scFn, new Object[]{new Object[]{null, new Long(0L)}})).longValue();
+            long rc = ptrSize == 4
+                    ? (long) ((Integer) invokeInt.invoke(scFn, new Object[]{new Object[]{null, sizeArg(0L, ptrSize)}})).intValue()
+                    : ((Long) invokeLong.invoke(scFn, new Object[]{new Object[]{null, sizeArg(0L, ptrSize)}})).longValue();
             out.put("ok", "1");
             out.put("execution_mode", "in_process");
             out.put("exit_code", String.valueOf((int) (rc & 0x7FL)));
             out.put("return_value", String.valueOf(rc));
         } finally {
-            try { invokeInt.invoke(munmapFn, new Object[]{new Object[]{mem, new Long(allocLen)}}); } catch (Throwable ignored) {}
+            try { invokeInt.invoke(munmapFn, new Object[]{new Object[]{mem, sizeArg(allocLen, ptrSize)}}); } catch (Throwable ignored) {}
         }
     }
 
-    // ==================== Utilities ====================
+    // ==================== Canonical Path & Allowed Roots Helpers ====================
+
+    private static File selectAllowedRootStaging(String allowedRootsRaw) {
+        if (!hasAllowedRoots(allowedRootsRaw)) return null;
+        List candidates = new ArrayList();
+        String[] lines = allowedRootsRaw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.length() == 0) continue;
+            String canon = canonicalizePath(line);
+            if (canon != null) {
+                candidates.add(new File(canon));
+            }
+        }
+        for (int i = 0; i < candidates.size(); i++) {
+            File f = (File) candidates.get(i);
+            if (f.isDirectory() && probeWritable(f)) return f;
+        }
+        if (!candidates.isEmpty()) return (File) candidates.get(0);
+        return null;
+    }
+
+    private static String extractAllowedRoots(Map args) {
+        if (args == null) return "";
+        Object v = args.get("allowed_roots");
+        if (v == null) return "";
+        if (v instanceof List) {
+            List l = (List) v;
+            StringBuffer sb = new StringBuffer();
+            for (int i = 0; i < l.size(); i++) {
+                Object item = l.get(i);
+                if (item == null) continue;
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(stringVal(item));
+            }
+            return sb.toString();
+        }
+        return stringVal(v);
+    }
+
+    private static boolean hasAllowedRoots(String allowedRootsRaw) {
+        if (allowedRootsRaw == null) return false;
+        String[] lines = allowedRootsRaw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].trim().length() > 0) return true;
+        }
+        return false;
+    }
+
+    private static boolean isExplicitAbsolutePath(String p) {
+        if (p == null) return false;
+        String s = p.trim();
+        if (s.length() == 0) return false;
+        if (s.startsWith("/") || s.startsWith("\\\\")) return true;
+        if (s.length() >= 3 && Character.isLetter(s.charAt(0)) && s.charAt(1) == ':'
+                && (s.charAt(2) == '\\' || s.charAt(2) == '/')) {
+            return true;
+        }
+        return new File(s).isAbsolute();
+    }
+
+    private static boolean nioIsSymbolicLink(File f) {
+        if (NIO_FILE_TO_PATH != null && NIO_FILES_IS_SYMLINK != null && f != null) {
+            try {
+                Object p = NIO_FILE_TO_PATH.invoke(f, new Object[0]);
+                return Boolean.TRUE.equals(NIO_FILES_IS_SYMLINK.invoke(null, new Object[]{p}));
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    private static String tryRealOrCanonicalExisting(File f) {
+        if (f == null) return null;
+        if (NIO_FILE_TO_PATH != null && NIO_PATH_TO_REAL != null) {
+            try {
+                Object p = NIO_FILE_TO_PATH.invoke(f, new Object[0]);
+                Object real = NIO_PATH_TO_REAL.invoke(p, new Object[]{NIO_EMPTY_LINK_OPTS});
+                if (real != null) return real.toString();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        if (!f.exists()) return null;
+        try {
+            return f.getCanonicalPath();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String joinAndCanonicalizeTail(String baseReal, List tail) {
+        File reb = new File(baseReal);
+        for (int i = 0; i < tail.size(); i++) {
+            reb = new File(reb, (String) tail.get(i));
+        }
+        try {
+            return reb.getCanonicalPath();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String canonicalizePath(String rawPath) {
+        if (rawPath == null) return null;
+        String trimmed = rawPath.trim();
+        if (trimmed.length() == 0 || trimmed.indexOf('\0') >= 0) return null;
+        File f = new File(trimmed).getAbsoluteFile();
+        String direct = tryRealOrCanonicalExisting(f);
+        if (direct != null) return trimTrailingPathSep(direct);
+        if (nioIsSymbolicLink(f)) return null;
+        List tail = new ArrayList();
+        File cur = f;
+        while (true) {
+            String name = cur.getName();
+            File parent = cur.getParentFile();
+            if (parent == null) {
+                try {
+                    return trimTrailingPathSep(f.getCanonicalPath());
+                } catch (Throwable t) {
+                    return null;
+                }
+            }
+            if (name != null && name.length() > 0) {
+                tail.add(0, name);
+            }
+            cur = parent;
+            String ancReal = tryRealOrCanonicalExisting(cur);
+            if (ancReal != null) {
+                String joined = joinAndCanonicalizeTail(ancReal, tail);
+                return joined != null ? trimTrailingPathSep(joined) : null;
+            }
+            if (nioIsSymbolicLink(cur)) {
+                return null;
+            }
+        }
+    }
+
+    private static String trimTrailingPathSep(String p) {
+        if (p == null || p.length() == 0) return p;
+        while (p.length() > 1 && (p.endsWith("/") || p.endsWith("\\"))) {
+            if (p.length() == 3 && Character.isLetter(p.charAt(0)) && p.charAt(1) == ':') {
+                break;
+            }
+            if (p.length() == 2 && p.charAt(0) == '\\' && p.charAt(1) == '\\') {
+                break;
+            }
+            p = p.substring(0, p.length() - 1);
+        }
+        return p;
+    }
+
+    private static boolean pathWithinRoot(String canonTarget, String canonRoot) {
+        if (canonTarget == null || canonRoot == null || canonTarget.length() == 0 || canonRoot.length() == 0) {
+            return false;
+        }
+        String t = trimTrailingPathSep(canonTarget);
+        String r = trimTrailingPathSep(canonRoot);
+        boolean isWin = (File.separatorChar == '\\');
+        String cmpT = isWin ? t.toLowerCase(Locale.ENGLISH) : t;
+        String cmpR = isWin ? r.toLowerCase(Locale.ENGLISH) : r;
+        if (cmpT.equals(cmpR)) return true;
+        String prefix = (cmpR.endsWith("/") || cmpR.endsWith("\\")) ? cmpR : (cmpR + File.separator);
+        return cmpT.startsWith(prefix);
+    }
+
+    private static String canonicalizeWithinAllowedRoots(String rawPath, String allowedRootsRaw) {
+        if (rawPath == null) return null;
+        if (hasAllowedRoots(allowedRootsRaw) && !isExplicitAbsolutePath(rawPath)) {
+            return null;
+        }
+        String canonTarget = canonicalizePath(rawPath);
+        if (canonTarget == null) return null;
+        if (!hasAllowedRoots(allowedRootsRaw)) return canonTarget;
+        String[] lines = allowedRootsRaw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.length() == 0) continue;
+            String canonRoot = canonicalizePath(line);
+            if (canonRoot == null) continue;
+            if (pathWithinRoot(canonTarget, canonRoot)) {
+                return canonTarget;
+            }
+        }
+        return null;
+    }
+
+    // ==================== Strict Numeric & Decoding Utilities ====================
+
+    private static BigInteger parseCheckedBigInt(String raw, BigInteger min, BigInteger max) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        if (s.length() == 0) return null;
+        boolean neg = false;
+        int idx = 0;
+        char first = s.charAt(0);
+        if (first == '+') {
+            idx = 1;
+        } else if (first == '-') {
+            neg = true;
+            idx = 1;
+        }
+        if (idx >= s.length()) return null;
+        int radix = 10;
+        if (idx + 2 <= s.length() && s.charAt(idx) == '0' && (s.charAt(idx + 1) == 'x' || s.charAt(idx + 1) == 'X')) {
+            radix = 16;
+            idx += 2;
+        }
+        String digits = s.substring(idx);
+        if (digits.length() == 0) return null;
+        for (int i = 0; i < digits.length(); i++) {
+            char c = digits.charAt(i);
+            if (radix == 10) {
+                if (c < '0' || c > '9') return null;
+            } else {
+                boolean hexOk = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!hexOk) return null;
+            }
+        }
+        BigInteger bi = new BigInteger(digits, radix);
+        if (neg) bi = bi.negate();
+        if (min != null && bi.compareTo(min) < 0) return null;
+        if (max != null && bi.compareTo(max) > 0) return null;
+        return bi;
+    }
+
+    private static int hexNibble(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    }
+
+    private static byte[] decodeHexStrict(String raw, Map out) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.startsWith("0x") || s.startsWith("0X")) {
+            s = s.substring(2);
+        }
+        StringBuffer compact = new StringBuffer(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+            if (hexNibble(c) < 0) {
+                setErr(out, "invalid_argument", "invalid hex character in payload");
+                return null;
+            }
+            compact.append(c);
+        }
+        if (compact.length() == 0 || (compact.length() & 1) != 0) {
+            setErr(out, "invalid_argument", "hex payload must contain an even positive number of hex digits");
+            return null;
+        }
+        byte[] res = new byte[compact.length() / 2];
+        for (int i = 0; i < res.length; i++) {
+            int hi = hexNibble(compact.charAt(i * 2));
+            int lo = hexNibble(compact.charAt(i * 2 + 1));
+            res[i] = (byte) ((hi << 4) | lo);
+        }
+        return res;
+    }
+
+    private static int base64Val(char c) {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        return -1;
+    }
+
+    private static byte[] decodeBase64Strict(String raw, Map out) {
+        String text = raw == null ? "" : raw.trim();
+        int n = text.length();
+        int sig = 0;
+        int pad = 0;
+        boolean padSeen = false;
+        for (int i = 0; i < n; i++) {
+            char c = text.charAt(i);
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+            if (c == '=') {
+                padSeen = true;
+                pad++;
+                if (pad > 2) {
+                    setErr(out, "invalid_argument", "invalid base64 padding");
+                    return null;
+                }
+                continue;
+            }
+            if (padSeen || base64Val(c) < 0) {
+                setErr(out, "invalid_argument", "invalid base64 character");
+                return null;
+            }
+            sig++;
+        }
+        if (sig == 0 || ((sig + pad) % 4) != 0 || (sig % 4) == 1) {
+            setErr(out, "invalid_argument", "invalid base64 payload");
+            return null;
+        }
+        int outLen = (sig / 4) * 3 + (sig % 4 == 2 ? 1 : (sig % 4 == 3 ? 2 : 0));
+        byte[] decoded = new byte[outLen];
+        int[] quad = new int[4];
+        int q = 0;
+        int op = 0;
+        for (int i = 0; i < n; i++) {
+            char c = text.charAt(i);
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+            if (c == '=') break;
+            quad[q++] = base64Val(c);
+            if (q == 4) {
+                decoded[op++] = (byte) ((quad[0] << 2) | (quad[1] >> 4));
+                decoded[op++] = (byte) ((quad[1] << 4) | (quad[2] >> 2));
+                decoded[op++] = (byte) ((quad[2] << 6) | quad[3]);
+                q = 0;
+            }
+        }
+        if (q == 2) {
+            decoded[op++] = (byte) ((quad[0] << 2) | (quad[1] >> 4));
+        } else if (q == 3) {
+            decoded[op++] = (byte) ((quad[0] << 2) | (quad[1] >> 4));
+            decoded[op++] = (byte) ((quad[1] << 4) | (quad[2] >> 2));
+        }
+        return decoded;
+    }
+
+    private static byte[] decodeBytesChecked(String raw, Map out) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.length() == 0) return new byte[0];
+        if (s.startsWith("0x") || s.startsWith("0X")) {
+            return decodeHexStrict(s, out);
+        }
+        boolean allHex = (s.length() & 1) == 0;
+        for (int i = 0; allHex && i < s.length(); i++) {
+            if (hexNibble(s.charAt(i)) < 0) allHex = false;
+        }
+        if (allHex) {
+            return decodeHexStrict(s, out);
+        }
+        return decodeBase64Strict(s, out);
+    }
 
     private long pointerNativeValue(Object ptr) throws Exception {
         Method m = clsPointer.getMethod("nativeValue", new Class[]{clsPointer});
@@ -1175,6 +1917,7 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
     }
 
     private static boolean probeWritable(File dir) {
+        if (dir == null || !dir.isDirectory()) return false;
         File p = null;
         try {
             p = File.createTempFile("noone-jna-probe-", ".tmp", dir);
@@ -1193,8 +1936,8 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         if (dir == null) return false;
         String os = System.getProperty("os.name", "").toLowerCase();
         if (os.indexOf("linux") < 0) return false;
-        String target;
-        try { target = dir.getCanonicalPath(); } catch (Throwable t) { target = dir.getAbsolutePath(); }
+        String target = canonicalizePath(dir.getPath());
+        if (target == null) target = dir.getAbsolutePath();
         File f = new File("/proc/self/mountinfo");
         boolean mi = true;
         if (!f.isFile() || !f.canRead()) { f = new File("/proc/mounts"); mi = false; }
@@ -1288,33 +2031,6 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         return out.toByteArray();
     }
 
-    private static byte[] decodeBytesFlexible(String raw) {
-        String s = raw == null ? "" : raw.trim();
-        if (s.length() == 0) return new byte[0];
-        String noPrefix = s.startsWith("0x") || s.startsWith("0X") ? s.substring(2) : s;
-        String compact = noPrefix.replaceAll("\\s+", "");
-        if (compact.length() % 2 == 0 && compact.matches("[0-9a-fA-F]+")) {
-            byte[] b = new byte[compact.length() / 2];
-            for (int i = 0; i < b.length; i++) {
-                b[i] = (byte) Integer.parseInt(compact.substring(i * 2, i * 2 + 2), 16);
-            }
-            return b;
-        }
-        String alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        ByteArrayOutputStream out = new ByteArrayOutputStream((compact.length() * 3) / 4);
-        int buf = 0, bits = 0;
-        for (int i = 0; i < compact.length(); i++) {
-            char c = compact.charAt(i);
-            if (c == '=') break;
-            int idx = alpha.indexOf(c);
-            if (idx < 0) continue;
-            buf = (buf << 6) | idx;
-            bits += 6;
-            if (bits >= 8) { bits -= 8; out.write((buf >>> bits) & 0xff); }
-        }
-        return out.toByteArray();
-    }
-
     private static byte[] utf8Bytes(String s) {
         try { return s.getBytes("UTF-8"); } catch (Throwable t) { return s.getBytes(); }
     }
@@ -1337,34 +2053,26 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
 
     private static int parseTargetMajor(String v) {
         int dot = v.indexOf('.');
-        return parseInt(dot > 0 ? v.substring(0, dot) : v, 52);
+        String s = dot > 0 ? v.substring(0, dot) : v;
+        try { return Integer.parseInt(s.trim()); } catch (Throwable t) { return 52; }
     }
 
     private static boolean isTrue(String s) {
         return "1".equals(s) || "true".equalsIgnoreCase(s);
     }
 
-    private static int parseInt(String s, int def) {
-        try { return Integer.parseInt(s.trim()); } catch (Throwable t) { return def; }
-    }
-
-    private static long parseLong(String s, long def) {
-        try {
-            String t = s.trim();
-            if (t.startsWith("0x") || t.startsWith("0X")) return Long.parseLong(t.substring(2), 16);
-            return Long.parseLong(t);
-        } catch (Throwable ex) {
-            return def;
+    private static String stringVal(Object v) {
+        if (v == null) return "";
+        if (v instanceof byte[]) {
+            try { return new String((byte[]) v, "UTF-8"); } catch (Throwable t) { return new String((byte[]) v); }
         }
+        return String.valueOf(v);
     }
 
     private static String argString(Map args, String key, String def) {
         Object v = args.get(key);
         if (v == null) return def;
-        if (v instanceof byte[]) {
-            try { return new String((byte[]) v, "UTF-8"); } catch (Throwable t) { return new String((byte[]) v); }
-        }
-        return String.valueOf(v);
+        return stringVal(v);
     }
 
     private static void setErr(Map out, String code, String msg) {

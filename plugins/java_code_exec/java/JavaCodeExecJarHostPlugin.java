@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -14,12 +15,12 @@ import java.lang.reflect.Modifier;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.jar.Attributes;
 import java.util.jar.Manifest;
@@ -32,17 +33,7 @@ import java.util.zip.ZipFile;
 /**
  * NoOne JAR host plugin (java.code_exec.jar.host v1.0.0) backing java.jar v1.0.0.
  *
- * Supports dual-mode JAR loading:
- * - Disk mode (<= 128 MiB): reads via ZipFile without unpacking classes; unload preserves file.
- * - Memory mode (inline <= 256 KiB or chunked upload <= 16 MiB): parses ZIP Central Directory
- *   directly from byte[] in memory (STORED/DEFLATED + CRC32 verification), zero disk artifacts.
- *
- * Supports Multi-Release JARs (META-INF/versions/<v>/), ZIP-slip/ZIP-bomb guards, parent
- * ClassLoader chains (jdk_only default, target_tccl, target_system, jar), paginated class
- * and resource browsing, reflection describe (no <clinit>), invoke, and run_main with TCCL
- * restore in finally.
- *
- * Single top-level class, Java 1.5 compatible (major 49.0), zero inner/anonymous classes.
+ * Single top-level class, Java 1.5 compatible (major 49.0), zero inner/anonymous/synthetic classes.
  */
 public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runnable {
 
@@ -50,6 +41,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     private static final int MAX_MEM_JAR_BYTES = 16 * 1024 * 1024;
     private static final int MAX_ENTRIES = 65536;
     private static final long MAX_TOTAL_UNCOMPRESSED = 512L * 1024L * 1024L;
+    private static final int MAX_SINGLE_ENTRY_UNCOMP_BYTES = 64 * 1024 * 1024;
     private static final long HIGH_VOLUME_THRESHOLD = 4L * 1024L * 1024L;
     private static final int MAX_RATIO = 100;
     private static final int MAX_PAGE_LIMIT = 500;
@@ -57,18 +49,47 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     private static final int MAX_STACK_BYTES = 64 * 1024;
     private static final int DEFAULT_TIMEOUT_MS = 10000;
     private static final int MAX_TIMEOUT_MS = 60000;
+    private static final int MAX_HUNG_THREADS = 8;
     private static final String HEX = "0123456789abcdef";
+
+    private static final Method NIO_FILE_TO_PATH;
+    private static final Method NIO_PATH_TO_REAL;
+    private static final Method NIO_FILES_IS_SYMLINK;
+    private static final Object NIO_EMPTY_LINK_OPTS;
+
+    static {
+        Method f2p = null;
+        Method p2r = null;
+        Method isSym = null;
+        Object emptyOpts = null;
+        try {
+            Class pathCls = Class.forName("java.nio.file.Path");
+            Class filesCls = Class.forName("java.nio.file.Files");
+            Class linkOptCls = Class.forName("java.nio.file.LinkOption");
+            Object opts = Array.newInstance(linkOptCls, 0);
+            f2p = File.class.getMethod("toPath", new Class[0]);
+            p2r = pathCls.getMethod("toRealPath", new Class[]{opts.getClass()});
+            isSym = filesCls.getMethod("isSymbolicLink", new Class[]{pathCls});
+            emptyOpts = opts;
+        } catch (Throwable ignored) {}
+        NIO_FILE_TO_PATH = f2p;
+        NIO_PATH_TO_REAL = p2r;
+        NIO_FILES_IS_SYMLINK = isSym;
+        NIO_EMPTY_LINK_OPTS = emptyOpts;
+    }
 
     // Dispatcher role
     private volatile Object hostRef;
+    private final Object hungLock;
+    private int hungThreads;
 
     // JAR ClassLoader role
     private final String mode;
     private final String jarId;
     private final ZipFile diskZip;
-    private final byte[] memZipBytes;
-    private final Map memEntries; // name -> int[]{compMethod, compSize, uncompSize, crc, localHeaderOffset}
-    private final Map logicalToPhysical; // logical entry path -> actual zip entry path (Multi-Release resolved)
+    private byte[] memZipBytes;
+    private final Map memEntries;
+    private final Map logicalToPhysical;
     private final List classNames;
     private final List resourceNames;
     private final String mainClass;
@@ -77,11 +98,14 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     private volatile boolean closed;
 
     // Worker role
+    private final JavaCodeExecJarHostPlugin rootOwner;
     private final JavaCodeExecJarHostPlugin workerLoader;
     private final String workerClass;
     private final String workerMethod;
     private final boolean workerIsMain;
-    private final List workerArgStrings;
+    private List workerArgStrings;
+    private boolean workerFinished;
+    private boolean countedAsHung;
     private volatile boolean workerDone;
     private volatile boolean workerOk;
     private volatile String workerErrCode;
@@ -95,6 +119,8 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
 
     public JavaCodeExecJarHostPlugin() {
         super();
+        this.hungLock = new Object();
+        this.hungThreads = 0;
         this.mode = null;
         this.jarId = null;
         this.diskZip = null;
@@ -106,6 +132,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         this.mainClass = "";
         this.multiRelease = false;
         this.jvmFeature = 8;
+        this.rootOwner = null;
         this.workerLoader = null;
         this.workerClass = null;
         this.workerMethod = null;
@@ -113,7 +140,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         this.workerArgStrings = null;
     }
 
-    private JavaCodeExecJarHostPlugin(
+    JavaCodeExecJarHostPlugin(
             ClassLoader parent,
             String mode,
             String jarId,
@@ -127,6 +154,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             boolean multiRelease,
             int jvmFeature) {
         super(parent);
+        this.hungLock = null;
         this.mode = mode;
         this.jarId = jarId;
         this.diskZip = diskZip;
@@ -138,6 +166,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         this.mainClass = mainClass == null ? "" : mainClass;
         this.multiRelease = multiRelease;
         this.jvmFeature = jvmFeature;
+        this.rootOwner = null;
         this.workerLoader = null;
         this.workerClass = null;
         this.workerMethod = null;
@@ -145,13 +174,15 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         this.workerArgStrings = null;
     }
 
-    private JavaCodeExecJarHostPlugin(
+    JavaCodeExecJarHostPlugin(
+            JavaCodeExecJarHostPlugin rootOwner,
             JavaCodeExecJarHostPlugin workerLoader,
             String workerClass,
             String workerMethod,
             boolean workerIsMain,
             List workerArgStrings) {
         super();
+        this.hungLock = null;
         this.mode = null;
         this.jarId = null;
         this.diskZip = null;
@@ -163,11 +194,23 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         this.mainClass = "";
         this.multiRelease = false;
         this.jvmFeature = 8;
+        this.rootOwner = rootOwner;
         this.workerLoader = workerLoader;
         this.workerClass = workerClass;
         this.workerMethod = workerMethod;
         this.workerIsMain = workerIsMain;
         this.workerArgStrings = workerArgStrings;
+    }
+
+    private int currentHungThreads() {
+        if (hungLock == null) return 0;
+        synchronized (hungLock) {
+            return hungThreads;
+        }
+    }
+
+    private synchronized void clearWorkerInputs() {
+        this.workerArgStrings = null;
     }
 
     public boolean equals(Object obj) {
@@ -178,6 +221,12 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         String cmd = (String) ctx[0];
         if ("host_bind".equals(cmd)) {
             if (ctx.length >= 2) this.hostRef = ctx[1];
+            return true;
+        }
+        if ("hung_threads".equals(cmd)) {
+            if (ctx.length >= 2 && ctx[1] instanceof Object[]) {
+                ((Object[]) ctx[1])[0] = Integer.valueOf(currentHungThreads());
+            }
             return true;
         }
         if ("jar_close".equals(cmd)) {
@@ -197,6 +246,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
 
     private synchronized void closeJar() {
         closed = true;
+        this.memZipBytes = null;
         if (diskZip != null) {
             try { diskZip.close(); } catch (IOException ignored) {}
         }
@@ -206,12 +256,27 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         if (logicalToPhysical != null) {
             logicalToPhysical.clear();
         }
+        if (classNames != null) {
+            classNames.clear();
+        }
+        if (resourceNames != null) {
+            resourceNames.clear();
+        }
     }
 
     protected Class findClass(String name) throws ClassNotFoundException {
         if (closed || logicalToPhysical == null) throw new ClassNotFoundException(name);
         String entryName = name.replace('.', '/') + ".class";
-        byte[] data = readLogicalEntry(entryName);
+        byte[] data;
+        try {
+            data = readLogicalEntryChecked(entryName);
+        } catch (IOException ioe) {
+            String msg = ioe.getMessage() != null ? ioe.getMessage() : "";
+            if (msg.startsWith("ZIP_BOMB:")) {
+                throw new SecurityException(msg);
+            }
+            throw new ClassNotFoundException(name, ioe);
+        }
         if (data == null) throw new ClassNotFoundException(name);
         return defineClass(name, data, 0, data.length);
     }
@@ -220,33 +285,62 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         if (name == null || closed || logicalToPhysical == null) return super.getResourceAsStream(name);
         String clean = name;
         while (clean.startsWith("/")) clean = clean.substring(1);
-        byte[] data = readLogicalEntry(clean);
-        if (data != null) return new ByteArrayInputStream(data);
+        try {
+            byte[] data = readLogicalEntryChecked(clean);
+            if (data != null) return new ByteArrayInputStream(data);
+        } catch (Throwable ignored) {}
         return super.getResourceAsStream(name);
     }
 
-    private byte[] readLogicalEntry(String logicalName) {
-        if (closed || logicalToPhysical == null) return null;
+    private synchronized String resolvePhysicalEntry(String logicalName) {
+        if (closed || logicalToPhysical == null || logicalName == null) return null;
+        return (String) logicalToPhysical.get(logicalName);
+    }
+
+    private synchronized byte[] readLogicalEntryChecked(String logicalName) throws IOException {
+        if (closed || logicalToPhysical == null || logicalName == null) return null;
         String physical = (String) logicalToPhysical.get(logicalName);
         if (physical == null) return null;
-        try {
-            if (diskZip != null) {
-                ZipEntry ze = diskZip.getEntry(physical);
-                if (ze == null) return null;
-                InputStream is = diskZip.getInputStream(ze);
-                try {
-                    return readStreamAll(is, (int) Math.min(Math.max(ze.getSize(), 64L), 32L * 1024L * 1024L));
-                } finally {
-                    is.close();
-                }
+        if (diskZip != null) {
+            ZipEntry ze = diskZip.getEntry(physical);
+            if (ze == null) return null;
+            return readZipEntryBounded(diskZip, ze);
+        }
+        byte[] snapBytes = this.memZipBytes;
+        if (memEntries != null && snapBytes != null) {
+            long[] rec = (long[]) memEntries.get(physical);
+            if (rec == null) return null;
+            try {
+                return inflateMemEntry(snapBytes, rec);
+            } catch (DataFormatException dfe) {
+                throw new IOException("corrupt deflate stream: " + dfe.getMessage());
             }
-            if (memEntries != null && memZipBytes != null) {
-                long[] rec = (long[]) memEntries.get(physical);
-                if (rec == null) return null;
-                return inflateMemEntry(memZipBytes, rec);
-            }
-        } catch (Throwable ignored) {}
+        }
         return null;
+    }
+
+    private static byte[] readZipEntryBounded(ZipFile zf, ZipEntry ze) throws IOException {
+        long declSize = ze.getSize();
+        long compSize = ze.getCompressedSize();
+        if (declSize > (long) MAX_SINGLE_ENTRY_UNCOMP_BYTES) {
+            throw new IOException("ZIP_BOMB:entry uncompressed size " + declSize + " exceeds 64 MiB limit");
+        }
+        if (declSize > HIGH_VOLUME_THRESHOLD && compSize > 0L && (declSize / compSize) > (long) MAX_RATIO) {
+            throw new IOException("ZIP_BOMB:suspicious compression ratio on entry " + ze.getName());
+        }
+        int maxBytes = declSize >= 0L ? (int) declSize : MAX_SINGLE_ENTRY_UNCOMP_BYTES;
+        int hint = declSize >= 0L ? (int) Math.min(declSize, 65536L) : 4096;
+        InputStream is = zf.getInputStream(ze);
+        byte[] data;
+        try {
+            data = readStreamAll(is, hint, maxBytes);
+        } finally {
+            is.close();
+        }
+        if ((long) data.length > HIGH_VOLUME_THRESHOLD && compSize > 0L && ((long) data.length / compSize) > (long) MAX_RATIO) {
+            throw new IOException("ZIP_BOMB:suspicious inflated compression ratio on entry " + ze.getName());
+        }
+        return data;
     }
 
     private void runExec(Map args, Map out) {
@@ -302,6 +396,11 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             }
             setErr(out, "invalid_action", "unsupported jar action: " + action);
         } catch (Throwable t) {
+            String bombMsg = findZipBombMessage(t);
+            if (bombMsg != null) {
+                setErr(out, "zip_bomb_detected", bombMsg);
+                return;
+            }
             putException(out, t);
             setErr(out, "jar_error", t.getMessage() != null ? t.getMessage() : t.getClass().getName());
         } finally {
@@ -317,20 +416,33 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             setErr(out, "invalid_argument", "valid JAR file path is required");
             return;
         }
-        File file = new File(path);
+        String allowedRootsRaw = extractAllowedRoots(args);
+        String canonPath;
+        if (hasAllowedRoots(allowedRootsRaw)) {
+            canonPath = canonicalizeWithinAllowedRoots(path, allowedRootsRaw);
+            if (canonPath == null) {
+                setErr(out, "path_not_allowed", "JAR path outside allowed_roots: " + path);
+                return;
+            }
+        } else {
+            String resolved = canonicalizePath(path);
+            canonPath = resolved != null ? resolved : new File(path).getAbsolutePath();
+        }
+
+        File file = new File(canonPath);
         if (!file.isFile()) {
-            setErr(out, "not_found", "JAR file not found: " + path);
+            setErr(out, "not_found", "JAR file not found: " + canonPath);
             return;
         }
         long size = file.length();
-        if (size <= 0 || size > MAX_DISK_JAR_BYTES) {
+        if (size <= 0L || size > MAX_DISK_JAR_BYTES) {
             setErr(out, "payload_too_large", "disk JAR size " + size + " exceeds limit " + MAX_DISK_JAR_BYTES);
             return;
         }
         String parentKind = argString(args, "parent_kind", "jdk_only").trim().toLowerCase();
         if (parentKind.length() == 0) parentKind = "jdk_only";
         String parentJarId = argString(args, "parent_jar_id", "").trim();
-        ClassLoader parent = resolveParent(host, parentKind, parentJarId, out);
+        ClassLoader parent = resolveParent(host, parentKind, parentJarId, allowedRootsRaw, out);
         if (parent == null) return;
 
         int jvmFeat = detectJvmFeatureVersion();
@@ -356,13 +468,17 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
                 if (ze.isDirectory()) continue;
                 long cSize = ze.getCompressedSize();
                 long uSize = ze.getSize();
-                if (uSize > 0) {
+                if (uSize > (long) MAX_SINGLE_ENTRY_UNCOMP_BYTES) {
+                    setErr(out, "zip_bomb_detected", "entry uncompressed size exceeds 64 MiB limit: " + name);
+                    return;
+                }
+                if (uSize > 0L) {
                     totalUncomp += uSize;
                     if (totalUncomp > MAX_TOTAL_UNCOMPRESSED) {
                         setErr(out, "zip_bomb_detected", "JAR uncompressed size exceeds limit " + MAX_TOTAL_UNCOMPRESSED);
                         return;
                     }
-                    if (uSize > HIGH_VOLUME_THRESHOLD && cSize > 0 && (uSize / cSize) > MAX_RATIO) {
+                    if (uSize > HIGH_VOLUME_THRESHOLD && cSize > 0L && (uSize / cSize) > (long) MAX_RATIO) {
                         setErr(out, "zip_bomb_detected", "suspicious compression ratio on entry: " + name);
                         return;
                     }
@@ -374,17 +490,23 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             boolean isMultiRelease = false;
             ZipEntry mfEntry = zf.getEntry("META-INF/MANIFEST.MF");
             if (mfEntry != null) {
-                InputStream mis = zf.getInputStream(mfEntry);
+                byte[] mfBytes;
                 try {
-                    Manifest mf = new Manifest(mis);
-                    Attributes attrs = mf.getMainAttributes();
-                    String mc = attrs.getValue("Main-Class");
-                    if (mc != null) manifestMain = mc.trim();
-                    String mr = attrs.getValue("Multi-Release");
-                    isMultiRelease = "true".equalsIgnoreCase(mr != null ? mr.trim() : "");
-                } finally {
-                    mis.close();
+                    mfBytes = readZipEntryBounded(zf, mfEntry);
+                } catch (IOException ioe) {
+                    String bmsg = findZipBombMessage(ioe);
+                    if (bmsg != null) {
+                        setErr(out, "zip_bomb_detected", bmsg);
+                        return;
+                    }
+                    throw ioe;
                 }
+                Manifest mf = new Manifest(new ByteArrayInputStream(mfBytes));
+                Attributes attrs = mf.getMainAttributes();
+                String mc = attrs.getValue("Main-Class");
+                if (mc != null) manifestMain = mc.trim();
+                String mr = attrs.getValue("Multi-Release");
+                isMultiRelease = "true".equalsIgnoreCase(mr != null ? mr.trim() : "");
             }
 
             Map logicalMap = new LinkedHashMap();
@@ -392,6 +514,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             List resources = new ArrayList();
             buildLogicalIndex(rawNames, isMultiRelease, jvmFeat, logicalMap, classes, resources);
 
+            long curMtime = file.lastModified();
             String sha = fileSha256Hex(file);
             String newJarId = "jar_" + randomHex(8);
             String label = argString(args, "label", "").trim();
@@ -401,14 +524,15 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
                     parent, "disk", newJarId, zf, null, null, logicalMap, classes, resources, manifestMain, isMultiRelease, jvmFeat);
             long loadedAt = System.currentTimeMillis();
             Object[] meta = new Object[]{
-                jarLoader, "disk", label, file.getAbsolutePath(), sha, String.valueOf(size),
+                jarLoader, "disk", label, canonPath, sha, String.valueOf(size),
                 String.valueOf(classes.size()), String.valueOf(resources.size()),
-                manifestMain, isMultiRelease ? "1" : "0", parentKind, parentJarId, String.valueOf(loadedAt)
+                manifestMain, isMultiRelease ? "1" : "0", parentKind, parentJarId, String.valueOf(loadedAt),
+                new Long(size), new Long(curMtime)
             };
             host.equals(new Object[]{"register_jar", newJarId, meta});
             okCommit = true;
 
-            putLoadResponse(out, newJarId, "disk", label, file.getAbsolutePath(), sha, size, classes.size(), resources.size(), manifestMain, isMultiRelease, parentKind, parentJarId, jvmFeat);
+            putLoadResponse(out, newJarId, "disk", label, canonPath, sha, size, classes.size(), resources.size(), manifestMain, isMultiRelease, parentKind, parentJarId, jvmFeat);
         } finally {
             if (!okCommit) {
                 try { zf.close(); } catch (IOException ignored) {}
@@ -419,6 +543,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     private void handleLoadMemory(Object host, Map args, Map out) throws Exception {
         byte[] jarBytes = null;
         String uploadId = argString(args, "upload_id", "").trim();
+        String allowedRootsRaw = extractAllowedRoots(args);
         if (uploadId.length() > 0) {
             Object[] holder = new Object[1];
             host.equals(new Object[]{"take_upload", uploadId, holder});
@@ -444,7 +569,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         String parentKind = argString(args, "parent_kind", "jdk_only").trim().toLowerCase();
         if (parentKind.length() == 0) parentKind = "jdk_only";
         String parentJarId = argString(args, "parent_jar_id", "").trim();
-        ClassLoader parent = resolveParent(host, parentKind, parentJarId, out);
+        ClassLoader parent = resolveParent(host, parentKind, parentJarId, allowedRootsRaw, out);
         if (parent == null) return;
 
         Map parsedEntries = parseZipCentralDirectory(jarBytes, out);
@@ -456,7 +581,17 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         boolean isMultiRelease = false;
         long[] mfRec = (long[]) parsedEntries.get("META-INF/MANIFEST.MF");
         if (mfRec != null) {
-            byte[] mfBytes = inflateMemEntry(jarBytes, mfRec);
+            byte[] mfBytes;
+            try {
+                mfBytes = inflateMemEntry(jarBytes, mfRec);
+            } catch (Exception ex) {
+                String bmsg = findZipBombMessage(ex);
+                if (bmsg != null) {
+                    setErr(out, "zip_bomb_detected", bmsg);
+                    return;
+                }
+                throw ex;
+            }
             if (mfBytes != null) {
                 Manifest mf = new Manifest(new ByteArrayInputStream(mfBytes));
                 Attributes attrs = mf.getMainAttributes();
@@ -510,7 +645,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
 
     private void handleListClasses(Object host, Map args, Map out) {
         String targetJarId = argString(args, "jar_id", "").trim();
-        JavaCodeExecJarHostPlugin jar = getJarLoader(host, targetJarId, out);
+        JavaCodeExecJarHostPlugin jar = getJarLoader(host, targetJarId, extractAllowedRoots(args), out);
         if (jar == null) return;
         int offset = Math.max(0, parseInt(argString(args, "offset", "0"), 0));
         int limit = parseInt(argString(args, "limit", "100"), 100);
@@ -519,9 +654,16 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         String query = argString(args, "query", "").trim().toLowerCase();
         boolean includeResources = isTrue(argString(args, "include_resources", "0"));
 
+        List classSnap;
+        List resSnap;
+        synchronized (jar) {
+            classSnap = jar.classNames != null ? new ArrayList(jar.classNames) : new ArrayList();
+            resSnap = jar.resourceNames != null ? new ArrayList(jar.resourceNames) : new ArrayList();
+        }
+
         List filtered = new ArrayList();
-        for (int i = 0; i < jar.classNames.size(); i++) {
-            String cn = (String) jar.classNames.get(i);
+        for (int i = 0; i < classSnap.size(); i++) {
+            String cn = (String) classSnap.get(i);
             if (query.length() == 0 || cn.toLowerCase().indexOf(query) >= 0) {
                 filtered.add(cn);
             }
@@ -542,8 +684,8 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         boolean hasMore = end < totalClasses;
         if (includeResources) {
             List filteredRes = new ArrayList();
-            for (int i = 0; i < jar.resourceNames.size(); i++) {
-                String rn = (String) jar.resourceNames.get(i);
+            for (int i = 0; i < resSnap.size(); i++) {
+                String rn = (String) resSnap.get(i);
                 if (query.length() == 0 || rn.toLowerCase().indexOf(query) >= 0) {
                     filteredRes.add(rn);
                 }
@@ -580,6 +722,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         String jarMode = meta.length > 1 ? String.valueOf(meta[1]) : "";
         String jarPath = meta.length > 3 ? String.valueOf(meta[3]) : "";
         String loadedSha = meta.length > 4 && meta[4] != null ? String.valueOf(meta[4]).trim().toLowerCase() : "";
+        String allowedRootsRaw = extractAllowedRoots(args);
         int offset = Math.max(0, parseInt(argString(args, "offset", "0"), 0));
         int maxBytes = parseInt(argString(args, "max_bytes", "262144"), 262144);
         if (maxBytes <= 0) maxBytes = 262144;
@@ -591,15 +734,19 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
                 return;
             }
             JavaCodeExecJarHostPlugin jarLoader = (JavaCodeExecJarHostPlugin) meta[0];
-            if (jarLoader.memZipBytes == null) {
+            byte[] memSnap;
+            synchronized (jarLoader) {
+                memSnap = jarLoader.memZipBytes;
+            }
+            if (memSnap == null) {
                 setErr(out, "not_found", "memory JAR bytes unavailable for " + targetJarId);
                 return;
             }
-            int total = jarLoader.memZipBytes.length;
+            int total = memSnap.length;
             if (offset > total) offset = total;
             int count = Math.min(total - offset, maxBytes);
             byte[] chunk = new byte[count];
-            if (count > 0) System.arraycopy(jarLoader.memZipBytes, offset, chunk, 0, count);
+            if (count > 0) System.arraycopy(memSnap, offset, chunk, 0, count);
             out.put("ok", "1");
             out.put("jar_id", targetJarId);
             out.put("total_bytes", String.valueOf(total));
@@ -610,20 +757,46 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             return;
         }
         if ("disk".equals(jarMode)) {
+            if (hasAllowedRoots(allowedRootsRaw)) {
+                String canonDisk = canonicalizeWithinAllowedRoots(jarPath, allowedRootsRaw);
+                if (canonDisk == null) {
+                    setErr(out, "path_not_allowed", "JAR handle path outside allowed_roots: " + targetJarId);
+                    return;
+                }
+                jarPath = canonDisk;
+            }
             File f = new File(jarPath);
             if (!f.isFile()) {
                 setErr(out, "jar_digest_mismatch", "disk JAR file missing since load: " + jarPath);
                 return;
             }
             long len = f.length();
-            if (len <= 0L || len > MAX_MEM_JAR_BYTES) {
+            long expectedLen = meta.length > 5 ? parseLongSafe(String.valueOf(meta[5]), -1L) : -1L;
+            if (expectedLen >= 0L && len != expectedLen) {
+                setErr(out, "jar_digest_mismatch", "disk JAR size changed since load (expected " + expectedLen + ", got " + len + ")");
+                return;
+            }
+            if (len <= 0L || len > (long) MAX_MEM_JAR_BYTES) {
                 setErr(out, "payload_too_large", "disk JAR exceeds 16 MiB local ECJ classpath export limit");
                 return;
             }
-            String liveSha = fileSha256Hex(f).toLowerCase();
-            if (loadedSha.length() > 0 && !loadedSha.equals(liveSha)) {
-                setErr(out, "jar_digest_mismatch", "disk JAR changed since load (expected " + loadedSha + ", got " + liveSha + ")");
-                return;
+            long curMtime = f.lastModified();
+            String effectiveSha = loadedSha;
+            synchronized (meta) {
+                long verifiedLen = (meta.length > 13 && meta[13] instanceof Long) ? ((Long) meta[13]).longValue() : -1L;
+                long verifiedMtime = (meta.length > 14 && meta[14] instanceof Long) ? ((Long) meta[14]).longValue() : -1L;
+                if (offset == 0 || len != verifiedLen || curMtime != verifiedMtime || curMtime <= 0L) {
+                    String liveSha = fileSha256Hex(f).toLowerCase();
+                    if (loadedSha.length() > 0 && !loadedSha.equals(liveSha)) {
+                        setErr(out, "jar_digest_mismatch", "disk JAR changed since load (expected " + loadedSha + ", got " + liveSha + ")");
+                        return;
+                    }
+                    effectiveSha = liveSha;
+                    if (meta.length > 14) {
+                        meta[13] = new Long(len);
+                        meta[14] = new Long(curMtime);
+                    }
+                }
             }
             int total = (int) len;
             if (offset > total) offset = total;
@@ -660,23 +833,34 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             out.put("total_bytes", String.valueOf(total));
             out.put("offset", String.valueOf(offset));
             out.put("chunk", chunk);
-            out.put("sha256", liveSha);
+            out.put("sha256", effectiveSha);
             out.put("eof", (offset + chunk.length >= total) ? "1" : "0");
             return;
         }
         setErr(out, "invalid_argument", "unsupported JAR mode: " + jarMode);
     }
 
-    private void handleDescribe(Object host, Map args, Map out) {
+    private void handleDescribe(Object host, Map args, Map out) throws IOException {
         String targetJarId = argString(args, "jar_id", "").trim();
-        JavaCodeExecJarHostPlugin jar = getJarLoader(host, targetJarId, out);
+        JavaCodeExecJarHostPlugin jar = getJarLoader(host, targetJarId, extractAllowedRoots(args), out);
         if (jar == null) return;
         String className = argString(args, "class_name", "").trim();
         String resourceName = argString(args, "resource_name", "").trim();
         if (resourceName.length() > 0 && className.length() == 0) {
             String clean = resourceName;
             while (clean.startsWith("/")) clean = clean.substring(1);
-            byte[] data = jar.readLogicalEntry(clean);
+            String physical = jar.resolvePhysicalEntry(clean);
+            byte[] data;
+            try {
+                data = jar.readLogicalEntryChecked(clean);
+            } catch (IOException ioe) {
+                String bmsg = findZipBombMessage(ioe);
+                if (bmsg != null) {
+                    setErr(out, "zip_bomb_detected", bmsg);
+                    return;
+                }
+                throw ioe;
+            }
             if (data == null) {
                 setErr(out, "not_found", "resource not found in JAR: " + resourceName);
                 return;
@@ -685,7 +869,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             out.put("jar_id", targetJarId);
             out.put("kind", "resource");
             out.put("resource_name", clean);
-            out.put("physical_entry", String.valueOf(jar.logicalToPhysical.get(clean)));
+            out.put("physical_entry", physical != null ? physical : clean);
             out.put("size_bytes", String.valueOf(data.length));
             out.put("sha256", sha256Hex(data));
             return;
@@ -695,8 +879,18 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             return;
         }
         String entryPath = className.replace('.', '/') + ".class";
-        String physical = (String) jar.logicalToPhysical.get(entryPath);
-        byte[] raw = jar.readLogicalEntry(entryPath);
+        String physical = jar.resolvePhysicalEntry(entryPath);
+        byte[] raw;
+        try {
+            raw = jar.readLogicalEntryChecked(entryPath);
+        } catch (IOException ioe) {
+            String bmsg = findZipBombMessage(ioe);
+            if (bmsg != null) {
+                setErr(out, "zip_bomb_detected", bmsg);
+                return;
+            }
+            throw ioe;
+        }
         if (raw == null || raw.length < 8) {
             setErr(out, "class_not_found", "class not found in JAR: " + className);
             return;
@@ -737,7 +931,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     private void handleInvoke(Object host, Map args, Map out, boolean isMain) {
         long started = System.currentTimeMillis();
         String targetJarId = argString(args, "jar_id", "").trim();
-        JavaCodeExecJarHostPlugin jar = getJarLoader(host, targetJarId, out);
+        JavaCodeExecJarHostPlugin jar = getJarLoader(host, targetJarId, extractAllowedRoots(args), out);
         if (jar == null) return;
         String className = argString(args, "class_name", "").trim();
         if (isMain && className.length() == 0) {
@@ -747,12 +941,19 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             setErr(out, "invalid_argument", isMain ? "class_name is required (manifest has no Main-Class)" : "class_name is required");
             return;
         }
+        synchronized (hungLock) {
+            if (hungThreads >= MAX_HUNG_THREADS) {
+                setErr(out, "too_many_active_executions",
+                        "maximum hung JAR execution threads reached (" + hungThreads + "/" + MAX_HUNG_THREADS + ")");
+                return;
+            }
+        }
         String methodName = isMain ? "main" : argString(args, "method", "run").trim();
         if (methodName.length() == 0) methodName = "run";
         List argList = extractArgList(args);
         int timeoutMs = parseTimeoutMs(argString(args, "timeout_ms", ""));
 
-        JavaCodeExecJarHostPlugin worker = new JavaCodeExecJarHostPlugin(jar, className, methodName, isMain, argList);
+        JavaCodeExecJarHostPlugin worker = new JavaCodeExecJarHostPlugin(this, jar, className, methodName, isMain, argList);
         Thread t = new Thread(worker, isMain ? "noone-jar-main" : "noone-jar-invoke");
         t.setDaemon(true);
         t.start();
@@ -760,19 +961,33 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             t.join((long) timeoutMs);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+            try { t.interrupt(); } catch (Throwable ignored) {}
+            worker.clearWorkerInputs();
             setErr(out, "execution_interrupted", "interrupted waiting for JAR invocation");
             return;
         }
+
+        boolean timedOut = false;
+        synchronized (hungLock) {
+            if (!worker.workerFinished && !worker.workerDone) {
+                timedOut = true;
+                worker.countedAsHung = true;
+                hungThreads++;
+            }
+        }
+
         out.put("duration_ms", String.valueOf(System.currentTimeMillis() - started));
         out.put("jar_id", targetJarId);
         out.put("class_name", className);
         out.put("method", methodName);
-        if (!worker.workerDone) {
+        if (timedOut) {
             try { t.interrupt(); } catch (Throwable ignored) {}
+            worker.clearWorkerInputs();
             out.put("timed_out", "1");
             setErr(out, "execution_timeout", "JAR execution timed out after " + timeoutMs + " ms (daemon thread interrupted)");
             return;
         }
+        worker.clearWorkerInputs();
         if (!worker.workerOk) {
             if (worker.workerExClass != null) out.put("exception_class", worker.workerExClass);
             if (worker.workerExMsg != null) out.put("exception_message", worker.workerExMsg);
@@ -799,14 +1014,22 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     public void run() {
         ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
         try {
+            List localArgs;
+            synchronized (this) {
+                localArgs = this.workerArgStrings;
+                this.workerArgStrings = null;
+            }
+            if (localArgs == null) localArgs = new ArrayList();
+
             if (workerIsMain) {
                 Thread.currentThread().setContextClassLoader(workerLoader);
             }
             Class cls = Class.forName(workerClass, true, workerLoader);
             if (workerIsMain) {
                 Method main = cls.getMethod("main", new Class[]{String[].class});
-                String[] arr = new String[workerArgStrings.size()];
-                for (int i = 0; i < arr.length; i++) arr[i] = stringVal(workerArgStrings.get(i));
+                String[] arr = new String[localArgs.size()];
+                for (int i = 0; i < arr.length; i++) arr[i] = stringVal(localArgs.get(i));
+                localArgs = null;
                 main.invoke(null, new Object[]{arr});
                 workerResult = "ok";
                 workerResultType = "void";
@@ -820,8 +1043,8 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
                 Method m = methods[i];
                 if (!m.getName().equals(workerMethod)) continue;
                 Class[] pts = m.getParameterTypes();
-                if (pts.length != workerArgStrings.size()) continue;
-                Object[] c = tryConvertArgs(workerArgStrings, pts);
+                if (pts.length != localArgs.size()) continue;
+                Object[] c = tryConvertArgs(localArgs, pts);
                 if (c != null) { chosen = m; converted = c; break; }
             }
             if (chosen == null) {
@@ -830,14 +1053,16 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
                     Method m = dec[i];
                     if (!m.getName().equals(workerMethod)) continue;
                     Class[] pts = m.getParameterTypes();
-                    if (pts.length != workerArgStrings.size()) continue;
-                    Object[] c = tryConvertArgs(workerArgStrings, pts);
+                    if (pts.length != localArgs.size()) continue;
+                    Object[] c = tryConvertArgs(localArgs, pts);
                     if (c != null) { m.setAccessible(true); chosen = m; converted = c; break; }
                 }
             }
+            int argCount = localArgs.size();
+            localArgs = null;
             if (chosen == null) {
                 workerErrCode = "method_not_found";
-                workerErrMsg = "no compatible method " + workerMethod + " with " + workerArgStrings.size() + " arg(s) on " + workerClass;
+                workerErrMsg = "no compatible method " + workerMethod + " with " + argCount + " arg(s) on " + workerClass;
                 workerOk = false;
                 return;
             }
@@ -861,18 +1086,40 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             workerOk = true;
         } catch (InvocationTargetException ite) {
             Throwable cause = ite.getCause() != null ? ite.getCause() : ite;
-            captureWorkerEx(cause);
-            workerErrCode = "invocation_failed";
-            workerErrMsg = cause.getClass().getName() + ": " + String.valueOf(cause.getMessage());
+            String bmsg = findZipBombMessage(cause);
+            if (bmsg != null) {
+                workerErrCode = "zip_bomb_detected";
+                workerErrMsg = bmsg;
+            } else {
+                captureWorkerEx(cause);
+                workerErrCode = "invocation_failed";
+                workerErrMsg = cause.getClass().getName() + ": " + String.valueOf(cause.getMessage());
+            }
             workerOk = false;
         } catch (Throwable t) {
-            captureWorkerEx(t);
-            workerErrCode = (t instanceof ClassNotFoundException) ? "class_not_found" : "invocation_failed";
-            workerErrMsg = t.getClass().getName() + ": " + String.valueOf(t.getMessage());
+            String bmsg = findZipBombMessage(t);
+            if (bmsg != null) {
+                workerErrCode = "zip_bomb_detected";
+                workerErrMsg = bmsg;
+            } else {
+                captureWorkerEx(t);
+                workerErrCode = (t instanceof ClassNotFoundException) ? "class_not_found" : "invocation_failed";
+                workerErrMsg = t.getClass().getName() + ": " + String.valueOf(t.getMessage());
+            }
             workerOk = false;
         } finally {
             if (workerIsMain) {
-                Thread.currentThread().setContextClassLoader(prevTccl);
+                try { Thread.currentThread().setContextClassLoader(prevTccl); } catch (Throwable ignored) {}
+            }
+            clearWorkerInputs();
+            if (rootOwner != null && rootOwner.hungLock != null) {
+                synchronized (rootOwner.hungLock) {
+                    this.workerFinished = true;
+                    if (this.countedAsHung && rootOwner.hungThreads > 0) {
+                        rootOwner.hungThreads--;
+                        this.countedAsHung = false;
+                    }
+                }
             }
             workerDone = true;
         }
@@ -894,9 +1141,204 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         }
     }
 
+    // ==================== Canonical Path & Allowed Roots Helpers ====================
+
+    private static String extractAllowedRoots(Map args) {
+        if (args == null) return "";
+        Object v = args.get("allowed_roots");
+        if (v == null) return "";
+        if (v instanceof List) {
+            List l = (List) v;
+            StringBuffer sb = new StringBuffer();
+            for (int i = 0; i < l.size(); i++) {
+                Object item = l.get(i);
+                if (item == null) continue;
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(stringVal(item));
+            }
+            return sb.toString();
+        }
+        return stringVal(v);
+    }
+
+    private static boolean hasAllowedRoots(String allowedRootsRaw) {
+        if (allowedRootsRaw == null) return false;
+        String[] lines = allowedRootsRaw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].trim().length() > 0) return true;
+        }
+        return false;
+    }
+
+    private static boolean isExplicitAbsolutePath(String p) {
+        if (p == null) return false;
+        String s = p.trim();
+        if (s.length() == 0) return false;
+        if (s.startsWith("/") || s.startsWith("\\\\")) return true;
+        if (s.length() >= 3 && Character.isLetter(s.charAt(0)) && s.charAt(1) == ':'
+                && (s.charAt(2) == '\\' || s.charAt(2) == '/')) {
+            return true;
+        }
+        return new File(s).isAbsolute();
+    }
+
+    private static boolean nioIsSymbolicLink(File f) {
+        if (NIO_FILE_TO_PATH != null && NIO_FILES_IS_SYMLINK != null && f != null) {
+            try {
+                Object p = NIO_FILE_TO_PATH.invoke(f, new Object[0]);
+                return Boolean.TRUE.equals(NIO_FILES_IS_SYMLINK.invoke(null, new Object[]{p}));
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    private static String tryRealOrCanonicalExisting(File f) {
+        if (f == null) return null;
+        if (NIO_FILE_TO_PATH != null && NIO_PATH_TO_REAL != null) {
+            try {
+                Object p = NIO_FILE_TO_PATH.invoke(f, new Object[0]);
+                Object real = NIO_PATH_TO_REAL.invoke(p, new Object[]{NIO_EMPTY_LINK_OPTS});
+                if (real != null) return real.toString();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        if (!f.exists()) return null;
+        try {
+            return f.getCanonicalPath();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String joinAndCanonicalizeTail(String baseReal, List tail) {
+        File reb = new File(baseReal);
+        for (int i = 0; i < tail.size(); i++) {
+            reb = new File(reb, (String) tail.get(i));
+        }
+        try {
+            return reb.getCanonicalPath();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String canonicalizePath(String rawPath) {
+        if (rawPath == null) return null;
+        String trimmed = rawPath.trim();
+        if (trimmed.length() == 0 || trimmed.indexOf('\0') >= 0) return null;
+        File f = new File(trimmed).getAbsoluteFile();
+        String direct = tryRealOrCanonicalExisting(f);
+        if (direct != null) return trimTrailingPathSep(direct);
+        if (nioIsSymbolicLink(f)) return null;
+        List tail = new ArrayList();
+        File cur = f;
+        while (true) {
+            String name = cur.getName();
+            File parent = cur.getParentFile();
+            if (parent == null) {
+                try {
+                    return trimTrailingPathSep(f.getCanonicalPath());
+                } catch (Throwable t) {
+                    return null;
+                }
+            }
+            if (name != null && name.length() > 0) {
+                tail.add(0, name);
+            }
+            cur = parent;
+            String ancReal = tryRealOrCanonicalExisting(cur);
+            if (ancReal != null) {
+                String joined = joinAndCanonicalizeTail(ancReal, tail);
+                return joined != null ? trimTrailingPathSep(joined) : null;
+            }
+            if (nioIsSymbolicLink(cur)) {
+                return null;
+            }
+        }
+    }
+
+    private static String trimTrailingPathSep(String p) {
+        if (p == null || p.length() == 0) return p;
+        while (p.length() > 1 && (p.endsWith("/") || p.endsWith("\\"))) {
+            if (p.length() == 3 && Character.isLetter(p.charAt(0)) && p.charAt(1) == ':') {
+                break;
+            }
+            if (p.length() == 2 && p.charAt(0) == '\\' && p.charAt(1) == '\\') {
+                break;
+            }
+            p = p.substring(0, p.length() - 1);
+        }
+        return p;
+    }
+
+    private static boolean pathWithinRoot(String canonTarget, String canonRoot) {
+        if (canonTarget == null || canonRoot == null || canonTarget.length() == 0 || canonRoot.length() == 0) {
+            return false;
+        }
+        String t = trimTrailingPathSep(canonTarget);
+        String r = trimTrailingPathSep(canonRoot);
+        boolean isWin = (File.separatorChar == '\\');
+        String cmpT = isWin ? t.toLowerCase(Locale.ENGLISH) : t;
+        String cmpR = isWin ? r.toLowerCase(Locale.ENGLISH) : r;
+        if (cmpT.equals(cmpR)) return true;
+        String prefix = (cmpR.endsWith("/") || cmpR.endsWith("\\")) ? cmpR : (cmpR + File.separator);
+        return cmpT.startsWith(prefix);
+    }
+
+    private static String canonicalizeWithinAllowedRoots(String rawPath, String allowedRootsRaw) {
+        if (rawPath == null) return null;
+        if (hasAllowedRoots(allowedRootsRaw) && !isExplicitAbsolutePath(rawPath)) {
+            return null;
+        }
+        String canonTarget = canonicalizePath(rawPath);
+        if (canonTarget == null) return null;
+        if (!hasAllowedRoots(allowedRootsRaw)) return canonTarget;
+        String[] lines = allowedRootsRaw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.length() == 0) continue;
+            String canonRoot = canonicalizePath(line);
+            if (canonRoot == null) continue;
+            if (pathWithinRoot(canonTarget, canonRoot)) {
+                return canonTarget;
+            }
+        }
+        return null;
+    }
+
     // ==================== Helpers ====================
 
-    private static ClassLoader resolveParent(Object host, String kind, String parentJarId, Map out) {
+    private static String findZipBombMessage(Throwable t) {
+        Throwable cur = t;
+        int depth = 0;
+        while (cur != null && depth < 12) {
+            String m = cur.getMessage();
+            if (m != null && m.startsWith("ZIP_BOMB:")) {
+                return m.substring(9);
+            }
+            Throwable next = cur.getCause();
+            if (next == cur) break;
+            cur = next;
+            depth++;
+        }
+        return null;
+    }
+
+    private static ClassLoader resolveParent(Object host, String kind, String parentJarId, String allowedRootsRaw, Map out) {
+        if ("jar".equalsIgnoreCase(kind) && parentJarId != null && parentJarId.trim().length() > 0 && hasAllowedRoots(allowedRootsRaw)) {
+            Object[] jHolder = new Object[1];
+            if (host.equals(new Object[]{"get_jar", parentJarId.trim(), jHolder}) && jHolder[0] instanceof Object[]) {
+                Object[] meta = (Object[]) jHolder[0];
+                if (meta.length > 3 && "disk".equals(String.valueOf(meta[1]))) {
+                    String diskPath = String.valueOf(meta[3]);
+                    if (canonicalizeWithinAllowedRoots(diskPath, allowedRootsRaw) == null) {
+                        setErr(out, "path_not_allowed", "parent JAR handle path outside allowed_roots: " + parentJarId);
+                        return null;
+                    }
+                }
+            }
+        }
         Object[] holder = new Object[1];
         Object[] errHolder = new Object[1];
         boolean ok = host.equals(new Object[]{"resolve_parent_loader", kind, parentJarId, holder, errHolder});
@@ -909,7 +1351,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         return (ClassLoader) holder[0];
     }
 
-    private static JavaCodeExecJarHostPlugin getJarLoader(Object host, String jarId, Map out) {
+    private static JavaCodeExecJarHostPlugin getJarLoader(Object host, String jarId, String allowedRootsRaw, Map out) {
         if (jarId == null || jarId.length() == 0) {
             setErr(out, "invalid_argument", "jar_id is required");
             return null;
@@ -923,7 +1365,15 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             setErr(out, "handle_not_found", "JAR handle not found on host " + String.valueOf(hid[0]) + ": " + jarId);
             return null;
         }
-        Object loader = ((Object[]) holder[0])[0];
+        Object[] meta = (Object[]) holder[0];
+        if (hasAllowedRoots(allowedRootsRaw) && meta.length > 3 && "disk".equals(String.valueOf(meta[1]))) {
+            String diskPath = String.valueOf(meta[3]);
+            if (canonicalizeWithinAllowedRoots(diskPath, allowedRootsRaw) == null) {
+                setErr(out, "path_not_allowed", "JAR handle path outside allowed_roots: " + jarId);
+                return null;
+            }
+        }
+        Object loader = meta[0];
         if (!(loader instanceof JavaCodeExecJarHostPlugin)) {
             setErr(out, "handle_not_found", "JAR loader unavailable: " + jarId);
             return null;
@@ -932,23 +1382,31 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
     }
 
     private static void buildLogicalIndex(List rawNames, boolean multiRelease, int jvmFeat, Map logicalMap, List classes, List resources) {
-        Map versionedBest = new LinkedHashMap(); // logical -> int version
+        Map versionedBest = new LinkedHashMap();
         for (int i = 0; i < rawNames.size(); i++) {
             String entry = (String) rawNames.get(i);
-            if (entry.startsWith("META-INF/versions/") && multiRelease && jvmFeat >= 9) {
+            if ("module-info.class".equals(entry)) {
+                continue;
+            }
+            if (entry.startsWith("META-INF/versions/")) {
                 String rest = entry.substring("META-INF/versions/".length());
                 int slash = rest.indexOf('/');
                 if (slash > 0 && slash + 1 < rest.length()) {
-                    int ver = parseInt(rest.substring(0, slash), -1);
                     String logical = rest.substring(slash + 1);
-                    if (ver >= 9 && ver <= jvmFeat) {
-                        Integer prev = (Integer) versionedBest.get(logical);
-                        if (prev == null || ver > prev.intValue()) {
-                            versionedBest.put(logical, new Integer(ver));
-                            logicalMap.put(logical, entry);
-                        }
+                    if ("module-info.class".equals(logical) || logical.startsWith("META-INF/")) {
+                        continue;
                     }
-                    continue;
+                    if (multiRelease && jvmFeat >= 9) {
+                        int ver = parseInt(rest.substring(0, slash), -1);
+                        if (ver >= 9 && ver <= jvmFeat) {
+                            Integer prev = (Integer) versionedBest.get(logical);
+                            if (prev == null || ver > prev.intValue()) {
+                                versionedBest.put(logical, new Integer(ver));
+                                logicalMap.put(logical, entry);
+                            }
+                        }
+                        continue;
+                    }
                 }
             }
             if (!logicalMap.containsKey(entry)) {
@@ -957,7 +1415,10 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         }
         for (Iterator it = logicalMap.keySet().iterator(); it.hasNext();) {
             String logical = (String) it.next();
-            if (logical.endsWith(".class") && !logical.startsWith("META-INF/versions/")) {
+            if ("module-info.class".equals(logical)) {
+                continue;
+            }
+            if (logical.endsWith(".class") && !logical.startsWith("META-INF/")) {
                 classes.add(logical.substring(0, logical.length() - 6).replace('/', '.'));
             } else {
                 resources.add(logical);
@@ -987,14 +1448,14 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             setErr(out, "zip_bomb_detected", "JAR exceeds max entry count " + MAX_ENTRIES);
             return null;
         }
-        if (cdOff < 0 || cdSize < 0 || cdOff + cdSize > zip.length) {
+        if (cdOff < 0L || cdSize < 0L || cdOff + cdSize > (long) zip.length) {
             setErr(out, "invalid_jar", "ZIP Central Directory bounds invalid");
             return null;
         }
         Map entries = new LinkedHashMap();
         long off = cdOff;
         long totalUncomp = 0L;
-        for (int i = 0; i < totalEntries && off + 46 <= zip.length; i++) {
+        for (int i = 0; i < totalEntries && off + 46L <= (long) zip.length; i++) {
             int p = (int) off;
             if (readLE32(zip, p) != 0x02014b50L) {
                 setErr(out, "invalid_jar", "corrupt Central Directory header at offset " + p);
@@ -1008,7 +1469,7 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             int extraLen = readLE16(zip, p + 30);
             int commentLen = readLE16(zip, p + 32);
             long localOff = readLE32(zip, p + 42);
-            if (p + 46 + nameLen + extraLen + commentLen > zip.length) {
+            if ((long) p + 46L + (long) nameLen + (long) extraLen + (long) commentLen > (long) zip.length) {
                 setErr(out, "invalid_jar", "truncated Central Directory entry");
                 return null;
             }
@@ -1022,13 +1483,17 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
                 setErr(out, "zip_slip_detected", "unsafe JAR entry path: " + name);
                 return null;
             }
-            if (uncompSize > 0) {
+            if (uncompSize > (long) MAX_SINGLE_ENTRY_UNCOMP_BYTES) {
+                setErr(out, "zip_bomb_detected", "entry uncompressed size exceeds 64 MiB limit: " + name);
+                return null;
+            }
+            if (uncompSize > 0L) {
                 totalUncomp += uncompSize;
                 if (totalUncomp > MAX_TOTAL_UNCOMPRESSED) {
                     setErr(out, "zip_bomb_detected", "memory JAR uncompressed size exceeds limit " + MAX_TOTAL_UNCOMPRESSED);
                     return null;
                 }
-                if (uncompSize > HIGH_VOLUME_THRESHOLD && compSize > 0 && (uncompSize / compSize) > MAX_RATIO) {
+                if (uncompSize > HIGH_VOLUME_THRESHOLD && compSize > 0L && (uncompSize / compSize) > (long) MAX_RATIO) {
                     setErr(out, "zip_bomb_detected", "suspicious compression ratio on entry: " + name);
                     return null;
                 }
@@ -1036,43 +1501,56 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
             if (!name.endsWith("/")) {
                 entries.put(name, new long[]{method, compSize, uncompSize, crc, localOff});
             }
-            off += 46L + nameLen + extraLen + commentLen;
+            off += 46L + (long) nameLen + (long) extraLen + (long) commentLen;
         }
         return entries;
     }
 
     private static byte[] inflateMemEntry(byte[] zip, long[] rec) throws IOException, DataFormatException {
         int method = (int) rec[0];
-        int compSize = (int) rec[1];
-        int uncompSize = (int) rec[2];
+        long compSizeLong = rec[1];
+        long uncompSizeLong = rec[2];
         long expectedCrc = rec[3];
-        int localOff = (int) rec[4];
-        if (localOff < 0 || localOff + 30 > zip.length || readLE32(zip, localOff) != 0x04034b50L) {
+        long localOffLong = rec[4];
+        if (uncompSizeLong < 0L || uncompSizeLong > (long) MAX_SINGLE_ENTRY_UNCOMP_BYTES) {
+            throw new IOException("ZIP_BOMB:entry uncompressed size exceeds 64 MiB safety cap");
+        }
+        if (compSizeLong < 0L || compSizeLong > (long) zip.length || localOffLong < 0L || localOffLong + 30L > (long) zip.length) {
+            throw new IOException("invalid local file header bounds");
+        }
+        int compSize = (int) compSizeLong;
+        int uncompSize = (int) uncompSizeLong;
+        int localOff = (int) localOffLong;
+        if (readLE32(zip, localOff) != 0x04034b50L) {
             throw new IOException("invalid local file header");
         }
         int nameLen = readLE16(zip, localOff + 26);
         int extraLen = readLE16(zip, localOff + 28);
-        int dataOff = localOff + 30 + nameLen + extraLen;
-        if (dataOff < 0 || compSize < 0 || dataOff + compSize > zip.length) {
+        long dataOffLong = (long) localOff + 30L + (long) nameLen + (long) extraLen;
+        if (dataOffLong < 0L || dataOffLong + (long) compSize > (long) zip.length) {
             throw new IOException("entry data out of bounds");
         }
+        int dataOff = (int) dataOffLong;
         byte[] result;
         if (method == 0) {
+            if (compSize != uncompSize) {
+                throw new IOException("ZIP_BOMB:stored entry size mismatch (comp=" + compSize + ", declared=" + uncompSize + ")");
+            }
             result = new byte[compSize];
             System.arraycopy(zip, dataOff, result, 0, compSize);
         } else if (method == 8) {
             Inflater inf = new Inflater(true);
             try {
                 inf.setInput(zip, dataOff, compSize);
-                ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(uncompSize, 64));
+                ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(Math.max(uncompSize, 64), 65536));
                 byte[] buf = new byte[4096];
                 while (!inf.finished()) {
                     int n = inf.inflate(buf);
                     if (n == 0) {
                         if (inf.needsInput() || inf.needsDictionary()) break;
                     } else {
-                        if (out.size() + n > 64 * 1024 * 1024) {
-                            throw new IOException("inflated entry exceeds 64 MiB safety cap");
+                        if (n > uncompSize - out.size() || n > MAX_SINGLE_ENTRY_UNCOMP_BYTES - out.size()) {
+                            throw new IOException("ZIP_BOMB:inflated entry exceeds declared uncompressed size (" + uncompSize + " bytes)");
                         }
                         out.write(buf, 0, n);
                     }
@@ -1084,8 +1562,8 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
         } else {
             throw new IOException("unsupported ZIP compression method: " + method);
         }
-        if (uncompSize >= 0 && result.length != uncompSize) {
-            throw new IOException("uncompressed size mismatch");
+        if (result.length != uncompSize) {
+            throw new IOException("ZIP_BOMB:uncompressed size mismatch (expected " + uncompSize + ", got " + result.length + ")");
         }
         CRC32 crc32 = new CRC32();
         crc32.update(result);
@@ -1176,11 +1654,22 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
                 | ((long) (b[off + 3] & 0xFF) << 24);
     }
 
-    private static byte[] readStreamAll(InputStream is, int hint) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(hint, 64));
+    private static byte[] readStreamAll(InputStream is, int hint, int maxBytes) throws IOException {
+        int cap = maxBytes;
+        if (cap < 0 || cap > MAX_SINGLE_ENTRY_UNCOMP_BYTES) {
+            cap = MAX_SINGLE_ENTRY_UNCOMP_BYTES;
+        }
+        int init = hint > 0 ? Math.min(hint, Math.min(cap, 65536)) : 64;
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(init, 64));
         byte[] buf = new byte[4096];
         int n;
-        while ((n = is.read(buf)) >= 0) out.write(buf, 0, n);
+        while ((n = is.read(buf)) >= 0) {
+            if (n == 0) continue;
+            if (n > cap - out.size()) {
+                throw new IOException("ZIP_BOMB:inflated entry exceeds allowed size (" + cap + " bytes)");
+            }
+            out.write(buf, 0, n);
+        }
         return out.toByteArray();
     }
 
@@ -1279,6 +1768,10 @@ public final class JavaCodeExecJarHostPlugin extends ClassLoader implements Runn
 
     private static int parseInt(String s, int def) {
         try { return Integer.parseInt(s.trim()); } catch (Throwable t) { return def; }
+    }
+
+    private static long parseLongSafe(String s, long def) {
+        try { return Long.parseLong(s.trim()); } catch (Throwable t) { return def; }
     }
 
     private static String stringVal(Object v) {

@@ -5,6 +5,7 @@ import java.io.FileReader;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.management.ManagementFactory;
+import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -17,19 +18,14 @@ import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
  * NoOne internal Java code execution runner (java.code_exec.snippet.runner v1.0.0)
  * for Java 5+ (bytecode 49.0).
  *
- * Handles:
- *   - action="probe"       : JVM telemetry, OS/arch/bits/endian, staging dir & noexec probe, host_id
- *   - action="run_snippet" : In-memory defineClass execution of ECJ-compiled classes on a daemon
- *                            worker thread with timeout enforcement, toString() contract check,
- *                            parent ClassLoader selection, and 160 KiB output budget.
- *
- * Single top-level class, zero inner/anonymous classes, zero lambdas, Java 1.5 compatible.
+ * Single top-level class, zero inner/anonymous/synthetic classes, zero lambdas, Java 1.5 compatible.
  */
 public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runnable {
 
@@ -38,22 +34,54 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
     private static final int DEFAULT_TIMEOUT_MS = 10000;
     private static final int MIN_TIMEOUT_MS = 100;
     private static final int MAX_TIMEOUT_MS = 60000;
+    private static final int MAX_HUNG_THREADS = 8;
     private static final int MAX_OUTPUT_BYTES = 160 * 1024;
     private static final int MAX_STACK_BYTES = 64 * 1024;
     private static final int MAX_MESSAGE = 2000;
 
+    private static final Method NIO_FILE_TO_PATH;
+    private static final Method NIO_PATH_TO_REAL;
+    private static final Method NIO_FILES_IS_SYMLINK;
+    private static final Object NIO_EMPTY_LINK_OPTS;
+
+    static {
+        Method f2p = null;
+        Method p2r = null;
+        Method isSym = null;
+        Object emptyOpts = null;
+        try {
+            Class pathCls = Class.forName("java.nio.file.Path");
+            Class filesCls = Class.forName("java.nio.file.Files");
+            Class linkOptCls = Class.forName("java.nio.file.LinkOption");
+            Object opts = Array.newInstance(linkOptCls, 0);
+            f2p = File.class.getMethod("toPath", new Class[0]);
+            p2r = pathCls.getMethod("toRealPath", new Class[]{opts.getClass()});
+            isSym = filesCls.getMethod("isSymbolicLink", new Class[]{pathCls});
+            emptyOpts = opts;
+        } catch (Throwable ignored) {}
+        NIO_FILE_TO_PATH = f2p;
+        NIO_PATH_TO_REAL = p2r;
+        NIO_FILES_IS_SYMLINK = isSym;
+        NIO_EMPTY_LINK_OPTS = emptyOpts;
+    }
+
     // Root instance state
     private final String hostId;
+    private final Object hungLock;
+    private int hungThreads;
     private volatile Object hostRef;
 
     // Disposable worker/classloader instance state
-    private final Map classBytesByName;
+    private final JavaCodeExecRunnerPlugin rootOwner;
+    private Map classBytesByName;
     private final String mainClassName;
     private final String mode;
     private final boolean allowDefaultToString;
-    private final String[] snippetArgs;
-    private final Map snippetParams;
+    private String[] snippetArgs;
+    private Map snippetParams;
 
+    private boolean workerFinished;
+    private boolean countedAsHung;
     private volatile boolean done;
     private volatile boolean ok;
     private volatile String errorCode;
@@ -69,6 +97,9 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
     public JavaCodeExecRunnerPlugin() {
         super();
         this.hostId = "host_" + randomHex(8);
+        this.hungLock = new Object();
+        this.hungThreads = 0;
+        this.rootOwner = null;
         this.classBytesByName = null;
         this.mainClassName = null;
         this.mode = null;
@@ -77,7 +108,8 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         this.snippetParams = null;
     }
 
-    private JavaCodeExecRunnerPlugin(
+    JavaCodeExecRunnerPlugin(
+            JavaCodeExecRunnerPlugin rootOwner,
             ClassLoader parent,
             Map classBytesByName,
             String mainClassName,
@@ -87,6 +119,8 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             Map snippetParams) {
         super(parent);
         this.hostId = null;
+        this.hungLock = null;
+        this.rootOwner = rootOwner;
         this.classBytesByName = classBytesByName;
         this.mainClassName = mainClassName;
         this.mode = mode;
@@ -96,20 +130,42 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
     }
 
     protected synchronized Class loadClass(String name, boolean resolve) throws ClassNotFoundException {
-        if (classBytesByName != null && name != null && !name.startsWith("java.")) {
-            byte[] bytes = (byte[]) classBytesByName.get(name);
-            if (bytes != null) {
-                Class loaded = findLoadedClass(name);
-                if (loaded == null) {
-                    loaded = defineClass(name, bytes, 0, bytes.length);
-                }
+        if (name != null && !name.startsWith("java.")) {
+            Class already = findLoadedClass(name);
+            if (already != null) {
                 if (resolve) {
-                    resolveClass(loaded);
+                    resolveClass(already);
                 }
-                return loaded;
+                return already;
+            }
+            if (classBytesByName != null) {
+                byte[] bytes = (byte[]) classBytesByName.remove(name);
+                if (bytes != null) {
+                    Class loaded = defineClass(name, bytes, 0, bytes.length);
+                    if (resolve) {
+                        resolveClass(loaded);
+                    }
+                    return loaded;
+                }
             }
         }
         return super.loadClass(name, resolve);
+    }
+
+    private synchronized void disposeInputs() {
+        if (this.classBytesByName != null) {
+            this.classBytesByName.clear();
+            this.classBytesByName = null;
+        }
+        this.snippetArgs = null;
+        this.snippetParams = null;
+    }
+
+    private int currentHungThreads() {
+        if (hungLock == null) return 0;
+        synchronized (hungLock) {
+            return hungThreads;
+        }
     }
 
     public boolean equals(Object obj) {
@@ -120,6 +176,12 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         String action = (String) ctx[0];
         if ("host_bind".equals(action)) {
             if (ctx.length >= 2) this.hostRef = ctx[1];
+            return true;
+        }
+        if ("hung_threads".equals(action)) {
+            if (ctx.length >= 2 && ctx[1] instanceof Object[]) {
+                ((Object[]) ctx[1])[0] = Integer.valueOf(currentHungThreads());
+            }
             return true;
         }
         if ("close".equals(action)) return true;
@@ -140,6 +202,11 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             }
             if ("run_snippet".equals(action)) {
                 handleRunSnippet(args, out);
+                return;
+            }
+            if ("hung_threads".equals(action)) {
+                out.put("ok", "1");
+                out.put("hung_exec_threads", String.valueOf(currentHungThreads()));
                 return;
             }
             setErr(out, "invalid_action", "unsupported action: " + preview(action, 64));
@@ -169,10 +236,25 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         String tmpDir = System.getProperty("java.io.tmpdir", "");
         String workDir = System.getProperty("user.dir", "");
 
-        String allowedRootsRaw = argString(args, "allowed_roots", "");
+        String allowedRootsRaw = extractAllowedRoots(args);
         String stagingCandidate = argString(args, "staging_path", "").trim();
+        if (stagingCandidate.length() == 0) {
+            stagingCandidate = argString(args, "staging_dir", "").trim();
+        }
+        if (hasAllowedRoots(allowedRootsRaw) && stagingCandidate.length() > 0) {
+            String canon = canonicalizeWithinAllowedRoots(stagingCandidate, allowedRootsRaw);
+            if (canon == null) {
+                setErr(out, "path_not_allowed", "staging_path outside allowed_roots: " + stagingCandidate);
+                return;
+            }
+            stagingCandidate = canon;
+        }
         File stagingDir = selectStagingDir(stagingCandidate, allowedRootsRaw, tmpDir, workDir);
-        String stagingPath = stagingDir != null ? stagingDir.getAbsolutePath() : "";
+        if (hasAllowedRoots(allowedRootsRaw) && stagingDir == null) {
+            setErr(out, "path_not_allowed", "no valid staging directory within allowed_roots");
+            return;
+        }
+        String stagingPath = stagingDir != null ? stagingDir.getPath() : "";
         boolean writable = stagingDir != null && testDirWritable(stagingDir);
         String noexec = detectNoExec(stagingDir, osName);
 
@@ -198,6 +280,7 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         out.put("active_jars", "0");
         out.put("active_uploads", "0");
         out.put("helper_available", "0");
+        out.put("hung_exec_threads", String.valueOf(currentHungThreads()));
     }
 
     private static String detectPid() {
@@ -242,18 +325,33 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
 
     private static File selectStagingDir(String explicitPath, String allowedRootsRaw, String tmpDir, String workDir) {
         List candidates = new ArrayList();
-        if (explicitPath.length() > 0) {
-            candidates.add(new File(explicitPath));
+        boolean restricted = hasAllowedRoots(allowedRootsRaw);
+        if (explicitPath != null && explicitPath.length() > 0) {
+            String canon = restricted ? canonicalizeWithinAllowedRoots(explicitPath, allowedRootsRaw) : canonicalizePath(explicitPath);
+            if (restricted && canon == null) {
+                return null;
+            }
+            candidates.add(new File(canon != null ? canon : explicitPath));
         }
-        if (allowedRootsRaw != null && allowedRootsRaw.trim().length() > 0) {
+        if (restricted) {
             String[] lines = allowedRootsRaw.split("\\r?\\n");
             for (int i = 0; i < lines.length; i++) {
                 String line = lines[i].trim();
-                if (line.length() > 0) candidates.add(new File(line));
+                if (line.length() == 0) continue;
+                String canonRoot = canonicalizePath(line);
+                if (canonRoot != null) {
+                    candidates.add(new File(canonRoot));
+                }
             }
         } else {
-            if (tmpDir != null && tmpDir.trim().length() > 0) candidates.add(new File(tmpDir.trim()));
-            if (workDir != null && workDir.trim().length() > 0) candidates.add(new File(workDir.trim()));
+            if (tmpDir != null && tmpDir.trim().length() > 0) {
+                String cTmp = canonicalizePath(tmpDir.trim());
+                candidates.add(new File(cTmp != null ? cTmp : tmpDir.trim()));
+            }
+            if (workDir != null && workDir.trim().length() > 0) {
+                String cWork = canonicalizePath(workDir.trim());
+                candidates.add(new File(cWork != null ? cWork : workDir.trim()));
+            }
         }
         for (int i = 0; i < candidates.size(); i++) {
             File f = (File) candidates.get(i);
@@ -282,12 +380,8 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         if (dir == null) return "unknown";
         String lowerOs = osName == null ? "" : osName.toLowerCase();
         if (lowerOs.indexOf("linux") < 0) return "unknown";
-        String target;
-        try {
-            target = dir.getCanonicalPath();
-        } catch (Throwable ignored) {
-            target = dir.getAbsolutePath();
-        }
+        String target = canonicalizePath(dir.getPath());
+        if (target == null) target = dir.getAbsolutePath();
         File mountInfo = new File("/proc/self/mountinfo");
         if (mountInfo.isFile() && mountInfo.canRead()) {
             String res = parseMountInfo(mountInfo, target);
@@ -394,6 +488,15 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         }
         String mode = argString(args, "mode", "body").trim().toLowerCase();
         boolean allowDefault = isTrueString(argString(args, "allow_default_to_string", "0"));
+        String allowedRootsRaw = extractAllowedRoots(args);
+
+        synchronized (hungLock) {
+            if (hungThreads >= MAX_HUNG_THREADS) {
+                setErr(out, "too_many_active_executions",
+                        "maximum hung snippet execution threads reached (" + hungThreads + "/" + MAX_HUNG_THREADS + ")");
+                return;
+            }
+        }
 
         String parentKind = argString(args, "parent_kind", "tccl").trim().toLowerCase();
         String parentJarId = argString(args, "parent_jar_id", "").trim();
@@ -430,7 +533,12 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             String loadedSha = meta.length > 4 && meta[4] != null ? String.valueOf(meta[4]).toLowerCase() : "";
             String actualSha = loadedSha;
             if (meta.length > 3 && "disk".equals(String.valueOf(meta[1]))) {
-                File diskFile = new File(String.valueOf(meta[3]));
+                String diskPath = String.valueOf(meta[3]);
+                if (hasAllowedRoots(allowedRootsRaw) && canonicalizeWithinAllowedRoots(diskPath, allowedRootsRaw) == null) {
+                    setErr(out, "path_not_allowed", "parent disk JAR path outside allowed_roots: " + parentJarId);
+                    return;
+                }
+                File diskFile = new File(diskPath);
                 String liveSha = diskFile.isFile() ? fileSha256Hex(diskFile) : "";
                 if (liveSha.length() == 0 || (loadedSha.length() > 0 && !loadedSha.equals(liveSha))) {
                     setErr(out, "jar_digest_mismatch", "disk JAR changed on target since load (expected " + loadedSha + ", got " + liveSha + ")");
@@ -497,6 +605,7 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         int timeoutMs = parseTimeoutMs(argString(args, "timeout_ms", ""));
 
         JavaCodeExecRunnerPlugin worker = new JavaCodeExecRunnerPlugin(
+                this,
                 parentLoader,
                 classBytes,
                 mainClass,
@@ -512,24 +621,35 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             thread.join((long) timeoutMs);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
+            try { thread.interrupt(); } catch (Throwable ignored) {}
+            worker.disposeInputs();
             setErr(out, "execution_interrupted", "waiting for snippet execution interrupted");
             return;
         }
 
+        boolean timedOut = false;
+        synchronized (hungLock) {
+            if (!worker.workerFinished && !worker.done) {
+                timedOut = true;
+                worker.countedAsHung = true;
+                hungThreads++;
+            }
+        }
+
         long duration = System.currentTimeMillis() - started;
-        if (duration < 0) duration = 0;
+        if (duration < 0L) duration = 0L;
         out.put("duration_ms", String.valueOf(duration));
         out.put("class_name", mainClass);
 
-        if (!worker.done) {
+        if (timedOut) {
             try { thread.interrupt(); } catch (Throwable ignored) {}
+            worker.disposeInputs();
             out.put("timed_out", "1");
             setErr(out, "execution_timeout", "snippet execution timed out after " + timeoutMs + " ms (daemon thread interrupted; JVM cannot force-kill blocked code)");
             return;
         }
 
-        // Release bytecode map so disposable classloader can be garbage collected.
-        classBytes.clear();
+        worker.disposeInputs();
 
         if (!worker.ok) {
             if (worker.exceptionClass != null) out.put("exception_class", worker.exceptionClass);
@@ -597,8 +717,18 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
                 } catch (Throwable ignored) {}
             }
 
-            injectStaticField(mainCls, "args", String[].class, snippetArgs != null ? snippetArgs : new String[0]);
-            injectStaticField(mainCls, "params", Map.class, snippetParams != null ? snippetParams : new LinkedHashMap());
+            String[] localArgs;
+            Map localParams;
+            synchronized (this) {
+                localArgs = this.snippetArgs;
+                localParams = this.snippetParams;
+                this.snippetArgs = null;
+                this.snippetParams = null;
+            }
+            injectStaticField(mainCls, "args", String[].class, localArgs != null ? localArgs : new String[0]);
+            injectStaticField(mainCls, "params", Map.class, localParams != null ? localParams : new LinkedHashMap());
+            localArgs = null;
+            localParams = null;
 
             Object instance;
             try {
@@ -648,6 +778,16 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             this.errorCode = "invocation_failed";
             this.errorMessage = describe(t);
         } finally {
+            disposeInputs();
+            if (rootOwner != null && rootOwner.hungLock != null) {
+                synchronized (rootOwner.hungLock) {
+                    this.workerFinished = true;
+                    if (this.countedAsHung && rootOwner.hungThreads > 0) {
+                        rootOwner.hungThreads--;
+                        this.countedAsHung = false;
+                    }
+                }
+            }
             this.done = true;
         }
     }
@@ -689,6 +829,172 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         } catch (Throwable ignored) {}
     }
 
+    // ==================== Canonical Path & Allowed Roots Helpers ====================
+
+    private static String extractAllowedRoots(Map args) {
+        if (args == null) return "";
+        Object v = args.get("allowed_roots");
+        if (v == null) return "";
+        if (v instanceof List) {
+            List l = (List) v;
+            StringBuffer sb = new StringBuffer();
+            for (int i = 0; i < l.size(); i++) {
+                Object item = l.get(i);
+                if (item == null) continue;
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(scalarString(item));
+            }
+            return sb.toString();
+        }
+        return scalarString(v);
+    }
+
+    private static boolean hasAllowedRoots(String allowedRootsRaw) {
+        if (allowedRootsRaw == null) return false;
+        String[] lines = allowedRootsRaw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].trim().length() > 0) return true;
+        }
+        return false;
+    }
+
+    private static boolean isExplicitAbsolutePath(String p) {
+        if (p == null) return false;
+        String s = p.trim();
+        if (s.length() == 0) return false;
+        if (s.startsWith("/") || s.startsWith("\\\\")) return true;
+        if (s.length() >= 3 && Character.isLetter(s.charAt(0)) && s.charAt(1) == ':'
+                && (s.charAt(2) == '\\' || s.charAt(2) == '/')) {
+            return true;
+        }
+        return new File(s).isAbsolute();
+    }
+
+    private static boolean nioIsSymbolicLink(File f) {
+        if (NIO_FILE_TO_PATH != null && NIO_FILES_IS_SYMLINK != null && f != null) {
+            try {
+                Object p = NIO_FILE_TO_PATH.invoke(f, new Object[0]);
+                return Boolean.TRUE.equals(NIO_FILES_IS_SYMLINK.invoke(null, new Object[]{p}));
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    private static String tryRealOrCanonicalExisting(File f) {
+        if (f == null) return null;
+        if (NIO_FILE_TO_PATH != null && NIO_PATH_TO_REAL != null) {
+            try {
+                Object p = NIO_FILE_TO_PATH.invoke(f, new Object[0]);
+                Object real = NIO_PATH_TO_REAL.invoke(p, new Object[]{NIO_EMPTY_LINK_OPTS});
+                if (real != null) return real.toString();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        if (!f.exists()) return null;
+        try {
+            return f.getCanonicalPath();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String joinAndCanonicalizeTail(String baseReal, List tail) {
+        File reb = new File(baseReal);
+        for (int i = 0; i < tail.size(); i++) {
+            reb = new File(reb, (String) tail.get(i));
+        }
+        try {
+            return reb.getCanonicalPath();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String canonicalizePath(String rawPath) {
+        if (rawPath == null) return null;
+        String trimmed = rawPath.trim();
+        if (trimmed.length() == 0 || trimmed.indexOf('\0') >= 0) return null;
+        File f = new File(trimmed).getAbsoluteFile();
+        String direct = tryRealOrCanonicalExisting(f);
+        if (direct != null) return trimTrailingPathSep(direct);
+        if (nioIsSymbolicLink(f)) return null;
+        List tail = new ArrayList();
+        File cur = f;
+        while (true) {
+            String name = cur.getName();
+            File parent = cur.getParentFile();
+            if (parent == null) {
+                try {
+                    return trimTrailingPathSep(f.getCanonicalPath());
+                } catch (Throwable t) {
+                    return null;
+                }
+            }
+            if (name != null && name.length() > 0) {
+                tail.add(0, name);
+            }
+            cur = parent;
+            String ancReal = tryRealOrCanonicalExisting(cur);
+            if (ancReal != null) {
+                String joined = joinAndCanonicalizeTail(ancReal, tail);
+                return joined != null ? trimTrailingPathSep(joined) : null;
+            }
+            if (nioIsSymbolicLink(cur)) {
+                return null;
+            }
+        }
+    }
+
+    private static String trimTrailingPathSep(String p) {
+        if (p == null || p.length() == 0) return p;
+        while (p.length() > 1 && (p.endsWith("/") || p.endsWith("\\"))) {
+            if (p.length() == 3 && Character.isLetter(p.charAt(0)) && p.charAt(1) == ':') {
+                break;
+            }
+            if (p.length() == 2 && p.charAt(0) == '\\' && p.charAt(1) == '\\') {
+                break;
+            }
+            p = p.substring(0, p.length() - 1);
+        }
+        return p;
+    }
+
+    private static boolean pathWithinRoot(String canonTarget, String canonRoot) {
+        if (canonTarget == null || canonRoot == null || canonTarget.length() == 0 || canonRoot.length() == 0) {
+            return false;
+        }
+        String t = trimTrailingPathSep(canonTarget);
+        String r = trimTrailingPathSep(canonRoot);
+        boolean isWin = (File.separatorChar == '\\');
+        String cmpT = isWin ? t.toLowerCase(Locale.ENGLISH) : t;
+        String cmpR = isWin ? r.toLowerCase(Locale.ENGLISH) : r;
+        if (cmpT.equals(cmpR)) return true;
+        String prefix = (cmpR.endsWith("/") || cmpR.endsWith("\\")) ? cmpR : (cmpR + File.separator);
+        return cmpT.startsWith(prefix);
+    }
+
+    private static String canonicalizeWithinAllowedRoots(String rawPath, String allowedRootsRaw) {
+        if (rawPath == null) return null;
+        if (hasAllowedRoots(allowedRootsRaw) && !isExplicitAbsolutePath(rawPath)) {
+            return null;
+        }
+        String canonTarget = canonicalizePath(rawPath);
+        if (canonTarget == null) return null;
+        if (!hasAllowedRoots(allowedRootsRaw)) return canonTarget;
+        String[] lines = allowedRootsRaw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.length() == 0) continue;
+            String canonRoot = canonicalizePath(line);
+            if (canonRoot == null) continue;
+            if (pathWithinRoot(canonTarget, canonRoot)) {
+                return canonTarget;
+            }
+        }
+        return null;
+    }
+
     // ==================== Input extraction helpers ====================
 
     private static Map extractClassMap(Map args) {
@@ -710,17 +1016,6 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         String countRaw = argString(args, "class_count", "0").trim();
         int count = 0;
         try { count = Integer.parseInt(countRaw); } catch (Throwable ignored) {}
-        if (count > MAX_CLASSES) {
-            // Preserve signal by putting placeholder keys over limit? Return empty/error handled cleanly:
-            for (int i = 0; i < count; i++) {
-                String name = argString(args, "class_name_" + i, "").trim();
-                Object val = args.get("class_bytes_" + i);
-                if (name.length() > 0 && val instanceof byte[]) {
-                    out.put(name, val);
-                }
-            }
-            return out;
-        }
         for (int i = 0; i < count; i++) {
             String name = argString(args, "class_name_" + i, "").trim();
             Object val = args.get("class_bytes_" + i);

@@ -20,21 +20,12 @@ import java.util.TreeMap;
 /**
  * NoOne bytecode loader plugin (java.bytecode v1.1.0) for Java 5+ (bytecode 49.0).
  *
- * Loads caller-supplied JVM class bytes purely in memory via defineClass (no temp files on disk),
- * supports optional parent ClassLoader selection (tccl, jdk_only, jar placeholder),
- * chunked upload assembly for classes >512 KiB up to 2 MiB (NNEP 1 MiB frame safe),
- * classfile major version mismatch reporting, and structured exception stack traces.
- *
- * ABI: plugin.equals(new Object[]{"exec", argsMap, outMap}) and
- * plugin.equals(new Object[]{"close"}). Inputs and outputs are plain java.util.Maps.
- * All output values written by this plugin are Strings.
- *
- * This class compiles to exactly one .class file with Java 1.5 source/target and has no nested,
- * inner or anonymous classes.
+ * Single top-level class, Java 1.5 source/target, zero inner/anonymous/synthetic classes.
  */
-public final class BytecodeLoaderPlugin extends ClassLoader {
+public final class BytecodeLoaderPlugin extends ClassLoader implements Runnable {
 
     private static final int MAX_CLASS_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_CHUNK_BYTES = 262144;
     private static final int MAX_ARGS = 16;
     private static final int MAX_MESSAGE = 2000;
     private static final int MAX_STACK_BYTES = 64 * 1024;
@@ -42,43 +33,103 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
     private static final int MAX_CLASS_NAME = 1024;
     private static final int MAX_UPLOAD_SESSIONS = 4;
     private static final long UPLOAD_TTL_MS = 10L * 60L * 1000L;
+    private static final int DEFAULT_TIMEOUT_MS = 30000;
+    private static final int MIN_TIMEOUT_MS = 100;
+    private static final int MAX_TIMEOUT_MS = 180000;
+    private static final int MAX_HUNG_THREADS = 8;
     private static final String B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+    // Root instance state
     private final Map stagedUploads;
+    private final Object hungLock;
+    private int hungThreads;
+    private volatile Object hostRef;
+
+    // Disposable worker & ClassLoader instance state (package-private constructor avoids synthetic bridge)
+    private final BytecodeLoaderPlugin rootOwner;
     private final String targetClassName;
     private byte[] targetClassBytes;
-    private volatile Object hostRef;
+    private final String execMethodName;
+    private List execArgStrings;
+    private final ClassLoader execTccl;
+
+    private boolean workerFinished;
+    private boolean countedAsHung;
+    private volatile boolean workerDone;
+    private volatile boolean workerOk;
+    private volatile boolean workerSetTargetMajor;
+    private volatile String workerErrCode;
+    private volatile String workerErrMsg;
+    private volatile Throwable workerError;
+    private volatile String workerAvailMethods;
+    private volatile String workerExpected;
+    private volatile String workerActual;
+    private volatile String workerFormattedText;
+    private volatile String workerResultEncoding;
+    private volatile String workerMethodSig;
+    private volatile String workerResultType;
+    private volatile boolean workerIsStatic;
 
     public BytecodeLoaderPlugin() {
         super();
         this.stagedUploads = new LinkedHashMap();
+        this.hungLock = new Object();
+        this.hungThreads = 0;
+        this.rootOwner = null;
         this.targetClassName = null;
         this.targetClassBytes = null;
+        this.execMethodName = null;
+        this.execArgStrings = null;
+        this.execTccl = null;
     }
 
-    private BytecodeLoaderPlugin(ClassLoader parent, String targetClassName, byte[] targetClassBytes) {
+    BytecodeLoaderPlugin(
+            BytecodeLoaderPlugin rootOwner,
+            ClassLoader parent,
+            String targetClassName,
+            byte[] targetClassBytes,
+            String execMethodName,
+            List execArgStrings,
+            ClassLoader execTccl) {
         super(parent);
         this.stagedUploads = null;
+        this.hungLock = null;
+        this.rootOwner = rootOwner;
         this.targetClassName = targetClassName;
         this.targetClassBytes = targetClassBytes;
+        this.execMethodName = execMethodName;
+        this.execArgStrings = execArgStrings;
+        this.execTccl = execTccl;
     }
 
     protected synchronized Class loadClass(String name, boolean resolve) throws ClassNotFoundException {
-        if (targetClassBytes != null && name != null && name.equals(targetClassName) && !name.startsWith("java.")) {
+        if (name != null && name.equals(targetClassName) && !name.startsWith("java.")) {
             Class loaded = findLoadedClass(name);
-            if (loaded == null) {
-                loaded = defineClass(targetClassName, targetClassBytes, 0, targetClassBytes.length);
+            if (loaded == null && targetClassBytes != null) {
+                byte[] bytes = targetClassBytes;
+                targetClassBytes = null;
+                loaded = defineClass(targetClassName, bytes, 0, bytes.length);
             }
-            if (resolve) {
-                resolveClass(loaded);
+            if (loaded != null) {
+                if (resolve) {
+                    resolveClass(loaded);
+                }
+                return loaded;
             }
-            return loaded;
         }
         return super.loadClass(name, resolve);
     }
 
-    private void clearTargetBytes() {
-        targetClassBytes = null;
+    private synchronized void clearTargetBytes() {
+        this.targetClassBytes = null;
+        this.execArgStrings = null;
+    }
+
+    private int currentHungThreads() {
+        if (hungLock == null) return 0;
+        synchronized (hungLock) {
+            return hungThreads;
+        }
     }
 
     public boolean equals(Object obj) {
@@ -89,6 +140,12 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
         String action = (String) ctx[0];
         if ("host_bind".equals(action)) {
             if (ctx.length >= 2) this.hostRef = ctx[1];
+            return true;
+        }
+        if ("hung_threads".equals(action)) {
+            if (ctx.length >= 2 && ctx[1] instanceof Object[]) {
+                ((Object[]) ctx[1])[0] = Integer.valueOf(currentHungThreads());
+            }
             return true;
         }
         if ("close".equals(action)) {
@@ -136,7 +193,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
         }
     }
 
-    // ==================== Chunked upload assembly (512 KiB - 2 MiB) ====================
+    // ==================== Chunked upload assembly (512 KiB - 2 MiB, <= 256 KiB per chunk) ====================
 
     private void pruneExpiredUploadsLocked(long now) {
         if (stagedUploads == null) return;
@@ -185,7 +242,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
             uploadId = "upl_" + randomHex(8);
             // [0]=ByteArrayOutputStream, [1]=Integer(totalBytes), [2]=String(expectedSha), [3]=Long(expiresAt)
             stagedUploads.put(uploadId, new Object[]{
-                new ByteArrayOutputStream(totalBytes),
+                new ByteArrayOutputStream(Math.min(totalBytes, 65536)),
                 Integer.valueOf(totalBytes),
                 expectedSha,
                 Long.valueOf(now + UPLOAD_TTL_MS)
@@ -207,11 +264,37 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
             setErr(out, "invalid_argument", "upload_id is required");
             return;
         }
-        byte[] chunk = extractRawOrB64(args, "chunk", "chunk_b64", MAX_CLASS_BYTES);
-        if (chunk == null) {
-            setErr(out, "invalid_argument", "chunk or chunk_b64 is required");
-            return;
+        byte[] chunk;
+        Object rawChunk = args.get("chunk");
+        if (rawChunk != null) {
+            if (!(rawChunk instanceof byte[])) {
+                setErr(out, "invalid_argument", "chunk must be raw byte[]");
+                return;
+            }
+            chunk = (byte[]) rawChunk;
+            if (chunk.length == 0) {
+                setErr(out, "invalid_argument", "chunk must not be empty");
+                return;
+            }
+            if (chunk.length > MAX_CHUNK_BYTES) {
+                setErr(out, "payload_too_large", "chunk exceeds 262144 byte limit (" + chunk.length + " bytes)");
+                return;
+            }
+        } else {
+            String b64 = argString(args, "chunk_b64", "").trim();
+            if (b64.length() == 0) {
+                setErr(out, "invalid_argument", "chunk or chunk_b64 is required");
+                return;
+            }
+            try {
+                chunk = decodeChunkBase64(b64, MAX_CHUNK_BYTES, out);
+                if (chunk == null) return;
+            } catch (IllegalArgumentException e) {
+                setErr(out, "invalid_argument", e.getMessage());
+                return;
+            }
         }
+
         int received;
         int totalBytes;
         long now = System.currentTimeMillis();
@@ -224,8 +307,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
             }
             ByteArrayOutputStream buf = (ByteArrayOutputStream) sess[0];
             totalBytes = ((Integer) sess[1]).intValue();
-            if (buf.size() + chunk.length > totalBytes || buf.size() + chunk.length > MAX_CLASS_BYTES) {
-                stagedUploads.remove(uploadId);
+            if (chunk.length > totalBytes - buf.size() || chunk.length > MAX_CLASS_BYTES - buf.size()) {
                 setErr(out, "payload_too_large", "uploaded bytes exceed declared total_bytes (" + totalBytes + ")");
                 return;
             }
@@ -283,7 +365,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
         return data;
     }
 
-    // ==================== Core in-memory execution ====================
+    // ==================== Core in-memory execution with daemon timeout ====================
 
     private void execute(Map args, Map out, long started) {
         out.put("truncated", "0");
@@ -359,16 +441,25 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
             return;
         }
         int argCount = argStrings.size();
+        int timeoutMs = parseTimeoutMs(argString(args, "timeout_ms", ""));
+
+        synchronized (hungLock) {
+            if (hungThreads >= MAX_HUNG_THREADS) {
+                setErr(out, "too_many_active_executions",
+                        "maximum hung execution threads reached (" + hungThreads + "/" + MAX_HUNG_THREADS + ")");
+                return;
+            }
+        }
 
         String[] parentSpec = parseParentSpec(args);
         String parentKind = parentSpec[0];
         String parentJarId = parentSpec[1];
         out.put("parent_kind", parentKind);
 
+        ClassLoader callerTccl = Thread.currentThread().getContextClassLoader();
         ClassLoader parentLoader;
         if ("tccl".equals(parentKind)) {
-            parentLoader = Thread.currentThread().getContextClassLoader();
-            if (parentLoader == null) parentLoader = BytecodeLoaderPlugin.class.getClassLoader();
+            parentLoader = callerTccl != null ? callerTccl : BytecodeLoaderPlugin.class.getClassLoader();
         } else if ("jdk_only".equals(parentKind)) {
             parentLoader = resolveJdkOnlyClassLoader();
         } else if ("jar".equals(parentKind)) {
@@ -416,33 +507,145 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
             return;
         }
 
-        BytecodeLoaderPlugin loader = null;
+        BytecodeLoaderPlugin worker = new BytecodeLoaderPlugin(
+                this,
+                parentLoader,
+                className,
+                classBytes,
+                methodName,
+                argStrings,
+                callerTccl);
+        classBytes = null;
+
+        Thread thread = new Thread(worker, "noone-bytecode-exec");
+        thread.setDaemon(true);
+        thread.start();
         try {
-            loader = new BytecodeLoaderPlugin(parentLoader, className, classBytes);
+            thread.join((long) timeoutMs);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            try { thread.interrupt(); } catch (Throwable ignored) {}
+            worker.clearTargetBytes();
+            setErr(out, "execution_interrupted", "waiting for bytecode execution interrupted");
+            return;
+        }
+
+        boolean timedOut = false;
+        synchronized (hungLock) {
+            if (!worker.workerFinished && !worker.workerDone) {
+                timedOut = true;
+                worker.countedAsHung = true;
+                hungThreads++;
+            }
+        }
+
+        long duration = System.currentTimeMillis() - started;
+        if (duration < 0L) duration = 0L;
+
+        if (timedOut) {
+            try { thread.interrupt(); } catch (Throwable ignored) {}
+            worker.clearTargetBytes();
+            out.put("duration_ms", String.valueOf(duration));
+            out.put("class_name", className);
+            out.put("method", methodName);
+            out.put("timed_out", "1");
+            setErr(out, "execution_timeout",
+                    "bytecode execution timed out after " + timeoutMs + " ms (daemon thread interrupted; JVM cannot force-kill blocked code)");
+            return;
+        }
+
+        worker.clearTargetBytes();
+
+        if (!worker.workerOk) {
+            if (worker.workerSetTargetMajor && targetVer[0] > 0) {
+                out.put("target_class_major", String.valueOf(targetVer[0]));
+            }
+            if (worker.workerAvailMethods != null) {
+                out.put("available_methods", worker.workerAvailMethods);
+            }
+            if (worker.workerExpected != null) {
+                out.put("expected", worker.workerExpected);
+            }
+            if (worker.workerActual != null) {
+                out.put("actual", worker.workerActual);
+            }
+            if (worker.workerError != null) {
+                putStructuredException(out, worker.workerError);
+            }
+            setErr(out,
+                    worker.workerErrCode != null ? worker.workerErrCode : "invocation_failed",
+                    worker.workerErrMsg != null ? worker.workerErrMsg : "bytecode invocation failed");
+            return;
+        }
+
+        String resultText = worker.workerFormattedText != null ? worker.workerFormattedText : "null";
+        String truncated = "0";
+        try {
+            byte[] resBytes = resultText.getBytes("UTF-8");
+            if (resBytes.length > MAX_RESULT_BYTES) {
+                out.put("result_total_bytes", String.valueOf(resBytes.length));
+                resultText = truncateUtf8(resultText, MAX_RESULT_BYTES);
+                truncated = "1";
+            }
+        } catch (Throwable ignored) {}
+
+        out.put("ok", "1");
+        out.put("class_name", className);
+        out.put("method", methodName);
+        out.put("method_signature", worker.workerMethodSig != null ? worker.workerMethodSig : "");
+        out.put("result", resultText);
+        out.put("result_encoding", worker.workerResultEncoding != null ? worker.workerResultEncoding : "text");
+        out.put("result_type", worker.workerResultType != null ? worker.workerResultType : "java.lang.Object");
+        out.put("static", worker.workerIsStatic ? "1" : "0");
+        out.put("duration_ms", String.valueOf(duration));
+        out.put("args_count", String.valueOf(argCount));
+        out.put("truncated", truncated);
+        out.put("parent_kind", parentKind);
+        out.put("timed_out", "0");
+    }
+
+    public void run() {
+        ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
+        try {
+            if (execTccl != null) {
+                try { Thread.currentThread().setContextClassLoader(execTccl); } catch (Throwable ignored) {}
+            }
+            List localArgs;
+            synchronized (this) {
+                localArgs = this.execArgStrings;
+                this.execArgStrings = null;
+            }
+            if (localArgs == null) localArgs = new ArrayList();
+            int argCount = localArgs.size();
+
             Class loaded;
             try {
-                loaded = Class.forName(className, true, loader);
+                loaded = Class.forName(targetClassName, true, this);
             } catch (UnsupportedClassVersionError ucve) {
-                if (targetVer[0] > 0) out.put("target_class_major", String.valueOf(targetVer[0]));
-                putStructuredException(out, ucve);
-                setErr(out, "class_version_unsupported", describe(ucve));
+                this.workerSetTargetMajor = true;
+                this.workerError = ucve;
+                this.workerErrCode = "class_version_unsupported";
+                this.workerErrMsg = describe(ucve);
                 return;
             } catch (ClassNotFoundException e) {
-                putStructuredException(out, e);
-                setErr(out, "class_not_found", "class not found: " + className + " (" + describe(e) + ")");
+                this.workerError = e;
+                this.workerErrCode = "class_not_found";
+                this.workerErrMsg = "class not found: " + targetClassName + " (" + describe(e) + ")";
                 return;
             } catch (Throwable t) {
-                putStructuredException(out, t);
-                setErr(out, "load_failed", "failed to load class " + className + ": " + describe(t));
+                this.workerError = t;
+                this.workerErrCode = "load_failed";
+                this.workerErrMsg = "failed to load class " + targetClassName + ": " + describe(t);
                 return;
             }
 
             List candidates;
             try {
-                candidates = collectNamedMethods(loaded, methodName);
+                candidates = collectNamedMethods(loaded, execMethodName);
             } catch (Throwable t) {
-                putStructuredException(out, t);
-                setErr(out, "invocation_failed", "method lookup failed on " + className + ": " + describe(t));
+                this.workerError = t;
+                this.workerErrCode = "invocation_failed";
+                this.workerErrMsg = "method lookup failed on " + targetClassName + ": " + describe(t);
                 return;
             }
             if (candidates.isEmpty()) {
@@ -450,8 +653,9 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
                 try {
                     avail = cap(allPublicMethodSignatures(loaded), MAX_MESSAGE);
                 } catch (Throwable ignored) {}
-                out.put("available_methods", avail);
-                setErr(out, "method_not_found", "no method named '" + methodName + "' on " + className + "; available: " + avail);
+                this.workerAvailMethods = avail;
+                this.workerErrCode = "method_not_found";
+                this.workerErrMsg = "no method named '" + execMethodName + "' on " + targetClassName + "; available: " + avail;
                 return;
             }
 
@@ -463,10 +667,11 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
             String available = cap(joinSignatures(candidates), MAX_MESSAGE);
             if (matchingCount.isEmpty()) {
                 String expected = parameterCounts(candidates);
-                out.put("available_methods", available);
-                out.put("expected", expected);
-                out.put("actual", String.valueOf(argCount));
-                setErr(out, "argument_count_mismatch", "argument count mismatch: expected " + expected + ", actual " + argCount + "; available: " + available);
+                this.workerAvailMethods = available;
+                this.workerExpected = expected;
+                this.workerActual = String.valueOf(argCount);
+                this.workerErrCode = "argument_count_mismatch";
+                this.workerErrMsg = "argument count mismatch: expected " + expected + ", actual " + argCount + "; available: " + available;
                 return;
             }
 
@@ -477,7 +682,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
             for (int i = 0; i < matchingCount.size(); i++) {
                 Method m = (Method) matchingCount.get(i);
                 try {
-                    Object[] conv = convertArguments(argStrings, m.getParameterTypes());
+                    Object[] conv = convertArguments(localArgs, m.getParameterTypes());
                     chosen = m;
                     converted = conv;
                     break;
@@ -487,12 +692,15 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
                     if (invalidMsg == null) invalidMsg = ie.getMessage();
                 }
             }
+            localArgs = null;
             if (chosen == null) {
-                out.put("available_methods", available);
+                this.workerAvailMethods = available;
                 if (invalidMsg != null) {
-                    setErr(out, "invalid_argument", invalidMsg + "; available: " + available);
+                    this.workerErrCode = "invalid_argument";
+                    this.workerErrMsg = invalidMsg + "; available: " + available;
                 } else {
-                    setErr(out, "unsupported_argument_type", (unsupportedMsg != null ? unsupportedMsg : "unsupported argument type") + "; available: " + available);
+                    this.workerErrCode = "unsupported_argument_type";
+                    this.workerErrMsg = (unsupportedMsg != null ? unsupportedMsg : "unsupported argument type") + "; available: " + available;
                 }
                 return;
             }
@@ -505,17 +713,20 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
                     ctor.setAccessible(true);
                     target = ctor.newInstance(new Object[0]);
                 } catch (NoSuchMethodException e) {
-                    putStructuredException(out, e);
-                    setErr(out, "constructor_not_found", "no no-arg constructor on " + className);
+                    this.workerError = e;
+                    this.workerErrCode = "constructor_not_found";
+                    this.workerErrMsg = "no no-arg constructor on " + targetClassName;
                     return;
                 } catch (InvocationTargetException ite) {
                     Throwable cause = ite.getCause() != null ? ite.getCause() : ite;
-                    putStructuredException(out, cause);
-                    setErr(out, "invocation_failed", "constructor failed: " + describe(cause));
+                    this.workerError = cause;
+                    this.workerErrCode = "invocation_failed";
+                    this.workerErrMsg = "constructor failed: " + describe(cause);
                     return;
                 } catch (Throwable t) {
-                    putStructuredException(out, t);
-                    setErr(out, "constructor_not_found", "cannot use a no-arg constructor on " + className + ": " + describe(t));
+                    this.workerError = t;
+                    this.workerErrCode = "constructor_not_found";
+                    this.workerErrMsg = "cannot use a no-arg constructor on " + targetClassName + ": " + describe(t);
                     return;
                 }
             }
@@ -528,20 +739,23 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
                     try {
                         chosen.setAccessible(true);
                     } catch (Throwable t) {
-                        putStructuredException(out, t);
-                        setErr(out, "invocation_failed", "method is not accessible: " + describe(t));
+                        this.workerError = t;
+                        this.workerErrCode = "invocation_failed";
+                        this.workerErrMsg = "method is not accessible: " + describe(t);
                         return;
                     }
                     result = chosen.invoke(isStatic ? null : target, converted);
                 }
             } catch (InvocationTargetException ite) {
                 Throwable cause = ite.getCause() != null ? ite.getCause() : ite;
-                putStructuredException(out, cause);
-                setErr(out, "invocation_failed", "method threw " + describe(cause));
+                this.workerError = cause;
+                this.workerErrCode = "invocation_failed";
+                this.workerErrMsg = "method threw " + describe(cause);
                 return;
             } catch (Throwable t) {
-                putStructuredException(out, t);
-                setErr(out, "invocation_failed", "method invocation failed: " + describe(t));
+                this.workerError = t;
+                this.workerErrCode = "invocation_failed";
+                this.workerErrMsg = "method invocation failed: " + describe(t);
                 return;
             }
 
@@ -549,39 +763,45 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
             try {
                 formatted = formatResult(result);
             } catch (Throwable t) {
-                putStructuredException(out, t);
-                setErr(out, "invocation_failed", "cannot format result: " + describe(t));
+                this.workerError = t;
+                this.workerErrCode = "invocation_failed";
+                this.workerErrMsg = "cannot format result: " + describe(t);
                 return;
             }
-            String resultText = formatted[0];
-            String truncated = "0";
-            try {
-                byte[] resBytes = resultText.getBytes("UTF-8");
-                if (resBytes.length > MAX_RESULT_BYTES) {
-                    out.put("result_total_bytes", String.valueOf(resBytes.length));
-                    resultText = truncateUtf8(resultText, MAX_RESULT_BYTES);
-                    truncated = "1";
-                }
-            } catch (Throwable ignored) {}
 
-            long duration = System.currentTimeMillis() - started;
-            if (duration < 0) duration = 0;
-            out.put("ok", "1");
-            out.put("class_name", className);
-            out.put("method", methodName);
-            out.put("method_signature", signatureOf(chosen));
-            out.put("result", resultText);
-            out.put("result_encoding", formatted[1]);
-            out.put("result_type", typeName(chosen.getReturnType()));
-            out.put("static", isStatic ? "1" : "0");
-            out.put("duration_ms", String.valueOf(duration));
-            out.put("args_count", String.valueOf(argCount));
-            out.put("truncated", truncated);
-            out.put("parent_kind", parentKind);
+            this.workerFormattedText = formatted[0];
+            this.workerResultEncoding = formatted[1];
+            this.workerMethodSig = signatureOf(chosen);
+            this.workerResultType = typeName(chosen.getReturnType());
+            this.workerIsStatic = isStatic;
+            this.workerOk = true;
         } finally {
-            if (loader != null) {
-                loader.clearTargetBytes();
+            try {
+                Thread.currentThread().setContextClassLoader(prevTccl);
+            } catch (Throwable ignored) {}
+            clearTargetBytes();
+            if (rootOwner != null && rootOwner.hungLock != null) {
+                synchronized (rootOwner.hungLock) {
+                    this.workerFinished = true;
+                    if (this.countedAsHung && rootOwner.hungThreads > 0) {
+                        rootOwner.hungThreads--;
+                        this.countedAsHung = false;
+                    }
+                }
             }
+            this.workerDone = true;
+        }
+    }
+
+    private static int parseTimeoutMs(String raw) {
+        if (raw == null || raw.trim().length() == 0) return DEFAULT_TIMEOUT_MS;
+        try {
+            long val = Long.parseLong(raw.trim());
+            if (val < (long) MIN_TIMEOUT_MS) return MIN_TIMEOUT_MS;
+            if (val > (long) MAX_TIMEOUT_MS) return MAX_TIMEOUT_MS;
+            return (int) val;
+        } catch (Throwable ignored) {
+            return DEFAULT_TIMEOUT_MS;
         }
     }
 
@@ -685,22 +905,6 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
         return String.valueOf(v);
     }
 
-    private static byte[] extractRawOrB64(Map args, String rawKey, String b64Key, int maxBytes) {
-        Object raw = args.get(rawKey);
-        if (raw instanceof byte[]) {
-            byte[] data = (byte[]) raw;
-            if (data.length > maxBytes) {
-                throw new IllegalArgumentException("chunk exceeds max size");
-            }
-            return data;
-        }
-        String b64 = argString(args, b64Key, "").trim();
-        if (b64.length() > 0) {
-            return decodeBase64(b64, maxBytes);
-        }
-        return null;
-    }
-
     private static List splitArgs(String raw) {
         List list = new ArrayList();
         if (raw == null || raw.length() == 0) return list;
@@ -781,7 +985,28 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
 
     // ==================== Byte decoding & crypto ====================
 
+    private static byte[] decodeChunkBase64(String text, int maxBytes, Map out) {
+        long outLen = validateAndMeasureBase64(text);
+        if (outLen <= 0L) {
+            setErr(out, "invalid_argument", "invalid base64: no data");
+            return null;
+        }
+        if (outLen > (long) maxBytes) {
+            setErr(out, "payload_too_large", "chunk exceeds 262144 byte limit (" + outLen + " bytes)");
+            return null;
+        }
+        return decodeValidatedBase64(text, (int) outLen);
+    }
+
     private static byte[] decodeBase64(String text, int maxBytes) {
+        long outLen = validateAndMeasureBase64(text);
+        if (outLen > (long) maxBytes) {
+            throw new IllegalArgumentException("decoded class bytes exceed the 2 MiB cap (" + maxBytes + " bytes)");
+        }
+        return decodeValidatedBase64(text, (int) outLen);
+    }
+
+    private static long validateAndMeasureBase64(String text) {
         int n = text.length();
         int sig = 0;
         int pad = 0;
@@ -807,8 +1032,12 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
         long outLen = ((long) sig / 4) * 3;
         if (rem == 2) outLen += 1;
         else if (rem == 3) outLen += 2;
-        if (outLen > (long) maxBytes) throw new IllegalArgumentException("decoded class bytes exceed the 2 MiB cap (" + maxBytes + " bytes)");
-        byte[] out = new byte[(int) outLen];
+        return outLen;
+    }
+
+    private static byte[] decodeValidatedBase64(String text, int outLen) {
+        int n = text.length();
+        byte[] out = new byte[outLen];
         int[] quad = new int[4];
         int q = 0;
         int op = 0;
@@ -975,8 +1204,8 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
             DataInputStream in = new DataInputStream(new ByteArrayInputStream(data));
             int magic = in.readInt();
             if (magic != 0xCAFEBABE) throw new IllegalArgumentException("bad class file magic");
-            in.readUnsignedShort(); // minor_version
-            in.readUnsignedShort(); // major_version
+            in.readUnsignedShort();
+            in.readUnsignedShort();
             int cpCount = in.readUnsignedShort();
             if (cpCount == 0) throw new IllegalArgumentException("constant_pool_count is 0");
             String[] utf8 = new String[cpCount];
@@ -1020,7 +1249,7 @@ public final class BytecodeLoaderPlugin extends ClassLoader {
                         throw new IllegalArgumentException("unsupported constant pool tag " + tag + " at entry " + i);
                 }
             }
-            in.readUnsignedShort(); // access_flags
+            in.readUnsignedShort();
             int thisClass = in.readUnsignedShort();
             if (thisClass <= 0 || thisClass >= cpCount) throw new IllegalArgumentException("invalid this_class index " + thisClass);
             int nameIndex = classRefs[thisClass];

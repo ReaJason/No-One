@@ -6,22 +6,22 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.lang.reflect.Array;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
  * NoOne isolated native helper runner (native.loader.helper v1.0.0) backing native.loader v1.0.0.
  *
- * Stages the verified platform helper binary into a writable non-noexec staging directory,
- * launches it as an isolated child process with the NNHP binary stdin length-framed protocol,
- * drains stdout & stderr concurrently under a SHARED 160 KiB combined budget, enforces
- * timeout with Unix process-group kill (best-effort) + Process.destroy(), and reports
- * crash/exit status without crashing the target JVM.
- *
- * Single top-level class, Java 1.5 compatible (major 49.0), zero inner/anonymous classes.
+ * Single top-level class, Java 1.5 compatible (major 49.0), zero inner/anonymous/synthetic classes.
  */
 public final class JavaCodeExecNativeHelperPlugin implements Runnable {
 
@@ -32,16 +32,43 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
     private static final int MAX_FILE_PAYLOAD_BYTES = 16 * 1024 * 1024;
     private static final int DEFAULT_TIMEOUT_MS = 10000;
     private static final int MAX_TIMEOUT_MS = 60000;
+    private static final int MAX_HELPER_SLOTS = 2;
     private static final String HEX = "0123456789abcdef";
 
-    // Dispatcher role
+    private static final Method NIO_FILE_TO_PATH;
+    private static final Method NIO_PATH_TO_REAL;
+    private static final Method NIO_FILES_IS_SYMLINK;
+    private static final Object NIO_EMPTY_LINK_OPTS;
+
+    static {
+        Method f2p = null;
+        Method p2r = null;
+        Method isSym = null;
+        Object emptyOpts = null;
+        try {
+            Class pathCls = Class.forName("java.nio.file.Path");
+            Class filesCls = Class.forName("java.nio.file.Files");
+            Class linkOptCls = Class.forName("java.nio.file.LinkOption");
+            Object opts = Array.newInstance(linkOptCls, 0);
+            f2p = File.class.getMethod("toPath", new Class[0]);
+            p2r = pathCls.getMethod("toRealPath", new Class[]{opts.getClass()});
+            isSym = filesCls.getMethod("isSymbolicLink", new Class[]{pathCls});
+            emptyOpts = opts;
+        } catch (Throwable ignored) {}
+        NIO_FILE_TO_PATH = f2p;
+        NIO_PATH_TO_REAL = p2r;
+        NIO_FILES_IS_SYMLINK = isSym;
+        NIO_EMPTY_LINK_OPTS = emptyOpts;
+    }
+
+    // Dispatcher role: up to 2 staged helper slots indexed by sha256 -> Object[]{File bin, File dir, String sha}
     private volatile Object hostRef;
+    private final Map helperSlots;
     private volatile File stagedHelperFile;
     private volatile String stagedHelperSha;
-    private volatile File stagedHelperDir;
 
-    // Stream drainer / waiter role
-    private final int role; // 1 = stream drain, 2 = process wait
+    // Worker roles: 1 = stream drain, 2 = process wait, 3 = timeout watchdog
+    private final int role;
     private final InputStream drainIn;
     private final ByteArrayOutputStream drainOut;
     private final int[] sharedRemaining;
@@ -50,8 +77,13 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
     private final Process waitProc;
     private volatile boolean waitDone;
     private volatile int waitExitCode;
+    private final int watchdogTimeoutMs;
+    private final Object watchdogLock;
+    private boolean watchdogCancelled;
+    private volatile boolean watchdogFired;
 
     public JavaCodeExecNativeHelperPlugin() {
+        this.helperSlots = new LinkedHashMap();
         this.role = 0;
         this.drainIn = null;
         this.drainOut = null;
@@ -59,14 +91,17 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
         this.sharedTruncated = null;
         this.sharedLock = null;
         this.waitProc = null;
+        this.watchdogTimeoutMs = 0;
+        this.watchdogLock = null;
     }
 
-    private JavaCodeExecNativeHelperPlugin(
+    JavaCodeExecNativeHelperPlugin(
             InputStream drainIn,
             ByteArrayOutputStream drainOut,
             int[] sharedRemaining,
             boolean[] sharedTruncated,
             Object sharedLock) {
+        this.helperSlots = null;
         this.role = 1;
         this.drainIn = drainIn;
         this.drainOut = drainOut;
@@ -74,9 +109,12 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
         this.sharedTruncated = sharedTruncated;
         this.sharedLock = sharedLock;
         this.waitProc = null;
+        this.watchdogTimeoutMs = 0;
+        this.watchdogLock = null;
     }
 
-    private JavaCodeExecNativeHelperPlugin(Process waitProc) {
+    JavaCodeExecNativeHelperPlugin(Process waitProc) {
+        this.helperSlots = null;
         this.role = 2;
         this.drainIn = null;
         this.drainOut = null;
@@ -84,6 +122,21 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
         this.sharedTruncated = null;
         this.sharedLock = null;
         this.waitProc = waitProc;
+        this.watchdogTimeoutMs = 0;
+        this.watchdogLock = null;
+    }
+
+    JavaCodeExecNativeHelperPlugin(Process waitProc, int timeoutMs) {
+        this.helperSlots = null;
+        this.role = 3;
+        this.drainIn = null;
+        this.drainOut = null;
+        this.sharedRemaining = null;
+        this.sharedTruncated = null;
+        this.sharedLock = null;
+        this.waitProc = waitProc;
+        this.watchdogTimeoutMs = timeoutMs;
+        this.watchdogLock = new Object();
     }
 
     public void run() {
@@ -118,6 +171,32 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
             } finally {
                 waitDone = true;
             }
+            return;
+        }
+        if (role == 3) {
+            long deadline = System.currentTimeMillis() + (long) watchdogTimeoutMs;
+            synchronized (watchdogLock) {
+                while (!watchdogCancelled) {
+                    long rem = deadline - System.currentTimeMillis();
+                    if (rem <= 0L) break;
+                    try {
+                        watchdogLock.wait(rem);
+                    } catch (InterruptedException ie) {
+                        break;
+                    }
+                }
+                if (watchdogCancelled) return;
+                watchdogFired = true;
+            }
+            killProcessTree(waitProc);
+        }
+    }
+
+    private void cancelWatchdog() {
+        if (watchdogLock == null) return;
+        synchronized (watchdogLock) {
+            watchdogCancelled = true;
+            watchdogLock.notifyAll();
         }
     }
 
@@ -143,12 +222,32 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
     }
 
     private synchronized void cleanupHelper() {
-        if (stagedHelperDir != null) {
-            deleteRecursive(stagedHelperDir);
-            stagedHelperDir = null;
-            stagedHelperFile = null;
-            stagedHelperSha = null;
+        if (helperSlots != null) {
+            for (Iterator it = helperSlots.values().iterator(); it.hasNext();) {
+                Object[] slot = (Object[]) it.next();
+                if (slot != null && slot.length > 1 && slot[1] instanceof File) {
+                    deleteRecursive((File) slot[1]);
+                }
+            }
+            helperSlots.clear();
         }
+        stagedHelperFile = null;
+        stagedHelperSha = null;
+    }
+
+    private synchronized boolean hasAnyStagedHelper() {
+        if (stagedHelperFile != null && stagedHelperFile.isFile()) return true;
+        if (helperSlots != null) {
+            for (Iterator it = helperSlots.values().iterator(); it.hasNext();) {
+                Object[] slot = (Object[]) it.next();
+                if (slot != null && slot[0] instanceof File && ((File) slot[0]).isFile()) {
+                    stagedHelperFile = (File) slot[0];
+                    stagedHelperSha = String.valueOf(slot[2]);
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void runExec(Map args, Map out) {
@@ -156,10 +255,11 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
         try {
             String action = argString(args, "action", "native_status").trim().toLowerCase();
             if ("native_status".equals(action)) {
+                boolean has = hasAnyStagedHelper();
                 out.put("ok", "1");
-                out.put("helper_staged", (stagedHelperFile != null && stagedHelperFile.isFile()) ? "1" : "0");
-                out.put("helper_path", stagedHelperFile != null ? stagedHelperFile.getAbsolutePath() : "");
-                out.put("helper_sha256", stagedHelperSha != null ? stagedHelperSha : "");
+                out.put("helper_staged", has ? "1" : "0");
+                out.put("helper_path", (has && stagedHelperFile != null) ? stagedHelperFile.getPath() : "");
+                out.put("helper_sha256", (has && stagedHelperSha != null) ? stagedHelperSha : "");
                 return;
             }
             if ("native_probe".equals(action)) {
@@ -188,37 +288,81 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
         }
     }
 
-    private File ensureHelperStaged(Map args, Map out) throws Exception {
+    private String resolveStagingPath(Map args, Map out) {
+        String allowedRootsRaw = extractAllowedRoots(args);
+        boolean restricted = hasAllowedRoots(allowedRootsRaw);
+        String reqStaging = argString(args, "staging_dir", "").trim();
+        if (reqStaging.length() == 0) {
+            reqStaging = argString(args, "staging_path", "").trim();
+        }
+        if (restricted) {
+            if (reqStaging.length() > 0) {
+                String canon = canonicalizeWithinAllowedRoots(reqStaging, allowedRootsRaw);
+                if (canon == null) {
+                    setErr(out, "path_not_allowed", "staging_dir outside allowed_roots: " + reqStaging);
+                    return null;
+                }
+                return canon;
+            }
+            File selected = selectAllowedRootStaging(allowedRootsRaw);
+            if (selected == null) {
+                setErr(out, "path_not_allowed", "no valid staging directory within allowed_roots");
+                return null;
+            }
+            return selected.getPath();
+        }
+        String raw = reqStaging.length() > 0 ? reqStaging : System.getProperty("java.io.tmpdir", "");
+        String canon = canonicalizePath(raw);
+        return canon != null ? canon : raw;
+    }
+
+    private synchronized File ensureHelperStaged(Map args, Map out) throws Exception {
+        String allowedRootsRaw = extractAllowedRoots(args);
+        boolean restricted = hasAllowedRoots(allowedRootsRaw);
+        String staging = resolveStagingPath(args, out);
+        if (staging == null) {
+            return null;
+        }
+
         byte[] helperBytes = args.get("helper_bytes") instanceof byte[] ? (byte[]) args.get("helper_bytes") : null;
         String helperSha = argString(args, "helper_sha256", "").trim().toLowerCase();
-        String staging = argString(args, "staging_dir", "").trim();
-        synchronized (this) {
-            if (stagedHelperFile != null && stagedHelperFile.isFile() && helperSha.length() > 0 && helperSha.equalsIgnoreCase(stagedHelperSha)) {
-                boolean insideRequested = true;
-                if (staging.length() > 0) {
-                    try {
-                        String reqBase = new File(staging).getCanonicalPath();
-                        String curPath = stagedHelperFile.getCanonicalPath();
-                        insideRequested = curPath.startsWith(reqBase + File.separator);
-                    } catch (Throwable t) {
-                        insideRequested = false;
+        String actualSha = "";
+        if (helperBytes != null && helperBytes.length > 0) {
+            actualSha = sha256Hex(helperBytes).toLowerCase();
+            if (helperSha.length() > 0 && !helperSha.equalsIgnoreCase(actualSha)) {
+                setErr(out, "digest_mismatch", "native helper sha256 mismatch");
+                return null;
+            }
+        }
+        String lookupSha = actualSha.length() > 0 ? actualSha : (helperSha.length() > 0 ? helperSha : (stagedHelperSha != null ? stagedHelperSha : ""));
+        if (lookupSha.length() > 0 && helperSlots != null) {
+            Object[] existing = (Object[]) helperSlots.get(lookupSha);
+            if (existing != null && existing[0] instanceof File) {
+                File cachedBin = (File) existing[0];
+                if (cachedBin.isFile()) {
+                    String curBinPath = canonicalizePath(cachedBin.getPath());
+                    boolean okLoc = curBinPath != null && pathWithinRoot(curBinPath, staging);
+                    if (okLoc && restricted && canonicalizeWithinAllowedRoots(curBinPath, allowedRootsRaw) == null) {
+                        okLoc = false;
                     }
-                }
-                if (insideRequested) {
-                    return stagedHelperFile;
+                    if (okLoc) {
+                        helperSlots.remove(lookupSha);
+                        helperSlots.put(lookupSha, existing);
+                        stagedHelperFile = cachedBin;
+                        stagedHelperSha = lookupSha;
+                        return cachedBin;
+                    }
+                } else {
+                    helperSlots.remove(lookupSha);
                 }
             }
         }
+
         if (helperBytes == null || helperBytes.length == 0) {
             setErr(out, "helper_not_available", "helper_bytes required to stage isolated native helper");
             return null;
         }
-        String actualSha = sha256Hex(helperBytes);
-        if (helperSha.length() > 0 && !helperSha.equalsIgnoreCase(actualSha)) {
-            setErr(out, "digest_mismatch", "native helper sha256 mismatch");
-            return null;
-        }
-        if (staging.length() == 0) staging = System.getProperty("java.io.tmpdir", "");
+
         File baseDir = new File(staging);
         if (!baseDir.isDirectory() || !probeWritable(baseDir)) {
             setErr(out, "staging_not_writable", "staging directory is not writable: " + staging);
@@ -238,8 +382,12 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
         }
         File dir = new File(baseDir, "noone-helper-" + hostId + "-" + randomHex(3));
         if (!dir.mkdirs() && !dir.isDirectory()) {
-            setErr(out, "staging_not_writable", "cannot create helper staging dir: " + dir.getAbsolutePath());
+            setErr(out, "staging_not_writable", "cannot create helper staging dir: " + dir.getPath());
             return null;
+        }
+        String canonDir = canonicalizePath(dir.getPath());
+        if (canonDir != null) {
+            dir = new File(canonDir);
         }
         boolean isWin = "windows".equals(normalizeOs(System.getProperty("os.name", "")));
         String fname = isWin ? "noone-native-helper.exe" : "noone-native-helper";
@@ -259,7 +407,7 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
             } catch (Throwable ignored) {}
             if (!chmodOk) {
                 try {
-                    Process cp = Runtime.getRuntime().exec(new String[]{"chmod", "700", bin.getAbsolutePath()});
+                    Process cp = Runtime.getRuntime().exec(new String[]{"chmod", "700", bin.getPath()});
                     cp.waitFor();
                 } catch (Throwable ignored) {}
             }
@@ -267,26 +415,42 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
         if (host != null) {
             try { host.equals(new Object[]{"register_temp_dir", dir}); } catch (Throwable ignored) {}
         }
-        synchronized (this) {
-            cleanupHelper();
-            stagedHelperDir = dir;
-            stagedHelperFile = bin;
-            stagedHelperSha = actualSha;
+
+        if (helperSlots != null) {
+            Object[] replaced = (Object[]) helperSlots.remove(actualSha);
+            if (replaced != null && replaced.length > 1 && replaced[1] instanceof File) {
+                deleteRecursive((File) replaced[1]);
+            }
+            while (helperSlots.size() >= MAX_HELPER_SLOTS) {
+                Iterator it = helperSlots.entrySet().iterator();
+                if (!it.hasNext()) break;
+                Map.Entry oldest = (Map.Entry) it.next();
+                Object[] evicted = (Object[]) oldest.getValue();
+                it.remove();
+                if (evicted != null && evicted.length > 1 && evicted[1] instanceof File) {
+                    deleteRecursive((File) evicted[1]);
+                }
+            }
+            helperSlots.put(actualSha, new Object[]{bin, dir, actualSha});
         }
+        stagedHelperFile = bin;
+        stagedHelperSha = actualSha;
         return bin;
     }
 
     private void handleProbe(Map args, Map out) throws Exception {
+        String staging = resolveStagingPath(args, out);
+        if (staging == null) return;
+
         String osName = System.getProperty("os.name", "");
         String osArch = System.getProperty("os.arch", "");
         String normOs = normalizeOs(osName);
         String normArch = normalizeArch(osArch);
         String bits = detectBits(osArch);
-        String staging = argString(args, "staging_dir", "").trim();
-        if (staging.length() == 0) staging = System.getProperty("java.io.tmpdir", "");
         File stagingDir = new File(staging);
         boolean writable = probeWritable(stagingDir);
         boolean noExec = isLinuxNoExec(stagingDir);
+        boolean hasStaged = hasAnyStagedHelper();
 
         out.put("ok", "1");
         out.put("os_name", osName);
@@ -297,14 +461,15 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
         out.put("staging_dir", staging);
         out.put("staging_writable", writable ? "1" : "0");
         out.put("staging_noexec", noExec ? "1" : "0");
-        out.put("helper_staged", (stagedHelperFile != null && stagedHelperFile.isFile()) ? "1" : "0");
+        out.put("helper_staged", hasStaged ? "1" : "0");
 
         if (isTrue(argString(args, "verify_helper", "0")) || args.get("helper_bytes") instanceof byte[]) {
             File bin = ensureHelperStaged(args, out);
             if (bin == null) return;
             runHelperFrame(bin, NNHP_MODE_PROBE, 0, 0, new byte[0], new byte[0], 5000, out);
-            out.put("helper_path", bin.getAbsolutePath());
+            out.put("helper_path", bin.getPath());
             out.put("helper_sha256", stagedHelperSha);
+            out.put("helper_staged", "1");
         }
     }
 
@@ -341,9 +506,24 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
 
     private void handleInspectPEFile(Map args, Map out) throws Exception {
         String path = argString(args, "payload_path", "").trim();
+        if (path.length() == 0) {
+            path = argString(args, "path", "").trim();
+        }
         if (path.length() == 0 || path.indexOf('\0') >= 0) {
             setErr(out, "invalid_argument", "valid payload_path is required");
             return;
+        }
+        String allowedRootsRaw = extractAllowedRoots(args);
+        if (hasAllowedRoots(allowedRootsRaw)) {
+            String canon = canonicalizeWithinAllowedRoots(path, allowedRootsRaw);
+            if (canon == null) {
+                setErr(out, "path_not_allowed", "PE payload path outside allowed_roots: " + path);
+                return;
+            }
+            path = canon;
+        } else {
+            String canon = canonicalizePath(path);
+            if (canon != null) path = canon;
         }
         File f = new File(path);
         if (!f.isFile()) {
@@ -351,7 +531,7 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
             return;
         }
         long fileLen = f.length();
-        if (fileLen <= 0L || fileLen > MAX_FILE_PAYLOAD_BYTES) {
+        if (fileLen <= 0L || fileLen > (long) MAX_FILE_PAYLOAD_BYTES) {
             setErr(out, "payload_too_large", "payload file size " + fileLen + " exceeds 16 MiB limit");
             return;
         }
@@ -461,13 +641,25 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
                 setErr(out, "invalid_argument", "NUL byte in payload_path");
                 return null;
             }
+            String allowedRootsRaw = extractAllowedRoots(args);
+            if (hasAllowedRoots(allowedRootsRaw)) {
+                String canon = canonicalizeWithinAllowedRoots(path, allowedRootsRaw);
+                if (canon == null) {
+                    setErr(out, "path_not_allowed", "payload_path outside allowed_roots: " + path);
+                    return null;
+                }
+                path = canon;
+            } else {
+                String canon = canonicalizePath(path);
+                if (canon != null) path = canon;
+            }
             File f = new File(path);
             if (!f.isFile()) {
                 setErr(out, "not_found", "payload file not found: " + path);
                 return null;
             }
             long len = f.length();
-            if (len <= 0L || len > MAX_FILE_PAYLOAD_BYTES) {
+            if (len <= 0L || len > (long) MAX_FILE_PAYLOAD_BYTES) {
                 setErr(out, "payload_too_large", "payload file size " + len + " exceeds 16 MiB limit");
                 return null;
             }
@@ -487,8 +679,9 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
     }
 
     private void runHelperFrame(File bin, int mode, int flags, int entryOffset, byte[] payload, byte[] argBytes, int timeoutMs, Map out) throws Exception {
-        ProcessBuilder pb = new ProcessBuilder(new String[]{bin.getAbsolutePath()});
+        ProcessBuilder pb = new ProcessBuilder(new String[]{bin.getPath()});
         Process proc = pb.start();
+        long deadline = System.currentTimeMillis() + (long) timeoutMs;
 
         ByteArrayOutputStream stdoutBuf = new ByteArrayOutputStream();
         ByteArrayOutputStream stderrBuf = new ByteArrayOutputStream();
@@ -498,10 +691,18 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
 
         Thread tOut = new Thread(new JavaCodeExecNativeHelperPlugin(proc.getInputStream(), stdoutBuf, sharedRem, sharedTrunc, sharedLock), "noone-helper-stdout");
         Thread tErr = new Thread(new JavaCodeExecNativeHelperPlugin(proc.getErrorStream(), stderrBuf, sharedRem, sharedTrunc, sharedLock), "noone-helper-stderr");
+        JavaCodeExecNativeHelperPlugin waiter = new JavaCodeExecNativeHelperPlugin(proc);
+        Thread tWait = new Thread(waiter, "noone-helper-wait");
+        JavaCodeExecNativeHelperPlugin watchdog = new JavaCodeExecNativeHelperPlugin(proc, timeoutMs);
+        Thread tDog = new Thread(watchdog, "noone-helper-watchdog");
         tOut.setDaemon(true);
         tErr.setDaemon(true);
+        tWait.setDaemon(true);
+        tDog.setDaemon(true);
         tOut.start();
         tErr.start();
+        tWait.start();
+        tDog.start();
 
         OutputStream stdin = proc.getOutputStream();
         try {
@@ -518,22 +719,27 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
             if (argBytes.length > 0) stdin.write(argBytes);
             stdin.flush();
         } catch (Throwable ignored) {
-            // Helper may exit early before reading full stdin; drain outputs below.
         } finally {
             try { stdin.close(); } catch (Throwable ignored) {}
         }
 
-        JavaCodeExecNativeHelperPlugin waiter = new JavaCodeExecNativeHelperPlugin(proc);
-        Thread tWait = new Thread(waiter, "noone-helper-wait");
-        tWait.setDaemon(true);
-        tWait.start();
-        try {
-            tWait.join((long) timeoutMs);
-        } catch (InterruptedException ie) {
-            Thread.currentThread().interrupt();
+        long remWait = deadline - System.currentTimeMillis();
+        if (remWait > 0L) {
+            try {
+                tWait.join(remWait);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+        } else if (!waiter.waitDone) {
+            try {
+                tWait.join(1L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
         }
+        watchdog.cancelWatchdog();
 
-        boolean timedOut = !waiter.waitDone;
+        boolean timedOut = !waiter.waitDone || watchdog.watchdogFired;
         int exitCode = -1;
         if (timedOut) {
             killProcessTree(proc);
@@ -546,9 +752,15 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
 
         String stdoutStr = bytesToUtf8(stdoutBuf.toByteArray());
         String stderrStr = bytesToUtf8(stderrBuf.toByteArray());
-        boolean crashed = (!timedOut && (exitCode >= 128 || exitCode < 0));
-        if (exitCode == 64 || exitCode == 65 || exitCode == 66 || exitCode == 67 || exitCode == 68) {
+        boolean isWin = "windows".equals(normalizeOs(System.getProperty("os.name", "")));
+        boolean isProtocolExit = (exitCode >= 64 && exitCode <= 68);
+        boolean crashed;
+        if (timedOut || isProtocolExit) {
             crashed = false;
+        } else if (isWin) {
+            crashed = (exitCode < 0);
+        } else {
+            crashed = (exitCode < 0 || exitCode >= 128);
         }
 
         out.put("exit_code", String.valueOf(exitCode));
@@ -563,19 +775,55 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
             setErr(out, "execution_timeout", "isolated helper timed out after " + timeoutMs + " ms and was terminated");
             return;
         }
-        if (stderrStr.startsWith("NNHP_ERR:")) {
-            int c1 = stderrStr.indexOf(':', 9);
-            if (c1 > 9) {
-                String ec = stderrStr.substring(9, c1).trim();
-                String em = stderrStr.substring(c1 + 1).trim();
-                setErr(out, ec, em);
-                return;
-            }
+
+        String[] parsedErr = scanNnhpErrorLine(stderrStr);
+        if (parsedErr != null) {
+            setErr(out, parsedErr[0], parsedErr[1]);
+            return;
+        }
+        if (isProtocolExit) {
+            String mapped = mapProtocolExitCode(exitCode);
+            String msg = stderrStr.trim().length() > 0 ? stderrStr.trim() : ("helper exited with protocol error code " + exitCode);
+            setErr(out, mapped, msg);
+            return;
         }
         out.put("ok", "1");
     }
 
+    private static String[] scanNnhpErrorLine(String stderrStr) {
+        if (stderrStr == null || stderrStr.indexOf("NNHP_ERR:") < 0) return null;
+        String[] lines = stderrStr.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String ln = lines[i].trim();
+            int pos = ln.indexOf("NNHP_ERR:");
+            if (pos < 0) continue;
+            String rest = ln.substring(pos + 9);
+            int c1 = rest.indexOf(':');
+            if (c1 > 0) {
+                String ec = rest.substring(0, c1).trim();
+                String em = rest.substring(c1 + 1).trim();
+                if (ec.length() > 0) {
+                    return new String[]{ec, em.length() > 0 ? em : ec};
+                }
+            } else if (rest.trim().length() > 0) {
+                String ec = rest.trim();
+                return new String[]{ec, ec};
+            }
+        }
+        return null;
+    }
+
+    private static String mapProtocolExitCode(int exitCode) {
+        if (exitCode == 64) return "unsupported_platform";
+        if (exitCode == 65) return "bad_frame";
+        if (exitCode == 66) return "invalid_payload";
+        if (exitCode == 67) return "mem_protect";
+        if (exitCode == 68) return "pe_import_failed";
+        return "helper_error";
+    }
+
     private static void killProcessTree(Process proc) {
+        if (proc == null) return;
         try {
             if (!"windows".equals(normalizeOs(System.getProperty("os.name", "")))) {
                 long pid = extractUnixPid(proc);
@@ -587,12 +835,24 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
                 }
             }
         } catch (Throwable ignored) {}
-        try { proc.destroy(); } catch (Throwable ignored) {}
+        boolean forced = false;
+        try {
+            Method df = Process.class.getMethod("destroyForcibly", new Class[0]);
+            df.invoke(proc, new Object[0]);
+            forced = true;
+        } catch (Throwable ignored) {}
+        if (!forced) {
+            try { proc.destroy(); } catch (Throwable ignored) {}
+        }
+        try { proc.getOutputStream().close(); } catch (Throwable ignored) {}
+        try { proc.getInputStream().close(); } catch (Throwable ignored) {}
+        try { proc.getErrorStream().close(); } catch (Throwable ignored) {}
     }
 
     private static long extractUnixPid(Process proc) {
+        if (proc == null) return -1L;
         try {
-            Method m = proc.getClass().getMethod("pid", new Class[0]);
+            Method m = Process.class.getMethod("pid", new Class[0]);
             Object v = m.invoke(proc, new Object[0]);
             if (v instanceof Number) return ((Number) v).longValue();
         } catch (Throwable ignored) {}
@@ -603,6 +863,198 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
             if (v instanceof Number) return ((Number) v).longValue();
         } catch (Throwable ignored) {}
         return -1L;
+    }
+
+    // ==================== Canonical Path & Allowed Roots Helpers ====================
+
+    private static File selectAllowedRootStaging(String allowedRootsRaw) {
+        if (!hasAllowedRoots(allowedRootsRaw)) return null;
+        List candidates = new ArrayList();
+        String[] lines = allowedRootsRaw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.length() == 0) continue;
+            String canon = canonicalizePath(line);
+            if (canon != null) {
+                candidates.add(new File(canon));
+            }
+        }
+        for (int i = 0; i < candidates.size(); i++) {
+            File f = (File) candidates.get(i);
+            if (f.isDirectory() && probeWritable(f)) return f;
+        }
+        if (!candidates.isEmpty()) return (File) candidates.get(0);
+        return null;
+    }
+
+    private static String extractAllowedRoots(Map args) {
+        if (args == null) return "";
+        Object v = args.get("allowed_roots");
+        if (v == null) return "";
+        if (v instanceof List) {
+            List l = (List) v;
+            StringBuffer sb = new StringBuffer();
+            for (int i = 0; i < l.size(); i++) {
+                Object item = l.get(i);
+                if (item == null) continue;
+                if (sb.length() > 0) sb.append('\n');
+                Object raw = item;
+                if (raw instanceof byte[]) {
+                    sb.append(bytesToUtf8((byte[]) raw));
+                } else {
+                    sb.append(String.valueOf(raw));
+                }
+            }
+            return sb.toString();
+        }
+        if (v instanceof byte[]) return bytesToUtf8((byte[]) v);
+        return String.valueOf(v);
+    }
+
+    private static boolean hasAllowedRoots(String allowedRootsRaw) {
+        if (allowedRootsRaw == null) return false;
+        String[] lines = allowedRootsRaw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].trim().length() > 0) return true;
+        }
+        return false;
+    }
+
+    private static boolean isExplicitAbsolutePath(String p) {
+        if (p == null) return false;
+        String s = p.trim();
+        if (s.length() == 0) return false;
+        if (s.startsWith("/") || s.startsWith("\\\\")) return true;
+        if (s.length() >= 3 && Character.isLetter(s.charAt(0)) && s.charAt(1) == ':'
+                && (s.charAt(2) == '\\' || s.charAt(2) == '/')) {
+            return true;
+        }
+        return new File(s).isAbsolute();
+    }
+
+    private static boolean nioIsSymbolicLink(File f) {
+        if (NIO_FILE_TO_PATH != null && NIO_FILES_IS_SYMLINK != null && f != null) {
+            try {
+                Object p = NIO_FILE_TO_PATH.invoke(f, new Object[0]);
+                return Boolean.TRUE.equals(NIO_FILES_IS_SYMLINK.invoke(null, new Object[]{p}));
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    private static String tryRealOrCanonicalExisting(File f) {
+        if (f == null) return null;
+        if (NIO_FILE_TO_PATH != null && NIO_PATH_TO_REAL != null) {
+            try {
+                Object p = NIO_FILE_TO_PATH.invoke(f, new Object[0]);
+                Object real = NIO_PATH_TO_REAL.invoke(p, new Object[]{NIO_EMPTY_LINK_OPTS});
+                if (real != null) return real.toString();
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+        if (!f.exists()) return null;
+        try {
+            return f.getCanonicalPath();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String joinAndCanonicalizeTail(String baseReal, List tail) {
+        File reb = new File(baseReal);
+        for (int i = 0; i < tail.size(); i++) {
+            reb = new File(reb, (String) tail.get(i));
+        }
+        try {
+            return reb.getCanonicalPath();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String canonicalizePath(String rawPath) {
+        if (rawPath == null) return null;
+        String trimmed = rawPath.trim();
+        if (trimmed.length() == 0 || trimmed.indexOf('\0') >= 0) return null;
+        File f = new File(trimmed).getAbsoluteFile();
+        String direct = tryRealOrCanonicalExisting(f);
+        if (direct != null) return trimTrailingPathSep(direct);
+        if (nioIsSymbolicLink(f)) return null;
+        List tail = new ArrayList();
+        File cur = f;
+        while (true) {
+            String name = cur.getName();
+            File parent = cur.getParentFile();
+            if (parent == null) {
+                try {
+                    return trimTrailingPathSep(f.getCanonicalPath());
+                } catch (Throwable t) {
+                    return null;
+                }
+            }
+            if (name != null && name.length() > 0) {
+                tail.add(0, name);
+            }
+            cur = parent;
+            String ancReal = tryRealOrCanonicalExisting(cur);
+            if (ancReal != null) {
+                String joined = joinAndCanonicalizeTail(ancReal, tail);
+                return joined != null ? trimTrailingPathSep(joined) : null;
+            }
+            if (nioIsSymbolicLink(cur)) {
+                return null;
+            }
+        }
+    }
+
+    private static String trimTrailingPathSep(String p) {
+        if (p == null || p.length() == 0) return p;
+        while (p.length() > 1 && (p.endsWith("/") || p.endsWith("\\"))) {
+            if (p.length() == 3 && Character.isLetter(p.charAt(0)) && p.charAt(1) == ':') {
+                break;
+            }
+            if (p.length() == 2 && p.charAt(0) == '\\' && p.charAt(1) == '\\') {
+                break;
+            }
+            p = p.substring(0, p.length() - 1);
+        }
+        return p;
+    }
+
+    private static boolean pathWithinRoot(String canonTarget, String canonRoot) {
+        if (canonTarget == null || canonRoot == null || canonTarget.length() == 0 || canonRoot.length() == 0) {
+            return false;
+        }
+        String t = trimTrailingPathSep(canonTarget);
+        String r = trimTrailingPathSep(canonRoot);
+        boolean isWin = (File.separatorChar == '\\');
+        String cmpT = isWin ? t.toLowerCase(Locale.ENGLISH) : t;
+        String cmpR = isWin ? r.toLowerCase(Locale.ENGLISH) : r;
+        if (cmpT.equals(cmpR)) return true;
+        String prefix = (cmpR.endsWith("/") || cmpR.endsWith("\\")) ? cmpR : (cmpR + File.separator);
+        return cmpT.startsWith(prefix);
+    }
+
+    private static String canonicalizeWithinAllowedRoots(String rawPath, String allowedRootsRaw) {
+        if (rawPath == null) return null;
+        if (hasAllowedRoots(allowedRootsRaw) && !isExplicitAbsolutePath(rawPath)) {
+            return null;
+        }
+        String canonTarget = canonicalizePath(rawPath);
+        if (canonTarget == null) return null;
+        if (!hasAllowedRoots(allowedRootsRaw)) return canonTarget;
+        String[] lines = allowedRootsRaw.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.length() == 0) continue;
+            String canonRoot = canonicalizePath(line);
+            if (canonRoot == null) continue;
+            if (pathWithinRoot(canonTarget, canonRoot)) {
+                return canonTarget;
+            }
+        }
+        return null;
     }
 
     // ==================== Utilities ====================
@@ -651,8 +1103,8 @@ public final class JavaCodeExecNativeHelperPlugin implements Runnable {
         if (dir == null) return false;
         String os = System.getProperty("os.name", "").toLowerCase();
         if (os.indexOf("linux") < 0) return false;
-        String target;
-        try { target = dir.getCanonicalPath(); } catch (Throwable t) { target = dir.getAbsolutePath(); }
+        String target = canonicalizePath(dir.getPath());
+        if (target == null) target = dir.getAbsolutePath();
         File f = new File("/proc/self/mountinfo");
         boolean mi = true;
         if (!f.isFile() || !f.canRead()) { f = new File("/proc/mounts"); mi = false; }

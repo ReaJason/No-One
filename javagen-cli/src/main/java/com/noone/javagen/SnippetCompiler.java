@@ -140,10 +140,17 @@ public final class SnippetCompiler {
             fileManager = new InMemoryFileManager(stdManager);
             Iterable<? extends JavaFileObject> units = stdManager.getJavaFileObjectsFromFiles(Arrays.asList(tempSource.toFile()));
             List<String> options = new ArrayList<>();
-            options.add("-source");
-            options.add(levelFlag);
-            options.add("-target");
-            options.add(levelFlag);
+            boolean hasCtSym = new java.io.File(System.getProperty("java.home", ""), "lib/ct.sym").isFile();
+            int hostFeature = detectHostFeatureVersion();
+            if (hasCtSym && release >= 8 && release <= hostFeature) {
+                options.add("--release");
+                options.add(String.valueOf(release));
+            } else {
+                options.add("-source");
+                options.add(levelFlag);
+                options.add("-target");
+                options.add(levelFlag);
+            }
             options.add("-proc:none");
             options.add("-encoding");
             options.add("UTF-8");
@@ -252,19 +259,16 @@ public final class SnippetCompiler {
     }
 
     private static JavaCompiler resolveCompiler() {
+        JavaCompiler serviceFallback = null;
         try {
             ServiceLoader<JavaCompiler> loader = ServiceLoader.load(JavaCompiler.class, SnippetCompiler.class.getClassLoader());
-            JavaCompiler fallback = null;
             for (JavaCompiler candidate : loader) {
                 if (ECJ_COMPILER_CLASS.equals(candidate.getClass().getName())) {
                     return candidate;
                 }
-                if (fallback == null) {
-                    fallback = candidate;
+                if (serviceFallback == null) {
+                    serviceFallback = candidate;
                 }
-            }
-            if (fallback != null) {
-                return fallback;
             }
         } catch (Throwable ignored) {
         }
@@ -273,7 +277,28 @@ public final class SnippetCompiler {
             return (JavaCompiler) ecj.getDeclaredConstructor().newInstance();
         } catch (Throwable ignored) {
         }
+        if (serviceFallback != null) {
+            return serviceFallback;
+        }
         return ToolProvider.getSystemJavaCompiler();
+    }
+
+    private static int detectHostFeatureVersion() {
+        String spec = System.getProperty("java.specification.version", "").trim();
+        if (spec.startsWith("1.")) {
+            spec = spec.substring(2);
+        }
+        int end = 0;
+        while (end < spec.length() && Character.isDigit(spec.charAt(end))) {
+            end++;
+        }
+        if (end > 0) {
+            try {
+                return Integer.parseInt(spec.substring(0, end));
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return 8;
     }
 
     private static String mapTargetReleaseFlag(int release) {
