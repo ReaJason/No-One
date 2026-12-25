@@ -6,6 +6,7 @@ on:
     paths:
       - 'cmd/**'
       - 'connectors/**'
+      - 'native/**'
       - 'plugins/**'
       - 'internal/**'
       - 'javagen-cli/**'
@@ -20,6 +21,7 @@ on:
     paths:
       - 'cmd/**'
       - 'connectors/**'
+      - 'native/**'
       - 'plugins/**'
       - 'internal/**'
       - 'javagen-cli/**'
