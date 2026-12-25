@@ -216,7 +216,7 @@ function handleBusiness(req, res) {
   }
   sendJSON(res, 200, {
     business_ok: true,
-    method: req.method,
+    method: req.method === 'HEAD' ? 'GET' : req.method,
     path: req.url,
     http_version: req.httpVersion,
     node_version: process.version,

@@ -226,6 +226,8 @@ func runShiroKeyMavenPackage(t *testing.T, mavenBin, projectDir string) {
 			"--batch-mode",
 			"--no-transfer-progress",
 			"-Daether.syncContext.named.factory=file-lock",
+			"-Daether.syncContext.named.nameMapper=file-gav",
+			"-Daether.syncContext.named.time=120",
 			"-Dmaven.wagon.http.retryHandler.count=3",
 			"-Dmaven.test.skip=true",
 			"-Dstyle.color=never",

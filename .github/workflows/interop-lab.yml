@@ -234,6 +234,14 @@ jobs:
       - name: Extract staged javagen bundle
         run: tar -xf "$RUNNER_TEMP/javagen-stage.tar"
 
+      - name: Cache Maven dependencies for Shiro integration matrix
+        uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository
+          key: shiro-m2-v1-${{ hashFiles('tests/integration/testdata/shiro_key/Pom.xml', 'tests/integration/shiro_key_integration_test.go') }}
+          restore-keys: |
+            shiro-m2-v1-
+
       - name: Start 4-runtime Docker lab
         timeout-minutes: 10
         run: |
@@ -245,6 +253,7 @@ jobs:
         env:
           NOONE_REQUIRE_LAB: '1'
           NOONE_CONTAINER_MATRIX: '0'
+          NOONE_SPRING_MATRIX_MAVEN_REPO: 'https://maven-central.storage-download.googleapis.com/maven2'
         run: go test -v -count=1 -timeout 20m ./tests/integration/...
 
       - name: Dump lab logs on failure
