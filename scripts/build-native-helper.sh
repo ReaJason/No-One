@@ -42,9 +42,9 @@ build_linux_helper() {
 }
 
 if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 && command -v i686-w64-mingw32-gcc >/dev/null 2>&1; then
-  x86_64-w64-mingw32-gcc "${mingw_flags[@]}" \
+  x86_64-w64-mingw32-gcc "${mingw_flags[@]}" -Wl,--image-base,0x170000000 \
     -o "$out_dir/noone-native-helper-windows-x86_64.exe" "$src_dir/helper_windows.c"
-  i686-w64-mingw32-gcc "${mingw_flags[@]}" \
+  i686-w64-mingw32-gcc "${mingw_flags[@]}" -Wl,--image-base,0x0f400000 \
     -o "$out_dir/noone-native-helper-windows-x86.exe" "$src_dir/helper_windows.c"
   if command -v docker >/dev/null 2>&1; then
     build_linux_helper "linux/amd64" "noone-native-helper-linux-x86_64"
@@ -60,8 +60,8 @@ elif command -v docker >/dev/null 2>&1; then
     -v "$out_dir:/out" \
     alpine:3.20 sh -eu -c "
       apk add --no-cache gcc musl-dev mingw-w64-gcc i686-mingw-w64-gcc >/dev/null
-      x86_64-w64-mingw32-gcc ${mingw_flags[*]} -o /out/noone-native-helper-windows-x86_64.exe /src/helper_windows.c
-      i686-w64-mingw32-gcc ${mingw_flags[*]} -o /out/noone-native-helper-windows-x86.exe /src/helper_windows.c
+      x86_64-w64-mingw32-gcc ${mingw_flags[*]} -Wl,--image-base,0x170000000 -o /out/noone-native-helper-windows-x86_64.exe /src/helper_windows.c
+      i686-w64-mingw32-gcc ${mingw_flags[*]} -Wl,--image-base,0x0f400000 -o /out/noone-native-helper-windows-x86.exe /src/helper_windows.c
       gcc -std=c11 -Os -s -static -Wall -Wextra -Werror -frandom-seed=noone-native-helper -o /out/noone-native-helper-linux-x86_64 /src/helper_posix.c
     "
   build_linux_helper "linux/arm64" "noone-native-helper-linux-aarch64"

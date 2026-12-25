@@ -245,10 +245,10 @@ jobs:
           gcc -std=c11 -Os -Wall -Wextra -Werror \
             -o "$RUNNER_TEMP/noone-helper-linux" native/helper/helper_posix.c
           x86_64-w64-mingw32-gcc -std=c11 -Os -Wall -Wextra -Werror \
-            -Wl,--nxcompat,--dynamicbase -Wl,--no-insert-timestamp -frandom-seed=noone-native-helper \
+            -Wl,--nxcompat,--dynamicbase -Wl,--no-insert-timestamp -Wl,--image-base,0x170000000 -frandom-seed=noone-native-helper \
             -o "$RUNNER_TEMP/noone-native-helper-windows-x86_64.exe" native/helper/helper_windows.c
           i686-w64-mingw32-gcc -std=c11 -Os -Wall -Wextra -Werror \
-            -Wl,--nxcompat,--dynamicbase -Wl,--no-insert-timestamp -frandom-seed=noone-native-helper \
+            -Wl,--nxcompat,--dynamicbase -Wl,--no-insert-timestamp -Wl,--image-base,0x0f400000 -frandom-seed=noone-native-helper \
             -o "$RUNNER_TEMP/noone-native-helper-windows-x86.exe" native/helper/helper_windows.c
           python3 - "$RUNNER_TEMP/noone-helper-linux" <<'PY'
           import subprocess, sys

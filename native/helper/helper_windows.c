@@ -276,67 +276,69 @@ static int run_pe(uint8_t *payload, uint32_t payload_len, const char *export_nam
     uintptr_t delta = (uintptr_t)base - (uintptr_t)nt->OptionalHeader.ImageBase;
     const IMAGE_DATA_DIRECTORY *reloc_dir = get_data_dir(nt, IMAGE_DIRECTORY_ENTRY_BASERELOC);
     if (delta != 0) {
-        if ((nt->FileHeader.Characteristics & IMAGE_FILE_RELOCS_STRIPPED) != 0 ||
-            !reloc_dir || reloc_dir->VirtualAddress == 0 || reloc_dir->Size == 0) {
+        if ((nt->FileHeader.Characteristics & IMAGE_FILE_RELOCS_STRIPPED) != 0) {
             fprintf(stderr, "NNHP_ERR:pe_reloc_missing:image rebased but base relocations missing or stripped\n");
             VirtualFree(base, 0, MEM_RELEASE);
             return NNHP_EXIT_PE_IMPORT;
         }
-        if (!range_ok((uint64_t)reloc_dir->VirtualAddress, (uint64_t)reloc_dir->Size, (uint64_t)image_size)) {
-            fprintf(stderr, "NNHP_ERR:pe_reloc_oob:relocation directory out of bounds\n");
-            VirtualFree(base, 0, MEM_RELEASE);
-            return NNHP_EXIT_PE_IMPORT;
-        }
-        uint64_t processed = 0;
-        while (processed < (uint64_t)reloc_dir->Size) {
-            if (!range_ok(processed, sizeof(IMAGE_BASE_RELOCATION), (uint64_t)reloc_dir->Size)) {
-                fprintf(stderr, "NNHP_ERR:pe_reloc_oob:truncated relocation block header\n");
+        if (reloc_dir && (reloc_dir->VirtualAddress != 0 || reloc_dir->Size != 0)) {
+            if (reloc_dir->VirtualAddress == 0 || reloc_dir->Size == 0 ||
+                !range_ok((uint64_t)reloc_dir->VirtualAddress, (uint64_t)reloc_dir->Size, (uint64_t)image_size)) {
+                fprintf(stderr, "NNHP_ERR:pe_reloc_oob:relocation directory out of bounds\n");
                 VirtualFree(base, 0, MEM_RELEASE);
                 return NNHP_EXIT_PE_IMPORT;
             }
-            const IMAGE_BASE_RELOCATION *block =
-                (const IMAGE_BASE_RELOCATION *)(base + reloc_dir->VirtualAddress + (size_t)processed);
-            if (block->SizeOfBlock < sizeof(IMAGE_BASE_RELOCATION) ||
-                ((block->SizeOfBlock - sizeof(IMAGE_BASE_RELOCATION)) % sizeof(WORD)) != 0 ||
-                !range_ok(processed, (uint64_t)block->SizeOfBlock, (uint64_t)reloc_dir->Size)) {
-                fprintf(stderr, "NNHP_ERR:pe_reloc_oob:invalid relocation block size\n");
-                VirtualFree(base, 0, MEM_RELEASE);
-                return NNHP_EXIT_PE_IMPORT;
-            }
-            DWORD count = (block->SizeOfBlock - (DWORD)sizeof(IMAGE_BASE_RELOCATION)) / (DWORD)sizeof(WORD);
-            const WORD *entries = (const WORD *)((const uint8_t *)block + sizeof(IMAGE_BASE_RELOCATION));
-            for (DWORD j = 0; j < count; j++) {
-                WORD type = entries[j] >> 12;
-                WORD offset = entries[j] & 0x0FFFu;
-                if (type == IMAGE_REL_BASED_ABSOLUTE) continue;
-                uint64_t rva64 = (uint64_t)block->VirtualAddress + (uint64_t)offset;
-                if (type == IMAGE_REL_BASED_HIGHLOW) {
-                    if (!range_ok(rva64, sizeof(uint32_t), (uint64_t)image_size)) {
-                        fprintf(stderr, "NNHP_ERR:pe_reloc_oob:HIGHLOW relocation RVA out of bounds\n");
-                        VirtualFree(base, 0, MEM_RELEASE);
-                        return NNHP_EXIT_PE_IMPORT;
-                    }
-                    uint32_t v = 0;
-                    memcpy(&v, base + (size_t)rva64, sizeof(v));
-                    v += (uint32_t)delta;
-                    memcpy(base + (size_t)rva64, &v, sizeof(v));
-                } else if (type == IMAGE_REL_BASED_DIR64) {
-                    if (!range_ok(rva64, sizeof(uint64_t), (uint64_t)image_size)) {
-                        fprintf(stderr, "NNHP_ERR:pe_reloc_oob:DIR64 relocation RVA out of bounds\n");
-                        VirtualFree(base, 0, MEM_RELEASE);
-                        return NNHP_EXIT_PE_IMPORT;
-                    }
-                    uint64_t v = 0;
-                    memcpy(&v, base + (size_t)rva64, sizeof(v));
-                    v += (uint64_t)delta;
-                    memcpy(base + (size_t)rva64, &v, sizeof(v));
-                } else {
-                    fprintf(stderr, "NNHP_ERR:pe_reloc_oob:unsupported relocation type %u\n", (unsigned)type);
+            uint64_t processed = 0;
+            while (processed < (uint64_t)reloc_dir->Size) {
+                if (!range_ok(processed, sizeof(IMAGE_BASE_RELOCATION), (uint64_t)reloc_dir->Size)) {
+                    fprintf(stderr, "NNHP_ERR:pe_reloc_oob:truncated relocation block header\n");
                     VirtualFree(base, 0, MEM_RELEASE);
                     return NNHP_EXIT_PE_IMPORT;
                 }
+                const IMAGE_BASE_RELOCATION *block =
+                    (const IMAGE_BASE_RELOCATION *)(base + reloc_dir->VirtualAddress + (size_t)processed);
+                if (block->SizeOfBlock < sizeof(IMAGE_BASE_RELOCATION) ||
+                    ((block->SizeOfBlock - sizeof(IMAGE_BASE_RELOCATION)) % sizeof(WORD)) != 0 ||
+                    !range_ok(processed, (uint64_t)block->SizeOfBlock, (uint64_t)reloc_dir->Size)) {
+                    fprintf(stderr, "NNHP_ERR:pe_reloc_oob:invalid relocation block size\n");
+                    VirtualFree(base, 0, MEM_RELEASE);
+                    return NNHP_EXIT_PE_IMPORT;
+                }
+                DWORD count = (block->SizeOfBlock - (DWORD)sizeof(IMAGE_BASE_RELOCATION)) / (DWORD)sizeof(WORD);
+                const WORD *entries = (const WORD *)((const uint8_t *)block + sizeof(IMAGE_BASE_RELOCATION));
+                for (DWORD j = 0; j < count; j++) {
+                    WORD type = entries[j] >> 12;
+                    WORD offset = entries[j] & 0x0FFFu;
+                    if (type == IMAGE_REL_BASED_ABSOLUTE) continue;
+                    uint64_t rva64 = (uint64_t)block->VirtualAddress + (uint64_t)offset;
+                    if (type == IMAGE_REL_BASED_HIGHLOW) {
+                        if (!range_ok(rva64, sizeof(uint32_t), (uint64_t)image_size)) {
+                            fprintf(stderr, "NNHP_ERR:pe_reloc_oob:HIGHLOW relocation RVA out of bounds\n");
+                            VirtualFree(base, 0, MEM_RELEASE);
+                            return NNHP_EXIT_PE_IMPORT;
+                        }
+                        uint32_t v = 0;
+                        memcpy(&v, base + (size_t)rva64, sizeof(v));
+                        v += (uint32_t)delta;
+                        memcpy(base + (size_t)rva64, &v, sizeof(v));
+                    } else if (type == IMAGE_REL_BASED_DIR64) {
+                        if (!range_ok(rva64, sizeof(uint64_t), (uint64_t)image_size)) {
+                            fprintf(stderr, "NNHP_ERR:pe_reloc_oob:DIR64 relocation RVA out of bounds\n");
+                            VirtualFree(base, 0, MEM_RELEASE);
+                            return NNHP_EXIT_PE_IMPORT;
+                        }
+                        uint64_t v = 0;
+                        memcpy(&v, base + (size_t)rva64, sizeof(v));
+                        v += (uint64_t)delta;
+                        memcpy(base + (size_t)rva64, &v, sizeof(v));
+                    } else {
+                        fprintf(stderr, "NNHP_ERR:pe_reloc_oob:unsupported relocation type %u\n", (unsigned)type);
+                        VirtualFree(base, 0, MEM_RELEASE);
+                        return NNHP_EXIT_PE_IMPORT;
+                    }
+                }
+                processed += (uint64_t)block->SizeOfBlock;
             }
-            processed += (uint64_t)block->SizeOfBlock;
         }
     }
 

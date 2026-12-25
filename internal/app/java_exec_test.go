@@ -1506,8 +1506,8 @@ func TestJavaCodeExecPhases2To4RealJVM(t *testing.T) {
 		t.Fatalf("MCP ManageJavaJNATool(install empty staging_path) failed: env=%+v err=%v", mcpJNAEnv, err)
 	}
 	mcpExtractDir := javaExecMapString(javaExecDataMap(t, mcpJNAEnv), "extract_dir")
-	if !strings.HasPrefix(mcpExtractDir, mcpSandboxDir) {
-		t.Fatalf("MCP JNA extract_dir %q escaped allowed_roots %q", mcpExtractDir, mcpSandboxDir)
+	if rel, relErr := filepath.Rel(mcpSandboxDir, mcpExtractDir); relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		t.Fatalf("MCP JNA extract_dir %q escaped allowed_roots %q (rel=%q err=%v)", mcpExtractDir, mcpSandboxDir, rel, relErr)
 	}
 	_, _ = svc.ManageJavaJNATool(ctx, mcpActor, site.ID, app.JavaJNARuntimeInput{Action: "uninstall", Force: true})
 

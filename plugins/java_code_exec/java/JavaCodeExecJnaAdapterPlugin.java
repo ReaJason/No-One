@@ -625,17 +625,83 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
         libs.clear();
         libNames.clear();
         installed = false;
-        jnaLoader = null;
-        clsNative = null;
-        clsNativeLibrary = null;
-        clsFunction = null;
-        clsPointer = null;
-        clsMemory = null;
-        clsWString = null;
-        if (extractDir != null) {
-            deleteRecursive(extractDir);
-            extractDir = null;
+        File dir = extractDir;
+        extractDir = null;
+        detachAndShutdownJnaRuntime();
+        if (dir != null) {
+            deleteExtractDirWithGcRetry(dir);
         }
+    }
+
+    private void detachAndShutdownJnaRuntime() {
+        Class nCls = this.clsNative;
+        JavaCodeExecJnaAdapterPlugin loader = this.jnaLoader;
+        this.jnaLoader = null;
+        this.clsNative = null;
+        this.clsNativeLibrary = null;
+        this.clsFunction = null;
+        this.clsPointer = null;
+        this.clsMemory = null;
+        this.clsWString = null;
+        shutdownJnaLoader(nCls, loader);
+    }
+
+    private static void shutdownJnaLoader(Class nCls, JavaCodeExecJnaAdapterPlugin loader) {
+        if (nCls != null) {
+            try {
+                Field tf = nCls.getDeclaredField("nativeThreadTerminationFlag");
+                tf.setAccessible(true);
+                Object tl = tf.get(null);
+                if (tl instanceof ThreadLocal) ((ThreadLocal) tl).remove();
+            } catch (Throwable ignored) {}
+            try {
+                Field ntf = nCls.getDeclaredField("nativeThreads");
+                ntf.setAccessible(true);
+                Object ntMap = ntf.get(null);
+                if (ntMap instanceof Map) ((Map) ntMap).clear();
+            } catch (Throwable ignored) {}
+            try {
+                Method disp = nCls.getDeclaredMethod("dispose", new Class[0]);
+                disp.setAccessible(true);
+                disp.invoke(null, new Object[0]);
+            } catch (Throwable ignored) {}
+        }
+        if (loader != null) {
+            try {
+                Class cleanerCls = loader.findLoadedClass("com.sun.jna.internal.Cleaner");
+                if (cleanerCls != null) {
+                    Object cleaner = cleanerCls.getMethod("getCleaner", new Class[0]).invoke(null, new Object[0]);
+                    if (cleaner != null) {
+                        Field ctf = cleanerCls.getDeclaredField("cleanerThread");
+                        ctf.setAccessible(true);
+                        Object thObj = ctf.get(cleaner);
+                        if (thObj instanceof Thread) {
+                            Thread th = (Thread) thObj;
+                            th.interrupt();
+                            th.join(1000L);
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            try {
+                Class structCls = loader.findLoadedClass("com.sun.jna.Structure");
+                if (structCls != null) {
+                    String[] tlNames = new String[]{"reads", "busy"};
+                    for (int i = 0; i < tlNames.length; i++) {
+                        try {
+                            Field f = structCls.getDeclaredField(tlNames[i]);
+                            f.setAccessible(true);
+                            Object tl = f.get(null);
+                            if (tl instanceof ThreadLocal) ((ThreadLocal) tl).remove();
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            } catch (Throwable ignored) {}
+            if (loader.jarClasses != null) loader.jarClasses.clear();
+            if (loader.jarResources != null) loader.jarResources.clear();
+        }
+        restoreProp("jnidispatch.path", null);
+        restoreProp("jna.loaded", null);
     }
 
     private synchronized void releaseOwnedHandles(List owned) {
@@ -2008,6 +2074,42 @@ public final class JavaCodeExecJnaAdapterPlugin extends ClassLoader {
             sb.append(c);
         }
         return sb.toString();
+    }
+
+    private static boolean tryDeleteRecursive(File f) {
+        if (f == null || !f.exists()) return true;
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) {
+                for (int i = 0; i < kids.length; i++) {
+                    tryDeleteRecursive(kids[i]);
+                }
+            }
+        }
+        return f.delete() || !f.exists();
+    }
+
+    private static void deleteExtractDirWithGcRetry(File dir) {
+        if (tryDeleteRecursive(dir)) return;
+        boolean interrupted = false;
+        try {
+            for (int attempt = 0; attempt < 25; attempt++) {
+                System.gc();
+                System.runFinalization();
+                System.gc();
+                if (tryDeleteRecursive(dir)) return;
+                try {
+                    Thread.sleep(40L);
+                } catch (InterruptedException ie) {
+                    interrupted = true;
+                    break;
+                }
+                if (tryDeleteRecursive(dir)) return;
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+        deleteRecursive(dir);
     }
 
     private static void deleteRecursive(File f) {
