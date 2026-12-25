@@ -356,11 +356,13 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                 </Badge>
               )}
             </div>
-            <div className="flex items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1">
               <Button
                 type="button"
-                size="xs"
+                size="icon-xs"
                 variant="outline"
+                title={t('ji.cl_refresh')}
+                aria-label={t('ji.cl_refresh')}
                 data-testid="ji-classloaders-run-btn"
                 disabled={liveDisabled || loadersLoading}
                 onClick={onRefreshLoaders}
@@ -368,14 +370,14 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                 {loadersLoading ? (
                   <Spinner className="size-3" />
                 ) : (
-                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} data-icon="inline-start" />
+                  <HugeiconsIcon icon={RefreshIcon} strokeWidth={2} />
                 )}
-                <span>{t('ji.cl_refresh')}</span>
               </Button>
               <Button
                 type="button"
                 size="icon-xs"
                 variant="ghost"
+                title={t('ji.cl_toggle_pane')}
                 aria-label={t('ji.cl_toggle_pane')}
                 data-testid="ji-cl-collapse-btn"
                 onClick={() => setTreeCollapsed(true)}
@@ -751,7 +753,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
               <TableRow>
                 <TableHead>{t('ji.classes_col_name')}</TableHead>
                 <TableHead className="w-20">{t('ji.classes_col_source')}</TableHead>
-                <TableHead className="w-32">{t('ji.classes_col_loader')}</TableHead>
+                <TableHead className="w-28">{t('ji.classes_col_loader')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody ref={classVirtual.tbodyRef}>
@@ -797,19 +799,22 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                       )}
                       onClick={() => onSelectClass(item)}
                     >
-                      <TableCell className="truncate font-mono text-xs" title={item.class_name}>
-                        {item.class_name}
+                      <TableCell
+                        className="whitespace-nowrap font-mono text-xs"
+                        title={item.class_name}
+                      >
+                        <div className="truncate">{item.class_name}</div>
                       </TableCell>
-                      <TableCell className="font-mono text-2xs">
+                      <TableCell className="whitespace-nowrap font-mono text-2xs">
                         <Badge variant="outline" className="max-w-full text-3xs" title={rawSource}>
                           <span className="truncate">{compactSource}</span>
                         </Badge>
                       </TableCell>
                       <TableCell
-                        className="truncate font-mono text-2xs text-muted-foreground"
+                        className="whitespace-nowrap font-mono text-2xs text-muted-foreground"
                         title={rawLoader}
                       >
-                        {compactLoader}
+                        <div className="truncate">{compactLoader}</div>
                       </TableCell>
                     </TableRow>
                   );
@@ -829,7 +834,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
 
       {/* Right pane: Class details with CFR Decompile & Live Static Fields */}
       <div
-        className="flex w-96 shrink-0 flex-col gap-3 rounded-xl border border-border bg-card p-4 overflow-hidden xl:w-[440px]"
+        className="flex w-[360px] shrink-0 flex-col gap-3 rounded-xl border border-border bg-card p-4 overflow-hidden xl:w-[440px]"
         data-testid="ji-class-detail"
       >
         {selectedClass ? (

@@ -465,18 +465,8 @@ export const TerminalView: React.FC<Props> = ({
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const cwdInputRef = useRef<HTMLInputElement | null>(null);
   const lastClearNonceRef = useRef(0);
-  const lastCwdTargetNonceRef = useRef<number | null>(initialCwdTarget?.nonce ?? null);
-
-  useEffect(() => {
-    if (!initialCwdTarget?.cwd || lastCwdTargetNonceRef.current === initialCwdTarget.nonce) return;
-    lastCwdTargetNonceRef.current = initialCwdTarget.nonce;
-    setCwd(initialCwdTarget.cwd);
-    setEditingCwd(false);
-    onUpdatePreferencesRef.current?.({ cwd: initialCwdTarget.cwd });
-    window.setTimeout(() => {
-      inputRef.current?.focus();
-    }, 0);
-  }, [initialCwdTarget]);
+  const lastCwdTargetNonceRef = useRef<number | null>(null);
+  const pendingTargetCwdRef = useRef<string | null>(initialCwdTarget?.cwd ?? null);
   const identity = resolveCommandIdentity(
     privilegeEnabled,
     privilegeController.view,
@@ -549,10 +539,27 @@ export const TerminalView: React.FC<Props> = ({
   }, [preferences?.wrap_lines]);
 
   useEffect(() => {
-    if (preferences?.cwd !== undefined) {
-      setCwd(preferences.cwd || defaultCwd);
+    if (preferences?.cwd === undefined) return;
+    if (pendingTargetCwdRef.current !== null) {
+      if (preferences.cwd === pendingTargetCwdRef.current) {
+        pendingTargetCwdRef.current = null;
+      }
+      return;
     }
+    setCwd(preferences.cwd || defaultCwd);
   }, [preferences?.cwd, defaultCwd]);
+
+  useEffect(() => {
+    if (!initialCwdTarget?.cwd || lastCwdTargetNonceRef.current === initialCwdTarget.nonce) return;
+    lastCwdTargetNonceRef.current = initialCwdTarget.nonce;
+    pendingTargetCwdRef.current = initialCwdTarget.cwd;
+    setCwd(initialCwdTarget.cwd);
+    setEditingCwd(false);
+    onUpdatePreferencesRef.current?.({ cwd: initialCwdTarget.cwd });
+    window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 0);
+  }, [initialCwdTarget]);
 
   useEffect(() => {
     if ((site.archived_at && !offlineCachedMode) || site.runtime === 'asp') {
