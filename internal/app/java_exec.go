@@ -229,6 +229,10 @@ type JavaSnippetRunData struct {
 	TimedOut         bool                   `json:"timed_out"`
 	Result           string                 `json:"result,omitempty"`
 	BufferedOutput   string                 `json:"buffered_output,omitempty"`
+	Stdout           string                 `json:"stdout,omitempty"`
+	Stderr           string                 `json:"stderr,omitempty"`
+	StdoutTruncated  bool                   `json:"stdout_truncated,omitempty"`
+	StderrTruncated  bool                   `json:"stderr_truncated,omitempty"`
 	ResultType       string                 `json:"result_type,omitempty"`
 	ResultTotalBytes int                    `json:"result_total_bytes,omitempty"`
 	Truncated        bool                   `json:"truncated"`
@@ -2138,6 +2142,10 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		TimedOut:         m["timed_out"] == "1",
 		Result:           m["result"],
 		BufferedOutput:   m["buffered_output"],
+		Stdout:           m["stdout"],
+		Stderr:           m["stderr"],
+		StdoutTruncated:  m["stdout_truncated"] == "1",
+		StderrTruncated:  m["stderr_truncated"] == "1",
 		ResultType:       m["result_type"],
 		ResultTotalBytes: resultTotalBytes,
 		Truncated:        m["truncated"] == "1",
@@ -2183,7 +2191,7 @@ func (s *Service) RunJavaSnippet(ctx context.Context, actor Actor, siteID string
 		TargetSummary: runData.ClassName,
 		CacheHit:      m["layer_cache_hit"] == "1" || resp.CacheHit,
 		DurationMS:    compileData.CompileMS + remoteDurMS,
-		Truncated:     runData.Truncated || runData.StackTruncated,
+		Truncated:     runData.Truncated || runData.StackTruncated || runData.StdoutTruncated || runData.StderrTruncated,
 		ErrorCode:     errCode,
 		ErrorMessage:  errMsg,
 		Data:          runData,

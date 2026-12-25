@@ -1,4 +1,5 @@
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
@@ -9,6 +10,7 @@ import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.security.MessageDigest;
 import java.sql.Array;
 import java.sql.Blob;
 import java.sql.Clob;
@@ -46,15 +48,19 @@ import java.util.jar.Manifest;
 import java.util.zip.GZIPOutputStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.ZipInputStream;
 
 /**
  * NoOne Database Manager Plugin (db.manager v1.0.0) for Java 5+ (bytecode 49.0).
  * Compiles to a SINGLE .class file with ZERO inner/anonymous classes and ZERO lambdas.
  */
-public final class DbManagerPlugin {
+public final class DbManagerPlugin extends ClassLoader {
 
     private static final int MAX_SESSIONS = 16;
     private static final int MAX_LOADER_CACHE = 16;
+    private static final int MAX_MEM_JAR_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_MEM_JAR_ENTRIES = 65536;
+    private static final long MAX_MEM_JAR_UNCOMP_BYTES = 64L * 1024L * 1024L;
     private static final long SESSION_IDLE_MS = 600000L;
     private static final int MAX_CURSORS_PER_SESSION = 4;
     private static final long CURSOR_IDLE_MS = 180000L;
@@ -116,12 +122,73 @@ public final class DbManagerPlugin {
     private static final int COL_TABLE = 9;
     private static final int COL_SIZE = 10;
 
+    private static final int MEM_SHA = 0;
+    private static final int MEM_LABEL = 1;
+    private static final int MEM_SIZE = 2;
+    private static final int MEM_MANIFEST_VER = 3;
+    private static final int MEM_SERVICES = 4;
+    private static final int MEM_CLASS_MAJORS = 5;
+    private static final int MEM_CLASSES = 6;
+    private static final int MEM_RESOURCES = 7;
+    private static final int MEM_ERRORS = 8;
+    private static final int MEM_SIZE_FIELDS = 9;
+
     private static final Object STATE_LOCK = new Object();
     private static final Map SESSIONS = new LinkedHashMap();
     private static final Map LOADER_CACHE = new LinkedHashMap();
+    private static final Map MEM_JAR_CACHE = new LinkedHashMap();
     private static final Map DRIVER_CACHE = new WeakHashMap();
     private static long sessionSeq = 0L;
     private static long cursorSeq = 0L;
+
+    private final Map memClasses;
+    private final Map memResources;
+
+    public DbManagerPlugin() {
+        super();
+        this.memClasses = null;
+        this.memResources = null;
+    }
+
+    DbManagerPlugin(ClassLoader parent, Map memClasses, Map memResources) {
+        super(parent);
+        this.memClasses = memClasses;
+        this.memResources = memResources;
+    }
+
+    protected Class findClass(String name) throws ClassNotFoundException {
+        if (this.memClasses != null && name != null && !name.startsWith("java.")) {
+            byte[] raw = (byte[]) this.memClasses.get(name);
+            if (raw != null) {
+                int dot = name.lastIndexOf('.');
+                if (dot > 0) {
+                    String pkgName = name.substring(0, dot);
+                    if (getPackage(pkgName) == null) {
+                        try {
+                            definePackage(pkgName, null, null, null, null, null, null, null);
+                        } catch (IllegalArgumentException ignored) {}
+                    }
+                }
+                return defineClass(name, raw, 0, raw.length);
+            }
+        }
+        throw new ClassNotFoundException(name);
+    }
+
+    protected URL findResource(String name) {
+        return super.findResource(name);
+    }
+
+    public InputStream getResourceAsStream(String name) {
+        if (this.memResources != null && name != null) {
+            String norm = name.startsWith("/") ? name.substring(1) : name;
+            byte[] raw = (byte[]) this.memResources.get(norm);
+            if (raw != null) {
+                return new ByteArrayInputStream(raw);
+            }
+        }
+        return super.getResourceAsStream(name);
+    }
 
     private static final char[] B64_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
     private static final int[] B64_DEC = new int[128];
@@ -231,6 +298,13 @@ public final class DbManagerPlugin {
         }
 
         int jvmMajor = getJvmClassMajor();
+        List missingShas = new ArrayList();
+        List memJarRecs = resolveMemJarRecords(args, connSpec, jvmMajor, missingShas);
+        if (!missingShas.isEmpty()) {
+            emitError(out, nativeTypes, "mem_jar_cache_miss", "memory jar not cached on target: " + missingShas.get(0), null, null);
+            return;
+        }
+        Map memLabels = extractMemJarLabels(args, connSpec);
         List jarFiles = collectJarFiles(rawLibs);
         List jarReports = new ArrayList();
         Map serviceDrivers = new LinkedHashMap();
@@ -279,10 +353,28 @@ public final class DbManagerPlugin {
             }
         }
 
+        for (int i = 0; i < memJarRecs.size(); i++) {
+            Object[] rec = (Object[]) memJarRecs.get(i);
+            String sha = (String) rec[MEM_SHA];
+            String labelOverride = memLabels != null ? (String) memLabels.get(sha) : null;
+            Map rep = inspectMemJarRecord(rec, scanTargets, jvmMajor, labelOverride);
+            jarReports.add(rep);
+            List svcs = (List) rep.get("services");
+            Map majors = (Map) rep.get("class_majors");
+            if (svcs != null) {
+                for (int j = 0; j < svcs.size(); j++) {
+                    String drv = (String) svcs.get(j);
+                    Integer maj = majors != null ? (Integer) majors.get(drv) : null;
+                    boolean compat = maj == null || maj.intValue() <= jvmMajor;
+                    serviceDrivers.put(drv, Boolean.valueOf(compat));
+                }
+            }
+        }
+
         ClassLoader libsLoader = null;
-        if (!jarFiles.isEmpty()) {
+        if (!jarFiles.isEmpty() || !memJarRecs.isEmpty()) {
             try {
-                libsLoader = getOrCreateClassLoader(jarFiles);
+                libsLoader = getOrCreateDriverClassLoader(jarFiles, memJarRecs);
             } catch (Throwable ignored) {
                 libsLoader = null;
             }
@@ -1682,6 +1774,13 @@ public final class DbManagerPlugin {
         List rawLibs = argStringList(c, "libs");
         List jarFiles = collectJarFiles(rawLibs);
         int jvmMajor = getJvmClassMajor();
+        List missingShas = new ArrayList();
+        List memJarRecs = resolveMemJarRecords(c, null, jvmMajor, missingShas);
+        if (!missingShas.isEmpty()) {
+            emitError(out, nativeTypes, "mem_jar_cache_miss", "memory jar not cached on target: " + missingShas.get(0), null, null);
+            return null;
+        }
+        Map memLabels = extractMemJarLabels(c, null);
 
         Properties props = new Properties();
         Map rawProps = argMap(c, "props");
@@ -1719,7 +1818,7 @@ public final class DbManagerPlugin {
         for (int i = 0; i < precheckCands.length; i++) {
             addUnique(checkClasses, precheckCands[i]);
         }
-        if (!jarFiles.isEmpty()) {
+        if (!jarFiles.isEmpty() || !memJarRecs.isEmpty()) {
             for (int i = 0; i < jarFiles.size(); i++) {
                 File jf = (File) jarFiles.get(i);
                 Map rep = inspectJar(jf, checkClasses, jvmMajor);
@@ -1759,10 +1858,58 @@ public final class DbManagerPlugin {
                     }
                 }
             }
+            for (int i = 0; i < memJarRecs.size(); i++) {
+                Object[] rec = (Object[]) memJarRecs.get(i);
+                String sha = (String) rec[MEM_SHA];
+                String labelOverride = memLabels != null ? (String) memLabels.get(sha) : null;
+                Map rep = inspectMemJarRecord(rec, checkClasses, jvmMajor, labelOverride);
+                String repPath = String.valueOf(rep.get("path"));
+                List errs = (List) rep.get("errors");
+                if (errs != null && !errs.isEmpty() && ((Map) rec[MEM_CLASSES]).isEmpty()) {
+                    emitError(out, nativeTypes, "driver_load_failed",
+                        "failed to parse memory jar " + repPath + ": " + errs.get(0), null, null);
+                    return null;
+                }
+                List svcs = (List) rep.get("services");
+                Map majors = (Map) rep.get("class_majors");
+                if (majors != null) {
+                    for (int k = 0; k < checkClasses.size(); k++) {
+                        String ck = (String) checkClasses.get(k);
+                        if (majors.containsKey(ck)) {
+                            int drvMajor = ((Integer) majors.get(ck)).intValue();
+                            if (drvMajor > jvmMajor) {
+                                emitError(out, nativeTypes, "driver_jvm_incompatible",
+                                    "driver " + ck + " requires classfile major " + drvMajor
+                                        + " (JDK " + majorToJdk(drvMajor) + "), target JVM supports up to "
+                                        + jvmMajor + " (" + System.getProperty("java.version", "") + "); jar=" + repPath,
+                                    null, null);
+                                return null;
+                            }
+                        }
+                    }
+                }
+                if (svcs != null) {
+                    for (int j = 0; j < svcs.size(); j++) {
+                        String svc = (String) svcs.get(j);
+                        if (majors != null && majors.containsKey(svc)) {
+                            int svcMajor = ((Integer) majors.get(svc)).intValue();
+                            if (svcMajor > jvmMajor) {
+                                emitError(out, nativeTypes, "driver_jvm_incompatible",
+                                    "driver " + svc + " requires classfile major " + svcMajor
+                                        + " (JDK " + majorToJdk(svcMajor) + "), target JVM supports up to "
+                                        + jvmMajor + " (" + System.getProperty("java.version", "") + "); jar=" + repPath,
+                                    null, null);
+                                return null;
+                            }
+                        }
+                        addUnique(serviceDrivers, svc);
+                    }
+                }
+            }
             try {
-                libsLoader = getOrCreateClassLoader(jarFiles);
+                libsLoader = getOrCreateDriverClassLoader(jarFiles, memJarRecs);
             } catch (Throwable t) {
-                emitError(out, nativeTypes, "driver_load_failed", "failed to initialize URLClassLoader: " + formatThrowable(t), null, null);
+                emitError(out, nativeTypes, "driver_load_failed", "failed to initialize driver ClassLoader: " + formatThrowable(t), null, null);
                 return null;
             }
         }
@@ -1794,7 +1941,7 @@ public final class DbManagerPlugin {
             if (isIgnoredDriverClass(drvClass) && !explicitDriver.equals(drvClass)) {
                 continue;
             }
-            Object[] loadedDrv = loadDriverInstance(drvClass, libsLoader, runtimeLoaders, rawLibs.isEmpty());
+            Object[] loadedDrv = loadDriverInstance(drvClass, libsLoader, runtimeLoaders, rawLibs.isEmpty() && memJarRecs.isEmpty());
             if (loadedDrv[1] != null) {
                 Throwable lt = (Throwable) loadedDrv[1];
                 if (isJvmIncompatibleError(lt)) {
@@ -2390,8 +2537,8 @@ public final class DbManagerPlugin {
                 Map.Entry oldest = (Map.Entry) it.next();
                 Object[] oldEntry = (Object[]) oldest.getValue();
                 it.remove();
-                if (oldEntry != null && oldEntry[0] instanceof URLClassLoader) {
-                    URLClassLoader oldLoader = (URLClassLoader) oldEntry[0];
+                if (oldEntry != null && oldEntry[0] instanceof ClassLoader) {
+                    ClassLoader oldLoader = (ClassLoader) oldEntry[0];
                     DRIVER_CACHE.remove(oldLoader);
                     if (!isLoaderReferencedByActiveSessionLocked(oldLoader)) {
                         if (evictedLoaders == null) {
@@ -2406,17 +2553,516 @@ public final class DbManagerPlugin {
         }
         if (evictedLoaders != null) {
             for (int i = 0; i < evictedLoaders.size(); i++) {
-                URLClassLoader oldLoader = (URLClassLoader) evictedLoaders.get(i);
-                deregisterOwnedDrivers(oldLoader);
-                shutdownOwnedDriverThreads(oldLoader);
-                try {
-                    Method closeMethod = URLClassLoader.class.getMethod("close", new Class[0]);
-                    closeMethod.invoke(oldLoader, new Object[0]);
-                } catch (Throwable ignored) {
-                }
+                closeEvictedClassLoader((ClassLoader) evictedLoaders.get(i));
             }
         }
         return ucl;
+    }
+
+    private static ClassLoader getOrCreateDriverClassLoader(List jarFiles, List memJarRecs) throws Exception {
+        if (memJarRecs == null || memJarRecs.isEmpty()) {
+            if (jarFiles == null || jarFiles.isEmpty()) {
+                return null;
+            }
+            return getOrCreateClassLoader(jarFiles);
+        }
+        ClassLoader parent = Thread.currentThread().getContextClassLoader();
+        if (parent == null) {
+            parent = DbManagerPlugin.class.getClassLoader();
+        }
+        ClassLoader baseParent = (jarFiles != null && !jarFiles.isEmpty()) ? getOrCreateClassLoader(jarFiles) : parent;
+        StringBuilder fp = new StringBuilder(256);
+        fp.append("mem#").append(System.identityHashCode(baseParent)).append(':')
+            .append(baseParent != null ? baseParent.getClass().getName() : "null").append('#');
+        for (int i = 0; i < memJarRecs.size(); i++) {
+            Object[] rec = (Object[]) memJarRecs.get(i);
+            if (i > 0) {
+                fp.append('|');
+            }
+            fp.append(String.valueOf(rec[MEM_SHA]));
+        }
+        String key = fp.toString();
+        ClassLoader loader;
+        List evictedLoaders = null;
+        synchronized (STATE_LOCK) {
+            Object[] entry = (Object[]) LOADER_CACHE.get(key);
+            if (entry != null && entry[2] == baseParent && entry[0] instanceof ClassLoader) {
+                return (ClassLoader) entry[0];
+            }
+            while (LOADER_CACHE.size() >= MAX_LOADER_CACHE) {
+                Iterator it = LOADER_CACHE.entrySet().iterator();
+                if (!it.hasNext()) {
+                    break;
+                }
+                Map.Entry oldest = (Map.Entry) it.next();
+                Object[] oldEntry = (Object[]) oldest.getValue();
+                it.remove();
+                if (oldEntry != null && oldEntry[0] instanceof ClassLoader) {
+                    ClassLoader oldLoader = (ClassLoader) oldEntry[0];
+                    DRIVER_CACHE.remove(oldLoader);
+                    if (!isLoaderReferencedByActiveSessionLocked(oldLoader)) {
+                        if (evictedLoaders == null) {
+                            evictedLoaders = new ArrayList();
+                        }
+                        evictedLoaders.add(oldLoader);
+                    }
+                }
+            }
+            Map mergedClasses = new LinkedHashMap();
+            Map mergedResources = new LinkedHashMap();
+            List shas = new ArrayList(memJarRecs.size());
+            for (int i = 0; i < memJarRecs.size(); i++) {
+                Object[] rec = (Object[]) memJarRecs.get(i);
+                shas.add(rec[MEM_SHA]);
+                Map clsMap = (Map) rec[MEM_CLASSES];
+                if (clsMap != null) {
+                    for (Iterator it = clsMap.entrySet().iterator(); it.hasNext();) {
+                        Map.Entry e = (Map.Entry) it.next();
+                        if (!mergedClasses.containsKey(e.getKey())) {
+                            mergedClasses.put(e.getKey(), e.getValue());
+                        }
+                    }
+                }
+                Map resMap = (Map) rec[MEM_RESOURCES];
+                if (resMap != null) {
+                    for (Iterator it = resMap.entrySet().iterator(); it.hasNext();) {
+                        Map.Entry e = (Map.Entry) it.next();
+                        if (!mergedResources.containsKey(e.getKey())) {
+                            mergedResources.put(e.getKey(), e.getValue());
+                        }
+                    }
+                }
+            }
+            loader = new DbManagerPlugin(baseParent, mergedClasses, mergedResources);
+            LOADER_CACHE.put(key, new Object[]{loader, shas, baseParent});
+        }
+        if (evictedLoaders != null) {
+            for (int i = 0; i < evictedLoaders.size(); i++) {
+                closeEvictedClassLoader((ClassLoader) evictedLoaders.get(i));
+            }
+        }
+        return loader;
+    }
+
+    private static void closeEvictedClassLoader(ClassLoader oldLoader) {
+        if (oldLoader == null) {
+            return;
+        }
+        deregisterOwnedDrivers(oldLoader);
+        shutdownOwnedDriverThreads(oldLoader);
+        if (oldLoader instanceof URLClassLoader) {
+            try {
+                Method closeMethod = URLClassLoader.class.getMethod("close", new Class[0]);
+                closeMethod.invoke(oldLoader, new Object[0]);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static Map extractMemJarLabels(Map primary, Map fallback) {
+        Map out = new LinkedHashMap();
+        Map m = argMap(primary, "mem_jar_labels");
+        if (m == null && fallback != null) {
+            m = argMap(fallback, "mem_jar_labels");
+        }
+        if (m != null) {
+            for (Iterator it = m.entrySet().iterator(); it.hasNext();) {
+                Map.Entry e = (Map.Entry) it.next();
+                if (e.getKey() != null && e.getValue() != null) {
+                    out.put(valToStr(e.getKey()).trim().toLowerCase(Locale.ENGLISH), valToStr(e.getValue()).trim());
+                }
+            }
+        }
+        return out;
+    }
+
+    private static List resolveMemJarRecords(Map primary, Map fallback, int jvmMajor, List outMissingShas) {
+        List out = new ArrayList();
+        Map seenShas = new HashMap();
+        Object rawShas = primary != null ? primary.get("mem_jar_shas") : null;
+        if (rawShas == null && fallback != null) {
+            rawShas = fallback.get("mem_jar_shas");
+        }
+        List shaList = new ArrayList();
+        if (rawShas instanceof List) {
+            List raw = (List) rawShas;
+            for (int i = 0; i < raw.size(); i++) {
+                String s = valToStr(raw.get(i)).trim().toLowerCase(Locale.ENGLISH);
+                if (s.length() > 0) {
+                    shaList.add(s);
+                }
+            }
+        } else if (rawShas instanceof String || rawShas instanceof byte[]) {
+            String[] parts = valToStr(rawShas).split("[,\\r\\n]+");
+            for (int i = 0; i < parts.length; i++) {
+                String s = parts[i].trim().toLowerCase(Locale.ENGLISH);
+                if (s.length() > 0) {
+                    shaList.add(s);
+                }
+            }
+        }
+
+        Object rawJars = primary != null ? primary.get("mem_jars") : null;
+        if (rawJars == null && fallback != null) {
+            rawJars = fallback.get("mem_jars");
+        }
+        if (rawJars instanceof Map) {
+            Map m = (Map) rawJars;
+            for (Iterator it = m.entrySet().iterator(); it.hasNext();) {
+                Map.Entry e = (Map.Entry) it.next();
+                String label = e.getKey() != null ? valToStr(e.getKey()).trim() : "memory.jar";
+                byte[] jarBytes = extractRawBytes(e.getValue());
+                if (jarBytes != null && jarBytes.length > 0) {
+                    Object[] rec = parseOrCacheMemJar(label, jarBytes, jvmMajor);
+                    String sha = (String) rec[MEM_SHA];
+                    if (sha.length() == 0 || !seenShas.containsKey(sha)) {
+                        if (sha.length() > 0) seenShas.put(sha, Boolean.TRUE);
+                        out.add(rec);
+                    }
+                }
+            }
+        } else if (rawJars instanceof List) {
+            List list = (List) rawJars;
+            for (int i = 0; i < list.size(); i++) {
+                Object item = list.get(i);
+                String label = "memory-" + i + ".jar";
+                byte[] jarBytes = null;
+                if (item instanceof Map) {
+                    Map im = (Map) item;
+                    label = firstNonEmpty(argStr(im, "label", ""), argStr(im, "id", ""), argStr(im, "path", ""));
+                    if (label.length() == 0) label = "memory-" + i + ".jar";
+                    Object bv = im.get("bytes");
+                    if (bv == null) bv = im.get("jar_bytes");
+                    if (bv == null) bv = im.get("data");
+                    jarBytes = extractRawBytes(bv);
+                } else {
+                    jarBytes = extractRawBytes(item);
+                }
+                if (jarBytes != null && jarBytes.length > 0) {
+                    Object[] rec = parseOrCacheMemJar(label, jarBytes, jvmMajor);
+                    String sha = (String) rec[MEM_SHA];
+                    if (sha.length() == 0 || !seenShas.containsKey(sha)) {
+                        if (sha.length() > 0) seenShas.put(sha, Boolean.TRUE);
+                        out.add(rec);
+                    }
+                }
+            }
+        }
+
+        for (int i = 0; i < shaList.size(); i++) {
+            String sha = (String) shaList.get(i);
+            if (seenShas.containsKey(sha)) {
+                continue;
+            }
+            Object[] cached;
+            synchronized (STATE_LOCK) {
+                cached = (Object[]) MEM_JAR_CACHE.get(sha);
+            }
+            if (cached == null) {
+                if (outMissingShas != null) {
+                    outMissingShas.add(sha);
+                }
+            } else {
+                seenShas.put(sha, Boolean.TRUE);
+                out.add(cached);
+            }
+        }
+        return out;
+    }
+
+    private static byte[] extractRawBytes(Object val) {
+        if (val == null) {
+            return null;
+        }
+        if (val instanceof byte[]) {
+            return (byte[]) val;
+        }
+        if (val instanceof String) {
+            String s = ((String) val).trim();
+            if (s.length() > 0) {
+                return base64Decode(s);
+            }
+        }
+        return null;
+    }
+
+    private static Object[] parseOrCacheMemJar(String label, byte[] rawBytes, int jvmMajor) {
+        String effLabel = (label != null && label.trim().length() > 0) ? label.trim() : "memory.jar";
+        String sha = sha256HexBytes(rawBytes);
+        if (sha.length() > 0) {
+            synchronized (STATE_LOCK) {
+                Object[] cached = (Object[]) MEM_JAR_CACHE.get(sha);
+                if (cached != null) {
+                    return cached;
+                }
+            }
+        }
+
+        String manifestVer = "";
+        boolean multiRelease = false;
+        List services = new ArrayList();
+        Map allClassMajors = new LinkedHashMap();
+        Map classesMap = new LinkedHashMap();
+        Map resourcesMap = new LinkedHashMap();
+        List errors = new ArrayList();
+
+        if (rawBytes == null || rawBytes.length == 0) {
+            errors.add("empty memory jar bytes");
+        } else if (rawBytes.length > MAX_MEM_JAR_BYTES) {
+            errors.add("memory jar exceeds 16 MiB limit (" + rawBytes.length + " bytes)");
+        } else {
+            int jvmFeature = jvmMajor >= 53 ? (jvmMajor - 44) : 8;
+            Map versionedClasses = new LinkedHashMap();
+            Map versionedSelectedVer = new HashMap();
+            ZipInputStream zis = null;
+            try {
+                zis = new ZipInputStream(new ByteArrayInputStream(rawBytes));
+                ZipEntry ze;
+                int entryCount = 0;
+                long totalUncomp = 0L;
+                byte[] copyBuf = new byte[8192];
+                while ((ze = zis.getNextEntry()) != null) {
+                    entryCount++;
+                    if (entryCount > MAX_MEM_JAR_ENTRIES) {
+                        errors.add("memory jar entry count exceeds limit of " + MAX_MEM_JAR_ENTRIES);
+                        break;
+                    }
+                    if (ze.isDirectory()) {
+                        continue;
+                    }
+                    String name = ze.getName();
+                    if (name == null) {
+                        continue;
+                    }
+                    while (name.startsWith("/")) {
+                        name = name.substring(1);
+                    }
+                    if (name.length() == 0) {
+                        continue;
+                    }
+                    ByteArrayOutputStream entryOut = new ByteArrayOutputStream();
+                    int n;
+                    while ((n = zis.read(copyBuf)) > 0) {
+                        totalUncomp += (long) n;
+                        if (totalUncomp > MAX_MEM_JAR_UNCOMP_BYTES) {
+                            errors.add("memory jar uncompressed size exceeds 64 MiB limit");
+                            break;
+                        }
+                        entryOut.write(copyBuf, 0, n);
+                    }
+                    if (!errors.isEmpty()) {
+                        break;
+                    }
+                    byte[] entryBytes = entryOut.toByteArray();
+                    if ("META-INF/MANIFEST.MF".equalsIgnoreCase(name)) {
+                        resourcesMap.put(name, entryBytes);
+                        try {
+                            Manifest mf = new Manifest(new ByteArrayInputStream(entryBytes));
+                            Attributes attr = mf.getMainAttributes();
+                            if (attr != null) {
+                                manifestVer = firstNonEmpty(
+                                    attr.getValue("Implementation-Version"),
+                                    attr.getValue("Bundle-Version"),
+                                    attr.getValue("Specification-Version"));
+                                if ("true".equalsIgnoreCase(String.valueOf(attr.getValue("Multi-Release")).trim())) {
+                                    multiRelease = true;
+                                }
+                            }
+                        } catch (Throwable ignored) {}
+                    } else if ("META-INF/services/java.sql.Driver".equals(name)) {
+                        resourcesMap.put(name, entryBytes);
+                        BufferedReader br = null;
+                        try {
+                            br = new BufferedReader(new InputStreamReader(new ByteArrayInputStream(entryBytes), "UTF-8"));
+                            String line;
+                            while ((line = br.readLine()) != null) {
+                                int hash = line.indexOf('#');
+                                if (hash >= 0) {
+                                    line = line.substring(0, hash);
+                                }
+                                line = line.trim();
+                                if (line.length() > 0) {
+                                    addUnique(services, line);
+                                }
+                            }
+                        } catch (Throwable t) {
+                            errors.add("failed to read driver service file: " + formatThrowable(t));
+                        } finally {
+                            quietCloseReader(br);
+                        }
+                    } else if (name.startsWith("META-INF/versions/")) {
+                        if (name.endsWith(".class") && !name.endsWith("module-info.class") && !name.endsWith("package-info.class")) {
+                            String rest = name.substring("META-INF/versions/".length());
+                            int slash = rest.indexOf('/');
+                            if (slash > 0 && slash + 1 < rest.length()) {
+                                int ver = -1;
+                                try {
+                                    ver = Integer.parseInt(rest.substring(0, slash));
+                                } catch (Throwable ignored) {}
+                                if (ver >= 9 && ver <= jvmFeature) {
+                                    String rel = rest.substring(slash + 1);
+                                    String clsName = rel.substring(0, rel.length() - 6).replace('/', '.');
+                                    Integer prevVer = (Integer) versionedSelectedVer.get(clsName);
+                                    if (prevVer == null || ver > prevVer.intValue()) {
+                                        versionedSelectedVer.put(clsName, new Integer(ver));
+                                        versionedClasses.put(clsName, entryBytes);
+                                    }
+                                }
+                            }
+                        }
+                    } else if (name.endsWith(".class")) {
+                        resourcesMap.put(name, entryBytes);
+                        if (!name.endsWith("module-info.class") && !name.endsWith("package-info.class")) {
+                            String clsName = name.substring(0, name.length() - 6).replace('/', '.');
+                            classesMap.put(clsName, entryBytes);
+                            int maj = readClassMajorFromBytes(entryBytes);
+                            if (maj > 0) {
+                                allClassMajors.put(clsName, new Integer(maj));
+                            }
+                        }
+                    } else {
+                        resourcesMap.put(name, entryBytes);
+                    }
+                }
+                if (multiRelease && !versionedClasses.isEmpty()) {
+                    for (Iterator it = versionedClasses.entrySet().iterator(); it.hasNext();) {
+                        Map.Entry e = (Map.Entry) it.next();
+                        String clsName = (String) e.getKey();
+                        byte[] vBytes = (byte[]) e.getValue();
+                        classesMap.put(clsName, vBytes);
+                        resourcesMap.put(clsName.replace('.', '/') + ".class", vBytes);
+                        int maj = readClassMajorFromBytes(vBytes);
+                        if (maj > 0) {
+                            allClassMajors.put(clsName, new Integer(maj));
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                errors.add("failed to parse memory jar: " + formatThrowable(t));
+            } finally {
+                quietCloseStream(zis);
+            }
+        }
+
+        Object[] rec = new Object[MEM_SIZE_FIELDS];
+        rec[MEM_SHA] = sha;
+        rec[MEM_LABEL] = effLabel;
+        rec[MEM_SIZE] = new Long(rawBytes != null ? (long) rawBytes.length : 0L);
+        rec[MEM_MANIFEST_VER] = manifestVer;
+        rec[MEM_SERVICES] = services;
+        rec[MEM_CLASS_MAJORS] = allClassMajors;
+        rec[MEM_CLASSES] = classesMap;
+        rec[MEM_RESOURCES] = resourcesMap;
+        rec[MEM_ERRORS] = errors;
+
+        if (sha.length() > 0 && errors.isEmpty() && !classesMap.isEmpty()) {
+            synchronized (STATE_LOCK) {
+                while (MEM_JAR_CACHE.size() >= MAX_LOADER_CACHE) {
+                    Iterator it = MEM_JAR_CACHE.entrySet().iterator();
+                    if (!it.hasNext()) {
+                        break;
+                    }
+                    it.next();
+                    it.remove();
+                }
+                MEM_JAR_CACHE.put(sha, rec);
+            }
+        }
+        return rec;
+    }
+
+    private static Map inspectMemJarRecord(Object[] rec, List extraClasses, int jvmMajor, String labelOverride) {
+        Map rep = new LinkedHashMap();
+        String path = (labelOverride != null && labelOverride.length() > 0) ? labelOverride : String.valueOf(rec[MEM_LABEL]);
+        rep.put("path", path);
+        rep.put("size", rec[MEM_SIZE]);
+        rep.put("manifest_version", rec[MEM_MANIFEST_VER]);
+        List services = (List) rec[MEM_SERVICES];
+        Map allMajors = (Map) rec[MEM_CLASS_MAJORS];
+        List baseErrors = (List) rec[MEM_ERRORS];
+
+        List errors = new ArrayList();
+        if (baseErrors != null) {
+            for (int i = 0; i < baseErrors.size(); i++) {
+                errors.add(baseErrors.get(i));
+            }
+        }
+        boolean compatible = errors.isEmpty();
+
+        List toCheck = new ArrayList();
+        if (services != null) {
+            for (int i = 0; i < services.size(); i++) {
+                addUnique(toCheck, (String) services.get(i));
+            }
+        }
+        if (extraClasses != null) {
+            for (int i = 0; i < extraClasses.size(); i++) {
+                addUnique(toCheck, (String) extraClasses.get(i));
+            }
+        }
+
+        Map classMajors = new LinkedHashMap();
+        if (allMajors != null) {
+            for (int i = 0; i < toCheck.size(); i++) {
+                String clsName = (String) toCheck.get(i);
+                Integer maj = (Integer) allMajors.get(clsName);
+                if (maj != null) {
+                    classMajors.put(clsName, maj);
+                    if (maj.intValue() > jvmMajor) {
+                        compatible = false;
+                        errors.add(clsName + " bytecode major " + maj.intValue() + " > JVM " + jvmMajor);
+                    }
+                }
+            }
+            if (classMajors.isEmpty() && !allMajors.isEmpty()) {
+                Iterator it = allMajors.entrySet().iterator();
+                if (it.hasNext()) {
+                    Map.Entry first = (Map.Entry) it.next();
+                    Integer maj = (Integer) first.getValue();
+                    classMajors.put(first.getKey(), maj);
+                    if (maj != null && maj.intValue() > jvmMajor) {
+                        compatible = false;
+                        errors.add(first.getKey() + " bytecode major " + maj.intValue() + " > JVM " + jvmMajor);
+                    }
+                }
+            }
+        }
+
+        rep.put("services", services != null ? new ArrayList(services) : new ArrayList());
+        rep.put("class_majors", classMajors);
+        rep.put("compatible", Boolean.valueOf(compatible));
+        rep.put("errors", errors);
+        return rep;
+    }
+
+    private static int readClassMajorFromBytes(byte[] b) {
+        if (b == null || b.length < 8) {
+            return -1;
+        }
+        if ((b[0] & 0xFF) != 0xCA || (b[1] & 0xFF) != 0xFE
+            || (b[2] & 0xFF) != 0xBA || (b[3] & 0xFF) != 0xBE) {
+            return -1;
+        }
+        return ((b[6] & 0xFF) << 8) | (b[7] & 0xFF);
+    }
+
+    private static String sha256HexBytes(byte[] raw) {
+        if (raw == null) {
+            return "";
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(raw);
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (int i = 0; i < digest.length; i++) {
+                int v = digest[i] & 0xFF;
+                sb.append(hexDigit((v >> 4) & 0xF));
+                sb.append(hexDigit(v & 0xF));
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
     }
 
     private static boolean isLoaderReferencedByActiveSessionLocked(ClassLoader loader) {
@@ -4498,29 +5144,23 @@ public final class DbManagerPlugin {
             SESSIONS.clear();
             for (Iterator it = LOADER_CACHE.values().iterator(); it.hasNext();) {
                 Object[] entry = (Object[]) it.next();
-                if (entry != null && entry[0] instanceof URLClassLoader) {
+                if (entry != null && entry[0] instanceof ClassLoader) {
                     loadersToClose.add(entry[0]);
                 }
             }
             LOADER_CACHE.clear();
+            MEM_JAR_CACHE.clear();
             DRIVER_CACHE.clear();
         }
         for (int i = 0; i < sessionsToClose.size(); i++) {
             closeSessionResources((Object[]) sessionsToClose.get(i));
         }
         for (int i = 0; i < loadersToClose.size(); i++) {
-            URLClassLoader ucl = (URLClassLoader) loadersToClose.get(i);
-            deregisterOwnedDrivers(ucl);
-            shutdownOwnedDriverThreads(ucl);
-            try {
-                Method closeMethod = URLClassLoader.class.getMethod("close", new Class[0]);
-                closeMethod.invoke(ucl, new Object[0]);
-            } catch (Throwable ignored) {
-            }
+            closeEvictedClassLoader((ClassLoader) loadersToClose.get(i));
         }
     }
 
-    private static void shutdownOwnedDriverThreads(URLClassLoader pluginLoader) {
+    private static void shutdownOwnedDriverThreads(ClassLoader pluginLoader) {
         String[] cleanupClasses = new String[]{
             "com.mysql.cj.jdbc.AbandonedConnectionCleanupThread",
             "com.mysql.jdbc.AbandonedConnectionCleanupThread"

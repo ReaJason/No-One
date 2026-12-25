@@ -23,7 +23,14 @@ func buildJavaConnectionSpec(cfg ConnectionConfig) (*PluginConnectionSpec, error
 	var libs []string
 	if cfg.Java != nil {
 		driver = strings.TrimSpace(cfg.Java.DriverClass)
-		libs = append([]string(nil), cfg.Java.DriverLibs...)
+		for _, rawLib := range cfg.Java.DriverLibs {
+			trimmed := strings.TrimSpace(rawLib)
+			if trimmed == "" {
+				continue
+			}
+			// Preserve jar:<jar_id> / jar_* memory JAR references verbatim without path normalization.
+			libs = append(libs, trimmed)
+		}
 	}
 	oracleAddrMode, oracleLoginMode := cfg.EffectiveOracleOptions()
 	if driver == "" && len(spec.JavaDrivers) > 0 {

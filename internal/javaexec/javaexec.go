@@ -1113,6 +1113,329 @@ func inspectTopLevelJavaTypes(src string) (pkgName, publicType, firstType string
 	return pkgName, publicType, firstType
 }
 
+// RewriteSystemStreams lexically rewrites references to System.out / java.lang.System.out
+// and System.err / java.lang.System.err to outExpr and errExpr, skipping string literals,
+// text blocks, character literals, comments, import statements, and member accesses (.System).
+// Line counts are strictly preserved so compiler diagnostics keep exact user_line mappings.
+func RewriteSystemStreams(src, outExpr, errExpr string) (string, bool) {
+	n := len(src)
+	pos := 0
+	lastWrite := 0
+	prevTokenDot := false
+	inImport := false
+	changed := false
+	var b strings.Builder
+
+	tryMatchField := func(startAfterSystem int) (field string, afterField int, ok bool) {
+		p1 := javaSkipWSAndComments(src, startAfterSystem)
+		if p1 >= n || src[p1] != '.' {
+			return "", startAfterSystem, false
+		}
+		p2 := javaSkipWSAndComments(src, p1+1)
+		f, af := javaReadIdent(src, p2)
+		if f != "out" && f != "err" {
+			return "", startAfterSystem, false
+		}
+		return f, af, true
+	}
+
+	for pos < n {
+		ch := src[pos]
+		switch ch {
+		case ' ', '\t', '\r', '\n', '\f':
+			pos++
+			continue
+		case '/':
+			if pos+1 < n && src[pos+1] == '/' {
+				pos += 2
+				for pos < n && src[pos] != '\n' {
+					pos++
+				}
+				continue
+			}
+			if pos+1 < n && src[pos+1] == '*' {
+				pos += 2
+				for pos+1 < n && (src[pos] != '*' || src[pos+1] != '/') {
+					pos++
+				}
+				if pos+1 < n {
+					pos += 2
+				} else {
+					pos = n
+				}
+				continue
+			}
+			prevTokenDot = false
+			pos++
+			continue
+		case '"', '\'':
+			pos = javaSkipStringOrChar(src, pos)
+			prevTokenDot = false
+			continue
+		case '.':
+			prevTokenDot = true
+			pos++
+			continue
+		case ';':
+			prevTokenDot = false
+			inImport = false
+			pos++
+			continue
+		}
+
+		tok, afterTok := javaReadIdent(src, pos)
+		if tok != "" {
+			if tok == "import" && !prevTokenDot {
+				inImport = true
+				prevTokenDot = false
+				pos = afterTok
+				continue
+			}
+			if !inImport && !prevTokenDot {
+				if tok == "System" {
+					if field, afterField, ok := tryMatchField(afterTok); ok {
+						if !changed {
+							b.Grow(len(src) + 64)
+							changed = true
+						}
+						b.WriteString(src[lastWrite:pos])
+						if field == "out" {
+							b.WriteString(outExpr)
+						} else {
+							b.WriteString(errExpr)
+						}
+						if nl := strings.Count(src[pos:afterField], "\n"); nl > 0 {
+							b.WriteString(strings.Repeat("\n", nl))
+						}
+						lastWrite = afterField
+						pos = afterField
+						prevTokenDot = false
+						continue
+					}
+				} else if tok == "java" {
+					p1 := javaSkipWSAndComments(src, afterTok)
+					if p1 < n && src[p1] == '.' {
+						p2 := javaSkipWSAndComments(src, p1+1)
+						if seg2, afterSeg2 := javaReadIdent(src, p2); seg2 == "lang" {
+							p3 := javaSkipWSAndComments(src, afterSeg2)
+							if p3 < n && src[p3] == '.' {
+								p4 := javaSkipWSAndComments(src, p3+1)
+								if seg3, afterSeg3 := javaReadIdent(src, p4); seg3 == "System" {
+									if field, afterField, ok := tryMatchField(afterSeg3); ok {
+										if !changed {
+											b.Grow(len(src) + 64)
+											changed = true
+										}
+										b.WriteString(src[lastWrite:pos])
+										if field == "out" {
+											b.WriteString(outExpr)
+										} else {
+											b.WriteString(errExpr)
+										}
+										if nl := strings.Count(src[pos:afterField], "\n"); nl > 0 {
+											b.WriteString(strings.Repeat("\n", nl))
+										}
+										lastWrite = afterField
+										pos = afterField
+										prevTokenDot = false
+										continue
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+			prevTokenDot = false
+			pos = afterTok
+			continue
+		}
+
+		prevTokenDot = false
+		_, sz := utf8.DecodeRuneInString(src[pos:])
+		pos += sz
+	}
+
+	if !changed {
+		return src, false
+	}
+	b.WriteString(src[lastWrite:])
+	return b.String(), true
+}
+
+func findTopLevelClassClosingBrace(src, preferSimpleName string) (className string, closeIdx int, ok bool) {
+	n := len(src)
+	pos := 0
+	braceDepth := 0
+	parenDepth := 0
+	sawPublic := false
+
+	type classSpan struct {
+		name     string
+		closeIdx int
+		isPublic bool
+	}
+	var spans []classSpan
+
+	for pos < n {
+		pos = javaSkipWSAndComments(src, pos)
+		if pos >= n {
+			break
+		}
+		ch := src[pos]
+		switch ch {
+		case '"', '\'':
+			pos = javaSkipStringOrChar(src, pos)
+			if braceDepth == 0 && parenDepth == 0 {
+				sawPublic = false
+			}
+			continue
+		case '{':
+			braceDepth++
+			sawPublic = false
+			pos++
+			continue
+		case '}':
+			if braceDepth > 0 {
+				braceDepth--
+			}
+			sawPublic = false
+			pos++
+			continue
+		case '(':
+			parenDepth++
+			if braceDepth == 0 {
+				sawPublic = false
+			}
+			pos++
+			continue
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			pos++
+			continue
+		case ';':
+			sawPublic = false
+			pos++
+			continue
+		case '@':
+			if braceDepth == 0 && parenDepth == 0 {
+				next := javaSkipAnnotation(src, pos)
+				if next > pos {
+					pos = next
+					continue
+				}
+			}
+			pos++
+			continue
+		}
+		if braceDepth == 0 && parenDepth == 0 {
+			tok, afterTok := javaReadIdent(src, pos)
+			if tok != "" {
+				switch tok {
+				case "public":
+					sawPublic = true
+					pos = afterTok
+					continue
+				case "final", "abstract", "strictfp", "static", "protected", "private":
+					pos = afterTok
+					continue
+				case "class":
+					isPub := sawPublic
+					sawPublic = false
+					namePos := javaSkipWSAndComments(src, afterTok)
+					typeName, afterName := javaReadIdent(src, namePos)
+					if typeName == "" {
+						pos = afterTok
+						continue
+					}
+					// Scan to the class body's opening '{' and find its matching '}'.
+					scan := afterName
+					for scan < n {
+						scan = javaSkipWSAndComments(src, scan)
+						if scan >= n {
+							break
+						}
+						if src[scan] == '"' || src[scan] == '\'' {
+							scan = javaSkipStringOrChar(src, scan)
+							continue
+						}
+						if src[scan] == '{' {
+							break
+						}
+						if src[scan] == ';' {
+							scan = n
+							break
+						}
+						_, sz := utf8.DecodeRuneInString(src[scan:])
+						scan += sz
+					}
+					if scan < n && src[scan] == '{' {
+						depth := 1
+						scan++
+						for scan < n && depth > 0 {
+							scan = javaSkipWSAndComments(src, scan)
+							if scan >= n {
+								break
+							}
+							switch src[scan] {
+							case '"', '\'':
+								scan = javaSkipStringOrChar(src, scan)
+							case '{':
+								depth++
+								scan++
+							case '}':
+								depth--
+								if depth == 0 {
+									spans = append(spans, classSpan{
+										name:     typeName,
+										closeIdx: scan,
+										isPublic: isPub,
+									})
+								}
+								scan++
+							default:
+								_, sz := utf8.DecodeRuneInString(src[scan:])
+								scan += sz
+							}
+						}
+						pos = scan
+						continue
+					}
+					pos = afterName
+					continue
+				default:
+					sawPublic = false
+					pos = afterTok
+					continue
+				}
+			}
+		}
+		_, sz := utf8.DecodeRuneInString(src[pos:])
+		pos += sz
+	}
+
+	if preferSimpleName != "" {
+		for _, sp := range spans {
+			if sp.name == preferSimpleName {
+				return sp.name, sp.closeIdx, true
+			}
+		}
+	}
+	for _, sp := range spans {
+		if sp.isPublic {
+			return sp.name, sp.closeIdx, true
+		}
+	}
+	if len(spans) > 0 {
+		return spans[0].name, spans[0].closeIdx, true
+	}
+	return "", -1, false
+}
+
+const classStreamCaptureHelperOneLine = `private static final java.lang.InheritableThreadLocal __nooneOutBufTL = new java.lang.InheritableThreadLocal(); private static final java.lang.InheritableThreadLocal __nooneErrBufTL = new java.lang.InheritableThreadLocal(); private static final java.lang.InheritableThreadLocal __nooneOutPsTL = new java.lang.InheritableThreadLocal(); private static final java.lang.InheritableThreadLocal __nooneErrPsTL = new java.lang.InheritableThreadLocal(); public static void __nooneCaptureInit() { java.io.ByteArrayOutputStream ob = new java.io.ByteArrayOutputStream(); java.io.ByteArrayOutputStream eb = new java.io.ByteArrayOutputStream(); __nooneOutBufTL.set(ob); __nooneErrBufTL.set(eb); try { __nooneOutPsTL.set(new java.io.PrintStream(ob, true, "UTF-8")); __nooneErrPsTL.set(new java.io.PrintStream(eb, true, "UTF-8")); } catch (java.io.UnsupportedEncodingException e) { __nooneOutPsTL.set(new java.io.PrintStream(ob, true)); __nooneErrPsTL.set(new java.io.PrintStream(eb, true)); } } public static java.io.PrintStream __nooneOut() { java.io.PrintStream ps = __nooneOutPsTL != null ? (java.io.PrintStream) __nooneOutPsTL.get() : null; return ps != null ? ps : java.lang.System.out; } public static java.io.PrintStream __nooneErr() { java.io.PrintStream ps = __nooneErrPsTL != null ? (java.io.PrintStream) __nooneErrPsTL.get() : null; return ps != null ? ps : java.lang.System.err; } public static java.lang.String __nooneStdout() { java.io.PrintStream ps = __nooneOutPsTL != null ? (java.io.PrintStream) __nooneOutPsTL.get() : null; if (ps != null) ps.flush(); java.io.ByteArrayOutputStream b = __nooneOutBufTL != null ? (java.io.ByteArrayOutputStream) __nooneOutBufTL.get() : null; if (b == null) return ""; try { return b.toString("UTF-8"); } catch (java.io.UnsupportedEncodingException e) { return b.toString(); } } public static java.lang.String __nooneStderr() { java.io.PrintStream ps = __nooneErrPsTL != null ? (java.io.PrintStream) __nooneErrPsTL.get() : null; if (ps != null) ps.flush(); java.io.ByteArrayOutputStream b = __nooneErrBufTL != null ? (java.io.ByteArrayOutputStream) __nooneErrBufTL.get() : null; if (b == null) return ""; try { return b.toString("UTF-8"); } catch (java.io.UnsupportedEncodingException e) { return b.toString(); } } public static void __nooneCaptureClear() { if (__nooneOutBufTL != null) __nooneOutBufTL.remove(); if (__nooneErrBufTL != null) __nooneErrBufTL.remove(); if (__nooneOutPsTL != null) __nooneOutPsTL.remove(); if (__nooneErrPsTL != null) __nooneErrPsTL.remove(); }`
+
 func BuildBodySnippetSource(imports []string, body string) (*BodyTemplateResult, error) {
 	if len(body) > MaxSnippetSourceBytes {
 		return nil, &Error{Code: "source_too_large", Message: fmt.Sprintf("body exceeds limit of %d bytes", MaxSnippetSourceBytes)}
@@ -1124,10 +1447,9 @@ func BuildBodySnippetSource(imports []string, body string) (*BodyTemplateResult,
 	if err != nil {
 		return nil, err
 	}
+	rewrittenBody, _ := RewriteSystemStreams(remainingBody, "__nooneOut", "__nooneErr")
 
 	defaultImports := map[string]struct{}{
-		"java.io.PrintWriter":     {},
-		"java.io.StringWriter":    {},
 		"java.util.LinkedHashMap": {},
 		"java.util.Map":           {},
 	}
@@ -1176,8 +1498,6 @@ func BuildBodySnippetSource(imports []string, body string) (*BodyTemplateResult,
 
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "package %s;\n", pkgName)
-	buf.WriteString("import java.io.PrintWriter;\n")
-	buf.WriteString("import java.io.StringWriter;\n")
 	buf.WriteString("import java.util.LinkedHashMap;\n")
 	buf.WriteString("import java.util.Map;\n")
 	for _, imp := range normImports {
@@ -1186,25 +1506,45 @@ func BuildBodySnippetSource(imports []string, body string) (*BodyTemplateResult,
 	fmt.Fprintf(&buf, "public final class %s {\n", simpleName)
 	buf.WriteString("    public static String[] args = new String[0];\n")
 	buf.WriteString("    public static Map<String, String> params = new LinkedHashMap<String, String>();\n")
-	buf.WriteString("    private final StringWriter __sw = new StringWriter();\n")
-	buf.WriteString("    public final PrintWriter out = new PrintWriter(__sw, true);\n")
+	buf.WriteString("    private final java.io.ByteArrayOutputStream __nooneOutBuf = new java.io.ByteArrayOutputStream();\n")
+	buf.WriteString("    private final java.io.ByteArrayOutputStream __nooneErrBuf = new java.io.ByteArrayOutputStream();\n")
+	buf.WriteString("    public final java.io.PrintStream __nooneOut = __newStream(__nooneOutBuf);\n")
+	buf.WriteString("    public final java.io.PrintStream __nooneErr = __newStream(__nooneErrBuf);\n")
+	buf.WriteString("    public final java.io.PrintStream out = __nooneOut;\n")
+	buf.WriteString("    public final java.io.PrintStream err = __nooneErr;\n")
 	buf.WriteString("    private boolean __usedSwFallback;\n")
-	buf.WriteString("    public void print(Object v) { out.print(v); }\n")
-	buf.WriteString("    public void println() { out.println(); }\n")
-	buf.WriteString("    public void println(Object v) { out.println(v); }\n")
-	buf.WriteString("    public void printf(String fmt, Object... values) { out.printf(fmt, values); }\n")
-	buf.WriteString("    public String __bufferedOutput() { out.flush(); return __usedSwFallback ? \"\" : __sw.toString(); }\n")
+	buf.WriteString("    private static java.io.PrintStream __newStream(java.io.ByteArrayOutputStream buf) {\n")
+	buf.WriteString("        try {\n")
+	buf.WriteString("            return new java.io.PrintStream(buf, true, \"UTF-8\");\n")
+	buf.WriteString("        } catch (java.io.UnsupportedEncodingException e) {\n")
+	buf.WriteString("            return new java.io.PrintStream(buf, true);\n")
+	buf.WriteString("        }\n")
+	buf.WriteString("    }\n")
+	buf.WriteString("    private static String __decodeUtf8(java.io.ByteArrayOutputStream buf) {\n")
+	buf.WriteString("        try {\n")
+	buf.WriteString("            return buf.toString(\"UTF-8\");\n")
+	buf.WriteString("        } catch (java.io.UnsupportedEncodingException e) {\n")
+	buf.WriteString("            return buf.toString();\n")
+	buf.WriteString("        }\n")
+	buf.WriteString("    }\n")
+	buf.WriteString("    public void print(Object v) { __nooneOut.print(v); }\n")
+	buf.WriteString("    public void println() { __nooneOut.println(); }\n")
+	buf.WriteString("    public void println(Object v) { __nooneOut.println(v); }\n")
+	buf.WriteString("    public void printf(String fmt, Object... values) { __nooneOut.printf(fmt, values); }\n")
+	buf.WriteString("    public String __nooneStdout() { __nooneOut.flush(); return __decodeUtf8(__nooneOutBuf); }\n")
+	buf.WriteString("    public String __nooneStderr() { __nooneErr.flush(); return __decodeUtf8(__nooneErrBuf); }\n")
+	buf.WriteString("    public String __bufferedOutput() { __nooneOut.flush(); return __usedSwFallback ? \"\" : __decodeUtf8(__nooneOutBuf); }\n")
 	buf.WriteString("    private String __eval() throws Throwable {\n")
 	buf.WriteString("        if (true) {\n")
 
 	bodyStartLine := strings.Count(buf.String(), "\n") + 1
-	if remainingBody != "" {
-		buf.WriteString(remainingBody)
-		if !strings.HasSuffix(remainingBody, "\n") {
+	if rewrittenBody != "" {
+		buf.WriteString(rewrittenBody)
+		if !strings.HasSuffix(rewrittenBody, "\n") {
 			buf.WriteByte('\n')
 		}
 	}
-	bodyLineCount := countTextLines(remainingBody)
+	bodyLineCount := countTextLines(rewrittenBody)
 
 	buf.WriteString("        }\n")
 	buf.WriteString("        return null;\n")
@@ -1213,13 +1553,16 @@ func BuildBodySnippetSource(imports []string, body string) (*BodyTemplateResult,
 	buf.WriteString("        try {\n")
 	buf.WriteString("            __usedSwFallback = false;\n")
 	buf.WriteString("            String __ret = __eval();\n")
-	buf.WriteString("            out.flush();\n")
+	buf.WriteString("            __nooneOut.flush();\n")
+	buf.WriteString("            __nooneErr.flush();\n")
 	buf.WriteString("            if (__ret != null) {\n")
 	buf.WriteString("                return __ret;\n")
 	buf.WriteString("            }\n")
 	buf.WriteString("            __usedSwFallback = true;\n")
-	buf.WriteString("            return __sw.toString();\n")
+	buf.WriteString("            return __decodeUtf8(__nooneOutBuf);\n")
 	buf.WriteString("        } catch (Throwable __t) {\n")
+	buf.WriteString("            __nooneOut.flush();\n")
+	buf.WriteString("            __nooneErr.flush();\n")
 	buf.WriteString("            throw new RuntimeException(\"noone.snippet.wrap\", __t);\n")
 	buf.WriteString("        }\n")
 	buf.WriteString("    }\n")
@@ -1355,9 +1698,27 @@ func WrapSource(in WrapSourceInput) (*WrapSourceResult, error) {
 	if _, after, ok := strings.CutLast(resolvedClassName, "."); ok {
 		simpleName = after
 	}
+
+	classSrc := rawCode
+	if hostClsName, _, ok := findTopLevelClassClosingBrace(classSrc, simpleName); ok && hostClsName != "" {
+		qualRef := hostClsName
+		if pkgName != "" {
+			qualRef = pkgName + "." + hostClsName
+		}
+		rewritten, changed := RewriteSystemStreams(classSrc, qualRef+".__nooneOut()", qualRef+".__nooneErr()")
+		if changed {
+			if _, closeIdx, ok2 := findTopLevelClassClosingBrace(rewritten, hostClsName); ok2 && closeIdx >= 0 {
+				injected := rewritten[:closeIdx] + " " + classStreamCaptureHelperOneLine + " " + rewritten[closeIdx:]
+				if len(injected) <= MaxSnippetSourceBytes {
+					classSrc = injected
+				}
+			}
+		}
+	}
+
 	return &WrapSourceResult{
 		Mode:        "class",
-		Source:      rawCode,
+		Source:      classSrc,
 		SourceName:  resolvedSourceName,
 		ClassName:   resolvedClassName,
 		SimpleName:  simpleName,

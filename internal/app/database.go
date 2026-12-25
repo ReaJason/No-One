@@ -2,20 +2,75 @@ package app
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"noone/internal/assets"
+	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
+	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
 	"noone/internal/dbmanager"
 	"noone/internal/fsmanager"
+	"noone/internal/javaexec"
 	"noone/internal/store"
 )
+
+type dbMemJarSyncKey struct {
+	svc     *Service
+	siteID  string
+	keyHash string
+}
+
+type dbMemJarSyncState struct {
+	bootID string
+	shas   map[string]struct{}
+}
+
+var (
+	dbMemJarSyncMu    sync.Mutex
+	dbMemJarSyncCache = make(map[dbMemJarSyncKey]*dbMemJarSyncState)
+)
+
+func clearDBMemJarSync(svc *Service, siteID string) {
+	if svc == nil || strings.TrimSpace(siteID) == "" {
+		return
+	}
+	dbMemJarSyncMu.Lock()
+	for k := range dbMemJarSyncCache {
+		if k.svc == svc && k.siteID == siteID {
+			delete(dbMemJarSyncCache, k)
+		}
+	}
+	dbMemJarSyncMu.Unlock()
+}
+
+func extractDriverJarIDRef(raw string) (jarID string, explicit bool, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", false, false
+	}
+	if len(trimmed) >= 4 && strings.EqualFold(trimmed[:4], "jar:") {
+		id := strings.TrimSpace(trimmed[4:])
+		if id == "" {
+			return "", true, false
+		}
+		return id, true, true
+	}
+	if strings.HasPrefix(trimmed, "jar_") &&
+		!strings.ContainsAny(trimmed, `/\`) &&
+		!strings.HasSuffix(strings.ToLower(trimmed), ".jar") {
+		return trimmed, false, true
+	}
+	return "", false, false
+}
 
 type SavedQueryInput struct {
 	ConnectionID string `json:"connection_id,omitempty"`
@@ -54,6 +109,7 @@ func dbErrorResultDetails(err error) map[string]any {
 }
 
 func (s *Service) cleanupSiteDatabase(ctx context.Context, siteID string) {
+	clearDBMemJarSync(s, siteID)
 	if s.dbMgr == nil || strings.TrimSpace(siteID) == "" {
 		return
 	}
@@ -62,6 +118,7 @@ func (s *Service) cleanupSiteDatabase(ctx context.Context, siteID string) {
 }
 
 func (s *Service) cleanupSiteDatabaseLocal(siteID string) {
+	clearDBMemJarSync(s, siteID)
 	if s.dbMgr == nil || strings.TrimSpace(siteID) == "" {
 		return
 	}
@@ -69,6 +126,7 @@ func (s *Service) cleanupSiteDatabaseLocal(siteID string) {
 }
 
 func (s *Service) closeRemoteSiteDatabaseSessions(ctx context.Context, siteID string) {
+	clearDBMemJarSync(s, siteID)
 	if s.dbMgr == nil || strings.TrimSpace(siteID) == "" {
 		return
 	}
@@ -186,6 +244,9 @@ func (s *Service) buildDBPluginSiteContext(ctx context.Context, siteID, pluginID
 		StreamUpgraded:  streamUpgraded,
 		TrafficProfile:  tp,
 		Invoke: func(invCtx context.Context, args map[string]any, opts dbmanager.InvokeOptions) (*dbmanager.InvokeResponse, error) {
+			if pluginID == dbmanager.PluginID && strings.EqualFold(call.site.Runtime, "java") {
+				return s.invokeJavaDBManagerWithMemJars(invCtx, call.site, call.keys, call.sess, pluginID, pluginVer, payload, entry, args, opts)
+			}
 			resp, invErr := call.sess.InvokePlugin(invCtx, session.PluginExecRequest{
 				PluginID:   pluginID,
 				PluginVer:  pluginVer,
@@ -214,6 +275,354 @@ func (s *Service) buildDBPluginSiteContext(ctx context.Context, siteID, pluginID
 		},
 	}
 	return siteCtx, call.cancel, nil
+}
+
+type resolvedDBMemJar struct {
+	jarID string
+	label string
+	sha   string
+	bytes []byte
+}
+
+func (s *Service) lookupCachedJarForDB(siteID, jarID string) (diskPath string, rawBytes []byte, sha string, found bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := s.pluginClients[siteID]
+	if cur == nil {
+		return "", nil, "", false
+	}
+	dp := cur.loadedJarDiskPath[jarID]
+	sh := strings.ToLower(strings.TrimSpace(cur.loadedJarSHA[jarID]))
+	if dp != "" && dp != memoryJarSentinelPath {
+		return dp, nil, sh, true
+	}
+	if b := cur.loadedJarBytes[jarID]; len(b) > 0 {
+		copied := append([]byte(nil), b...)
+		if sh == "" {
+			sh = javaexec.SHA256Hex(copied)
+		}
+		return "", copied, sh, true
+	}
+	return "", nil, sh, false
+}
+
+func (s *Service) resolveJavaDriverJarHandle(
+	ctx context.Context,
+	site *store.Site,
+	keys envelope.DerivedKeys,
+	sess session.EndpointSession,
+	jarID string,
+	explicit bool,
+) (diskPath string, rawBytes []byte, sha string, matched bool, err error) {
+	if dp, rb, sh, ok := s.lookupCachedJarForDB(site.ID, jarID); ok {
+		return dp, rb, sh, true, nil
+	}
+	hostSHA, herr := s.lookupParentJarSHAFromHost(ctx, site, keys, sess, jarID, nil)
+	if herr != nil {
+		if explicit {
+			return "", nil, "", false, dbmanager.NewError(dbmanager.CodeDriverLoadFailed, "mounted JAR handle not found: "+jarID)
+		}
+		return "", nil, "", false, nil
+	}
+	if dp, rb, sh, ok := s.lookupCachedJarForDB(site.ID, jarID); ok {
+		return dp, rb, firstNonEmpty(sh, hostSHA), true, nil
+	}
+	rb, sh2, ferr := s.fetchOrLookupLoadedJarForCompile(ctx, site, keys, sess, jarID, nil)
+	if ferr != nil {
+		return "", nil, "", false, dbmanager.NewError(dbmanager.CodeDriverLoadFailed, "failed to resolve memory JAR "+jarID+": "+ferr.Error())
+	}
+	if len(rb) == 0 {
+		return "", nil, "", false, dbmanager.NewError(dbmanager.CodeDriverLoadFailed, "memory JAR handle has empty bytes: "+jarID)
+	}
+	finalSHA := strings.ToLower(strings.TrimSpace(firstNonEmpty(sh2, hostSHA, javaexec.SHA256Hex(rb))))
+	return "", rb, finalSHA, true, nil
+}
+
+func extractArgLibStrings(raw any) ([]string, bool) {
+	switch v := raw.(type) {
+	case []any:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if str := strings.TrimSpace(ntlv.ScalarString(item)); str != "" {
+				out = append(out, str)
+			}
+		}
+		return out, true
+	case []string:
+		out := make([]string, 0, len(v))
+		for _, item := range v {
+			if str := strings.TrimSpace(item); str != "" {
+				out = append(out, str)
+			}
+		}
+		return out, true
+	case string:
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return []string{trimmed}, true
+		}
+		return nil, true
+	default:
+		return nil, false
+	}
+}
+
+func (s *Service) invokeJavaDBManagerWithMemJars(
+	ctx context.Context,
+	site *store.Site,
+	keys envelope.DerivedKeys,
+	sess session.EndpointSession,
+	pluginID, pluginVer string,
+	payload []byte,
+	entry string,
+	args map[string]any,
+	opts dbmanager.InvokeOptions,
+) (*dbmanager.InvokeResponse, error) {
+	topLibs, hasTopLibs := extractArgLibStrings(args["libs"])
+	connMap, hasConnMap := args["c"].(map[string]any)
+	var connLibs []string
+	var hasConnLibs bool
+	if hasConnMap {
+		connLibs, hasConnLibs = extractArgLibStrings(connMap["libs"])
+	}
+
+	needInspect := false
+	for _, lib := range topLibs {
+		if _, _, ok := extractDriverJarIDRef(lib); ok {
+			needInspect = true
+			break
+		}
+	}
+	if !needInspect {
+		for _, lib := range connLibs {
+			if _, _, ok := extractDriverJarIDRef(lib); ok {
+				needInspect = true
+				break
+			}
+		}
+	}
+
+	callOnce := func(execArgs map[string]any) (*session.PluginExecResponse, error) {
+		return sess.InvokePlugin(ctx, session.PluginExecRequest{
+			PluginID:   pluginID,
+			PluginVer:  pluginVer,
+			Payload:    payload,
+			Entry:      entry,
+			Args:       execArgs,
+			TimeoutMS:  opts.TimeoutMS,
+			ForceUnary: opts.ForceUnary,
+		})
+	}
+
+	toInvokeResponse := func(resp *session.PluginExecResponse) (*dbmanager.InvokeResponse, error) {
+		if !resp.OK {
+			code := strings.TrimSpace(resp.ErrorCode)
+			if code == "" {
+				code = dbmanager.CodeExecFailed
+			}
+			return nil, dbmanager.ClassifyError(code, resp.ErrorMessage, "", "")
+		}
+		return &dbmanager.InvokeResponse{
+			Data:           resp.Data,
+			EndpointID:     resp.EndpointID,
+			BootInstanceID: resp.BootInstanceID,
+			DurationMS:     resp.DurationMS,
+		}, nil
+	}
+
+	if !needInspect {
+		resp, err := callOnce(args)
+		if err != nil {
+			return nil, err
+		}
+		return toInvokeResponse(resp)
+	}
+
+	memBySHA := make(map[string]resolvedDBMemJar)
+	memOrder := make([]string, 0, 4)
+	rewriteLibs := func(src []string) ([]any, bool, error) {
+		out := make([]any, 0, len(src))
+		changed := false
+		for _, item := range src {
+			jarID, explicit, isRef := extractDriverJarIDRef(item)
+			if !isRef {
+				out = append(out, item)
+				continue
+			}
+			dp, rb, sha, matched, rerr := s.resolveJavaDriverJarHandle(ctx, site, keys, sess, jarID, explicit)
+			if rerr != nil {
+				return nil, false, rerr
+			}
+			if !matched {
+				out = append(out, item)
+				continue
+			}
+			changed = true
+			if dp != "" {
+				out = append(out, dp)
+				continue
+			}
+			if _, exists := memBySHA[sha]; !exists {
+				memBySHA[sha] = resolvedDBMemJar{
+					jarID: jarID,
+					label: "jar:" + jarID,
+					sha:   sha,
+					bytes: rb,
+				}
+				memOrder = append(memOrder, sha)
+			}
+		}
+		return out, changed, nil
+	}
+
+	var newTopLibs []any
+	var topChanged bool
+	var err error
+	if hasTopLibs {
+		newTopLibs, topChanged, err = rewriteLibs(topLibs)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var newConnLibs []any
+	var connChanged bool
+	if hasConnLibs {
+		newConnLibs, connChanged, err = rewriteLibs(connLibs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if !topChanged && !connChanged {
+		resp, err := callOnce(args)
+		if err != nil {
+			return nil, err
+		}
+		return toInvokeResponse(resp)
+	}
+
+	kh := hex.EncodeToString(keys.Magic[:])
+	syncKey := dbMemJarSyncKey{svc: s, siteID: site.ID, keyHash: kh}
+
+	buildAttemptArgs := func(forceUploadAll bool) (map[string]any, []string, bool) {
+		clonedArgs := make(map[string]any, len(args)+4)
+		maps.Copy(clonedArgs, args)
+
+		var clonedConn map[string]any
+		if hasConnMap {
+			clonedConn = make(map[string]any, len(connMap)+4)
+			maps.Copy(clonedConn, connMap)
+			if hasConnLibs {
+				if len(newConnLibs) > 0 {
+					clonedConn["libs"] = newConnLibs
+				} else {
+					delete(clonedConn, "libs")
+				}
+			}
+			clonedArgs["c"] = clonedConn
+		}
+		if hasTopLibs {
+			if len(newTopLibs) > 0 {
+				clonedArgs["libs"] = newTopLibs
+			} else {
+				delete(clonedArgs, "libs")
+			}
+		}
+
+		if len(memOrder) == 0 {
+			return clonedArgs, nil, false
+		}
+
+		var syncedSet map[string]struct{}
+		if !forceUploadAll {
+			dbMemJarSyncMu.Lock()
+			if st := dbMemJarSyncCache[syncKey]; st != nil && len(st.shas) > 0 {
+				syncedSet = make(map[string]struct{}, len(st.shas))
+				maps.Copy(syncedSet, st.shas)
+			}
+			dbMemJarSyncMu.Unlock()
+		}
+
+		memJarsMap := make(map[string]any)
+		memJarSHAs := make([]any, 0, len(memOrder))
+		memJarLabels := make(map[string]any, len(memOrder))
+		uploadedSHAs := make([]string, 0, len(memOrder))
+		usedSHARefs := false
+		for _, sha := range memOrder {
+			mj := memBySHA[sha]
+			memJarLabels[sha] = mj.label
+			if syncedSet != nil {
+				if _, ok := syncedSet[sha]; ok {
+					memJarSHAs = append(memJarSHAs, sha)
+					usedSHARefs = true
+					continue
+				}
+			}
+			memJarsMap[mj.label] = mj.bytes
+			uploadedSHAs = append(uploadedSHAs, sha)
+		}
+
+		attach := func(dst map[string]any) {
+			if len(memJarsMap) > 0 {
+				dst["mem_jars"] = memJarsMap
+			} else {
+				delete(dst, "mem_jars")
+			}
+			if len(memJarSHAs) > 0 {
+				dst["mem_jar_shas"] = memJarSHAs
+			} else {
+				delete(dst, "mem_jar_shas")
+			}
+			if len(memJarLabels) > 0 {
+				dst["mem_jar_labels"] = memJarLabels
+			}
+		}
+		if clonedConn != nil {
+			attach(clonedConn)
+		}
+		act := strings.ToLower(strings.TrimSpace(ntlv.ScalarString(clonedArgs["a"])))
+		if clonedConn == nil || act == "drivers" {
+			attach(clonedArgs)
+		}
+		return clonedArgs, uploadedSHAs, usedSHARefs
+	}
+
+	attemptArgs, uploadedSHAs, usedSHARefs := buildAttemptArgs(false)
+	resp, err := callOnce(attemptArgs)
+	if err != nil {
+		return nil, err
+	}
+	if resp.OK && usedSHARefs &&
+		ntlv.ScalarString(resp.Data["ok"]) == "0" &&
+		ntlv.ScalarString(resp.Data["error_code"]) == "mem_jar_cache_miss" {
+		dbMemJarSyncMu.Lock()
+		delete(dbMemJarSyncCache, syncKey)
+		dbMemJarSyncMu.Unlock()
+
+		attemptArgs, uploadedSHAs, _ = buildAttemptArgs(true)
+		resp, err = callOnce(attemptArgs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if resp.OK && len(memOrder) > 0 && ntlv.ScalarString(resp.Data["error_code"]) != "mem_jar_cache_miss" {
+		dbMemJarSyncMu.Lock()
+		st := dbMemJarSyncCache[syncKey]
+		if st == nil || (resp.BootInstanceID != "" && st.bootID != "" && st.bootID != resp.BootInstanceID) {
+			st = &dbMemJarSyncState{
+				bootID: resp.BootInstanceID,
+				shas:   make(map[string]struct{}),
+			}
+			dbMemJarSyncCache[syncKey] = st
+		} else if st.bootID == "" && resp.BootInstanceID != "" {
+			st.bootID = resp.BootInstanceID
+		}
+		for _, sha := range uploadedSHAs {
+			st.shas[sha] = struct{}{}
+		}
+		dbMemJarSyncMu.Unlock()
+	}
+	return toInvokeResponse(resp)
 }
 
 // buildPersistentDBSiteContext builds a SiteContext that acquires a fresh per-call session on each invocation,
@@ -246,6 +655,46 @@ func (s *Service) buildPersistentDBSiteContext(ctx context.Context, siteID strin
 			return sc.Invoke(invCtx, args, opts)
 		},
 	}, nil
+}
+
+func (s *Service) checkSiteDBConnectionAllowedRoots(siteID, runtime string, conn *dbmanager.Connection, allowedRoots []string) error {
+	if len(allowedRoots) == 0 || conn == nil {
+		return nil
+	}
+	if conn.Java != nil && len(conn.Java.DriverLibs) > 0 {
+		hasJarRef := false
+		for _, lib := range conn.Java.DriverLibs {
+			if _, _, ok := extractDriverJarIDRef(lib); ok {
+				hasJarRef = true
+				break
+			}
+		}
+		if hasJarRef {
+			cloned := *conn
+			javaCopy := *conn.Java
+			resolvedLibs := make([]string, 0, len(conn.Java.DriverLibs))
+			for _, lib := range conn.Java.DriverLibs {
+				jarID, _, isRef := extractDriverJarIDRef(lib)
+				if !isRef {
+					resolvedLibs = append(resolvedLibs, lib)
+					continue
+				}
+				dp, rb, _, found := s.lookupCachedJarForDB(siteID, jarID)
+				switch {
+				case found && dp != "":
+					resolvedLibs = append(resolvedLibs, dp)
+				case found && len(rb) > 0:
+					resolvedLibs = append(resolvedLibs, ":memory:")
+				default:
+					resolvedLibs = append(resolvedLibs, lib)
+				}
+			}
+			javaCopy.DriverLibs = resolvedLibs
+			cloned.Java = &javaCopy
+			return checkDBConnectionAllowedRoots(runtime, &cloned, allowedRoots)
+		}
+	}
+	return checkDBConnectionAllowedRoots(runtime, conn, allowedRoots)
 }
 
 // checkDBConnectionAllowedRoots enforces MCP allowed_roots against all local file paths
@@ -1075,7 +1524,7 @@ func (s *Service) loadDatabaseCatalogInternal(ctx context.Context, actor Actor, 
 		})
 		return nil, err
 	}
-	if err := checkDBConnectionAllowedRoots(site.Runtime, conn, allowedRoots); err != nil {
+	if err := s.checkSiteDBConnectionAllowedRoots(siteID, site.Runtime, conn, allowedRoots); err != nil {
 		s.logActivityWithDetails(ctx, actor, auditAction, siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary: "Database connection path outside allowed_roots",
 			Result:  dbErrorResultDetails(err),
@@ -1149,7 +1598,7 @@ func (s *Service) queryDatabaseInternal(ctx context.Context, actor Actor, siteID
 		})
 		return nil, err
 	}
-	if err := checkDBConnectionAllowedRoots(site.Runtime, conn, allowedRoots); err != nil {
+	if err := s.checkSiteDBConnectionAllowedRoots(siteID, site.Runtime, conn, allowedRoots); err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.query", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary: "Database connection path outside allowed_roots",
 			Result:  dbErrorResultDetails(err),
@@ -1335,7 +1784,7 @@ func (s *Service) executeDatabaseInternal(ctx context.Context, actor Actor, site
 		})
 		return nil, err
 	}
-	if err := checkDBConnectionAllowedRoots(site.Runtime, conn, allowedRoots); err != nil {
+	if err := s.checkSiteDBConnectionAllowedRoots(siteID, site.Runtime, conn, allowedRoots); err != nil {
 		s.logActivityWithDetails(ctx, actor, "database.exec", siteID, connID, "deny", errorCodeOf(err), &store.ActivityDetails{
 			Summary:  "Database connection path outside allowed_roots",
 			Result:   dbErrorResultDetails(err),

@@ -8,9 +8,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"math"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"noone/internal/assets"
 	"noone/internal/comm/envelope"
@@ -77,11 +79,35 @@ type JavaJNARuntimeInput struct {
 
 type JavaJNAArgSpec struct {
 	Type  string `json:"type"`
-	Value any    `json:"value"`
+	Value any    `json:"value,omitempty"`
+	Size  int64  `json:"size,omitempty"`
+	Wide  bool   `json:"wide,omitempty"`
+}
+
+type JavaJNAOutParam struct {
+	Index       int    `json:"index"`
+	Type        string `json:"type"`
+	Size        int64  `json:"size"`
+	Value       string `json:"value,omitempty"`
+	BytesBase64 string `json:"bytes_base64,omitempty"`
+	Hex         string `json:"hex,omitempty"`
+	UTF8Preview string `json:"utf8_preview,omitempty"`
+}
+
+type JavaJNACallOnceData struct {
+	OK            bool              `json:"ok"`
+	Library       string            `json:"library"`
+	Symbol        string            `json:"symbol"`
+	ReturnType    string            `json:"return_type"`
+	ReturnValue   any               `json:"return_value"`
+	ReturnHex     string            `json:"return_hex,omitempty"`
+	LastError     *int              `json:"last_error,omitempty"`
+	AutoInstalled bool              `json:"auto_installed,omitempty"`
+	OutParams     []JavaJNAOutParam `json:"out_params,omitempty"`
 }
 
 type JavaJNANativeInput struct {
-	Action           string           `json:"action"` // load_library | get_function | invoke | alloc | alloc_string | read_memory | write_memory | read_string | write_string | free | release_library | list_handles
+	Action           string           `json:"action"` // call_once | load_library | get_function | invoke | alloc | alloc_string | read_memory | write_memory | read_string | write_string | free | release_library | list_handles
 	Library          string           `json:"library,omitempty"`
 	LibID            string           `json:"lib_id,omitempty"`
 	Symbol           string           `json:"symbol,omitempty"`
@@ -91,6 +117,8 @@ type JavaJNANativeInput struct {
 	ReturnLength     int              `json:"return_length,omitempty"`
 	NativeArgs       []JavaJNAArgSpec `json:"args,omitempty"`
 	CaptureLastError bool             `json:"capture_last_error,omitempty"`
+	AutoInstall      *bool            `json:"auto_install,omitempty"`
+	StagingPath      string           `json:"staging_path,omitempty"`
 	Size             int64            `json:"size,omitempty"`
 	Wide             bool             `json:"wide,omitempty"`
 	Value            string           `json:"value,omitempty"`
@@ -1892,6 +1920,9 @@ func (s *Service) InvokeJavaJNANative(ctx context.Context, actor Actor, siteID s
 	if action == "" {
 		return nil, &javaexec.Error{Code: "invalid_argument", Message: "action is required"}
 	}
+	if action == "call_once" {
+		return s.invokeJavaJNACallOnce(ctx, actor, siteID, actName, authScope, in)
+	}
 	trace := newPluginRunTrace()
 	layerArgs := map[string]any{"action": []byte(action)}
 	applyAllowedRootsArg(layerArgs, allowedRootsFromScope(authScope))
@@ -1911,7 +1942,7 @@ func (s *Service) InvokeJavaJNANative(ctx context.Context, actor Actor, siteID s
 		layerArgs["fn_id"] = []byte(in.FnID)
 	}
 	if in.ReturnType != "" {
-		layerArgs["return_type"] = []byte(in.ReturnType)
+		layerArgs["return_type"] = []byte(normalizeJNAArgType(in.ReturnType))
 	}
 	if in.ReturnLength > 0 {
 		layerArgs["return_length"] = []byte(strconv.Itoa(in.ReturnLength))
@@ -1923,8 +1954,8 @@ func (s *Service) InvokeJavaJNANative(ctx context.Context, actor Actor, siteID s
 		arr := make([]any, len(in.NativeArgs))
 		for i, a := range in.NativeArgs {
 			arr[i] = map[string]any{
-				"type":  []byte(a.Type),
-				"value": []byte(fmt.Sprint(a.Value)),
+				"type":  []byte(normalizeJNAArgType(a.Type)),
+				"value": []byte(formatJNAArgValue(a.Value)),
 			}
 		}
 		layerArgs["native_args"] = arr
@@ -2017,6 +2048,631 @@ func (s *Service) InvokeJavaJNANative(ctx context.Context, actor Actor, siteID s
 	s.logActivityWithDetails(ctx, actor, actName, call.site.ID, target, decisionForJavaExecCode(errCode), firstNonEmpty(errCode, "ok"), &store.ActivityDetails{
 		Summary: "JNA native " + action + " on " + target, Params: map[string]any{"action": action, "target": target}, AuthScope: authScope,
 		Result: map[string]any{"status": status, "error_code": errCode}, HighRisk: true,
+	})
+	return env, nil
+}
+
+const (
+	maxJNACallOnceOutBufferBytes int64 = 1048576     // 1 MiB per out_buffer/out_string
+	maxJNACallOnceTotalOutBytes  int64 = 4 * 1048576 // 4 MiB total across out params in one call
+	jnaMaxReadChunkBytes         int64 = 128 * 1024  // matches JavaCodeExecJnaAdapterPlugin MAX_MEMORY_READ_BYTES
+	jnaOutUTF8PreviewMaxBytes          = 4096
+)
+
+func normalizeJNAArgType(raw string) string {
+	t := strings.ToLower(strings.TrimSpace(raw))
+	if t == "wstring" {
+		return "wide_string"
+	}
+	return t
+}
+
+func formatJNAArgValue(v any) string {
+	if v == nil {
+		return ""
+	}
+	return fmt.Sprint(v)
+}
+
+func parseJNAReturnValue(retType, raw string) any {
+	switch retType {
+	case "void":
+		return "void"
+	case "int8", "uint8", "byte", "int16", "uint16", "short", "int32", "int", "uint32", "int64", "long":
+		if iv, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64); err == nil {
+			return iv
+		}
+		return raw
+	case "uint64":
+		if uv, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 64); err == nil {
+			return uv
+		}
+		return raw
+	case "float", "double":
+		if fv, err := strconv.ParseFloat(strings.TrimSpace(raw), 64); err == nil && !math.IsNaN(fv) && !math.IsInf(fv, 0) {
+			return fv
+		}
+		return raw
+	case "bool", "boolean":
+		low := strings.ToLower(strings.TrimSpace(raw))
+		if low == "true" || low == "1" {
+			return true
+		}
+		if low == "false" || low == "0" {
+			return false
+		}
+		return raw
+	default:
+		return raw
+	}
+}
+
+func formatJNAOutUTF8Preview(raw []byte, maxBytes int) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	preview := raw
+	if nul := bytes.IndexByte(preview, 0); nul >= 0 {
+		preview = preview[:nul]
+	}
+	if len(preview) == 0 {
+		return ""
+	}
+	if maxBytes > 0 && len(preview) > maxBytes {
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(preview[cut]) {
+			cut--
+		}
+		preview = preview[:cut]
+	}
+	return strings.ToValidUTF8(string(preview), "\uFFFD")
+}
+
+func (s *Service) invokeJavaJNACallOnce(
+	ctx context.Context,
+	actor Actor,
+	siteID string,
+	actName string,
+	authScope *store.ActivityAuthScope,
+	in JavaJNANativeInput,
+) (*JavaExecEnvelope, error) {
+	library := strings.TrimSpace(in.Library)
+	symbol := strings.TrimSpace(in.Symbol)
+	if library == "" {
+		return nil, &javaexec.Error{Code: "invalid_argument", Message: "library is required for call_once"}
+	}
+	if symbol == "" {
+		return nil, &javaexec.Error{Code: "invalid_argument", Message: "symbol is required for call_once"}
+	}
+
+	allowedRoots := allowedRootsFromScope(authScope)
+	stagingPath := strings.TrimSpace(in.StagingPath)
+	if stagingPath != "" && len(allowedRoots) > 0 {
+		if cerr := javaexec.CheckAllowedRoots(stagingPath, allowedRoots); cerr != nil {
+			s.logActivityWithDetails(ctx, actor, actName, siteID, stagingPath, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "JNA call_once staging_path denied outside allowed_roots",
+				TargetPath: stagingPath,
+				Params:     map[string]any{"action": "call_once", "library": library, "symbol": symbol, "staging_path": stagingPath},
+				AuthScope:  authScope,
+				Result:     errorResultDetails(cerr),
+				HighRisk:   true,
+			})
+			return nil, cerr
+		}
+	}
+	if len(allowedRoots) > 0 && javaexec.IsSharedLibraryOrPathLike(library) {
+		if cerr := javaexec.CheckAllowedRoots(library, allowedRoots); cerr != nil {
+			s.logActivityWithDetails(ctx, actor, actName, siteID, library, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "JNA call_once library path denied outside allowed_roots",
+				TargetPath: library,
+				Params:     map[string]any{"action": "call_once", "library": library, "symbol": symbol},
+				AuthScope:  authScope,
+				Result:     errorResultDetails(cerr),
+				HighRisk:   true,
+			})
+			return nil, cerr
+		}
+	}
+
+	retType := normalizeJNAArgType(in.ReturnType)
+	if retType == "" {
+		retType = "void"
+	}
+
+	type parsedArg struct {
+		index int
+		typ   string
+		value any
+		size  int64
+		wide  bool
+	}
+	parsedArgs := make([]parsedArg, len(in.NativeArgs))
+	var totalOutBytes int64
+	for i, a := range in.NativeArgs {
+		t := normalizeJNAArgType(a.Type)
+		if t == "" {
+			return nil, &javaexec.Error{Code: "invalid_argument", Message: fmt.Sprintf("args[%d].type is required", i)}
+		}
+		if t == "out_buffer" || t == "out_string" {
+			if a.Size < 1 || a.Size > maxJNACallOnceOutBufferBytes {
+				return nil, &javaexec.Error{
+					Code:    "invalid_argument",
+					Message: fmt.Sprintf("args[%d].size must be between 1 and %d for %s", i, maxJNACallOnceOutBufferBytes, t),
+				}
+			}
+			if t == "out_string" && a.Wide && a.Size < 4 {
+				return nil, &javaexec.Error{
+					Code:    "invalid_argument",
+					Message: fmt.Sprintf("args[%d].size must be at least 4 when wide=true for out_string", i),
+				}
+			}
+			totalOutBytes += a.Size
+			if totalOutBytes > maxJNACallOnceTotalOutBytes {
+				return nil, &javaexec.Error{
+					Code:    "allocation_limit_exceeded",
+					Message: fmt.Sprintf("total out parameter allocation %d exceeds %d byte call_once limit", totalOutBytes, maxJNACallOnceTotalOutBytes),
+				}
+			}
+		}
+		parsedArgs[i] = parsedArg{
+			index: i,
+			typ:   t,
+			value: a.Value,
+			size:  a.Size,
+			wide:  a.Wide,
+		}
+	}
+
+	targetSummary := library + "!" + symbol
+	reqSummary := map[string]any{
+		"action":             "call_once",
+		"library":            library,
+		"symbol":             symbol,
+		"return_type":        retType,
+		"capture_last_error": in.CaptureLastError,
+		"arg_count":          len(parsedArgs),
+	}
+	if stagingPath != "" {
+		reqSummary["staging_path"] = stagingPath
+	}
+
+	trace := newPluginRunTrace()
+	trace.add("prepare", "info", "Preparing one-shot JNA native call "+targetSummary, reqSummary)
+
+	call, err := s.newRemotePluginClient(ctx, siteID, max(s.fileTimeout, 45*time.Second))
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, targetSummary, "deny", errorCodeOf(err), &store.ActivityDetails{
+			Summary:   "JNA call_once denied",
+			Params:    reqSummary,
+			AuthScope: authScope,
+			Result:    errorResultDetails(err),
+			HighRisk:  true,
+		})
+		return nil, err
+	}
+	defer call.cancel()
+	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+
+	started := time.Now()
+	var hostID string
+	var cacheHit bool
+	autoInstalled := false
+
+	returnErrEnvelope := func(errCode, errMsg string) (*JavaExecEnvelope, error) {
+		if errCode == "path_not_allowed" {
+			pErr := &javaexec.Error{Code: "path_not_allowed", Message: firstNonEmpty(errMsg, "path outside allowed_roots")}
+			s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "deny", "path_not_allowed", &store.ActivityDetails{
+				Summary:    "JNA call_once denied outside allowed_roots",
+				TargetPath: targetSummary,
+				Params:     reqSummary,
+				AuthScope:  authScope,
+				Result:     errorResultDetails(pErr),
+				HighRisk:   true,
+			})
+			return nil, pErr
+		}
+		trace.add("error", "error", firstNonEmpty(errMsg, errCode), map[string]any{"error_code": errCode})
+		env := &JavaExecEnvelope{
+			Panel:         javaexec.PanelJNA,
+			Action:        "call_once",
+			Source:        actorSource(actor, "invoke_java_native"),
+			PluginID:      javaexec.JNAPluginID,
+			LayerID:       javaexec.JNAAdapterLayerID,
+			PluginVer:     javaexec.JNAPluginVer,
+			RunID:         trace.runID,
+			HostID:        hostID,
+			Status:        "error",
+			TargetSummary: targetSummary,
+			CacheHit:      cacheHit,
+			DurationMS:    time.Since(started).Milliseconds(),
+			ErrorCode:     errCode,
+			ErrorMessage:  errMsg,
+			Data: map[string]any{
+				"ok":             false,
+				"library":        library,
+				"symbol":         symbol,
+				"return_type":    retType,
+				"auto_installed": autoInstalled,
+				"error_code":     errCode,
+				"error_message":  errMsg,
+			},
+			Logs: trace.logs(),
+		}
+		s.persistJavaExecHistory(site.ID, env, reqSummary)
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "allow", errCode, &store.ActivityDetails{
+			Summary:   "JNA call_once failed on " + targetSummary,
+			Params:    reqSummary,
+			AuthScope: authScope,
+			Result:    map[string]any{"status": "error", "error_code": errCode, "error_message": errMsg, "auto_installed": autoInstalled},
+			HighRisk:  true,
+		})
+		return env, nil
+	}
+
+	callJNA := func(layerArgs map[string]any, timeoutMS uint32) (*session.PluginExecResponse, map[string]string, error) {
+		applyAllowedRootsArg(layerArgs, allowedRoots)
+		r, rerr := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javaexec.JNAAdapterLayerID, javaexec.JNAPluginVer, layerArgs, timeoutMS)
+		if rerr != nil {
+			return nil, nil, rerr
+		}
+		m := ntlvStringMap(r.Data)
+		if hid := strings.TrimSpace(m["host_id"]); hid != "" {
+			hostID = hid
+		}
+		if m["layer_cache_hit"] == "1" {
+			cacheHit = true
+		}
+		return r, m, nil
+	}
+
+	// Step 1: Check JNA status and auto-install if needed.
+	stResp, stMap, err := callJNA(map[string]any{"action": []byte("status")}, 15000)
+	if err != nil {
+		s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "allow", errorCodeOf(err), &store.ActivityDetails{
+			Summary: "JNA call_once status RPC failed", Params: reqSummary, AuthScope: authScope, Result: errorResultDetails(err), HighRisk: true,
+		})
+		return nil, err
+	}
+	if !stResp.OK || stMap["ok"] == "0" {
+		return returnErrEnvelope(
+			firstNonEmpty(stResp.ErrorCode, stMap["error_code"], "jna_status_failed"),
+			firstNonEmpty(stResp.ErrorMessage, stMap["error_message"], "failed to query JNA status"),
+		)
+	}
+	if stMap["installed"] == "1" {
+		if len(allowedRoots) > 0 {
+			if existingDir := firstNonEmpty(stMap["extract_dir"], stMap["staging_dir"]); existingDir != "" {
+				if cerr := javaexec.CheckAllowedRoots(existingDir, allowedRoots); cerr != nil {
+					return returnErrEnvelope("path_not_allowed", cerr.Error())
+				}
+			}
+		}
+	} else {
+		if in.AutoInstall != nil && !*in.AutoInstall {
+			return returnErrEnvelope("jna_not_installed", "JNA runtime is not installed and auto_install is false")
+		}
+		probe, perr := s.probeTargetPlatformForCodeExec(reqCtx, site, keys, pc, stagingPath, allowedRoots)
+		if perr != nil {
+			if code, ok := javaexec.IsErrorCode(perr); ok {
+				return returnErrEnvelope(code, perr.Error())
+			}
+			return nil, perr
+		}
+		jarBytes, platID, _, jerr := assets.ResolveSlimJNAJar(probe["os_name"], probe["os_arch"])
+		if jerr != nil {
+			return returnErrEnvelope("unsupported_platform", jerr.Error())
+		}
+		trace.add("artifact", "info", "Auto-installing slim JNA runtime for "+platID, map[string]any{"platform_id": platID, "size_bytes": len(jarBytes)})
+		installArgs := map[string]any{
+			"action":      []byte("install"),
+			"platform_id": []byte(platID),
+		}
+		if len(jarBytes) > javaexec.MaxJARInlineBytes {
+			uid, uerr := s.uploadChunkedToHost(reqCtx, site, keys, pc, "jna", jarBytes, 20000)
+			if uerr != nil {
+				return nil, uerr
+			}
+			installArgs["upload_id"] = []byte(uid)
+		} else {
+			installArgs["jna_jar_bytes"] = jarBytes
+		}
+		if stagingPath != "" {
+			installArgs["staging_dir"] = []byte(stagingPath)
+		} else if probe["staging_dir"] != "" {
+			installArgs["staging_dir"] = []byte(probe["staging_dir"])
+		}
+		instResp, instMap, ierr := callJNA(installArgs, 30000)
+		if ierr != nil {
+			return nil, ierr
+		}
+		if !instResp.OK || instMap["ok"] == "0" {
+			return returnErrEnvelope(
+				firstNonEmpty(instResp.ErrorCode, instMap["error_code"], "jna_install_failed"),
+				firstNonEmpty(instResp.ErrorMessage, instMap["error_message"], "JNA auto_install failed"),
+			)
+		}
+		autoInstalled = true
+	}
+
+	// Step 2: Register deferred cleanup BEFORE allocating any handles so all temporary
+	// memory blocks, function handles, and library handles are freed on every exit path.
+	var loadedLibID string
+	var allocatedMemIDs []string
+	defer func() {
+		if len(allocatedMemIDs) == 0 && loadedLibID == "" {
+			return
+		}
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanCancel()
+		for i := len(allocatedMemIDs) - 1; i >= 0; i-- {
+			freeArgs := map[string]any{
+				"action": []byte("free"),
+				"mem_id": []byte(allocatedMemIDs[i]),
+			}
+			applyAllowedRootsArg(freeArgs, allowedRoots)
+			_, _ = s.invokeJavaExecHostLayer(cleanCtx, site, keys, pc, javaexec.JNAAdapterLayerID, javaexec.JNAPluginVer, freeArgs, 10000)
+		}
+		if loadedLibID != "" {
+			relArgs := map[string]any{
+				"action": []byte("release_library"),
+				"lib_id": []byte(loadedLibID),
+			}
+			applyAllowedRootsArg(relArgs, allowedRoots)
+			_, _ = s.invokeJavaExecHostLayer(cleanCtx, site, keys, pc, javaexec.JNAAdapterLayerID, javaexec.JNAPluginVer, relArgs, 10000)
+		}
+	}()
+
+	// Step 3: Load target library (normalize bare "libc" -> "c" for cross-platform JNA resolution).
+	wireLib := library
+	if strings.EqualFold(wireLib, "libc") {
+		wireLib = "c"
+	}
+	loadResp, loadMap, err := callJNA(map[string]any{
+		"action":  []byte("load_library"),
+		"library": []byte(wireLib),
+	}, 20000)
+	if err != nil {
+		return nil, err
+	}
+	if !loadResp.OK || loadMap["ok"] == "0" {
+		return returnErrEnvelope(
+			firstNonEmpty(loadResp.ErrorCode, loadMap["error_code"], "jna_load_library_failed"),
+			firstNonEmpty(loadResp.ErrorMessage, loadMap["error_message"], "failed to load native library: "+library),
+		)
+	}
+	loadedLibID = strings.TrimSpace(loadMap["lib_id"])
+	if loadedLibID == "" {
+		return returnErrEnvelope("jna_load_library_failed", "load_library did not return lib_id")
+	}
+
+	// Step 4: Resolve exported symbol.
+	fnArgs := map[string]any{
+		"action": []byte("get_function"),
+		"lib_id": []byte(loadedLibID),
+		"symbol": []byte(symbol),
+	}
+	if in.CallFlags != 0 {
+		fnArgs["call_flags"] = []byte(strconv.Itoa(in.CallFlags))
+	}
+	fnResp, fnMap, err := callJNA(fnArgs, 15000)
+	if err != nil {
+		return nil, err
+	}
+	if !fnResp.OK || fnMap["ok"] == "0" {
+		return returnErrEnvelope(
+			firstNonEmpty(fnResp.ErrorCode, fnMap["error_code"], "jna_symbol_not_found"),
+			firstNonEmpty(fnResp.ErrorMessage, fnMap["error_message"], "failed to resolve symbol: "+symbol),
+		)
+	}
+	fnID := strings.TrimSpace(fnMap["fn_id"])
+	if fnID == "" {
+		return returnErrEnvelope("jna_symbol_not_found", "get_function did not return fn_id")
+	}
+
+	// Step 5: Allocate output buffers and build native_args.
+	type outAllocSpec struct {
+		index int
+		typ   string
+		size  int64
+		wide  bool
+		memID string
+	}
+	var outSpecs []outAllocSpec
+	nativeArgs := make([]any, 0, len(parsedArgs))
+	for _, a := range parsedArgs {
+		if a.typ == "out_buffer" || a.typ == "out_string" {
+			allocResp, allocMap, aerr := callJNA(map[string]any{
+				"action": []byte("alloc"),
+				"size":   []byte(strconv.FormatInt(a.size, 10)),
+			}, 15000)
+			if aerr != nil {
+				return nil, aerr
+			}
+			if !allocResp.OK || allocMap["ok"] == "0" {
+				return returnErrEnvelope(
+					firstNonEmpty(allocResp.ErrorCode, allocMap["error_code"], "jna_alloc_failed"),
+					firstNonEmpty(allocResp.ErrorMessage, allocMap["error_message"], "failed to allocate output buffer"),
+				)
+			}
+			memID := strings.TrimSpace(firstNonEmpty(allocMap["mem_id"], allocMap["handle_id"]))
+			if memID == "" {
+				return returnErrEnvelope("jna_alloc_failed", "alloc did not return mem_id")
+			}
+			allocatedMemIDs = append(allocatedMemIDs, memID)
+			outSpecs = append(outSpecs, outAllocSpec{
+				index: a.index,
+				typ:   a.typ,
+				size:  a.size,
+				wide:  a.wide,
+				memID: memID,
+			})
+			nativeArgs = append(nativeArgs, map[string]any{
+				"type":  []byte("pointer"),
+				"value": []byte(memID),
+			})
+		} else {
+			nativeArgs = append(nativeArgs, map[string]any{
+				"type":  []byte(a.typ),
+				"value": []byte(formatJNAArgValue(a.value)),
+			})
+		}
+	}
+
+	// Step 6: Invoke native function.
+	trace.add("dispatch", "info", "Invoking native function "+targetSummary, map[string]any{
+		"return_type": retType,
+		"out_params":  len(outSpecs),
+	})
+	invArgs := map[string]any{
+		"action":      []byte("invoke"),
+		"fn_id":       []byte(fnID),
+		"return_type": []byte(retType),
+		"native_args": nativeArgs,
+	}
+	if in.ReturnLength > 0 {
+		invArgs["return_length"] = []byte(strconv.Itoa(in.ReturnLength))
+	}
+	if in.CaptureLastError {
+		invArgs["capture_last_error"] = []byte("1")
+	}
+	invResp, invMap, err := callJNA(invArgs, 30000)
+	if err != nil {
+		return nil, err
+	}
+	if !invResp.OK || invMap["ok"] == "0" {
+		return returnErrEnvelope(
+			firstNonEmpty(invResp.ErrorCode, invMap["error_code"], "jna_invoke_failed"),
+			firstNonEmpty(invResp.ErrorMessage, invMap["error_message"], "native invoke failed"),
+		)
+	}
+
+	// Step 7: Read back out_buffer / out_string parameters.
+	var outParams []JavaJNAOutParam
+	if len(outSpecs) > 0 {
+		outParams = make([]JavaJNAOutParam, 0, len(outSpecs))
+		for _, ospec := range outSpecs {
+			if ospec.typ == "out_string" {
+				readArgs := map[string]any{
+					"action": []byte("read_string"),
+					"mem_id": []byte(ospec.memID),
+				}
+				if ospec.wide {
+					readArgs["wide"] = []byte("1")
+				}
+				rResp, rMap, rerr := callJNA(readArgs, 15000)
+				if rerr != nil {
+					return nil, rerr
+				}
+				if !rResp.OK || rMap["ok"] == "0" {
+					return returnErrEnvelope(
+						firstNonEmpty(rResp.ErrorCode, rMap["error_code"], "jna_read_failed"),
+						firstNonEmpty(rResp.ErrorMessage, rMap["error_message"], "failed to read out_string"),
+					)
+				}
+				outParams = append(outParams, JavaJNAOutParam{
+					Index: ospec.index,
+					Type:  "out_string",
+					Size:  ospec.size,
+					Value: rMap["value"],
+				})
+				continue
+			}
+
+			// out_buffer: read in chunks up to jnaMaxReadChunkBytes (128 KiB).
+			buf := make([]byte, 0, ospec.size)
+			for off := int64(0); off < ospec.size; {
+				chunkLen := min(ospec.size-off, jnaMaxReadChunkBytes)
+				rResp, rMap, rerr := callJNA(map[string]any{
+					"action": []byte("read_memory"),
+					"mem_id": []byte(ospec.memID),
+					"offset": []byte(strconv.FormatInt(off, 10)),
+					"length": []byte(strconv.FormatInt(chunkLen, 10)),
+				}, 15000)
+				if rerr != nil {
+					return nil, rerr
+				}
+				if !rResp.OK || rMap["ok"] == "0" {
+					return returnErrEnvelope(
+						firstNonEmpty(rResp.ErrorCode, rMap["error_code"], "jna_read_failed"),
+						firstNonEmpty(rResp.ErrorMessage, rMap["error_message"], "failed to read out_buffer"),
+					)
+				}
+				chunk, ok := rResp.Data["data"].([]byte)
+				if !ok && rMap["hex"] != "" {
+					if dec, derr := hex.DecodeString(rMap["hex"]); derr == nil {
+						chunk = dec
+					}
+				}
+				buf = append(buf, chunk...)
+				if len(chunk) == 0 {
+					break
+				}
+				off += int64(len(chunk))
+			}
+			outParams = append(outParams, JavaJNAOutParam{
+				Index:       ospec.index,
+				Type:        "out_buffer",
+				Size:        ospec.size,
+				BytesBase64: base64.StdEncoding.EncodeToString(buf),
+				Hex:         hex.EncodeToString(buf),
+				UTF8Preview: formatJNAOutUTF8Preview(buf, jnaOutUTF8PreviewMaxBytes),
+			})
+		}
+	}
+
+	var lastErrPtr *int
+	if in.CaptureLastError && strings.TrimSpace(invMap["last_error"]) != "" {
+		if le, convErr := strconv.Atoi(strings.TrimSpace(invMap["last_error"])); convErr == nil {
+			lastErrPtr = &le
+		}
+	}
+
+	callData := JavaJNACallOnceData{
+		OK:            true,
+		Library:       library,
+		Symbol:        symbol,
+		ReturnType:    retType,
+		ReturnValue:   parseJNAReturnValue(retType, invMap["result"]),
+		ReturnHex:     invMap["result_hex"],
+		LastError:     lastErrPtr,
+		AutoInstalled: autoInstalled,
+		OutParams:     outParams,
+	}
+
+	trace.add("response", "success", "Completed one-shot JNA call "+targetSummary, map[string]any{
+		"return_type":    retType,
+		"auto_installed": autoInstalled,
+		"out_params":     len(outParams),
+	})
+
+	env := &JavaExecEnvelope{
+		Panel:         javaexec.PanelJNA,
+		Action:        "call_once",
+		Source:        actorSource(actor, "invoke_java_native"),
+		PluginID:      javaexec.JNAPluginID,
+		LayerID:       javaexec.JNAAdapterLayerID,
+		PluginVer:     javaexec.JNAPluginVer,
+		RunID:         trace.runID,
+		HostID:        hostID,
+		Status:        "ok",
+		TargetSummary: targetSummary,
+		CacheHit:      cacheHit,
+		DurationMS:    time.Since(started).Milliseconds(),
+		Data:          callData,
+		Logs:          trace.logs(),
+	}
+	s.persistJavaExecHistory(site.ID, env, reqSummary)
+	s.logActivityWithDetails(ctx, actor, actName, site.ID, targetSummary, "allow", "ok", &store.ActivityDetails{
+		Summary:   "JNA call_once " + targetSummary,
+		Params:    reqSummary,
+		AuthScope: authScope,
+		Result: map[string]any{
+			"status":         "ok",
+			"return_type":    retType,
+			"auto_installed": autoInstalled,
+			"out_params":     len(outParams),
+		},
+		HighRisk: true,
 	})
 	return env, nil
 }

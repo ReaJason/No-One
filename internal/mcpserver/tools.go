@@ -1743,16 +1743,18 @@ type manageJavaJNAToolArgs struct {
 
 type invokeJavaNativeArgs struct {
 	SiteID           string               `json:"site_id" jsonschema:"Target Java site ID (requires native:execute authorization)"`
-	Action           string               `json:"action" jsonschema:"Action: load_library, get_function, invoke, alloc, alloc_string, read_memory, write_memory, read_string, write_string, free, release_library, or list_handles"`
-	Library          string               `json:"library,omitempty" jsonschema:"Library name (e.g. c, kernel32, msvcrt, process) or absolute path"`
+	Action           string               `json:"action" jsonschema:"Action: call_once, load_library, get_function, invoke, alloc, alloc_string, read_memory, write_memory, read_string, write_string, free, release_library, or list_handles"`
+	Library          string               `json:"library,omitempty" jsonschema:"Library name (e.g. c, libc, kernel32, msvcrt, process) or absolute path"`
 	LibID            string               `json:"lib_id,omitempty" jsonschema:"Loaded library handle ID"`
 	Symbol           string               `json:"symbol,omitempty" jsonschema:"Exported C symbol name"`
 	CallFlags        int                  `json:"call_flags,omitempty" jsonschema:"Optional JNA call flags"`
 	FnID             string               `json:"fn_id,omitempty" jsonschema:"Resolved function handle ID"`
 	ReturnType       string               `json:"return_type,omitempty" jsonschema:"void, int8, uint8, int16, uint16, int32, uint32, int64, uint64, float, double, bool, string, wide_string, bytes, or pointer"`
 	ReturnLength     int                  `json:"return_length,omitempty" jsonschema:"Byte length when return_type is bytes"`
-	Args             []app.JavaJNAArgSpec `json:"args,omitempty" jsonschema:"Typed native call arguments"`
+	Args             []app.JavaJNAArgSpec `json:"args,omitempty" jsonschema:"Typed native call arguments (supports out_buffer and out_string with size for call_once)"`
 	CaptureLastError bool                 `json:"capture_last_error,omitempty" jsonschema:"Capture Native.getLastError() after invoke"`
+	AutoInstall      *bool                `json:"auto_install,omitempty" jsonschema:"Auto-install JNA runtime on demand during call_once (default true)"`
+	StagingPath      string               `json:"staging_path,omitempty" jsonschema:"Optional staging directory for JNA auto_install in call_once (checked against allowed_roots)"`
 	Size             int64                `json:"size,omitempty" jsonschema:"Allocation size in bytes (max 16 MiB single / 64 MiB host)"`
 	Wide             bool                 `json:"wide,omitempty" jsonschema:"Use wide UTF-16 string encoding"`
 	Value            string               `json:"value,omitempty" jsonschema:"String value for alloc_string / write_string"`
@@ -2142,10 +2144,25 @@ func (s *Server) javaCodeExecTools() []ToolSpec {
 						return errToolResult(err), nil, nil
 					}
 				}
+				stagingPath := strings.TrimSpace(args.StagingPath)
+				if stagingPath != "" && len(allowedRoots) > 0 {
+					if err := checkJavaExecMCPAllowedRoots(stagingPath, allowedRoots); err != nil {
+						s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp.invoke_java_native", args.SiteID, stagingPath, "path_not_allowed", &store.ActivityDetails{
+							Summary:    "MCP native staging_path denied outside allowed_roots",
+							TargetPath: stagingPath,
+							Params:     map[string]any{"staging_path": stagingPath},
+							AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeNativeExecute, AllowedRoots: allowedRoots},
+							Result:     map[string]any{"error_code": "path_not_allowed", "error_message": err.Error()},
+							HighRisk:   true,
+						})
+						return errToolResult(err), nil, nil
+					}
+				}
 				resp, err := s.app.InvokeJavaJNANative(ctx, actor, args.SiteID, app.JavaJNANativeInput{
 					Action: args.Action, Library: args.Library, LibID: args.LibID, Symbol: args.Symbol,
 					CallFlags: args.CallFlags, FnID: args.FnID, ReturnType: args.ReturnType, ReturnLength: args.ReturnLength,
-					NativeArgs: args.Args, CaptureLastError: args.CaptureLastError, Size: args.Size, Wide: args.Wide,
+					NativeArgs: args.Args, CaptureLastError: args.CaptureLastError, AutoInstall: args.AutoInstall,
+					StagingPath: stagingPath, Size: args.Size, Wide: args.Wide,
 					Value: args.Value, HandleID: args.HandleID, MemID: args.MemID, StrID: args.StrID, Address: args.Address,
 					Offset: args.Offset, Length: args.Length, DataB64: args.DataB64, Hex: args.Hex,
 				})

@@ -172,8 +172,10 @@ func TestBuildBodySnippetSourceAndRecommendedRelease(t *testing.T) {
 		t.Fatal("expected malicious import rejection")
 	}
 	if !strings.Contains(res.Source, "private boolean __usedSwFallback;") ||
-		!strings.Contains(res.Source, "return __usedSwFallback ? \"\" : __sw.toString();") {
-		t.Fatalf("expected __usedSwFallback deduplication guard in generated source:\n%s", res.Source)
+		!strings.Contains(res.Source, "return __usedSwFallback ? \"\" : __decodeUtf8(__nooneOutBuf);") ||
+		!strings.Contains(res.Source, "public String __nooneStdout()") ||
+		!strings.Contains(res.Source, "public String __nooneStderr()") {
+		t.Fatalf("expected ByteArrayOutputStream/PrintStream capture and __usedSwFallback guard in generated source:\n%s", res.Source)
 	}
 
 	crRes, err := BuildBodySnippetSource(nil, "println(\"a\");\rprintln(\"b\");\r\nprintln(\"c\");")
@@ -468,4 +470,110 @@ func TestPackAndUnpackCompiledClasses(t *testing.T) {
 	if _, err := UnpackCompiledClasses(append(append([]byte(nil), pack...), 0x00)); err == nil {
 		t.Fatal("expected error for trailing bytes")
 	}
+}
+
+func TestRewriteSystemStreamsAndCaptureWrapping(t *testing.T) {
+	t.Run("lexical_rewrite_skips_literals_comments_imports_and_members", func(t *testing.T) {
+		src := `import static java.lang.System.out;
+// System.out.println("line-comment");
+/* System.err.println("block-comment"); */
+String s = "System.out.println(\"in-string\")";
+String tb = """
+System.err.println("in-text-block")
+""";
+char c = 'S';
+int x = foo.System.out + System.outOfRange;
+System.out.println("real-out");
+System.err.printf("real-err=%d\n", 1);
+java.lang.System.out.print("fq-out");
+new Exception().printStackTrace(System.err);
+System
+  .out.println("multiline");`
+
+		got, changed := RewriteSystemStreams(src, "__nooneOut", "__nooneErr")
+		if !changed {
+			t.Fatal("expected RewriteSystemStreams to report changed=true")
+		}
+		if strings.Count(got, "\n") != strings.Count(src, "\n") {
+			t.Fatalf("line count drifted: got %d newlines, want %d\n%s", strings.Count(got, "\n"), strings.Count(src, "\n"), got)
+		}
+		mustKeep := []string{
+			`import static java.lang.System.out;`,
+			`// System.out.println("line-comment");`,
+			`/* System.err.println("block-comment"); */`,
+			`"System.out.println(\"in-string\")"`,
+			`System.err.println("in-text-block")`,
+			`foo.System.out`,
+			`System.outOfRange`,
+		}
+		for _, sub := range mustKeep {
+			if !strings.Contains(got, sub) {
+				t.Errorf("expected untouched fragment %q in:\n%s", sub, got)
+			}
+		}
+		mustHave := []string{
+			`__nooneOut.println("real-out");`,
+			`__nooneErr.printf("real-err=%d\n", 1);`,
+			`__nooneOut.print("fq-out");`,
+			`new Exception().printStackTrace(__nooneErr);`,
+			"__nooneOut\n.println(\"multiline\");",
+		}
+		for _, sub := range mustHave {
+			if !strings.Contains(got, sub) {
+				t.Errorf("expected rewritten fragment %q in:\n%s", sub, got)
+			}
+		}
+	})
+
+	t.Run("body_and_class_wrap_preserve_lines_and_inject_capture", func(t *testing.T) {
+		bodyRes, err := WrapSource(WrapSourceInput{
+			Mode: "body",
+			Body: "System.out.println(\"a\");\nSystem.err.println(\"b\");\nprintln(\"c\");\nreturn \"ok\";",
+		})
+		if err != nil {
+			t.Fatalf("WrapSource(body): %v", err)
+		}
+		if bodyRes.BodyLineCount != 4 || bodyRes.BodyOriginalStart != 1 {
+			t.Fatalf("unexpected body line metadata: %+v", bodyRes)
+		}
+		if !strings.Contains(bodyRes.Source, `__nooneOut.println("a");`) ||
+			!strings.Contains(bodyRes.Source, `__nooneErr.println("b");`) ||
+			strings.Contains(bodyRes.Source, "System.setOut") ||
+			strings.Contains(bodyRes.Source, "System.setErr") {
+			t.Fatalf("unexpected body capture source:\n%s", bodyRes.Source)
+		}
+
+		classCode := `package capdemo;
+import java.util.Map;
+
+public class StreamClass {
+    public String execute(Map<String, String> ctx) {
+        System.out.println("cls-out");
+        System.err.println("cls-err");
+        return ctx.get("k");
+    }
+}`
+		clsRes, err := WrapSource(WrapSourceInput{
+			Mode:   "auto",
+			Source: classCode,
+		})
+		if err != nil {
+			t.Fatalf("WrapSource(class): %v", err)
+		}
+		if clsRes.Mode != "class" || clsRes.ClassName != "capdemo.StreamClass" {
+			t.Fatalf("unexpected class metadata: %+v", clsRes)
+		}
+		if strings.Count(clsRes.Source, "\n") != strings.Count(classCode, "\n") {
+			t.Fatalf("class mode line count shifted: got %d, want %d\n%s", strings.Count(clsRes.Source, "\n"), strings.Count(classCode, "\n"), clsRes.Source)
+		}
+		if !strings.Contains(clsRes.Source, `capdemo.StreamClass.__nooneOut().println("cls-out");`) ||
+			!strings.Contains(clsRes.Source, `capdemo.StreamClass.__nooneErr().println("cls-err");`) ||
+			!strings.Contains(clsRes.Source, `__nooneCaptureInit()`) ||
+			!strings.Contains(clsRes.Source, `__nooneStdout()`) ||
+			!strings.Contains(clsRes.Source, `__nooneStderr()`) ||
+			strings.Contains(clsRes.Source, "System.setOut") ||
+			strings.Contains(clsRes.Source, "System.setErr") {
+			t.Fatalf("unexpected class capture source:\n%s", clsRes.Source)
+		}
+	})
 }

@@ -41,6 +41,7 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
     private static final int MAX_TIMEOUT_MS = 60000;
     private static final int MAX_HUNG_THREADS = 8;
     private static final int MAX_OUTPUT_BYTES = 160 * 1024;
+    private static final int MAX_STREAM_CAPTURE_BYTES = 256 * 1024;
     private static final int MAX_STACK_BYTES = 64 * 1024;
     private static final int MAX_MESSAGE = 2000;
 
@@ -94,6 +95,8 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
     private volatile String errorMessage;
     private volatile String resultText;
     private volatile String bufferedText;
+    private volatile String stdoutText;
+    private volatile String stderrText;
     private volatile String returnClassName;
     private volatile String invokedMethodName;
     private volatile String invokedMethodSig;
@@ -750,6 +753,11 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         worker.disposeInputs();
 
         if (!worker.ok) {
+            String errTruncated = "0";
+            String errOut = worker.stdoutText == null ? "" : worker.stdoutText;
+            String errErr = worker.stderrText == null ? "" : worker.stderrText;
+            errTruncated = emitCapturedStreams(out, errOut, errErr, errTruncated);
+            out.put("truncated", errTruncated);
             if (worker.exceptionClass != null) out.put("exception_class", worker.exceptionClass);
             if (worker.exceptionMessage != null) out.put("exception_message", worker.exceptionMessage);
             if (worker.stackTrace != null) out.put("stack_trace", worker.stackTrace);
@@ -779,6 +787,10 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
             }
         } catch (Throwable ignored) {}
 
+        String capOut = worker.stdoutText == null ? "" : worker.stdoutText;
+        String capErr = worker.stderrText == null ? "" : worker.stderrText;
+        truncated = emitCapturedStreams(out, capOut, capErr, truncated);
+
         out.put("ok", "1");
         out.put("result", res);
         if (buf.length() > 0) out.put("buffered_output", buf);
@@ -791,6 +803,35 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         }
         out.put("truncated", truncated);
         out.put("timed_out", "0");
+    }
+
+    private static String emitCapturedStreams(Map out, String stdoutStr, String stderrStr, String truncated) {
+        String trunc = truncated;
+        if (stdoutStr != null && stdoutStr.length() > 0) {
+            try {
+                byte[] sb = stdoutStr.getBytes("UTF-8");
+                if (sb.length > MAX_STREAM_CAPTURE_BYTES) {
+                    out.put("stdout_total_bytes", String.valueOf(sb.length));
+                    out.put("stdout_truncated", "1");
+                    stdoutStr = truncateUtf8(stdoutStr, MAX_STREAM_CAPTURE_BYTES);
+                    trunc = "1";
+                }
+            } catch (Throwable ignored) {}
+            out.put("stdout", stdoutStr);
+        }
+        if (stderrStr != null && stderrStr.length() > 0) {
+            try {
+                byte[] eb = stderrStr.getBytes("UTF-8");
+                if (eb.length > MAX_STREAM_CAPTURE_BYTES) {
+                    out.put("stderr_total_bytes", String.valueOf(eb.length));
+                    out.put("stderr_truncated", "1");
+                    stderrStr = truncateUtf8(stderrStr, MAX_STREAM_CAPTURE_BYTES);
+                    trunc = "1";
+                }
+            } catch (Throwable ignored) {}
+            out.put("stderr", stderrStr);
+        }
+        return trunc;
     }
 
     public void run() {
@@ -879,86 +920,101 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
                     } catch (Throwable ignored) {}
                 }
 
-                Object instance = instantiateNoArg(mainCls);
-                if (instance == null) {
+                invokeCaptureStatic(mainCls, "__nooneCaptureInit");
+                Object instance = null;
+                try {
+                    instance = instantiateNoArg(mainCls);
+                    if (instance == null) {
+                        return;
+                    }
+
+                    String output;
+                    try {
+                        output = instance.toString();
+                    } catch (Throwable t) {
+                        Throwable cause = unwrapSnippetException(t);
+                        recordException(cause);
+                        this.errorCode = "invocation_failed";
+                        this.errorMessage = "toString() threw " + describe(cause);
+                        return;
+                    }
+
+                    String bufOut = readBufferedOutput(mainCls, instance);
+                    this.resultText = output == null ? "null" : output;
+                    this.bufferedText = bufOut;
+                    this.returnClassName = output == null ? "null" : "java.lang.String";
+                    this.invokedMethodName = "toString";
+                    this.invokedMethodSig = "toString()";
+                    this.ok = true;
                     return;
+                } finally {
+                    this.stdoutText = readCapturedStream(mainCls, instance, "__nooneStdout");
+                    this.stderrText = readCapturedStream(mainCls, instance, "__nooneStderr");
+                    invokeCaptureStatic(mainCls, "__nooneCaptureClear");
+                }
+            }
+
+            boolean isStatic = Modifier.isStatic(chosen.getModifiers());
+            invokeCaptureStatic(mainCls, "__nooneCaptureInit");
+            Object instance = null;
+            try {
+                if (!isStatic) {
+                    instance = instantiateNoArg(mainCls);
+                    if (instance == null) {
+                        return;
+                    }
                 }
 
-                String output;
+                Object rawResult;
                 try {
-                    output = instance.toString();
+                    try {
+                        rawResult = chosen.invoke(isStatic ? null : instance, invokeArgs);
+                    } catch (IllegalAccessException iae) {
+                        chosen.setAccessible(true);
+                        rawResult = chosen.invoke(isStatic ? null : instance, invokeArgs);
+                    }
+                } catch (InvocationTargetException ite) {
+                    Throwable cause = unwrapSnippetException(ite.getCause() != null ? ite.getCause() : ite);
+                    recordException(cause);
+                    this.errorCode = "invocation_failed";
+                    this.errorMessage = chosen.getName() + "() threw " + describe(cause);
+                    return;
                 } catch (Throwable t) {
                     Throwable cause = unwrapSnippetException(t);
                     recordException(cause);
                     this.errorCode = "invocation_failed";
-                    this.errorMessage = "toString() threw " + describe(cause);
+                    this.errorMessage = chosen.getName() + "() failed: " + describe(cause);
                     return;
                 }
 
-                String bufOut = readBufferedOutput(mainCls, instance);
-                this.resultText = output == null ? "null" : output;
+                String bufOut = instance != null ? readBufferedOutput(mainCls, instance) : "";
+                String formatted;
+                String retType;
+                if (chosen.getReturnType() == Void.TYPE) {
+                    formatted = "null";
+                    retType = "void";
+                } else if (rawResult == null) {
+                    formatted = "null";
+                    retType = typeName(chosen.getReturnType());
+                } else if (rawResult instanceof char[]) {
+                    formatted = new String((char[]) rawResult);
+                    retType = "char[]";
+                } else {
+                    formatted = String.valueOf(rawResult);
+                    retType = rawResult.getClass().getName();
+                }
+
+                this.resultText = formatted;
                 this.bufferedText = bufOut;
-                this.returnClassName = output == null ? "null" : "java.lang.String";
-                this.invokedMethodName = "toString";
-                this.invokedMethodSig = "toString()";
+                this.returnClassName = retType;
+                this.invokedMethodName = chosen.getName();
+                this.invokedMethodSig = signatureOf(chosen);
                 this.ok = true;
-                return;
+            } finally {
+                this.stdoutText = readCapturedStream(mainCls, instance, "__nooneStdout");
+                this.stderrText = readCapturedStream(mainCls, instance, "__nooneStderr");
+                invokeCaptureStatic(mainCls, "__nooneCaptureClear");
             }
-
-            boolean isStatic = Modifier.isStatic(chosen.getModifiers());
-            Object instance = null;
-            if (!isStatic) {
-                instance = instantiateNoArg(mainCls);
-                if (instance == null) {
-                    return;
-                }
-            }
-
-            Object rawResult;
-            try {
-                try {
-                    rawResult = chosen.invoke(isStatic ? null : instance, invokeArgs);
-                } catch (IllegalAccessException iae) {
-                    chosen.setAccessible(true);
-                    rawResult = chosen.invoke(isStatic ? null : instance, invokeArgs);
-                }
-            } catch (InvocationTargetException ite) {
-                Throwable cause = unwrapSnippetException(ite.getCause() != null ? ite.getCause() : ite);
-                recordException(cause);
-                this.errorCode = "invocation_failed";
-                this.errorMessage = chosen.getName() + "() threw " + describe(cause);
-                return;
-            } catch (Throwable t) {
-                Throwable cause = unwrapSnippetException(t);
-                recordException(cause);
-                this.errorCode = "invocation_failed";
-                this.errorMessage = chosen.getName() + "() failed: " + describe(cause);
-                return;
-            }
-
-            String bufOut = instance != null ? readBufferedOutput(mainCls, instance) : "";
-            String formatted;
-            String retType;
-            if (chosen.getReturnType() == Void.TYPE) {
-                formatted = "null";
-                retType = "void";
-            } else if (rawResult == null) {
-                formatted = "null";
-                retType = typeName(chosen.getReturnType());
-            } else if (rawResult instanceof char[]) {
-                formatted = new String((char[]) rawResult);
-                retType = "char[]";
-            } else {
-                formatted = String.valueOf(rawResult);
-                retType = rawResult.getClass().getName();
-            }
-
-            this.resultText = formatted;
-            this.bufferedText = bufOut;
-            this.returnClassName = retType;
-            this.invokedMethodName = chosen.getName();
-            this.invokedMethodSig = signatureOf(chosen);
-            this.ok = true;
         } catch (Throwable t) {
             recordException(t);
             this.errorCode = "invocation_failed";
@@ -1014,6 +1070,30 @@ public final class JavaCodeExecRunnerPlugin extends ClassLoader implements Runna
         try {
             Method m = mainCls.getMethod("__bufferedOutput", new Class[0]);
             Object val = m.invoke(instance, new Object[0]);
+            if (val instanceof String) return (String) val;
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
+    private static void invokeCaptureStatic(Class mainCls, String methodName) {
+        if (mainCls == null || methodName == null) return;
+        try {
+            Method m = mainCls.getDeclaredMethod(methodName, new Class[0]);
+            if (Modifier.isStatic(m.getModifiers())) {
+                m.setAccessible(true);
+                m.invoke(null, new Object[0]);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static String readCapturedStream(Class mainCls, Object instance, String methodName) {
+        if (mainCls == null || methodName == null) return "";
+        try {
+            Method m = mainCls.getDeclaredMethod(methodName, new Class[0]);
+            m.setAccessible(true);
+            Object target = Modifier.isStatic(m.getModifiers()) ? null : instance;
+            if (target == null && !Modifier.isStatic(m.getModifiers())) return "";
+            Object val = m.invoke(target, new Object[0]);
             if (val instanceof String) return (String) val;
         } catch (Throwable ignored) {}
         return "";

@@ -2851,3 +2851,342 @@ func TestJavaExecControlPlaneRemediation(t *testing.T) {
 		}
 	}
 }
+
+func TestJavaSnippetStdoutStderrAndJNACallOnceRealJVM(t *testing.T) {
+	javagenDir := resolveTestJavagenDir(t)
+	t.Setenv("NOONE_JAVAGEN_DIR", javagenDir)
+	if !javagen.DefaultRunner().Status().Available {
+		t.Fatalf("javagen runner unavailable at %s: %s", javagenDir, javagen.DefaultRunner().Status().Reason)
+	}
+
+	jdkHome := resolveTestJDKHome(t)
+	if os.Getenv("JAVA_HOME") == "" && os.Getenv("NOONE_TEST_JAVA_HOME") == "" {
+		t.Setenv("JAVA_HOME", jdkHome)
+	}
+
+	psk := bytes.Repeat([]byte{0x61}, 32)
+	endpoint := startRealJavaNNEPServer(t, jdkHome, psk)
+
+	svc, err := app.Open(app.Options{WorkspaceDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("app.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	ctx := context.Background()
+	site, err := svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:             "RealJavaExec-Stage3",
+		Runtime:          "java",
+		Endpoint:         endpoint,
+		PSKHex:           hex.EncodeToString(psk),
+		TrafficProfileID: "nnep-http-raw-v1",
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+
+	probeEnv, err := svc.ProbeJavaCodeExec(ctx, app.AdminActor(), site.ID, "")
+	if err != nil || probeEnv == nil || probeEnv.Status != "ok" {
+		t.Fatalf("ProbeJavaCodeExec failed: env=%+v err=%v", probeEnv, err)
+	}
+	probeData, ok := probeEnv.Data.(app.JavaExecProbeData)
+	if !ok {
+		t.Fatalf("unexpected probe data type %T", probeEnv.Data)
+	}
+
+	// 1. Body mode thread-level stdout/stderr capture (zero System.setOut/setErr pollution)
+	bodyEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Template: "body",
+		Body: `System.out.println("hello-out");
+System.err.println("hello-err");
+println("via-helper");
+String literal = "System.out.println(untouched)";
+if (!literal.contains("System.out") || params.size() != 1 || !"v1".equals(params.get("biz"))) {
+    throw new IllegalStateException("params polluted or literal mangled: " + params + " / " + literal);
+}
+return "ok";`,
+		Params: map[string]string{"biz": "v1"},
+	})
+	if err != nil || bodyEnv == nil || bodyEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(body stdout/stderr) failed: env=%+v err=%v", bodyEnv, err)
+	}
+	bodyData, ok := bodyEnv.Data.(app.JavaSnippetRunData)
+	if !ok {
+		t.Fatalf("unexpected body data type %T", bodyEnv.Data)
+	}
+	if bodyData.Result != "ok" {
+		t.Fatalf("body result=%q, want ok", bodyData.Result)
+	}
+	if !strings.Contains(bodyData.Stdout, "hello-out") || !strings.Contains(bodyData.Stdout, "via-helper") {
+		t.Fatalf("body stdout=%q, want hello-out and via-helper", bodyData.Stdout)
+	}
+	if !strings.Contains(bodyData.Stderr, "hello-err") {
+		t.Fatalf("body stderr=%q, want hello-err", bodyData.Stderr)
+	}
+
+	// 1b. Body mode error line mapping remains exact after System.out rewrite
+	lineErrEnv, err := svc.CompileJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetCompileInput{
+		Mode:   "auto",
+		Source: "import java.util.List;\nSystem.out.println(\"ok\");\nSystem.err.println(\"err\");\nint bad = \"nope\";\nreturn \"x\";",
+	})
+	if err != nil || lineErrEnv == nil || lineErrEnv.Status != "error" || lineErrEnv.ErrorCode != "compile_error" {
+		t.Fatalf("expected compile_error, got env=%+v err=%v", lineErrEnv, err)
+	}
+	if cd, ok := lineErrEnv.Data.(*app.JavaSnippetCompileData); !ok || len(cd.Diagnostics) == 0 || cd.Diagnostics[0].UserLine != 4 {
+		t.Fatalf("expected diagnostic mapped to user_line=4, got %+v", lineErrEnv.Data)
+	}
+
+	// 1c. Class mode (execute(Map) & static main(String[])) captures stdout/stderr without polluting ctx map
+	classExecEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Mode: "auto",
+		Source: `package s3cap;
+import java.util.Map;
+
+public class ClassStreamCapture {
+    public String execute(Map<String, String> ctx) {
+        System.out.println("cls-out:" + ctx.get("biz"));
+        System.err.println("cls-err:" + ctx.size());
+        if (ctx.size() != 1 || ctx.containsKey("__noone_stdout") || ctx.containsKey("__noone_stderr")) {
+            throw new IllegalStateException("ctx map polluted: " + ctx.keySet());
+        }
+        return "cls-ok";
+    }
+}`,
+		Params: map[string]string{"biz": "clean"},
+	})
+	if err != nil || classExecEnv == nil || classExecEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(class execute stdout/stderr) failed: env=%+v err=%v", classExecEnv, err)
+	}
+	classData, ok := classExecEnv.Data.(app.JavaSnippetRunData)
+	if !ok || classData.Result != "cls-ok" || !strings.Contains(classData.Stdout, "cls-out:clean") || !strings.Contains(classData.Stderr, "cls-err:1") {
+		t.Fatalf("unexpected class capture data: %+v", classExecEnv.Data)
+	}
+
+	mainEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Mode: "auto",
+		Source: `public class MainStreamCapture {
+    public static void main(String[] args) {
+        System.out.println("main-out:" + (args.length > 0 ? args[0] : ""));
+        System.err.println("main-err");
+    }
+}`,
+		Args: []string{"arg0"},
+	})
+	if err != nil || mainEnv == nil || mainEnv.Status != "ok" {
+		t.Fatalf("RunJavaSnippet(main stdout/stderr) failed: env=%+v err=%v", mainEnv, err)
+	}
+	if md, ok := mainEnv.Data.(app.JavaSnippetRunData); !ok || !strings.Contains(md.Stdout, "main-out:arg0") || !strings.Contains(md.Stderr, "main-err") {
+		t.Fatalf("unexpected main capture data: %+v", mainEnv.Data)
+	}
+
+	// 1d. Concurrent snippet executions must not cross-contaminate stdout/stderr
+	var wg sync.WaitGroup
+	concErrs := make(chan error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			tagOut := fmt.Sprintf("conc-out-%d", idx)
+			tagErr := fmt.Sprintf("conc-err-%d", idx)
+			otherOut := fmt.Sprintf("conc-out-%d", 1-idx)
+			env, rerr := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+				Template: "body",
+				Body: fmt.Sprintf(`System.out.println("%s");
+Thread.sleep(60);
+System.err.println("%s");
+return "%d";`, tagOut, tagErr, idx),
+			})
+			if rerr != nil || env == nil || env.Status != "ok" {
+				concErrs <- fmt.Errorf("worker %d failed: env=%+v err=%v", idx, env, rerr)
+				return
+			}
+			rd, ok := env.Data.(app.JavaSnippetRunData)
+			if !ok || !strings.Contains(rd.Stdout, tagOut) || strings.Contains(rd.Stdout, otherOut) || !strings.Contains(rd.Stderr, tagErr) {
+				concErrs <- fmt.Errorf("worker %d stream isolation violated: %+v", idx, rd)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(concErrs)
+	for ce := range concErrs {
+		t.Fatal(ce)
+	}
+
+	// 1e. Stdout truncation guard (> 256 KiB sets stdout_truncated and envelope truncated=true)
+	truncOutEnv, err := svc.RunJavaSnippet(ctx, app.AdminActor(), site.ID, app.JavaSnippetRunInput{
+		Template: "body",
+		Body: `StringBuilder sb = new StringBuilder();
+for (int i = 0; i < 300000; i++) sb.append('x');
+System.out.print(sb.toString());
+return "done";`,
+	})
+	if err != nil || truncOutEnv == nil || truncOutEnv.Status != "ok" || !truncOutEnv.Truncated {
+		t.Fatalf("expected truncated stdout envelope, got env=%+v err=%v", truncOutEnv, err)
+	}
+	if td, ok := truncOutEnv.Data.(app.JavaSnippetRunData); !ok || td.Result != "done" || !td.StdoutTruncated || len(td.Stdout) > 256*1024 {
+		t.Fatalf("unexpected truncated stdout data: ok=%v result=%q trunc=%v len=%d", ok, td.Result, td.StdoutTruncated, len(td.Stdout))
+	}
+
+	// 2. One-Shot JNA call_once (validation + auto_install=false + auto_install=true + out_buffer + out_string + zero leaked handles)
+	if _, verr := svc.InvokeJavaJNANative(ctx, app.AdminActor(), site.ID, app.JavaJNANativeInput{
+		Action:  "call_once",
+		Library: "",
+		Symbol:  "getpid",
+	}); verr == nil {
+		t.Fatal("expected invalid_argument for call_once missing library")
+	}
+	if _, verr := svc.InvokeJavaJNANative(ctx, app.AdminActor(), site.ID, app.JavaJNANativeInput{
+		Action:     "call_once",
+		Library:    "libc",
+		Symbol:     "getcwd",
+		ReturnType: "pointer",
+		NativeArgs: []app.JavaJNAArgSpec{{Type: "out_buffer", Size: 0}},
+	}); verr == nil {
+		t.Fatal("expected invalid_argument for out_buffer size=0")
+	}
+	if _, verr := svc.InvokeJavaJNANative(ctx, app.AdminActor(), site.ID, app.JavaJNANativeInput{
+		Action:     "call_once",
+		Library:    "libc",
+		Symbol:     "getcwd",
+		ReturnType: "pointer",
+		NativeArgs: []app.JavaJNAArgSpec{{Type: "out_buffer", Size: 1048577}},
+	}); verr == nil {
+		t.Fatal("expected invalid_argument for out_buffer size > 1 MiB")
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX libc call_once assertions run on macOS/Linux")
+	}
+
+	jnaStageDir := filepath.Join(evalRealTempDir(t), "jna-call-once-stage")
+	if err := os.MkdirAll(jnaStageDir, 0o700); err != nil {
+		t.Fatalf("mkdir jna stage dir: %v", err)
+	}
+
+	// Explicit auto_install=false before JNA is installed must return jna_not_installed.
+	falseVal := false
+	noInstallEnv, err := svc.InvokeJavaJNANative(ctx, app.AdminActor(), site.ID, app.JavaJNANativeInput{
+		Action:      "call_once",
+		Library:     "libc",
+		Symbol:      "getpid",
+		ReturnType:  "int32",
+		AutoInstall: &falseVal,
+	})
+	if err != nil || noInstallEnv == nil || noInstallEnv.Status != "error" || noInstallEnv.ErrorCode != "jna_not_installed" {
+		t.Fatalf("call_once(auto_install=false) expected jna_not_installed, got env=%+v err=%v", noInstallEnv, err)
+	}
+
+	// One-shot libc getpid with automatic JNA install (no prior install/load/get_function calls).
+	pidEnv, err := svc.InvokeJavaJNANative(ctx, app.AdminActor(), site.ID, app.JavaJNANativeInput{
+		Action:           "call_once",
+		Library:          "libc",
+		Symbol:           "getpid",
+		ReturnType:       "int32",
+		CaptureLastError: true,
+		StagingPath:      jnaStageDir,
+	})
+	if err != nil || pidEnv == nil || pidEnv.Status != "ok" {
+		t.Fatalf("call_once(libc getpid) failed: env=%+v err=%v", pidEnv, err)
+	}
+	pidData, ok := pidEnv.Data.(app.JavaJNACallOnceData)
+	if !ok {
+		t.Fatalf("unexpected call_once getpid data type %T", pidEnv.Data)
+	}
+	if !pidData.OK || !pidData.AutoInstalled || pidData.Library != "libc" || pidData.Symbol != "getpid" || pidData.ReturnType != "int32" {
+		t.Fatalf("unexpected call_once getpid metadata: %+v", pidData)
+	}
+	gotPID, ok := pidData.ReturnValue.(int64)
+	if !ok || gotPID <= 0 {
+		t.Fatalf("unexpected call_once getpid return_value=%#v", pidData.ReturnValue)
+	}
+	if probeData.PID != "" && strconv.FormatInt(gotPID, 10) != probeData.PID {
+		t.Fatalf("call_once getpid=%d, probe PID=%s", gotPID, probeData.PID)
+	}
+	if pidData.LastError == nil {
+		t.Fatalf("expected last_error populated when capture_last_error=true: %+v", pidData)
+	}
+
+	// One-shot libc getcwd with out_buffer (returns bytes_base64, hex, utf8_preview).
+	cwdEnv, err := svc.InvokeJavaJNANative(ctx, app.AdminActor(), site.ID, app.JavaJNANativeInput{
+		Action:     "call_once",
+		Library:    "libc",
+		Symbol:     "getcwd",
+		ReturnType: "pointer",
+		NativeArgs: []app.JavaJNAArgSpec{
+			{Type: "out_buffer", Size: 512},
+			{Type: "int64", Value: 512},
+		},
+	})
+	if err != nil || cwdEnv == nil || cwdEnv.Status != "ok" {
+		t.Fatalf("call_once(libc getcwd out_buffer) failed: env=%+v err=%v", cwdEnv, err)
+	}
+	cwdData, ok := cwdEnv.Data.(app.JavaJNACallOnceData)
+	if !ok || !cwdData.OK || cwdData.AutoInstalled {
+		t.Fatalf("unexpected call_once getcwd data: %+v", cwdEnv.Data)
+	}
+	if len(cwdData.OutParams) != 1 {
+		t.Fatalf("expected 1 out_param from getcwd, got %+v", cwdData.OutParams)
+	}
+	op0 := cwdData.OutParams[0]
+	if op0.Index != 0 || op0.Type != "out_buffer" || op0.Size != 512 || op0.BytesBase64 == "" || op0.Hex == "" || !strings.HasPrefix(op0.UTF8Preview, "/") {
+		t.Fatalf("unexpected getcwd out_buffer param: %+v", op0)
+	}
+	if rawDec, derr := base64.StdEncoding.DecodeString(op0.BytesBase64); derr != nil || len(rawDec) != 512 {
+		t.Fatalf("out_buffer base64 decode len=%d err=%v", len(rawDec), derr)
+	}
+
+	// One-shot libc gethostname with out_string (reads NUL-terminated UTF-8 string value).
+	hostEnv, err := svc.InvokeJavaJNANative(ctx, app.AdminActor(), site.ID, app.JavaJNANativeInput{
+		Action:     "call_once",
+		Library:    "libc",
+		Symbol:     "gethostname",
+		ReturnType: "int32",
+		NativeArgs: []app.JavaJNAArgSpec{
+			{Type: "out_string", Size: 256},
+			{Type: "int64", Value: 256},
+		},
+	})
+	if err != nil || hostEnv == nil || hostEnv.Status != "ok" {
+		t.Fatalf("call_once(libc gethostname out_string) failed: env=%+v err=%v", hostEnv, err)
+	}
+	hostData, ok := hostEnv.Data.(app.JavaJNACallOnceData)
+	if !ok || !hostData.OK || hostData.ReturnValue != int64(0) || len(hostData.OutParams) != 1 || hostData.OutParams[0].Type != "out_string" || strings.TrimSpace(hostData.OutParams[0].Value) == "" {
+		t.Fatalf("unexpected gethostname out_string data: %+v", hostEnv.Data)
+	}
+
+	// Verify error path in call_once (non-existent symbol after load_library) also cleans up library handle!
+	badSymEnv, err := svc.InvokeJavaJNANative(ctx, app.AdminActor(), site.ID, app.JavaJNANativeInput{
+		Action:     "call_once",
+		Library:    "libc",
+		Symbol:     "noone_definitely_nonexistent_symbol_xyz",
+		ReturnType: "int32",
+	})
+	if err != nil || badSymEnv == nil || badSymEnv.Status != "error" {
+		t.Fatalf("call_once(bad symbol) expected error envelope, got env=%+v err=%v", badSymEnv, err)
+	}
+
+	// Verify zero active handles remain after all call_once invocations (both list_handles and status)!
+	handlesEnv, err := svc.InvokeJavaJNANative(ctx, app.AdminActor(), site.ID, app.JavaJNANativeInput{
+		Action: "list_handles",
+	})
+	if err != nil || handlesEnv == nil || handlesEnv.Status != "ok" {
+		t.Fatalf("list_handles after call_once failed: env=%+v err=%v", handlesEnv, err)
+	}
+	handlesMap := javaExecDataMap(t, handlesEnv)
+	libsList, _ := handlesMap["libraries"].([]any)
+	funcsList, _ := handlesMap["functions"].([]any)
+	memsList, _ := handlesMap["memory"].([]any)
+	if len(libsList) != 0 || len(funcsList) != 0 || len(memsList) != 0 || javaExecMapString(handlesMap, "total_allocated_bytes") != "0" {
+		t.Fatalf("expected 0 active handles after call_once, got libs=%d funcs=%d mems=%d alloc=%q full=%+v",
+			len(libsList), len(funcsList), len(memsList), javaExecMapString(handlesMap, "total_allocated_bytes"), handlesMap)
+	}
+	statusEnv, err := svc.ManageJavaJNATool(ctx, app.AdminActor(), site.ID, app.JavaJNARuntimeInput{
+		Action: "status",
+	})
+	if err != nil || statusEnv == nil || statusEnv.Status != "ok" {
+		t.Fatalf("JNA status after call_once failed: env=%+v err=%v", statusEnv, err)
+	}
+	if gotTotal := javaExecMapString(javaExecDataMap(t, statusEnv), "total_handles"); gotTotal != "0" {
+		t.Fatalf("expected status total_handles=0 after call_once, got %q", gotTotal)
+	}
+}
