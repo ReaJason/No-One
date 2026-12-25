@@ -282,20 +282,18 @@ test.describe('Java Code Execution Workbench Phase 1-4 E2E', () => {
     await page.goto(`${server.baseURL}/sites/${javaSite.id}`);
     const navBtn = page.getByTestId('site-nav-java-exec');
     await expect(navBtn).toBeVisible();
-    await expect(navBtn).toHaveAttribute('aria-keyshortcuts', 'Meta+Shift+E Control+Shift+E');
     await expect(page.getByTestId('site-nav-container')).toHaveAttribute(
       'aria-keyshortcuts',
       /^(Meta|Control)\+8$/
     );
-    await expect(page.getByTestId('site-nav-plugins')).toHaveAttribute(
-      'aria-keyshortcuts',
-      /^(Meta|Control)\+9$/
+    await expect(navBtn).toHaveAttribute('aria-keyshortcuts', /^(Meta|Control)\+9$/);
+    await expect(page.getByTestId('site-nav-java-inspector')).not.toHaveAttribute(
+      'aria-keyshortcuts'
     );
+    await expect(page.getByTestId('site-nav-plugins')).not.toHaveAttribute('aria-keyshortcuts');
+    await expect(page.getByTestId('site-nav-recon')).not.toHaveAttribute('aria-keyshortcuts');
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Digit9' : 'Control+Digit9');
-    await expect(page.getByTestId('site-nav-plugins')).toHaveAttribute('aria-current', 'page');
-    await page.keyboard.press(
-      process.platform === 'darwin' ? 'Meta+Shift+KeyE' : 'Control+Shift+KeyE'
-    );
+    await expect(navBtn).toHaveAttribute('aria-current', 'page');
     const view = page.getByTestId('java-exec-view');
     await expect(view).toBeVisible();
     const pageErrors: string[] = [];

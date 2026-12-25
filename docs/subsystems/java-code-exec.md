@@ -219,7 +219,7 @@ Linux 上 `detectNoExec` 依次解析 `/proc/self/mountinfo` 与 `/proc/mounts`�
 
 ### 6.5 前端工作台、一步 JNA、实战模板与跨工作台联动
 
-[`JavaExecView.tsx`](../../frontend/src/components/JavaExecView.tsx) 基于共享壳层 [`JavaWorkbenchShell.tsx`](../../frontend/src/components/workbench/JavaWorkbenchShell.tsx) 与 [`java-exec/`](../../frontend/src/components/java-exec) 下的 `JavaExecJarPanel.tsx`、`JavaExecJnaPanel.tsx`、`JavaExecNativePanel.tsx`、`JavaExecConfirmDialog.tsx` 组成**三视图工作台**（`Java 执行` / `依赖库 (JAR)` / `原生调用`）加右侧可折叠「历史与运行日志」抽屉，仅对 Java 站点展示 `site-nav-java-exec`，采用专属 `⌘⇧E` / `Ctrl+Shift+E` 快捷键并保持全局 `⌘1..⌘9` 恒定编号：
+[`JavaExecView.tsx`](../../frontend/src/components/JavaExecView.tsx) 基于共享壳层 [`JavaWorkbenchShell.tsx`](../../frontend/src/components/workbench/JavaWorkbenchShell.tsx) 与 [`java-exec/`](../../frontend/src/components/java-exec) 下的 `JavaExecJarPanel.tsx`、`JavaExecJnaPanel.tsx`、`JavaExecNativePanel.tsx`、`JavaExecConfirmDialog.tsx` 组成**三视图工作台**（`Java 执行` / `依赖库 (JAR)` / `原生调用`）加右侧可折叠「历史与运行日志」抽屉，仅对 Java 站点展示 `site-nav-java-exec`；侧边栏严格按可见顺序为前 9 项分配数字快捷键 `⌘1..⌘9` / `Ctrl+1..Ctrl+9`（Java 站点下 `java_exec` 对应 `⌘9` / `Ctrl+9`，第 10 项起不绑定字母快捷键以避免冲突）：
 
 - **Java 执行（合并源码与字节码）**：默认智能 `WrapSource`（自动识别代码片段或完整类源码并提升顶层 `import`、自动探测入口方法与编译期 Servlet/Spring API Stub），支持线程级无全局污染 `stdout` / `stderr` 明文捕获与回显；工具栏内置 6 个开箱实战模板（[`javaRecipes.ts`](../../frontend/src/lib/javaRecipes.ts)）以及「保存为脚本插件」弹窗，可将任意 Java 片段及其参数 schema 持久化至本地工作区并在 `PluginsView` 的「脚本插件」分组中通过 `PluginSchemaForm` 一键参数化运行。
 - **依赖库 (JAR) 与零落盘 JDBC 驱动**：支持拖放内存挂载、父加载器多选（`jars` / `loader`）、类与方法浏览及构造调用；数据库管理配置弹窗在 Java 站点下自动静默列举已挂载 `jar_*` 句柄，点击芯片一键追加 `jar:<jar_id>` 至 `java.driver_libs` 实现目标端零落盘加载 JDBC 驱动。

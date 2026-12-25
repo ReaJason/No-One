@@ -593,16 +593,20 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     'aria-keyshortcuts',
     /(Meta|Control)\+4/
   );
-  await expect(javaPage.getByTestId('site-nav-recon')).not.toHaveAttribute('aria-keyshortcuts');
   await expect(javaPage.getByTestId('site-nav-container')).toBeVisible();
   await expect(javaPage.getByTestId('site-nav-container')).toHaveAttribute(
     'aria-keyshortcuts',
     /(Meta|Control)\+8/
   );
-  await expect(javaPage.getByTestId('site-nav-plugins')).toHaveAttribute(
+  await expect(javaPage.getByTestId('site-nav-java-exec')).toHaveAttribute(
     'aria-keyshortcuts',
     /(Meta|Control)\+9/
   );
+  await expect(javaPage.getByTestId('site-nav-java-inspector')).not.toHaveAttribute(
+    'aria-keyshortcuts'
+  );
+  await expect(javaPage.getByTestId('site-nav-plugins')).not.toHaveAttribute('aria-keyshortcuts');
+  await expect(javaPage.getByTestId('site-nav-recon')).not.toHaveAttribute('aria-keyshortcuts');
 
   await javaPage.getByTestId('site-nav-container').click();
   await expect(javaPage.getByTestId('java-container-scan-btn')).toBeVisible();

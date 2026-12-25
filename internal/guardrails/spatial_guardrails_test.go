@@ -927,3 +927,35 @@ func TestFrontendNativeSelectGuardrail(t *testing.T) {
 		}
 	}
 }
+
+// TestSidebarNumericOnlyShortcutsGuardrail enforces that sidebar navigation items
+// only bind numeric Mod+1..Mod+9 shortcuts and never bind Mod+letter chords
+// (such as Mod+J, Mod+R, or Mod+Shift+E) that collide with browser/system shortcuts.
+func TestSidebarNumericOnlyShortcutsGuardrail(t *testing.T) {
+	root := repoRoot(t)
+
+	reLetterAria := regexp.MustCompile(`aria-keyshortcuts=(?:"[^"]*[A-Za-z]\+[A-Za-z][^"]*"|\{\s*` + "`" + `[^` + "`" + `]*\+[A-Za-z][^` + "`" + `]*` + "`" + `\s*\})`)
+	reLetterKbd := regexp.MustCompile(`renderSidebarKbd\(\s*(?:"[^"]*(?:⇧|[A-Za-z])[^"]*"|` + "`" + `\$\{modKeyLabel\}(?:⇧|[A-Za-z])[^` + "`" + `]*` + "`" + `)`)
+
+	for _, rel := range []string{
+		"frontend/src/components/SiteWorkspaceWindow.tsx",
+		"frontend/src/App.tsx",
+	} {
+		raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		src := string(raw)
+
+		for _, tag := range extractJSXOpeningTags(src, "SidebarMenuButton") {
+			if m := reLetterAria.FindString(tag.raw); m != "" {
+				t.Errorf("%s:%d <SidebarMenuButton> binds non-numeric letter shortcut (%s); sidebar navigation only permits Mod+1..Mod+9", rel, tag.line, m)
+			}
+		}
+
+		for _, loc := range reLetterKbd.FindAllStringIndex(src, -1) {
+			line := strings.Count(src[:loc[0]], "\n") + 1
+			t.Errorf("%s:%d renders letter sidebar kbd hint (%s); sidebar navigation only permits Mod+1..Mod+9", rel, line, src[loc[0]:loc[1]])
+		}
+	}
+}

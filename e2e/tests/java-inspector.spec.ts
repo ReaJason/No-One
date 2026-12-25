@@ -264,13 +264,17 @@ test('Java Inspector workbench: 4 auto-loading views, CFR decompile, static fiel
       await expect(page.getByTestId(navId)).toBeVisible();
     }
 
-    // 3. Shortcut verification: mod+8 opens container, mod+9 opens plugins, mod+j returns to inspector.
+    // 3. Sidebar numeric-only shortcuts: mod+8 opens container, mod+9 opens java_exec, items 10+ have no letter shortcut.
+    await expect(page.getByTestId('site-nav-java-inspector')).not.toHaveAttribute(
+      'aria-keyshortcuts'
+    );
+    await expect(page.getByTestId('site-nav-plugins')).not.toHaveAttribute('aria-keyshortcuts');
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.keyboard.press(`${mod}+8`);
     await expect(page.getByTestId('site-nav-container')).toHaveAttribute('aria-current', 'page');
     await page.keyboard.press(`${mod}+9`);
-    await expect(page.getByTestId('site-nav-plugins')).toHaveAttribute('aria-current', 'page');
-    await page.keyboard.press(`${mod}+j`);
+    await expect(page.getByTestId('site-nav-java-exec')).toHaveAttribute('aria-current', 'page');
+    await page.getByTestId('site-nav-java-inspector').click();
     await expect(page.getByTestId('site-nav-java-inspector')).toHaveAttribute('aria-current', 'page');
 
     // 4. Default Classes & Loaders view: ClassLoader tree auto-loads, loader filter binds directly,
