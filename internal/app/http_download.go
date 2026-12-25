@@ -306,8 +306,9 @@ func (s *Service) StartHTTPDownload(ctx context.Context, actor Actor, siteID str
 		return nil, store.ErrNotFound
 	}
 	if existing := m.tasks[httpDownloadTaskKey(site.ID, taskID)]; existing != nil {
+		active := httpdownload.IsActiveStatus(existing.state.Status) || !existing.finalized
 		m.mu.Unlock()
-		if httpdownload.IsActiveStatus(existing.state.Status) || !existing.finalized {
+		if active {
 			return nil, httpdownload.Errorf(httpdownload.CodeTaskInProgress, "download task %q is already active", taskID)
 		}
 		return nil, httpdownload.Errorf(httpdownload.CodeAlreadyExists, "download task %q already exists", taskID)
@@ -322,7 +323,7 @@ func (s *Service) StartHTTPDownload(ctx context.Context, actor Actor, siteID str
 	rt.ctx, rt.cancel = context.WithCancel(m.ctx)
 	m.tasks[httpDownloadTaskKey(site.ID, taskID)] = rt
 	m.mu.Unlock()
-	m.persist(state)
+	m.persistRuntime(rt)
 	m.enqueue(rt)
 	s.logHTTPDownloadActivity(ctx, actor, site.ID, "net.http_download.start", params.DestPath, "allow", "queued", state, ScopeFileWrite)
 	return &state, nil
@@ -1222,7 +1223,7 @@ func (s *Service) RetryHTTPDownload(ctx context.Context, actor Actor, siteID, ta
 	rt.ctx, rt.cancel = context.WithCancel(m.ctx)
 	m.tasks[httpDownloadTaskKey(site.ID, taskID)] = rt
 	m.mu.Unlock()
-	m.persist(next)
+	m.persistRuntime(rt)
 	m.enqueue(rt)
 	s.logHTTPDownloadActivity(ctx, actor, site.ID, "net.http_download.retry", params.DestPath, "allow", "queued", next, ScopeFileWrite)
 	return &next, nil
@@ -1285,11 +1286,7 @@ func (s *Service) ListHTTPDownloads(ctx context.Context, siteID, status string, 
 	if offset < 0 {
 		offset = 0
 	}
-	records, err := s.store.ListHTTPDownloadTasks(ctx, siteID, status, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	summary, err := s.store.SummarizeHTTPDownloadTasks(ctx, siteID)
+	records, summary, err := s.store.ListAndSummarizeHTTPDownloadTasks(ctx, siteID, status, limit, offset)
 	if err != nil {
 		return nil, err
 	}

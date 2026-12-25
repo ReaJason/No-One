@@ -130,6 +130,31 @@ func (s *Store) ListAllHTTPDownloadTasks(ctx context.Context) ([]HTTPDownloadTas
 }
 
 func (s *Store) ListHTTPDownloadTasks(ctx context.Context, siteID, status string, limit, offset int) ([]HTTPDownloadTaskRecord, error) {
+	return listHTTPDownloadTasksWith(ctx, s.db, siteID, status, limit, offset)
+}
+
+func (s *Store) ListAndSummarizeHTTPDownloadTasks(ctx context.Context, siteID, status string, limit, offset int) ([]HTTPDownloadTaskRecord, HTTPDownloadTaskSummary, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, HTTPDownloadTaskSummary{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	records, err := listHTTPDownloadTasksWith(ctx, tx, siteID, status, limit, offset)
+	if err != nil {
+		return nil, HTTPDownloadTaskSummary{}, err
+	}
+	summary, err := summarizeHTTPDownloadTasksWith(ctx, tx, siteID)
+	if err != nil {
+		return nil, HTTPDownloadTaskSummary{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, HTTPDownloadTaskSummary{}, err
+	}
+	return records, summary, nil
+}
+
+func listHTTPDownloadTasksWith(ctx context.Context, q httpDownloadTaskQuerier, siteID, status string, limit, offset int) ([]HTTPDownloadTaskRecord, error) {
 	if limit <= 0 {
 		limit = DefaultHTTPDownloadListLimit
 	}
@@ -141,7 +166,7 @@ func (s *Store) ListHTTPDownloadTasks(ctx context.Context, siteID, status string
 	}
 	status = strings.TrimSpace(status)
 	if status == "" {
-		return s.queryHTTPDownloadTasks(ctx,
+		return queryHTTPDownloadTasksWith(ctx, q,
 			`SELECT id, site_id, status, dest_path, created_at, updated_at, task_json
 			 FROM site_http_download_tasks
 			 WHERE site_id = ?
@@ -149,7 +174,7 @@ func (s *Store) ListHTTPDownloadTasks(ctx context.Context, siteID, status string
 			 LIMIT ? OFFSET ?`,
 			siteID, limit, offset)
 	}
-	return s.queryHTTPDownloadTasks(ctx,
+	return queryHTTPDownloadTasksWith(ctx, q,
 		`SELECT id, site_id, status, dest_path, created_at, updated_at, task_json
 		 FROM site_http_download_tasks
 		 WHERE site_id = ? AND status = ?
@@ -176,7 +201,11 @@ func (s *Store) GetHTTPDownloadTask(ctx context.Context, siteID, taskID string) 
 }
 
 func (s *Store) SummarizeHTTPDownloadTasks(ctx context.Context, siteID string) (HTTPDownloadTaskSummary, error) {
-	rows, err := s.db.QueryContext(ctx,
+	return summarizeHTTPDownloadTasksWith(ctx, s.db, siteID)
+}
+
+func summarizeHTTPDownloadTasksWith(ctx context.Context, q httpDownloadTaskQuerier, siteID string) (HTTPDownloadTaskSummary, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT status, task_json
 		 FROM site_http_download_tasks
 		 WHERE site_id = ?`,
@@ -269,8 +298,16 @@ func scanHTTPDownloadTask(scanner httpDownloadTaskScanner) (HTTPDownloadTaskReco
 	return rec, nil
 }
 
+type httpDownloadTaskQuerier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 func (s *Store) queryHTTPDownloadTasks(ctx context.Context, query string, args ...any) ([]HTTPDownloadTaskRecord, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	return queryHTTPDownloadTasksWith(ctx, s.db, query, args...)
+}
+
+func queryHTTPDownloadTasksWith(ctx context.Context, q httpDownloadTaskQuerier, query string, args ...any) ([]HTTPDownloadTaskRecord, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
