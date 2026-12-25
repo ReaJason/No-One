@@ -21,8 +21,14 @@ func formatES3StringArray(items []string) string {
 }
 
 func GenerateASPWithTrafficProfile(pskHex, siteBaseIDHex string, tp traffic.TrafficProfile) *BuildResult {
+	return GenerateASPWithConnTag(pskHex, siteBaseIDHex, "default", tp)
+}
+
+func GenerateASPWithConnTag(pskHex, siteBaseIDHex, connTag string, tp traffic.TrafficProfile) *BuildResult {
 	responsePrefix, responseSuffix := splitResponseTemplate(tp.Response)
 	content := fmt.Sprintf(`<%%@ Language="JScript" %%><%%
+(function () {
+var NN_CONN_TAG = %s;
 var NN_PSK_HEX = %s;
 var NN_SITE_BASE_ID_HEX = %s;
 var NN_REQ_METHOD = %s;
@@ -46,7 +52,7 @@ var NN_RESP_ENC = %s;
 var NN_FB_STATUS = %d;
 var NN_FB_CT = %s;
 var NN_FB_BODY = %s;
-`, QuoteScriptBlockDoubleString(pskHex), QuoteScriptBlockDoubleString(siteBaseIDHex), QuoteScriptBlockDoubleString(tp.Request.Method), QuoteScriptBlockDoubleString(canonicalMediaType(tp.Request.ContentType)), formatES3StringArray(flattenMatchRules(tp.Request.Match)), QuoteScriptBlockDoubleString(tp.Request.Carrier.Type), QuoteScriptBlockDoubleString(tp.Request.Carrier.FieldName), QuoteScriptBlockDoubleString(tp.Request.Carrier.LeftAnchor), QuoteScriptBlockDoubleString(tp.Request.Carrier.RightAnchor), QuoteScriptBlockDoubleString(tp.Request.Encoding), tp.MaxEncodedRequestBytes(), tp.Response.StatusCode, QuoteScriptBlockDoubleString(tp.Response.ContentType), formatES3StringArray(flattenHeaderPairs(tp.Response.Headers)), hasCacheControlHeader(tp.Response.Headers), QuoteScriptBlockDoubleString(tp.Response.Carrier.Type), QuoteScriptBlockDoubleString(tp.Response.Carrier.FieldName), QuoteScriptBlockDoubleString(responsePrefix), QuoteScriptBlockDoubleString(responseSuffix), QuoteScriptBlockDoubleString(tp.Response.Encoding), tp.Response.FallbackStatus, QuoteScriptBlockDoubleString(tp.Response.FallbackContentType), QuoteScriptBlockDoubleString(tp.Response.FallbackBody)) + aspPrimitives(tp) + aspBootstrapRuntimePrefix + aspBootstrapHTTPSuffix(tp) + "\n%>\n"
+`, QuoteScriptBlockDoubleString(connTag), QuoteScriptBlockDoubleString(pskHex), QuoteScriptBlockDoubleString(siteBaseIDHex), QuoteScriptBlockDoubleString(tp.Request.Method), QuoteScriptBlockDoubleString(canonicalMediaType(tp.Request.ContentType)), formatES3StringArray(flattenMatchRules(tp.Request.Match)), QuoteScriptBlockDoubleString(tp.Request.Carrier.Type), QuoteScriptBlockDoubleString(tp.Request.Carrier.FieldName), QuoteScriptBlockDoubleString(tp.Request.Carrier.LeftAnchor), QuoteScriptBlockDoubleString(tp.Request.Carrier.RightAnchor), QuoteScriptBlockDoubleString(tp.Request.Encoding), tp.MaxEncodedRequestBytes(), tp.Response.StatusCode, QuoteScriptBlockDoubleString(tp.Response.ContentType), formatES3StringArray(flattenHeaderPairs(tp.Response.Headers)), hasCacheControlHeader(tp.Response.Headers), QuoteScriptBlockDoubleString(tp.Response.Carrier.Type), QuoteScriptBlockDoubleString(tp.Response.Carrier.FieldName), QuoteScriptBlockDoubleString(responsePrefix), QuoteScriptBlockDoubleString(responseSuffix), QuoteScriptBlockDoubleString(tp.Response.Encoding), tp.Response.FallbackStatus, QuoteScriptBlockDoubleString(tp.Response.FallbackContentType), QuoteScriptBlockDoubleString(tp.Response.FallbackBody)) + aspPrimitives(tp) + aspBootstrapRuntimePrefix + aspBootstrapHTTPSuffix(tp) + "\n})();\n%>\n"
 	finalContent := phpTemplateWhitespace(aspRemoveUnusedConfiguration(content))
 	return &BuildResult{Runtime: "asp", Profile: "standalone", Filename: "noone.asp", ContentType: "text/plain; charset=utf-8", Content: finalContent, DeployGuide: "### Classic ASP Deployment Guide\n1. Deploy noone.asp to the IIS Classic ASP application root.\n2. Configure the endpoint URL and connection contract in NoOne Control.", RollbackGuide: "### Classic ASP Rollback Guide\n1. Delete noone.asp from the IIS application root.", SHA256: SHA256HexString(finalContent)}
 }
@@ -225,36 +231,44 @@ func aspPrimitives(tp traffic.TrafficProfile) string {
 }
 
 const aspBootstrapRuntimePrefix = `
-(function () {
 if (typeof Request === "undefined" || typeof Response === "undefined") return;
 var psk = nnHexBytes(NN_PSK_HEX), siteID = nnHexBytes(NN_SITE_BASE_ID_HEX), prk = nnHmac(siteID, psk);
 function derive(l) { return nnHmac(prk, nnUtf8Bytes("nnep4/" + l + "\x01")); }
 var magic = derive("magic").slice(0, 2), decKey = derive("c2e/enc"), verKey = derive("c2e/mac"), encKey = derive("e2c/enc"), sigKey = derive("e2c/mac");
-var slot = nnHexText(nnHmac(prk, nnUtf8Bytes("asp-slot")).slice(0, 8));
-var appOk = false, tmpDir = "", fso = null;
-try {
-if (typeof Application !== "undefined") {
-Application.Lock();
-Application.Contents["nn_probe_" + slot] = "1";
-appOk = Application.Contents["nn_probe_" + slot] === "1";
-Application.Contents.Remove("nn_probe_" + slot);
-Application.Unlock();
-}
-} catch (e) { appOk = false; }
-try {
-fso = Server.CreateObject("Scripting.FileSystemObject");
-tmpDir = String(fso.GetSpecialFolder(2));
-if (tmpDir.charAt(tmpDir.length - 1) !== "\\") tmpDir += "\\";
-} catch (e) { fso = null; tmpDir = ""; }
-var caps = appOk ? 1 : (fso ? 2 : 0);
+var slot = "", appOk = false, tmpDir = "", fso = null, caps = 0, inlineOnly = true, storeReady = false;
 var respCtr = 0;
 var procBoot = nnHexText(randBytes(8));
-var memNonces = [], memPos = 0, inlineOnly = !appOk && !fso;
+var memNonces = [], memPos = 0;
 function nowSec() { return typeof NNEP_NOW_OVERRIDE === "number" ? NNEP_NOW_OVERRIDE : Math.floor(new Date().getTime() / 1000); }
 function randBytes(n) {
 respCtr++;
 var seed = String(new Date().getTime()) + ":" + String(respCtr) + ":" + String(Math.random()) + ":" + String(Math.random());
 return nnHmac(sigKey, nnUtf8Bytes(seed)).slice(0, n);
+}
+function initStore() {
+if (storeReady) return;
+storeReady = true;
+var scriptPath = srvVar("SCRIPT_NAME") || srvVar("URL") || "/";
+slot = nnHexText(nnHmac(prk, nnUtf8Bytes("asp-slot-v4:" + NN_CONN_TAG + ":" + scriptPath)).slice(0, 8));
+if (typeof Server !== "undefined" && Server && Server.CreateObject) {
+try {
+var candidate = Server.CreateObject("Scripting.FileSystemObject");
+var candidateDir = String(candidate.GetSpecialFolder(2));
+if (candidateDir.charAt(candidateDir.length - 1) !== "\\") candidateDir += "\\";
+fso = candidate; tmpDir = candidateDir; appOk = false; caps = 2; inlineOnly = false;
+return;
+} catch (e) { fso = null; tmpDir = ""; }
+}
+if (typeof Application !== "undefined") {
+try {
+Application.Lock();
+Application.Contents["nn_probe_" + slot] = "1";
+appOk = Application.Contents["nn_probe_" + slot] === "1";
+Application.Contents.Remove("nn_probe_" + slot);
+Application.Unlock();
+} catch (e) { appOk = false; try { Application.Unlock(); } catch (e2) {} }
+}
+if (appOk) { caps = 1; inlineOnly = false; } else { caps = 0; inlineOnly = true; }
 }
 function respNonce(reqNonce) {
 respCtr++;
@@ -291,10 +305,16 @@ try { Application.Lock(); Application.Contents["nn_" + slot + "_" + name] = v; A
 function statePath(name) { return tmpDir + ".nn_" + slot + "_" + name + ".bin"; }
 function readState(name) {
 if (appOk) return appBytes(name);
-if (!fso || !fso.FileExists(statePath(name))) return null;
+var p = statePath(name);
+if (!fso || !fso.FileExists(p)) return null;
+if (name === "source" || name === "boot") try {
+var lm = fso.GetFile(p).DateLastModified;
+var mt = typeof lm.getTime === "function" ? lm.getTime() : new Date(lm).getTime();
+if (mt / 1000 < nowSec() - 86400) { fso.DeleteFile(p, true); return null; }
+} catch (e) {}
 try {
 var s = Server.CreateObject("ADODB.Stream");
-s.Type = 2; s.Charset = "iso-8859-1"; s.Open(); s.LoadFromFile(statePath(name));
+s.Type = 2; s.Charset = "iso-8859-1"; s.Open(); s.LoadFromFile(p);
 var raw = nnRawBytes(s.ReadText()); s.Close();
 if (raw.length < 28) return null;
 var body = raw.slice(0, raw.length - 16);
@@ -321,13 +341,6 @@ if (fso) try { if (fso.FileExists(statePath(name))) fso.DeleteFile(statePath(nam
 }
 function acceptNonce(nonce) {
 var k = nnHexText(nonce), i;
-if (appOk) {
-for (i = 0; i < 256; i++) if (appRead("nonce_" + i) === k) return false;
-var next = appRead("nonce_next"), pos = next ? parseInt(next, 10) % 256 : 0;
-appWrite("nonce_" + pos, k);
-appWrite("nonce_next", String((pos + 1) % 256));
-return true;
-}
 if (caps === 0 && inlineOnly) {
 for (i = 0; i < memNonces.length; i++) if (memNonces[i] === k) return false;
 memNonces[memPos] = k;
@@ -362,7 +375,8 @@ return nnUtf8Text(data, 0, data.length);
 }
 function stageChunk(req, plain) {
 if (!caps || plain.length < 57 || plain[7] !== 0) return errFrame(req, "chunk_invalid");
-if (readState("source")) return packFrame(0, 0x21, req, [78, 78, 66, 83, 4, 1, 0, 0]);
+var existingSrc = readState("source");
+if (existingSrc && eqBytes(nnSha256(existingSrc), plain.slice(24, 56))) return packFrame(0, 0x21, req, [78, 78, 66, 83, 4, 1, 0, 0]);
 var idx = plain[16] * 256 + plain[17], total = plain[18] * 256 + plain[19];
 var len = nnU32(plain, 20), tid = nnHexText(plain.slice(8, 16)), digHex = nnHexText(plain.slice(24, 56));
 if (!total || total > 64 || idx >= total || len < 1 || len > 262144) return errFrame(req, "chunk_invalid");
@@ -400,7 +414,7 @@ if (st.data.length !== len) return errFrame(req, "chunk_invalid");
 var src = loadSrc(plain, st.data);
 if (src === null) return errFrame(req, "digest_mismatch");
 try { createConn(src); } catch (e) { return errFrame(req, "load_failed"); }
-if (!readState("source") && !writeState("source", nnUtf8Bytes(src))) return errFrame(req, "storage_failed");
+if (!writeState("source", nnUtf8Bytes(src)) || !writeState("boot", randBytes(8))) return errFrame(req, "storage_failed");
 return packFrame(0, 0x21, req, [78, 78, 66, 83, 4, 1, 0, 0]);
 }
 function stageInline(req, plain, isBody) {
@@ -416,6 +430,7 @@ try { return createConn(src).handleInboundFrame(inner, nowSec()); } catch (e) { 
 function processFrame(wire, isBody) {
 var req = verifyFrame(wire);
 if (!req) return null;
+initStore();
 if (!(req.flags & 32)) {
 var sb = readState("source");
 if (sb) try {
@@ -565,7 +580,6 @@ Response.Status = String(NN_RESP_STATUS) + " Status";
 ` + aspResponseCarrier(tp) + `
 Response.AddHeader("Content-Length", String(rbody.length));
 if (rbody.length) Response.BinaryWrite(nnRespBin(rbody));
-})();
 `
 }
 

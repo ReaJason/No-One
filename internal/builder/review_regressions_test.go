@@ -10,7 +10,22 @@ import (
 )
 
 func TestBuildOmitsConnectorCoreAndPreservesJavaArtifact(t *testing.T) {
-	for _, runtime := range []string{"php", "asp", "dotnet", "nodejs"} {
+	for _, runtime := range []string{"php", "asp"} {
+		engine := &Engine{connectorArtifact: func(string) ([]byte, error) {
+			return []byte("connector-artifact"), nil
+		}}
+		result, err := engine.Build(BuildRequest{Runtime: runtime, PSKHex: strings.Repeat("01", 32)})
+		if err != nil {
+			t.Fatalf("Build(%s): %v", runtime, err)
+		}
+		if result.ConnectorSHA256 == "" {
+			t.Fatalf("Build(%s) omitted ConnectorSHA256", runtime)
+		}
+		if strings.Contains(result.Content, "class NoOneConnector") {
+			t.Fatalf("Build(%s) embedded the connector core in the bootstrap stub", runtime)
+		}
+	}
+	for _, runtime := range []string{"dotnet", "nodejs"} {
 		engine := &Engine{connectorArtifact: func(string) ([]byte, error) {
 			return nil, errors.New("unexpected connector artifact load for " + runtime)
 		}}

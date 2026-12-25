@@ -12,7 +12,6 @@ func compactJavaSource(source string) string {
 		"getConstructor(byte[].class, byte[].class, Integer.TYPE, Object.class)",
 		`bridge.equals(new Object[]{"init", args[3]})`,
 		"ClassLoader parent = getClass().getClassLoader();",
-		"application.setAttribute(NN_STREAM_ATTR, bridge);",
 	})
 }
 
@@ -525,7 +524,6 @@ return output.toByteArray();
 		format.header,
 		quote(pskHex),
 		quote(siteBaseIDHex),
-		keyTag,
 		traffic.MaxWireFrameBytes,
 		requestLimits,
 		tp.MaxEncodedRequestBytes(),
@@ -556,87 +554,54 @@ return output.toByteArray();
 	content := fmt.Sprintf(`%s
 // NoOne Official Management Script for Java (Tomcat 9 javax.servlet & Tomcat 10 jakarta.servlet) with compiled TrafficProfile.
 private static final String NN_PSK_HEX = %s;
-private static final String NN_SITE_BASE_ID_HEX = %s;
-private static final String NN_ATTR_KEY = "noone.connector.%s";
-private static final String NN_HOST_HOOK_ATTR = NN_ATTR_KEY + ".host_hook";
-private static final String NN_STREAM_ATTR = NN_ATTR_KEY + ".stream_bridge";
+private static final String NN_SITE_BASE_ID_HEX=%s;
 private static final int NN_TRACK_JSP = 64;
 private static final int NN_TRACK_JAKARTA_JSP = 128;
-private static final int NN_MAX_WIRE_FRAME = %d;
+private static final int NN_MAX_WIRE_FRAME=%d;
 %sprivate static final int NN_MAX_REQ_BYTES = %d;
 %s
 %s
-private static final int NN_Q_ENC = %d;
-private static final int NN_S_STATUS = %d;
-private static final String[] NN_S_HEADERS = %s;
+private static final int NN_Q_ENC=%d;
+private static final int NN_S_STATUS=%d;
+private static final String[] NN_S_HEADERS=%s;
 %s%sprivate static final Object[] NN_DUPLEX_FMT = new Object[]{%s, %s, %s, %s, NN_S_HEADERS, Integer.valueOf(%d)};
-private static final int NN_FB_STATUS = %d;
-private static final String NN_FB_BODY = %s;
-private static final Object NN_LOCK = new Object();
+private static final int NN_FB_STATUS=%d;
+private static final String NN_FB_BODY=%s;
+private static final Object NN_LOCK=new Object();
+private static volatile Object nnConnector;
+private static volatile String nnConnDigest;
+private static volatile Object nnStreamBridge;
+private static final Object NN_HOST_HOOK = new NNHostHook();
+
+private static void nnShutdown(Object connector,Object bridge){Object[]cmd={"shutdown"};if(bridge!=null)try{bridge.equals(cmd);}catch(Throwable ignored){}if(connector!=null)try{connector.equals(cmd);}catch(Throwable ignored){}}
+public void jspDestroy(){Object oldConn,oldBridge;synchronized(NN_LOCK){oldConn=nnConnector;oldBridge=nnStreamBridge;nnConnector=null;nnConnDigest=null;nnStreamBridge=null;}nnShutdown(oldConn,oldBridge);}
 
 private static byte[] nnHexToBytes(String hex) { return nnHexDecode(hex); }
 
-private static boolean nnJakartaRequest(Class<?> type) {
-    if (type == null) return false;
-    Class<?>[] interfaces = type.getInterfaces();
-    for (int i = 0; i < interfaces.length; i++) {
-        if (interfaces[i].getName().startsWith("jakarta.servlet.") || nnJakartaRequest(interfaces[i])) return true;
-    }
-    return nnJakartaRequest(type.getSuperclass());
-}
-
-private static byte[] nnInvoke(Object connector, byte[] wire, int nowSec) {
-    byte[][] holder = new byte[1][];
-    boolean handled = connector.equals(new Object[]{wire, holder, Integer.valueOf(nowSec)});
-    return handled ? holder[0] : null;
-}
-
-private static boolean nnBridge(Object bridge, Object[] command) {
-return bridge.equals(command);
-}
-
-private static final class NNBridgeLoader extends ClassLoader {
-NNBridgeLoader(ClassLoader parent) { super(parent); }
-Class<?> define(String name, byte[] bytecode) { return defineClass(name, bytecode, 0, bytecode.length); }
-}
+private static boolean nnJakartaRequest(Class<?> type) { if (type == null) return false; Class<?>[] interfaces = type.getInterfaces(); for (int i = 0; i < interfaces.length; i++) if (interfaces[i].getName().startsWith("jakarta.servlet.") || nnJakartaRequest(interfaces[i])) return true; return nnJakartaRequest(type.getSuperclass()); }
+private static byte[] nnInvoke(Object connector, byte[] wire, int nowSec) { byte[][] holder = new byte[1][]; boolean handled = connector.equals(new Object[]{wire, holder, Integer.valueOf(nowSec)}); return handled ? holder[0] : null; }
+private static boolean nnBridge(Object bridge, Object[] command) { return bridge.equals(command); }
+private static final class NNBridgeLoader extends ClassLoader { NNBridgeLoader(ClassLoader parent) { super(parent); } Class<?> define(String name, byte[] bytecode) { return defineClass(name, bytecode, 0, bytecode.length); } }
 
 private static final class NNHostHook {
-private final ServletContext application;
-NNHostHook(ServletContext application) { this.application = application; }
-public boolean equals(Object value) {
-if (!(value instanceof Object[])) return false;
-Object[] args = (Object[]) value;
-if (args.length == 0 || !(args[0] instanceof String)) return false;
-Object previous = application.getAttribute(NN_STREAM_ATTR);
-if ("uninstall_bridge".equals(args[0])) {
-application.removeAttribute(NN_STREAM_ATTR);
-return previous == null || previous.equals(new Object[]{"shutdown"});
-}
-if (!"install_bridge".equals(args[0]) || args.length < 4 || !(args[1] instanceof String) || !(args[2] instanceof byte[])) return false;
-try {
+public boolean equals(Object value){
+if(!(value instanceof Object[]))return false;
+Object[]args=(Object[])value;
+if(args.length==0||!(args[0]instanceof String))return false;
+Object previous;
+if("uninstall_bridge".equals(args[0])){synchronized(NN_LOCK){previous=nnStreamBridge;nnStreamBridge=null;}}else{
+if(!"install_bridge".equals(args[0])||args.length<4||!(args[1] instanceof String)||!(args[2] instanceof byte[]))return false;
+try{
 ClassLoader parent = getClass().getClassLoader();
-if (parent == null) parent = Thread.currentThread().getContextClassLoader();
-Object bridge = new NNBridgeLoader(parent).define((String) args[1], (byte[]) args[2]).newInstance();
-if (!bridge.equals(new Object[]{"init", args[3]})) return false;
-application.setAttribute(NN_STREAM_ATTR, bridge);
-if (previous != null) previous.equals(new Object[]{"shutdown"});
+if(parent==null)parent=Thread.currentThread().getContextClassLoader();
+Object bridge=new NNBridgeLoader(parent).define((String)args[1],(byte[])args[2]).newInstance();
+if(!bridge.equals(new Object[]{"init", args[3]}))return false;
+synchronized(NN_LOCK){previous=nnStreamBridge; nnStreamBridge = bridge;}
+}catch(Throwable failed){return false;}
+}
+if(previous!=null)try{previous.equals(new Object[]{"shutdown"});}catch(Throwable ignored){}
 return true;
-} catch (Throwable failed) { return false; }
-}
-}
-
-private static Object nnHostHook(ServletContext application) {
-Object hostHook = application.getAttribute(NN_HOST_HOOK_ATTR);
-if (hostHook != null) return hostHook;
-synchronized (NN_LOCK) {
-hostHook = application.getAttribute(NN_HOST_HOOK_ATTR);
-if (hostHook == null) {
-hostHook = new NNHostHook(application);
-application.setAttribute(NN_HOST_HOOK_ATTR, hostHook);
-}
-}
-return hostHook;
-}
+}}
 
 %s
 %s
@@ -646,66 +611,43 @@ return hostHook;
 %s
 byte[] nnBinaryOut = null;
 String nnRawCT = request.getContentType();
-Map<String, List<String>> nnCookies = %s;
-Map<String, List<String>> nnQuery = %s;
-Object nnStreamBridge = application.getAttribute(NN_STREAM_ATTR);
-boolean nnIsStream = nnStreamBridge != null && nnBridge(nnStreamBridge, new Object[]{"is_stream", request});
-boolean nnGateOk = nnIsStream;
-if (!nnIsStream) {
-    nnGateOk = %s.equalsIgnoreCase(request.getMethod());
-    %s
+Map<String,List<String>>nnCookies=%s;
+Map<String,List<String>>nnQuery=%s;
+Object nnBridgeInst=nnStreamBridge;
+boolean nnIsStream=nnBridgeInst!=null&&nnBridge(nnBridgeInst, new Object[]{"is_stream", request});
+boolean nnGateOk=nnIsStream;
+if(!nnIsStream){nnGateOk=%s.equalsIgnoreCase(request.getMethod());
+%s
 }
 %s
-if (nnIsStream && nnGateOk) {
-    nnBridge(nnStreamBridge, new Object[]{"handle", request, response});
-    return;
+if(nnIsStream&&nnGateOk){nnBridge(nnBridgeInst, new Object[]{"handle", request, response});return;}
+if(!nnIsStream&&nnGateOk){
+byte[]nnCarrier=null;
+%s
+byte[]nnWire=%s;
+if(nnWire!=null&&nnWire.length<=NN_MAX_WIRE_FRAME){try{
+boolean nnDuplexUp=nnWire.length>=24&&(nnWire[2]&255)==0x3F&&(nnWire[3]&255)==0x40;
+boolean nnDuplexFrame=nnWire.length>=64&&(nnWire[3]&0x40)!=0;
+byte[][]nnAck=new byte[1][];
+if(nnDuplexUp||nnDuplexFrame){if(nnBridgeInst!=null&&nnBridge(nnBridgeInst,new Object[]{"handle_duplex",nnWire,request,response,NN_DUPLEX_FMT,nnAck})){if(nnAck[0]==null)return;nnBinaryOut=nnAck[0];}}
+else if(nnWire.length>=64)nnBinaryOut=nnBootstrapProcess(nnWire,request);
+}catch(Throwable ignored){nnBinaryOut=null;}}
 }
-if (!nnIsStream && nnGateOk) {
-    byte[] nnCarrier = null;
-    %s
-    byte[] nnWire = %s;
-    if (nnWire != null && nnWire.length <= NN_MAX_WIRE_FRAME) {
-        try {
-            boolean nnDuplexUp = nnWire.length >= 24 && (nnWire[2] & 255) == 0x3F && (nnWire[3] & 255) == 0x40;
-            boolean nnDuplexFrame = nnWire.length >= 64 && (nnWire[3] & 0x40) != 0;
-            byte[][] nnAck = new byte[1][];
-            if (nnDuplexUp || nnDuplexFrame) {
-                if (nnStreamBridge != null && nnBridge(nnStreamBridge,
-                        new Object[]{"handle_duplex", nnWire, request, response, NN_DUPLEX_FMT, nnAck})) {
-                    if (nnAck[0] == null) return;
-                    nnBinaryOut = nnAck[0];
-                }
-            } else if (nnWire.length >= 64) {
-                nnBinaryOut = nnBootstrapProcess(nnWire, request, application);
-            }
-        } catch (Throwable ignored) {
-            nnBinaryOut = null;
-        }
-    }
-}
-if (nnBinaryOut != null) {
-    byte[] nnEnc = %s;
-    %s
-    out.clearBuffer();
-    response.resetBuffer();
-    if (nnEnc == null || %s) {
-        response.setStatus(500);
-        return;
-    }
-    response.setStatus(NN_S_STATUS);
-    %s
-    %s
-    %s
-    byte[] nnBody = new byte[0];
-    %s
-    response.setContentLength(nnBody.length);
-    OutputStream os = response.getOutputStream();
-    if (nnBody.length > 0) os.write(nnBody);
-    os.flush();
-    return;
-}
-out.clearBuffer();
-response.setStatus(NN_FB_STATUS);
+if(nnBinaryOut!=null){
+byte[]nnEnc=%s;
+%s
+out.clearBuffer();response.resetBuffer();
+if(nnEnc==null||%s){response.setStatus(500);return;}
+response.setStatus(NN_S_STATUS);
+%s
+%s
+%s
+byte[]nnBody=new byte[0];
+%s
+response.setContentLength(nnBody.length);OutputStream os=response.getOutputStream();
+if(nnBody.length>0)os.write(nnBody);
+os.flush();return;}
+out.clearBuffer();response.setStatus(NN_FB_STATUS);
 %s
 out.print(NN_FB_BODY);
 %s

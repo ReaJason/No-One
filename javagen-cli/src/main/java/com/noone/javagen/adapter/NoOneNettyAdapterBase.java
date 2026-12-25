@@ -35,6 +35,7 @@ public abstract class NoOneNettyAdapterBase extends ClassLoader {
     private static final int NN_MIN_DUPLEX_SIZE = 24;
     protected volatile Object connector;
     protected static volatile Object sharedConnector;
+    private static volatile byte[] sharedConnectorDigest;
     private static volatile Object streamBridge;
 
     protected NoOneNettyAdapterBase() {
@@ -69,21 +70,36 @@ public abstract class NoOneNettyAdapterBase extends ClassLoader {
                 Class<?> type = defineEphemeralClass((String) command[1], (byte[]) command[2]);
                 Object bridge = type.getConstructor(new Class[0]).newInstance(new Object[0]);
                 if (!bridge.equals(new Object[]{"init", command[3]})) return false;
+                Object previous;
                 synchronized (getClass()) {
-                    Object previous = streamBridge;
+                    previous = streamBridge;
                     streamBridge = bridge;
-                    if (previous != null) previous.equals(new Object[]{"shutdown"});
                 }
+                nnShutdown(previous);
                 return true;
             } catch (Throwable error) {
                 return false;
             }
         }
-        if (command.length == 2 && "bootstrap_connector".equals(command[0]) && command[1] != null) {
+        if ((command.length == 2 || command.length == 3) && "bootstrap_connector".equals(command[0]) && command[1] != null) {
+            byte[] nextDigest = command.length == 3 && command[2] instanceof byte[] ? (byte[]) command[2] : null;
+            Object oldConn;
+            Object oldBridge;
             synchronized (getClass()) {
-                if (sharedConnector == null) sharedConnector = command[1];
+                if (sharedConnector != null && (nextDigest == null || Arrays.equals(sharedConnectorDigest, nextDigest))) {
+                    connector = sharedConnector;
+                    return true;
+                }
+                oldConn = sharedConnector;
+                oldBridge = streamBridge;
+                sharedConnector = command[1];
+                sharedConnectorDigest = nextDigest;
+                streamBridge = null;
                 connector = sharedConnector;
+                if (oldConn != null) new SecureRandom().nextBytes(BOOT_ID);
             }
+            nnShutdown(oldBridge);
+            nnShutdown(oldConn);
             return true;
         }
         if (command.length == 1 && "uninstall_bridge".equals(command[0])) {
@@ -92,12 +108,30 @@ public abstract class NoOneNettyAdapterBase extends ClassLoader {
                 bridge = streamBridge;
                 streamBridge = null;
             }
-            if (bridge != null) {
-                try { bridge.equals(new Object[]{"shutdown"}); } catch (Throwable ignored) { }
-            }
+            nnShutdown(bridge);
             return true;
         }
         return false;
+    }
+
+    private static void nnShutdown(Object target) {
+        if (target == null) return;
+        try { target.equals(new Object[]{"shutdown"}); } catch (Throwable ignored) { }
+    }
+
+    protected void shutdownAdapter() {
+        Object oldConn;
+        Object oldBridge;
+        synchronized (getClass()) {
+            oldConn = sharedConnector != null ? sharedConnector : connector;
+            oldBridge = streamBridge;
+            sharedConnector = null;
+            sharedConnectorDigest = null;
+            streamBridge = null;
+            connector = null;
+        }
+        nnShutdown(oldBridge);
+        nnShutdown(oldConn);
     }
 
     @Override
@@ -304,7 +338,7 @@ private static final int HEADER_BYTES = 56;
             return bootstrapError(context, "chunk_invalid");
         }
         synchronized (TRANSFERS) {
-            if (sharedConnector != null) {
+            if (sharedConnector != null && Arrays.equals(sharedConnectorDigest, (byte[]) context[7])) {
                 return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0});
             }
             long now = System.currentTimeMillis();
@@ -364,14 +398,18 @@ private static final int HEADER_BYTES = 56;
             if (!MessageDigest.isEqual((byte[]) context[7], MessageDigest.getInstance("SHA-256").digest(rawBytes))) {
                 return bootstrapError(context, "digest_mismatch");
             }
-            Object connector = createConnector(context, rawBytes);
-            byte[][] holder = new byte[1][];
-            byte[] innerWire = Arrays.copyOfRange(payload, connectorLength + 4, payload.length);
-            if (!connector.equals(new Object[]{"frame", innerWire, holder,
-                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
-                return bootstrapError(context, "load_failed");
+            Object connector = createConnector(context, rawBytes, null);
+            try {
+                byte[][] holder = new byte[1][];
+                byte[] innerWire = Arrays.copyOfRange(payload, connectorLength + 4, payload.length);
+                if (!connector.equals(new Object[]{"frame", innerWire, holder,
+                        Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
+                    return bootstrapError(context, "load_failed");
+                }
+                return holder[0];
+            } finally {
+                nnShutdown(connector);
             }
-            return holder[0];
         } catch (Throwable error) {
             return bootstrapError(context, "load_failed");
         }
@@ -383,8 +421,8 @@ private static final int HEADER_BYTES = 56;
             if (!MessageDigest.isEqual((byte[]) context[7], MessageDigest.getInstance("SHA-256").digest(rawBytes))) {
                 return bootstrapError(context, "digest_mismatch");
             }
-            Object connector = createConnector(context, rawBytes);
-            if (!context[4].equals(new Object[]{"bootstrap_connector", connector})) {
+            Object connector = createConnector(context, rawBytes, context[4]);
+            if (!context[4].equals(new Object[]{"bootstrap_connector", connector, context[7]})) {
                 return bootstrapError(context, "load_failed");
             }
         } catch (Throwable error) {
@@ -393,10 +431,10 @@ private static final int HEADER_BYTES = 56;
         return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0});
     }
 
-    private static Object createConnector(Object[] context, byte[] rawBytes) throws Exception {
+    private static Object createConnector(Object[] context, byte[] rawBytes, Object hostHook) throws Exception {
         Class<?> type = ((NoOneNettyAdapterBase) context[4]).defineBootstrapClass((String) context[6], rawBytes);
         return type.getConstructor(new Class[]{byte[].class, byte[].class, Integer.TYPE, Object.class})
-                .newInstance(new Object[]{context[2], context[3], context[5], context[4]});
+                .newInstance(new Object[]{context[2], context[3], context[5], hostHook});
     }
 
     protected Class<?> defineBootstrapClass(String className, byte[] bytes) {
@@ -701,10 +739,9 @@ private static final int HEADER_BYTES = 56;
         return out.toString();
     }
     protected Object getConnector() throws Exception {
-        Object current = connector;
-        if (current != null) return current;
-        current = sharedConnector;
-        if (current != null) connector = current;
+        Object current = sharedConnector;
+        if (current == null) return connector;
+        connector = current;
         return current;
     }
     private static String mediaType(String value) {

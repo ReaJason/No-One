@@ -177,13 +177,13 @@ try { Class.forName("java.net.http.HttpClient"); f |= 0x0200; } catch (Throwable
 return f;
 }
 
-private static Object nnCreate(byte[] raw, String className, Object request, ServletContext application) throws Exception {
+private static Object nnCreate(byte[] raw, String className, Object request, Object hostHook) throws Exception {
 if (!className.matches("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*")) throw new IllegalArgumentException("invalid connector class name");
 NNBridgeLoader loader = new NNBridgeLoader(Thread.currentThread().getContextClassLoader());
 Class<?> connectorType = loader.define(className, raw);
 int flags = (nnJakartaRequest(request.getClass()) ? NN_TRACK_JAKARTA_JSP : NN_TRACK_JSP) | nnJdkFlags();
 return connectorType.getConstructor(byte[].class, byte[].class, Integer.TYPE, Object.class).newInstance(
-nnPsk, nnSite, Integer.valueOf(flags), nnHostHook(application));
+nnPsk, nnSite, Integer.valueOf(flags), hostHook);
 }
 
 private static byte[] nnChallenge(Object[] request, Object servletRequest) throws Exception {
@@ -237,10 +237,10 @@ return nnPullChunk(req, id, w, 0);
 }
 //@@NN_END
 
-private static byte[] nnStage(Object[] request, byte[] plain, Object servletRequest, ServletContext application) throws Exception {
+private static byte[] nnStage(Object[] request, byte[] plain, Object servletRequest) throws Exception {
 //@@NN_RESP_BEGIN
 if (plain.length >= 6 && nnReadInt(plain, 0) == 0x4e4e4253 && plain[4] == 4 && (plain[5] & 255) == 4) {
-if (application.getAttribute(NN_ATTR_KEY) == null) return nnChallenge(request, servletRequest);
+if (nnConnector == null) return nnChallenge(request, servletRequest);
 if (plain.length != 18) return nnError(request, "chunk_invalid");
 String k = "r:" + nnKeyText(nnSlice(plain, 6, 14));
 int off = nnReadInt(plain, 14);
@@ -270,7 +270,7 @@ int operation = plain[5] & 255, compression = plain[6] & 255, metadataLength = p
 int meta = nnReadInt(plain, 16), index = meta >>> 16, total = meta & 65535, length = nnReadInt(plain, 20);
 //@@NN_REQ_BEGIN
 if (operation == 3) {
-Object conn = application.getAttribute(NN_ATTR_KEY);
+Object conn = nnConnector;
 if (conn == null) return nnChallenge(request, servletRequest);
 if (total < 1 || total > 300 || index >= total || length < 64 || length > 524288 || metadataLength != 0 || compression != 0 || plain.length <= 56) return nnError(request, "chunk_invalid");
 String tid = "f:" + nnKeyText(nnSlice(plain, 8, 16)), dg = nnKeyText(nnSlice(plain, 24, 56));
@@ -320,16 +320,20 @@ String className = nnUTF8String(plain, 56, metadataLength);
 byte[] payload = nnSlice(plain, 56 + metadataLength, plain.length);
 if (operation == 2) {
 if (index != 0 || total != 1 || payload.length < 4 + length + 64 || nnReadInt(payload, 0) != length) return nnError(request, "chunk_invalid");
+Object ephemeral = null;
 try {
 byte[] raw = nnExpand(nnSlice(payload, 4, 4 + length), compression == 1, nnSlice(plain, 24, 56));
 if (raw == null) return nnError(request, "digest_mismatch");
-byte[] outWire = nnInvoke(nnCreate(raw, className, servletRequest, application), nnSlice(payload, 4 + length, payload.length), (int) (System.currentTimeMillis() / 1000L));
+ephemeral = nnCreate(raw, className, servletRequest, null);
+byte[] outWire = nnInvoke(ephemeral, nnSlice(payload, 4 + length, payload.length), (int) (System.currentTimeMillis() / 1000L));
 return outWire != null ? outWire : nnError(request, "load_failed");
 } catch (Throwable failure) { return nnError(request, "load_failed"); }
+finally { nnShutdown(ephemeral, null); }
 }
 if (operation != 1) return nnError(request, "chunk_invalid");
+if (nnConnector != null && digest.equals(nnConnDigest)) return nnAck(request, 1, 0);
+byte[] assembled;
 synchronized (NN_LOCK) {
-if (application.getAttribute(NN_ATTR_KEY) != null) return nnAck(request, 1, 0);
 long now = System.currentTimeMillis();
 NNStage transfer = null;
 int free = -1, transferSlot = -1;
@@ -362,22 +366,38 @@ transfer.touched = now;
 if (index + 1 < total) return nnAck(request, 0, index + 1);
 nnTransfers[transferSlot] = null;
 if (transfer.payload.size() != length) return nnError(request, "chunk_invalid");
-try {
-byte[] raw = nnExpand(transfer.payload.toByteArray(), transfer.compressed, nnSlice(plain, 24, 56));
-if (raw == null) return nnError(request, "digest_mismatch");
-Object created = nnCreate(raw, transfer.className, servletRequest, application);
-if (application.getAttribute(NN_ATTR_KEY) == null) application.setAttribute(NN_ATTR_KEY, created);
-return nnAck(request, 1, 0);
-} catch (Throwable failure) { return nnError(request, "load_failed"); }
+assembled = transfer.payload.toByteArray();
 }
+byte[] raw = null;
+try { raw = nnExpand(assembled, compression == 1, nnSlice(plain, 24, 56)); } catch (Throwable failure) { return nnError(request, "load_failed"); }
+if (raw == null) return nnError(request, "digest_mismatch");
+Object created;
+try { created = nnCreate(raw, className, servletRequest, NN_HOST_HOOK); } catch (Throwable failure) { return nnError(request, "load_failed"); }
+Object duplicate = null;
+Object oldConn = null;
+Object oldBridge = null;
+synchronized (NN_LOCK) {
+if (nnConnector != null && digest.equals(nnConnDigest)) duplicate = created;
+else {
+oldConn = nnConnector;
+oldBridge = nnStreamBridge;
+nnConnector = created;
+nnConnDigest = digest;
+nnStreamBridge = null;
+if (oldConn != null) nnRandom.nextBytes(nnBootID);
+}
+}
+if (duplicate != null) nnShutdown(duplicate, null);
+else nnShutdown(oldConn, oldBridge);
+return nnAck(request, 1, 0);
 }
 
-private static byte[] nnBootstrapProcess(byte[] wire, Object servletRequest, ServletContext application) throws Exception {
-Object active = application.getAttribute(NN_ATTR_KEY);
+private static byte[] nnBootstrapProcess(byte[] wire, Object servletRequest) throws Exception {
+Object active = nnConnector;
 if (active != null && (wire[3] & 0x20) == 0) return nnInvoke(active, wire, (int) (System.currentTimeMillis() / 1000L));
 Object[] request = nnUnpackStub(wire);
 if (request == null) return null;
-if ((((Integer) request[1]).intValue() & 0x20) != 0) return nnStage(request, (byte[]) request[4], servletRequest, application);
+if ((((Integer) request[1]).intValue() & 0x20) != 0) return nnStage(request, (byte[]) request[4], servletRequest);
 return nnChallenge(request, servletRequest);
 }
 `

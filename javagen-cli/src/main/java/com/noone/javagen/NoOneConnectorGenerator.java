@@ -265,6 +265,9 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         if (preferJdkChacha) {
             useJdkChacha(childNode, baseInternal);
         }
+        if (WEBFLUX_INTERNAL.equals(baseInternal) || NETTY_INTERNAL.equals(baseInternal)) {
+            inlineWebFluxConfigMethods(childNode, config);
+        }
         pruneUnreachableMethods(childNode, childMethods);
         if (!BASE_INTERNAL.equals(baseInternal)) compactPrivateMethodNames(childNode);
         if (BASE_INTERNAL.equals(baseInternal)) {
@@ -987,6 +990,83 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
             }
             init.add(new FieldInsnNode(Opcodes.PUTSTATIC, baseInternal, "cfgRespHeaders", "[Ljava/lang/String;"));
             initializer.instructions.insert(init);
+        }
+    }
+
+    private static void inlineWebFluxConfigMethods(ClassNode node, NoOneConnectorToolConfig config) {
+        Map<String, Object> scalars = new HashMap<String, Object>();
+        scalars.put("cfgTrafficMode", valueOrDefault(config.getTrafficMode(), "header"));
+        scalars.put("cfgTrafficName", valueOrDefault(config.getTrafficName(), ""));
+        scalars.put("cfgTrafficValue", valueOrDefault(config.getTrafficValue(), ""));
+        scalars.put("cfgRequestMethod", valueOrDefault(config.getRequestMethod(), "POST"));
+        scalars.put("cfgRequestContentType", valueOrDefault(config.getRequestContentType(), ""));
+        scalars.put("cfgRequestCarrierType", valueOrDefault(config.getRequestCarrierType(), "raw_body"));
+        scalars.put("cfgRequestFieldName", valueOrDefault(config.getRequestFieldName(), "payload"));
+        scalars.put("cfgRequestEncoding", valueOrDefault(config.getRequestEncoding(), "raw"));
+        scalars.put("cfgReqLeftAnchor", valueOrDefault(config.getRequestLeftAnchor(), ""));
+        scalars.put("cfgReqRightAnchor", valueOrDefault(config.getRequestRightAnchor(), ""));
+        scalars.put("cfgReqFileName", valueOrDefault(config.getReqFileName(), ""));
+        scalars.put("cfgReqPartContentType", valueOrDefault(config.getReqPartContentType(), ""));
+        scalars.put("cfgMaxEncodedBodyBytes", Integer.valueOf(config.getMaxEncodedBodyBytes() <= 0 ? 1048640 : config.getMaxEncodedBodyBytes()));
+        scalars.put("cfgRespStatus", Integer.valueOf(config.getRespStatus() <= 0 ? 200 : config.getRespStatus()));
+        scalars.put("cfgRespContentType", valueOrDefault(config.getRespContentType(), "application/octet-stream"));
+        scalars.put("cfgRespHasCacheControl", Integer.valueOf(config.isRespHasCacheControl() ? 1 : 0));
+        scalars.put("cfgRespCarrierType", valueOrDefault(config.getRespCarrierType(), "raw_body"));
+        scalars.put("cfgRespCarrierField", valueOrDefault(config.getRespCarrierField(), ""));
+        scalars.put("cfgRespTemplatePrefix", valueOrDefault(config.getRespTemplatePrefix(), ""));
+        scalars.put("cfgRespTemplateSuffix", valueOrDefault(config.getRespTemplateSuffix(), ""));
+        scalars.put("cfgRespTemplate", valueOrDefault(config.getRespTemplate(), ""));
+        scalars.put("cfgRespLeftAnchor", valueOrDefault(config.getRespLeftAnchor(), ""));
+        scalars.put("cfgRespRightAnchor", valueOrDefault(config.getRespRightAnchor(), ""));
+        scalars.put("cfgRespFileName", valueOrDefault(config.getRespFileName(), ""));
+        scalars.put("cfgRespPartContentType", valueOrDefault(config.getRespPartContentType(), ""));
+        scalars.put("cfgRespEncoding", valueOrDefault(config.getRespEncoding(), "raw"));
+        scalars.put("cfgFallbackStatus", Integer.valueOf(config.getFallbackStatus() <= 0 ? 200 : config.getFallbackStatus()));
+        scalars.put("cfgFallbackContentType", valueOrDefault(config.getFallbackContentType(), "application/json"));
+        scalars.put("cfgFallbackBody", valueOrDefault(config.getFallbackBody(), "{\"status\":\"ok\"}"));
+
+        Set<String> emptyArrays = new HashSet<String>();
+        Map<String, String[]> arrayConfigs = new HashMap<String, String[]>();
+        arrayConfigs.put("cfgReqMatchRules", config.getReqMatchRules());
+        arrayConfigs.put("cfgReqHeaders", config.getReqHeaders());
+        arrayConfigs.put("cfgReqQueryParams", config.getReqQueryParams());
+        arrayConfigs.put("cfgReqCookies", config.getReqCookies());
+        arrayConfigs.put("cfgReqExtraFields", config.getReqExtraFields());
+        arrayConfigs.put("cfgRespHeaders", config.getRespHeaders());
+        arrayConfigs.put("cfgRespExtraFields", config.getRespExtraFields());
+        for (Map.Entry<String, String[]> arrayConfig : arrayConfigs.entrySet()) {
+            String[] values = arrayConfig.getValue();
+            if (values == null || values.length == 0) emptyArrays.add(arrayConfig.getKey());
+        }
+
+        for (MethodNode method : node.methods) {
+            if (method.instructions == null) continue;
+            for (AbstractInsnNode insn = method.instructions.getFirst(); insn != null; ) {
+                AbstractInsnNode next = insn.getNext();
+                if (insn.getOpcode() == Opcodes.INVOKESTATIC && insn instanceof MethodInsnNode) {
+                    MethodInsnNode call = (MethodInsnNode) insn;
+                    if (isAdapterOwner(node, call.owner)) {
+                        if (scalars.containsKey(call.name) && call.desc.startsWith("()")) {
+                            Object value = scalars.get(call.name);
+                            if (value instanceof String) {
+                                method.instructions.set(call, new LdcInsnNode(value));
+                            } else {
+                                InsnList replacement = new InsnList();
+                                pushAsmInt(replacement, ((Integer) value).intValue());
+                                method.instructions.insertBefore(call, replacement);
+                                method.instructions.remove(call);
+                            }
+                        } else if (emptyArrays.contains(call.name) && "()[Ljava/lang/String;".equals(call.desc)) {
+                            InsnList replacement = new InsnList();
+                            replacement.add(new InsnNode(Opcodes.ICONST_0));
+                            replacement.add(new TypeInsnNode(Opcodes.ANEWARRAY, "java/lang/String"));
+                            method.instructions.insertBefore(call, replacement);
+                            method.instructions.remove(call);
+                        }
+                    }
+                }
+                insn = next;
+            }
         }
     }
 

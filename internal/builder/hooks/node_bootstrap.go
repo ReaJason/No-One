@@ -7,7 +7,7 @@ const crypto=require('crypto'),vm=require('vm'),zlib=require('zlib'),identity=Bu
 function nnHMAC(k,d){return hmac('sha256',k).update(d).digest();}
 function nnDerive(l){return nnHMAC(prk,'nnep4/'+l+'\x01');}
 const prk=nnHMAC(siteID,identity),magic=nnDerive('magic').subarray(0,2),keys={cEnc:nnDerive('c2e/enc'),cMac:nnDerive('c2e/mac'),eEnc:nnDerive('e2c/enc'),eMac:nnDerive('e2c/mac')};
-let connector=null,nonceCounter=0,hostServer=null;
+let connector=null,connectorDigest=null,nonceCounter=0,hostServer=null;
 function nnCTR(k,n,d){if(!d.length)return Buffer.alloc(0);const iv=Buffer.alloc(16);n.copy(iv,0,0,12);iv.writeUInt32BE(1,12);const c=crypto.createCipheriv('aes-128-ctr',k.subarray(0,16),iv);return Buffer.concat([c.update(d),c.final()]);}
 function nnAEAD(enc,s,k,n,a,d,t){
 const algo=s===1?'aes-128-gcm':'chacha20-poly1305',key=s===1?k.subarray(0,16):k,opts=s===1?undefined:{authTagLength:16};
@@ -65,7 +65,7 @@ return nnSeal(r,33,plain);
 //@@NN_END
 function nnCore(raw,eph){
 const rec={exports:{}};
-new vm.Script('(function(module,exports,require){'+raw.toString('utf8')+'\n})',{filename:'noone:connector'}).runInThisContext({timeout:2000})(rec,rec.exports,require);
+new vm.Script("(function(module,exports,require){'use strict';"+raw.toString('utf8')+"\n})",{filename:'noone:connector'}).runInThisContext({timeout:2000})(rec,rec.exports,require);
 const c=new rec.exports.NoOneConnector(identity,siteID);
 if(!eph&&hostServer){c.attachServer(hostServer);c.setUpgradeGate((req)=>nnGate(req,true));}
 return c;
@@ -82,7 +82,7 @@ if(!raw)return nnError(r,'digest_mismatch');
 return nnCore(raw,true).handleInboundFrameAsync(p.subarray(4+l),now());
 }
 function nnChunk(r,st){
-if(connector)return nnSeal(r,33,done);
+if(connector&&connectorDigest&&crypto.timingSafeEqual(connectorDigest,st.digest))return nnSeal(r,33,done);
 const ts=Date.now();
 for(const [id,c] of transfers)if(ts-c.touched>60000)transfers.delete(id);
 let tr=transfers.get(st.id);
@@ -97,7 +97,13 @@ const all=Buffer.concat(tr.chunks);
 if(all.length!==st.totalLength)return nnInvalid(r);
 const raw=nnHash(all,st.compressed,st.digest);
 if(!raw)return nnError(r,'digest_mismatch');
-connector=nnCore(raw,false);
+const next=nnCore(raw,false),prev=connector;
+connector=next;connectorDigest=Buffer.from(st.digest);
+if(prev){
+try{if(typeof prev.transportUnstage==='function')prev.transportUnstage();}catch(_){}
+try{if(typeof prev.pluginUnloadAll==='function')prev.pluginUnloadAll();else if(prev.pluginCache&&prev.pluginCache.clear)prev.pluginCache.clear();}catch(_){}
+crypto.randomFillSync(bootID);
+}
 return nnSeal(r,33,done);
 }
 //@@NN_REQ_BEGIN

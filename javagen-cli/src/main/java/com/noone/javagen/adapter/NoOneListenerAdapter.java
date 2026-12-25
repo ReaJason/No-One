@@ -56,7 +56,7 @@ public class NoOneListenerAdapter extends NoOneAdapterBase
 
     @Override
     public void contextDestroyed(ServletContextEvent sce) {
-        connector = null;
+        shutdownAdapter();
     }
 
     @Override

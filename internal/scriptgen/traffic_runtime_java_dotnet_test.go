@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -341,11 +343,15 @@ public class JspHarness {
         }
     }
 
-    static void installBridge(ServletContext application) throws Exception {
-        String key = "noone.connector." + System.getenv("NOONE_TEST_KEY_TAG");
-        Object connector = application.getAttribute(key);
-        if (connector == null || application.getAttribute(key + ".stream_bridge") != null) return;
-application.setAttribute("noone.bootstrap.tested", Boolean.TRUE);
+    static Object staticField(JspPage page, String name) throws Exception {
+        Field field = page.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(null);
+    }
+
+    static void installBridge(JspPage page) throws Exception {
+        Object connector = staticField(page, "nnConnector");
+        if (connector == null || staticField(page, "nnStreamBridge") != null) return;
         Field hookField = connector.getClass().getDeclaredField("hostHook");
         hookField.setAccessible(true);
         Object bridgeHook = hookField.get(connector);
@@ -361,10 +367,15 @@ application.setAttribute("noone.bootstrap.tested", Boolean.TRUE);
         final Map<String, JspPage> pages = new HashMap<String, JspPage>();
 %s
         final Map<String, Object> attrs = new ConcurrentHashMap<String, Object>();
+        final java.util.concurrent.atomic.AtomicInteger attrReads = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger attrWrites = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicInteger attrRemoves = new java.util.concurrent.atomic.AtomicInteger();
+        final Set<String> tested = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+        final java.util.concurrent.atomic.AtomicReference<JspPage> activePage = new java.util.concurrent.atomic.AtomicReference<JspPage>();
         final ServletContext appCtx = new ServletContext() {
-            @Override public Object getAttribute(String name) { return attrs.get(name); }
-            @Override public void setAttribute(String name, Object value) { attrs.put(name, value); }
-            @Override public void removeAttribute(String name) { attrs.remove(name); }
+            @Override public Object getAttribute(String name) { attrReads.incrementAndGet(); return attrs.get(name); }
+            @Override public void setAttribute(String name, Object value) { attrWrites.incrementAndGet(); attrs.put(name, value); }
+            @Override public void removeAttribute(String name) { attrRemoves.incrementAndGet(); attrs.remove(name); }
             @Override public void log(String msg, Throwable t) {
                 System.err.println(msg);
                 if (t != null) t.printStackTrace(System.err);
@@ -382,7 +393,17 @@ application.setAttribute("noone.bootstrap.tested", Boolean.TRUE);
                     return;
                 }
                 try {
-                    if (System.getenv("NOONE_TEST_BRIDGE") != null && appCtx.getAttribute("noone.bootstrap.tested") == null) installBridge(appCtx);
+                    if (System.getenv("NOONE_TEST_BRIDGE") != null
+                            && ex.getRequestHeaders().getFirst("X-Stream-Test") != null
+                            && !tested.contains(path)) {
+                        synchronized (tested) {
+                            if (!tested.contains(path) && staticField(page, "nnConnector") != null) {
+                                installBridge(page);
+                                tested.add(path);
+                                activePage.set(page);
+                            }
+                        }
+                    }
                 } catch (Exception failure) {
                     throw new IOException("bridge installation", failure);
                 }
@@ -399,10 +420,27 @@ application.setAttribute("noone.bootstrap.tested", Boolean.TRUE);
         });
         server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
         server.start();
+        server.createContext("/__attrs_empty", new HttpHandler() {
+            public void handle(HttpExchange exchange) throws IOException {
+                boolean empty = attrs.isEmpty() && attrReads.get() == 0 && attrWrites.get() == 0 && attrRemoves.get() == 0;
+                if (!empty) System.err.println("ServletContext attributes polluted: " + attrs.keySet());
+                exchange.sendResponseHeaders(empty ? 200 : 500, -1);
+                exchange.close();
+            }
+        });
         if (System.getenv("NOONE_TEST_BRIDGE") != null) {
             server.createContext("/__bridge_verify", new HttpHandler() {
                 public void handle(HttpExchange exchange) throws IOException {
-                    Object installed = appCtx.getAttribute("noone.connector." + System.getenv("NOONE_TEST_KEY_TAG") + ".stream_bridge");
+                    JspPage page = activePage.get();
+                    if (page == null) {
+                        for (JspPage candidate : pages.values()) {
+                            try {
+                                if (staticField(candidate, "nnStreamBridge") != null) { page = candidate; break; }
+                            } catch (Exception ignored) { }
+                        }
+                    }
+                    Object installed = null;
+                    try { if (page != null) installed = staticField(page, "nnStreamBridge"); } catch (Exception ignored) { }
                     boolean valid = installed != null && installed.getClass().getClassLoader() != JspHarness.class.getClassLoader() && installed.equals((Object) new Object[]{"verify"});
                     exchange.sendResponseHeaders(valid ? 200 : 500, -1);
                     exchange.close();
@@ -410,11 +448,26 @@ application.setAttribute("noone.bootstrap.tested", Boolean.TRUE);
             });
             server.createContext("/__bridge_uninstall", new HttpHandler() {
                 public void handle(HttpExchange exchange) throws IOException {
-                    Object connector = appCtx.getAttribute("noone.connector." + System.getenv("NOONE_TEST_KEY_TAG"));
+                    JspPage page = activePage.get();
+                    if (page == null) {
+                        for (JspPage candidate : pages.values()) {
+                            try {
+                                if (staticField(candidate, "nnStreamBridge") != null) { page = candidate; break; }
+                            } catch (Exception ignored) { }
+                        }
+                    }
+                    if (page == null) {
+                        exchange.sendResponseHeaders(500, -1);
+                        exchange.close();
+                        return;
+                    }
                     try {
+                        Object connector = staticField(page, "nnConnector");
+                        if (connector == null) throw new IllegalStateException("missing connector");
                         Field hookField = connector.getClass().getDeclaredField("hostHook");
                         hookField.setAccessible(true);
-                        boolean valid = hookField.get(connector).equals(new Object[]{"uninstall_bridge"});
+                        boolean valid = hookField.get(connector).equals(new Object[]{"uninstall_bridge"})
+                                && staticField(page, "nnStreamBridge") == null;
                         exchange.sendResponseHeaders(valid ? 200 : 500, -1);
                     } catch (Exception failure) {
                         exchange.sendResponseHeaders(500, -1);
@@ -505,6 +558,17 @@ public class StagedBridge {
 		t.Fatalf("JspHarness failed to start: line=%q err=%v stderr=%s", line, err, stderr.String())
 	}
 	port := strings.TrimSpace(strings.TrimPrefix(line, "READY:"))
+	assertNoContextAttrs := func() {
+		t.Helper()
+		response, err := http.Get(fmt.Sprintf("http://127.0.0.1:%s/__attrs_empty", port))
+		if err != nil {
+			t.Fatalf("context attributes check: %v", err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("ServletContext attributes were polluted (stderr=%s)", stderr.String())
+		}
+	}
 
 	// 1. Ping round-trip for all built-in presets + custom hex profile
 	jsonIdx := -1
@@ -641,6 +705,7 @@ public class StagedBridge {
 		if uninstalledResponse.StatusCode != profile.Response.FallbackStatus || string(uninstalledBody) != profile.Response.FallbackBody {
 			t.Fatalf("uninstalled stream response = %d %q", uninstalledResponse.StatusCode, uninstalledBody)
 		}
+		assertNoContextAttrs()
 		return
 	}
 
@@ -664,7 +729,761 @@ public class StagedBridge {
 		}
 	})
 
+	assertNoContextAttrs()
 }
+
+func TestJavaJSPStaticStateIsolationDestroyAndHotReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		pageProfile string
+		splitPage   func(string) (string, string, error)
+	}{
+		{"jsp", "jsp", splitGeneratedJSP},
+		{"jspx", "jspx", splitGeneratedJSPX},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testJavaPageStateIsolation(t, tc.pageProfile, tc.splitPage)
+		})
+	}
+}
+
+func testJavaPageStateIsolation(t *testing.T, pageProfile string, splitPage func(string) (string, string, error)) {
+	if testing.Short() {
+		t.Skip("skipping javac/java runtime test in -short mode")
+	}
+	javacBin, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("javac not installed")
+	}
+	javaBin, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("java not installed")
+	}
+
+	pskHex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	_, keys := runtimeTestIdentity(t, pskHex)
+	profile := traffic.DefaultTrafficProfile()
+	generated, err := GenerateWithTrafficProfile("java", pageProfile, pskHex, &profile)
+	if err != nil {
+		t.Fatalf("GenerateWithTrafficProfile(java/%s): %v", pageProfile, err)
+	}
+	decls, body, err := splitPage(generated.Content)
+	if err != nil {
+		t.Fatalf("splitPage(%s): %v", pageProfile, err)
+	}
+
+	tmpDir := t.TempDir()
+	writeSource := func(rel, content string) string {
+		full := filepath.Join(tmpDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return full
+	}
+	var javaFiles []string
+	for _, i := range []int{0, 1} {
+		src := fmt.Sprintf(`package p%d;
+import java.io.*;
+import java.util.*;
+import jspapi.*;
+public class NoOneJsp implements JspPage {
+%s
+    @Override
+    public void service(HttpServletRequest request, HttpServletResponse response, ServletContext application, JspWriter out) throws Exception {
+%s
+    }
+}
+`, i, decls, body)
+		javaFiles = append(javaFiles, writeSource(fmt.Sprintf("p%d/NoOneJsp.java", i), src))
+	}
+	apiStubs := map[string]string{
+		"jspapi/HttpServletRequest.java": `package jspapi;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.Enumeration;
+public interface HttpServletRequest {
+    String getMethod();
+    String getContentType();
+    int getContentLength();
+    String getHeader(String name);
+    Enumeration<String> getHeaders(String name);
+    String getQueryString();
+    String getRequestURI();
+    InputStream getInputStream() throws IOException;
+}
+`,
+		"jspapi/HttpServletResponse.java": `package jspapi;
+import java.io.IOException;
+import java.io.OutputStream;
+public interface HttpServletResponse {
+    void setStatus(int sc);
+    void setHeader(String name, String value);
+    void addHeader(String name, String value);
+    void setContentType(String type);
+    void setContentLength(int len);
+    void resetBuffer();
+    OutputStream getOutputStream() throws IOException;
+}
+`,
+		"jspapi/ServletContext.java": `package jspapi;
+public interface ServletContext {
+    Object getAttribute(String name);
+    void setAttribute(String name, Object value);
+    void removeAttribute(String name);
+    void log(String msg, Throwable t);
+}
+`,
+		"jspapi/JspWriter.java": `package jspapi;
+import java.io.IOException;
+public interface JspWriter {
+    void clearBuffer() throws IOException;
+    void print(String s) throws IOException;
+}
+`,
+		"jspapi/JspPage.java": `package jspapi;
+public interface JspPage {
+    void service(HttpServletRequest request, HttpServletResponse response, ServletContext application, JspWriter out) throws Exception;
+}
+`,
+	}
+	for rel, src := range apiStubs {
+		javaFiles = append(javaFiles, writeSource(rel, src))
+	}
+	javaFiles = append(javaFiles,
+		writeSource("ProbeConnector.java", `public class ProbeConnector {
+    public int shutdowns;
+    public Object hostHook;
+    public ProbeConnector(byte[] psk, byte[] siteBaseId, int flags, Object hook) {
+        this.hostHook = hook;
+    }
+    @Override
+    public boolean equals(Object value) {
+        if (!(value instanceof Object[])) return false;
+        Object[] args = (Object[]) value;
+        if (args.length > 0 && "shutdown".equals(args[0])) {
+            shutdowns++;
+            return true;
+        }
+        return false;
+    }
+}
+`),
+		writeSource("ProbeBridge.java", `public class ProbeBridge {
+    public int shutdowns;
+    public Object connector;
+    @Override
+    public boolean equals(Object value) {
+        if (!(value instanceof Object[])) return false;
+        Object[] args = (Object[]) value;
+        if (args.length == 0 || !(args[0] instanceof String)) return false;
+        if ("init".equals(args[0])) {
+            connector = args.length > 1 ? args[1] : null;
+            return true;
+        }
+        if ("shutdown".equals(args[0])) {
+            shutdowns++;
+            return true;
+        }
+        return false;
+    }
+}
+`),
+		writeSource("StateHarness.java", stateHarnessSource),
+	)
+
+	javacArgs := append([]string{"-d", tmpDir}, javaFiles...)
+	if output, err := exec.Command(javacBin, javacArgs...).CombinedOutput(); err != nil {
+		t.Fatalf("compile state isolation harness: %v\n%s", err, output)
+	}
+	rawConnector, err := os.ReadFile(filepath.Join(tmpDir, "ProbeConnector.class"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamedA, fqcnA, err := javaclass.RandomizeClassName(rawConnector, "Connector")
+	if err != nil {
+		t.Fatalf("RandomizeClassName(A): %v", err)
+	}
+	renamedB, fqcnB, err := javaclass.RandomizeClassName(rawConnector, "Connector")
+	if err != nil {
+		t.Fatalf("RandomizeClassName(B): %v", err)
+	}
+	if fqcnA == fqcnB || bytes.Equal(renamedA, renamedB) {
+		t.Fatalf("randomized connector fixtures collided: %s vs %s", fqcnA, fqcnB)
+	}
+	digestA := sha256.Sum256(renamedA)
+	digestB := sha256.Sum256(renamedB)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, javaBin, "-Xmx256m", "-cp", tmpDir, "StateHarness")
+	cmd.Env = append(os.Environ(), "NN_STATE_CLASSES="+tmpDir)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start StateHarness: %v", err)
+	}
+	defer func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}()
+	line, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "READY:") {
+		t.Fatalf("StateHarness failed to start: line=%q err=%v stderr=%s", line, err, stderr.String())
+	}
+	baseURL := "http://127.0.0.1:" + strings.TrimSpace(strings.TrimPrefix(line, "READY:"))
+
+	packWire := func(flags uint8, plain []byte) []byte {
+		t.Helper()
+		nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		trace, err := envelope.NewTraceID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, err := envelope.PackFrame(keys, envelope.Header{
+			Mode:        envelope.ModeUnaryRPC,
+			Flags:       flags,
+			CipherSuite: envelope.SuiteAES128GCM,
+			EndpointID:  envelope.MakeEndpointID(keys.SiteBaseID, [4]byte{}),
+			Nonce:       nonce,
+			TraceID:     trace,
+		}, plain)
+		if err != nil {
+			t.Fatalf("PackFrame: %v", err)
+		}
+		return wire
+	}
+	postRaw := func(path string, wire []byte) []byte {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+path, bytes.NewReader(wire))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/octet-stream")
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		result, readErr := io.ReadAll(response.Body)
+		response.Body.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("POST %s status=%d body=%x stderr=%s", path, response.StatusCode, result, stderr.String())
+		}
+		return result
+	}
+	stageConnector := func(path string, raw []byte, fqcn string, transferID []byte) {
+		t.Helper()
+		digest := sha256.Sum256(raw)
+		plain := make([]byte, 56+len(fqcn)+len(raw))
+		copy(plain[0:5], "NNBS\x04")
+		plain[4] = 4
+		plain[5] = 1
+		plain[6] = 0
+		plain[7] = byte(len(fqcn))
+		copy(plain[8:16], transferID)
+		binary.BigEndian.PutUint16(plain[16:18], 0)
+		binary.BigEndian.PutUint16(plain[18:20], 1)
+		binary.BigEndian.PutUint32(plain[20:24], uint32(len(raw)))
+		copy(plain[24:56], digest[:])
+		copy(plain[56:56+len(fqcn)], fqcn)
+		copy(plain[56+len(fqcn):], raw)
+		responseWire := postRaw(path, packWire(envelope.FlagBootstrap, plain))
+		header, responsePlain, err := envelope.UnpackFrame(keys, responseWire, envelope.UnpackOptions{
+			ExpectResponse: true,
+			NowUnix:        uint32(time.Now().Unix()),
+		})
+		if err != nil {
+			t.Fatalf("unpack stage response for %s: %v", path, err)
+		}
+		if header.Flags&envelope.FlagBootstrap == 0 || string(responsePlain) != "NNBS\x04\x01\x00\x00" {
+			t.Fatalf("stage response for %s = flags=%#x plain=%x", path, header.Flags, responsePlain)
+		}
+	}
+	stateOf := func(path string) map[string]string {
+		t.Helper()
+		response, err := http.Get(baseURL + "/__state?path=" + url.QueryEscape(path))
+		if err != nil {
+			t.Fatalf("state %s: %v", path, err)
+		}
+		data, readErr := io.ReadAll(response.Body)
+		response.Body.Close()
+		if readErr != nil || response.StatusCode != http.StatusOK {
+			t.Fatalf("state %s status=%d err=%v stderr=%s", path, response.StatusCode, readErr, stderr.String())
+		}
+		result := make(map[string]string)
+		for row := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+			key, value, ok := strings.Cut(row, "=")
+			if ok {
+				result[key] = value
+			}
+		}
+		return result
+	}
+	assertContextClean := func() {
+		t.Helper()
+		response, err := http.Get(baseURL + "/__ctx")
+		if err != nil {
+			t.Fatalf("context check: %v", err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("ServletContext was accessed during JSP lifecycle (stderr=%s)", stderr.String())
+		}
+	}
+	installBridge := func(path string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/__install_bridge?path="+url.QueryEscape(path)+"&cls=ProbeBridge", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("install bridge %s: %v", path, err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("install bridge %s status=%d stderr=%s", path, response.StatusCode, stderr.String())
+		}
+	}
+	destroyPage := func(path string) {
+		t.Helper()
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/__destroy?path="+url.QueryEscape(path), http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("destroy %s: %v", path, err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("destroy %s status=%d stderr=%s", path, response.StatusCode, stderr.String())
+		}
+	}
+	part := func(value string, index int) string {
+		fields := strings.Split(value, ":")
+		if index < 0 || index >= len(fields) {
+			return ""
+		}
+		return fields[index]
+	}
+	shutdownsInHistory := func(history, id string) string {
+		for entry := range strings.SplitSeq(history, ",") {
+			entryID, count, ok := strings.Cut(entry, ":")
+			if ok && entryID == id {
+				return count
+			}
+		}
+		return ""
+	}
+
+	assertContextClean()
+	stageConnector("/p0", renamedA, fqcnA, []byte{1, 2, 3, 4, 5, 6, 7, 8})
+	stageConnector("/p1", renamedB, fqcnB, []byte{8, 7, 6, 5, 4, 3, 2, 1})
+	p0 := stateOf("/p0")
+	p1 := stateOf("/p1")
+	if p0["conn"] == "none" || p1["conn"] == "none" {
+		t.Fatalf("staged connectors missing: p0=%v p1=%v", p0, p1)
+	}
+	if part(p0["conn"], 1) != fqcnA || part(p1["conn"], 1) != fqcnB {
+		t.Fatalf("connector class mismatch: p0=%s p1=%s want %s/%s", p0["conn"], p1["conn"], fqcnA, fqcnB)
+	}
+	if p0["digest"] != hex.EncodeToString(digestA[:]) || p1["digest"] != hex.EncodeToString(digestB[:]) {
+		t.Fatalf("connector digests mismatch: p0=%q p1=%q", p0["digest"], p1["digest"])
+	}
+	if part(p0["conn"], 0) == part(p1["conn"], 0) || p0["boot"] == "" || p1["boot"] == "" {
+		t.Fatalf("pages did not keep independent state: p0=%v p1=%v", p0, p1)
+	}
+	if p0["bridge"] != "none" || p1["bridge"] != "none" {
+		t.Fatalf("unexpected preinstalled bridges: p0=%q p1=%q", p0["bridge"], p1["bridge"])
+	}
+	connAID := part(p0["conn"], 0)
+	connB1ID := part(p1["conn"], 0)
+	bootP0 := p0["boot"]
+	bootP1 := p1["boot"]
+
+	installBridge("/p0")
+	installBridge("/p1")
+	p0 = stateOf("/p0")
+	p1 = stateOf("/p1")
+	if p0["bridge"] == "none" || p1["bridge"] == "none" || part(p0["bridge"], 0) == part(p1["bridge"], 0) {
+		t.Fatalf("bridge isolation failed: p0=%q p1=%q", p0["bridge"], p1["bridge"])
+	}
+	bridgeAID := part(p0["bridge"], 0)
+	bridgeBID := part(p1["bridge"], 0)
+
+	stageConnector("/p0", renamedA, fqcnA, []byte{1, 2, 3, 4, 5, 6, 7, 9})
+	repeated := stateOf("/p0")
+	if part(repeated["conn"], 0) != connAID || repeated["boot"] != bootP0 {
+		t.Fatalf("same digest re-stage replaced connector or rotated boot: %v", repeated)
+	}
+	if part(repeated["bridge"], 0) != bridgeAID || shutdownsInHistory(repeated["history"], bridgeAID) != "0" {
+		t.Fatalf("same digest re-stage disturbed bridge: %v", repeated)
+	}
+
+	stageConnector("/p0", renamedB, fqcnB, []byte{2, 2, 3, 4, 5, 6, 7, 8})
+	replaced := stateOf("/p0")
+	p1AfterReplace := stateOf("/p1")
+	if replaced["conn"] == "none" || part(replaced["conn"], 0) == connAID || part(replaced["conn"], 1) != fqcnB {
+		t.Fatalf("different digest did not replace connector: %v", replaced)
+	}
+	if replaced["boot"] == bootP0 {
+		t.Fatalf("boot ID was not rotated on hot replacement: %q", replaced["boot"])
+	}
+	if replaced["bridge"] != "none" {
+		t.Fatalf("stream bridge was not cleared on hot replacement: %q", replaced["bridge"])
+	}
+	if shutdownsInHistory(replaced["history"], connAID) != "1" || shutdownsInHistory(replaced["history"], bridgeAID) != "1" {
+		t.Fatalf("old connector or bridge was not shut down: history=%s", replaced["history"])
+	}
+	if part(p1AfterReplace["conn"], 0) != connB1ID || p1AfterReplace["boot"] != bootP1 || part(p1AfterReplace["bridge"], 0) != bridgeBID {
+		t.Fatalf("p0 replacement affected p1: p1=%v", p1AfterReplace)
+	}
+
+	installBridge("/p0")
+	reinstalled := stateOf("/p0")
+	connB2ID := part(reinstalled["conn"], 0)
+	bridgeB2ID := part(reinstalled["bridge"], 0)
+	if reinstalled["bridge"] == "none" || bridgeB2ID == bridgeAID {
+		t.Fatalf("bridge reinstallation failed after hot replacement: %v", reinstalled)
+	}
+	destroyPage("/p0")
+	destroyed := stateOf("/p0")
+	p1AfterDestroy := stateOf("/p1")
+	if destroyed["conn"] != "none" || destroyed["bridge"] != "none" || destroyed["digest"] != "" {
+		t.Fatalf("jspDestroy did not clear page state: %v", destroyed)
+	}
+	if shutdownsInHistory(destroyed["history"], connB2ID) != "1" || shutdownsInHistory(destroyed["history"], bridgeB2ID) != "1" {
+		t.Fatalf("jspDestroy did not shut down connector and bridge: history=%s", destroyed["history"])
+	}
+	if part(p1AfterDestroy["conn"], 0) != connB1ID || part(p1AfterDestroy["bridge"], 0) != bridgeBID || p1AfterDestroy["boot"] != bootP1 {
+		t.Fatalf("jspDestroy on p0 affected p1: %v", p1AfterDestroy)
+	}
+	coldPlain, err := ntlv.EncodeMap(map[string]any{"op": "ping"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldWire := postRaw("/p0", packWire(0, coldPlain))
+	coldHeader, coldResponse, err := envelope.UnpackFrame(keys, coldWire, envelope.UnpackOptions{
+		ExpectResponse: true,
+		NowUnix:        uint32(time.Now().Unix()),
+	})
+	if err != nil {
+		t.Fatalf("cold start challenge unpack: %v", err)
+	}
+	if coldHeader.Flags&envelope.FlagBootstrap == 0 || len(coldResponse) != 24 ||
+		string(coldResponse[:5]) != "NNBS\x04" || coldResponse[5] != 1 {
+		t.Fatalf("destroyed page did not return cold-start challenge: flags=%#x plain=%x", coldHeader.Flags, coldResponse)
+	}
+	assertContextClean()
+}
+
+const stateHarnessSource = `import com.sun.net.httpserver.*;
+import jspapi.*;
+import java.io.*;
+import java.lang.reflect.*;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public class StateHarness {
+    static class BridgeRequest implements HttpServletRequest {
+        private final HttpExchange exchange;
+        BridgeRequest(HttpExchange exchange) { this.exchange = exchange; }
+        @Override public String getMethod() { return exchange.getRequestMethod(); }
+        @Override public String getContentType() { return exchange.getRequestHeaders().getFirst("Content-Type"); }
+        @Override public int getContentLength() {
+            String value = exchange.getRequestHeaders().getFirst("Content-Length");
+            if (value == null) return -1;
+            try { return Integer.parseInt(value.trim()); } catch (Exception invalid) { return -1; }
+        }
+        @Override public String getHeader(String name) { return exchange.getRequestHeaders().getFirst(name); }
+        @Override public Enumeration<String> getHeaders(String name) {
+            List<String> values = exchange.getRequestHeaders().get(name);
+            return values == null ? Collections.emptyEnumeration() : Collections.enumeration(values);
+        }
+        @Override public String getQueryString() { return exchange.getRequestURI().getRawQuery(); }
+        @Override public String getRequestURI() { return exchange.getRequestURI().getRawPath(); }
+        @Override public InputStream getInputStream() { return exchange.getRequestBody(); }
+    }
+
+    static class BridgeResponse implements HttpServletResponse, JspWriter {
+        private final HttpExchange exchange;
+        private int status = 200;
+        private int contentLength = -1;
+        private final ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        private final OutputStream output = new BridgeOutputStream();
+        private OutputStream streaming;
+        BridgeResponse(HttpExchange exchange) { this.exchange = exchange; }
+        @Override public void setStatus(int value) { this.status = value; }
+        @Override public void setHeader(String name, String value) { exchange.getResponseHeaders().set(name, value); }
+        @Override public void addHeader(String name, String value) { exchange.getResponseHeaders().add(name, value); }
+        @Override public void setContentType(String value) { exchange.getResponseHeaders().set("Content-Type", value); }
+        @Override public void setContentLength(int value) { this.contentLength = value; }
+        @Override public void resetBuffer() { if (streaming == null) buffer.reset(); }
+        @Override public void clearBuffer() { if (streaming == null) buffer.reset(); }
+        @Override public void print(String value) throws IOException {
+            if (value != null) buffer.write(value.getBytes(StandardCharsets.UTF_8));
+        }
+        @Override public OutputStream getOutputStream() { return output; }
+        private void startStreaming() throws IOException {
+            if (streaming != null) return;
+            exchange.sendResponseHeaders(status, contentLength >= 0 ? contentLength : 0);
+            streaming = exchange.getResponseBody();
+            if (buffer.size() > 0) streaming.write(buffer.toByteArray());
+            buffer.reset();
+        }
+        private class BridgeOutputStream extends OutputStream {
+            @Override public void write(int value) throws IOException {
+                startStreaming();
+                streaming.write(value);
+            }
+            @Override public void write(byte[] value, int offset, int length) throws IOException {
+                startStreaming();
+                streaming.write(value, offset, length);
+            }
+            @Override public void flush() throws IOException {
+                startStreaming();
+                streaming.flush();
+            }
+        }
+        void commit() throws IOException {
+            if (streaming != null) {
+                streaming.close();
+                exchange.close();
+                return;
+            }
+            byte[] data = buffer.toByteArray();
+            exchange.sendResponseHeaders(status, data.length == 0 ? -1 : data.length);
+            if (data.length > 0) {
+                try (OutputStream stream = exchange.getResponseBody()) { stream.write(data); }
+            }
+            exchange.close();
+        }
+    }
+
+    private static final Map<Object, Integer> trackedIds = new IdentityHashMap<Object, Integer>();
+    private static final List<Object> tracked = new ArrayList<Object>();
+
+    static Object staticField(Object page, String name) throws Exception {
+        Field field = page.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(null);
+    }
+
+    static int shutdowns(Object value) throws Exception {
+        if (value == null) return -1;
+        try {
+            Field field = value.getClass().getDeclaredField("shutdowns");
+            field.setAccessible(true);
+            return field.getInt(value);
+        } catch (NoSuchFieldException missing) {
+            return -1;
+        }
+    }
+
+    static int track(Object value) {
+        if (value == null) return -1;
+        Integer existing = trackedIds.get(value);
+        if (existing != null) return existing;
+        int id = tracked.size();
+        trackedIds.put(value, id);
+        tracked.add(value);
+        return id;
+    }
+
+    static String hex(byte[] value) {
+        if (value == null) return "";
+        StringBuilder out = new StringBuilder(value.length * 2);
+        for (byte item : value) out.append(String.format("%02x", item & 255));
+        return out.toString();
+    }
+
+    static String snapshot(JspPage page) throws Exception {
+        Object connector = staticField(page, "nnConnector");
+        Object digest = staticField(page, "nnConnDigest");
+        Object bridge = staticField(page, "nnStreamBridge");
+        Object boot = staticField(page, "nnBootID");
+        StringBuilder out = new StringBuilder();
+        if (connector == null) {
+            out.append("conn=none\n");
+        } else {
+            out.append("conn=").append(track(connector)).append(':')
+                    .append(connector.getClass().getName()).append(':')
+                    .append(shutdowns(connector)).append('\n');
+        }
+        if (bridge == null) {
+            out.append("bridge=none\n");
+        } else {
+            out.append("bridge=").append(track(bridge)).append(':')
+                    .append(bridge.getClass().getName()).append(':')
+                    .append(shutdowns(bridge)).append('\n');
+        }
+        if (digest == null) {
+            out.append("digest=\n");
+        } else if (digest instanceof String) {
+            out.append("digest=").append(hex(((String) digest).getBytes("ISO-8859-1"))).append('\n');
+        } else if (digest instanceof byte[]) {
+            out.append("digest=").append(hex((byte[]) digest)).append('\n');
+        } else {
+            out.append("digest=").append(digest).append('\n');
+        }
+        out.append("boot=").append(boot instanceof byte[] ? hex((byte[]) boot) : "").append('\n');
+        StringBuilder history = new StringBuilder();
+        for (int id = 0; id < tracked.size(); id++) {
+            if (id > 0) history.append(',');
+            history.append(id).append(':').append(shutdowns(tracked.get(id)));
+        }
+        out.append("history=").append(history).append('\n');
+        return out.toString();
+    }
+
+    static Map<String, String> query(HttpExchange exchange) {
+        Map<String, String> result = new HashMap<String, String>();
+        String raw = exchange.getRequestURI().getRawQuery();
+        if (raw == null) return result;
+        for (String part : raw.split("&")) {
+            int split = part.indexOf('=');
+            if (split < 0) continue;
+            result.put(URLDecoder.decode(part.substring(0, split), StandardCharsets.UTF_8),
+                    URLDecoder.decode(part.substring(split + 1), StandardCharsets.UTF_8));
+        }
+        return result;
+    }
+
+    static void respond(HttpExchange exchange, int status) throws IOException {
+        exchange.sendResponseHeaders(status, -1);
+        exchange.close();
+    }
+
+    public static void main(String[] args) throws Exception {
+        final Map<String, JspPage> pages = new HashMap<String, JspPage>();
+        pages.put("/p0", new p0.NoOneJsp());
+        pages.put("/p1", new p1.NoOneJsp());
+        final Map<String, Object> attrs = new ConcurrentHashMap<String, Object>();
+        final AtomicInteger attrReads = new AtomicInteger();
+        final AtomicInteger attrWrites = new AtomicInteger();
+        final AtomicInteger attrRemoves = new AtomicInteger();
+        final ServletContext application = new ServletContext() {
+            @Override public Object getAttribute(String name) { attrReads.incrementAndGet(); return attrs.get(name); }
+            @Override public void setAttribute(String name, Object value) { attrWrites.incrementAndGet(); attrs.put(name, value); }
+            @Override public void removeAttribute(String name) { attrRemoves.incrementAndGet(); attrs.remove(name); }
+            @Override public void log(String message, Throwable failure) {
+                System.err.println(message);
+                if (failure != null) failure.printStackTrace(System.err);
+            }
+        };
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", new HttpHandler() {
+            @Override public void handle(HttpExchange exchange) throws IOException {
+                String path = exchange.getRequestURI().getRawPath();
+                JspPage page = pages.get(path);
+                if (page == null) {
+                    respond(exchange, 404);
+                    return;
+                }
+                BridgeRequest request = new BridgeRequest(exchange);
+                BridgeResponse response = new BridgeResponse(exchange);
+                try {
+                    page.service(request, response, application, response);
+                } catch (Throwable failure) {
+                    failure.printStackTrace(System.err);
+                    response.setStatus(500);
+                }
+                response.commit();
+            }
+        });
+        server.createContext("/__state", new HttpHandler() {
+            @Override public void handle(HttpExchange exchange) throws IOException {
+                JspPage page = pages.get(query(exchange).get("path"));
+                if (page == null) {
+                    respond(exchange, 404);
+                    return;
+                }
+                try {
+                    byte[] body = snapshot(page).getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+                    exchange.sendResponseHeaders(200, body.length);
+                    try (OutputStream stream = exchange.getResponseBody()) { stream.write(body); }
+                    exchange.close();
+                } catch (Throwable failure) {
+                    failure.printStackTrace(System.err);
+                    respond(exchange, 500);
+                }
+            }
+        });
+        server.createContext("/__install_bridge", new HttpHandler() {
+            @Override public void handle(HttpExchange exchange) throws IOException {
+                Map<String, String> parameters = query(exchange);
+                JspPage page = pages.get(parameters.get("path"));
+                String className = parameters.get("cls");
+                if (page == null || className == null) {
+                    respond(exchange, 404);
+                    return;
+                }
+                try {
+                    Object hook = staticField(page, "NN_HOST_HOOK");
+                    Object connector = staticField(page, "nnConnector");
+                    byte[] bytecode = Files.readAllBytes(new File(System.getenv("NN_STATE_CLASSES"),
+                            className.replace('.', '/') + ".class").toPath());
+                    boolean installed = hook.equals(new Object[]{"install_bridge", className, bytecode, connector});
+                    respond(exchange, installed ? 200 : 500);
+                } catch (Throwable failure) {
+                    failure.printStackTrace(System.err);
+                    respond(exchange, 500);
+                }
+            }
+        });
+        server.createContext("/__destroy", new HttpHandler() {
+            @Override public void handle(HttpExchange exchange) throws IOException {
+                JspPage page = pages.get(query(exchange).get("path"));
+                if (page == null) {
+                    respond(exchange, 404);
+                    return;
+                }
+                try {
+                    page.getClass().getMethod("jspDestroy").invoke(page);
+                    respond(exchange, 200);
+                } catch (Throwable failure) {
+                    failure.printStackTrace(System.err);
+                    respond(exchange, 500);
+                }
+            }
+        });
+        server.createContext("/__ctx", new HttpHandler() {
+            @Override public void handle(HttpExchange exchange) throws IOException {
+                boolean clean = attrs.isEmpty() && attrReads.get() == 0 && attrWrites.get() == 0 && attrRemoves.get() == 0;
+                if (!clean) {
+                    System.err.println("ServletContext access: reads=" + attrReads.get()
+                            + " writes=" + attrWrites.get() + " removes=" + attrRemoves.get()
+                            + " attrs=" + attrs.keySet());
+                }
+                respond(exchange, clean ? 200 : 500);
+            }
+        });
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+        server.start();
+        System.out.println("READY:" + server.getAddress().getPort());
+        System.out.flush();
+    }
+}
+`
 
 type jspFlushWriter struct {
 	writer  io.Writer

@@ -134,9 +134,190 @@ func compactSourcePreservingContracts(source string, contracts []string) string 
 }
 
 func compactPHPSource(source string) string {
-	return compactSourcePreservingContracts(source, []string{
+	compacted := compactSourcePreservingContracts(source, []string{
 		"call_user_func(function ()",
 		"LOCK_EX | LOCK_NB",
 		"DIRECTORY_SEPARATOR === '\\\\'",
 	})
+	return compactPHPIdentifiers(compacted)
+}
+
+func compactCSharpSource(source string) string {
+	protected, placeholders := protectCodeContracts(source, []string{
+		"FrameMin=64",
+		"StageHead = 56",
+		"RawMax = 262144",
+		"ActiveMax = 4",
+		"PartMax = 64",
+		"Seen = new byte[256][]",
+		"GZipStream",
+		"new byte[24]",
+		"plain[4] = 4",
+		"nnep4/magic",
+		"AesCtrXor",
+		"new AesGcm",
+		"Invoke(active, wire)",
+		"RuntimeFlags = 4",
+		"RuntimeFlags = 7",
+		"RuntimeFlags = 8",
+		"RuntimeFlags = 16",
+		"RuntimeFlags = 260",
+		"RuntimeFlags = 264",
+		"RuntimeFlags = 272",
+		"RuntimeFlags = 519",
+	})
+	var out strings.Builder
+	var run strings.Builder
+	flush := func() {
+		if run.Len() == 0 {
+			return
+		}
+		out.WriteString(compactSourceWhitespace(run.String()))
+		run.Reset()
+	}
+	for _, line := range strings.Split(protected, "\n") {
+		trimmed := strings.TrimSpace(line)
+		lower := strings.ToLower(trimmed)
+		keep := strings.HasPrefix(trimmed, "#") ||
+			strings.Contains(trimmed, "<%") ||
+			strings.HasPrefix(lower, "<script") ||
+			strings.HasPrefix(lower, "</script") ||
+			strings.Contains(trimmed, "//") ||
+			(strings.HasPrefix(trimmed, "using ") && strings.HasSuffix(trimmed, ";") && !strings.Contains(trimmed, "(") && !strings.Contains(trimmed, "="))
+		if keep {
+			flush()
+			if out.Len() > 0 && !strings.HasSuffix(out.String(), "\n") {
+				out.WriteByte('\n')
+			}
+			out.WriteString(line)
+			out.WriteByte('\n')
+			continue
+		}
+		if run.Len() > 0 {
+			run.WriteByte('\n')
+		}
+		run.WriteString(line)
+	}
+	flush()
+	return restoreCodeContracts(out.String(), placeholders)
+}
+
+var phpGeneratedVariables = map[string]string{
+	"$cfg":        "$C",
+	"$req":        "$q",
+	"$slot":       "$L",
+	"$conn":       "$K",
+	"$boot":       "$B",
+	"$read":       "$R",
+	"$write":      "$W",
+	"$del":        "$X",
+	"$pack":       "$P",
+	"$err":        "$E",
+	"$u32":        "$U",
+	"$unpack":     "$V",
+	"$connFn":     "$F",
+	"$eq":         "$Q",
+	"$rand":       "$Z",
+	"$gate":       "$g",
+	"$carrier":    "$ca",
+	"$wire":       "$wi",
+	"$body":       "$bd",
+	"$rawCT":      "$ct",
+	"$isBody":     "$ib",
+	"$lvl":        "$lv",
+	"$enc":        "$ec",
+	"$actual":     "$ac",
+	"$rule":       "$ru",
+	"$stashed":    "$sh",
+	"$stash":      "$sz",
+	"$header":     "$H",
+	"$matchValue": "$M",
+	"$pairs":      "$PR",
+	"$parts":      "$ps",
+	"$plain":      "$pl",
+	"$len":        "$ln",
+	"$src":        "$x",
+	"$idx":        "$i",
+	"$tot":        "$T",
+	"$decl":       "$D",
+	"$act":        "$A",
+	"$ring":       "$G",
+	"$out":        "$O",
+	"$ok":         "$J",
+}
+
+func isPHPIdentifierStart(value byte) bool {
+	return value >= 'a' && value <= 'z' || value >= 'A' && value <= 'Z' || value == '_'
+}
+
+func isPHPIdentifierPart(value byte) bool {
+	return isPHPIdentifierStart(value) || value >= '0' && value <= '9'
+}
+
+func compactPHPIdentifiers(source string) string {
+	var out strings.Builder
+	out.Grow(len(source))
+	for index := 0; index < len(source); {
+		value := source[index]
+		if value == '\'' || value == '"' {
+			end := index + 1
+			for end < len(source) {
+				if source[end] == '\\' {
+					end += 2
+					continue
+				}
+				current := source[end]
+				end++
+				if current == value {
+					break
+				}
+			}
+			if end > len(source) {
+				end = len(source)
+			}
+			out.WriteString(source[index:end])
+			index = end
+			continue
+		}
+		if value == '/' && index+1 < len(source) && source[index+1] == '/' {
+			end := index + 2
+			for end < len(source) && source[end] != '\n' {
+				end++
+			}
+			out.WriteString(source[index:end])
+			index = end
+			continue
+		}
+		if value == '/' && index+1 < len(source) && source[index+1] == '*' {
+			end := index + 2
+			for end+1 < len(source) && !(source[end] == '*' && source[end+1] == '/') {
+				end++
+			}
+			if end+1 < len(source) {
+				end += 2
+			} else {
+				end = len(source)
+			}
+			out.WriteString(source[index:end])
+			index = end
+			continue
+		}
+		if value == '$' && index+1 < len(source) && isPHPIdentifierStart(source[index+1]) {
+			end := index + 2
+			for end < len(source) && isPHPIdentifierPart(source[end]) {
+				end++
+			}
+			token := source[index:end]
+			if replacement, ok := phpGeneratedVariables[token]; ok {
+				out.WriteString(replacement)
+			} else {
+				out.WriteString(token)
+			}
+			index = end
+			continue
+		}
+		out.WriteByte(value)
+		index++
+	}
+	return out.String()
 }

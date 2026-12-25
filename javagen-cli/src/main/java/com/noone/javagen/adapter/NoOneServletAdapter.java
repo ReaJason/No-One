@@ -34,7 +34,7 @@ public class NoOneServletAdapter extends NoOneAdapterBase implements Servlet {
 
     @Override
     public void destroy() {
-        connector = null;
+        shutdownAdapter();
     }
 
     @Override

@@ -574,18 +574,23 @@ func GenerateDotNetWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traffic.
 	reqCT := canonicalMediaType(tp.Request.ContentType)
 	needReqChunk := !traffic.IsBodyCarrier(tp.Request.Carrier.Type)
 	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
-	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, modern, `static AssemblyLoadContext LoadContext;`, `LoadContext=new AssemblyLoadContext("noone-connector-"+Tag,isCollectible:true);
+	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, modern, `static AssemblyLoadContext LoadContext;`, `AssemblyLoadContext alc=new AssemblyLoadContext("noone-connector-"+Tag,isCollectible:true);
+context=alc;
+try {
 using (MemoryStream input=new MemoryStream(raw,false))
 {
-Assembly assembly=LoadContext.LoadFromStream(input);
+Assembly assembly=alc.LoadFromStream(input);
 Type connectorType=assembly.GetType("NoOneConnector",true);
+if (inline) return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});
 StreamHost.HostHook hook=new StreamHost.HostHook();
 object connector=Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,hook});
 hook.Bind(connector,SiteID);
 return connector;
-}`, `StreamHost.Uninstall();`, `StreamHost.Uninstall();
-if(LoadContext!=null)LoadContext.Unload();
-LoadContext=null;`, needReqChunk, needRespPull)
+}
+} catch { alc.Unload(); context=null; throw; }`, `object oldConn=Connector;AssemblyLoadContext oldCtx=LoadContext;
+Connector=created;ConnectorDigest=Slice(digest,0,32);LoadContext=(AssemblyLoadContext)nextCtx;
+if(oldConn!=null)FillRandom(BootID);StreamHost.Uninstall();if(oldConn!=null)try{oldConn.Equals(new object[]{"shutdown"});}catch{}
+oldCtx?.Unload();`, `if(inlineCtx!=null)((AssemblyLoadContext)inlineCtx).Unload();`, needReqChunk, needRespPull)
 
 	needPairs := csharpNeedsPairs(tp)
 	needMatch := len(tp.Request.Match) > 0
@@ -662,7 +667,7 @@ const string Tag=%s;
 const int FrameMin=64;
 const int WireMax=%d;
 const string CfgReqMethod=%s;
-const string HandledKey="NoOne.Management.Handled";
+static readonly object HandledKey=new object();
 %spublic static void RegisterContainerComponent(object component){StreamHost.RegisterContainerComponent(component,SiteID);}
 public static void RegisterManagedContainerComponent(object component){StreamHost.RegisterManagedContainerComponent(component,SiteID);}
 public static object[] ContainerRegistrationSnapshot(){return StreamHost.ContainerRegistrationSnapshot();}
@@ -695,7 +700,7 @@ return;
 }
 %sawait next();
 }
-finally {StreamHost.CurrentContext.Value=previousContext;}
+finally {StreamHost.CurrentContext.Value=previousContext;context.Items.Remove(HandledKey);}
 }
 static object[] DuplexFormat(){return %s;}
 static async Task WriteResponse(HttpContext context,byte[]outWire)
@@ -731,6 +736,7 @@ if (!isStream&&(!string.Equals(context.Request.Method,CfgReqMethod,StringCompari
 		dotnetCoreHostTemplate,
 		bootstrap,
 	)
+	content = compactCSharpSource(content)
 	deployGuide := `###ASP.NET Core Deployment Guide
 1.Add NoOneMiddleware.cs to the application and wrap the final RequestDelegate with next.UseNoOneManagement().
 2.Configure the endpoint URL and connection contract in NoOne Control.`
@@ -771,10 +777,13 @@ func GenerateDotNetAshxWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traf
 	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
 	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, false, "", `Assembly assembly=Assembly.Load(raw);
 Type connectorType=assembly.GetType("NoOneConnector",true);
-HostHook hook=new HostHook();
+HostHook hook=inline?null:new HostHook();
 object connector=Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,hook});
-hook.Bind(connector,SiteID);
-return connector;`, "", "", needReqChunk, needRespPull)
+if(!inline)hook.Bind(connector,SiteID);
+context=null;
+return connector;`, `object oldConn=Connector;
+Connector=created;ConnectorDigest=Slice(digest,0,32);
+if(oldConn!=null)FillRandom(BootID);object oldBridge=_streamBridge;_streamBridge=null;if(oldBridge!=null)try{oldBridge.Equals(new object[]{"shutdown"});}catch{}if(oldConn!=null)try{oldConn.Equals(new object[]{"shutdown"});}catch{}`, "", needReqChunk, needRespPull)
 
 	fbType := ""
 	if tp.Response.FallbackContentType != "" {
@@ -835,6 +844,7 @@ finally {_containerContext=previous;}
 		ashxHost,
 		bootstrap,
 	)
+	content = compactCSharpSource(content)
 
 	deployGuide := `###IIS Handler Deployment Guide
 1.Deploy noone.ashx to the IIS application root.
@@ -874,7 +884,10 @@ func GenerateDotNetAspxWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traf
 	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
 	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, false, "", `Assembly assembly=Assembly.Load(raw);
 Type connectorType=assembly.GetType("NoOneConnector",true);
-return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, "", "", needReqChunk, needRespPull)
+context=null;
+return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, `object oldConn=Connector;
+Connector=created;ConnectorDigest=Slice(digest,0,32);
+if(oldConn!=null){FillRandom(BootID);try{oldConn.Equals(new object[]{"shutdown"});}catch{}}`, "", needReqChunk, needRespPull)
 	content := fmt.Sprintf(`<%%@ Page Language="C#" %%>
 <%%@ Import Namespace="System" %%>
 <%%@ Import Namespace="System.Collections.Generic" %%>
@@ -911,6 +924,7 @@ context.Response.End();
 		dotnetIISWriteMembers(tp, true),
 		bootstrap,
 	)
+	content = compactCSharpSource(content)
 	deployGuide := `###IIS Web Forms Deployment Guide
 1.Deploy noone.aspx to the IIS application root.
 2.Configure the page URL and connection contract in NoOne Control.`
@@ -961,7 +975,10 @@ func GenerateDotNetAsmxWithOptions(pskHex, keyTag, siteBaseIDHex string, tp traf
 	needRespPull := tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie
 	bootstrap := dotnetBootstrapTemplateFor(runtimeFlags, false, "", `Assembly assembly=Assembly.Load(raw);
 Type connectorType=assembly.GetType("NoOneConnector",true);
-return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, "", "", needReqChunk, needRespPull)
+context=null;
+return Activator.CreateInstance(connectorType,new object[]{Psk,Site,RuntimeFlags,null});`, `object oldConn=Connector;
+Connector=created;ConnectorDigest=Slice(digest,0,32);
+if(oldConn!=null){FillRandom(BootID);try{oldConn.Equals(new object[]{"shutdown"});}catch{}}`, "", needReqChunk, needRespPull)
 	content := fmt.Sprintf(`<%%@ WebService Language="C#" Class="NoOneAsmxService" %%>
 using System;
 using System.Collections.Generic;
@@ -1004,13 +1021,15 @@ const string Tag=%s;
 const int FrameMin=64;
 const int WireMax=%d;
 const string CfgReqMethod=%s;
+static readonly object HandledKey=new object();
 %s%s%s%s
 internal static void ProcessCurrentRequest()
 {
 HttpContext context=HttpContext.Current;
-if (context==null||context.Items["__noone"]!=null)return;
-context.Items["__noone"]=true;
-Process(context);
+if (context==null||context.Items[HandledKey]!=null)return;
+context.Items[HandledKey]=true;
+try {Process(context);}
+finally {context.Items.Remove(HandledKey);}
 context.Response.End();
 }
 [WebMethod]
@@ -1029,6 +1048,7 @@ public string Execute(){ProcessCurrentRequest();return "ok";}
 		bootstrap,
 		soapActionMethodAttr(tp),
 	)
+	content = compactCSharpSource(content)
 	deployGuide := `###IIS SOAP Service Deployment Guide
 1.Deploy noone.asmx to the IIS application root.
 2.Configure the SOAP endpoint URL and connection contract in NoOne Control.`

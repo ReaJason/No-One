@@ -131,9 +131,14 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 			built, err = hooks.GenerateJavaJSPXWithTrafficProfile(pskHex, hex.EncodeToString(keyTag[:6]), siteBaseIDHex, withHash)
 		}
 	case "php":
+		artifact, artErr := e.connectorArtifact(runtime)
+		if artErr != nil {
+			return nil, artErr
+		}
+		connectorSHA256 = hooks.SHA256HexString(string(artifact))
 		targetTier = "php_openssl"
 		preferredCipherSuite = uint8(envelope.SuiteAES128GCM)
-		built = hooks.GeneratePHPWithTrafficProfile(pskHex, siteBaseIDHex, profile == "prepend", withHash)
+		built = hooks.GeneratePHPWithConnTag(pskHex, siteBaseIDHex, connectorSHA256[:12], profile == "prepend", withHash)
 	case "dotnet":
 		if advancedDotNet {
 			advancedResult, genErr := dotnetgen.Generate(dotnetgen.GenerateRequest{
@@ -176,9 +181,14 @@ func (e *Engine) Build(req BuildRequest) (*BuildResult, error) {
 		preferredCipherSuite = uint8(envelope.SuiteAES128GCM)
 		built = hooks.GenerateNodeWithTrafficProfile(pskHex, siteBaseIDHex, profile == "esm", withHash)
 	case "asp":
+		artifact, artErr := e.connectorArtifact(runtime)
+		if artErr != nil {
+			return nil, artErr
+		}
+		connectorSHA256 = hooks.SHA256HexString(string(artifact))
 		targetTier = "stateless_fallback"
 		preferredCipherSuite = uint8(envelope.SuiteChaCha20HMACSHA256)
-		built = hooks.GenerateASPWithTrafficProfile(pskHex, siteBaseIDHex, withHash)
+		built = hooks.GenerateASPWithConnTag(pskHex, siteBaseIDHex, connectorSHA256[:12], withHash)
 	}
 	if err != nil {
 		return nil, err
