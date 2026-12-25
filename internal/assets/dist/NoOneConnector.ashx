@@ -10,12 +10,18 @@ public sealed class NoOneAspNetHandler : IHttpHandler
 {
     private const int MinFrameBytes = 64;
     private const int MaxWireFrame = 1048640;
+    private static readonly object ConnectorLock = new object();
     private static readonly object ContainerLock = new object();
     private static readonly List<ContainerRegistration> ContainerRegistrations = new List<ContainerRegistration>();
     [ThreadStatic] private static HttpContext _containerContext;
     private static object _streamBridge;
     private static volatile string SiteBaseID = "";
-    private static readonly Lazy<object> Connector = new Lazy<object>(LoadConnector);
+    private static volatile object Connector;
+
+    public NoOneAspNetHandler()
+    {
+        EnsureConnector(HttpContext.Current);
+    }
 
     internal sealed class ContainerRegistration
     {
@@ -33,13 +39,37 @@ public sealed class NoOneAspNetHandler : IHttpHandler
         }
     }
 
-    private static object LoadConnector()
+    private static string ResolveSiteBaseID()
+    {
+        string current = SiteBaseID;
+        if (!string.IsNullOrEmpty(current)) return current;
+        return Environment.GetEnvironmentVariable("NOONE_SITE_BASE_ID_HEX") ?? "";
+    }
+
+    private static object EnsureConnector(HttpContext context)
+    {
+        object existing = Connector;
+        if (existing != null) return existing;
+        lock (ConnectorLock)
+        {
+            if (Connector == null)
+            {
+                Connector = LoadConnector(context);
+            }
+            return Connector;
+        }
+    }
+
+    private static object LoadConnector(HttpContext context)
     {
         string hex = Environment.GetEnvironmentVariable("NOONE_PSK_HEX");
         string baseHex = Environment.GetEnvironmentVariable("NOONE_SITE_BASE_ID_HEX");
         if (hex == null || hex.Length != 64) return null;
+        HttpContext effective = context ?? HttpContext.Current;
+        if (effective == null || effective.Server == null) return null;
+        string dllPath = effective.Server.MapPath("~/bin/NoOneConnector.dll");
+        if (string.IsNullOrEmpty(dllPath)) return null;
         byte[] key = HexDecode(hex);
-        string dllPath = HttpContext.Current.Server.MapPath("~/bin/NoOneConnector.dll");
         Assembly asm = Assembly.Load(File.ReadAllBytes(dllPath));
         var hook = new HostHook();
         object connector = Activator.CreateInstance(
@@ -75,7 +105,7 @@ public sealed class NoOneAspNetHandler : IHttpHandler
 
     private void ProcessRequestCore(HttpContext context)
     {
-        object connector = Connector.Value;
+        object connector = EnsureConnector(context);
         if (connector == null || context.Request.HttpMethod != "POST") return;
         object bridge = _streamBridge;
         object adapter = null;
@@ -140,7 +170,7 @@ public sealed class NoOneAspNetHandler : IHttpHandler
     private static void RegisterContainerComponent(object component, bool managed)
     {
         if (component == null) return;
-        string siteBaseID = (SiteBaseID ?? "").ToLowerInvariant();
+        string siteBaseID = ResolveSiteBaseID().ToLowerInvariant();
         lock (ContainerLock)
         {
             for (int i = 0; i < ContainerRegistrations.Count; i++)
@@ -160,7 +190,7 @@ public sealed class NoOneAspNetHandler : IHttpHandler
 
     private static object[] ContainerRegistrationSnapshot(HostHook requester)
     {
-        object activeConnector = Connector.IsValueCreated ? Connector.Value : null;
+        object activeConnector = Connector;
         string activeSiteBaseID = requester == null ? "" : requester.SiteBaseID;
         bool requesterActive = requester != null
             && object.ReferenceEquals(requester.BoundConnector, activeConnector);
@@ -225,7 +255,8 @@ public sealed class NoOneAspNetHandler : IHttpHandler
             {
                 if (_streamBridge != null || !(args[1] is Type)) return false;
                 object bridge = Activator.CreateInstance((Type)args[1]);
-                if (!bridge.Equals(new object[] { "init", Connector.Value })) return false;
+                object connector = EnsureConnector(HttpContext.Current);
+                if (connector == null || !bridge.Equals(new object[] { "init", connector })) return false;
                 _streamBridge = bridge;
                 return true;
             }

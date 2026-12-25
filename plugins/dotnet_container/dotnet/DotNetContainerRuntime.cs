@@ -151,7 +151,10 @@ internal static class DotNetContainerRuntime
             || string.Equals(name, actualClass, StringComparison.OrdinalIgnoreCase))) return "name";
         if (className.Length > 0 && string.Equals(className, actualClass, StringComparison.OrdinalIgnoreCase)) return "class";
         if (url.Length > 0 && string.Equals(url, actualURL, StringComparison.OrdinalIgnoreCase)) return "url";
-        if (route.Length > 0 && string.Equals(route, actualRoute, StringComparison.OrdinalIgnoreCase)) return "route";
+        if (route.Length > 0 && string.Equals(
+            DotNetContainerSupport.NormalizeRouteLocator(route),
+            DotNetContainerSupport.NormalizeRouteLocator(actualRoute),
+            StringComparison.OrdinalIgnoreCase)) return "route";
         return "";
     }
 
@@ -193,7 +196,7 @@ internal static class DotNetContainerRuntime
         DotNetContainerCandidate candidate,
         IDictionary args)
     {
-        return candidate != null && ConfirmTarget(output, candidate.Entry, args);
+        return ConfirmTarget(output, candidate == null ? null : candidate.Entry, args) && candidate != null;
     }
 
     internal static List<object> CandidateComponents(List<DotNetContainerCandidate> candidates)

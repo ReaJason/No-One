@@ -142,6 +142,32 @@ namespace DotNetContainerHostApp
         }
     }
 
+    public sealed class LabSwitchableFilter : IAsyncActionFilter
+    {
+        private static volatile bool enabled = true;
+        public LabSwitchableFilter()
+        {
+            NoOneManagementExtensions.RegisterContainerComponent(this);
+        }
+        public string DisplayName { get { return "LabSwitchableFilter"; } }
+        public string ClassName { get { return GetType().FullName; } }
+        public string RemovalMode { get { return "disable"; } }
+        public bool Enabled { get { return enabled; } set { enabled = value; } }
+        public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+        {
+            if (enabled) context.HttpContext.Response.Headers["X-Lab-Switchable-Filter"] = "active";
+            return next();
+        }
+    }
+
+    public sealed class HostDIStartupFilter : IStartupFilter
+    {
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
+        {
+            return next;
+        }
+    }
+
     public sealed class LabStartupFilter : IStartupFilter
     {
         public string DisplayName
@@ -188,11 +214,19 @@ namespace DotNetContainerHostApp
             builder.Logging.ClearProviders();
             builder.WebHost.UseUrls("http://127.0.0.1:0");
             builder.Services.AddSingleton<EndpointDataSource>(endpointSource);
+            builder.Services.AddSingleton<IStartupFilter, HostDIStartupFilter>();
             builder.Services
-                .AddControllers(options => options.Filters.Add(new LabFilter()))
+                .AddControllers(options =>
+                {
+                    options.Filters.Add(new LabFilter());
+                    options.Filters.Add(new LabSwitchableFilter());
+                })
                 .AddApplicationPart(typeof(LabController).Assembly);
             var app = builder.Build();
             app.UseWebSockets();
+            app.Use(next => DotNetContainerHostApp.Generated.DotNetGeneratedMiddleware.Register(next));
+            app.UseRouting();
+            app.MapControllers();
 
             RequestDelegate business = async context =>
             {
@@ -222,9 +256,7 @@ namespace DotNetContainerHostApp
                 context.Response.ContentType = "application/json; charset=utf-8";
                 await context.Response.WriteAsync("{\"business_ok\":true}");
             };
-            RequestDelegate pipeline =
-                DotNetContainerHostApp.Generated.DotNetGeneratedMiddleware.Register(business);
-            app.Run(pipeline);
+            app.MapFallback(business);
 
             await app.StartAsync();
             var address = app.Services
@@ -330,9 +362,21 @@ func TestDotNetContainerAspNetCoreHostIntegration(t *testing.T) {
 	assertDotNetComponent(t, inspect, func(comp dotnetcontainer.ComponentEntry) bool {
 		return comp.Type == "mvc_controller" && strings.Contains(comp.ClassName, "LabController")
 	}, "MVC controller")
-	assertDotNetComponent(t, inspect, func(comp dotnetcontainer.ComponentEntry) bool {
+	bakedFilter := assertDotNetComponent(t, inspect, func(comp dotnetcontainer.ComponentEntry) bool {
 		return comp.Type == "mvc_filter" && strings.Contains(comp.ClassName, "LabFilter")
 	}, "MVC filter")
+	if bakedFilter.RemovalMode != dotnetcontainer.RemovalReadonly {
+		t.Fatalf("baked MVC filter removal_mode = %q, want readonly", bakedFilter.RemovalMode)
+	}
+	switchableFilter := assertDotNetComponent(t, inspect, func(comp dotnetcontainer.ComponentEntry) bool {
+		return comp.Type == "mvc_filter" && strings.Contains(comp.ClassName, "LabSwitchableFilter")
+	}, "switchable MVC filter")
+	if switchableFilter.RemovalMode != dotnetcontainer.RemovalDisable {
+		t.Fatalf("switchable MVC filter removal_mode = %q, want disable", switchableFilter.RemovalMode)
+	}
+	assertDotNetComponent(t, inspect, func(comp dotnetcontainer.ComponentEntry) bool {
+		return comp.Type == "startup_filter" && strings.Contains(comp.ClassName, "HostDIStartupFilter")
+	}, "DI-registered startup filter")
 	startupFilter := assertDotNetComponent(t, inspect, func(comp dotnetcontainer.ComponentEntry) bool {
 		return comp.Type == "startup_filter" && comp.Name == "LabStartupFilter"
 	}, "startup filter")
@@ -344,6 +388,9 @@ func TestDotNetContainerAspNetCoreHostIntegration(t *testing.T) {
 	}, "mutable endpoint")
 	if !endpointComponent.ActiveEndpoint {
 		t.Fatalf("managed endpoint active_endpoint = false: %+v", endpointComponent)
+	}
+	if !slices.Contains(endpointComponent.AnomalyReasons, "undeclared_runtime_endpoint") {
+		t.Fatalf("mutable runtime endpoint missing undeclared_runtime_endpoint anomaly: %+v", endpointComponent.AnomalyReasons)
 	}
 
 	pluginList, err := env.svc.ListSitePlugins(ctx, actor, site.ID)
@@ -389,11 +436,11 @@ func TestDotNetContainerAspNetCoreHostIntegration(t *testing.T) {
 	removedEndpoint, err := env.svc.RemoveDotNetComponent(ctx, actor, site.ID, dotnetcontainer.RemoveRequest{
 		Type:            "endpoint",
 		ApplicationPath: "/",
-		RoutePattern:    "api/mutable",
+		RoutePattern:    "/api/mutable",
 		Force:           true,
 	})
 	if err != nil {
-		t.Fatalf("RemoveDotNetComponent(endpoint, force): %v", err)
+		t.Fatalf("RemoveDotNetComponent(endpoint with leading slash, force): %v", err)
 	}
 	if !removedEndpoint.Removed {
 		t.Fatal("endpoint removal returned removed=false")
@@ -402,6 +449,26 @@ func TestDotNetContainerAspNetCoreHostIntegration(t *testing.T) {
 		return comp.Type == "endpoint" && comp.RoutePattern == "api/mutable"
 	}) {
 		t.Fatalf("mutable endpoint remained after removal: %+v", removedEndpoint.Components)
+	}
+
+	if hdr := postDotNetLabControllerHeader(t, baseURL, "X-Lab-Switchable-Filter"); hdr != "active" {
+		t.Fatalf("switchable filter header before disable = %q, want active", hdr)
+	}
+	removedFilter, err := env.svc.RemoveDotNetComponent(ctx, actor, site.ID, dotnetcontainer.RemoveRequest{
+		Type:            "mvc_filter",
+		ApplicationPath: "/",
+		ClassName:       "DotNetContainerHostApp.LabSwitchableFilter",
+	})
+	if err != nil {
+		t.Fatalf("RemoveDotNetComponent(LabSwitchableFilter): %v", err)
+	}
+	if !removedFilter.Removed || hasDotNetComponent(removedFilter, func(comp dotnetcontainer.ComponentEntry) bool {
+		return comp.Type == "mvc_filter" && strings.Contains(comp.ClassName, "LabSwitchableFilter")
+	}) {
+		t.Fatalf("switchable MVC filter remained after disable: %+v", removedFilter.Components)
+	}
+	if hdr := postDotNetLabControllerHeader(t, baseURL, "X-Lab-Switchable-Filter"); hdr != "" {
+		t.Fatalf("switchable filter header after disable = %q, want empty", hdr)
 	}
 
 	removedMiddleware, err := env.svc.RemoveDotNetComponent(ctx, actor, site.ID, dotnetcontainer.RemoveRequest{
@@ -560,6 +627,390 @@ func buildAndPrepareDotNetContainerHost(
 	}
 	return hostDLL, hostEnv
 }
+
+func postDotNetLabControllerHeader(t *testing.T, baseURL, headerName string) string {
+	t.Helper()
+	client := &http.Client{Timeout: javaMatrixExecTimeout}
+	req, err := http.NewRequest(http.MethodPost, baseURL+"/api/lab", http.NoBody)
+	if err != nil {
+		t.Fatalf("build POST /api/lab: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/lab: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/lab status = %d, want 200", resp.StatusCode)
+	}
+	return resp.Header.Get(headerName)
+}
+
+func TestDotNetContainerMonoFrameworkHostIntegration(t *testing.T) {
+	monoBin, err := exec.LookPath("mono")
+	if err != nil {
+		t.Skip("mono runtime not installed")
+	}
+	mcsBin, err := exec.LookPath("mcs")
+	if err != nil {
+		t.Skip("mcs compiler not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), javaMatrixExecTimeout)
+	defer cancel()
+
+	pskBytes, err := hex.DecodeString(dotNetContainerIntegrationPSK)
+	if err != nil {
+		t.Fatalf("decode PSK: %v", err)
+	}
+	siteBaseID, err := envelope.DefaultSiteBaseID(pskBytes)
+	if err != nil {
+		t.Fatalf("derive site base ID: %v", err)
+	}
+	generated, err := dotnetgen.Generate(dotnetgen.GenerateRequest{
+		PSKHex:         dotNetContainerIntegrationPSK,
+		KeyTag:         "mono-iis-integration",
+		SiteBaseIDHex:  hex.EncodeToString(siteBaseID[:]),
+		TrafficProfile: traffic.DefaultTrafficProfile(),
+		Options: &hooks.DotNetOptions{
+			Mode:          dotnetgen.ModeAdvanced,
+			Container:     dotnetgen.ContainerIIS,
+			Component:     dotnetgen.ComponentHTTPHandler,
+			TargetVersion: hooks.DotNetTargetNet35,
+			URLPattern:    "/api/mono-handler",
+			HTTPMethods:   []string{"POST"},
+			Namespace:     "MonoLab.Generated",
+			ClassName:     "MonoGeneratedHandler",
+			AssemblyName:  "MonoGeneratedHandler",
+		},
+	})
+	if err != nil {
+		t.Fatalf("generate IIS http_handler: %v", err)
+	}
+
+	workDir := t.TempDir()
+	for _, artifact := range generated.Artifacts {
+		if artifact.Filename == "GeneratedComponent.cs" || artifact.Filename == "ConnectorRuntime.cs" {
+			if writeErr := os.WriteFile(filepath.Join(workDir, artifact.Filename), []byte(artifact.Content), 0o600); writeErr != nil {
+				t.Fatalf("write %s: %v", artifact.Filename, writeErr)
+			}
+		}
+	}
+	hostSrc := filepath.Join(workDir, "MonoFrameworkHost.cs")
+	if err := os.WriteFile(hostSrc, []byte(monoFrameworkContainerHostProgram), 0o600); err != nil {
+		t.Fatalf("write MonoFrameworkHost.cs: %v", err)
+	}
+	exePath := filepath.Join(workDir, "MonoFrameworkHost.exe")
+	compile := exec.CommandContext(
+		ctx,
+		mcsBin,
+		"-r:System.Web.dll",
+		"-out:"+exePath,
+		hostSrc,
+		filepath.Join(workDir, "GeneratedComponent.cs"),
+		filepath.Join(workDir, "ConnectorRuntime.cs"),
+	)
+	if out, compileErr := compile.CombinedOutput(); compileErr != nil {
+		t.Fatalf("mcs compile MonoFrameworkHost.exe: %v\n%s", compileErr, out)
+	}
+
+	baseURL, logs := startDotNetRequestDelegateHost(t, ctx, monoBin, exePath, nil)
+	assertDotNetBusinessOK(t, baseURL)
+
+	env := newTestEnv(t)
+	actor := app.AdminActor()
+	site, err := env.svc.CreateSite(ctx, app.CreateSiteInput{
+		Name:    "Mono .NET Framework dotnet.container integration",
+		Runtime: "dotnet",
+		PSKHex:  dotNetContainerIntegrationPSK,
+	})
+	if err != nil {
+		t.Fatalf("CreateSite: %v", err)
+	}
+	endpoint := baseURL + "/api/mono-handler"
+	if _, err := env.svc.UpdateSite(ctx, site.ID, app.UpdateSiteInput{Endpoint: &endpoint}); err != nil {
+		t.Fatalf("UpdateSite: %v", err)
+	}
+	if _, err := env.svc.ConnectSite(ctx, actor, site.ID); err != nil {
+		t.Fatalf("ConnectSite(Mono host): %v\n%s", err, logs.String())
+	}
+
+	inspect, err := env.svc.InspectDotNetContainer(ctx, actor, site.ID, dotnetcontainer.InspectRequest{})
+	if err != nil {
+		t.Fatalf("InspectDotNetContainer(Mono host): %v\n%s", err, logs.String())
+	}
+	if inspect.ContainerType != dotnetcontainer.ContainerIIS {
+		t.Fatalf("Mono container_type = %q, want %q", inspect.ContainerType, dotnetcontainer.ContainerIIS)
+	}
+	genHandler := assertDotNetComponent(t, inspect, func(comp dotnetcontainer.ComponentEntry) bool {
+		return comp.Type == "http_handler" && comp.Name == "MonoGeneratedHandler"
+	}, "generated IIS http_handler")
+	if !genHandler.ActiveEndpoint {
+		t.Fatalf("generated IIS http_handler active_endpoint = false: %+v", genHandler)
+	}
+	assertDotNetComponent(t, inspect, func(comp dotnetcontainer.ComponentEntry) bool {
+		return comp.Type == "http_module" && comp.Name == "MonoLabModule"
+	}, "Mono runtime http_module")
+	assertDotNetComponent(t, inspect, func(comp dotnetcontainer.ComponentEntry) bool {
+		return comp.Type == "virtual_path_provider" && comp.Name == "MonoLabVpp"
+	}, "Mono runtime virtual_path_provider")
+
+	removedModule, err := env.svc.RemoveDotNetComponent(ctx, actor, site.ID, dotnetcontainer.RemoveRequest{
+		Type:            "http_module",
+		ApplicationPath: "/",
+		Name:            "MonoLabModule",
+	})
+	if err != nil {
+		t.Fatalf("RemoveDotNetComponent(http_module): %v", err)
+	}
+	if !removedModule.Removed || hasDotNetComponent(removedModule, func(comp dotnetcontainer.ComponentEntry) bool {
+		return comp.Type == "http_module" && comp.Name == "MonoLabModule"
+	}) {
+		t.Fatalf("MonoLabModule remained after disable: %+v", removedModule.Components)
+	}
+
+	removedVpp, err := env.svc.RemoveDotNetComponent(ctx, actor, site.ID, dotnetcontainer.RemoveRequest{
+		Type:            "virtual_path_provider",
+		ApplicationPath: "/",
+		ClassName:       "MonoLab.MonoLabVpp",
+	})
+	if err != nil {
+		t.Fatalf("RemoveDotNetComponent(virtual_path_provider): %v", err)
+	}
+	if !removedVpp.Removed || hasDotNetComponent(removedVpp, func(comp dotnetcontainer.ComponentEntry) bool {
+		return comp.Type == "virtual_path_provider" && comp.Name == "MonoLabVpp"
+	}) {
+		t.Fatalf("MonoLabVpp remained after removal: %+v", removedVpp.Components)
+	}
+
+	_, err = env.svc.RemoveDotNetComponent(ctx, actor, site.ID, dotnetcontainer.RemoveRequest{
+		Type:            "http_handler",
+		ApplicationPath: "/",
+		Name:            "MonoGeneratedHandler",
+	})
+	var activeErr *dotnetcontainer.Error
+	if !errors.As(err, &activeErr) || activeErr.Code != "active_connector_component" {
+		t.Fatalf("active Mono handler removal without force = %v, want active_connector_component", err)
+	}
+
+	removedHandler, err := env.svc.RemoveDotNetComponent(ctx, actor, site.ID, dotnetcontainer.RemoveRequest{
+		Type:            "http_handler",
+		ApplicationPath: "/",
+		Name:            "MonoGeneratedHandler",
+		Force:           true,
+	})
+	if err != nil {
+		t.Fatalf("RemoveDotNetComponent(MonoGeneratedHandler, force): %v", err)
+	}
+	if !removedHandler.Removed || hasDotNetComponent(removedHandler, func(comp dotnetcontainer.ComponentEntry) bool {
+		return comp.Type == "http_handler" && comp.Name == "MonoGeneratedHandler"
+	}) {
+		t.Fatalf("MonoGeneratedHandler remained after disable: %+v", removedHandler.Components)
+	}
+	if _, err := env.svc.InspectDotNetContainer(ctx, actor, site.ID, dotnetcontainer.InspectRequest{}); err == nil {
+		t.Fatal("disabled MonoGeneratedHandler still answered connector requests")
+	}
+}
+
+const monoFrameworkContainerHostProgram = `using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Web;
+using System.Web.Hosting;
+
+namespace MonoLab
+{
+    public sealed class MonoLabModule : IHttpModule
+    {
+        private bool enabled = true;
+        public string DisplayName { get { return "MonoLabModule"; } }
+        public string ClassName { get { return GetType().FullName; } }
+        public string RemovalMode { get { return "disable"; } }
+        public bool Enabled { get { return enabled; } set { enabled = value; } }
+        public void Init(HttpApplication context) { }
+        public void Dispose() { }
+    }
+
+    public sealed class MonoLabVpp : VirtualPathProvider
+    {
+        private bool enabled = true;
+        public string DisplayName { get { return "MonoLabVpp"; } }
+        public string ClassName { get { return GetType().FullName; } }
+        public string URLPattern { get { return "/api/vpp.ashx"; } }
+        public string RemovalMode { get { return "disable"; } }
+        public bool Enabled { get { return enabled; } set { enabled = value; } }
+    }
+
+    internal sealed class ListenerWorkerRequest : HttpWorkerRequest
+    {
+        private readonly HttpListenerContext listenerCtx;
+        private readonly byte[] bodyBytes;
+        private readonly MemoryStream responseBody = new MemoryStream();
+        private readonly List<KeyValuePair<string, string>> responseHeaders = new List<KeyValuePair<string, string>>();
+        private int statusCode = 200;
+
+        public ListenerWorkerRequest(HttpListenerContext ctx, byte[] body)
+        {
+            listenerCtx = ctx;
+            bodyBytes = body ?? new byte[0];
+        }
+
+        public int StatusCode { get { return statusCode; } }
+        public byte[] ResponseBytes { get { return responseBody.ToArray(); } }
+        public List<KeyValuePair<string, string>> ResponseHeaders { get { return responseHeaders; } }
+
+        public override string GetUriPath() { return listenerCtx.Request.Url.AbsolutePath; }
+        public override string GetQueryString() { return listenerCtx.Request.Url.Query.TrimStart('?'); }
+        public override string GetRawUrl() { return listenerCtx.Request.RawUrl; }
+        public override string GetHttpVerbName() { return listenerCtx.Request.HttpMethod; }
+        public override string GetHttpVersion() { return "HTTP/1.1"; }
+        public override string GetRemoteAddress() { return "127.0.0.1"; }
+        public override int GetRemotePort() { return 0; }
+        public override string GetLocalAddress() { return "127.0.0.1"; }
+        public override int GetLocalPort() { return listenerCtx.Request.Url.Port; }
+        public override string GetAppPath() { return "/"; }
+        public override string GetAppPathTranslated() { return AppDomain.CurrentDomain.BaseDirectory; }
+        public override byte[] GetPreloadedEntityBody() { return bodyBytes; }
+        public override int GetPreloadedEntityBodyLength() { return bodyBytes.Length; }
+        public override int GetTotalEntityBodyLength() { return bodyBytes.Length; }
+        public override bool IsEntireEntityBodyIsPreloaded() { return true; }
+        public override int ReadEntityBody(byte[] buffer, int size) { return 0; }
+        public override string GetKnownRequestHeader(int index)
+        {
+            string name = GetKnownRequestHeaderName(index);
+            return name == null ? null : listenerCtx.Request.Headers[name];
+        }
+        public override string GetUnknownRequestHeader(string name)
+        {
+            return listenerCtx.Request.Headers[name];
+        }
+        public override string[][] GetUnknownRequestHeaders()
+        {
+            List<string[]> pairs = new List<string[]>();
+            foreach (string key in listenerCtx.Request.Headers.AllKeys)
+            {
+                if (key == null || GetKnownRequestHeaderIndex(key) >= 0) continue;
+                pairs.Add(new string[] { key, listenerCtx.Request.Headers[key] ?? "" });
+            }
+            return pairs.ToArray();
+        }
+        public override void SendStatus(int code, string statusDescription) { statusCode = code; }
+        public override void SendKnownResponseHeader(int index, string value)
+        {
+            string name = GetKnownResponseHeaderName(index);
+            if (name != null) responseHeaders.Add(new KeyValuePair<string, string>(name, value ?? ""));
+        }
+        public override void SendUnknownResponseHeader(string name, string value)
+        {
+            if (!string.IsNullOrEmpty(name)) responseHeaders.Add(new KeyValuePair<string, string>(name, value ?? ""));
+        }
+        public override void SendResponseFromMemory(byte[] data, int length)
+        {
+            if (data != null && length > 0) responseBody.Write(data, 0, length);
+        }
+        public override void SendResponseFromFile(string filename, long offset, long length) { }
+        public override void SendResponseFromFile(IntPtr handle, long offset, long length) { }
+        public override void FlushResponse(bool finalFlush) { }
+        public override void EndOfRequest() { }
+    }
+
+    public static class Program
+    {
+        private static int ReserveFreePort()
+        {
+            TcpListener probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            return port;
+        }
+
+        public static void Main()
+        {
+            NoOneAspNetHandler.RegisterContainerComponent(new MonoLabModule());
+            NoOneAspNetHandler.RegisterContainerComponent(new MonoLabVpp());
+            MonoLab.Generated.MonoGeneratedHandler handler = new MonoLab.Generated.MonoGeneratedHandler();
+
+            int port = ReserveFreePort();
+            string prefix = "http://127.0.0.1:" + port + "/";
+            HttpListener listener = new HttpListener();
+            listener.Prefixes.Add(prefix);
+            listener.Start();
+            Console.WriteLine("READY:http://127.0.0.1:" + port);
+            Console.Out.Flush();
+
+            while (listener.IsListening)
+            {
+                HttpListenerContext ctx;
+                try { ctx = listener.GetContext(); }
+                catch { break; }
+                Handle(ctx, handler);
+            }
+        }
+
+        private static void Handle(HttpListenerContext ctx, MonoLab.Generated.MonoGeneratedHandler handler)
+        {
+            try
+            {
+                string path = ctx.Request.Url.AbsolutePath;
+                if (string.Equals(path, "/business", StringComparison.Ordinal))
+                {
+                    byte[] ok = Encoding.UTF8.GetBytes("{\"business_ok\":true}");
+                    ctx.Response.StatusCode = 200;
+                    ctx.Response.ContentType = "application/json; charset=utf-8";
+                    ctx.Response.ContentLength64 = ok.Length;
+                    ctx.Response.OutputStream.Write(ok, 0, ok.Length);
+                    ctx.Response.OutputStream.Close();
+                    return;
+                }
+                byte[] body;
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = ctx.Request.InputStream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+                    body = ms.ToArray();
+                }
+                ListenerWorkerRequest wr = new ListenerWorkerRequest(ctx, body);
+                HttpContext httpCtx = new HttpContext(wr);
+                HttpContext.Current = httpCtx;
+                try
+                {
+                    handler.ProcessRequest(httpCtx);
+                    httpCtx.Response.Flush();
+                }
+                finally
+                {
+                    HttpContext.Current = null;
+                }
+                ctx.Response.StatusCode = wr.StatusCode;
+                foreach (KeyValuePair<string, string> kv in wr.ResponseHeaders)
+                {
+                    if (string.Equals(kv.Key, "Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (string.Equals(kv.Key, "Content-Type", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ctx.Response.ContentType = kv.Value;
+                        continue;
+                    }
+                    try { ctx.Response.Headers[kv.Key] = kv.Value; } catch { }
+                }
+                byte[] outBytes = wr.ResponseBytes;
+                ctx.Response.ContentLength64 = outBytes.Length;
+                if (outBytes.Length > 0) ctx.Response.OutputStream.Write(outBytes, 0, outBytes.Length);
+                ctx.Response.OutputStream.Close();
+            }
+            catch
+            {
+                try { ctx.Response.StatusCode = 500; ctx.Response.OutputStream.Close(); } catch { }
+            }
+        }
+    }
+}
+`
 
 func readDotNetContainerState(t *testing.T, baseURL string) string {
 	t.Helper()

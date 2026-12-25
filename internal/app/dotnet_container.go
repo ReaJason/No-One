@@ -25,8 +25,8 @@ func newDotNetCachedPluginClient(keyHash, endpoint string) *cachedPluginClient {
 	return &cachedPluginClient{
 		keyHash:        keyHash,
 		ep:             endpoint,
-		javaPayloads:   make(map[string]cachedJavaPluginPayload),
-		dotnetPayloads: make(map[string]cachedJavaPluginPayload),
+		javaPayloads:   make(map[string]cachedPluginPayload),
+		dotnetPayloads: make(map[string]cachedPluginPayload),
 	}
 }
 
@@ -54,14 +54,14 @@ func (s *Service) resolveDotNetContainerPayload(site *store.Site, keys envelope.
 		s.pluginClients[site.ID] = cur
 	}
 	if cur.dotnetPayloads == nil {
-		cur.dotnetPayloads = make(map[string]cachedJavaPluginPayload)
+		cur.dotnetPayloads = make(map[string]cachedPluginPayload)
 	}
 	if existing, ok := cur.dotnetPayloads[pluginID]; ok && existing.variantID == variantID && len(existing.payload) > 0 {
 		payload := append([]byte(nil), existing.payload...)
 		s.mu.Unlock()
 		return payload, resolved.Spec.Entry, nil
 	}
-	cur.dotnetPayloads[pluginID] = cachedJavaPluginPayload{
+	cur.dotnetPayloads[pluginID] = cachedPluginPayload{
 		variantID: variantID,
 		payload:   append([]byte(nil), resolved.Payload...),
 	}
@@ -300,7 +300,7 @@ func dotNetContainerInspectParams(req dotnetcontainer.InspectRequest) map[string
 }
 
 func (s *Service) InspectDotNetContainer(ctx context.Context, actor Actor, siteID string, req dotnetcontainer.InspectRequest) (*dotnetcontainer.SnapshotResponse, error) {
-	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeJavaContainerRead, nil)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeContainerRead, nil)
 	norm, normErr := dotnetcontainer.NormalizeInspectRequest(req)
 	targetPath := strings.TrimSpace(req.ApplicationPath)
 	if normErr == nil {
@@ -422,7 +422,10 @@ func dotNetComponentMatchesLocator(component dotnetcontainer.ComponentEntry, req
 	if req.URLPattern != "" && !strings.EqualFold(component.URLPattern, strings.TrimSpace(req.URLPattern)) {
 		return false
 	}
-	if req.RoutePattern != "" && !strings.EqualFold(component.RoutePattern, strings.TrimSpace(req.RoutePattern)) {
+	if req.RoutePattern != "" && !strings.EqualFold(
+		dotnetcontainer.NormalizeRouteLocator(component.RoutePattern),
+		dotnetcontainer.NormalizeRouteLocator(req.RoutePattern),
+	) {
 		return false
 	}
 	return true
@@ -443,7 +446,7 @@ func dotNetContainerLayerAvailable(layers []string, pluginID string) bool {
 }
 
 func (s *Service) RemoveDotNetComponent(ctx context.Context, actor Actor, siteID string, req dotnetcontainer.RemoveRequest) (*dotnetcontainer.SnapshotResponse, error) {
-	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeJavaContainerWrite, nil)
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeContainerManage, nil)
 	norm, normErr := dotnetcontainer.NormalizeRemoveRequest(req)
 	targetLabel := dotNetRemoveTargetLabel(req, norm)
 	params := dotNetContainerRemoveParams(norm)

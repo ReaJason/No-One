@@ -297,18 +297,11 @@ public sealed class DotNetContainerMvcPlugin
     {
         int order = candidates.Count;
         List<object> seenFilters = new List<object>();
-        AddCoreGlobalFilters(candidates, hostHook, applicationPath, seenFilters, ref order);
         object services;
         DotNetContainerSupport.HostContext(hostHook, out services);
-        if (services == null) return;
-        Type providerInterface = DotNetContainerSupport.ResolveType(
-            "Microsoft.AspNetCore.Mvc.Infrastructure.IActionDescriptorCollectionProvider");
-        object provider = ResolveService(services, providerInterface);
-        if (provider == null) return;
-        object descriptorCollection = DotNetContainerSupport.GetMember(provider, "ActionDescriptors");
-        IEnumerable descriptors = descriptorCollection as IEnumerable;
-        if (descriptors == null)
-            descriptors = DotNetContainerSupport.GetMember(descriptorCollection, "Items") as IEnumerable;
+        IEnumerable descriptors = CoreActionDescriptors(services);
+        List<object> descriptorCachedFilters = CollectDescriptorFilters(descriptors);
+        AddCoreGlobalFilters(candidates, services, descriptorCachedFilters, applicationPath, seenFilters, ref order);
         if (descriptors == null) return;
         Dictionary<string, bool> seenControllers = new Dictionary<string, bool>();
         foreach (object descriptor in descriptors)
@@ -318,15 +311,46 @@ public sealed class DotNetContainerMvcPlugin
         }
     }
 
+    private static IEnumerable CoreActionDescriptors(object services)
+    {
+        if (services == null) return null;
+        Type providerInterface = DotNetContainerSupport.ResolveType(
+            "Microsoft.AspNetCore.Mvc.Infrastructure.IActionDescriptorCollectionProvider");
+        object provider = DotNetContainerSupport.ResolveService(services, providerInterface);
+        if (provider == null) return null;
+        object descriptorCollection = DotNetContainerSupport.GetMember(provider, "ActionDescriptors");
+        IEnumerable descriptors = descriptorCollection as IEnumerable;
+        if (descriptors == null)
+            descriptors = DotNetContainerSupport.GetMember(descriptorCollection, "Items") as IEnumerable;
+        return descriptors;
+    }
+
+    private static List<object> CollectDescriptorFilters(IEnumerable descriptors)
+    {
+        List<object> cached = new List<object>();
+        if (descriptors == null) return cached;
+        foreach (object descriptor in descriptors)
+        {
+            if (descriptor == null) continue;
+            IEnumerable filterDescriptors = DotNetContainerSupport.GetMember(descriptor, "FilterDescriptors") as IEnumerable;
+            if (filterDescriptors == null) continue;
+            foreach (object descriptorEntry in filterDescriptors)
+            {
+                object filter = DotNetContainerSupport.GetMember(descriptorEntry, "Filter");
+                if (filter != null && !HasReference(cached, filter)) cached.Add(filter);
+            }
+        }
+        return cached;
+    }
+
     private static void AddCoreGlobalFilters(
         List<DotNetContainerCandidate> candidates,
-        object hostHook,
+        object services,
+        List<object> descriptorCachedFilters,
         string applicationPath,
         List<object> seenFilters,
         ref int order)
     {
-        object services;
-        DotNetContainerSupport.HostContext(hostHook, out services);
         object filters = CoreGlobalFilters(services);
         IEnumerable items = filters as IEnumerable;
         if (items == null) return;
@@ -337,13 +361,17 @@ public sealed class DotNetContainerMvcPlugin
             if (DotNetContainerSupport.Disabled(filter)) continue;
             seenFilters.Add(filter);
             bool canDisable = DotNetContainerSupport.HasWritableEnabled(filter);
+            bool bakedInDescriptors = HasReference(descriptorCachedFilters, filter);
+            bool canRemoveOnly = mutable && !bakedInDescriptors;
+            string effectiveMode = canDisable ? "disable" : canRemoveOnly ? "remove" : "readonly";
+            object effectiveSource = (canDisable || canRemoveOnly)
+                ? (mutable ? (object)new DotNetContainerCollectionReference(filters, filter) : filter)
+                : null;
             DotNetContainerCandidate existing = FindCandidateBySource(candidates, filter);
             if (existing != null)
             {
-                existing.Source = mutable
-                    ? new DotNetContainerCollectionReference(filters, filter)
-                    : canDisable ? filter : null;
-                existing.Entry["removal_mode"] = mutable ? "remove" : canDisable ? "disable" : "readonly";
+                existing.Source = effectiveSource;
+                existing.Entry["removal_mode"] = effectiveMode;
                 continue;
             }
             Type filterType = filter.GetType();
@@ -360,12 +388,9 @@ public sealed class DotNetContainerMvcPlugin
                 "",
                 "",
                 new List<object>(),
-                mutable ? "remove" : canDisable ? "disable" : "readonly",
+                effectiveMode,
                 false);
-            object source = mutable
-                ? new DotNetContainerCollectionReference(filters, filter)
-                : canDisable ? filter : null;
-            candidates.Add(DotNetContainerSupport.Candidate(entry, source, null));
+            candidates.Add(DotNetContainerSupport.Candidate(entry, effectiveSource, null));
         }
     }
 
@@ -378,7 +403,7 @@ public sealed class DotNetContainerMvcPlugin
         try
         {
             Type closedOptions = optionsType.MakeGenericType(new Type[] { mvcOptionsType });
-            object options = ResolveService(services, closedOptions);
+            object options = DotNetContainerSupport.ResolveService(services, closedOptions);
             object mvcOptions = DotNetContainerSupport.GetMember(options, "Value");
             return DotNetContainerSupport.GetMember(mvcOptions, "Filters");
         }
@@ -475,24 +500,8 @@ public sealed class DotNetContainerMvcPlugin
 
     private static List<object> DescriptorMethods(object descriptor)
     {
-        List<object> methods = new List<object>();
-        IEnumerable metadata = DotNetContainerSupport.GetMember(descriptor, "EndpointMetadata") as IEnumerable;
-        if (metadata == null) return methods;
-        foreach (object item in metadata)
-        {
-            if (item == null) continue;
-            string name = item.GetType().FullName ?? "";
-            if (!string.Equals(name, "Microsoft.AspNetCore.Routing.HttpMethodMetadata", StringComparison.Ordinal)) continue;
-            IEnumerable values = DotNetContainerSupport.GetMember(item, "HttpMethods") as IEnumerable;
-            if (values == null) continue;
-            foreach (object value in values)
-            {
-                if (value == null) continue;
-                string text = Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
-                if (text.Length > 0 && !DotNetContainerSupport.ContainsString(methods, text)) methods.Add(text);
-            }
-        }
-        return methods;
+        return DotNetContainerSupport.ExtractHttpMethodsFromMetadata(
+            DotNetContainerSupport.GetMember(descriptor, "EndpointMetadata") as IEnumerable);
     }
 
     private static void AddDescriptorFilters(
@@ -514,7 +523,7 @@ public sealed class DotNetContainerMvcPlugin
             DotNetContainerCandidate existing = FindCandidateBySource(candidates, filter);
             if (existing != null)
             {
-                existing.Source = null;
+                existing.Source = canDisable ? filter : null;
                 existing.Entry["removal_mode"] = canDisable ? "disable" : "readonly";
                 continue;
             }
@@ -536,23 +545,6 @@ public sealed class DotNetContainerMvcPlugin
                 false);
             candidates.Add(DotNetContainerSupport.Candidate(entry, canDisable ? filter : null, null));
         }
-    }
-
-    private static object ResolveService(object services, Type serviceType)
-    {
-        if (services == null || serviceType == null) return null;
-        try
-        {
-            MethodInfo method = services.GetType().GetMethod(
-                "GetService",
-                BindingFlags.Instance | BindingFlags.Public,
-                null,
-                new Type[] { typeof(Type) },
-                null);
-            if (method != null) return method.Invoke(services, new object[] { serviceType });
-        }
-        catch { }
-        return null;
     }
 
     private static bool HasRemoveMethod(object collection)
@@ -603,11 +595,14 @@ public sealed class DotNetContainerMvcPlugin
         {
             removed = reference != null
                 && DotNetContainerSupport.RemoveFromCollection(reference.Collection, reference.Item);
+            if (removed && DotNetContainerSupport.HasWritableEnabled(component))
+                DotNetContainerSupport.DisableComponent(hostHook, component);
         }
         else if (string.Equals(removalMode, "disable", StringComparison.OrdinalIgnoreCase))
         {
-            removed = DotNetContainerSupport.HasWritableEnabled(component)
-                && DotNetContainerSupport.EnableRegistration(hostHook, component, false);
+            if (reference != null)
+                DotNetContainerSupport.RemoveFromCollection(reference.Collection, reference.Item);
+            removed = DotNetContainerSupport.DisableComponent(hostHook, component);
         }
         if (removed && target.Registration != null)
         {

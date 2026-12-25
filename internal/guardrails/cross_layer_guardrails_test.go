@@ -517,6 +517,9 @@ func validateHistoryAndFrontendBoundaries(storeMethods []string, routes []webapi
 		if strings.Contains(lower, "javacontainer") && strings.Contains(lower, "history") && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
 			violations = append(violations, fmt.Sprintf("store method %s violates append-only Java container history policy", name))
 		}
+		if strings.Contains(lower, "dotnetcontainer") && strings.Contains(lower, "history") && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
+			violations = append(violations, fmt.Sprintf("store method %s violates append-only .NET container history policy", name))
+		}
 		if strings.Contains(lower, "plugin") && (strings.Contains(lower, "history") || strings.Contains(lower, "cache")) && (strings.Contains(lower, "delete") || strings.Contains(lower, "clear") || strings.Contains(lower, "purge")) {
 			violations = append(violations, fmt.Sprintf("store method %s violates append-only plugin history policy", name))
 		}
@@ -827,6 +830,9 @@ func TestMCPProjectedToolsAndScopeFilterParity(t *testing.T) {
 
 		if rt != "java" && (slices.Contains(names, "list_java_components") || slices.Contains(names, "remove_java_component")) {
 			t.Errorf("non-java runtime %q leaked java_container tools in tools/list: %v", rt, names)
+		}
+		if rt != "dotnet" && (slices.Contains(names, "list_dotnet_components") || slices.Contains(names, "remove_dotnet_component")) {
+			t.Errorf("non-dotnet runtime %q leaked dotnet_container tools in tools/list: %v", rt, names)
 		}
 	}
 

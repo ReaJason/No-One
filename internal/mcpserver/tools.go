@@ -197,7 +197,7 @@ type downloadScriptArgs struct {
 	SaveAs           string                   `json:"save_as,omitempty" jsonschema:"Optional relative path inside workspace downloads/scripts directory (defaults to <site_id>/<filename>)"`
 	Profile          string                   `json:"profile,omitempty" jsonschema:"Optional deployment profile ID"`
 	JavaOptions      *javagen.JavaOptions     `json:"java_options,omitempty" jsonschema:"Optional advanced Java generation options (container, component, server_version, target_jdk, debug, by_pass_java_module, shrink, lambda_suffix, static_initialize, injector_helper_class_name, obfuscation, obfuscation_scope, packer, url_pattern, class_name, traffic_match, traffic_profile, probe ({enabled, method: ResponseBody|ResponseHeader, resp_header_name})); components include javax and Jakarta variants (e.g. Filter/JakartaFilter, Valve/JakartaValve, Listener/JakartaListener, Servlet/JakartaServlet, Interceptor/JakartaInterceptor, ControllerHandler/JakartaControllerHandler, RawWebSocket/JakartaRawWebSocket), agent injectors, Jetty Customizer, and Spring WebFlux WebFilter/NettyHandler/HandlerMethod/HandlerFunction"`
-	DotNetOptions    *scriptgen.DotNetOptions `json:"dotnet_options,omitempty" jsonschema:"Optional .NET options. Builtin mode accepts target_version. Advanced mode accepts mode, container, component, target_version, async, url_pattern, route_pattern, http_methods, namespace, class_name, and assembly_name"`
+	DotNetOptions    *scriptgen.DotNetOptions `json:"dotnet_options,omitempty" jsonschema:"Optional .NET options. Builtin mode accepts target_version. Advanced mode accepts mode, container, component, target_version, async, url_pattern, route_pattern, http_methods, action_name, namespace, class_name, and assembly_name"`
 	TrafficProfile   *traffic.TrafficProfile  `json:"traffic_profile,omitempty" jsonschema:"Optional explicit target HTTP traffic profile for script compilation without mutating the site active profile"`
 	TrafficProfileID string                   `json:"traffic_profile_id,omitempty" jsonschema:"Optional traffic profile library ID"`
 	IncludeContent   bool                     `json:"include_content,omitempty" jsonschema:"If true, also include the full script text in the tool response (default false; script is always written to local_path)"`
@@ -1603,13 +1603,13 @@ func (s *Server) dotnetContainerTools() []ToolSpec {
 			"list_dotnet_components",
 			"List active IIS / ASP.NET Framework and ASP.NET Core components through the split dotnet.container plugin (requires container:read authorization).",
 			"dotnet_container",
-			app.ScopeJavaContainerRead,
+			app.ScopeContainerRead,
 			[]string{"dotnet.container.list", "mcp.list_dotnet_components"},
 			func(ctx context.Context, req *mcp.CallToolRequest, args listDotNetComponentsArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
-				if _, denied := s.authorizePluginTool(ctx, actor, "list_dotnet_components", args.SiteID, strings.TrimSpace(args.ApplicationPath), app.ScopeJavaContainerRead); denied != nil {
+				if _, denied := s.authorizePluginTool(ctx, actor, "list_dotnet_components", args.SiteID, strings.TrimSpace(args.ApplicationPath), app.ScopeContainerRead); denied != nil {
 					return denied, nil, nil
 				}
 				resp, err := s.app.InspectDotNetContainer(ctx, actor, args.SiteID, dotnetcontainer.InspectRequest{
@@ -1629,14 +1629,14 @@ func (s *Server) dotnetContainerTools() []ToolSpec {
 			"remove_dotnet_component",
 			"Remove or disable a mutable runtime .NET container component through the split dotnet.container plugin (requires container:manage authorization).",
 			"dotnet_container",
-			app.ScopeJavaContainerWrite,
+			app.ScopeContainerManage,
 			[]string{"dotnet.container.remove", "mcp.remove_dotnet_component"},
 			func(ctx context.Context, req *mcp.CallToolRequest, args removeDotNetComponentArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
 				target := strings.TrimSpace(args.Type) + ":" + strings.TrimSpace(args.ApplicationPath) + ":" + strings.TrimSpace(args.Name+args.ClassName+args.RoutePattern+args.URLPattern)
-				if _, denied := s.authorizePluginTool(ctx, actor, "remove_dotnet_component", args.SiteID, target, app.ScopeJavaContainerWrite); denied != nil {
+				if _, denied := s.authorizePluginTool(ctx, actor, "remove_dotnet_component", args.SiteID, target, app.ScopeContainerManage); denied != nil {
 					return denied, nil, nil
 				}
 				resp, err := s.app.RemoveDotNetComponent(ctx, actor, args.SiteID, dotnetcontainer.RemoveRequest{

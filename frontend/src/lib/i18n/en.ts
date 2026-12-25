@@ -4194,6 +4194,7 @@ export const EN_MESSAGES = {
   'gen.dotnet_version_fallback_hint': 'ASP.NET Core 8+ templates still target Core host APIs. This tier only falls back the connector asset and cipher suite.',
   'gen.dotnet_url_pattern': 'URL Pattern',
   'gen.dotnet_route_pattern': 'Route Pattern',
+  'gen.dotnet_action_name': 'Controller Action Name',
   'gen.dotnet_http_methods': 'HTTP Methods (comma separated)',
   'gen.dotnet_namespace': 'Namespace',
   'gen.dotnet_class_name': 'Class Name',

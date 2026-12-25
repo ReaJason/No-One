@@ -61,8 +61,10 @@ const (
 	ScopePortScan           = "port:scan"
 	ScopeProcNet            = "proc:read"
 	ScopeHTTPRepeater       = "http:send"
-	ScopeJavaContainerRead  = "container:read"
-	ScopeJavaContainerWrite = "container:manage"
+	ScopeContainerRead      = "container:read"
+	ScopeContainerManage    = "container:manage"
+	ScopeJavaContainerRead  = ScopeContainerRead
+	ScopeJavaContainerWrite = ScopeContainerManage
 	ScopeFileRead           = "file:read"
 	ScopeFileWrite          = "file:write"
 	ScopeCmdExec            = "cmd:exec"
@@ -304,7 +306,7 @@ func (s *Service) deleteDraftPSK(draftID string) {
 	s.mu.Unlock()
 }
 
-type cachedJavaPluginPayload struct {
+type cachedPluginPayload struct {
 	variantID string
 	payload   []byte
 }
@@ -312,10 +314,10 @@ type cachedJavaPluginPayload struct {
 type cachedPluginClient struct {
 	keyHash               string
 	ep                    string
-	javaPayloads          map[string]cachedJavaPluginPayload
+	javaPayloads          map[string]cachedPluginPayload
 	probedJavaContainer   string
 	probedJavaLayers      []string
-	dotnetPayloads        map[string]cachedJavaPluginPayload
+	dotnetPayloads        map[string]cachedPluginPayload
 	probedDotNetContainer string
 	probedDotNetLayers    []string
 }
@@ -564,19 +566,19 @@ func (s *Service) resolveBuiltinPluginArtifact(ctx context.Context, site *store.
 		cur = &cachedPluginClient{
 			keyHash:      kh,
 			ep:           site.Endpoint,
-			javaPayloads: make(map[string]cachedJavaPluginPayload),
+			javaPayloads: make(map[string]cachedPluginPayload),
 		}
 		s.pluginClients[site.ID] = cur
 	}
 	if cur.javaPayloads == nil {
-		cur.javaPayloads = make(map[string]cachedJavaPluginPayload)
+		cur.javaPayloads = make(map[string]cachedPluginPayload)
 	}
 	if existing, ok := cur.javaPayloads[pluginID]; ok && existing.variantID == variantID && len(existing.payload) > 0 {
 		out := append([]byte(nil), existing.payload...)
 		s.mu.Unlock()
 		return out, entry, pluginVer, variantID, nil
 	}
-	cur.javaPayloads[pluginID] = cachedJavaPluginPayload{
+	cur.javaPayloads[pluginID] = cachedPluginPayload{
 		variantID: variantID,
 		payload:   append([]byte(nil), renamed...),
 	}
@@ -611,19 +613,19 @@ func (s *Service) resolveJavaContainerVariantPayload(site *store.Site, keys enve
 		cur = &cachedPluginClient{
 			keyHash:      kh,
 			ep:           site.Endpoint,
-			javaPayloads: make(map[string]cachedJavaPluginPayload),
+			javaPayloads: make(map[string]cachedPluginPayload),
 		}
 		s.pluginClients[site.ID] = cur
 	}
 	if cur.javaPayloads == nil {
-		cur.javaPayloads = make(map[string]cachedJavaPluginPayload)
+		cur.javaPayloads = make(map[string]cachedPluginPayload)
 	}
 	if existing, ok := cur.javaPayloads[cacheSlotID]; ok && existing.variantID == variantID && len(existing.payload) > 0 {
 		out := append([]byte(nil), existing.payload...)
 		s.mu.Unlock()
 		return out, resolved.Spec.Entry, nil
 	}
-	cur.javaPayloads[cacheSlotID] = cachedJavaPluginPayload{
+	cur.javaPayloads[cacheSlotID] = cachedPluginPayload{
 		variantID: variantID,
 		payload:   append([]byte(nil), renamed...),
 	}
@@ -6328,12 +6330,9 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 				_, _ = pc.PluginUnload(reqCtx, auxID)
 			}
 		}
-		if pid == dotnetcontainer.PluginID || pid == "*" {
+		if pid == "*" {
 			for _, auxID := range dotnetcontainer.AllInternalPluginIDs {
-				auxResp, auxErr := pc.PluginUnload(reqCtx, auxID)
-				if auxErr == nil && auxResp != nil {
-					resp.Unloaded += auxResp.Unloaded
-				}
+				_, _ = pc.PluginUnload(reqCtx, auxID)
 			}
 		}
 		s.mu.Lock()
@@ -6351,11 +6350,6 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 					for _, auxID := range javacontainer.AllInternalPluginIDs {
 						delete(cached.javaPayloads, auxID)
 					}
-				}
-				if pid == dotnetcontainer.PluginID {
-					clear(cached.dotnetPayloads)
-					cached.probedDotNetContainer = ""
-					cached.probedDotNetLayers = nil
 				}
 			}
 		}

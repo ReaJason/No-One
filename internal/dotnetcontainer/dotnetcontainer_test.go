@@ -89,6 +89,22 @@ func TestNormalizeInspectAndRemoveRequests(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("endpoint route locator should be accepted: %v", err)
 	}
+	for _, bad := range []RemoveRequest{
+		{Type: "http_module\x00", ApplicationPath: "/", Name: "m"},
+		{Type: componentHTTPModule, ApplicationPath: "/", Scope: "module\n", Name: "m"},
+		{Type: componentHTTPModule, ApplicationPath: "/", Name: "bad\nname"},
+		{Type: componentMVCFilter, ApplicationPath: "/", ClassName: "Lab.\x7fFilter"},
+		{Type: componentHTTPHandler, ApplicationPath: "/", URLPattern: "/api/../secret"},
+		{Type: componentEndpoint, ApplicationPath: "/", RoutePattern: "api/noone?x=1"},
+		{Type: componentEndpoint, ApplicationPath: "/", RoutePattern: `api\noone`},
+	} {
+		if _, err := NormalizeRemoveRequest(bad); !hasContainerCode(err, "invalid_input") {
+			t.Fatalf("NormalizeRemoveRequest(%+v) error = %v, want invalid_input", bad, err)
+		}
+	}
+	if got := NormalizeRouteLocator(" /api/mutable "); got != "api/mutable" {
+		t.Fatalf("NormalizeRouteLocator = %q, want api/mutable", got)
+	}
 }
 
 func TestComponentContainerAndLayerMappings(t *testing.T) {

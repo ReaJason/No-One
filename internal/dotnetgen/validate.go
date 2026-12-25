@@ -42,6 +42,7 @@ func NormalizeOptions(in *hooks.DotNetOptions) (Options, error) {
 		Async:         in.Async,
 		URLPattern:    strings.TrimSpace(in.URLPattern),
 		RoutePattern:  strings.TrimSpace(in.RoutePattern),
+		ActionName:    strings.TrimSpace(in.ActionName),
 		Namespace:     strings.TrimSpace(in.Namespace),
 		ClassName:     strings.TrimSpace(in.ClassName),
 		AssemblyName:  strings.TrimSpace(in.AssemblyName),
@@ -80,11 +81,14 @@ func NormalizeOptions(in *hooks.DotNetOptions) (Options, error) {
 	if out.Async && out.Component != ComponentHTTPHandler {
 		return Options{}, newError("invalid_parameter", "async", "async is only supported by iis_aspnet/http_handler")
 	}
+	if out.ActionName != "" && out.Component != ComponentMVCController {
+		return Options{}, newError("invalid_parameter", "action_name", "action_name is only supported by mvc_controller")
+	}
 	if out.URLPattern != "" && !validPattern(out.URLPattern) {
 		return Options{}, newError("invalid_parameter", "url_pattern", "url_pattern must be a rooted HTTP path without control characters")
 	}
 	if out.RoutePattern != "" && !validRoutePattern(out.RoutePattern) {
-		return Options{}, newError("invalid_parameter", "route_pattern", "route_pattern must be a relative or rooted route without traversal or control characters")
+		return Options{}, newError("invalid_parameter", "route_pattern", "route_pattern must be a relative or rooted route without query, fragment, traversal, or control characters")
 	}
 	if out.RoutePattern == "" {
 		if out.Component == ComponentMVCRoute || out.Component == ComponentMVCController || out.Component == ComponentEndpoint {
@@ -92,9 +96,12 @@ func NormalizeOptions(in *hooks.DotNetOptions) (Options, error) {
 		}
 	}
 	if out.URLPattern == "" {
-		if out.RoutePattern != "" {
+		switch {
+		case out.RoutePattern != "":
 			out.URLPattern = "/" + strings.TrimPrefix(out.RoutePattern, "/")
-		} else {
+		case out.Component == ComponentVirtualPath:
+			out.URLPattern = "/api/noone.ashx"
+		default:
 			out.URLPattern = "/api/noone"
 		}
 	}
@@ -147,7 +154,7 @@ func validRoutePattern(pattern string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if strings.Contains(trimmed, "\\") {
+	if strings.ContainsAny(trimmed, "\\?#") {
 		return false
 	}
 	if slices.Contains(strings.Split(strings.TrimPrefix(trimmed, "/"), "/"), "..") {
@@ -195,6 +202,12 @@ func validateIdentifiers(out *Options) error {
 	}
 	if out.Component == ComponentMVCController {
 		out.ClassName = mvcControllerClassName(*out)
+		if out.ActionName == "" {
+			out.ActionName = "Invoke"
+		}
+		if !validIdentifier(out.ActionName) {
+			return newError("invalid_parameter", "action_name", "action_name must be a valid C# identifier")
+		}
 	}
 	if out.AssemblyName == "" {
 		out.AssemblyName = out.ClassName

@@ -27,6 +27,7 @@ type DotNetOptions struct {
 	URLPattern    string   `json:"url_pattern,omitempty"`
 	RoutePattern  string   `json:"route_pattern,omitempty"`
 	HTTPMethods   []string `json:"http_methods,omitempty"`
+	ActionName    string   `json:"action_name,omitempty"`
 	Namespace     string   `json:"namespace,omitempty"`
 	ClassName     string   `json:"class_name,omitempty"`
 	AssemblyName  string   `json:"assembly_name,omitempty"`

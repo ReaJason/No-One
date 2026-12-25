@@ -4157,6 +4157,7 @@ export const ZH_MESSAGES: Record<I18nKey, string> = {
   'gen.dotnet_version_fallback_hint': 'ASP.NET Core 8+ 模板仍使用 Core 宿主 API；此档位仅回退连接器资产与密码套件。',
   'gen.dotnet_url_pattern': 'URL 匹配路径',
   'gen.dotnet_route_pattern': '路由模式',
+  'gen.dotnet_action_name': '控制器动作名',
   'gen.dotnet_http_methods': 'HTTP 方法（逗号分隔）',
   'gen.dotnet_namespace': '命名空间',
   'gen.dotnet_class_name': '类名',

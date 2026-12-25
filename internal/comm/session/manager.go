@@ -1099,6 +1099,7 @@ func validatePreferredStreamMode(mode handshake.TransportMode) error {
 func (s *endpointSession) buildStreamCarrier(mode handshake.TransportMode, epID [envelope.EndpointIDSize]byte, caps *handshake.EndpointCapabilities, localMuxHello, policyPayload []byte) (carrier.StreamCarrier, error) {
 	s.mu.Lock()
 	cfg := s.cfg
+	cfg.PreferredSuites = append([]envelope.CipherSuite(nil), s.cfg.PreferredSuites...)
 	activeSuite := s.activeSuite
 	s.mu.Unlock()
 	cfg.EndpointID = epID
@@ -1208,13 +1209,14 @@ func (s *endpointSession) exchangeRawWithCarrier(ctx context.Context, mode, flag
 	activeMux := s.muxSess
 	epID := s.endpointID
 	suite := s.activeSuite
+	preferredSuites := append([]envelope.CipherSuite(nil), s.preferredSuites...)
 	s.mu.Unlock()
 	suiteLocked := envelope.ValidCipherSuite(suite)
 	candidates := []envelope.CipherSuite{suite}
 	if !suiteLocked && mode == envelope.ModeHandshake {
 		candidates = nil
 		seen := make(map[envelope.CipherSuite]bool, 4)
-		for _, candidate := range s.preferredSuites {
+		for _, candidate := range preferredSuites {
 			if envelope.ValidCipherSuite(candidate) && !seen[candidate] {
 				seen[candidate] = true
 				candidates = append(candidates, candidate)
@@ -1229,8 +1231,8 @@ func (s *endpointSession) exchangeRawWithCarrier(ctx context.Context, mode, flag
 		}
 		suite = candidates[0]
 	} else if !suiteLocked {
-		if len(s.preferredSuites) > 0 && envelope.ValidCipherSuite(s.preferredSuites[0]) {
-			suite = s.preferredSuites[0]
+		if len(preferredSuites) > 0 && envelope.ValidCipherSuite(preferredSuites[0]) {
+			suite = preferredSuites[0]
 		} else {
 			suite = envelope.DefaultCipherSuite
 		}

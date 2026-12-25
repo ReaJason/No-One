@@ -16,7 +16,7 @@ import {
 
 import { cn } from 'cn';
 
-import { api, classifyError, formatErrorHint } from '@/api';
+import { ApiError, api, classifyError, formatErrorHint } from '@/api';
 import { formatBytes } from '@/components/diagnostics/formatters';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
@@ -93,6 +93,7 @@ type ScriptArtifactItem = NonNullable<GeneratedScript['artifacts']>[number];
 interface Props {
   initialProfileId?: string | null;
   profileJumpNonce?: number;
+  draftConsumedNonce?: number;
   sessionSnapshot?: GeneratorSessionSnapshot | null;
   onSessionSnapshotChange?: (snapshot: GeneratorSessionSnapshot) => void;
   pairModalOpen?: boolean;
@@ -154,6 +155,7 @@ function decodeBase64ToHex(
 export const GeneratorView: React.FC<Props> = ({
   initialProfileId,
   profileJumpNonce = 0,
+  draftConsumedNonce = 0,
   sessionSnapshot,
   onSessionSnapshotChange,
   pairModalOpen = false,
@@ -233,6 +235,13 @@ export const GeneratorView: React.FC<Props> = ({
   const seqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const appliedJumpNonceRef = useRef(sessionSnapshot?.appliedProfileJumpNonce ?? 0);
+  const appliedDraftConsumedRef = useRef(draftConsumedNonce);
+
+  useEffect(() => {
+    if (draftConsumedNonce <= appliedDraftConsumedRef.current) return;
+    appliedDraftConsumedRef.current = draftConsumedNonce;
+    setDraftState(null);
+  }, [draftConsumedNonce]);
 
   const loadProfiles = useCallback(async () => {
     setProfilesLoading(true);
@@ -627,16 +636,34 @@ export const GeneratorView: React.FC<Props> = ({
           : { target_version: normalizeDotNetTargetVersion(activeBuiltin, dotnetTargetVersion) };
 
     try {
-      const res = await api.previewScript(
-        runtime,
-        isSuo5Tool ? undefined : activeDraftId,
-        ctrl.signal,
-        isAdvancedJava || isAdvancedDotNet ? undefined : activeBuiltin,
-        activeJavaOpts,
-        undefined,
-        isSuo5Tool ? undefined : selectedProfile?.id,
-        activeDotNetOpts
-      );
+      const requestPreview = (draftIdArg: string | undefined) =>
+        api.previewScript(
+          runtime,
+          draftIdArg,
+          ctrl.signal,
+          isAdvancedJava || isAdvancedDotNet ? undefined : activeBuiltin,
+          activeJavaOpts,
+          undefined,
+          isSuo5Tool ? undefined : selectedProfile?.id,
+          activeDotNetOpts
+        );
+      let res: Awaited<ReturnType<typeof requestPreview>>;
+      try {
+        res = await requestPreview(isSuo5Tool ? undefined : activeDraftId);
+      } catch (previewErr) {
+        if (
+          !isSuo5Tool &&
+          activeDraftId &&
+          previewErr instanceof ApiError &&
+          previewErr.status === 400 &&
+          /draft_id/i.test(previewErr.message)
+        ) {
+          setDraftState(null);
+          res = await requestPreview(undefined);
+        } else {
+          throw previewErr;
+        }
+      }
       if (seq !== seqRef.current) return;
       setScript(res.script);
       if (!isSuo5Tool && res.draft_id) {

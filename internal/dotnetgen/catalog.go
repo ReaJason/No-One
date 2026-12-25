@@ -64,13 +64,43 @@ func commonParameters() []ParameterDefinition {
 		{Name: "component", Type: "string", Required: true, Description: "Advanced connector component template."},
 		{Name: "target_version", Type: "string", Description: "Connector target version selected from the template version matrix."},
 		{Name: "url_pattern", Type: "string", Description: "Request path accepted by the generated component."},
-		{Name: "route_pattern", Type: "string", Description: "MVC or endpoint route pattern."},
+		{Name: "route_pattern", Type: "string", Description: "MVC or endpoint route pattern.", AppliesTo: []string{ComponentMVCRoute, ComponentMVCController, ComponentEndpoint}},
 		{Name: "http_methods", Type: "string[]", Description: "Accepted HTTP methods."},
+		{Name: "action_name", Type: "string", Default: "Invoke", Description: "Controller action method name.", AppliesTo: []string{ComponentMVCController}},
 		{Name: "namespace", Type: "string", Description: "Generated C# namespace."},
 		{Name: "class_name", Type: "string", Description: "Generated C# type name."},
 		{Name: "assembly_name", Type: "string", Description: "Generated assembly and project name."},
 		{Name: "async", Type: "boolean", Default: false, Description: "Use an asynchronous IIS handler adapter.", AppliesTo: []string{ComponentHTTPHandler}},
 	}
+}
+
+func templateUsesParameter(container, component, paramName string) bool {
+	switch paramName {
+	case "url_pattern":
+		if container == ContainerASPNETCore && (component == ComponentEndpoint || component == ComponentMVCController) {
+			return false
+		}
+		return true
+	case "route_pattern":
+		return component == ComponentMVCRoute || component == ComponentMVCController || component == ComponentEndpoint
+	case "action_name":
+		return component == ComponentMVCController
+	case "async":
+		return component == ComponentHTTPHandler
+	default:
+		return true
+	}
+}
+
+func templateParameters(container, component string) []ParameterDefinition {
+	all := commonParameters()
+	filtered := make([]ParameterDefinition, 0, len(all))
+	for _, param := range all {
+		if templateUsesParameter(container, component, param.Name) {
+			filtered = append(filtered, param)
+		}
+	}
+	return filtered
 }
 
 func templateArtifacts(container, component string) []string {
@@ -94,7 +124,7 @@ func templateDefinition(container, component, label, description string, version
 		Description:           description,
 		TargetVersions:        append([]TargetVersion(nil), versions...),
 		DefaultTargetVersion:  versions[0].Version,
-		Parameters:            commonParameters(),
+		Parameters:            templateParameters(container, component),
 		Artifacts:             templateArtifacts(container, component),
 		DeployGuideTemplate:   "Build the generated project offline, verify the connector SHA-256, merge the host registration fragment, and verify the NNEP/4.0 handshake.",
 		RollbackGuideTemplate: "Remove the generated registration fragment, unload or delete the generated assembly, and restore the prior component registration.",

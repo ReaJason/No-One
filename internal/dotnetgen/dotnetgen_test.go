@@ -36,7 +36,11 @@ func TestNormalizeOptionsRejectsInvalidCombinations(t *testing.T) {
 		{"unsupported component", hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerIIS, Component: ComponentMiddleware}, "unsupported_component"},
 		{"mvc net35", hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerIIS, Component: ComponentMVCRoute, TargetVersion: "net35"}, "unsupported_combination"},
 		{"async non handler", hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerIIS, Component: ComponentHTTPModule, Async: true}, "invalid_parameter"},
+		{"action non controller", hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerIIS, Component: ComponentHTTPModule, ActionName: "Execute"}, "invalid_parameter"},
+		{"invalid action identifier", hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerASPNETCore, Component: ComponentMVCController, ActionName: "123Invalid"}, "invalid_parameter"},
 		{"traversal url", hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerIIS, Component: ComponentHTTPHandler, URLPattern: "/api/../secret"}, "invalid_parameter"},
+		{"query in route", hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerASPNETCore, Component: ComponentEndpoint, RoutePattern: "/api/noone?x=1"}, "invalid_parameter"},
+		{"fragment in route", hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerIIS, Component: ComponentMVCRoute, TargetVersion: "net45", RoutePattern: "api/noone#frag"}, "invalid_parameter"},
 		{"invalid namespace", hooks.DotNetOptions{Mode: ModeAdvanced, Container: ContainerASPNETCore, Component: ComponentMiddleware, Namespace: "Lab..Web"}, "invalid_parameter"},
 	}
 	for _, tc := range cases {
@@ -150,6 +154,87 @@ func TestAsyncHandlerRegistersOnce(t *testing.T) {
 	component := artifactContent(result, "GeneratedComponent.cs")
 	if got := strings.Count(component, "Interlocked.Exchange"); got != 1 {
 		t.Fatalf("async handler Interlocked.Exchange count = %d, want 1", got)
+	}
+}
+
+func TestControllerActionNameVirtualPathDefaultAndStartupFilterGate(t *testing.T) {
+	iisCtrl, err := Generate(GenerateRequest{
+		PSKHex:         strings.Repeat("11", 32),
+		KeyTag:         "123456789abc",
+		SiteBaseIDHex:  strings.Repeat("22", 12),
+		TrafficProfile: traffic.DefaultTrafficProfile(),
+		Options: &hooks.DotNetOptions{
+			Mode:          ModeAdvanced,
+			Container:     ContainerIIS,
+			Component:     ComponentMVCController,
+			TargetVersion: hooks.DotNetTargetNet45,
+			ActionName:    "DispatchFrame",
+			ClassName:     "LabEntry",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Generate IIS controller: %v", err)
+	}
+	if !strings.Contains(artifactContent(iisCtrl, "GeneratedComponent.cs"), "public ActionResult DispatchFrame()") {
+		t.Fatalf("IIS controller missing custom action method:\n%s", artifactContent(iisCtrl, "GeneratedComponent.cs"))
+	}
+	if !strings.Contains(artifactContent(iisCtrl, "registration.fragment.cs"), `action = "DispatchFrame"`) {
+		t.Fatalf("IIS controller registration missing custom action:\n%s", artifactContent(iisCtrl, "registration.fragment.cs"))
+	}
+
+	coreCtrl, err := Generate(GenerateRequest{
+		PSKHex:         strings.Repeat("11", 32),
+		KeyTag:         "123456789abc",
+		SiteBaseIDHex:  strings.Repeat("22", 12),
+		TrafficProfile: traffic.DefaultTrafficProfile(),
+		Options: &hooks.DotNetOptions{
+			Mode:          ModeAdvanced,
+			Container:     ContainerASPNETCore,
+			Component:     ComponentMVCController,
+			TargetVersion: hooks.DotNetTargetNet8,
+			ActionName:    "HandleRpcAsync",
+			ClassName:     "LabCoreEntry",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Generate Core controller: %v", err)
+	}
+	if !strings.Contains(artifactContent(coreCtrl, "GeneratedComponent.cs"), "public async Task<IActionResult> HandleRpcAsync()") {
+		t.Fatalf("Core controller missing custom action method:\n%s", artifactContent(coreCtrl, "GeneratedComponent.cs"))
+	}
+
+	vppNorm, err := NormalizeOptions(&hooks.DotNetOptions{
+		Mode:      ModeAdvanced,
+		Container: ContainerIIS,
+		Component: ComponentVirtualPath,
+	})
+	if err != nil {
+		t.Fatalf("NormalizeOptions VPP: %v", err)
+	}
+	if vppNorm.URLPattern != "/api/noone.ashx" {
+		t.Fatalf("VPP default URLPattern = %q, want /api/noone.ashx", vppNorm.URLPattern)
+	}
+
+	startup, err := Generate(GenerateRequest{
+		PSKHex:         strings.Repeat("11", 32),
+		KeyTag:         "123456789abc",
+		SiteBaseIDHex:  strings.Repeat("22", 12),
+		TrafficProfile: traffic.DefaultTrafficProfile(),
+		Options: &hooks.DotNetOptions{
+			Mode:          ModeAdvanced,
+			Container:     ContainerASPNETCore,
+			Component:     ComponentStartupFilter,
+			TargetVersion: hooks.DotNetTargetNet8,
+			URLPattern:    "/api/startup-gate",
+			HTTPMethods:   []string{"POST"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Generate Core startup_filter: %v", err)
+	}
+	startupSrc := artifactContent(startup, "GeneratedComponent.cs")
+	if !strings.Contains(startupSrc, `StartsWithSegments("/api/startup-gate")`) || !strings.Contains(startupSrc, "Matches(context)") {
+		t.Fatalf("startup_filter missing URL/method gate:\n%s", startupSrc)
 	}
 }
 

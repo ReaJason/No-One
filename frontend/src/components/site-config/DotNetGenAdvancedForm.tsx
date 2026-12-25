@@ -20,6 +20,7 @@ import type {
   DotNetGenMode,
   DotNetGenOptions,
   DotNetGenTargetVersion,
+  DotNetGenTemplateDefinition,
 } from '@/types';
 
 export function defaultDotNetOptions(mode: DotNetGenMode = 'builtin'): DotNetGenOptions {
@@ -38,25 +39,40 @@ export function defaultDotNetOptions(mode: DotNetGenMode = 'builtin'): DotNetGen
   };
 }
 
-function supportsAsync(component: DotNetComponent | undefined): boolean {
-  return component === 'http_handler';
-}
-
-function usesURLPattern(component: DotNetComponent | undefined): boolean {
-  return (
-    component === 'http_module' ||
-    component === 'http_handler' ||
-    component === 'virtual_path_provider' ||
-    component === 'middleware'
-  );
-}
-
-function usesRoutePattern(component: DotNetComponent | undefined): boolean {
-  return component === 'mvc_route' || component === 'mvc_controller' || component === 'endpoint';
-}
-
-function usesHTTPMethods(component: DotNetComponent | undefined): boolean {
-  return component !== 'virtual_path_provider' && component !== 'startup_filter';
+function templateSupportsParameter(
+  template: DotNetGenTemplateDefinition | null,
+  paramName: string,
+  container?: DotNetContainer,
+  component?: DotNetComponent
+): boolean {
+  if (template && template.parameters.length > 0) {
+    return template.parameters.some(
+      (param) =>
+        param.name === paramName &&
+        (!param.applies_to ||
+          param.applies_to.length === 0 ||
+          param.applies_to.includes(template.component))
+    );
+  }
+  switch (paramName) {
+    case 'async':
+      return component === 'http_handler';
+    case 'action_name':
+      return component === 'mvc_controller';
+    case 'route_pattern':
+      return (
+        component === 'mvc_route' || component === 'mvc_controller' || component === 'endpoint'
+      );
+    case 'url_pattern':
+      return !(
+        container === 'aspnet_core' &&
+        (component === 'endpoint' || component === 'mvc_controller')
+      );
+    case 'http_methods':
+      return true;
+    default:
+      return true;
+  }
 }
 
 function parseHTTPMethods(value: string): string[] {
@@ -178,38 +194,72 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
   ]);
 
   const updateField = (
-    field: 'namespace' | 'class_name' | 'assembly_name' | 'url_pattern' | 'route_pattern',
+    field:
+      | 'namespace'
+      | 'class_name'
+      | 'assembly_name'
+      | 'url_pattern'
+      | 'route_pattern'
+      | 'action_name',
     value: string
   ) => {
-    onChangeOpts((previous) => ({ ...previous, [field]: value }));
+    onChangeOpts((previous) => {
+      const next = { ...previous, [field]: value };
+      if (field === 'action_name' && !value.trim()) {
+        delete next.action_name;
+      }
+      return next;
+    });
   };
 
   const changeContainer = (container: DotNetContainer) => {
     const nextContainer = catalog?.containers.find((item) => item.id === container);
-    const template = nextContainer?.components[0];
+    const template = nextContainer?.components[0] || null;
     const version =
       template?.target_versions.find((item) => item.default) || template?.target_versions[0];
-    onChangeOpts((previous) => ({
-      ...previous,
-      mode: 'advanced',
-      container,
-      component: template?.component || previous.component,
-      target_version: version?.version || previous.target_version,
-      async: false,
-    }));
+    onChangeOpts((previous) => {
+      const next: DotNetGenOptions = {
+        ...previous,
+        mode: 'advanced',
+        container,
+        component: template?.component || previous.component,
+        target_version: version?.version || previous.target_version,
+        async: false,
+      };
+      if (
+        !templateSupportsParameter(
+          template,
+          'action_name',
+          container,
+          template?.component || previous.component
+        )
+      ) {
+        delete next.action_name;
+      }
+      return next;
+    });
   };
 
   const changeComponent = (component: DotNetComponent) => {
-    const template = selectedContainer?.components.find((item) => item.component === component);
+    const template =
+      selectedContainer?.components.find((item) => item.component === component) || null;
     const version =
       template?.target_versions.find((item) => item.default) || template?.target_versions[0];
-    onChangeOpts((previous) => ({
-      ...previous,
-      mode: 'advanced',
-      component,
-      target_version: version?.version || previous.target_version,
-      async: supportsAsync(component) ? previous.async : false,
-    }));
+    onChangeOpts((previous) => {
+      const next: DotNetGenOptions = {
+        ...previous,
+        mode: 'advanced',
+        component,
+        target_version: version?.version || previous.target_version,
+        async: templateSupportsParameter(template, 'async', dotnetOpts.container, component)
+          ? previous.async
+          : false,
+      };
+      if (!templateSupportsParameter(template, 'action_name', dotnetOpts.container, component)) {
+        delete next.action_name;
+      }
+      return next;
+    });
   };
 
   const versionLabel = (version: DotNetGenTargetVersion): string => {
@@ -380,7 +430,12 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
               )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                {usesURLPattern(dotnetOpts.component) && (
+                {templateSupportsParameter(
+                  selectedTemplate,
+                  'url_pattern',
+                  dotnetOpts.container,
+                  dotnetOpts.component
+                ) && (
                   <Field>
                     <FieldLabel htmlFor="dotnetgen-url-pattern">
                       {t('gen.dotnet_url_pattern')}
@@ -395,7 +450,12 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
                     />
                   </Field>
                 )}
-                {usesRoutePattern(dotnetOpts.component) && (
+                {templateSupportsParameter(
+                  selectedTemplate,
+                  'route_pattern',
+                  dotnetOpts.container,
+                  dotnetOpts.component
+                ) && (
                   <Field>
                     <FieldLabel htmlFor="dotnetgen-route-pattern">
                       {t('gen.dotnet_route_pattern')}
@@ -410,7 +470,12 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
                     />
                   </Field>
                 )}
-                {usesHTTPMethods(dotnetOpts.component) && (
+                {templateSupportsParameter(
+                  selectedTemplate,
+                  'http_methods',
+                  dotnetOpts.container,
+                  dotnetOpts.component
+                ) && (
                   <Field>
                     <FieldLabel htmlFor="dotnetgen-http-methods">
                       {t('gen.dotnet_http_methods')}
@@ -427,6 +492,26 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
                           http_methods: parseHTTPMethods(event.target.value),
                         }))
                       }
+                    />
+                  </Field>
+                )}
+                {templateSupportsParameter(
+                  selectedTemplate,
+                  'action_name',
+                  dotnetOpts.container,
+                  dotnetOpts.component
+                ) && (
+                  <Field>
+                    <FieldLabel htmlFor="dotnetgen-action-name">
+                      {t('gen.dotnet_action_name')}
+                    </FieldLabel>
+                    <Input
+                      id="dotnetgen-action-name"
+                      size="sm"
+                      className="font-mono text-xs"
+                      data-testid="dotnetgen-action-name"
+                      value={dotnetOpts.action_name || ''}
+                      onChange={(event) => updateField('action_name', event.target.value)}
                     />
                   </Field>
                 )}
@@ -469,7 +554,12 @@ export const DotNetGenAdvancedForm: React.FC<Props> = ({
                 </Field>
               </div>
 
-              {supportsAsync(dotnetOpts.component) && (
+              {templateSupportsParameter(
+                selectedTemplate,
+                'async',
+                dotnetOpts.container,
+                dotnetOpts.component
+              ) && (
                 <div className="flex items-center gap-2">
                   <Checkbox
                     id="dotnetgen-async"

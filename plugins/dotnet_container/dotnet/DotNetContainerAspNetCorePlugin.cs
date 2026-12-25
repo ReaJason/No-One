@@ -73,6 +73,7 @@ public sealed class DotNetContainerAspNetCorePlugin
         List<DotNetContainerCandidate> candidates = new List<DotNetContainerCandidate>();
         List<EndpointSourceState> endpointSources = new List<EndpointSourceState>();
         AddRuntimeRegistrations(candidates, endpointSources, hostHook, applicationPath);
+        AddHostStartupFilters(candidates, hostHook, applicationPath);
         AddHostEndpointSources(endpointSources, hostHook);
         for (int i = 0; i < endpointSources.Count; i++)
             AddEndpointComponents(candidates, endpointSources[i], applicationPath);
@@ -92,7 +93,8 @@ public sealed class DotNetContainerAspNetCorePlugin
             if (component == null || DotNetContainerSupport.Disabled(component)) continue;
             if (DotNetContainerSupport.IsEndpointDataSource(component))
             {
-                AddUniqueSource(endpointSources, component, true, registrations[i].ActiveEndpoint);
+                bool mutable = HasEndpointRemoveMethod(component);
+                AddUniqueSource(endpointSources, component, !mutable, registrations[i].ActiveEndpoint);
                 continue;
             }
             Dictionary<string, object> entry = DotNetContainerSupport.MakeRegistrationComponent(
@@ -106,6 +108,68 @@ public sealed class DotNetContainerAspNetCorePlugin
             string type = DotNetContainerSupport.ComponentString(entry, "type");
             if (!DotNetContainerRuntime.Contains(AcceptedTypes, type)) continue;
             candidates.Add(DotNetContainerSupport.Candidate(entry, component, registrations[i]));
+        }
+    }
+
+    private static void AddHostStartupFilters(
+        List<DotNetContainerCandidate> candidates,
+        object hostHook,
+        string applicationPath)
+    {
+        object services;
+        DotNetContainerSupport.HostContext(hostHook, out services);
+        if (services == null) return;
+        Type filterInterface = DotNetContainerSupport.ResolveType("Microsoft.AspNetCore.Hosting.IStartupFilter");
+        if (filterInterface == null) return;
+        IEnumerable filters = null;
+        try
+        {
+            Type enumerableType = typeof(IEnumerable<>).MakeGenericType(new Type[] { filterInterface });
+            filters = DotNetContainerSupport.ResolveService(services, enumerableType) as IEnumerable;
+        }
+        catch { return; }
+        if (filters == null) return;
+        int order = candidates.Count;
+        foreach (object filter in filters)
+        {
+            if (filter == null || DotNetContainerSupport.Disabled(filter)) continue;
+            bool alreadyListed = false;
+            Type filterType = filter.GetType();
+            string className = filterType.FullName ?? filterType.Name;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                if (object.ReferenceEquals(candidates[i].Source, filter))
+                {
+                    alreadyListed = true;
+                    break;
+                }
+                if (string.Equals(DotNetContainerSupport.ComponentString(candidates[i].Entry, "type"), "startup_filter", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(DotNetContainerSupport.ComponentString(candidates[i].Entry, "class_name"), className, StringComparison.Ordinal))
+                {
+                    alreadyListed = true;
+                    break;
+                }
+            }
+            if (alreadyListed) continue;
+            string name = DotNetContainerSupport.MemberString(filter, "DisplayName", "Name");
+            if (name.Length == 0) name = filterType.Name;
+            string route = DotNetContainerSupport.MemberString(filter, "RoutePattern", "URLPattern");
+            Dictionary<string, object> entry = DotNetContainerSupport.MakeComponent(
+                "startup_filter",
+                applicationPath,
+                "startup",
+                name,
+                className,
+                filterType.Assembly,
+                true,
+                true,
+                order++,
+                route,
+                route,
+                DotNetContainerSupport.MemberStringList(filter, "HTTPMethods"),
+                "readonly",
+                false);
+            candidates.Add(DotNetContainerSupport.Candidate(entry, null, null));
         }
     }
 
@@ -191,25 +255,8 @@ public sealed class DotNetContainerAspNetCorePlugin
 
     private static List<object> EndpointMethods(object endpoint)
     {
-        List<object> methods = new List<object>();
-        IEnumerable metadata = DotNetContainerSupport.GetMember(endpoint, "Metadata") as IEnumerable;
-        if (metadata == null) return methods;
-        foreach (object item in metadata)
-        {
-            if (item == null) continue;
-            string typeName = item.GetType().FullName ?? "";
-            if (!string.Equals(typeName, "Microsoft.AspNetCore.Routing.HttpMethodMetadata", StringComparison.Ordinal))
-                continue;
-            IEnumerable values = DotNetContainerSupport.GetMember(item, "HttpMethods") as IEnumerable;
-            if (values == null) continue;
-            foreach (object value in values)
-            {
-                if (value == null) continue;
-                string text = Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
-                if (text.Length > 0 && !DotNetContainerSupport.ContainsString(methods, text)) methods.Add(text);
-            }
-        }
-        return methods;
+        return DotNetContainerSupport.ExtractHttpMethodsFromMetadata(
+            DotNetContainerSupport.GetMember(endpoint, "Metadata") as IEnumerable);
     }
 
     private static bool HasEndpointRemoveMethod(object source)
@@ -231,8 +278,12 @@ public sealed class DotNetContainerAspNetCorePlugin
         object source = reference.Collection;
         string name = DotNetContainerSupport.ComponentString(entry, "name");
         string route = DotNetContainerSupport.ComponentString(entry, "route_pattern");
+        string normalizedRoute = DotNetContainerSupport.NormalizeRouteLocator(route);
         if (name.Length > 0 && InvokeStringMethod(source, "Remove", name)) return true;
         if (route.Length > 0 && InvokeStringMethod(source, "RemoveByPattern", route)) return true;
+        if (normalizedRoute.Length > 0
+            && !string.Equals(normalizedRoute, route, StringComparison.Ordinal)
+            && InvokeStringMethod(source, "RemoveByPattern", normalizedRoute)) return true;
         return false;
     }
 

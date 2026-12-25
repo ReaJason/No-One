@@ -417,9 +417,17 @@ NoOneAspNetHandler.RegisterManagedContainerComponent(route);
 	)
 }
 
+func controllerActionName(opts Options) string {
+	if opts.ActionName != "" {
+		return opts.ActionName
+	}
+	return "Invoke"
+}
+
 func renderFrameworkController(opts Options) string {
 	methods := normalizedMethods(opts.HTTPMethods)
 	className := componentClassName(opts)
+	actionName := controllerActionName(opts)
 	return applyTemplate(`using System;
 using System.Web.Mvc;
 
@@ -433,7 +441,7 @@ public string ClassName { get { return GetType().FullName; } }
 public string URLPattern { get { return __URL__; } }
 public string RoutePattern { get { return __ROUTE__; } }
 public string[] HTTPMethods { get { return __METHODS_ARRAY__; } }
-public ActionResult Invoke()
+public ActionResult __ACTION__()
 {
 System.Web.HttpContext context = System.Web.HttpContext.Current;
 if (context == null && base.HttpContext != null && base.HttpContext.ApplicationInstance != null)
@@ -453,6 +461,7 @@ return context.Request.Path.StartsWith(__URL__, StringComparison.OrdinalIgnoreCa
 `,
 		"__NAMESPACE__", opts.Namespace,
 		"__CLASS__", className,
+		"__ACTION__", actionName,
 		"__DISPLAY__", hooks.QuoteDoubleString(className),
 		"__URL__", hooks.QuoteDoubleString(opts.URLPattern),
 		"__ROUTE__", hooks.QuoteDoubleString(opts.RoutePattern),
@@ -791,6 +800,7 @@ previous.Dispose();
 
 func renderCoreController(opts Options) string {
 	className := componentClassName(opts)
+	actionName := controllerActionName(opts)
 	methods := normalizedMethods(opts.HTTPMethods)
 	quotedMethods := make([]string, 0, len(methods))
 	for _, method := range methods {
@@ -812,7 +822,7 @@ public string ClassName { get { return GetType().FullName; } }
 public string RoutePattern { get { return __ROUTE__; } }
 public string[] HTTPMethods { get { return __METHODS_ARRAY__; } }
 [AcceptVerbs(__ACCEPT_METHODS__)]
-public async Task<IActionResult> InvokeAsync()
+public async Task<IActionResult> __ACTION__()
 {
 await global::NoOne.Management.NoOneManagementExtensions.HandleAsync(HttpContext, () => Task.CompletedTask);
 return new EmptyResult();
@@ -822,6 +832,7 @@ return new EmptyResult();
 `,
 		"__NAMESPACE__", opts.Namespace,
 		"__CLASS__", className,
+		"__ACTION__", actionName,
 		"__DISPLAY__", hooks.QuoteDoubleString(className),
 		"__ROUTE__", hooks.QuoteDoubleString(opts.RoutePattern),
 		"__METHODS_ARRAY__", csharpStringArray(methods),
@@ -896,6 +907,7 @@ func coreMethodChecks(methods []string) string {
 }
 
 func renderCoreStartupFilter(opts Options) string {
+	methods := normalizedMethods(opts.HTTPMethods)
 	return applyTemplate(`using System;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
@@ -912,6 +924,8 @@ global::NoOne.Management.NoOneManagementExtensions.RegisterManagedContainerCompo
 }
 public string DisplayName { get { return __DISPLAY__; } }
 public string ClassName { get { return GetType().FullName; } }
+public string RoutePattern { get { return __URL__; } }
+public string[] HTTPMethods { get { return __METHODS_ARRAY__; } }
 public string RemovalMode { get { return "readonly"; } }
 public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
 {
@@ -919,10 +933,18 @@ return app =>
 {
 app.Use(delegate(RequestDelegate nextDelegate)
 {
-return context => global::NoOne.Management.NoOneManagementExtensions.HandleAsync(context, () => nextDelegate(context));
+return context => Matches(context)
+? global::NoOne.Management.NoOneManagementExtensions.HandleAsync(context, () => nextDelegate(context))
+: nextDelegate(context);
 });
 next(app);
 };
+}
+private bool Matches(HttpContext context)
+{
+if (!context.Request.Path.StartsWithSegments(__URL__)) return false;
+__METHOD_CHECKS__
+return true;
 }
 }
 }
@@ -930,6 +952,9 @@ next(app);
 		"__NAMESPACE__", opts.Namespace,
 		"__CLASS__", opts.ClassName,
 		"__DISPLAY__", hooks.QuoteDoubleString(opts.ClassName),
+		"__URL__", hooks.QuoteDoubleString(opts.URLPattern),
+		"__METHODS_ARRAY__", csharpStringArray(methods),
+		"__METHOD_CHECKS__", coreMethodChecks(methods),
 	)
 }
 
@@ -1034,7 +1059,7 @@ func renderRegistration(opts Options) (filename, contentType, content string) {
 		content = "// Add before the catch-all MVC route in Global.asax.cs.\n" + typeName + ".Register(RouteTable.Routes);\n"
 	case ComponentMVCController:
 		controllerName := strings.TrimSuffix(componentClassName(opts), "Controller")
-		content = "// Register the controller route in Global.asax.cs.\nRouteTable.Routes.MapRoute(\"" + opts.ClassName + "\", \"" + strings.TrimPrefix(opts.RoutePattern, "/") + "\", new { controller = \"" + controllerName + "\", action = \"Invoke\" });\n"
+		content = "// Register the controller route in Global.asax.cs.\nRouteTable.Routes.MapRoute(\"" + opts.ClassName + "\", \"" + strings.TrimPrefix(opts.RoutePattern, "/") + "\", new { controller = \"" + controllerName + "\", action = \"" + controllerActionName(opts) + "\" });\n"
 	case ComponentMVCFilter:
 		content = "// Add the mutable filter to GlobalFilters.\nGlobalFilters.Filters.Add(new " + typeName + "());\n"
 	case ComponentVirtualPath:

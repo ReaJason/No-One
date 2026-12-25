@@ -343,6 +343,9 @@ func newProxiedCarrierHarness(t *testing.T, name string, ws, duplex bool) *carri
 	if _, err := proxiedSession.Handshake(context.Background()); err != nil {
 		t.Fatalf("warmup Handshake %s: %v", name, err)
 	}
+	// Allow HTTPDuplex uplink POST goroutine to finish closing its response body
+	// and return the keep-alive TCP socket to http.Transport's idle pool.
+	time.Sleep(25 * time.Millisecond)
 
 	// Verify steady-state active mux Handshake (CheckConnection) opens 0 new TCP connections.
 	beforeCheck := proxy.Snapshot()

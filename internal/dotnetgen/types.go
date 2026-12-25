@@ -121,6 +121,7 @@ type Options struct {
 	URLPattern    string
 	RoutePattern  string
 	HTTPMethods   []string
+	ActionName    string
 	Namespace     string
 	ClassName     string
 	AssemblyName  string

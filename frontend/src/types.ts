@@ -85,6 +85,7 @@ export interface DotNetGenOptions {
   url_pattern?: string;
   route_pattern?: string;
   http_methods?: string[];
+  action_name?: string;
   namespace?: string;
   class_name?: string;
   assembly_name?: string;

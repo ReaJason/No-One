@@ -396,6 +396,7 @@ function MainControlWindow({
   >(undefined);
   const [generatorProfileId, setGeneratorProfileId] = useState<string | null>(null);
   const [generatorProfileJumpNonce, setGeneratorProfileJumpNonce] = useState(0);
+  const [generatorDraftConsumedNonce, setGeneratorDraftConsumedNonce] = useState(0);
   const [generatorSession, setGeneratorSession] = useState<GeneratorSessionSnapshot | null>(null);
   const [pairModalOpen, setPairModalOpen] = useState(false);
   const [pairModalDefaults, setPairModalDefaults] = useState<{
@@ -1325,6 +1326,7 @@ function MainControlWindow({
                     <GeneratorView
                       initialProfileId={generatorProfileId}
                       profileJumpNonce={generatorProfileJumpNonce}
+                      draftConsumedNonce={generatorDraftConsumedNonce}
                       sessionSnapshot={generatorSession}
                       onSessionSnapshotChange={setGeneratorSession}
                       pairModalOpen={pairModalOpen}
@@ -1406,6 +1408,8 @@ function MainControlWindow({
           switchHubTab('settings');
         }}
         onCreated={async (created, { enterAfter }) => {
+          setGeneratorSession((prev) => (prev ? { ...prev, draftState: null } : prev));
+          setGeneratorDraftConsumedNonce((n) => n + 1);
           await refreshAll(created.id);
           if (enterAfter) {
             await handleEnterSite(created);

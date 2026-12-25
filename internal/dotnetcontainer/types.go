@@ -162,15 +162,44 @@ type RemoveRequest struct {
 	Force           bool   `json:"force,omitempty"`
 }
 
+func hasControlCharacter(raw string) bool {
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validatePatternLocator(field, raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if hasControlCharacter(raw) {
+		return &Error{Code: "invalid_input", Message: field + " contains a control character"}
+	}
+	if strings.ContainsAny(raw, "\\?#") {
+		return &Error{Code: "invalid_input", Message: field + " must not contain query, fragment, or backslash"}
+	}
+	for part := range strings.SplitSeq(strings.TrimPrefix(raw, "/"), "/") {
+		if part == ".." {
+			return &Error{Code: "invalid_input", Message: field + " must not contain path traversal segments"}
+		}
+	}
+	return nil
+}
+
+func NormalizeRouteLocator(raw string) string {
+	return strings.TrimPrefix(strings.TrimSpace(raw), "/")
+}
+
 func NormalizeApplicationPath(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "/", nil
 	}
-	for _, r := range trimmed {
-		if r < 0x20 || r == 0x7f {
-			return "", &Error{Code: "invalid_input", Message: "application_path contains a control character"}
-		}
+	if hasControlCharacter(trimmed) {
+		return "", &Error{Code: "invalid_input", Message: "application_path contains a control character"}
 	}
 	if strings.ContainsAny(trimmed, "\\?#") {
 		return "", &Error{Code: "invalid_input", Message: "application_path must be a URL path without query, fragment, or backslash"}
@@ -231,6 +260,9 @@ func NormalizeInspectRequest(req InspectRequest) (InspectRequest, error) {
 }
 
 func NormalizeRemoveRequest(req RemoveRequest) (RemoveRequest, error) {
+	if hasControlCharacter(req.Type) {
+		return req, &Error{Code: "invalid_input", Message: "type contains a control character"}
+	}
 	req.Type = normalizeToken(req.Type)
 	if !slices.Contains(SupportedComponentTypes, req.Type) {
 		return req, &Error{
@@ -243,6 +275,9 @@ func NormalizeRemoveRequest(req RemoveRequest) (RemoveRequest, error) {
 		return req, err
 	}
 	req.ApplicationPath = appPath
+	if hasControlCharacter(req.Scope) {
+		return req, &Error{Code: "invalid_input", Message: "scope contains a control character"}
+	}
 	req.Scope = normalizeToken(req.Scope)
 	if req.Scope != "" && !slices.Contains(validScopes(), req.Scope) {
 		return req, &Error{
@@ -250,10 +285,22 @@ func NormalizeRemoveRequest(req RemoveRequest) (RemoveRequest, error) {
 			Message: fmt.Sprintf("unsupported scope %q", req.Scope),
 		}
 	}
+	if hasControlCharacter(req.Name) {
+		return req, &Error{Code: "invalid_input", Message: "name contains a control character"}
+	}
+	if hasControlCharacter(req.ClassName) {
+		return req, &Error{Code: "invalid_input", Message: "class_name contains a control character"}
+	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.ClassName = strings.TrimSpace(req.ClassName)
 	req.URLPattern = strings.TrimSpace(req.URLPattern)
 	req.RoutePattern = strings.TrimSpace(req.RoutePattern)
+	if err := validatePatternLocator("url_pattern", req.URLPattern); err != nil {
+		return req, err
+	}
+	if err := validatePatternLocator("route_pattern", req.RoutePattern); err != nil {
+		return req, err
+	}
 	if missingRequiredLocator(req) {
 		return req, &Error{Code: "invalid_input", Message: requiredLocatorMessage(req.Type)}
 	}

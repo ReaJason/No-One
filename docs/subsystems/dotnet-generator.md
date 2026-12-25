@@ -43,6 +43,7 @@ ASP.NET Core 模板源码始终面向 ASP.NET Core 8+ 宿主 API。`net8` 档位
 | `url_pattern` | 请求 URL 匹配路径 |
 | `route_pattern` | MVC 路由或端点路由模式 |
 | `http_methods` | 允许的 HTTP 方法数组 |
+| `action_name` | `mvc_controller` 控制器动作方法名（默认 `Invoke`） |
 | `namespace` | 生成 C# 命名空间 |
 | `class_name` | 生成类型名 |
 | `assembly_name` | 生成项目与程序集名 |

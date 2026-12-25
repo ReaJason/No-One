@@ -273,6 +273,13 @@ test('advanced .NET generator and live container management end to end', async (
     );
     await page.getByTestId('dotnetgen-target-version-select').selectOption('net8');
 
+    await page.getByTestId('dotnetgen-component-select').selectOption('mvc_controller');
+    await expect(page.getByTestId('dotnetgen-action-name')).toBeVisible();
+    await expect(page.getByTestId('dotnetgen-route-pattern')).toBeVisible();
+    await page.getByTestId('dotnetgen-component-select').selectOption('mvc_filter');
+    await expect(page.getByTestId('dotnetgen-url-pattern')).toBeVisible();
+    await page.getByTestId('dotnetgen-component-select').selectOption('middleware');
+
     await page.getByTestId('dotnetgen-url-pattern').fill(HOST_ENDPOINT_PATH);
     await page.getByTestId('dotnetgen-http-methods').fill('POST');
     await page.getByTestId('dotnetgen-namespace').fill(HOST_NAMESPACE);
@@ -418,6 +425,20 @@ test('advanced .NET generator and live container management end to end', async (
     expect(createSiteRequest.endpoint).toBe(`${host.baseURL}${HOST_ENDPOINT_PATH}`);
     const siteId = (await createSiteResponse.json()).site.id as string;
     await expect(page.getByTestId('create-site-modal')).toHaveCount(0);
+
+    // Regression check: after pairing consumes draft_id, generating again must mint a fresh draft_id instead of 400
+    const secondPreviewPromise = page.waitForResponse(
+      (response) =>
+        response.url().endsWith('/api/scripts/preview') &&
+        response.request().method() === 'POST'
+    );
+    await page.getByTestId('dotnetgen-generate-btn').click();
+    const secondPreviewResponse = await secondPreviewPromise;
+    expect(secondPreviewResponse.ok()).toBeTruthy();
+    const secondPreview = (await secondPreviewResponse.json()) as ScriptPreviewPayload;
+    expect(secondPreview.draft_id).toBeTruthy();
+    expect(secondPreview.draft_id).not.toBe(preview.draft_id);
+
     await sitePage.waitForLoadState('domcontentloaded');
     await expect(sitePage).toHaveURL(new RegExp(`/sites/${siteId}$`));
     await expect(sitePage.getByTestId('site-window-name')).toHaveText(siteName);

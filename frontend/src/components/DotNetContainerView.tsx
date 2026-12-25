@@ -4,7 +4,6 @@ import {
   Alert02Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
-  Copy01Icon,
   Database01Icon,
   Delete02Icon,
   RefreshIcon,
@@ -13,6 +12,11 @@ import {
 import { cn } from 'cn';
 
 import { ApiError, api, classifyError, type AppError } from '@/api';
+import {
+  ContainerDetailList,
+  ContainerDetailRow,
+  useVirtualContainerTable,
+} from '@/components/container/ContainerInspectorShared';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
@@ -179,50 +183,7 @@ function ContextDetailsStrip({
   );
 }
 
-function DetailRow({
-  label,
-  value,
-  onCopy,
-  copyLabel,
-}: {
-  label: string;
-  value: string;
-  onCopy?: () => void;
-  copyLabel?: string;
-}) {
-  return (
-    <div className="flex flex-col gap-1 border-b border-border/60 pb-2">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground">{label}</span>
-        {onCopy && (
-          <Button size="icon-sm" variant="ghost" aria-label={copyLabel} onClick={onCopy}>
-            <HugeiconsIcon icon={Copy01Icon} strokeWidth={2} className="size-3" />
-          </Button>
-        )}
-      </div>
-      <span className="break-all font-mono text-xs text-foreground select-text">{value}</span>
-    </div>
-  );
-}
-
-function DetailList({ label, items }: { label: string; items: readonly string[] }) {
-  return (
-    <div className="flex flex-col gap-1 border-b border-border/60 pb-2">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <div className="flex flex-wrap gap-1">
-        {items.map((item) => (
-          <Badge
-            key={item}
-            variant="outline"
-            className="h-auto min-h-5 max-w-full py-1 font-mono text-xs break-all whitespace-normal select-text"
-          >
-            {item}
-          </Badge>
-        ))}
-      </div>
-    </div>
-  );
-}
+const getDotNetComponentId = (component: DotNetContainerComponent): string => component.id;
 
 const DotNetContainerTableRow = memo(function DotNetContainerTableRow({
   component,
@@ -632,6 +593,16 @@ export function DotNetContainerView({
     () => filterDotNetContainerComponents(components, typeFilter, suspiciousOnly, searchTrimmed),
     [components, searchTrimmed, suspiciousOnly, typeFilter]
   );
+  const {
+    setViewportEl: handleTableViewportRef,
+    tbodyRef,
+    virtualLayout,
+    renderedItems: renderedComponents,
+  } = useVirtualContainerTable({
+    items: filteredComponents,
+    getItemId: getDotNetComponentId,
+    rowDataAttr: 'data-component-id',
+  });
   const visibleTypes = useMemo(
     () => buildVisibleDotNetComponentTypes(snapshot, typeFilter),
     [snapshot, typeFilter]
@@ -906,6 +877,7 @@ export function DotNetContainerView({
             <ScrollArea
               orientation="both"
               className="min-h-0 flex-1"
+              viewportRef={handleTableViewportRef}
               viewportClassName="pr-4 pb-4"
               viewportProps={{ 'data-testid': 'dotnet-container-table-scroll' }}
             >
@@ -926,8 +898,13 @@ export function DotNetContainerView({
                     <TableHead align="end">{t('dc.col_actions')}</TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableBody>
-                  {filteredComponents.map((component) => (
+                <TableBody ref={tbodyRef}>
+                  {virtualLayout.topSpacerHeight > 0 && (
+                    <tr aria-hidden="true" style={{ height: `${virtualLayout.topSpacerHeight}px` }}>
+                      <td colSpan={5} className="border-0 p-0" />
+                    </tr>
+                  )}
+                  {renderedComponents.map((component) => (
                     <DotNetContainerTableRow
                       key={component.id}
                       component={component}
@@ -938,6 +915,14 @@ export function DotNetContainerView({
                       onRequestRemove={handleRequestRemove}
                     />
                   ))}
+                  {virtualLayout.bottomSpacerHeight > 0 && (
+                    <tr
+                      aria-hidden="true"
+                      style={{ height: `${virtualLayout.bottomSpacerHeight}px` }}
+                    >
+                      <td colSpan={5} className="border-0 p-0" />
+                    </tr>
+                  )}
                 </TableBody>
               </Table>
             </ScrollArea>
@@ -980,7 +965,7 @@ export function DotNetContainerView({
                   <Badge variant="secondary">{t('dc.active_endpoint')}</Badge>
                 )}
               </div>
-              <DetailRow
+              <ContainerDetailRow
                 label={t('dc.detail_display_name')}
                 value={selectedComponent.name || t('dc.detail_none')}
                 onCopy={
@@ -988,7 +973,7 @@ export function DotNetContainerView({
                 }
                 copyLabel={t('dc.copy')}
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('dc.detail_class_name')}
                 value={selectedComponent.class_name || t('dc.detail_none')}
                 onCopy={
@@ -998,7 +983,7 @@ export function DotNetContainerView({
                 }
                 copyLabel={t('dc.copy')}
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('dc.detail_assembly_name')}
                 value={selectedComponent.assembly_name || t('dc.detail_none')}
                 onCopy={
@@ -1008,7 +993,7 @@ export function DotNetContainerView({
                 }
                 copyLabel={t('dc.copy')}
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('dc.detail_assembly_path')}
                 value={selectedComponent.assembly_path || t('dc.detail_none')}
                 onCopy={
@@ -1018,58 +1003,61 @@ export function DotNetContainerView({
                 }
                 copyLabel={t('dc.copy')}
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('dc.detail_application_path')}
                 value={selectedComponent.application_path}
               />
-              <DetailRow label={t('dc.detail_scope')} value={selectedComponent.scope} />
-              <DetailRow label={t('dc.detail_order')} value={String(selectedComponent.order)} />
-              <DetailRow
+              <ContainerDetailRow label={t('dc.detail_scope')} value={selectedComponent.scope} />
+              <ContainerDetailRow
+                label={t('dc.detail_order')}
+                value={String(selectedComponent.order)}
+              />
+              <ContainerDetailRow
                 label={t('dc.detail_declared')}
                 value={selectedComponent.declared ? t('dc.detail_yes') : t('dc.detail_no')}
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('dc.detail_runtime_registered')}
                 value={
                   selectedComponent.runtime_registered ? t('dc.detail_yes') : t('dc.detail_no')
                 }
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('dc.detail_assembly_on_disk')}
                 value={selectedComponent.assembly_on_disk ? t('dc.detail_yes') : t('dc.detail_no')}
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('dc.detail_dynamic')}
                 value={selectedComponent.is_dynamic ? t('dc.detail_yes') : t('dc.detail_no')}
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('dc.detail_removal_mode')}
                 value={selectedComponent.removal_mode}
               />
-              <DetailRow
+              <ContainerDetailRow
                 label={t('dc.detail_active_endpoint')}
                 value={selectedComponent.active_endpoint ? t('dc.detail_yes') : t('dc.detail_no')}
               />
               {selectedComponent.url_pattern && (
-                <DetailRow
+                <ContainerDetailRow
                   label={t('dc.detail_url_pattern')}
                   value={selectedComponent.url_pattern}
                 />
               )}
               {selectedComponent.route_pattern && (
-                <DetailRow
+                <ContainerDetailRow
                   label={t('dc.detail_route_pattern')}
                   value={selectedComponent.route_pattern}
                 />
               )}
               {(selectedComponent.http_methods?.length ?? 0) > 0 && (
-                <DetailList
+                <ContainerDetailList
                   label={t('dc.detail_http_methods')}
                   items={selectedComponent.http_methods ?? []}
                 />
               )}
               {(selectedComponent.anomaly_reasons?.length ?? 0) > 0 && (
-                <DetailList
+                <ContainerDetailList
                   label={t('dc.detail_anomalies')}
                   items={(selectedComponent.anomaly_reasons ?? []).map((reason) => {
                     const key = dotnetContainerReasonLabelKey(reason);

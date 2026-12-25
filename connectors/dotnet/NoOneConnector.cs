@@ -902,7 +902,9 @@ public sealed class NoOneConnector
         string id = GetString(req, "plugin_id");
         string ver = GetString(req, "plugin_ver");
         if (IsInternalPluginId(id) && !GetBool(req, "internal", false))
-            return Error("internal_plugin", "priv.core cannot be loaded through generic plugin APIs");
+            return Error("internal_plugin", IsPrivilegeInternalPluginId(id)
+                ? "priv.core cannot be loaded through generic plugin APIs"
+                : "internal plugin cannot be loaded through generic plugin APIs");
         byte[] payload = GetBytes(req, "payload");
         if (IsValidId(id) && IsValidIdentifier(ver, 32) && payload != null && payload.Length > 0 && payload.Length <= MaxPayloadBytes)
         {

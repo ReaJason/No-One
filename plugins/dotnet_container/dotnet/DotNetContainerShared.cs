@@ -151,6 +151,74 @@ internal static class DotNetContainerSupport
         return property != null && property.CanWrite && property.PropertyType == typeof(bool);
     }
 
+    internal static bool SetEnabledProperty(object component, bool enabled)
+    {
+        if (component == null) return false;
+        PropertyInfo property = component.GetType().GetProperty(
+            "Enabled",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+        if (property == null || !property.CanWrite || property.PropertyType != typeof(bool)) return false;
+        try
+        {
+            property.SetValue(component, enabled, null);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    internal static bool DisableComponent(object hostHook, object component)
+    {
+        if (!HasWritableEnabled(component)) return false;
+        if (EnableRegistration(hostHook, component, false)) return true;
+        return SetEnabledProperty(component, false);
+    }
+
+    internal static List<object> ExtractHttpMethodsFromMetadata(IEnumerable metadata)
+    {
+        List<object> methods = new List<object>();
+        if (metadata == null) return methods;
+        foreach (object item in metadata)
+        {
+            if (item == null) continue;
+            string typeName = item.GetType().FullName ?? "";
+            if (!string.Equals(typeName, "Microsoft.AspNetCore.Routing.HttpMethodMetadata", StringComparison.Ordinal))
+                continue;
+            IEnumerable values = GetMember(item, "HttpMethods") as IEnumerable;
+            if (values == null) continue;
+            foreach (object value in values)
+            {
+                if (value == null) continue;
+                string text = Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
+                if (text.Length > 0 && !ContainsString(methods, text)) methods.Add(text);
+            }
+        }
+        return methods;
+    }
+
+    internal static object ResolveService(object services, Type serviceType)
+    {
+        if (services == null || serviceType == null) return null;
+        try
+        {
+            MethodInfo method = services.GetType().GetMethod(
+                "GetService",
+                BindingFlags.Instance | BindingFlags.Public,
+                null,
+                new Type[] { typeof(Type) },
+                null);
+            if (method != null) return method.Invoke(services, new object[] { serviceType });
+        }
+        catch { }
+        return null;
+    }
+
+    internal static string NormalizeRouteLocator(string value)
+    {
+        string text = (value ?? "").Trim();
+        while (text.StartsWith("/", StringComparison.Ordinal)) text = text.Substring(1);
+        return text;
+    }
+
     internal static bool Disabled(object component)
     {
         if (!HasWritableEnabled(component)) return false;
@@ -367,10 +435,10 @@ internal static class DotNetContainerSupport
         if (string.IsNullOrEmpty(kind))
         {
             string interfaceNames = InterfaceList(type);
-            if (interfaceNames.IndexOf("IHttpModule", StringComparison.OrdinalIgnoreCase) >= 0) kind = "http_module";
+            if (InheritsFromType(type, "VirtualPathProvider")) kind = "virtual_path_provider";
+            else if (interfaceNames.IndexOf("IHttpModule", StringComparison.OrdinalIgnoreCase) >= 0) kind = "http_module";
             else if (interfaceNames.IndexOf("IHttpHandlerFactory", StringComparison.OrdinalIgnoreCase) >= 0) kind = "http_handler_factory";
             else if (interfaceNames.IndexOf("IHttpHandler", StringComparison.OrdinalIgnoreCase) >= 0) kind = "http_handler";
-            else if (interfaceNames.IndexOf("VirtualPathProvider", StringComparison.OrdinalIgnoreCase) >= 0) kind = "virtual_path_provider";
             else if (interfaceNames.IndexOf("IAsyncActionFilter", StringComparison.OrdinalIgnoreCase) >= 0
                 || interfaceNames.IndexOf("IActionFilter", StringComparison.OrdinalIgnoreCase) >= 0) kind = "mvc_filter";
             else if (interfaceNames.IndexOf("IStartupFilter", StringComparison.OrdinalIgnoreCase) >= 0) kind = "startup_filter";
@@ -396,6 +464,17 @@ internal static class DotNetContainerSupport
             MemberStringList(component, "HTTPMethods"),
             removal,
             registration != null && registration.ActiveEndpoint);
+    }
+
+    internal static bool InheritsFromType(Type type, string shortOrFullName)
+    {
+        for (Type current = type; current != null; current = current.BaseType)
+        {
+            if (string.Equals(current.Name, shortOrFullName, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(current.FullName, shortOrFullName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     internal static string InterfaceList(Type type)
@@ -463,25 +542,9 @@ internal static class DotNetContainerSupport
         {
             any = true;
             string actual = Convert.ToString(component["route_pattern"], CultureInfo.InvariantCulture) ?? "";
-            if (!string.Equals(actual, wantRoute, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!string.Equals(NormalizeRouteLocator(actual), NormalizeRouteLocator(wantRoute), StringComparison.OrdinalIgnoreCase)) return false;
         }
         return any || !string.IsNullOrEmpty(wantType);
-    }
-
-    internal static bool IsProtected(Dictionary<string, object> component)
-    {
-        string removal = Convert.ToString(component["removal_mode"], CultureInfo.InvariantCulture) ?? "";
-        bool declared = component["declared"] is bool && (bool)component["declared"];
-        bool runtime = component["runtime_registered"] is bool && (bool)component["runtime_registered"];
-        if (removal == "readonly") return false;
-        string className = Convert.ToString(component["class_name"], CultureInfo.InvariantCulture) ?? "";
-        string assembly = Convert.ToString(component["assembly_name"], CultureInfo.InvariantCulture) ?? "";
-        if (declared && !runtime) return true;
-        if (assembly == "System.Web" || assembly.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase)
-            || assembly.StartsWith("Microsoft.AspNetCore", StringComparison.OrdinalIgnoreCase)
-            || className.StartsWith("System.Web.", StringComparison.OrdinalIgnoreCase)
-            || className.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
     }
 
     internal static List<object> Enumerate(object value)
@@ -571,13 +634,12 @@ internal static class DotNetContainerSupport
         if (component == null) return false;
         string className = Convert.ToString(component["class_name"], CultureInfo.InvariantCulture) ?? "";
         string assembly = Convert.ToString(component["assembly_name"], CultureInfo.InvariantCulture) ?? "";
-        bool declared = component["declared"] is bool && (bool)component["declared"];
-        bool runtime = component["runtime_registered"] is bool && (bool)component["runtime_registered"];
-        if (declared && !runtime) return true;
-        return className.StartsWith("System.Web.", StringComparison.OrdinalIgnoreCase)
+        return IsFrameworkAssembly(assembly)
+            || string.Equals(assembly, "System.Web", StringComparison.OrdinalIgnoreCase)
+            || assembly.StartsWith("Microsoft.AspNetCore", StringComparison.OrdinalIgnoreCase)
+            || className.StartsWith("System.Web.", StringComparison.OrdinalIgnoreCase)
             || className.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase)
-            || assembly == "System.Web"
-            || assembly.StartsWith("Microsoft.AspNetCore.", StringComparison.OrdinalIgnoreCase);
+            || className.StartsWith("Microsoft.Extensions.", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static string ComponentString(Dictionary<string, object> component, string key)
