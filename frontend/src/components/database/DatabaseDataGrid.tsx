@@ -32,6 +32,14 @@ import { Input } from '@/components/ui/input';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { pushToast } from '@/components/ui/toast';
 import { useVirtualTableRows } from '@/hooks/useVirtualTableRows';
 import { copyText } from '@/lib/clipboard';
@@ -229,31 +237,37 @@ const DatabaseGridRow = React.memo(function DatabaseGridRow({
   t,
 }: DatabaseGridRowProps) {
   return (
-    <tr
+    <TableRow
       ref={isFailedRow ? failedRowRef : undefined}
       data-vrow-id={selectionId}
       data-testid={`db-grid-row-${rIdx}`}
       className={cn(
-        'transition-colors hover:bg-muted/40',
+        'border-0 transition-colors hover:bg-muted/40',
         isRowSelected && 'bg-primary/5',
         isRowFocused && 'bg-accent/50',
         isDeleted && 'bg-destructive/10 line-through opacity-75',
         isFailedRow && 'bg-destructive/20 ring-1 ring-inset ring-destructive'
       )}
     >
-      <td className="border-r border-border/60 px-2 py-1 text-center font-mono text-3xs tabular-nums text-muted-foreground">
+      <TableCell
+        align="center"
+        className="whitespace-nowrap border-r border-border/60 px-2 py-1 font-mono text-3xs tabular-nums text-muted-foreground"
+      >
         {rIdx + 1}
         {stagedUpdate ? '*' : ''}
-      </td>
-      <td className="border-r border-border/60 px-2 py-1 text-center">
+      </TableCell>
+      <TableCell
+        align="center"
+        className="whitespace-nowrap border-r border-border/60 px-2 py-1 [&:has([role=checkbox])]:pr-2"
+      >
         <Checkbox
           aria-label={t('db.select_row_aria', { row: rIdx + 1 })}
           checked={isRowSelected}
           onCheckedChange={(checked) => onToggleRowSelect(selectionId, checked)}
         />
-      </td>
+      </TableCell>
       {editable && (
-        <td className="border-r border-border/60 px-1 py-1 text-center">
+        <TableCell align="center" className="whitespace-nowrap border-r border-border/60 px-1 py-1">
           <Button
             type="button"
             size="icon-xs"
@@ -271,7 +285,7 @@ const DatabaseGridRow = React.memo(function DatabaseGridRow({
               className={isDeleted ? 'text-foreground' : 'text-destructive/80'}
             />
           </Button>
-        </td>
+        </TableCell>
       )}
       {columns.map((col, cIdx) => {
         const baseVal = row[cIdx] ?? null;
@@ -282,12 +296,12 @@ const DatabaseGridRow = React.memo(function DatabaseGridRow({
         const isCellFocused = focusedColumnIndex === cIdx;
 
         return (
-          <td
+          <TableCell
             key={col.name}
             data-testid={`db-grid-cell-${rIdx}-${col.name}`}
             style={columnCellStyles[cIdx]}
             className={cn(
-              'border-r border-border/60 px-2 py-1 align-middle',
+              'overflow-hidden whitespace-nowrap border-r border-border/60 px-2 py-1 align-middle',
               isCellModified && 'bg-status-warn/15',
               isCellFocused && 'ring-1 ring-inset ring-primary'
             )}
@@ -346,10 +360,10 @@ const DatabaseGridRow = React.memo(function DatabaseGridRow({
             ) : (
               renderCellContent(effectiveVal, col, t)
             )}
-          </td>
+          </TableCell>
         );
       })}
-    </tr>
+    </TableRow>
   );
 });
 
@@ -764,7 +778,11 @@ export const DatabaseDataGrid: React.FC<Props> = ({
         viewportRef={gridViewportRef}
         viewportClassName="pb-4 pr-4"
       >
-        <table className="w-max min-w-full table-fixed border-collapse text-left text-xs">
+        <Table
+          containerClassName="overflow-visible"
+          density="compact"
+          className="w-max min-w-full table-fixed border-collapse text-left text-xs"
+        >
           <colgroup>
             <col className="w-10" />
             <col className="w-8" />
@@ -773,12 +791,18 @@ export const DatabaseDataGrid: React.FC<Props> = ({
               <col key={col.name} style={columnCellStyles[cIdx]} />
             ))}
           </colgroup>
-          <thead className="sticky top-0 z-10 border-b border-border bg-muted/85 backdrop-blur-xs">
-            <tr>
-              <th className="w-10 border-r border-border/60 px-2 py-2 text-center font-mono text-3xs text-muted-foreground">
+          <TableHeader className="sticky top-0 z-10 border-b border-border bg-muted/85 backdrop-blur-xs">
+            <TableRow className="border-0 hover:bg-transparent">
+              <TableHead
+                align="center"
+                className="h-auto w-10 border-r border-border/60 px-2 py-2 font-mono text-3xs text-muted-foreground"
+              >
                 #
-              </th>
-              <th className="w-8 border-r border-border/60 px-2 py-2 text-center">
+              </TableHead>
+              <TableHead
+                align="center"
+                className="h-auto w-8 border-r border-border/60 px-2 py-2 [&:has([role=checkbox])]:pr-2"
+              >
                 <Checkbox
                   aria-label={t('db.select_all_rows')}
                   checked={allSelected}
@@ -791,19 +815,22 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                     }
                   }}
                 />
-              </th>
+              </TableHead>
               {editable && (
-                <th className="w-9 border-r border-border/60 px-1 py-2 text-center font-mono text-3xs text-muted-foreground">
+                <TableHead
+                  align="center"
+                  className="h-auto w-9 border-r border-border/60 px-1 py-2 font-mono text-3xs text-muted-foreground"
+                >
                   {t('db.col_op')}
-                </th>
+                </TableHead>
               )}
               {columns.map((col, cIdx) => {
                 const isSorted = sortColumn === col.name;
                 return (
-                  <th
+                  <TableHead
                     key={col.name}
                     style={columnCellStyles[cIdx]}
-                    className="relative border-r border-border/60 px-2 py-1 font-normal select-none"
+                    className="relative h-auto border-r border-border/60 px-2 py-1 font-normal select-none"
                   >
                     <button
                       type="button"
@@ -850,31 +877,40 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                       onPointerDown={(e) => handleResizePointerDown(col.name, cIdx, e)}
                       className="absolute top-0 right-0 bottom-0 w-1 cursor-col-resize hover:bg-primary/50"
                     />
-                  </th>
+                  </TableHead>
                 );
               })}
-            </tr>
-          </thead>
+            </TableRow>
+          </TableHeader>
 
-          <tbody ref={gridTbodyRef} className="divide-y divide-border/60">
+          <TableBody ref={gridTbodyRef} className="divide-y divide-border/60">
             {insertDrafts.map((draft, dIdx) => {
               const isFailed = draft.id === failedMutationId;
               return (
-                <tr
+                <TableRow
                   key={draft.id}
                   ref={isFailed ? failedRowRef : undefined}
                   data-testid={`db-grid-insert-row-${dIdx}`}
                   className={cn(
-                    'bg-status-ok/10 transition-colors',
+                    'border-0 bg-status-ok/10 transition-colors hover:bg-status-ok/15',
                     isFailed && 'bg-destructive/15 ring-1 ring-inset ring-destructive'
                   )}
                 >
-                  <td className="border-r border-border/60 px-2 py-1 text-center font-mono text-3xs text-status-ok">
+                  <TableCell
+                    align="center"
+                    className="whitespace-nowrap border-r border-border/60 px-2 py-1 font-mono text-3xs text-status-ok"
+                  >
                     +
-                  </td>
-                  <td className="border-r border-border/60 px-2 py-1 text-center" />
+                  </TableCell>
+                  <TableCell
+                    align="center"
+                    className="whitespace-nowrap border-r border-border/60 px-2 py-1"
+                  />
                   {editable && (
-                    <td className="border-r border-border/60 px-1 py-1 text-center">
+                    <TableCell
+                      align="center"
+                      className="whitespace-nowrap border-r border-border/60 px-1 py-1"
+                    >
                       <Button
                         type="button"
                         size="icon-xs"
@@ -885,7 +921,7 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                       >
                         <HugeiconsIcon icon={UndoIcon} strokeWidth={2} />
                       </Button>
-                    </td>
+                    </TableCell>
                   )}
                   {columns.map((col, cIdx) => {
                     const hasExplicitValue = col.name in draft.values;
@@ -901,10 +937,10 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                       {}
                     );
                     return (
-                      <td
+                      <TableCell
                         key={col.name}
                         style={columnCellStyles[cIdx]}
-                        className="border-r border-border/60 px-2 py-1 align-middle"
+                        className="overflow-hidden whitespace-nowrap border-r border-border/60 px-2 py-1 align-middle"
                         onClick={(e) => {
                           if (e.detail >= 2) {
                             onCellDoubleClick?.();
@@ -994,10 +1030,10 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                                 : t('db.cell_default_placeholder')}
                           </span>
                         )}
-                      </td>
+                      </TableCell>
                     );
                   })}
-                </tr>
+                </TableRow>
               );
             })}
 
@@ -1070,8 +1106,8 @@ export const DatabaseDataGrid: React.FC<Props> = ({
                 />
               </tr>
             )}
-          </tbody>
-        </table>
+          </TableBody>
+        </Table>
       </ScrollArea>
 
       <div

@@ -359,12 +359,24 @@ const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
   'http_repeater',
   'container',
   'plugins',
+  'recon',
 ];
+
+const MAX_WORKSPACE_NUMERIC_SHORTCUT = 9;
 
 function getRenderedWorkspaceTabs(runtime: Site['runtime'] | undefined): readonly SiteTab[] {
   return runtime === 'java' || runtime === 'dotnet'
     ? WORKSPACE_TAB_ORDER
     : WORKSPACE_TAB_ORDER.filter((t) => t !== 'container');
+}
+
+function getWorkspaceTabShortcutNumber(
+  renderedTabs: readonly SiteTab[],
+  tab: SiteTab
+): number | null {
+  const index = renderedTabs.indexOf(tab);
+  if (index < 0 || index >= MAX_WORKSPACE_NUMERIC_SHORTCUT) return null;
+  return index + 1;
 }
 
 const SHORTCUT_HOLD_DELAY_MS = 800;
@@ -1543,11 +1555,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         return;
       }
 
-      if (e.key.toLowerCase() === 'r' && isEditableKeyboardTarget(e.target)) {
-        e.preventDefault();
-        return;
-      }
-
       if (settingsOpen || hasBlockingModal()) return;
 
       if (e.key.toLowerCase() === 'i' && siteRef.current) {
@@ -1558,13 +1565,6 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       }
 
       if (gateActive) return;
-      if (e.key.toLowerCase() === 'r') {
-        if (!canUseSiteTab(siteRef.current, 'recon', gateStateRef.current === 'cached')) return;
-        e.preventDefault();
-        setInspectorOpen(false);
-        switchTab('recon');
-        return;
-      }
       if (/^[1-9]$/.test(e.key)) {
         if (isEditableKeyboardTarget(e.target)) return;
         const renderedTabs = getRenderedWorkspaceTabs(siteRef.current?.runtime);
@@ -2453,25 +2453,35 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                 )}
                 <SidebarMenuItem>
                   {(() => {
-                    const pluginsShortcutNum =
-                      site?.runtime === 'java' || site?.runtime === 'dotnet' ? 9 : 8;
-                    const pluginsShortcutLabel = `${modKeyLabel}${pluginsShortcutNum}`;
+                    const renderedTabs = getRenderedWorkspaceTabs(site?.runtime);
+                    const pluginsShortcutNum = getWorkspaceTabShortcutNumber(
+                      renderedTabs,
+                      'plugins'
+                    );
+                    const pluginsShortcutLabel =
+                      pluginsShortcutNum !== null ? `${modKeyLabel}${pluginsShortcutNum}` : null;
                     return (
                       <SidebarMenuButton
                         isActive={!gateActive && tab === 'plugins'}
                         aria-current={!gateActive && tab === 'plugins' ? 'page' : undefined}
-                        aria-keyshortcuts={`${ariaModKey}+${pluginsShortcutNum}`}
+                        aria-keyshortcuts={
+                          pluginsShortcutNum !== null
+                            ? `${ariaModKey}+${pluginsShortcutNum}`
+                            : undefined
+                        }
                         disabled={!liveToolsEnabled}
                         tooltip={
                           cachedMode
                             ? t('ws.cached_tool_tooltip')
                             : liveToolsEnabled
-                              ? {
-                                  children: renderShortcutTooltip(
-                                    t('nav.plugins'),
-                                    pluginsShortcutLabel
-                                  ),
-                                }
+                              ? pluginsShortcutLabel
+                                ? {
+                                    children: renderShortcutTooltip(
+                                      t('nav.plugins'),
+                                      pluginsShortcutLabel
+                                    ),
+                                  }
+                                : t('nav.plugins')
                               : t('plugins.offline')
                         }
                         data-testid="site-nav-plugins"
@@ -2479,10 +2489,11 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                       >
                         <HugeiconsIcon icon={PuzzleIcon} strokeWidth={2} />
                         <span>{t('nav.plugins')}</span>
-                        {renderSidebarKbd(
-                          pluginsShortcutLabel,
-                          liveToolsEnabled && !showPluginsBadge
-                        )}
+                        {pluginsShortcutLabel &&
+                          renderSidebarKbd(
+                            pluginsShortcutLabel,
+                            liveToolsEnabled && !showPluginsBadge
+                          )}
                       </SidebarMenuButton>
                     );
                   })()}
@@ -2496,27 +2507,45 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                   )}
                 </SidebarMenuItem>
                 <SidebarMenuItem>
-                  <SidebarMenuButton
-                    isActive={!gateActive && tab === 'recon'}
-                    aria-current={!gateActive && tab === 'recon' ? 'page' : undefined}
-                    aria-keyshortcuts={`${ariaModKey}+R`}
-                    disabled={!liveToolsEnabled}
-                    tooltip={
-                      cachedMode
-                        ? t('ws.cached_tool_tooltip')
-                        : liveToolsEnabled
-                          ? {
-                              children: renderShortcutTooltip(t('nav.recon'), `${modKeyLabel}R`),
-                            }
-                          : t('recon.offline')
-                    }
-                    data-testid="site-nav-recon"
-                    onClick={() => switchTab('recon')}
-                  >
-                    <HugeiconsIcon icon={BinocularsIcon} strokeWidth={2} />
-                    <span>{t('nav.recon')}</span>
-                    {renderSidebarKbd(`${modKeyLabel}R`, liveToolsEnabled)}
-                  </SidebarMenuButton>
+                  {(() => {
+                    const renderedTabs = getRenderedWorkspaceTabs(site?.runtime);
+                    const reconShortcutNum = getWorkspaceTabShortcutNumber(renderedTabs, 'recon');
+                    const reconShortcutLabel =
+                      reconShortcutNum !== null ? `${modKeyLabel}${reconShortcutNum}` : null;
+                    return (
+                      <SidebarMenuButton
+                        isActive={!gateActive && tab === 'recon'}
+                        aria-current={!gateActive && tab === 'recon' ? 'page' : undefined}
+                        aria-keyshortcuts={
+                          reconShortcutNum !== null
+                            ? `${ariaModKey}+${reconShortcutNum}`
+                            : undefined
+                        }
+                        disabled={!liveToolsEnabled}
+                        tooltip={
+                          cachedMode
+                            ? t('ws.cached_tool_tooltip')
+                            : liveToolsEnabled
+                              ? reconShortcutLabel
+                                ? {
+                                    children: renderShortcutTooltip(
+                                      t('nav.recon'),
+                                      reconShortcutLabel
+                                    ),
+                                  }
+                                : t('nav.recon')
+                              : t('recon.offline')
+                        }
+                        data-testid="site-nav-recon"
+                        onClick={() => switchTab('recon')}
+                      >
+                        <HugeiconsIcon icon={BinocularsIcon} strokeWidth={2} />
+                        <span>{t('nav.recon')}</span>
+                        {reconShortcutLabel &&
+                          renderSidebarKbd(reconShortcutLabel, liveToolsEnabled)}
+                      </SidebarMenuButton>
+                    );
+                  })()}
                 </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroupContent>

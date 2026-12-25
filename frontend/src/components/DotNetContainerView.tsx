@@ -305,7 +305,7 @@ const DotNetContainerTableRow = memo(function DotNetContainerTableRow({
         </div>
       </TableCell>
       <TableCell className="align-top">
-        <div className="flex flex-wrap gap-1">
+        <div className="flex min-w-0 flex-wrap gap-1">
           {mappings.map((mapping) => (
             <Badge
               key={mapping}

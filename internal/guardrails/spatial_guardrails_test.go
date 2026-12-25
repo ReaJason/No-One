@@ -732,3 +732,55 @@ func TestFrontendControlScaleConsistencyGuardrail(t *testing.T) {
 		t.Fatalf("walk frontend/src for control scale consistency guardrails: %v", err)
 	}
 }
+
+// TestFrontendTableComponentUnityGuardrail enforces that all tabular views use
+// the SSoT shadcn/ui Table primitive rather than raw <table> elements, and that
+// TableCell wraps fixed-layout cells cleanly without column bleeding while
+// preserving auto-layout horizontal scrolling.
+func TestFrontendTableComponentUnityGuardrail(t *testing.T) {
+	root := repoRoot(t)
+
+	tablePath := filepath.Join(root, "frontend", "src", "components", "ui", "table.tsx")
+	tableRaw, err := os.ReadFile(tablePath)
+	if err != nil {
+		t.Fatalf("read table.tsx: %v", err)
+	}
+	tableSrc := string(tableRaw)
+	for _, req := range []string{
+		"whitespace-normal",
+		"wrap-anywhere",
+		"has-[.break-all,.break-words,.wrap-anywhere]:whitespace-normal",
+	} {
+		if !strings.Contains(tableSrc, req) {
+			t.Errorf("frontend/src/components/ui/table.tsx missing %q anti-bleeding wrapping contract", req)
+		}
+	}
+
+	reRawTable := regexp.MustCompile(`<table(?:\s|>|/)`)
+	srcDir := filepath.Join(root, "frontend", "src")
+	if err := filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		if !strings.HasSuffix(path, ".tsx") || strings.HasSuffix(path, ".test.tsx") {
+			return nil
+		}
+		rel, _ := filepath.Rel(root, path)
+		relSlash := filepath.ToSlash(rel)
+		if relSlash == "frontend/src/components/ui/table.tsx" {
+			return nil
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		src := string(raw)
+		for _, loc := range reRawTable.FindAllStringIndex(src, -1) {
+			line := strings.Count(src[:loc[0]], "\n") + 1
+			t.Errorf("%s:%d uses raw <table> instead of SSoT <Table> from @/components/ui/table", relSlash, line)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("walk frontend/src for table component unity guardrails: %v", err)
+	}
+}

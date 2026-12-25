@@ -98,7 +98,7 @@ const PortScanCIDRHostRow = React.memo(function PortScanCIDRHostRow({
   const isOk = item.status === 'ok';
   return (
     <TableRow data-vrow-id={item.host} className={isSelected ? 'bg-muted/50' : undefined}>
-      <TableCell className="truncate font-mono text-xs">
+      <TableCell className="truncate whitespace-nowrap font-mono text-xs">
         <button
           type="button"
           aria-pressed={isSelected}
@@ -109,31 +109,34 @@ const PortScanCIDRHostRow = React.memo(function PortScanCIDRHostRow({
           {item.host}
         </button>
       </TableCell>
-      <TableCell>
+      <TableCell className="whitespace-nowrap">
         <Badge variant={isOk ? 'secondary' : 'destructive'} className="text-2xs">
           {isOk ? t('portscan.cidr_host_status_ok') : t('portscan.cidr_host_status_error')}
         </Badge>
       </TableCell>
-      <TableCell align="end" className="font-mono tabular-nums">
+      <TableCell align="end" className="whitespace-nowrap font-mono tabular-nums">
         {item.open_count}
       </TableCell>
-      <TableCell align="end" className="font-mono tabular-nums">
+      <TableCell align="end" className="whitespace-nowrap font-mono tabular-nums">
         {item.checked_count}
       </TableCell>
       {showEnhanced && (
         <>
-          <TableCell align="end" className="font-mono tabular-nums">
+          <TableCell align="end" className="whitespace-nowrap font-mono tabular-nums">
             {item.banner_count ?? 0}
           </TableCell>
-          <TableCell align="end" className="font-mono tabular-nums">
+          <TableCell align="end" className="whitespace-nowrap font-mono tabular-nums">
             {item.fingerprint_count ?? 0}
           </TableCell>
-          <TableCell align="end" className="font-mono tabular-nums">
+          <TableCell align="end" className="whitespace-nowrap font-mono tabular-nums">
             {item.udp_probe_count ?? 0}
           </TableCell>
         </>
       )}
-      <TableCell align="end" className="font-mono tabular-nums text-muted-foreground">
+      <TableCell
+        align="end"
+        className="whitespace-nowrap font-mono tabular-nums text-muted-foreground"
+      >
         {`${item.duration_ms} ms`}
       </TableCell>
     </TableRow>

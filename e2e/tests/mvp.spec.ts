@@ -581,7 +581,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   );
   await expect(phpPage.getByTestId('site-nav-recon')).toHaveAttribute(
     'aria-keyshortcuts',
-    /(Meta|Control)\+R/
+    /(Meta|Control)\+9/
   );
   await expect(phpPage.getByTestId('site-nav-container')).toHaveCount(0);
   await expect(phpPage.getByTestId('site-nav-plugins')).toHaveAttribute(
@@ -593,10 +593,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
     'aria-keyshortcuts',
     /(Meta|Control)\+4/
   );
-  await expect(javaPage.getByTestId('site-nav-recon')).toHaveAttribute(
-    'aria-keyshortcuts',
-    /(Meta|Control)\+R/
-  );
+  await expect(javaPage.getByTestId('site-nav-recon')).not.toHaveAttribute('aria-keyshortcuts');
   await expect(javaPage.getByTestId('site-nav-container')).toBeVisible();
   await expect(javaPage.getByTestId('site-nav-container')).toHaveAttribute(
     'aria-keyshortcuts',
@@ -690,8 +687,7 @@ test('Full GUI E2E: Multi-window Site Onboarding -> Concurrent Site Management -
   await expect(javaPage.getByTestId('plugins-action-history')).toContainText('java.memory_dump');
   await expect(javaPage.getByTestId('plugins-clear-cache-btn')).toHaveCount(0);
 
-  await javaPage
-    .keyboard.press(process.platform === 'darwin' ? 'Meta+R' : 'Control+R');
+  await javaPage.getByTestId('site-nav-recon').click();
   await expect(javaPage.getByTestId('recon-view')).toBeVisible({ timeout: 15_000 });
   await javaPage.getByTestId('plugin-recon-action').selectOption('tcp_probe');
   await javaPage.getByTestId('plugin-recon-tcp-host').fill('127.0.0.1');

@@ -116,22 +116,25 @@ const PortScanFindingRow = React.memo(function PortScanFindingRow({
 
   return (
     <TableRow data-vrow-id={String(finding.port)} data-testid={`portscan-finding-${finding.port}`}>
-      <TableCell align="end" className="font-mono font-semibold tabular-nums text-foreground">
+      <TableCell
+        align="end"
+        className="whitespace-nowrap font-mono font-semibold tabular-nums text-foreground"
+      >
         {finding.port}
       </TableCell>
-      <TableCell className="truncate font-medium text-foreground">
+      <TableCell className="truncate whitespace-nowrap font-medium text-foreground">
         {resolveServiceLabel(finding.service, t)}
       </TableCell>
-      <TableCell className="truncate text-xs text-muted-foreground">
+      <TableCell className="truncate whitespace-nowrap text-xs text-muted-foreground">
         {resolveCategoryLabel(finding.category, presetById, t)}
       </TableCell>
-      <TableCell>
+      <TableCell className="whitespace-nowrap">
         <RiskLevelBadge level={finding.risk_level} t={t} />
       </TableCell>
-      <TableCell className="truncate text-xs text-muted-foreground">
+      <TableCell className="truncate whitespace-nowrap text-xs text-muted-foreground">
         {finding.common_risk ? t('portscan.source_common') : t('portscan.source_custom')}
       </TableCell>
-      <TableCell align="end">
+      <TableCell align="end" className="whitespace-nowrap">
         <div className="inline-flex items-center justify-end gap-1">
           <TooltipLabel content={t('portscan.action_copy_host_port', { target: hostPort })}>
             <Button

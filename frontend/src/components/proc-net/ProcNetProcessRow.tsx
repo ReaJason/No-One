@@ -94,7 +94,10 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
           isSelected && 'bg-primary/12 text-foreground'
         )}
       >
-        <TableCell role="gridcell" className="font-mono text-xs line-through tabular-nums">
+        <TableCell
+          role="gridcell"
+          className="whitespace-nowrap font-mono text-xs line-through tabular-nums"
+        >
           {proc.pid}
         </TableCell>
         <TableCell role="gridcell" className="max-w-[340px]">
@@ -140,12 +143,12 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
         </TableCell>
         <TableCell
           role="gridcell"
-          className="max-w-[112px] truncate font-mono text-2xs"
+          className="max-w-[112px] truncate whitespace-nowrap font-mono text-2xs"
           title={proc.user || undefined}
         >
           {proc.user || '-'}
         </TableCell>
-        <TableCell role="gridcell" className="text-right font-mono text-2xs">
+        <TableCell role="gridcell" className="whitespace-nowrap text-right font-mono text-2xs">
           -
         </TableCell>
       </TableRow>
@@ -215,7 +218,7 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
     >
       <TableCell
         role="gridcell"
-        className="font-mono text-xs font-semibold tabular-nums text-foreground"
+        className="whitespace-nowrap font-mono text-xs font-semibold tabular-nums text-foreground"
       >
         {proc.pid}
       </TableCell>
@@ -301,14 +304,14 @@ export const ProcNetProcessRow = React.memo(function ProcNetProcessRow({
       <TableCell
         role="gridcell"
         className={cn(
-          'max-w-[112px] truncate font-mono text-2xs',
+          'max-w-[112px] truncate whitespace-nowrap font-mono text-2xs',
           rowAccent ? 'text-foreground/75' : 'text-muted-foreground'
         )}
         title={proc.user || undefined}
       >
         {proc.user || '-'}
       </TableCell>
-      <TableCell role="gridcell" className="text-right">
+      <TableCell role="gridcell" className="whitespace-nowrap text-right">
         {proc.port_count > 0 ? (
           <button
             type="button"

@@ -938,11 +938,11 @@ export function JavaContainerView({
             >
               <Table className="min-w-[640px] table-fixed" containerClassName="overflow-visible">
                 <colgroup>
-                  <col style={{ width: '156px' }} />
-                  <col style={{ width: 'calc((100% - 312px) * 0.44)' }} />
-                  <col style={{ width: 'calc((100% - 312px) * 0.28)' }} />
-                  <col style={{ width: 'calc((100% - 312px) * 0.28)' }} />
-                  <col style={{ width: '156px' }} />
+                  <col style={{ width: '168px' }} />
+                  <col style={{ width: 'calc((100% - 336px) * 0.42)' }} />
+                  <col style={{ width: 'calc((100% - 336px) * 0.28)' }} />
+                  <col style={{ width: 'calc((100% - 336px) * 0.30)' }} />
+                  <col style={{ width: '168px' }} />
                 </colgroup>
                 <TableHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-xs">
                   <TableRow>
@@ -1413,7 +1413,7 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
       )}
       onClick={() => onSelect(comp.id)}
     >
-      <TableCell className="whitespace-nowrap align-top">
+      <TableCell className="align-top">
         <div className="flex min-w-0 flex-col items-start gap-1">
           <Badge variant={typeBadgeVariant(comp.type)}>
             {comp.type}
@@ -1442,7 +1442,7 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
         </div>
       </TableCell>
       <TableCell className="align-top">
-        <div className="flex flex-wrap gap-1">
+        <div className="flex min-w-0 flex-wrap gap-1">
           {(comp.url_patterns ?? []).map((pat) => (
             <Badge key={pat} variant="outline" className="max-w-full font-mono text-xs" title={pat}>
               <span className="truncate">
