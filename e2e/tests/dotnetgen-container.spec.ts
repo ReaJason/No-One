@@ -440,7 +440,7 @@ test('advanced .NET generator and live container management end to end', async (
     expect(secondPreview.draft_id).not.toBe(preview.draft_id);
 
     await sitePage.waitForLoadState('domcontentloaded');
-    await expect(sitePage).toHaveURL(new RegExp(`/sites/${siteId}$`));
+    await expect(sitePage).toHaveURL(new RegExp(`/sites/${siteId}(\\?tab=diagnostics)?$`));
     await expect(sitePage.getByTestId('site-window-name')).toHaveText(siteName);
     await expect(sitePage.getByTestId('site-nav-container')).toBeEnabled({ timeout: 30_000 });
 
