@@ -807,6 +807,7 @@ func TestHTTPDuplexLeastConnMultiNodeReverseProxy(t *testing.T) {
 
 	nodeA := newProfileDuplexTestBackend(t, keys, endpointID, profile, func(b *profileDuplexTestBackend) {
 		b.missingChannelStatus = http.StatusForbidden
+		b.upDelay = 2 * time.Millisecond
 		b.downlinkHold = downlinkHoldA
 	})
 	defer nodeA.Close()
@@ -814,6 +815,7 @@ func TestHTTPDuplexLeastConnMultiNodeReverseProxy(t *testing.T) {
 
 	nodeB := newProfileDuplexTestBackend(t, keys, endpointID, profile, func(b *profileDuplexTestBackend) {
 		b.missingChannelStatus = http.StatusForbidden
+		b.upDelay = 2 * time.Millisecond
 		b.downlinkHold = downlinkHoldB
 	})
 	defer nodeB.Close()
@@ -832,24 +834,47 @@ func TestHTTPDuplexLeastConnMultiNodeReverseProxy(t *testing.T) {
 	proxyB := httputil.NewSingleHostReverseProxy(urlB)
 	proxyB.FlushInterval = -1
 
-	var activeA, activeB, opened atomic.Int64
+	var (
+		activeA, activeB int64
+		selectMu         sync.Mutex
+		opened           bool
+		tiePreferA       bool
+	)
 	lb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Deterministic worst-case least_conn: first request (downlink) lands on nodeA;
-		// subsequent ties prefer nodeB so single-shot uplinks always hit the non-owner node.
+		selectMu.Lock()
 		var pickA bool
-		if opened.CompareAndSwap(0, 1) {
+		switch {
+		case !opened:
+			opened = true
 			pickA = true
-		} else {
-			pickA = activeA.Load() < activeB.Load()
+		case activeA < activeB:
+			pickA = true
+		case activeB < activeA:
+			pickA = false
+		default:
+			pickA = tiePreferA
+			tiePreferA = !tiePreferA
 		}
 		if pickA {
-			activeA.Add(1)
-			defer activeA.Add(-1)
+			activeA++
+		} else {
+			activeB++
+		}
+		selectMu.Unlock()
+
+		defer func() {
+			selectMu.Lock()
+			if pickA {
+				activeA--
+			} else {
+				activeB--
+			}
+			selectMu.Unlock()
+		}()
+		if pickA {
 			proxyA.ServeHTTP(w, r)
 			return
 		}
-		activeB.Add(1)
-		defer activeB.Add(-1)
 		proxyB.ServeHTTP(w, r)
 	}))
 	defer lb.Close()
