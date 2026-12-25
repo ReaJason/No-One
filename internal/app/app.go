@@ -47,6 +47,7 @@ import (
 	"noone/internal/javacontainer"
 	"noone/internal/javaexec"
 	"noone/internal/javagen"
+	"noone/internal/javainspector"
 	"noone/internal/portscan"
 	"noone/internal/privilege"
 	"noone/internal/procnet"
@@ -60,25 +61,27 @@ import (
 const (
 	PlatformMCPClientID = "platform"
 
-	ScopeDiagRead           = "diag:read"
-	ScopePortScan           = "port:scan"
-	ScopeProcNet            = "proc:read"
-	ScopeHTTPRepeater       = "http:send"
-	ScopeContainerRead      = "container:read"
-	ScopeContainerManage    = "container:manage"
-	ScopeJavaContainerRead  = ScopeContainerRead
-	ScopeJavaContainerWrite = ScopeContainerManage
-	ScopeCodeExecRead       = "codeexec:read"
-	ScopeCodeExecManage     = "codeexec:manage"
-	ScopeNativeExecute      = "native:execute"
-	ScopeFileRead           = "file:read"
-	ScopeFileWrite          = "file:write"
-	ScopeCmdExec            = "cmd:exec"
-	ScopePluginManage       = "plugin:manage"
-	ScopePrivRead           = "priv:read"
-	ScopePrivManage         = "priv:manage"
-	ScopeDBRead             = "db:read"
-	ScopeDBWrite            = "db:write"
+	ScopeDiagRead            = "diag:read"
+	ScopePortScan            = "port:scan"
+	ScopeProcNet             = "proc:read"
+	ScopeHTTPRepeater        = "http:send"
+	ScopeContainerRead       = "container:read"
+	ScopeContainerManage     = "container:manage"
+	ScopeJavaContainerRead   = ScopeContainerRead
+	ScopeJavaContainerWrite  = ScopeContainerManage
+	ScopeCodeExecRead        = "codeexec:read"
+	ScopeCodeExecManage      = "codeexec:manage"
+	ScopeNativeExecute       = "native:execute"
+	ScopeJavaInspectorRead   = "inspector:read"
+	ScopeJavaInspectorManage = "inspector:manage"
+	ScopeFileRead            = "file:read"
+	ScopeFileWrite           = "file:write"
+	ScopeCmdExec             = "cmd:exec"
+	ScopePluginManage        = "plugin:manage"
+	ScopePrivRead            = "priv:read"
+	ScopePrivManage          = "priv:manage"
+	ScopeDBRead              = "db:read"
+	ScopeDBWrite             = "db:write"
 )
 
 func AllMCPPluginScopes() []string {
@@ -92,6 +95,8 @@ func AllMCPPluginScopes() []string {
 		ScopeCodeExecRead,
 		ScopeCodeExecManage,
 		ScopeNativeExecute,
+		ScopeJavaInspectorRead,
+		ScopeJavaInspectorManage,
 		ScopeFileRead,
 		ScopeFileWrite,
 		ScopeCmdExec,
@@ -105,7 +110,7 @@ func AllMCPPluginScopes() []string {
 
 func IsHighRiskMCPScope(scope string) bool {
 	switch scope {
-	case ScopeFileWrite, ScopeCmdExec, ScopeHTTPRepeater, ScopeJavaContainerWrite, ScopeCodeExecManage, ScopeNativeExecute, ScopePluginManage, ScopePrivManage, ScopeDBWrite:
+	case ScopeFileWrite, ScopeCmdExec, ScopeHTTPRepeater, ScopeJavaContainerWrite, ScopeCodeExecManage, ScopeNativeExecute, ScopeJavaInspectorManage, ScopePluginManage, ScopePrivManage, ScopeDBWrite:
 		return true
 	default:
 		return false
@@ -393,13 +398,17 @@ func builtinPluginVersion(pluginID string) (string, error) {
 		dotnetcontainer.InternalMVCID,
 		dotnetcontainer.InternalAspNetCoreID:
 		return dotnetcontainer.PluginVer, nil
+	case javainspector.PluginID:
+		return javainspector.PluginVer, nil
 	case assets.PluginIDArchivePack:
 		return ArchivePackPluginVer, nil
 	case assets.PluginIDDesktopScreenshot:
 		return desktopscreenshot.PluginVer, nil
 	case assets.PluginIDBytecodeLoader:
 		return javaexec.BytecodePluginVer, nil
-	case assets.PluginIDMemoryDump, assets.PluginIDShiroKey:
+	case assets.PluginIDMemoryDump:
+		return javainspector.MemoryDumpPluginVer, nil
+	case assets.PluginIDShiroKey:
 		return "1.0.0", nil
 	case privilege.PluginID:
 		return privilege.PluginVer, nil
@@ -6202,6 +6211,9 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 	loadedSet := make(map[string]bool, len(resp.Plugins))
 	for _, p := range resp.Plugins {
 		loadedSet[p.PluginID] = true
+		if javainspector.IsInternalPluginID(p.PluginID) {
+			loadedSet[javainspector.PluginID] = true
+		}
 	}
 
 	target, err := s.resolveSiteTargetProfile(reqCtx, site, pc)
@@ -6226,9 +6238,10 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 		{assets.PluginIDHTTPDownload, httpdownload.PluginVer, "Stream downloads to target disk with progress, cancellation, resume, proxy, TLS control, and SHA-256 verification across Java, PHP, .NET, and Node.js"},
 		{javacontainer.PluginID, javacontainer.PluginVer, "Per-middleware Java container & framework component inspector and live unloader across Servlet containers, Spring MVC/WebFlux, Netty, and JVM Agents"},
 		{dotnetcontainer.PluginID, dotnetcontainer.PluginVer, "Layered .NET IIS, ASP.NET Core, and MVC container component inspector and runtime remover"},
+		{javainspector.PluginID, javainspector.PluginVer, "Java runtime inspector for threads, bounded object graph search, classes & bytecode, heap diagnostics, and classloader hierarchy"},
 		{assets.PluginIDArchivePack, ArchivePackPluginVer, "Compress, list, and safely extract ZIP archives across Java, PHP, .NET, and Node.js"},
 		{assets.PluginIDDesktopScreenshot, desktopscreenshot.PluginVer, "Probe target graphical sessions and capture desktop PNG screenshots on Java and Windows .NET"},
-		{assets.PluginIDMemoryDump, "1.0.0", "Dump the Java heap to an hprof file on the target host using HotSpotDiagnosticMXBean"},
+		{assets.PluginIDMemoryDump, javainspector.MemoryDumpPluginVer, "Inspect Java memory/pools, capture HotSpot class histograms, and write HPROF heap dumps"},
 		{assets.PluginIDBytecodeLoader, javaexec.BytecodePluginVer, "Load supplied class bytecode purely in memory and invoke a method, returning the result or exception"},
 		{assets.PluginIDShiroKey, "1.0.0", "Read the live Apache Shiro rememberMe cipher key from memory and optionally replace it"},
 		{dbmanager.PluginID, dbmanager.PluginVer, "Cross-language database management, query console, catalog inspection, row mutations, and exports across all 5 runtimes"},
@@ -6288,7 +6301,7 @@ func (s *Service) ListSitePlugins(ctx context.Context, actor Actor, siteID strin
 	var hiddenBytes int64
 	plugins := make([]session.CachedPluginInfo, 0, len(resp.Plugins))
 	for _, plugin := range resp.Plugins {
-		if privilege.IsInternalPluginID(plugin.PluginID) || javacontainer.IsInternalPluginID(plugin.PluginID) || dotnetcontainer.IsInternalPluginID(plugin.PluginID) || javaexec.IsInternalPluginID(plugin.PluginID) {
+		if privilege.IsInternalPluginID(plugin.PluginID) || javacontainer.IsInternalPluginID(plugin.PluginID) || dotnetcontainer.IsInternalPluginID(plugin.PluginID) || javaexec.IsInternalPluginID(plugin.PluginID) || javainspector.IsInternalPluginID(plugin.PluginID) {
 			hiddenCount++
 			hiddenBytes += plugin.SizeBytes
 			continue
@@ -6353,6 +6366,11 @@ func (s *Service) LoadSitePlugin(ctx context.Context, actor Actor, siteID string
 	}
 	if bid == "" && strings.TrimSpace(in.PayloadBase64) == "" && isKnownBuiltinPlugin(pid) {
 		bid = pid
+	}
+	if javainspector.IsInternalPluginID(bid) || javainspector.IsInternalPluginID(pid) {
+		err := &javainspector.Error{Code: "invalid_input", Message: "internal java.inspector layer plugin cannot be loaded directly"}
+		s.logActivity(ctx, actor, "plugin.load", siteID, firstNonEmpty(pid, bid), "deny", errorCodeOf(err))
+		return nil, err
 	}
 	if bid != "" {
 		if preErr := s.preflightDesktopScreenshotExec(ctx, siteID, bid); preErr != nil {
@@ -6493,6 +6511,11 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err))
 		return nil, err
 	}
+	if javainspector.IsInternalPluginID(pid) {
+		err := &javainspector.Error{Code: "invalid_input", Message: "internal java.inspector layer plugin cannot be unloaded directly"}
+		s.logActivity(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
 	call, err := s.newRemotePluginClient(ctx, siteID, s.pingTimeout)
 	if err != nil {
 		s.logActivityWithDetails(ctx, actor, "plugin.unload", siteID, pid, "deny", errorCodeOf(err), &store.ActivityDetails{
@@ -6538,7 +6561,17 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 			for _, auxID := range dotnetcontainer.AllInternalPluginIDs {
 				_, _ = pc.PluginUnload(reqCtx, auxID)
 			}
+			for _, auxID := range javainspector.AllInternalPluginIDs {
+				_, _ = pc.PluginUnload(reqCtx, auxID)
+			}
 			s.cleanupSiteJavaExecArtifacts(site.ID)
+		}
+		if pid == javainspector.PluginID {
+			for _, auxID := range javainspector.AllInternalPluginIDs {
+				if auxResp, aerr := pc.PluginUnload(reqCtx, auxID); aerr == nil && auxResp != nil {
+					resp.Unloaded += auxResp.Unloaded
+				}
+			}
 		}
 		switch pid {
 		case javaexec.SnippetPluginID:
@@ -6674,6 +6707,11 @@ func (s *Service) UnloadSitePlugin(ctx context.Context, actor Actor, siteID, plu
 						delete(cached.javaPayloads, auxID)
 					}
 				}
+				if pid == javainspector.PluginID {
+					for _, auxID := range javainspector.AllInternalPluginIDs {
+						delete(cached.javaPayloads, auxID)
+					}
+				}
 			}
 		}
 		s.mu.Unlock()
@@ -6726,6 +6764,11 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 			s.logActivity(ctx, actor, "plugin.exec", siteID, bid, "deny", errorCodeOf(err))
 			return nil, err
 		}
+		if javainspector.IsInternalPluginID(bid) {
+			err := &javainspector.Error{Code: "invalid_input", Message: "internal java.inspector layer plugin cannot be executed directly"}
+			s.logActivity(ctx, actor, "plugin.exec", siteID, bid, "deny", errorCodeOf(err))
+			return nil, err
+		}
 		if pid == "" {
 			pid = bid
 		} else if pid != bid {
@@ -6755,6 +6798,19 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err))
 		return nil, err
 	}
+	if javainspector.IsInternalPluginID(pid) {
+		err := &javainspector.Error{Code: "invalid_input", Message: "internal java.inspector layer plugin cannot be executed directly"}
+		s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err))
+		return nil, err
+	}
+	if pid == javainspector.PluginID {
+		act := strings.ToLower(strings.TrimSpace(in.Args["action"]))
+		if act != "" && act != "probe" {
+			err := &javainspector.Error{Code: "invalid_input", Message: "generic plugins/exec on java.inspector only allows read-only action 'probe'"}
+			s.logActivity(ctx, actor, "plugin.exec", siteID, pid, "deny", errorCodeOf(err))
+			return nil, err
+		}
+	}
 	var payload []byte
 	rawPayload := strings.TrimSpace(in.PayloadBase64)
 	if bid == "" {
@@ -6774,7 +6830,7 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	entry := strings.TrimSpace(in.Entry)
 	forceInline := hasInlinePayload && !in.Cache
 	timeoutMS := in.TimeoutMS
-	if timeoutMS == 0 && pid == assets.PluginIDBytecodeLoader {
+	if timeoutMS == 0 && (pid == assets.PluginIDBytecodeLoader || pid == assets.PluginIDMemoryDump) {
 		if rawTO := strings.TrimSpace(in.Args["timeout_ms"]); rawTO != "" {
 			if parsed, perr := strconv.ParseUint(rawTO, 10, 32); perr == nil && parsed > 0 {
 				timeoutMS = uint32(parsed)
@@ -6790,8 +6846,8 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 	if pid == assets.PluginIDBytecodeLoader && timeoutMS < 100 {
 		timeoutMS = 100
 	}
-	if timeoutMS > maxAdvancedPluginExecTimeoutMS {
-		timeoutMS = maxAdvancedPluginExecTimeoutMS
+	if timeoutMS > maxPluginExecTimeoutMS(pid) {
+		timeoutMS = maxPluginExecTimeoutMS(pid)
 	}
 	trace := newPluginRunTrace()
 	trace.add("prepare", "info", "Preparing plugin invocation", map[string]any{
@@ -6986,6 +7042,10 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		}
 		effectiveCache = true
 		forceInline = false
+		if bid == javainspector.PluginID {
+			effectiveCache = false
+			forceInline = true
+		}
 		trace.add("artifact", "info", "Plugin artifact ready", map[string]any{
 			"plugin_id":     pid,
 			"plugin_ver":    pluginVer,
@@ -7162,7 +7222,20 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 		return nil, err
 	}
 	outMap := make(map[string]string, len(resp.Data))
+	gzipDecompressed := false
+	if strings.TrimSpace(ntlv.ScalarString(resp.Data["z"])) == "g" {
+		if rawD, ok := resp.Data["d"].([]byte); ok && len(rawD) > 0 {
+			if unpacked, derr := javainspector.DecompressGzipJSON(rawD); derr == nil {
+				outMap["d"] = string(unpacked)
+				outMap["z"] = "raw"
+				gzipDecompressed = true
+			}
+		}
+	}
 	for key, value := range resp.Data {
+		if gzipDecompressed && (key == "d" || key == "z") {
+			continue
+		}
 		outMap[key] = ntlv.ScalarString(value)
 		switch value.(type) {
 		case map[string]any, []any:
@@ -7238,6 +7311,13 @@ func (s *Service) ExecSitePlugin(ctx context.Context, actor Actor, siteID string
 // long-running toolkit actions such as a Java heap dump can be requested. Each
 // legacy plugin still applies its own smaller validation limits.
 const maxAdvancedPluginExecTimeoutMS uint32 = 180000
+
+func maxPluginExecTimeoutMS(pluginID string) uint32 {
+	if pluginID == assets.PluginIDMemoryDump {
+		return javainspector.MaxHeapDumpTimeoutMS
+	}
+	return maxAdvancedPluginExecTimeoutMS
+}
 
 // builtinPluginExecDefaultTimeoutMS returns a generous per-plugin timeout for
 // toolkit calls that may legitimately take longer than the generic 10s default.
@@ -7784,6 +7864,12 @@ func errorCodeOf(err error) string {
 	}
 	if jee, ok := errors.AsType[*javaexec.Error](err); ok {
 		if code := strings.TrimSpace(jee.Code); code != "" {
+			return code
+		}
+		return "error"
+	}
+	if jie, ok := errors.AsType[*javainspector.Error](err); ok {
+		if code := strings.TrimSpace(jie.Code); code != "" {
 			return code
 		}
 		return "error"

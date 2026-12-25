@@ -1,13 +1,17 @@
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
+import java.lang.management.MemoryPoolMXBean;
 import java.lang.management.MemoryUsage;
 import java.lang.reflect.Method;
 import java.security.MessageDigest;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.zip.GZIPOutputStream;
 import javax.management.MBeanServer;
 import javax.management.MBeanServerConnection;
 import javax.management.ObjectName;
@@ -24,6 +28,8 @@ public final class MemoryDumpPlugin {
 
     private static final String HOTSPOT_DIAGNOSTIC_NAME = "com.sun.management:type=HotSpotDiagnostic";
     private static final String HOTSPOT_DIAGNOSTIC_INTERFACE = "com.sun.management.HotSpotDiagnosticMXBean";
+    private static final String DIAGNOSTIC_COMMAND_NAME = "com.sun.management:type=DiagnosticCommand";
+    private static final int MAX_HISTOGRAM_JSON_CHARS = 700000;
     private static final int HASH_BUFFER_SIZE = 262144;
     private static final char[] HEX = "0123456789abcdef".toCharArray();
 
@@ -46,6 +52,8 @@ public final class MemoryDumpPlugin {
         try {
             if ("dump".equals(action)) {
                 handleDump(args, out);
+            } else if ("histogram".equals(action)) {
+                handleHistogram(args, out);
             } else if ("info".equals(action)) {
                 handleInfo(out);
             } else {
@@ -69,8 +77,224 @@ public final class MemoryDumpPlugin {
         out.put("heap_max", Long.toString(heap.getMax()));
         out.put("heap_committed", Long.toString(heap.getCommitted()));
         out.put("non_heap_used", Long.toString(nonHeap.getUsed()));
+        out.put("non_heap_committed", Long.toString(nonHeap.getCommitted()));
+        out.put("non_heap_max", Long.toString(nonHeap.getMax()));
+        out.put("object_pending_finalization_count", Integer.toString(memoryBean.getObjectPendingFinalizationCount()));
         out.put("jvm", property("java.version"));
         out.put("vm_name", property("java.vm.name"));
+
+        // Optional memory pools & GC summaries (Java 5+)
+        try {
+            List pools = ManagementFactory.getMemoryPoolMXBeans();
+            StringBuffer pBuf = new StringBuffer(512);
+            pBuf.append('[');
+            for (int i = 0; i < pools.size(); i++) {
+                MemoryPoolMXBean mp = (MemoryPoolMXBean) pools.get(i);
+                MemoryUsage u = mp.getUsage();
+                if (i > 0) pBuf.append(',');
+                pBuf.append("{\"name\":"); appendJsonStr(pBuf, mp.getName());
+                pBuf.append(",\"type\":"); appendJsonStr(pBuf, String.valueOf(mp.getType()));
+                pBuf.append(",\"used\":").append(u != null ? u.getUsed() : 0L);
+                pBuf.append(",\"committed\":").append(u != null ? u.getCommitted() : 0L);
+                pBuf.append(",\"max\":").append(u != null ? u.getMax() : -1L);
+                pBuf.append('}');
+            }
+            pBuf.append(']');
+            out.put("pools_json", pBuf.toString());
+        } catch (Throwable ignored) {}
+
+        try {
+            List gcs = ManagementFactory.getGarbageCollectorMXBeans();
+            StringBuffer gBuf = new StringBuffer(256);
+            gBuf.append('[');
+            for (int i = 0; i < gcs.size(); i++) {
+                GarbageCollectorMXBean gc = (GarbageCollectorMXBean) gcs.get(i);
+                if (i > 0) gBuf.append(',');
+                gBuf.append("{\"name\":"); appendJsonStr(gBuf, gc.getName());
+                gBuf.append(",\"count\":").append(gc.getCollectionCount());
+                gBuf.append(",\"time_ms\":").append(gc.getCollectionTime());
+                gBuf.append('}');
+            }
+            gBuf.append(']');
+            out.put("gc_json", gBuf.toString());
+        } catch (Throwable ignored) {}
+    }
+
+    private static void handleHistogram(Map args, Map out) {
+        long startNanos = System.nanoTime();
+        int top = parseBoundedInt(args, "top", 100, 1, 1000);
+        boolean allObjects = boolArg(args, "all_objects", true);
+        String classFilter = argStr(args, "class_filter", "").trim().toLowerCase(Locale.ENGLISH);
+
+        String rawText;
+        try {
+            MBeanServer server = ManagementFactory.getPlatformMBeanServer();
+            ObjectName name = new ObjectName(DIAGNOSTIC_COMMAND_NAME);
+            if (!server.isRegistered(name)) {
+                setErr(out, "unsupported", "DiagnosticCommand MBean is not registered on this JVM");
+                return;
+            }
+            String[] cmdArgs = allObjects ? new String[] { "-all" } : new String[0];
+            Object res = server.invoke(name, "gcClassHistogram",
+                    new Object[] { cmdArgs },
+                    new String[] { "[Ljava.lang.String;" });
+            rawText = res != null ? String.valueOf(res) : "";
+        } catch (Throwable t) {
+            if (isUnavailableFailure(t)) {
+                setErr(out, "unsupported", "gcClassHistogram is not available on this JVM: " + failureText(t));
+            } else {
+                setErr(out, "histogram_error", "gcClassHistogram failed: " + failureText(t));
+            }
+            return;
+        }
+
+        long totalInstances = 0L;
+        long totalBytes = 0L;
+        int matchedCount = 0;
+        int returnedCount = 0;
+        boolean truncated = false;
+        StringBuffer entries = new StringBuffer(4096);
+        entries.append('[');
+
+        String[] lines = rawText.split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.length() == 0) continue;
+            if (line.startsWith("num ") || line.startsWith("---")) continue;
+            if (line.startsWith("Total")) {
+                String[] parts = line.split("\\s+");
+                if (parts.length >= 3) {
+                    try { totalInstances = Long.parseLong(parts[1]); } catch (Throwable ignored) {}
+                    try { totalBytes = Long.parseLong(parts[2]); } catch (Throwable ignored) {}
+                }
+                continue;
+            }
+            // Format: "1:   12345   987654  java.lang.String (java.base@17)"
+            String[] parts = line.split("\\s+");
+            if (parts.length < 4) continue;
+            String rankStr = parts[0];
+            if (rankStr.endsWith(":")) rankStr = rankStr.substring(0, rankStr.length() - 1);
+            int rank;
+            long instances;
+            long bytes;
+            try {
+                rank = Integer.parseInt(rankStr);
+                instances = Long.parseLong(parts[1]);
+                bytes = Long.parseLong(parts[2]);
+            } catch (Throwable ignored) {
+                continue;
+            }
+            String clsName = parts[3];
+            String module = "";
+            if (parts.length >= 5) {
+                module = parts[4];
+                if (module.startsWith("(") && module.endsWith(")") && module.length() > 2) {
+                    module = module.substring(1, module.length() - 1);
+                }
+            }
+            if (classFilter.length() > 0 && clsName.toLowerCase(Locale.ENGLISH).indexOf(classFilter) < 0) {
+                continue;
+            }
+            matchedCount++;
+            if (returnedCount >= top) {
+                truncated = true;
+                continue;
+            }
+            if (entries.length() > MAX_HISTOGRAM_JSON_CHARS) {
+                truncated = true;
+                continue;
+            }
+            if (returnedCount > 0) entries.append(',');
+            returnedCount++;
+            entries.append("{\"rank\":").append(rank);
+            entries.append(",\"instances\":").append(instances);
+            entries.append(",\"bytes\":").append(bytes);
+            entries.append(",\"class_name\":"); appendJsonStr(entries, clsName);
+            entries.append(",\"module\":"); appendJsonStr(entries, module);
+            entries.append('}');
+        }
+        entries.append(']');
+
+        long durationMs = (System.nanoTime() - startNanos) / 1000000L;
+        if (durationMs < 0L) durationMs = 0L;
+
+        StringBuffer json = new StringBuffer(entries.length() + 256);
+        json.append("{\"all_objects\":").append(allObjects);
+        json.append(",\"top\":").append(top);
+        json.append(",\"class_filter\":"); appendJsonStr(json, classFilter);
+        json.append(",\"total_instances\":").append(totalInstances);
+        json.append(",\"total_bytes\":").append(totalBytes);
+        json.append(",\"matched_classes\":").append(matchedCount);
+        json.append(",\"returned_classes\":").append(returnedCount);
+        json.append(",\"truncated\":").append(truncated);
+        json.append(",\"elapsed_ms\":").append(durationMs);
+        json.append(",\"duration_ms\":").append(durationMs);
+        json.append(",\"classes\":").append(entries.toString());
+        json.append('}');
+
+        try {
+            byte[] raw = json.toString().getBytes("UTF-8");
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            GZIPOutputStream gos = new GZIPOutputStream(bos);
+            gos.write(raw);
+            gos.finish();
+            gos.close();
+            out.put("ok", "1");
+            out.put("z", "g");
+            out.put("d", bos.toByteArray());
+            out.put("all_objects", allObjects ? "1" : "0");
+            out.put("total_instances", Long.toString(totalInstances));
+            out.put("total_bytes", Long.toString(totalBytes));
+            out.put("matched_classes", Integer.toString(matchedCount));
+            out.put("returned_classes", Integer.toString(returnedCount));
+            out.put("truncated", truncated ? "1" : "0");
+            out.put("elapsed_ms", Long.toString(durationMs));
+            out.put("duration_ms", Long.toString(durationMs));
+            out.put("jvm", property("java.version"));
+            out.put("vm_name", property("java.vm.name"));
+        } catch (Throwable t) {
+            setErr(out, "encode_error", "failed to compress histogram JSON: " + failureText(t));
+        }
+    }
+
+    private static int parseBoundedInt(Map args, String key, int def, int min, int max) {
+        String s = argStr(args, key, "").trim();
+        if (s.length() == 0) return def;
+        int v;
+        try { v = Integer.parseInt(s); } catch (Throwable ignored) { return def; }
+        if (v < min) return min;
+        if (v > max) return max;
+        return v;
+    }
+
+    private static void appendJsonStr(StringBuffer sb, String s) {
+        if (s == null) {
+            sb.append("\"\"");
+            return;
+        }
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) {
+                        sb.append("\\u00");
+                        String h = Integer.toHexString(c);
+                        if (h.length() == 1) sb.append('0');
+                        sb.append(h);
+                    } else {
+                        sb.append(c);
+                    }
+            }
+        }
+        sb.append('"');
     }
 
     private static void handleDump(Map args, Map out) throws Exception {
@@ -111,6 +335,9 @@ public final class MemoryDumpPlugin {
             setErr(out, "permission_denied", "path is outside allowed_roots: " + canonicalPath);
             return;
         }
+        // Use canonical File for all subsequent operations so symlinks cannot redirect temp/rename.
+        target = new File(canonicalPath);
+        targetPath = canonicalPath;
         if (target.isDirectory()) {
             setErr(out, "invalid_argument", "path is a directory: " + targetPath);
             return;

@@ -9,54 +9,58 @@ import (
 )
 
 const (
-	HeaderOpsec                    = "X-NoOne-OPSEC"
-	HeaderOpsecOperation           = "X-NoOne-OPSEC-Operation"
-	HeaderValueNoOpsec             = "no-opsec"
-	PolicyVersion                  = 1
-	OperationCommandExec           = "cmd.exec"
-	OperationFileWrite             = "file.write"
-	OperationFileUpload            = "file.upload"
-	OperationFileDelete            = "file.delete"
-	OperationFileMkdir             = "file.mkdir"
-	OperationFileRename            = "file.rename"
-	OperationFileSetAttr           = "file.setattr"
-	OperationFileTransfer          = "file.transfer"
-	OperationPortScan              = "net.port_scan"
-	OperationDNSBulk               = "net.dns_bulk"
-	OperationDNSQuery              = "net.dns_query"
-	OperationTCPProbe              = "net.tcp_probe"
-	OperationICMPProbe             = "net.icmp_probe"
-	OperationUDPProbe              = "net.udp_probe"
-	OperationSMBProbe              = "net.smb_probe"
-	OperationNetBIOSProbe          = "net.netbios_probe"
-	OperationOXIDProbe             = "net.oxid_probe"
-	OperationMS17Probe             = "net.ms17_probe"
-	OperationProcNet               = "net.procnet"
-	OperationHTTPRepeater          = "net.http_repeater"
-	OperationHTTPDownload          = "net.http_download"
-	OperationTransportUpgrade      = "transport.upgrade"
-	OperationContainerList         = "java.container.list"
-	OperationContainerRemove       = "java.container.remove"
-	OperationDotNetContainerList   = "dotnet.container.list"
-	OperationDotNetContainerRemove = "dotnet.container.remove"
-	OperationJavaCodeExecRead      = "java.code_exec.read"
-	OperationJavaCodeExecBytecode  = "java.code_exec.bytecode"
-	OperationJavaCodeExecSnippet   = "java.code_exec.snippet"
-	OperationJavaCodeExecJNA       = "java.code_exec.jna_runtime"
-	OperationJavaCodeExecNativeLib = "java.code_exec.native_library"
-	OperationJavaCodeExecJARLoad   = "java.code_exec.jar_load"
-	OperationJavaCodeExecJARInvoke = "java.code_exec.jar_invoke"
-	OperationJavaCodeExecJARUnload = "java.code_exec.jar_unload"
-	OperationJavaCodeExecNativePay = "java.code_exec.native_payload"
-	OperationPrivilegeElev         = "privilege.elevate"
-	OperationPrivilegeUnelev       = "privilege.unelevate"
-	OperationPluginLoad            = "plugin.load"
-	OperationPluginUnload          = "plugin.unload"
-	OperationPluginExec            = "plugin.exec"
-	OperationDatabaseQuery         = "db.query"
-	OperationDatabaseExec          = "db.exec"
-	OperationTunnelPolicyManage    = "tunnel.policy"
-	OperationTunnelProxyManage     = "tunnel.proxy"
+	HeaderOpsec                           = "X-NoOne-OPSEC"
+	HeaderOpsecOperation                  = "X-NoOne-OPSEC-Operation"
+	HeaderValueNoOpsec                    = "no-opsec"
+	PolicyVersion                         = 1
+	OperationCommandExec                  = "cmd.exec"
+	OperationFileWrite                    = "file.write"
+	OperationFileUpload                   = "file.upload"
+	OperationFileDelete                   = "file.delete"
+	OperationFileMkdir                    = "file.mkdir"
+	OperationFileRename                   = "file.rename"
+	OperationFileSetAttr                  = "file.setattr"
+	OperationFileTransfer                 = "file.transfer"
+	OperationPortScan                     = "net.port_scan"
+	OperationDNSBulk                      = "net.dns_bulk"
+	OperationDNSQuery                     = "net.dns_query"
+	OperationTCPProbe                     = "net.tcp_probe"
+	OperationICMPProbe                    = "net.icmp_probe"
+	OperationUDPProbe                     = "net.udp_probe"
+	OperationSMBProbe                     = "net.smb_probe"
+	OperationNetBIOSProbe                 = "net.netbios_probe"
+	OperationOXIDProbe                    = "net.oxid_probe"
+	OperationMS17Probe                    = "net.ms17_probe"
+	OperationProcNet                      = "net.procnet"
+	OperationHTTPRepeater                 = "net.http_repeater"
+	OperationHTTPDownload                 = "net.http_download"
+	OperationTransportUpgrade             = "transport.upgrade"
+	OperationContainerList                = "java.container.list"
+	OperationContainerRemove              = "java.container.remove"
+	OperationDotNetContainerList          = "dotnet.container.list"
+	OperationDotNetContainerRemove        = "dotnet.container.remove"
+	OperationJavaCodeExecRead             = "java.code_exec.read"
+	OperationJavaCodeExecBytecode         = "java.code_exec.bytecode"
+	OperationJavaCodeExecSnippet          = "java.code_exec.snippet"
+	OperationJavaCodeExecJNA              = "java.code_exec.jna_runtime"
+	OperationJavaCodeExecNativeLib        = "java.code_exec.native_library"
+	OperationJavaCodeExecJARLoad          = "java.code_exec.jar_load"
+	OperationJavaCodeExecJARInvoke        = "java.code_exec.jar_invoke"
+	OperationJavaCodeExecJARUnload        = "java.code_exec.jar_unload"
+	OperationJavaCodeExecNativePay        = "java.code_exec.native_payload"
+	OperationJavaInspectorRead            = "java.inspector.read"
+	OperationJavaInspectorThreadInterrupt = "java.inspector.thread_interrupt"
+	OperationJavaInspectorHeapHistogram   = "java.inspector.heap_histogram"
+	OperationJavaInspectorHeapDump        = "java.inspector.heap_dump"
+	OperationPrivilegeElev                = "privilege.elevate"
+	OperationPrivilegeUnelev              = "privilege.unelevate"
+	OperationPluginLoad                   = "plugin.load"
+	OperationPluginUnload                 = "plugin.unload"
+	OperationPluginExec                   = "plugin.exec"
+	OperationDatabaseQuery                = "db.query"
+	OperationDatabaseExec                 = "db.exec"
+	OperationTunnelPolicyManage           = "tunnel.policy"
+	OperationTunnelProxyManage            = "tunnel.proxy"
 )
 
 type Operation struct {
@@ -102,6 +106,10 @@ var catalog = []Operation{
 	{ID: OperationJavaCodeExecJARInvoke, Title: "Java JAR execution", Warning: "Invokes methods or main() inside a loaded JAR on a target JVM worker thread with full JVM privileges.", NoOpsec: true},
 	{ID: OperationJavaCodeExecJARUnload, Title: "Java JAR unload", Warning: "Releases a loaded JAR handle and closes its ClassLoader resources on the target host.", NoOpsec: true},
 	{ID: OperationJavaCodeExecNativePay, Title: "Native payload execution", Warning: "Stages an isolated native helper binary or executes raw shellcode / Windows PE payloads on the target host; in-process mode can crash the target JVM.", NoOpsec: true},
+	{ID: OperationJavaInspectorRead, Title: "Java runtime inspection", Warning: "Loads Java inspector bytecode in target memory and reflectively inspects live threads, object graphs, loaded classes, classpaths, or classloader hierarchies.", NoOpsec: true},
+	{ID: OperationJavaInspectorThreadInterrupt, Title: "Java thread interrupt", Warning: "Invokes Thread.interrupt() on a live target JVM thread; wakes blocking waits/sleeps and may surface InterruptedException in application logs.", NoOpsec: true},
+	{ID: OperationJavaInspectorHeapHistogram, Title: "Java heap class histogram", Warning: "Executes HotSpot DiagnosticCommand gcClassHistogram at a JVM safepoint (and triggers a Full GC pause when all_objects is false).", NoOpsec: true},
+	{ID: OperationJavaInspectorHeapDump, Title: "Java HPROF heap dump", Warning: "Triggers HotSpotDiagnosticMXBean.dumpHeap, causing a Stop-The-World JVM pause and writing a full HPROF memory image to target disk.", NoOpsec: true},
 	{ID: OperationPrivilegeElev, Title: "Privilege elevation", Warning: "Loads the Windows privilege runtime and executes RPC/named-pipe token return chains (EFS, Print, or AppX) to acquire an elevated primary token.", NoOpsec: true},
 	{ID: OperationPrivilegeUnelev, Title: "Privilege restore", Warning: "Releases the cached elevated Windows token in the target privilege runtime and restores execution to the original process identity.", NoOpsec: true},
 	{ID: OperationPluginLoad, Title: "Plugin load", Warning: "Stages plugin bytecode, assembly, or script payload into target process memory and runtime classloader/cache slots.", NoOpsec: true},
@@ -170,6 +178,15 @@ var routeOperations = map[string]string{
 	"POST /api/sites/{id}/java-exec/native/probe":                    OperationJavaCodeExecRead,
 	"POST /api/sites/{id}/java-exec/native/shellcode":                OperationJavaCodeExecNativePay,
 	"POST /api/sites/{id}/java-exec/native/pe":                       OperationJavaCodeExecNativePay,
+	"POST /api/sites/{id}/java-inspector/probe":                      OperationJavaInspectorRead,
+	"POST /api/sites/{id}/java-inspector/threads":                    OperationJavaInspectorRead,
+	"POST /api/sites/{id}/java-inspector/threads/interrupt":          OperationJavaInspectorThreadInterrupt,
+	"POST /api/sites/{id}/java-inspector/objects":                    OperationJavaInspectorRead,
+	"POST /api/sites/{id}/java-inspector/classes":                    OperationJavaInspectorRead,
+	"POST /api/sites/{id}/java-inspector/classloaders":               OperationJavaInspectorRead,
+	"POST /api/sites/{id}/java-inspector/heap/info":                  OperationJavaInspectorRead,
+	"POST /api/sites/{id}/java-inspector/heap/histogram":             OperationJavaInspectorHeapHistogram,
+	"POST /api/sites/{id}/java-inspector/heap/dump":                  OperationJavaInspectorHeapDump,
 	"POST /api/sites/{id}/privilege/elevate":                         OperationPrivilegeElev,
 	"POST /api/sites/{id}/privilege/unelevate":                       OperationPrivilegeUnelev,
 	"POST /api/sites/{id}/plugins/load":                              OperationPluginLoad,
@@ -197,52 +214,61 @@ var routeOperations = map[string]string{
 }
 
 var toolOperations = map[string]string{
-	"exec_command":             OperationCommandExec,
-	"file_write":               OperationFileWrite,
-	"file_upload":              OperationFileUpload,
-	"file_delete":              OperationFileDelete,
-	"file_copy":                OperationFileWrite,
-	"file_archive":             OperationFileWrite,
-	"file_archive_extract":     OperationFileWrite,
-	"scan_risk_ports":          OperationPortScan,
-	"dns_bulk":                 OperationDNSBulk,
-	"dns_query":                OperationDNSQuery,
-	"tcp_probe":                OperationTCPProbe,
-	"icmp_probe":               OperationICMPProbe,
-	"udp_probe":                OperationUDPProbe,
-	"smb_probe":                OperationSMBProbe,
-	"netbios_probe":            OperationNetBIOSProbe,
-	"oxid_probe":               OperationOXIDProbe,
-	"ms17_probe":               OperationMS17Probe,
-	"inspect_process_ports":    OperationProcNet,
-	"send_http_request":        OperationHTTPRepeater,
-	"start_http_download":      OperationHTTPDownload,
-	"probe_http_download":      OperationHTTPDownload,
-	"upgrade_site_transport":   OperationTransportUpgrade,
-	"list_java_components":     OperationContainerList,
-	"remove_java_component":    OperationContainerRemove,
-	"list_dotnet_components":   OperationDotNetContainerList,
-	"remove_dotnet_component":  OperationDotNetContainerRemove,
-	"run_target_toolkit":       OperationPluginExec,
-	"load_plugin":              OperationPluginLoad,
-	"unload_plugin":            OperationPluginUnload,
-	"exec_plugin":              OperationPluginExec,
-	"capture_desktop":          OperationPluginExec,
-	"elevate_site":             OperationPrivilegeElev,
-	"unelevate_site":           OperationPrivilegeUnelev,
-	"db_inspect":               OperationDatabaseQuery,
-	"db_query":                 OperationDatabaseQuery,
-	"db_execute":               OperationDatabaseExec,
-	"inspect_java_code_exec":   OperationJavaCodeExecRead,
-	"run_java_bytecode":        OperationJavaCodeExecBytecode,
-	"run_java_snippet":         OperationJavaCodeExecSnippet,
-	"manage_java_jna_tool":     OperationJavaCodeExecJNA,
-	"invoke_java_native":       OperationJavaCodeExecNativeLib,
-	"load_java_jar":            OperationJavaCodeExecJARLoad,
-	"invoke_java_jar":          OperationJavaCodeExecJARInvoke,
-	"unload_java_jar":          OperationJavaCodeExecJARUnload,
-	"execute_native_shellcode": OperationJavaCodeExecNativePay,
-	"execute_native_pe":        OperationJavaCodeExecNativePay,
+	"exec_command":              OperationCommandExec,
+	"file_write":                OperationFileWrite,
+	"file_upload":               OperationFileUpload,
+	"file_delete":               OperationFileDelete,
+	"file_copy":                 OperationFileWrite,
+	"file_archive":              OperationFileWrite,
+	"file_archive_extract":      OperationFileWrite,
+	"scan_risk_ports":           OperationPortScan,
+	"dns_bulk":                  OperationDNSBulk,
+	"dns_query":                 OperationDNSQuery,
+	"tcp_probe":                 OperationTCPProbe,
+	"icmp_probe":                OperationICMPProbe,
+	"udp_probe":                 OperationUDPProbe,
+	"smb_probe":                 OperationSMBProbe,
+	"netbios_probe":             OperationNetBIOSProbe,
+	"oxid_probe":                OperationOXIDProbe,
+	"ms17_probe":                OperationMS17Probe,
+	"inspect_process_ports":     OperationProcNet,
+	"send_http_request":         OperationHTTPRepeater,
+	"start_http_download":       OperationHTTPDownload,
+	"probe_http_download":       OperationHTTPDownload,
+	"upgrade_site_transport":    OperationTransportUpgrade,
+	"list_java_components":      OperationContainerList,
+	"remove_java_component":     OperationContainerRemove,
+	"list_dotnet_components":    OperationDotNetContainerList,
+	"remove_dotnet_component":   OperationDotNetContainerRemove,
+	"run_target_toolkit":        OperationPluginExec,
+	"load_plugin":               OperationPluginLoad,
+	"unload_plugin":             OperationPluginUnload,
+	"exec_plugin":               OperationPluginExec,
+	"capture_desktop":           OperationPluginExec,
+	"elevate_site":              OperationPrivilegeElev,
+	"unelevate_site":            OperationPrivilegeUnelev,
+	"db_inspect":                OperationDatabaseQuery,
+	"db_query":                  OperationDatabaseQuery,
+	"db_execute":                OperationDatabaseExec,
+	"inspect_java_code_exec":    OperationJavaCodeExecRead,
+	"run_java_bytecode":         OperationJavaCodeExecBytecode,
+	"run_java_snippet":          OperationJavaCodeExecSnippet,
+	"manage_java_jna_tool":      OperationJavaCodeExecJNA,
+	"invoke_java_native":        OperationJavaCodeExecNativeLib,
+	"load_java_jar":             OperationJavaCodeExecJARLoad,
+	"invoke_java_jar":           OperationJavaCodeExecJARInvoke,
+	"unload_java_jar":           OperationJavaCodeExecJARUnload,
+	"execute_native_shellcode":  OperationJavaCodeExecNativePay,
+	"execute_native_pe":         OperationJavaCodeExecNativePay,
+	"inspect_java_runtime":      OperationJavaInspectorRead,
+	"inspect_java_threads":      OperationJavaInspectorRead,
+	"interrupt_java_thread":     OperationJavaInspectorThreadInterrupt,
+	"search_java_objects":       OperationJavaInspectorRead,
+	"search_java_classes":       OperationJavaInspectorRead,
+	"inspect_java_classloaders": OperationJavaInspectorRead,
+	"inspect_java_heap":         OperationJavaInspectorRead,
+	"histogram_java_heap":       OperationJavaInspectorHeapHistogram,
+	"dump_java_heap":            OperationJavaInspectorHeapDump,
 }
 
 // Catalog returns a copy of the OPSEC operation catalogue.

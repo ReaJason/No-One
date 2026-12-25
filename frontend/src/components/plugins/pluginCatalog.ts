@@ -16,6 +16,7 @@ export const BUILTIN_SIDEBAR_PLUGIN_IDS = new Set<string>([
   'sys.proc_net',
   'net.http_repeater',
   'java.container',
+  'java.inspector',
   'net.recon',
 ]);
 

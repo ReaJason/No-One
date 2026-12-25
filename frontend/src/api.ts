@@ -116,6 +116,24 @@ import type {
   JavaNativePERequest,
   JavaNativeProbeRequest,
   JavaNativeShellcodeRequest,
+  JavaInspectorClassBytecodeData,
+  JavaInspectorClassInfoData,
+  JavaInspectorClassItem,
+  JavaInspectorClassloadersTreeData,
+  JavaInspectorDeadlockData,
+  JavaInspectorEnvelope,
+  JavaInspectorHeapDumpData,
+  JavaInspectorHeapHistogramData,
+  JavaInspectorHeapInfoData,
+  JavaInspectorHistoryEntry,
+  JavaInspectorObjectFieldItem,
+  JavaInspectorObjectPathSegment,
+  JavaInspectorObjectRootItem,
+  JavaInspectorObjectSearchHit,
+  JavaInspectorProbeData,
+  JavaInspectorThreadInterruptData,
+  JavaInspectorThreadStackData,
+  JavaInspectorThreadsListData,
   JavaSnippetCompileData,
   JavaSnippetCompileRequest,
   JavaSnippetRunData,
@@ -1707,6 +1725,146 @@ export const api = {
     const match = disposition.match(/filename="?([^";]+)"?/i);
     const filename = match?.[1] || fallbackFilename;
     return saveBlobWithPicker(filename, blob, headers.get('content-type') || undefined);
+  },
+
+  probeJavaInspector: (siteId: string, signal?: AbortSignal) =>
+    req<JavaInspectorEnvelope<JavaInspectorProbeData>>(sitePath(siteId, '/java-inspector/probe'), {
+      method: 'POST',
+      body: JSON.stringify({}),
+      signal,
+    }),
+  inspectJavaThreads: (siteId: string, body: Record<string, unknown>, signal?: AbortSignal) =>
+    req<
+      JavaInspectorEnvelope<
+        JavaInspectorThreadsListData | JavaInspectorThreadStackData | JavaInspectorDeadlockData
+      >
+    >(sitePath(siteId, '/java-inspector/threads'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  interruptJavaThread: (
+    siteId: string,
+    body: { thread_id: number; reason?: string },
+    signal?: AbortSignal
+  ) =>
+    req<JavaInspectorEnvelope<JavaInspectorThreadInterruptData>>(
+      sitePath(siteId, '/java-inspector/threads/interrupt'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+        signal,
+      }
+    ),
+  inspectJavaObjects: (siteId: string, body: Record<string, unknown>, signal?: AbortSignal) =>
+    req<
+      JavaInspectorEnvelope<{
+        roots?: JavaInspectorObjectRootItem[];
+        hits?: JavaInspectorObjectSearchHit[];
+        results?: JavaInspectorObjectSearchHit[];
+        fields?: JavaInspectorObjectFieldItem[];
+        class_name?: string;
+        value?: string;
+        preview?: string;
+        path?: JavaInspectorObjectPathSegment[];
+        inaccessible?: boolean;
+        [key: string]: unknown;
+      }>
+    >(sitePath(siteId, '/java-inspector/objects'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  inspectJavaClasses: (siteId: string, body: Record<string, unknown>, signal?: AbortSignal) =>
+    req<
+      JavaInspectorEnvelope<
+        | { items?: JavaInspectorClassItem[]; total?: number; [key: string]: unknown }
+        | JavaInspectorClassInfoData
+        | JavaInspectorClassBytecodeData
+      >
+    >(sitePath(siteId, '/java-inspector/classes'), {
+      method: 'POST',
+      body: JSON.stringify(body),
+      signal,
+    }),
+  inspectJavaClassloaders: (
+    siteId: string,
+    body?: {
+      focus_loader_id?: string;
+      include_urls?: boolean;
+      include_thread_refs?: boolean;
+      include_context_refs?: boolean;
+      max_depth?: number;
+      max_nodes?: number;
+      max_urls_per_loader?: number;
+    },
+    signal?: AbortSignal
+  ) =>
+    req<JavaInspectorEnvelope<JavaInspectorClassloadersTreeData>>(
+      sitePath(siteId, '/java-inspector/classloaders'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+        signal,
+      }
+    ),
+  inspectJavaHeapInfo: (siteId: string, signal?: AbortSignal) =>
+    req<JavaInspectorEnvelope<JavaInspectorHeapInfoData>>(
+      sitePath(siteId, '/java-inspector/heap/info'),
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+        signal,
+      }
+    ),
+  histogramJavaHeap: (
+    siteId: string,
+    body?: { top?: number; all_objects?: boolean; class_filter?: string },
+    signal?: AbortSignal
+  ) =>
+    req<JavaInspectorEnvelope<JavaInspectorHeapHistogramData>>(
+      sitePath(siteId, '/java-inspector/heap/histogram'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+        signal,
+      }
+    ),
+  dumpJavaHeap: (
+    siteId: string,
+    body?: { path?: string; live?: boolean; overwrite?: boolean; timeout_ms?: number },
+    signal?: AbortSignal
+  ) =>
+    req<JavaInspectorEnvelope<JavaInspectorHeapDumpData>>(
+      sitePath(siteId, '/java-inspector/heap/dump'),
+      {
+        method: 'POST',
+        body: JSON.stringify(body ?? {}),
+        signal,
+      }
+    ),
+  listJavaInspectorHistory: (
+    siteId: string,
+    options?: {
+      limit?: number;
+      panel?: string;
+      action?: string;
+      entryId?: string;
+      includeResponse?: 'all' | 'latest' | 'none';
+    },
+    signal?: AbortSignal
+  ) => {
+    const params = new URLSearchParams();
+    if (options?.limit && options.limit > 0) params.set('limit', String(options.limit));
+    if (options?.panel && options.panel !== 'all') params.set('panel', options.panel);
+    if (options?.action) params.set('action', options.action);
+    if (options?.entryId) params.set('entry_id', options.entryId);
+    if (options?.includeResponse) params.set('include_response', options.includeResponse);
+    const qs = params.toString();
+    return req<{ entries: JavaInspectorHistoryEntry[] }>(
+      sitePath(siteId, `/java-inspector/history${qs ? `?${qs}` : ''}`),
+      signal ? { signal } : undefined
+    );
   },
 
   sendSiteHttpRequest: (siteId: string, body: HttpRepeaterSendRequest, signal?: AbortSignal) =>

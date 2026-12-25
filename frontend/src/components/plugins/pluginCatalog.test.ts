@@ -31,6 +31,7 @@ test('extension plugin left catalog keeps the canonical catalog order before and
     descriptor('cmd.exec', { category: 'builtin', loaded: true }),
     descriptor('net.recon', { category: 'builtin', loaded: true }),
     descriptor('net.http_download'),
+    descriptor('java.inspector', { category: 'builtin', loaded: false }),
     descriptor('java.memory_dump'),
     descriptor('java.shiro_key'),
     descriptor('java.bytecode'),

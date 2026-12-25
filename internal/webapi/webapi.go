@@ -40,6 +40,7 @@ import (
 	"noone/internal/javacontainer"
 	"noone/internal/javaexec"
 	"noone/internal/javagen"
+	"noone/internal/javainspector"
 	"noone/internal/mcpserver"
 	"noone/internal/portscan"
 	"noone/internal/privilege"
@@ -493,9 +494,9 @@ func (s *Server) handleOpenSiteWindow(w http.ResponseWriter, r *http.Request) {
 	_ = decodeOptionalJSON(r, &body)
 	tab := strings.TrimSpace(body.Tab)
 	switch tab {
-	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "recon", "procnet", "http_repeater", "container", "java_exec", "plugins", "database":
+	case "", "diagnostics", "files", "transfers", "terminal", "portscan", "recon", "procnet", "http_repeater", "container", "java_exec", "java_inspector", "plugins", "database":
 	default:
-		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, recon, procnet, http_repeater, container, java_exec, plugins, or database")
+		writeErrCode(w, http.StatusBadRequest, "invalid_input", "tab must be diagnostics, files, transfers, terminal, portscan, recon, procnet, http_repeater, container, java_exec, java_inspector, plugins, or database")
 		return
 	}
 	mode := strings.TrimSpace(body.Mode)
@@ -2809,6 +2810,10 @@ func writeErr(w http.ResponseWriter, err error) {
 	}
 	if jee, ok := errors.AsType[*javaexec.Error](err); ok {
 		writeJavaExecErr(w, jee)
+		return
+	}
+	if jie, ok := errors.AsType[*javainspector.Error](err); ok {
+		writeJavaInspectorErr(w, jie)
 		return
 	}
 	if dbe, ok := errors.AsType[*dbmanager.Error](err); ok {

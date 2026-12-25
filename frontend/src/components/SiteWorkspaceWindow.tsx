@@ -48,7 +48,8 @@ import { useSitePreferences } from '@/hooks/useSitePreferences';
 import { TabActiveProvider } from '@/hooks/useTabActive';
 import { useSiteTransfers } from '@/hooks/useSiteTransfers';
 import { parseJavaExecQueryParams } from '@/lib/javaExecHelpers';
-import type { JavaExecPanelId } from '@/types';
+import { parseJavaInspectorQueryParams } from '@/lib/javaInspectorHelpers';
+import type { JavaExecPanelId, JavaInspectorPanelId } from '@/types';
 import { DeferredSiteConfigModal as SiteConfigModal } from '@/components/DeferredSiteConfigModal';
 import { ConnectionInspectorPopover } from '@/components/sites/ConnectionInspectorPopover';
 import { formatTransportLabel } from '@/components/sites/siteBadges';
@@ -169,6 +170,7 @@ const loadHttpRepeaterView = () => import('@/components/HttpRepeaterView');
 const loadJavaContainerView = () => import('@/components/JavaContainerView');
 const loadDotNetContainerView = () => import('@/components/DotNetContainerView');
 const loadJavaExecView = () => import('@/components/JavaExecView');
+const loadJavaInspectorView = () => import('@/components/JavaInspectorView');
 const loadPluginsView = () => import('@/components/PluginsView');
 const loadDatabaseView = () => import('@/components/database/DatabaseView');
 const loadReconView = () => import('@/components/ReconView');
@@ -193,6 +195,9 @@ const DotNetContainerView = lazy(() =>
 );
 const JavaExecView = lazy(() =>
   loadJavaExecView().then((module) => ({ default: module.JavaExecView }))
+);
+const JavaInspectorView = lazy(() =>
+  loadJavaInspectorView().then((module) => ({ default: module.JavaInspectorView }))
 );
 const PluginsView = lazy(() =>
   loadPluginsView().then((module) => ({ default: module.PluginsView }))
@@ -302,8 +307,15 @@ function canUseSiteTab(site: Site | null, tab: SiteTab, cachedMode: boolean): bo
   if (tab === 'terminal') return toolsOk && site?.runtime !== 'asp';
   if (tab === 'container')
     return toolsOk && (site?.runtime === 'java' || site?.runtime === 'dotnet');
-  if (tab === 'java_exec') return toolsOk && site?.runtime === 'java';
+  if (tab === 'java_exec' || tab === 'java_inspector') return toolsOk && site?.runtime === 'java';
   return toolsOk;
+}
+
+function canRenderSiteTab(site: Site | null, tab: SiteTab, cachedMode: boolean): boolean {
+  return (
+    canUseSiteTab(site, tab, cachedMode) ||
+    (tab === 'java_inspector' && Boolean(site) && site?.runtime !== 'java')
+  );
 }
 
 interface InitialSiteRoute {
@@ -331,6 +343,7 @@ function parseInitialRoute(): InitialSiteRoute | null {
     raw === 'http_repeater' ||
     raw === 'container' ||
     raw === 'java_exec' ||
+    raw === 'java_inspector' ||
     raw === 'plugins' ||
     raw === 'database' ||
     raw === 'recon'
@@ -368,6 +381,7 @@ const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
   'http_repeater',
   'container',
   'java_exec',
+  'java_inspector',
   'plugins',
   'recon',
 ];
@@ -375,14 +389,20 @@ const WORKSPACE_TAB_ORDER: readonly SiteTab[] = [
 const MAX_WORKSPACE_NUMERIC_SHORTCUT = 9;
 
 function getRenderedWorkspaceTabs(runtime: Site['runtime'] | undefined): readonly SiteTab[] {
-  return runtime === 'java' || runtime === 'dotnet'
-    ? WORKSPACE_TAB_ORDER
-    : WORKSPACE_TAB_ORDER.filter((t) => t !== 'container' && t !== 'java_exec');
+  if (runtime === 'java') return WORKSPACE_TAB_ORDER;
+  if (runtime === 'dotnet') {
+    return WORKSPACE_TAB_ORDER.filter((t) => t !== 'java_exec' && t !== 'java_inspector');
+  }
+  return WORKSPACE_TAB_ORDER.filter(
+    (t) => t !== 'container' && t !== 'java_exec' && t !== 'java_inspector'
+  );
 }
 
-// java_exec owns the dedicated Mod+Shift+E chord, so it never consumes a numeric slot.
+// java_exec (Mod+Shift+E) and java_inspector (Mod+J) own dedicated chords, so they never consume numeric slots.
 function getNumericShortcutTabs(runtime: Site['runtime'] | undefined): readonly SiteTab[] {
-  return getRenderedWorkspaceTabs(runtime).filter((t) => t !== 'java_exec');
+  return getRenderedWorkspaceTabs(runtime).filter(
+    (t) => t !== 'java_exec' && t !== 'java_inspector'
+  );
 }
 
 function getWorkspaceTabShortcutNumber(
@@ -465,6 +485,20 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   javaExecPanelRef.current = javaExecPanel;
   const javaExecActionRef = useRef<string | undefined>(javaExecAction);
   javaExecActionRef.current = javaExecAction;
+  const initialJavaInspectorParams = useMemo(
+    () => parseJavaInspectorQueryParams(window.location.search),
+    []
+  );
+  const [javaInspectorPanel, setJavaInspectorPanel] = useState<JavaInspectorPanelId>(
+    initialJavaInspectorParams.panel
+  );
+  const [javaInspectorAction, setJavaInspectorAction] = useState<string | undefined>(
+    initialJavaInspectorParams.action
+  );
+  const javaInspectorPanelRef = useRef<JavaInspectorPanelId>(javaInspectorPanel);
+  javaInspectorPanelRef.current = javaInspectorPanel;
+  const javaInspectorActionRef = useRef<string | undefined>(javaInspectorAction);
+  javaInspectorActionRef.current = javaInspectorAction;
   const tabRef = useRef<SiteTab>(tab);
   tabRef.current = tab;
   const filesSubViewRef = useRef<FileManagerSubView>(filesSubView);
@@ -495,7 +529,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             isCached ? 'cached' : undefined,
             nextTab === 'java_exec'
               ? { panel: javaExecPanelRef.current, action: javaExecActionRef.current }
-              : undefined
+              : nextTab === 'java_inspector'
+                ? { panel: javaInspectorPanelRef.current, action: javaInspectorActionRef.current }
+                : undefined
           )
         );
       } catch {
@@ -627,7 +663,9 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             gateStateRef.current === 'cached' ? 'cached' : undefined,
             next === 'java_exec'
               ? { panel: javaExecPanelRef.current, action: javaExecActionRef.current }
-              : undefined
+              : next === 'java_inspector'
+                ? { panel: javaInspectorPanelRef.current, action: javaInspectorActionRef.current }
+                : undefined
           )
         );
       } catch {
@@ -650,6 +688,31 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           buildSiteWindowUrl(
             siteId,
             'java_exec',
+            'browser',
+            gateStateRef.current === 'cached' ? 'cached' : undefined,
+            { panel, action }
+          )
+        );
+      } catch {
+        // ignore history API errors
+      }
+    },
+    [siteId]
+  );
+
+  const handleJavaInspectorPanelChange = useCallback(
+    (panel: JavaInspectorPanelId, action?: string) => {
+      javaInspectorPanelRef.current = panel;
+      javaInspectorActionRef.current = action;
+      setJavaInspectorPanel(panel);
+      setJavaInspectorAction(action);
+      try {
+        window.history.replaceState(
+          null,
+          '',
+          buildSiteWindowUrl(
+            siteId,
+            'java_inspector',
             'browser',
             gateStateRef.current === 'cached' ? 'cached' : undefined,
             { panel, action }
@@ -760,7 +823,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         setReconnecting(false);
 
         if (options.targetTabOnSuccess && !userSwitchedTabRef.current) {
-          if (canUseSiteTab(updatedSite, options.targetTabOnSuccess, false)) {
+          if (canRenderSiteTab(updatedSite, options.targetTabOnSuccess, false)) {
             switchTab(options.targetTabOnSuccess, false, options.targetFilesViewOnSuccess);
           } else {
             switchTab('diagnostics', false);
@@ -852,7 +915,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             setGateState('cached');
             const desiredTab = initialRouteFromUrl.current?.tab ?? 'diagnostics';
             const desiredFilesView = initialRouteFromUrl.current?.filesView ?? 'browser';
-            if (canUseSiteTab(loaded, desiredTab, true)) {
+            if (canRenderSiteTab(loaded, desiredTab, true)) {
               setTab(desiredTab);
               setFilesSubView(desiredFilesView);
             } else {
@@ -876,7 +939,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           return;
         }
         const isCached = gateStateRef.current === 'cached';
-        if (!canUseSiteTab(loaded, tabRef.current, isCached)) {
+        if (!canRenderSiteTab(loaded, tabRef.current, isCached)) {
           setTab('diagnostics');
           setFilesSubView('browser');
           try {
@@ -1020,6 +1083,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         detail?.tab === 'http_repeater' ||
         detail?.tab === 'container' ||
         detail?.tab === 'java_exec' ||
+        detail?.tab === 'java_inspector' ||
         detail?.tab === 'plugins' ||
         detail?.tab === 'database' ||
         detail?.tab === 'recon'
@@ -1116,7 +1180,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         loadProcNetView(),
         loadHttpRepeaterView(),
         ...(containerLoader ? [containerLoader()] : []),
-        ...(site?.runtime === 'java' ? [loadJavaExecView()] : []),
+        ...(site?.runtime === 'java' ? [loadJavaExecView(), loadJavaInspectorView()] : []),
         loadPluginsView(),
         loadDatabaseView(),
         loadReconView(),
@@ -1302,7 +1366,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
         desiredTab === 'files'
           ? (initialRouteFromUrl.current?.filesView ?? filesSubViewRef.current)
           : 'browser';
-      if (canUseSiteTab(siteRef.current, desiredTab, true)) {
+      if (canRenderSiteTab(siteRef.current, desiredTab, true)) {
         commitSwitchTab(desiredTab, false, desiredFilesView);
       } else {
         commitSwitchTab('diagnostics', false);
@@ -1343,6 +1407,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     http_repeater: t('nav.http_repeater'),
     container: t('nav.container'),
     java_exec: t('nav.java_exec'),
+    java_inspector: t('nav.java_inspector'),
     plugins: t('nav.plugins'),
     database: t('nav.database'),
     recon: t('nav.recon'),
@@ -1382,6 +1447,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       tab === 'http_repeater' ||
       tab === 'container' ||
       tab === 'java_exec' ||
+      tab === 'java_inspector' ||
       tab === 'database') &&
     !gateActive;
 
@@ -1638,6 +1704,24 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
       }
 
       if (gateActive) return;
+      if (e.key.toLowerCase() === 'r') {
+        if (isEditableKeyboardTarget(e.target)) return;
+        if (!canUseSiteTab(siteRef.current, 'recon', gateStateRef.current === 'cached')) return;
+        e.preventDefault();
+        setInspectorOpen(false);
+        switchTab('recon');
+        return;
+      }
+      if (e.key.toLowerCase() === 'j') {
+        if (isEditableKeyboardTarget(e.target)) return;
+        if (!canUseSiteTab(siteRef.current, 'java_inspector', gateStateRef.current === 'cached')) {
+          return;
+        }
+        e.preventDefault();
+        setInspectorOpen(false);
+        switchTab('java_inspector');
+        return;
+      }
       if (/^[1-9]$/.test(e.key)) {
         if (isEditableKeyboardTarget(e.target)) return;
         const targetTab = getNumericShortcutTabs(siteRef.current?.runtime)[Number(e.key) - 1];
@@ -1704,6 +1788,8 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const showContainerBadge = !shortcutPeekVisible && cachedMode && containerCacheCount > 0;
   const showJavaExecBadge =
     !shortcutPeekVisible && cachedMode && (cacheSummary?.java_exec ?? 0) > 0;
+  const showJavaInspectorBadge =
+    !shortcutPeekVisible && cachedMode && (cacheSummary?.java_inspector ?? 0) > 0;
   const pluginsBadgeCount =
     (cacheSummary?.plugin_actions ?? 0) > 0 ? (cacheSummary?.plugin_actions ?? 0) : 1;
   const showPluginsBadge =
@@ -1737,6 +1823,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
   const httpRepeaterMounted = mountedTabs.has('http_repeater');
   const containerMounted = mountedTabs.has('container');
   const javaExecMounted = mountedTabs.has('java_exec');
+  const javaInspectorMounted = mountedTabs.has('java_inspector');
   const pluginsMounted = mountedTabs.has('plugins');
   const databaseMounted = mountedTabs.has('database');
   const reconMounted = mountedTabs.has('recon');
@@ -2103,6 +2190,37 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     javaExecAction,
     javaExecMounted,
     javaExecPanel,
+    site,
+  ]);
+
+  const javaInspectorPanelNode = useMemo(() => {
+    if (!site || !javaInspectorMounted) return null;
+    return (
+      <RouteErrorBoundary resetKey={`${site.id}:java_inspector`} onGoHome={handleGoHomeDiagnostics}>
+        <Suspense fallback={<WorkspaceViewLoading />}>
+          <JavaInspectorView
+            key={site.id}
+            site={site}
+            offlineCachedMode={cachedMode}
+            initialPanel={javaInspectorPanel}
+            initialAction={javaInspectorAction}
+            onPanelChange={handleJavaInspectorPanelChange}
+            onCacheSummaryChange={handleRefreshCacheSummary}
+            onNavigateToFiles={canUseFm ? handleOpenPathInFiles : undefined}
+          />
+        </Suspense>
+      </RouteErrorBoundary>
+    );
+  }, [
+    cachedMode,
+    canUseFm,
+    handleGoHomeDiagnostics,
+    handleJavaInspectorPanelChange,
+    handleOpenPathInFiles,
+    handleRefreshCacheSummary,
+    javaInspectorAction,
+    javaInspectorMounted,
+    javaInspectorPanel,
     site,
   ]);
 
@@ -2588,6 +2706,47 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                         data-testid="site-nav-java-exec-cache-count"
                       >
                         {cacheSummary?.java_exec}
+                      </SidebarMenuBadge>
+                    )}
+                  </SidebarMenuItem>
+                )}
+                {site?.runtime === 'java' && (
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      isActive={!gateActive && tab === 'java_inspector'}
+                      aria-current={!gateActive && tab === 'java_inspector' ? 'page' : undefined}
+                      aria-keyshortcuts={`${ariaModKey}+J`}
+                      disabled={!liveToolsEnabled}
+                      tooltip={
+                        cachedMode
+                          ? t('ws.cached_tool_tooltip')
+                          : liveToolsEnabled
+                            ? {
+                                children: renderShortcutTooltip(
+                                  t('nav.java_inspector'),
+                                  `${modKeyLabel}J`
+                                ),
+                              }
+                            : t('ji.offline')
+                      }
+                      data-testid="site-nav-java-inspector"
+                      onClick={() => switchTab('java_inspector')}
+                    >
+                      <HugeiconsIcon icon={Activity01Icon} strokeWidth={2} />
+                      <span>{t('nav.java_inspector')}</span>
+                      {renderSidebarKbd(
+                        `${modKeyLabel}J`,
+                        liveToolsEnabled && !showJavaInspectorBadge
+                      )}
+                    </SidebarMenuButton>
+                    {showJavaInspectorBadge && (
+                      <SidebarMenuBadge
+                        aria-label={t('ws.badge_cached_count', {
+                          count: cacheSummary?.java_inspector ?? 0,
+                        })}
+                        data-testid="site-nav-java-inspector-cache-count"
+                      >
+                        {cacheSummary?.java_inspector}
                       </SidebarMenuBadge>
                     )}
                   </SidebarMenuItem>
@@ -3259,6 +3418,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
                     {javaExecPanelNode && (
                       <KeepAliveTabPanel active={tab === 'java_exec'} viewportLocked={true}>
                         {javaExecPanelNode}
+                      </KeepAliveTabPanel>
+                    )}
+
+                    {javaInspectorPanelNode && (
+                      <KeepAliveTabPanel active={tab === 'java_inspector'} viewportLocked={true}>
+                        {javaInspectorPanelNode}
                       </KeepAliveTabPanel>
                     )}
 

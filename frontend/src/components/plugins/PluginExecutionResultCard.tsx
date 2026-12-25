@@ -120,9 +120,40 @@ export const PluginExecutionResultCard: React.FC<Props> = ({
 
     if (response.plugin_id === 'java.memory_dump') {
       const dumpPath = data.path;
+      const isHistogram =
+        data.z === 'g' ||
+        data.z === 'raw' ||
+        Boolean(data.d) ||
+        Boolean(data.classes) ||
+        Boolean(data.entries) ||
+        Boolean(data.rows);
+      let histogramSummary =
+        data.z === 'g'
+          ? t('plugins.ext_memdump_histogram_compressed')
+          : t('plugins.ext_memdump_histogram_ready');
+      if (data.z === 'raw' && data.d) {
+        try {
+          const parsed = JSON.parse(data.d) as {
+            matched_classes?: number;
+            returned_classes?: number;
+            total_instances?: number;
+          };
+          if (typeof parsed.returned_classes === 'number') {
+            histogramSummary = `${t('plugins.ext_memdump_histogram_ready')} (${parsed.returned_classes} / ${parsed.matched_classes ?? parsed.returned_classes})`;
+          }
+        } catch {
+          // keep default summary
+        }
+      }
       return (
         <div className="flex flex-col gap-3">
           <div className="flex flex-col">
+            {isHistogram && (
+              <KeyValueRow
+                label={t('plugins.schema.memdump_action_histogram')}
+                value={histogramSummary}
+              />
+            )}
             {dumpPath && (
               <KeyValueRow
                 label={t('plugins.ext_memdump_path')}

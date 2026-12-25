@@ -123,6 +123,15 @@ done
 compile_java_single "$javac8" "1.5" "plugins/archive_pack/java/ArchivePackPlugin.java" "$dist_dir/plugins/ArchivePackPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/http_download/java/HttpDownloadPlugin.java" "$dist_dir/plugins/HttpDownloadPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/memory_dump/java/MemoryDumpPlugin.java" "$dist_dir/plugins/MemoryDumpPlugin.class"
+for ji_cls in \
+  JavaInspectorProbePlugin \
+  JavaInspectorThreadsPlugin \
+  JavaInspectorObjectsPlugin \
+  JavaInspectorClassesPlugin \
+  JavaInspectorClassloadersPlugin
+do
+  compile_java_single "$javac8" "1.5" "plugins/java_inspector/java/${ji_cls}.java" "$dist_dir/plugins/${ji_cls}.class"
+done
 compile_java_single "$javac8" "1.5" "plugins/bytecode_loader/java/BytecodeLoaderPlugin.java" "$dist_dir/plugins/BytecodeLoaderPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/shiro_key/java/ShiroKeyPlugin.java" "$dist_dir/plugins/ShiroKeyPlugin.class"
 compile_java_single "$javac8" "1.5" "plugins/desktop_screenshot/java/DesktopScreenshotPlugin.java" "$dist_dir/plugins/DesktopScreenshotPlugin.class"

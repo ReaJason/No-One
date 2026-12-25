@@ -238,7 +238,8 @@ if [[ -n "$jdk8_bin" && -x "${jdk8_bin}/javac" && -x "${jdk8_bin}/java" ]]; then
     internal/assets/dist/plugins/DbManagerPlugin.class \
     internal/assets/dist/plugins/DbInspectorPlugin.class \
     internal/assets/dist/plugins/ReconPlugin.class \
-    internal/assets/dist/plugins/DesktopScreenshotPlugin.class
+    internal/assets/dist/plugins/DesktopScreenshotPlugin.class \
+    internal/assets/dist/plugins/JavaInspectorProbePlugin.class
   "$base_java" -cp "$work_dir/java-harness" JavaContainerSplitHarness \
     internal/assets/dist/plugins "$work_dir/jc-split-j8"
   java_os_suffix="unix"
@@ -259,7 +260,8 @@ if [[ -n "$jdk8_bin" && -x "${jdk8_bin}/javac" && -x "${jdk8_bin}/java" ]]; then
     internal/assets/dist/plugins/DbManagerPlugin.class \
     internal/assets/dist/plugins/DbInspectorPlugin.class \
     internal/assets/dist/plugins/ReconPlugin.class \
-    internal/assets/dist/plugins/DesktopScreenshotPlugin.class
+    internal/assets/dist/plugins/DesktopScreenshotPlugin.class \
+    internal/assets/dist/plugins/JavaInspectorProbePlugin.class
   "$base_java" -cp "$work_dir/java-integration:internal/assets/dist" NNEP2IntegrationHarness \
     "$work_dir/testdata/vectors.json" "$work_dir/java-stream.bin" "$work_dir/testdata/java_stream_frames.hex"
 
@@ -281,7 +283,8 @@ if [[ -n "$jdk8_bin" && -x "${jdk8_bin}/javac" && -x "${jdk8_bin}/java" ]]; then
       internal/assets/dist/plugins/DbManagerPlugin.class \
       internal/assets/dist/plugins/DbInspectorPlugin.class \
       internal/assets/dist/plugins/ReconPlugin.class \
-      internal/assets/dist/plugins/DesktopScreenshotPlugin.class
+      internal/assets/dist/plugins/DesktopScreenshotPlugin.class \
+      internal/assets/dist/plugins/JavaInspectorProbePlugin.class
     "$modern_java" -cp "$work_dir/java-harness" JavaContainerSplitHarness \
       internal/assets/dist/plugins "$work_dir/jc-split-modern"
   fi

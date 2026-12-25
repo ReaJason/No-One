@@ -377,6 +377,88 @@ func desktopScreenshotArgsSchema() []PluginArgDefinition {
 	}
 }
 
+func memoryDumpArgsSchema() []PluginArgDefinition {
+	return []PluginArgDefinition{
+		{
+			Key:         "action",
+			Type:        PluginArgTypeSelect,
+			Label:       "plugins.schema.memdump_action",
+			Description: "plugins.schema.memdump_action_desc",
+			Required:    true,
+			Default:     "info",
+			Options: []PluginArgOption{
+				{Value: "info", Label: "plugins.schema.memdump_action_info"},
+				{Value: "histogram", Label: "plugins.schema.memdump_action_histogram"},
+				{Value: "dump", Label: "plugins.schema.memdump_action_dump"},
+			},
+		},
+		{
+			Key:         "top",
+			Type:        PluginArgTypeNumber,
+			Label:       "plugins.schema.memdump_top",
+			Description: "plugins.schema.memdump_top_desc",
+			Default:     "100",
+			Minimum:     pluginArgNumber(1),
+			Maximum:     pluginArgNumber(1000),
+			Step:        pluginArgNumber(1),
+			Integer:     true,
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"histogram"}}},
+		},
+		{
+			Key:         "all_objects",
+			Type:        PluginArgTypeBoolean,
+			Label:       "plugins.schema.memdump_all_objects",
+			Description: "plugins.schema.memdump_all_objects_desc",
+			Default:     "1",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"histogram"}}},
+		},
+		{
+			Key:         "class_filter",
+			Type:        PluginArgTypeString,
+			Label:       "plugins.schema.memdump_class_filter",
+			Description: "plugins.schema.memdump_class_filter_desc",
+			Placeholder: "com.example.",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"histogram"}}},
+		},
+		{
+			Key:         "path",
+			Type:        PluginArgTypeString,
+			Label:       "plugins.schema.memdump_path",
+			Description: "plugins.schema.memdump_path_desc",
+			Placeholder: "/tmp/heap.hprof",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"dump"}}},
+		},
+		{
+			Key:         "live",
+			Type:        PluginArgTypeBoolean,
+			Label:       "plugins.schema.memdump_live",
+			Description: "plugins.schema.memdump_live_desc",
+			Default:     "1",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"dump"}}},
+		},
+		{
+			Key:         "overwrite",
+			Type:        PluginArgTypeBoolean,
+			Label:       "plugins.schema.memdump_overwrite",
+			Description: "plugins.schema.memdump_overwrite_desc",
+			Default:     "1",
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"dump"}}},
+		},
+		{
+			Key:         "timeout_ms",
+			Type:        PluginArgTypeNumber,
+			Label:       "plugins.schema.memdump_timeout_ms",
+			Description: "plugins.schema.memdump_timeout_ms_desc",
+			Default:     "180000",
+			Minimum:     pluginArgNumber(10000),
+			Maximum:     pluginArgNumber(600000),
+			Step:        pluginArgNumber(1000),
+			Integer:     true,
+			VisibleWhen: []PluginArgVisibility{{Key: "action", Equals: []string{"dump"}}},
+		},
+	}
+}
+
 // pluginArgsSchemaFor returns the declarative argument schema for built-in plugins
 // that support schema-driven rendering. Plugins without an entry retain their
 // bespoke form or the generic key/value custom-argument fallback.
@@ -388,6 +470,8 @@ func pluginArgsSchemaFor(pluginID string) []PluginArgDefinition {
 		return httpDownloadArgsSchema()
 	case assets.PluginIDDesktopScreenshot:
 		return desktopScreenshotArgsSchema()
+	case assets.PluginIDMemoryDump:
+		return memoryDumpArgsSchema()
 	default:
 		return nil
 	}

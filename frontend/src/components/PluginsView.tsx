@@ -20,7 +20,6 @@ import { FailedState } from '@/components/empty/FailedState';
 import { BytecodeLoaderForm } from '@/components/plugins/BytecodeLoaderForm';
 import { CustomPluginArgsForm } from '@/components/plugins/CustomPluginArgsForm';
 import { HttpDownloadPanel } from '@/components/plugins/HttpDownloadPanel';
-import { MemoryDumpForm } from '@/components/plugins/MemoryDumpForm';
 import { PluginActionHistoryList } from '@/components/plugins/PluginActionHistoryList';
 import { PluginExecutionResultCard } from '@/components/plugins/PluginExecutionResultCard';
 import { PluginLiveRunStatus, PluginRunLogPanel } from '@/components/plugins/PluginRunLogPanel';
@@ -462,15 +461,6 @@ export const PluginsView: React.FC<Props> = ({
     if (selectedExtension) {
       const formDisabled = offlineCachedMode || !selectedExtension.supported || Boolean(busyKey);
       switch (selectedExtension.plugin_id) {
-        case 'java.memory_dump':
-          return (
-            <MemoryDumpForm
-              key={selectedExtension.plugin_id}
-              disabled={formDisabled}
-              executing={isExecuting}
-              onExecute={handleExecutePlugin}
-            />
-          );
         case 'java.shiro_key':
           return (
             <ShiroKeyForm
