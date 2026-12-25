@@ -86,6 +86,7 @@ dependencies {
     implementation("io.github.reajason:memshell-party-shelltool-suo5")
     implementation("io.github.reajason:memshell-party-packer")
     implementation("com.google.code.gson:gson:2.11.0")
+    implementation("org.benf:cfr:0.152")
     runtimeOnly("org.eclipse.jdt:ecj:3.38.0")
 
     compileOnly("javax.servlet:javax.servlet-api:3.1.0")

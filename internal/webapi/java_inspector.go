@@ -222,6 +222,8 @@ func (s *Server) handleJavaInspectorClasses(w http.ResponseWriter, r *http.Reque
 		PageSize   int    `json:"page_size,omitempty"`
 		MaxMembers int    `json:"max_members,omitempty"`
 		MaxBytes   int    `json:"max_bytes,omitempty"`
+		Offset     int    `json:"offset,omitempty"`
+		ChunkBytes int    `json:"chunk_bytes,omitempty"`
 	}
 	if err := decodeJavaInspectorActionBody(r, &in); err != nil {
 		writeErrCode(w, http.StatusBadRequest, "invalid_input", err.Error())
@@ -254,6 +256,14 @@ func (s *Server) handleJavaInspectorClasses(w http.ResponseWriter, r *http.Reque
 		})
 	case "bytecode":
 		resp, err = s.app.GetJavaClassBytecode(r.Context(), app.AdminActor(), siteID, javainspector.ClassesBytecodeRequest{
+			ClassName:  in.ClassName,
+			LoaderID:   in.LoaderID,
+			MaxBytes:   in.MaxBytes,
+			Offset:     in.Offset,
+			ChunkBytes: in.ChunkBytes,
+		})
+	case "decompile":
+		resp, err = s.app.DecompileJavaClass(r.Context(), app.AdminActor(), siteID, javainspector.ClassesDecompileRequest{
 			ClassName: in.ClassName,
 			LoaderID:  in.LoaderID,
 			MaxBytes:  in.MaxBytes,
@@ -265,7 +275,7 @@ func (s *Server) handleJavaInspectorClasses(w http.ResponseWriter, r *http.Reque
 			Params:     map[string]any{"action": action},
 			Result:     map[string]any{"error_code": "invalid_action"},
 		})
-		writeErrCode(w, http.StatusBadRequest, "invalid_action", "action must be search, info, or bytecode")
+		writeErrCode(w, http.StatusBadRequest, "invalid_action", "action must be search, info, bytecode, or decompile")
 		return
 	}
 	if err != nil {
@@ -373,6 +383,8 @@ func javaInspectorHTTPStatus(code string) int {
 		return http.StatusConflict
 	case "unsupported", "capability_unavailable", "bytecode_unavailable":
 		return http.StatusUnprocessableEntity
+	case "javagen_unavailable":
+		return http.StatusServiceUnavailable
 	default:
 		return http.StatusUnprocessableEntity
 	}

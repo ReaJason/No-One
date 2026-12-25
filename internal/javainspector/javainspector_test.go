@@ -107,4 +107,34 @@ func TestDecodeJSONPayloadAndBytecode(t *testing.T) {
 	if !ok || je.Code != "bytecode_too_large" {
 		t.Fatalf("expected bytecode_too_large error, got %v", err)
 	}
+
+	chunkArgs, err := EncodeClassesBytecodeArgs(ClassesBytecodeRequest{
+		ClassName:  "com.example.Big",
+		Offset:     4096,
+		ChunkBytes: 999999,
+		MaxBytes:   2 * 1024 * 1024,
+	})
+	if err != nil {
+		t.Fatalf("EncodeClassesBytecodeArgs(chunked): %v", err)
+	}
+	if asBytesStr(t, chunkArgs["offset"]) != "4096" || asBytesStr(t, chunkArgs["chunk_bytes"]) != "196608" {
+		t.Fatalf("unexpected chunked bytecode args: %+v", chunkArgs)
+	}
+	chunkDec, err := DecodeBytecodeResponse(map[string]any{
+		"ok":           "1",
+		"class_name":   "com.example.Big",
+		"size":         "10000",
+		"total_size":   "10000",
+		"offset":       "4096",
+		"chunk_length": "4",
+		"has_more":     "1",
+		"sha256":       "deadbeef",
+		"bytes":        []byte{1, 2, 3, 4},
+	})
+	if err != nil {
+		t.Fatalf("DecodeBytecodeResponse(chunked): %v", err)
+	}
+	if chunkDec["offset"] != 4096 || chunkDec["chunk_length"] != 4 || chunkDec["total_size"] != 10000 || chunkDec["has_more"] != true {
+		t.Fatalf("unexpected chunked bytecode metadata: %+v", chunkDec)
+	}
 }

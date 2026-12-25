@@ -1,12 +1,16 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +21,7 @@ import (
 	"noone/internal/comm/session"
 	"noone/internal/fsmanager"
 	"noone/internal/javaclass"
+	"noone/internal/javaexec"
 	"noone/internal/javainspector"
 	"noone/internal/store"
 )
@@ -719,6 +724,391 @@ func (s *Service) GetJavaClassBytecode(ctx context.Context, actor Actor, siteID 
 			return bc, false, "", berr
 		},
 	})
+}
+
+const (
+	decompilePrimaryMaxBytesDefault = 2 * 1024 * 1024
+	decompileChunkSizeBytes         = 196608
+	decompileMaxInnerClasses        = 16
+	decompileInnerSingleMaxBytes    = 512 * 1024
+	decompileTotalBudgetBytes       = 4 * 1024 * 1024
+)
+
+type fetchedClassBytecode struct {
+	className string
+	loaderID  string
+	bytes     []byte
+	sha256    string
+	cacheHit  bool
+}
+
+func (s *Service) fetchClassBytecodeChunked(
+	ctx context.Context,
+	site *store.Site,
+	keys envelope.DerivedKeys,
+	pc session.EndpointSession,
+	className string,
+	loaderID string,
+	maxBytes int,
+	timeoutMS uint32,
+) (*fetchedClassBytecode, error) {
+	var (
+		buf         bytes.Buffer
+		offset      int
+		expectedLen = -1
+		resolvedCN  = className
+		resolvedLID = loaderID
+		targetSHA   string
+		cacheHit    bool
+	)
+	const maxChunks = 64
+	for range maxChunks {
+		args, err := javainspector.EncodeClassesBytecodeArgs(javainspector.ClassesBytecodeRequest{
+			ClassName:  className,
+			LoaderID:   loaderID,
+			Offset:     offset,
+			ChunkBytes: decompileChunkSizeBytes,
+			MaxBytes:   maxBytes,
+		})
+		if err != nil {
+			return nil, err
+		}
+		resp, err := s.invokeJavaExecHostLayer(ctx, site, keys, pc, javainspector.InternalClassesID, javainspector.PluginVer, args, timeoutMS)
+		if err != nil {
+			return nil, err
+		}
+		if !resp.OK {
+			return nil, &session.PluginError{Code: resp.ErrorCode, Detail: resp.ErrorMessage, Runtime: resp.Runtime}
+		}
+		if strings.TrimSpace(ntlv.ScalarString(resp.Data["layer_cache_hit"])) == "1" || resp.CacheHit {
+			cacheHit = true
+		}
+		chunk, err := javainspector.DecodeBytecodeChunk(resp.Data)
+		if err != nil {
+			return nil, err
+		}
+		if chunk.ClassName != "" {
+			resolvedCN = chunk.ClassName
+		}
+		if chunk.LoaderID != "" {
+			resolvedLID = chunk.LoaderID
+		}
+		if expectedLen < 0 {
+			expectedLen = chunk.TotalSize
+			targetSHA = strings.ToLower(strings.TrimSpace(chunk.SHA256))
+			if expectedLen > maxBytes {
+				return nil, &javainspector.Error{
+					Code:    "bytecode_too_large",
+					Message: fmt.Sprintf("class bytecode size %d exceeds max_bytes=%d", expectedLen, maxBytes),
+					Details: map[string]any{"class_name": resolvedCN, "size": expectedLen, "max_bytes": maxBytes, "sha256": targetSHA},
+				}
+			}
+		}
+		if len(chunk.Bytes) > 0 {
+			buf.Write(chunk.Bytes)
+			offset += len(chunk.Bytes)
+		}
+		if !chunk.HasMore {
+			break
+		}
+		if len(chunk.Bytes) == 0 {
+			return nil, &javainspector.Error{Code: "io_error", Message: "target returned empty bytecode chunk with has_more=1"}
+		}
+	}
+	raw := buf.Bytes()
+	if expectedLen >= 0 && len(raw) != expectedLen {
+		return nil, &javainspector.Error{
+			Code:    "io_error",
+			Message: fmt.Sprintf("assembled bytecode length mismatch for %s: got %d, want %d", resolvedCN, len(raw), expectedLen),
+		}
+	}
+	sum := sha256.Sum256(raw)
+	actualSHA := hex.EncodeToString(sum[:])
+	if targetSHA != "" && actualSHA != targetSHA {
+		return nil, &javainspector.Error{
+			Code:    "io_error",
+			Message: fmt.Sprintf("assembled bytecode sha256 mismatch for %s: got %s, want %s", resolvedCN, actualSHA, targetSHA),
+		}
+	}
+	return &fetchedClassBytecode{
+		className: resolvedCN,
+		loaderID:  resolvedLID,
+		bytes:     raw,
+		sha256:    actualSHA,
+		cacheHit:  cacheHit,
+	}, nil
+}
+
+func (s *Service) DecompileJavaClass(ctx context.Context, actor Actor, siteID string, req javainspector.ClassesDecompileRequest) (*JavaInspectorEnvelope, error) {
+	actName := s.inspectorActivityName(actor, "java.inspector.classes", "mcp.search_java_classes")
+	className := strings.TrimSpace(req.ClassName)
+	if className == "" {
+		err := &javainspector.Error{Code: "invalid_input", Message: "class_name is required"}
+		s.logActivity(ctx, actor, actName, siteID, "", "deny", err.Code)
+		return nil, err
+	}
+	if req.MaxBytes < 0 {
+		err := &javainspector.Error{Code: "invalid_input", Message: "max_bytes must be >= 0"}
+		s.logActivity(ctx, actor, actName, siteID, className, "deny", err.Code)
+		return nil, err
+	}
+	maxBytes := req.MaxBytes
+	if maxBytes == 0 {
+		maxBytes = decompilePrimaryMaxBytesDefault
+	}
+	if maxBytes > decompilePrimaryMaxBytesDefault {
+		maxBytes = decompilePrimaryMaxBytesDefault
+	}
+
+	authScope := s.buildActivityAuthScope(ctx, actor, siteID, ScopeJavaInspectorRead, nil)
+	trace := newPluginRunTrace()
+	trace.add("prepare", "info", "Preparing Java Inspector classes.decompile", map[string]any{
+		"class_name": className,
+		"loader_id":  strings.TrimSpace(req.LoaderID),
+		"max_bytes":  maxBytes,
+	})
+
+	preSite, preErr := s.store.GetSite(ctx, siteID)
+	if preErr != nil {
+		s.logActivityWithDetails(ctx, actor, actName, siteID, className, "deny", errorCodeOf(preErr), &store.ActivityDetails{
+			Summary:    "Java Inspector classes.decompile site lookup failed",
+			Params:     map[string]any{"panel": javainspector.PanelClasses, "action": "decompile", "request": req},
+			TargetPath: className,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(preErr),
+		})
+		return nil, preErr
+	}
+	if !strings.EqualFold(preSite.Runtime, "java") {
+		uErr := &javainspector.Error{
+			Code:    "unsupported_runtime",
+			Message: fmt.Sprintf("java.inspector is only available for java sites (got %q)", preSite.Runtime),
+		}
+		s.logActivityWithDetails(ctx, actor, actName, preSite.ID, className, "deny", uErr.Code, &store.ActivityDetails{
+			Summary:   "Java Inspector classes.decompile rejected for non-Java site",
+			Params:    map[string]any{"panel": javainspector.PanelClasses, "action": "decompile", "runtime": preSite.Runtime},
+			AuthScope: authScope,
+			Result:    errorResultDetails(uErr),
+		})
+		return nil, uErr
+	}
+
+	failAndPersist := func(siteObj *store.Site, started time.Time, err error) (*JavaInspectorEnvelope, error) {
+		errCode := errorCodeOf(err)
+		errMsg := err.Error()
+		var errData any
+		if je, ok := errors.AsType[*javainspector.Error](err); ok {
+			errMsg = je.Message
+			if len(je.Details) > 0 {
+				errData = je.Details
+			}
+		}
+		trace.add("error", "error", "Java Inspector classes.decompile failed", map[string]any{"error_code": errCode, "error_message": errMsg})
+		env := &JavaInspectorEnvelope{
+			Panel:        javainspector.PanelClasses,
+			Action:       "decompile",
+			PluginID:     javainspector.PluginID,
+			LayerID:      javainspector.InternalClassesID,
+			PluginVer:    javainspector.PluginVer,
+			RunID:        trace.runID,
+			Status:       "error",
+			StartedAt:    trace.startedAtText(),
+			FinishedAt:   trace.finishedAtText(),
+			DurationMS:   time.Since(started).Milliseconds(),
+			ErrorCode:    errCode,
+			ErrorMessage: errMsg,
+			Data:         errData,
+			Logs:         trace.logs(),
+		}
+		s.persistJavaInspectorHistory(siteObj.ID, env, className, req)
+		s.logActivityWithDetails(ctx, actor, actName, siteObj.ID, className, "allow", errCode, &store.ActivityDetails{
+			Summary:    "Java Inspector classes.decompile failed",
+			Params:     map[string]any{"panel": javainspector.PanelClasses, "action": "decompile", "request": req},
+			TargetPath: className,
+			AuthScope:  authScope,
+			Result:     errorResultDetails(err),
+		})
+		return env, err
+	}
+
+	execStart := time.Now()
+	callTimeout := max(s.fileTimeout, 60*time.Second)
+	call, err := s.newRemotePluginClient(ctx, siteID, callTimeout)
+	if err != nil {
+		return failAndPersist(preSite, execStart, err)
+	}
+	defer call.cancel()
+	reqCtx, site, keys, pc := call.ctx, call.site, call.keys, call.sess
+
+	trace.add("dispatch", "info", "Fetching primary class bytecode in chunks", map[string]any{
+		"class_name": className,
+		"loader_id":  strings.TrimSpace(req.LoaderID),
+	})
+	primary, err := s.fetchClassBytecodeChunked(
+		reqCtx, site, keys, pc,
+		className, strings.TrimSpace(req.LoaderID),
+		maxBytes, javainspector.DefaultReadTimeoutMS,
+	)
+	if err != nil {
+		return failAndPersist(site, execStart, err)
+	}
+
+	warnings := []string{}
+	classInputs := []javaexec.DecompileClassInput{{
+		ClassName:     primary.className,
+		ClassBytesB64: base64.StdEncoding.EncodeToString(primary.bytes),
+	}}
+	totalFetchedBytes := len(primary.bytes)
+	innerClassNames := []string{}
+
+	// Discover related inner classes (Outer$*) under the same ClassLoader so CFR can inline them.
+	searchReq := javainspector.ClassesSearchRequest{
+		Pattern:  primary.className + "$",
+		Match:    "prefix",
+		Source:   "all",
+		Page:     1,
+		PageSize: decompileMaxInnerClasses * 2,
+	}
+	if primary.loaderID != "" && primary.loaderID != "bootstrap@0:0" {
+		searchReq.LoaderID = primary.loaderID
+	}
+	if searchArgs, serr := javainspector.EncodeClassesSearchArgs(searchReq); serr == nil {
+		searchResp, rpcErr := s.invokeJavaExecHostLayer(reqCtx, site, keys, pc, javainspector.InternalClassesID, javainspector.PluginVer, searchArgs, javainspector.DefaultReadTimeoutMS)
+		if rpcErr == nil && searchResp != nil && searchResp.OK {
+			if decoded, _, _, derr := javainspector.DecodeJSONPayload(searchResp.Data); derr == nil {
+				if rawList, ok := decoded["classes"].([]any); ok {
+					seenInner := map[string]struct{}{}
+					candidates := make([]string, 0, len(rawList))
+					prefix := primary.className + "$"
+					for _, rawItem := range rawList {
+						m, ok := rawItem.(map[string]any)
+						if !ok {
+							continue
+						}
+						cn, _ := m["class_name"].(string)
+						cn = strings.TrimSpace(cn)
+						if cn == "" || cn == primary.className || !strings.HasPrefix(cn, prefix) {
+							continue
+						}
+						if primary.loaderID != "" {
+							itemLID, _ := m["loader_id"].(string)
+							if itemLID != "" && itemLID != primary.loaderID {
+								continue
+							}
+						}
+						if _, dup := seenInner[cn]; dup {
+							continue
+						}
+						seenInner[cn] = struct{}{}
+						candidates = append(candidates, cn)
+					}
+					sort.Strings(candidates)
+					if len(candidates) > decompileMaxInnerClasses {
+						warnings = append(warnings, fmt.Sprintf("inner classes truncated to %d of %d", decompileMaxInnerClasses, len(candidates)))
+						candidates = candidates[:decompileMaxInnerClasses]
+					}
+					for _, innerCN := range candidates {
+						remaining := decompileTotalBudgetBytes - totalFetchedBytes
+						if remaining <= 0 {
+							warnings = append(warnings, "skipped remaining inner classes: total bytecode budget reached")
+							break
+						}
+						innerCap := min(remaining, decompileInnerSingleMaxBytes)
+						innerFetched, ierr := s.fetchClassBytecodeChunked(
+							reqCtx, site, keys, pc,
+							innerCN, primary.loaderID,
+							innerCap, javainspector.DefaultReadTimeoutMS,
+						)
+						if ierr != nil {
+							warnings = append(warnings, fmt.Sprintf("inner class %s skipped: %s", innerCN, ierr.Error()))
+							continue
+						}
+						totalFetchedBytes += len(innerFetched.bytes)
+						innerClassNames = append(innerClassNames, innerFetched.className)
+						classInputs = append(classInputs, javaexec.DecompileClassInput{
+							ClassName:     innerFetched.className,
+							ClassBytesB64: base64.StdEncoding.EncodeToString(innerFetched.bytes),
+						})
+					}
+				}
+			}
+		}
+	}
+
+	trace.add("decompile", "info", "Running local CFR decompiler via javagen-cli", map[string]any{
+		"primary_class": primary.className,
+		"class_count":   len(classInputs),
+		"total_bytes":   totalFetchedBytes,
+	})
+	decResp, decErr := javaexec.DecompileClasses(reqCtx, javaexec.DecompileRequest{
+		PrimaryClassName: primary.className,
+		Classes:          classInputs,
+	}, javaexec.DefaultDecompileTimeout)
+	if decErr != nil {
+		code := errorCodeOf(decErr)
+		msg := decErr.Error()
+		if je, ok := errors.AsType[*javaexec.Error](decErr); ok {
+			code = je.Code
+			msg = je.Message
+		}
+		return failAndPersist(site, execStart, &javainspector.Error{Code: code, Message: msg})
+	}
+	for _, w := range decResp.Warnings {
+		if trimmed := strings.TrimSpace(w); trimmed != "" {
+			warnings = append(warnings, trimmed)
+		}
+	}
+
+	data := map[string]any{
+		"class_name":    primary.className,
+		"loader_id":     primary.loaderID,
+		"size":          len(primary.bytes),
+		"sha256":        primary.sha256,
+		"decompiler":    decResp.Decompiler,
+		"source_code":   decResp.SourceCode,
+		"warnings":      warnings,
+		"inner_classes": innerClassNames,
+		"bytes_base64":  base64.StdEncoding.EncodeToString(primary.bytes),
+	}
+
+	wallMS := time.Since(execStart).Milliseconds()
+	trace.add("complete", "success", "Java Inspector classes.decompile completed", map[string]any{
+		"decompiler":  decResp.Decompiler,
+		"duration_ms": wallMS,
+		"inner_count": len(innerClassNames),
+	})
+
+	env := &JavaInspectorEnvelope{
+		Panel:      javainspector.PanelClasses,
+		Action:     "decompile",
+		PluginID:   javainspector.PluginID,
+		LayerID:    javainspector.InternalClassesID,
+		PluginVer:  javainspector.PluginVer,
+		RunID:      trace.runID,
+		Status:     "ok",
+		CacheHit:   primary.cacheHit,
+		StartedAt:  trace.startedAtText(),
+		FinishedAt: trace.finishedAtText(),
+		DurationMS: wallMS,
+		Data:       data,
+		Logs:       trace.logs(),
+	}
+	s.persistJavaInspectorHistory(site.ID, env, primary.className, req)
+	s.logActivityWithDetails(ctx, actor, actName, site.ID, primary.className, "allow", "ok", &store.ActivityDetails{
+		Summary:    "Java Inspector classes.decompile succeeded",
+		Params:     map[string]any{"panel": javainspector.PanelClasses, "action": "decompile", "request": req},
+		TargetPath: primary.className,
+		AuthScope:  authScope,
+		Result: map[string]any{
+			"entry_id":    env.EntryID,
+			"layer_id":    env.LayerID,
+			"decompiler":  decResp.Decompiler,
+			"size":        len(primary.bytes),
+			"inner_count": len(innerClassNames),
+			"duration_ms": wallMS,
+		},
+	})
+	return env, nil
 }
 
 func (s *Service) InspectJavaClassloaders(ctx context.Context, actor Actor, siteID string, req javainspector.ClassloadersTreeRequest) (*JavaInspectorEnvelope, error) {

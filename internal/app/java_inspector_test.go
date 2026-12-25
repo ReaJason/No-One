@@ -143,7 +143,19 @@ public class RealInspectorServer extends ClassLoader {
         }
     }
 
+    public static class UninitializedBoom {
+        public static String BOMB = "untouched";
+        static {
+            if (Boolean.TRUE.booleanValue()) {
+                throw new AssertionError("UninitializedBoom.<clinit> must never be triggered");
+            }
+        }
+    }
+
     public static Object PROXY_REF;
+    public static PoisonHolder POISON_STATIC_REF;
+    public static String STATIC_PLAIN_TOKEN = "plainStaticSecret999";
+    public static int STATIC_PORT_HINT = 8443;
     public static ThreadLocal<PoisonHolder> HOLDER_TL = new ThreadLocal<PoisonHolder>();
     public static volatile String PROXY_CLASS_NAME = "";
 
@@ -213,6 +225,9 @@ public class RealInspectorServer extends ClassLoader {
             }
         );
         PROXY_CLASS_NAME = PROXY_REF.getClass().getName();
+        PoisonHolder staticPoison = new PoisonHolder();
+        staticPoison.self = staticPoison;
+        POISON_STATIC_REF = staticPoison;
 
         final CountDownLatch sleeperReady = new CountDownLatch(1);
         Thread sleeper = new Thread(new Runnable() {
@@ -691,7 +706,7 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 				t.Fatalf("InterruptJavaThread(sleeper=%d): env=%+v err=%v", sleeperID, intEnv, err)
 			}
 
-			// 5. Classes: search, info, raw bytecode (0xCAFEBABE), proxy bytecode_unavailable, max_bytes rejection.
+			// 5. Classes: search, info (+ safe static_fields without poison/clinit), raw & chunked bytecode (0xCAFEBABE), proxy bytecode_unavailable, max_bytes rejection, and CFR decompile.
 			clsSearch, err := svc.SearchJavaClasses(ctx, actor, site.ID, javainspector.ClassesSearchRequest{
 				Pattern:  "java.lang.String",
 				Match:    "exact",
@@ -703,6 +718,52 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 			if _, err := svc.GetJavaClassInfo(ctx, actor, site.ID, javainspector.ClassesInfoRequest{ClassName: "java.lang.String"}); err != nil {
 				t.Fatalf("GetJavaClassInfo: %v", err)
 			}
+			// 5a. Static fields safe preview on RealInspectorServer (must return plaintext scalars & never invoke PoisonHolder.toString/hashCode/equals).
+			srvInfoEnv, err := svc.GetJavaClassInfo(ctx, actor, site.ID, javainspector.ClassesInfoRequest{ClassName: "RealInspectorServer"})
+			if err != nil || srvInfoEnv.Status != "ok" {
+				t.Fatalf("GetJavaClassInfo(RealInspectorServer): env=%+v err=%v", srvInfoEnv, err)
+			}
+			srvInfoMap := toJSONMap(t, srvInfoEnv.Data)
+			rawStaticFields, ok := srvInfoMap["static_fields"].([]any)
+			if !ok || len(rawStaticFields) == 0 {
+				t.Fatalf("expected non-empty static_fields for RealInspectorServer, got %+v", srvInfoMap)
+			}
+			staticByName := map[string]map[string]any{}
+			for _, sf := range rawStaticFields {
+				if m, ok := sf.(map[string]any); ok {
+					if name, ok := m["name"].(string); ok {
+						staticByName[name] = m
+					}
+				}
+			}
+			if tok, ok := staticByName["STATIC_PLAIN_TOKEN"]; !ok || tok["value_preview"] != "plainStaticSecret999" || tok["is_null"] != false {
+				t.Fatalf("expected plaintext STATIC_PLAIN_TOKEN in static_fields, got %+v", staticByName["STATIC_PLAIN_TOKEN"])
+			}
+			if portHint, ok := staticByName["STATIC_PORT_HINT"]; !ok || portHint["value_preview"] != "8443" || portHint["is_null"] != false {
+				t.Fatalf("expected STATIC_PORT_HINT=8443 in static_fields, got %+v", staticByName["STATIC_PORT_HINT"])
+			}
+			if poisonRef, ok := staticByName["POISON_STATIC_REF"]; !ok || poisonRef["is_null"] != false || poisonRef["value_class"] != "RealInspectorServer$PoisonHolder" || !strings.HasPrefix(toStringValue(poisonRef["value_preview"]), "RealInspectorServer$PoisonHolder@") {
+				t.Fatalf("expected safe ref preview for POISON_STATIC_REF without calling toString(), got %+v", staticByName["POISON_STATIC_REF"])
+			}
+			// Uninitialized class must NOT trigger <clinit>.
+			boomInfoEnv, err := svc.GetJavaClassInfo(ctx, actor, site.ID, javainspector.ClassesInfoRequest{ClassName: "RealInspectorServer$UninitializedBoom"})
+			if err != nil || boomInfoEnv.Status != "ok" {
+				t.Fatalf("GetJavaClassInfo(RealInspectorServer$UninitializedBoom): env=%+v err=%v", boomInfoEnv, err)
+			}
+			boomFields, _ := toJSONMap(t, boomInfoEnv.Data)["static_fields"].([]any)
+			foundBoomField := false
+			for _, sf := range boomFields {
+				if m, ok := sf.(map[string]any); ok && m["name"] == "BOMB" {
+					foundBoomField = true
+					if m["value_preview"] != "<uninitialized>" {
+						t.Fatalf("expected <uninitialized> for UninitializedBoom.BOMB without triggering <clinit>, got %+v", m)
+					}
+				}
+			}
+			if !foundBoomField {
+				t.Fatalf("expected BOMB static field in UninitializedBoom info, got %+v", boomFields)
+			}
+
 			bcEnv, err := svc.GetJavaClassBytecode(ctx, actor, site.ID, javainspector.ClassesBytecodeRequest{ClassName: "RealInspectorServer"})
 			if err != nil || bcEnv.Status != "ok" {
 				t.Fatalf("GetJavaClassBytecode(RealInspectorServer): env=%+v err=%v", bcEnv, err)
@@ -713,6 +774,96 @@ func TestJavaInspectorRealJVM(t *testing.T) {
 			if err != nil || len(rawClass) < 4 || rawClass[0] != 0xCA || rawClass[1] != 0xFE || rawClass[2] != 0xBA || rawClass[3] != 0xBE {
 				t.Fatalf("expected valid CAFEBABE classfile bytecode, got len=%d err=%v", len(rawClass), err)
 			}
+			// Verify chunked bytecode reassembly matches full raw bytecode exactly.
+			var assembled bytes.Buffer
+			chunkOffset := 0
+			chunkCount := 0
+			for {
+				chEnv, cerr := svc.GetJavaClassBytecode(ctx, actor, site.ID, javainspector.ClassesBytecodeRequest{
+					ClassName:  "RealInspectorServer",
+					Offset:     chunkOffset,
+					ChunkBytes: 1024,
+					MaxBytes:   2 * 1024 * 1024,
+				})
+				if cerr != nil || chEnv.Status != "ok" {
+					t.Fatalf("GetJavaClassBytecode(chunk offset=%d): env=%+v err=%v", chunkOffset, chEnv, cerr)
+				}
+				chMap := toJSONMap(t, chEnv.Data)
+				chB64, _ := chMap["bytes_base64"].(string)
+				chRaw, derr := base64.StdEncoding.DecodeString(chB64)
+				if derr != nil {
+					t.Fatalf("decode chunk base64: %v", derr)
+				}
+				if gotTotal, _ := chMap["total_size"].(float64); int(gotTotal) != len(rawClass) {
+					t.Fatalf("chunk total_size = %v, want %d", chMap["total_size"], len(rawClass))
+				}
+				if gotOff, _ := chMap["offset"].(float64); int(gotOff) != chunkOffset {
+					t.Fatalf("chunk offset = %v, want %d", chMap["offset"], chunkOffset)
+				}
+				if gotLen, _ := chMap["chunk_length"].(float64); int(gotLen) != len(chRaw) {
+					t.Fatalf("chunk_length = %v, want %d", chMap["chunk_length"], len(chRaw))
+				}
+				assembled.Write(chRaw)
+				chunkOffset += len(chRaw)
+				chunkCount++
+				hasMore, _ := chMap["has_more"].(bool)
+				if !hasMore {
+					break
+				}
+				if chunkCount > 64 {
+					t.Fatal("chunked bytecode loop exceeded safety limit")
+				}
+			}
+			if chunkCount < 2 {
+				t.Fatalf("expected at least 2 chunks for RealInspectorServer (len=%d), got %d", len(rawClass), chunkCount)
+			}
+			if !bytes.Equal(assembled.Bytes(), rawClass) {
+				t.Fatalf("chunked bytecode reassembly mismatch: got %d bytes, want %d bytes", assembled.Len(), len(rawClass))
+			}
+
+			// Verify real CFR online decompile on RealInspectorServer when javagen runtime is present.
+			decompileJavaGenDir := strings.TrimSpace(os.Getenv("NOONE_JAVAGEN_DIR"))
+			if decompileJavaGenDir == "" {
+				candidate := filepath.Join(repoRootForJavaExecTest(t), "build", "javagen")
+				if _, statErr := os.Stat(filepath.Join(candidate, "javagen-cli.jar")); statErr == nil {
+					decompileJavaGenDir = candidate
+				}
+			}
+			if decompileJavaGenDir != "" {
+				t.Setenv("NOONE_JAVAGEN_DIR", decompileJavaGenDir)
+				if !target.isJDK8 && os.Getenv("JAVA_HOME") == "" {
+					t.Setenv("JAVA_HOME", target.javaHome)
+				}
+				decEnv, decErr := svc.DecompileJavaClass(ctx, actor, site.ID, javainspector.ClassesDecompileRequest{
+					ClassName: "RealInspectorServer",
+				})
+				if decErr != nil || decEnv == nil || decEnv.Status != "ok" {
+					t.Fatalf("DecompileJavaClass(RealInspectorServer): env=%+v err=%v", decEnv, decErr)
+				}
+				decMap := toJSONMap(t, decEnv.Data)
+				if decMap["decompiler"] != "cfr-0.152" {
+					t.Fatalf("expected decompiler=cfr-0.152, got %+v", decMap["decompiler"])
+				}
+				srcCode, _ := decMap["source_code"].(string)
+				if !strings.Contains(srcCode, "class RealInspectorServer") || !strings.Contains(srcCode, "plainStaticSecret999") || !strings.Contains(srcCode, "buildTestWar") {
+					t.Fatalf("unexpected CFR decompile source for RealInspectorServer:\n%s", srcCode)
+				}
+				decSum := sha256.Sum256(rawClass)
+				if decMap["sha256"] != hex.EncodeToString(decSum[:]) {
+					t.Fatalf("decompile sha256 = %v, want %s", decMap["sha256"], hex.EncodeToString(decSum[:]))
+				}
+				if decB64, _ := decMap["bytes_base64"].(string); decB64 != b64 {
+					t.Fatalf("decompile bytes_base64 mismatch with raw bytecode")
+				}
+				if proxyClassName != "" {
+					_, decProxyErr := svc.DecompileJavaClass(ctx, actor, site.ID, javainspector.ClassesDecompileRequest{ClassName: proxyClassName})
+					var jeDecProxy *javainspector.Error
+					if !errors.As(decProxyErr, &jeDecProxy) || jeDecProxy.Code != "bytecode_unavailable" {
+						t.Fatalf("expected bytecode_unavailable decompiling proxy %q, got %v", proxyClassName, decProxyErr)
+					}
+				}
+			}
+
 			if proxyClassName != "" {
 				_, proxyErr := svc.GetJavaClassBytecode(ctx, actor, site.ID, javainspector.ClassesBytecodeRequest{ClassName: proxyClassName})
 				var jeProxy *javainspector.Error
@@ -1050,6 +1201,11 @@ return p.getClass().getName() + "@" + Integer.toHexString(System.identityHashCod
 			}
 		})
 	}
+}
+
+func toStringValue(v any) string {
+	s, _ := v.(string)
+	return s
 }
 
 func TestJavaInspectorUnsupportedRuntime(t *testing.T) {

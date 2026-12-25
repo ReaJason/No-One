@@ -288,4 +288,90 @@ class SnippetCompilerTest {
             assertEquals("()Ljava/nio/Buffer;", flipDesc[0]);
         }
     }
+
+    @Test
+    void compilesJavaxServletJakartaServletAndSpringSnippetsUsingBuiltInStubsOnly() {
+        SnippetCompiler.CompileRequest req = new SnippetCompiler.CompileRequest();
+        req.source = "import javax.servlet.Filter;\n"
+                + "import javax.servlet.FilterChain;\n"
+                + "import javax.servlet.FilterConfig;\n"
+                + "import javax.servlet.ServletConfig;\n"
+                + "import javax.servlet.ServletContext;\n"
+                + "import javax.servlet.ServletException;\n"
+                + "import javax.servlet.ServletRequest;\n"
+                + "import javax.servlet.ServletResponse;\n"
+                + "import javax.servlet.http.HttpServletRequest;\n"
+                + "import javax.servlet.http.HttpServletResponse;\n"
+                + "import javax.servlet.http.HttpSession;\n"
+                + "import org.springframework.context.ApplicationContext;\n"
+                + "import org.springframework.core.env.Environment;\n"
+                + "import java.io.IOException;\n"
+                + "public class StubProbe implements Filter {\n"
+                + "  public void init(FilterConfig cfg) throws ServletException { cfg.getServletContext(); }\n"
+                + "  public void doFilter(ServletRequest req, ServletResponse resp, FilterChain chain) throws IOException, ServletException {\n"
+                + "    HttpServletRequest hreq = (HttpServletRequest) req;\n"
+                + "    HttpServletResponse hresp = (HttpServletResponse) resp;\n"
+                + "    HttpSession session = hreq.getSession(false);\n"
+                + "    ServletContext ctx = hreq.getServletContext();\n"
+                + "    hresp.setHeader(\"X-Uri\", hreq.getRequestURI() + (session != null ? session.getId() : \"\") + (ctx != null ? ctx.getContextPath() : \"\"));\n"
+                + "    chain.doFilter(req, resp);\n"
+                + "  }\n"
+                + "  public void destroy() {}\n"
+                + "  public String readSpring(ApplicationContext ac, ServletConfig sc, jakarta.servlet.http.HttpServletRequest jreq, jakarta.servlet.http.HttpServletResponse jresp) {\n"
+                + "    Environment env = ac.getEnvironment();\n"
+                + "    String app = env.getProperty(\"spring.application.name\", \"default\");\n"
+                + "    return app + \":\" + sc.getServletName() + \":\" + jreq.getMethod() + \":\" + jresp.getStatus();\n"
+                + "  }\n"
+                + "}\n";
+        req.sourceName = "StubProbe.java";
+        req.targetRelease = 8;
+
+        SnippetCompiler.CompileResponse resp = SnippetCompiler.compile(req);
+        assertTrue(resp.ok, "expected stub compilation success, got: " + resp.errorMessage + " " + GSON.toJson(resp.diagnostics));
+        assertEquals(1, resp.classCount);
+        assertEquals("StubProbe", resp.classes.get(0).className);
+
+        // Ensure host testRuntimeClasspath is NOT leaked when classpathJarsB64 is omitted.
+        SnippetCompiler.CompileRequest leakCheck = new SnippetCompiler.CompileRequest();
+        leakCheck.source = "import org.junit.jupiter.api.Test;\npublic class NoLeak { Test t; }\n";
+        leakCheck.sourceName = "NoLeak.java";
+        leakCheck.targetRelease = 8;
+        SnippetCompiler.CompileResponse leakResp = SnippetCompiler.compile(leakCheck);
+        assertFalse(leakResp.ok, "host test classpath must not leak into snippet compilation");
+    }
+
+    @Test
+    void classpathJarOverridesBuiltInApiStub() throws Exception {
+        SnippetCompiler.CompileRequest customStubReq = new SnippetCompiler.CompileRequest();
+        customStubReq.source = "package org.springframework.core.env;\n"
+                + "public interface Environment {\n"
+                + "  String customExtraMethodOnlyInUserJar();\n"
+                + "}\n";
+        customStubReq.sourceName = "Environment.java";
+        customStubReq.targetRelease = 8;
+        SnippetCompiler.CompileResponse customStubResp = SnippetCompiler.compile(customStubReq);
+        assertTrue(customStubResp.ok, customStubResp.errorMessage);
+        byte[] envBytes = Base64.getDecoder().decode(customStubResp.classes.get(0).classBytesB64);
+
+        ByteArrayOutputStream jarBos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(jarBos)) {
+            zos.putNextEntry(new ZipEntry("org/springframework/core/env/Environment.class"));
+            zos.write(envBytes);
+            zos.closeEntry();
+        }
+
+        SnippetCompiler.CompileRequest useReq = new SnippetCompiler.CompileRequest();
+        useReq.source = "import org.springframework.core.env.Environment;\n"
+                + "public class EnvUser {\n"
+                + "  public String probe(Environment e) { return e.customExtraMethodOnlyInUserJar(); }\n"
+                + "}\n";
+        useReq.sourceName = "EnvUser.java";
+        useReq.targetRelease = 8;
+        useReq.classpathJarsB64 = Collections.singletonList(Base64.getEncoder().encodeToString(jarBos.toByteArray()));
+
+        SnippetCompiler.CompileResponse useResp = SnippetCompiler.compile(useReq);
+        assertTrue(useResp.ok, "expected user classpath JAR to override built-in stub, got: " + useResp.errorMessage);
+        assertEquals(1, useResp.classCount);
+        assertEquals("EnvUser", useResp.classes.get(0).className);
+    }
 }

@@ -1,6 +1,7 @@
 package com.noone.javagen;
 
 import com.google.gson.annotations.SerializedName;
+import com.noone.javagen.snippet.CompileApiStubs;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.MethodVisitor;
@@ -14,9 +15,12 @@ import javax.tools.JavaCompiler;
 import javax.tools.JavaFileObject;
 import javax.tools.SimpleJavaFileObject;
 import javax.tools.StandardJavaFileManager;
+import javax.tools.StandardLocation;
 import javax.tools.ToolProvider;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.StringWriter;
 import java.net.URI;
@@ -27,11 +31,13 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.ServiceLoader;
+import java.util.Set;
 
 public final class SnippetCompiler {
 
@@ -137,6 +143,11 @@ public final class SnippetCompiler {
             }
 
             StandardJavaFileManager stdManager = compiler.getStandardFileManager(diagnostics, Locale.ENGLISH, StandardCharsets.UTF_8);
+            List<java.io.File> cpFiles = new ArrayList<>(tempClasspathJars.size());
+            for (Path cpFile : tempClasspathJars) {
+                cpFiles.add(cpFile.toFile());
+            }
+            stdManager.setLocation(StandardLocation.CLASS_PATH, cpFiles);
             fileManager = new InMemoryFileManager(stdManager);
             Iterable<? extends JavaFileObject> units = stdManager.getJavaFileObjectsFromFiles(Arrays.asList(tempSource.toFile()));
             List<String> options = new ArrayList<>();
@@ -156,10 +167,6 @@ public final class SnippetCompiler {
             options.add("UTF-8");
             options.add("-g:lines,source");
             options.add("-nowarn");
-            if (!cpEntries.isEmpty()) {
-                options.add("-classpath");
-                options.add(String.join(java.io.File.pathSeparator, cpEntries));
-            }
 
             JavaCompiler.CompilationTask task = compiler.getTask(
                     new StringWriter(),
@@ -438,11 +445,98 @@ public final class SnippetCompiler {
         }
     }
 
+    private static final class InMemoryStubClassFile extends SimpleJavaFileObject {
+        private final String binaryName;
+        private final byte[] bytes;
+
+        InMemoryStubClassFile(String binaryName, byte[] bytes) {
+            super(URI.create("stub:///" + binaryName.replace('.', '/') + Kind.CLASS.extension), Kind.CLASS);
+            this.binaryName = binaryName;
+            this.bytes = bytes;
+        }
+
+        String binaryName() {
+            return binaryName;
+        }
+
+        @Override
+        public InputStream openInputStream() {
+            return new ByteArrayInputStream(bytes);
+        }
+    }
+
     private static final class InMemoryFileManager extends ForwardingJavaFileManager<StandardJavaFileManager> {
         private final Map<String, InMemoryClassFile> outputs = new LinkedHashMap<>();
 
         InMemoryFileManager(StandardJavaFileManager delegate) {
             super(delegate);
+        }
+
+        @Override
+        public boolean hasLocation(Location location) {
+            if (StandardLocation.CLASS_PATH.equals(location)) {
+                return true;
+            }
+            return super.hasLocation(location);
+        }
+
+        @Override
+        public JavaFileObject getJavaFileForInput(Location location, String className, JavaFileObject.Kind kind) throws IOException {
+            JavaFileObject fromDelegate = null;
+            try {
+                fromDelegate = super.getJavaFileForInput(location, className, kind);
+            } catch (IOException | IllegalArgumentException ignored) {
+            }
+            if (fromDelegate != null) {
+                return fromDelegate;
+            }
+            if (StandardLocation.CLASS_PATH.equals(location) && kind == JavaFileObject.Kind.CLASS) {
+                byte[] stub = CompileApiStubs.findStub(className);
+                if (stub != null) {
+                    return new InMemoryStubClassFile(className.replace('/', '.'), stub);
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public Iterable<JavaFileObject> list(Location location, String packageName, Set<JavaFileObject.Kind> kinds, boolean recurse) throws IOException {
+            List<JavaFileObject> combined = new ArrayList<>();
+            Set<String> seenBinaryNames = new HashSet<>();
+            try {
+                Iterable<JavaFileObject> delegateItems = super.list(location, packageName, kinds, recurse);
+                if (delegateItems != null) {
+                    for (JavaFileObject item : delegateItems) {
+                        combined.add(item);
+                        if (item.getKind() == JavaFileObject.Kind.CLASS) {
+                            String binName = super.inferBinaryName(location, item);
+                            if (binName != null) {
+                                seenBinaryNames.add(binName);
+                            }
+                        }
+                    }
+                }
+            } catch (IOException | IllegalArgumentException ignored) {
+            }
+            if (StandardLocation.CLASS_PATH.equals(location) && kinds != null && kinds.contains(JavaFileObject.Kind.CLASS)) {
+                for (String stubName : CompileApiStubs.listStubNames(packageName, recurse)) {
+                    if (!seenBinaryNames.contains(stubName)) {
+                        byte[] bytes = CompileApiStubs.findStub(stubName);
+                        if (bytes != null) {
+                            combined.add(new InMemoryStubClassFile(stubName, bytes));
+                        }
+                    }
+                }
+            }
+            return combined;
+        }
+
+        @Override
+        public String inferBinaryName(Location location, JavaFileObject file) {
+            if (file instanceof InMemoryStubClassFile) {
+                return ((InMemoryStubClassFile) file).binaryName();
+            }
+            return super.inferBinaryName(location, file);
         }
 
         @Override

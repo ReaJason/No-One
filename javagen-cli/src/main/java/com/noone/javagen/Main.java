@@ -2,6 +2,7 @@ package com.noone.javagen;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.noone.javagen.decompile.CfrDecompiler;
 import com.reajason.javaweb.memshell.MemShellGenerator;
 import com.reajason.javaweb.memshell.MemShellResult;
 import com.reajason.javaweb.memshell.PackerRegistry;
@@ -97,6 +98,23 @@ public class Main {
             } catch (Throwable t) {
                 String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                 writeUtf8Line(System.out, GSON.toJson(SnippetCompiler.CompileResponse.error("compile_failed", msg)));
+            }
+            return;
+        }
+        if (args.length > 0 && ("decompile".equals(args[0]) || "--decompile".equals(args[0]))) {
+            long started = System.nanoTime();
+            try {
+                byte[] inputBytes = readAll(System.in, 24 * 1024 * 1024);
+                String inputJson = new String(inputBytes, StandardCharsets.UTF_8).trim();
+                if (inputJson.isEmpty()) {
+                    writeUtf8Line(System.out, GSON.toJson(CfrDecompiler.DecompileResponse.error("invalid_input", "", "empty stdin request", started)));
+                    return;
+                }
+                CfrDecompiler.DecompileRequest req = GSON.fromJson(inputJson, CfrDecompiler.DecompileRequest.class);
+                writeUtf8Line(System.out, GSON.toJson(CfrDecompiler.decompile(req)));
+            } catch (Throwable t) {
+                String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                writeUtf8Line(System.out, GSON.toJson(CfrDecompiler.DecompileResponse.error("decompile_failed", "", msg, started)));
             }
             return;
         }

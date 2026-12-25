@@ -43,6 +43,9 @@ public final class JavaInspectorClassesPlugin {
     private static final int MAX_CLASSPATH_ENTRIES = 60000;
     private static final long MAX_CLASSPATH_SCAN_MS = 4000L;
     private static final int MAX_BYTECODE_HARD_CAP = 262144;
+    private static final int MAX_BYTECODE_CHUNK_BYTES = 196608;
+    private static final int MAX_BYTECODE_CHUNK_TOTAL_CAP = 16 * 1024 * 1024;
+    private static final int MAX_STATIC_FIELD_PREVIEW_CHARS = 512;
     private static final char[] HEX = "0123456789abcdef".toCharArray();
     private volatile Object hostBridge;
 
@@ -417,12 +420,13 @@ public final class JavaInspectorClassesPlugin {
             }
         } catch (Throwable t) { linkageErrors.add("annotations:" + t.getClass().getSimpleName()); }
 
+        Field[] declaredFields = null;
         json.append("],\"fields\":[");
         try {
-            Field[] fields = cls.getDeclaredFields();
-            int lim = Math.min(fields.length, maxMembers);
+            declaredFields = cls.getDeclaredFields();
+            int lim = Math.min(declaredFields.length, maxMembers);
             for (int i = 0; i < lim; i++) {
-                Field f = fields[i];
+                Field f = declaredFields[i];
                 if (i > 0) json.append(',');
                 json.append("{\"name\":"); appendJsonStr(json, f.getName());
                 json.append(",\"type\":"); appendJsonStr(json, f.getType().getName());
@@ -430,6 +434,54 @@ public final class JavaInspectorClassesPlugin {
                 json.append('}');
             }
         } catch (Throwable t) { linkageErrors.add("fields:" + t.getClass().getName() + ":" + safeMsg(t)); }
+
+        json.append("],\"static_fields\":[");
+        if (declaredFields != null) {
+            int initState = checkClassInitializedState(cls);
+            boolean canReadStaticValues = (initState == 1);
+            int emittedStatic = 0;
+            boolean clsPublic = Modifier.isPublic(cls.getModifiers());
+            for (int i = 0; i < declaredFields.length && emittedStatic < maxMembers; i++) {
+                Field f = declaredFields[i];
+                int mods = f.getModifiers();
+                if (!Modifier.isStatic(mods)) continue;
+                if (emittedStatic > 0) json.append(',');
+                emittedStatic++;
+                json.append("{\"name\":"); appendJsonStr(json, f.getName());
+                json.append(",\"type\":"); appendJsonStr(json, f.getType().getName());
+                json.append(",\"modifiers\":"); appendJsonStr(json, Modifier.toString(mods));
+                if (!canReadStaticValues) {
+                    json.append(",\"value_preview\":\"<uninitialized>\",\"is_null\":false}");
+                    continue;
+                }
+                boolean accessible = false;
+                try {
+                    f.setAccessible(true);
+                    accessible = true;
+                } catch (Throwable ignored) {
+                    accessible = clsPublic && Modifier.isPublic(mods);
+                }
+                if (!accessible) {
+                    json.append(",\"value_preview\":\"<inaccessible>\",\"is_null\":false}");
+                    continue;
+                }
+                try {
+                    Object val = f.get(null);
+                    if (val == null) {
+                        json.append(",\"value_preview\":\"null\",\"is_null\":true}");
+                    } else {
+                        String valClass = val.getClass().getName();
+                        String preview = safeStaticValuePreview(val);
+                        json.append(",\"value_preview\":"); appendJsonStr(json, preview);
+                        json.append(",\"is_null\":false,\"value_class\":"); appendJsonStr(json, valClass);
+                        json.append('}');
+                    }
+                } catch (Throwable t) {
+                    json.append(",\"value_preview\":"); appendJsonStr(json, "<error:" + t.getClass().getSimpleName() + ">");
+                    json.append(",\"is_null\":false}");
+                }
+            }
+        }
 
         json.append("],\"constructors\":[");
         try {
@@ -482,7 +534,23 @@ public final class JavaInspectorClassesPlugin {
     private static void handleBytecode(Map args, Map out, Object hostBridge) {
         String className = argStr(args, "class_name", "").trim();
         String wantLoaderId = argStr(args, "loader_id", "").trim();
-        int maxBytes = clamp(argInt(args, "max_bytes", 65536), 1, MAX_BYTECODE_HARD_CAP);
+        boolean hasChunkArg = argStr(args, "chunk_bytes", "").trim().length() > 0;
+        boolean hasOffsetArg = argStr(args, "offset", "").trim().length() > 0;
+        boolean chunkedMode = hasChunkArg || hasOffsetArg;
+        int offset = 0;
+        int chunkBytes = MAX_BYTECODE_CHUNK_BYTES;
+        int maxBytes;
+        if (chunkedMode) {
+            offset = argInt(args, "offset", 0);
+            if (offset < 0) {
+                setErr(out, "invalid_argument", "offset must be >= 0");
+                return;
+            }
+            chunkBytes = clamp(argInt(args, "chunk_bytes", MAX_BYTECODE_CHUNK_BYTES), 1, MAX_BYTECODE_CHUNK_BYTES);
+            maxBytes = clamp(argInt(args, "max_bytes", 2 * 1024 * 1024), 1, MAX_BYTECODE_CHUNK_TOTAL_CAP);
+        } else {
+            maxBytes = clamp(argInt(args, "max_bytes", 65536), 1, MAX_BYTECODE_HARD_CAP);
+        }
         if (className.length() == 0) {
             setErr(out, "invalid_argument", "class_name is required");
             return;
@@ -514,10 +582,13 @@ public final class JavaInspectorClassesPlugin {
         byte[] header = new byte[8];
         int headerLen = 0;
         boolean tooLarge = false;
+        long wantStart = (long) offset;
+        long wantEnd = chunkedMode ? ((long) offset + (long) chunkBytes) : (long) maxBytes;
         try {
             int n;
             while ((n = in.read(buf)) >= 0) {
                 if (n == 0) continue;
+                int prevTotal = totalSize;
                 if (headerLen < 8) {
                     int copy = Math.min(8 - headerLen, n);
                     System.arraycopy(buf, 0, header, headerLen, copy);
@@ -527,10 +598,21 @@ public final class JavaInspectorClassesPlugin {
                 totalSize += n;
                 if (totalSize > maxBytes) {
                     tooLarge = true;
+                } else if (chunkedMode) {
+                    long blockStart = (long) prevTotal;
+                    long blockEnd = (long) totalSize;
+                    long sliceStart = wantStart > blockStart ? (wantStart - blockStart) : 0L;
+                    long sliceEnd = wantEnd < blockEnd ? (wantEnd - blockStart) : (long) n;
+                    if (sliceEnd > sliceStart && bos.size() < chunkBytes) {
+                        int toWrite = (int) Math.min(sliceEnd - sliceStart, (long) (chunkBytes - bos.size()));
+                        if (toWrite > 0) {
+                            bos.write(buf, (int) sliceStart, toWrite);
+                        }
+                    }
                 } else {
                     bos.write(buf, 0, n);
                 }
-                if (totalSize > 16 * 1024 * 1024) break;
+                if (totalSize > MAX_BYTECODE_CHUNK_TOTAL_CAP) break;
             }
         } catch (Throwable t) {
             setErr(out, "io_error", "failed to read class bytecode: " + safeMsg(t));
@@ -563,6 +645,14 @@ public final class JavaInspectorClassesPlugin {
             return;
         }
 
+        if (chunkedMode && offset > totalSize) {
+            setErr(out, "invalid_argument", "offset " + offset + " exceeds class bytecode size " + totalSize);
+            return;
+        }
+
+        byte[] payload = bos.toByteArray();
+        boolean hasMore = chunkedMode && ((offset + payload.length) < totalSize);
+
         // Return raw byte[] directly in NTLV (Go control plane encodes Base64)
         out.put("ok", "1");
         out.put("class_name", cls.getName());
@@ -571,10 +661,62 @@ public final class JavaInspectorClassesPlugin {
         out.put("resource_path", resPath);
         out.put("code_source", codeSource);
         out.put("size", Integer.toString(totalSize));
+        out.put("total_size", Integer.toString(totalSize));
+        out.put("offset", Integer.toString(offset));
+        out.put("chunk_length", Integer.toString(payload.length));
+        out.put("has_more", hasMore ? "1" : "0");
         out.put("classfile_major", Integer.toString(major));
         out.put("classfile_minor", Integer.toString(minor));
         out.put("sha256", shaHex);
-        out.put("bytes", bos.toByteArray());
+        out.put("bytes", payload);
+    }
+
+    private static int checkClassInitializedState(Class cls) {
+        if (cls == null || cls.isPrimitive() || cls.isArray()) return 1;
+        try {
+            Class unsafeCls = Class.forName("sun.misc.Unsafe", false, null);
+            Field f = unsafeCls.getDeclaredField("theUnsafe");
+            f.setAccessible(true);
+            Object unsafe = f.get(null);
+            if (unsafe != null) {
+                Method m = unsafeCls.getMethod("shouldBeInitialized", new Class[] { Class.class });
+                Object res = m.invoke(unsafe, new Object[] { cls });
+                if (res instanceof Boolean) {
+                    return ((Boolean) res).booleanValue() ? 0 : 1;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private static String safeStaticValuePreview(Object val) {
+        if (val == null) return "null";
+        if (val instanceof String) {
+            String s = (String) val;
+            if (s.length() > MAX_STATIC_FIELD_PREVIEW_CHARS) {
+                return s.substring(0, MAX_STATIC_FIELD_PREVIEW_CHARS) + "...(len=" + s.length() + ")";
+            }
+            return s;
+        }
+        Class vc = val.getClass();
+        if (vc == Boolean.class || vc == Byte.class || vc == Short.class
+                || vc == Integer.class || vc == Long.class || vc == Float.class
+                || vc == Double.class || vc == Character.class) {
+            return String.valueOf(val);
+        }
+        if (val instanceof Enum) {
+            return ((Enum) val).name();
+        }
+        if (val instanceof Class) {
+            return ((Class) val).getName();
+        }
+        if (vc.isArray()) {
+            Class comp = vc.getComponentType();
+            int len = 0;
+            try { len = java.lang.reflect.Array.getLength(val); } catch (Throwable ignored) {}
+            return (comp != null ? comp.getName() : "Object") + "[" + len + "]@" + Integer.toHexString(System.identityHashCode(val));
+        }
+        return vc.getName() + "@" + Integer.toHexString(System.identityHashCode(val));
     }
 
     private static Class resolveClass(String className, String wantLoaderId, Map out, Object hostBridge) {

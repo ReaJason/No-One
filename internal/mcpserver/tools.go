@@ -2400,16 +2400,18 @@ type searchJavaObjectsArgs struct {
 
 type searchJavaClassesArgs struct {
 	SiteID     string `json:"site_id" jsonschema:"Target Java site ID (requires inspector:read authorization)"`
-	Action     string `json:"action,omitempty" jsonschema:"Operation: search (default), info, or bytecode"`
+	Action     string `json:"action,omitempty" jsonschema:"Operation: search (default), info, bytecode, or decompile"`
 	Pattern    string `json:"pattern,omitempty" jsonschema:"Class name pattern for search"`
 	Match      string `json:"match,omitempty" jsonschema:"Match mode: contains (default), exact, prefix, or glob"`
-	ClassName  string `json:"class_name,omitempty" jsonschema:"Fully qualified class name for info/bytecode"`
+	ClassName  string `json:"class_name,omitempty" jsonschema:"Fully qualified class name for info/bytecode/decompile"`
 	LoaderID   string `json:"loader_id,omitempty" jsonschema:"Optional ClassLoader ID disambiguator"`
 	Source     string `json:"source,omitempty" jsonschema:"Search source: all (default), loaded, observed, or classpath"`
 	Page       int    `json:"page,omitempty" jsonschema:"1-indexed page number for search"`
 	PageSize   int    `json:"page_size,omitempty" jsonschema:"Page size for search"`
 	MaxMembers int    `json:"max_members,omitempty" jsonschema:"Max fields/methods for info"`
-	MaxBytes   int    `json:"max_bytes,omitempty" jsonschema:"Max raw bytecode size in bytes for bytecode"`
+	MaxBytes   int    `json:"max_bytes,omitempty" jsonschema:"Max raw bytecode size in bytes for bytecode/decompile"`
+	Offset     int    `json:"offset,omitempty" jsonschema:"Optional byte offset for chunked bytecode retrieval"`
+	ChunkBytes int    `json:"chunk_bytes,omitempty" jsonschema:"Optional chunk size in bytes (up to 196608) for chunked bytecode retrieval"`
 }
 
 type inspectJavaClassloadersArgs struct {
@@ -2663,7 +2665,7 @@ func (s *Server) javaInspectorTools() []ToolSpec {
 		),
 		newToolSpec(
 			"search_java_classes",
-			"Search loaded/classpath classes, inspect class metadata, or fetch raw class bytecode (base64) via java.inspector.classes. Requires inspector:read authorization.",
+			"Search loaded/classpath classes, inspect class metadata (including safe static field previews), fetch raw class bytecode (base64, optionally chunked), or decompile classes via local CFR 0.152. Requires inspector:read authorization.",
 			"java_inspector",
 			app.ScopeJavaInspectorRead,
 			[]string{"java.inspector.classes", "mcp.search_java_classes"},
@@ -2707,6 +2709,14 @@ func (s *Server) javaInspectorTools() []ToolSpec {
 					})
 				case "bytecode":
 					resp, err = s.app.GetJavaClassBytecode(ctx, actor, args.SiteID, javainspector.ClassesBytecodeRequest{
+						ClassName:  args.ClassName,
+						LoaderID:   args.LoaderID,
+						MaxBytes:   args.MaxBytes,
+						Offset:     args.Offset,
+						ChunkBytes: args.ChunkBytes,
+					})
+				case "decompile":
+					resp, err = s.app.DecompileJavaClass(ctx, actor, args.SiteID, javainspector.ClassesDecompileRequest{
 						ClassName: args.ClassName,
 						LoaderID:  args.LoaderID,
 						MaxBytes:  args.MaxBytes,
@@ -2718,7 +2728,7 @@ func (s *Server) javaInspectorTools() []ToolSpec {
 						AuthScope:  &store.ActivityAuthScope{RequiredScope: app.ScopeJavaInspectorRead},
 						Result:     map[string]any{"error_code": "invalid_action"},
 					})
-					return errToolResult(&javainspector.Error{Code: "invalid_action", Message: "action must be search, info, or bytecode"}), nil, nil
+					return errToolResult(&javainspector.Error{Code: "invalid_action", Message: "action must be search, info, bytecode, or decompile"}), nil, nil
 				}
 				if err != nil {
 					return errToolResult(err), nil, nil

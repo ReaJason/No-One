@@ -178,9 +178,34 @@ type ClassesInfoRequest struct {
 }
 
 type ClassesBytecodeRequest struct {
+	ClassName  string `json:"class_name"`
+	LoaderID   string `json:"loader_id,omitempty"`
+	MaxBytes   int    `json:"max_bytes,omitempty"`
+	Offset     int    `json:"offset,omitempty"`
+	ChunkBytes int    `json:"chunk_bytes,omitempty"`
+}
+
+type ClassesDecompileRequest struct {
 	ClassName string `json:"class_name"`
 	LoaderID  string `json:"loader_id,omitempty"`
 	MaxBytes  int    `json:"max_bytes,omitempty"`
+}
+
+type BytecodeChunkResult struct {
+	ClassName      string
+	LoaderID       string
+	LoaderClass    string
+	ResourcePath   string
+	CodeSource     string
+	Bytes          []byte
+	Size           int
+	TotalSize      int
+	Offset         int
+	ChunkLength    int
+	HasMore        bool
+	ClassfileMajor int
+	ClassfileMinor int
+	SHA256         string
 }
 
 type ClassloadersTreeRequest struct {
@@ -527,10 +552,21 @@ func EncodeClassesBytecodeArgs(req ClassesBytecodeRequest) (map[string]any, erro
 	if cn == "" {
 		return nil, &Error{Code: "invalid_input", Message: "class_name is required"}
 	}
+	if req.Offset < 0 {
+		return nil, &Error{Code: "invalid_input", Message: "offset must be >= 0"}
+	}
 	args := map[string]any{
 		"action":     []byte("bytecode"),
 		"class_name": []byte(cn),
-		"max_bytes":  []byte(strconv.Itoa(clampInt(req.MaxBytes, 65536, 1, 262144))),
+	}
+	if req.ChunkBytes > 0 || req.Offset > 0 {
+		chunkBytes := clampInt(req.ChunkBytes, 196608, 1, 196608)
+		maxTotal := clampInt(req.MaxBytes, 2*1024*1024, 1, 16*1024*1024)
+		args["offset"] = []byte(strconv.Itoa(req.Offset))
+		args["chunk_bytes"] = []byte(strconv.Itoa(chunkBytes))
+		args["max_bytes"] = []byte(strconv.Itoa(maxTotal))
+	} else {
+		args["max_bytes"] = []byte(strconv.Itoa(clampInt(req.MaxBytes, 65536, 1, 262144)))
 	}
 	if lid := strings.TrimSpace(req.LoaderID); lid != "" {
 		args["loader_id"] = []byte(lid)
@@ -639,8 +675,8 @@ func DecodeJSONPayload(data map[string]any) (decoded map[string]any, truncated b
 	return decoded, truncated, truncatedReason, nil
 }
 
-// DecodeBytecodeResponse packages raw byte[] from Java 5 NTLV directly into Base64 on the control plane.
-func DecodeBytecodeResponse(data map[string]any) (map[string]any, error) {
+// DecodeBytecodeChunk decodes raw bytecode bytes and optional chunking metadata from NTLV data.
+func DecodeBytecodeChunk(data map[string]any) (*BytecodeChunkResult, error) {
 	if data == nil {
 		return nil, &Error{Code: "empty_response", Message: "target plugin returned empty bytecode response"}
 	}
@@ -691,19 +727,59 @@ func DecodeBytecodeResponse(data map[string]any) (map[string]any, error) {
 	if size <= 0 {
 		size = len(rawBytes)
 	}
+	totalSize, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(data["total_size"])))
+	if totalSize <= 0 {
+		totalSize = size
+	}
+	offset, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(data["offset"])))
+	chunkLen, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(data["chunk_length"])))
+	if chunkLen <= 0 {
+		chunkLen = len(rawBytes)
+	}
+	hasMoreRaw := strings.TrimSpace(ntlv.ScalarString(data["has_more"]))
+	hasMore := hasMoreRaw == "1" || strings.EqualFold(hasMoreRaw, "true")
 	major, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(data["classfile_major"])))
 	minor, _ := strconv.Atoi(strings.TrimSpace(ntlv.ScalarString(data["classfile_minor"])))
-	return map[string]any{
-		"class_name":      strings.TrimSpace(ntlv.ScalarString(data["class_name"])),
-		"loader_id":       strings.TrimSpace(ntlv.ScalarString(data["loader_id"])),
-		"loader_class":    strings.TrimSpace(ntlv.ScalarString(data["loader_class"])),
-		"resource_path":   strings.TrimSpace(ntlv.ScalarString(data["resource_path"])),
-		"code_source":     strings.TrimSpace(ntlv.ScalarString(data["code_source"])),
-		"encoding":        "base64",
-		"bytes_base64":    base64.StdEncoding.EncodeToString(rawBytes),
-		"size":            size,
-		"classfile_major": major,
-		"classfile_minor": minor,
-		"sha256":          strings.TrimSpace(ntlv.ScalarString(data["sha256"])),
+	return &BytecodeChunkResult{
+		ClassName:      strings.TrimSpace(ntlv.ScalarString(data["class_name"])),
+		LoaderID:       strings.TrimSpace(ntlv.ScalarString(data["loader_id"])),
+		LoaderClass:    strings.TrimSpace(ntlv.ScalarString(data["loader_class"])),
+		ResourcePath:   strings.TrimSpace(ntlv.ScalarString(data["resource_path"])),
+		CodeSource:     strings.TrimSpace(ntlv.ScalarString(data["code_source"])),
+		Bytes:          rawBytes,
+		Size:           size,
+		TotalSize:      totalSize,
+		Offset:         offset,
+		ChunkLength:    chunkLen,
+		HasMore:        hasMore,
+		ClassfileMajor: major,
+		ClassfileMinor: minor,
+		SHA256:         strings.TrimSpace(ntlv.ScalarString(data["sha256"])),
 	}, nil
+}
+
+// DecodeBytecodeResponse packages raw byte[] from Java 5 NTLV directly into Base64 on the control plane.
+func DecodeBytecodeResponse(data map[string]any) (map[string]any, error) {
+	chunk, err := DecodeBytecodeChunk(data)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{
+		"class_name":      chunk.ClassName,
+		"loader_id":       chunk.LoaderID,
+		"loader_class":    chunk.LoaderClass,
+		"resource_path":   chunk.ResourcePath,
+		"code_source":     chunk.CodeSource,
+		"encoding":        "base64",
+		"bytes_base64":    base64.StdEncoding.EncodeToString(chunk.Bytes),
+		"size":            chunk.Size,
+		"total_size":      chunk.TotalSize,
+		"offset":          chunk.Offset,
+		"chunk_length":    chunk.ChunkLength,
+		"has_more":        chunk.HasMore,
+		"classfile_major": chunk.ClassfileMajor,
+		"classfile_minor": chunk.ClassfileMinor,
+		"sha256":          chunk.SHA256,
+	}
+	return out, nil
 }
