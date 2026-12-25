@@ -571,8 +571,12 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     gateStateRef.current = gateState;
   }, [gateState]);
 
-  // Cross-view bridge: Diagnostics -> File Manager, PortScan -> ProcNet / HTTP Repeater & preserved tab state
+  // Cross-view bridge: Diagnostics -> File Manager, File Manager -> Terminal, PortScan -> ProcNet / HTTP Repeater & preserved tab state
   const [fileNavTarget, setFileNavTarget] = useState<{ path: string; nonce: number } | null>(null);
+  const [terminalCwdTarget, setTerminalCwdTarget] = useState<{
+    cwd: string;
+    nonce: number;
+  } | null>(null);
   const [procNetPortTarget, setProcNetPortTarget] = useState<{
     port: string;
     nonce: number;
@@ -620,6 +624,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     setLoading(true);
     setLatestSnapData(null);
     setLastFileManagerPath('');
+    setTerminalCwdTarget(null);
     setJavaInspectorTarget(null);
     setJavaExecTarget(null);
     if (siteChanged) {
@@ -1363,6 +1368,20 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     [cachedMode, site, switchTab]
   );
 
+  const handleOpenTerminalAtPath = useCallback(
+    (dirPath: string) => {
+      const trimmed = dirPath.trim();
+      if (!trimmed || !canUseLiveTools(site, cachedMode) || site?.runtime === 'asp') return;
+      setTerminalCwdTarget({ cwd: trimmed, nonce: Date.now() });
+      switchTab('terminal', true);
+    },
+    [cachedMode, site, switchTab]
+  );
+
+  const handleOpenPluginsTab = useCallback(() => {
+    switchTab('plugins', true);
+  }, [switchTab]);
+
   const handleInspectPortInProcNet = useCallback(
     (port: number) => {
       setProcNetPortTarget({ port: String(port), nonce: Date.now() });
@@ -1984,6 +2003,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             subView={filesSubView}
             onSubViewChange={handleFilesSubViewChange}
             onOpenSqliteInDatabase={handleOpenSqliteInDatabase}
+            onOpenTerminalAtPath={terminalEnabled ? handleOpenTerminalAtPath : undefined}
           />
         </Suspense>
       </RouteErrorBoundary>
@@ -2003,6 +2023,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     handleGoHomeDiagnostics,
     handleOpenSettings,
     handleOpenSqliteInDatabase,
+    handleOpenTerminalAtPath,
     handleReconnect,
     handleUpdateFilesPreferences,
     lastFileManagerPath,
@@ -2011,6 +2032,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     site,
     sitePreferences.files,
     stableConfirmCredentialInline,
+    terminalEnabled,
     transfers,
   ]);
 
@@ -2024,6 +2046,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
           offlineCachedMode={cachedMode}
           preferences={sitePreferences.terminal}
           onUpdatePreferences={handleUpdateTerminalPreferences}
+          initialCwdTarget={terminalCwdTarget}
           defaultCwd={defaultTerminalCwd}
           osFamily={latestSnapData?.host?.os_family}
           username={latestSnapData?.process?.user}
@@ -2052,6 +2075,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     reconnecting,
     site,
     sitePreferences.terminal,
+    terminalCwdTarget,
     terminalMounted,
     terminalSession,
   ]);
@@ -2166,11 +2190,27 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     sitePreferences.http_repeater,
   ]);
 
+  const cacheSummaryTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (cacheSummaryTimerRef.current !== null) {
+        window.clearTimeout(cacheSummaryTimerRef.current);
+        cacheSummaryTimerRef.current = null;
+      }
+    };
+  }, [siteId]);
+
   const handleRefreshCacheSummary = useCallback(() => {
-    void api
-      .getSiteCacheSummary(siteId)
-      .then((res) => setCacheSummary(res.summary))
-      .catch(() => {});
+    if (cacheSummaryTimerRef.current !== null) {
+      window.clearTimeout(cacheSummaryTimerRef.current);
+    }
+    cacheSummaryTimerRef.current = window.setTimeout(() => {
+      cacheSummaryTimerRef.current = null;
+      void api
+        .getSiteCacheSummary(siteId)
+        .then((res) => setCacheSummary(res.summary))
+        .catch(() => {});
+    }, 250);
   }, [siteId]);
 
   const containerPanelNode = useMemo(() => {
@@ -2234,6 +2274,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
             bridgeTarget={javaExecTarget}
             onPanelChange={handleJavaExecPanelChange}
             onCacheSummaryChange={handleRefreshCacheSummary}
+            onOpenPluginsTab={handleOpenPluginsTab}
           />
         </Suspense>
       </RouteErrorBoundary>
@@ -2242,6 +2283,7 @@ export function SiteWorkspaceWindow({ siteId }: Props) {
     cachedMode,
     handleGoHomeDiagnostics,
     handleJavaExecPanelChange,
+    handleOpenPluginsTab,
     handleRefreshCacheSummary,
     javaExecAction,
     javaExecMounted,

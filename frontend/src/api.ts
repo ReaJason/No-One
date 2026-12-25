@@ -931,10 +931,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
-  listSnapshots: (id: string) => req<{ snapshots: Snapshot[] }>(sitePath(id, '/snapshots')),
-  getSnapshot: (id: string, runId: string) =>
-    req<{ snapshot: Snapshot }>(sitePath(id, `/snapshots/${encodeURIComponent(runId)}`)),
-  listRuns: (id: string) => req<{ runs: CollectionRun[] }>(sitePath(id, '/runs')),
+  listSnapshots: (id: string, signal?: AbortSignal) =>
+    req<{ snapshots: Snapshot[] }>(sitePath(id, '/snapshots'), signal ? { signal } : undefined),
+  getSnapshot: (id: string, runId: string, signal?: AbortSignal) =>
+    req<{ snapshot: Snapshot }>(
+      sitePath(id, `/snapshots/${encodeURIComponent(runId)}`),
+      signal ? { signal } : undefined
+    ),
+  listRuns: (id: string, signal?: AbortSignal) =>
+    req<{ runs: CollectionRun[] }>(sitePath(id, '/runs'), signal ? { signal } : undefined),
 
   fileList: (
     siteId: string,
@@ -945,7 +950,8 @@ export const api = {
       sort?: string;
       order?: string;
       include_attributes?: boolean;
-    }
+    },
+    signal?: AbortSignal
   ) => {
     const q = new URLSearchParams();
     if (params.path) q.set('path', params.path);
@@ -954,7 +960,10 @@ export const api = {
     if (params.sort) q.set('sort', params.sort);
     if (params.order) q.set('order', params.order);
     if (params.include_attributes) q.set('include_attributes', '1');
-    return req<FsListResponse>(sitePath(siteId, `/files/list?${q.toString()}`));
+    return req<FsListResponse>(
+      sitePath(siteId, `/files/list?${q.toString()}`),
+      signal ? { signal } : undefined
+    );
   },
   fileRead: (
     siteId: string,
@@ -1995,7 +2004,8 @@ export const api = {
   clearSiteHttpDownloads: (siteId: string) =>
     req<{ cleared: number }>(sitePath(siteId, '/http-downloads/clear'), { method: 'POST' }),
 
-  listSitePlugins: (siteId: string) => req<SitePluginsResponse>(sitePath(siteId, '/plugins')),
+  listSitePlugins: (siteId: string, signal?: AbortSignal) =>
+    req<SitePluginsResponse>(sitePath(siteId, '/plugins'), signal ? { signal } : undefined),
   getSitePluginsCache: (
     siteId: string,
     options?:
@@ -2004,7 +2014,8 @@ export const api = {
           limit?: number;
           entryId?: string;
           includeResponse?: 'all' | 'latest' | 'none';
-        }
+        },
+    signal?: AbortSignal
   ) => {
     const params = new URLSearchParams();
     if (typeof options === 'number') {
@@ -2015,7 +2026,10 @@ export const api = {
       if (options.includeResponse) params.set('include_response', options.includeResponse);
     }
     const qs = params.toString();
-    return req<SitePluginsCacheResponse>(sitePath(siteId, `/plugins/cache${qs ? `?${qs}` : ''}`));
+    return req<SitePluginsCacheResponse>(
+      sitePath(siteId, `/plugins/cache${qs ? `?${qs}` : ''}`),
+      signal ? { signal } : undefined
+    );
   },
   loadSitePlugin: (
     siteId: string,

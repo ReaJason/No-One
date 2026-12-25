@@ -197,13 +197,23 @@ export const JavaExecJarPanel: React.FC<Props> = ({
     }
   }, [beginOp, locale, offlineCachedMode, onEnvelope, onError, onHandlesChange, siteId]);
 
+  const autoSyncedSiteRef = useRef<string>('');
+
   useEffect(() => {
     if (initialAction !== 'jar_list') return;
+    autoSyncedSiteRef.current = siteId;
     onInitialActionHandled?.();
     if (!offlineCachedMode) {
       void refreshHandles();
     }
-  }, [initialAction, offlineCachedMode, onInitialActionHandled, refreshHandles]);
+  }, [initialAction, offlineCachedMode, onInitialActionHandled, refreshHandles, siteId]);
+
+  useEffect(() => {
+    if (offlineCachedMode || initialAction === 'jar_list') return;
+    if (handles.length > 0 || autoSyncedSiteRef.current === siteId) return;
+    autoSyncedSiteRef.current = siteId;
+    void refreshHandles();
+  }, [handles.length, initialAction, offlineCachedMode, refreshHandles, siteId]);
 
   const mountMemoryBytes = useCallback(
     async (bytes: Uint8Array, fileLabel: string) => {

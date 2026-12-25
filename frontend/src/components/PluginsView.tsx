@@ -3,6 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
   AlertCircleIcon,
+  ArrowDown01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Copy01Icon,
@@ -36,7 +37,9 @@ import {
   generateRandomAes128Base64,
   getCustomPlugins,
   getExtensionPlugins,
+  isBuiltinSidebarPlugin,
   isExtensionPluginId,
+  isWorkbenchOwnedPlugin,
   unsupportedReasonKey,
 } from '@/components/plugins/pluginCatalog';
 import type { PluginFormSubmitPayload } from '@/components/plugins/pluginForm';
@@ -54,6 +57,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import {
   Dialog,
   DialogContent,
@@ -165,6 +169,7 @@ export const PluginsView: React.FC<Props> = ({
   );
 
   const [selectedPluginId, setSelectedPluginId] = useState<string | null>(null);
+  const [slotsOpen, setSlotsOpen] = useState(false);
   const [unloadTarget, setUnloadTarget] = useState<string | null>(null);
   const [executingPluginId, setExecutingPluginId] = useState<string | null>(null);
   const [liveRun, setLiveRun] = useState<{ pluginId: string; startedAtMs: number } | null>(null);
@@ -256,6 +261,7 @@ export const PluginsView: React.FC<Props> = ({
     setData(null);
     setCachedSnapshotAt('');
     setActionHistory([]);
+    setSlotsOpen(false);
     setSelectedPluginId(null);
     setExecutingPluginId(null);
     setLiveRun(null);
@@ -358,6 +364,14 @@ export const PluginsView: React.FC<Props> = ({
   }, [selectedExtension, shiroAction, shiroFormNonce, shiroGeneratedKey]);
 
   const cacheWatermark = useMemo(() => computeConnectorCacheWatermark(data), [data]);
+  const residentPlugins = useMemo(
+    () => (data?.plugins ?? []).slice().sort((a, b) => a.PluginID.localeCompare(b.PluginID)),
+    [data?.plugins]
+  );
+  const internalSlotCount = useMemo(
+    () => (cacheWatermark ? Math.max(0, cacheWatermark.used - residentPlugins.length) : 0),
+    [cacheWatermark, residentPlugins.length]
+  );
 
   const visibleHistory = useMemo(
     () => filterManagedHistory(actionHistory, selectedPluginId, historyScope),
@@ -422,7 +436,12 @@ export const PluginsView: React.FC<Props> = ({
     setBusyKey(`unload:${pluginId}`);
     try {
       const res = await api.unloadSitePlugin(site.id, pluginId);
-      pushToast(t('plugins.toast_unloaded_one', { id: pluginId, count: res.Unloaded }), 'info');
+      pushToast(
+        pluginId === '*'
+          ? t('plugins.toast_unloaded_all', { count: res.Unloaded })
+          : t('plugins.toast_unloaded_one', { id: pluginId, count: res.Unloaded }),
+        'info'
+      );
       setUnloadTarget(null);
       await loadPlugins(false);
       onCacheSummaryChange?.();
@@ -1000,7 +1019,9 @@ export const PluginsView: React.FC<Props> = ({
       </div>
 
       {cacheWatermark && (
-        <div
+        <Collapsible
+          open={slotsOpen}
+          onOpenChange={setSlotsOpen}
           data-testid="plugins-cache-watermark"
           data-warning={cacheWatermark.warning ? '1' : '0'}
           className={cn(
@@ -1061,6 +1082,23 @@ export const PluginsView: React.FC<Props> = ({
                     : formatBytes(cacheWatermark.bytes)}
                 </span>
               )}
+              <CollapsibleTrigger
+                data-testid="plugins-cache-slots-toggle"
+                className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/80 px-2 py-1 font-sans text-2xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <span>
+                  {slotsOpen ? t('plugins.cache_slots_hide') : t('plugins.cache_slots_inspect')}
+                </span>
+                <HugeiconsIcon
+                  icon={ArrowDown01Icon}
+                  size={12}
+                  strokeWidth={2}
+                  className={cn(
+                    'shrink-0 text-muted-foreground transition-transform duration-150',
+                    slotsOpen && 'rotate-180'
+                  )}
+                />
+              </CollapsibleTrigger>
             </div>
           </div>
           <Progress
@@ -1069,7 +1107,101 @@ export const PluginsView: React.FC<Props> = ({
             data-testid="plugins-cache-slots-progress"
             indicatorClassName={cacheWatermark.warning ? 'bg-status-warn' : 'bg-primary'}
           />
-        </div>
+          <CollapsibleContent
+            data-testid="plugins-cache-slots-panel"
+            className="flex flex-col gap-2 border-t border-border/60 pt-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-2xs text-muted-foreground">
+                {t('plugins.cached_count', {
+                  loaded: cacheWatermark.used,
+                  cap: cacheWatermark.cap,
+                })}
+              </span>
+              {!offlineCachedMode && !isEphemeral && cacheWatermark.used > 0 && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="plugins-unload-all-slots-btn"
+                  disabled={loading || Boolean(busyKey)}
+                  onClick={() => setUnloadTarget('*')}
+                >
+                  <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+                  {t('plugins.cache_slots_unload_all')}
+                </Button>
+              )}
+            </div>
+            {residentPlugins.length === 0 && internalSlotCount === 0 ? (
+              <div className="rounded-md border border-border/60 bg-background/70 px-3 py-2 text-2xs text-muted-foreground">
+                {t('plugins.cache_slots_empty')}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1">
+                {residentPlugins.length > 0 && (
+                  <ScrollArea
+                    variant="compact"
+                    className="max-h-56 rounded-md border border-border/60 bg-background/70"
+                    viewportClassName="flex flex-col divide-y divide-border/50"
+                  >
+                    {residentPlugins.map((slot) => {
+                      const catLabel = isExtensionPluginId(slot.PluginID)
+                        ? t('plugins.cache_slot_cat_extension')
+                        : isBuiltinSidebarPlugin(slot.PluginID) ||
+                            isWorkbenchOwnedPlugin(slot.PluginID)
+                          ? t('plugins.cache_slot_cat_builtin')
+                          : t('plugins.cache_slot_cat_custom');
+                      return (
+                        <div
+                          key={slot.PluginID}
+                          data-testid={`plugins-cache-slot-row-${slot.PluginID}`}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                        >
+                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                            <span className="truncate font-mono text-xs font-medium text-foreground">
+                              {slot.PluginID}
+                            </span>
+                            {slot.PluginVer && (
+                              <span className="font-mono text-2xs text-muted-foreground">
+                                @{slot.PluginVer}
+                              </span>
+                            )}
+                            <Badge variant="outline" className="text-3xs">
+                              {catLabel}
+                            </Badge>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2 font-mono text-2xs text-muted-foreground tabular-nums">
+                            <span>{formatBytes(slot.SizeBytes)}</span>
+                            <span>
+                              {t('plugins.col_hits')}: {slot.Hits}
+                            </span>
+                            {!offlineCachedMode && !isEphemeral && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                data-testid={`plugins-cache-slot-unload-${slot.PluginID}`}
+                                disabled={loading || Boolean(busyKey)}
+                                onClick={() => setUnloadTarget(slot.PluginID)}
+                              >
+                                {t('plugins.unload')}
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </ScrollArea>
+                )}
+                {internalSlotCount > 0 && (
+                  <p className="text-2xs text-muted-foreground">
+                    {t('plugins.cache_slots_internal_note', { count: internalSlotCount })}
+                  </p>
+                )}
+              </div>
+            )}
+          </CollapsibleContent>
+        </Collapsible>
       )}
 
       {loading && !data && !error ? (
@@ -1850,7 +1982,7 @@ export const PluginsView: React.FC<Props> = ({
         </DialogContent>
       </Dialog>
 
-      {/* Unload Single Plugin Confirmation */}
+      {/* Unload Single or All Cached Plugins Confirmation */}
       <AlertDialog
         open={Boolean(unloadTarget)}
         onOpenChange={(open) => {
@@ -1860,13 +1992,20 @@ export const PluginsView: React.FC<Props> = ({
         <AlertDialogContent data-testid="plugins-unload-one-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t('plugins.unload_one_title', { id: unloadTarget || '' })}
+              {unloadTarget === '*'
+                ? t('plugins.unload_all_title')
+                : t('plugins.unload_one_title', { id: unloadTarget || '' })}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('plugins.unload_one_desc', {
-                id: unloadTarget || '',
-                name: site.name,
-              })}
+              {unloadTarget === '*'
+                ? t('plugins.unload_all_desc', {
+                    count: cacheWatermark?.used ?? data?.plugins.length ?? 0,
+                    name: site.name,
+                  })
+                : t('plugins.unload_one_desc', {
+                    id: unloadTarget || '',
+                    name: site.name,
+                  })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1882,7 +2021,7 @@ export const PluginsView: React.FC<Props> = ({
               }}
             >
               {Boolean(busyKey) && <Spinner data-icon="inline-start" />}
-              {t('plugins.unload')}
+              {unloadTarget === '*' ? t('plugins.unload_all') : t('plugins.unload')}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

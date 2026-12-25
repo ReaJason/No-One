@@ -48,6 +48,7 @@ interface Props {
   subView?: FileManagerSubView;
   onSubViewChange?: (view: FileManagerSubView) => void;
   onOpenSqliteInDatabase?: (remotePath: string) => void;
+  onOpenTerminalAtPath?: (dirPath: string) => void;
 }
 
 function packActions(
@@ -82,6 +83,7 @@ export const FileManagerView: React.FC<Props> = ({
   subView = 'browser',
   onSubViewChange,
   onOpenSqliteInDatabase,
+  onOpenTerminalAtPath,
 }) => {
   const { t } = useI18n();
   const c = useFileManagerController(site, offlineCachedMode, initialPathTarget, {
@@ -454,6 +456,7 @@ export const FileManagerView: React.FC<Props> = ({
               totalTransferCount={transfers?.summary.total ?? 0}
               transfersDisabledReason={transfersDisabledReason}
               onOpenTransfers={openTransfers}
+              onOpenTerminalAtPath={onOpenTerminalAtPath}
             />
 
             <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -511,6 +514,7 @@ export const FileManagerView: React.FC<Props> = ({
                     c.setDeleteRecursive(false);
                   }}
                   onOpenSqliteInDatabase={onOpenSqliteInDatabase}
+                  onOpenTerminalAtPath={onOpenTerminalAtPath}
                   onPageChange={(nextPage) =>
                     c.listing && c.navigateDirGuarded(c.listing.resolved_path, nextPage)
                   }

@@ -6,6 +6,7 @@ import {
   ArrowRight01Icon,
   ArrowTurnBackwardIcon,
   ClipboardIcon,
+  CommandLineIcon,
   Copy01Icon,
   Copy02Icon,
   Delete02Icon,
@@ -91,6 +92,7 @@ interface Props {
   totalTransferCount?: number;
   transfersDisabledReason?: string;
   onOpenTransfers?: () => void;
+  onOpenTerminalAtPath?: (dirPath: string) => void;
 }
 
 export const FileManagerToolbar: React.FC<Props> = ({
@@ -135,6 +137,7 @@ export const FileManagerToolbar: React.FC<Props> = ({
   totalTransferCount = 0,
   transfersDisabledReason,
   onOpenTransfers,
+  onOpenTerminalAtPath,
 }) => {
   const { t } = useI18n();
   const showRefreshSpin = useDelayedLoading(refreshing);
@@ -222,6 +225,21 @@ export const FileManagerToolbar: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-1">
+          {onOpenTerminalAtPath && (
+            <Button
+              size="sm"
+              variant="ghost"
+              data-testid="fs-open-terminal-btn"
+              onClick={() => {
+                const targetDir = listing?.resolved_path || pathInput.trim();
+                if (targetDir) onOpenTerminalAtPath(targetDir);
+              }}
+              disabled={busy || (!listing?.resolved_path && !pathInput.trim()) || offlineCachedMode}
+            >
+              <HugeiconsIcon icon={CommandLineIcon} strokeWidth={2} data-icon="inline-start" />
+              {t('fm.open_terminal_here')}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="ghost"

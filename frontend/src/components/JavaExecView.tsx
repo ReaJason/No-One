@@ -115,6 +115,7 @@ interface Props {
   bridgeTarget?: JavaExecBridgeTarget | null;
   onPanelChange?: (panel: JavaExecPanelId, action?: string) => void;
   onCacheSummaryChange?: () => void;
+  onOpenPluginsTab?: () => void;
 }
 
 const DEFAULT_JAVA_SOURCE = `return "user=" + System.getProperty("user.name") + " java=" + System.getProperty("java.version");`;
@@ -135,6 +136,7 @@ export const JavaExecView: React.FC<Props> = ({
   bridgeTarget,
   onPanelChange,
   onCacheSummaryChange,
+  onOpenPluginsTab,
 }) => {
   const { t, locale } = useI18n();
   const isMac = useMemo(() => /mac/i.test(navigator.platform || navigator.userAgent), []);
@@ -146,6 +148,7 @@ export const JavaExecView: React.FC<Props> = ({
   const [infoNotice, setInfoNotice] = useState<{
     message: string;
     openJarTab?: boolean;
+    openPluginsTab?: boolean;
   } | null>(null);
 
   // Unified envelope & live run status
@@ -222,11 +225,16 @@ export const JavaExecView: React.FC<Props> = ({
   const codeFileInputRef = useRef<HTMLInputElement | null>(null);
   const mountedRef = useRef(true);
   const lastBridgeNonceRef = useRef<number>(0);
+  const historyRefreshTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      if (historyRefreshTimerRef.current !== null) {
+        window.clearTimeout(historyRefreshTimerRef.current);
+        historyRefreshTimerRef.current = null;
+      }
     };
   }, [site.id]);
 
@@ -254,7 +262,6 @@ export const JavaExecView: React.FC<Props> = ({
     if (bridgeTarget.kind === 'use_loader') {
       setParentMode('loader');
       setParentLoaderId(bridgeTarget.loaderId);
-      setEnvOpen(true);
       setInfoNotice({
         message: t('je.handoff_loader_bound', { loaderId: bridgeTarget.loaderId }),
       });
@@ -265,7 +272,6 @@ export const JavaExecView: React.FC<Props> = ({
       if (bridgeTarget.loaderId) {
         setParentMode('loader');
         setParentLoaderId(bridgeTarget.loaderId);
-        setEnvOpen(true);
       }
       setInfoNotice({ message: t('je.handoff_call_loaded') });
     }
@@ -285,13 +291,13 @@ export const JavaExecView: React.FC<Props> = ({
   }, [offlineCachedMode, site.id]);
 
   const loadHistory = useCallback(
-    async (filterPanel = historyFilter) => {
+    async (filterPanel = historyFilter, modeOverride?: 'all' | 'none') => {
       setHistoryLoading(true);
       try {
         const res = await api.listJavaExecHistory(site.id, {
           limit: 100,
           panel: filterPanel,
-          includeResponse: 'all',
+          includeResponse: modeOverride ?? (offlineCachedMode || historyOpen ? 'all' : 'none'),
         });
         if (!mountedRef.current) return;
         setHistoryEntries(res.entries ?? []);
@@ -305,7 +311,20 @@ export const JavaExecView: React.FC<Props> = ({
         }
       }
     },
-    [historyFilter, locale, site.id]
+    [historyFilter, historyOpen, locale, offlineCachedMode, site.id]
+  );
+
+  const scheduleHistoryRefresh = useCallback(
+    (filterPanel = historyFilter) => {
+      if (historyRefreshTimerRef.current !== null) {
+        window.clearTimeout(historyRefreshTimerRef.current);
+      }
+      historyRefreshTimerRef.current = window.setTimeout(() => {
+        historyRefreshTimerRef.current = null;
+        void loadHistory(filterPanel);
+      }, 250);
+    },
+    [historyFilter, loadHistory]
   );
 
   useEffect(() => {
@@ -316,9 +335,9 @@ export const JavaExecView: React.FC<Props> = ({
     (env: JavaExecEnvelope) => {
       setActiveEnvelope(env);
       onCacheSummaryChange?.();
-      void loadHistory(historyFilter);
+      scheduleHistoryRefresh(historyFilter);
     },
-    [historyFilter, loadHistory, onCacheSummaryChange]
+    [historyFilter, onCacheSummaryChange, scheduleHistoryRefresh]
   );
 
   const isBusy = Boolean(runningPluginId) || jarBusy || jnaBusy || nativeBusy || mountingJar;
@@ -834,6 +853,10 @@ export const JavaExecView: React.FC<Props> = ({
         })),
     });
     setSaveScriptOpen(false);
+    setInfoNotice({
+      message: t('je.script_plugin_saved_toast', { name: trimmedName }),
+      openPluginsTab: Boolean(onOpenPluginsTab),
+    });
     pushToast(t('je.script_plugin_saved_toast', { name: trimmedName }), 'success', 2600);
   };
 
@@ -1155,6 +1178,17 @@ export const JavaExecView: React.FC<Props> = ({
                   onClick={() => selectPanel('jar')}
                 >
                   {t('je.open_jar_tab')}
+                </Button>
+              )}
+              {infoNotice.openPluginsTab && onOpenPluginsTab && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="java-exec-open-plugins-btn"
+                  onClick={onOpenPluginsTab}
+                >
+                  {t('je.open_plugins_tab')}
                 </Button>
               )}
               <Button type="button" size="xs" variant="ghost" onClick={() => setInfoNotice(null)}>

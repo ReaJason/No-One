@@ -257,6 +257,8 @@ export function useFileManagerController(
   const [archiveFromBatch, setArchiveFromBatch] = useState(false);
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const dirAbortRef = useRef<AbortController | null>(null);
+  const lastConsumedTargetNonceRef = useRef<number | null>(null);
   const dirRevisionRef = useRef(0);
   const silentDirSeqRef = useRef(0);
   const foregroundDirSeqRef = useRef(0);
@@ -479,19 +481,28 @@ export function useFileManagerController(
     const revision = silent ? dirRevisionRef.current : ++dirRevisionRef.current;
     const silentSeq = silent ? ++silentDirSeqRef.current : 0;
     const fgSeq = silent ? 0 : ++foregroundDirSeqRef.current;
+    let ctrl: AbortController | null = null;
     if (!silent) {
+      dirAbortRef.current?.abort();
+      ctrl = new AbortController();
+      dirAbortRef.current = ctrl;
       setBusy(true);
       setRefreshingDir(true);
     }
     try {
-      const res = await api.fileList(site.id, {
-        path: targetPath,
-        page: targetPage,
-        page_size: targetPageSize,
-        sort: targetSort,
-        order: targetOrder,
-      });
+      const res = await api.fileList(
+        site.id,
+        {
+          path: targetPath,
+          page: targetPage,
+          page_size: targetPageSize,
+          sort: targetSort,
+          order: targetOrder,
+        },
+        ctrl?.signal
+      );
       if (
+        ctrl?.signal.aborted ||
         revision !== dirRevisionRef.current ||
         (silent && silentSeq !== silentDirSeqRef.current) ||
         latestRef.current.offlineCachedMode
@@ -526,6 +537,8 @@ export function useFileManagerController(
       setPage(res.page);
     } catch (err) {
       if (
+        ctrl?.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
         revision !== dirRevisionRef.current ||
         (silent && silentSeq !== silentDirSeqRef.current) ||
         latestRef.current.offlineCachedMode
@@ -659,6 +672,9 @@ export function useFileManagerController(
 
     const cur = latestRef.current;
     const explicitTarget = cur.initialPathTarget?.path?.trim() || '';
+    if (explicitTarget && cur.initialPathTarget) {
+      lastConsumedTargetNonceRef.current = cur.initialPathTarget.nonce;
+    }
     const rememberedPath = cur.optionsInitialPath?.trim() || '';
     const defaultWorkDir = cur.offlineCachedMode ? '' : cur.optionsDefaultPath?.trim() || '';
     const startPath = explicitTarget || rememberedPath || defaultWorkDir;
@@ -708,6 +724,10 @@ export function useFileManagerController(
 
     setCacheLoading(false);
     void cur.loadDir(startPath, 1, cur.pageSize, cur.sortBy, cur.order, isAutoInit);
+    return () => {
+      dirAbortRef.current?.abort();
+      dirAbortRef.current = null;
+    };
   }, [site.id, readyForFiles, offlineCachedMode]);
 
   useEffect(() => {
@@ -722,10 +742,16 @@ export function useFileManagerController(
 
   useEffect(() => {
     const cur = latestRef.current;
-    if (cur.initialPathTarget?.path && cur.readyForFiles) {
-      setPathInput(cur.initialPathTarget.path);
-      void cur.loadDir(cur.initialPathTarget.path, 1, cur.pageSize, cur.sortBy, cur.order, false);
+    if (
+      !cur.initialPathTarget?.path ||
+      !cur.readyForFiles ||
+      lastConsumedTargetNonceRef.current === cur.initialPathTarget.nonce
+    ) {
+      return;
     }
+    lastConsumedTargetNonceRef.current = cur.initialPathTarget.nonce;
+    setPathInput(cur.initialPathTarget.path);
+    void cur.loadDir(cur.initialPathTarget.path, 1, cur.pageSize, cur.sortBy, cur.order, false);
   }, [initialPathTarget?.nonce]);
 
   const lastUploadCompletion = options?.transfers?.lastUploadCompletion;

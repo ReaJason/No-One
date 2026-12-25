@@ -222,6 +222,8 @@ export const JavaInspectorView: React.FC<Props> = ({
   const [histConfirm, setHistConfirm] = useState<{ top: number; liveOnly: boolean } | null>(null);
 
   const reqSeqRef = useRef<Record<string, number>>({});
+  const historyAbortRef = useRef<AbortController | null>(null);
+  const historyRefreshTimerRef = useRef<number | null>(null);
   const autoLoadedRef = useRef<Set<string>>(new Set());
   const initialActionDoneRef = useRef(false);
   const lastBridgeNonceRef = useRef<number>(0);
@@ -386,59 +388,96 @@ export const JavaInspectorView: React.FC<Props> = ({
     }
   }, []);
 
-  const loadHistory = useCallback(async () => {
-    setHistoryLoading(true);
-    try {
-      const res = await api.listJavaInspectorHistory(site.id, {
-        limit: 40,
-        includeResponse: 'all',
-      });
-      const entries = res.entries ?? [];
-      setHistoryEntries(entries);
-      if (offlineCachedMode) {
-        // Hydrate latest cached snapshot per panel on offline open
-        const hydrated = new Set<string>();
-        for (const entry of entries) {
-          const key = `${entry.panel}.${entry.action}`;
-          if (hydrated.has(key) || !entry.response?.data) continue;
-          hydrated.add(key);
-          if (entry.panel === 'classloaders') {
-            const tree = asRecord(entry.response.data) as JavaInspectorClassloadersTreeData;
-            setClTreeData((prev) => prev ?? tree);
-            setClExpandedIds((prev) =>
-              prev.size > 0
-                ? prev
-                : new Set(
-                    collectAllClassloaderIds(asArray<JavaInspectorClassloaderNode>(tree.roots))
-                  )
-            );
-          } else if (entry.panel === 'classes' && entry.action === 'search') {
-            setClsItems((prev) =>
-              prev.length > 0
-                ? prev
-                : asArray<JavaInspectorClassItem>(
-                    asRecord(entry.response!.data).items ?? asRecord(entry.response!.data).classes
-                  )
-            );
-          } else if (entry.panel === 'objects' && entry.action === 'roots') {
-            setObjRoots((prev) =>
-              prev.length > 0 ? prev : parseObjectRootsPayload(asRecord(entry.response!.data))
-            );
-          } else if (entry.panel === 'threads' && entry.action === 'list') {
-            setThreadsData((prev) => prev ?? asRecord(entry.response!.data));
-          } else if (entry.panel === 'heap' && entry.action === 'info') {
-            setHeapInfo((prev) => prev ?? asRecord(entry.response!.data));
-          } else if (entry.panel === 'heap' && entry.action === 'histogram') {
-            setHeapHist((prev) => prev ?? asRecord(entry.response!.data));
+  const loadHistory = useCallback(
+    async (modeOverride?: 'all' | 'none') => {
+      historyAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      historyAbortRef.current = ctrl;
+      const includeResponse = modeOverride ?? (offlineCachedMode || historyOpen ? 'all' : 'none');
+      setHistoryLoading(true);
+      try {
+        const res = await api.listJavaInspectorHistory(
+          site.id,
+          {
+            limit: 40,
+            includeResponse,
+          },
+          ctrl.signal
+        );
+        if (ctrl.signal.aborted) return;
+        const entries = res.entries ?? [];
+        setHistoryEntries(entries);
+        if (offlineCachedMode) {
+          // Hydrate latest cached snapshot per panel on offline open
+          const hydrated = new Set<string>();
+          for (const entry of entries) {
+            const key = `${entry.panel}.${entry.action}`;
+            if (hydrated.has(key) || !entry.response?.data) continue;
+            hydrated.add(key);
+            if (entry.panel === 'classloaders') {
+              const tree = asRecord(entry.response.data) as JavaInspectorClassloadersTreeData;
+              setClTreeData((prev) => prev ?? tree);
+              setClExpandedIds((prev) =>
+                prev.size > 0
+                  ? prev
+                  : new Set(
+                      collectAllClassloaderIds(asArray<JavaInspectorClassloaderNode>(tree.roots))
+                    )
+              );
+            } else if (entry.panel === 'classes' && entry.action === 'search') {
+              setClsItems((prev) =>
+                prev.length > 0
+                  ? prev
+                  : asArray<JavaInspectorClassItem>(
+                      asRecord(entry.response!.data).items ?? asRecord(entry.response!.data).classes
+                    )
+              );
+            } else if (entry.panel === 'objects' && entry.action === 'roots') {
+              setObjRoots((prev) =>
+                prev.length > 0 ? prev : parseObjectRootsPayload(asRecord(entry.response!.data))
+              );
+            } else if (entry.panel === 'threads' && entry.action === 'list') {
+              setThreadsData((prev) => prev ?? asRecord(entry.response!.data));
+            } else if (entry.panel === 'heap' && entry.action === 'info') {
+              setHeapInfo((prev) => prev ?? asRecord(entry.response!.data));
+            } else if (entry.panel === 'heap' && entry.action === 'histogram') {
+              setHeapHist((prev) => prev ?? asRecord(entry.response!.data));
+            }
           }
         }
+      } catch (err) {
+        if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
+        }
+        // keep existing list
+      } finally {
+        if (historyAbortRef.current === ctrl) {
+          setHistoryLoading(false);
+        }
       }
-    } catch {
-      // keep existing list
-    } finally {
-      setHistoryLoading(false);
+    },
+    [historyOpen, offlineCachedMode, site.id]
+  );
+
+  const scheduleHistoryRefresh = useCallback(() => {
+    if (historyRefreshTimerRef.current !== null) {
+      window.clearTimeout(historyRefreshTimerRef.current);
     }
-  }, [offlineCachedMode, site.id]);
+    historyRefreshTimerRef.current = window.setTimeout(() => {
+      historyRefreshTimerRef.current = null;
+      void loadHistory();
+    }, 250);
+  }, [loadHistory]);
+
+  useEffect(() => {
+    return () => {
+      historyAbortRef.current?.abort();
+      if (historyRefreshTimerRef.current !== null) {
+        window.clearTimeout(historyRefreshTimerRef.current);
+        historyRefreshTimerRef.current = null;
+      }
+    };
+  }, [site.id]);
 
   const runChannel = useCallback(
     async <T,>(
@@ -466,7 +505,7 @@ export const JavaInspectorView: React.FC<Props> = ({
         } else {
           setActiveEnvelope(env as unknown as JavaInspectorEnvelope);
         }
-        void loadHistory();
+        scheduleHistoryRefresh();
         onCacheSummaryChange?.();
         return env;
       } catch (err) {
@@ -474,7 +513,7 @@ export const JavaInspectorView: React.FC<Props> = ({
         if (!options?.silentError) {
           setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
         }
-        void loadHistory();
+        scheduleHistoryRefresh();
         onCacheSummaryChange?.();
         return null;
       } finally {
@@ -487,7 +526,7 @@ export const JavaInspectorView: React.FC<Props> = ({
         }
       }
     },
-    [applyEnvelopeData, loadHistory, locale, onCacheSummaryChange]
+    [applyEnvelopeData, locale, onCacheSummaryChange, scheduleHistoryRefresh]
   );
 
   // Reset per-site auto-load tracking when site switches

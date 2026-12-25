@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
@@ -165,12 +165,37 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
   const [loaderFilter, setLoaderFilter] = useState('');
   const [clMetaOpen, setClMetaOpen] = useState(false);
   const [detailTab, setDetailTab] = useState<ClassDetailTab>('overview');
+  const autoDecompileKeyRef = useRef('');
+  const bytecodeUnavailable = asRecord(clsInfo).bytecode_available === false;
 
   useEffect(() => {
     if (detailTabRequest) {
       setDetailTab(detailTabRequest.tab);
     }
   }, [detailTabRequest]);
+
+  // Auto-decompile newly selected class when staying on the Decompile (CFR) tab
+  useEffect(() => {
+    if (!selectedClass) {
+      autoDecompileKeyRef.current = '';
+      return;
+    }
+    if (detailTab !== 'decompile') return;
+    if (liveDisabled || loadingDecompile || bytecodeUnavailable) return;
+    if (clsDecompile && clsDecompile.class_name === selectedClass.class_name) return;
+    const key = `${selectedClass.class_name}::${selectedClass.loader_id ?? ''}`;
+    if (autoDecompileKeyRef.current === key) return;
+    autoDecompileKeyRef.current = key;
+    onDecompileClass();
+  }, [
+    bytecodeUnavailable,
+    clsDecompile,
+    detailTab,
+    liveDisabled,
+    loadingDecompile,
+    onDecompileClass,
+    selectedClass,
+  ]);
 
   const filteredRoots = useMemo(
     () =>
@@ -239,8 +264,6 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
         is_null: false,
       }));
   }, [clsInfo?.fields, clsInfo?.static_fields]);
-
-  const bytecodeUnavailable = asRecord(clsInfo).bytecode_available === false;
 
   const handleDetailTabChange = (nextVal: string) => {
     if (

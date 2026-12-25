@@ -251,6 +251,7 @@ interface Props {
   preferences?: SiteTerminalPreferences;
   onUpdatePreferences?: (patch: SiteTerminalPreferences) => void;
   defaultCwd?: string;
+  initialCwdTarget?: { cwd: string; nonce: number } | null;
   osFamily?: string;
   username?: string;
   onOpenPathInFiles?: (path: string) => void;
@@ -346,6 +347,7 @@ export const TerminalView: React.FC<Props> = ({
   preferences,
   onUpdatePreferences,
   defaultCwd = '',
+  initialCwdTarget = null,
   osFamily = '',
   username = '',
   onOpenPathInFiles,
@@ -360,7 +362,9 @@ export const TerminalView: React.FC<Props> = ({
   const { t } = useI18n();
   const privilegeEnabled = !offlineCachedMode && !site.archived_at && site.runtime === 'dotnet';
   const privilegeController = useSitePrivilege(site.id, privilegeEnabled);
-  const [cwd, setCwd] = useState(() => session?.cwd || preferences?.cwd || defaultCwd);
+  const [cwd, setCwd] = useState(
+    () => initialCwdTarget?.cwd || session?.cwd || preferences?.cwd || defaultCwd
+  );
   const [editingCwd, setEditingCwd] = useState(false);
   const [cwdDraft, setCwdDraft] = useState('');
   const [cmdInput, setCmdInput] = useState('');
@@ -461,6 +465,18 @@ export const TerminalView: React.FC<Props> = ({
   const filterInputRef = useRef<HTMLInputElement | null>(null);
   const cwdInputRef = useRef<HTMLInputElement | null>(null);
   const lastClearNonceRef = useRef(0);
+  const lastCwdTargetNonceRef = useRef<number | null>(initialCwdTarget?.nonce ?? null);
+
+  useEffect(() => {
+    if (!initialCwdTarget?.cwd || lastCwdTargetNonceRef.current === initialCwdTarget.nonce) return;
+    lastCwdTargetNonceRef.current = initialCwdTarget.nonce;
+    setCwd(initialCwdTarget.cwd);
+    setEditingCwd(false);
+    onUpdatePreferencesRef.current?.({ cwd: initialCwdTarget.cwd });
+    window.setTimeout(() => {
+      inputRef.current?.focus();
+    }, 0);
+  }, [initialCwdTarget]);
   const identity = resolveCommandIdentity(
     privilegeEnabled,
     privilegeController.view,

@@ -6,6 +6,7 @@ import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   CloudDownloadIcon,
+  CommandLineIcon,
   Copy01Icon,
   Copy02Icon,
   Database02Icon,
@@ -95,6 +96,7 @@ interface Props {
   onEditAttributes: (entry: FsEntry) => void;
   onDelete: (entry: FsEntry) => void;
   onOpenSqliteInDatabase?: (remotePath: string) => void;
+  onOpenTerminalAtPath?: (dirPath: string) => void;
   onPageChange: (page: number) => void;
 }
 
@@ -147,6 +149,7 @@ export const FileEntriesTable: React.FC<Props> = ({
   onEditAttributes,
   onDelete,
   onOpenSqliteInDatabase,
+  onOpenTerminalAtPath,
   onPageChange,
 }) => {
   const { t } = useI18n();
@@ -769,6 +772,20 @@ export const FileEntriesTable: React.FC<Props> = ({
       >
         {contextMenu && (
           <>
+            {contextMenu.entry.type === 'dir' && onOpenTerminalAtPath && (
+              <FloatingContextMenuItem
+                data-testid="fs-context-open-terminal"
+                disabled={busy || offlineCachedMode}
+                onClick={() => {
+                  const entry = contextMenu.entry;
+                  setContextMenu(null);
+                  onOpenTerminalAtPath(entry.path);
+                }}
+              >
+                <HugeiconsIcon icon={CommandLineIcon} strokeWidth={2} />
+                {t('fm.open_terminal_here')}
+              </FloatingContextMenuItem>
+            )}
             {contextMenu.entry.type !== 'dir' && (
               <FloatingContextMenuItem
                 data-testid="fs-context-open"
