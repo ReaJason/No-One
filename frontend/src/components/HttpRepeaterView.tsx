@@ -591,7 +591,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
   );
 
   useEffect(() => {
-    let active = true;
+    const ctrl = new AbortController();
     const switchedSite = loadedHistorySiteIdRef.current !== site.id;
     loadedHistorySiteIdRef.current = site.id;
     setHistoryLoaded(false);
@@ -606,11 +606,15 @@ export const HttpRepeaterView: React.FC<Props> = ({
     }
     void (async () => {
       try {
-        const res = await api.listSiteHttpRepeaterHistory(site.id, {
-          limit: 50,
-          includeResponse: offlineCachedMode ? 'latest' : 'none',
-        });
-        if (!active) return;
+        const res = await api.listSiteHttpRepeaterHistory(
+          site.id,
+          {
+            limit: 50,
+            includeResponse: offlineCachedMode ? 'latest' : 'none',
+          },
+          ctrl.signal
+        );
+        if (ctrl.signal.aborted) return;
         const entries = (res.entries || []).map(recordToHistoryEntry);
         for (const item of entries) {
           if (item.response) {
@@ -631,7 +635,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
           applyHistoryEntry(merged[0], false);
         }
       } catch {
-        if (!active) return;
+        if (ctrl.signal.aborted) return;
         const preserved = historyRef.current;
         const loadFailed = preserved.length === 0;
         historyRef.current = preserved;
@@ -642,7 +646,7 @@ export const HttpRepeaterView: React.FC<Props> = ({
       }
     })();
     return () => {
-      active = false;
+      ctrl.abort();
     };
   }, [applyHistoryEntry, offlineCachedMode, site.id]);
 

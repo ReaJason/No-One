@@ -723,16 +723,21 @@ export const ProcNetView: React.FC<Props> = ({
     [applyResolvedHistorySnapshot, cacheHistoryResponse, site.id]
   );
 
+  const historyListAbortRef = useRef<AbortController | null>(null);
+
   const loadHistory = useCallback(
     async (
       selectLatest = false,
       includeResponse: 'latest_pair' | 'none' = 'latest_pair'
     ): Promise<ProcNetHistoryEntry[] | null> => {
       const seq = ++historySeqRef.current;
+      historyListAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      historyListAbortRef.current = ctrl;
       const viewVersionAtStart = viewVersionRef.current;
       try {
-        const res = await api.listSiteProcNetHistory(site.id, { includeResponse });
-        if (seq !== historySeqRef.current) return null;
+        const res = await api.listSiteProcNetHistory(site.id, { includeResponse }, ctrl.signal);
+        if (seq !== historySeqRef.current || ctrl.signal.aborted) return null;
         const list = res.entries ?? [];
         let cacheUpdated = false;
         for (const item of list) {
@@ -751,9 +756,12 @@ export const ProcNetView: React.FC<Props> = ({
         return list;
       } catch {
         // non-blocking history fetch
-        return seq === historySeqRef.current ? [] : null;
+        return seq === historySeqRef.current && !ctrl.signal.aborted ? [] : null;
       } finally {
-        if (seq === historySeqRef.current) {
+        if (historyListAbortRef.current === ctrl) {
+          historyListAbortRef.current = null;
+        }
+        if (seq === historySeqRef.current && !ctrl.signal.aborted) {
           setHistoryLoading(false);
         }
       }
@@ -871,6 +879,8 @@ export const ProcNetView: React.FC<Props> = ({
       seqRef.current++;
       versionRef.current++;
       abortRef.current?.abort();
+      historyListAbortRef.current?.abort();
+      historyListAbortRef.current = null;
       historyFetchAbortRef.current?.abort();
       historyFetchAbortRef.current = null;
     };

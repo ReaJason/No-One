@@ -403,6 +403,7 @@ conn.close()`,
     const tableViewport = page.getByTestId('java-container-table-scroll');
     await expect(tableViewport).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('java-container-context-details')).toBeVisible();
+    await page.getByTestId('java-container-context-details-toggle').click();
     await flushBrowserTasks(page);
 
     const jcTableScrollArea = tableViewport.locator('xpath=ancestor::*[@data-slot="scroll-area"][1]');

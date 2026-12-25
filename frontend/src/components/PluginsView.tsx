@@ -199,6 +199,7 @@ export const PluginsView: React.FC<Props> = ({
   const [pendingShiroSetPayload, setPendingShiroSetPayload] =
     useState<PluginFormSubmitPayload | null>(null);
   const execAbortRef = useRef<AbortController | null>(null);
+  const listAbortRef = useRef<AbortController | null>(null);
   // Load Custom Plugin dialog
   const [loadOpen, setLoadOpen] = useState(false);
   const [customPluginId, setCustomPluginId] = useState('');
@@ -209,23 +210,27 @@ export const PluginsView: React.FC<Props> = ({
   const [customPayloadBytes, setCustomPayloadBytes] = useState(0);
   const [loadCustomError, setLoadCustomError] = useState('');
 
-  const loadPluginsCache = useCallback(async () => {
-    try {
-      const cache = await api.getSitePluginsCache(site.id, { includeResponse: 'none' });
-      setActionHistory(cache.history ?? []);
-      if (cache.snapshot) {
-        setCachedSnapshotAt(cache.snapshot.cached_at);
-        if (offlineCachedMode) {
-          setData(cache.snapshot.snapshot);
+  const loadPluginsCache = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const cache = await api.getSitePluginsCache(site.id, { includeResponse: 'none' }, signal);
+        if (signal?.aborted) return;
+        setActionHistory(cache.history ?? []);
+        if (cache.snapshot) {
+          setCachedSnapshotAt(cache.snapshot.cached_at);
+          if (offlineCachedMode) {
+            setData(cache.snapshot.snapshot);
+          }
+        } else if (offlineCachedMode) {
+          setData(null);
+          setCachedSnapshotAt('');
         }
-      } else if (offlineCachedMode) {
-        setData(null);
-        setCachedSnapshotAt('');
+      } catch {
+        // non-blocking cache fetch
       }
-    } catch {
-      // non-blocking cache fetch
-    }
-  }, [offlineCachedMode, site.id]);
+    },
+    [offlineCachedMode, site.id]
+  );
 
   const loadPlugins = useCallback(
     async (showSpinner = false) => {
@@ -233,23 +238,36 @@ export const PluginsView: React.FC<Props> = ({
         setLoading(false);
         return;
       }
+      listAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      listAbortRef.current = ctrl;
       if (offlineCachedMode) {
         if (showSpinner) setLoading(true);
-        await loadPluginsCache();
+        await loadPluginsCache(ctrl.signal);
+        if (listAbortRef.current !== ctrl || ctrl.signal.aborted) return;
+        listAbortRef.current = null;
         setErrorRaw(null);
         setLoading(false);
         return;
       }
       if (showSpinner) setLoading(true);
       try {
-        const [res] = await Promise.all([api.listSitePlugins(site.id), loadPluginsCache()]);
+        const [res] = await Promise.all([
+          api.listSitePlugins(site.id, ctrl.signal),
+          loadPluginsCache(ctrl.signal),
+        ]);
+        if (listAbortRef.current !== ctrl || ctrl.signal.aborted) return;
         setData(res);
         setCachedSnapshotAt('');
         setErrorRaw(null);
       } catch (err) {
+        if (listAbortRef.current !== ctrl || ctrl.signal.aborted) return;
         setErrorRaw(err);
       } finally {
-        setLoading(false);
+        if (listAbortRef.current === ctrl) {
+          listAbortRef.current = null;
+          setLoading(false);
+        }
       }
     },
     [loadPluginsCache, offlineCachedMode, site.archived_at, site.id]
@@ -258,6 +276,8 @@ export const PluginsView: React.FC<Props> = ({
   useEffect(() => {
     execAbortRef.current?.abort();
     execAbortRef.current = null;
+    listAbortRef.current?.abort();
+    listAbortRef.current = null;
     setData(null);
     setCachedSnapshotAt('');
     setActionHistory([]);
@@ -278,6 +298,8 @@ export const PluginsView: React.FC<Props> = ({
     return () => {
       execAbortRef.current?.abort();
       execAbortRef.current = null;
+      listAbortRef.current?.abort();
+      listAbortRef.current = null;
     };
   }, [loadPlugins]);
 

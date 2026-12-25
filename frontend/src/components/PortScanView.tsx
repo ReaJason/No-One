@@ -399,11 +399,17 @@ export const PortScanView: React.FC<Props> = ({
     [applyResolvedHistoryResponse, queuePreferencesPatch, site.id]
   );
 
+  const historyListAbortRef = useRef<AbortController | null>(null);
+
   const loadHistory = useCallback(
     async (autoSelectLatest = false, prefetchedLatest?: PortScanReportResponse) => {
+      historyListAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      historyListAbortRef.current = ctrl;
       try {
         const includeResponse = prefetchedLatest ? 'none' : autoSelectLatest ? 'latest' : 'none';
-        const res = await api.listSitePortScanHistory(site.id, { includeResponse });
+        const res = await api.listSitePortScanHistory(site.id, { includeResponse }, ctrl.signal);
+        if (historyListAbortRef.current !== ctrl || ctrl.signal.aborted) return;
         const list = res.entries ?? [];
         for (const item of list) {
           if (item.response) {
@@ -423,7 +429,10 @@ export const PortScanView: React.FC<Props> = ({
       } catch {
         // non-blocking history fetch
       } finally {
-        setHistoryLoading(false);
+        if (historyListAbortRef.current === ctrl) {
+          historyListAbortRef.current = null;
+          setHistoryLoading(false);
+        }
       }
     },
     [applyHistoryEntry, site.id]
@@ -434,6 +443,8 @@ export const PortScanView: React.FC<Props> = ({
     cidrStartAbortRef.current = null;
     historyFetchAbortRef.current?.abort();
     historyFetchAbortRef.current = null;
+    historyListAbortRef.current?.abort();
+    historyListAbortRef.current = null;
     historyApplySeqRef.current++;
     historyResponsesRef.current.clear();
     initialCidrViewSyncedRef.current = false;
@@ -451,6 +462,12 @@ export const PortScanView: React.FC<Props> = ({
     setCidrHistoryReport(null);
     setHistoryDialogOpen(false);
     void loadHistory(true);
+    return () => {
+      historyListAbortRef.current?.abort();
+      historyListAbortRef.current = null;
+      historyFetchAbortRef.current?.abort();
+      historyFetchAbortRef.current = null;
+    };
   }, [loadHistory]);
 
   const handleCidrTaskFinished = useCallback(

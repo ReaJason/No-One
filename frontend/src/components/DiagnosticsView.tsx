@@ -1543,18 +1543,22 @@ export const DiagnosticsView: React.FC<Props> = ({
   const historyLoadedOnceRef = useRef(historyLoadedOnce);
   historyLoadedOnceRef.current = historyLoadedOnce;
   const historySeqRef = useRef(0);
+  const historyAbortRef = useRef<AbortController | null>(null);
 
   const loadHistory = useCallback(async () => {
     const seq = ++historySeqRef.current;
+    historyAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    historyAbortRef.current = ctrl;
     if (!historyLoadedOnceRef.current) {
       setHistoryLoading(true);
     }
     try {
       const [snRes, runRes] = await Promise.all([
-        api.listSnapshots(site.id),
-        api.listRuns(site.id),
+        api.listSnapshots(site.id, ctrl.signal),
+        api.listRuns(site.id, ctrl.signal),
       ]);
-      if (seq !== historySeqRef.current) return;
+      if (seq !== historySeqRef.current || ctrl.signal.aborted) return;
       const list = snRes.snapshots || [];
       setSnapshots(list);
       setRuns(runRes.runs || []);
@@ -1573,10 +1577,13 @@ export const DiagnosticsView: React.FC<Props> = ({
         setCompareBaseRunId('');
       }
     } catch (err) {
-      if (seq !== historySeqRef.current) return;
+      if (seq !== historySeqRef.current || ctrl.signal.aborted) return;
       setHistoryError(classifyError(err, localeRef.current));
     } finally {
-      if (seq === historySeqRef.current) {
+      if (historyAbortRef.current === ctrl) {
+        historyAbortRef.current = null;
+      }
+      if (seq === historySeqRef.current && !ctrl.signal.aborted) {
         setHistoryLoading(false);
       }
     }
@@ -1598,6 +1605,8 @@ export const DiagnosticsView: React.FC<Props> = ({
     void loadHistory();
     return () => {
       seqRef.current++;
+      historyAbortRef.current?.abort();
+      historyAbortRef.current = null;
     };
   }, [loadHistory]);
 
@@ -1632,26 +1641,26 @@ export const DiagnosticsView: React.FC<Props> = ({
       return;
     }
 
-    let cancelled = false;
+    const ctrl = new AbortController();
     setLoadingBody(true);
     setBodyError(null);
     api
-      .getSnapshot(site.id, selectedRunId)
+      .getSnapshot(site.id, selectedRunId, ctrl.signal)
       .then((res) => {
-        if (cancelled) return;
+        if (ctrl.signal.aborted) return;
         if (res.snapshot?.run_id) {
           setSnapshotBodies((prev) => ({ ...prev, [res.snapshot.run_id]: res.snapshot }));
         }
         setBodyError(null);
       })
       .catch((err) => {
-        if (!cancelled) setBodyError(classifyError(err, locale));
+        if (!ctrl.signal.aborted) setBodyError(classifyError(err, locale));
       })
       .finally(() => {
-        if (!cancelled) setLoadingBody(false);
+        if (!ctrl.signal.aborted) setLoadingBody(false);
       });
     return () => {
-      cancelled = true;
+      ctrl.abort();
     };
   }, [site.id, selectedRunId, snapshots, snapshotBodies, bodyRetryNonce, locale]);
 
@@ -1675,26 +1684,26 @@ export const DiagnosticsView: React.FC<Props> = ({
       return;
     }
 
-    let cancelled = false;
+    const ctrl = new AbortController();
     setCompareBaseLoading(true);
     setCompareBaseErrorRaw(null);
     api
-      .getSnapshot(site.id, compareBaseRunId)
+      .getSnapshot(site.id, compareBaseRunId, ctrl.signal)
       .then((res) => {
-        if (cancelled) return;
+        if (ctrl.signal.aborted) return;
         if (res.snapshot?.run_id) {
           setSnapshotBodies((prev) => ({ ...prev, [res.snapshot.run_id]: res.snapshot }));
         }
         setCompareBaseErrorRaw(null);
       })
       .catch((err) => {
-        if (!cancelled) setCompareBaseErrorRaw(err);
+        if (!ctrl.signal.aborted) setCompareBaseErrorRaw(err);
       })
       .finally(() => {
-        if (!cancelled) setCompareBaseLoading(false);
+        if (!ctrl.signal.aborted) setCompareBaseLoading(false);
       });
     return () => {
-      cancelled = true;
+      ctrl.abort();
     };
   }, [site.id, compareMode, compareBaseRunId, snapshots, snapshotBodies, compareBaseRetryNonce]);
 

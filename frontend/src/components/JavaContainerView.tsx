@@ -1335,7 +1335,7 @@ const ContextDetailsStrip = memo(function ContextDetailsStrip({
   contexts: ReadonlyArray<JavaContainerContextInfo>;
   t: TranslateFn;
 }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   return (
     <Collapsible
       open={open}
@@ -1354,6 +1354,17 @@ const ContextDetailsStrip = memo(function ContextDetailsStrip({
           <span className="text-2xs text-muted-foreground">
             {t('jc.contexts_count', { count: contexts.length })}
           </span>
+          {!open &&
+            contexts.slice(0, 4).map((ctx) => (
+              <Badge key={ctx.path} variant="outline" className="font-mono text-3xs">
+                {ctx.path}
+              </Badge>
+            ))}
+          {!open && contexts.length > 4 && (
+            <Badge variant="secondary" className="font-mono text-3xs">
+              +{contexts.length - 4}
+            </Badge>
+          )}
         </div>
         <HugeiconsIcon
           icon={ArrowDown01Icon}
@@ -1584,7 +1595,7 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
         className="whitespace-nowrap align-top"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex flex-wrap items-center justify-end gap-1">
+        <div className="flex items-center justify-end gap-1">
           {targetClassName && onDecompileClass && (
             <Button
               size="xs"
@@ -1614,17 +1625,18 @@ const JavaContainerTableRow = memo(function JavaContainerTableRow({
           <Button size="xs" variant="ghost" onClick={() => onSelect(comp.id)}>
             {t('jc.inspect')}
           </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={removeDisabled}
-            title={comp.is_basic ? t('jc.basic_valve_tooltip') : undefined}
-            data-testid={`java-container-remove-${comp.type}-${comp.name}`}
-            onClick={() => onRequestRemove(comp)}
-          >
-            <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
-            {t('jc.remove')}
-          </Button>
+          {!comp.is_basic && (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={removeDisabled}
+              data-testid={`java-container-remove-${comp.type}-${comp.name}`}
+              onClick={() => onRequestRemove(comp)}
+            >
+              <HugeiconsIcon icon={Delete02Icon} strokeWidth={2} data-icon="inline-start" />
+              {t('jc.remove')}
+            </Button>
+          )}
         </div>
       </TableCell>
     </TableRow>

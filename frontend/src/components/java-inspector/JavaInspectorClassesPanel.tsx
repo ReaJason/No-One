@@ -339,7 +339,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
         </div>
       ) : (
         <aside
-          className="flex w-72 shrink-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 overflow-hidden"
+          className="flex w-64 shrink-0 flex-col gap-2 rounded-xl border border-border bg-card p-3 overflow-hidden"
           data-testid="ji-cl-tree-pane"
         >
           <div className="flex items-center justify-between gap-2">
@@ -639,7 +639,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
       )}
 
       {/* Center pane: Class search bar + results table */}
-      <div className="flex min-w-0 flex-1 flex-col gap-3 overflow-hidden">
+      <div className="flex min-w-64 flex-1 flex-col gap-3 overflow-hidden">
         <div className="flex flex-col gap-2 rounded-xl border border-border bg-card p-3">
           <div className="flex flex-wrap items-center gap-2">
             <SegmentedControl
@@ -746,12 +746,12 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
           viewportRef={classVirtual.viewportCallbackRef}
           viewportClassName="pe-4 pb-4"
         >
-          <Table containerClassName="overflow-visible" className="min-w-[540px]">
+          <Table containerClassName="overflow-visible" className="w-full table-fixed">
             <TableHeader>
               <TableRow>
                 <TableHead>{t('ji.classes_col_name')}</TableHead>
-                <TableHead className="w-28">{t('ji.classes_col_source')}</TableHead>
-                <TableHead className="w-44">{t('ji.classes_col_loader')}</TableHead>
+                <TableHead className="w-20">{t('ji.classes_col_source')}</TableHead>
+                <TableHead className="w-32">{t('ji.classes_col_loader')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody ref={classVirtual.tbodyRef}>
@@ -765,29 +765,55 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
               )}
               {visibleClasses
                 .slice(classVirtual.virtualLayout.startIndex, classVirtual.virtualLayout.endIndex)
-                .map((item, idx) => (
-                  <TableRow
-                    key={`${item.class_name}:${item.loader_id ?? ''}:${idx}`}
-                    data-testid="ji-class-row"
-                    className={cn(
-                      'cursor-pointer',
-                      selectedClass?.class_name === item.class_name &&
-                        selectedClass?.loader_id === item.loader_id &&
-                        'bg-muted/70'
-                    )}
-                    onClick={() => onSelectClass(item)}
-                  >
-                    <TableCell className="font-mono text-xs break-all">{item.class_name}</TableCell>
-                    <TableCell className="font-mono text-2xs">
-                      <Badge variant="outline" className="text-3xs">
-                        <span>{asStr(asRecord(item).index_source || item.source, '-')}</span>
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="font-mono text-2xs break-all text-muted-foreground">
-                      {item.jar_label || item.jar_id || item.loader_id || '-'}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                .map((item, idx) => {
+                  const rawSource = asStr(asRecord(item).index_source || item.source, '-');
+                  const compactSource =
+                    rawSource === 'loaded_vector'
+                      ? 'loaded'
+                      : rawSource === 'loader_resource'
+                        ? 'classpath'
+                        : rawSource === 'fat_jar'
+                          ? 'fat-jar'
+                          : rawSource;
+                  const rawLoader =
+                    item.jar_label || item.jar_id || item.loader_class || item.loader_id || '-';
+                  const compactLoader =
+                    item.jar_label ||
+                    item.jar_id ||
+                    (item.loader_class
+                      ? simpleClassName(item.loader_class)
+                      : item.loader_id
+                        ? simpleClassName(item.loader_id.split('@')[0])
+                        : '-');
+                  return (
+                    <TableRow
+                      key={`${item.class_name}:${item.loader_id ?? ''}:${idx}`}
+                      data-testid="ji-class-row"
+                      className={cn(
+                        'cursor-pointer',
+                        selectedClass?.class_name === item.class_name &&
+                          selectedClass?.loader_id === item.loader_id &&
+                          'bg-muted/70'
+                      )}
+                      onClick={() => onSelectClass(item)}
+                    >
+                      <TableCell className="truncate font-mono text-xs" title={item.class_name}>
+                        {item.class_name}
+                      </TableCell>
+                      <TableCell className="font-mono text-2xs">
+                        <Badge variant="outline" className="max-w-full text-3xs" title={rawSource}>
+                          <span className="truncate">{compactSource}</span>
+                        </Badge>
+                      </TableCell>
+                      <TableCell
+                        className="truncate font-mono text-2xs text-muted-foreground"
+                        title={rawLoader}
+                      >
+                        {compactLoader}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               {classVirtual.virtualLayout.bottomSpacerHeight > 0 && (
                 <TableRow aria-hidden="true">
                   <TableCell
@@ -803,7 +829,7 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
 
       {/* Right pane: Class details with CFR Decompile & Live Static Fields */}
       <div
-        className="flex w-96 shrink-0 flex-col gap-3 rounded-xl border border-border bg-card p-4 overflow-hidden xl:w-[460px]"
+        className="flex w-96 shrink-0 flex-col gap-3 rounded-xl border border-border bg-card p-4 overflow-hidden xl:w-[440px]"
         data-testid="ji-class-detail"
       >
         {selectedClass ? (
@@ -1069,21 +1095,6 @@ export const JavaInspectorClassesPanel: React.FC<Props> = ({
                         </Button>
                       </>
                     )}
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      data-testid="ji-class-decompile-download-class-btn"
-                      disabled={liveDisabled || downloadingClass || bytecodeUnavailable}
-                      onClick={onDownloadClass}
-                    >
-                      <HugeiconsIcon
-                        icon={Download01Icon}
-                        strokeWidth={2}
-                        data-icon="inline-start"
-                      />
-                      <span>{t('ji.classes_download')}</span>
-                    </Button>
                   </div>
                 </div>
 
